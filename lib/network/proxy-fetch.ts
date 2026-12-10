@@ -11,6 +11,7 @@ import { invoke } from "@tauri-apps/api/core"
 
 // Detection only. `@/lib/tauri` loads every transport, and this module sits
 // under every web request, the public status page's included.
+import { ResponseTooLargeError } from "@cognia/web-search/bounded-response"
 import { isTauri } from "@/lib/platform/detect"
 
 interface ProxiedRequestInput {
@@ -24,12 +25,36 @@ interface ProxiedRequestInput {
   redirect: RequestRedirect
   blockPrivate?: boolean
   downloadPolicy?: BinaryDownloadPolicy
+  maxResponseBytes?: number
 }
 
 interface ProxiedRequestOutput {
   status: number
+  url?: string
   bodyBase64: string
   headers: Record<string, string>
+  /** Native elapsed ms until HTTP response headers arrived (F01). */
+  headersMs?: number
+}
+
+export interface ResponseTimingMeta {
+  headersMs?: number
+}
+
+const responseTimingMeta = new WeakMap<Response, ResponseTimingMeta>()
+
+export function setResponseTimingMeta(response: Response, meta: ResponseTimingMeta): void {
+  if (
+    typeof meta.headersMs === "number" &&
+    Number.isFinite(meta.headersMs) &&
+    meta.headersMs >= 0
+  ) {
+    responseTimingMeta.set(response, { headersMs: meta.headersMs })
+  }
+}
+
+export function getResponseTimingMeta(response: Response): ResponseTimingMeta | undefined {
+  return responseTimingMeta.get(response)
 }
 
 export interface ProxyFetchOptions extends RequestInit {
@@ -39,6 +64,8 @@ export interface ProxyFetchOptions extends RequestInit {
   blockPrivateHosts?: boolean
   /** Native-enforced, HTTPS/public-only, bounded binary download. */
   downloadPolicy?: BinaryDownloadPolicy
+  /** Native-enforced decoded response byte cap applied before base64 IPC. */
+  maxResponseBytes?: number
 }
 
 export interface BinaryDownloadPolicy {
@@ -90,8 +117,9 @@ function base64ToArrayBuffer(value: string): ArrayBuffer {
  */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304])
 
-function nullBodyFor(status: number, bodyBase64: string): ArrayBuffer | null {
-  return NULL_BODY_STATUSES.has(status) ? null : base64ToArrayBuffer(bodyBase64)
+function nullBodyFor(status: number, method: string, bodyBase64: string): ArrayBuffer | null {
+  if (method.toUpperCase() === "HEAD" || NULL_BODY_STATUSES.has(status)) return null
+  return base64ToArrayBuffer(bodyBase64)
 }
 
 function headerRecord(headers: Headers): Record<string, string> {
@@ -115,7 +143,7 @@ async function tauriProxiedFetch(
   input: RequestInfo | URL,
   init: ProxyFetchOptions = {}
 ): Promise<Response> {
-  const { timeout, blockPrivateHosts, downloadPolicy, ...requestInit } = init
+  const { timeout, blockPrivateHosts, downloadPolicy, maxResponseBytes, ...requestInit } = init
   const request = new Request(input, requestInit)
   if (request.signal.aborted) throw abortError()
   const id = requestId()
@@ -164,6 +192,7 @@ async function tauriProxiedFetch(
       redirect: request.redirect,
       ...(blockPrivateHosts ? { blockPrivate: true } : {}),
       ...(downloadPolicy ? { downloadPolicy } : {}),
+      ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
     }
     const capabilities = await Promise.race([
       invoke<{ downloadPolicyVersion?: number; requestAdmissionVersion?: number }>(
@@ -194,10 +223,15 @@ async function tauriProxiedFetch(
     const native = invoke<ProxiedRequestOutput>("proxy_http_request", { input: payload })
     const result = await Promise.race([native, aborted, deadline])
     const responseHeaders = new Headers(result.headers)
-    return new Response(nullBodyFor(result.status, result.bodyBase64), {
+    const response = new Response(nullBodyFor(result.status, request.method, result.bodyBase64), {
       status: result.status,
       headers: responseHeaders,
     })
+    if (result.url) Object.defineProperty(response, "url", { value: result.url })
+    if (typeof result.headersMs === "number") {
+      setResponseTimingMeta(response, { headersMs: result.headersMs })
+    }
+    return response
   } catch (error) {
     if (
       error !== null &&
@@ -208,6 +242,12 @@ async function tauriProxiedFetch(
       throw error
     }
     const message = error instanceof Error ? error.message : String(error)
+    if (
+      maxResponseBytes !== undefined &&
+      message.includes("response body exceeds proxy bridge byte limit")
+    ) {
+      throw new ResponseTooLargeError(maxResponseBytes)
+    }
     throw new Error(`Proxy request failed: ${message}`, { cause: error })
   } finally {
     released = true
@@ -221,7 +261,14 @@ async function browserFetch(
   input: RequestInfo | URL,
   init: ProxyFetchOptions = {}
 ): Promise<Response> {
-  const { timeout, blockPrivateHosts: _blockPrivateHosts, downloadPolicy, ...requestInit } = init
+  const {
+    timeout,
+    blockPrivateHosts: _blockPrivateHosts,
+    downloadPolicy,
+    maxResponseBytes: _maxResponseBytes,
+    ...requestInit
+  } = init
+  void _maxResponseBytes
   if (downloadPolicy) throw new Error("download_policy_unsupported")
   if (!timeout) return fetch(input, requestInit)
 

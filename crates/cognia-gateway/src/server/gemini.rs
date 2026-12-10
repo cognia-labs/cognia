@@ -173,11 +173,28 @@ async fn operation(
     Path(resource): Path<String>,
     Json(mut body): Json<Value>,
 ) -> Response {
+    let log_op_error = |model: Option<&str>, status: StatusCode, message: &str| {
+        emit_request_log_ctx(
+            state.host.as_ref(),
+            &ctx,
+            model,
+            None,
+            status.as_u16(),
+            ctx.started_at.elapsed().as_millis() as u64,
+            None,
+            None,
+            Some(message),
+            false,
+            None,
+        );
+        error(status, message)
+    };
     let Some((model, operation)) = resource.rsplit_once(':') else {
-        return error(StatusCode::NOT_FOUND, "unknown model operation");
+        return log_op_error(None, StatusCode::NOT_FOUND, "unknown model operation");
     };
     if model.trim().is_empty() || !body.is_object() {
-        return error(
+        return log_op_error(
+            (!model.trim().is_empty()).then_some(model),
             StatusCode::BAD_REQUEST,
             "a model and JSON request object are required",
         );
@@ -189,31 +206,57 @@ async fn operation(
             handle_chat(state, ctx, InboundFormat::Gemini, body).await
         }
         "countTokens" => count(state, ctx, body).await,
-        _ => error(StatusCode::NOT_FOUND, "unknown model operation"),
+        _ => log_op_error(Some(model), StatusCode::NOT_FOUND, "unknown model operation"),
     }
 }
 
 async fn count(state: AppState, ctx: ReqCtx, body: Value) -> Response {
+    let mut guard = cognia_instrument::guard("gateway.count_tokens");
+    guard.fail();
+    let response = count_inner(state, ctx, body).await;
+    guard.set_ok(response.status().is_success());
+    response
+}
+
+async fn count_inner(state: AppState, ctx: ReqCtx, body: Value) -> Response {
     let state = state.for_request(&ctx);
     let model = body["model"]
         .as_str()
         .expect("path model inserted")
         .to_owned();
+    let log_error = |status: StatusCode, message: &str, candidate: Option<&Candidate>| {
+        emit_request_log_ctx(
+            state.host.as_ref(),
+            &ctx,
+            Some(&model),
+            candidate.map(|c| c.provider.id.as_str()),
+            status.as_u16(),
+            ctx.started_at.elapsed().as_millis() as u64,
+            None,
+            None,
+            Some(message),
+            false,
+            candidate,
+        );
+        error(status, message)
+    };
     let payload = body
         .get("generateContentRequest")
         .or_else(|| body.get("generate_content_request"))
         .unwrap_or(&body);
     if ctx.ticket.is_some() && !body_has_no_leaking_pii(payload) {
-        return error(
+        return log_error(
             StatusCode::BAD_REQUEST,
             "recognized sensitive data must be redacted before sending this task to the model",
+            None,
         );
     }
     let cfg = state.config.read().clone();
     let Some(snapshot) = state.snapshot.read().clone() else {
-        return error(
+        return log_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "no routing snapshot is available",
+            None,
         );
     };
     if ctx.ticket.is_none() {
@@ -223,9 +266,10 @@ async fn count(state: AppState, ctx: ReqCtx, body: Value) -> Response {
     }
     let mut candidates = if let Some(ticket) = &ctx.ticket {
         let Some(resolved) = ticket.resolve_model(&model) else {
-            return error(
+            return log_error(
                 StatusCode::BAD_REQUEST,
                 "model is not bound by this route ticket",
+                None,
             );
         };
         ticket_base_candidates(&snapshot, ticket, Some(&resolved), Some(&model))
@@ -242,14 +286,21 @@ async fn count(state: AppState, ctx: ReqCtx, body: Value) -> Response {
         candidates=expand_gateway_pools(&state,&cfg,candidates,chrono::Utc::now().timestamp_millis(),None);
     }
     if candidates.is_empty() {
-        return error(
+        return log_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "no model candidate is available",
+            None,
         );
     }
     let synthesized = || {
-        let mut response =
-            Json(json!({"totalTokens":estimate_input_tokens(payload)})).into_response();
+        let estimated = estimate_input_tokens(payload);
+        emit_request_log_synthesized_ctx(
+            state.host.as_ref(),
+            &ctx,
+            Some(&model),
+            Some(estimated),
+        );
+        let mut response = Json(json!({"totalTokens": estimated})).into_response();
         response.headers_mut().insert(
             "x-cognia-token-count",
             HeaderValue::from_static("estimated"),
@@ -272,7 +323,22 @@ async fn count(state: AppState, ctx: ReqCtx, body: Value) -> Response {
     upstream_body =
         match privacy::prepare_provider_body(&state, &ctx, candidate, upstream_body).await {
             Ok(body) => body,
-            Err(response) => return *response,
+            Err(response) => {
+                emit_request_log_ctx(
+                    state.host.as_ref(),
+                    &ctx,
+                    Some(&model),
+                    Some(&candidate.provider.id),
+                    response.status().as_u16(),
+                    ctx.started_at.elapsed().as_millis() as u64,
+                    None,
+                    None,
+                    Some("countTokens request preparation failed"),
+                    false,
+                    Some(candidate),
+                );
+                return *response;
+            }
         };
     let raw = super::super::execute::upstream_url_for(
         &candidate.provider.protocol,
@@ -281,7 +347,11 @@ async fn count(state: AppState, ctx: ReqCtx, body: Value) -> Response {
         false,
     );
     let Ok(mut url) = reqwest::Url::parse(&raw) else {
-        return error(StatusCode::BAD_GATEWAY, "invalid countTokens upstream");
+        return log_error(
+            StatusCode::BAD_GATEWAY,
+            "invalid countTokens upstream",
+            Some(candidate),
+        );
     };
     let path = format!(
         "{}:countTokens",
@@ -299,13 +369,13 @@ async fn count(state: AppState, ctx: ReqCtx, body: Value) -> Response {
     ) {
         request = request.header(name, value);
     }
-    let started = Instant::now();
     let response = match request.send().await {
         Ok(response) => response,
         Err(_) => {
-            return error(
+            return log_error(
                 StatusCode::BAD_GATEWAY,
                 "countTokens upstream request failed",
+                Some(candidate),
             )
         }
     };
@@ -316,21 +386,28 @@ async fn count(state: AppState, ctx: ReqCtx, body: Value) -> Response {
     let headers = response.headers().clone();
     let text = match response.text().await {
         Ok(text) => text,
-        Err(_) => return error(StatusCode::BAD_GATEWAY, "countTokens upstream body failed"),
+        Err(_) => {
+            return log_error(
+                StatusCode::BAD_GATEWAY,
+                "countTokens upstream body failed",
+                Some(candidate),
+            )
+        }
     };
     let tokens = serde_json::from_str::<Value>(&text)
         .ok()
         .and_then(|body| body["totalTokens"].as_u64());
+    let err_msg = (!status.is_success()).then(|| format!("HTTP {}", status.as_u16()));
     emit_request_log_ctx(
         state.host.as_ref(),
         &ctx,
         Some(&model),
         Some(&candidate.provider.id),
         status.as_u16(),
-        started.elapsed().as_millis() as u64,
+        ctx.started_at.elapsed().as_millis() as u64,
         tokens,
         None,
-        None,
+        err_msg.as_deref(),
         false,
         Some(candidate),
     );
@@ -623,5 +700,96 @@ mod tests {
                 .unwrap()
                 > 0
         );
+    }
+
+    #[tokio::test]
+    async fn f17_gemini_count_tokens_logs_on_404_fallback_and_send_error() {
+        let app_404 = Router::new().route("/{*path}", post(|| async { StatusCode::NOT_FOUND }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_404).await;
+        });
+
+        let snapshot = serde_json::from_value::<crate::snapshot::RoutingSnapshot>(json!({
+            "providers": [{ "id": "g", "protocol": "google", "baseUrl": format!("http://{addr}/v1beta"), "apiKey": "k", "enabled": true, "models": ["gemini-2.5-pro"] }],
+            "generatedAtMs": 1
+        })).unwrap();
+        let gw = fixture::gateway_with(
+            Arc::new(crate::brain_bridge::RecordingBrainBridge::new()),
+            false,
+            false,
+            Some(snapshot),
+        );
+        let host = Arc::new(crate::host::RecordingGatewayHost::new(false));
+        let mut state = gw.state.clone();
+        state.host = host.clone();
+        let app = app_router(state);
+
+        // 404 fallback to local estimate must emit 1 synthesized log.
+        let res = fixture::send(
+            &app,
+            fixture::request(
+                "POST",
+                "/v1beta/models/gemini-2.5-pro:countTokens",
+                Some(fixture::SECRET),
+                Some(json!({"contents":[{"role":"user","parts":[{"text":"hello world"}]}]})),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers().get("x-cognia-token-count").unwrap(), "estimated");
+        task.abort();
+
+        let logs: Vec<Value> = host
+            .events
+            .lock()
+            .iter()
+            .filter(|(e, _)| e == REQUEST_LOG_EVENT)
+            .map(|(_, p)| p.clone())
+            .collect();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0]["status"], 200);
+        assert_eq!(logs[0]["synthesized"], true);
+
+        // Closed upstream port -> send error must also emit a 502 request log.
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+        let snapshot2 = serde_json::from_value::<crate::snapshot::RoutingSnapshot>(json!({
+            "providers": [{ "id": "g2", "protocol": "google", "baseUrl": format!("http://{dead_addr}/v1beta"), "apiKey": "k", "enabled": true, "models": ["gemini-2.5-pro"] }],
+            "generatedAtMs": 2
+        })).unwrap();
+        let gw2 = fixture::gateway_with(
+            Arc::new(crate::brain_bridge::RecordingBrainBridge::new()),
+            false,
+            false,
+            Some(snapshot2),
+        );
+        let host2 = Arc::new(crate::host::RecordingGatewayHost::new(false));
+        let mut state2 = gw2.state.clone();
+        state2.host = host2.clone();
+        let app2 = app_router(state2);
+
+        let res2 = fixture::send(
+            &app2,
+            fixture::request(
+                "POST",
+                "/v1beta/models/gemini-2.5-pro:countTokens",
+                Some(fixture::SECRET),
+                Some(json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}]})),
+            ),
+        )
+        .await;
+        assert_eq!(res2.status(), StatusCode::BAD_GATEWAY);
+        let logs2: Vec<Value> = host2
+            .events
+            .lock()
+            .iter()
+            .filter(|(e, _)| e == REQUEST_LOG_EVENT)
+            .map(|(_, p)| p.clone())
+            .collect();
+        assert_eq!(logs2.len(), 1);
+        assert_eq!(logs2[0]["status"], 502);
     }
 }

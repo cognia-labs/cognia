@@ -24,6 +24,7 @@ export function gatewayOutcomeToProviderOutcome(o: GatewayRequestOutcome): Provi
     providerId: o.providerId,
     modelId: o.modelId,
     ok: o.ok,
+    ...(o.cancelled ? { cancelled: true } : {}),
     latencyMs: o.latencyMs,
     ...(o.errorMessage ? { errorMessage: o.errorMessage } : {}),
     ...(tokensUsed !== undefined ? { tokensUsed } : {}),
@@ -73,6 +74,8 @@ export function gatewayUsageOperationId(o: GatewayRequestOutcome, at: number): s
  * per-workspace limits (F02).
  */
 export function forwardGatewayOutcome(o: GatewayRequestOutcome, now: number = Date.now()): void {
+  // Client-initiated cancellations still record RPM/TPM usage inside
+  // `recordProviderOutcome` while skipping health metrics and circuit breakers (F10, F12).
   recordProviderOutcome(gatewayOutcomeToProviderOutcome(o))
   if (o.ledgered) return
   const inputTokens = o.inputTokens ?? 0

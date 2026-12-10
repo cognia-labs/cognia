@@ -29,14 +29,18 @@ jest.mock("dexie-react-hooks", () => ({
 
 const mockClear = jest.fn()
 const mockSummary = jest.fn()
-jest.mock("@/lib/db/gateway-request-log", () => ({
-  GATEWAY_REQUEST_LOG_CAP: 250,
-  listGatewayRequestLog: (filter: unknown) => filter,
-  clearGatewayRequestLog: () => mockClear(),
-  summarizeGatewayUsage: (...a: unknown[]) => mockSummary(...a),
-  groupGatewayRequestsBySession: jest.requireActual("@/lib/db/gateway-request-log")
-    .groupGatewayRequestsBySession,
-}))
+jest.mock("@/lib/db/gateway-request-log", () => {
+  const actual = jest.requireActual("@/lib/db/gateway-request-log")
+  return {
+    GATEWAY_REQUEST_LOG_CAP: 250,
+    listGatewayRequestLog: (filter: unknown) => filter,
+    clearGatewayRequestLog: () => mockClear(),
+    summarizeGatewayUsage: (...a: unknown[]) => mockSummary(...a),
+    groupGatewayRequestsBySession: actual.groupGatewayRequestsBySession,
+    isGatewayLogRowError: actual.isGatewayLogRowError,
+    isGatewayLogRowLatencyUnknown: actual.isGatewayLogRowLatencyUnknown,
+  }
+})
 
 jest.mock("@/lib/db/session-usage", () => ({ totalsBySession: jest.fn() }))
 
@@ -85,9 +89,15 @@ beforeEach(() => {
     { id: "k1", name: "Laptop CLI" },
     { id: "k2", name: "Server" },
   ])
-  mockSummary
-    .mockReset()
-    .mockReturnValue({ requests: 0, errors: 0, inputTokens: 0, outputTokens: 0, avgLatencyMs: 0 })
+  mockSummary.mockReset().mockReturnValue({
+    requests: 0,
+    errors: 0,
+    cancelled: 0,
+    unknownLatencyCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    avgLatencyMs: 0,
+  })
 })
 
 describe("GatewayLogViewer", () => {
@@ -612,5 +622,46 @@ describe("GatewayLogViewer", () => {
   it("drops the scope line when there is nothing to total", () => {
     render(<GatewayLogViewer />)
     expect(screen.queryByTestId("gateway-usage-scope")).not.toBeInTheDocument()
+  })
+
+  it("flags mid-stream HTTP 200 errors, cancelled streams, and unknown-latency placeholders (F02, F10)", async () => {
+    const user = userEvent.setup()
+    mockSummary.mockReturnValue({
+      requests: 3,
+      errors: 2,
+      cancelled: 1,
+      unknownLatencyCount: 1,
+      inputTokens: 10,
+      outputTokens: 20,
+      avgLatencyMs: 120,
+    })
+    liveRows = [
+      row({ id: "mid-err", status: 200, stream: true, streamOutcome: "error", latencyMs: 140 }),
+      row({
+        id: "mid-cancel",
+        status: 200,
+        stream: true,
+        streamOutcome: "cancelled",
+        latencyMs: 100,
+      }),
+      row({ id: "legacy-zero", status: 502, latencyMs: 0 }),
+    ]
+    render(<GatewayLogViewer />)
+
+    expect(screen.getByTestId("gateway-usage-requests")).toHaveTextContent(
+      "summaryErrorsAndCancelledHint:2,66.7%,1"
+    )
+    expect(screen.getByTestId("gateway-usage-latency")).toHaveTextContent(
+      "summaryUnknownLatencyHint:1"
+    )
+    expect(screen.getByText("200 · streamOutcomeError")).toBeInTheDocument()
+    expect(screen.getByText("200 · streamOutcomeCancelled")).toBeInTheDocument()
+    expect(screen.getByText("latencyUnknown")).toBeInTheDocument()
+
+    const expandButtons = screen.getAllByRole("button", { name: "logRowDetailAria" })
+    await user.click(expandButtons[0])
+    const detail = await screen.findByTestId("gateway-log-detail-mid-err")
+    expect(detail).toHaveTextContent("colStreamOutcome")
+    expect(detail).toHaveTextContent("streamOutcomeError")
   })
 })

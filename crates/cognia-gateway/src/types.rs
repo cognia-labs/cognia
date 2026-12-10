@@ -240,6 +240,10 @@ pub struct GatewayConfig {
     /// park-forever behaviour and is not recommended.
     #[serde(default = "default_stream_idle_timeout_secs")]
     pub stream_idle_timeout_secs: u32,
+    /// Optional explicit upstream response-header timeout (seconds) for streaming
+    /// requests; `None` inherits `stream_idle_timeout_secs`, `Some(0)` disables it (F18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_header_timeout_secs: Option<u32>,
 
     // ---- W3.2 outbound field stripping --------------------------------------
     /// Dotted-path fields stripped from every upstream request body (billing /
@@ -323,6 +327,7 @@ impl Default for GatewayConfig {
             max_concurrent_per_upstream_key: 0,
             concurrency_wait_ms: default_concurrency_wait_ms(),
             stream_idle_timeout_secs: default_stream_idle_timeout_secs(),
+            stream_header_timeout_secs: None,
             stripped_request_fields: default_stripped_request_fields(),
             field_strip_allow: Vec::new(),
         }
@@ -408,6 +413,17 @@ impl GatewayConfig {
             None
         } else {
             Some(Duration::from_secs(self.stream_idle_timeout_secs as u64))
+        }
+    }
+
+    /// Maximum wait for upstream HTTP response headers on a streaming request
+    /// before aborting the attempt and failing over (F18). Inherits
+    /// `stream_idle_timeout()` when not explicitly overridden (`0` = opt out).
+    pub fn stream_header_timeout(&self) -> Option<Duration> {
+        match self.stream_header_timeout_secs {
+            Some(0) => None,
+            Some(secs) => Some(Duration::from_secs(secs as u64)),
+            None => self.stream_idle_timeout(),
         }
     }
 
@@ -751,6 +767,22 @@ mod tests {
         // instant timeout would abort every stream before its first byte.
         cfg.stream_idle_timeout_secs = 0;
         assert_eq!(cfg.stream_idle_timeout(), None);
+    }
+
+    #[test]
+    fn stream_header_timeout_omits_none_in_json_and_resolves_overrides() {
+        let mut cfg = GatewayConfig::default();
+        let default_json = serde_json::to_value(&cfg).unwrap();
+        assert!(default_json.get("streamHeaderTimeoutSecs").is_none());
+        assert_eq!(cfg.stream_header_timeout(), Some(Duration::from_secs(300)));
+
+        cfg.stream_header_timeout_secs = Some(25);
+        let override_json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(override_json["streamHeaderTimeoutSecs"], 25);
+        assert_eq!(cfg.stream_header_timeout(), Some(Duration::from_secs(25)));
+
+        cfg.stream_header_timeout_secs = Some(0);
+        assert_eq!(cfg.stream_header_timeout(), None);
     }
 
     #[test]

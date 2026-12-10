@@ -80,6 +80,8 @@ import {
   clearGatewayRequestLog,
   GATEWAY_REQUEST_LOG_CAP,
   groupGatewayRequestsBySession,
+  isGatewayLogRowError,
+  isGatewayLogRowLatencyUnknown,
   listGatewayRequestLog,
   summarizeGatewayUsage,
   type GatewayRequestLogFilter,
@@ -307,13 +309,30 @@ export function GatewayLogViewer({
         <SummaryTile
           label={t("summaryRequests")}
           value={format.number(summary.requests)}
-          hint={t("summaryErrorsHint", {
-            errors: summary.errors,
-            rate: format.number(summary.requests > 0 ? summary.errors / summary.requests : 0, {
-              style: "percent",
-              maximumFractionDigits: 1,
-            }),
-          })}
+          hint={
+            (summary.cancelled ?? 0) > 0
+              ? t("summaryErrorsAndCancelledHint", {
+                  errors: summary.errors,
+                  rate: format.number(
+                    summary.requests > 0 ? summary.errors / summary.requests : 0,
+                    {
+                      style: "percent",
+                      maximumFractionDigits: 1,
+                    }
+                  ),
+                  cancelled: summary.cancelled,
+                })
+              : t("summaryErrorsHint", {
+                  errors: summary.errors,
+                  rate: format.number(
+                    summary.requests > 0 ? summary.errors / summary.requests : 0,
+                    {
+                      style: "percent",
+                      maximumFractionDigits: 1,
+                    }
+                  ),
+                })
+          }
           tone={summary.errors > 0 ? "warn" : undefined}
           testId="gateway-usage-requests"
         />
@@ -323,7 +342,17 @@ export function GatewayLogViewer({
         />
         <SummaryTile
           label={t("summaryAvgLatency")}
-          value={t("latencyMs", { ms: summary.avgLatencyMs })}
+          value={
+            summary.requests > 0 && (summary.unknownLatencyCount ?? 0) >= summary.requests
+              ? t("latencyUnknown")
+              : t("latencyMs", { ms: summary.avgLatencyMs })
+          }
+          hint={
+            (summary.unknownLatencyCount ?? 0) > 0
+              ? t("summaryUnknownLatencyHint", { count: summary.unknownLatencyCount })
+              : undefined
+          }
+          testId="gateway-usage-latency"
         />
         <SummaryTile
           label={t("summaryCost")}
@@ -618,10 +647,23 @@ function LogRow({
           {keyName}
         </TableCell>
         <TableCell className="py-1 pr-2">
-          <Badge variant={row.status < 400 ? "secondary" : "destructive"}>{row.status}</Badge>
+          {(() => {
+            const isError = isGatewayLogRowError(row)
+            const isCancelled = !isError && row.streamOutcome === "cancelled"
+            const variant = isError ? "destructive" : isCancelled ? "outline" : "secondary"
+            const label =
+              isError && row.status < 400 && row.streamOutcome === "error"
+                ? `${row.status} · ${t("streamOutcomeError")}`
+                : isCancelled
+                  ? `${row.status} · ${t("streamOutcomeCancelled")}`
+                  : row.status
+            return <Badge variant={variant}>{label}</Badge>
+          })()}
         </TableCell>
         <TableCell className="whitespace-nowrap py-1 pr-2 text-muted-foreground">
-          {t("latencyMs", { ms: row.latencyMs })}
+          {isGatewayLogRowLatencyUnknown(row)
+            ? t("latencyUnknown")
+            : t("latencyMs", { ms: row.latencyMs })}
         </TableCell>
         <TableCell
           className={cn("whitespace-nowrap py-1 pr-2 text-muted-foreground", COLUMN_FROM_XL)}
@@ -670,6 +712,15 @@ function LogRow({
                 <Detail label={t("colStream")}>
                   {row.stream ? t("streamYes") : t("streamNo")}
                 </Detail>
+                {row.stream && row.streamOutcome ? (
+                  <Detail label={t("colStreamOutcome")}>
+                    {row.streamOutcome === "error"
+                      ? t("streamOutcomeError")
+                      : row.streamOutcome === "cancelled"
+                        ? t("streamOutcomeCancelled")
+                        : t("streamOutcomeComplete")}
+                  </Detail>
+                ) : null}
                 {row.synthesized ? (
                   <Detail label={t("logSynthesized")}>{t("logSynthesizedValue")}</Detail>
                 ) : null}

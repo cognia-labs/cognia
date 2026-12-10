@@ -109,4 +109,32 @@ describe("sleepUnlessAborted", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" })
     await expect(sleepUnlessAborted(0)).resolves.toBeUndefined()
   })
+
+  it("rejects immediately when given an already-aborted signal", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(sleepUnlessAborted(10_000, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    await expect(sleepUnlessAborted(0, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    })
+  })
+})
+
+describe("withHttpRetry — post-response abort", () => {
+  it("throws AbortError instead of returning a response when signal aborts mid-request", async () => {
+    const controller = new AbortController()
+    let resolveReq!: (response: Response) => void
+    const pending = withHttpRetry(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveReq = resolve
+        }),
+      { signal: controller.signal, maxAttempts: 1, retryDelayMs: 0 }
+    )
+    controller.abort()
+    resolveReq(new Response("stale", { status: 503 }))
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+  })
 })

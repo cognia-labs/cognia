@@ -238,3 +238,31 @@ describe("forwardGatewayOutcome", () => {
     expect(recordSurfaceUsage).not.toHaveBeenCalled()
   })
 })
+
+describe("client cancellation handling (F10, F12)", () => {
+  beforeEach(() => {
+    jest.mocked(recordProviderOutcome).mockClear()
+    jest.mocked(recordSurfaceUsage).mockClear()
+  })
+
+  it("forwards cancelled: true so RPM/TPM are recorded without penalizing health or breaker (F10, F12)", async () => {
+    forwardGatewayOutcome({
+      ...base,
+      ok: true,
+      cancelled: true,
+      errorMessage: "video download cancelled by client",
+      inputTokens: 100,
+      outputTokens: 20,
+    })
+    await settle()
+    expect(recordProviderOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "openai",
+        modelId: "gpt-4o",
+        ok: true,
+        cancelled: true,
+        tokensUsed: 120,
+      })
+    )
+  })
+})

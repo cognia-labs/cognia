@@ -112,7 +112,11 @@ it("masks text with unique canonical placeholders while preserving selectors and
           { type: "text", text: "Then second@example.com" },
           {
             type: "image",
-            source: { type: "base64", media_type: "image/png", data: "first@example.com" },
+            source: {
+              type: "base64",
+              media_type: "image/png",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            },
           },
         ],
       },
@@ -151,7 +155,17 @@ it("masks ordinary tool data fields while leaving encoded media untouched", asyn
     body: {
       input: { data: "first@example.com", url: "https://first:secretvalue@example.test" },
       messages: [
-        { content: [{ type: "image", source: { type: "base64", data: "first@example.com" } }] },
+        {
+          content: [
+            {
+              type: "image",
+              source: {
+                type: "base64",
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              },
+            },
+          ],
+        },
       ],
     },
   })) as {
@@ -162,10 +176,10 @@ it("masks ordinary tool data fields while leaving encoded media untouched", asyn
   expect(result.body.input.url).not.toContain("secretvalue")
 })
 
-it("keeps Gemini file references opaque in both supported wire spellings", async () => {
+it("keeps clean Gemini file references opaque in both supported wire spellings", async () => {
   const reference = {
     mimeType: "image/png",
-    fileUri: "https://user:opaque-token@example.test/image.png",
+    fileUri: "https://generativelanguage.googleapis.com/v1beta/files/abc123def456",
   }
   const body = {
     contents: [
@@ -193,6 +207,482 @@ it("keeps Gemini file references opaque in both supported wire spellings", async
       },
     ],
   })
+})
+
+it("masks smuggled PII/secrets inside Anthropic base64 source.data and Gemini fileUri/file_uri", async () => {
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body: {
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: "image/png",
+                data: "contact alice@example.com with sk-proj-1234567890abcdefghij",
+              },
+            },
+            {
+              type: "document",
+              source: {
+                type: "base64",
+                media_type: "application/pdf",
+                data: "sk-proj-1234567890abcdefghij",
+              },
+            },
+          ],
+        },
+      ],
+      contents: [
+        {
+          parts: [
+            {
+              fileData: {
+                mimeType: "image/png",
+                fileUri: "https://user:opaque-token@example.test/image.png",
+              },
+            },
+            {
+              file_data: {
+                mime_type: "application/pdf",
+                file_uri:
+                  "https://example.test/bob@example.com?api_key=sk-proj-1234567890abcdefghij",
+              },
+            },
+            {
+              fileData: {
+                mimeType: "image/png",
+                fileUri: "https://example.test/clean.png",
+                file_uri: { smuggled: "charlie@example.com" },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  })) as { body: Record<string, unknown>; replacements: GatewayPrivacyReplacement[] }
+
+  const serialized = JSON.stringify(result.body)
+  expect(serialized).not.toContain("alice@example.com")
+  expect(serialized).not.toContain("bob@example.com")
+  expect(serialized).not.toContain("charlie@example.com")
+  expect(serialized).not.toContain("opaque-token@example.test")
+  expect(serialized).not.toContain("sk-proj-1234567890abcdefghij")
+  expect(serialized).toContain("https://example.test/clean.png")
+})
+
+it("masks secrets or PII smuggled inside binary data: URL payloads or MIME types", async () => {
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body: {
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image_url",
+              image_url: { url: "data:image/png;base64,sk-proj-1234567890abcdefghij" },
+            },
+            {
+              type: "image_url",
+              image_url: { url: "data:image/png;base64,123-45-6789" },
+            },
+            {
+              type: "image_url",
+              image_url: { url: "data:image/123-45-6789;base64,AQID" },
+            },
+            {
+              type: "image_url",
+              image_url: {
+                url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              },
+            },
+          ],
+        },
+      ],
+    },
+  })) as { body: Record<string, unknown>; replacements: GatewayPrivacyReplacement[] }
+
+  const serialized = JSON.stringify(result.body)
+  expect(serialized).not.toContain("sk-proj-1234567890abcdefghij")
+  expect(serialized).not.toContain("123-45-6789")
+  expect(serialized).toContain(
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  )
+})
+
+it("avoids single-request placeholder collisions formed after normalization", async () => {
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body: {
+      messages: [
+        { role: "user", content: "Literal <EMAIL_\u001b[0m001> and first@example.com" },
+        { role: "user", content: "Bidi <EMAIL_\u202a002> and second@example.com" },
+      ],
+    },
+  })) as {
+    body: { messages: Array<{ content: string }> }
+    replacements: GatewayPrivacyReplacement[]
+  }
+  expect(result.body.messages[0].content).toContain("<EMAIL_001>")
+  expect(result.body.messages[1].content).toContain("<EMAIL_002>")
+  const allocated = result.replacements.map((entry) => entry.placeholder)
+  expect(allocated).not.toContain("<EMAIL_001>")
+  expect(allocated).not.toContain("<EMAIL_002>")
+  expect(new Set(allocated).size).toBe(2)
+})
+
+it("reuses scoped replacements across continuation turns and reserves prior ids", async () => {
+  const turn1 = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body: { input: "Reach alice@example.com or alice@example.com" },
+  })) as { body: { input: string }; replacements: GatewayPrivacyReplacement[] }
+  expect(turn1.replacements).toEqual([
+    { placeholder: "<EMAIL_001>", original: "alice@example.com" },
+  ])
+  expect(turn1.body.input).toBe("Reach <EMAIL_001> or <EMAIL_001>")
+
+  const turn2 = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    existingReplacements: turn1.replacements,
+    body: { input: "Copy alice@example.com and bob@example.com" },
+  })) as { body: { input: string }; replacements: GatewayPrivacyReplacement[] }
+  expect(turn2.body.input).toBe("Copy <EMAIL_001> and <EMAIL_002>")
+  expect(turn2.replacements).toEqual([
+    { placeholder: "<EMAIL_001>", original: "alice@example.com" },
+    { placeholder: "<EMAIL_002>", original: "bob@example.com" },
+  ])
+
+  const turn3 = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    existingReplacements: turn2.replacements,
+    body: { input: "No new secrets here" },
+  })) as { body: { input: string }; replacements: GatewayPrivacyReplacement[] }
+  expect(turn3.body.input).toBe("No new secrets here")
+  expect(turn3.replacements).toEqual(turn2.replacements)
+})
+
+it("preserves clean signed thinking blocks and drops stale signatures when rewriting thinking PII", async () => {
+  const body = {
+    messages: [
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "Reviewing <EMAIL_001>", signature: "sig-valid-1" },
+          {
+            type: "thinking",
+            thinking: "Raw leak alice@example.com",
+            signature: "sig-stale-2",
+          },
+          { type: "redacted_thinking", data: "Ev0BCgIYAhIMopaqueVendorBlob123456==" },
+        ],
+      },
+    ],
+  }
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body,
+  })) as {
+    body: {
+      messages: Array<{ content: Array<Record<string, unknown>> }>
+    }
+    replacements: GatewayPrivacyReplacement[]
+  }
+  const [cleanBlock, rewrittenBlock, redactedBlock] = result.body.messages[0].content
+  expect(cleanBlock).toEqual({
+    type: "thinking",
+    thinking: "Reviewing <EMAIL_001>",
+    signature: "sig-valid-1",
+  })
+  expect(rewrittenBlock.thinking).not.toContain("alice@example.com")
+  expect(rewrittenBlock.signature).toBeUndefined()
+  expect(redactedBlock).toEqual({
+    type: "redacted_thinking",
+    data: "Ev0BCgIYAhIMopaqueVendorBlob123456==",
+  })
+})
+
+it("masks tool argument fields, dynamic keys, media sibling text, and preserves Ollama images", async () => {
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  const body = {
+    model: "llava",
+    messages: [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_01",
+            name: "create_user",
+            input: {
+              name: "alice@example.com",
+              audio: "sk-proj-1234567890abcdefghij",
+              type: "image",
+              text: "bob@example.com",
+              "charlie@example.com": "admin",
+            },
+          },
+          {
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: png },
+            text: "smuggled@example.com",
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: "Describe for dave@example.com",
+        images: [png],
+      },
+    ],
+  }
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body,
+  })) as {
+    body: {
+      messages: Array<Record<string, unknown>>
+    }
+    replacements: GatewayPrivacyReplacement[]
+  }
+  const assistantContent = result.body.messages[0].content as Array<Record<string, unknown>>
+  const toolUse = assistantContent[0]
+  expect(toolUse.name).toBe("create_user")
+  expect(toolUse.id).toBe("toolu_01")
+  const toolInput = toolUse.input as Record<string, unknown>
+  expect(toolInput.name).not.toContain("alice@example.com")
+  expect(toolInput.audio).not.toContain("sk-proj-")
+  expect(toolInput.text).not.toContain("bob@example.com")
+  expect(Object.keys(toolInput)).not.toContain("charlie@example.com")
+  expect(Object.values(toolInput)).toContain("admin")
+
+  const imageBlock = assistantContent[1]
+  expect((imageBlock.source as Record<string, unknown>).data).toBe(png)
+  expect(imageBlock.text).not.toContain("smuggled@example.com")
+
+  const ollamaUser = result.body.messages[1]
+  expect(ollamaUser.content).not.toContain("dave@example.com")
+  expect(ollamaUser.images).toEqual([png])
+})
+
+it("refuses to exempt PII or API keys smuggled inside protocol ID or signature fields", async () => {
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body: {
+      model: "gpt-5",
+      thoughtSignature: "smuggled-top-level@example.com",
+      messages: [
+        {
+          role: "user",
+          id: "alice@example.com",
+          tool_call_id: "sk-proj-1234567890abcdefghij",
+          signature: "bob@example.com",
+          content: "hello",
+        },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "thinking",
+              thinking: "clean thought",
+              signature: "sk-proj-1234567890abcdefghij",
+            },
+          ],
+        },
+      ],
+    },
+  })) as { body: Record<string, unknown>; replacements: GatewayPrivacyReplacement[] }
+  const serialized = JSON.stringify(result.body)
+  expect(serialized).not.toContain("smuggled-top-level@example.com")
+  expect(serialized).not.toContain("alice@example.com")
+  expect(serialized).not.toContain("bob@example.com")
+  expect(serialized).not.toContain("sk-proj-1234567890abcdefghij")
+  expect(result.body.model).toBe("gpt-5")
+})
+
+it("protects OpenAI string file_data, Anthropic tool names, Gemini parts thoughtSignature, and blocks smuggled media/ID PII", async () => {
+  const pdfDataUrl = "data:application/pdf;base64,JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2c+Pg=="
+  const textDataUrl = `data:text/plain;base64,${Buffer.from("email alice@example.com").toString("base64")}`
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    reservedPlaceholders: ["<EMAIL_001>"],
+    body: {
+      tools: [
+        {
+          name: "AB1234567",
+          description: "Contact bob@example.com",
+          input_schema: { type: "object" },
+        },
+      ],
+      contents: [
+        {
+          parts: [{ thoughtSignature: "EAAB_valid_protobuf_sig_1234567890" }],
+        },
+      ],
+      input: [
+        { type: "input_file", file_data: pdfDataUrl },
+        { type: "input_image", image_url: textDataUrl },
+      ],
+      messages: [
+        {
+          role: "user",
+          id: "123-45-6789",
+          tool_call_id: "call-sk-proj-1234567890abcdefghij",
+          content: [
+            {
+              type: "input_audio",
+              input_audio: {
+                data: "alice@example.com sk-proj-1234567890abcdefghij",
+                format: "bob@example.com",
+              },
+            },
+          ],
+        },
+      ],
+      metadata: { nested: { "carol@example.com": "owner" } },
+    },
+  })) as { body: Record<string, unknown>; replacements: GatewayPrivacyReplacement[] }
+
+  const body = result.body as {
+    tools: Array<{ name: string; description: string }>
+    contents: Array<{ parts: Array<{ thoughtSignature: string }> }>
+    input: Array<{ file_data?: string; image_url?: string }>
+    messages: Array<{
+      id: string
+      tool_call_id: string
+      content: Array<{ input_audio: { data: string; format: string } }>
+    }>
+    metadata: { nested: Record<string, string> }
+  }
+  // OpenAI string file_data PDF is preserved untouched; text/plain base64 is decoded & masked
+  expect(body.input[0].file_data).toBe(pdfDataUrl)
+  const decodedTextUrl = Buffer.from(body.input[1].image_url!.split(",")[1]!, "base64").toString(
+    "utf-8"
+  )
+  expect(decodedTextUrl).not.toContain("alice@example.com")
+  // Anthropic tool name inside tools[] array is preserved; description is masked
+  expect(body.tools[0].name).toBe("AB1234567")
+  expect(body.tools[0].description).not.toContain("bob@example.com")
+  // Gemini parts[] thoughtSignature starting with EAA is preserved
+  expect(body.contents[0].parts[0].thoughtSignature).toBe("EAAB_valid_protobuf_sig_1234567890")
+  // Smuggled SSN / prefixed uppercase API key / plain-text audio payload are masked
+  expect(body.messages[0].id).not.toContain("123-45-6789")
+  expect(body.messages[0].tool_call_id).not.toContain("sk-proj-")
+  expect(body.messages[0].content[0].input_audio.data).not.toContain("alice@example.com")
+  expect(body.messages[0].content[0].input_audio.format).not.toContain("bob@example.com")
+  // Nested metadata keys are masked
+  expect(Object.keys(body.metadata.nested)).not.toContain("carol@example.com")
+  // reservedPlaceholders kept <EMAIL_001> unallocated
+  expect(result.replacements.map((r) => r.placeholder)).not.toContain("<EMAIL_001>")
+})
+
+async function withBufferUndefined<T>(run: () => Promise<T>): Promise<T> {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "Buffer")
+  Object.defineProperty(globalThis, "Buffer", {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  })
+  try {
+    return await run()
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(globalThis, "Buffer", descriptor)
+    }
+  }
+}
+
+it("masks >100 KB text/plain base64 data URLs without stack overflow when Buffer is undefined", async () => {
+  const prefix = "a".repeat(150_000)
+  const rawText = `${prefix} contact alice@example.com`
+  const largeTextDataUrl = `data:text/plain;base64,${Buffer.from(rawText, "utf-8").toString("base64")}`
+
+  const result = await withBufferUndefined(
+    () =>
+      dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+        ...context,
+        body: {
+          input: [{ type: "input_file", file_data: largeTextDataUrl }],
+        },
+      }) as Promise<{
+        body: { input: Array<{ file_data: string }> }
+        replacements: GatewayPrivacyReplacement[]
+      }>
+  )
+
+  const maskedDataUrl = result.body.input[0]!.file_data
+  expect(maskedDataUrl).toMatch(/^data:text\/plain;base64,[A-Za-z0-9+/]+={0,2}$/)
+  expect(maskedDataUrl).not.toBe(largeTextDataUrl)
+  const decoded = Buffer.from(
+    maskedDataUrl.slice(maskedDataUrl.indexOf(",") + 1),
+    "base64"
+  ).toString("utf-8")
+  expect(decoded).not.toContain("alice@example.com")
+  expect(decoded).toBe(`${prefix} contact <EMAIL_001>`)
+  expect(hasNoLeakingPii(decoded)).toBe(true)
+  expect(result.replacements).toEqual([
+    { placeholder: "<EMAIL_001>", original: "alice@example.com" },
+  ])
+})
+
+it("decodes and masks URL-safe base64 (- and _) text/plain data URLs when Buffer is undefined", async () => {
+  const firstRaw = "ab>cd? contact alice@example.com"
+  const secondRaw = "ab>cd? 联系 bob@example.com!!"
+  const firstPayload = Buffer.from(firstRaw, "utf-8").toString("base64url")
+  const secondPayload = Buffer.from(secondRaw, "utf-8").toString("base64url")
+  expect(firstPayload).toContain("-")
+  expect(firstPayload).toContain("_")
+  expect(firstPayload.length % 4).toBe(3)
+  expect(secondPayload).toContain("-")
+  expect(secondPayload).toContain("_")
+  expect(secondPayload.length % 4).toBe(2)
+
+  const firstDataUrl = `data:text/plain;base64,${firstPayload}`
+  const secondDataUrl = `data:text/plain;base64,${secondPayload}`
+
+  const result = await withBufferUndefined(
+    () =>
+      dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+        ...context,
+        body: {
+          input: [
+            { type: "input_file", file_data: firstDataUrl },
+            { type: "input_image", image_url: secondDataUrl },
+          ],
+        },
+      }) as Promise<{
+        body: { input: Array<{ file_data?: string; image_url?: string }> }
+        replacements: GatewayPrivacyReplacement[]
+      }>
+  )
+
+  const maskedFirst = result.body.input[0]!.file_data!
+  const maskedSecond = result.body.input[1]!.image_url!
+  expect(maskedFirst).toMatch(/^data:text\/plain;base64,[A-Za-z0-9+/]+={0,2}$/)
+  expect(maskedSecond).toMatch(/^data:text\/plain;base64,[A-Za-z0-9+/]+={0,2}$/)
+  expect(maskedFirst).not.toBe(firstDataUrl)
+  expect(maskedSecond).not.toBe(secondDataUrl)
+
+  const decodedFirst = Buffer.from(
+    maskedFirst.slice(maskedFirst.indexOf(",") + 1),
+    "base64"
+  ).toString("utf-8")
+  const decodedSecond = Buffer.from(
+    maskedSecond.slice(maskedSecond.indexOf(",") + 1),
+    "base64"
+  ).toString("utf-8")
+  expect(decodedFirst).toBe("ab>cd? contact <EMAIL_001>")
+  expect(decodedSecond).toBe("ab>cd? 联系 <EMAIL_002>!!")
+  expect(hasNoLeakingPii(decodedFirst)).toBe(true)
+  expect(hasNoLeakingPii(decodedSecond)).toBe(true)
+  expect(result.replacements).toEqual([
+    { placeholder: "<EMAIL_001>", original: "alice@example.com" },
+    { placeholder: "<EMAIL_002>", original: "bob@example.com" },
+  ])
 })
 
 it("refuses a stale account generation before exposing request text", async () => {
@@ -503,4 +993,29 @@ it("settles a failed provider call once and discards results after an account ch
       images: ["data:image/png;base64,AQID"],
     })
   ).rejects.toThrow("gateway_account_changed")
+})
+
+it("masks bank cards in protocol IDs and plaintext PII in vendor signatures or untyped media fields", async () => {
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body: {
+      messages: [
+        {
+          role: "user",
+          id: "4111-1111-1111-1111",
+          content: [
+            { type: "text", text: "hi" },
+            { type: "input_audio", input_audio: { data: "4111-1111-1111-1111" } },
+          ],
+        },
+        {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "ok", signature: "123-45-6789" }],
+        },
+      ],
+    },
+  })) as { body: Record<string, unknown> }
+  const wire = JSON.stringify(result.body)
+  expect(wire).not.toContain("4111-1111-1111-1111")
+  expect(wire).not.toContain("123-45-6789")
 })

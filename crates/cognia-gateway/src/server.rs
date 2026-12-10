@@ -223,12 +223,84 @@ pub trait RequestObserver: Send + Sync + 'static {
 /// Per-request context threaded from the auth middleware into the handlers so
 /// they can enforce the matched key's model allowlist and stamp the durable
 /// request log.
+/// Independent business terminal status for streaming responses so mid-stream
+/// errors and client disconnects are never misclassified as HTTP 200 successes (F02, F10).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StreamTerminalOutcome {
+    Complete,
+    Error,
+    Cancelled,
+}
+
+impl StreamTerminalOutcome {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Error => "error",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Parked non-streaming request log held until outer response-extension
+/// middleware validates the body (F11).
+#[derive(Clone, Debug)]
+pub(super) struct SelectedCandidateMeta {
+    pub(super) provider_id: String,
+    pub(super) selected_deployment: Option<String>,
+    pub(super) key_fingerprint: Option<String>,
+}
+
+impl SelectedCandidateMeta {
+    fn from_candidate(candidate: &Candidate) -> Self {
+        Self {
+            provider_id: source_provider_id(candidate).to_string(),
+            selected_deployment: candidate.provider.deployment_id.clone(),
+            key_fingerprint: candidate
+                .provider
+                .api_key
+                .as_deref()
+                .map(cooldown::key_fingerprint),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct DeferredRequestLog {
+    pub(super) request_id: String,
+    pub(super) route: String,
+    pub(super) remote_ip: String,
+    pub(super) key_id: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) provider_id: Option<String>,
+    pub(super) status: u16,
+    pub(super) latency_ms: u64,
+    pub(super) elapsed: Duration,
+    pub(super) input_tokens: Option<u64>,
+    pub(super) output_tokens: Option<u64>,
+    pub(super) error: Option<String>,
+    pub(super) stream: bool,
+    pub(super) stream_outcome: Option<StreamTerminalOutcome>,
+    pub(super) synthesized: bool,
+    pub(super) session_id: Option<String>,
+    pub(super) selected_deployment: Option<String>,
+    pub(super) key_fingerprint: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct DeferredLogSlot {
+    pub(super) entry: Option<DeferredRequestLog>,
+    pub(super) flushed: bool,
+}
+
 #[derive(Clone)]
 struct ReqCtx {
     account_generation: u64,
-    /// Per-request id; the key every ticket reservation is settled or
-    /// released under.
+    /// Per-request id; correlated across request logs and upstream attempts (F14).
     request_id: String,
+    /// Optional separate reservation key (e.g. hosted-search round 2+) so
+    /// ticket reservations stay distinct while `request_id` stays correlated (F14).
+    ticket_reservation_key: Option<String>,
     route: String,
     remote_ip: String,
     key_id: Option<String>,
@@ -238,6 +310,8 @@ struct ReqCtx {
     user_agent: String,
     session_id: Option<String>,
     body_prepared: bool,
+    privacy_restorer: Arc<parking_lot::Mutex<PrivacyRestorer>>,
+    responses_continuation: Option<ResponsesContinuation>,
     gateway_slot: Option<Arc<Slot>>,
     /// Present when the request authenticated with a route-ticket secret
     /// (ADR-0090 Phase 2). Frozen candidates/bindings; never the secret.
@@ -246,6 +320,26 @@ struct ReqCtx {
     /// hop-by-hop, Host, browser and internal headers already stripped).
     /// Same-protocol sends forward the semantic subset of these (R2).
     inbound_headers: Vec<(String, String)>,
+    /// Ingress timestamp captured in middleware so every error and fallback
+    /// logs true end-to-end logical latency instead of `0 ms` or final-attempt only (F02).
+    started_at: Instant,
+    /// True on inner calls invoked by outer wrappers (`/v1/responses`, hosted
+    /// search rounds, Ollama) that own the single logical request log (F11).
+    suppress_request_log: bool,
+    /// Present when outer response-extension / privacy middleware may reject or
+    /// fail a response after inner execution completes (F11).
+    deferred_log: Option<Arc<parking_lot::Mutex<DeferredLogSlot>>>,
+    /// Last selected upstream candidate captured across suppressed inner calls so
+    /// outer wrappers preserve `providerId`, `selectedDeployment`, and `keyFingerprint`.
+    selected_candidate: Arc<parking_lot::Mutex<Option<SelectedCandidateMeta>>>,
+}
+
+impl ReqCtx {
+    fn reservation_key(&self) -> &str {
+        self.ticket_reservation_key
+            .as_deref()
+            .unwrap_or(&self.request_id)
+    }
 }
 
 #[derive(Clone)]
@@ -398,7 +492,7 @@ fn spawn_request_task(
 ) {
     let ticket = ctx.ticket.as_ref().map(|t| t.ticket_id.clone());
     let tickets = state.tickets.clone();
-    let request_id = ctx.request_id.clone();
+    let request_id = ctx.reservation_key().to_string();
     spawn_account_task(
         state.account_changes.subscribe(),
         ctx.account_generation,
@@ -448,7 +542,9 @@ fn value_has_no_leaking_pii(value: &Value) -> bool {
     match value {
         Value::String(text) => cognia_net::outbound_pii::has_no_leaking_pii(text),
         Value::Array(items) => items.iter().all(value_has_no_leaking_pii),
-        Value::Object(fields) => fields.values().all(value_has_no_leaking_pii),
+        Value::Object(fields) => fields.iter().all(|(key, value)| {
+            cognia_net::outbound_pii::has_no_leaking_pii(key) && value_has_no_leaking_pii(value)
+        }),
         _ => true,
     }
 }
@@ -472,9 +568,9 @@ fn body_has_no_leaking_pii(body: &Value) -> bool {
         "generate_content_request",
     ]
     .iter()
-    .all(|field| value_has_no_leaking_pii(&body[*field]))
-        && value_has_no_leaking_pii(&body["text"]["format"])
-        && value_has_no_leaking_pii(&body["output_config"]["format"])
+    .all(|field| privacy::inspectable_text_is_safe_field(&body[*field], field))
+        && privacy::inspectable_text_is_safe(&body["text"]["format"])
+        && privacy::inspectable_text_is_safe(&body["output_config"]["format"])
 }
 
 /// Upstream HTTP clients bound to the live network-proxy policy.
@@ -1185,6 +1281,7 @@ async fn middleware(
     mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
+    let ingress_started = Instant::now();
     let route = request.uri().path().to_string();
     let remote_ip = connect_info.ip();
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -1209,18 +1306,22 @@ async fn middleware(
 
     let reject = |status: StatusCode, message: &str, key_id: Option<String>| -> Response {
         state.on_request.on_call(&route, status, remote_ip);
-        emit_request_log(
+        emit_request_log_full_with_meta(
             &rejection_host,
+            Some(&request_id),
             &route,
             &remote_ip.to_string(),
             key_id.as_deref(),
             None,
             None,
             status.as_u16(),
-            0,
+            ingress_started.elapsed().as_millis() as u64,
             None,
             None,
             Some(message),
+            false,
+            None,
+            None,
             false,
             None,
         );
@@ -1370,6 +1471,7 @@ async fn middleware(
         request.extensions_mut().insert(ReqCtx {
             account_generation: account.generation,
             request_id: request_id.clone(),
+            ticket_reservation_key: None,
             route: route.clone(),
             remote_ip: remote_ip.to_string(),
             key_id: None,
@@ -1377,9 +1479,15 @@ async fn middleware(
             user_agent,
             session_id: Some(ticket.session_id.clone()),
             body_prepared: false,
+            privacy_restorer: Arc::new(parking_lot::Mutex::new(PrivacyRestorer::default())),
+            responses_continuation: None,
             gateway_slot: None,
             ticket: Some(ticket),
             inbound_headers: clean_inbound_headers(&headers),
+            started_at: ingress_started,
+            suppress_request_log: false,
+            deferred_log: None,
+            selected_candidate: Arc::new(parking_lot::Mutex::new(None)),
         });
         let response = run_with_ticket_boundary(
             next,
@@ -1397,6 +1505,7 @@ async fn middleware(
         } else if !op.consumes_tokens() {
             state.tickets.settle_reservation(&request_id, 0);
         }
+        maybe_record_non_log_route_metric(&route, &response, ingress_started.elapsed());
         state
             .on_request
             .on_call(&route, response.status(), remote_ip);
@@ -1475,6 +1584,7 @@ async fn middleware(
     request.extensions_mut().insert(ReqCtx {
         account_generation: account.generation,
         request_id,
+        ticket_reservation_key: None,
         route: route.clone(),
         remote_ip: remote_ip.to_string(),
         key_id: Some(key_id),
@@ -1482,16 +1592,50 @@ async fn middleware(
         user_agent,
         session_id: None,
         body_prepared: false,
+            privacy_restorer: Arc::new(parking_lot::Mutex::new(PrivacyRestorer::default())),
+            responses_continuation: None,
         gateway_slot: None,
         ticket: None,
         inbound_headers: clean_inbound_headers(&headers),
+        started_at: ingress_started,
+        suppress_request_log: false,
+        deferred_log: None,
+        selected_candidate: Arc::new(parking_lot::Mutex::new(None)),
     });
 
     let response = run_with_account_boundary(next, request, account_changes).await;
+    maybe_record_non_log_route_metric(&route, &response, ingress_started.elapsed());
     state
         .on_request
         .on_call(&route, response.status(), remote_ip);
     response
+}
+
+fn maybe_record_non_log_route_metric(route: &str, response: &Response, elapsed: Duration) {
+    let normalized = crate::metrics::normalize_route(route);
+    if matches!(
+        normalized,
+        "/v1/models"
+            | "/v1/models/:model"
+            | "/api/version"
+            | "/api/tags"
+            | "/api/show"
+            | "/v1/runs"
+    ) {
+        let is_sse = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
+        if !is_sse {
+            let outcome = if response.status().is_success() {
+                "complete"
+            } else {
+                "error"
+            };
+            crate::metrics::record_request(route, outcome, elapsed);
+        }
+    }
 }
 
 // ---- /v1/models -------------------------------------------------------------
@@ -2036,9 +2180,6 @@ async fn openai_chat(
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_string);
             let stream = body["stream"].as_bool() == Some(true);
-            let started = Instant::now();
-            // The answer's tokens draw down the key's quota, as a passthrough
-            // request's do.
             let keys = state.keys.clone();
             let key_id = ctx.key_id.clone();
             let on_usage: crate::virtual_models::UsageSink = Box::new(move |tokens| {
@@ -2047,27 +2188,73 @@ async fn openai_chat(
                     let _ = api_keys::add_quota_usage(&mut keys.write(), key_id, consumed);
                 }
             });
-            let response = crate::virtual_models::serve_chat(
+            let stream_terminal = if stream {
+                let log_state = state.clone();
+                let log_ctx = ctx.clone();
+                let log_model = model.clone();
+                Some(Box::new(move |status: u16, outcome_str: &'static str, err: Option<String>| {
+                    let outcome = match outcome_str {
+                        "complete" => StreamTerminalOutcome::Complete,
+                        "cancelled" => StreamTerminalOutcome::Cancelled,
+                        _ => StreamTerminalOutcome::Error,
+                    };
+                    let elapsed = log_ctx.started_at.elapsed();
+                    if log_ctx.deferred_log.is_none() {
+                        cognia_instrument::record(
+                            "gateway.chat.stream",
+                            elapsed,
+                            outcome != StreamTerminalOutcome::Error,
+                        );
+                        crate::metrics::record_stream_duration(
+                            &log_ctx.route,
+                            outcome.as_str(),
+                            elapsed,
+                        );
+                    }
+                    emit_request_log_ctx_with_stream_outcome(
+                        log_state.host.as_ref(),
+                        &log_ctx,
+                        Some(&log_model),
+                        None,
+                        status,
+                        elapsed.as_millis() as u64,
+                        None,
+                        None,
+                        err.as_deref(),
+                        true,
+                        Some(outcome),
+                        None,
+                    );
+                }) as crate::virtual_models::TerminalSink)
+            } else {
+                None
+            };
+            let response = crate::virtual_models::serve_chat_with_terminal(
                 &state.runs,
                 &actor,
                 body,
                 idempotency_key,
                 on_usage,
+                stream_terminal,
             )
             .await;
-            emit_request_log_ctx(
-                state.host.as_ref(),
-                &ctx,
-                Some(&model),
-                None,
-                response.status().as_u16(),
-                started.elapsed().as_millis() as u64,
-                None,
-                None,
-                None,
-                stream,
-                None,
-            );
+            if !stream || !response.status().is_success() {
+                let err_msg = (!response.status().is_success())
+                    .then(|| format!("HTTP {}", response.status().as_u16()));
+                emit_request_log_ctx(
+                    state.host.as_ref(),
+                    &ctx,
+                    Some(&model),
+                    None,
+                    response.status().as_u16(),
+                    ctx.started_at.elapsed().as_millis() as u64,
+                    None,
+                    None,
+                    err_msg.as_deref(),
+                    stream,
+                    None,
+                );
+            }
             return response;
         }
     }
@@ -2156,8 +2343,19 @@ async fn anthropic_count_tokens(
     Extension(ctx): Extension<ReqCtx>,
     Json(body): Json<Value>,
 ) -> Response {
+    let mut perf = cognia_instrument::guard("gateway.count_tokens");
+    perf.fail();
+    let response = anthropic_count_tokens_inner(state, ctx, body).await;
+    perf.set_ok(response.status().is_success());
+    response
+}
+
+async fn anthropic_count_tokens_inner(
+    state: AppState,
+    ctx: ReqCtx,
+    body: Value,
+) -> Response {
     let state = state.for_request(&ctx);
-    let _perf = cognia_instrument::guard("gateway.count_tokens");
     // ADR-0188 D13: `cognia/*` has no tokenizer to count against.
     if let Some(refusal) = virtual_model_refusal(&state, &ctx, &body) {
         return refusal;
@@ -2312,7 +2510,7 @@ async fn anthropic_count_tokens(
         Ok(resp) => resp,
         Err(err) => {
             let message = format!("connect error: {err}");
-            emit_outcome(
+            emit_outcome_with_meta(
                 state.host.as_ref(),
                 &candidate,
                 false,
@@ -2322,6 +2520,8 @@ async fn anthropic_count_tokens(
                 None,
                 None,
                 Some(&ctx.request_id),
+                false,
+                Some(0),
                 false,
             );
             return logged_error(
@@ -2351,19 +2551,15 @@ async fn anthropic_count_tokens(
     } else {
         None
     };
-    let error = (status >= 400).then(|| {
-        format!(
-            "HTTP {status}: {}",
-            text.chars().take(500).collect::<String>()
-        )
-    });
+    let retry_after = headers.get("retry-after").and_then(|v| v.to_str().ok());
+    let error = (status >= 400).then(|| safe_upstream_error_summary(status, retry_after, &text));
     emit_request_log_ctx(
         state.host.as_ref(),
         &ctx,
         Some(&model),
         Some(&candidate.provider.id),
         status,
-        started.elapsed().as_millis() as u64,
+        ctx.started_at.elapsed().as_millis() as u64,
         input_tokens,
         None,
         error.as_deref(),
@@ -2386,25 +2582,7 @@ async fn anthropic_count_tokens(
 /// mistakes it for an upstream answer.
 fn synthesized_count(state: &AppState, ctx: &ReqCtx, model: &str, body: &Value) -> Response {
     let input_tokens = estimate_input_tokens(body);
-    emit_request_log_full(
-        state.host.as_ref(),
-        &ctx.route,
-        &ctx.remote_ip,
-        ctx.key_id.as_deref(),
-        Some(model),
-        None,
-        200,
-        0,
-        Some(input_tokens),
-        None,
-        None,
-        false,
-        None,
-        true,
-        ctx.session_id
-            .as_deref()
-            .or_else(|| ctx.ticket.as_ref().map(|ticket| ticket.session_id.as_str())),
-    );
+    emit_request_log_synthesized_ctx(state.host.as_ref(), ctx, Some(model), Some(input_tokens));
     Json(json!({ "input_tokens": input_tokens })).into_response()
 }
 
@@ -2415,8 +2593,19 @@ async fn openai_embeddings(
     Extension(ctx): Extension<ReqCtx>,
     Json(body): Json<Value>,
 ) -> Response {
+    let mut perf = cognia_instrument::guard("gateway.embeddings");
+    perf.fail();
+    let response = openai_embeddings_inner(state, ctx, body).await;
+    perf.set_ok(response.status().is_success());
+    response
+}
+
+async fn openai_embeddings_inner(
+    state: AppState,
+    ctx: ReqCtx,
+    body: Value,
+) -> Response {
     let state = state.for_request(&ctx);
-    let _perf = cognia_instrument::guard("gateway.embeddings");
     // ADR-0188 D13: `cognia/*` is a routing mode, never an embeddings model.
     if let Some(refusal) = virtual_model_refusal(&state, &ctx, &body) {
         return refusal;
@@ -2644,7 +2833,22 @@ async fn openai_embeddings(
         upstream_body =
             match privacy::prepare_provider_body(&state, &ctx, candidate, upstream_body).await {
                 Ok(body) => body,
-                Err(response) => return *response,
+                Err(response) => {
+                    emit_request_log_ctx(
+                        state.host.as_ref(),
+                        &ctx,
+                        Some(&model),
+                        Some(&candidate.provider.id),
+                        response.status().as_u16(),
+                        ctx.started_at.elapsed().as_millis() as u64,
+                        None,
+                        None,
+                        Some("gateway provider middleware rejected request"),
+                        false,
+                        Some(candidate),
+                    );
+                    return *response;
+                }
             };
         if ctx.ticket.is_some() && !value_has_no_leaking_pii(&upstream_body) {
             return logged_error(
@@ -2763,7 +2967,7 @@ async fn openai_embeddings(
                 // Embeddings traffic trains the same health / breaker / cost
                 // stores as chat. `session_id` is None: embeddings must never
                 // pin a chat session's affinity (same rule as /v1/responses).
-                emit_outcome(
+                emit_outcome_with_meta(
                     state.host.as_ref(),
                     candidate,
                     false,
@@ -2774,6 +2978,8 @@ async fn openai_embeddings(
                     None,
                     Some(&ctx.request_id),
                     ledgered_booked,
+                    Some(attempt_index),
+                    false,
                 );
                 wait_before_retry(
                     &cfg,
@@ -2808,10 +3014,7 @@ async fn openai_embeddings(
                 &text,
                 now_ms,
             );
-            let message = format!(
-                "HTTP {status}: {}",
-                text.chars().take(500).collect::<String>()
-            );
+            let message = safe_upstream_error_summary(status, retry_after, &text);
             // R4: authentication failures never switch credentials/providers
             // unless a verified route ticket explicitly allows auth failover.
             let auth_failure = status == 401 || status == 403;
@@ -2835,7 +3038,7 @@ async fn openai_embeddings(
             );
             // Forward the cooldown window so the renderer breaker gets the same
             // dynamic backoff the chat path already feeds it.
-            emit_outcome(
+            emit_outcome_with_meta(
                 state.host.as_ref(),
                 candidate,
                 false,
@@ -2846,6 +3049,8 @@ async fn openai_embeddings(
                 None,
                 Some(&ctx.request_id),
                 ledgered_booked,
+                Some(attempt_index),
+                false,
             );
             if will_retry {
                 wait_before_retry(
@@ -2894,7 +3099,7 @@ async fn openai_embeddings(
                     Some(message.clone()),
                     true,
                 );
-                emit_outcome(
+                emit_outcome_with_meta(
                     state.host.as_ref(),
                     candidate,
                     false,
@@ -2905,6 +3110,8 @@ async fn openai_embeddings(
                     None,
                     Some(&ctx.request_id),
                     ledgered_booked,
+                    Some(attempt_index),
+                    false,
                 );
                 let response = logged_error(
                     &state,
@@ -2959,7 +3166,7 @@ async fn openai_embeddings(
             None,
             true,
         );
-        emit_outcome(
+        emit_outcome_with_meta(
             state.host.as_ref(),
             candidate,
             true,
@@ -2970,13 +3177,15 @@ async fn openai_embeddings(
             None,
             Some(&ctx.request_id),
             ledgered_booked,
+            Some(attempt_index),
+            false,
         );
         log_success(
             &state,
             &ctx,
             &model,
             candidate,
-            started.elapsed().as_millis() as u64,
+            ctx.started_at.elapsed().as_millis() as u64,
             input_tokens,
             Some(0),
             false,
@@ -3064,24 +3273,129 @@ fn ledger_refusal(
     )
 }
 
+// ---- safe upstream error summary --------------------------------------------
+
+/// Build a log/telemetry-safe upstream failure summary without persisting raw
+/// provider response bodies (which may echo PII, credentials, or private
+/// diagnostics). Preserves HTTP status, safe Retry-After, and short machine
+/// error codes (`error.type` / `error.code` / `error.status`) for classifiers.
+fn safe_upstream_error_summary(status: u16, retry_after: Option<&str>, body: &str) -> String {
+    let mut summary = format!("HTTP {status}");
+    if let Some(ra) = retry_after
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 40
+                && value.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b' ' | b':' | b',' | b'-' | b'+')
+                })
+                && cognia_net::outbound_pii::has_no_leaking_pii(value)
+        })
+    {
+        summary.push_str(&format!(" retry-after: {ra}"));
+    }
+    if let Ok(parsed) = serde_json::from_str::<Value>(body) {
+        let code = ["/error/code", "/error/type", "/error/status"]
+            .into_iter()
+            .find_map(|ptr| {
+                parsed
+                    .pointer(ptr)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| {
+                        !value.is_empty()
+                            && value.len() <= 64
+                            && value.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                            })
+                            && cognia_net::outbound_pii::has_no_leaking_pii(value)
+                    })
+            });
+        if let Some(code) = code {
+            summary.push_str(&format!(": {code}"));
+        }
+    }
+    summary
+}
+
 // ---- responses handler ------------------------------------------------------
+
+#[derive(Clone)]
+struct ResponsesContinuation {
+    previous_response_id: String,
+    native_deployment: Option<String>,
+    incremental_input: Vec<Value>,
+}
+
+fn candidate_response_deployment(candidate: &Candidate) -> String {
+    let base = candidate
+        .provider
+        .deployment_id
+        .clone()
+        .unwrap_or_else(|| format!("{}:{}", candidate.provider.id, candidate.model_id));
+    let account = candidate
+        .provider
+        .selected_subscription_account_id
+        .as_deref()
+        .unwrap_or("");
+    let cred = super::execute::candidate_credential_identity(candidate);
+    format!("{base}|{account}|{cred}")
+}
+
+fn response_history_scope(ctx: &ReqCtx, model: &str) -> String {
+    format!(
+        "{}:{}:{}",
+        ctx.account_generation,
+        ctx.ticket
+            .as_ref()
+            .map(|t| t.ticket_id.as_str())
+            .or(ctx.key_id.as_deref())
+            .unwrap_or(""),
+        model
+    )
+}
+
+#[derive(Clone)]
+struct ResponseHistoryEntry {
+    scope: String,
+    id: String,
+    created_ms: i64,
+    items: Vec<Value>,
+    native_deployment: Option<String>,
+    replacements: Vec<(String, String)>,
+}
 
 /// Bounded, memory-only continuation state. Scope includes account generation,
 /// authentication authority and model; a response id alone never grants access.
 #[derive(Default)]
 struct ResponseHistory {
-    entries: std::collections::VecDeque<(String, String, i64, Vec<Value>)>,
+    entries: std::collections::VecDeque<ResponseHistoryEntry>,
 }
 impl ResponseHistory {
-    fn get(&mut self, scope: &str, id: &str) -> Option<Vec<Value>> {
+    fn prune(&mut self) {
         let now = chrono::Utc::now().timestamp_millis();
-        self.entries.retain(|entry| now - entry.2 < 3_600_000);
+        self.entries.retain(|entry| now - entry.created_ms < 3_600_000);
+    }
+    fn get(&mut self, scope: &str, id: &str) -> Option<ResponseHistoryEntry> {
+        self.prune();
         self.entries
             .iter()
-            .find(|entry| entry.0 == scope && entry.1 == id)
-            .map(|entry| entry.3.clone())
+            .find(|entry| entry.scope == scope && entry.id == id)
+            .cloned()
     }
-    fn put(&mut self, scope: String, response: &Value, input: &[Value]) {
+    pub(super) fn replacements(&mut self, scope: &str, id: &str) -> Vec<(String, String)> {
+        self.get(scope, id)
+            .map(|entry| entry.replacements)
+            .unwrap_or_default()
+    }
+    fn put(
+        &mut self,
+        scope: String,
+        response: &Value,
+        input: &[Value],
+        native_deployment: Option<String>,
+        replacements: Vec<(String, String)>,
+    ) {
         let Some(id) = response["id"].as_str() else {
             return;
         };
@@ -3090,29 +3404,38 @@ impl ResponseHistory {
         }
         let mut items = input.to_vec();
         items.extend(response["output"].as_array().cloned().unwrap_or_default());
-        let bytes = items
+        let item_bytes = items
             .iter()
             .map(|item| item.to_string().len())
             .sum::<usize>();
+        let replacement_bytes = replacements
+            .iter()
+            .map(|(k, v)| k.len() + v.len())
+            .sum::<usize>();
         // Retaining a huge history is optional: clients can resend full input.
-        if bytes > 2 * 1024 * 1024 {
+        if item_bytes.saturating_add(replacement_bytes) > 2 * 1024 * 1024 {
             return;
         }
+        self.prune();
+        self.entries
+            .retain(|entry| !(entry.scope == scope && entry.id == id));
         while self.entries.len() >= 32 {
             self.entries.pop_front();
         }
-        self.entries.push_back((
+        self.entries.push_back(ResponseHistoryEntry {
             scope,
-            id.into(),
-            chrono::Utc::now().timestamp_millis(),
+            id: id.into(),
+            created_ms: chrono::Utc::now().timestamp_millis(),
             items,
-        ));
+            native_deployment,
+            replacements,
+        });
     }
 }
 
 async fn openai_responses(
     State(state): State<AppState>,
-    Extension(ctx): Extension<ReqCtx>,
+    Extension(mut ctx): Extension<ReqCtx>,
     Json(mut body): Json<Value>,
 ) -> Response {
     let state = state.for_request(&ctx);
@@ -3121,6 +3444,37 @@ async fn openai_responses(
         return refusal;
     }
     let format = InboundFormat::OpenAiChat;
+    let model = body["model"].as_str().unwrap_or("").to_string();
+    // Enforce the same caller-ownership guarantee across all Responses server
+    // state references: `previous_response_id` is verified against the scoped
+    // local store; unowned upstream `conversation` and `item_reference` handles
+    // cannot be verified across gateway callers and are rejected.
+    if body.get("conversation").is_some_and(|v| !v.is_null()) {
+        return logged_error(
+            &state,
+            &ctx,
+            format,
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "upstream conversation references cannot be verified across gateway callers; use previous_response_id or resend full input",
+            Some(&model),
+        );
+    }
+    if body["input"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item.get("type").and_then(Value::as_str) == Some("item_reference"))
+    }) {
+        return logged_error(
+            &state,
+            &ctx,
+            format,
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "upstream item_reference inputs cannot be verified across gateway callers; resend full input items instead",
+            Some(&model),
+        );
+    }
     // Whether every candidate, or at least one, is a native Responses
     // upstream.
     let (native, any_native) = state
@@ -3164,34 +3518,36 @@ async fn openai_responses(
             None,
         );
     }
-    let model = body["model"].as_str().unwrap_or("").to_string();
-    let scope = format!(
-        "{}:{}:{}",
-        ctx.account_generation,
-        ctx.ticket
-            .as_ref()
-            .map(|t| t.ticket_id.as_str())
-            .or(ctx.key_id.as_deref())
-            .unwrap_or(""),
-        model
-    );
-    let mut input = match &body["input"] {
+    let scope = response_history_scope(&ctx, &model);
+    let incremental_input = match &body["input"] {
         Value::String(text) => vec![json!({"role":"user","content":text})],
         Value::Array(items) => items.clone(),
         _ => Vec::new(),
     };
-    if let Some(previous) = body["previous_response_id"].as_str() {
-        let history = state.response_history.lock().get(&scope, previous);
-        let Some(mut history) = history else {
+    let mut expanded_input = incremental_input.clone();
+    if let Some(previous) = body["previous_response_id"].as_str().map(str::to_string) {
+        let entry = state.response_history.lock().get(&scope, &previous);
+        let Some(entry) = entry else {
             return logged_error(&state,&ctx,format,StatusCode::BAD_REQUEST,"invalid_request_error",
                 "previous_response_id is unknown, expired, or belongs to another task/model; resend full input",Some(&model));
         };
-        if !native {
-            history.append(&mut input);
-            input = history;
+        let mut combined = entry.items;
+        combined.extend(incremental_input.iter().cloned());
+        expanded_input = combined;
+        ctx.responses_continuation = Some(ResponsesContinuation {
+            previous_response_id: previous,
+            native_deployment: entry.native_deployment,
+            incremental_input,
+        });
+        // Keep `body` in expanded stateless form for IR translation and
+        // non-matching upstreams; `handle_chat` switches back to the lean
+        // `previous_response_id` + `incremental_input` form ONLY when the
+        // chosen candidate is the same native Responses deployment.
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("previous_response_id");
         }
     }
-    body["input"] = json!(input);
+    body["input"] = json!(expanded_input);
     let stream = body["stream"].as_bool().unwrap_or(false);
     if !any_native && !compensated_search {
         if let Err(error) = responses_translate::request_to_ir(&body) {
@@ -3208,16 +3564,39 @@ async fn openai_responses(
     }
     let custom_tools = responses_translate::custom_tool_names(&body);
     let namespaces = responses_translate::tool_namespaces(&body);
+    let mut inner_ctx = ctx.clone();
+    inner_ctx.suppress_request_log = true;
     let response = handle_chat(
         state.clone(),
-        ctx.clone(),
+        inner_ctx,
         InboundFormat::OpenAiResponses,
         body,
     )
     .await;
     if !response.status().is_success() {
+        let status = response.status();
+        emit_request_log_ctx(
+            state.host.as_ref(),
+            &ctx,
+            Some(&model),
+            None,
+            status.as_u16(),
+            ctx.started_at.elapsed().as_millis() as u64,
+            None,
+            None,
+            Some(&format!("HTTP {}", status.as_u16())),
+            stream,
+            None,
+        );
         return response;
     }
+    let privacy_replacements = ctx.privacy_restorer.lock().replacements.clone();
+    let upstream_deployment = response
+        .headers()
+        .get("x-cognia-upstream-responses")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && *value != "1")
+        .map(str::to_string);
     let native = response
         .headers()
         .get("x-cognia-upstream-responses")
@@ -3253,7 +3632,26 @@ async fn openai_responses(
                     )
                 }
             };
-            state.response_history.lock().put(scope, &value, &input);
+            state.response_history.lock().put(
+                scope,
+                &value,
+                &expanded_input,
+                upstream_deployment,
+                privacy_replacements,
+            );
+            emit_request_log_ctx(
+                state.host.as_ref(),
+                &ctx,
+                Some(&model),
+                None,
+                StatusCode::OK.as_u16(),
+                ctx.started_at.elapsed().as_millis() as u64,
+                value["usage"]["input_tokens"].as_u64(),
+                value["usage"]["output_tokens"].as_u64(),
+                None,
+                false,
+                None,
+            );
             return Json(value).into_response();
         }
         let converted = serde_json::from_slice::<Value>(&bytes).ok();
@@ -3282,14 +3680,39 @@ async fn openai_responses(
             );
         }
         responses_translate::restore_namespaces(&mut converted, &namespaces);
-        state.response_history.lock().put(scope, &converted, &input);
+        state.response_history.lock().put(
+            scope,
+            &converted,
+            &expanded_input,
+            None,
+            privacy_replacements,
+        );
+        emit_request_log_ctx(
+            state.host.as_ref(),
+            &ctx,
+            Some(&model),
+            None,
+            StatusCode::OK.as_u16(),
+            ctx.started_at.elapsed().as_millis() as u64,
+            converted["usage"]["input_tokens"].as_u64(),
+            converted["usage"]["output_tokens"].as_u64(),
+            None,
+            false,
+            None,
+        );
         return Json(converted).into_response();
     }
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(16);
+    let task_state = state.clone();
+    let task_ctx = ctx.clone();
     spawn_request_task(&state.clone(), &ctx.clone(), async move {
-        // Why the Chat stream broke, when its body failed; a clean close is
-        // left to `end`, which completes only after a finish reason.
         let mut cut = false;
+        let mut client_gone = false;
+        let mut native_failed: Option<String> = None;
+        let mut native_completed = false;
+        let mut native_delivered_end = false;
+        let mut translated_delivered_end = false;
+        let mut native_usage: (Option<u64>, Option<u64>) = (None, None);
         let mut upstream = response.into_body().into_data_stream();
         let mut deframer = SseDeframer::default();
         let mut encoder = responses_translate::ResponsesStream::new(&model, custom_tools)
@@ -3297,81 +3720,234 @@ async fn openai_responses(
         if !native {
             for frame in encoder.start() {
                 if tx.send(Bytes::from(frame)).await.is_err() {
-                    return;
+                    client_gone = true;
+                    break;
                 }
             }
         }
-        loop {
-            let next = tokio::select! { biased; _ = tx.closed() => return, next = upstream.next() => next };
-            match next {
-                Some(Ok(bytes)) => {
-                    if native {
+        if !client_gone {
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    _ = tx.closed() => {
+                        client_gone = true;
+                        break;
+                    }
+                    next = upstream.next() => next,
+                };
+                match next {
+                    Some(Ok(bytes)) => {
+                        if native {
+                            for payload in deframer.push(&bytes) {
+                                if let Ok(value) = serde_json::from_str::<Value>(&payload) {
+                                    match value["type"].as_str() {
+                                        Some("response.completed" | "response.incomplete") => {
+                                            native_completed = true;
+                                            native_usage = (
+                                                value["response"]["usage"]["input_tokens"].as_u64(),
+                                                value["response"]["usage"]["output_tokens"].as_u64(),
+                                            );
+                                            task_state.response_history.lock().put(
+                                                scope.clone(),
+                                                &value["response"],
+                                                &expanded_input,
+                                                upstream_deployment.clone(),
+                                                privacy_replacements.clone(),
+                                            );
+                                        }
+                                        Some("response.failed" | "error") => {
+                                            native_failed = value["response"]["error"]["message"]
+                                                .as_str()
+                                                .or_else(|| value["error"]["message"].as_str())
+                                                .map(str::to_string)
+                                                .or_else(|| Some("response stream failed".into()));
+                                        }
+                                        _ if value.get("error").is_some_and(|e| !e.is_null()) => {
+                                            native_failed = value["error"]["message"]
+                                                .as_str()
+                                                .or_else(|| value["error"].as_str())
+                                                .map(str::to_string)
+                                                .or_else(|| Some("response stream failed".into()));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            if tx.send(bytes).await.is_err() {
+                                client_gone = true;
+                                break;
+                            }
+                            if native_completed {
+                                native_delivered_end = true;
+                            }
+                            continue;
+                        }
                         for payload in deframer.push(&bytes) {
-                            if let Ok(value) = serde_json::from_str::<Value>(&payload) {
-                                if matches!(
-                                    value["type"].as_str(),
-                                    Some("response.completed" | "response.incomplete")
-                                ) {
-                                    state.response_history.lock().put(
-                                        scope.clone(),
-                                        &value["response"],
-                                        &input,
-                                    );
+                            for frame in encoder.push(&payload) {
+                                if tx.send(Bytes::from(frame)).await.is_err() {
+                                    client_gone = true;
+                                    break;
+                                }
+                            }
+                            if client_gone {
+                                break;
+                            }
+                        }
+                        if client_gone {
+                            break;
+                        }
+                    }
+                    Some(Err(_)) => {
+                        cut = true;
+                        break;
+                    }
+                    None => {
+                        if native {
+                            if let Some(payload) = deframer.finish() {
+                                if let Ok(value) = serde_json::from_str::<Value>(&payload) {
+                                    match value["type"].as_str() {
+                                        Some("response.completed" | "response.incomplete") => {
+                                            native_completed = true;
+                                            native_delivered_end = true;
+                                            native_usage = (
+                                                value["response"]["usage"]["input_tokens"].as_u64(),
+                                                value["response"]["usage"]["output_tokens"].as_u64(),
+                                            );
+                                            task_state.response_history.lock().put(
+                                                scope.clone(),
+                                                &value["response"],
+                                                &expanded_input,
+                                                upstream_deployment.clone(),
+                                                privacy_replacements.clone(),
+                                            );
+                                        }
+                                        Some("response.failed" | "error") => {
+                                            native_failed = value["response"]["error"]["message"]
+                                                .as_str()
+                                                .or_else(|| value["error"]["message"].as_str())
+                                                .map(str::to_string)
+                                                .or_else(|| Some("response stream failed".into()));
+                                        }
+                                        _ if value.get("error").is_some_and(|e| !e.is_null()) => {
+                                            native_failed = value["error"]["message"]
+                                                .as_str()
+                                                .or_else(|| value["error"].as_str())
+                                                .map(str::to_string)
+                                                .or_else(|| Some("response stream failed".into()));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        } else if let Some(payload) = deframer.finish() {
+                            for frame in encoder.push(&payload) {
+                                if tx.send(Bytes::from(frame)).await.is_err() {
+                                    client_gone = true;
+                                    break;
                                 }
                             }
                         }
-                        if tx.send(bytes).await.is_err() {
-                            return;
-                        }
-                        continue;
+                        break;
                     }
-                    for payload in deframer.push(&bytes) {
-                        for frame in encoder.push(&payload) {
-                            if tx.send(Bytes::from(frame)).await.is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
-                Some(Err(_)) => {
-                    cut = true;
-                    break;
-                }
-                None => {
-                    if native {
-                        return;
-                    }
-                    if let Some(payload) = deframer.finish() {
-                        for frame in encoder.push(&payload) {
-                            if tx.send(Bytes::from(frame)).await.is_err() {
-                                return;
-                            }
-                        }
-                    }
-                    break;
                 }
             }
         }
-        if native {
-            return;
-        }
-        // A Chat stream may give its finish reason and close without `[DONE]`;
-        // the response then completes (`fail` and `end` are no-ops after it
-        // did). It used to fail as "ended before completion".
-        let ending = if cut {
-            encoder.fail(UPSTREAM_CUT_REASON)
+        let (terminal, err_msg, usage_pair) = if native {
+            if let Some(err) = native_failed {
+                (StreamTerminalOutcome::Error, Some(err), native_usage)
+            } else if cut {
+                (
+                    StreamTerminalOutcome::Error,
+                    Some(UPSTREAM_CUT_REASON.to_string()),
+                    native_usage,
+                )
+            } else if client_gone && !native_delivered_end {
+                (
+                    StreamTerminalOutcome::Cancelled,
+                    Some("client disconnected".to_string()),
+                    native_usage,
+                )
+            } else if !native_completed {
+                (
+                    StreamTerminalOutcome::Error,
+                    Some("upstream response ended before completion".to_string()),
+                    native_usage,
+                )
+            } else {
+                (StreamTerminalOutcome::Complete, None, native_usage)
+            }
         } else {
-            encoder.end()
-        };
-        for frame in ending {
-            if tx.send(Bytes::from(frame)).await.is_err() {
-                return;
+            let mut failed_frame = false;
+            if !client_gone {
+                let ending = if cut {
+                    encoder.fail(UPSTREAM_CUT_REASON)
+                } else {
+                    encoder.end()
+                };
+                for frame in ending {
+                    if frame.contains("event: response.failed") {
+                        failed_frame = true;
+                    }
+                    if tx.send(Bytes::from(frame)).await.is_err() {
+                        client_gone = true;
+                        break;
+                    }
+                }
+                if !client_gone && encoder.finished {
+                    translated_delivered_end = true;
+                }
+                task_state.response_history.lock().put(
+                    scope,
+                    &encoder.response,
+                    &expanded_input,
+                    None,
+                    privacy_replacements,
+                );
             }
+            let usage_pair = (
+                encoder.response["usage"]["input_tokens"].as_u64(),
+                encoder.response["usage"]["output_tokens"].as_u64(),
+            );
+            let resp_status = encoder.response["status"].as_str();
+            if cut || failed_frame || resp_status == Some("failed") {
+                let reason = encoder.response["error"]["message"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| Some(UPSTREAM_CUT_REASON.to_string()));
+                (StreamTerminalOutcome::Error, reason, usage_pair)
+            } else if client_gone && !translated_delivered_end {
+                (
+                    StreamTerminalOutcome::Cancelled,
+                    Some("client disconnected".to_string()),
+                    usage_pair,
+                )
+            } else {
+                (StreamTerminalOutcome::Complete, None, usage_pair)
+            }
+        };
+        let elapsed = task_ctx.started_at.elapsed();
+        if task_ctx.deferred_log.is_none() {
+            cognia_instrument::record(
+                "gateway.chat.stream",
+                elapsed,
+                terminal != StreamTerminalOutcome::Error,
+            );
+            crate::metrics::record_stream_duration(&task_ctx.route, terminal.as_str(), elapsed);
         }
-        state
-            .response_history
-            .lock()
-            .put(scope, &encoder.response, &input);
+        emit_request_log_ctx_with_stream_outcome(
+            task_state.host.as_ref(),
+            &task_ctx,
+            Some(&model),
+            None,
+            200,
+            elapsed.as_millis() as u64,
+            usage_pair.0,
+            usage_pair.1,
+            err_msg.as_deref(),
+            true,
+            Some(terminal),
+            None,
+        );
     });
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv()
@@ -3438,7 +4014,7 @@ fn logged_error(
         model,
         None,
         status.as_u16(),
-        0,
+        ctx.started_at.elapsed().as_millis() as u64,
         None,
         None,
         Some(message),
@@ -3463,7 +4039,7 @@ fn all_failed(
         Some(model),
         None,
         StatusCode::BAD_GATEWAY.as_u16(),
-        0,
+        ctx.started_at.elapsed().as_millis() as u64,
         None,
         None,
         Some(&message),
@@ -3833,7 +4409,7 @@ fn virtual_model_refusal(state: &AppState, ctx: &ReqCtx, body: &Value) -> Option
         Some(model),
         None,
         response.status().as_u16(),
-        0,
+        ctx.started_at.elapsed().as_millis() as u64,
         None,
         None,
         Some(&message),
@@ -3855,15 +4431,211 @@ async fn handle_chat(state: AppState, ctx: ReqCtx, format: InboundFormat, body: 
     }
 }
 
+/// Settles a cancelled logical request when the client disconnects before
+/// response headers are produced (e.g. while waiting in queue, backoff, or
+/// upstream `req.send()`, F10).
+struct PreResponseCancelGuard {
+    state: AppState,
+    ctx: ReqCtx,
+    model: Option<String>,
+    stream: bool,
+    settled: Arc<std::sync::atomic::AtomicBool>,
+    armed: bool,
+}
+
+impl PreResponseCancelGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PreResponseCancelGuard {
+    fn drop(&mut self) {
+        if !self.armed || self.ctx.suppress_request_log {
+            return;
+        }
+        if self.settled.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        emit_pre_response_cancelled_log(
+            &self.state,
+            &self.ctx,
+            self.model.as_deref(),
+            None,
+            self.stream,
+            "client disconnected before upstream headers",
+        );
+    }
+}
+
+struct AttemptSendCancelGuard {
+    state: AppState,
+    ctx: ReqCtx,
+    candidate: Candidate,
+    model: String,
+    session_id: String,
+    started: Instant,
+    send_started: Instant,
+    attempt_index: usize,
+    stream: bool,
+    ledger_bridge: std::sync::Arc<dyn crate::brain_bridge::BrainBridge>,
+    ledgered: Option<crate::passthrough_ledger::LedgeredAttempt>,
+    ledgered_booked: bool,
+    request_settled: Arc<std::sync::atomic::AtomicBool>,
+    armed: bool,
+}
+
+impl AttemptSendCancelGuard {
+    fn disarm(mut self) -> Option<crate::passthrough_ledger::LedgeredAttempt> {
+        self.armed = false;
+        self.ledgered.take()
+    }
+}
+
+impl Drop for AttemptSendCancelGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let reason = "client disconnected before upstream headers";
+        crate::metrics::record_upstream_headers(
+            &self.ctx.route,
+            "client_cancelled",
+            self.send_started.elapsed(),
+        );
+        settle_attempt(
+            &self.ledger_bridge,
+            self.ledgered.take(),
+            crate::passthrough_ledger::AttemptOutcome::Unknown,
+            Default::default(),
+            Some(reason.to_string()),
+            true,
+        );
+        emit_outcome_with_meta(
+            self.state.host.as_ref(),
+            &self.candidate,
+            true,
+            self.started,
+            None,
+            Some(reason),
+            None,
+            Some(&self.session_id),
+            Some(&self.ctx.request_id),
+            self.ledgered_booked,
+            Some(self.attempt_index),
+            true,
+        );
+        if !self.ctx.suppress_request_log
+            && !self
+                .request_settled
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            emit_pre_response_cancelled_log(
+                &self.state,
+                &self.ctx,
+                Some(&self.model),
+                Some(&self.candidate),
+                self.stream,
+                reason,
+            );
+        }
+    }
+}
+
+fn emit_pre_response_cancelled_log(
+    state: &AppState,
+    ctx: &ReqCtx,
+    model: Option<&str>,
+    candidate: Option<&Candidate>,
+    stream: bool,
+    reason: &str,
+) {
+    let elapsed = ctx.started_at.elapsed();
+    if let Some(slot) = &ctx.deferred_log {
+        let mut guard = slot.lock();
+        if guard.flushed {
+            return;
+        }
+        guard.flushed = true;
+    }
+    if stream {
+        cognia_instrument::record("gateway.chat.stream", elapsed, true);
+        crate::metrics::record_stream_duration(&ctx.route, "cancelled", elapsed);
+    }
+    let fallback_meta = if candidate.is_none() {
+        ctx.selected_candidate.lock().clone()
+    } else {
+        None
+    };
+    let provider_id = candidate
+        .map(|c| source_provider_id(c).to_string())
+        .or_else(|| fallback_meta.as_ref().map(|m| m.provider_id.clone()));
+    let selected_deployment = candidate
+        .and_then(|c| c.provider.deployment_id.clone())
+        .or_else(|| fallback_meta.as_ref().and_then(|m| m.selected_deployment.clone()));
+    let key_fingerprint = candidate
+        .and_then(|c| c.provider.api_key.as_deref())
+        .map(cooldown::key_fingerprint)
+        .or_else(|| fallback_meta.as_ref().and_then(|m| m.key_fingerprint.clone()));
+    let session_id = ctx
+        .session_id
+        .as_deref()
+        .or_else(|| ctx.ticket.as_ref().map(|ticket| ticket.session_id.as_str()));
+    emit_request_log_raw(
+        state.host.as_ref(),
+        Some(&ctx.request_id),
+        &ctx.route,
+        &ctx.remote_ip,
+        ctx.key_id.as_deref(),
+        model,
+        provider_id.as_deref(),
+        499,
+        elapsed.as_millis() as u64,
+        elapsed,
+        None,
+        None,
+        Some(reason),
+        stream,
+        Some(StreamTerminalOutcome::Cancelled),
+        selected_deployment.as_deref(),
+        key_fingerprint.as_deref(),
+        false,
+        session_id,
+    );
+}
+
 async fn handle_chat_once(
     state: AppState,
     ctx: ReqCtx,
     format: InboundFormat,
     body: Value,
 ) -> Response {
+    let mut perf = cognia_instrument::guard("gateway.chat.dispatch");
+    perf.fail();
+    let request_settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut cancel_guard = PreResponseCancelGuard {
+        state: state.clone(),
+        ctx: ctx.clone(),
+        model: body["model"].as_str().map(str::to_string),
+        stream: body["stream"].as_bool() == Some(true),
+        settled: request_settled.clone(),
+        armed: true,
+    };
+    let response = handle_chat_once_inner(state, ctx, format, body, request_settled).await;
+    cancel_guard.disarm();
+    perf.set_ok(response.status().is_success());
+    response
+}
+
+async fn handle_chat_once_inner(
+    state: AppState,
+    ctx: ReqCtx,
+    format: InboundFormat,
+    body: Value,
+    request_settled: Arc<std::sync::atomic::AtomicBool>,
+) -> Response {
     let mut ctx = ctx;
     let state = state.for_request(&ctx);
-    let _perf = cognia_instrument::guard("gateway.chat");
     // `cognia/*` names a routing MODE, not a model (ADR-0188 D13), and is
     // answered before anything else reads the request. `/v1/chat/completions`
     // serves the four modes before it gets here, so what reaches this point is
@@ -3961,13 +4733,20 @@ async fn handle_chat_once(
     let gw_slot = if ctx.gateway_slot.is_some() {
         Slot::Unlimited
     } else {
+        let gw_queue_started = Instant::now();
         match state
             .concurrency
             .acquire(&gw_gate_key(&ctx), cfg.max_concurrent_per_key, wait)
             .await
         {
-            Ok(slot) => slot,
-            Err(()) => return concurrency_rejected(&state, &ctx, format, Some(&model)),
+            Ok(slot) => {
+                crate::metrics::record_queue_wait(&ctx.route, gw_queue_started.elapsed());
+                slot
+            }
+            Err(()) => {
+                crate::metrics::record_queue_wait(&ctx.route, gw_queue_started.elapsed());
+                return concurrency_rejected(&state, &ctx, format, Some(&model));
+            }
         }
     };
 
@@ -4116,6 +4895,7 @@ async fn handle_chat_once(
         // W1.2: per-upstream-key in-flight cap for THIS attempt. On failover the
         // slot drops here (released); on success it is kept alive (buffered) or
         // moved into the streaming task.
+        let queue_started = Instant::now();
         let up_slot = match state
             .concurrency
             .acquire(
@@ -4125,8 +4905,12 @@ async fn handle_chat_once(
             )
             .await
         {
-            Ok(slot) => slot,
+            Ok(slot) => {
+                crate::metrics::record_queue_wait(&ctx.route, queue_started.elapsed());
+                slot
+            }
             Err(()) => {
+                crate::metrics::record_queue_wait(&ctx.route, queue_started.elapsed());
                 failures.push(format!(
                     "{}: upstream concurrency limit reached",
                     candidate.provider.id
@@ -4141,7 +4925,17 @@ async fn handle_chat_once(
         let passthrough = candidate.provider.protocol == format.protocol_name()
             || (format == InboundFormat::Gemini && candidate.provider.protocol == "gemini");
         let mut upstream_body = if passthrough {
-            rewrite_model(&body, &candidate.model_id)
+            let mut next = rewrite_model(&body, &candidate.model_id);
+            if format == InboundFormat::OpenAiResponses {
+                if let Some(continuation) = &ctx.responses_continuation {
+                    let deployment = candidate_response_deployment(candidate);
+                    if continuation.native_deployment.as_deref() == Some(deployment.as_str()) {
+                        next["previous_response_id"] = json!(continuation.previous_response_id);
+                        next["input"] = json!(continuation.incremental_input);
+                    }
+                }
+            }
+            next
         } else {
             let mut ir = ir.clone().expect("ir computed for translated pairs");
             ir.model = candidate.model_id.clone();
@@ -4184,7 +4978,22 @@ async fn handle_chat_once(
         upstream_body =
             match privacy::prepare_provider_body(&state, &ctx, candidate, upstream_body).await {
                 Ok(body) => body,
-                Err(response) => return *response,
+                Err(response) => {
+                    emit_request_log_ctx(
+                        state.host.as_ref(),
+                        &ctx,
+                        Some(&model),
+                        Some(&candidate.provider.id),
+                        response.status().as_u16(),
+                        ctx.started_at.elapsed().as_millis() as u64,
+                        None,
+                        None,
+                        Some("gateway provider middleware rejected request"),
+                        stream,
+                        Some(candidate),
+                    );
+                    return *response;
+                }
             };
         if let Err(reason) = apply_model_limits(&mut upstream_body, candidate) {
             return logged_error(
@@ -4199,7 +5008,7 @@ async fn handle_chat_once(
         }
         if ctx.ticket.is_some() {
             match state.tickets.reserve_model_output(
-                &ctx.request_id,
+                ctx.reservation_key(),
                 estimate_input_tokens(&upstream_body),
                 request_max_output_tokens(&upstream_body, &candidate.provider.protocol),
             ) {
@@ -4373,21 +5182,113 @@ async fn handle_chat_once(
         let ledgered_booked = ledgered.is_some();
         attempts_made += 1;
 
-        let resp = match req.send().await {
-            Ok(resp) => resp,
-            Err(err) => {
-                let message = format!("connect error: {err}");
+        let send_started = Instant::now();
+        let attempt_cancel_guard = AttemptSendCancelGuard {
+            state: state.clone(),
+            ctx: ctx.clone(),
+            candidate: candidate.clone(),
+            model: model.clone(),
+            session_id: session_id.clone(),
+            started,
+            send_started,
+            attempt_index,
+            stream,
+            ledger_bridge: ledger_bridge.clone(),
+            ledgered,
+            ledgered_booked,
+            request_settled: request_settled.clone(),
+            armed: true,
+        };
+        let send_result: Result<reqwest::Response, (&'static str, String, crate::passthrough_ledger::AttemptOutcome)> = if stream {
+            if let Some(header_limit) = cfg.stream_header_timeout() {
+                match tokio::time::timeout(header_limit, req.send()).await {
+                    Ok(Ok(resp)) => Ok(resp),
+                    Ok(Err(err)) => {
+                        let (kind, outcome) = if err.is_connect() {
+                            (
+                                "connect_error",
+                                crate::passthrough_ledger::AttemptOutcome::Failed(
+                                    crate::passthrough_ledger::FailureClass::NotSent,
+                                ),
+                            )
+                        } else {
+                            (
+                                "send_error",
+                                crate::passthrough_ledger::AttemptOutcome::Unknown,
+                            )
+                        };
+                        Err((kind, format!("connect error: {err}"), outcome))
+                    }
+                    Err(_) => Err((
+                        "header_timeout",
+                        format!(
+                            "upstream response header timeout after {}s",
+                            header_limit.as_secs()
+                        ),
+                        crate::passthrough_ledger::AttemptOutcome::Unknown,
+                    )),
+                }
+            } else {
+                req.send().await.map_err(|err| {
+                    let (kind, outcome) = if err.is_connect() {
+                        (
+                            "connect_error",
+                            crate::passthrough_ledger::AttemptOutcome::Failed(
+                                crate::passthrough_ledger::FailureClass::NotSent,
+                            ),
+                        )
+                    } else {
+                        (
+                            "send_error",
+                            crate::passthrough_ledger::AttemptOutcome::Unknown,
+                        )
+                    };
+                    (kind, format!("connect error: {err}"), outcome)
+                })
+            }
+        } else {
+            req.send().await.map_err(|err| {
+                let (kind, outcome) = if err.is_connect() {
+                    (
+                        "connect_error",
+                        crate::passthrough_ledger::AttemptOutcome::Failed(
+                            crate::passthrough_ledger::FailureClass::NotSent,
+                        ),
+                    )
+                } else {
+                    (
+                        "send_error",
+                        crate::passthrough_ledger::AttemptOutcome::Unknown,
+                    )
+                };
+                (kind, format!("connect error: {err}"), outcome)
+            })
+        };
+        let ledgered = attempt_cancel_guard.disarm();
+        let resp = match send_result {
+            Ok(resp) => {
+                crate::metrics::record_upstream_headers(
+                    &ctx.route,
+                    if resp.status().is_success() { "ok" } else { "http_error" },
+                    send_started.elapsed(),
+                );
+                resp
+            }
+            Err((header_outcome, message, ledger_outcome)) => {
+                crate::metrics::record_upstream_headers(
+                    &ctx.route,
+                    header_outcome,
+                    send_started.elapsed(),
+                );
                 settle_attempt(
                     &ledger_bridge,
                     ledgered,
-                    crate::passthrough_ledger::AttemptOutcome::Failed(
-                        crate::passthrough_ledger::FailureClass::NotSent,
-                    ),
+                    ledger_outcome,
                     Default::default(),
                     Some(message.clone()),
                     !has_more_candidates,
                 );
-                emit_outcome(
+                emit_outcome_with_meta(
                     state.host.as_ref(),
                     candidate,
                     false,
@@ -4398,7 +5299,12 @@ async fn handle_chat_once(
                     Some(&session_id),
                     Some(&ctx.request_id),
                     ledgered_booked,
+                    Some(attempt_index),
+                    false,
                 );
+                // Release upstream concurrency slot and in-flight count before sleeping (F18).
+                drop(up_slot);
+                drop(in_flight);
                 wait_before_retry(
                     &cfg,
                     attempt_index,
@@ -4432,11 +5338,7 @@ async fn handle_chat_once(
                 &text,
                 now_ms,
             );
-            let mut message = format!("HTTP {status}");
-            if let Some(ra) = retry_after {
-                message.push_str(&format!(" retry-after: {ra}"));
-            }
-            message.push_str(&format!(": {}", text.chars().take(500).collect::<String>()));
+            let message = safe_upstream_error_summary(status, retry_after, &text);
             // An upstream error is a completed attempt with no bill: the
             // reservation goes back rather than being held against an answer
             // that will never arrive.
@@ -4456,7 +5358,7 @@ async fn handle_chat_once(
                 Some(format!("HTTP {status}")),
                 !(will_retry && has_more_candidates),
             );
-            emit_outcome(
+            emit_outcome_with_meta(
                 state.host.as_ref(),
                 candidate,
                 false,
@@ -4467,6 +5369,8 @@ async fn handle_chat_once(
                 Some(&session_id),
                 Some(&ctx.request_id),
                 ledgered_booked,
+                Some(attempt_index),
+                false,
             );
             // R4: authentication failures never switch credentials/providers
             // unless a verified route ticket explicitly allows auth failover.
@@ -4476,6 +5380,8 @@ async fn handle_chat_once(
                 .as_ref()
                 .is_some_and(|ticket| ticket.allow_auth_failover);
             if cfg.should_retry(status) && (!auth_failure || auth_failover_allowed) {
+                drop(up_slot);
+                drop(in_flight);
                 wait_before_retry(
                     &cfg,
                     attempt_index,
@@ -4499,7 +5405,7 @@ async fn handle_chat_once(
                     Some(&model),
                     Some(&candidate.provider.id),
                     status,
-                    started.elapsed().as_millis() as u64,
+                    ctx.started_at.elapsed().as_millis() as u64,
                     None,
                     None,
                     Some(&message),
@@ -4584,6 +5490,7 @@ async fn handle_chat_once(
                 candidate,
                 resp,
                 started,
+                attempt_index,
                 &model,
                 session_id,
                 gw_slot,
@@ -4596,9 +5503,12 @@ async fn handle_chat_once(
             if format == InboundFormat::OpenAiResponses
                 && candidate.provider.protocol == "responses"
             {
+                let dep = candidate_response_deployment(candidate);
+                let header = HeaderValue::from_str(&dep)
+                    .unwrap_or_else(|_| HeaderValue::from_static("1"));
                 response
                     .headers_mut()
-                    .insert("x-cognia-upstream-responses", HeaderValue::from_static("1"));
+                    .insert("x-cognia-upstream-responses", header);
             }
             return with_ledger_headers(
                 response,
@@ -4619,6 +5529,7 @@ async fn handle_chat_once(
             candidate,
             resp,
             started,
+            attempt_index,
             passthrough,
             &model,
             &session_id,
@@ -4630,9 +5541,12 @@ async fn handle_chat_once(
         // body when the candidates are mixed, or it would restore custom
         // tools and namespaces on a body that never lost them.
         if format == InboundFormat::OpenAiResponses && candidate.provider.protocol == "responses" {
+            let dep = candidate_response_deployment(candidate);
+            let header =
+                HeaderValue::from_str(&dep).unwrap_or_else(|_| HeaderValue::from_static("1"));
             response
                 .headers_mut()
-                .insert("x-cognia-upstream-responses", HeaderValue::from_static("1"));
+                .insert("x-cognia-upstream-responses", header);
         }
         return with_ledger_headers(
             response,
@@ -4716,6 +5630,7 @@ async fn buffered_response(
     candidate: &Candidate,
     resp: reqwest::Response,
     started: Instant,
+    attempt_index: usize,
     passthrough: bool,
     model: &str,
     session_id: &str,
@@ -4740,7 +5655,7 @@ async fn buffered_response(
                 Some(message.clone()),
                 true,
             );
-            emit_outcome(
+            emit_outcome_with_meta(
                 state.host.as_ref(),
                 candidate,
                 false,
@@ -4751,6 +5666,8 @@ async fn buffered_response(
                 Some(session_id),
                 Some(&ctx.request_id),
                 ledgered_booked,
+                Some(attempt_index),
+                false,
             );
             return logged_error(
                 &state,
@@ -4787,7 +5704,7 @@ async fn buffered_response(
             None,
             true,
         );
-        emit_outcome(
+        emit_outcome_with_meta(
             state.host.as_ref(),
             candidate,
             true,
@@ -4798,13 +5715,15 @@ async fn buffered_response(
             Some(session_id),
             Some(&ctx.request_id),
             ledgered_booked,
+            Some(attempt_index),
+            false,
         );
         log_success(
             &state,
             &ctx,
             model,
             candidate,
-            started.elapsed().as_millis() as u64,
+            ctx.started_at.elapsed().as_millis() as u64,
             usage.0,
             usage.1,
             false,
@@ -4836,7 +5755,7 @@ async fn buffered_response(
                 None,
                 true,
             );
-            emit_outcome(
+            emit_outcome_with_meta(
                 state.host.as_ref(),
                 candidate,
                 true,
@@ -4850,13 +5769,15 @@ async fn buffered_response(
                 Some(session_id),
                 Some(&ctx.request_id),
                 ledgered_booked,
+                Some(attempt_index),
+                false,
             );
             log_success(
                 &state,
                 &ctx,
                 model,
                 candidate,
-                started.elapsed().as_millis() as u64,
+                ctx.started_at.elapsed().as_millis() as u64,
                 Some(ir_resp.usage.input_tokens),
                 Some(ir_resp.usage.output_tokens),
                 false,
@@ -4875,7 +5796,7 @@ async fn buffered_response(
                 Some(err.reason.clone()),
                 true,
             );
-            emit_outcome(
+            emit_outcome_with_meta(
                 state.host.as_ref(),
                 candidate,
                 false,
@@ -4886,6 +5807,8 @@ async fn buffered_response(
                 Some(session_id),
                 Some(&ctx.request_id),
                 ledgered_booked,
+                Some(attempt_index),
+                false,
             );
             logged_error(
                 &state,
@@ -4948,6 +5871,7 @@ async fn stream_response(
     candidate: &Candidate,
     resp: reqwest::Response,
     started: Instant,
+    attempt_index: usize,
     model: &str,
     session_id: String,
     gw_slot: Slot,
@@ -4982,12 +5906,20 @@ async fn stream_response(
             let mut watch = PassthroughWatch::default();
             let mut upstream = resp.bytes_stream();
             let mut failure: Option<UpstreamBreak> = None;
-            // The last byte the client was sent: an error event can only
-            // follow a whole line.
             let mut last_sent: Option<u8> = None;
             let mut upstream_closed = false;
+            let mut client_gone = false;
+            let mut delivered_end = false;
+            let mut first_content_recorded = false;
             'pump: loop {
-                let next = tokio::select! { biased; _ = tx.closed() => return, next = next_chunk_before_idle(&mut upstream, idle_timeout) => next };
+                let next = tokio::select! {
+                    biased;
+                    _ = tx.closed() => {
+                        client_gone = true;
+                        break 'pump;
+                    }
+                    next = next_chunk_before_idle(&mut upstream, idle_timeout) => next,
+                };
                 let chunk = match next {
                     Ok(Some(chunk)) => chunk,
                     Ok(None) => {
@@ -4999,101 +5931,114 @@ async fn stream_response(
                         break 'pump;
                     }
                 };
-                // A body error used to end the pump as a clean, successful
-                // stream: the client got a silent close it could not tell
-                // from a finished answer, and the breaker a success.
                 let Ok(bytes) = chunk else {
                     failure = Some(UpstreamBreak::Cut);
                     break 'pump;
                 };
                 for data in deframer.push(&bytes) {
                     watch.observe(format, &data);
+                    if !first_content_recorded && passthrough_has_content(format, &data) {
+                        first_content_recorded = true;
+                        crate::metrics::record_first_content(&ctx.route, ctx.started_at.elapsed());
+                    }
                 }
                 let last = bytes.last().copied();
                 if tx.send(Ok(bytes)).await.is_err() {
+                    client_gone = true;
                     break 'pump;
+                }
+                if watch.ended {
+                    delivered_end = true;
                 }
                 last_sent = last.or(last_sent);
             }
-            if let Some(data) = deframer.finish() {
-                watch.observe(format, &data);
+            if !client_gone {
+                if let Some(data) = deframer.finish() {
+                    watch.observe(format, &data);
+                }
+                if watch.ended {
+                    delivered_end = true;
+                }
             }
-            // A clean close is a finished answer only once the upstream said
-            // so; it used to count as one whatever it had sent (review F05).
             if upstream_closed {
                 failure = Some(UpstreamBreak::Unfinished);
             }
-            // A break after the answer's own ending, or after the upstream's
-            // own error event, changes nothing for the client.
             let failure = failure.filter(|_| !watch.ended);
-            if let Some(failure) = failure {
-                // ADR-0090 R2 for a route that forwards bytes: between lines,
-                // `\n` ends any event the client holds (a blank line with no
-                // data dispatches nothing) and the format's error follows.
-                // Half a line can only be ended the way the upstream ended
-                // it: by breaking the connection.
-                let ending = match last_sent {
-                    None => Ok(Bytes::from(
-                        stream_error_event(format, &failure.reason()).to_frame(),
-                    )),
-                    Some(b'\n') => Ok(Bytes::from(format!(
-                        "\n{}",
-                        stream_error_event(format, &failure.reason()).to_frame()
-                    ))),
-                    Some(_) => Err(std::io::Error::other(failure.reason())),
-                };
-                let _ = tx.send(ending).await;
+            if !client_gone {
+                if let Some(failure) = failure {
+                    let ending = match last_sent {
+                        None => Ok(Bytes::from(
+                            stream_error_event(format, &failure.reason()).to_frame(),
+                        )),
+                        Some(b'\n') => Ok(Bytes::from(format!(
+                            "\n{}",
+                            stream_error_event(format, &failure.reason()).to_frame()
+                        ))),
+                        Some(_) => Err(std::io::Error::other(failure.reason())),
+                    };
+                    let _ = tx.send(ending).await;
+                }
             }
-            // A stall, a cut or the upstream's own mid-stream error is a
-            // provider failure, not a completed turn — reporting it as
-            // success would both mis-train the breaker and leave a stuck
-            // upstream looking healthy.
             let PassthroughWatch {
                 input,
                 output,
+                ended,
                 upstream_error,
-                ..
             } = watch;
             let stall_error = failure.map(UpstreamBreak::reason).or(upstream_error);
-            // A stream that failed was SENT and has a bill nobody can read
-            // yet, so it settles as UNKNOWN and the money stays held (D27).
+            let (terminal_outcome, terminal_error) = if let Some(err) = stall_error {
+                (StreamTerminalOutcome::Error, Some(err))
+            } else if client_gone && !delivered_end {
+                (
+                    StreamTerminalOutcome::Cancelled,
+                    Some("client disconnected".to_string()),
+                )
+            } else {
+                (StreamTerminalOutcome::Complete, None)
+            };
+            let is_error = terminal_outcome == StreamTerminalOutcome::Error;
+            let upstream_succeeded = !is_error && ended;
+            let upstream_cancelled = !is_error && !ended && client_gone;
             settle_attempt(
                 &ledger_bridge,
                 ledgered,
-                if stall_error.is_some() {
-                    crate::passthrough_ledger::AttemptOutcome::Unknown
-                } else {
+                if upstream_succeeded {
                     crate::passthrough_ledger::AttemptOutcome::Succeeded
+                } else {
+                    crate::passthrough_ledger::AttemptOutcome::Unknown
                 },
                 crate::passthrough_ledger::AttemptUsage {
                     input_tokens: input,
                     output_tokens: output,
                     ..Default::default()
                 },
-                stall_error.clone(),
+                terminal_error.clone(),
                 true,
             );
-            emit_outcome(
+            emit_outcome_with_meta(
                 task_state.host.as_ref(),
                 &candidate,
-                stall_error.is_none(),
+                !is_error,
                 started,
                 Some((input, output)),
-                stall_error.as_deref(),
+                terminal_error.as_deref(),
                 None,
                 Some(&session_id),
                 Some(&ctx.request_id),
                 ledgered_booked,
+                Some(attempt_index),
+                upstream_cancelled,
             );
-            log_success(
+            log_stream_terminal(
                 &task_state,
                 &ctx,
                 &model,
                 &candidate,
-                started.elapsed().as_millis() as u64,
+                ctx.started_at.elapsed(),
                 input,
                 output,
-                true,
+                terminal_outcome,
+                terminal_error.as_deref(),
             );
         });
         let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -5137,12 +6082,19 @@ async fn stream_response(
         // upstream did not fail. `finish` would now call the unfinished
         // answer a provider failure.
         let mut client_gone = false;
+        let mut delivered_end = false;
+        let mut first_content_recorded = false;
         'pump: loop {
-            let next = tokio::select! { biased; _ = tx.closed() => return, next = next_chunk_before_idle(&mut upstream, idle_timeout) => next };
+            let next = tokio::select! {
+                biased;
+                _ = tx.closed() => {
+                    client_gone = true;
+                    break 'pump;
+                }
+                next = next_chunk_before_idle(&mut upstream, idle_timeout) => next,
+            };
             let chunk = match next {
                 Ok(Some(chunk)) => chunk,
-                // A clean end: `finish` refuses to call it a finished answer
-                // unless the upstream said so (review F05).
                 Ok(None) => break 'pump,
                 Err(limit) => {
                     failure = Some(UpstreamBreak::Stalled(limit));
@@ -5154,20 +6106,20 @@ async fn stream_response(
                 break 'pump;
             };
             for frame in transcode_upstream_sse_bytes(&mut deframer, &mut transcoder, &bytes) {
-                if tx.send(Ok(Bytes::from(frame.to_frame()))).await.is_err() {
+                let wire = frame.to_frame();
+                if !first_content_recorded && translated_frame_has_content(&wire) {
+                    first_content_recorded = true;
+                    crate::metrics::record_first_content(&ctx.route, ctx.started_at.elapsed());
+                }
+                if tx.send(Ok(Bytes::from(wire))).await.is_err() {
                     client_gone = true;
                     break 'pump;
                 }
+                if transcoder.finished() {
+                    delivered_end = true;
+                }
             }
         }
-        // R2/ADR-0090: a mid-stream upstream failure on a TRANSLATED route
-        // must surface as the inbound protocol's own error framing instead of
-        // a silent close, and without the trailers of a finished answer: the
-        // Anthropic client used to get `end_turn` + `message_stop` before the
-        // `event: error`, and stop reading at `message_stop` (ledger X9). The
-        // upstream's unterminated last line is dropped with the connection,
-        // as SSE drops an event cut off at end of file. A break after the
-        // answer's own ending changes nothing for the client.
         let failure = failure.filter(|_| !transcoder.finished() && !transcoder.upstream_answered());
         let ending = match failure {
             _ if client_gone => Vec::new(),
@@ -5176,20 +6128,35 @@ async fn stream_response(
         };
         for frame in ending {
             if tx.send(Ok(Bytes::from(frame.to_frame()))).await.is_err() {
+                client_gone = true;
                 break;
             }
         }
+        if !client_gone && transcoder.finished() {
+            delivered_end = true;
+        }
         let usage = transcoder.usage();
-        // The break, the upstream's own error, or a stream the transcoder
-        // could not finish: each ended the client's stream in an error.
         let stall_error = transcoder.failure().map(str::to_owned);
+        let (terminal_outcome, terminal_error) = if let Some(err) = stall_error {
+            (StreamTerminalOutcome::Error, Some(err))
+        } else if client_gone && !delivered_end {
+            (
+                StreamTerminalOutcome::Cancelled,
+                Some("client disconnected".to_string()),
+            )
+        } else {
+            (StreamTerminalOutcome::Complete, None)
+        };
+        let is_error = terminal_outcome == StreamTerminalOutcome::Error;
+        let upstream_succeeded = !is_error && transcoder.finished();
+        let upstream_cancelled = !is_error && !transcoder.finished() && client_gone;
         settle_attempt(
             &ledger_bridge,
             ledgered,
-            if stall_error.is_some() {
-                crate::passthrough_ledger::AttemptOutcome::Unknown
-            } else {
+            if upstream_succeeded {
                 crate::passthrough_ledger::AttemptOutcome::Succeeded
+            } else {
+                crate::passthrough_ledger::AttemptOutcome::Unknown
             },
             crate::passthrough_ledger::AttemptUsage {
                 input_tokens: Some(usage.input_tokens),
@@ -5197,30 +6164,33 @@ async fn stream_response(
                 cache_read_tokens: Some(usage.cache_read_tokens),
                 ..Default::default()
             },
-            stall_error.clone(),
+            terminal_error.clone(),
             true,
         );
-        emit_outcome(
+        emit_outcome_with_meta(
             task_state.host.as_ref(),
             &candidate,
-            stall_error.is_none(),
+            !is_error,
             started,
             Some((Some(usage.input_tokens), Some(usage.output_tokens))),
-            stall_error.as_deref(),
+            terminal_error.as_deref(),
             None,
             Some(&session_id),
             Some(&ctx.request_id),
             ledgered_booked,
+            Some(attempt_index),
+            upstream_cancelled,
         );
-        log_success(
+        log_stream_terminal(
             &task_state,
             &ctx,
             &model,
             &candidate,
-            started.elapsed().as_millis() as u64,
+            ctx.started_at.elapsed(),
             Some(usage.input_tokens),
             Some(usage.output_tokens),
-            true,
+            terminal_outcome,
+            terminal_error.as_deref(),
         );
     });
 
@@ -5294,31 +6264,22 @@ fn safe_upstream_response_headers(upstream: &reqwest::header::HeaderMap) -> Vec<
         .collect()
 }
 
-/// Per-attempt outcome event — the renderer forwards it into
-/// `recordProviderOutcome` so gateway traffic feeds the same health / breaker /
-/// cost stores the chat plane reads.
 #[allow(clippy::too_many_arguments)]
-fn emit_outcome(
+fn emit_outcome_with_meta(
     host: &dyn GatewayHost,
     candidate: &Candidate,
     ok: bool,
     started: Instant,
     usage: Option<(Option<u64>, Option<u64>)>,
     error: Option<&str>,
-    // `retry_after_ms`: upstream-derived cooldown window (W1.1) — feeds the
-    // renderer breaker's dynamic cooldown. `None` on success / non-rate-limit
-    // failures. `session_id`: affinity key (W1.3) — a successful outcome pins
-    // the session to this deployment; a permanent failure releases the pin.
     retry_after_ms: Option<i64>,
     session_id: Option<&str>,
-    // `request_id`: the request's own id, the one key a redelivered or
-    // same-millisecond outcome cannot collide on (F16). `ledgered`: the
-    // Passthrough Ledger books this request's usage itself, so the renderer
-    // must not write a second row for it (F20).
     request_id: Option<&str>,
     ledgered: bool,
+    attempt_index: Option<usize>,
+    cancelled: bool,
 ) {
-    let payload = with_outcome_identity(
+    let mut payload = with_outcome_identity(
         outcome_payload(
             candidate,
             ok,
@@ -5331,6 +6292,15 @@ fn emit_outcome(
         request_id,
         ledgered,
     );
+    if let Some(index) = attempt_index {
+        payload["attemptIndex"] = json!(index);
+        if let Some(req_id) = request_id {
+            payload["attemptId"] = json!(format!("{req_id}:attempt:{index}"));
+        }
+    }
+    if cancelled {
+        payload["cancelled"] = json!(true);
+    }
     let _ = host.emit(REQUEST_OUTCOME_EVENT, payload);
 }
 
@@ -5378,11 +6348,10 @@ fn outcome_payload(
     })
 }
 
-/// One durable request-log row per request (success, error, or middleware
-/// rejection). Persisted renderer-side into Dexie + shown in the live panel.
 #[allow(clippy::too_many_arguments)]
-fn emit_request_log(
+fn emit_request_log_full_with_meta(
     host: &dyn GatewayHost,
+    request_id: Option<&str>,
     route: &str,
     remote_ip: &str,
     key_id: Option<&str>,
@@ -5394,10 +6363,18 @@ fn emit_request_log(
     output_tokens: Option<u64>,
     error: Option<&str>,
     stream: bool,
+    stream_outcome: Option<StreamTerminalOutcome>,
     candidate: Option<&Candidate>,
+    synthesized: bool,
+    session_id: Option<&str>,
 ) {
-    emit_request_log_full(
+    let selected_deployment = candidate.and_then(|value| value.provider.deployment_id.as_deref());
+    let key_fingerprint = candidate
+        .and_then(|value| value.provider.api_key.as_deref())
+        .map(cooldown::key_fingerprint);
+    emit_request_log_raw(
         host,
+        request_id,
         route,
         remote_ip,
         key_id,
@@ -5405,21 +6382,23 @@ fn emit_request_log(
         provider_id,
         status,
         latency_ms,
+        Duration::from_millis(latency_ms),
         input_tokens,
         output_tokens,
         error,
         stream,
-        candidate,
-        false,
-        None,
+        stream_outcome,
+        selected_deployment,
+        key_fingerprint.as_deref(),
+        synthesized,
+        session_id,
     );
 }
 
-/// [`emit_request_log`] plus the `synthesized` marker: true only for answers
-/// the gateway produced without any upstream call.
 #[allow(clippy::too_many_arguments)]
-fn emit_request_log_full(
+fn emit_request_log_raw(
     host: &dyn GatewayHost,
+    request_id: Option<&str>,
     route: &str,
     remote_ip: &str,
     key_id: Option<&str>,
@@ -5427,22 +6406,34 @@ fn emit_request_log_full(
     provider_id: Option<&str>,
     status: u16,
     latency_ms: u64,
+    elapsed: Duration,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     error: Option<&str>,
     stream: bool,
-    candidate: Option<&Candidate>,
+    stream_outcome: Option<StreamTerminalOutcome>,
+    selected_deployment: Option<&str>,
+    key_fingerprint: Option<&str>,
     synthesized: bool,
     session_id: Option<&str>,
 ) {
     let id = uuid::Uuid::new_v4().to_string();
-    let decision_id = id.clone();
-    let selected_deployment = candidate.and_then(|value| value.provider.deployment_id.as_deref());
-    let key_fingerprint = candidate
-        .and_then(|value| value.provider.api_key.as_deref())
-        .map(cooldown::key_fingerprint);
+    let decision_id = request_id.map(str::to_string).unwrap_or_else(|| id.clone());
+    let logical_outcome = match stream_outcome {
+        Some(StreamTerminalOutcome::Cancelled) => "cancelled",
+        Some(StreamTerminalOutcome::Error) => "error",
+        Some(StreamTerminalOutcome::Complete) if status < 400 => "complete",
+        _ if status >= 400 || error.is_some() => "error",
+        _ => "complete",
+    };
+    crate::metrics::record_request(
+        route,
+        logical_outcome,
+        elapsed,
+    );
     let payload = json!({
         "id": id,
+        "requestId": request_id,
         "decisionId": decision_id,
         "at": chrono::Utc::now().to_rfc3339(),
         "route": route,
@@ -5457,11 +6448,36 @@ fn emit_request_log_full(
         "outputTokens": output_tokens,
         "error": error,
         "stream": stream,
+        "streamOutcome": stream_outcome.map(StreamTerminalOutcome::as_str),
         "synthesized": synthesized,
         "selectedDeployment": selected_deployment,
         "keyFingerprint": key_fingerprint,
     });
     let _ = host.emit(REQUEST_LOG_EVENT, payload);
+}
+
+pub(super) fn flush_deferred_request_log(host: &dyn GatewayHost, log: DeferredRequestLog) {
+    emit_request_log_raw(
+        host,
+        Some(&log.request_id),
+        &log.route,
+        &log.remote_ip,
+        log.key_id.as_deref(),
+        log.model.as_deref(),
+        log.provider_id.as_deref(),
+        log.status,
+        log.latency_ms,
+        log.elapsed,
+        log.input_tokens,
+        log.output_tokens,
+        log.error.as_deref(),
+        log.stream,
+        log.stream_outcome,
+        log.selected_deployment.as_deref(),
+        log.key_fingerprint.as_deref(),
+        log.synthesized,
+        log.session_id.as_deref(),
+    );
 }
 
 /// Success terminal: emit the durable log row, draw the consumed tokens down
@@ -5529,11 +6545,12 @@ fn log_success_status(
     // A ticket request settles its reservation at the real usage (streams
     // reach here at stream end). Idempotent by request id.
     if ctx.ticket.is_some() {
-        state.tickets.record_request_tokens(&ctx.request_id, input_tokens, output_tokens);
+        let reservation = ctx.reservation_key();
+        state.tickets.record_request_tokens(reservation, input_tokens, output_tokens);
         if ctx.ticket.as_ref().is_some_and(|ticket| ticket.member.is_some()) && (input_tokens.is_none() || output_tokens.is_none()) {
-            state.tickets.org_usage_settle_unknown(&ctx.request_id, consumed.max(0) as u64);
+            state.tickets.org_usage_settle_unknown(reservation, consumed.max(0) as u64);
         } else {
-            state.tickets.settle_reservation(&ctx.request_id, consumed.max(0) as u64);
+            state.tickets.settle_reservation(reservation, consumed.max(0) as u64);
         }
     }
     // Record the upstream account's success for rotation + per-account usage.
@@ -5641,7 +6658,169 @@ fn sniff_passthrough_usage(
     }
 }
 
-/// Convenience wrapper that pulls route/remoteIp/keyId off a [`ReqCtx`].
+#[allow(clippy::too_many_arguments)]
+fn log_stream_terminal(
+    state: &AppState,
+    ctx: &ReqCtx,
+    model: &str,
+    candidate: &Candidate,
+    elapsed: Duration,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    terminal: StreamTerminalOutcome,
+    error: Option<&str>,
+) {
+    let latency_ms = elapsed.as_millis() as u64;
+    if !ctx.suppress_request_log && ctx.deferred_log.is_none() {
+        cognia_instrument::record(
+            "gateway.chat.stream",
+            elapsed,
+            terminal != StreamTerminalOutcome::Error,
+        );
+        crate::metrics::record_stream_duration(&ctx.route, terminal.as_str(), elapsed);
+    }
+    emit_request_log_ctx_with_stream_outcome(
+        state.host.as_ref(),
+        ctx,
+        Some(model),
+        Some(&candidate.provider.id),
+        200,
+        latency_ms,
+        input_tokens,
+        output_tokens,
+        error,
+        true,
+        Some(terminal),
+        Some(candidate),
+    );
+    let consumed = input_tokens
+        .unwrap_or(0)
+        .saturating_add(output_tokens.unwrap_or(0)) as i64;
+    if consumed > 0 {
+        if let Some(key_id) = ctx.key_id.as_deref() {
+            let _ = api_keys::add_quota_usage(&mut state.keys.write(), key_id, consumed);
+        }
+    }
+    if ctx.ticket.is_some() {
+        let reservation = ctx.reservation_key();
+        state
+            .tickets
+            .record_request_tokens(reservation, input_tokens, output_tokens);
+        if ctx.ticket.as_ref().is_some_and(|ticket| ticket.member.is_some())
+            && (input_tokens.is_none() || output_tokens.is_none())
+        {
+            state
+                .tickets
+                .org_usage_settle_unknown(reservation, consumed.max(0) as u64);
+        } else {
+            state
+                .tickets
+                .settle_reservation(reservation, consumed.max(0) as u64);
+        }
+    }
+    if terminal != StreamTerminalOutcome::Error && !privacy::is_internal(state, ctx) {
+        record_key_success(&state.key_rotation, candidate);
+    }
+    if state.config.read().middleware_enabled && !privacy::is_internal(state, ctx) {
+        let mut payload = privacy::context(state, ctx, model);
+        payload["providerId"] = json!(source_provider_id(candidate));
+        payload["modelId"] = json!(candidate.model_id);
+        payload["usage"] = json!({
+            "inputTokens": input_tokens,
+            "outputTokens": output_tokens,
+            "status": 200,
+            "stream": true,
+            "streamOutcome": terminal.as_str(),
+        });
+        let state = state.clone();
+        let task_state = state.clone();
+        spawn_request_task(&state, ctx, async move {
+            let _ = privacy::call(
+                &task_state,
+                "gateway_middleware_usage",
+                payload,
+                Duration::from_secs(3),
+            )
+            .await;
+        });
+    }
+}
+
+fn passthrough_has_content(format: InboundFormat, data: &str) -> bool {
+    if data.is_empty() || data == "[DONE]" {
+        return false;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return false;
+    };
+    match format {
+        InboundFormat::OpenAiChat => v["choices"]
+            .as_array()
+            .is_some_and(|choices| {
+                choices.iter().any(|c| {
+                    let d = &c["delta"];
+                    d["content"].as_str().is_some_and(|s| !s.is_empty())
+                        || d["reasoning_content"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty())
+                        || d["tool_calls"].as_array().is_some_and(|a| !a.is_empty())
+                })
+            }),
+        InboundFormat::AnthropicMessages => {
+            v["type"].as_str() == Some("content_block_delta")
+                && (v["delta"]["text"].as_str().is_some_and(|s| !s.is_empty())
+                    || v["delta"]["thinking"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                    || v["delta"]["partial_json"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty()))
+        }
+        InboundFormat::OpenAiResponses => {
+            matches!(
+                v["type"].as_str(),
+                Some(
+                    "response.output_text.delta"
+                        | "response.refusal.delta"
+                        | "response.function_call_arguments.delta"
+                        | "response.custom_tool_call_input.delta"
+                        | "response.reasoning_summary_text.delta"
+                        | "response.reasoning_text.delta"
+                )
+            ) && v["delta"].as_str().is_some_and(|s| !s.is_empty())
+        }
+        InboundFormat::Gemini => v["candidates"]
+            .as_array()
+            .is_some_and(|cands| {
+                cands.iter().any(|c| {
+                    c["content"]["parts"].as_array().is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part["text"].as_str().is_some_and(|s| !s.is_empty())
+                                || part.get("functionCall").is_some()
+                        })
+                    })
+                })
+            }),
+    }
+}
+
+fn translated_frame_has_content(wire: &str) -> bool {
+    for line in wire.lines() {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        if passthrough_has_content(InboundFormat::OpenAiChat, data)
+            || passthrough_has_content(InboundFormat::AnthropicMessages, data)
+            || passthrough_has_content(InboundFormat::OpenAiResponses, data)
+            || passthrough_has_content(InboundFormat::Gemini, data)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Convenience wrapper that pulls route/remoteIp/keyId/requestId off a [`ReqCtx`].
 #[allow(clippy::too_many_arguments)]
 fn emit_request_log_ctx(
     host: &dyn GatewayHost,
@@ -5656,24 +6835,184 @@ fn emit_request_log_ctx(
     stream: bool,
     candidate: Option<&Candidate>,
 ) {
-    emit_request_log_full(
+    emit_request_log_ctx_with_stream_outcome(
         host,
-        &ctx.route,
-        &ctx.remote_ip,
-        ctx.key_id.as_deref(),
+        ctx,
         model,
-        candidate.map(source_provider_id).or(provider_id),
+        provider_id,
         status,
         latency_ms,
         input_tokens,
         output_tokens,
         error,
         stream,
+        None,
         candidate,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_request_log_ctx_with_stream_outcome(
+    host: &dyn GatewayHost,
+    ctx: &ReqCtx,
+    model: Option<&str>,
+    provider_id: Option<&str>,
+    status: u16,
+    latency_ms: u64,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    error: Option<&str>,
+    stream: bool,
+    stream_outcome: Option<StreamTerminalOutcome>,
+    candidate: Option<&Candidate>,
+) {
+    if let Some(c) = candidate {
+        *ctx.selected_candidate.lock() = Some(SelectedCandidateMeta::from_candidate(c));
+    }
+    if ctx.suppress_request_log {
+        return;
+    }
+    let fallback_meta = if candidate.is_none() {
+        ctx.selected_candidate.lock().clone()
+    } else {
+        None
+    };
+    let resolved_provider_owned = candidate
+        .map(|c| source_provider_id(c).to_string())
+        .or_else(|| provider_id.map(str::to_string))
+        .or_else(|| fallback_meta.as_ref().map(|m| m.provider_id.clone()));
+    let selected_deployment = candidate
+        .and_then(|value| value.provider.deployment_id.clone())
+        .or_else(|| {
+            fallback_meta
+                .as_ref()
+                .and_then(|m| m.selected_deployment.clone())
+        });
+    let key_fingerprint = candidate
+        .and_then(|value| value.provider.api_key.as_deref())
+        .map(cooldown::key_fingerprint)
+        .or_else(|| {
+            fallback_meta
+                .as_ref()
+                .and_then(|m| m.key_fingerprint.clone())
+        });
+    let session_id = ctx
+        .session_id
+        .as_deref()
+        .or_else(|| ctx.ticket.as_ref().map(|ticket| ticket.session_id.as_str()));
+    let elapsed = ctx.started_at.elapsed();
+    if let Some(slot) = &ctx.deferred_log {
+        let mut guard = slot.lock();
+        if guard.flushed {
+            return;
+        }
+        guard.entry = Some(DeferredRequestLog {
+            request_id: ctx.request_id.clone(),
+            route: ctx.route.clone(),
+            remote_ip: ctx.remote_ip.clone(),
+            key_id: ctx.key_id.clone(),
+            model: model.map(str::to_string),
+            provider_id: resolved_provider_owned,
+            status,
+            latency_ms,
+            elapsed,
+            input_tokens,
+            output_tokens,
+            error: error.map(str::to_string),
+            stream,
+            stream_outcome,
+            synthesized: false,
+            session_id: session_id.map(str::to_string),
+            selected_deployment,
+            key_fingerprint,
+        });
+        return;
+    }
+    emit_request_log_raw(
+        host,
+        Some(&ctx.request_id),
+        &ctx.route,
+        &ctx.remote_ip,
+        ctx.key_id.as_deref(),
+        model,
+        resolved_provider_owned.as_deref(),
+        status,
+        latency_ms,
+        elapsed,
+        input_tokens,
+        output_tokens,
+        error,
+        stream,
+        stream_outcome,
+        selected_deployment.as_deref(),
+        key_fingerprint.as_deref(),
         false,
-        ctx.session_id
-            .as_deref()
-            .or_else(|| ctx.ticket.as_ref().map(|ticket| ticket.session_id.as_str())),
+        session_id,
+    );
+}
+
+fn emit_request_log_synthesized_ctx(
+    host: &dyn GatewayHost,
+    ctx: &ReqCtx,
+    model: Option<&str>,
+    input_tokens: Option<u64>,
+) {
+    if ctx.suppress_request_log {
+        return;
+    }
+    let session_id = ctx
+        .session_id
+        .as_deref()
+        .or_else(|| ctx.ticket.as_ref().map(|ticket| ticket.session_id.as_str()));
+    let elapsed = ctx.started_at.elapsed();
+    let latency_ms = elapsed.as_millis() as u64;
+    if let Some(slot) = &ctx.deferred_log {
+        let mut guard = slot.lock();
+        if guard.flushed {
+            return;
+        }
+        guard.entry = Some(DeferredRequestLog {
+            request_id: ctx.request_id.clone(),
+            route: ctx.route.clone(),
+            remote_ip: ctx.remote_ip.clone(),
+            key_id: ctx.key_id.clone(),
+            model: model.map(str::to_string),
+            provider_id: None,
+            status: 200,
+            latency_ms,
+            elapsed,
+            input_tokens,
+            output_tokens: None,
+            error: None,
+            stream: false,
+            stream_outcome: None,
+            synthesized: true,
+            session_id: session_id.map(str::to_string),
+            selected_deployment: None,
+            key_fingerprint: None,
+        });
+        return;
+    }
+    emit_request_log_raw(
+        host,
+        Some(&ctx.request_id),
+        &ctx.route,
+        &ctx.remote_ip,
+        ctx.key_id.as_deref(),
+        model,
+        None,
+        200,
+        latency_ms,
+        elapsed,
+        input_tokens,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        true,
+        session_id,
     );
 }
 
@@ -6030,6 +7369,7 @@ mod tests {
         ReqCtx {
             account_generation: 0,
             request_id: "req-test".into(),
+            ticket_reservation_key: None,
             route: "/v1/chat/completions".into(),
             remote_ip: "127.0.0.1".into(),
             key_id: Some("k1".into()),
@@ -6037,9 +7377,15 @@ mod tests {
             user_agent: "test-agent".into(),
             session_id: None,
             body_prepared: false,
+            privacy_restorer: Arc::new(parking_lot::Mutex::new(PrivacyRestorer::default())),
+            responses_continuation: None,
             gateway_slot: None,
             ticket: None,
             inbound_headers: Vec::new(),
+            started_at: Instant::now(),
+            suppress_request_log: false,
+            deferred_log: None,
+            selected_candidate: Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 
@@ -9268,5 +10614,583 @@ mod router_fusion_server_tests {
             .collect();
         assert_eq!(roles, ["user", "assistant", "tool", "tool"], "{sent}");
         assert_eq!(sent[1]["tool_calls"].as_array().unwrap().len(), 2, "{sent}");
+    }
+
+    #[test]
+    fn safe_upstream_error_summary_strips_raw_provider_body_pii() {
+        let body = r#"{"error":{"type":"invalid_request_error","message":"Bad key sk-proj-1234567890abcdefghij for alice@example.com"}}"#;
+        let summary = safe_upstream_error_summary(401, Some("15"), body);
+        assert_eq!(summary, "HTTP 401 retry-after: 15: invalid_request_error");
+        assert!(!summary.contains("alice@example.com"));
+        assert!(!summary.contains("sk-proj-"));
+
+        let raw_plain = "upstream crashed echoing secret alice@example.com";
+        let plain_summary = safe_upstream_error_summary(500, None, raw_plain);
+        assert_eq!(plain_summary, "HTTP 500");
+        assert!(!plain_summary.contains("alice@example.com"));
+
+        // OpenAI `code: null` falls through to `type`; Gemini integer `code: 429` falls through to `status`.
+        let openai_null_code = r#"{"error":{"code":null,"type":"rate_limit_error","message":"secret alice@example.com"}}"#;
+        assert_eq!(
+            safe_upstream_error_summary(429, None, openai_null_code),
+            "HTTP 429: rate_limit_error"
+        );
+        let gemini_int_code = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"secret alice@example.com"}}"#;
+        assert_eq!(
+            safe_upstream_error_summary(429, None, gemini_int_code),
+            "HTTP 429: RESOURCE_EXHAUSTED"
+        );
+
+        // ResponseHistory deduplicates updated entries with the same (scope, id).
+        let mut hist = ResponseHistory::default();
+        hist.put("s".into(), &json!({"id":"r1","status":"incomplete","output":[]}), &[json!({"role":"user","content":"v1"})], None, vec![]);
+        hist.put("s".into(), &json!({"id":"r1","status":"completed","output":[{"type":"message"}]}), &[json!({"role":"user","content":"v2"})], Some("dep-1".into()), vec![("<EMAIL_001>".into(), "a@b.co".into())]);
+        let got = hist.get("s", "r1").unwrap();
+        assert_eq!(got.native_deployment.as_deref(), Some("dep-1"));
+        assert_eq!(got.replacements.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn responses_rejects_unowned_conversation_and_item_reference_before_native_upstream() {
+        let answer = json!({"id":"resp_ok","object":"response","created_at":1,"model":"m","status":"completed","output":[]});
+        let (native, native_seen) = spawn_answering_upstream(200, answer).await;
+        let gateway = fallback_gateway("resp-route", &[("native", "responses", native)]);
+
+        for bad_body in [
+            json!({"model":"resp-route","conversation":"conv_foreign_123","input":"hi"}),
+            json!({"model":"resp-route","input":[{"type":"item_reference","id":"msg_foreign_123"}]}),
+        ] {
+            let response = send(
+                &gateway.app,
+                request("POST", "/v1/responses", Some(SECRET), Some(bad_body)),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(
+            native_seen.lock().is_empty(),
+            "unowned conversation/item_reference must never reach native upstream"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mixed_candidate_responses_continuation_avoids_duplicate_history_and_binds_deployment() {
+        let turn1_reply = json!({
+            "id": "resp_turn1",
+            "object": "response",
+            "created_at": 1,
+            "model": "native-model",
+            "status": "completed",
+            "output": [{"type":"message","role":"assistant","content":[{"type":"output_text","text":"First reply"}]}]
+        });
+        let (native1, native1_seen) = spawn_answering_upstream(200, turn1_reply.clone()).await;
+        let (fallback, fallback_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let gateway = fallback_gateway(
+            "mixed-route",
+            &[
+                ("native-1", "responses", native1),
+                ("fallback", "openai", fallback),
+            ],
+        );
+
+        let r1 = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/responses",
+                Some(SECRET),
+                Some(json!({"model":"mixed-route","input":"Turn 1 prompt"})),
+            ),
+        )
+        .await;
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(json_of(r1).await["id"], "resp_turn1");
+
+        // Turn 2 hits the same native-1 deployment: must send previous_response_id + ONLY incremental input.
+        let r2 = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/responses",
+                Some(SECRET),
+                Some(json!({
+                    "model": "mixed-route",
+                    "previous_response_id": "resp_turn1",
+                    "input": "Turn 2 prompt"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(r2.status(), StatusCode::OK);
+        {
+            let seen = native1_seen.lock();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[1]["previous_response_id"], "resp_turn1");
+            assert_eq!(
+                seen[1]["input"].as_array().unwrap().len(),
+                1,
+                "native continuation must not duplicate Turn 1 history alongside previous_response_id: {}",
+                seen[1]
+            );
+            assert_eq!(seen[1]["input"][0]["content"], "Turn 2 prompt");
+        }
+        assert!(fallback_seen.lock().is_empty());
+
+        // Now point the alias to a DIFFERENT native deployment (native-2):
+        // continuation must strip previous_response_id and send expanded history instead.
+        let (native2, native2_seen) = spawn_answering_upstream(200, turn1_reply).await;
+        {
+            let mut snapshot = gateway.state.snapshot.write();
+            *snapshot = Some(
+                serde_json::from_value(json!({
+                    "generatedAtMs": 2,
+                    "providers": [{
+                        "id": "native-2",
+                        "baseUrl": format!("http://{native2}/v1"),
+                        "apiKey": "sk-native-2",
+                        "protocol": "responses",
+                        "enabled": true,
+                        "models": ["native-2-model"]
+                    }],
+                    "aliases": [{
+                        "alias": "mixed-route",
+                        "entries": [{"providerId": "native-2", "modelId": "native-2-model"}]
+                    }]
+                }))
+                .unwrap(),
+            );
+        }
+        let r3 = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/responses",
+                Some(SECRET),
+                Some(json!({
+                    "model": "mixed-route",
+                    "previous_response_id": "resp_turn1",
+                    "input": "Turn 3 after failover"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(r3.status(), StatusCode::OK);
+        let seen2 = native2_seen.lock();
+        assert_eq!(seen2.len(), 1);
+        assert!(
+            seen2[0].get("previous_response_id").is_none(),
+            "different native deployment must not receive foreign previous_response_id: {}",
+            seen2[0]
+        );
+        assert!(
+            seen2[0]["input"].as_array().unwrap().len() >= 3,
+            "failover deployment must receive expanded conversation history: {}",
+            seen2[0]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn upstream_error_body_is_not_persisted_in_request_log_or_outcome() {
+        let leaky = json!({
+            "error": {
+                "type": "authentication_error",
+                "message": "Rejected key sk-proj-1234567890abcdefghij for alice@example.com"
+            }
+        });
+        let (up, _) = spawn_answering_upstream(401, leaky).await;
+        let gateway = fallback_gateway("err-route", &[("up", "openai", up)]);
+        let host = Arc::new(crate::host::RecordingGatewayHost::new(false));
+        let mut state = gateway.state.clone();
+        state.host = host.clone();
+        let app = app_router(state);
+
+        let response = send(
+            &app,
+            request(
+                "POST",
+                "/v1/chat/completions",
+                Some(SECRET),
+                Some(json!({"model":"err-route","messages":[{"role":"user","content":"hi"}]})),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        // Same-protocol passthrough still returns the verbatim error body to the authenticated caller.
+        let body = json_of(response).await;
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("alice@example.com"));
+
+        let events = host.events.lock();
+        let logged: Vec<&Value> = events
+            .iter()
+            .filter(|(name, _)| name == REQUEST_LOG_EVENT || name == REQUEST_OUTCOME_EVENT)
+            .map(|(_, value)| value)
+            .collect();
+        assert!(!logged.is_empty());
+        for event in logged {
+            let serialized = event.to_string();
+            assert!(
+                !serialized.contains("alice@example.com") && !serialized.contains("sk-proj-"),
+                "telemetry/log event leaked raw upstream error body: {serialized}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn f02_f10_f14_cut_and_cancelled_streams_emit_accurate_log_and_attempt_correlation() {
+        // 1. Cut passthrough stream must record streamOutcome="error" on HTTP 200 log + requestId match.
+        let upstream = spawn_breaking_upstream(OPENAI_HALF, StubEnd::Cut).await;
+        let gateway = stream_gateway(upstream, "openai", 5);
+        let response = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/chat/completions",
+                Some(SECRET),
+                Some(stream_body("/v1/chat/completions")),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = wire_of(response).await;
+        let outcome = first_outcome(&gateway.host, "cut stream").await;
+        let req_id = outcome["requestId"].as_str().expect("outcome requestId");
+        assert_eq!(outcome["attemptIndex"], 0);
+        assert_eq!(outcome["attemptId"], format!("{req_id}:attempt:0"));
+        assert_eq!(outcome["ok"], false);
+        assert!(outcome.get("cancelled").is_none());
+
+        let log = gateway
+            .host
+            .events
+            .lock()
+            .iter()
+            .find(|(e, _)| e == REQUEST_LOG_EVENT)
+            .map(|(_, p)| p.clone())
+            .expect("request log emitted");
+        assert_eq!(log["status"], 200);
+        assert_eq!(log["streamOutcome"], "error");
+        assert_eq!(log["requestId"], req_id);
+        assert!(log["error"].is_string());
+
+        // 2. Client disconnects while waiting for stalled upstream chunk: must NOT skip log/outcome,
+        // and must mark cancelled=true (not provider failure!).
+        let stalled_upstream = spawn_breaking_upstream(OPENAI_HALF, StubEnd::Stall).await;
+        let gateway2 = stream_gateway(stalled_upstream, "openai", 30);
+        let response2 = send(
+            &gateway2.app,
+            request(
+                "POST",
+                "/v1/chat/completions",
+                Some(SECRET),
+                Some(stream_body("/v1/chat/completions")),
+            ),
+        )
+        .await;
+        assert_eq!(response2.status(), StatusCode::OK);
+        let mut body_stream = response2.into_body().into_data_stream();
+        // Read first chunk then drop the stream (simulating client disconnect while waiting on next chunk).
+        let _ = body_stream.next().await;
+        drop(body_stream);
+
+        let cancel_outcome = first_outcome(&gateway2.host, "cancelled stream").await;
+        assert_eq!(cancel_outcome["cancelled"], true);
+        assert_eq!(cancel_outcome["ok"], true);
+        let cancel_log = gateway2
+            .host
+            .events
+            .lock()
+            .iter()
+            .find(|(e, _)| e == REQUEST_LOG_EVENT)
+            .map(|(_, p)| p.clone())
+            .expect("cancelled stream must emit request log");
+        assert_eq!(cancel_log["status"], 200);
+        assert_eq!(cancel_log["streamOutcome"], "cancelled");
+        assert_eq!(cancel_log["requestId"], cancel_outcome["requestId"]);
+    }
+
+    #[tokio::test]
+    async fn f02_f14_f18_streaming_header_timeout_fails_over_with_total_latency_and_attempt_ids() {
+        use tokio::io::AsyncReadExt;
+
+        // Candidate 0 accepts TCP and reads request, then holds connection open without headers.
+        let silent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent_listener.local_addr().unwrap();
+        let silent_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = silent_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+
+        // Candidate 1 answers with a valid OpenAI SSE stream.
+        let ok_upstream = spawn_breaking_upstream(OPENAI_WHOLE, StubEnd::Close).await;
+
+        let snapshot = snapshot_with(json!({
+            "providers": [
+                { "id": "silent-p", "protocol": "openai", "baseUrl": format!("http://{silent_addr}/v1"), "apiKey": "sk-0", "enabled": true, "models": ["m"] },
+                { "id": "good-p", "protocol": "openai", "baseUrl": format!("http://{ok_upstream}/v1"), "apiKey": "sk-1", "enabled": true, "models": ["m"] }
+            ],
+            "generatedAtMs": 1
+        }));
+        let gateway = gateway_with(Arc::new(RecordingBrainBridge::new()), false, false, Some(snapshot));
+        let host = Arc::new(crate::host::RecordingGatewayHost::new(false));
+        let mut state = gateway.state.clone();
+        state.host = host.clone();
+        {
+            let mut cfg = state.config.write();
+            cfg.stream_header_timeout_secs = Some(1);
+            cfg.retry_backoff_base_ms = 0;
+            cfg.retry_backoff_max_ms = 0;
+        }
+        let app = app_router(state);
+        let response = send(
+            &app,
+            request(
+                "POST",
+                "/v1/chat/completions",
+                Some(SECRET),
+                Some(json!({"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]})),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let wire = wire_of(response).await.unwrap();
+        assert!(wire.contains("a whole answer"));
+
+        // Wait briefly for the streaming task to emit final events.
+        for _ in 0..100 {
+            if host.events.lock().iter().any(|(e, _)| e == REQUEST_LOG_EVENT) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        silent_task.abort();
+
+        let events = host.events.lock().clone();
+        let outcomes: Vec<&Value> = events
+            .iter()
+            .filter(|(e, _)| e == REQUEST_OUTCOME_EVENT)
+            .map(|(_, p)| p)
+            .collect();
+        let logs: Vec<&Value> = events
+            .iter()
+            .filter(|(e, _)| e == REQUEST_LOG_EVENT)
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(outcomes.len(), 2, "expected 2 attempt outcomes: {outcomes:?}");
+        assert_eq!(logs.len(), 1, "expected 1 logical request log: {logs:?}");
+        let req_id = logs[0]["requestId"].as_str().unwrap();
+        assert_eq!(outcomes[0]["requestId"], req_id);
+        assert_eq!(outcomes[0]["attemptIndex"], 0);
+        assert_eq!(outcomes[0]["attemptId"], format!("{req_id}:attempt:0"));
+        assert_eq!(outcomes[0]["ok"], false);
+        assert!(outcomes[0]["errorMessage"]
+            .as_str()
+            .unwrap_or("")
+            .contains("header timeout"));
+        assert_eq!(outcomes[1]["requestId"], req_id);
+        assert_eq!(outcomes[1]["attemptIndex"], 1);
+        assert_eq!(outcomes[1]["attemptId"], format!("{req_id}:attempt:1"));
+        assert_eq!(outcomes[1]["ok"], true);
+        // Logical latency covers BOTH the 1s header timeout AND the fallback attempt!
+        assert!(
+            logs[0]["latencyMs"].as_u64().unwrap() >= 900,
+            "logical latency must include failover wait: {:?}",
+            logs[0]
+        );
+        assert_eq!(logs[0]["streamOutcome"], "complete");
+    }
+
+    #[tokio::test]
+    async fn f11_responses_outer_custom_tool_error_emits_single_502_log_and_f13_guard_counts_errors() {
+        // Upstream returns valid Chat JSON with custom tool call missing string `input`.
+        let app_up = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                Json(json!({
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "up-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": { "name": "sql_exec", "arguments": "{\"input\":123}" }
+                            }]
+                        },
+                        "finish_reason": "tool_calls"
+                    }],
+                    "usage": { "prompt_tokens": 5, "completion_tokens": 3 }
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_up).await;
+        });
+
+        let snapshot = snapshot_with(json!({
+            "providers": [{ "id": "up", "protocol": "openai", "baseUrl": format!("http://{addr}/v1"), "apiKey": "sk-up", "enabled": true, "models": ["up-model"] }],
+            "generatedAtMs": 1
+        }));
+        let gateway = gateway_with(Arc::new(RecordingBrainBridge::new()), false, false, Some(snapshot));
+        let host = Arc::new(crate::host::RecordingGatewayHost::new(false));
+        let mut state = gateway.state.clone();
+        state.host = host.clone();
+        let app = app_router(state);
+
+        let resp = send(
+            &app,
+            request(
+                "POST",
+                "/v1/responses",
+                Some(SECRET),
+                Some(json!({
+                    "model": "up-model",
+                    "input": "run sql",
+                    "tools": [{ "type": "custom", "name": "sql_exec" }]
+                })),
+            ),
+        )
+        .await;
+        up_task.abort();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+
+        let logs: Vec<Value> = host
+            .events
+            .lock()
+            .iter()
+            .filter(|(e, _)| e == REQUEST_LOG_EVENT)
+            .map(|(_, p)| p.clone())
+            .collect();
+        assert_eq!(logs.len(), 1, "must not emit premature inner 200 log before outer 502: {logs:?}");
+        assert_eq!(logs[0]["status"], 502);
+
+        // F13: count_tokens returning 400 must increment gateway.count_tokens error_count.
+        let before_err = cognia_instrument::registry::REGISTRY
+            .snapshot()
+            .into_iter()
+            .find(|r| r.name == "gateway.count_tokens")
+            .map(|r| r.error_count)
+            .unwrap_or(0);
+        let bad_ct = send(
+            &app,
+            request("POST", "/v1/messages/count_tokens", Some(SECRET), Some(json!({}))),
+        )
+        .await;
+        assert_eq!(bad_ct.status(), StatusCode::BAD_REQUEST);
+        let after_err = cognia_instrument::registry::REGISTRY
+            .snapshot()
+            .into_iter()
+            .find(|r| r.name == "gateway.count_tokens")
+            .map(|r| r.error_count)
+            .unwrap_or(0);
+        assert!(after_err > before_err, "gateway.count_tokens guard must count HTTP 400 errors");
+    }
+
+    #[tokio::test]
+    async fn r01_f10_client_disconnect_while_awaiting_upstream_headers_logs_cancelled_and_settles_attempt() {
+        let (hit_tx, hit_rx) = tokio::sync::oneshot::channel::<()>();
+        let hit_tx = Arc::new(parking_lot::Mutex::new(Some(hit_tx)));
+        let app_up = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let hit_tx = hit_tx.clone();
+                async move {
+                    if let Some(tx) = hit_tx.lock().take() {
+                        let _ = tx.send(());
+                    }
+                    // Never send headers until aborted.
+                    std::future::pending::<StatusCode>().await
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_up).await;
+        });
+
+        let snapshot = snapshot_with(json!({
+            "providers": [{ "id": "slow-up", "protocol": "openai", "baseUrl": format!("http://{addr}/v1"), "apiKey": "sk-slow", "enabled": true, "models": ["slow-model"] }],
+            "generatedAtMs": 1
+        }));
+        let gateway = gateway_with(Arc::new(RecordingBrainBridge::new()), false, false, Some(snapshot));
+        let host = Arc::new(crate::host::RecordingGatewayHost::new(false));
+        let mut state = gateway.state.clone();
+        state.host = host.clone();
+        let app = app_router(state);
+
+        let before_dispatch_err = cognia_instrument::registry::REGISTRY
+            .snapshot()
+            .into_iter()
+            .find(|r| r.name == "gateway.chat.dispatch")
+            .map(|r| r.error_count)
+            .unwrap_or(0);
+
+        let handle = tokio::spawn(async move {
+            let _ = send(
+                &app,
+                request(
+                    "POST",
+                    "/v1/chat/completions",
+                    Some(SECRET),
+                    Some(json!({
+                        "model": "slow-model",
+                        "stream": true,
+                        "messages": [{ "role": "user", "content": "hi" }]
+                    })),
+                ),
+            )
+            .await;
+        });
+        // Wait until the upstream actually received the request (we are now parked inside req.send()).
+        tokio::time::timeout(Duration::from_secs(5), hit_rx)
+            .await
+            .expect("upstream received request")
+            .unwrap();
+        // Simulate client disconnecting while waiting for upstream headers.
+        handle.abort();
+        let _ = handle.await;
+        up_task.abort();
+
+        let events = host.events.lock().clone();
+        let logs: Vec<&Value> = events
+            .iter()
+            .filter(|(e, _)| e == REQUEST_LOG_EVENT)
+            .map(|(_, p)| p)
+            .collect();
+        let outcomes: Vec<&Value> = events
+            .iter()
+            .filter(|(e, _)| e == REQUEST_OUTCOME_EVENT)
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(logs.len(), 1, "cancelled pre-header request must log once: {logs:?}");
+        assert_eq!(logs[0]["streamOutcome"], "cancelled");
+        assert_eq!(logs[0]["status"], 499);
+        assert_eq!(outcomes.len(), 1, "cancelled pre-header attempt must emit outcome: {outcomes:?}");
+        assert_eq!(outcomes[0]["cancelled"], true);
+        assert_eq!(outcomes[0]["ok"], true);
+        assert_eq!(outcomes[0]["requestId"], logs[0]["requestId"]);
+
+        let after_dispatch_err = cognia_instrument::registry::REGISTRY
+            .snapshot()
+            .into_iter()
+            .find(|r| r.name == "gateway.chat.dispatch")
+            .map(|r| r.error_count)
+            .unwrap_or(0);
+        assert!(
+            after_dispatch_err > before_dispatch_err,
+            "dropped gateway.chat.dispatch guard must not count as success"
+        );
     }
 }

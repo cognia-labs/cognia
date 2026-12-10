@@ -21,19 +21,32 @@ fn sensitive_pattern() -> &'static Regex {
         Regex::new(concat!(
             r"(?i)(?:",
             r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}",
-            r"|\b\d{3}-\d{2}-\d{4}\b",
             r"|\b\d{17}[0-9x]\b",
             r"|\b(?:sk-(?:ant-|proj-)?[a-z0-9_-]{16,}|[sr]k_(?:live|test)_[a-z0-9]{16,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|xox[abprs]-[a-z0-9-]{10,}|xapp-[a-z0-9-]{10,}|aiza[a-z0-9_-]{20,}|akia[a-z0-9]{16})\b",
             r"|\beyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+\b",
             r"|-----begin (?:[a-z0-9]+ )*private key-----",
-            r#"|\b(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?secret|secret[_-]?access[_-]?key|api[_-]?key|apikey|secret|token|bearer|password)\b\s*[:=]\s*["']?[^\s"']{20,}"#,
             r"|\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s:/@]+@",
-            r"|\b(?:[a-z]{1,2}\d{7,8}|e\d{8}|g\d{8}|eh\d{7}|ej\d{7})\b",
             r"|\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b",
             r"|\b(?:[0-9a-f]{1,4}:){2,}:(?:[0-9a-f]{1,4}:?)*[0-9a-f]{1,4}\b",
             r")"
         ))
         .expect("static outbound PII regex")
+    })
+}
+
+fn ssn_pattern() -> &'static Regex {
+    static SSN: OnceLock<Regex> = OnceLock::new();
+    SSN.get_or_init(|| Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").expect("static SSN regex"))
+}
+
+/// Case-sensitive passport pattern mirroring `PASSPORT_RE` in `@cognia/redact`.
+/// Keeping `[A-Z]{1,2}` uppercase avoids tripping lowercase identifiers such as
+/// `id12345678` or `call12345678` while still catching CN prefixes (`e`/`g`/`eh`/`ej`).
+fn passport_pattern() -> &'static Regex {
+    static PASSPORT: OnceLock<Regex> = OnceLock::new();
+    PASSPORT.get_or_init(|| {
+        Regex::new(r"\b(?:[A-Z]{1,2}\d{7,8}|[Ee]\d{8}|[Gg]\d{8}|[Ee][Hh]\d{7}|[Ee][Jj]\d{7})\b")
+            .expect("static passport regex")
     })
 }
 
@@ -98,6 +111,21 @@ fn google_oauth_refresh_pattern() -> &'static Regex {
 /// `Bearer <token>` (whitespace form). Group 1 is the token, which must also
 /// pass [`is_token_like`]. The `bearer: …` / `bearer=…` form stays with the
 /// hinted-secret alternative in [`sensitive_pattern`].
+/// Hinted secret assignments (`api_key: …`, `token=…`, `password=…`, …).
+/// Split out of [`sensitive_pattern`] so captured values that are canonical
+/// placeholders (e.g. 20-char `<DRIVER_LICENSE_001>`, 21-char
+/// `<CREDENTIAL_PATH_001>`) or variable references (`$VAR`, `process.env.X`)
+/// are not false-flagged after redaction.
+fn api_key_hint_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\b(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?secret|secret[_-]?access[_-]?key|api[_-]?key|apikey|secret|token|bearer|password)\b\s*[:=]\s*["']?([^\s"']{20,})"#,
+        )
+        .expect("static api-key hint regex")
+    })
+}
+
 fn bearer_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
@@ -125,17 +153,33 @@ fn env_secret_pattern() -> &'static Regex {
 fn env_reference_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r"^(?:\$|%|\{\{|process\.env\b|import\.meta\.env\b|os\.environ\b|os\.getenv\b|getenv\(|env\()")
-            .expect("static env-reference regex")
+        Regex::new(concat!(
+            r"^(?:",
+            r"\$[A-Z_][A-Z0-9_]*",
+            r"|\$\{[A-Z_][A-Z0-9_.-]*\}",
+            r"|\$\{\{\s*(?:secrets|env|vars)\.[A-Za-z_][A-Za-z0-9_.-]*\s*\}\}",
+            r"|\{\{\s*(?:secrets|env|vars)\.[A-Za-z_][A-Za-z0-9_.-]*\s*\}\}",
+            r"|%[A-Z_][A-Z0-9_]*%",
+            r"|(?:process\.env|import\.meta\.env|os\.environ)(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]+\])",
+            r"|(?:os\.getenv|getenv|env)\([^)]*\)",
+            r")[.,;:)]*$",
+        ))
+        .expect("static env-reference regex")
     })
 }
 
-/// One `@cognia/redact` placeholder (`PII_PLACEHOLDER_SOURCE`).
+/// Whole-value placeholder match mirroring `ENV_PLACEHOLDER_RE` in `@cognia/redact`.
+/// Anchored so a placeholder embedded in a larger value (`<EMAIL_001>_real_secret`)
+/// can never conceal a credential suffix, and aligned with all canonical `PII_KINDS`
+/// (`CN_ID`, `SSN`, `IP_ADDR`) plus legacy aliases (`ID_CARD`, `IP`).
 fn placeholder_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r"<(?:EMAIL|PHONE|ID_CARD|BANK_CARD|NAME|IP|API_KEY|JWT|PEM_KEY|PASSPORT|DRIVER_LICENSE|CREDENTIAL_PATH)_\d{3,}>")
-            .expect("static placeholder regex")
+        Regex::new(concat!(
+            r"(?i)^(?:<(?:EMAIL|PHONE|CN_ID|SSN|ID_CARD|BANK_CARD|NAME|IP_ADDR|IP|API_KEY|JWT|PEM_KEY|PASSPORT|DRIVER_LICENSE|CREDENTIAL_PATH)_\d{3,}>",
+            r"|<(?:token|api[_-]?key|secret|password|credential)>)[.,;:!?)]*$",
+        ))
+        .expect("static placeholder regex")
     })
 }
 
@@ -215,6 +259,117 @@ fn passes_luhn(value: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
+/// Mirror of `isLikelyBankCard` in `@cognia/redact`: exclude 13/16/19-digit
+/// Unix timestamps starting with `1` (only UATP 15-digit cards start with `1`).
+fn is_likely_bank_card(candidate: &str) -> bool {
+    let digits: String = candidate.chars().filter(char::is_ascii_digit).collect();
+    if digits.starts_with('1') && digits.len() != 15 {
+        return false;
+    }
+    passes_luhn(&digits)
+}
+
+/// Mirror of `isValidUsSsn` in `@cognia/redact`: exclude unassigned area,
+/// group, and serial ranges (`000`, `666`, `900-999`, `00`, `0000`).
+fn is_valid_us_ssn(value: &str) -> bool {
+    let mut parts = value.split('-').filter_map(|part| part.parse::<u16>().ok());
+    let (Some(area), Some(group), Some(serial), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    area > 0 && area != 666 && area < 900 && group > 0 && serial > 0
+}
+
+fn embedded_secret_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:",
+            r"sk-(?:ant-|proj-)?[a-z0-9_-]{16,}",
+            r"|[sr]k_(?:live|test)_[a-z0-9]{16,}",
+            r"|gh[pousr]_[a-z0-9]{20,}",
+            r"|github_pat_[a-z0-9_]{20,}",
+            r"|xox[abprs]-[a-z0-9-]{10,}",
+            r"|xapp-[a-z0-9-]{10,}",
+            r"|aiza[a-z0-9_-]{20,}",
+            r"|(?:akia|asia)[a-z0-9]{16}",
+            r"|(?:^|[^a-z0-9_.:/])1//[0-9a-z_-]{20,}",
+            r"|\beyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+\b",
+            r")"
+        ))
+        .expect("static embedded secret regex")
+    })
+}
+
+fn canonical_placeholder_token_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"<(?:EMAIL|PHONE|CN_ID|SSN|BANK_CARD|NAME|IP_ADDR|API_KEY|JWT|PEM_KEY|PASSPORT|DRIVER_LICENSE|CREDENTIAL_PATH)_\d{3,}>")
+            .expect("static canonical placeholder token regex")
+    })
+}
+
+/// Whether `text` embeds an unambiguous API key, OAuth refresh token, or JWT.
+/// Used for opaque vendor signature / base64 validation without tripping on
+/// random base64 protobuf prefixes like `EAA`.
+pub fn contains_embedded_secret(text: &str) -> bool {
+    embedded_secret_pattern().is_match(text)
+}
+
+/// Whether a single-token protocol identifier contains unambiguous PII or
+/// credentials (embedded API key, Telegram token, valid US SSN, 18-digit CN ID,
+/// public IPv4, or IPv6) while allowing vendor IDs that merely resemble a
+/// phone number or passport code (e.g., `call_12345678901`, `AB1234567`).
+pub fn contains_non_id_pii_or_secret(text: &str) -> bool {
+    if embedded_secret_pattern().is_match(text)
+        || case_sensitive_secret_pattern().is_match(text)
+        || google_oauth_refresh_pattern().is_match(text)
+    {
+        return true;
+    }
+    if ssn_pattern()
+        .find_iter(text)
+        .any(|value| is_valid_us_ssn(value.as_str()))
+    {
+        return true;
+    }
+    if ipv4_pattern()
+        .find_iter(text)
+        .any(|value| is_likely_public_ipv4(value.as_str()))
+    {
+        return true;
+    }
+    if bank_card_pattern()
+        .find_iter(text)
+        .any(|value| is_likely_bank_card(value.as_str()))
+    {
+        return true;
+    }
+    static CN_ID_AND_IPV6: OnceLock<Regex> = OnceLock::new();
+    let cn_ipv6 = CN_ID_AND_IPV6.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b\d{17}[0-9x]\b|\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|\b(?:[0-9a-f]{1,4}:){2,}:(?:[0-9a-f]{1,4}:?)*[0-9a-f]{1,4}\b",
+        )
+        .expect("static cn-id/ipv6 regex")
+    });
+    cn_ipv6.is_match(text)
+}
+
+/// Collect all canonical `<KIND_NNN>` placeholder tokens present in `text`
+/// (scanning both raw and [`normalize_for_redaction`] views).
+pub fn collect_placeholder_tokens(text: &str, out: &mut std::collections::BTreeSet<String>) {
+    for m in canonical_placeholder_token_pattern().find_iter(text) {
+        out.insert(m.as_str().to_string());
+    }
+    let normalized = normalize_for_redaction(text);
+    if normalized != text {
+        for m in canonical_placeholder_token_pattern().find_iter(&normalized) {
+            out.insert(m.as_str().to_string());
+        }
+    }
+}
+
 /// Return `true` only when no recognized PII shape remains in `text`, in
 /// either the raw text or its [`normalize_for_redaction`] view.
 pub fn has_no_leaking_pii(text: &str) -> bool {
@@ -228,10 +383,25 @@ pub fn has_no_leaking_pii(text: &str) -> bool {
 fn scan_is_clean(text: &str) -> bool {
     if sensitive_pattern().is_match(text)
         || case_sensitive_secret_pattern().is_match(text)
+        || passport_pattern().is_match(text)
         || google_oauth_refresh_pattern().is_match(text)
         || phone_pattern().is_match(text)
         || driver_license_pattern().is_match(text)
     {
+        return false;
+    }
+    if ssn_pattern()
+        .find_iter(text)
+        .any(|value| is_valid_us_ssn(value.as_str()))
+    {
+        return false;
+    }
+    if api_key_hint_pattern().captures_iter(text).any(|caps| {
+        caps.get(1).is_some_and(|m| {
+            let val = m.as_str();
+            !placeholder_pattern().is_match(val) && !env_reference_pattern().is_match(val)
+        })
+    }) {
         return false;
     }
     if bearer_pattern()
@@ -254,7 +424,7 @@ fn scan_is_clean(text: &str) -> bool {
     }
     !bank_card_pattern()
         .find_iter(text)
-        .any(|value| passes_luhn(value.as_str()))
+        .any(|value| is_likely_bank_card(value.as_str()))
 }
 
 #[cfg(test)]
@@ -431,5 +601,64 @@ mod tests {
         ));
         assert!(!has_no_leaking_pii("ghp_abcdefghij\u{202E}klmnopqrst1234"));
         assert!(has_no_leaking_pii("\u{1b}[32mPASS\u{1b}[0m 12 tests"));
+    }
+
+    #[test]
+    fn placeholder_parity_accepts_canonical_kinds_and_blocks_embedded_suffixes() {
+        for text in [
+            "SERVER_KEY=<IP_ADDR_001>",
+            "USER_ID_KEY=<CN_ID_001>",
+            "USER_SSN_TOKEN=<SSN_001>",
+            "API_KEY=<API_KEY_001>,",
+            "API_KEY=<DRIVER_LICENSE_001>",
+            "SECRET=<CREDENTIAL_PATH_001>",
+            "token: <DRIVER_LICENSE_001>",
+            "SECRET_TOKEN=<token>",
+        ] {
+            assert!(has_no_leaking_pii(text), "blocked canonical placeholder: {text}");
+        }
+        assert!(
+            !has_no_leaking_pii("OPENAI_API_KEY=<EMAIL_001>_real_secret_suffix"),
+            "embedded placeholder must not conceal a trailing credential"
+        );
+    }
+
+    #[test]
+    fn ssn_bank_card_and_passport_match_ts_false_positive_guards() {
+        for benign in [
+            "fake ssn 000-12-3456",
+            "fake ssn 666-12-3456",
+            "fake ssn 900-12-3456",
+            "fake ssn 123-00-4567",
+            "fake ssn 123-45-0000",
+            // 13-digit ms Unix timestamp that passes Luhn (starts with 1, len != 15)
+            "createdAt: 1733443200006",
+            // Lowercase identifier with 7-8 digits is not an uppercase passport code
+            "id12345678 and tx87654321",
+        ] {
+            assert!(has_no_leaking_pii(benign), "false positive on {benign}");
+        }
+        for sensitive in [
+            "ssn 123-45-6789",
+            // 15-digit UATP card starting with 1 (passes Luhn)
+            "card 123456789012347",
+            "passport AB1234567",
+            "passport e12345678",
+            "passport g12345678",
+            "passport eh1234567",
+            "passport ej1234567",
+            // Special-prefix secrets must NOT bypass env_reference_pattern
+            "password=$2b$12$abcdefghijklmnopqrstuv",
+            "password=$uperSecretPassword2026!",
+            "api_key=%2FrealSecretTokenValue12345",
+            "secret={{real_leaked_secret_value_12345}}",
+        ] {
+            assert!(!has_no_leaking_pii(sensitive), "missed sensitive {sensitive}");
+        }
+        assert!(has_no_leaking_pii("api_key=$MY_API_KEY_REFERENCE_VALUE"));
+        assert!(has_no_leaking_pii("api_key=${MY_API_KEY_REFERENCE_VALUE}"));
+        assert!(has_no_leaking_pii("api_key={{ secrets.MY_API_KEY_VALUE }}"));
+        assert!(contains_non_id_pii_or_secret("4111-1111-1111-1111"));
+        assert!(contains_non_id_pii_or_secret("4111111111111111"));
     }
 }

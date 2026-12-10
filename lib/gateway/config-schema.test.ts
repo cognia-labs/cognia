@@ -11,6 +11,27 @@ describe("GatewayConfig schema", () => {
     expect(parseGatewayConfig(DEFAULT_GATEWAY_CONFIG)).toEqual(DEFAULT_GATEWAY_CONFIG)
   })
 
+  it("accepts optional/nullable streamHeaderTimeoutSecs from Rust GatewayConfig (F18)", () => {
+    expect(
+      parseGatewayConfig({ ...DEFAULT_GATEWAY_CONFIG, streamHeaderTimeoutSecs: null })
+        .streamHeaderTimeoutSecs
+    ).toBeNull()
+    expect(
+      parseGatewayConfig({ ...DEFAULT_GATEWAY_CONFIG, streamHeaderTimeoutSecs: 0 })
+        .streamHeaderTimeoutSecs
+    ).toBe(0)
+    expect(
+      parseGatewayConfig({ ...DEFAULT_GATEWAY_CONFIG, streamHeaderTimeoutSecs: 30 })
+        .streamHeaderTimeoutSecs
+    ).toBe(30)
+    expect(() =>
+      parseGatewayConfig({ ...DEFAULT_GATEWAY_CONFIG, streamHeaderTimeoutSecs: -1 })
+    ).toThrow(/streamHeaderTimeoutSecs/)
+    expect(() =>
+      parseGatewayConfig({ ...DEFAULT_GATEWAY_CONFIG, streamHeaderTimeoutSecs: 1.5 })
+    ).toThrow(/streamHeaderTimeoutSecs/)
+  })
+
   it("defaults subscription rotation to explicit opt-in and validates its provider set", () => {
     const { subscriptionRotationProviderIds: _providers, ...legacy } = DEFAULT_GATEWAY_CONFIG
     expect(parseGatewayConfig(legacy).subscriptionRotationProviderIds).toEqual([])

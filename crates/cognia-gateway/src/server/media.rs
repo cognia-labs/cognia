@@ -105,12 +105,79 @@ struct FormField {
 
 impl FormField {
     fn is_binary(&self) -> bool {
-        self.filename.is_some()
-            || matches!(
-                self.name.as_str(),
-                "file" | "image" | "image[]" | "mask" | "video" | "input_reference"
-            )
+        matches!(
+            self.name.as_str(),
+            "file" | "image" | "image[]" | "mask" | "video" | "input_reference"
+        )
     }
+}
+
+/// Replace an upload filename under privacy masking while preserving only a
+/// safe ASCII extension (e.g., `alice@example.com-note.wav` -> `upload.wav`)
+/// so providers that infer audio/image format from the extension still work
+/// without ever receiving filename PII.
+fn sanitize_upload_filename(filename: &str) -> String {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    if let Some((stem, ext)) = base.rsplit_once('.') {
+        let lower = ext.trim().to_ascii_lowercase();
+        if !stem.trim().is_empty()
+            && matches!(
+                lower.as_str(),
+                "wav"
+                    | "mp3"
+                    | "m4a"
+                    | "ogg"
+                    | "flac"
+                    | "aac"
+                    | "opus"
+                    | "mpeg"
+                    | "mpga"
+                    | "webm"
+                    | "mp4"
+                    | "mov"
+                    | "avi"
+                    | "mkv"
+                    | "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "webp"
+                    | "bmp"
+                    | "tiff"
+                    | "pdf"
+                    | "txt"
+                    | "json"
+                    | "vtt"
+                    | "srt"
+            )
+        {
+            return format!("upload.{lower}");
+        }
+    }
+    "upload".to_string()
+}
+
+fn sanitize_mime_type(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .map(str::trim)
+        .filter(|essence| {
+            let Some((top, sub)) = essence.split_once('/') else {
+                return false;
+            };
+            !top.is_empty()
+                && top.len() <= 64
+                && !sub.is_empty()
+                && sub.len() <= 64
+                && top
+                    .bytes()
+                    .chain(sub.bytes())
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+                && cognia_net::outbound_pii::has_no_leaking_pii(essence)
+        })
+        .unwrap_or("application/octet-stream")
+        .to_string()
 }
 
 #[derive(Clone)]
@@ -221,6 +288,12 @@ async fn parse_payload(request: Request, state: &AppState) -> Result<Payload, Bo
                 bytes,
             };
             if !field.is_binary() {
+                if field.filename.is_some() {
+                    return Err(Box::new(error(
+                        StatusCode::BAD_REQUEST,
+                        "non-binary multipart fields must not include a filename",
+                    )));
+                }
                 let name = &field.name;
                 let bytes = &field.bytes;
                 let value = std::str::from_utf8(bytes).map_err(|_| {
@@ -324,19 +397,32 @@ async fn create(
     if payload.text()["stream_format"] == "sse" {
         return error(StatusCode::BAD_REQUEST, "this media route supports a complete audio response; SSE speech events require a native upstream connection");
     }
+    let cfg = state.config.read().clone();
+    if let Some(response) = exposure_guard(&state, &ctx, InboundFormat::OpenAiChat, &cfg, &selector)
+    {
+        return response;
+    }
     let (prepared, restorer) =
         match prepare_gateway_body(&state, &ctx, payload.text().clone()).await {
             Ok(prepared) => prepared,
             Err(response) => return *response,
         };
+    let mask_filenames = cfg.privacy_mode == crate::types::GatewayPrivacyMode::Mask;
     match &mut payload {
         Payload::Json(body) => *body = prepared,
-        Payload::Form { text, .. } => *text = prepared,
-    }
-    let cfg = state.config.read().clone();
-    if let Some(response) = exposure_guard(&state, &ctx, InboundFormat::OpenAiChat, &cfg, &selector)
-    {
-        return response;
+        Payload::Form { fields, text } => {
+            *text = prepared;
+            if mask_filenames {
+                for field in fields.iter_mut() {
+                    if let Some(filename) = field.filename.as_mut() {
+                        *filename = sanitize_upload_filename(filename);
+                    }
+                    if let Some(content_type) = field.content_type.as_mut() {
+                        *content_type = sanitize_mime_type(content_type);
+                    }
+                }
+            }
+        }
     }
     let snapshot = match state.snapshot.read().clone() {
         Some(snapshot) => snapshot,
@@ -462,7 +548,7 @@ async fn dispatch_create(
             Ok(response) => response,
             Err(_) => {
                 let message = "media upstream connection failed; request delivery is unknown";
-                emit_outcome(
+                emit_outcome_with_meta(
                     state.host.as_ref(),
                     candidate,
                     false,
@@ -472,6 +558,8 @@ async fn dispatch_create(
                     None,
                     None,
                     Some(&ctx.request_id),
+                    false,
+                    Some(index),
                     false,
                 );
                 // Creating media may have succeeded before the connection died.
@@ -506,7 +594,7 @@ async fn dispatch_create(
         {
             Ok(bytes) => bytes,
             Err(message) => {
-                emit_outcome(
+                emit_outcome_with_meta(
                     state.host.as_ref(),
                     candidate,
                     false,
@@ -516,6 +604,8 @@ async fn dispatch_create(
                     None,
                     None,
                     Some(&ctx.request_id),
+                    false,
+                    Some(index),
                     false,
                 );
                 return logged_error(
@@ -545,7 +635,7 @@ async fn dispatch_create(
                 &upstream_message,
                 chrono::Utc::now().timestamp_millis(),
             );
-            emit_outcome(
+            emit_outcome_with_meta(
                 state.host.as_ref(),
                 candidate,
                 false,
@@ -555,6 +645,8 @@ async fn dispatch_create(
                 cooldown,
                 None,
                 Some(&ctx.request_id),
+                false,
+                Some(index),
                 false,
             );
             // Only a definite refusal is safe to move to another media account.
@@ -574,7 +666,7 @@ async fn dispatch_create(
                 Some(selector),
                 Some(&candidate.provider.id),
                 status.as_u16(),
-                started.elapsed().as_millis() as u64,
+                ctx.started_at.elapsed().as_millis() as u64,
                 None,
                 None,
                 Some(&message),
@@ -637,7 +729,22 @@ async fn dispatch_create(
             .await
             {
                 Ok(value) => value,
-                Err(response) => return *response,
+                Err(response) => {
+                    emit_request_log_ctx(
+                        state.host.as_ref(),
+                        ctx,
+                        Some(selector),
+                        Some(&candidate.provider.id),
+                        response.status().as_u16(),
+                        ctx.started_at.elapsed().as_millis() as u64,
+                        None,
+                        None,
+                        Some("gateway response middleware rejected media response"),
+                        false,
+                        Some(candidate),
+                    );
+                    return *response;
+                }
             };
             restorer.restore_json(&mut value);
             if operation == "/videos" {
@@ -682,7 +789,7 @@ async fn dispatch_create(
             let bytes = restore_bytes(bytes, &content_type, &restorer);
             (bytes, (None, None))
         };
-        emit_outcome(
+        emit_outcome_with_meta(
             state.host.as_ref(),
             candidate,
             true,
@@ -693,13 +800,15 @@ async fn dispatch_create(
             None,
             Some(&ctx.request_id),
             false,
+            Some(index),
+            false,
         );
         log_success_status(
             state,
             ctx,
             selector,
             candidate,
-            started.elapsed().as_millis() as u64,
+            ctx.started_at.elapsed().as_millis() as u64,
             usage.0,
             usage.1,
             false,
@@ -810,7 +919,7 @@ fn failed_response(
     started: Instant,
     message: &str,
 ) -> Response {
-    emit_outcome(
+    emit_outcome_with_meta(
         state.host.as_ref(),
         candidate,
         false,
@@ -820,6 +929,8 @@ fn failed_response(
         None,
         None,
         Some(&ctx.request_id),
+        false,
+        Some(0),
         false,
     );
     logged_error(
@@ -1037,28 +1148,65 @@ async fn video_followup(
     };
     let flight = state.in_flight.enter(&candidate.provider.id);
     let started = Instant::now();
-    let response = match apply_timeout(
-        authorize(
-            state.http.client_for(&url).get(&url),
-            &candidate,
-            &ctx,
-            false,
-        ),
-        &cfg,
-    )
-    .send()
-    .await
-    {
-        Ok(response) => response,
-        Err(_) => {
-            return failed_response(
-                &state,
-                &ctx,
-                &candidate,
-                &route.selector,
-                started,
-                "video follow-up upstream failed",
-            )
+    let req = authorize(
+        state.http.client_for(&url).get(&url),
+        &candidate,
+        &ctx,
+        false,
+    );
+    let send_started = Instant::now();
+    let response = if content {
+        let send_res = if let Some(header_limit) = cfg.stream_header_timeout() {
+            match tokio::time::timeout(header_limit, req.send()).await {
+                Ok(Ok(resp)) => Ok(resp),
+                Ok(Err(_)) => Err(("connect_error", "video follow-up upstream failed".to_string())),
+                Err(_) => Err((
+                    "header_timeout",
+                    format!(
+                        "video download response header timeout after {}s",
+                        header_limit.as_secs()
+                    ),
+                )),
+            }
+        } else {
+            req.send()
+                .await
+                .map_err(|_| ("connect_error", "video follow-up upstream failed".to_string()))
+        };
+        match send_res {
+            Ok(resp) => {
+                crate::metrics::record_upstream_headers(
+                    &ctx.route,
+                    if resp.status().is_success() { "ok" } else { "http_error" },
+                    send_started.elapsed(),
+                );
+                resp
+            }
+            Err((kind, message)) => {
+                crate::metrics::record_upstream_headers(&ctx.route, kind, send_started.elapsed());
+                return failed_response(
+                    &state,
+                    &ctx,
+                    &candidate,
+                    &route.selector,
+                    started,
+                    &message,
+                );
+            }
+        }
+    } else {
+        match apply_timeout(req, &cfg).send().await {
+            Ok(response) => response,
+            Err(_) => {
+                return failed_response(
+                    &state,
+                    &ctx,
+                    &candidate,
+                    &route.selector,
+                    started,
+                    "video follow-up upstream failed",
+                )
+            }
         }
     };
     let status = response.status();
@@ -1069,6 +1217,7 @@ async fn video_followup(
         .unwrap_or("application/octet-stream")
         .to_string();
     if content && status.is_success() {
+        let idle_timeout = cfg.stream_idle_timeout();
         let log = VideoDownloadLog {
             state: state.clone(),
             ctx: ctx.clone(),
@@ -1084,16 +1233,30 @@ async fn video_followup(
                 (gateway_slot, upstream_slot, flight),
                 log,
             )),
-            |state| async move {
+            move |state| async move {
                 let (mut stream, guards, mut log) = state?;
-                match stream.next().await {
-                    Some(Ok(chunk)) => Some((Ok(chunk), Some((stream, guards, log)))),
-                    Some(Err(error)) => {
-                        log.finish(Some("video download response body failed"));
-                        Some((Err(error), None))
+                match next_chunk_before_idle(&mut stream, idle_timeout).await {
+                    Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some((stream, guards, log)))),
+                    Ok(Some(Err(error))) => {
+                        log.finish(
+                            StreamTerminalOutcome::Error,
+                            Some("video download response body failed"),
+                        );
+                        Some((Err(std::io::Error::other(error.to_string())), None))
                     }
-                    None => {
-                        log.finish(None);
+                    Err(limit) => {
+                        let msg = format!(
+                            "video download stream stalled after {}s of silence",
+                            limit.as_secs()
+                        );
+                        log.finish(StreamTerminalOutcome::Error, Some(&msg));
+                        Some((
+                            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, msg)),
+                            None,
+                        ))
+                    }
+                    Ok(None) => {
+                        log.finish(StreamTerminalOutcome::Complete, None);
                         None
                     }
                 }
@@ -1273,10 +1436,35 @@ fn video_followup_terminal(
     error: Option<&str>,
     stream: bool,
 ) {
-    emit_outcome(
+    let outcome = if error.is_some() {
+        StreamTerminalOutcome::Error
+    } else {
+        StreamTerminalOutcome::Complete
+    };
+    video_followup_terminal_with_outcome(
+        state, ctx, candidate, selector, started, status, outcome, error, stream,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn video_followup_terminal_with_outcome(
+    state: &AppState,
+    ctx: &ReqCtx,
+    candidate: &Candidate,
+    selector: &str,
+    started: Instant,
+    status: u16,
+    outcome: StreamTerminalOutcome,
+    error: Option<&str>,
+    stream: bool,
+) {
+    let cancelled = outcome == StreamTerminalOutcome::Cancelled;
+    // Client-initiated abort during download is not an upstream provider fault (F12).
+    let upstream_ok = outcome != StreamTerminalOutcome::Error;
+    emit_outcome_with_meta(
         state.host.as_ref(),
         candidate,
-        error.is_none(),
+        upstream_ok,
         started,
         None,
         error,
@@ -1284,18 +1472,21 @@ fn video_followup_terminal(
         None,
         Some(&ctx.request_id),
         false,
+        Some(0),
+        cancelled,
     );
-    emit_request_log_ctx(
+    emit_request_log_ctx_with_stream_outcome(
         state.host.as_ref(),
         ctx,
         Some(selector),
         Some(&candidate.provider.id),
         status,
-        started.elapsed().as_millis() as u64,
+        ctx.started_at.elapsed().as_millis() as u64,
         None,
         None,
         error,
         stream,
+        stream.then_some(outcome),
         Some(candidate),
     );
 }
@@ -1311,16 +1502,22 @@ struct VideoDownloadLog {
 }
 
 impl VideoDownloadLog {
-    fn finish(&mut self, error: Option<&str>) {
+    fn finish(&mut self, outcome: StreamTerminalOutcome, error: Option<&str>) {
         if !self.finished {
             self.finished = true;
-            video_followup_terminal(
+            crate::metrics::record_stream_duration(
+                &self.ctx.route,
+                outcome.as_str(),
+                self.ctx.started_at.elapsed(),
+            );
+            video_followup_terminal_with_outcome(
                 &self.state,
                 &self.ctx,
                 &self.candidate,
                 &self.selector,
                 self.started,
                 self.status,
+                outcome,
                 error,
                 true,
             );
@@ -1330,9 +1527,12 @@ impl VideoDownloadLog {
 
 impl Drop for VideoDownloadLog {
     fn drop(&mut self) {
-        self.finish(Some(
-            "video download ended before the response body completed",
-        ));
+        // Dropping the download body before EOF reflects client cancellation,
+        // never an upstream provider error (F12).
+        self.finish(
+            StreamTerminalOutcome::Cancelled,
+            Some("video download cancelled by client"),
+        );
     }
 }
 
@@ -1887,6 +2087,7 @@ mod tests {
     fn context(key: &str, generation: u64) -> ReqCtx {
         ReqCtx {
             account_generation: generation,
+            ticket_reservation_key: None,
             request_id: "request".into(),
             route: "/v1/videos".into(),
             remote_ip: "127.0.0.1".into(),
@@ -1895,9 +2096,15 @@ mod tests {
             user_agent: "test".into(),
             session_id: None,
             body_prepared: false,
+            privacy_restorer: Arc::new(parking_lot::Mutex::new(PrivacyRestorer::default())),
+            responses_continuation: None,
             gateway_slot: None,
             ticket: None,
             inbound_headers: Vec::new(),
+            started_at: Instant::now(),
+            suppress_request_log: false,
+            deferred_log: None,
+            selected_candidate: Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 
@@ -2027,5 +2234,170 @@ mod tests {
             .to_str()
             .unwrap()
             .starts_with("multipart/form-data; boundary="));
+    }
+
+    #[tokio::test]
+    async fn multipart_sanitizes_upload_filename_under_privacy_mask_and_rejects_text_field_filename() {
+        struct MaskHost;
+        impl crate::brain_bridge::BrainBridge for MaskHost {
+            fn call(
+                &self,
+                command: &'static str,
+                payload: Value,
+            ) -> crate::brain_bridge::BrainFuture {
+                Box::pin(async move {
+                    if command == "gateway_privacy_prepare" {
+                        return Ok(json!({"body": payload["body"], "replacements": []}));
+                    }
+                    Ok(json!({"body": payload["body"]}))
+                })
+            }
+        }
+        let upstream = upstream(StatusCode::OK).await;
+        let mut gateway = gateway(&[&upstream]);
+        gateway.state.runs = crate::runs::RunsState::new(Arc::new(MaskHost));
+        gateway.state.config.write().privacy_mode = crate::types::GatewayPrivacyMode::Mask;
+        gateway.app = app_router(gateway.state.clone());
+
+        // C8: filename with PII is sanitized to upload.<ext> under privacyMode=mask.
+        let mut bytes = concat!(
+            "--test-boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\naudio-route\r\n",
+            "--test-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"alice@example.com-notes.WAV\"\r\nContent-Type: audio/wav; name=\"alice@example.com.wav\"\r\n\r\n"
+        )
+        .as_bytes()
+        .to_vec();
+        bytes.extend_from_slice(&[0, 1, 255, 3]);
+        bytes.extend_from_slice(b"\r\n--test-boundary--\r\n");
+        let mut incoming =
+            fixture::request("POST", "/v1/audio/transcriptions", Some(fixture::SECRET), None);
+        incoming.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            "multipart/form-data; boundary=test-boundary"
+                .parse()
+                .unwrap(),
+        );
+        *incoming.body_mut() = Body::from(bytes);
+        let response = fixture::send(&gateway.app, incoming).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        {
+            let seen = upstream.seen.lock();
+            let file = seen[0]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == "file")
+                .unwrap();
+            assert_eq!(file["filename"], "upload.wav");
+            assert_eq!(file["contentType"], "audio/wav");
+        }
+        assert_eq!(sanitize_upload_filename(".secret123"), "upload");
+        assert_eq!(sanitize_upload_filename("call.4155551234"), "upload");
+        assert_eq!(
+            sanitize_mime_type("audio/wav; name=\"alice@example.com.wav\""),
+            "audio/wav"
+        );
+        assert_eq!(
+            sanitize_mime_type("audio/alice@example.com; name=\"a.wav\""),
+            "application/octet-stream"
+        );
+
+        // Non-binary field with a `filename` header must be rejected so text cannot bypass redaction.
+        let smuggled = concat!(
+            "--test-boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\naudio-route\r\n",
+            "--test-boundary\r\nContent-Disposition: form-data; name=\"prompt\"; filename=\"bypass.txt\"\r\n\r\nalice@example.com\r\n",
+            "--test-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n1234\r\n--test-boundary--\r\n"
+        );
+        let mut incoming2 =
+            fixture::request("POST", "/v1/audio/transcriptions", Some(fixture::SECRET), None);
+        incoming2.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            "multipart/form-data; boundary=test-boundary"
+                .parse()
+                .unwrap(),
+        );
+        *incoming2.body_mut() = Body::from(smuggled);
+        let rejected = fixture::send(&gateway.app, incoming2).await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn media_exposure_guard_runs_before_privacy_brain_call() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        struct CountingHost(Arc<std::sync::atomic::AtomicUsize>);
+        impl crate::brain_bridge::BrainBridge for CountingHost {
+            fn call(
+                &self,
+                _command: &'static str,
+                payload: Value,
+            ) -> crate::brain_bridge::BrainFuture {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move { Ok(json!({"body": payload["body"], "replacements": []})) })
+            }
+        }
+        let upstream = upstream(StatusCode::OK).await;
+        let mut gateway = gateway(&[&upstream]);
+        gateway.state.runs = crate::runs::RunsState::new(Arc::new(CountingHost(calls.clone())));
+        {
+            let mut cfg = gateway.state.config.write();
+            cfg.privacy_mode = crate::types::GatewayPrivacyMode::Mask;
+            cfg.exposed_models = vec!["only-allowed".into()];
+        }
+        gateway.app = app_router(gateway.state.clone());
+        let response = fixture::send(
+            &gateway.app,
+            fixture::request(
+                "POST",
+                "/v1/images/generations",
+                Some(fixture::SECRET),
+                Some(json!({"model":"image-route","prompt":"a bird"})),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn f12_video_download_drop_marks_cancelled_not_provider_error() {
+        let host = Arc::new(crate::host::RecordingGatewayHost::new(false));
+        let gateway = fixture::gateway_with(Arc::new(crate::brain_bridge::RecordingBrainBridge::new()), false, false, None);
+        let mut state = gateway.state.clone();
+        state.host = host.clone();
+        let provider: crate::snapshot::ProviderSnapshot = serde_json::from_value(json!({
+            "id": "vid-prov",
+            "protocol": "openai",
+            "baseUrl": "https://video.test/v1",
+            "apiKey": "sk-vid",
+            "enabled": true,
+            "models": ["sora"]
+        }))
+        .unwrap();
+        let candidate = Candidate::new(&provider, "sora");
+        {
+            let _log = VideoDownloadLog {
+                state: state.clone(),
+                ctx: context("k1", 0),
+                candidate: candidate.clone(),
+                selector: "sora".into(),
+                started: Instant::now(),
+                status: 200,
+                finished: false,
+            };
+            // Drop without calling finish => client cancelled download early.
+        }
+        let events = host.events.lock().clone();
+        let outcome = events
+            .iter()
+            .find(|(e, _)| e == REQUEST_OUTCOME_EVENT)
+            .map(|(_, p)| p.clone())
+            .expect("outcome emitted on cancel");
+        assert_eq!(outcome["cancelled"], true);
+        assert_eq!(outcome["ok"], true);
+        let log = events
+            .iter()
+            .find(|(e, _)| e == REQUEST_LOG_EVENT)
+            .map(|(_, p)| p.clone())
+            .expect("log emitted on cancel");
+        assert_eq!(log["streamOutcome"], "cancelled");
     }
 }

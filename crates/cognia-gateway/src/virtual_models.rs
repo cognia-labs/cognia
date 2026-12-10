@@ -285,6 +285,29 @@ const ANSWER_POLL_MAX: Duration = Duration::from_secs(2);
 /// Told the tokens a served answer consumed, so the calling key's quota draws
 /// down exactly as a passthrough request's does.
 pub type UsageSink = Box<dyn FnOnce(u64) + Send>;
+/// Callback fired once when a streaming virtual-model completion reaches its
+/// terminal state (`"complete"`, `"error"`, or `"cancelled"` on client drop; F11).
+pub type TerminalSink = Box<dyn FnOnce(u16, &'static str, Option<String>) + Send>;
+
+struct VirtualStreamTerminalGuard {
+    sink: Option<TerminalSink>,
+}
+
+impl VirtualStreamTerminalGuard {
+    fn finish(&mut self, status: u16, outcome: &'static str, error: Option<String>) {
+        if let Some(sink) = self.sink.take() {
+            sink(status, outcome, error);
+        }
+    }
+}
+
+impl Drop for VirtualStreamTerminalGuard {
+    fn drop(&mut self) {
+        if let Some(sink) = self.sink.take() {
+            sink(200, "cancelled", Some("client disconnected".to_string()));
+        }
+    }
+}
 
 /// The tokens a compat answer reports, `prompt + completion` when the total is
 /// missing.
@@ -395,6 +418,17 @@ pub async fn serve_chat(
     idempotency_key: Option<String>,
     on_usage: UsageSink,
 ) -> Response {
+    serve_chat_with_terminal(runs, actor, body, idempotency_key, on_usage, None).await
+}
+
+pub async fn serve_chat_with_terminal(
+    runs: &RunsState,
+    actor: &RunActor,
+    body: Value,
+    idempotency_key: Option<String>,
+    on_usage: UsageSink,
+    on_terminal: Option<TerminalSink>,
+) -> Response {
     // A compat call both creates the run and reads its answer.
     for needed in [scope::CREATE, scope::READ] {
         if !actor.has(needed) {
@@ -453,34 +487,75 @@ pub async fn serve_chat(
     let runs = runs.clone();
     let actor = actor.clone();
     let waiting_run = run_id.clone();
+    let terminal_guard = VirtualStreamTerminalGuard { sink: on_terminal };
     let answer = futures_util::stream::once(async move {
         // The slot travels with the stream: released once the answer is
         // produced, or when the caller drops the stream mid-wait.
         let _waiter = waiter;
         let outcome = wait_for_answer(&runs, &actor, &waiting_run, &model, budget).await;
         // Polled after `serve_chat` returned: the run is named explicitly.
-        let frames: Vec<Event> = in_request_trace(waiting_run.clone(), || match outcome {
+        let (frames, terminal_status, terminal_outcome, terminal_error): (
+            std::collections::VecDeque<Event>,
+            u16,
+            &'static str,
+            Option<String>,
+        ) = in_request_trace(waiting_run.clone(), || match outcome {
             Outcome::Answer(response) => {
                 on_usage(answer_tokens(&response));
-                completion_chunks(&response)
+                let mut list: std::collections::VecDeque<Event> = completion_chunks(&response)
                     .into_iter()
                     .map(|chunk| Event::default().data(chunk.to_string()))
-                    .collect()
+                    .collect();
+                list.push_back(Event::default().data("[DONE]"));
+                (list, 200, "complete", None)
             }
             Outcome::Failed(status, code, message, details) => {
-                vec![Event::default().data(error_body(status, &code, &message, details).to_string())]
+                let mut list = std::collections::VecDeque::with_capacity(2);
+                list.push_back(
+                    Event::default().data(error_body(status, &code, &message, details).to_string()),
+                );
+                list.push_back(Event::default().data("[DONE]"));
+                (list, 200, "error", Some(message))
             }
             Outcome::TimedOut => {
                 let (status, code, message, details) = still_running(&waiting_run);
-                vec![Event::default()
-                    .data(error_body(status, code, &message, Some(details)).to_string())]
+                let mut list = std::collections::VecDeque::with_capacity(2);
+                list.push_back(
+                    Event::default()
+                        .data(error_body(status, code, &message, Some(details)).to_string()),
+                );
+                list.push_back(Event::default().data("[DONE]"));
+                (list, 200, "error", Some(message))
             }
         });
-        futures_util::stream::iter(
-            frames
-                .into_iter()
-                .chain(std::iter::once(Event::default().data("[DONE]")))
-                .map(Ok::<Event, Infallible>),
+        // Defer `terminal_guard.finish(...)` until every frame including `[DONE]`
+        // has been yielded to the downstream HTTP body (F11); early client drop
+        // settles as `"cancelled"` via `Drop`.
+        futures_util::stream::unfold(
+            (
+                frames,
+                Some((
+                    terminal_guard,
+                    terminal_status,
+                    terminal_outcome,
+                    terminal_error,
+                )),
+            ),
+            |(mut frames, mut guard_state)| async move {
+                if let Some(frame) = frames.pop_front() {
+                    if frames.is_empty() {
+                        if let Some((mut guard, status, outcome, error)) = guard_state.take() {
+                            guard.finish(status, outcome, error);
+                        }
+                    }
+                    Some((Ok::<Event, Infallible>(frame), (frames, guard_state)))
+                } else {
+                    if let Some((mut guard, status, outcome, error)) = guard_state.take() {
+                        guard.finish(status, outcome, error);
+                    }
+                    None
+                }
+            },
         )
     });
     let stream = futures_util::StreamExt::chain(

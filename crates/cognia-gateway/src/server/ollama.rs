@@ -200,38 +200,130 @@ async fn inference(
     }
     let converted = match request_to_chat(&body, generate) {
         Ok(converted) => converted,
-        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+        Err(message) => {
+            emit_request_log_ctx(
+                state.host.as_ref(),
+                &ctx,
+                body["model"].as_str(),
+                None,
+                StatusCode::BAD_REQUEST.as_u16(),
+                ctx.started_at.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some(&message),
+                false,
+                None,
+            );
+            return error(StatusCode::BAD_REQUEST, &message);
+        }
     };
     let stream = converted["stream"] == true;
     let model = converted["model"].as_str().unwrap_or_default().to_string();
     let started = Instant::now();
+    // Outer Ollama wrapper owns the single logical request log after conversion (F11).
+    let mut inner_ctx = ctx.clone();
+    inner_ctx.suppress_request_log = true;
     let response = openai_chat(
-        State(state),
-        Extension(ctx),
+        State(state.clone()),
+        Extension(inner_ctx),
         actor,
         headers,
         Json(converted),
     )
     .await;
     if !response.status().is_success() {
+        let status = response.status();
+        emit_request_log_ctx(
+            state.host.as_ref(),
+            &ctx,
+            Some(&model),
+            None,
+            status.as_u16(),
+            ctx.started_at.elapsed().as_millis() as u64,
+            None,
+            None,
+            Some("upstream request failed"),
+            stream,
+            None,
+        );
         return ollama_error_response(response).await;
     }
     if stream {
-        return stream_response(response, model, generate, started);
+        return stream_response(state, ctx, response, model, generate, started);
     }
     let (mut parts, response_body) = response.into_parts();
     let bytes = match axum::body::to_bytes(response_body, BODY_LIMIT_BYTES).await {
         Ok(bytes) => bytes,
-        Err(_) => return error(StatusCode::BAD_GATEWAY, "could not read upstream response"),
+        Err(_) => {
+            emit_request_log_ctx(
+                state.host.as_ref(),
+                &ctx,
+                Some(&model),
+                None,
+                StatusCode::BAD_GATEWAY.as_u16(),
+                ctx.started_at.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some("could not read upstream response"),
+                false,
+                None,
+            );
+            return error(StatusCode::BAD_GATEWAY, "could not read upstream response");
+        }
     };
     let value: Value = match serde_json::from_slice(&bytes) {
         Ok(value) => value,
-        Err(_) => return error(StatusCode::BAD_GATEWAY, "upstream returned invalid JSON"),
+        Err(_) => {
+            emit_request_log_ctx(
+                state.host.as_ref(),
+                &ctx,
+                Some(&model),
+                None,
+                StatusCode::BAD_GATEWAY.as_u16(),
+                ctx.started_at.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some("upstream returned invalid JSON"),
+                false,
+                None,
+            );
+            return error(StatusCode::BAD_GATEWAY, "upstream returned invalid JSON");
+        }
     };
+    let input_tokens = value["usage"]["prompt_tokens"].as_u64();
+    let output_tokens = value["usage"]["completion_tokens"].as_u64();
     let value = match response_from_chat(&value, &model, generate, started.elapsed()) {
         Ok(value) => value,
-        Err(message) => return error(StatusCode::BAD_GATEWAY, &message),
+        Err(message) => {
+            emit_request_log_ctx(
+                state.host.as_ref(),
+                &ctx,
+                Some(&model),
+                None,
+                StatusCode::BAD_GATEWAY.as_u16(),
+                ctx.started_at.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some(&message),
+                false,
+                None,
+            );
+            return error(StatusCode::BAD_GATEWAY, &message);
+        }
     };
+    emit_request_log_ctx(
+        state.host.as_ref(),
+        &ctx,
+        Some(&model),
+        None,
+        StatusCode::OK.as_u16(),
+        ctx.started_at.elapsed().as_millis() as u64,
+        input_tokens,
+        output_tokens,
+        None,
+        false,
+        None,
+    );
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     parts.headers.insert(
         axum::http::header::CONTENT_TYPE,
@@ -661,7 +753,67 @@ impl Encoder {
     }
 }
 
+struct OllamaStreamLogGuard {
+    state: AppState,
+    ctx: ReqCtx,
+    model: String,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    finished: bool,
+}
+
+impl OllamaStreamLogGuard {
+    fn update_usage(&mut self, usage: &Value) {
+        if let Some(prompt) = usage["prompt_tokens"].as_u64() {
+            self.input_tokens = Some(prompt);
+        }
+        if let Some(completion) = usage["completion_tokens"].as_u64() {
+            self.output_tokens = Some(completion);
+        }
+    }
+
+    fn finish(&mut self, outcome: StreamTerminalOutcome, err: Option<&str>) {
+        if !self.finished {
+            self.finished = true;
+            let elapsed = self.ctx.started_at.elapsed();
+            if self.ctx.deferred_log.is_none() {
+                cognia_instrument::record(
+                    "gateway.chat.stream",
+                    elapsed,
+                    outcome != StreamTerminalOutcome::Error,
+                );
+                crate::metrics::record_stream_duration(&self.ctx.route, outcome.as_str(), elapsed);
+            }
+            emit_request_log_ctx_with_stream_outcome(
+                self.state.host.as_ref(),
+                &self.ctx,
+                Some(&self.model),
+                None,
+                200,
+                elapsed.as_millis() as u64,
+                self.input_tokens,
+                self.output_tokens,
+                err,
+                true,
+                Some(outcome),
+                None,
+            );
+        }
+    }
+}
+
+impl Drop for OllamaStreamLogGuard {
+    fn drop(&mut self) {
+        self.finish(
+            StreamTerminalOutcome::Cancelled,
+            Some("client disconnected"),
+        );
+    }
+}
+
 fn stream_response(
+    state: AppState,
+    ctx: ReqCtx,
     response: Response,
     model: String,
     generate: bool,
@@ -673,23 +825,38 @@ fn stream_response(
         axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static("application/x-ndjson"),
     );
+    let log_guard = OllamaStreamLogGuard {
+        state,
+        ctx,
+        model: model.clone(),
+        input_tokens: None,
+        output_tokens: None,
+        finished: false,
+    };
     let stream = futures_util::stream::unfold(
         (
             body.into_data_stream(),
             SseDeframer::default(),
             Encoder::new(model, generate, started),
-            VecDeque::<Bytes>::new(),
+            VecDeque::<(Bytes, bool)>::new(),
             false,
+            log_guard,
         ),
-        |(mut upstream, mut framing, mut encoder, mut pending, mut ended)| async move {
+        |(mut upstream, mut framing, mut encoder, mut pending, mut ended, mut log_guard)| async move {
             loop {
-                if let Some(line) = pending.pop_front() {
+                if let Some((line, is_done)) = pending.pop_front() {
+                    if is_done {
+                        log_guard.update_usage(&encoder.usage);
+                        log_guard.finish(StreamTerminalOutcome::Complete, None);
+                    }
                     return Some((
                         Ok::<_, std::io::Error>(line),
-                        (upstream, framing, encoder, pending, ended),
+                        (upstream, framing, encoder, pending, ended, log_guard),
                     ));
                 }
                 if ended {
+                    log_guard.update_usage(&encoder.usage);
+                    log_guard.finish(StreamTerminalOutcome::Complete, None);
                     return None;
                 }
                 let mut outputs = Vec::new();
@@ -726,15 +893,16 @@ fn stream_response(
                         result
                     }
                 };
+                log_guard.update_usage(&encoder.usage);
                 if let Err(message) = parsed {
+                    log_guard.finish(StreamTerminalOutcome::Error, Some(&message));
                     outputs.push(json!({ "error": message }));
                     ended = true;
                 }
-                pending.extend(
-                    outputs
-                        .into_iter()
-                        .map(|value| Bytes::from(format!("{value}\n"))),
-                );
+                pending.extend(outputs.into_iter().map(|value| {
+                    let is_done = value.get("done").and_then(Value::as_bool) == Some(true);
+                    (Bytes::from(format!("{value}\n")), is_done)
+                }));
             }
         },
     );

@@ -1,0 +1,251 @@
+# Interface latency, error-rate, and chat-turn SLO alerting rules (ADR-0259, F06).
+# Mounted at /etc/prometheus/alerts.yml by docker-compose.yml (observability profile).
+groups:
+  - name: cognia_scrape_health
+    interval: 30s
+    rules:
+      - alert: CogniaMetricsTargetDown
+        expr: up{job=~"cognia-server|signaling|share"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Metrics scrape target {{ $labels.job }} is down"
+          description: "Prometheus has been unable to scrape {{ $labels.job }} ({{ $labels.instance }}) for 2 minutes."
+
+  - name: cognia_host_rpc_interface
+    interval: 30s
+    rules:
+      - alert: CogniaHostRpcHighErrorRate
+        expr: |
+          (
+            sum by (plane) (rate(cognia_rpc_requests_total{outcome="error"}[5m]))
+            /
+            clamp_min(sum by (plane) (rate(cognia_rpc_requests_total[5m])), 1e-9)
+          ) > 0.05
+          and
+          sum by (plane) (increase(cognia_rpc_requests_total[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host RPC error rate above 5% on {{ $labels.plane }} plane"
+          description: "More than 5% of Host RPC requests on plane {{ $labels.plane }} failed over the last 5m (minimum 20 requests)."
+
+      - alert: CogniaHostRpcSlowP99
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (plane, le) (rate(cognia_rpc_duration_seconds_bucket{outcome="completed"}[5m]))
+          ) > 5
+          and
+          sum by (plane) (increase(cognia_rpc_duration_seconds_count{outcome="completed"}[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host RPC p99 latency exceeds 5s on {{ $labels.plane }} plane"
+          description: "Completed RPC p99 on plane {{ $labels.plane }} exceeded 5s for 5 minutes."
+
+      - alert: CogniaHostRpcCapacityRejections
+        expr: sum by (plane) (increase(cognia_rpc_rejections_total{reason="capacity"}[5m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Host RPC capacity rejections on {{ $labels.plane }} plane"
+          description: "The brain bridge rejected RPC requests due to capacity saturation."
+
+      - alert: CogniaHostRpcMethodSlowP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (rpc_method, transport, le) (rate(cognia_rpc_method_duration_seconds_bucket{outcome="completed"}[5m]))
+          ) > 2.5
+          and
+          sum by (rpc_method, transport) (increase(cognia_rpc_method_duration_seconds_count{outcome="completed"}[5m])) >= 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host RPC method {{ $labels.rpc_method }} ({{ $labels.transport }}) p95 > 2.5s"
+          description: "Method {{ $labels.rpc_method }} over {{ $labels.transport }} exceeded 2.5s p95 over 5 minutes."
+
+      - alert: CogniaDurableOperationFailures
+        expr: sum(increase(cognia_rpc_operations_total{outcome=~"failed|interrupted"}[15m])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Durable Host operations failing or interrupted"
+          description: "At least 5 durable Host operations failed or were interrupted over the last 15 minutes."
+
+      - alert: CogniaHttpRpcIngressHighErrorRate
+        expr: |
+          (
+            sum by (plane) (rate(cognia_http_rpc_ingress_duration_seconds_count{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum by (plane) (rate(cognia_http_rpc_ingress_duration_seconds_count[5m])), 1e-9)
+          ) > 0.05
+          and
+          sum by (plane) (increase(cognia_http_rpc_ingress_duration_seconds_count[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host HTTP RPC ingress 5xx rate above 5% on {{ $labels.plane }} plane"
+          description: "More than 5% of outer HTTP RPC requests on {{ $labels.plane }} ended in 5xx over the last 5 minutes."
+
+  - name: cognia_chat_turn_dispatch_slo
+    interval: 30s
+    rules:
+      # Multi-window burn-rate alerts against the 500 ms dispatch SLI (ADR-0259 §7, F08).
+      # Denominator includes within_slo + over_slo + failed_before_dispatch (excludes user cancellations and non-accepted turns).
+      - alert: CogniaTurnDispatchSloFastBurn
+        expr: |
+          (
+            (
+              sum(rate(cognia_turn_dispatch_sli_total{status=~"over_slo|failed_before_dispatch"}[5m]))
+              /
+              clamp_min(sum(rate(cognia_turn_dispatch_sli_total{status=~"within_slo|over_slo|failed_before_dispatch"}[5m])), 1e-9)
+            ) > (14.4 * 0.01)
+            and
+            (
+              sum(rate(cognia_turn_dispatch_sli_total{status=~"over_slo|failed_before_dispatch"}[1h]))
+              /
+              clamp_min(sum(rate(cognia_turn_dispatch_sli_total{status=~"within_slo|over_slo|failed_before_dispatch"}[1h])), 1e-9)
+            ) > (14.4 * 0.01)
+          )
+          and
+          sum(increase(cognia_turn_dispatch_sli_total{status=~"within_slo|over_slo|failed_before_dispatch"}[5m])) >= 10
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Chat turn dispatch SLO fast error-budget burn (500ms budget)"
+          description: "Over 14.4% of eligible chat turns exceeded 500ms to dispatch or failed before dispatch over both 5m and 1h windows."
+
+      - alert: CogniaTurnDispatchSloSlowBurn
+        expr: |
+          (
+            (
+              sum(rate(cognia_turn_dispatch_sli_total{status=~"over_slo|failed_before_dispatch"}[30m]))
+              /
+              clamp_min(sum(rate(cognia_turn_dispatch_sli_total{status=~"within_slo|over_slo|failed_before_dispatch"}[30m])), 1e-9)
+            ) > (6 * 0.01)
+            and
+            (
+              sum(rate(cognia_turn_dispatch_sli_total{status=~"over_slo|failed_before_dispatch"}[6h]))
+              /
+              clamp_min(sum(rate(cognia_turn_dispatch_sli_total{status=~"within_slo|over_slo|failed_before_dispatch"}[6h])), 1e-9)
+            ) > (6 * 0.01)
+          )
+          and
+          sum(increase(cognia_turn_dispatch_sli_total{status=~"within_slo|over_slo|failed_before_dispatch"}[30m])) >= 20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat turn dispatch SLO sustained error-budget burn"
+          description: "Over 6% of eligible chat turns missed the 500ms dispatch budget or failed pre-dispatch across 30m and 6h windows."
+
+      - alert: CogniaTurnStuckPreDispatch
+        expr: max by (phase) (cognia_turns_in_flight_oldest_seconds{phase=~"accepted|admitted"}) > 15
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat turn stuck in {{ $labels.phase }} phase > 15s"
+          description: "A chat send has been waiting in {{ $labels.phase }} for more than 15s without reaching dispatch."
+
+      - alert: CogniaTurnReportsRejected
+        expr: sum by (kind) (increase(cognia_turn_reports_rejected_total[15m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host rejected malformed turn telemetry ({{ $labels.kind }})"
+          description: "One or more host_turn_observe {{ $labels.kind }} payloads were rejected; turn SLO metrics may be incomplete."
+      # Multi-window burn-rate alerts against chat-turn availability SLO (ADR-0259 §6, F06).
+      # Excludes user cancellations from denominator and provider-class failures from Cognia's error budget.
+      - alert: CogniaTurnAvailabilitySloFastBurn
+        expr: |
+          (
+            (
+              sum(rate(cognia_turns_total{outcome="failed",failure_class!="provider"}[5m]))
+              /
+              clamp_min(sum(rate(cognia_turns_total{outcome!="cancelled"}[5m])), 1e-9)
+            ) > (14.4 * 0.01)
+            and
+            (
+              sum(rate(cognia_turns_total{outcome="failed",failure_class!="provider"}[1h]))
+              /
+              clamp_min(sum(rate(cognia_turns_total{outcome!="cancelled"}[1h])), 1e-9)
+            ) > (14.4 * 0.01)
+          )
+          and
+          sum(increase(cognia_turns_total{outcome!="cancelled"}[5m])) >= 10
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Chat turn availability SLO fast error-budget burn"
+          description: "Non-provider chat turn failure rate exceeded 14.4% over both 5m and 1h windows."
+
+      - alert: CogniaTurnAvailabilitySloSlowBurn
+        expr: |
+          (
+            (
+              sum(rate(cognia_turns_total{outcome="failed",failure_class!="provider"}[30m]))
+              /
+              clamp_min(sum(rate(cognia_turns_total{outcome!="cancelled"}[30m])), 1e-9)
+            ) > (6 * 0.01)
+            and
+            (
+              sum(rate(cognia_turns_total{outcome="failed",failure_class!="provider"}[6h]))
+              /
+              clamp_min(sum(rate(cognia_turns_total{outcome!="cancelled"}[6h])), 1e-9)
+            ) > (6 * 0.01)
+          )
+          and
+          sum(increase(cognia_turns_total{outcome!="cancelled"}[30m])) >= 20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat turn availability SLO sustained error-budget burn"
+          description: "Non-provider chat turn failure rate exceeded 6% over both 30m and 6h windows."
+
+  - name: cognia_ai_gateway_interface
+    interval: 30s
+    rules:
+      - alert: CogniaGatewayHighErrorRate
+        expr: |
+          (
+            sum by (route) (rate(cognia_gateway_request_duration_seconds_count{outcome="error"}[5m]))
+            /
+            clamp_min(sum by (route) (rate(cognia_gateway_request_duration_seconds_count{outcome!="cancelled"}[5m])), 1e-9)
+          ) > 0.05
+          and
+          sum by (route) (increase(cognia_gateway_request_duration_seconds_count{outcome!="cancelled"}[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI Gateway error rate above 5% on {{ $labels.route }}"
+          description: "More than 5% of non-cancelled AI Gateway requests on route {{ $labels.route }} failed over the last 5 minutes."
+
+      - alert: CogniaGatewaySlowP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (route, le) (rate(cognia_gateway_request_duration_seconds_bucket{outcome="complete"}[5m]))
+          ) > 15
+          and
+          sum by (route) (increase(cognia_gateway_request_duration_seconds_count{outcome="complete"}[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI Gateway p95 latency exceeds 15s on {{ $labels.route }}"
+          description: "Completed AI Gateway requests on route {{ $labels.route }} exceeded 15s p95 over 5 minutes."

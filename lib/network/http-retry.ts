@@ -35,6 +35,7 @@ export function throwIfAborted(signal?: AbortSignal): void {
 
 /** Wait `ms`, or reject with an `AbortError` as soon as `signal` fires. */
 export function sleepUnlessAborted(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError())
   if (ms <= 0) return Promise.resolve()
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -73,6 +74,7 @@ export async function withHttpRetry(
       last = { error }
       continue
     }
+    throwIfAborted(options.signal)
     if (!isTransientHttpStatus(response.status)) return response
     last = { response }
   }

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/platform/detect"
+import { ResponseTooLargeError } from "@cognia/web-search/bounded-response"
 import { createProxyFetch } from "./proxy-fetch"
 
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
@@ -359,6 +360,37 @@ describe("null-body statuses", () => {
     expect(response.status).toBe(304)
     expect(response.headers.get("etag")).toBe('W/"abc"')
     expect(response.headers.get("x-ratelimit-remaining")).toBe("4999")
+  })
+
+  it("forwards maxResponseBytes, translates native size limit to ResponseTooLargeError, and preserves final url", async () => {
+    mockedInvoke.mockResolvedValue({
+      status: 200,
+      url: "https://example.test/final",
+      headers: { "content-type": "text/plain" },
+      bodyBase64: btoa("ok"),
+    })
+    const res = await createProxyFetch()("https://example.test/start", { maxResponseBytes: 1024 })
+    expect(mockedInvoke).toHaveBeenCalledWith("proxy_http_request", {
+      input: expect.objectContaining({ maxResponseBytes: 1024 }),
+    })
+    expect(res.url).toBe("https://example.test/final")
+
+    mockedInvoke.mockRejectedValue("response body exceeds proxy bridge byte limit")
+    await expect(
+      createProxyFetch()("https://example.test/big", { maxResponseBytes: 1024 })
+    ).rejects.toBeInstanceOf(ResponseTooLargeError)
+  })
+
+  it("treats HEAD responses as null-body even when Content-Length is present", async () => {
+    mockedInvoke.mockResolvedValue({
+      status: 200,
+      url: "https://example.test/file",
+      headers: { "content-length": "999999999" },
+      bodyBase64: "",
+    })
+    const res = await createProxyFetch()("https://example.test/file", { method: "HEAD" })
+    expect(res.status).toBe(200)
+    expect(res.body).toBeNull()
   })
 
   it("still returns a body for a normal 200", async () => {

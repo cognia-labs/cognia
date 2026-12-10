@@ -97,6 +97,9 @@ export interface GatewayConfig {
    * generation is not a hung one), so without this a silent upstream parks the
    * pump and leaks its concurrency slots + in-flight tally. */
   streamIdleTimeoutSecs: number
+  /** Optional explicit upstream response-header timeout (seconds) for streaming
+   * requests; omitted/`null` inherits `streamIdleTimeoutSecs`, `0` disables it. */
+  streamHeaderTimeoutSecs?: number | null
 
   // ---- W3.2 outbound field stripping ----------------------------------------
   /** Dotted-path fields stripped from every upstream request body. */
@@ -603,8 +606,12 @@ export interface GatewayMintedRouteTicket {
  * the persisted Dexie shape). Emitted once per request — success, upstream
  * failure, or middleware rejection.
  */
+export type GatewayStreamOutcome = "complete" | "error" | "cancelled"
+
 export interface GatewayRequestLogRow extends GatewayAccountScope {
   id: string
+  /** Ingress request id shared with all upstream `GatewayRequestOutcome` attempts (F14). */
+  requestId?: string | null
   /** Trusted gateway-derived conversation identity; older rows may omit it. */
   sessionId?: string | null
   /**
@@ -625,6 +632,10 @@ export interface GatewayRequestLogRow extends GatewayAccountScope {
   outputTokens: number | null
   error: string | null
   stream: boolean
+  /** Business terminal status for streaming responses, independent of HTTP wire status (F02, F10). */
+  streamOutcome?: GatewayStreamOutcome | null
+  /** True when latency could not be measured (distinguished from real 0 ms measurements; F02). */
+  latencyUnknown?: boolean
   /**
    * True when the gateway answered without an upstream call (the local
    * `count_tokens` estimate). Such rows never draw quota or train cooldowns.
@@ -669,6 +680,12 @@ export interface GatewayRequestOutcome extends GatewayAccountScope {
   sessionId?: string | null
   /** The request this outcome answers: the key its usage row is booked under. */
   requestId?: string | null
+  /** Zero-based attempt index within the logical request (F14). */
+  attemptIndex?: number | null
+  /** Unique attempt correlation id (`<requestId>:attempt:<index>`) (F14). */
+  attemptId?: string | null
+  /** True when the client cancelled the request/download; never penalizes provider health or breaker (F10, F12). */
+  cancelled?: boolean
   /**
    * The Passthrough Ledger books this request's usage itself (ADR-0188); the
    * renderer writes no row of its own for it.

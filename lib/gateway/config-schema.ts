@@ -112,6 +112,7 @@ export const gatewayConfigSchema = z
     maxConcurrentPerUpstreamKey: u32,
     concurrencyWaitMs: u32,
     streamIdleTimeoutSecs: u32,
+    streamHeaderTimeoutSecs: u32.nullable().optional(),
     strippedRequestFields: z.array(nonEmptyString),
     fieldStripAllow: z.array(
       z.string().refine(isValidFieldStripException, {

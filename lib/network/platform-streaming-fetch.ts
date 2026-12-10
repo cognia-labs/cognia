@@ -34,6 +34,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core"
 
 import { isTauri } from "@/lib/tauri"
+import { instrumentHttpFetch } from "@/lib/network/platform-fetch"
 
 export interface StreamingFetchOptions extends RequestInit {
   /** Bounds the response *head* only. A stream body is unbounded by design. */
@@ -335,8 +336,13 @@ export function createPlatformStreamingFetch(
   deps: { isTauri?: () => boolean } = {}
 ): PlatformStreamingFetch {
   const onTauri = deps.isTauri ?? isTauri
-  return (input, init) =>
-    onTauri() ? tauriStreamingFetch(input, init) : browserStreamingFetch(input, init)
+  return instrumentHttpFetch(
+    "network.stream.open",
+    "network.stream.body",
+    (input, init) =>
+      onTauri() ? tauriStreamingFetch(input, init) : browserStreamingFetch(input, init),
+    { buffered: false }
+  )
 }
 
 export const platformStreamingFetch = createPlatformStreamingFetch()

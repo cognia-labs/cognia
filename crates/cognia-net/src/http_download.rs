@@ -23,6 +23,11 @@ pub async fn read_bounded_response(
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
     use futures_util::StreamExt as _;
+    // Null-body statuses (RFC 9110 §6.4.1 / §15) never carry a message body
+    // even when Content-Length describes the represented resource (e.g. 304).
+    if matches!(response.status().as_u16(), 101 | 103 | 204 | 205 | 304) {
+        return Ok(Vec::new());
+    }
     if max_bytes == 0
         || response
             .content_length()

@@ -1,15 +1,14 @@
 import {
+  classifyHttpResponseOutcome,
   createPlatformFetch,
+  instrumentHttpFetch,
   platformFetchKind,
+  unwrapInstrumentedFetch,
   reachesNonCorsHosts,
   PlatformFetchUnavailableError,
 } from "./platform-fetch"
-
-import { measureOperation } from "@/lib/perf/operation-performance"
-
-jest.mock("@/lib/perf/operation-performance", () => ({
-  measureOperation: jest.fn((_name: string, callback: () => Promise<unknown>) => callback()),
-}))
+import { setResponseTimingMeta } from "./proxy-fetch"
+import { getOperationPerformanceRecorder } from "@/lib/perf/operation-performance"
 
 const detectPlatform = jest.fn<string, []>()
 const getCapacitorHttp = jest.fn<unknown, []>()
@@ -23,6 +22,7 @@ jest.mock("@/lib/connectivity/capacitor-http", () => ({
   getCapacitorHttp: () => getCapacitorHttp(),
 }))
 jest.mock("@/lib/network/proxy-fetch", () => ({
+  ...jest.requireActual("@/lib/network/proxy-fetch"),
   createProxyFetch: () => createProxyFetch(),
 }))
 
@@ -30,7 +30,9 @@ beforeEach(() => {
   detectPlatform.mockReturnValue("web")
   getCapacitorHttp.mockReturnValue(null)
   createProxyFetch.mockReset()
-  jest.mocked(measureOperation).mockClear()
+  const recorder = getOperationPerformanceRecorder()
+  recorder.setEnabled(false)
+  recorder.clear()
 })
 
 describe("platformFetchKind", () => {
@@ -267,9 +269,29 @@ describe("createPlatformFetch", () => {
   })
 })
 
-describe("platform fetch operation measurements", () => {
+describe("platform fetch operation measurements (F01)", () => {
+  const enableNetworkCollection = () => {
+    const recorder = getOperationPerformanceRecorder()
+    // Ensure Node test environment counts as browser-capable for the singleton recorder.
+    Object.defineProperty(globalThis, "window", {
+      value: globalThis.window ?? {
+        localStorage: {
+          getItem: () => null,
+          setItem: () => {},
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+      writable: true,
+    })
+    recorder.updateSettings({ enabled: true, groups: { network: true } })
+    recorder.clear()
+    return recorder
+  }
+
   it.each(["browser", "tauri", "capacitor"] as const)(
-    "measures %s calls without changing the request or returned promise",
+    "preserves request and original promise identity when collection is off on %s",
     async (kind) => {
       const response = new Response("private response", { status: 200 })
       const pending = Promise.resolve(response)
@@ -292,25 +314,248 @@ describe("platform fetch operation measurements", () => {
 
       expect(platformFetch(input, init)).toBe(pending)
       expect(implementation).toHaveBeenCalledWith(input, init)
-      expect(measureOperation).toHaveBeenCalledTimes(1)
-      const [name, , classify] = jest.mocked(measureOperation).mock.calls[0]
-      expect(name).toBe(`network.${kind}.fetch`)
-      expect(classify?.(response)).toBe("success")
       expect(await pending).toBe(response)
       expect(response.bodyUsed).toBe(false)
     }
   )
 
-  it("classifies HTTP failures without consuming or rejecting the response", async () => {
-    const response = new Response("private failure", { status: 500 })
-    const pending = Promise.resolve(response)
-    const platformFetch = createPlatformFetch({ kind: "browser", browser: () => pending })
+  it("classifies 2xx and 304 Not Modified as success, and 4xx/5xx as error", () => {
+    expect(classifyHttpResponseOutcome({ status: 200 })).toBe("success")
+    expect(classifyHttpResponseOutcome({ status: 204 })).toBe("success")
+    expect(classifyHttpResponseOutcome({ status: 304 })).toBe("success")
+    expect(classifyHttpResponseOutcome({ status: 302 })).toBe("success")
+    expect(classifyHttpResponseOutcome({ status: 404 })).toBe("error")
+    expect(classifyHttpResponseOutcome({ status: 500 })).toBe("error")
+  })
 
-    expect(platformFetch("https://private.test")).toBe(pending)
-    const classify = jest.mocked(measureOperation).mock.calls[0][2]
-    expect(classify?.(response)).toBe("error")
-    expect(await pending).toBe(response)
-    expect(response.bodyUsed).toBe(false)
+  it("separates browser headers arrival from body completion and catches HTTP 200 mid-body failures", async () => {
+    const recorder = enableNetworkCollection()
+
+    // 1. Successful delayed body: headers settles immediately; fetch settles only after body read completes.
+    let pushChunk!: (chunk: Uint8Array) => void
+    let closeBody!: () => void
+    const delayedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        pushChunk = (chunk) => controller.enqueue(chunk)
+        closeBody = () => controller.close()
+      },
+    })
+    const browserFetch = createPlatformFetch({
+      kind: "browser",
+      browser: async () => new Response(delayedStream, { status: 200 }),
+    })
+    const response = await browserFetch("https://private.test/data")
+    const headersRowAfterHead = recorder
+      .getSnapshot()
+      .rows.find((r) => r.name === "network.browser.headers")!
+    const bodyRowAfterHead = recorder
+      .getSnapshot()
+      .rows.find((r) => r.name === "network.browser.fetch")!
+    expect(headersRowAfterHead).toMatchObject({ count: 1, errors: 0, inFlight: 0 })
+    expect(bodyRowAfterHead).toMatchObject({ count: 0, inFlight: 1 })
+
+    const reading = response.text()
+    pushChunk(new TextEncoder().encode("hello"))
+    closeBody()
+    await expect(reading).resolves.toBe("hello")
+
+    const bodyRowAfterRead = recorder
+      .getSnapshot()
+      .rows.find((r) => r.name === "network.browser.fetch")!
+    expect(bodyRowAfterRead).toMatchObject({ count: 1, errors: 0, inFlight: 0 })
+
+    // 2. HTTP 200 followed by mid-body read failure: headers succeeded, body completion counts as error.
+    const failingStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new TypeError("terminated mid-body"))
+      },
+    })
+    const failingFetch = createPlatformFetch({
+      kind: "browser",
+      browser: async () => new Response(failingStream, { status: 200 }),
+    })
+    const badRes = await failingFetch("https://private.test/cut")
+    await expect(badRes.text()).rejects.toThrow("terminated mid-body")
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.browser.headers")
+    ).toMatchObject({ count: 2, errors: 0 })
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.browser.fetch")
+    ).toMatchObject({ count: 2, errors: 1, inFlight: 0 })
+
+    // 3. HTTP 304 Not Modified settles both headers and body immediately as success (0 new errors).
+    const notModifiedFetch = createPlatformFetch({
+      kind: "browser",
+      browser: async () => new Response(null, { status: 304 }),
+    })
+    await notModifiedFetch("https://private.test/etag")
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.browser.headers")
+    ).toMatchObject({ count: 3, errors: 0 })
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.browser.fetch")
+    ).toMatchObject({ count: 3, errors: 1, inFlight: 0 })
+  })
+
+  it("classifies opaqueredirect as success and preserves redirected/url/lazy pull/clone semantics (F01)", async () => {
+    expect(classifyHttpResponseOutcome({ status: 0, type: "opaqueredirect" })).toBe("success")
+
+    const recorder = enableNetworkCollection()
+    let pulls = 0
+    const encoder = new TextEncoder()
+    const lazyStream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1
+          if (pulls === 1) {
+            controller.enqueue(encoder.encode("hello "))
+          } else {
+            controller.enqueue(encoder.encode("world"))
+            controller.close()
+          }
+        },
+      },
+      { highWaterMark: 0 }
+    )
+    const raw = new Response(lazyStream, { status: 200 })
+    Object.defineProperty(raw, "url", { value: "https://private.test/final" })
+    Object.defineProperty(raw, "redirected", { value: true })
+
+    const browserFetch = createPlatformFetch({
+      kind: "browser",
+      browser: async () => raw,
+    })
+
+    const res = await browserFetch("https://private.test/start")
+    // highWaterMark: 0 prevents eager pull / reader lock before caller reads the body.
+    await Promise.resolve()
+    expect(pulls).toBe(0)
+    expect(raw.body?.locked).toBe(false)
+    expect(res.url).toBe("https://private.test/final")
+    expect(res.redirected).toBe(true)
+
+    const clone = res.clone()
+    const [a, b] = await Promise.all([res.text(), clone.text()])
+    expect(a).toBe("hello world")
+    expect(b).toBe("hello world")
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.browser.fetch")
+    ).toMatchObject({ count: 1, errors: 0, cancelled: 0, inFlight: 0 })
+  })
+
+  it("handles already-aborted and mid-body abort signals, plus active-collection rejects/throws (F01)", async () => {
+    const recorder = enableNetworkCollection()
+
+    // Already-aborted signal settles immediately as cancelled without leaking inFlight.
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const preAbortedFetch = createPlatformFetch({
+      kind: "browser",
+      browser: async () => new Response(new ReadableStream<Uint8Array>({}), { status: 200 }),
+    })
+    await preAbortedFetch("https://private.test/pre-aborted", { signal: preAborted.signal })
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.browser.fetch")
+    ).toMatchObject({ count: 1, cancelled: 1, errors: 0, inFlight: 0 })
+
+    // Mid-body abort settles as cancelled with inFlight back to 0.
+    const midAbort = new AbortController()
+    const stalledFetch = createPlatformFetch({
+      kind: "browser",
+      browser: async () => new Response(new ReadableStream<Uint8Array>({}), { status: 200 }),
+    })
+    await stalledFetch("https://private.test/stalled", { signal: midAbort.signal })
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.browser.fetch")?.inFlight
+    ).toBe(1)
+    midAbort.abort()
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.browser.fetch")
+    ).toMatchObject({ count: 2, cancelled: 2, errors: 0, inFlight: 0 })
+
+    // Buffered Tauri rejection records errors on both headers and body operations.
+    const failingTauri = createPlatformFetch({
+      kind: "tauri",
+      proxied: () => Promise.reject(new Error("proxy down")),
+    })
+    await expect(failingTauri("https://private.test/down")).rejects.toThrow("proxy down")
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.tauri.headers")
+    ).toMatchObject({ count: 1, errors: 1, samples: 0 })
+    expect(recorder.getSnapshot().rows.find((r) => r.name === "network.tauri.fetch")).toMatchObject(
+      { count: 1, errors: 1, inFlight: 0 }
+    )
+
+    // Synchronous throw on buffered Tauri records cancelled on AbortError for both ops.
+    const syncAbortTauri = createPlatformFetch({
+      kind: "tauri",
+      proxied: () => {
+        throw new DOMException("aborted", "AbortError")
+      },
+    })
+    expect(() => syncAbortTauri("https://private.test/sync-abort")).toThrow("aborted")
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.tauri.headers")
+    ).toMatchObject({ count: 2, errors: 1, cancelled: 1, samples: 0 })
+    expect(recorder.getSnapshot().rows.find((r) => r.name === "network.tauri.fetch")).toMatchObject(
+      { count: 2, errors: 1, cancelled: 1, inFlight: 0 }
+    )
+  })
+
+  it("does not fabricate 100% error rate on network.capacitor.headers and unwraps nested instrumentHttpFetch (R03, R07)", async () => {
+    const recorder = enableNetworkCollection()
+    const failingCap = createPlatformFetch({
+      kind: "capacitor",
+      capacitor: () => Promise.reject(new Error("mobile offline")),
+    })
+    await expect(failingCap("https://private.test/mobile")).rejects.toThrow("mobile offline")
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.capacitor.headers")
+    ).toMatchObject({ count: 0, errors: 0 })
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.capacitor.fetch")
+    ).toMatchObject({ count: 1, errors: 1, inFlight: 0 })
+
+    // Re-wrapping an instrumented fetch via unwrapInstrumentedFetch records only the outer pair (no double-count).
+    const rawBrowser = createPlatformFetch({
+      kind: "browser",
+      browser: async () => new Response("ok", { status: 200 }),
+    })
+    const unwrapped = unwrapInstrumentedFetch(rawBrowser)
+    expect(unwrapped.buffered).toBe(false)
+    const providerFetch = instrumentHttpFetch(
+      "network.provider.headers",
+      "network.provider.fetch",
+      unwrapped.fetch,
+      { buffered: unwrapped.buffered, reportsHeadersTiming: unwrapped.reportsHeadersTiming }
+    )
+    const res = await providerFetch("https://private.test/provider")
+    await res.text()
+    expect(recorder.getSnapshot().rows.find((r) => r.name === "network.browser.fetch")?.count).toBe(
+      0
+    )
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.provider.fetch")
+    ).toMatchObject({ count: 1, errors: 0, inFlight: 0 })
+  })
+
+  it("records native headers duration alongside body completion on Tauri and classifies 304 as success", async () => {
+    const recorder = enableNetworkCollection()
+    const tauriFetch = createPlatformFetch({
+      kind: "tauri",
+      proxied: async () => {
+        const res = new Response(null, { status: 304 })
+        setResponseTimingMeta(res, { headersMs: 18 })
+        return res
+      },
+    })
+    await tauriFetch("https://private.test/etag")
+    expect(
+      recorder.getSnapshot().rows.find((r) => r.name === "network.tauri.headers")
+    ).toMatchObject({ count: 1, errors: 0, lastMs: 18 })
+    expect(recorder.getSnapshot().rows.find((r) => r.name === "network.tauri.fetch")).toMatchObject(
+      { count: 1, errors: 0, inFlight: 0 }
+    )
   })
 
   it.each([new Error("network failure"), new DOMException("cancelled", "AbortError")])(

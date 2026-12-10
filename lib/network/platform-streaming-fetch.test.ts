@@ -299,3 +299,58 @@ describe("createPlatformStreamingFetch off Tauri", () => {
     expect(await response.text()).toBe("browser")
   })
 })
+
+describe("platform streaming fetch operation instrumentation (F04)", () => {
+  it("records stream open and body completion / mid-stream error separately", async () => {
+    const { getOperationPerformanceRecorder } = await import("@/lib/perf/operation-performance")
+    Object.defineProperty(globalThis, "window", {
+      value: globalThis.window ?? {
+        localStorage: { getItem: () => null, setItem: () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+      writable: true,
+    })
+    const recorder = getOperationPerformanceRecorder()
+    recorder.updateSettings({ enabled: true, groups: { network: true } })
+    recorder.clear()
+    try {
+      respondWithHead(headOk({ "content-type": "text/event-stream" }))
+      const streamFetch = createPlatformStreamingFetch({ isTauri: () => true })
+      const response = await streamFetch("https://stream.test/events")
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.stream.open")
+      ).toMatchObject({ count: 1, errors: 0, inFlight: 0 })
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.stream.body")
+      ).toMatchObject({ count: 0, inFlight: 1 })
+
+      const reading = readAll(response)
+      fire({ kind: "chunk", seq: 0, bodyBase64: encode("data: hi\n\n") })
+      fire({ kind: "end" })
+      await expect(reading).resolves.toBe("data: hi\n\n")
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.stream.body")
+      ).toMatchObject({ count: 1, errors: 0, inFlight: 0 })
+
+      // Mid-stream failure after HTTP 200 head: stream.open succeeded, stream.body counts as error.
+      respondWithHead(headOk({ "content-type": "text/event-stream" }))
+      const failingRes = await streamFetch("https://stream.test/events-cut")
+      const failingRead = readAll(failingRes)
+      fire({ kind: "chunk", seq: 0, bodyBase64: encode("data: part\n\n") })
+      fire({ kind: "error", message: "upstream reset mid-stream" })
+      fire({ kind: "end" })
+      await expect(failingRead).rejects.toThrow("upstream reset mid-stream")
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.stream.open")
+      ).toMatchObject({ count: 2, errors: 0, inFlight: 0 })
+      expect(
+        recorder.getSnapshot().rows.find((r) => r.name === "network.stream.body")
+      ).toMatchObject({ count: 2, errors: 1, inFlight: 0 })
+    } finally {
+      recorder.setEnabled(false)
+      recorder.clear()
+    }
+  })
+})
