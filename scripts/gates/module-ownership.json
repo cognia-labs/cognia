@@ -902,12 +902,14 @@
         "components/share/share-files-picker.tsx",
         "components/share/share-link-dialog.tsx",
         "components/share/template-definition-share-button.tsx",
+        "lib/share/chat-export.ts",
         "lib/share/client.ts",
         "lib/share/config.ts",
         "lib/share/encoding.ts",
         "lib/share/file-selection.ts",
         "lib/share/hash.ts",
         "lib/share/payload.ts",
+        "lib/share/personal-snapshot.ts",
         "lib/share/types.ts"
       ]
     },

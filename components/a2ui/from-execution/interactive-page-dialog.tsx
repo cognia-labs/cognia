@@ -38,7 +38,6 @@ import { useA2UIStore } from "@/stores/a2ui"
 import { useA2UIAppBuilder } from "@/hooks/a2ui/use-app-builder"
 import { useSettingsStore } from "@/stores/settings"
 import { createA2UISurface } from "@cognia/a2ui-core/parser"
-import { a2uiPayload } from "@/lib/share/payload"
 import type { GeneratedApp } from "@/lib/a2ui/app-generator"
 import type { InteractivePageDialogProps } from "@/types/modules/ports/interactive-page"
 import {
@@ -46,9 +45,11 @@ import {
   buildExecutionPage,
   buildSourceDigest,
   enhanceExecutionPage,
+  type ExecutionPageEnhancement,
   type ExecutionPageLabels,
   type ExecutionPageSource,
 } from "@/lib/a2ui/from-execution"
+import { buildExecutionPageShare } from "@/lib/a2ui/from-execution/share"
 
 /** Build the localized label bag the pure projectors consume. */
 function useExecutionPageLabels(): ExecutionPageLabels {
@@ -95,6 +96,7 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
   const [open, setOpen] = useState(false)
   const [resolvedSource, setResolvedSource] = useState<ExecutionPageSource | null>(null)
   const [app, setApp] = useState<GeneratedApp | null>(null)
+  const [enhancement, setEnhancement] = useState<ExecutionPageEnhancement | null>(null)
   const [name, setName] = useState("")
   const [enhancing, setEnhancing] = useState(false)
 
@@ -119,6 +121,7 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
       } else {
         setResolvedSource(null)
         setApp(null)
+        setEnhancement(null)
         setEnhancing(false)
       }
     },
@@ -148,6 +151,7 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
         return
       }
       const enhanced = applyEnhancement(app, enhancement, labels)
+      setEnhancement(enhancement)
       setApp(enhanced)
       setName(enhanced.name)
       toast.success(t("enhanced"))
@@ -169,20 +173,15 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
     router.push(`/a2ui?app=${encodeURIComponent(id)}`)
   }, [app, name, createCustomApp, router, t])
 
-  const buildSharePayload = useCallback(() => {
-    if (!app) throw new Error("no app")
-    const finalName = name.trim() || app.name
-    const json = JSON.stringify({
-      app: {
-        title: finalName,
-        name: finalName,
-        components: app.components,
-        dataModel: app.dataModel,
-        surfaceType: "inline",
-      },
+  const buildSharePayload = useCallback(async () => {
+    if (!app || !resolvedSource) throw new Error("no app")
+    return buildExecutionPageShare({
+      source: resolvedSource,
+      labels,
+      customTitle: name,
+      enhancement,
     })
-    return a2uiPayload(json, finalName)
-  }, [app, name])
+  }, [app, resolvedSource, labels, name, enhancement])
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -228,6 +227,7 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
           <div className="flex flex-col gap-2 sm:flex-row">
             <ShareLinkDialog
               buildPayload={buildSharePayload}
+              sourceKey={JSON.stringify([app?.id ?? "", name, enhancement?.title ?? ""])}
               trigger={
                 <Button variant="outline" disabled={!app}>
                   {t("createShareLink")}

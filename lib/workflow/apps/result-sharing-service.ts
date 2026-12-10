@@ -1,3 +1,4 @@
+import { getDb } from "@/lib/db/schema"
 import { getSharedLinkByCode } from "@/lib/db/shared-links"
 import { resolvePublishedWorkflowApp } from "@/lib/db/workflow-apps"
 import {
@@ -9,8 +10,11 @@ import {
 } from "@/lib/share/client"
 import { sha256Hex } from "@/lib/share/hash"
 import type { ResolvedWorkflowAppRelease } from "@/types/workflow/app"
+import type { WorkflowRunRow } from "@/types/workflow/visual"
 import { authorizeWorkflowAppRequest, type WorkflowAppRequestActor } from "./app-execution"
 import { getWorkflowAppRun, judgeWorkflowAppRunDisclosure } from "./app-api-service"
+import { judgePlacedWorkflowAppRunDisclosure } from "./app-run-placement"
+import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
 import { assertPersonalSink, PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import { bindPersonalShareSnapshot } from "@/lib/share/personal-snapshot"
@@ -145,6 +149,57 @@ export async function createWorkflowResultShare(input: {
       ttlSeconds,
       ownerScope: scopedOwner,
     })
+  )
+}
+
+/**
+ * Enforce run ownership, execution-Host authority, and personal-sink disclosure
+ * for any public share derived from a `WorkflowRunRow` (for example, an A2UI
+ * interactive page built from Run Detail). Mirrors `createWorkflowResultShare`.
+ */
+export async function assertWorkflowRunPublicShareAllowed(
+  run: Pick<WorkflowRunRow, "id" | "workflowId" | "executionBinding">,
+  payload: string,
+  label = "public workflow interactive page"
+): Promise<void> {
+  // Paired companions hold only a mirror of runs executed on a remote Host
+  // where personal taint and invocation ownership live.
+  if (workflowWriteAuthority() === "host") {
+    throw new PersonalSinkWithheldError(
+      [],
+      "Workflow run executed on a remote Host; share from the executing Host"
+    )
+  }
+
+  const db = getDb()
+  const invocationId = run.executionBinding?.invocationId
+  const invocation = invocationId
+    ? await db.workflowInvocations.get(invocationId)
+    : await db.workflowInvocations.where("runId").equals(run.id).first()
+
+  if (invocationId && (!invocation || (invocation.runId && invocation.runId !== run.id))) {
+    throw new PersonalSinkWithheldError([], "Workflow run ownership could not be verified")
+  }
+
+  // Placed runs carry their personal taint on the executing Host (ADR-0136).
+  if (invocation?.placement) {
+    const verdict = await judgePlacedWorkflowAppRunDisclosure(invocation, { payload, label })
+    if (verdict.outcome !== "allow") {
+      throw new PersonalSinkWithheldError(verdict.persons, verdict.reason)
+    }
+    return
+  }
+
+  const localRun = await db.workflowRuns.get(run.id)
+  if (!localRun || localRun.workflowId !== run.workflowId) {
+    throw new PersonalSinkWithheldError([], "Workflow run record not found in active account")
+  }
+
+  await assertPersonalSink(
+    { executionRunId: workflowExecutionRunId(localRun.id) },
+    { kind: "unknown", label },
+    payload,
+    { kind: "public-share", workflowRunId: localRun.id }
   )
 }
 

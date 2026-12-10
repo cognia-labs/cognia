@@ -17,9 +17,15 @@ export async function assertPersonalShareSnapshot(payload: object): Promise<void
   const proof = assertions.get(payload)
   if (
     !proof &&
-    ["chat-html", "chat-animated", "chat-md", "chat-json", "chat-text", "chat-quote"].includes(
-      (payload as { kind?: string }).kind ?? ""
-    )
+    [
+      "chat-html",
+      "chat-animated",
+      "chat-md",
+      "chat-json",
+      "chat-text",
+      "chat-quote",
+      "workflow-result",
+    ].includes((payload as { kind?: string }).kind ?? "")
   )
     throw new Error("Personal chat share snapshot has no Host projection proof")
   if (proof && proof.fingerprint !== JSON.stringify(payload))

@@ -25,8 +25,11 @@ it("refuses content mutation under an existing Host projection proof", async () 
   expect(check).not.toHaveBeenCalled()
 })
 
-it("withholds an unproven quote snapshot while leaving local rendering outside this boundary", async () => {
+it("withholds an unproven quote or workflow-result snapshot while leaving local rendering outside this boundary", async () => {
   await expect(
     assertPersonalShareSnapshot({ kind: "chat-quote", data: "private source unknown" })
+  ).rejects.toThrow("Host projection proof")
+  await expect(
+    assertPersonalShareSnapshot({ kind: "workflow-result", data: "{}" })
   ).rejects.toThrow("Host projection proof")
 })

@@ -59,6 +59,7 @@ export default defineHostModule({
     "hooks/workflow/use-debounced-callback.ts",
     "hooks/workflow/use-raf-throttle.ts",
     "lib/workflow/api/workflow-api-service.ts",
+    "lib/workflow/apps/result-sharing-service.ts",
     "lib/workflow/copilot-templates/index.ts",
     "lib/workflow/definition/read-only.ts",
     "lib/workflow/editor/copilot-slash-commands.ts",

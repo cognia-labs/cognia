@@ -1,5 +1,30 @@
 jest.mock("@/lib/db/workflow-apps", () => ({ resolvePublishedWorkflowApp: jest.fn() }))
 jest.mock("@/lib/db/shared-links", () => ({ getSharedLinkByCode: jest.fn() }))
+const mockDbWorkflowRunsGet = jest.fn()
+const mockDbWorkflowInvocationsGet = jest.fn()
+const mockDbWorkflowInvocationsByRunId = jest.fn()
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({
+    workflowRuns: { get: (...args: unknown[]) => mockDbWorkflowRunsGet(...args) },
+    workflowInvocations: {
+      get: (...args: unknown[]) => mockDbWorkflowInvocationsGet(...args),
+      where: () => ({
+        equals: () => ({
+          first: (...args: unknown[]) => mockDbWorkflowInvocationsByRunId(...args),
+        }),
+      }),
+    },
+  }),
+}))
+const mockWorkflowWriteAuthority = jest.fn(() => "local" as "local" | "host")
+jest.mock("@/lib/workflow/remote/write-authority", () => ({
+  workflowWriteAuthority: () => mockWorkflowWriteAuthority(),
+}))
+const mockJudgePlacedWorkflowAppRunDisclosure = jest.fn()
+jest.mock("./app-run-placement", () => ({
+  judgePlacedWorkflowAppRunDisclosure: (...args: unknown[]) =>
+    mockJudgePlacedWorkflowAppRunDisclosure(...args),
+}))
 jest.mock("@/lib/share/client", () => ({
   ShareNotConfiguredError: class ShareNotConfiguredError extends Error {},
   SharePayloadTooLargeError: class SharePayloadTooLargeError extends Error {},
@@ -20,7 +45,11 @@ import { getSharedLinkByCode } from "@/lib/db/shared-links"
 import { resolvePublishedWorkflowApp } from "@/lib/db/workflow-apps"
 import { createShareLink, revokeShareLink } from "@/lib/share/client"
 import { getWorkflowAppRun, judgeWorkflowAppRunDisclosure } from "./app-api-service"
-import { createWorkflowResultShare, revokeWorkflowResultShare } from "./result-sharing-service"
+import {
+  assertWorkflowRunPublicShareAllowed,
+  createWorkflowResultShare,
+  revokeWorkflowResultShare,
+} from "./result-sharing-service"
 import { ShareNotConfiguredError } from "@/lib/share/client"
 import { assertPersonalSink, PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 
@@ -46,6 +75,10 @@ const resolved = {
 
 beforeEach(() => {
   jest.resetAllMocks()
+  mockWorkflowWriteAuthority.mockReturnValue("local")
+  mockDbWorkflowRunsGet.mockResolvedValue({ id: "run-1", workflowId: "wf-1" })
+  mockDbWorkflowInvocationsGet.mockResolvedValue(undefined)
+  mockDbWorkflowInvocationsByRunId.mockResolvedValue(undefined)
   jest.mocked(resolvePublishedWorkflowApp).mockResolvedValue(resolved as never)
   jest.mocked(getWorkflowAppRun).mockResolvedValue({ runId: "run-1", status: "succeeded" } as never)
   jest.mocked(createShareLink).mockResolvedValue({
@@ -192,4 +225,68 @@ it("withholds a placed run's result when its Host withholds it", async () => {
     createWorkflowResultShare({ accountId: "account-1", appSlug: "review", runId: "run-1", actor })
   ).rejects.toBeInstanceOf(PersonalSinkWithheldError)
   expect(createShareLink).not.toHaveBeenCalled()
+})
+
+describe("assertWorkflowRunPublicShareAllowed (#5)", () => {
+  it("refuses public sharing on paired companions whose runs belong to a remote Host", async () => {
+    mockWorkflowWriteAuthority.mockReturnValue("host")
+    await expect(
+      assertWorkflowRunPublicShareAllowed({ id: "run-1", workflowId: "wf-1" }, "{}")
+    ).rejects.toBeInstanceOf(PersonalSinkWithheldError)
+    expect(assertPersonalSink).not.toHaveBeenCalled()
+  })
+
+  it("refuses when the run is missing from the active account or fails invocation ownership", async () => {
+    mockDbWorkflowRunsGet.mockResolvedValueOnce(undefined)
+    await expect(
+      assertWorkflowRunPublicShareAllowed({ id: "run-foreign", workflowId: "wf-1" }, "{}")
+    ).rejects.toBeInstanceOf(PersonalSinkWithheldError)
+
+    mockDbWorkflowInvocationsGet.mockResolvedValueOnce(undefined)
+    await expect(
+      assertWorkflowRunPublicShareAllowed(
+        {
+          id: "run-1",
+          workflowId: "wf-1",
+          executionBinding: { invocationId: "inv-missing" } as never,
+        },
+        "{}"
+      )
+    ).rejects.toBeInstanceOf(PersonalSinkWithheldError)
+  })
+
+  it("delegates placed runs to the executing Host disclosure verdict", async () => {
+    const placedInvocation = {
+      id: "inv-1",
+      runId: "run-1",
+      placement: { hostRef: "host-b", state: "settled", remoteRunId: "remote-1" },
+    }
+    mockDbWorkflowInvocationsByRunId.mockResolvedValueOnce(placedInvocation)
+    mockJudgePlacedWorkflowAppRunDisclosure.mockResolvedValueOnce({
+      outcome: "withhold",
+      reason: "host personal taint",
+      persons: [],
+    })
+
+    await expect(
+      assertWorkflowRunPublicShareAllowed({ id: "run-1", workflowId: "wf-1" }, '{"step":1}')
+    ).rejects.toBeInstanceOf(PersonalSinkWithheldError)
+    expect(mockJudgePlacedWorkflowAppRunDisclosure).toHaveBeenCalledWith(placedInvocation, {
+      payload: '{"step":1}',
+      label: "public workflow interactive page",
+    })
+    expect(assertPersonalSink).not.toHaveBeenCalled()
+  })
+
+  it("checks local personal sink for owned local workflow runs", async () => {
+    await expect(
+      assertWorkflowRunPublicShareAllowed({ id: "run-1", workflowId: "wf-1" }, '{"ok":true}')
+    ).resolves.toBeUndefined()
+    expect(assertPersonalSink).toHaveBeenCalledWith(
+      { executionRunId: expect.stringContaining("run-1") },
+      { kind: "unknown", label: "public workflow interactive page" },
+      '{"ok":true}',
+      { kind: "public-share", workflowRunId: "run-1" }
+    )
+  })
 })

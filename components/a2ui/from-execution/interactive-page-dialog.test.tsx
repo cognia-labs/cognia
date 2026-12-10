@@ -63,11 +63,15 @@ jest.mock("@/components/share/share-link-dialog", () => ({
   ),
 }))
 
-// Keep projectors real; only stub the LLM enhancer.
+// Keep projectors real; stub the LLM enhancer and public-share boundary.
 const enhanceExecutionPage = jest.fn()
 jest.mock("@/lib/a2ui/from-execution", () => ({
   ...jest.requireActual("@/lib/a2ui/from-execution"),
   enhanceExecutionPage: (...a: unknown[]) => enhanceExecutionPage(...a),
+}))
+const buildExecutionPageShare = jest.fn()
+jest.mock("@/lib/a2ui/from-execution/share", () => ({
+  buildExecutionPageShare: (...a: unknown[]) => buildExecutionPageShare(...a),
 }))
 
 import { InteractivePageDialog } from "./interactive-page-dialog"
@@ -135,6 +139,41 @@ async function open(source?: ExecutionPageSource | (() => Promise<ExecutionPageS
 beforeEach(() => {
   jest.clearAllMocks()
   createCustomApp.mockReturnValue("custom-123")
+  buildExecutionPageShare.mockImplementation(
+    async ({
+      source,
+      labels,
+      customTitle,
+    }: {
+      source: ExecutionPageSource
+      labels: unknown
+      customTitle?: string
+    }) => {
+      const actual = jest.requireActual(
+        "@/lib/a2ui/from-execution"
+      ) as typeof import("@/lib/a2ui/from-execution")
+      const built = actual.buildExecutionPage(source, labels as never)
+      const finalName = customTitle?.trim() || built.name
+      return {
+        payload: {
+          kind: "a2ui",
+          mime: "application/json",
+          encoding: "utf8",
+          title: finalName,
+          data: JSON.stringify({
+            app: {
+              title: finalName,
+              name: finalName,
+              components: built.components,
+              dataModel: built.dataModel,
+              surfaceType: "inline",
+            },
+          }),
+        },
+        attachments: [],
+      }
+    }
+  )
 })
 
 describe("InteractivePageDialog", () => {
@@ -165,8 +204,10 @@ describe("InteractivePageDialog", () => {
     fireEvent.change(screen.getByDisplayValue("My Run"), { target: { value: "   " } })
     // share payload falls back to the app name (assert before save closes the dialog)
     fireEvent.click(screen.getByText("invoke-build-payload"))
-    const payload = (globalThis as Record<string, unknown>).__sharePayload as { data: string }
-    expect(JSON.parse(payload.data).app.title).toBe("My Run")
+    const built = (await (globalThis as Record<string, unknown>).__sharePayload) as {
+      payload: { data: string }
+    }
+    expect(JSON.parse(built.payload.data).app.title).toBe("My Run")
     // save also falls back to the app name
     fireEvent.click(screen.getByText("Save to Mini-Apps"))
     expect(createCustomApp).toHaveBeenCalledWith("My Run", expect.any(Array), expect.any(Object))
@@ -180,15 +221,23 @@ describe("InteractivePageDialog", () => {
     expect(push).not.toHaveBeenCalled()
   })
 
-  it("builds a share payload from the current app", async () => {
+  it("builds a share payload via buildExecutionPageShare with source and enhancement", async () => {
     await open()
     fireEvent.click(screen.getByText("invoke-build-payload"))
-    const payload = (globalThis as Record<string, unknown>).__sharePayload as {
-      kind: string
-      data: string
+    const built = (await (globalThis as Record<string, unknown>).__sharePayload) as {
+      payload: { kind: string; data: string }
     }
-    expect(payload.kind).toBe("a2ui")
-    const parsed = JSON.parse(payload.data) as { app: { components: unknown[]; title: string } }
+    expect(buildExecutionPageShare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: wfSource,
+        customTitle: "My Run",
+        enhancement: null,
+      })
+    )
+    expect(built.payload.kind).toBe("a2ui")
+    const parsed = JSON.parse(built.payload.data) as {
+      app: { components: unknown[]; title: string }
+    }
     expect(parsed.app.title).toBe("My Run")
     expect(parsed.app.components.length).toBeGreaterThan(0)
   })
