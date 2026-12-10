@@ -43,12 +43,18 @@ export interface RunBudgetSummary {
   spentUsd: number
   /** The budget stopped the run. */
   exhausted: boolean
+  /**
+   * True when no settled budget log is present and step events are pruned or
+   * truncated, so `spentUsd` is only a lower bound / unavailable (WTA-06).
+   */
+  incomplete?: boolean
 }
 
 /** The run's budget for the Runs UI; `null` when the run had none. */
 export function summarizeRunBudget(
-  run: Pick<WorkflowRunRow, "workflowSnapshot" | "error">,
-  events: readonly WorkflowRunEventRow[]
+  run: Pick<WorkflowRunRow, "workflowSnapshot" | "error" | "prunedAt">,
+  events: readonly WorkflowRunEventRow[],
+  options: { incompleteLogs?: boolean } = {}
 ): RunBudgetSummary | null {
   const limitUsd = run.workflowSnapshot.settings?.maxCostUsd
   if (limitUsd === undefined) return null
@@ -72,9 +78,12 @@ export function summarizeRunBudget(
       attempts.set(attempt, cost)
     }
   }
+  const incomplete =
+    settled === undefined && (run.prunedAt !== undefined || options.incompleteLogs === true)
   return {
     limitUsd,
     spentUsd: settled ?? reported,
     exhausted: run.error?.code === BUDGET_EXHAUSTED_CODE,
+    ...(incomplete ? { incomplete: true } : {}),
   }
 }

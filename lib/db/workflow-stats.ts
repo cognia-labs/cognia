@@ -9,32 +9,49 @@
  * StatBar can decide to collapse itself.
  */
 
-import { getDb } from "./schema"
+import { activeDatabaseEpoch, activeDatabaseName, getDb } from "./schema"
 
 export interface LibraryStats {
   /** Total run rows whose `startedAt` falls within the last 7 days. */
   runs7d: number
   /**
-   * Succeeded / total ratio across the last-7-day window. `null` when the
-   * window has zero total runs (avoids dividing by zero and surfacing a
-   * meaningless 0%).
+   * Succeeded / (succeeded + failed) ratio across the last-7-day window.
+   * Excludes non-terminal (`waiting`, `running`, `pending`, `paused`) and
+   * `cancelled` runs; `null` when zero runs finished in succeeded/failed (WT-04).
    */
   successRate: number | null
   /** Workflows that are not soft-deleted and not in the disabled state. */
   activeWorkflows: number
-  /** Run rows whose status === "failed" and startedAt >= today 00:00 local. */
+  /** Run rows whose status === "failed" and completion/start >= today 00:00 local. */
   failedToday: number
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const CACHE_TTL_MS = 30_000
 
-let cache: { ts: number; value: LibraryStats } | null = null
+let cache: { dbName: string; dbEpoch: number; ts: number; value: LibraryStats } | null = null
 
-export async function getLibraryStats(now: number): Promise<LibraryStats> {
-  if (cache && now - cache.ts < CACHE_TTL_MS) return cache.value
+export async function getLibraryStats(
+  now: number,
+  options: { bypassCache?: boolean } = {}
+): Promise<LibraryStats> {
+  // Isolate cache entries by active database name + epoch so switching paired
+  // Hosts or accounts never serves another Host's counts (WTA-09).
+  const dbName = activeDatabaseName()
+  const dbEpoch = activeDatabaseEpoch()
+  if (
+    !options.bypassCache &&
+    cache &&
+    cache.dbName === dbName &&
+    cache.dbEpoch === dbEpoch &&
+    now - cache.ts < CACHE_TTL_MS
+  ) {
+    return cache.value
+  }
   const value = await readLibraryStats(now)
-  cache = { ts: now, value }
+  if (activeDatabaseName() === dbName && activeDatabaseEpoch() === dbEpoch) {
+    cache = { dbName, dbEpoch, ts: now, value }
+  }
   return value
 }
 
@@ -51,13 +68,17 @@ async function readLibraryStats(now: number): Promise<LibraryStats> {
 
   let runs7d = 0
   let succeeded = 0
+  let failed = 0
   let failedToday = 0
   try {
     const recentRuns = await db.workflowRuns.where("startedAt").aboveOrEqual(sevenDaysAgo).toArray()
     runs7d = recentRuns.length
     for (const run of recentRuns) {
       if (run.status === "succeeded") succeeded += 1
-      if (run.status === "failed" && run.startedAt >= todayStart.getTime()) failedToday += 1
+      else if (run.status === "failed") {
+        failed += 1
+        if ((run.completedAt ?? run.startedAt) >= todayStart.getTime()) failedToday += 1
+      }
     }
   } catch {
     // Table may not exist (fresh install / older schema). Silently no-op so
@@ -75,7 +96,8 @@ async function readLibraryStats(now: number): Promise<LibraryStats> {
     // Same fallback: tolerate missing/empty workflows table.
   }
 
-  const successRate = runs7d === 0 ? null : succeeded / runs7d
+  const completedOutcomes = succeeded + failed
+  const successRate = completedOutcomes === 0 ? null : succeeded / completedOutcomes
 
   return { runs7d, successRate, activeWorkflows, failedToday }
 }

@@ -120,7 +120,7 @@ describe("distinctTriggerKinds", () => {
 })
 
 describe("summarizeRuns", () => {
-  it("rolls up counts, success rate, and average duration", () => {
+  it("rolls up counts, completed-outcome success rate, and average duration (WT-04)", () => {
     const runs = [
       run({ id: "r1", status: "succeeded", startedAt: 0, completedAt: 100 }),
       run({ id: "r2", status: "succeeded", startedAt: 0, completedAt: 300 }),
@@ -133,9 +133,23 @@ describe("summarizeRuns", () => {
       succeeded: 2,
       failed: 1,
       running: 1,
-      successRate: 0.5,
+      successRate: 2 / 3,
       avgDurationMs: 200, // (100+300+200)/3
     })
+  })
+  it("excludes waiting and cancelled runs from the success rate denominator (WT-04)", () => {
+    const runs = [
+      run({ id: "r1", status: "succeeded", startedAt: 0, completedAt: 100 }),
+      run({ id: "r2", status: "waiting", startedAt: 10 }),
+      run({ id: "r3", status: "cancelled", startedAt: 20, completedAt: 30 }),
+    ]
+    expect(summarizeRuns(runs)).toMatchObject({
+      total: 3,
+      succeeded: 1,
+      failed: 0,
+      successRate: 1,
+    })
+    expect(summarizeRuns([run({ id: "only_wait", status: "waiting" })]).successRate).toBeNull()
   })
   it("returns null rates for an empty set", () => {
     expect(summarizeRuns([])).toEqual({

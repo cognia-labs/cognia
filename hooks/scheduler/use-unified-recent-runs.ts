@@ -10,6 +10,12 @@ import type { UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
 
 export interface UseUnifiedRecentRunsOptions {
   limit?: number
+  /**
+   * When set, load every run started at or after this Unix ms timestamp so
+   * windowed dashboards (such as the 14-day outcome strip) do not drop older
+   * failures behind a flat recent-row cap (WTA-07).
+   */
+  since?: number
   filterKind?: ScheduledItemKind
   filterItemId?: string
   registry?: SchedulerSourceRegistry
@@ -21,23 +27,39 @@ export interface UseUnifiedRecentRunsResult {
 }
 
 const DEFAULT_LIMIT = 20
+const WINDOWED_FALLBACK_LIMIT = 10_000
 export const RECENT_RUN_REFRESH_INTERVAL_MS = 5_000
 
 export async function loadUnifiedRecentRuns(
   registry: SchedulerSourceRegistry,
   options: Omit<UseUnifiedRecentRunsOptions, "registry"> = {}
 ): Promise<UnifiedExecutionRun[]> {
-  const limit = options.limit && options.limit > 0 ? options.limit : DEFAULT_LIMIT
+  const since = options.since
+  const hasExplicitLimit = options.limit !== undefined && options.limit > 0
+  const requestLimit = hasExplicitLimit
+    ? options.limit!
+    : since !== undefined
+      ? WINDOWED_FALLBACK_LIMIT
+      : DEFAULT_LIMIT
   const sources = registry.listAllSources().filter((source) => source.listRuns)
-  const settled = await Promise.allSettled(sources.map((source) => source.listRuns!(limit)))
+  const settled = await Promise.allSettled(
+    sources.map((source) =>
+      since !== undefined
+        ? source.listRuns!(requestLimit, { since })
+        : source.listRuns!(requestLimit)
+    )
+  )
   const batches = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []))
 
   let runs = batches.flat().sort((a, b) => b.startedAt - a.startedAt)
+  if (since !== undefined) {
+    runs = runs.filter((run) => run.startedAt >= since)
+  }
   if (options.filterKind) runs = runs.filter((run) => run.kind === options.filterKind)
   if (options.filterItemId) {
     runs = runs.filter((run) => run.itemUnifiedId === options.filterItemId)
   }
-  return runs.slice(0, limit)
+  return since !== undefined && !hasExplicitLimit ? runs : runs.slice(0, requestLimit)
 }
 
 export function useUnifiedRecentRuns(
@@ -46,15 +68,18 @@ export function useUnifiedRecentRuns(
   const [result, setResult] = useState<UseUnifiedRecentRunsResult>({ runs: [], isLoading: true })
   const registry = options.registry ?? getSchedulerSourceRegistry()
   const limit = options.limit
+  const since = options.since
   const filterKind = options.filterKind
   const filterItemId = options.filterItemId
 
   useEffect(() => {
     let cancelled = false
     const refresh = () => {
-      void loadUnifiedRecentRuns(registry, { limit, filterKind, filterItemId }).then((runs) => {
-        if (!cancelled) setResult({ runs, isLoading: false })
-      })
+      void loadUnifiedRecentRuns(registry, { limit, since, filterKind, filterItemId }).then(
+        (runs) => {
+          if (!cancelled) setResult({ runs, isLoading: false })
+        }
+      )
     }
     refresh()
     const timer = setInterval(refresh, RECENT_RUN_REFRESH_INTERVAL_MS)
@@ -62,7 +87,7 @@ export function useUnifiedRecentRuns(
       cancelled = true
       clearInterval(timer)
     }
-  }, [registry, limit, filterKind, filterItemId])
+  }, [registry, limit, since, filterKind, filterItemId])
 
   return result
 }

@@ -249,6 +249,54 @@ describe("loadUnifiedRecentRuns", () => {
     unmount()
     jest.useRealTimers()
   })
+
+  it("loads every run within a since time window without truncating older failures at 200 rows (WTA-07)", async () => {
+    const now = new Date(2026, 11, 10, 12, 0, 0).getTime()
+    const windowStart = now - 13 * 24 * 60 * 60 * 1000
+    const all = [
+      ...Array.from({ length: 205 }, (_, index) => ({
+        unifiedId: `workflow:ok-${index}`,
+        kind: "workflow" as const,
+        itemUnifiedId: "workflow:wf-busy:cron-1",
+        itemName: "Busy",
+        status: "succeeded" as const,
+        startedAt: now - index * 1_000,
+        origin: { tableName: "workflowRuns", nativeId: `ok-${index}` },
+      })),
+      {
+        unifiedId: "workflow:older-fail",
+        kind: "workflow" as const,
+        itemUnifiedId: "workflow:wf-quiet:cron-2",
+        itemName: "Quiet",
+        status: "failed" as const,
+        startedAt: now - 24 * 60 * 60 * 1000,
+        origin: { tableName: "workflowRuns", nativeId: "older-fail" },
+      },
+      {
+        unifiedId: "workflow:outside-window",
+        kind: "workflow" as const,
+        itemUnifiedId: "workflow:wf-quiet:cron-2",
+        itemName: "Quiet",
+        status: "failed" as const,
+        startedAt: windowStart - 1_000,
+        origin: { tableName: "workflowRuns", nativeId: "outside-window" },
+      },
+    ]
+    const registry = createSchedulerSourceRegistry()
+    registry.register({
+      kind: "workflow",
+      listRuns: jest.fn(async (_limit, opts?: { since?: number }) =>
+        opts?.since !== undefined
+          ? all.filter((r) => r.startedAt >= opts.since!)
+          : all.slice(0, _limit)
+      ),
+    } as unknown as ScheduledItemSource)
+
+    const loaded = await loadUnifiedRecentRuns(registry, { since: windowStart })
+    expect(loaded).toHaveLength(206)
+    expect(loaded.some((r) => r.unifiedId === "workflow:older-fail")).toBe(true)
+    expect(loaded.some((r) => r.unifiedId === "workflow:outside-window")).toBe(false)
+  })
 })
 
 describe("toUnifiedFromAudit", () => {

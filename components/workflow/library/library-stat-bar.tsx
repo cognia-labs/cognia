@@ -8,29 +8,31 @@
  * to nothing so we don't waste space on a sparse first-run.
  */
 
-import { useEffect, useState } from "react"
+import { useSyncExternalStore } from "react"
+import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { useFormatter } from "next-intl"
+import { activeDatabaseEpoch, activeDatabaseName, onActiveDatabaseChange } from "@/lib/db/schema"
 import { getLibraryStats, type LibraryStats } from "@/lib/db/workflow-stats"
+
+const subscribeActiveDb = (onStoreChange: () => void) => onActiveDatabaseChange(onStoreChange)
+const getActiveDbScope = () => `${activeDatabaseName()}:${activeDatabaseEpoch()}`
 
 export function LibraryStatBar() {
   const t = useTranslations("workflows.library.statBar")
   const fmt = useFormatter()
-  const [stats, setStats] = useState<LibraryStats | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    getLibraryStats(Date.now())
-      .then((s) => {
-        if (!cancelled) setStats(s)
-      })
-      .catch(() => {
-        if (!cancelled) setStats(null)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
+  const dbScope = useSyncExternalStore(subscribeActiveDb, getActiveDbScope, getActiveDbScope)
+  const stats = useLiveQuery<LibraryStats | null>(
+    async () => {
+      try {
+        return await getLibraryStats(Date.now(), { bypassCache: true })
+      } catch {
+        return null
+      }
+    },
+    [dbScope],
+    null
+  )
 
   if (!stats) return null
   if (

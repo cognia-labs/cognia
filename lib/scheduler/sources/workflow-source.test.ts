@@ -196,6 +196,75 @@ describe("createWorkflowSource", () => {
     expect(listRuns).toHaveBeenCalledWith(7)
   })
 
+  it("excludes draft previews and non-schedule runs while keeping Cron and Scheduler Run now runs (WTA-07, WTA-08)", async () => {
+    const formalBinding = {
+      versionId: "v1",
+      deploymentId: "d1",
+      deploymentRevision: 1,
+      entrypoint: "schedule" as const,
+      caller: "trigger.cron",
+    }
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0)
+    const base = {
+      workflowId: "wf-1",
+      status: "succeeded" as const,
+      startedAt: now,
+      completedAt: now + 100,
+      workflowSnapshot: makeWorkflow(),
+    }
+    const listRuns = jest.fn(async () => [
+      {
+        ...base,
+        id: "run-cron",
+        triggerKind: "trigger.cron" as const,
+        triggerId: "trigger-1",
+        triggerPayload: {},
+        executionBinding: formalBinding,
+      },
+      {
+        ...base,
+        id: "run-now",
+        triggerKind: "trigger.manual" as const,
+        triggerPayload: { triggerId: "trigger-1" },
+        executionBinding: {
+          ...formalBinding,
+          entrypoint: "desktop" as const,
+          caller: "scheduler:run-now",
+        },
+      },
+      {
+        ...base,
+        id: "run-draft-fail",
+        status: "failed" as const,
+        triggerKind: "trigger.manual" as const,
+        triggerPayload: {},
+      },
+      {
+        ...base,
+        id: "run-draft-cron-preview",
+        status: "failed" as const,
+        triggerKind: "trigger.cron" as const,
+        triggerId: "trigger-1",
+        triggerPayload: {},
+      },
+      {
+        ...base,
+        id: "run-webhook",
+        triggerKind: "trigger.webhook" as const,
+        triggerId: "wh-1",
+        triggerPayload: {},
+        executionBinding: { ...formalBinding, entrypoint: "http" as const, caller: "webhook" },
+      },
+    ])
+    const source = createWorkflowSource({ ...makeStubs(), listRuns })
+    const runs = await source.listRuns!(20, { since: now - 1_000 })
+    expect(listRuns).toHaveBeenCalledWith(20, { since: now - 1_000 })
+    expect(runs.map((r) => [r.unifiedId, r.itemUnifiedId, r.triggerSource])).toEqual([
+      ["workflow:run-cron", "workflow:wf-1:trigger-1", "schedule"],
+      ["workflow:run-now", "workflow:wf-1:trigger-1", "manual"],
+    ])
+  })
+
   it("get() resolves by the composite source id and misses anything else", async () => {
     const source = createWorkflowSource(makeStubs())
     expect((await source.get("wf-1:trigger-1"))?.name).toBe("Daily digest · 0 9 * * *")

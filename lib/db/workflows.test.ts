@@ -1033,6 +1033,45 @@ describe("schemaVersion 2 funnel", () => {
       expect(page.summary.total).toBe(12)
       expect(page.summary.failed).toBe(4)
       expect(page.summary.succeeded).toBe(8)
+      expect(page.summary.successRate).toBeCloseTo(8 / 12)
+    })
+
+    it("queryWorkflowRunListPage excludes waiting runs from successRate in both unfiltered and filtered queries (WT-04)", async () => {
+      await seedRun("r_ok", "wf_rate", {
+        status: "succeeded",
+        startedAt: 2_000,
+        completedAt: 2_100,
+      })
+      await seedRun("r_wait", "wf_rate", {
+        status: "waiting",
+        startedAt: 2_050,
+      })
+
+      const unfiltered = await queryWorkflowRunListPage({
+        workflowId: "wf_rate",
+        filters: { status: "all", triggerKind: "all", window: "all", query: "" },
+        now: 10_000,
+        limit: 50,
+      })
+      expect(unfiltered.summary).toMatchObject({
+        total: 2,
+        succeeded: 1,
+        failed: 0,
+        successRate: 1,
+      })
+
+      const filtered = await queryWorkflowRunListPage({
+        workflowId: "wf_rate",
+        filters: { status: "all", triggerKind: "all", window: "24h", query: "" },
+        now: 10_000,
+        limit: 50,
+      })
+      expect(filtered.summary).toMatchObject({
+        total: 2,
+        succeeded: 1,
+        failed: 0,
+        successRate: 1,
+      })
     })
 
     it("listChildWorkflowRuns avoids scanning the full workflowRuns table (R02-08)", async () => {

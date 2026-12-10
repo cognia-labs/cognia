@@ -16,19 +16,29 @@ import type { WorkflowRunEventRow, WorkflowRunRow } from "@/types/workflow/visua
 export function RunBudgetLine({
   run,
   events,
+  incompleteLogs,
 }: {
-  run: Pick<WorkflowRunRow, "workflowSnapshot" | "error">
+  run: Pick<WorkflowRunRow, "workflowSnapshot" | "error" | "prunedAt">
   events: WorkflowRunEventRow[]
+  incompleteLogs?: boolean
 }) {
   const t = useTranslations("workflows.runs.detail.budget")
-  const summary = useMemo(() => summarizeRunBudget(run, events), [run, events])
+  const summary = useMemo(
+    () => summarizeRunBudget(run, events, { incompleteLogs }),
+    [run, events, incompleteLogs]
+  )
   if (!summary) return null
+  const spentLabel = summary.incomplete
+    ? summary.spentUsd > 0
+      ? `${formatCostUsd(summary.spentUsd)}+`
+      : "—"
+    : formatCostUsd(summary.spentUsd)
 
   return (
     <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground" data-testid="run-budget">
       <span>
         {t("line", {
-          spent: formatCostUsd(summary.spentUsd),
+          spent: spentLabel,
           limit: formatCostUsd(summary.limitUsd),
         })}
       </span>

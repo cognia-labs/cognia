@@ -95,6 +95,10 @@ export interface AppSourceDb {
     ownsTaskType: (taskType: string) => boolean,
     limit: number
   ): Promise<import("@/types/scheduler").TaskExecution[]>
+  getExecutionsSinceMatching?(
+    ownsTaskType: (taskType: string) => boolean,
+    sinceIso: string
+  ): Promise<import("@/types/scheduler").TaskExecution[]>
 }
 
 export interface RawSourceObserver<T> {
@@ -151,7 +155,11 @@ interface TaskSourceBackend {
   readonly host: "local" | "remote"
   listTasks(): Promise<ScheduledTask[]>
   getTask(taskId: string): Promise<ScheduledTask | null>
-  listRuns(limit: number, ownsExecution: (taskType: string) => boolean): Promise<TaskExecution[]>
+  listRuns(
+    limit: number,
+    ownsExecution: (taskType: string) => boolean,
+    since?: number
+  ): Promise<TaskExecution[]>
   createTask(input: CreateScheduledTaskInput): Promise<ScheduledTask>
   updateTask(taskId: string, input: UpdateScheduledTaskInput): Promise<unknown>
   deleteTask(taskId: string): Promise<unknown>
@@ -165,9 +173,21 @@ function localBackend(scheduler: AppSourceScheduler, db: AppSourceDb): TaskSourc
     host: "local",
     listTasks: () => db.getAllTasks(),
     getTask: (taskId) => db.getTask(taskId),
-    listRuns: (limit, ownsExecution) =>
-      db.getRecentExecutionsMatching?.(ownsExecution, limit) ??
-      schedulerDb.getRecentExecutionsMatching(ownsExecution, limit),
+    listRuns: (limit, ownsExecution, since) => {
+      if (since !== undefined) {
+        const sinceIso = new Date(since).toISOString()
+        if (db.getExecutionsSinceMatching) {
+          return db.getExecutionsSinceMatching(ownsExecution, sinceIso)
+        }
+        if (!db.getRecentExecutionsMatching) {
+          return schedulerDb.getExecutionsSinceMatching(ownsExecution, sinceIso)
+        }
+      }
+      return (
+        db.getRecentExecutionsMatching?.(ownsExecution, limit) ??
+        schedulerDb.getRecentExecutionsMatching(ownsExecution, limit)
+      )
+    },
     createTask: (input) => scheduler.createTask(input),
     updateTask: (taskId, input) => scheduler.updateTask(taskId, input),
     deleteTask: (taskId) => scheduler.deleteTask(taskId),
@@ -186,9 +206,14 @@ function remoteBackend(source: SchedulerDataSource): TaskSourceBackend {
     // the host returns the newest runs across every type and the kind split
     // happens here. Over-fetch so a busy `app` schedule cannot starve the
     // `plugin` list (and vice versa) out of one shared page.
-    listRuns: async (limit, ownsExecution) => {
-      const rows = await source.getRecentExecutions(Math.min(limit * 4, 200))
-      return rows.filter((row) => ownsExecution(row.taskType)).slice(0, limit)
+    listRuns: async (limit, ownsExecution, since) => {
+      const fetchCap = since !== undefined ? 1_000 : Math.min(limit * 4, 200)
+      const rows = await source.getRecentExecutions(fetchCap)
+      const owned = rows.filter((row) => ownsExecution(row.taskType))
+      if (since !== undefined) {
+        return owned.filter((row) => row.startedAt.getTime() >= since)
+      }
+      return owned.slice(0, limit)
     },
     createTask: (input) => source.createTask(input),
     updateTask: (taskId, input) => source.updateTask(taskId, input),
@@ -306,9 +331,9 @@ function createTaskSource(
       return tasks.filter(ownsTask).map(toUnified)
     },
 
-    async listRuns(limit) {
+    async listRuns(limit, options) {
       const ownsExecution = (taskType: string) => taskExecutionKind(taskType) === kind
-      const executions = await backend().listRuns(limit, ownsExecution)
+      const executions = await backend().listRuns(limit, ownsExecution, options?.since)
       const runs = executions.map(toUnifiedFromTaskExecution)
       return filterRunsByKind(runs, kind)
     },

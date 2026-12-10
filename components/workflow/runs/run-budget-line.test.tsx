@@ -63,4 +63,9 @@ describe("RunBudgetLine", () => {
     expect(screen.getByTestId("run-budget")).toHaveTextContent("Budget: $1.10 of $1.00")
     expect(screen.getByTestId("run-budget-exhausted")).toHaveTextContent("Stopped: budget spent")
   })
+
+  it("avoids displaying exact $0.00 when step logs were pruned or truncated (WTA-06)", () => {
+    mount({ ...run(10), prunedAt: 1_000 } as BudgetRun, [])
+    expect(screen.getByTestId("run-budget")).toHaveTextContent("Budget: — of $10.00")
+  })
 })

@@ -92,7 +92,10 @@ export interface RunListSummary {
   succeeded: number
   failed: number
   running: number
-  /** Succeeded / total, or null when there are zero terminal-or-any runs. */
+  /**
+   * Succeeded / (succeeded + failed), excluding in-progress/waiting and
+   * cancelled runs, or null when zero runs reached succeeded/failed (WT-04).
+   */
   successRate: number | null
   /** Mean wall-clock duration of completed runs, or null when none completed. */
   avgDurationMs: number | null
@@ -118,12 +121,13 @@ export function summarizeRuns(runs: readonly WorkflowRunRow[]): RunListSummary {
     }
   }
   const total = runs.length
+  const completedOutcomes = succeeded + failed
   return {
     total,
     succeeded,
     failed,
     running,
-    successRate: total === 0 ? null : succeeded / total,
+    successRate: completedOutcomes === 0 ? null : succeeded / completedOutcomes,
     avgDurationMs: completedCount === 0 ? null : durationSum / completedCount,
   }
 }

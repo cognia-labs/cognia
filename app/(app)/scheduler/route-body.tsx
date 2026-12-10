@@ -41,7 +41,11 @@ import { AGENDA_DAYS, buildAgenda } from "@/lib/scheduler/agenda"
 import { deriveAttention, signalsForItem, type AttentionSignal } from "@/lib/scheduler/attention"
 import { emptyBackfillSummary } from "@/lib/scheduler/backfill"
 import { orderListItems } from "@/lib/scheduler/list-order"
-import { buildOutcomeCells } from "@/lib/scheduler/outcome-strip"
+import {
+  buildOutcomeCells,
+  OUTCOME_STRIP_DAYS,
+  outcomeWindowStart,
+} from "@/lib/scheduler/outcome-strip"
 import { bootstrapSchedulerSources } from "@/lib/scheduler/sources/bootstrap"
 import { getSchedulerSourceRegistry } from "@/lib/scheduler/sources/registry"
 import { consumeScheduledTaskDraft } from "@/lib/scheduler/task-draft-handoff"
@@ -236,8 +240,9 @@ function SchedulerPageBody() {
     registry: getSchedulerSourceRegistry(),
   })
   const items = useLocalisedItems(rawItems)
-  const { runs: recentRuns } = useUnifiedRecentRuns({ limit: 200 })
   const now = useMinuteClock()
+  const outcomeSince = useMemo(() => outcomeWindowStart(now, OUTCOME_STRIP_DAYS), [now])
+  const { runs: recentRuns } = useUnifiedRecentRuns({ since: outcomeSince })
 
   // --- Scope, filter, order ---
   const localProjectId = useProjectStore((s) => s.activeProjectId)
@@ -245,6 +250,14 @@ function SchedulerPageBody() {
   const scopedItems = useMemo(
     () => filterUnifiedItems(items, { projectId: workspaceScope }),
     [items, workspaceScope]
+  )
+  const scopedItemIds = useMemo(
+    () => new Set(scopedItems.map((item) => item.unifiedId)),
+    [scopedItems]
+  )
+  const scopedRuns = useMemo(
+    () => recentRuns.filter((run) => scopedItemIds.has(run.itemUnifiedId)),
+    [recentRuns, scopedItemIds]
   )
   const filter = useSchedulerListFilter(items, workspaceScope)
   const statistics = useMemo(() => deriveUnifiedStatistics(scopedItems), [scopedItems])
@@ -255,7 +268,7 @@ function SchedulerPageBody() {
       deriveAttention({
         items: scopedItems,
         tasksById,
-        runs: recentRuns,
+        runs: scopedRuns,
         pendingConfirmations: pendingConfirmations.length,
         hostSuspended: host.suspended,
         sourceErrors,
@@ -264,7 +277,7 @@ function SchedulerPageBody() {
     [
       scopedItems,
       tasksById,
-      recentRuns,
+      scopedRuns,
       pendingConfirmations.length,
       host.suspended,
       sourceErrors,
@@ -284,14 +297,14 @@ function SchedulerPageBody() {
     [filter.facets.visibleItems, signalByItem, now]
   )
 
-  const outcomeCells = useMemo(() => buildOutcomeCells(recentRuns, { now }), [recentRuns, now])
+  const outcomeCells = useMemo(() => buildOutcomeCells(scopedRuns, { now }), [scopedRuns, now])
   const agenda = useMemo(
     () => buildAgenda(scopedItems, { now, days: AGENDA_DAYS }),
     [scopedItems, now]
   )
   const runningCount = useMemo(
-    () => recentRuns.filter((run) => run.status === "running").length,
-    [recentRuns]
+    () => scopedRuns.filter((run) => run.status === "running").length,
+    [scopedRuns]
   )
 
   // --- Selection (the address) ---

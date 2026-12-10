@@ -91,6 +91,10 @@ export interface ConnectorSourceDb {
     ownsTaskType: (taskType: string) => boolean,
     limit: number
   ): Promise<import("@/types/scheduler").TaskExecution[]>
+  getExecutionsSinceMatching?(
+    ownsTaskType: (taskType: string) => boolean,
+    sinceIso: string
+  ): Promise<import("@/types/scheduler").TaskExecution[]>
 }
 
 export interface OutboundQueueProbe {
@@ -128,7 +132,10 @@ export interface ConnectorSourceDeps {
    * `outboundQueueProbe.count()` via `liveQuery`.
    */
   observeQueueCount?: (querier: () => Promise<number>) => RawObservable<number>
-  listAuditRuns?: (limit: number) => Promise<import("@/lib/db/connector-types").ConnectorAuditRow[]>
+  listAuditRuns?: (
+    limit: number,
+    options?: import("./types").ListRunsOptions
+  ) => Promise<import("@/lib/db/connector-types").ConnectorAuditRow[]>
 }
 
 export function createConnectorSource(
@@ -146,7 +153,12 @@ export function createConnectorSource(
   const observeQueueCount = deps.observeQueueCount ?? ((querier) => Dexie.liveQuery(querier))
   const listAuditRuns =
     deps.listAuditRuns ??
-    ((limit: number) => getDb().connectorAudit.orderBy("at").reverse().limit(limit).toArray())
+    ((limit: number, options?: import("./types").ListRunsOptions) => {
+      if (options?.since !== undefined) {
+        return getDb().connectorAudit.where("at").aboveOrEqual(options.since).reverse().toArray()
+      }
+      return getDb().connectorAudit.orderBy("at").reverse().limit(limit).toArray()
+    })
 
   /**
    * Compose the unified list: connector digest items + the queue rollup row.
@@ -207,24 +219,29 @@ export function createConnectorSource(
       return buildItems()
     },
 
-    async listRuns(limit) {
-      const [executions, auditRows] = await Promise.all([
-        db.getRecentExecutionsMatching?.(
-          (taskType) => taskType.startsWith(CONNECTOR_TASK_TYPE_PREFIX),
-          limit
-        ) ??
-          schedulerDb.getRecentExecutionsMatching(
-            (taskType) => taskType.startsWith(CONNECTOR_TASK_TYPE_PREFIX),
-            limit
-          ),
-        listAuditRuns(limit),
-      ])
-      return [
+    async listRuns(limit, options) {
+      const ownsConnector = (taskType: string) => taskType.startsWith(CONNECTOR_TASK_TYPE_PREFIX)
+      const since = options?.since
+      const executionsPromise =
+        since !== undefined
+          ? db.getExecutionsSinceMatching
+            ? db.getExecutionsSinceMatching(ownsConnector, new Date(since).toISOString())
+            : !db.getRecentExecutionsMatching
+              ? schedulerDb.getExecutionsSinceMatching(ownsConnector, new Date(since).toISOString())
+              : db.getRecentExecutionsMatching(ownsConnector, limit)
+          : (db.getRecentExecutionsMatching?.(ownsConnector, limit) ??
+            schedulerDb.getRecentExecutionsMatching(ownsConnector, limit))
+      const auditPromise =
+        options !== undefined ? listAuditRuns(limit, options) : listAuditRuns(limit)
+      const [executions, auditRows] = await Promise.all([executionsPromise, auditPromise])
+      const merged = [
         ...filterRunsByKind(executions.map(toUnifiedFromTaskExecution), "connector"),
         ...auditRows.map(toUnifiedFromAudit),
-      ]
-        .sort((a, b) => b.startedAt - a.startedAt)
-        .slice(0, limit)
+      ].sort((a, b) => b.startedAt - a.startedAt)
+      if (since !== undefined) {
+        return merged.filter((run) => run.startedAt >= since)
+      }
+      return merged.slice(0, limit)
     },
 
     async get(sourceId: string): Promise<UnifiedScheduledItem | undefined> {

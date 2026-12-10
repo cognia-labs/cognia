@@ -86,7 +86,12 @@ import { AGENDA_DAYS, buildAgenda } from "@/lib/scheduler/agenda"
 import { deriveAttention, signalsForItem, type AttentionSignal } from "@/lib/scheduler/attention"
 import { emptyBackfillSummary } from "@/lib/scheduler/backfill"
 import { orderListItems } from "@/lib/scheduler/list-order"
-import { buildOutcomeCells, summarizeOutcomeCells } from "@/lib/scheduler/outcome-strip"
+import {
+  buildOutcomeCells,
+  OUTCOME_STRIP_DAYS,
+  outcomeWindowStart,
+  summarizeOutcomeCells,
+} from "@/lib/scheduler/outcome-strip"
 import { bootstrapSchedulerSources } from "@/lib/scheduler/sources/bootstrap"
 import { getSchedulerSourceRegistry } from "@/lib/scheduler/sources/registry"
 import { defaultTaskTimezone, seedTaskDefaults } from "@/lib/scheduler/task-defaults"
@@ -178,9 +183,10 @@ function MobileSchedulerBody() {
     registry: getSchedulerSourceRegistry(),
   })
   const items = useLocalisedItems(rawItems)
-  const { runs: recentRuns } = useUnifiedRecentRuns({ limit: 200 })
   const tick = useNowTicker()
   const now = Math.floor(tick / 60_000) * 60_000
+  const outcomeSince = useMemo(() => outcomeWindowStart(now, OUTCOME_STRIP_DAYS), [now])
+  const { runs: recentRuns } = useUnifiedRecentRuns({ since: outcomeSince })
 
   const host = useSchedulerHostSummary()
   const localProjectId = useProjectStore((s) => s.activeProjectId)
@@ -188,6 +194,14 @@ function MobileSchedulerBody() {
   const scopedItems = useMemo(
     () => filterUnifiedItems(items, { projectId: workspaceScope }),
     [items, workspaceScope]
+  )
+  const scopedItemIds = useMemo(
+    () => new Set(scopedItems.map((item) => item.unifiedId)),
+    [scopedItems]
+  )
+  const scopedRuns = useMemo(
+    () => recentRuns.filter((run) => scopedItemIds.has(run.itemUnifiedId)),
+    [recentRuns, scopedItemIds]
   )
   const filter = useSchedulerListFilter(items, workspaceScope)
   const statistics = useMemo(() => deriveUnifiedStatistics(scopedItems), [scopedItems])
@@ -197,7 +211,7 @@ function MobileSchedulerBody() {
       deriveAttention({
         items: scopedItems,
         tasksById,
-        runs: recentRuns,
+        runs: scopedRuns,
         pendingConfirmations: pendingConfirmations.length,
         hostSuspended: host.suspended,
         sourceErrors,
@@ -206,7 +220,7 @@ function MobileSchedulerBody() {
     [
       scopedItems,
       tasksById,
-      recentRuns,
+      scopedRuns,
       pendingConfirmations.length,
       host.suspended,
       sourceErrors,
@@ -225,7 +239,7 @@ function MobileSchedulerBody() {
     () => orderListItems(filter.facets.visibleItems, { signalByItem, now }),
     [filter.facets.visibleItems, signalByItem, now]
   )
-  const outcomeCells = useMemo(() => buildOutcomeCells(recentRuns, { now }), [recentRuns, now])
+  const outcomeCells = useMemo(() => buildOutcomeCells(scopedRuns, { now }), [scopedRuns, now])
   const agenda = useMemo(
     () => buildAgenda(scopedItems, { now, days: AGENDA_DAYS }),
     [scopedItems, now]

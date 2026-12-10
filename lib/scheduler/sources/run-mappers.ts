@@ -49,23 +49,51 @@ function extractWorkflowScheduledFor(payload: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
+export function extractWorkflowRunNowTriggerId(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined
+  const value = (payload as Record<string, unknown>).triggerId
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
+}
+
+/**
+ * Resolve which Scheduler workflow schedule item owns a workflow run, and
+ * whether it ran on schedule or via Scheduler "Run now" (WTA-08).
+ */
+export function resolveWorkflowScheduleOwnership(
+  row: Pick<WorkflowRunRow, "triggerKind" | "triggerId" | "triggerPayload" | "executionBinding">
+): { triggerId: string; triggerSource: "schedule" | "manual" } | undefined {
+  if (row.triggerKind === "trigger.cron" && row.triggerId) {
+    return { triggerId: row.triggerId, triggerSource: "schedule" }
+  }
+  const payloadTriggerId = extractWorkflowRunNowTriggerId(row.triggerPayload)
+  if (
+    row.triggerKind === "trigger.manual" &&
+    payloadTriggerId &&
+    (row.executionBinding?.caller === "scheduler:run-now" ||
+      row.executionBinding?.entrypoint === "schedule")
+  ) {
+    return { triggerId: payloadTriggerId, triggerSource: "manual" }
+  }
+  return undefined
+}
+
 export function toUnifiedFromWorkflowRun(row: WorkflowRunRow): UnifiedExecutionRun {
   const scheduledFor = extractWorkflowScheduledFor(row.triggerPayload)
+  const schedule = resolveWorkflowScheduleOwnership(row)
   return {
     unifiedId: makeUnifiedId("workflow", row.id),
     kind: "workflow",
-    // A cron run belongs to the schedule that fired it (the Scheduler's item
-    // for that trigger); any other run to its workflow.
+    // Cron fires and Scheduler "Run now" invocations belong to the schedule
+    // item that triggered them (WTA-08); any other run belongs to its workflow.
     itemUnifiedId: makeUnifiedId(
       "workflow",
-      row.triggerKind === "trigger.cron" && row.triggerId
-        ? workflowScheduleSourceId(row.workflowId, row.triggerId)
-        : row.workflowId
+      schedule ? workflowScheduleSourceId(row.workflowId, schedule.triggerId) : row.workflowId
     ),
     itemName: row.title ?? row.workflowSnapshot.name ?? row.workflowId,
     status: mapWorkflowStatus(row.status),
     startedAt: row.startedAt,
     ...(scheduledFor !== undefined ? { scheduledFor } : {}),
+    ...(schedule ? { triggerSource: schedule.triggerSource } : {}),
     finishedAt: row.completedAt,
     durationMs: row.completedAt ? row.completedAt - row.startedAt : undefined,
     payload: row.triggerPayload,

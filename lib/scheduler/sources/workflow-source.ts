@@ -52,12 +52,13 @@ import {
   type UnifiedItemStatus,
 } from "@/types/scheduler/unified"
 import type {
+  ListRunsOptions,
   ScheduledItemSource,
   ScheduledItemSourceObserver,
   ScheduledItemSubscription,
 } from "./types"
 import { getNextCronTime } from "@/lib/scheduler/cron-parser"
-import { toUnifiedFromWorkflowRun } from "./run-mappers"
+import { resolveWorkflowScheduleOwnership, toUnifiedFromWorkflowRun } from "./run-mappers"
 import { parseWorkflowScheduleSourceId, workflowScheduleSourceId } from "./workflow-schedule-id"
 
 export class WorkflowSourceWriteNotSupportedError extends Error {
@@ -240,12 +241,22 @@ export interface WorkflowRawObservable {
   }
 }
 
+/**
+ * Only formal scheduled workflow runs (deployed Cron fires and Scheduler
+ * "Run now" invocations) belong in Scheduler history & success-rate metrics.
+ * Draft previews and unrelated manual/webhook/chat runs are excluded (WTA-07).
+ */
+export function isScheduledWorkflowRun(row: WorkflowRunRow): boolean {
+  if (!row.executionBinding || row.draftScope) return false
+  return resolveWorkflowScheduleOwnership(row) !== undefined
+}
+
 export interface WorkflowSourceDeps {
   list?: () => Promise<WorkflowScheduleEntry[]>
   setPaused?: (workflowId: string, triggerId: string, paused: boolean) => Promise<unknown>
   run?: (input: WorkflowRunInput) => Promise<unknown>
   observe?: (querier: () => Promise<WorkflowScheduleEntry[]>) => WorkflowRawObservable
-  listRuns?: (limit: number) => Promise<WorkflowRunRow[]>
+  listRuns?: (limit: number, options?: ListRunsOptions) => Promise<WorkflowRunRow[]>
   getRegistrationHealth?: () => { registrations: TriggerRegistrationOutcome[] }
   subscribeRegistrationHealth?: (listener: () => void) => () => void
   now?: () => number
@@ -277,7 +288,22 @@ export function createWorkflowSource(
   const observe = deps.observe ?? ((querier) => Dexie.liveQuery(querier))
   const listRuns =
     deps.listRuns ??
-    ((limit: number) => getDb().workflowRuns.orderBy("startedAt").reverse().limit(limit).toArray())
+    ((limit: number, options?: ListRunsOptions) => {
+      if (options?.since !== undefined) {
+        return getDb()
+          .workflowRuns.where("startedAt")
+          .aboveOrEqual(options.since)
+          .reverse()
+          .filter(isScheduledWorkflowRun)
+          .toArray()
+      }
+      return getDb()
+        .workflowRuns.orderBy("startedAt")
+        .reverse()
+        .filter(isScheduledWorkflowRun)
+        .limit(limit)
+        .toArray()
+    })
   const getRegistrationHealth = deps.getRegistrationHealth ?? getWorkflowTriggerHealth
   const subscribeRegistrationHealth =
     deps.subscribeRegistrationHealth ?? subscribeWorkflowTriggerHealth
@@ -338,8 +364,14 @@ export function createWorkflowSource(
       return mapRows(await list())
     },
 
-    async listRuns(limit) {
-      return (await listRuns(limit)).map(toUnifiedFromWorkflowRun)
+    async listRuns(limit, options) {
+      const rows = options !== undefined ? await listRuns(limit, options) : await listRuns(limit)
+      const scheduled = rows.filter(isScheduledWorkflowRun)
+      const windowed =
+        options?.since !== undefined
+          ? scheduled.filter((row) => row.startedAt >= options.since!)
+          : scheduled
+      return windowed.map(toUnifiedFromWorkflowRun)
     },
 
     async get(sourceId: string): Promise<UnifiedScheduledItem | undefined> {

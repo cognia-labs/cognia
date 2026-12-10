@@ -81,14 +81,17 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
     [runId]
   )
   // Bounded local event read so long runs stay responsive (R02-08).
+  // Dexie's `.limit()` mutates a Collection in place (WTA-06), so the bounded
+  // slice and total count must use independent queries.
   const localEventsPage = useLiveQuery(async () => {
     if (onHost) return { events: [] as WorkflowRunEventRow[], totalCount: 0 }
-    const query = getDb()
-      .workflowRunEvents.where("[runId+ts]")
-      .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
+    const range = () =>
+      getDb()
+        .workflowRunEvents.where("[runId+ts]")
+        .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
     const [events, totalCount] = await Promise.all([
-      query.limit(eventLimit).toArray(),
-      query.count(),
+      range().limit(eventLimit).toArray(),
+      range().count(),
     ])
     return { events, totalCount }
   }, [runId, onHost, eventLimit])
@@ -175,24 +178,36 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
           completeness: "offline-snapshot",
           source: "local-cache",
           exportedEventCount: events.length,
+          ...(run.prunedAt !== undefined ? { prunedAt: run.prunedAt } : {}),
+          ...(run.prunedEventCount !== undefined ? { prunedEventCount: run.prunedEventCount } : {}),
         }
-      : hostRun.truncated
+      : run.prunedAt !== undefined
         ? {
-            completeness: "truncated",
+            completeness: "pruned",
             source: "host",
             exportedEventCount: events.length,
+            prunedAt: run.prunedAt,
+            ...(run.prunedEventCount !== undefined
+              ? { prunedEventCount: run.prunedEventCount }
+              : {}),
           }
-        : !hostRun.complete
+        : hostRun.truncated
           ? {
-              completeness: "partial",
+              completeness: "truncated",
               source: "host",
               exportedEventCount: events.length,
             }
-          : {
-              completeness: "complete",
-              source: "host",
-              exportedEventCount: events.length,
-            }
+          : !hostRun.complete
+            ? {
+                completeness: "partial",
+                source: "host",
+                exportedEventCount: events.length,
+              }
+            : {
+                completeness: "complete",
+                source: "host",
+                exportedEventCount: events.length,
+              }
     : run.prunedAt !== undefined
       ? {
           completeness: "pruned",
@@ -380,12 +395,16 @@ function RunDetailInner({
                 {" · "}
                 {t("totalTokens", { tokens: formatTokens(usageSummary.totalTokens) })}
                 {usageSummary.totalCostUsd !== undefined
-                  ? ` · ${t("totalCost", { cost: formatCostUsd(usageSummary.totalCostUsd) })}${usageSummary.hasUnknownCost ? "+" : ""}`
+                  ? ` · ${t("totalCost", { cost: formatCostUsd(usageSummary.totalCostUsd) })}${usageSummary.hasUnknownCost || exportMeta.completeness !== "complete" ? "+" : ""}`
                   : ""}
               </span>
             ) : null}
           </p>
-          <RunBudgetLine run={run} events={events} />
+          <RunBudgetLine
+            run={run}
+            events={events}
+            incompleteLogs={exportMeta.completeness !== "complete"}
+          />
         </div>
         <div className="hidden sm:block">
           <RunDurationSparkline workflowId={run.workflowId} />

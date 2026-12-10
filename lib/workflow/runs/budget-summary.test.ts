@@ -71,4 +71,26 @@ describe("summarizeRunBudget", () => {
     )
     expect(summary).toEqual({ limitUsd: 1, spentUsd: 1.1, exhausted: true })
   })
+
+  it("marks budget spend incomplete when logs were pruned or truncated without a settled record (WTA-06)", () => {
+    expect(summarizeRunBudget({ ...run(10), prunedAt: 1_000 }, [])).toEqual({
+      limitUsd: 10,
+      spentUsd: 0,
+      exhausted: false,
+      incomplete: true,
+    })
+
+    expect(
+      summarizeRunBudget(run(10), [usage("a", { inputTokens: 1, outputTokens: 1, costUsd: 0.4 })], {
+        incompleteLogs: true,
+      })
+    ).toEqual({ limitUsd: 10, spentUsd: 0.4, exhausted: false, incomplete: true })
+
+    // A settled budget log remains authoritative even when logs are otherwise marked incomplete.
+    expect(
+      summarizeRunBudget({ ...run(10), prunedAt: 1_000 }, [
+        budgetLog({ budget: "spent", limitUsd: 10, spentUsd: 2.5 }),
+      ])
+    ).toEqual({ limitUsd: 10, spentUsd: 2.5, exhausted: false })
+  })
 })

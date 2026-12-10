@@ -93,7 +93,13 @@ export function createBackupSource(
       return [toUnifiedBackup(cfg)]
     },
 
-    async listRuns(limit) {
+    async listRuns(limit, options) {
+      if (options?.since !== undefined) {
+        const rows = await readRuns()
+        return rows
+          .filter((row) => row.completedAt >= options.since!)
+          .map(toUnifiedFromBackupHistory)
+      }
       return (await readRuns({ limit })).map(toUnifiedFromBackupHistory)
     },
 

@@ -475,4 +475,85 @@ describe("RunDetail", () => {
       expect(routerPush).toHaveBeenCalledWith(expect.stringContaining("run_waiting_2"))
     )
   })
+
+  it("detects local event truncation past 2,000 rows and loads the remaining events on demand (WTA-06)", async () => {
+    await seedFinishedRun()
+    const rows = Array.from({ length: 2_001 }, (_, idx) => ({
+      id: `evt_${idx}`,
+      runId: "run1",
+      ts: 1_000 + idx,
+      sequence: idx + 1,
+      type: "run_log" as const,
+      level: "info" as const,
+      payload: { message: `event ${idx}` },
+    }))
+    await getDb().workflowRunEvents.bulkPut(rows)
+
+    wrap()
+    const banner = await screen.findByTestId("run-detail-log-banner")
+    expect(banner).toHaveTextContent(/2000.*2001|2,000.*2,001/)
+    const loadMore = screen.getByTestId("run-detail-load-more-events")
+    fireEvent.click(loadMore)
+
+    await waitFor(() => expect(screen.queryByTestId("run-detail-log-banner")).toBeNull())
+  })
+
+  it("preserves pruned status on paired Host runs in both the banner and JSON export (WTA-06)", async () => {
+    mockAuthority = "host"
+    const run = {
+      id: "run1",
+      workflowId: "wf1",
+      status: "succeeded" as const,
+      triggerKind: "trigger.manual" as const,
+      triggerPayload: {},
+      startedAt: 100,
+      completedAt: 200,
+      prunedAt: 1_700_000_000_000,
+      prunedEventCount: 47,
+      workflowSnapshot: {
+        ...snapshot,
+        settings: { ...snapshot.settings, maxCostUsd: 10 },
+      },
+    }
+    hostCall.mockResolvedValue({
+      run,
+      events: [],
+      nextSequence: 0,
+      terminal: true,
+    })
+
+    const createdBlobs: Blob[] = []
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = jest.fn((blob: Blob) => {
+      createdBlobs.push(blob)
+      return "blob:test-pruned"
+    })
+    URL.revokeObjectURL = jest.fn()
+    try {
+      wrap()
+      expect(await screen.findByTestId("run-detail-log-banner")).toHaveTextContent(/47/)
+      expect(screen.getByTestId("run-budget")).toHaveTextContent("Budget: — of $10.00")
+
+      fireEvent.click(screen.getByTestId("run-detail-export"))
+      expect(createdBlobs).toHaveLength(1)
+      const blobText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ""))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(createdBlobs[0])
+      })
+      const exported = JSON.parse(blobText) as {
+        exportMetadata: { completeness: string; source: string; prunedEventCount?: number }
+      }
+      expect(exported.exportMetadata).toMatchObject({
+        completeness: "pruned",
+        source: "host",
+        prunedEventCount: 47,
+      })
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
+  })
 })

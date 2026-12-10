@@ -726,6 +726,26 @@ class SchedulerDatabase {
   }
 
   /**
+   * Get every execution started at or after `sinceIso` whose persisted task
+   * type belongs to one source, newest first — avoids truncating windowed
+   * dashboards like the 14-day outcome strip (WTA-07).
+   */
+  async getExecutionsSinceMatching(
+    ownsTaskType: (taskType: string) => boolean,
+    sinceIso: string
+  ): Promise<TaskExecution[]> {
+    const dbExecutions = await this.executions
+      .where("startedAt")
+      .aboveOrEqual(sinceIso)
+      .reverse()
+      .filter((execution) => ownsTaskType(execution.taskType))
+      .toArray()
+    return dbExecutions
+      .map(safeDeserializeExecution)
+      .filter((execution): execution is TaskExecution => execution !== null)
+  }
+
+  /**
    * Get execution by ID
    */
   async getExecution(executionId: string): Promise<TaskExecution | null> {

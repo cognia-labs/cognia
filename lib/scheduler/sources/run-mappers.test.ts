@@ -33,11 +33,35 @@ describe("scheduler run mappers", () => {
       workflowSnapshot: { name: "Digest" },
     } as unknown as WorkflowRunRow
     expect(toUnifiedFromWorkflowRun(row).itemUnifiedId).toBe("workflow:wf%3A1:trigger-1")
+    expect(toUnifiedFromWorkflowRun(row).triggerSource).toBe("schedule")
     // Any other run has no schedule item; it stays filed under its workflow.
     expect(
       toUnifiedFromWorkflowRun({ ...row, triggerKind: "trigger.manual" } as WorkflowRunRow)
         .itemUnifiedId
     ).toBe("workflow:wf:1")
+  })
+
+  it("attributes Scheduler Run now invocations back to their schedule item with manual triggerSource (WTA-08)", () => {
+    const runNowRow = {
+      id: "run-now-1",
+      workflowId: "wf:1",
+      triggerKind: "trigger.manual",
+      triggerPayload: { triggerId: "trigger-1" },
+      executionBinding: {
+        versionId: "ver-1",
+        deploymentId: "dep-1",
+        deploymentRevision: 1,
+        entrypoint: "desktop",
+        caller: "scheduler:run-now",
+      },
+      status: "succeeded",
+      startedAt: 10,
+      completedAt: 20,
+      workflowSnapshot: { name: "Digest" },
+    } as unknown as WorkflowRunRow
+    const mapped = toUnifiedFromWorkflowRun(runNowRow)
+    expect(mapped.itemUnifiedId).toBe("workflow:wf%3A1:trigger-1")
+    expect(mapped.triggerSource).toBe("manual")
   })
 
   it("classifies task executions by their owning source", () => {

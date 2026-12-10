@@ -807,6 +807,7 @@ export async function queryWorkflowRunListPage(input: {
         (await db.workflows.get(workflowId))?.name ??
         workflowId
 
+      const completedOutcomes = succeeded + failed
       return {
         visible,
         totalForWorkflow,
@@ -816,7 +817,7 @@ export async function queryWorkflowRunListPage(input: {
           succeeded,
           failed,
           running,
-          successRate: totalForWorkflow === 0 ? null : succeeded / totalForWorkflow,
+          successRate: completedOutcomes === 0 ? null : succeeded / completedOutcomes,
           avgDurationMs: pageSummary.avgDurationMs,
         },
         triggerKinds: Array.from(triggerSet).sort(),
@@ -860,6 +861,7 @@ export async function queryWorkflowRunListPage(input: {
     const workflowName =
       visible[0]?.workflowSnapshot?.name ?? (await db.workflows.get(workflowId))?.name ?? workflowId
 
+    const completedOutcomes = succeeded + failed
     return {
       visible,
       totalForWorkflow,
@@ -869,7 +871,7 @@ export async function queryWorkflowRunListPage(input: {
         succeeded,
         failed,
         running,
-        successRate: matchedTotal === 0 ? null : succeeded / matchedTotal,
+        successRate: completedOutcomes === 0 ? null : succeeded / completedOutcomes,
         avgDurationMs: completedCount === 0 ? null : durationSum / completedCount,
       },
       triggerKinds: Array.from(triggerSet).sort(),

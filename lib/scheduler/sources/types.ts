@@ -24,6 +24,14 @@ export interface ScheduledItemSourceObserver {
   error?(err: unknown): void
 }
 
+export interface ListRunsOptions {
+  /**
+   * When set, return runs started at or after this Unix ms timestamp instead of
+   * truncating a time-window query by a flat row cap (WTA-07).
+   */
+  since?: number
+}
+
 /**
  * Adapter contract per source. Generic create/update inputs because each
  * source consumes a different payload shape (workflow trigger needs cron +
@@ -45,7 +53,7 @@ export interface ScheduledItemSource<CreateInput = unknown, UpdateInput = unknow
   list(): Promise<UnifiedScheduledItem[]>
 
   /** One-shot read of recent executions owned by this source, newest first. */
-  listRuns?(limit: number): Promise<UnifiedExecutionRun[]>
+  listRuns?(limit: number, options?: ListRunsOptions): Promise<UnifiedExecutionRun[]>
 
   /** One-shot read of a single item by source-native id. */
   get(sourceId: string): Promise<UnifiedScheduledItem | undefined>

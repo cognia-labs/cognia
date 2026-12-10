@@ -31,6 +31,13 @@ export const OUTCOME_STRIP_DAYS = 14
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
+/** Local midnight timestamp of the oldest day covered by `buildOutcomeCells`. */
+export function outcomeWindowStart(now: number, days = OUTCOME_STRIP_DAYS): number {
+  const today = new Date(now)
+  today.setHours(0, 0, 0, 0)
+  return today.getTime() - (days - 1) * DAY_MS
+}
+
 function toneFor(cell: Pick<OutcomeCell, "succeeded" | "failed" | "running">): OutcomeTone {
   if (cell.running > 0 && cell.succeeded === 0 && cell.failed === 0) return "running"
   if (cell.failed > 0 && cell.succeeded > 0) return "mixed"
