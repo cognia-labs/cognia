@@ -268,6 +268,7 @@ export interface TelemetryEventCatalog {
     durationMs: number
     route: string
     runtime: string
+    hiddenDuringAttempt?: boolean
   }
   /**
    * Unified cross-shell startup summary (audit UI09). Separates cold/warm/BFCache
@@ -341,64 +342,537 @@ export interface TelemetryEventCatalog {
 
 export type TelemetryEventName = keyof TelemetryEventCatalog
 
+export type TelemetryAttributeRule =
+  | { type: "string"; required?: boolean; maxLength?: number; enum?: readonly string[] }
+  | { type: "number"; required?: boolean; min?: number; max?: number; integer?: boolean }
+  | { type: "boolean"; required?: boolean }
+
 export interface TelemetryEventDefinition {
   category: BehaviorTelemetryCategory
+  /**
+   * Runtime per-event field allowlist enforced before persistence and remote
+   * fan-out. Any attribute not declared here — or failing its type/enum rule —
+   * is rejected at the sender boundary rather than relying solely on compile-
+   * time types or PII regexes.
+   */
+  attributes: Readonly<Record<string, TelemetryAttributeRule>>
 }
+
+const REQ_STR: TelemetryAttributeRule = { type: "string", required: true }
+const OPT_STR: TelemetryAttributeRule = { type: "string" }
+const REQ_NUM: TelemetryAttributeRule = { type: "number", required: true }
+const OPT_NUM: TelemetryAttributeRule = { type: "number" }
+const REQ_BOOL: TelemetryAttributeRule = { type: "boolean", required: true }
+const OPT_BOOL: TelemetryAttributeRule = { type: "boolean" }
+const reqEnum = (values: readonly string[]): TelemetryAttributeRule => ({
+  type: "string",
+  required: true,
+  enum: values,
+})
+const optEnum = (values: readonly string[]): TelemetryAttributeRule => ({
+  type: "string",
+  enum: values,
+})
+
+const AI_SURFACES = ["chat", "agent-team", "workflow", "connector"] as const
+const CONVERSATION_SECTIONS = [
+  "pinned",
+  "folder",
+  "date",
+  "recent",
+  "workspace",
+  "agent",
+  "team",
+  "search",
+] as const
+const SUPPORT_REPORT_SURFACES = ["chat", "mobile", "error-page", "notification", "tray"] as const
+const ROW_ACTIONS = [
+  "pin",
+  "unpin",
+  "archive",
+  "unarchive",
+  "delete",
+  "rename",
+  "assign-folder",
+  "unassign-folder",
+  "share",
+  "mark-read",
+  "mark-unread",
+  "branch",
+  "copy-link",
+  "export",
+] as const
 
 export const TELEMETRY_EVENT_CATALOG: Readonly<
   Record<TelemetryEventName, TelemetryEventDefinition>
 > = {
-  "chat.message.sent": { category: "chat" },
-  "chat.turn.completed": { category: "chat" },
-  "chat.turn.failed": { category: "chat" },
-  "chat.turn.measured": { category: "chat" },
-  "chat.reference.staged": { category: "chat" },
-  "chat.reference.sent": { category: "chat" },
-  "chat.reference.stale_shown": { category: "chat" },
-  "chat.list.opened": { category: "chat" },
-  "chat.list.created": { category: "chat" },
-  "chat.list.searched": { category: "chat" },
-  "chat.list.reordered": { category: "chat" },
-  "chat.list.row.action": { category: "chat" },
-  "chat.list.layout.changed": { category: "chat" },
-  "chat.list.view.changed": { category: "chat" },
-  "chat.list.section.toggled": { category: "chat" },
-  "chat.list.filtered": { category: "chat" },
-  "voice.connection.ready": { category: "chat" },
-  "voice.first-audio": { category: "chat" },
-  "voice.first-audible-audio": { category: "chat" },
-  "voice.interrupted": { category: "chat" },
-  "voice.reconnect": { category: "chat" },
-  "voice.tool.completed": { category: "chat" },
-  "voice.error": { category: "chat" },
-  "workflow.run.started": { category: "workflow" },
-  "workflow.run.completed": { category: "workflow" },
-  "workflow.run.failed": { category: "workflow" },
-  "workflow.run.cancelled": { category: "workflow" },
-  "connector.message.received": { category: "connector" },
-  "connector.message.sent": { category: "connector" },
-  "agent.teammate.started": { category: "agentTeam" },
-  "agent.teammate.completed": { category: "agentTeam" },
-  "agent.teammate.failed": { category: "agentTeam" },
-  "app.launched": { category: "app" },
-  "app.screen.viewed": { category: "app" },
-  "app.web_vital": { category: "app" },
-  "app.web_vital_visit": { category: "app" },
-  "app.view.ready": { category: "app" },
-  "app.boot.measured": { category: "app" },
-  "app.command.executed": { category: "app" },
-  "app.search.opened": { category: "app" },
-  "app.search.activated": { category: "app" },
-  "app.plugin.installed": { category: "app" },
-  "app.pwa.install.shown": { category: "app" },
-  "app.pwa.install.accepted": { category: "app" },
-  "app.pwa.install.dismissed": { category: "app" },
-  "app.pwa.installed": { category: "app" },
-  "telemetry.preference.changed": { category: "system" },
-  "telemetry.posthog.test": { category: "system" },
-  "agent.execution.resolved": { category: "system" },
-  "support.session.opened": { category: "system" },
-  "support.diagnostics.consent.changed": { category: "system" },
-  "support.feedback.draft.opened": { category: "system" },
-  "support.feedback.draft.exported": { category: "system" },
+  "chat.message.sent": {
+    category: "chat",
+    attributes: {
+      sessionId: REQ_STR,
+      provider: REQ_STR,
+      surface: reqEnum(AI_SURFACES),
+    },
+  },
+  "chat.turn.completed": {
+    category: "chat",
+    attributes: {
+      sessionId: REQ_STR,
+      provider: REQ_STR,
+      surface: reqEnum(AI_SURFACES),
+      durationMs: OPT_NUM,
+    },
+  },
+  "chat.turn.failed": {
+    category: "chat",
+    attributes: {
+      sessionId: REQ_STR,
+      provider: OPT_STR,
+      surface: reqEnum(AI_SURFACES),
+      errorType: OPT_STR,
+      durationMs: OPT_NUM,
+    },
+  },
+  "chat.turn.measured": {
+    category: "chat",
+    attributes: {
+      rail: REQ_STR,
+      outcome: reqEnum(["completed", "failed", "cancelled"]),
+      failureClass: OPT_STR,
+      hiddenBeforePaint: REQ_BOOL,
+      firstVisibleSkippedReason: OPT_STR,
+      admissionMs: OPT_NUM,
+      dispatchMs: OPT_NUM,
+      firstChunkMs: OPT_NUM,
+      firstVisibleTextMs: OPT_NUM,
+      responseStreamMs: OPT_NUM,
+      persistenceMs: OPT_NUM,
+      turnMs: REQ_NUM,
+    },
+  },
+  "chat.reference.staged": {
+    category: "chat",
+    attributes: {
+      entityKind: REQ_STR,
+      via: reqEnum(["composer", "palette", "surface"]),
+    },
+  },
+  "chat.reference.sent": {
+    category: "chat",
+    attributes: {
+      kinds: REQ_STR,
+      staleCount: REQ_NUM,
+    },
+  },
+  "chat.reference.stale_shown": {
+    category: "chat",
+    attributes: {
+      entityKind: REQ_STR,
+    },
+  },
+  "chat.list.opened": {
+    category: "chat",
+    attributes: {
+      sessionId: REQ_STR,
+      via: reqEnum(["click", "keyboard", "parent-link"]),
+    },
+  },
+  "chat.list.created": {
+    category: "chat",
+    attributes: {
+      kind: reqEnum(["direct", "team"]),
+    },
+  },
+  "chat.list.searched": {
+    category: "chat",
+    attributes: {
+      scope: REQ_STR,
+      queryLength: REQ_NUM,
+      resultCount: REQ_NUM,
+      truncated: REQ_BOOL,
+    },
+  },
+  "chat.list.reordered": {
+    category: "chat",
+    attributes: {
+      section: reqEnum(CONVERSATION_SECTIONS),
+      from: REQ_NUM,
+      to: REQ_NUM,
+      size: REQ_NUM,
+      via: reqEnum(["pointer", "keyboard", "menu"]),
+    },
+  },
+  "chat.list.row.action": {
+    category: "chat",
+    attributes: {
+      action: reqEnum(ROW_ACTIONS),
+      count: REQ_NUM,
+      bulk: REQ_BOOL,
+    },
+  },
+  "chat.list.layout.changed": {
+    category: "chat",
+    attributes: {
+      setting: REQ_STR,
+      value: REQ_STR,
+    },
+  },
+  "chat.list.view.changed": {
+    category: "chat",
+    attributes: {
+      view: reqEnum(["active", "archived"]),
+    },
+  },
+  "chat.list.section.toggled": {
+    category: "chat",
+    attributes: {
+      section: reqEnum(CONVERSATION_SECTIONS),
+      collapsed: REQ_BOOL,
+    },
+  },
+  "chat.list.filtered": {
+    category: "chat",
+    attributes: {
+      facet: REQ_STR,
+      activeCount: REQ_NUM,
+    },
+  },
+  "voice.connection.ready": {
+    category: "chat",
+    attributes: {
+      provider: REQ_STR,
+      durationMs: REQ_NUM,
+    },
+  },
+  "voice.first-audio": {
+    category: "chat",
+    attributes: {
+      provider: REQ_STR,
+      eouToAudioMs: REQ_NUM,
+    },
+  },
+  "voice.first-audible-audio": {
+    category: "chat",
+    attributes: {
+      provider: REQ_STR,
+      eouToAudioMs: REQ_NUM,
+      eouToAudibleAudioMs: REQ_NUM,
+    },
+  },
+  "voice.interrupted": {
+    category: "chat",
+    attributes: {
+      provider: REQ_STR,
+      playedMs: REQ_NUM,
+    },
+  },
+  "voice.reconnect": {
+    category: "chat",
+    attributes: {
+      provider: REQ_STR,
+      attempt: REQ_NUM,
+      outcome: reqEnum(["started", "succeeded", "failed"]),
+    },
+  },
+  "voice.tool.completed": {
+    category: "chat",
+    attributes: {
+      provider: REQ_STR,
+      status: REQ_STR,
+      durationMs: REQ_NUM,
+    },
+  },
+  "voice.error": {
+    category: "chat",
+    attributes: {
+      provider: REQ_STR,
+      code: REQ_STR,
+    },
+  },
+  "workflow.run.started": {
+    category: "workflow",
+    attributes: {
+      runId: REQ_STR,
+      trigger: REQ_STR,
+    },
+  },
+  "workflow.run.completed": {
+    category: "workflow",
+    attributes: {
+      runId: REQ_STR,
+      durationMs: OPT_NUM,
+    },
+  },
+  "workflow.run.failed": {
+    category: "workflow",
+    attributes: {
+      runId: REQ_STR,
+      durationMs: OPT_NUM,
+      errorCode: OPT_STR,
+    },
+  },
+  "workflow.run.cancelled": {
+    category: "workflow",
+    attributes: {
+      runId: REQ_STR,
+      durationMs: OPT_NUM,
+    },
+  },
+  "connector.message.received": {
+    category: "connector",
+    attributes: {
+      adapterId: REQ_STR,
+      platform: REQ_STR,
+    },
+  },
+  "connector.message.sent": {
+    category: "connector",
+    attributes: {
+      adapterId: REQ_STR,
+      platform: REQ_STR,
+      outcome: reqEnum(["succeeded", "failed"]),
+      errorCode: OPT_STR,
+    },
+  },
+  "agent.teammate.started": {
+    category: "agentTeam",
+    attributes: {
+      runId: REQ_STR,
+      teamId: REQ_STR,
+      role: REQ_STR,
+    },
+  },
+  "agent.teammate.completed": {
+    category: "agentTeam",
+    attributes: {
+      runId: REQ_STR,
+      teamId: REQ_STR,
+      channel: reqEnum(["text", "sidecar", "external"]),
+      durationMs: OPT_NUM,
+    },
+  },
+  "agent.teammate.failed": {
+    category: "agentTeam",
+    attributes: {
+      runId: REQ_STR,
+      teamId: REQ_STR,
+      errorType: REQ_STR,
+      durationMs: OPT_NUM,
+    },
+  },
+  "app.launched": {
+    category: "app",
+    attributes: {
+      runtime: REQ_STR,
+      appVersion: REQ_STR,
+      locale: REQ_STR,
+      firstLaunch: REQ_BOOL,
+    },
+  },
+  "app.screen.viewed": {
+    category: "app",
+    attributes: {
+      route: REQ_STR,
+    },
+  },
+  "app.web_vital": {
+    category: "app",
+    attributes: {
+      name: REQ_STR,
+      id: REQ_STR,
+      value: REQ_NUM,
+      delta: REQ_NUM,
+      rating: REQ_STR,
+      navigationType: REQ_STR,
+      navigationKind: reqEnum(["hard", "bfcache", "soft"]),
+      visitId: REQ_STR,
+      route: REQ_STR,
+      runtime: REQ_STR,
+      appVersion: REQ_STR,
+      interactionPhase: optEnum(["input-delay", "processing", "presentation"]),
+    },
+  },
+  "app.web_vital_visit": {
+    category: "app",
+    attributes: {
+      visitId: REQ_STR,
+      revision: REQ_NUM,
+      route: REQ_STR,
+      navigationType: REQ_STR,
+      navigationKind: reqEnum(["hard", "bfcache", "soft"]),
+      runtime: REQ_STR,
+      appVersion: REQ_STR,
+      softNavigationSupported: REQ_BOOL,
+      supportedMetrics: REQ_STR,
+      measuredMetrics: REQ_STR,
+      lcpMs: OPT_NUM,
+      inpMs: OPT_NUM,
+      cls: OPT_NUM,
+      fcpMs: OPT_NUM,
+      ttfbMs: OPT_NUM,
+    },
+  },
+  "app.view.ready": {
+    category: "app",
+    attributes: {
+      viewKind: reqEnum(["chat", "search", "inbox", "workflow"]),
+      actionKind: REQ_STR,
+      outcome: reqEnum(["ready", "empty", "error", "cancelled"]),
+      durationMs: REQ_NUM,
+      route: REQ_STR,
+      runtime: REQ_STR,
+      hiddenDuringAttempt: OPT_BOOL,
+    },
+  },
+  "app.boot.measured": {
+    category: "app",
+    attributes: {
+      shell: reqEnum(["browser", "tauri-webview", "capacitor-webview"]),
+      launchKind: reqEnum(["cold", "warm", "bfcache", "reload"]),
+      clockSource: reqEnum(["native", "js-time-origin"]),
+      durationMs: REQ_NUM,
+      firstInteractiveMs: OPT_NUM,
+      hiddenDuringBoot: REQ_BOOL,
+      initialRoute: REQ_STR,
+    },
+  },
+  "app.command.executed": {
+    category: "app",
+    attributes: {
+      command: REQ_STR,
+      kind: reqEnum(["action", "template"]),
+      outcome: reqEnum(["succeeded", "failed"]),
+    },
+  },
+  "app.search.opened": {
+    category: "app",
+    attributes: {
+      via: REQ_STR,
+      scope: REQ_STR,
+      seeded: REQ_BOOL,
+    },
+  },
+  "app.search.activated": {
+    category: "app",
+    attributes: {
+      kind: REQ_STR,
+      actionType: REQ_STR,
+    },
+  },
+  "app.plugin.installed": {
+    category: "app",
+    attributes: {
+      outcome: reqEnum(["succeeded", "cancelled", "failed"]),
+      stage: OPT_STR,
+    },
+  },
+  "app.pwa.install.shown": { category: "app", attributes: {} },
+  "app.pwa.install.accepted": { category: "app", attributes: {} },
+  "app.pwa.install.dismissed": { category: "app", attributes: {} },
+  "app.pwa.installed": { category: "app", attributes: {} },
+  "telemetry.preference.changed": {
+    category: "system",
+    attributes: {
+      enabled: REQ_BOOL,
+    },
+  },
+  "telemetry.posthog.test": {
+    category: "system",
+    attributes: {
+      source: reqEnum(["settings"]),
+    },
+  },
+  "agent.execution.resolved": {
+    category: "system",
+    attributes: {
+      surface: REQ_STR,
+      runtime: REQ_STR,
+      routeKind: REQ_STR,
+      executionKind: REQ_STR,
+      legacyMigrated: REQ_BOOL,
+    },
+  },
+  "support.session.opened": {
+    category: "system",
+    attributes: {
+      sessionId: REQ_STR,
+    },
+  },
+  "support.diagnostics.consent.changed": {
+    category: "system",
+    attributes: {
+      enabled: REQ_BOOL,
+      surface: reqEnum(["chat", "settings"]),
+    },
+  },
+  "support.feedback.draft.opened": {
+    category: "system",
+    attributes: {
+      surface: reqEnum(SUPPORT_REPORT_SURFACES),
+      sessionId: OPT_STR,
+    },
+  },
+  "support.feedback.draft.exported": {
+    category: "system",
+    attributes: {
+      surface: reqEnum(SUPPORT_REPORT_SURFACES),
+      channel: REQ_STR,
+      sessionId: OPT_STR,
+    },
+  },
+}
+
+/**
+ * Runtime allowlist validation for one behavior event payload.
+ * Rejects unknown keys, missing required fields, non-finite numbers, oversize
+ * strings, and out-of-enum values before persistence or remote export.
+ */
+export function validateTelemetryEventAttributes(
+  name: TelemetryEventName,
+  value: unknown
+): Record<string, string | number | boolean> | null {
+  const definition = TELEMETRY_EVENT_CATALOG[name]
+  if (!definition) return null
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const entries = Object.entries(value)
+  if (entries.length > 32) return null
+
+  const normalized: Record<string, string | number | boolean> = {}
+  const rules = definition.attributes
+  for (const [key, attribute] of entries) {
+    if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key)) return null
+    const rule = rules[key]
+    if (!rule) return null
+    if (attribute === undefined) {
+      if (rule.required) return null
+      continue
+    }
+    if (rule.type === "string") {
+      if (typeof attribute !== "string") return null
+      const maxLen = rule.maxLength ?? 512
+      if (attribute.length > maxLen) return null
+      if (rule.enum && !rule.enum.includes(attribute)) return null
+      normalized[key] = attribute
+      continue
+    }
+    if (rule.type === "number") {
+      if (typeof attribute !== "number" || !Number.isFinite(attribute)) return null
+      if (rule.min !== undefined && attribute < rule.min) return null
+      if (rule.max !== undefined && attribute > rule.max) return null
+      if (rule.integer && !Number.isInteger(attribute)) return null
+      normalized[key] = attribute
+      continue
+    }
+    if (rule.type === "boolean") {
+      if (typeof attribute !== "boolean") return null
+      normalized[key] = attribute
+      continue
+    }
+    return null
+  }
+
+  for (const [key, rule] of Object.entries(rules)) {
+    if (rule.required && !(key in normalized)) return null
+  }
+  return normalized
 }

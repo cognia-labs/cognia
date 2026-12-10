@@ -25,6 +25,22 @@ export interface ViewReadinessSample {
   durationMs: number
   route: string
   runtime: string
+  hiddenDuringAttempt?: boolean
+}
+
+export interface ViewReadinessBeginOptions {
+  /**
+   * Optional instance/panel scope key so concurrent independent panels using
+   * the same `(viewKind, actionKind)` do not cancel each other. Omit for
+   * single-view replacement semantics.
+   */
+  scopeKey?: string
+  /**
+   * When true, settling after a background/foreground switch still reports the
+   * sample (with `hiddenDuringAttempt: true`) instead of dropping it. Default
+   * `false` preserves foreground-only paint-SLO semantics.
+   */
+  reportAfterHidden?: boolean
 }
 
 export interface ViewReadinessDependencies {
@@ -40,11 +56,13 @@ export interface ViewReadinessDependencies {
 
 interface ActiveViewOperation {
   token: number
+  key: string
   viewKind: BusinessViewKind
   actionKind: string
   startedAt: number
   route: string
   settled: boolean
+  reportAfterHidden: boolean
 }
 
 function perfNow(): number {
@@ -105,19 +123,27 @@ export class ViewReadinessRecorder {
 
   constructor(private readonly dependencies: ViewReadinessDependencies = DEFAULT_DEPENDENCIES) {}
 
-  begin(viewKind: BusinessViewKind, actionKind: string): ViewReadinessHandle {
-    const key = `${viewKind}:${actionKind}`
+  begin(
+    viewKind: BusinessViewKind,
+    actionKind: string,
+    beginOptions?: ViewReadinessBeginOptions
+  ): ViewReadinessHandle {
+    const key = beginOptions?.scopeKey
+      ? `${viewKind}:${actionKind}:${beginOptions.scopeKey}`
+      : `${viewKind}:${actionKind}`
     const prior = this.active.get(key)
     if (prior && !prior.settled) {
       this.finalize(prior, "cancelled")
     }
     const op: ActiveViewOperation = {
       token: ++this.nextToken,
+      key,
       viewKind,
       actionKind,
       startedAt: this.dependencies.now(),
       route: this.dependencies.route(),
       settled: false,
+      reportAfterHidden: beginOptions?.reportAfterHidden === true,
     }
     this.active.set(key, op)
 
@@ -132,7 +158,9 @@ export class ViewReadinessRecorder {
         }
         requestFrame(() => {
           if (op.settled || this.active.get(key) !== op) return
-          if (this.dependencies.isHidden() || this.dependencies.lastHiddenAt() >= op.startedAt) {
+          const wasHidden =
+            this.dependencies.isHidden() || this.dependencies.lastHiddenAt() >= op.startedAt
+          if (wasHidden && !op.reportAfterHidden) {
             op.settled = true
             this.active.delete(key)
             return
@@ -145,12 +173,10 @@ export class ViewReadinessRecorder {
 
   private finalize(op: ActiveViewOperation, outcome: BusinessViewOutcome): void {
     op.settled = true
-    const key = `${op.viewKind}:${op.actionKind}`
-    if (this.active.get(key) === op) this.active.delete(key)
-    if (
-      outcome !== "cancelled" &&
-      (this.dependencies.isHidden() || this.dependencies.lastHiddenAt() >= op.startedAt)
-    ) {
+    if (this.active.get(op.key) === op) this.active.delete(op.key)
+    const wasHidden =
+      this.dependencies.isHidden() || this.dependencies.lastHiddenAt() >= op.startedAt
+    if (outcome !== "cancelled" && wasHidden && !op.reportAfterHidden) {
       return
     }
     const endTime = Math.max(op.startedAt, this.dependencies.now())
@@ -166,6 +192,7 @@ export class ViewReadinessRecorder {
         durationMs,
         route: op.route,
         runtime: this.dependencies.runtime(),
+        ...(op.reportAfterHidden ? { hiddenDuringAttempt: wasHidden } : {}),
       })
     } catch {
       // Telemetry is best-effort.

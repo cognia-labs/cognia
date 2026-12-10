@@ -1,6 +1,14 @@
 /** @jest-environment jsdom */
 
 import type { BehaviorEventEnvelope } from "@/lib/telemetry/events/track-event"
+import {
+  configureBehaviorEventExporters,
+  trackEventDelivery,
+} from "@/lib/telemetry/events/track-event"
+import {
+  configureBehaviorTelemetrySettings,
+  DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+} from "@/lib/telemetry/events/settings"
 import type { PostHogPostJson } from "./posthog-product"
 import {
   buildPostHogEventProperties,
@@ -417,6 +425,8 @@ it("strips attributes that could carry user content", () => {
     "cognia.category": "chat",
     "cognia.runtime": "browser",
     "cognia.app_version": "1.2.3",
+    "cognia.identity_scope": "installation",
+    "cognia.sample_rate": 1,
     "cognia.surface": "chat",
     $lib: "cognia",
     $lib_version: "1.2.3",
@@ -853,4 +863,165 @@ it("times out a hanging request so subsequent batches are not starved (audit UI1
   await expect(second).resolves.toBeUndefined()
   expect(postJson).toHaveBeenCalledTimes(2)
   expect(postJson.mock.calls[0][2]?.aborted).toBe(true)
+})
+
+it("delivers batches for realistic >=20-char public phc_ tokens while still blocking PII in event payloads (WTA-01)", async () => {
+  const posts: CaptureBatchBody[] = []
+  const postJson: PostHogPostJson = async (_url, body) => {
+    posts.push(JSON.parse(body) as CaptureBatchBody)
+  }
+  for (const token of [`phc_${"a".repeat(16)}`, `phc_${"b".repeat(43)}`]) {
+    const [exporter] = buildPostHogProductExporters({
+      ...BASE,
+      managed: { enabled: true, host: "https://us.i.posthog.com", projectToken: token },
+      byo: { enabled: false, host: "", projectToken: "" },
+      postJson,
+    })
+    await expect(exporter.export(EVENT)).resolves.toBeUndefined()
+  }
+  expect(posts).toHaveLength(2)
+  expect(posts[0].api_key).toBe(`phc_${"a".repeat(16)}`)
+  expect(posts[1].api_key).toBe(`phc_${"b".repeat(43)}`)
+
+  const [strictExporter] = buildPostHogProductExporters({
+    ...BASE,
+    managed: {
+      enabled: true,
+      host: "https://us.i.posthog.com",
+      projectToken: `phc_${"c".repeat(43)}`,
+    },
+    byo: { enabled: false, host: "", projectToken: "" },
+    postJson,
+  })
+  await expect(
+    strictExporter.export({
+      ...EVENT,
+      attributes: { ...EVENT.attributes, provider: "api_key=sk_live_1234567890abcdefghijkl" },
+    })
+  ).rejects.toThrow("privacy gate")
+  expect(posts).toHaveLength(2)
+})
+
+it("drops queued and backing-off events for a revoked category while delivering other categories (WTA-02)", async () => {
+  const postedBatches: CaptureBatchBody[] = []
+  let startBackoff!: () => void
+  const backoffStarted = new Promise<void>((resolve) => {
+    startBackoff = resolve
+  })
+  let releaseBackoff!: () => void
+  const postJson = jest
+    .fn<Promise<void>, [string, string, AbortSignal?]>()
+    .mockImplementationOnce(async (_url, body) => {
+      postedBatches.push(JSON.parse(body) as CaptureBatchBody)
+      throw new Error("PostHog capture failed with 503")
+    })
+    .mockImplementation(async (_url, body) => {
+      postedBatches.push(JSON.parse(body) as CaptureBatchBody)
+    })
+  const [exporter] = buildPostHogProductExporters({
+    ...BASE,
+    batchSize: 10,
+    flushIntervalMs: 0,
+    maxRetries: 2,
+    managed: {
+      enabled: true,
+      host: "https://us.i.posthog.com",
+      projectToken: `phc_${"d".repeat(43)}`,
+    },
+    byo: { enabled: false, host: "", projectToken: "" },
+    postJson,
+    sleepImpl: () => {
+      startBackoff()
+      return new Promise<void>((resolve) => {
+        releaseBackoff = resolve
+      })
+    },
+  })
+
+  const workflowEvent: BehaviorEventEnvelope = {
+    name: "workflow.run.started",
+    category: "workflow",
+    at: EVENT.at,
+    attributes: { runId: "run-wta02", trigger: "trigger.manual" },
+  }
+  const retryingWorkflow = exporter.export(workflowEvent)
+  const retryingRejection = expect(retryingWorkflow).rejects.toThrow(/workflow category consent/i)
+  const queuedChat = exporter.export(EVENT)
+
+  await backoffStarted
+  const queuedWorkflow = exporter.export({
+    ...workflowEvent,
+    name: "workflow.run.completed",
+    attributes: { runId: "run-wta02", durationMs: 5 },
+  })
+  const queuedWorkflowRejection =
+    expect(queuedWorkflow).rejects.toThrow(/workflow category consent/i)
+
+  exporter.discardPending?.({ category: "workflow" })
+  releaseBackoff?.()
+
+  await retryingRejection
+  await queuedWorkflowRejection
+  await expect(queuedChat).resolves.toBeUndefined()
+
+  // Initial failed attempt for workflow + successful delivery for chat; no retry for workflow.
+  expect(postJson).toHaveBeenCalledTimes(2)
+  expect(postedBatches[0].batch.map((item) => item.event)).toEqual(["workflow.run.started"])
+  expect(postedBatches[1].batch.map((item) => item.event)).toEqual(["chat.message.sent"])
+})
+
+it("stops retrying a 503-backed-off workflow batch as soon as workflow category consent turns off via settings (WTA-02)", async () => {
+  let startBackoff!: () => void
+  const backoffStarted = new Promise<void>((resolve) => {
+    startBackoff = resolve
+  })
+  let releaseBackoff!: () => void
+  const postJson = jest
+    .fn<Promise<void>, [string, string, AbortSignal?]>()
+    .mockRejectedValueOnce(new Error("PostHog capture failed with 503"))
+    .mockResolvedValue(undefined)
+  const [exporter] = buildPostHogProductExporters({
+    ...BASE,
+    batchSize: 1,
+    flushIntervalMs: 0,
+    maxRetries: 2,
+    managed: {
+      enabled: true,
+      host: "https://us.i.posthog.com",
+      projectToken: `phc_${"e".repeat(43)}`,
+    },
+    byo: { enabled: false, host: "", projectToken: "" },
+    postJson,
+    sleepImpl: () => {
+      startBackoff()
+      return new Promise<void>((resolve) => {
+        releaseBackoff = resolve
+      })
+    },
+  })
+  configureBehaviorEventExporters([exporter])
+  configureBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: false, remote: true },
+  })
+  try {
+    const delivery = trackEventDelivery("workflow.run.started", {
+      runId: "run-503-optout",
+      trigger: "trigger.manual",
+    })
+    await backoffStarted
+    configureBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      destinations: { local: false, remote: true },
+      categories: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.categories, workflow: false },
+    })
+    releaseBackoff?.()
+    await expect(delivery).resolves.toEqual({ delivered: [], failed: ["posthog-managed"] })
+    expect(postJson).toHaveBeenCalledTimes(1)
+  } finally {
+    configureBehaviorEventExporters([])
+    configureBehaviorTelemetrySettings(null)
+  }
 })

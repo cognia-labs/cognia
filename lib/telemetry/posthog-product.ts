@@ -23,6 +23,7 @@ import type {
   BehaviorEventEnvelope,
   BehaviorEventExporter,
 } from "@/lib/telemetry/events/track-event"
+import type { BehaviorTelemetryCategory } from "@/lib/telemetry/events/settings"
 import type { TransportHealthSnapshot } from "@/types/logging"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logging/types/transport"
@@ -95,7 +96,7 @@ const CONTENT_ATTRIBUTE_PATTERN =
  */
 const CLASSIFIER_SUFFIX_PATTERN = /(?:type|code|count|length|id|ms|tokens|bytes)$/i
 
-function isContentAttributeName(key: string): boolean {
+export function isContentAttributeName(key: string): boolean {
   return CONTENT_ATTRIBUTE_PATTERN.test(key) && !CLASSIFIER_SUFFIX_PATTERN.test(key)
 }
 
@@ -108,6 +109,7 @@ interface PostHogWireEvent {
 }
 
 interface QueuedEvent {
+  category: BehaviorTelemetryCategory
   signal?: AbortSignal
   wire: PostHogWireEvent
   resolve: () => void
@@ -173,6 +175,12 @@ export function buildPostHogEventProperties(
     "cognia.category": event.category,
     "cognia.runtime": options.runtime,
     "cognia.app_version": options.appVersion,
+    // PostHog `distinct_id` is an anonymous per-installation identifier
+    // (ADR-0074), never a cross-device person/account id. Carry both the
+    // identity scope and effective sample rate so dashboards do not conflate
+    // installations with users or ignore sampling differences across sinks.
+    "cognia.identity_scope": "installation",
+    "cognia.sample_rate": event.sampleRate ?? 1,
     $lib: "cognia",
     $lib_version: options.appVersion,
     $process_person_profile: false,
@@ -229,7 +237,9 @@ class PostHogBatchExporter implements BehaviorEventExporter {
 
   private retryCount = 0
   private discardReason = new Error("PostHog consent was withdrawn")
-  private readonly activeControllers = new Set<AbortController>()
+  private readonly categoryDiscardEpochs = new Map<BehaviorTelemetryCategory, number>()
+  private readonly categoryDiscardReasons = new Map<BehaviorTelemetryCategory, Error>()
+  private readonly activeControllers = new Map<AbortController, BehaviorTelemetryCategory>()
   private readonly flushOnPageHide: (() => void) | null
 
   constructor(
@@ -298,6 +308,7 @@ class PostHogBatchExporter implements BehaviorEventExporter {
       }
       const cleanup = () => signal?.removeEventListener("abort", onAbort)
       const item: QueuedEvent = {
+        category: event.category,
         signal,
         wire: {
           event: event.name,
@@ -355,65 +366,112 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     while (this.queue.length > 0) await this.flushNextBatch()
   }
 
+  private categoryEpoch(category: BehaviorTelemetryCategory): number {
+    return this.categoryDiscardEpochs.get(category) ?? 0
+  }
+
+  private discardReasonFor(
+    batchEpoch: number,
+    category: BehaviorTelemetryCategory,
+    categoryEpoch: number
+  ): Error | null {
+    if (batchEpoch !== this.discardEpoch) return this.discardReason
+    if (categoryEpoch !== this.categoryEpoch(category)) {
+      return (
+        this.categoryDiscardReasons.get(category) ??
+        new Error(`PostHog ${category} category consent was withdrawn`)
+      )
+    }
+    return null
+  }
+
   private async flushNextBatch(): Promise<void> {
-    // Never share a request with another cancellation scope: revoking one
-    // metric must not abort an unrelated analytics event in the same queue.
+    // Never share a request with another cancellation scope or telemetry
+    // category: revoking one metric or one category (WTA-02) must not abort
+    // unrelated authorized analytics events in the same queue.
     const signal = this.queue[0]?.signal
-    const boundary = this.queue.findIndex((item) => item.signal !== signal)
+    const category = this.queue[0]?.category
+    if (!category) return
+    const boundary = this.queue.findIndex(
+      (item) => item.signal !== signal || item.category !== category
+    )
     const count = boundary < 0 ? this.options.batchSize : Math.min(boundary, this.options.batchSize)
     const batch = this.queue.splice(0, count)
     if (batch.length === 0) return
     this.inFlightCount = batch.length
     const batchEpoch = this.discardEpoch
+    const batchCategoryEpoch = this.categoryEpoch(category)
     try {
-      await this.deliverBatch(batch, batchEpoch)
+      await this.deliverBatch(batch, batchEpoch, category, batchCategoryEpoch)
     } finally {
       if (batchEpoch === this.discardEpoch) this.inFlightCount = 0
     }
   }
 
-  private async deliverBatch(batch: QueuedEvent[], batchEpoch: number): Promise<void> {
-    if (batchEpoch !== this.discardEpoch) {
-      for (const item of batch) item.reject(this.discardReason)
+  private async deliverBatch(
+    batch: QueuedEvent[],
+    batchEpoch: number,
+    category: BehaviorTelemetryCategory,
+    batchCategoryEpoch: number
+  ): Promise<void> {
+    const preDiscard = this.discardReasonFor(batchEpoch, category, batchCategoryEpoch)
+    if (preDiscard) {
+      this.rejectBatch(batch, preDiscard, batchEpoch, category, batchCategoryEpoch)
       return
     }
     const signal = batch[0]?.signal
     if (signal?.aborted) {
-      this.rejectBatch(batch, signal.reason, batchEpoch)
+      this.rejectBatch(batch, signal.reason, batchEpoch, category, batchCategoryEpoch)
       return
     }
+    const sentAt = new Date().toISOString()
+    const wireEvents = batch.map((item) => item.wire)
     const body = JSON.stringify({
       api_key: this.projectToken,
-      sent_at: new Date().toISOString(),
-      batch: batch.map((item) => item.wire),
+      sent_at: sentAt,
+      batch: wireEvents,
     })
     if (utf8ByteLength(body) > this.options.maxBatchBytes) {
       if (batch.length > 1) {
         const midpoint = Math.ceil(batch.length / 2)
-        await this.deliverBatch(batch.slice(0, midpoint), batchEpoch)
-        await this.deliverBatch(batch.slice(midpoint), batchEpoch)
+        await this.deliverBatch(batch.slice(0, midpoint), batchEpoch, category, batchCategoryEpoch)
+        await this.deliverBatch(batch.slice(midpoint), batchEpoch, category, batchCategoryEpoch)
         return
       }
       this.rejectBatch(
         batch,
         new Error(`PostHog payload exceeds ${this.options.maxBatchBytes} byte limit`),
-        batchEpoch
+        batchEpoch,
+        category,
+        batchCategoryEpoch
       )
       return
     }
-    if (!hasNoLeakingPii(body)) {
-      this.rejectBatch(batch, new Error("PostHog payload rejected by privacy gate"), batchEpoch)
+    // Scan the event payload without the validated public `phc_` project token
+    // envelope (`api_key`), which otherwise trips the generic >=20-char secret
+    // hint rule and blocks real PostHog project tokens (WTA-01). Event
+    // properties, distinct_id, and names still pass through the full scanner.
+    const scannablePayload = JSON.stringify({ sent_at: sentAt, batch: wireEvents })
+    if (!hasNoLeakingPii(scannablePayload)) {
+      this.rejectBatch(
+        batch,
+        new Error("PostHog payload rejected by privacy gate"),
+        batchEpoch,
+        category,
+        batchCategoryEpoch
+      )
       return
     }
     let failure: Error | null = null
     let shouldSplit = false
     for (let attempt = 0; attempt <= this.options.maxRetries; attempt++) {
-      if (batchEpoch !== this.discardEpoch) {
-        failure = this.discardReason
+      const revoked = this.discardReasonFor(batchEpoch, category, batchCategoryEpoch)
+      if (revoked) {
+        failure = revoked
         break
       }
       const controller = new AbortController()
-      this.activeControllers.add(controller)
+      this.activeControllers.set(controller, category)
       const onAbort = () => controller.abort(signal?.reason)
       signal?.addEventListener("abort", onAbort, { once: true })
       if (signal?.aborted) onAbort()
@@ -435,8 +493,9 @@ class PostHogBatchExporter implements BehaviorEventExporter {
         if (controller.signal.aborted) throw controller.signal.reason
         await abortable(this.postJson(this.endpoint, body, controller.signal), controller.signal)
         clearAttemptTimeout()
-        if (batchEpoch !== this.discardEpoch) {
-          failure = this.discardReason
+        const postRevoked = this.discardReasonFor(batchEpoch, category, batchCategoryEpoch)
+        if (postRevoked) {
+          failure = postRevoked
           break
         }
         if (signal?.aborted) {
@@ -451,8 +510,9 @@ class PostHogBatchExporter implements BehaviorEventExporter {
       } catch (error) {
         clearAttemptTimeout()
         failure = error instanceof Error ? error : new Error(String(error))
-        if (batchEpoch !== this.discardEpoch) {
-          failure = this.discardReason
+        const catchRevoked = this.discardReasonFor(batchEpoch, category, batchCategoryEpoch)
+        if (catchRevoked) {
+          failure = catchRevoked
           break
         }
         if (signal?.aborted) break
@@ -464,7 +524,7 @@ class PostHogBatchExporter implements BehaviorEventExporter {
           break
         }
         const backoffController = new AbortController()
-        this.activeControllers.add(backoffController)
+        this.activeControllers.set(backoffController, category)
         const onBackoffAbort = () => backoffController.abort(signal?.reason)
         signal?.addEventListener("abort", onBackoffAbort, { once: true })
         if (signal?.aborted) onBackoffAbort()
@@ -476,11 +536,8 @@ class PostHogBatchExporter implements BehaviorEventExporter {
           )
         } catch (error) {
           failure =
-            batchEpoch !== this.discardEpoch
-              ? this.discardReason
-              : error instanceof Error
-                ? error
-                : new Error(String(error))
+            this.discardReasonFor(batchEpoch, category, batchCategoryEpoch) ??
+            (error instanceof Error ? error : new Error(String(error)))
           break
         } finally {
           signal?.removeEventListener("abort", onBackoffAbort)
@@ -494,20 +551,38 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     }
     if (shouldSplit) {
       const midpoint = Math.ceil(batch.length / 2)
-      await this.deliverBatch(batch.slice(0, midpoint), batchEpoch)
-      await this.deliverBatch(batch.slice(midpoint), batchEpoch)
+      await this.deliverBatch(batch.slice(0, midpoint), batchEpoch, category, batchCategoryEpoch)
+      await this.deliverBatch(batch.slice(midpoint), batchEpoch, category, batchCategoryEpoch)
       return
     }
     // Best-effort telemetry: retry transient failures, then drop rather than
     // back-pressure the app or retain analytics after consent changes.
-    this.rejectBatch(batch, failure ?? new Error("PostHog capture failed"), batchEpoch)
+    this.rejectBatch(
+      batch,
+      failure ?? new Error("PostHog capture failed"),
+      batchEpoch,
+      category,
+      batchCategoryEpoch
+    )
   }
 
-  private rejectBatch(batch: QueuedEvent[], failure: Error, batchEpoch: number): void {
-    const reason = batchEpoch === this.discardEpoch ? failure : this.discardReason
-    if (batchEpoch === this.discardEpoch) {
+  private rejectBatch(
+    batch: QueuedEvent[],
+    failure: Error,
+    batchEpoch: number,
+    category: BehaviorTelemetryCategory,
+    batchCategoryEpoch: number
+  ): void {
+    const globalRevoked = batchEpoch !== this.discardEpoch
+    const categoryRevoked = !globalRevoked && batchCategoryEpoch !== this.categoryEpoch(category)
+    const reason = globalRevoked
+      ? this.discardReason
+      : categoryRevoked
+        ? (this.categoryDiscardReasons.get(category) ?? failure)
+        : failure
+    if (!globalRevoked) {
       this.inFlightCount = Math.max(0, this.inFlightCount - batch.length)
-      this.recordDropped("ship-failed", batch.length)
+      this.recordDropped(categoryRevoked ? "shutdown-discarded" : "ship-failed", batch.length)
       this.lastFailureAt = new Date().toISOString()
       this.lastError = reason.message
     }
@@ -542,8 +617,15 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     this.dropQueuedEvents(new Error("PostHog destination is closed"))
   }
 
-  /** Master-consent withdrawal: discard this epoch but keep the config reusable. */
-  discardPending(): void {
+  /** Consent withdrawal: discard this epoch (or one category) while keeping the config reusable. */
+  discardPending(filter?: { category?: BehaviorTelemetryCategory }): void {
+    if (filter?.category) {
+      this.dropCategoryEvents(
+        filter.category,
+        new Error(`PostHog ${filter.category} category consent was withdrawn`)
+      )
+      return
+    }
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
@@ -566,6 +648,33 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     }
   }
 
+  private dropCategoryEvents(category: BehaviorTelemetryCategory, reason: Error): void {
+    this.categoryDiscardReasons.set(category, reason)
+    this.categoryDiscardEpochs.set(category, this.categoryEpoch(category) + 1)
+    const retained: QueuedEvent[] = []
+    const dropped: QueuedEvent[] = []
+    for (const item of this.queue) {
+      if (item.category === category) dropped.push(item)
+      else retained.push(item)
+    }
+    this.queue = retained
+    if (retained.length === 0 && this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    if (dropped.length > 0) {
+      this.recordDropped("shutdown-discarded", dropped.length)
+      this.lastFailureAt = new Date().toISOString()
+      this.lastError = reason.message
+      for (const item of dropped) item.reject(reason)
+    }
+    for (const [controller, controllerCategory] of this.activeControllers) {
+      if (controllerCategory !== category) continue
+      controller.abort(reason)
+      this.activeControllers.delete(controller)
+    }
+  }
+
   private dropQueuedEvents(reason: Error): void {
     this.discardReason = reason
     this.discardEpoch += 1
@@ -573,7 +682,7 @@ class PostHogBatchExporter implements BehaviorEventExporter {
     this.queue = []
     this.recordDropped("shutdown-discarded", dropped.length + this.inFlightCount)
     this.inFlightCount = 0
-    for (const controller of this.activeControllers) controller.abort(reason)
+    for (const controller of this.activeControllers.keys()) controller.abort(reason)
     this.activeControllers.clear()
     if (dropped.length > 0) {
       this.lastFailureAt = new Date().toISOString()

@@ -1,4 +1,5 @@
-import { TELEMETRY_EVENT_CATALOG } from "./catalog"
+import { TELEMETRY_EVENT_CATALOG, validateTelemetryEventAttributes } from "./catalog"
+import { isContentAttributeName } from "@/lib/telemetry/posthog-product"
 
 it("registers every supported behavior event name", () => {
   expect(Object.keys(TELEMETRY_EVENT_CATALOG).sort()).toEqual([
@@ -57,4 +58,24 @@ it("registers every supported behavior event name", () => {
     "workflow.run.started",
   ])
   expect(TELEMETRY_EVENT_CATALOG).not.toHaveProperty("agent.execution.shadow")
+})
+
+it("keeps every catalog attribute free from PostHog's content-attribute stripping (#29)", () => {
+  const stripped: string[] = []
+  for (const [eventName, def] of Object.entries(TELEMETRY_EVENT_CATALOG)) {
+    for (const attrKey of Object.keys(def.attributes)) {
+      if (isContentAttributeName(attrKey)) stripped.push(`${eventName}.${attrKey}`)
+    }
+  }
+  expect(stripped).toEqual([])
+})
+
+it("rejects undeclared attributes and invalid enum values at runtime (#28)", () => {
+  expect(validateTelemetryEventAttributes("app.screen.viewed", { route: "/" })).toEqual({
+    route: "/",
+  })
+  expect(
+    validateTelemetryEventAttributes("app.screen.viewed", { route: "/", title: "Secret" })
+  ).toBeNull()
+  expect(validateTelemetryEventAttributes("chat.list.view.changed", { view: "deleted" })).toBeNull()
 })

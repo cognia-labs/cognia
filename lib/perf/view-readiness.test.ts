@@ -83,6 +83,48 @@ describe("ViewReadinessRecorder (audit UI03)", () => {
     h.paint()
     expect(h.samples).toHaveLength(1)
   })
+
+  it("isolates concurrent panels when distinct scopeKeys are supplied (#25)", () => {
+    const h = createHarness()
+    h.at(100)
+    const first = h.recorder.begin("chat", "open", { scopeKey: "panel-a" })
+    h.at(120)
+    const second = h.recorder.begin("chat", "open", { scopeKey: "panel-b" })
+    h.at(140)
+    first.settle("ready", { waitForFrame: false })
+    second.settle("ready", { waitForFrame: false })
+    expect(h.samples.map((s) => ({ outcome: s.outcome, durationMs: s.durationMs }))).toEqual([
+      { outcome: "ready", durationMs: 40 },
+      { outcome: "ready", durationMs: 20 },
+    ])
+  })
+
+  it("reports ready after returning from background when reportAfterHidden is enabled (#26)", () => {
+    const h = createHarness()
+    h.at(100)
+    const handle = h.recorder.begin("chat", "open", {
+      scopeKey: "panel-bg",
+      reportAfterHidden: true,
+    })
+    h.at(130)
+    h.hide()
+    h.at(250)
+    h.show()
+    handle.settle("ready")
+    h.at(260)
+    h.paint()
+    expect(h.samples).toEqual([
+      {
+        viewKind: "chat",
+        actionKind: "open",
+        outcome: "ready",
+        durationMs: 160,
+        route: "/inbox/all",
+        runtime: "browser",
+        hiddenDuringAttempt: true,
+      },
+    ])
+  })
 })
 
 describe("UI performance instrumentation overhead budget (audit UI11)", () => {
