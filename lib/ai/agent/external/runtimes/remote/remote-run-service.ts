@@ -287,7 +287,11 @@ export interface RemoteRunWorkspace {
 
 interface RemoteRunWorkspaceLease extends RemoteRunWorkspace {
   workingDirectory: string
-  settle: (state: "ready" | "failed" | "cancelled") => Promise<ResourceChange[]>
+  settle: (
+    state: "ready" | "failed" | "cancelled",
+    executorStop?: Promise<void>
+  ) => Promise<ResourceChange[]>
+  abort?: () => Promise<unknown>
 }
 
 export type RemoteRunStart =
@@ -433,6 +437,8 @@ interface ActiveRun {
   workspacePending?: boolean
   execution?: Promise<void>
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
+  executorStop?: Promise<void>
+  confirmExecutorStop?: () => void
 }
 
 const runs = new Map<string, ActiveRun>()
@@ -681,7 +687,11 @@ const defaultDeps: RemoteRunDeps = {
   prepareExecution: defaultPrepareRemoteExecution,
   openWorkspace: async (input) => {
     const { openHostTaskWorkspaceTurn } = await import("@/lib/task-workspace/host-turn")
-    return openHostTaskWorkspaceTurn({ ...input, agentKind: "external" })
+    return openHostTaskWorkspaceTurn({
+      ...input,
+      agentKind: "external",
+      executorStopRequired: true,
+    })
   },
   notifyNeedsInput: async (input) => {
     const { notifyExternalDecisionNeedsInput } =
@@ -1210,9 +1220,11 @@ async function settle(
     let finalError = error
     if (run.workspace) {
       try {
-        await run.workspace.settle(
+        const settleState =
           terminal === "completed" ? "ready" : terminal === "cancelled" ? "cancelled" : "failed"
-        )
+        await (run.executorStop
+          ? run.workspace.settle(settleState, run.executorStop)
+          : run.workspace.settle(settleState))
       } catch {
         finalTerminal = "failed"
         finalError = "Workspace changes could not be captured."
@@ -1634,8 +1646,26 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
               projectPath: placed.workingDirectory,
             })
           : { captureAvailable: true }
-      if (!prepared.captureAvailable) run.workspaceUnavailable = "remote-filesystem"
+      if (!prepared.captureAvailable) {
+        // A05: abort and detach any already-opened local lease so remote-filesystem
+        // execution never settles a misleading local capture into the Host ledger.
+        run.workspaceUnavailable = "remote-filesystem"
+        if (run.workspace) {
+          const staleWorkspace = run.workspace
+          run.workspace = undefined
+          if (staleWorkspace.abort) {
+            await staleWorkspace.abort().catch(() => undefined)
+          } else {
+            await staleWorkspace.settle("cancelled").catch(() => undefined)
+          }
+        }
+      }
       controller.signal.throwIfAborted()
+      let confirmExecutorStop!: () => void
+      run.executorStop = new Promise<void>((resolve) => {
+        confirmExecutorStop = resolve
+      })
+      run.confirmExecutorStop = confirmExecutorStop
       if (request.resetExternalSession === true) {
         // The caller has already retired its links. Resolve the Host's own
         // mapping rather than relying on a client-supplied native id.
@@ -1697,6 +1727,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
               },
             },
             signal: controller.signal,
+            onExecutorStopped: () => run.confirmExecutorStop?.(),
             onEvent: (event) => {
               if (run.settled) return
               if (event.sessionId) {
@@ -1748,6 +1779,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         await settle(run, "cancelled")
         return
       }
+      run.confirmExecutorStop?.()
       if (verdict && verdict.success === false) {
         await settle(
           run,

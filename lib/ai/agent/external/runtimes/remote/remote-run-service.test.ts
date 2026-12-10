@@ -547,10 +547,40 @@ describe("Host-owned workspace capture", () => {
       h.finish({ success: true })
       await flush()
       expect(workspace.settle).toHaveBeenCalledTimes(1)
-      expect(workspace.settle).toHaveBeenCalledWith("ready")
+      expect(workspace.settle).toHaveBeenCalledWith("ready", expect.any(Promise))
       expect(h.frames.find((frame) => frame.terminal)).toMatchObject({
         terminal: "completed",
         workspace: { bundleTurnId: "bundle-turn-1", runs: workspace.runs },
+      })
+    } finally {
+      undo()
+    }
+  })
+
+  it("aborts an already-opened local lease instead of settling ready when placement is remote (A05)", async () => {
+    const captured = capture()
+    const abort = jest.fn(async () => [])
+    const workspace = { ...captured, abort }
+    const undo = __setRemoteRunDepsForTests({
+      placeRun: async () => ({ workingDirectory: "/repo" }),
+      openWorkspace: async () => workspace,
+      prepareExecution: async () => ({ captureAvailable: false }),
+    })
+    try {
+      await startRemoteExternalRun({
+        runId: "run-remote-place",
+        chatSessionId: "chat-1",
+        stamp: STAMP,
+        prompt: "edit",
+      })
+      await flush()
+      expect(abort).toHaveBeenCalledTimes(1)
+      h.finish({ success: true })
+      await flush()
+      expect(workspace.settle).not.toHaveBeenCalled()
+      expect(h.frames.find((frame) => frame.terminal)).toMatchObject({
+        terminal: "completed",
+        workspaceUnavailable: "remote-filesystem",
       })
     } finally {
       undo()
@@ -664,7 +694,7 @@ describe("Host-owned workspace capture", () => {
       h.finish({ success: false, error: "agent failed" })
       await flush()
       expect(workspace.settle).toHaveBeenCalledTimes(1)
-      expect(workspace.settle).toHaveBeenCalledWith("failed")
+      expect(workspace.settle).toHaveBeenCalledWith("failed", expect.any(Promise))
       expect(h.frames.filter((frame) => frame.terminal)).toHaveLength(1)
     } finally {
       undo()
@@ -692,7 +722,7 @@ describe("Host-owned workspace capture", () => {
       h.finish({ success: false })
       await cancelled
       expect(workspace.settle).toHaveBeenCalledTimes(1)
-      expect(workspace.settle).toHaveBeenCalledWith("cancelled")
+      expect(workspace.settle).toHaveBeenCalledWith("cancelled", expect.any(Promise))
       expect(h.frames.find((frame) => frame.terminal)?.terminal).toBe("cancelled")
     } finally {
       undo()
