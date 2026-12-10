@@ -49,6 +49,7 @@ import {
   WorkflowRunCapacityError,
   WorkflowRunQueueFullError,
 } from "./run-admission"
+import { isQueuedWorkflowRun } from "./run-queue"
 
 /**
  * Wait while the triggering conversation's automation is paused; `false` when
@@ -760,6 +761,8 @@ interface DriveInvocationInput {
   onPersisted?: (runId: string) => unknown
 }
 
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled"])
+
 async function driveInvocation(
   input: DriveInvocationInput
 ): Promise<ExecuteDeployedWorkflowResult> {
@@ -784,8 +787,14 @@ async function driveInvocation(
       ...(seedOutputs ? { seedOutputs } : {}),
       onPersisted: input.onPersisted,
     })
+    // Only terminal run statuses settle the invocation and release App
+    // concurrency quota (WTA-14). A `waiting` / `paused` / leased `running`
+    // run keeps its invocation `running` until a terminal commit settles it,
+    // matching cross-Host placement (`app-run-placement.ts`) and workflow
+    // slot accounting (`run-admission.ts`).
+    const nextStatus = TERMINAL_RUN_STATUSES.has(result.status) ? "completed" : "running"
     await getDb().workflowInvocations.update(input.invocation.id, {
-      status: "completed",
+      status: nextStatus,
       updatedAt: Date.now(),
     })
     return {
@@ -841,10 +850,11 @@ async function reuseInvocation(
       signal?.removeEventListener("abort", cancel)
     }
   }
-  if (existingRun?.status === "pending") {
+  if (existingRun?.status === "pending" && !isQueuedWorkflowRun(existingRun)) {
     if (signal?.aborted) throw new Error("Workflow admission aborted")
-    // No in-process driver owns this durable admission. This is the recovery
-    // path after a process crash between admission and orchestrator startup.
+    // No in-process driver owns this durable admission, and it is NOT waiting
+    // in the FIFO overflow queue (WTA-05). This is the recovery path after a
+    // process crash between admission and orchestrator startup.
     return { ...(await recoverAdmittedRun(invocation, version, existingRun, signal)), reused: true }
   }
   return {

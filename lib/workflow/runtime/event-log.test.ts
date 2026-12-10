@@ -137,19 +137,23 @@ describe("event-log ts monotonicity", () => {
     expect(events[0].payload).toEqual({ delta: "Checking the repository", seq: 0 })
   })
 
-  it("mirrors every workflow lifecycle outcome into typed behavior telemetry", async () => {
+  it("mirrors every workflow lifecycle outcome into typed behavior telemetry with correlation sampling", async () => {
     const logger = createRunLogger("run_lifecycle")
     await logger.runStarted({ trigger: { kind: "trigger.manual" } })
     await logger.runCompleted({ ok: true })
     await logger.runFailed({ message: "private failure", code: "timeout" })
+    await logger.runCancelled("user stopped")
 
+    const expectedOpts = { correlationSamplingKey: "workflow.run:run_lifecycle" }
     expect(mockTrackEvent.mock.calls).toEqual([
-      ["workflow.run.started", { runId: "run_lifecycle", trigger: "trigger.manual" }],
-      ["workflow.run.completed", expect.objectContaining({ runId: "run_lifecycle" })],
+      ["workflow.run.started", { runId: "run_lifecycle", trigger: "trigger.manual" }, expectedOpts],
+      ["workflow.run.completed", expect.objectContaining({ runId: "run_lifecycle" }), expectedOpts],
       [
         "workflow.run.failed",
         expect.objectContaining({ runId: "run_lifecycle", errorCode: "timeout" }),
+        expectedOpts,
       ],
+      ["workflow.run.cancelled", expect.objectContaining({ runId: "run_lifecycle" }), expectedOpts],
     ])
     expect(JSON.stringify(mockTrackEvent.mock.calls)).not.toContain("private failure")
   })
@@ -161,13 +165,57 @@ describe("event-log ts monotonicity", () => {
     await logger.runStarted({ trigger: { kind: null } })
     await logger.runFailed({ message: "private failure" })
 
+    const expectedOpts = { correlationSamplingKey: "workflow.run:run_unknown" }
     expect(mockTrackEvent.mock.calls).toEqual([
-      ["workflow.run.started", { runId: "run_unknown", trigger: "unknown" }],
-      ["workflow.run.started", { runId: "run_unknown", trigger: "unknown" }],
-      ["workflow.run.started", { runId: "run_unknown", trigger: "unknown" }],
-      ["workflow.run.failed", expect.not.objectContaining({ errorCode: expect.anything() })],
+      ["workflow.run.started", { runId: "run_unknown", trigger: "unknown" }, expectedOpts],
+      ["workflow.run.started", { runId: "run_unknown", trigger: "unknown" }, expectedOpts],
+      ["workflow.run.started", { runId: "run_unknown", trigger: "unknown" }, expectedOpts],
+      [
+        "workflow.run.failed",
+        expect.not.objectContaining({ errorCode: expect.anything() }),
+        expectedOpts,
+      ],
     ])
     expect(JSON.stringify(mockTrackEvent.mock.calls)).not.toContain("private failure")
+  })
+
+  it("suppresses product telemetry when configured off (drafts) and preserves logical startedAt across resumes (WT-02, WT-03)", async () => {
+    const draftLogger = createRunLogger("run_draft", { emitProductTelemetry: false })
+    await draftLogger.runStarted({ trigger: { kind: "trigger.manual" } })
+    await draftLogger.runCompleted({ ok: true })
+    expect(mockTrackEvent).not.toHaveBeenCalled()
+    expect((await listRunEvents("run_draft")).map((e) => e.type)).toEqual([
+      "run_started",
+      "run_completed",
+    ])
+
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(70_000)
+    try {
+      const resumedLogger = createRunLogger("run_resumed", { startedAt: 10_000 })
+      await resumedLogger.runCompleted({ ok: true })
+      expect(mockTrackEvent).toHaveBeenCalledWith(
+        "workflow.run.completed",
+        { runId: "run_resumed", durationMs: 60_000 },
+        { correlationSamplingKey: "workflow.run:run_resumed" }
+      )
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it("does not emit product telemetry if durable event persistence fails (WT-03)", async () => {
+    const bulkSpy = jest
+      .spyOn(getDb().workflowRunEvents, "bulkPut")
+      .mockRejectedValueOnce(new Error("idb unavailable"))
+    try {
+      const logger = createRunLogger("run_tx_fail")
+      await expect(logger.runStarted({ trigger: { kind: "trigger.manual" } })).rejects.toThrow(
+        "idb unavailable"
+      )
+      expect(mockTrackEvent).not.toHaveBeenCalled()
+    } finally {
+      bulkSpy.mockRestore()
+    }
   })
 
   it("listRunEvents only returns the requested run's events", async () => {

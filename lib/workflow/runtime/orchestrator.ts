@@ -54,7 +54,7 @@ import type {
 } from "@/types/workflow/visual"
 // Importing the built-ins triggers their registration side effect.
 import "@/lib/workflow/nodes/built-ins"
-import { createRunLogger } from "./event-log"
+import { createRunLogger, isFormalProductionWorkflowRun } from "./event-log"
 import { releaseRegisteredRunResources } from "./run-resources"
 import { declareRunBudget, RunBudgetError } from "@/lib/execution/run-ledger"
 import { BUDGET_EXHAUSTED_CODE, type RunBudgetLogData } from "@/lib/workflow/runs/budget-summary"
@@ -92,7 +92,7 @@ import {
   WorkflowRunCapacityError,
   WorkflowRunQueueFullError,
 } from "./run-admission"
-import { drainWorkflowRunQueue, failUnstartedWorkflowRun } from "./run-queue"
+import { drainWorkflowRunQueue, failUnstartedWorkflowRun, isQueuedWorkflowRun } from "./run-queue"
 import type {
   RunWorkflowInput,
   RunWorkflowResult,
@@ -240,16 +240,27 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     // A run admitted earlier (a boot replay, a promoted queued run) already
     // has a row, which would otherwise stay active and hold its concurrency
     // slot on every boot. A fresh run has none to fail.
-    const failedRow = await failUnstartedWorkflowRun(runId, {
-      code: INVALID_WORKFLOW_CODE,
-      message,
+    const failedRow = await failUnstartedWorkflowRun(
+      runId,
+      {
+        code: INVALID_WORKFLOW_CODE,
+        message,
+      },
+      { emitFailureEvent: false }
+    )
+    const effectiveBinding = executionBinding ?? failedRow?.executionBinding
+    logger.configureTelemetry({
+      emitProductTelemetry: isFormalProductionWorkflowRun({
+        executionBinding: effectiveBinding,
+        draftScope: !effectiveBinding && !isEmptyScope(scope) ? scope : failedRow?.draftScope,
+      }),
+      startedAt: failedRow?.startedAt ?? Date.now(),
     })
     if (failedRow) {
       await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
       await ackRunCompleted(runId)
       void drainWorkflowRunQueue(workflow.id).catch(() => undefined)
     }
-    await logger.runStarted({ trigger })
     await logger.runFailed({ message, code: INVALID_WORKFLOW_CODE })
     // Notify plugins that this workflow tried to start but failed validation.
     attempt = ((await getDb().workflowRuns.get(runId))?.attempt ?? 0) + 1
@@ -293,7 +304,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   completionSecurityContext = securityContext
   if (existingRow && TERMINAL_RUN_STATUSES.has(existingRow.status)) {
     await ackRunCompleted(runId)
-    return { runId, status: existingRow.status, error: existingRow.error }
+    return {
+      runId,
+      status: existingRow.status,
+      output: existingRow.output,
+      error: existingRow.error,
+    }
   }
   if (
     existingRow?.lease &&
@@ -307,6 +323,18 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // "running" immediately. We freeze the workflow snapshot here. A re-entered
   // run keeps the start time it was admitted with.
   const startedAt = existingRow?.startedAt ?? Date.now()
+  // Only the first execution of a logical run counts as its start; resuming a
+  // waiting/paused/interrupted run (attempt > 1) must not emit a second
+  // `run_started` / `workflow.run.started` (WT-02).
+  const isLogicalStart =
+    !existingRow || (existingRow.status === "pending" && (existingRow.attempt ?? 0) === 0)
+  logger.configureTelemetry({
+    emitProductTelemetry: isFormalProductionWorkflowRun({
+      executionBinding,
+      draftScope: !executionBinding && !isEmptyScope(scope) ? scope : existingRow?.draftScope,
+    }),
+    startedAt,
+  })
   // Workspace isolation (Dexie v86): a run belongs to the active workspace at
   // trigger time. Shared workflow definitions, per-workspace run history.
   const activeProjectId = await resolveScopeProjectId()
@@ -401,14 +429,34 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   try {
     const db = getDb()
     blockedAdmission = await Dexie.ignoreTransaction(() =>
-      db.transaction("rw", db.workflowRuns, async () => {
+      db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
         const current = await db.workflowRuns.get(runId)
         if (
           current?.cancelRequestedAt !== undefined &&
           !TERMINAL_RUN_STATUSES.has(current.status)
         ) {
-          const cancelled = { ...current, status: "cancelled" as const, completedAt: Date.now() }
+          const now = Date.now()
+          const cancelled: WorkflowRunRow = {
+            ...current,
+            status: "cancelled" as const,
+            completedAt: now,
+          }
+          delete cancelled.queuedAt
+          delete cancelled.lease
           await db.workflowRuns.put(cancelled)
+          const invocationId = cancelled.executionBinding?.invocationId
+          if (invocationId) {
+            const invocation = await db.workflowInvocations.get(invocationId)
+            if (
+              invocation &&
+              (invocation.status === "admitted" || invocation.status === "running")
+            ) {
+              await db.workflowInvocations.update(invocationId, {
+                status: "completed",
+                updatedAt: now,
+              })
+            }
+          }
           cancelledAtAdmission = true
           return cancelled
         }
@@ -420,6 +468,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
               current.lease.ownerId !== getExecutorId()))
         )
           return current
+        if (current && isQueuedWorkflowRun(current)) {
+          // A queued row must wait for `promoteNextQueuedRun` to claim a free
+          // slot and clear `queuedAt` (WTA-05).
+          queuedAtAdmission = true
+          return undefined
+        }
         if (!current) {
           const capacity = await evaluateWorkflowCapacity(
             workflow.id,
@@ -428,7 +482,16 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           )
           if (capacity.outcome === "queue") {
             queuedAtAdmission = true
-            await db.workflowRuns.put({ ...runRow, queuedAt: startedAt })
+            // Queued draft runs must persist as `pending` + `queuedAt` (and no
+            // attempt count yet) so `promoteNextQueuedRun` can discover them
+            // and active capacity is not consumed before promotion (WTA-04).
+            const queuedRow: WorkflowRunRow = {
+              ...runRow,
+              status: "pending",
+              queuedAt: startedAt,
+            }
+            delete queuedRow.attempt
+            await db.workflowRuns.put(queuedRow)
             return undefined
           }
         }
@@ -450,7 +513,6 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       completedAt: Date.now(),
       error: detail,
     })
-    await logger.runStarted({ trigger })
     await logger.runFailed(detail)
     getPluginEventHooks().dispatchWorkflowError(workflow.id, error, hookRun())
     getPluginEventHooks().dispatchWorkflowComplete(
@@ -466,15 +528,24 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     return { runId, status: "pending" }
   }
   if (blockedAdmission) {
-    if (cancelledAtAdmission)
+    if (cancelledAtAdmission) {
+      // Cancelled before the executor ever ran: emit formal terminal
+      // telemetry without writing synthetic step/run events.
+      await logger.runCancelled("Workflow run cancelled before start", { appendEvent: false })
       getPluginEventHooks().dispatchWorkflowComplete(
         workflow.id,
         false,
         undefined,
         hookRun("native", "cancelled")
       )
+    }
     if (TERMINAL_RUN_STATUSES.has(blockedAdmission.status)) await ackRunCompleted(runId)
-    return { runId, status: blockedAdmission.status, error: blockedAdmission.error }
+    return {
+      runId,
+      status: blockedAdmission.status,
+      output: blockedAdmission.output,
+      error: blockedAdmission.error,
+    }
   }
   // Canonical authority must exist before a node can perform opaque egress.
   try {
@@ -482,9 +553,22 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   } catch (error) {
     if (!(error instanceof RunAuthorityError)) throw error
     const detail = { code: error.reason, message: error.message }
-    runRow = { ...runRow, status: "failed", completedAt: Date.now(), error: detail }
-    await getDb().workflowRuns.put(runRow)
-    await logger.runStarted({ trigger })
+    const failedAt = Date.now()
+    runRow = { ...runRow, status: "failed", completedAt: failedAt, error: detail }
+    const db = getDb()
+    await db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
+      await db.workflowRuns.put(runRow)
+      const invocationId = runRow.executionBinding?.invocationId
+      if (invocationId) {
+        const invocation = await db.workflowInvocations.get(invocationId)
+        if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
+          await db.workflowInvocations.update(invocationId, {
+            status: "completed",
+            updatedAt: failedAt,
+          })
+        }
+      }
+    })
     await logger.runFailed(detail)
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
     await ackRunCompleted(runId)
@@ -537,16 +621,23 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   }
   const commitOutcome = async (
     candidate: WorkflowRunRow
-  ): Promise<{ fenced: true } | { fenced: false; row: WorkflowRunRow }> => {
+  ): Promise<
+    | { outcome: "fenced" }
+    | { outcome: "already-terminal"; row: WorkflowRunRow }
+    | { outcome: "committed"; row: WorkflowRunRow }
+  > => {
     const db = getDb()
-    return db.transaction("rw", db.workflowRuns, async () => {
+    return db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
       const current = await db.workflowRuns.get(runId)
       if (!current) {
         leaseLost = true
-        return { fenced: true as const }
+        return { outcome: "fenced" as const }
       }
       if (TERMINAL_RUN_STATUSES.has(current.status)) {
-        return { fenced: false as const, row: current }
+        // Another writer already committed the authoritative terminal outcome
+        // (WTA-12). Surface it distinctly so this executor neither emits a
+        // duplicate terminal event nor returns stale output.
+        return { outcome: "already-terminal" as const, row: current }
       }
       // Atomic lease fence (ADV-01): verify this executor still holds the exact
       // lease generation inside the commit transaction so a stale executor
@@ -555,11 +646,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       const leaseFence = leaseFenceRef.current
       if (leaseFence && !matchesLeaseFence(current.lease, leaseFence)) {
         leaseLost = true
-        return { fenced: true as const }
+        return { outcome: "fenced" as const }
       }
       const isCancelled =
         current.cancelRequestedAt !== undefined ||
         ac.signal.reason instanceof WorkflowRunCancelledError
+      const now = Date.now()
       const outcome: WorkflowRunRow = isCancelled
         ? {
             ...current,
@@ -567,7 +659,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
               ? { lastCompletedStepId: candidate.lastCompletedStepId }
               : {}),
             status: "cancelled" as const,
-            completedAt: Date.now(),
+            completedAt: now,
             output: undefined,
             error: undefined,
           }
@@ -585,8 +677,20 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         delete outcome.lease
       }
       await db.workflowRuns.put(outcome)
+      if (TERMINAL_RUN_STATUSES.has(outcome.status)) {
+        const invocationId = outcome.executionBinding?.invocationId
+        if (invocationId) {
+          const invocation = await db.workflowInvocations.get(invocationId)
+          if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
+            await db.workflowInvocations.update(invocationId, {
+              status: "completed",
+              updatedAt: now,
+            })
+          }
+        }
+      }
       if (outcome.status === "cancelled") cancelledHere = true
-      return { fenced: false as const, row: outcome }
+      return { outcome: "committed" as const, row: outcome }
     })
   }
   const admitted = await getDb().workflowRuns.get(runId)
@@ -615,7 +719,11 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     status: "running",
     snapshot: validated as VisualWorkflow,
   })
-  await logger.runStarted({ trigger })
+  if (isLogicalStart) {
+    await logger.runStarted({ trigger })
+  } else {
+    await logger.log("info", "Workflow run resumed", { attempt })
+  }
   // Plugin host hook: this executor admitted the run and holds its lease, and
   // no step has executed yet (F32). Once per attempt.
   getPluginEventHooks().dispatchWorkflowStart(workflow.id, workflow.name, hookRun())
@@ -642,8 +750,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       completedAt: Date.now(),
       error: { message, nodeId, code },
     })
-    if (committed.fenced) return finishLeaseLost()
+    if (committed.outcome === "fenced") return finishLeaseLost()
+    if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
     runRow = committed.row
+    if (runRow.status === "cancelled") {
+      await logger.runCancelled("Workflow run cancelled")
+      return finishExistingTerminal(runRow)
+    }
     if (runRow.status !== "failed") return finishExistingTerminal(runRow)
     await logger.runFailed({ message, nodeId, code })
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
@@ -1454,7 +1567,10 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       status: "cancelled",
       completedAt: Date.now(),
     })
-    if (committed.fenced) return finishLeaseLost()
+    if (committed.outcome === "fenced") return finishLeaseLost()
+    if (committed.outcome === "committed" && committed.row.status === "cancelled") {
+      await logger.runCancelled(ac.signal.reason.message)
+    }
     return finishExistingTerminal(committed.row)
   }
 
@@ -1476,8 +1592,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     if (err instanceof Error && "needsHuman" in err && err.needsHuman === true) {
       const error = { message: err.message, nodeId: stepId, code: "needs_human" }
       const committed = await commitOutcome({ ...runRow, status: "waiting", error })
-      if (committed.fenced) return finishLeaseLost()
+      if (committed.outcome === "fenced") return finishLeaseLost()
+      if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
       runRow = committed.row
+      if (runRow.status === "cancelled") {
+        await logger.runCancelled("Workflow run cancelled")
+        return finishExistingTerminal(runRow)
+      }
       if (runRow.status !== "waiting") return finishExistingTerminal(runRow)
       await logger.log("warn", "Workflow run requires input", error, stepId)
       await persistRunState({
@@ -1506,8 +1627,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       completedAt: Date.now(),
       error: { message, nodeId: stepId, code: errorCode },
     })
-    if (committed.fenced) return finishLeaseLost()
+    if (committed.outcome === "fenced") return finishLeaseLost()
+    if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
     runRow = committed.row
+    if (runRow.status === "cancelled") {
+      await logger.runCancelled("Workflow run cancelled")
+      return finishExistingTerminal(runRow)
+    }
     if (runRow.status !== "failed") return finishExistingTerminal(runRow)
     await logger.runFailed({ message, nodeId: stepId, code: errorCode })
     // Small-model "work content" title for this run — fire-and-forget. A failed
@@ -1583,8 +1709,15 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     completedAt: Date.now(),
     output: finalOutput,
   })
-  if (committedSuccess.fenced) return finishLeaseLost()
+  if (committedSuccess.outcome === "fenced") return finishLeaseLost()
+  if (committedSuccess.outcome === "already-terminal") {
+    return finishExistingTerminal(committedSuccess.row)
+  }
   runRow = committedSuccess.row
+  if (runRow.status === "cancelled") {
+    await logger.runCancelled("Workflow run cancelled")
+    return finishExistingTerminal(runRow)
+  }
   if (runRow.status !== "succeeded") return finishExistingTerminal(runRow)
   await logger.runCompleted(finalOutput)
   await persistMirror({ runId, workflowId: workflow.id, status: "succeeded" })

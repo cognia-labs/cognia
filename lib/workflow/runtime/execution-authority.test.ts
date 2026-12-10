@@ -1507,6 +1507,207 @@ describe("ExecutionAuthority", () => {
       })
     ).rejects.toMatchObject({ code: "failed-step-missing" })
   })
+
+  it("keeps a queued formal run parked on idempotent replay and runs it only after the active slot frees (WTA-05)", async () => {
+    const { registerNodeExecutor } = await import("@/lib/workflow/nodes/registry")
+    let releaseFirst!: () => void
+    const firstBlocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      firstEntered = resolve
+    })
+    const executedRuns: string[] = []
+    const kind = "action.test.queued-idempotent-replay" as never
+    registerNodeExecutor({
+      kind,
+      typeVersion: 1,
+      execute: async (ctx) => {
+        executedRuns.push(ctx.runId)
+        if (executedRuns.length === 1) {
+          firstEntered()
+          await firstBlocked
+        }
+        return { output: { runId: ctx.runId } }
+      },
+    })
+
+    const workflow = await createWorkflow({
+      name: "Queued idempotent replay",
+      nodes: [
+        {
+          id: "t",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "Start", params: {} },
+        },
+        {
+          id: "step",
+          type: kind,
+          typeVersion: 1,
+          position: { x: 0, y: 100 },
+          data: { label: "Work", params: {} },
+        },
+      ],
+      edges: [{ id: "e1", source: "t", target: "step" }],
+      settings: {
+        errorPolicy: "stop",
+        timeoutMs: 30_000,
+        concurrency: 1,
+        overflow: { mode: "queue", maxQueueDepth: 5 },
+        retryDefaults: { attempts: 1, backoff: "fixed", baseMs: 0 },
+      },
+    })
+    await publishWorkflow(workflow.id, 10)
+
+    const firstPromise = executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "app:app_q:release:rel_1",
+      idempotencyKey: "req-a",
+      triggerKind: "trigger.manual",
+      payload: {},
+    })
+    await entered
+
+    const queued = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "app:app_q:release:rel_1",
+      idempotencyKey: "req-b",
+      triggerKind: "trigger.manual",
+      payload: {},
+    })
+    expect(queued.result.status).toBe("pending")
+    expect((await getDb().workflowRuns.get(queued.runId))?.queuedAt).toBeDefined()
+
+    // Replaying the same idempotency key while A still holds the slot must NOT start B.
+    const replayed = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "app:app_q:release:rel_1",
+      idempotencyKey: "req-b",
+      triggerKind: "trigger.manual",
+      payload: {},
+    })
+    expect(replayed.reused).toBe(true)
+    expect(replayed.runId).toBe(queued.runId)
+    expect(replayed.result.status).toBe("pending")
+    expect(executedRuns).toHaveLength(1)
+
+    releaseFirst()
+    await firstPromise
+
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      const row = await getDb().workflowRuns.get(queued.runId)
+      if (row?.status === "succeeded") break
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+    expect((await getDb().workflowRuns.get(queued.runId))?.status).toBe("succeeded")
+    expect(executedRuns).toEqual([expect.any(String), queued.runId])
+  })
+
+  it("keeps App concurrency quota while a local run is waiting and releases it on terminal completion or cancellation (WTA-14, WTA-13)", async () => {
+    const { registerNodeExecutor } = await import("@/lib/workflow/nodes/registry")
+    const { assertWorkflowAppAdmissionQuota, WorkflowAppQuotaError } =
+      await import("@/lib/workflow/apps/quota-service")
+    const { cancelWorkflowRun } = await import("./cancel-run")
+    let calls = 0
+    const kind = "action.test.app-waiting-quota" as never
+    registerNodeExecutor({
+      kind,
+      typeVersion: 1,
+      execute: async () => {
+        calls += 1
+        if (calls === 1) {
+          throw Object.assign(new Error("Needs human approval"), {
+            needsHuman: true,
+            retryable: false,
+          })
+        }
+        return { output: { approved: true } }
+      },
+    })
+
+    const workflow = await createWorkflow({
+      name: "App waiting quota",
+      nodes: [
+        {
+          id: "t",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "Start", params: {} },
+        },
+        {
+          id: "gate",
+          type: kind,
+          typeVersion: 1,
+          position: { x: 0, y: 100 },
+          data: { label: "Gate", params: {} },
+        },
+      ],
+      edges: [{ id: "e1", source: "t", target: "gate" }],
+      settings: {
+        errorPolicy: "stop",
+        timeoutMs: 30_000,
+        concurrency: 2,
+        overflow: { mode: "queue", maxQueueDepth: 5 },
+        retryDefaults: { attempts: 1, backoff: "fixed", baseMs: 0 },
+      },
+    })
+    await publishWorkflow(workflow.id, 10)
+
+    const release = {
+      snapshot: { quota: { concurrentRuns: 1 } },
+    } as import("@/types/workflow/app").WorkflowAppRelease
+    const checkQuota = async ({ accountId, now }: { accountId: string; now: number }) =>
+      assertWorkflowAppAdmissionQuota({ appId: "app_wait", accountId, release, now })
+
+    const waiting = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "app:app_wait:release:rel_1",
+      idempotencyKey: "wait-1",
+      triggerKind: "trigger.manual",
+      payload: {},
+      admissionCheck: checkQuota,
+    })
+    expect(waiting.result.status).toBe("waiting")
+    expect((await getDb().workflowInvocations.get(waiting.invocationId))?.status).toBe("running")
+
+    // A second App request is rejected while the first run is still waiting.
+    await expect(
+      executeDeployedWorkflow({
+        workflowId: workflow.id,
+        entrypoint: "http",
+        caller: "app:app_wait:release:rel_1",
+        idempotencyKey: "wait-2",
+        triggerKind: "trigger.manual",
+        payload: {},
+        admissionCheck: checkQuota,
+      })
+    ).rejects.toBeInstanceOf(WorkflowAppQuotaError)
+
+    // Cancelling the waiting run settles the invocation and frees the App quota.
+    await cancelWorkflowRun(waiting.runId, "Operator cancelled waiting run")
+    expect((await getDb().workflowInvocations.get(waiting.invocationId))?.status).toBe("completed")
+
+    const next = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "app:app_wait:release:rel_1",
+      idempotencyKey: "wait-3",
+      triggerKind: "trigger.manual",
+      payload: {},
+      admissionCheck: checkQuota,
+    })
+    expect(next.result.status).toBe("succeeded")
+    expect((await getDb().workflowInvocations.get(next.invocationId))?.status).toBe("completed")
+  })
 })
 
 it.each(["1", "0"])(

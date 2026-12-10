@@ -17,6 +17,7 @@ import type {
   RunEventType,
   StepUsage,
   WorkflowRunEventRow,
+  WorkflowRunRow,
 } from "@/types/workflow/visual"
 
 export interface AppendEventInput {
@@ -265,17 +266,58 @@ export interface StepFailureDetail extends Partial<StepErrorDetail> {
 }
 
 /**
+ * Correlation sampling key shared by every `workflow.run.*` lifecycle event
+ * for one logical run so start and terminal events receive the same sampling
+ * decision across wait/resume and process restarts (WT-03).
+ */
+export function workflowRunSamplingKey(runId: string): string {
+  return `workflow.run:${runId}`
+}
+
+/**
+ * Only formally deployed runs (not editor drafts, previews, catch sub-runs, or
+ * partial draft runs) emit `workflow.run.*` product telemetry (WT-02, WT-08).
+ */
+export function isFormalProductionWorkflowRun(
+  run: Pick<WorkflowRunRow, "executionBinding" | "draftScope">
+): boolean {
+  return run.executionBinding !== undefined && !run.draftScope
+}
+
+export interface RunLoggerOptions {
+  /**
+   * Whether lifecycle methods mirror events into `workflow.run.*` product
+   * behavior telemetry. Defaults to `true` for standalone callers; the
+   * orchestrator updates it once it knows whether the run is formal.
+   */
+  emitProductTelemetry?: boolean
+  /** Logical run start timestamp preserved across wait/resume boundaries. */
+  startedAt?: number
+}
+
+/**
  * Convenience scoped logger — captures runId once so nodes don't re-pass it.
  * Emits through the coalescing writer (`enqueueRunEvent`), so events emitted in
  * the same microtask land in a single `bulkPut` instead of N transactions.
  */
-export function createRunLogger(runId: string) {
-  let behaviorStartedAt = Date.now()
-  const durationMs = () => Math.max(0, Date.now() - behaviorStartedAt)
+export function createRunLogger(runId: string, options: RunLoggerOptions = {}) {
+  let emitProductTelemetry = options.emitProductTelemetry ?? true
+  let behaviorStartedAt = options.startedAt
+  const durationMs = () =>
+    behaviorStartedAt === undefined ? 0 : Math.max(0, Date.now() - behaviorStartedAt)
+  const telemetryOptions = { correlationSamplingKey: workflowRunSamplingKey(runId) }
 
   return {
-    runStarted: (payload?: unknown) => {
-      behaviorStartedAt = Date.now()
+    configureTelemetry: (config: RunLoggerOptions) => {
+      if (config.emitProductTelemetry !== undefined) {
+        emitProductTelemetry = config.emitProductTelemetry
+      }
+      if (config.startedAt !== undefined) {
+        behaviorStartedAt = config.startedAt
+      }
+    },
+    runStarted: async (payload?: unknown, startOptions?: { emitProductTelemetry?: boolean }) => {
+      if (behaviorStartedAt === undefined) behaviorStartedAt = Date.now()
       const trigger =
         payload && typeof payload === "object" && "trigger" in payload
           ? (payload as { trigger?: unknown }).trigger
@@ -284,25 +326,65 @@ export function createRunLogger(runId: string) {
         trigger && typeof trigger === "object" && "kind" in trigger
           ? String((trigger as { kind?: unknown }).kind ?? "unknown")
           : "unknown"
-      void trackEvent("workflow.run.started", { runId, trigger: triggerKind })
-      return enqueueRunEvent({ runId, type: "run_started", payload })
+      const row = await enqueueRunEvent({ runId, type: "run_started", payload })
+      if (emitProductTelemetry && startOptions?.emitProductTelemetry !== false) {
+        void trackEvent("workflow.run.started", { runId, trigger: triggerKind }, telemetryOptions)
+      }
+      return row
     },
-    runCompleted: (output?: unknown) => {
-      void trackEvent("workflow.run.completed", { runId, durationMs: durationMs() })
-      return enqueueRunEvent({ runId, type: "run_completed", payload: output })
+    runCompleted: async (output?: unknown) => {
+      const row = await enqueueRunEvent({ runId, type: "run_completed", payload: output })
+      if (emitProductTelemetry) {
+        void trackEvent(
+          "workflow.run.completed",
+          { runId, durationMs: durationMs() },
+          telemetryOptions
+        )
+      }
+      return row
     },
-    runFailed: (error: { message: string; stack?: string; nodeId?: string; code?: string }) => {
-      void trackEvent("workflow.run.failed", {
-        runId,
-        durationMs: durationMs(),
-        ...(error.code ? { errorCode: error.code } : {}),
-      })
-      return enqueueRunEvent({
+    runFailed: async (error: {
+      message: string
+      stack?: string
+      nodeId?: string
+      code?: string
+    }) => {
+      const row = await enqueueRunEvent({
         runId,
         type: "run_failed",
         level: "error",
         payload: error,
       })
+      if (emitProductTelemetry) {
+        void trackEvent(
+          "workflow.run.failed",
+          {
+            runId,
+            durationMs: durationMs(),
+            ...(error.code ? { errorCode: error.code } : {}),
+          },
+          telemetryOptions
+        )
+      }
+      return row
+    },
+    runCancelled: async (reason?: string, cancelOptions?: { appendEvent?: boolean }) => {
+      let row: WorkflowRunEventRow | undefined
+      if (cancelOptions?.appendEvent !== false) {
+        row = await enqueueRunEvent({
+          runId,
+          type: "run_cancelled",
+          ...(reason ? { payload: { reason } } : {}),
+        })
+      }
+      if (emitProductTelemetry) {
+        void trackEvent(
+          "workflow.run.cancelled",
+          { runId, durationMs: durationMs() },
+          telemetryOptions
+        )
+      }
+      return row
     },
     stepStarted: (stepId: string, detail?: StepStartDetail, meta?: StepEventMeta) =>
       enqueueRunEvent({ runId, type: "step_started", stepId, payload: { ...detail, ...meta } }),

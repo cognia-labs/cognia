@@ -15,8 +15,10 @@
 
 import Dexie from "dexie"
 import { getDb, isDatabaseClosedError } from "@/lib/db/schema"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
 import type { WorkflowInvocation } from "@/types/workflow/deployment"
 import type { RunStatus, TriggerEvent, WorkflowRunRow } from "@/types/workflow/visual"
+import { enqueueRunEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
 import { countWorkflowRunCapacity } from "./run-admission"
 import { isRunLive } from "./run-cancel-registry"
 import { getExecutorId } from "./run-lease"
@@ -143,11 +145,11 @@ function triggerFromRun(row: WorkflowRunRow): TriggerEvent {
 export async function failUnstartedWorkflowRun(
   runId: string,
   error: { code: string; message: string },
-  options: { onlyPending?: boolean } = {}
+  options: { onlyPending?: boolean; emitFailureEvent?: boolean } = {}
 ): Promise<WorkflowRunRow | undefined> {
   const db = getDb()
-  return Dexie.ignoreTransaction(() =>
-    db.transaction("rw", db.workflowRuns, async () => {
+  const failed = await Dexie.ignoreTransaction(() =>
+    db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
       const row = await db.workflowRuns.get(runId)
       if (!row || isRunLive(runId)) return undefined
       if (row.status !== "pending" && (options.onlyPending || row.status !== "running")) {
@@ -158,13 +160,44 @@ export async function failUnstartedWorkflowRun(
       if (row.lease && row.lease.expiresAt > now && row.lease.ownerId !== getExecutorId()) {
         return undefined
       }
-      const failed: WorkflowRunRow = { ...row, status: "failed", completedAt: now, error }
-      delete failed.queuedAt
-      delete failed.lease
-      await db.workflowRuns.put(failed)
-      return failed
+      const next: WorkflowRunRow = { ...row, status: "failed", completedAt: now, error }
+      delete next.queuedAt
+      delete next.lease
+      await db.workflowRuns.put(next)
+      const invocationId = next.executionBinding?.invocationId
+      if (invocationId) {
+        const invocation = await db.workflowInvocations.get(invocationId)
+        if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
+          await db.workflowInvocations.update(invocationId, {
+            status: "completed",
+            updatedAt: now,
+          })
+        }
+      }
+      return next
     })
   )
+  if (failed && options.emitFailureEvent !== false) {
+    await enqueueRunEvent({
+      runId,
+      type: "run_failed",
+      level: "error",
+      payload: error,
+    }).catch(() => undefined)
+    if (isFormalProductionWorkflowRun(failed)) {
+      const durationMs = Math.max(0, (failed.completedAt ?? Date.now()) - failed.startedAt)
+      void trackEvent(
+        "workflow.run.failed",
+        {
+          runId,
+          durationMs,
+          ...(error.code ? { errorCode: error.code } : {}),
+        },
+        { correlationSamplingKey: workflowRunSamplingKey(runId) }
+      )
+    }
+  }
+  return failed
 }
 
 export interface DrainQueueOptions {

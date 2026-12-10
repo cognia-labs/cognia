@@ -3120,4 +3120,244 @@ describe("runWorkflow — re-entry replays recorded routing", () => {
       await db.projects.delete("ws-archived")
     }
   })
+
+  it("persists queued draft runs as pending + queuedAt and auto-promotes when the active slot frees (WTA-04)", async () => {
+    let releaseFirst!: () => void
+    const firstBlocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      firstEntered = resolve
+    })
+    const seen: string[] = []
+    const kind = "action.test.draft-queue-slot" as never
+    registerNodeExecutor({
+      kind,
+      typeVersion: 1,
+      execute: async (ctx) => {
+        seen.push(ctx.runId)
+        if (seen.length === 1) {
+          firstEntered()
+          await firstBlocked
+        }
+        return { output: { ok: ctx.runId } }
+      },
+    })
+
+    const baseWf = buildWorkflow(
+      [
+        {
+          id: "n_trg",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "Start", params: {} },
+        },
+        {
+          id: "n_work",
+          type: kind,
+          typeVersion: 1,
+          position: { x: 0, y: 100 },
+          data: { label: "Work", params: {} },
+        },
+      ],
+      [{ id: "e_work", source: "n_trg", target: "n_work" }]
+    )
+    const workflow: VisualWorkflow = {
+      ...baseWf,
+      settings: {
+        ...baseWf.settings,
+        concurrency: 1,
+        overflow: { mode: "queue", maxQueueDepth: 5 },
+      },
+    }
+
+    const firstRun = runWorkflow({ workflow, trigger, runId: "draft_slot_1" })
+    await entered
+
+    const queuedRes = await runWorkflow({ workflow, trigger, runId: "draft_slot_2" })
+    expect(queuedRes).toEqual({ runId: "draft_slot_2", status: "pending" })
+    const queuedRow = await getDb().workflowRuns.get("draft_slot_2")
+    expect(queuedRow).toMatchObject({
+      status: "pending",
+      queuedAt: expect.any(Number),
+    })
+    expect(queuedRow?.attempt).toBeUndefined()
+    expect(seen).toEqual(["draft_slot_1"])
+
+    releaseFirst()
+    await expect(firstRun).resolves.toMatchObject({ status: "succeeded" })
+
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      const row = await getDb().workflowRuns.get("draft_slot_2")
+      if (row?.status === "succeeded") break
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+    expect((await getDb().workflowRuns.get("draft_slot_2"))?.status).toBe("succeeded")
+    expect(seen).toEqual(["draft_slot_1", "draft_slot_2"])
+  })
+
+  it("emits terminal workflow.run.cancelled on caller signal abort, counts start once across wait/resume, and excludes draft previews from workflow.run.* (WT-01, WT-02, WT-08)", async () => {
+    const { configureBehaviorTelemetrySettings, DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS } =
+      await import("@/lib/telemetry/events/settings")
+    const { configureBehaviorEventExporters } = await import("@/lib/telemetry/events/track-event")
+    const emitted: Array<{ name: string; attributes: Record<string, unknown> }> = []
+    configureBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      destinations: { local: false, remote: false },
+    })
+    configureBehaviorEventExporters([
+      {
+        id: "test-mem",
+        export: async (event) => {
+          emitted.push({ name: event.name, attributes: event.attributes })
+        },
+      },
+    ])
+
+    const formalBinding = {
+      invocationId: "inv_tel",
+      versionId: "ver_1",
+      deploymentId: "dep_1",
+      deploymentRevision: 1,
+      entrypoint: "http" as const,
+      caller: "test",
+    }
+    try {
+      // 1. Draft preview must NOT emit workflow.run.* product telemetry (Rule 13).
+      const draftWf = buildWorkflow([], [])
+      const draftRes = await runWorkflow({
+        workflow: draftWf,
+        trigger,
+        runId: "draft_preview_1",
+        honorPinData: true,
+        suppressCatch: true,
+      })
+      expect(draftRes.status).toBe("succeeded")
+      expect(emitted).toEqual([])
+
+      // 2. Formal run aborted via caller AbortSignal must emit workflow.run.cancelled (Rule 2).
+      let stepStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        stepStarted = resolve
+      })
+      const abortKind = "action.test.abortable-formal" as never
+      registerNodeExecutor({
+        kind: abortKind,
+        typeVersion: 1,
+        execute: async (ctx) => {
+          stepStarted()
+          await new Promise<void>((_resolve, reject) => {
+            ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason), { once: true })
+          })
+          return { output: {} }
+        },
+      })
+      const abortWf = buildWorkflow(
+        [
+          {
+            id: "n_trg",
+            type: "trigger.manual",
+            typeVersion: 1,
+            position: { x: 0, y: 0 },
+            data: { label: "Start", params: {} },
+          },
+          {
+            id: "n_block",
+            type: abortKind,
+            typeVersion: 1,
+            position: { x: 0, y: 100 },
+            data: { label: "Block", params: {} },
+          },
+        ],
+        [{ id: "e_block", source: "n_trg", target: "n_block" }]
+      )
+      const callerAc = new AbortController()
+      const abortPending = runWorkflow({
+        workflow: abortWf,
+        trigger,
+        runId: "formal_signal_cancel",
+        executionBinding: formalBinding,
+        signal: callerAc.signal,
+      })
+      await started
+      callerAc.abort()
+      await expect(abortPending).resolves.toMatchObject({ status: "cancelled" })
+      expect((await getDb().workflowRuns.get("formal_signal_cancel"))?.status).toBe("cancelled")
+      expect(emitted.map((e) => e.name)).toEqual(["workflow.run.started", "workflow.run.cancelled"])
+
+      // 3. Formal run waiting then resuming emits start ONCE and keeps original startedAt for durationMs (Rule 8).
+      emitted.length = 0
+      let gateCalls = 0
+      const gateKind = "action.test.resume-once-start" as never
+      registerNodeExecutor({
+        kind: gateKind,
+        typeVersion: 1,
+        execute: async () => {
+          gateCalls += 1
+          if (gateCalls === 1) {
+            throw Object.assign(new Error("Wait for reviewer"), {
+              needsHuman: true,
+              retryable: false,
+            })
+          }
+          return { output: { ok: true } }
+        },
+      })
+      const gateWf = buildWorkflow(
+        [
+          {
+            id: "n_trg",
+            type: "trigger.manual",
+            typeVersion: 1,
+            position: { x: 0, y: 0 },
+            data: { label: "Start", params: {} },
+          },
+          {
+            id: "n_gate",
+            type: gateKind,
+            typeVersion: 1,
+            position: { x: 0, y: 100 },
+            data: { label: "Gate", params: {} },
+          },
+        ],
+        [{ id: "e_gate", source: "n_trg", target: "n_gate" }]
+      )
+      const t0 = Date.now()
+      const nowSpy = jest.spyOn(Date, "now").mockReturnValue(t0)
+      try {
+        await expect(
+          runWorkflow({
+            workflow: gateWf,
+            trigger,
+            runId: "formal_wait_resume",
+            executionBinding: formalBinding,
+          })
+        ).resolves.toMatchObject({ status: "waiting" })
+        nowSpy.mockReturnValue(t0 + 60_000)
+        await expect(
+          runWorkflow({
+            workflow: gateWf,
+            trigger,
+            runId: "formal_wait_resume",
+            executionBinding: formalBinding,
+          })
+        ).resolves.toMatchObject({ status: "succeeded" })
+      } finally {
+        nowSpy.mockRestore()
+      }
+      expect(emitted.map((e) => e.name)).toEqual(["workflow.run.started", "workflow.run.completed"])
+      expect(emitted[1]?.attributes.durationMs).toBe(60_000)
+      const storedStarts = (await listRunEvents("formal_wait_resume")).filter(
+        (e) => e.type === "run_started"
+      )
+      expect(storedStarts).toHaveLength(1)
+    } finally {
+      configureBehaviorEventExporters([])
+      configureBehaviorTelemetrySettings(null)
+    }
+  })
 })

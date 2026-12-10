@@ -249,4 +249,47 @@ describe("workflow overflow queue & run receipts (Gap 3)", () => {
       refusalReason: "queue full",
     })
   })
+
+  it("settles the owning workflowInvocation when an unstarted formal run fails (WTA-13, WT-01)", async () => {
+    const wf = makeWorkflow(1, 5)
+    await getDb().workflowInvocations.put({
+      id: "inv_fail",
+      accountId: "acc_1",
+      workflowId: wf.id,
+      versionId: "ver_1",
+      deploymentId: "dep_1",
+      deploymentRevision: 1,
+      entrypoint: "http",
+      caller: "app:app_q:release:rel_1",
+      runId: "run_unstarted_formal",
+      status: "admitted",
+      createdAt: 100,
+      updatedAt: 100,
+    })
+    await getDb().workflowRuns.put(
+      makeRun("run_unstarted_formal", wf, {
+        status: "pending",
+        executionBinding: {
+          invocationId: "inv_fail",
+          versionId: "ver_1",
+          deploymentId: "dep_1",
+          deploymentRevision: 1,
+          entrypoint: "http",
+          caller: "app:app_q:release:rel_1",
+        },
+      })
+    )
+
+    const failed = await failUnstartedWorkflowRun("run_unstarted_formal", {
+      code: WORKFLOW_DISPATCH_FAILED_CODE,
+      message: "dispatch boom",
+    })
+    expect(failed?.status).toBe("failed")
+    expect((await getDb().workflowInvocations.get("inv_fail"))?.status).toBe("completed")
+    const events = await getDb()
+      .workflowRunEvents.where("runId")
+      .equals("run_unstarted_formal")
+      .toArray()
+    expect(events.map((e) => e.type)).toEqual(["run_failed"])
+  })
 })

@@ -213,4 +213,78 @@ describe("runWorkflow lease fencing", () => {
       await pending
     }
   })
+
+  it("returns the replacement winner's output and does not duplicate terminal events when a takeover already succeeded (WTA-12)", async () => {
+    const wf = waitingWorkflow()
+    wf.nodes[1].data.params = { mode: "duration", durationMs: 1 }
+    let unblock!: () => void
+    const released = new Promise<void>((resolve) => {
+      unblock = resolve
+    })
+    let notify!: () => void
+    const reached = new Promise<void>((resolve) => {
+      notify = resolve
+    })
+    mockStepBoundary = async () => {
+      notify()
+      await released
+    }
+
+    const runId = "stale-after-winner"
+    const pending = runWorkflow({
+      workflow: wf,
+      trigger: { workflowId: wf.id, kind: "trigger.manual", payload: {}, originAt: 1 },
+      runId,
+      executionBinding: {
+        invocationId: "inv_winner",
+        versionId: "ver_1",
+        deploymentId: "dep_1",
+        deploymentRevision: 1,
+        entrypoint: "http",
+        caller: "test",
+      },
+    })
+    try {
+      await reached
+      const first = await getDb().workflowRuns.get(runId)
+      expect(first?.lease).toBeDefined()
+      expect(
+        await claimRunLease(runId, {
+          ownerId: "replacement-executor",
+          nowMs: first!.lease!.expiresAt + 1,
+        })
+      ).toBe("claimed")
+      // Replacement executor commits authoritative winner output and logs completion.
+      const winnerOutput = { authoritative: "winner-output" }
+      const current = (await getDb().workflowRuns.get(runId))!
+      const settled = {
+        ...current,
+        status: "succeeded" as const,
+        completedAt: Date.now(),
+        output: winnerOutput,
+      }
+      delete settled.lease
+      await getDb().workflowRuns.put(settled)
+      const { appendEvent } = await import("./event-log")
+      await appendEvent({ runId, type: "run_completed", payload: winnerOutput })
+    } finally {
+      unblock()
+    }
+
+    const result = await pending
+    expect(result).toEqual({
+      runId,
+      status: "succeeded",
+      output: { authoritative: "winner-output" },
+      error: undefined,
+    })
+    expect((await getDb().workflowRuns.get(runId))?.output).toEqual({
+      authoritative: "winner-output",
+    })
+    const completedEvents = (
+      await getDb().workflowRunEvents.where("runId").equals(runId).toArray()
+    ).filter((event) => event.type === "run_completed")
+    expect(completedEvents).toHaveLength(1)
+    expect(mockEmitCompletionFanout).not.toHaveBeenCalled()
+  })
 })
