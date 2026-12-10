@@ -272,19 +272,21 @@ describe("MobilePreferencesPage", () => {
   it("toggling telemetry persists the new value", async () => {
     render(<Page />)
     fireEvent.click(screen.getByTestId("pref-telemetry"))
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(saveMock).toHaveBeenCalledWith({
-      telemetryEnabled: true,
-      behaviorTelemetry: expect.objectContaining({ enabled: true }),
-    })
-    expect(
-      JSON.parse(localStorage.getItem("cognia-behavior-telemetry-enabled") ?? "{}")
-    ).toMatchObject({ enabled: true })
+    await waitFor(() =>
+      expect(saveMock).toHaveBeenCalledWith({
+        telemetryEnabled: true,
+        behaviorTelemetry: expect.objectContaining({ enabled: true }),
+      })
+    )
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem("cognia-behavior-telemetry-enabled") ?? "{}")
+      ).toMatchObject({ enabled: true })
+    )
     expect(mockTrackEvent).toHaveBeenCalledWith("telemetry.preference.changed", { enabled: true })
   })
 
-  it("records opt-out before disabling the real consent", async () => {
+  it("withdraws telemetry consent locally first without emitting a remote opt-out event (audit F01/F08)", async () => {
     localStorage.setItem("cognia-behavior-telemetry-enabled", "true")
     settingsRef.current = {
       ...settingsRef.current,
@@ -294,13 +296,36 @@ describe("MobilePreferencesPage", () => {
     render(<Page />)
 
     fireEvent.click(screen.getByTestId("pref-telemetry"))
-    await Promise.resolve()
-    await Promise.resolve()
+    await waitFor(() =>
+      expect(saveMock).toHaveBeenCalledWith({
+        telemetryEnabled: false,
+        behaviorTelemetry: expect.objectContaining({ enabled: false }),
+      })
+    )
 
-    expect(mockTrackEvent).toHaveBeenCalledWith("telemetry.preference.changed", { enabled: false })
+    expect(mockTrackEvent).not.toHaveBeenCalled()
     expect(
       JSON.parse(localStorage.getItem("cognia-behavior-telemetry-enabled") ?? "{}")
     ).toMatchObject({ enabled: false })
+  })
+
+  it("does not enable runtime telemetry if mobile opt-in save fails (audit A03/F08)", async () => {
+    saveMock.mockRejectedValueOnce(new Error("save failed"))
+    render(<Page />)
+
+    fireEvent.click(screen.getByTestId("pref-telemetry"))
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
+
+    expect(localStorage.getItem("cognia-behavior-telemetry-enabled")).toBeNull()
+    expect(mockTrackEvent).not.toHaveBeenCalledWith(
+      "telemetry.preference.changed",
+      expect.anything()
+    )
+    expect(mockTrackEvent).toHaveBeenCalledWith("settings.change.settled", {
+      surface: "quick_toggle_mobile",
+      outcome: "failed",
+      errorCode: "unknown",
+    })
   })
 
   it("migrates an enabled legacy telemetry preference into the real consent", () => {

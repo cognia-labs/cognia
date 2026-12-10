@@ -56,12 +56,57 @@ let runtimeSettings: BehaviorTelemetrySettings | null = null
  */
 let storageFallbackSettings: BehaviorTelemetrySettings | null = null
 
+function readRawBehaviorTelemetryStorage(): string | null {
+  if (typeof localStorage === "undefined") return null
+  try {
+    return localStorage.getItem(BEHAVIOR_TELEMETRY_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function parseStoredBehaviorTelemetrySettings(raw: string | null): BehaviorTelemetrySettings {
+  if (raw === "true") {
+    // The legacy switch explicitly promised sharing, so preserve that consent
+    // while moving it into the new independently configurable remote sink.
+    return sanitizeBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      destinations: { local: true, remote: true },
+    })
+  }
+  if (raw === "false" || raw === null) {
+    return sanitizeBehaviorTelemetrySettings(undefined)
+  }
+  try {
+    return sanitizeBehaviorTelemetrySettings(JSON.parse(raw))
+  } catch {
+    return sanitizeBehaviorTelemetrySettings(undefined)
+  }
+}
+
+const BEHAVIOR_STORAGE_SYNC_SYMBOL = Symbol.for("cognia.behaviorTelemetry.storageSyncCleanup")
+
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  window.addEventListener("storage", (event) => {
-    if (event.key === null || event.key === BEHAVIOR_TELEMETRY_STORAGE_KEY) {
-      storageFallbackSettings = null
+  const host = window as unknown as Record<symbol, (() => void) | undefined>
+  host[BEHAVIOR_STORAGE_SYNC_SYMBOL]?.()
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== BEHAVIOR_TELEMETRY_STORAGE_KEY) return
+    const previous = getBehaviorTelemetrySettings()
+    storageFallbackSettings = null
+    const raw =
+      event.key === BEHAVIOR_TELEMETRY_STORAGE_KEY &&
+      (event.newValue !== null || event.oldValue !== null)
+        ? event.newValue
+        : readRawBehaviorTelemetryStorage()
+    const next = parseStoredBehaviorTelemetrySettings(raw)
+    if (runtimeSettings) {
+      runtimeSettings = next
     }
-  })
+    notifySettingsListeners(previous, next)
+  }
+  window.addEventListener("storage", onStorage)
+  host[BEHAVIOR_STORAGE_SYNC_SYMBOL] = () => window.removeEventListener("storage", onStorage)
 }
 type BehaviorTelemetrySettingsListener = (
   previous: BehaviorTelemetrySettings,
@@ -140,24 +185,7 @@ export function getBehaviorTelemetrySettings(): BehaviorTelemetrySettings {
   if (storageFallbackSettings) return sanitizeBehaviorTelemetrySettings(storageFallbackSettings)
   if (typeof localStorage === "undefined") return sanitizeBehaviorTelemetrySettings(undefined)
 
-  try {
-    const raw = localStorage.getItem(BEHAVIOR_TELEMETRY_STORAGE_KEY)
-    if (raw === "true") {
-      // The legacy switch explicitly promised sharing, so preserve that consent
-      // while moving it into the new independently configurable remote sink.
-      return sanitizeBehaviorTelemetrySettings({
-        ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
-        enabled: true,
-        destinations: { local: true, remote: true },
-      })
-    }
-    if (raw === "false" || raw === null) {
-      return sanitizeBehaviorTelemetrySettings(undefined)
-    }
-    return sanitizeBehaviorTelemetrySettings(JSON.parse(raw))
-  } catch {
-    return sanitizeBehaviorTelemetrySettings(undefined)
-  }
+  return parseStoredBehaviorTelemetrySettings(readRawBehaviorTelemetryStorage())
 }
 
 export function saveBehaviorTelemetrySettings(settings: BehaviorTelemetrySettings): void {

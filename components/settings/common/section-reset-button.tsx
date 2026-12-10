@@ -31,10 +31,10 @@ import { useSettingsStore } from "@/stores/settings"
 import { resetKeysForSection } from "@/lib/settings/section-keys"
 import {
   DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
-  isBehaviorTelemetryEnabled,
   saveBehaviorTelemetrySettings,
 } from "@/lib/telemetry/events/settings"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { bucketTelemetryCount, classifySettingsErrorCode } from "@/lib/telemetry/settings-metrics"
 import type { SettingsSectionId } from "@/components/settings/settings-nav-config"
 
 export function SectionResetButton({ sectionId }: { sectionId: SettingsSectionId }) {
@@ -50,9 +50,8 @@ export function SectionResetButton({ sectionId }: { sectionId: SettingsSectionId
     setBusy(true)
     try {
       if (sectionId === "data") {
-        if (isBehaviorTelemetryEnabled()) {
-          await trackEvent("telemetry.preference.changed", { enabled: false })
-        }
+        // Withdraw consent locally FIRST and never await remote telemetry
+        // delivery before closing collection (audit F01 / UI12).
         saveBehaviorTelemetrySettings({
           ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
           destinations: { ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS.destinations },
@@ -60,8 +59,20 @@ export function SectionResetButton({ sectionId }: { sectionId: SettingsSectionId
         })
       }
       await resetSettings(keys)
+      void trackEvent("settings.maintenance.completed", {
+        operation: "section_reset",
+        outcome: "succeeded",
+        appliedBucket: bucketTelemetryCount(keys.length),
+      })
       toast.success(t("toast"))
       setOpen(false)
+    } catch (error) {
+      void trackEvent("settings.maintenance.completed", {
+        operation: "section_reset",
+        outcome: "failed",
+        errorCode: classifySettingsErrorCode(error),
+      })
+      throw error
     } finally {
       setBusy(false)
     }

@@ -1115,17 +1115,25 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     },
 
     resetSettings: async (keys) => {
-      const [{ buildResetPatch }, { globalResetKeys }] = await Promise.all([
-        import("@/lib/settings/profile-transfer"),
-        import("@/lib/settings/section-keys"),
-      ])
+      const [{ buildResetPatch }, { globalResetKeys }, { saveBehaviorTelemetrySettings }] =
+        await Promise.all([
+          import("@/lib/settings/profile-transfer"),
+          import("@/lib/settings/section-keys"),
+          import("@/lib/telemetry/events/settings"),
+        ])
       // A section's reset takes its keys; "Reset all" resets every preference
       // key and keeps the credentials its confirmation promises to keep.
-      await get().save(
+      const patch =
         keys && keys.length > 0
           ? buildResetPatch(keys)
           : buildResetPatch(globalResetKeys(), { keepCredentialsOf: get().settings })
-      )
+      // Withdraw local behavior telemetry immediately before awaiting Dexie
+      // persistence whenever a reset disables it (audit F01 sibling for Reset
+      // All and ChangedSettingsDialog).
+      if (patch.behaviorTelemetry && !patch.behaviorTelemetry.enabled) {
+        saveBehaviorTelemetrySettings(patch.behaviorTelemetry)
+      }
+      await get().save(patch)
     },
 
     toggleAlwaysAllow: async (toolName, allow) => {

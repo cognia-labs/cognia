@@ -1584,3 +1584,145 @@ it("installs the Host log replay policy before transport bootstrap", async () =>
   expect(send).not.toHaveBeenCalled()
   await expect(runLogEgress([{} as never], send)).resolves.toBe("sent")
 })
+
+describe("cross-window withdrawal and fail-closed transport persistence (A02, SC01)", () => {
+  it("tears down withdrawn PostHog BYO exporter when a peer window updates storage (audit A02)", async () => {
+    const mod = await import("./bootstrap")
+    const { getBehaviorEventExporterHealthSnapshot } =
+      await import("@/lib/telemetry/events/track-event")
+    const initialTransports = {
+      ...mod.DEFAULT_TRANSPORT_SETTINGS,
+      posthogConfig: {
+        managed: { productAnalytics: false, aiObservability: false },
+        byo: {
+          productAnalytics: true,
+          aiObservability: false,
+          host: "https://byo.posthog.example",
+          projectToken: "phc_peer_token",
+        },
+      },
+    }
+    localStorage.setItem(mod.LOGGING_TRANSPORTS_STORAGE_KEY, JSON.stringify(initialTransports))
+    mod.bootstrapLogger()
+    expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeDefined()
+
+    const withdrawnTransports = {
+      ...initialTransports,
+      posthogConfig: {
+        ...initialTransports.posthogConfig,
+        byo: {
+          ...initialTransports.posthogConfig.byo,
+          productAnalytics: false,
+        },
+      },
+    }
+    const nextRaw = JSON.stringify(withdrawnTransports)
+    localStorage.setItem(mod.LOGGING_TRANSPORTS_STORAGE_KEY, nextRaw)
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: mod.LOGGING_TRANSPORTS_STORAGE_KEY,
+        newValue: nextRaw,
+      })
+    )
+
+    expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeUndefined()
+    expect(mod.getLoggingBootstrapState().transports.posthogConfig.byo.productAnalytics).toBe(false)
+  })
+
+  it("fails closed on disk if persisting a destination withdrawal throws QuotaExceededError (audit SC01)", async () => {
+    const mod = await import("./bootstrap")
+    const { getBehaviorEventExporterHealthSnapshot } =
+      await import("@/lib/telemetry/events/track-event")
+    const initialTransports = {
+      ...mod.DEFAULT_TRANSPORT_SETTINGS,
+      posthogConfig: {
+        managed: { productAnalytics: false, aiObservability: false },
+        byo: {
+          productAnalytics: true,
+          aiObservability: false,
+          host: "https://byo.posthog.example",
+          projectToken: "phc_sc01_token",
+        },
+      },
+    }
+    localStorage.setItem(mod.LOGGING_TRANSPORTS_STORAGE_KEY, JSON.stringify(initialTransports))
+    mod.bootstrapLogger()
+    expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeDefined()
+
+    const realSetItem = Storage.prototype.setItem
+    const setItemSpy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (key === mod.LOGGING_TRANSPORTS_STORAGE_KEY) {
+        throw new DOMException("quota exceeded", "QuotaExceededError")
+      }
+      return realSetItem.call(this, key, value)
+    })
+
+    try {
+      expect(() =>
+        mod.applyLoggingSettings({
+          transports: {
+            ...initialTransports,
+            posthogConfig: {
+              ...initialTransports.posthogConfig,
+              byo: {
+                ...initialTransports.posthogConfig.byo,
+                productAnalytics: false,
+              },
+            },
+          },
+          persist: true,
+        })
+      ).toThrow("quota exceeded")
+    } finally {
+      setItemSpy.mockRestore()
+    }
+
+    // Current window stopped sending AND stale disk config was removed so a
+    // subsequent re-init / restart does not resurrect the withdrawn BYO sink.
+    expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeUndefined()
+    expect(localStorage.getItem(mod.LOGGING_TRANSPORTS_STORAGE_KEY)).toBeNull()
+
+    mod.bootstrapLogger()
+    expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeUndefined()
+    expect(mod.getLoggingBootstrapState().transports.posthogConfig.byo.productAnalytics).toBe(false)
+  })
+
+  it("does not activate a newly enabled destination when persisting throws", async () => {
+    const mod = await import("./bootstrap")
+    const { getBehaviorEventExporterHealthSnapshot } =
+      await import("@/lib/telemetry/events/track-event")
+    mod.bootstrapLogger()
+    expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeUndefined()
+
+    const setItemSpy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota exceeded", "QuotaExceededError")
+    })
+    try {
+      expect(() =>
+        mod.applyLoggingSettings({
+          transports: {
+            ...mod.DEFAULT_TRANSPORT_SETTINGS,
+            posthogConfig: {
+              managed: { productAnalytics: false, aiObservability: false },
+              byo: {
+                productAnalytics: true,
+                aiObservability: false,
+                host: "https://byo.posthog.example",
+                projectToken: "phc_unsaved_token",
+              },
+            },
+          },
+          persist: true,
+        })
+      ).toThrow("quota exceeded")
+    } finally {
+      setItemSpy.mockRestore()
+    }
+
+    expect(getBehaviorEventExporterHealthSnapshot()["posthog-byo"]).toBeUndefined()
+  })
+})

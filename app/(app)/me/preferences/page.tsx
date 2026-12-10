@@ -16,6 +16,7 @@
 
 import { useTranslations } from "next-intl"
 import { useEffect, useState } from "react"
+import { toast } from "sonner"
 import { BiometricRow } from "@/components/mobile/me/biometric-row"
 import { QuickUnlockSettings } from "@/components/account/quick-unlock/quick-unlock-settings"
 import { MeSection } from "@/components/mobile/me/me-section"
@@ -38,9 +39,11 @@ import { isImeComposing } from "@/lib/ui/ime"
 import { isDeviceManagedAccount } from "@/lib/accounts/desktop-local-account"
 import {
   getBehaviorTelemetrySettings,
+  saveBehaviorTelemetrySettings,
   setBehaviorTelemetryEnabled,
 } from "@/lib/telemetry/events/settings"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { classifySettingsErrorCode } from "@/lib/telemetry/settings-metrics"
 import { useSettingsStore } from "@/stores/settings"
 import { useAccountStore } from "@/stores/account/account-store"
 
@@ -59,6 +62,7 @@ export default function MobilePreferencesPage() {
   const update = useSettingsPatch()
   const { updatePolicy: updateBiometric, pending: policyPending } = useBiometricPolicyUpdate(update)
 
+  const [savingTelemetry, setSavingTelemetry] = useState(false)
   const fontScale = settings?.fontScale ?? "md"
   const defaultModel = settings?.defaultModel ?? ""
   const policy: BiometricGuardPolicy = settings?.biometricRequiredFor ?? DEFAULT_BIOMETRIC_GUARD
@@ -217,11 +221,35 @@ export default function MobilePreferencesPage() {
             label={tPanel("telemetry")}
             help={tPanel("telemetryHelp")}
             checked={telemetryEnabled}
-            onChange={(v) => {
-              if (!v) void trackEvent("telemetry.preference.changed", { enabled: false })
-              const behaviorTelemetry = setBehaviorTelemetryEnabled(v)
-              if (v) void trackEvent("telemetry.preference.changed", { enabled: true })
-              void update({ telemetryEnabled: v, behaviorTelemetry })
+            disabled={savingTelemetry}
+            onChange={async (v) => {
+              const nextBehavior = { ...getBehaviorTelemetrySettings(), enabled: v }
+              setSavingTelemetry(true)
+              try {
+                if (!v) {
+                  // Opt-out withdraws locally first (audit F01 / F08).
+                  saveBehaviorTelemetrySettings(nextBehavior)
+                  await update({ telemetryEnabled: false, behaviorTelemetry: nextBehavior })
+                } else {
+                  // Opt-in persists before activating runtime collection (audit A03 / F08).
+                  await update({ telemetryEnabled: true, behaviorTelemetry: nextBehavior })
+                  saveBehaviorTelemetrySettings(nextBehavior)
+                  void trackEvent("telemetry.preference.changed", { enabled: true })
+                  void trackEvent("settings.change.settled", {
+                    surface: "quick_toggle_mobile",
+                    outcome: "persisted",
+                  })
+                }
+              } catch (error) {
+                toast.error(tPanel("telemetrySaveError"))
+                void trackEvent("settings.change.settled", {
+                  surface: "quick_toggle_mobile",
+                  outcome: "failed",
+                  errorCode: classifySettingsErrorCode(error),
+                })
+              } finally {
+                setSavingTelemetry(false)
+              }
             }}
             testid="pref-telemetry"
           />

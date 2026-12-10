@@ -48,9 +48,10 @@ import { PortLeasesBlock } from "@/components/settings/data/port-leases-block"
 import { useStorageBreakdown } from "@/hooks/storage"
 import {
   getBehaviorTelemetrySettings,
-  setBehaviorTelemetryEnabled,
+  saveBehaviorTelemetrySettings,
 } from "@/lib/telemetry/events/settings"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { classifySettingsErrorCode } from "@/lib/telemetry/settings-metrics"
 import {
   getWorkspaceLifecyclePolicy,
   listWorkspaceMaintenanceEvents,
@@ -680,13 +681,14 @@ function ClearBlock() {
 function PrivacyBlock() {
   const t = useTranslations("settings.data")
   const save = useSettingsStore((s) => s.save)
+  const [savingTelemetry, setSavingTelemetry] = useState(false)
   const canonicalTelemetryEnabled = useSettingsStore(
     (s) => s.settings?.behaviorTelemetry?.enabled ?? s.settings?.telemetryEnabled
   )
   const telemetryEnabled = canonicalTelemetryEnabled ?? getBehaviorTelemetrySettings().enabled
 
   return (
-    <Card className="space-y-3 p-4">
+    <Card className="space-y-3 p-4" data-setting-id="telemetry">
       <div className="flex items-center gap-2">
         <ShieldIcon className="size-4" />
         <Label className="text-sm">{t("privacyTitle")}</Label>
@@ -698,12 +700,38 @@ function PrivacyBlock() {
         </div>
         <Switch
           checked={telemetryEnabled}
-          onCheckedChange={(v) => {
+          disabled={savingTelemetry}
+          onCheckedChange={async (v) => {
             log.info("telemetry_toggled", { enabled: v })
-            if (!v) void trackEvent("telemetry.preference.changed", { enabled: false })
-            const behaviorTelemetry = setBehaviorTelemetryEnabled(v)
-            if (v) void trackEvent("telemetry.preference.changed", { enabled: true })
-            void save({ telemetryEnabled: v, behaviorTelemetry })
+            const nextBehavior = { ...getBehaviorTelemetrySettings(), enabled: v }
+            setSavingTelemetry(true)
+            try {
+              if (!v) {
+                // Opt-out applies locally first and never blocks or emits over
+                // remote telemetry (audit F01 / F08).
+                saveBehaviorTelemetrySettings(nextBehavior)
+                await save({ telemetryEnabled: false, behaviorTelemetry: nextBehavior })
+              } else {
+                // Opt-in persists before activating runtime collection so a
+                // failed or pending save never sends events (audit A03 / F08).
+                await save({ telemetryEnabled: true, behaviorTelemetry: nextBehavior })
+                saveBehaviorTelemetrySettings(nextBehavior)
+                void trackEvent("telemetry.preference.changed", { enabled: true })
+                void trackEvent("settings.change.settled", {
+                  surface: "quick_toggle_data",
+                  outcome: "persisted",
+                })
+              }
+            } catch (error) {
+              toast.error(t("telemetrySaveError"))
+              void trackEvent("settings.change.settled", {
+                surface: "quick_toggle_data",
+                outcome: "failed",
+                errorCode: classifySettingsErrorCode(error),
+              })
+            } finally {
+              setSavingTelemetry(false)
+            }
           }}
         />
       </div>

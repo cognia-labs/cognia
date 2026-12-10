@@ -232,7 +232,46 @@ const VALID_LOG_LEVELS: ReadonlySet<LogLevel> = new Set([
 let hasBootstrapped = false
 let currentState: LoggingBootstrapState | null = null
 
-function readStorageJSON<T>(key: string): Partial<T> | null {
+const LOGGING_STORAGE_KEYS = new Set<string>([
+  LOGGING_CONFIG_STORAGE_KEY,
+  LOGGING_TRANSPORTS_STORAGE_KEY,
+  LOGGING_RETENTION_STORAGE_KEY,
+  LOGGING_SAMPLING_STORAGE_KEY,
+])
+
+const LOGGING_STORAGE_SYNC_SYMBOL = Symbol.for("cognia.logging.storageSyncCleanup")
+const loggingStateListeners = new Set<(state: LoggingBootstrapState) => void>()
+
+export function subscribeLoggingBootstrapState(
+  listener: (state: LoggingBootstrapState) => void
+): () => void {
+  loggingStateListeners.add(listener)
+  return () => {
+    loggingStateListeners.delete(listener)
+  }
+}
+
+function notifyLoggingStateListeners(state: LoggingBootstrapState): void {
+  for (const listener of loggingStateListeners) {
+    try {
+      listener(state)
+    } catch {
+      // Never let a subscriber break logger bootstrap or settings persistence.
+    }
+  }
+}
+
+type StorageOverride = Readonly<{ key: string; raw: string | null }>
+
+function readStorageJSON<T>(key: string, override?: StorageOverride): Partial<T> | null {
+  if (override && override.key === key) {
+    if (!override.raw) return null
+    try {
+      return JSON.parse(override.raw) as Partial<T>
+    } catch {
+      return null
+    }
+  }
   if (typeof window === "undefined") {
     return null
   }
@@ -246,8 +285,8 @@ function readStorageJSON<T>(key: string): Partial<T> | null {
   }
 }
 
-function readTransportSettings(): LoggingTransportSettings {
-  const raw = readStorageJSON<LoggingTransportSettings>(LOGGING_TRANSPORTS_STORAGE_KEY)
+function readTransportSettings(override?: StorageOverride): LoggingTransportSettings {
+  const raw = readStorageJSON<LoggingTransportSettings>(LOGGING_TRANSPORTS_STORAGE_KEY, override)
   if (!raw) {
     return {
       ...DEFAULT_TRANSPORT_SETTINGS,
@@ -475,8 +514,9 @@ function sanitizeOtlpHeaders(raw: unknown): Record<string, string> {
  * where a negative or NaN bound silently disables pruning. Clamped to the same
  * range the settings panel offers.
  */
-function readRetentionSettings(): LoggingRetentionSettings {
-  const raw = readStorageJSON<LoggingRetentionSettings>(LOGGING_RETENTION_STORAGE_KEY) || {}
+function readRetentionSettings(override?: StorageOverride): LoggingRetentionSettings {
+  const raw =
+    readStorageJSON<LoggingRetentionSettings>(LOGGING_RETENTION_STORAGE_KEY, override) || {}
   return {
     maxEntries: clampNumber(
       raw.maxEntries,
@@ -493,8 +533,8 @@ function readRetentionSettings(): LoggingRetentionSettings {
   }
 }
 
-function readSamplingSettings(): Record<string, number> {
-  const raw = readStorageJSON<Record<string, number>>(LOGGING_SAMPLING_STORAGE_KEY)
+function readSamplingSettings(override?: StorageOverride): Record<string, number> {
+  const raw = readStorageJSON<Record<string, number>>(LOGGING_SAMPLING_STORAGE_KEY, override)
   if (!raw) {
     return {}
   }
@@ -649,8 +689,8 @@ function sanitizeConfig(raw: Partial<UnifiedLoggerConfig> | null): Partial<Unifi
   return sanitized
 }
 
-function readConfigSettings(): Partial<UnifiedLoggerConfig> {
-  const raw = readStorageJSON<UnifiedLoggerConfig>(LOGGING_CONFIG_STORAGE_KEY)
+function readConfigSettings(override?: StorageOverride): Partial<UnifiedLoggerConfig> {
+  const raw = readStorageJSON<UnifiedLoggerConfig>(LOGGING_CONFIG_STORAGE_KEY, override)
   return sanitizeConfig(raw)
 }
 
@@ -1355,6 +1395,135 @@ function persistPendingSpan(span: AgentTraceSpan): void {
   void transport.flush()
 }
 
+function hasWithdrawnOutboundDestination(
+  previous: LoggingTransportSettings,
+  next: LoggingTransportSettings
+): boolean {
+  const prevRemoteEndpoint = previous.remoteConfig.endpoint.trim()
+  const nextRemoteEndpoint = next.remoteConfig.endpoint.trim()
+  if (
+    previous.remote &&
+    prevRemoteEndpoint &&
+    (!next.remote || nextRemoteEndpoint !== prevRemoteEndpoint)
+  ) {
+    return true
+  }
+  if (
+    previous.langfuse &&
+    (!next.langfuse ||
+      previous.langfuseConfig.baseUrl !== next.langfuseConfig.baseUrl ||
+      previous.langfuseConfig.publicKey !== next.langfuseConfig.publicKey)
+  ) {
+    return true
+  }
+  if (
+    previous.agentTraceOtlp &&
+    (!next.agentTraceOtlp ||
+      previous.agentTraceOtlpConfig.preset !== next.agentTraceOtlpConfig.preset ||
+      previous.agentTraceOtlpConfig.endpoint !== next.agentTraceOtlpConfig.endpoint ||
+      previous.agentTraceOtlpConfig.metricsEndpoint !== next.agentTraceOtlpConfig.metricsEndpoint)
+  ) {
+    return true
+  }
+  if (previous.otlpLogs && !next.otlpLogs) return true
+
+  const prevManaged = previous.posthogConfig.managed
+  const nextManaged = next.posthogConfig.managed
+  if (prevManaged.productAnalytics && !nextManaged.productAnalytics) return true
+  if (prevManaged.aiObservability && !nextManaged.aiObservability) return true
+
+  const prevByo = previous.posthogConfig.byo
+  const nextByo = next.posthogConfig.byo
+  const byoTargetChanged =
+    prevByo.host.trim() !== nextByo.host.trim() ||
+    prevByo.projectToken.trim() !== nextByo.projectToken.trim()
+  if (prevByo.productAnalytics && (!nextByo.productAnalytics || byoTargetChanged)) return true
+  if (prevByo.aiObservability && (!nextByo.aiObservability || byoTargetChanged)) return true
+
+  return false
+}
+
+function failClosedOutboundTransports(
+  previous: LoggingTransportSettings,
+  next: LoggingTransportSettings
+): LoggingTransportSettings {
+  return {
+    ...next,
+    remote: previous.remote && next.remote,
+    langfuse: previous.langfuse && next.langfuse,
+    langfuseConfig: {
+      ...next.langfuseConfig,
+      enabled: previous.langfuse && next.langfuse,
+    },
+    agentTraceOtlp: previous.agentTraceOtlp && next.agentTraceOtlp,
+    otlpLogs: previous.otlpLogs && next.otlpLogs,
+    posthogConfig: {
+      managed: {
+        productAnalytics:
+          previous.posthogConfig.managed.productAnalytics &&
+          next.posthogConfig.managed.productAnalytics,
+        aiObservability:
+          previous.posthogConfig.managed.aiObservability &&
+          next.posthogConfig.managed.aiObservability,
+      },
+      byo: {
+        ...next.posthogConfig.byo,
+        productAnalytics:
+          previous.posthogConfig.byo.productAnalytics && next.posthogConfig.byo.productAnalytics,
+        aiObservability:
+          previous.posthogConfig.byo.aiObservability && next.posthogConfig.byo.aiObservability,
+      },
+    },
+  }
+}
+
+function reloadLoggingSettingsFromStorage(override?: StorageOverride): LoggingBootstrapState {
+  const persistedConfig = readConfigSettings(override)
+  const transportSettings = readTransportSettings(override)
+  const retentionSettings = readRetentionSettings(override)
+  const samplingSettings = readSamplingSettings(override)
+  const nextConfig: Partial<UnifiedLoggerConfig> = {
+    ...DEFAULT_UNIFIED_CONFIG,
+    ...persistedConfig,
+    enableConsole: transportSettings.console,
+    enableStorage: transportSettings.indexedDB,
+    enableRemote: transportSettings.remote,
+    maxStorageEntries: retentionSettings.maxEntries,
+    redaction: {
+      ...DEFAULT_UNIFIED_CONFIG.redaction,
+      ...(persistedConfig.redaction || {}),
+    },
+  }
+  updateLoggerConfig(nextConfig)
+  const mergedConfig = getLoggerConfig()
+  applyTransportSettings(transportSettings, retentionSettings, mergedConfig)
+  applySamplingSettings(samplingSettings)
+  currentState = {
+    config: mergedConfig,
+    transports: transportSettings,
+    retention: retentionSettings,
+  }
+  notifyLoggingStateListeners(currentState)
+  return currentState
+}
+
+function ensureLoggingStorageSync(): void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return
+  const host = window as unknown as Record<symbol, (() => void) | undefined>
+  host[LOGGING_STORAGE_SYNC_SYMBOL]?.()
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== null && !LOGGING_STORAGE_KEYS.has(event.key)) return
+    if (!hasBootstrapped) return
+    const override =
+      event.key !== null && (event.newValue !== null || event.oldValue !== null)
+        ? { key: event.key, raw: event.newValue }
+        : undefined
+    reloadLoggingSettingsFromStorage(override)
+  }
+  window.addEventListener("storage", onStorage)
+  host[LOGGING_STORAGE_SYNC_SYMBOL] = () => window.removeEventListener("storage", onStorage)
+}
+
 export function bootstrapLogger(config?: Partial<UnifiedLoggerConfig>): LoggingBootstrapState {
   installPersonalLogEgressPolicy()
   const persistedConfig = readConfigSettings()
@@ -1389,6 +1558,7 @@ export function bootstrapLogger(config?: Partial<UnifiedLoggerConfig>): LoggingB
   const mergedConfig = getLoggerConfig()
   applyTransportSettings(transportSettings, retentionSettings, mergedConfig)
   applySamplingSettings(samplingSettings)
+  ensureLoggingStorageSync()
   // Legacy runtime call sites still enter the same redaction, persistence,
   // native, and remote pipeline. Tests install the bridge against an explicit
   // console target so Jest module resets never leave global wrappers behind.
@@ -1438,6 +1608,33 @@ export function applyLoggingSettings(params: {
     ...(params.retention || {}),
   }
 
+  const configPatch: Partial<UnifiedLoggerConfig> = {
+    ...(params.config || {}),
+    enableConsole: nextTransports.console,
+    enableStorage: nextTransports.indexedDB,
+    enableRemote: nextTransports.remote,
+    maxStorageEntries: nextRetention.maxEntries,
+  }
+
+  const persistedBefore = readTransportSettings()
+  const withdrawing =
+    hasWithdrawnOutboundDestination(existing.transports, nextTransports) ||
+    hasWithdrawnOutboundDestination(persistedBefore, nextTransports)
+
+  if (!withdrawing && params.persist !== false) {
+    // Persist before activating newly-enabled outbound transports so a storage
+    // quota failure never leaves an unsaved destination active in memory.
+    const candidateConfig: UnifiedLoggerConfig = {
+      ...existing.config,
+      ...configPatch,
+      redaction: {
+        ...existing.config.redaction,
+        ...(configPatch.redaction || {}),
+      },
+    }
+    persistSettings(candidateConfig, nextTransports, nextRetention)
+  }
+
   // The core keeps its own copy of four settings that the transport/retention
   // records also express, and `syncBuiltinTransports()` acts on one of them
   // (`enableConsole`) on *every* `ensureInitialized()` — which every registry
@@ -1446,19 +1643,38 @@ export function applyLoggingSettings(params: {
   // and the next `addTransport` for another sink put it straight back. Derive
   // all four from the records that own them so the two views cannot disagree.
   // (`logger-provider.tsx` already sent both halves for exactly this reason.)
-  updateLoggerConfig({
-    ...(params.config || {}),
-    enableConsole: nextTransports.console,
-    enableStorage: nextTransports.indexedDB,
-    enableRemote: nextTransports.remote,
-    maxStorageEntries: nextRetention.maxEntries,
-  })
+  updateLoggerConfig(configPatch)
 
   const nextConfig = getLoggerConfig()
   applyTransportSettings(nextTransports, nextRetention, nextConfig)
 
-  if (params.persist !== false) {
-    persistSettings(nextConfig, nextTransports, nextRetention)
+  if (withdrawing && params.persist !== false) {
+    try {
+      persistSettings(nextConfig, nextTransports, nextRetention)
+    } catch (error) {
+      // Fail closed on disk (audit SC01): if writing the narrowed transport
+      // record throws (e.g. QuotaExceededError), remove the stale transport
+      // key so a subsequent bootstrap falls back to DEFAULT_TRANSPORT_SETTINGS
+      // (all outbound telemetry sinks off) instead of resurrecting the
+      // withdrawn destination. Also keep any newly-enabled destination in the
+      // same failed save off in memory.
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.removeItem(LOGGING_TRANSPORTS_STORAGE_KEY)
+        } catch {
+          /* Best effort; in-memory teardown already stopped this window. */
+        }
+      }
+      const safeTransports = failClosedOutboundTransports(existing.transports, nextTransports)
+      applyTransportSettings(safeTransports, nextRetention, nextConfig)
+      currentState = {
+        config: nextConfig,
+        transports: safeTransports,
+        retention: nextRetention,
+      }
+      notifyLoggingStateListeners(currentState)
+      throw error
+    }
   }
 
   currentState = {
@@ -1466,6 +1682,7 @@ export function applyLoggingSettings(params: {
     transports: nextTransports,
     retention: nextRetention,
   }
+  notifyLoggingStateListeners(currentState)
 
   return currentState
 }

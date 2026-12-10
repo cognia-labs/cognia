@@ -18,13 +18,10 @@ jest.mock("@/stores/settings", () => ({
 
 const toastSuccess = jest.fn()
 jest.mock("sonner", () => ({ toast: { success: (...a: unknown[]) => toastSuccess(...a) } }))
-const mockTrackEvent = jest.fn().mockResolvedValue(true)
-jest.mock("@/lib/telemetry/events/track-event", () => ({
-  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
-}))
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { resetKeysForSection } from "@/lib/settings/section-keys"
+import { isBehaviorTelemetryEnabled } from "@/lib/telemetry/events/settings"
 import { SectionResetButton } from "./section-reset-button"
 
 /**
@@ -37,7 +34,6 @@ const renderButton = (ui: ReactElement) => render(<TooltipProvider>{ui}</Tooltip
 beforeEach(() => {
   resetMock.mockClear()
   toastSuccess.mockClear()
-  mockTrackEvent.mockClear()
   localStorage.clear()
 })
 
@@ -76,28 +72,32 @@ describe("SectionResetButton", () => {
     expect(button.querySelector("span")).toBeNull()
   })
 
-  it("resets the data section's real telemetry consent", async () => {
+  it("immediately withdraws telemetry consent before resetting data keys without waiting for remote delivery (audit F01)", async () => {
     localStorage.setItem("cognia-behavior-telemetry-enabled", "true")
+    let enabledDuringReset: boolean | undefined
+    resetMock.mockImplementationOnce(async () => {
+      enabledDuringReset = isBehaviorTelemetryEnabled()
+    })
     const user = userEvent.setup()
     renderButton(<SectionResetButton sectionId="data" />)
     fireEvent.click(screen.getByTestId("section-reset-button"))
     await user.click(await screen.findByTestId("section-reset-confirm"))
     await waitFor(() => expect(resetMock).toHaveBeenCalledTimes(1))
 
-    expect(mockTrackEvent).toHaveBeenCalledWith("telemetry.preference.changed", { enabled: false })
+    expect(enabledDuringReset).toBe(false)
+    expect(isBehaviorTelemetryEnabled()).toBe(false)
     expect(
       JSON.parse(localStorage.getItem("cognia-behavior-telemetry-enabled") ?? "{}")
     ).toMatchObject({ enabled: false })
   })
 
-  it("restores data defaults without emitting an opt-out event when already disabled", async () => {
+  it("restores data defaults cleanly when already disabled", async () => {
     const user = userEvent.setup()
     renderButton(<SectionResetButton sectionId="data" />)
     fireEvent.click(screen.getByTestId("section-reset-button"))
     await user.click(await screen.findByTestId("section-reset-confirm"))
     await waitFor(() => expect(resetMock).toHaveBeenCalledTimes(1))
 
-    expect(mockTrackEvent).not.toHaveBeenCalled()
     expect(
       JSON.parse(localStorage.getItem("cognia-behavior-telemetry-enabled") ?? "{}")
     ).toMatchObject({ enabled: false })

@@ -18,6 +18,8 @@ export {
   bootstrapLogger,
   applyLoggingSettings,
   getLoggingBootstrapState,
+  subscribeLoggingBootstrapState,
+  resolvePostHogDestinations,
   getIndexedDBTransport,
   listRegisteredTransports,
   LOGGING_TRANSPORTS_STORAGE_KEY,

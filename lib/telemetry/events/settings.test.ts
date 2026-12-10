@@ -161,3 +161,34 @@ it("applies opt-out in memory immediately even when localStorage.setItem throws 
     setItem.mockRestore()
   }
 })
+
+it("propagates peer-window storage opt-out into hydrated runtime settings and notifies listeners (audit A02)", () => {
+  configureBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    destinations: { local: true, remote: true },
+  })
+  const listener = jest.fn()
+  const unsubscribe = subscribeBehaviorTelemetrySettings(listener)
+  try {
+    const nextRaw = JSON.stringify({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: false,
+    })
+    localStorage.setItem(BEHAVIOR_TELEMETRY_STORAGE_KEY, nextRaw)
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: BEHAVIOR_TELEMETRY_STORAGE_KEY,
+        newValue: nextRaw,
+      })
+    )
+
+    expect(isBehaviorTelemetryEnabled()).toBe(false)
+    expect(listener).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true }),
+      expect.objectContaining({ enabled: false })
+    )
+  } finally {
+    unsubscribe()
+  }
+})

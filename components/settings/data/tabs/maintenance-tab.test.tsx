@@ -448,6 +448,11 @@ describe("<MaintenanceTab /> managed workspace block", () => {
 })
 
 describe("<MaintenanceTab /> privacy block", () => {
+  it("exposes the data-setting-id telemetry anchor for control-level finder focus (audit A06)", () => {
+    const { container } = render(<MaintenanceTab />)
+    expect(container.querySelector('[data-setting-id="telemetry"]')).toBeInTheDocument()
+  })
+
   it("updates the real behavior-telemetry consent while preserving the legacy setting alias", async () => {
     const user = userEvent.setup()
     render(<MaintenanceTab />)
@@ -464,7 +469,7 @@ describe("<MaintenanceTab /> privacy block", () => {
     expect(mockTrackEvent).toHaveBeenCalledWith("telemetry.preference.changed", { enabled: true })
   })
 
-  it("records opt-out before disabling consent", async () => {
+  it("disables consent locally first without emitting an opt-out event (audit F01/F08)", async () => {
     localStorage.setItem("cognia-behavior-telemetry-enabled", "true")
     storeState.settings = {
       storageRetention: { traceRetentionDays: 30 },
@@ -476,10 +481,34 @@ describe("<MaintenanceTab /> privacy block", () => {
 
     await user.click(screen.getByRole("switch"))
 
-    expect(mockTrackEvent).toHaveBeenCalledWith("telemetry.preference.changed", { enabled: false })
+    expect(mockTrackEvent).not.toHaveBeenCalled()
     expect(
       JSON.parse(localStorage.getItem("cognia-behavior-telemetry-enabled") ?? "{}")
     ).toMatchObject({ enabled: false })
+    expect(saveMock).toHaveBeenCalledWith({
+      telemetryEnabled: false,
+      behaviorTelemetry: expect.objectContaining({ enabled: false }),
+    })
+  })
+
+  it("keeps runtime telemetry disabled when opt-in persistence fails (audit A03/F08)", async () => {
+    saveMock.mockRejectedValueOnce(new Error("disk full"))
+    const user = userEvent.setup()
+    render(<MaintenanceTab />)
+
+    await user.click(screen.getByRole("switch"))
+
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
+    expect(localStorage.getItem("cognia-behavior-telemetry-enabled")).toBeNull()
+    expect(mockTrackEvent).not.toHaveBeenCalledWith(
+      "telemetry.preference.changed",
+      expect.anything()
+    )
+    expect(mockTrackEvent).toHaveBeenCalledWith("settings.change.settled", {
+      surface: "quick_toggle_data",
+      outcome: "failed",
+      errorCode: "storage_error",
+    })
   })
 })
 

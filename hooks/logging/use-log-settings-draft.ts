@@ -24,12 +24,13 @@
  *   bufferSize, flushInterval and includeSource all differed).
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import {
   applyLoggingSettings,
   configureSampling,
   getLoggingBootstrapState,
+  subscribeLoggingBootstrapState,
   DEFAULT_RETENTION_SETTINGS,
   DEFAULT_TRANSPORT_SETTINGS,
   LOGGING_SAMPLING_STORAGE_KEY,
@@ -48,12 +49,17 @@ import {
 import { clearTelemetrySecret, persistTelemetrySecret } from "@/lib/logging/telemetry-secrets"
 import { DEFAULT_UNIFIED_CONFIG } from "@/types/logging"
 import {
+  BEHAVIOR_TELEMETRY_CATEGORIES,
   DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
   getBehaviorTelemetrySettings,
   saveBehaviorTelemetrySettings,
+  subscribeBehaviorTelemetrySettings,
+  type BehaviorTelemetryCategory,
   type BehaviorTelemetrySettings,
 } from "@/lib/telemetry/events/settings"
+import { pruneBehaviorEvents } from "@/lib/db/behavior-events"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { classifySettingsErrorCode } from "@/lib/telemetry/settings-metrics"
 import { useSettingsStore } from "@/stores/settings"
 
 /* ── Types ──────────────────────────────────────────────────────────────── */
@@ -352,6 +358,125 @@ export interface UseLogSettingsDraftResult {
   reset: () => void
 }
 
+function narrowBehaviorDraftByExternalChange(
+  draft: BehaviorTelemetrySettings,
+  prevBaseline: BehaviorTelemetrySettings,
+  external: BehaviorTelemetrySettings
+): BehaviorTelemetrySettings {
+  if (JSON.stringify(draft) === JSON.stringify(prevBaseline)) return external
+  return {
+    ...draft,
+    enabled: prevBaseline.enabled && !external.enabled ? false : draft.enabled,
+    destinations: {
+      local:
+        prevBaseline.destinations.local && !external.destinations.local
+          ? false
+          : draft.destinations.local,
+      remote:
+        prevBaseline.destinations.remote && !external.destinations.remote
+          ? false
+          : draft.destinations.remote,
+    },
+    categories: Object.fromEntries(
+      BEHAVIOR_TELEMETRY_CATEGORIES.map((category) => [
+        category,
+        prevBaseline.categories[category] && !external.categories[category]
+          ? false
+          : draft.categories[category],
+      ])
+    ) as Record<BehaviorTelemetryCategory, boolean>,
+  }
+}
+
+function narrowTransportsDraftByExternalChange(
+  draft: LoggingTransportSettings,
+  prevBaseline: LoggingTransportSettings,
+  external: LoggingTransportSettings
+): LoggingTransportSettings {
+  if (JSON.stringify(draft) === JSON.stringify(prevBaseline)) return external
+  const prevPosthog = prevBaseline.posthogConfig
+  const extPosthog = external.posthogConfig
+  return {
+    ...draft,
+    remote: prevBaseline.remote && !external.remote ? false : draft.remote,
+    langfuse: prevBaseline.langfuse && !external.langfuse ? false : draft.langfuse,
+    langfuseConfig: {
+      ...draft.langfuseConfig,
+      enabled: prevBaseline.langfuse && !external.langfuse ? false : draft.langfuseConfig.enabled,
+    },
+    agentTraceOtlp:
+      prevBaseline.agentTraceOtlp && !external.agentTraceOtlp ? false : draft.agentTraceOtlp,
+    otlpLogs: prevBaseline.otlpLogs && !external.otlpLogs ? false : draft.otlpLogs,
+    posthogConfig: {
+      managed: {
+        productAnalytics:
+          prevPosthog.managed.productAnalytics && !extPosthog.managed.productAnalytics
+            ? false
+            : draft.posthogConfig.managed.productAnalytics,
+        aiObservability:
+          prevPosthog.managed.aiObservability && !extPosthog.managed.aiObservability
+            ? false
+            : draft.posthogConfig.managed.aiObservability,
+      },
+      byo: {
+        ...draft.posthogConfig.byo,
+        productAnalytics:
+          prevPosthog.byo.productAnalytics && !extPosthog.byo.productAnalytics
+            ? false
+            : draft.posthogConfig.byo.productAnalytics,
+        aiObservability:
+          prevPosthog.byo.aiObservability && !extPosthog.byo.aiObservability
+            ? false
+            : draft.posthogConfig.byo.aiObservability,
+      },
+    },
+  }
+}
+
+function isNarrowingBehaviorConsent(
+  previous: BehaviorTelemetrySettings,
+  next: BehaviorTelemetrySettings
+): boolean {
+  if (previous.enabled && !next.enabled) return true
+  if (previous.destinations.local && !next.destinations.local) return true
+  if (previous.destinations.remote && !next.destinations.remote) return true
+  return BEHAVIOR_TELEMETRY_CATEGORIES.some(
+    (category) => previous.categories[category] && !next.categories[category]
+  )
+}
+
+function isExpandingBehaviorConsent(
+  previous: BehaviorTelemetrySettings,
+  next: BehaviorTelemetrySettings
+): boolean {
+  if (!previous.enabled && next.enabled) return true
+  if (!previous.destinations.local && next.destinations.local) return true
+  if (!previous.destinations.remote && next.destinations.remote) return true
+  return BEHAVIOR_TELEMETRY_CATEGORIES.some(
+    (category) => !previous.categories[category] && next.categories[category]
+  )
+}
+
+function intersectBehaviorConsent(
+  previous: BehaviorTelemetrySettings,
+  next: BehaviorTelemetrySettings
+): BehaviorTelemetrySettings {
+  return {
+    ...next,
+    enabled: previous.enabled && next.enabled,
+    destinations: {
+      local: previous.destinations.local && next.destinations.local,
+      remote: previous.destinations.remote && next.destinations.remote,
+    },
+    categories: Object.fromEntries(
+      BEHAVIOR_TELEMETRY_CATEGORIES.map((category) => [
+        category,
+        previous.categories[category] && next.categories[category],
+      ])
+    ) as Record<BehaviorTelemetryCategory, boolean>,
+  }
+}
+
 export function useLogSettingsDraft(): UseLogSettingsDraftResult {
   const saveAppSettings = useSettingsStore((state) => state.save)
   const bootstrapState = useMemo(() => getLoggingBootstrapState(), [])
@@ -392,6 +517,49 @@ export function useLogSettingsDraft(): UseLogSettingsDraftResult {
     samplingRules,
     behaviorTelemetry,
   }))
+  const baselineRef = useRef(baseline)
+  const isSavingRef = useRef(false)
+  const saveStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    baselineRef.current = baseline
+  }, [baseline])
+
+  useEffect(
+    () => () => {
+      if (saveStatusTimerRef.current) clearTimeout(saveStatusTimerRef.current)
+    },
+    []
+  )
+
+  // Keep the draft synchronized when canonical consent changes outside this
+  // form (Reset All, Data section reset, quick toggle, or another window) so
+  // an unrelated save in Logs can never silently re-grant withdrawn consent
+  // (audit A01).
+  useEffect(() => {
+    return subscribeBehaviorTelemetrySettings((_previous, next) => {
+      if (isSavingRef.current) return
+      const prevBaseline = baselineRef.current.behaviorTelemetry
+      setBehaviorTelemetryState((current) =>
+        narrowBehaviorDraftByExternalChange(current, prevBaseline, next)
+      )
+      setBaseline((previous) => ({ ...previous, behaviorTelemetry: next }))
+    })
+  }, [])
+
+  // Keep the transports slice synchronized with cross-window destination
+  // withdrawals (audit A02 / A01 sibling).
+  useEffect(() => {
+    return subscribeLoggingBootstrapState((nextState) => {
+      if (isSavingRef.current) return
+      const nextTransports = normalizeTransports(nextState.transports)
+      const prevBaseline = baselineRef.current.transports
+      setTransports((current) =>
+        narrowTransportsDraftByExternalChange(current, prevBaseline, nextTransports)
+      )
+      setBaseline((previous) => ({ ...previous, transports: nextTransports }))
+    })
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -439,10 +607,10 @@ export function useLogSettingsDraft(): UseLogSettingsDraftResult {
   const status: LogSettingsSaveStatus =
     saveStatus === "saving"
       ? "saving"
-      : saveStatus === "saved"
-        ? "saved"
-        : changedCount > 0
-          ? "dirty"
+      : changedCount > 0
+        ? "dirty"
+        : saveStatus === "saved"
+          ? "saved"
           : "clean"
 
   const setConfig = useCallback<UseLogSettingsDraftResult["setConfig"]>((key, value) => {
@@ -567,32 +735,44 @@ export function useLogSettingsDraft(): UseLogSettingsDraftResult {
     }
   }, [])
 
+  const scheduleSaveStatusReset = useCallback((delayMs: number) => {
+    if (saveStatusTimerRef.current) clearTimeout(saveStatusTimerRef.current)
+    saveStatusTimerRef.current = setTimeout(() => {
+      saveStatusTimerRef.current = null
+      setSaveStatus("idle")
+    }, delayMs)
+  }, [])
+
   const save = useCallback(async () => {
+    if (saveStatusTimerRef.current) {
+      clearTimeout(saveStatusTimerRef.current)
+      saveStatusTimerRef.current = null
+    }
     setSaveStatus("saving")
+    isSavingRef.current = true
 
     try {
+      const behaviorChanged =
+        JSON.stringify(behaviorTelemetry) !== JSON.stringify(baseline.behaviorTelemetry)
       const previousBehaviorTelemetry = getBehaviorTelemetrySettings()
-      const behaviorPreferenceChanged =
-        behaviorTelemetry.enabled !== previousBehaviorTelemetry.enabled
-      // Apply opt-out locally first so in-flight work aborts immediately and
-      // never blocks on a hanging telemetry endpoint (audit UI12). For opt-in,
-      // roll back local state if account persistence fails so an unsaved opt-in
-      // does not remain active in the renderer.
-      saveBehaviorTelemetrySettings(behaviorTelemetry)
-      let accountSaveError: unknown = null
-      try {
-        await saveAppSettings({ telemetryEnabled: behaviorTelemetry.enabled, behaviorTelemetry })
-      } catch (error) {
-        if (behaviorPreferenceChanged && behaviorTelemetry.enabled) {
-          saveBehaviorTelemetrySettings(previousBehaviorTelemetry)
-          throw error
-        }
-        // On opt-out or non-opt-in save, continue applying local transport
-        // shutdown below before surfacing the account-persistence failure (audit UI12).
-        accountSaveError = error
-      }
-      if (!accountSaveError && behaviorPreferenceChanged && behaviorTelemetry.enabled) {
-        void trackEvent("telemetry.preference.changed", { enabled: true }).catch(() => undefined)
+      const narrowingBehavior =
+        behaviorChanged && isNarrowingBehaviorConsent(previousBehaviorTelemetry, behaviorTelemetry)
+      const expandingBehavior =
+        behaviorChanged && isExpandingBehaviorConsent(previousBehaviorTelemetry, behaviorTelemetry)
+      const behaviorOptIn =
+        behaviorChanged && !previousBehaviorTelemetry.enabled && behaviorTelemetry.enabled
+
+      // Apply any consent withdrawal / narrowing locally first so in-flight
+      // work aborts immediately and never blocks on a hanging telemetry
+      // endpoint (audit UI12). Never activate an opt-in or consent expansion
+      // before destinations are swapped and account persistence succeeds
+      // (audit A03).
+      if (narrowingBehavior) {
+        saveBehaviorTelemetrySettings(
+          expandingBehavior
+            ? intersectBehaviorConsent(previousBehaviorTelemetry, behaviorTelemetry)
+            : behaviorTelemetry
+        )
       }
 
       if (secretDrafts.grafanaCloudApiToken) {
@@ -638,42 +818,100 @@ export function useLogSettingsDraft(): UseLogSettingsDraftResult {
         },
       }
 
-      const next = applyLoggingSettings({
-        config: { ...config, remoteEndpoint: securedTransports.remoteConfig.endpoint },
-        transports: securedTransports,
-        retention,
-        persist: true,
-      })
+      let next: ReturnType<typeof applyLoggingSettings>
+      let accountSaveError: unknown = null
+
+      if (expandingBehavior) {
+        // Swap and persist transports while behavior consent is still unexpanded
+        // so neither old nor unsaved destinations can receive events during
+        // account persistence (audit A03).
+        next = applyLoggingSettings({
+          config: { ...config, remoteEndpoint: securedTransports.remoteConfig.endpoint },
+          transports: securedTransports,
+          retention,
+          persist: true,
+        })
+        await saveAppSettings({ telemetryEnabled: behaviorTelemetry.enabled, behaviorTelemetry })
+        saveBehaviorTelemetrySettings(behaviorTelemetry)
+        if (behaviorOptIn) {
+          void trackEvent("telemetry.preference.changed", { enabled: true }).catch(() => undefined)
+        }
+      } else {
+        if (behaviorChanged) {
+          if (!narrowingBehavior) {
+            saveBehaviorTelemetrySettings(behaviorTelemetry)
+          }
+          try {
+            await saveAppSettings({
+              telemetryEnabled: behaviorTelemetry.enabled,
+              behaviorTelemetry,
+            })
+          } catch (error) {
+            // On opt-out or non-expanding save, continue applying local
+            // transport teardown below before surfacing the persistence
+            // failure (audit UI12).
+            accountSaveError = error
+          }
+        }
+        next = applyLoggingSettings({
+          config: { ...config, remoteEndpoint: securedTransports.remoteConfig.endpoint },
+          transports: securedTransports,
+          retention,
+          persist: true,
+        })
+      }
+
       persistSamplingRules(samplingRules)
       if (accountSaveError) throw accountSaveError
+      if (behaviorChanged) {
+        void pruneBehaviorEvents({
+          maxAgeDays: behaviorTelemetry.retentionDays,
+          maxEntries: behaviorTelemetry.maxStoredEvents,
+        }).catch(() => undefined)
+      }
 
       const nextConfig = pickConfig(next.config)
       const nextTransports = normalizeTransports(next.transports)
+      const committedBehavior = behaviorChanged ? behaviorTelemetry : getBehaviorTelemetrySettings()
       setConfigState(nextConfig)
       setTransports(nextTransports)
       setRetentionState({ ...next.retention })
+      setBehaviorTelemetryState(committedBehavior)
       setSecretDrafts({ langfuseSecretKey: "", grafanaCloudApiToken: "" })
       setBaseline({
         config: nextConfig,
         transports: nextTransports,
         retention: { ...next.retention },
         samplingRules: [...samplingRules],
-        behaviorTelemetry,
+        behaviorTelemetry: committedBehavior,
       })
 
       setSaveStatus("saved")
-      setTimeout(() => setSaveStatus("idle"), 2000)
-    } catch {
+      scheduleSaveStatusReset(2000)
+      void trackEvent("settings.change.settled", {
+        surface: "logs_draft",
+        outcome: "persisted",
+      }).catch(() => undefined)
+    } catch (error) {
       setSaveStatus("error")
-      setTimeout(() => setSaveStatus("idle"), 3000)
+      scheduleSaveStatusReset(3000)
+      void trackEvent("settings.change.settled", {
+        surface: "logs_draft",
+        outcome: "failed",
+        errorCode: classifySettingsErrorCode(error),
+      }).catch(() => undefined)
+    } finally {
+      isSavingRef.current = false
     }
   }, [
+    baseline.behaviorTelemetry,
     baseline.transports.langfuseConfig,
     behaviorTelemetry,
     config,
     retention,
     samplingRules,
     saveAppSettings,
+    scheduleSaveStatusReset,
     secretDrafts,
     transports,
   ])

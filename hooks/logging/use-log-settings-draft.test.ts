@@ -455,4 +455,87 @@ describe("useLogSettingsDraft", () => {
     )
     jest.mocked(trackEvent).mockResolvedValue(true)
   })
+
+  it("does not re-grant externally withdrawn consent when saving an unrelated log level (audit A01)", async () => {
+    const {
+      BEHAVIOR_TELEMETRY_STORAGE_KEY,
+      DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      getBehaviorTelemetrySettings,
+      saveBehaviorTelemetrySettings,
+    } = await import("@/lib/telemetry/events/settings")
+    window.localStorage.setItem(
+      BEHAVIOR_TELEMETRY_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+        enabled: true,
+        destinations: { local: true, remote: true },
+      })
+    )
+
+    const { result } = renderHook(() => useLogSettingsDraft())
+    expect(result.current.behaviorTelemetry.enabled).toBe(true)
+
+    // External withdrawal (e.g., Reset All or Data section reset while Logs stays open)
+    act(() => {
+      saveBehaviorTelemetrySettings({
+        ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+        enabled: false,
+      })
+    })
+    expect(result.current.behaviorTelemetry.enabled).toBe(false)
+
+    // Edit only log level and save
+    act(() => result.current.setConfig("minLevel", "error"))
+    await act(async () => {
+      await result.current.save()
+    })
+
+    expect(getBehaviorTelemetrySettings().enabled).toBe(false)
+    expect(saveAppSettings).not.toHaveBeenCalled()
+  })
+
+  it("does not activate opt-in while account persistence is pending or fails (audit A03)", async () => {
+    const { isBehaviorTelemetryEnabled } = await import("@/lib/telemetry/events/settings")
+    let rejectSave!: (error: Error) => void
+    saveAppSettings.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          rejectSave = reject
+        })
+    )
+
+    const { result } = renderHook(() => useLogSettingsDraft())
+    act(() => result.current.setBehaviorTelemetry((prev) => ({ ...prev, enabled: true })))
+
+    let pendingSave!: Promise<void>
+    act(() => {
+      pendingSave = result.current.save()
+    })
+
+    // While saveAppSettings is in-flight, runtime telemetry MUST stay off.
+    expect(isBehaviorTelemetryEnabled()).toBe(false)
+
+    await act(async () => {
+      rejectSave(new Error("account save failed"))
+      await pendingSave
+    })
+
+    expect(isBehaviorTelemetryEnabled()).toBe(false)
+    expect(result.current.saveError).toBe(true)
+  })
+
+  it("transitions back to dirty immediately when edited right after save (audit A05b)", async () => {
+    const { result } = renderHook(() => useLogSettingsDraft())
+
+    act(() => result.current.setConfig("minLevel", "error"))
+    await act(async () => {
+      await result.current.save()
+    })
+    expect(result.current.status).toBe("saved")
+
+    // Edit again while the 2s "saved" badge is still active
+    act(() => result.current.setPostHog("byo", "host", "https://new.posthog.example"))
+    expect(result.current.changedCount).toBeGreaterThan(0)
+    expect(result.current.status).toBe("dirty")
+  })
 })
