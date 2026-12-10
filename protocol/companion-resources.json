@@ -1020,7 +1020,8 @@
     },
     "project": {
       "children": {
-        "environment": {}
+        "environment": {},
+        "secret": {}
       }
     },
     "provider": {

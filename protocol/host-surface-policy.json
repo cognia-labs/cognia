@@ -198,6 +198,7 @@
     "host_installer_uninstall",
     "host_runtime_restart",
     "host_update_install",
+    "host_update_install_checked",
     "lsp_host_ensure",
     "lsp_host_request",
     "managed_desktop_acceptance_start",

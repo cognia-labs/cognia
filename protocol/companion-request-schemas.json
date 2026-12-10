@@ -1176,6 +1176,7 @@
               "deepgramVoice",
               "defaultMaxThinkingTokens",
               "defaultModel",
+              "defaultProvider",
               "defaultSearchProvider",
               "defaultSystemPrompt",
               "density",
@@ -1295,6 +1296,9 @@
     "backup_export": {
       "type": "object",
       "properties": {
+        "plaintextConfirmed": {
+          "type": "boolean"
+        },
         "options": {
           "type": "object",
           "properties": {
@@ -1333,6 +1337,9 @@
             },
             "includeSessions": {
               "type": "boolean"
+            },
+            "retrievalDekPassphrase": {
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -13293,7 +13300,7 @@
     },
     "host_turn_observe": {
       "type": "object",
-      "description": "Either one settled turn's report or one brain's in-flight snapshot (ADR-0259 §7); exactly one of the two.",
+      "description": "Either one settled turn's report, one brain's in-flight snapshot, or one early dispatch observation (ADR-0259 §7, F08); exactly one of the three.",
       "oneOf": [
         {
           "required": [
@@ -13303,6 +13310,11 @@
         {
           "required": [
             "inFlight"
+          ]
+        },
+        {
+          "required": [
+            "dispatch"
           ]
         }
       ],
@@ -13373,6 +13385,10 @@
                 }
               },
               "additionalProperties": false
+            },
+            "dispatchReportId": {
+              "type": "string",
+              "format": "uuid"
             }
           },
           "additionalProperties": false
@@ -13457,6 +13473,44 @@
                 }
               },
               "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "dispatch": {
+          "type": "object",
+          "required": [
+            "reportId",
+            "rail",
+            "acceptedToDispatchedMs"
+          ],
+          "properties": {
+            "reportId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "rail": {
+              "enum": [
+                "builtin",
+                "member-chat",
+                "member-agent",
+                "other"
+              ]
+            },
+            "acceptedToAdmittedMs": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 604800000
+            },
+            "admittedToDispatchedMs": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 604800000
+            },
+            "acceptedToDispatchedMs": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 604800000
             }
           },
           "additionalProperties": false
@@ -16519,10 +16573,36 @@
                   "minLength": 1,
                   "maxLength": 512
                 },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
                 "pathPattern": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 512
+                },
+                "reviewStatus": {
+                  "type": "string",
+                  "enum": [
+                    "unreviewed",
+                    "pending_instruction"
+                  ]
+                },
+                "trustState": {
+                  "type": "string",
+                  "enum": [
+                    "quarantined",
+                    "untrusted"
+                  ]
+                },
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "normal",
+                    "sensitive"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -16567,6 +16647,27 @@
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 512
+                    },
+                    "reviewStatus": {
+                      "type": "string",
+                      "enum": [
+                        "unreviewed",
+                        "pending_instruction"
+                      ]
+                    },
+                    "trustState": {
+                      "type": "string",
+                      "enum": [
+                        "quarantined",
+                        "untrusted"
+                      ]
+                    },
+                    "sensitivity": {
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "sensitive"
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -18971,6 +19072,13 @@
         "status": {
           "type": "string",
           "example": ""
+        },
+        "allowed_external_schemes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Also accepted as `allowedExternalSchemes`."
         }
       },
       "additionalProperties": false
@@ -21115,6 +21223,30 @@
       },
       "additionalProperties": false
     },
+    "task_resource_read_session_net_diff": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "workspaceRoot",
+        "path"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "allowSensitive": {
+          "type": "boolean",
+          "description": "Requires remote-control permission."
+        }
+      },
+      "additionalProperties": false
+    },
     "task_resource_read_text": {
       "type": "object",
       "required": [
@@ -22319,6 +22451,18 @@
         "runId": {
           "type": "string",
           "example": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "task_workspace_session_net_changes": {
+      "type": "object",
+      "required": [
+        "sessionId"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -24227,6 +24371,14 @@
           "type": "object",
           "additionalProperties": true,
           "description": "Canonical JSON tree to serialise into the agent's format."
+        },
+        "expectedRaw": {
+          "type": "string",
+          "description": "Optional prior raw file contents for external-modification conflict detection."
+        },
+        "expectAbsent": {
+          "type": "boolean",
+          "description": "Optional optimistic-lock flag asserting the target file did not exist when read; refuses to overwrite if created concurrently."
         }
       },
       "additionalProperties": false

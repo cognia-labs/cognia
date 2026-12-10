@@ -46,9 +46,8 @@
 //!
 //! `externalAgentModelDefaults` — device-local (never crosses the wire).
 //!   A welcome-screen pick seeds the next conversation created on the SAME device
-//!   (`createSession`); the conversation row then carries the choice and syncs with it. The
-//!   keys are agent ids, and a phone's local agents are not the desktop's, so a default
-//!   mirrored across devices would name agents the other side does not have.
+//!   (`createSession`). The keys are local or host-scoped agent ids that differ per device, so
+//!   mirroring defaults across devices would name agents the other side does not have.
 //!
 //! `knowledgeReading` — device-local (never crosses the wire).
 //!   Reading budgets and summary provider registrations belong to this host's local document
@@ -139,6 +138,7 @@ pub const APP_SETTINGS_MOBILE_ALLOWED_KEYS: &[&str] = &[
     "deepgramVoice",
     "defaultMaxThinkingTokens",
     "defaultModel",
+    "defaultProvider",
     "defaultSearchProvider",
     "defaultSystemPrompt",
     "density",

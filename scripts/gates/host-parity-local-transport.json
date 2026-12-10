@@ -86,6 +86,10 @@
       "uses": [],
       "references": 1
     },
+    "lib/browser/passwords.ts": {
+      "uses": [],
+      "references": 1
+    },
     "lib/connectivity/reachability-prefs.ts": {
       "uses": ["call:companion_reachability_get", "call:companion_reachability_set"],
       "references": 0

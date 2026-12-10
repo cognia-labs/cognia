@@ -1826,6 +1826,9 @@
             "releaseNotes": {
               "type": "string"
             },
+            "artifactId": {
+              "type": "string"
+            },
             "vulnerabilityScan": {
               "description": "The release-time vulnerability admission its signer recorded for an image release (ADR-0265 §3).",
               "type": "object",
@@ -8449,6 +8452,8 @@
         "alive",
         "sandboxed",
         "integrationCapabilities",
+        "integrationReady",
+        "shellGeneration",
         "replay"
       ],
       "properties": {
@@ -8525,6 +8530,13 @@
             }
           },
           "additionalProperties": false
+        },
+        "integrationReady": {
+          "type": "boolean"
+        },
+        "shellGeneration": {
+          "type": "integer",
+          "minimum": 0
         },
         "replay": {
           "type": "object",
@@ -11211,6 +11223,91 @@
     },
     "RunState": {
       "enum": ["running", "settling", "ready", "failed", "cancelled"],
+      "type": "string"
+    },
+    "SessionNetChanges": {
+      "additionalProperties": false,
+      "description": "A conversation's net change across every applied ledger run (ADR-0267).",
+      "properties": {
+        "appliedRunIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "excludedRunIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/SessionNetFile"
+          },
+          "type": "array"
+        },
+        "unavailableRoots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["appliedRunIds", "excludedRunIds", "files", "unavailableRoots"],
+      "type": "object"
+    },
+    "SessionNetFile": {
+      "additionalProperties": false,
+      "description": "One path a conversation's applied runs changed, compared from before the\nearliest of those runs touched it to what is on disk now (ADR-0267).",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "deletions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/SessionNetFileKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "runIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "workspaceRoot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "additions",
+        "binary",
+        "deletions",
+        "kind",
+        "path",
+        "runIds",
+        "sensitive",
+        "workspaceRoot"
+      ],
+      "type": "object"
+    },
+    "SessionNetFileKind": {
+      "description": "Net file change kind across a conversation's applied runs (ADR-0267).\n`renamed` never appears: a net change is a create, a delete, or an edit.",
+      "enum": ["created", "modified", "deleted"],
       "type": "string"
     },
     "TaskResourceManifest": {
@@ -17318,6 +17415,9 @@
     "host_update_install": {
       "$ref": "#/$defs/HostUpdateStatus"
     },
+    "host_update_install_checked": {
+      "$ref": "#/$defs/HostUpdateStatus"
+    },
     "host_update_refresh": {
       "$ref": "#/$defs/HostUpdateStatus"
     },
@@ -20963,6 +21063,142 @@
     "project_environment_execute": {
       "$ref": "#/$defs/LegacyRecord"
     },
+    "project_environment_secret_list": {
+      "type": "array",
+      "description": "Value-free metadata entries for project secrets stored on this Host.",
+      "items": {
+        "type": "object",
+        "required": ["name", "revision", "authorizedWorkspaces"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "setAt": {
+            "type": "integer"
+          },
+          "setBy": {
+            "type": "object",
+            "required": ["deviceId"],
+            "properties": {
+              "deviceId": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "authorizedWorkspaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "project_environment_secret_preflight": {
+      "type": "array",
+      "description": "Value-free preflight status and revision per requested project secret reference.",
+      "items": {
+        "type": "object",
+        "required": ["keyringRef", "status"],
+        "properties": {
+          "keyringRef": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["bound", "missing", "unauthorized", "invalid_ref", "store_locked"]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "project_environment_secret_set": {
+      "type": "object",
+      "required": ["name", "revision", "authorizedWorkspaces"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "setAt": {
+          "type": "integer"
+        },
+        "setBy": {
+          "type": "object",
+          "required": ["deviceId"],
+          "properties": {
+            "deviceId": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "authorizedWorkspaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "Value-free metadata entry for the saved project secret."
+    },
+    "project_environment_secret_grant": {
+      "type": "object",
+      "required": ["name", "revision", "authorizedWorkspaces"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "setAt": {
+          "type": "integer"
+        },
+        "setBy": {
+          "type": "object",
+          "required": ["deviceId"],
+          "properties": {
+            "deviceId": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "authorizedWorkspaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "Value-free metadata entry after granting workspace access."
+    },
+    "project_environment_secret_delete": {
+      "type": "boolean",
+      "description": "Whether a stored project secret existed and was removed."
+    },
     "project_mutate": {
       "type": "object",
       "description": "The workspace copy this host now holds.",
@@ -21550,6 +21786,9 @@
     "task_resource_read_diff": {
       "$ref": "#/$defs/StringResult"
     },
+    "task_resource_read_session_net_diff": {
+      "$ref": "#/$defs/StringResult"
+    },
     "task_resource_read_text": {
       "$ref": "#/$defs/ResourceRead"
     },
@@ -21797,6 +22036,9 @@
     },
     "task_workspace_project_source_ensure": {
       "$ref": "#/$defs/ProjectSource"
+    },
+    "task_workspace_session_net_changes": {
+      "$ref": "#/$defs/SessionNetChanges"
     },
     "task_workspace_session_scratch_ensure": {
       "$ref": "#/$defs/WorkspaceBundle"

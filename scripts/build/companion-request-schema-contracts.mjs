@@ -830,6 +830,10 @@ const schemas = {
     autoUpdate: z.boolean().optional(),
   }),
   host_update_install: emptyRequest,
+  host_update_install_checked: z.object({
+    expectedVersion: z.string().min(1).max(128),
+    expectedArtifact: z.string().min(1).max(256).optional(),
+  }),
   // ADR-0059 W2: the brain's headless runtimes, and restarting one by name.
   host_runtime_status: emptyRequest,
   recovery_startup_status: emptyRequest,

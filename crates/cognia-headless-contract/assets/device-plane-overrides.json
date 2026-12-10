@@ -597,6 +597,9 @@
               },
               "includeSessions": {
                 "type": "boolean"
+              },
+              "retrievalDekPassphrase": {
+                "type": "string"
               }
             },
             "additionalProperties": false
@@ -7157,10 +7160,36 @@
                     "minLength": 1,
                     "maxLength": 512
                   },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
                   "pathPattern": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 512
+                  },
+                  "reviewStatus": {
+                    "type": "string",
+                    "enum": [
+                      "unreviewed",
+                      "pending_instruction"
+                    ]
+                  },
+                  "trustState": {
+                    "type": "string",
+                    "enum": [
+                      "quarantined",
+                      "untrusted"
+                    ]
+                  },
+                  "sensitivity": {
+                    "type": "string",
+                    "enum": [
+                      "normal",
+                      "sensitive"
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -7205,6 +7234,27 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 512
+                      },
+                      "reviewStatus": {
+                        "type": "string",
+                        "enum": [
+                          "unreviewed",
+                          "pending_instruction"
+                        ]
+                      },
+                      "trustState": {
+                        "type": "string",
+                        "enum": [
+                          "quarantined",
+                          "untrusted"
+                        ]
+                      },
+                      "sensitivity": {
+                        "type": "string",
+                        "enum": [
+                          "normal",
+                          "sensitive"
+                        ]
                       }
                     },
                     "additionalProperties": false
@@ -7925,6 +7975,89 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "project_environment_secret_delete": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "adminLease"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "project_environment_secret_grant": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "cwd",
+          "adminLease"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwd": {
+            "type": "string",
+            "minLength": 1
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "project_environment_secret_set": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "value",
+          "adminLease"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536
+          },
+          "cwd": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "adminLease": {
             "type": "string",
