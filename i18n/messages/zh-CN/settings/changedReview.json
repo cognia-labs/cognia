@@ -8,6 +8,7 @@
   "resetGroup": "重置该组",
   "resetRow": "重置",
   "resetRowAria": "将 {name} 恢复为默认",
+  "resetError": "恢复默认失败，请重试。",
   "resetToast": "已恢复默认。",
   "title": "已修改的设置"
 }

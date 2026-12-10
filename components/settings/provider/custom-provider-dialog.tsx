@@ -5,7 +5,7 @@
  * Supports OpenAI, Anthropic, and Gemini API protocols
  */
 
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 
 import { TransportHeadersEditor } from "./transport-headers-editor"
 import { Plus, X, AlertCircle, Eye, EyeOff, Settings2, RefreshCw, Loader2 } from "lucide-react"
@@ -40,6 +40,10 @@ import {
 } from "@cognia/provider-core/providers/model-discovery"
 import { ConnectionStatusCard, toConnectionCardResult } from "./connection-status-card"
 import { useSecretReveal } from "@/hooks/use-secret-reveal"
+import { beginTelemetryAttempt, type TelemetryAttemptHandle } from "@/lib/telemetry/events/attempt"
+import { classifyProviderTestOutcome } from "@/lib/telemetry/settings-metrics"
+
+const nowMs = (): number => Date.now()
 
 const PROTOCOL_DEFAULT_BASE_URLS: Record<string, string> = {
   openai: "",
@@ -119,6 +123,35 @@ export function CustomProviderDialog({
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [mutationError, setMutationError] = useState<string | null>(null)
+  const setupAttemptRef = useRef<TelemetryAttemptHandle | null>(null)
+  const setupTestStateRef = useRef<"passed" | "failed" | "skipped">("skipped")
+
+  // Start one task-sampled funnel attempt per add-provider dialog open (audit F09).
+  useEffect(() => {
+    if (open && !editingProviderId) {
+      if (!setupAttemptRef.current) {
+        const attempt = beginTelemetryAttempt("app")
+        setupAttemptRef.current = attempt
+        setupTestStateRef.current = "skipped"
+        void attempt.track("settings.provider.setup.started", {
+          entry: "custom_dialog",
+          presetCategory: "custom",
+        })
+      }
+      return
+    }
+    if (!open && setupAttemptRef.current) {
+      const attempt = setupAttemptRef.current
+      setupAttemptRef.current = null
+      void attempt.track("settings.provider.setup.completed", {
+        entry: "custom_dialog",
+        outcome: "abandoned",
+        testState: setupTestStateRef.current,
+        durationMs: Math.max(0, nowMs() - attempt.startedAt),
+      })
+      setupTestStateRef.current = "skipped"
+    }
+  }, [open, editingProviderId])
   // ADR-0090 Phase 1 — static transport headers, validated by the shared
   // header policy inside the editor (blocked names never reach the store).
   const [customHeaders, setCustomHeaders] = useState<Record<string, string> | undefined>(undefined)
@@ -231,7 +264,25 @@ export function CustomProviderDialog({
   const handleTestConnection = async () => {
     const modelId = defaultModel || availableModels[0]?.id
     if (!isValidProviderUrl(baseURL) || !modelId) return
-    await runConnectionTest(baseURL.trim(), apiKey.trim(), apiProtocol, modelId, customHeaders)
+    const startedAt = nowMs()
+    const result = await runConnectionTest(
+      baseURL.trim(),
+      apiKey.trim(),
+      apiProtocol,
+      modelId,
+      customHeaders
+    )
+    if (!editingProviderId) {
+      const attempt = setupAttemptRef.current ?? beginTelemetryAttempt("app")
+      setupAttemptRef.current = attempt
+      const outcome = classifyProviderTestOutcome(result, needsKeyForPublicEndpoint)
+      setupTestStateRef.current = outcome === "succeeded" ? "passed" : "failed"
+      void attempt.track("settings.provider.setup.tested", {
+        entry: "custom_dialog",
+        outcome,
+        durationMs: Math.max(0, nowMs() - startedAt),
+      })
+    }
   }
 
   const handleDiscoverModels = async () => {
@@ -298,9 +349,30 @@ export function CustomProviderDialog({
         await updateCustomProvider(editingProviderId, providerData)
       } else {
         await addCustomProvider(providerData)
+        const attempt = setupAttemptRef.current
+        setupAttemptRef.current = null
+        if (attempt) {
+          void attempt.track("settings.provider.setup.completed", {
+            entry: "custom_dialog",
+            outcome: "saved",
+            testState: setupTestStateRef.current,
+            durationMs: Math.max(0, nowMs() - attempt.startedAt),
+          })
+        }
+        setupTestStateRef.current = "skipped"
       }
       onOpenChange(false)
     } catch (error) {
+      if (!editingProviderId && setupAttemptRef.current) {
+        const attempt = setupAttemptRef.current
+        setupAttemptRef.current = null
+        void attempt.track("settings.provider.setup.completed", {
+          entry: "custom_dialog",
+          outcome: "failed",
+          testState: setupTestStateRef.current,
+          durationMs: Math.max(0, nowMs() - attempt.startedAt),
+        })
+      }
       setMutationError(error instanceof Error ? error.message : String(error))
     } finally {
       setIsSaving(false)

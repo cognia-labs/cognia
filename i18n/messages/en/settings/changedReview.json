@@ -8,6 +8,7 @@
   "resetGroup": "Reset group",
   "resetRow": "Reset",
   "resetRowAria": "Reset {name} to default",
+  "resetError": "Could not reset to defaults. Please try again.",
   "resetToast": "Reset to defaults.",
   "title": "Changed settings"
 }

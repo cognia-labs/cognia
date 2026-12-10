@@ -72,7 +72,7 @@ export function SectionResetButton({ sectionId }: { sectionId: SettingsSectionId
         outcome: "failed",
         errorCode: classifySettingsErrorCode(error),
       })
-      throw error
+      toast.error(t("errorToast"))
     } finally {
       setBusy(false)
     }

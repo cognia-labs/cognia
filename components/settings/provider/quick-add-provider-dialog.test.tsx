@@ -423,5 +423,35 @@ describe("QuickAddProviderDialog", () => {
         })
       )
     })
+
+    it("does not emit a duplicate abandoned event after a failed save and resets testState when editing the key (review R2-6)", async () => {
+      apiTest.testCustomProviderConnectionByProtocol.mockResolvedValueOnce({ success: true })
+      mockAddCustomProvider.mockRejectedValueOnce(new Error("storage failed"))
+      render(<QuickAddProviderDialog {...defaultProps} />)
+      await userEvent.click(screen.getByText("SiliconFlow (硅基流动)"))
+      const apiKeyInput = screen.getByLabelText("apiKey")
+      await userEvent.type(apiKeyInput, "sk-tested")
+      await userEvent.click(screen.getByText("test"))
+      expect(await screen.findByText("configTab.connectionSuccess")).toBeInTheDocument()
+
+      // Edit key after a passing test -> testState must reset to "skipped".
+      await userEvent.type(apiKeyInput, "-untested")
+      await userEvent.click(screen.getByText("save"))
+      await waitFor(() =>
+        expect(mockAttemptTrack).toHaveBeenCalledWith(
+          "settings.provider.setup.completed",
+          expect.objectContaining({ outcome: "failed", testState: "skipped" })
+        )
+      )
+
+      const completedCountAfterFail = mockAttemptTrack.mock.calls.filter(
+        (call) => call[0] === "settings.provider.setup.completed"
+      ).length
+      await userEvent.click(screen.getByText("back"))
+      const completedCountAfterBack = mockAttemptTrack.mock.calls.filter(
+        (call) => call[0] === "settings.provider.setup.completed"
+      ).length
+      expect(completedCountAfterBack).toBe(completedCountAfterFail)
+    })
   })
 })

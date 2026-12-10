@@ -36,6 +36,7 @@ it.each([
   ["/unknown-tenant/private-slug", "other"],
   ["/me/not-a-real-subpage", "other"],
   ["/chat/arbitrary-slug", "other"],
+  ["/settings/secret-tenant-slug", "other"],
 ])(
   "collapses unknown path %s to other even when lowercase-shaped (audit A08)",
   (input, expected) => {

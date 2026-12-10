@@ -72,8 +72,10 @@ export function ChangedSettingsDialog({
     return labelKey ? tRoot(labelKey as never) : sectionId
   }
 
-  const runReset = async (keys: (keyof AppSettings)[]) => {
-    const operation = keys.length === 1 ? "changed_item_reset" : "changed_group_reset"
+  const runReset = async (
+    keys: (keyof AppSettings)[],
+    operation: "changed_item_reset" | "changed_group_reset" | "reset_all"
+  ) => {
     setBusy(true)
     try {
       await resetSettings(keys)
@@ -89,7 +91,7 @@ export function ChangedSettingsDialog({
         outcome: "failed",
         errorCode: classifySettingsErrorCode(error),
       })
-      throw error
+      toast.error(t("changedReview.resetError"))
     } finally {
       setBusy(false)
     }
@@ -125,7 +127,12 @@ export function ChangedSettingsDialog({
                       variant="ghost"
                       size="sm"
                       disabled={busy}
-                      onClick={() => void runReset(group.items.map((i) => i.key))}
+                      onClick={() =>
+                        void runReset(
+                          group.items.map((i) => i.key),
+                          "changed_group_reset"
+                        )
+                      }
                       data-testid="changed-group-reset"
                     >
                       <RotateCcwIcon className="mr-1.5 size-3.5" />
@@ -153,7 +160,7 @@ export function ChangedSettingsDialog({
                           variant="outline"
                           size="sm"
                           disabled={busy}
-                          onClick={() => void runReset([item.key])}
+                          onClick={() => void runReset([item.key], "changed_item_reset")}
                           aria-label={t("changedReview.resetRowAria", {
                             name: humanizeSettingKey(String(item.key)),
                           })}
@@ -178,7 +185,12 @@ export function ChangedSettingsDialog({
             <Button
               variant="destructive"
               disabled={busy}
-              onClick={() => void runReset(groups.flatMap((g) => g.items.map((i) => i.key)))}
+              onClick={() =>
+                void runReset(
+                  groups.flatMap((g) => g.items.map((i) => i.key)),
+                  "reset_all"
+                )
+              }
               data-testid="changed-reset-all"
             >
               <RotateCcwIcon className="mr-1.5 size-4" />

@@ -33,10 +33,15 @@ describe("DataSection", () => {
     expect(screen.getByTestId("data-overview-tab")).toBeInTheDocument()
   })
 
-  it("auto-selects the maintenance tab when ?focus=telemetry is requested (audit A06)", () => {
+  it("auto-selects the maintenance tab when ?focus=telemetry is requested and stays there after ?focus= is stripped (audit A06)", () => {
     searchParams = new URLSearchParams("section=data&focus=telemetry")
-    const { container } = render(<DataSection />)
+    const { container, rerender } = render(<DataSection />)
     expect(screen.getByTestId("maintenance-tab")).toBeInTheDocument()
     expect(container.querySelector('[data-setting-id="telemetry"]')).toBeInTheDocument()
+
+    // Simulate `useSettingFocus` stripping `?focus=telemetry` after highlighting.
+    searchParams = new URLSearchParams("section=data")
+    rerender(<DataSection />)
+    expect(screen.getByTestId("maintenance-tab")).toBeInTheDocument()
   })
 })

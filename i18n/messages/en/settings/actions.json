@@ -17,6 +17,7 @@
   "resetAll": "Reset all to defaults…",
   "resetConfirm": "Reset",
   "resetDescription": "This restores every preference to its default. Your API keys and credentials are kept. This cannot be undone.",
+  "resetError": "Could not reset settings. Please try again.",
   "resetTitle": "Reset all settings?",
   "resetToast": "Settings reset to defaults.",
   "reviewChanged": "Review changed settings…",

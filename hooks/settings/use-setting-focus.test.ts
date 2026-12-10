@@ -85,8 +85,8 @@ describe("useSettingFocus", () => {
     expect(el.classList.contains("ring-2")).toBe(false)
   })
 
-  it("clears the param after the retry budget when no anchor mounts and records not_found with allowlisted id (audit F07)", () => {
-    searchString = "section=data&focus=never-here"
+  it("clears the param after the retry budget when no anchor mounts and records not_found with allowlisted ids (audit F07)", () => {
+    searchString = "section=customer-secret-slug&focus=never-here"
     renderHook(() => useSettingFocus())
     act(() => {
       jest.advanceTimersByTime(60 * 21)
@@ -94,7 +94,7 @@ describe("useSettingFocus", () => {
     expect(mockTrackEvent).toHaveBeenCalledWith(
       "settings.control.focused",
       expect.objectContaining({
-        sectionId: "data",
+        sectionId: "unknown",
         controlId: "unknown",
         outcome: "not_found",
       })

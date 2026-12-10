@@ -3,6 +3,7 @@
   "cancel": "Cancel",
   "confirm": "Reset",
   "description": "Restore this section's settings to their defaults. This cannot be undone.",
+  "errorToast": "Could not reset this section. Please try again.",
   "title": "Reset this section?",
   "toast": "Section reset to defaults."
 }

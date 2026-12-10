@@ -1,9 +1,12 @@
 import {
+  COMPACT_ROUTE_TO_SECTION,
+  KNOWN_SETTINGS_SECTION_IDS,
   bucketTelemetryCount,
   canonicalSettingsSectionForCompactRoute,
   classifyProviderTestOutcome,
   classifySettingsErrorCode,
   normalizeKnownSettingControlId,
+  normalizeKnownSettingsSectionId,
 } from "./settings-metrics"
 
 describe("settings-metrics", () => {
@@ -51,10 +54,22 @@ describe("settings-metrics", () => {
     expect(canonicalSettingsSectionForCompactRoute("/settings")).toBeNull()
   })
 
-  it("clamps focus control ids to the registered allowlist (audit F07)", () => {
+  it("clamps focus control ids and section ids to registered allowlists (audit F06/F07)", () => {
     const allowed = new Set(["telemetry", "language"])
     expect(normalizeKnownSettingControlId("telemetry", allowed)).toBe("telemetry")
     expect(normalizeKnownSettingControlId("arbitrary-secret", allowed)).toBe("unknown")
     expect(normalizeKnownSettingControlId(null, allowed)).toBe("unknown")
+
+    expect(normalizeKnownSettingsSectionId("logs")).toBe("logs")
+    expect(normalizeKnownSettingsSectionId("customer-secret-slug")).toBe("unknown")
+    expect(normalizeKnownSettingsSectionId(null)).toBe("unknown")
+
+    // Every compact `/me/*` mapping must target a canonical desktop SettingsSectionId.
+    for (const [route, sectionId] of Object.entries(COMPACT_ROUTE_TO_SECTION)) {
+      expect({ route, valid: KNOWN_SETTINGS_SECTION_IDS.has(sectionId) }).toEqual({
+        route,
+        valid: true,
+      })
+    }
   })
 })

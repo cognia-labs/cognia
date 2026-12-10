@@ -188,20 +188,27 @@ export function QuickAddProviderDialog({
   const handleSave = async () => {
     if (!providerDraft || !providerReadiness?.eligibility.enable.allowed || isSaving) return
 
-    const attempt = setupAttemptRef.current ?? beginTelemetryAttempt("app")
-    setupAttemptRef.current = attempt
+    let attempt = setupAttemptRef.current
+    if (!attempt) {
+      attempt = beginTelemetryAttempt("app")
+      setupAttemptRef.current = attempt
+      void attempt.track("settings.provider.setup.started", {
+        entry: "quick_add",
+        presetCategory: selectedPreset?.category,
+      })
+    }
     setIsSaving(true)
     setSaveError(null)
     try {
       const providerId = await addCustomProvider(providerDraft)
       const addedName = providerDraft.customName
+      setupAttemptRef.current = null
       void attempt.track("settings.provider.setup.completed", {
         entry: "quick_add",
         outcome: "saved",
         testState: setupTestStateRef.current,
         durationMs: Math.max(0, nowMs() - attempt.startedAt),
       })
-      setupAttemptRef.current = null
       setupTestStateRef.current = "skipped"
       setSelectedPreset(null)
       setApiKey("")
@@ -209,6 +216,9 @@ export function QuickAddProviderDialog({
       onOpenChange(false)
       onAdded?.(providerId, addedName)
     } catch (error) {
+      // Clear the settled attempt so closing/backing out after a failed save
+      // cannot emit a second `completed { outcome: "abandoned" }` event (audit F09).
+      setupAttemptRef.current = null
       setSaveError(error instanceof Error ? error.message : String(error))
       void attempt.track("settings.provider.setup.completed", {
         entry: "quick_add",
@@ -398,6 +408,7 @@ export function QuickAddProviderDialog({
                     onChange={(e) => {
                       setApiKey(e.target.value)
                       setSaveError(null)
+                      setupTestStateRef.current = "skipped"
                       resetTestResult()
                     }}
                     placeholder={t("apiKeyPlaceholder")}

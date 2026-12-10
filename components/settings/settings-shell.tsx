@@ -417,8 +417,7 @@ function SettingsShellInner({ actions }: Props) {
   const sidebarOpen = sidebarChoice ?? !narrowWindow
   const [sectionHeaderActionsTarget, setSectionHeaderActionsTarget] =
     useState<HTMLDivElement | null>(null)
-
-  useSettingFocus()
+  const { isReachable } = useSettingsSectionReachability()
 
   // ⌘/Ctrl+K belongs to the unified global search (ADR-0129); its settings
   // provider carries every reachable section and finder control, so the
@@ -432,28 +431,34 @@ function SettingsShellInner({ actions }: Props) {
     ? requested
     : (redirectTarget ?? DEFAULT_SECTION)
   const dormantRequest = requested !== null && DORMANT_MODULE_SECTIONS.has(requested)
+  const sectionReachable = !dormantRequest && isReachable(activeSection)
+
+  useSettingFocus(activeSection)
+
   const pendingSourceRef = useRef<"sidebar" | null>(null)
   const lastTrackedSectionKeyRef = useRef<string | null>(null)
 
   // Emit unified section-level views on desktop `/settings?section=...` so
   // switching sections is measurable on the same sectionId vocabulary as
-  // compact `/me/*` sub-pages (audit F06).
+  // compact `/me/*` sub-pages (audit F06). Keyed on `(sectionId, reachable)`
+  // — excluding `source` — so stripping `?focus=`, rewriting legacy redirects,
+  // and React 19 StrictMode double-effect mounts never double-fire.
   useEffect(() => {
     const canonicalSection = dormantRequest && requested ? requested : activeSection
+    const viewKey = `${canonicalSection}:${String(sectionReachable)}`
+    if (lastTrackedSectionKeyRef.current === viewKey) return
+    lastTrackedSectionKeyRef.current = viewKey
     const source =
       pendingSourceRef.current ??
       (redirectTarget ? "redirect" : focusParam ? "search" : requested ? "deep_link" : "initial")
     pendingSourceRef.current = null
-    const viewKey = `${canonicalSection}:${String(!dormantRequest)}:${source}`
-    if (lastTrackedSectionKeyRef.current === viewKey) return
-    lastTrackedSectionKeyRef.current = viewKey
     void trackEvent("settings.section.viewed", {
       sectionId: canonicalSection,
       shell: "desktop",
       source,
-      reachable: !dormantRequest,
+      reachable: sectionReachable,
     })
-  }, [activeSection, dormantRequest, focusParam, redirectTarget, requested])
+  }, [activeSection, dormantRequest, focusParam, redirectTarget, requested, sectionReachable])
 
   // Rewrite deprecated `?section=` deep links to their new home. Done in an
   // effect (router writes can't happen during render); the body already

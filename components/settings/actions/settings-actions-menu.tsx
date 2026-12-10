@@ -148,7 +148,7 @@ export function SettingsActionsMenu() {
         outcome: "failed",
         errorCode: classifySettingsErrorCode(error),
       })
-      throw error
+      toast.error(t("resetError"))
     }
   }
 
@@ -215,7 +215,13 @@ export function SettingsActionsMenu() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleReset} data-testid="settings-reset-confirm">
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault()
+                void handleReset()
+              }}
+              data-testid="settings-reset-confirm"
+            >
               {t("resetConfirm")}
             </AlertDialogAction>
           </AlertDialogFooter>

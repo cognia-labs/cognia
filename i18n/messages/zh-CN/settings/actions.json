@@ -17,6 +17,7 @@
   "resetAll": "全部恢复默认…",
   "resetConfirm": "恢复",
   "resetDescription": "这会将每一项偏好恢复为默认值。你的 API 密钥与凭据会被保留。此操作无法撤销。",
+  "resetError": "重置设置失败，请重试。",
   "resetTitle": "恢复全部设置？",
   "resetToast": "设置已恢复默认。",
   "reviewChanged": "查看已修改的设置…",
