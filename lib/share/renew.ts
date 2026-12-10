@@ -5,6 +5,7 @@
 // owner request resolver is shared with `client.ts`, so renewal uses the same
 // original endpoint and credential boundary as stats and revocation.
 
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { updateSharedLinkExpiry } from "@/lib/db/shared-links"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 
@@ -31,7 +32,9 @@ export async function extendShareLink(
   ttlSeconds: number,
   endpoint?: ShareEndpoint
 ): Promise<number | undefined> {
+  const dbScope = captureDatabaseScope()
   const { baseUrl, headers } = await resolveShareOwnerRequest(code, endpoint)
+  dbScope.assertActive()
   const res = await proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}`, {
     method: "PATCH",
     headers,
@@ -39,6 +42,8 @@ export async function extendShareLink(
   })
   if (!res.ok) throw new ShareRequestError(res.status, await readError(res))
   const { expiresAt } = (await res.json()) as { expiresAt?: number }
-  if (expiresAt !== undefined) await updateSharedLinkExpiry(code, expiresAt)
+  if (expiresAt !== undefined && dbScope.isActive()) {
+    await updateSharedLinkExpiry(code, expiresAt, dbScope)
+  }
   return expiresAt
 }

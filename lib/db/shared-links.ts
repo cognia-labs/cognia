@@ -6,7 +6,7 @@
 // `revoked` is a boolean, which IndexedDB doesn't index reliably, so it stays
 // out of the index and is filtered in-memory (the v12 promptPresets precedent).
 
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "./schema"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import type {
   SharedLinkRow,
@@ -25,8 +25,11 @@ function newId(): string {
 
 /** Insert (or replace) the local mirror row for a created share. */
 export async function recordSharedLink(
-  partial: Omit<SharedLinkRow, "id" | "revoked"> & { id?: string; revoked?: boolean }
+  partial: Omit<SharedLinkRow, "id" | "revoked"> & { id?: string; revoked?: boolean },
+  scope?: DatabaseScopeSnapshot
 ): Promise<SharedLinkRow> {
+  const activeScope = scope ?? captureDatabaseScope()
+  activeScope.assertActive()
   const id = partial.id ?? newId()
   const { baseUrl, fragment } = splitShareUrl(partial.url)
   const secretRefs: SharedLinkSecretRefs = {}
@@ -55,6 +58,10 @@ export async function recordSharedLink(
     ...(partial.files && partial.files.length > 0 ? { files: partial.files } : {}),
     ...(partial.sessionId ? { sessionId: partial.sessionId } : {}),
   }
+  if (!activeScope.isActive()) {
+    await deleteSharedLinkSecrets(row).catch(() => undefined)
+    activeScope.assertActive()
+  }
   await getDb().sharedLinks.put(row)
   return publicSharedLink(row, partial.url, partial.ownerToken)
 }
@@ -63,9 +70,10 @@ export async function recordSharedLink(
 export async function listSharedLinks(opts?: {
   includeRevoked?: boolean
 }): Promise<SharedLinkRow[]> {
+  const scope = captureDatabaseScope()
   const rows = await getDb().sharedLinks.orderBy("createdAt").reverse().toArray()
   const visible = opts?.includeRevoked ? rows : rows.filter((r) => !r.revoked)
-  return Promise.all(visible.map(hydrateSharedLink))
+  return Promise.all(visible.map((row) => hydrateSharedLink(row, scope)))
 }
 
 /**
@@ -82,30 +90,49 @@ export async function listSharedLinksForSession(
 }
 
 export async function getSharedLinkByCode(code: string): Promise<SharedLinkRow | undefined> {
+  const scope = captureDatabaseScope()
   const row = await getDb().sharedLinks.where("code").equals(code).first()
-  return row ? hydrateSharedLink(row) : undefined
+  return row ? hydrateSharedLink(row, scope) : undefined
 }
 
 /** Flip the local revoke flag. The caller is responsible for the worker DELETE. */
-export async function markSharedLinkRevoked(code: string): Promise<void> {
+export async function markSharedLinkRevoked(
+  code: string,
+  scope?: DatabaseScopeSnapshot
+): Promise<void> {
+  scope?.assertActive()
   await getDb().sharedLinks.where("code").equals(code).modify({ revoked: true })
 }
 
 /** Update the local mirror's cached expiry after a successful worker renew. */
-export async function updateSharedLinkExpiry(code: string, expiresAt: number): Promise<void> {
+export async function updateSharedLinkExpiry(
+  code: string,
+  expiresAt: number,
+  scope?: DatabaseScopeSnapshot
+): Promise<void> {
+  scope?.assertActive()
   await getDb().sharedLinks.where("code").equals(code).modify({ expiresAt })
 }
 
-export async function deleteSharedLink(code: string): Promise<void> {
+export async function deleteSharedLink(code: string, scope?: DatabaseScopeSnapshot): Promise<void> {
+  const activeScope = scope ?? captureDatabaseScope()
+  activeScope.assertActive()
   const row = await getDb().sharedLinks.where("code").equals(code).first()
+  activeScope.assertActive()
   await getDb().sharedLinks.where("code").equals(code).delete()
   if (row) await deleteSharedLinkSecrets(row)
 }
 
 /** Drop rows whose `expiresAt` is in the past. Returns the number removed. */
-export async function pruneExpiredSharedLinks(now = Date.now()): Promise<number> {
+export async function pruneExpiredSharedLinks(
+  now = Date.now(),
+  scope?: DatabaseScopeSnapshot
+): Promise<number> {
+  const activeScope = scope ?? captureDatabaseScope()
+  activeScope.assertActive()
   const db = getDb()
   const expired = await db.sharedLinks.where("expiresAt").below(now).toArray()
+  if (!activeScope.isActive()) return 0
   if (expired.length > 0) {
     await db.sharedLinks.bulkDelete(expired.map((row) => row.id))
     await Promise.all(expired.map(deleteSharedLinkSecrets))
@@ -120,10 +147,18 @@ function splitShareUrl(url: string): { baseUrl: string; fragment: string } {
     : { baseUrl: url.slice(0, hash), fragment: url.slice(hash) }
 }
 
-async function hydrateSharedLink(row: SharedLinkRow): Promise<SharedLinkRow> {
+async function hydrateSharedLink(
+  row: SharedLinkRow,
+  scope?: DatabaseScopeSnapshot
+): Promise<SharedLinkRow> {
+  const activeScope = scope ?? captureDatabaseScope()
   if (!row.secretRefs) {
     const legacy = splitShareUrl(row.url)
-    if ((legacy.fragment || row.ownerToken) && secretStore.isPersistent?.()) {
+    if (
+      (legacy.fragment || row.ownerToken) &&
+      secretStore.isPersistent?.() &&
+      activeScope.isActive()
+    ) {
       // Durable migration is write-first and idempotent. Until it succeeds the
       // cleartext legacy row remains readable, so interrupted upgrades retry.
       const secretRefs: SharedLinkSecretRefs = {}
@@ -135,12 +170,17 @@ async function hydrateSharedLink(row: SharedLinkRow): Promise<SharedLinkRow> {
         secretRefs.ownerToken = `${row.id}:owner-token`
         await secretStore.save(secretRefs.ownerToken, row.ownerToken)
       }
-      await getDb().sharedLinks.put({
+      const migrated: SharedLinkRow = {
         ...row,
         url: legacy.baseUrl,
         ownerToken: undefined,
         secretRefs,
-      })
+      }
+      if (!activeScope.isActive()) {
+        await deleteSharedLinkSecrets(migrated).catch(() => undefined)
+        return publicSharedLink(row, row.url, row.ownerToken)
+      }
+      await getDb().sharedLinks.put(migrated)
     }
     return publicSharedLink(row, row.url, row.ownerToken)
   }

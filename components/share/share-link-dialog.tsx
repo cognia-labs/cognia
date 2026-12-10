@@ -13,7 +13,7 @@
 // allows. With `picked` files (the Files page, ADR-0223) the share is those
 // files and nothing else, under the same checks.
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { QRCodeSVG } from "qrcode.react"
 import { ExternalLinkIcon, Link2Icon, ShieldOffIcon } from "lucide-react"
@@ -51,7 +51,7 @@ import {
 } from "@/lib/share/client"
 import { ShareFileChangedError } from "@/lib/share/blobs"
 import { checkShareSelectionLimits } from "@/lib/share/file-selection"
-import type { SharePayload } from "@/lib/share/types"
+import type { ShareFileEntry, SharePayload } from "@/lib/share/types"
 import type { CreatedShare } from "@/lib/share/client"
 import {
   createFileShare,
@@ -114,6 +114,12 @@ export interface ShareLinkFilesSource {
 
 interface Props {
   buildPayload: () => SharePayload | ShareBuild | Promise<SharePayload | ShareBuild>
+  /**
+   * Caller-supplied identity of the inputs `buildPayload` reads (for example,
+   * selected session IDs or export options). When this changes, any open or
+   * cached preview is invalidated so publishing cannot reuse a stale preview.
+   */
+  sourceKey?: string
   /** Optional product-owned summary shown before publishing (for example, selected chats). */
   artifactSummary?: React.ReactNode
   /** Offer the conversation's files (ADR-0222). */
@@ -134,12 +140,56 @@ interface Props {
   onConfigure?: () => void
 }
 
+interface ConfirmedPreview {
+  build: ShareBuild
+  /** Shallow copy with preview `files` manifest; never mutates `build.payload`. */
+  displayPayload: SharePayload
+  included: ShareFileCandidate[]
+  confirmedSensitive: ReadonlySet<string>
+  selectionKey: string
+  sourceKey?: string
+}
+
 function asBuild(built: SharePayload | ShareBuild): ShareBuild {
   return "payload" in built ? built : { payload: built, attachments: [] }
 }
 
+async function buildPreviewFileEntries(
+  included: readonly ShareFileCandidate[],
+  attachments: ShareBuild["attachments"]
+): Promise<ShareFileEntry[]> {
+  const fromSelection: ShareFileEntry[] = included.map((file, index) => ({
+    blobId: `preview-file-${index}-${file.path}`,
+    path: file.path,
+    name: file.name,
+    size: file.size,
+    mime: file.mime,
+    sha256: "",
+    chunkSize: 1,
+    chunkCount: 0,
+  }))
+  const fromAttachments: ShareFileEntry[] = await Promise.all(
+    attachments.map(async (att, index) => {
+      const opened = await Promise.resolve(att.open?.()).catch(() => undefined)
+      const size = typeof opened?.size === "number" ? opened.size : 0
+      return {
+        blobId: `preview-attachment-${index}-${att.path}`,
+        path: att.path,
+        name: att.name,
+        size,
+        mime: att.mime,
+        sha256: "",
+        chunkSize: 1,
+        chunkCount: 0,
+      }
+    })
+  )
+  return [...fromSelection, ...fromAttachments]
+}
+
 export function ShareLinkDialog({
   buildPayload,
+  sourceKey,
   artifactSummary,
   files,
   picked,
@@ -166,21 +216,46 @@ export function ShareLinkDialog({
   const [copied, setCopied] = useState(false)
   const [revoking, setRevoking] = useState(false)
   const [revoked, setRevoked] = useState(false)
-  const [preview, setPreview] = useState<SharePayload | null>(null)
+  const [confirmedPreview, setConfirmedPreview] = useState<ConfirmedPreview | null>(null)
+  const [previewOpen, setPreviewOpen] = useState(false)
   const [unavailableMedia, setUnavailableMedia] = useState(0)
   const [selected, setSelected] = useState<FileSpacePath[]>(() => files?.initialSelection ?? [])
   const [confirmedSensitive, setConfirmedSensitive] = useState<ReadonlySet<string>>(new Set())
   const [policy, setPolicy] = useState<EffectiveFileSharingPolicy | null>(null)
   const [progress, setProgress] = useState<CreateShareProgress | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const previewRequestRef = useRef(0)
 
   const selection = useShareFileSelection(files?.session.id ?? null, selected)
   const candidates = picked ? (picked.files ?? []) : (selection.expanded?.files ?? [])
   const filesPending = picked ? picked.files === undefined : selection.pending
   const filesRequired = Boolean(picked) || files?.required === true
   const included = candidates.filter((file) => !file.sensitive || confirmedSensitive.has(file.path))
+  const selectionKey = useMemo(
+    () =>
+      JSON.stringify([
+        files?.session.id ?? null,
+        included.map((file) => [file.path, file.size, file.sensitive]),
+        [...confirmedSensitive].sort(),
+      ]),
+    [files?.session.id, included, confirmedSensitive]
+  )
   const violations = checkShareSelectionLimits(included)
-  const carriesFiles = included.length > 0
+  const activePreview =
+    confirmedPreview &&
+    confirmedPreview.selectionKey === selectionKey &&
+    confirmedPreview.sourceKey === sourceKey
+      ? confirmedPreview
+      : null
+  const isShowingPreview = previewOpen && activePreview !== null
+  const carriesFiles = included.length > 0 || (activePreview?.build.attachments.length ?? 0) > 0
+
+  // Discard any in-flight preview request whose inputs were superseded;
+  // `activePreview` itself is derived above so stale previews disappear on the
+  // same render without an effect setState.
+  useEffect(() => {
+    previewRequestRef.current += 1
+  }, [sourceKey, selectionKey])
 
   // The effective policy decides which lifetimes a file share may ask for.
   // Keyed by the conversation (or by there being picked files), not the
@@ -222,6 +297,7 @@ export function ShareLinkDialog({
     !(filesRequired && !carriesFiles)
 
   const reset = () => {
+    previewRequestRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
     setCreated(null)
@@ -231,7 +307,8 @@ export function ShareLinkDialog({
     setCopied(false)
     setRevoked(false)
     setPassphrase("")
-    setPreview(null)
+    setConfirmedPreview(null)
+    setPreviewOpen(false)
     setUnavailableMedia(0)
     setProgress(null)
     setSelected(files?.initialSelection ?? [])
@@ -239,18 +316,41 @@ export function ShareLinkDialog({
   }
 
   // Build the payload and render it locally — no server round-trip — so the
-  // owner can see exactly what recipients will get before publishing.
+  // owner can see exactly what recipients will get before publishing. The
+  // built snapshot (including attachments and selected files) is bound to the
+  // subsequent Create action unless inputs change.
   const onPreview = async () => {
+    const requestId = ++previewRequestRef.current
+    const previewIncluded = [...included]
+    const previewConfirmed = new Set(confirmedSensitive)
+    const previewSelectionKey = selectionKey
+    const previewSourceKey = sourceKey
     setError(null)
     try {
       const build = asBuild(await buildPayload())
+      const previewFiles = await buildPreviewFileEntries(previewIncluded, build.attachments)
+      if (previewRequestRef.current !== requestId) return
+      const existingFiles = build.payload.files ?? []
+      const mergedFiles =
+        previewFiles.length > 0 ? [...existingFiles, ...previewFiles] : existingFiles
+      const displayPayload: SharePayload =
+        mergedFiles.length > 0 ? { ...build.payload, files: mergedFiles } : build.payload
       setUnavailableMedia(build.unavailableMedia ?? 0)
-      setPreview(build.payload)
+      setConfirmedPreview({
+        build,
+        displayPayload,
+        included: previewIncluded,
+        confirmedSensitive: previewConfirmed,
+        selectionKey: previewSelectionKey,
+        sourceKey: previewSourceKey,
+      })
+      setPreviewOpen(true)
     } catch (err) {
+      if (previewRequestRef.current !== requestId) return
       log.error("share-preview-failed", {
         error: err instanceof Error ? err.message : String(err),
       })
-      setError(t("errorGeneric"))
+      setError(describeError(err))
     }
   }
 
@@ -305,7 +405,19 @@ export function ShareLinkDialog({
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const build = asBuild(await buildPayload())
+      let build: ShareBuild
+      let filesToSend: ShareFileCandidate[]
+      let sensitiveToSend: ReadonlySet<string>
+      if (activePreview) {
+        await activePreview.build.revalidate?.()
+        build = activePreview.build
+        filesToSend = activePreview.included
+        sensitiveToSend = activePreview.confirmedSensitive
+      } else {
+        build = asBuild(await buildPayload())
+        filesToSend = included
+        sensitiveToSend = confirmedSensitive
+      }
       setUnavailableMedia(build.unavailableMedia ?? 0)
       const result = await createFileShare({
         payload: build.payload,
@@ -314,15 +426,15 @@ export function ShareLinkDialog({
         burnAfterRead: limitMode === "burn",
         passphrase: passphrase || undefined,
         session: files?.session,
-        files: included,
+        files: filesToSend,
         attachments: build.attachments,
-        confirmedSensitive,
+        confirmedSensitive: sensitiveToSend,
         onProgress: setProgress,
         signal: controller.signal,
       })
-      setCreatedFiles(included.length + build.attachments.length)
+      setCreatedFiles(filesToSend.length + build.attachments.length)
       setCreated(result)
-      onCreated?.(result, included)
+      onCreated?.(result, filesToSend)
     } catch (err) {
       if (controller.signal.aborted) {
         // Cancelling withdraws a half-made link like any failed upload; when
@@ -429,23 +541,38 @@ export function ShareLinkDialog({
               <span className="text-xs text-muted-foreground">{t("scanHint")}</span>
             </div>
             {revoked && <p className="text-center text-sm text-muted-foreground">{t("revoked")}</p>}
+            {error && <p className="text-center text-sm text-destructive">{error}</p>}
           </div>
-        ) : preview ? (
+        ) : isShowingPreview && activePreview ? (
           <div className="space-y-2 py-2">
             <div className="flex items-center justify-between">
               <p className="text-sm font-medium">{t("view.previewTitle")}</p>
-              <Button variant="ghost" size="sm" onClick={() => setPreview(null)}>
+              <Button variant="ghost" size="sm" onClick={() => setPreviewOpen(false)}>
                 {t("view.previewClose")}
               </Button>
             </div>
-            {unavailableMedia > 0 ? (
+            {(activePreview.build.unavailableMedia ?? unavailableMedia) > 0 ? (
               <p className="text-xs text-muted-foreground">
-                {t("files.unavailableMedia", { count: unavailableMedia })}
+                {t("files.unavailableMedia", {
+                  count: activePreview.build.unavailableMedia ?? unavailableMedia,
+                })}
               </p>
             ) : null}
             <div className="max-h-[50vh] overflow-auto rounded-md border border-border p-3">
-              <PayloadView payload={preview} />
+              <PayloadView payload={activePreview.displayPayload} />
             </div>
+            {progress ? (
+              <div className="space-y-1" role="status">
+                <p className="text-xs text-muted-foreground">
+                  {t(progress.phase === "hashing" ? "files.hashing" : "files.uploading", {
+                    index: progress.fileIndex + 1,
+                    count: progress.fileCount,
+                  })}
+                </p>
+                <Progress value={progressPercent} aria-label={t("files.progressLabel")} />
+              </div>
+            ) : null}
+            {error && <p className="text-sm text-destructive">{error}</p>}
           </div>
         ) : (
           <div className="space-y-4 py-2">
@@ -577,7 +704,7 @@ export function ShareLinkDialog({
                   {t("files.cancel")}
                 </Button>
               ) : null}
-              {!preview && !filesRequired && (
+              {!isShowingPreview && !filesRequired && (
                 <Button variant="outline" onClick={() => void onPreview()} disabled={busy}>
                   {t("view.preview")}
                 </Button>

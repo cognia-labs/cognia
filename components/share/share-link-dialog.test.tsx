@@ -218,6 +218,109 @@ describe("ShareLinkDialog", () => {
     expect(screen.getByText("Expires")).toBeInTheDocument()
   })
 
+  it("reuses the previewed payload and attachment manifest on create without rebuilding", async () => {
+    const firstPayload: SharePayload = {
+      kind: "chat-html",
+      mime: "text/html",
+      data: "<p>previewed version</p>",
+      encoding: "utf8",
+      title: "Version 1",
+    }
+    const secondPayload: SharePayload = {
+      kind: "chat-html",
+      mime: "text/html",
+      data: "<p>newer unpreviewed message</p>",
+      encoding: "utf8",
+      title: "Version 2",
+    }
+    const attachment = {
+      path: "/attachments/diagram.png",
+      name: "diagram.png",
+      mime: "image/png",
+      open: jest.fn().mockResolvedValue({ size: 2048, read: jest.fn() }),
+    }
+    const revalidate = jest.fn().mockResolvedValue(undefined)
+    const dynamicBuild = jest
+      .fn()
+      .mockResolvedValueOnce({ payload: firstPayload, attachments: [attachment], revalidate })
+      .mockResolvedValueOnce({ payload: secondPayload, attachments: [] })
+    mockCreate.mockResolvedValue({ code: "P1", url: "https://share.test/v/P1#k=K" })
+
+    open({ buildPayload: dynamicBuild, sourceKey: "s1:v1" })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    expect(await screen.findByTitle("Shared conversation")).toBeInTheDocument()
+    // Attachment manifest is visible in the preview before publishing.
+    expect(screen.getByText("diagram.png")).toBeInTheDocument()
+
+    // Clicking Create publishes the exact previewed build, not a fresh buildPayload() call.
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    await screen.findByText("Your share link is ready")
+    expect(dynamicBuild).toHaveBeenCalledTimes(1)
+    expect(revalidate).toHaveBeenCalledTimes(1)
+    expect(mockCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: firstPayload,
+        files: [attachment],
+      }),
+      undefined
+    )
+  })
+
+  it("invalidates an open preview when sourceKey changes so stale content cannot be published", async () => {
+    const firstPayload: SharePayload = {
+      kind: "chat-html",
+      mime: "text/html",
+      data: "<p>set A</p>",
+      encoding: "utf8",
+      title: "Set A",
+    }
+    const secondPayload: SharePayload = {
+      kind: "chat-html",
+      mime: "text/html",
+      data: "<p>set B</p>",
+      encoding: "utf8",
+      title: "Set B",
+    }
+    const buildA = jest.fn().mockResolvedValue(firstPayload)
+    const buildB = jest.fn().mockResolvedValue(secondPayload)
+    mockCreate.mockResolvedValue({ code: "P2", url: "https://share.test/v/P2#k=K" })
+
+    const { rerender } = open({ buildPayload: buildA, sourceKey: "set-a" })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    expect(await screen.findByTitle("Shared conversation")).toBeInTheDocument()
+
+    // Source selection changes while preview is open: preview closes and resets.
+    rerender(
+      <ShareLinkDialog buildPayload={buildB} sourceKey="set-b" open onOpenChange={() => {}} />
+    )
+    await waitFor(() => expect(screen.queryByTitle("Shared conversation")).not.toBeInTheDocument())
+    expect(screen.getByText("Expires")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    await screen.findByText("Your share link is ready")
+    expect(buildB).toHaveBeenCalledTimes(1)
+    expect(mockCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: secondPayload }),
+      undefined
+    )
+  })
+
+  it("surfaces create failure immediately while viewing the preview and revoke failure on created view", async () => {
+    mockCreate.mockRejectedValueOnce(new Error("boom"))
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    expect(await screen.findByTitle("Shared conversation")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    expect(await screen.findByText("Could not create the share link.")).toBeInTheDocument()
+
+    mockCreate.mockResolvedValueOnce({ code: "R1", url: "https://share.test/v/R1#k=K" })
+    mockRevoke.mockRejectedValueOnce(new Error("revoke-failed"))
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    await screen.findByText("Your share link is ready")
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }))
+    expect(await screen.findByText("Could not create the share link.")).toBeInTheDocument()
+  })
+
   it("switches to burn mode and passes burnAfterRead", async () => {
     mockCreate.mockResolvedValue({ code: "B", url: "https://share.test/v/B#k=K" })
     open()

@@ -22,7 +22,12 @@ import { SHARE_MAX_BLOB_BYTES } from "./blob-crypto"
 import { bytesShareSource } from "./file-sources"
 import { decodeShareKey } from "./keys"
 import { listSharedLinks, getSharedLinkByCode } from "@/lib/db/shared-links"
-import { getDb } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  DatabaseScopeChangedError,
+  getDb,
+} from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import type { SharePayload, ShareEnvelopeV1 } from "./types"
@@ -500,4 +505,37 @@ it("S2 rechecks after a plugin file source admits private content", async () => 
     createShareLink({ payload: PAYLOAD, files: [file] }, ENDPOINT, producer)
   ).rejects.toMatchObject({ code: "personal-egress-denied" })
   expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it("withdraws remote share and writes nothing to the switched account when account changes mid-upload", async () => {
+  fetchMock
+    .mockImplementationOnce(async () => {
+      activateAccountDatabase("acct-switched-during-share")
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => ({ code: "SW1", ownerToken: "tok-sw1", expiresAt: 12345 }),
+      } as Response
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 204,
+      statusText: "No Content",
+      json: async () => ({}),
+    } as Response)
+
+  try {
+    await expect(createShareLink({ payload: PAYLOAD }, ENDPOINT)).rejects.toBeInstanceOf(
+      DatabaseScopeChangedError
+    )
+    // Nothing leaked into the newly active account's database.
+    expect(await listSharedLinks({ includeRevoked: true })).toEqual([])
+    // The orphaned remote share was withdrawn with its minted ownerToken.
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][0]).toBe("https://share.test/v1/share/SW1")
+    expect(fetchMock.mock.calls[1][1].method).toBe("DELETE")
+  } finally {
+    clearAccountDatabaseSelection()
+  }
 })

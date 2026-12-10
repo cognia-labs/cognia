@@ -5,6 +5,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 const buildMultiChatShare = jest.fn()
 const assertChatShareAccess = jest.fn()
 let currentBuildPayload: () => Promise<unknown>
+let currentSourceKey: string | undefined
 
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
@@ -22,12 +23,15 @@ jest.mock("@/components/share/share-link-dialog", () => ({
     open,
     artifactSummary,
     buildPayload,
+    sourceKey,
   }: {
     open?: boolean
     artifactSummary?: React.ReactNode
     buildPayload: () => Promise<unknown>
+    sourceKey?: string
   }) => {
     currentBuildPayload = buildPayload
+    currentSourceKey = sourceKey
     return open ? (
       <div>
         {artifactSummary}
@@ -92,4 +96,21 @@ test("rechecks shared export permission before publishing a cached preview", asy
   await expect(currentBuildPayload()).rejects.toThrow("forbidden")
   expect(buildMultiChatShare).toHaveBeenCalledTimes(1)
   expect(assertChatShareAccess).toHaveBeenCalledWith(sessions)
+})
+
+test("updates sourceKey when selected sessions change so ShareLinkDialog invalidates stale preview", () => {
+  const { rerender } = render(
+    <MultiConversationShareDialog sessions={sessions} open onOpenChange={jest.fn()} />
+  )
+  const initialKey = currentSourceKey
+  expect(initialKey).toBeTruthy()
+
+  rerender(
+    <MultiConversationShareDialog
+      sessions={[...sessions, { id: "s-3", title: "Gamma" } as ChatSession]}
+      open
+      onOpenChange={jest.fn()}
+    />
+  )
+  expect(currentSourceKey).not.toBe(initialKey)
 })

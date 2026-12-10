@@ -52,7 +52,7 @@ describe("extendShareLink", () => {
     expect(init.method).toBe("PATCH")
     expect((init.headers as Record<string, string>)["X-Owner-Token"]).toBe("tok")
     expect(JSON.parse(init.body as string)).toEqual({ ttlSeconds: 3600 })
-    expect(updateSharedLinkExpiryMock).toHaveBeenCalledWith("abc", 999)
+    expect(updateSharedLinkExpiryMock).toHaveBeenCalledWith("abc", 999, expect.any(Object))
   })
 
   it("falls back to the upload-secret bearer when the row has no owner token", async () => {

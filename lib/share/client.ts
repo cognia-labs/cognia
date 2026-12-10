@@ -33,6 +33,7 @@ import {
   getSharedLinkByCode,
   type SharedLinkRow,
 } from "@/lib/db/shared-links"
+import { captureDatabaseScope, DatabaseScopeChangedError } from "@/lib/db/schema"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import type {
   CreateShareRequest,
@@ -136,6 +137,11 @@ export interface ShareBuild {
   attachments: CreateShareFile[]
   /** Media references whose bytes were gone, named in the payload without a link. */
   unavailableMedia?: number
+  /**
+   * Optional authorization check re-run when publishing a previously previewed
+   * build without rebuilding its content.
+   */
+  revalidate?: () => Promise<void>
 }
 
 async function readError(res: Response): Promise<string> {
@@ -264,6 +270,7 @@ export async function createShareLink(
   endpoint?: ShareEndpoint,
   credentialContext?: PersonalEgressContext
 ): Promise<CreatedShare> {
+  const dbScope = captureDatabaseScope()
   const fetchForProducer: typeof proxyFetch = (url, init) =>
     runPersonalEgressOperation(credentialContext ?? {}, () => proxyFetch(url, init))
   await assertPersonalShareSnapshot(input.payload)
@@ -290,6 +297,7 @@ export async function createShareLink(
   assertShareRequestSize(serializedBody)
 
   await assertPersonalShareSnapshot(input.payload)
+  dbScope.assertActive()
   const res = await fetchForProducer(`${ep.baseUrl}/v1/share`, {
     method: "POST",
     headers,
@@ -319,12 +327,14 @@ export async function createShareLink(
 
   if (entries.length > 0) {
     try {
+      dbScope.assertActive()
       // Blob uploads authenticate with the per-share owner token; a server
       // that mints none predates file blobs.
       if (!ownerToken) throw new ShareRequestError(501, "The share server does not accept files")
       const total = entries.reduce((sum, entry) => sum + entry.size, 0)
       let before = 0
       for (const [index, entry] of entries.entries()) {
+        dbScope.assertActive()
         await uploadShareBlob({
           baseUrl: ep.baseUrl,
           code,
@@ -339,7 +349,7 @@ export async function createShareLink(
               phase: "uploading",
               fileIndex: index,
               fileCount: entries.length,
-              path: entry.path,
+              path: filePathFor(files[index], entry),
               done: before + done,
               total,
             }),
@@ -350,12 +360,28 @@ export async function createShareLink(
       const revoked = ownerToken
         ? await withdrawShare(ep.baseUrl, code, ownerToken, credentialContext)
         : false
-      if (!revoked) await recordSharedLink(row)
+      if (!revoked && dbScope.isActive()) {
+        try {
+          await recordSharedLink(row, dbScope)
+        } catch (recordError) {
+          if (!(recordError instanceof DatabaseScopeChangedError)) throw recordError
+        }
+      }
+      if (error instanceof DatabaseScopeChangedError) throw error
       throw new ShareFilesUploadError(revoked, error)
     }
   }
 
-  await recordSharedLink(row)
+  try {
+    await recordSharedLink(row, dbScope)
+  } catch (error) {
+    if (error instanceof DatabaseScopeChangedError) {
+      if (ownerToken) {
+        await withdrawShare(ep.baseUrl, code, ownerToken, credentialContext)
+      }
+    }
+    throw error
+  }
 
   // Plugin hook — fragment-stripped URL only (the `#k=` decryption key is
   // never exposed to plugin hooks). Best-effort.
@@ -370,12 +396,17 @@ export async function createShareLink(
   return { code, url, expiresAt }
 }
 
+function filePathFor(file: CreateShareFile | undefined, entry: ShareFileEntry): string {
+  return file?.path ?? entry.path
+}
+
 /** Revoke a share on the worker and flag the local mirror. */
 export async function revokeShareLink(
   code: string,
   endpoint?: ShareEndpoint,
   credentialContext?: PersonalEgressContext
 ): Promise<void> {
+  const dbScope = captureDatabaseScope()
   const { baseUrl, headers } = await resolveShareOwnerRequest(code, endpoint)
   const res = await runPersonalEgressOperation(credentialContext ?? {}, () =>
     proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}`, {
@@ -387,7 +418,9 @@ export async function revokeShareLink(
   if (!res.ok && res.status !== 404) {
     throw new ShareRequestError(res.status, await readError(res))
   }
-  await markSharedLinkRevoked(code)
+  if (dbScope.isActive()) {
+    await markSharedLinkRevoked(code, dbScope)
+  }
   void getPluginEventHooks().dispatchShareLinkRevoke(code)
 }
 

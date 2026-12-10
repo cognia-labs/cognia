@@ -326,6 +326,17 @@ export function SingleExportDialog({
                 withWallpaper,
               })
             }
+            sourceKey={JSON.stringify([
+              session.id,
+              format,
+              theme,
+              customThemeId,
+              includeMetadata,
+              includeTimestamps,
+              includeTokens,
+              includeAllBranches,
+              withWallpaper,
+            ])}
             files={{ session }}
             trigger={
               <Button variant="outline">

@@ -97,11 +97,16 @@ export function MultiConversationShareDialog({ sessions, open, onOpenChange }: P
     </motion.section>
   )
 
+  const sourceKey = sessions
+    .map((session) => `${session.id}:${session.updatedAt ?? ""}:${session.title ?? ""}`)
+    .join("\0")
+
   return (
     <ShareLinkDialog
       open={open}
       onOpenChange={onOpenChange}
       buildPayload={buildPayload}
+      sourceKey={sourceKey}
       artifactSummary={summary}
     />
   )

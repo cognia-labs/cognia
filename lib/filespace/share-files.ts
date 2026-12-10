@@ -20,7 +20,7 @@ import {
 } from "@/lib/collab/shared-session-access"
 import { recordLibraryItemsShared, type LibraryItemSource } from "@/lib/db/files-library-items"
 import { libraryItemKey } from "@/lib/db/files-library-types"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { loadLiveShareCodes } from "@/lib/files-library/sources"
 import {
   createShareLink,
@@ -77,10 +77,13 @@ export const defaultCreateFileShareDeps: CreateFileShareDeps = {
   loadPolicy: loadEffectiveFileSharingPolicy,
   createShareLink,
   recordSharedItems: async (sources, code) => {
+    const scope = captureDatabaseScope()
     const rows = await getDb().libraryItems.bulkGet(
       sources.map((source) => libraryItemKey(source.kind, source.sourceId))
     )
+    if (!scope.isActive()) return
     const live = await loadLiveShareCodes(rows.flatMap((row) => row?.sharedLinkCodes ?? []))
+    if (!scope.isActive()) return
     await recordLibraryItemsShared(sources, code, live)
   },
 }
@@ -91,6 +94,7 @@ export async function createFileShare(
   endpoint?: ShareEndpoint,
   deps: CreateFileShareDeps = defaultCreateFileShareDeps
 ): Promise<CreatedShare> {
+  const dbScope = captureDatabaseScope()
   const { session, files, attachments = [], confirmedSensitive, ...share } = input
   if (files.length > 0 || attachments.length > 0) {
     const unconfirmed = files.some((file) => file.sensitive && !confirmedSensitive?.has(file.path))
@@ -129,7 +133,7 @@ export async function createFileShare(
     endpoint
   )
   const sources = files.flatMap((file) => (file.librarySource ? [file.librarySource] : []))
-  if (sources.length > 0 && deps.recordSharedItems) {
+  if (sources.length > 0 && deps.recordSharedItems && dbScope.isActive()) {
     try {
       await deps.recordSharedItems(sources, created.code)
     } catch {

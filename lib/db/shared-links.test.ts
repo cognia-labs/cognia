@@ -11,7 +11,13 @@ import {
   pruneExpiredSharedLinks,
   type SharedLinkRow,
 } from "./shared-links"
-import { getDb } from "./schema"
+import {
+  activateAccountDatabase,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+  DatabaseScopeChangedError,
+  getDb,
+} from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
 const dbFixture = createDbTestFixture()
@@ -60,6 +66,19 @@ describe("recordSharedLink", () => {
       ownerToken: "owner-secret",
     })
     expect(hydrated?.secretRefs).toBeUndefined()
+  })
+
+  it("rejects writing into a newly activated account database when the pinned scope changed", async () => {
+    const scope = captureDatabaseScope()
+    activateAccountDatabase("acct-other-share-test")
+    try {
+      await expect(
+        recordSharedLink(input("CROSS", { ownerToken: "secret-a" }), scope)
+      ).rejects.toBeInstanceOf(DatabaseScopeChangedError)
+      expect(await getSharedLinkByCode("CROSS")).toBeUndefined()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
   })
 })
 

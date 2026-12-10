@@ -224,6 +224,7 @@ export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBui
     ),
     attachments: media.attachments,
     unavailableMedia: media.unavailable,
+    revalidate: () => assertSharedSessionExport(args.session),
   }
 }
 
@@ -323,6 +324,7 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
     payload: bindChatSnapshot(payload, snapshots),
     attachments: media.attachments,
     unavailableMedia: media.unavailable,
+    revalidate: () => assertChatShareAccess(args.sessions),
   }
 }
 
