@@ -741,22 +741,21 @@ describe("externalAgentEventToActions", () => {
   })
 
   it("preserves rich ACP blocks, compaction, and NES without durable binary bodies", () => {
-    expect(
-      externalAgentEventToCanonicalFallback(
-        event({
-          type: "content_block_delta",
-          messageId: "message-1",
-          block: {
-            type: "image",
-            data: "base64-secret-body",
-            mimeType: "image/png",
-            annotations: { audience: ["user"] },
-          },
-        })
-      )
-    ).toEqual({
+    const firstImage = externalAgentEventToCanonicalFallback(
+      event({
+        type: "content_block_delta",
+        messageId: "message-1",
+        block: {
+          type: "image",
+          data: "base64-secret-body",
+          mimeType: "image/png",
+          annotations: { audience: ["user"] },
+        },
+      })
+    )
+    expect(firstImage).toEqual({
       kind: "content-part",
-      partId: "message-1:image",
+      partId: expect.stringMatching(/^message-1:image:[0-9a-f]{12}$/),
       operation: "upsert",
       part: {
         type: "custom",
@@ -769,6 +768,25 @@ describe("externalAgentEventToActions", () => {
         },
       },
     })
+    // A08: two distinct same-type images in the same message must get distinct partIds.
+    const secondImage = externalAgentEventToCanonicalFallback(
+      event({
+        type: "content_block_delta",
+        messageId: "message-1",
+        block: {
+          type: "image",
+          data: "different-base64-body",
+          mimeType: "image/png",
+        },
+      })
+    )
+    expect(secondImage).toMatchObject({
+      kind: "content-part",
+      partId: expect.stringMatching(/^message-1:image:[0-9a-f]{12}$/),
+    })
+    expect((secondImage as { partId: string }).partId).not.toBe(
+      (firstImage as { partId: string }).partId
+    )
     expect(
       externalAgentEventToCanonicalFallback(
         event({

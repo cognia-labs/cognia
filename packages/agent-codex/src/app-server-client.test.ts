@@ -1348,6 +1348,12 @@ describe("CodexAppServerAdapter", () => {
       expect(
         events.some(
           (e) =>
+            e.type === "tool_use_start" && e.toolUseId === "img1" && e.toolName === "image_view"
+        )
+      ).toBe(true)
+      expect(
+        events.some(
+          (e) =>
             e.type === "tool_result" &&
             e.toolUseId === "img1" &&
             (e.result as { path?: string })?.path === "/tmp/shot.png"
@@ -1359,6 +1365,134 @@ describe("CodexAppServerAdapter", () => {
         true
       )
       expect(adapter.getSession(session.id)?.metadata?.contextCompacted).toBe(true)
+    })
+
+    it("maps live imageGeneration items (inline, savedPath, fileId, failure) and hydrates them on resume (F02)", async () => {
+      const adapter = await connectedAdapter()
+      const session = await adapter.createSession()
+      const it = iterator(adapter, session.id, userMessage("draw a cat"))
+      const first = it.next()
+      feed("item/started", {
+        threadId: "thr_1",
+        item: { id: "gen1", type: "imageGeneration", revisedPrompt: "A tabby cat" },
+      })
+      feed("item/completed", {
+        threadId: "thr_1",
+        item: {
+          id: "gen1",
+          type: "imageGeneration",
+          status: "completed",
+          revisedPrompt: "A tabby cat",
+          result: "iVBORw0KGgo=",
+          savedPath: "/tmp/cat.png",
+        },
+      })
+      feed("item/completed", {
+        threadId: "thr_1",
+        item: {
+          id: "gen2",
+          type: "imageGeneration",
+          status: "completed",
+          fileId: "file_ref_42",
+        },
+      })
+      feed("item/completed", {
+        threadId: "thr_1",
+        item: {
+          id: "gen3",
+          type: "imageGeneration",
+          status: "failed",
+          failure: { type: "usageLimitExceeded", limitId: "img", resetsAt: null },
+        },
+      })
+      feed("turn/completed", { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } })
+
+      const events: Array<Record<string, unknown>> = []
+      let r = await first
+      while (!r.done) {
+        events.push(r.value as unknown as Record<string, unknown>)
+        r = await it.next()
+      }
+      expect(
+        events.some(
+          (e) =>
+            e.type === "tool_use_start" &&
+            e.toolUseId === "gen1" &&
+            e.toolName === "image_generation"
+        )
+      ).toBe(true)
+      expect(
+        events.some(
+          (e) =>
+            e.type === "artifact_update" &&
+            e.artifactId === "codex-image:gen1" &&
+            e.name === "cat.png" &&
+            e.complete === true &&
+            Array.isArray(e.blocks) &&
+            (e.blocks[0] as { type?: string; mimeType?: string })?.type === "image" &&
+            (e.blocks[0] as { mimeType?: string })?.mimeType === "image/png"
+        )
+      ).toBe(true)
+      expect(
+        events.some(
+          (e) =>
+            e.type === "artifact_update" &&
+            e.artifactId === "codex-image:gen2" &&
+            Array.isArray(e.blocks) &&
+            (e.blocks[0] as { type?: string; uri?: string })?.uri === "codex-file://file_ref_42"
+        )
+      ).toBe(true)
+      expect(
+        events.some((e) => e.type === "tool_result" && e.toolUseId === "gen3" && e.isError === true)
+      ).toBe(true)
+
+      // Verify thread/resume hydrates media-only userMessage, imageGeneration, and imageView.
+      responders["thread/resume"] = () => ({
+        thread: {
+          id: "thr_resumed",
+          turns: [
+            {
+              items: [
+                {
+                  id: "u1",
+                  type: "userMessage",
+                  content: [{ type: "localImage", path: "/tmp/input.png" }],
+                },
+                {
+                  id: "g1",
+                  type: "imageGeneration",
+                  status: "completed",
+                  result: "iVBORw0KGgo=",
+                },
+                {
+                  id: "v1",
+                  type: "imageView",
+                  path: "/tmp/viewed.png",
+                },
+              ],
+            },
+          ],
+        },
+      })
+      const resumed = await adapter.resumeSession("thr_resumed")
+      expect(resumed.messages).toHaveLength(3)
+      expect(resumed.messages[0]).toMatchObject({
+        role: "user",
+        content: [{ type: "resource_link", uri: "file:///tmp/input.png", name: "input.png" }],
+      })
+      expect(resumed.messages[1]).toMatchObject({
+        role: "assistant",
+        content: [
+          {
+            type: "image",
+            source: { type: "base64", data: "iVBORw0KGgo=", mediaType: "image/png" },
+          },
+        ],
+      })
+      expect(resumed.messages[2]).toMatchObject({
+        role: "assistant",
+        content: [{ type: "resource_link", uri: "file:///tmp/viewed.png", name: "viewed.png" }],
+      })
     })
   })
 

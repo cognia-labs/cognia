@@ -336,6 +336,7 @@ export abstract class BaseProtocolAdapter
 
     let currentText = ""
     let currentThinking = ""
+    const contentBlocks: AcpContentBlock[] = []
     const artifacts = new Map<string, AcpContentBlock[]>()
     let success = true
     let error: string | undefined
@@ -359,6 +360,19 @@ export abstract class BaseProtocolAdapter
         switch (event.type) {
           case "artifact_update":
             artifacts.set(event.artifactId, event.blocks)
+            break
+          case "content_block_start":
+          case "content_block_delta":
+            if (event.role === "user") break
+            if (event.channel === "thought") {
+              if (event.block.type === "text") currentThinking += event.block.text
+              break
+            }
+            if (event.block.type === "text") {
+              currentText += event.block.text
+            } else {
+              contentBlocks.push(event.block)
+            }
             break
           case "message_delta":
             if (event.delta.type === "text") {
@@ -448,22 +462,23 @@ export abstract class BaseProtocolAdapter
               !(
                 error !== undefined &&
                 currentText === "" &&
+                contentBlocks.length === 0 &&
                 ![...artifacts.values()].some((blocks) => blocks.length > 0)
               )
             break
         }
       }
 
-      const artifactBlocks = [...artifacts.values()].flat()
+      const mediaBlocks = [...contentBlocks, ...[...artifacts.values()].flat()]
       // Build final response message, retaining binary bodies and replacements.
-      if (currentText || currentThinking || artifactBlocks.length) {
+      if (currentText || currentThinking || mediaBlocks.length) {
         messages.push({
           id: this.generateMessageId(),
           role: "assistant",
           content: [
             ...(currentThinking ? [{ type: "thinking" as const, thinking: currentThinking }] : []),
             ...(currentText ? [{ type: "text" as const, text: currentText }] : []),
-            ...artifactBlocks.map(externalContentFromBlock),
+            ...mediaBlocks.map(externalContentFromBlock),
           ],
           timestamp: new Date(),
         })
@@ -472,7 +487,7 @@ export abstract class BaseProtocolAdapter
       return {
         success,
         sessionId,
-        finalResponse: currentText + contentBlocksText(artifactBlocks),
+        finalResponse: currentText + contentBlocksText(mediaBlocks),
         messages,
         steps,
         toolCalls,

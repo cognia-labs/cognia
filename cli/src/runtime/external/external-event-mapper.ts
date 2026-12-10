@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { isPiDiagnosticProgressEvent } from "@cognia/agent-pi/rpc-events"
 import type {
   AcpPlanEntry,
@@ -21,6 +22,24 @@ import type { CanonicalAgentEvent } from "@cognia/agent-config-types/agent-execu
 import { externalTokenUsageToUsageInfo } from "@/lib/usage/usage-info"
 import { contentBlocksText } from "@cognia/agent-runtime-kit/content-blocks"
 
+function contentBlockDiscriminator(type: string, value: Record<string, unknown>): string | null {
+  if (type === "text") return null
+  const resource =
+    type === "resource" && value.resource && typeof value.resource === "object"
+      ? (value.resource as Record<string, unknown>)
+      : null
+  const material =
+    typeof value.data === "string"
+      ? `${typeof value.mimeType === "string" ? value.mimeType : ""}:${value.data}`
+      : typeof value.uri === "string"
+        ? value.uri
+        : resource
+          ? `${typeof resource.uri === "string" ? resource.uri : ""}:${typeof resource.blob === "string" ? resource.blob : typeof resource.text === "string" ? resource.text : ""}`
+          : null
+  if (!material) return null
+  return createHash("sha256").update(material).digest("hex").slice(0, 12)
+}
+
 function contentBlockEvent(
   event: Extract<
     ExternalAgentEvent,
@@ -30,10 +49,14 @@ function contentBlockEvent(
   const block = event.type === "compaction_summary_chunk" ? event.content : event.block
   const value = block as unknown as Record<string, unknown>
   const type = typeof value.type === "string" ? value.type : "unknown"
+  const discriminator =
+    event.type === "compaction_summary_chunk" ? null : contentBlockDiscriminator(type, value)
   const partId =
     event.type === "compaction_summary_chunk"
       ? `compaction:${event.compactionId}`
-      : `${event.messageId ?? event.sessionId ?? "external"}:${type}`
+      : discriminator
+        ? `${event.messageId ?? event.sessionId ?? "external"}:${type}:${discriminator}`
+        : `${event.messageId ?? event.sessionId ?? "external"}:${type}`
   if (type === "resource_link" && typeof value.uri === "string") {
     return {
       kind: "content-part",

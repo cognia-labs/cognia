@@ -241,6 +241,43 @@ describe("BaseProtocolAdapter.execute", () => {
     ])
   })
 
+  it("collects assistant content_block_delta media and preserves media-only replies (F01)", async () => {
+    const adapter = new TestAdapter()
+    const timestamp = new Date()
+    adapter.events = [
+      { type: "error", timestamp, error: "Recoverable retry before media" },
+      {
+        type: "content_block_delta",
+        timestamp,
+        role: "user",
+        channel: "message",
+        block: { type: "image", mimeType: "image/png", data: "VVNFUg==" },
+      },
+      {
+        type: "content_block_delta",
+        timestamp,
+        role: "assistant",
+        channel: "message",
+        block: { type: "image", mimeType: "image/png", data: "iVBORw==" },
+      },
+      {
+        type: "content_block_delta",
+        timestamp,
+        role: "assistant",
+        channel: "message",
+        block: { type: "audio", mimeType: "audio/mpeg", data: "SUQz" },
+      },
+      { type: "done", timestamp, success: true },
+    ]
+    const result = await adapter.execute("s", { id: "m", role: "user", content: [], timestamp })
+    expect(result.success).toBe(true)
+    expect(result.finalResponse).toBe("[image: image/png][audio: audio/mpeg]")
+    expect(result.messages.at(-1)?.content).toEqual([
+      { type: "image", source: { type: "base64", data: "iVBORw==", mediaType: "image/png" } },
+      { type: "audio", mimeType: "audio/mpeg", data: "SUQz" },
+    ])
+  })
+
   it("preserves stopReason and taskPause from done events (F10)", async () => {
     const adapter = new TestAdapter()
     const timestamp = new Date()

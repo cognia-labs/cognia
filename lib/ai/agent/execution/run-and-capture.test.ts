@@ -4006,6 +4006,31 @@ describe("runAndCaptureAssistantReply — execution broker admission", () => {
     fire(sessionEnded())
     await promise
   })
+
+  it("cancels immediately when the caller aborts while queued for an execution lease (#25)", async () => {
+    const broker = getExecutionBroker()
+    const holder = await broker.acquire({
+      kind: "subagent",
+      label: "occupant",
+      sessionId: "other-session",
+      providerId: "openai",
+      providerLimit: 1,
+    })
+    const controller = new AbortController()
+    const queued = runAndCaptureAssistantReply(
+      SESSION,
+      "queued turn",
+      { provider: "openai", providerConcurrencyLimit: 1 },
+      { timeoutMs: 5_000, signal: controller.signal }
+    )
+    await flushMicrotasks()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+
+    controller.abort()
+    await expect(queued).rejects.toMatchObject({ code: "aborted" })
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    holder.release()
+  })
 })
 
 describe("subscribeCaptureFromEnvelopes (ADR-0090 Phase 3)", () => {
@@ -4766,6 +4791,28 @@ describe("host-owned external agent capture", () => {
       )
     ).resolves.toMatchObject({ text: "" })
     expect(onExternalEvent).toHaveBeenCalledWith(artifact)
+  })
+
+  it("accepts a media-only ACP content_block_delta reply without tools or text (F01)", async () => {
+    const audioEvent = {
+      type: "content_block_delta",
+      role: "assistant",
+      channel: "message",
+      block: { type: "audio", mimeType: "audio/mpeg", data: "SUQz" },
+    }
+    startExternalTurnMock.mockImplementation(async () => {
+      externalHandlers!.onEvent(audioEvent as never, {} as never)
+      externalHandlers!.onTerminal("completed", undefined)
+      return { started: true }
+    })
+    await expect(
+      runAndCaptureAssistantReply(
+        SESSION,
+        "speak",
+        { provider: "cognia:external-agent:pi-1" },
+        { execution: { skip: true } }
+      )
+    ).resolves.toMatchObject({ text: "" })
   })
 
   it.each([false, true])(

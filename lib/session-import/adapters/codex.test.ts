@@ -292,6 +292,9 @@ describe("parseCodexRollout", () => {
       "tool-tool_search",
       "text",
     ])
+    expect((parsed.messages[2].parts[0] as { mcpContent?: unknown }).mcpContent).toEqual([
+      { type: "image", mimeType: "image/png", data: "YWJj" },
+    ])
     expect(parsed.interAgentMessages).toEqual([
       expect.objectContaining({
         fromSessionId: "root",

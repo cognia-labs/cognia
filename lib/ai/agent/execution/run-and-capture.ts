@@ -64,6 +64,7 @@ import { isChatMiddlewareExecutionEnabled } from "@/lib/plugin/messaging/chat-mi
 import type { ChatMiddlewareRequest } from "@/types/plugin/plugin-chat-middleware"
 import type { PluginMessage } from "@/types/plugin/plugin"
 import { runWithExecutionLease, combineAbortSignals } from "@/lib/execution/admit"
+import { ExecutionAbortError } from "@/lib/execution/broker"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
 import {
   assertExternalRuntimeFeatureSupport,
@@ -316,31 +317,39 @@ export async function runAndCaptureAssistantReply(
   }
 
   const info = cap?.execution
-  return runWithExecutionLease(
-    {
-      kind: info?.kind ?? "subagent",
-      label: info?.label ?? `Headless turn ${sessionId.slice(0, 8)}`,
-      sessionId: info?.sessionId ?? sessionId,
-      ...(info?.runId ? { runId: info.runId } : {}),
-      ...(info?.taskId ? { taskId: info.taskId } : {}),
-      ...(info?.projectId ? { projectId: info.projectId } : {}),
-      ...(info?.weight ? { weight: info.weight } : {}),
-      ...(options?.provider ? { providerId: options.provider } : {}),
-      ...(options?.providerConcurrencyLimit
-        ? { providerLimit: options.providerConcurrencyLimit }
-        : {}),
-    },
-    (lease) => {
-      // Combine the broker lease signal with any caller signal so a broker-side
-      // cancel (by id / session / project) aborts the underlying turn.
-      const combined = combineAbortSignals(cap?.signal, lease.signal)
-      const effectiveCap: RunAndCaptureOptions | undefined = combined
-        ? { ...cap, signal: combined.signal }
-        : cap
-      const run = runCaptureWithMiddleware(sessionId, prompt, options, effectiveCap)
-      return combined ? run.finally(combined.cleanup) : run
+  try {
+    return await runWithExecutionLease(
+      {
+        kind: info?.kind ?? "subagent",
+        label: info?.label ?? `Headless turn ${sessionId.slice(0, 8)}`,
+        sessionId: info?.sessionId ?? sessionId,
+        ...(info?.runId ? { runId: info.runId } : {}),
+        ...(info?.taskId ? { taskId: info.taskId } : {}),
+        ...(info?.projectId ? { projectId: info.projectId } : {}),
+        ...(info?.weight ? { weight: info.weight } : {}),
+        ...(options?.provider ? { providerId: options.provider } : {}),
+        ...(options?.providerConcurrencyLimit
+          ? { providerLimit: options.providerConcurrencyLimit }
+          : {}),
+        ...(cap?.signal ? { signal: cap.signal } : {}),
+      },
+      (lease) => {
+        // Combine the broker lease signal with any caller signal so a broker-side
+        // cancel (by id / session / project) aborts the underlying turn.
+        const combined = combineAbortSignals(cap?.signal, lease.signal)
+        const effectiveCap: RunAndCaptureOptions | undefined = combined
+          ? { ...cap, signal: combined.signal }
+          : cap
+        const run = runCaptureWithMiddleware(sessionId, prompt, options, effectiveCap)
+        return combined ? run.finally(combined.cleanup) : run
+      }
+    )
+  } catch (error) {
+    if (error instanceof ExecutionAbortError) {
+      throw new RunAndCaptureError(error.message, "aborted")
     }
-  )
+    throw error
+  }
 }
 
 /**
@@ -1955,6 +1964,7 @@ async function captureBoundHostExternalReply(
   const timeoutMs = cap?.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const surfaceAcc: SurfaceAccumulator = { surfaces: new Map(), order: [] }
   const artifactMediaIds = new Set<string>()
+  let hasAssistantMediaBlock = false
   let usage: UsageInfo | undefined
   const toolCalls = new Map<string, { name: string; input: Record<string, unknown> }>()
   let text = ""
@@ -2063,6 +2073,24 @@ async function captureBoundHostExternalReply(
         )
           artifactMediaIds.add(event.artifactId)
         else artifactMediaIds.delete(event.artifactId)
+      }
+      if (
+        (event.type === "content_block_delta" || event.type === "content_block_start") &&
+        event.role !== "user" &&
+        event.channel !== "thought"
+      ) {
+        const parts = applyExternalAgentEventToParts([], event)
+        if (
+          parts.some(
+            (part) =>
+              (part.type === "file" &&
+                sdkMediaPart({ type: "file", url: part.url, media_type: part.mediaType }) !==
+                  null) ||
+              (part.type === "text" && part.text.trim().length > 0)
+          )
+        ) {
+          hasAssistantMediaBlock = true
+        }
       }
       armIdle()
       if (event.type === "error") errorDetail = event.error
@@ -2208,7 +2236,8 @@ async function captureBoundHostExternalReply(
         !text.trim() &&
         toolCalls.size === 0 &&
         surfaceAcc.surfaces.size === 0 &&
-        artifactMediaIds.size === 0
+        artifactMediaIds.size === 0 &&
+        !hasAssistantMediaBlock
       ) {
         fail(errorDetail ?? "External agent returned no assistant text")
         return

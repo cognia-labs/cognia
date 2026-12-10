@@ -747,3 +747,140 @@ describe("applyExternalAgentEventToParts — hook_fire", () => {
     expect(parts[1]).toMatchObject({ outcome: "context", warnings: [] })
   })
 })
+
+describe("F01 ACP content_block_delta projection across assistant, user, and thought channels", () => {
+  it("projects assistant image, audio, embedded resource, and resource_link blocks while filtering user and thought media", () => {
+    const events: ExternalAgentEvent[] = [
+      ev({
+        type: "content_block_delta",
+        role: "user",
+        channel: "message",
+        block: { type: "image", mimeType: "image/png", data: "VVNFUg==" },
+      }),
+      ev({
+        type: "content_block_delta",
+        role: "assistant",
+        channel: "thought",
+        block: { type: "image", mimeType: "image/png", data: "VEhPVUdIVA==" },
+      }),
+      ev({
+        type: "content_block_delta",
+        role: "assistant",
+        channel: "thought",
+        block: { type: "text", text: "checking media" },
+      }),
+      ev({
+        type: "content_block_delta",
+        role: "assistant",
+        channel: "message",
+        block: { type: "image", mimeType: "image/png", data: "iVBORw==" },
+      }),
+      ev({
+        type: "content_block_delta",
+        role: "assistant",
+        channel: "message",
+        block: { type: "audio", mimeType: "audio/mpeg", data: "SUQz" },
+      }),
+      ev({
+        type: "content_block_delta",
+        role: "assistant",
+        channel: "message",
+        block: {
+          type: "resource",
+          resource: {
+            uri: "file:///tmp/report.pdf",
+            mimeType: "application/pdf",
+            blob: "JVBERg==",
+          },
+        },
+      }),
+      ev({
+        type: "content_block_delta",
+        role: "assistant",
+        channel: "message",
+        block: {
+          type: "resource_link",
+          uri: "https://cdn.example.com/clip.mp3",
+          name: "clip.mp3",
+          mimeType: "audio/mpeg",
+        },
+      }),
+    ]
+    const parts = buildPartsFromExternalAgentEvents(events) as Array<Record<string, unknown>>
+    expect(parts).toEqual([
+      { type: "reasoning", text: "checking media", state: "done" },
+      {
+        type: "file",
+        filename: "image",
+        mediaType: "image/png",
+        url: "data:image/png;base64,iVBORw==",
+      },
+      {
+        type: "file",
+        filename: "audio",
+        mediaType: "audio/mpeg",
+        url: "data:audio/mpeg;base64,SUQz",
+      },
+      {
+        type: "file",
+        filename: "report.pdf",
+        mediaType: "application/pdf",
+        url: "data:application/pdf;base64,JVBERg==",
+      },
+      {
+        type: "file",
+        filename: "clip.mp3",
+        mediaType: "audio/mpeg",
+        url: "https://cdn.example.com/clip.mp3",
+      },
+    ])
+  })
+})
+
+describe("A08 rich MCP tool result projection on external agents", () => {
+  it("populates mcpContent for ACP and Codex rich tool results and omits it for pure text", () => {
+    const events: ExternalAgentEvent[] = [
+      ev({ type: "tool_use_start", toolUseId: "acp-1", toolName: "mcp__demo__shot" }),
+      ev({
+        type: "tool_result",
+        toolUseId: "acp-1",
+        isError: false,
+        result: {
+          content: [
+            { type: "content", content: { type: "text", text: "captured" } },
+            { type: "content", content: { type: "image", mimeType: "image/png", data: "AAAA" } },
+          ],
+        },
+      }),
+      ev({ type: "tool_use_start", toolUseId: "codex-1", toolName: "dynamic_shot" }),
+      ev({
+        type: "tool_result",
+        toolUseId: "codex-1",
+        isError: false,
+        result: {
+          contentItems: [
+            { type: "inputText", text: "rendered" },
+            { type: "inputImage", imageUrl: "data:image/webp;base64,UklGRg==" },
+          ],
+        },
+      }),
+      ev({ type: "tool_use_start", toolUseId: "text-1", toolName: "mcp__demo__echo" }),
+      ev({
+        type: "tool_result",
+        toolUseId: "text-1",
+        isError: false,
+        result: { content: [{ type: "text", text: "plain only" }] },
+      }),
+    ]
+    const parts = buildPartsFromExternalAgentEvents(events) as Array<Record<string, unknown>>
+    expect(parts[0].mcpContent).toEqual([
+      { type: "text", text: "captured" },
+      { type: "image", mimeType: "image/png", data: "AAAA" },
+    ])
+    expect(parts[1].mcpContent).toEqual([
+      { type: "text", text: "rendered" },
+      { type: "image", mimeType: "image/webp", data: "UklGRg==" },
+    ])
+    expect(parts[2].mcpContent).toBeUndefined()
+  })
+})

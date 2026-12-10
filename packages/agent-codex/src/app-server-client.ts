@@ -426,6 +426,11 @@ interface CodexThreadItem {
   query?: string
   // imageView
   path?: string
+  // imageGeneration (`codex_extension_items::image_generation::ImageGenerationItem`)
+  revisedPrompt?: string | null
+  savedPath?: string | null
+  fileId?: string | null
+  failure?: unknown
 }
 
 function humanizeToolAction(value: string): string {
@@ -646,6 +651,9 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
   // agentMessage / reasoning item ids that already streamed deltas, so a
   // completed item doesn't double-emit the full text.
   private streamedItems = new Set<string>()
+  // Tool item ids that already emitted `tool_use_start` on `item/started`,
+  // so `item/completed` can synthesize one when an item completes directly.
+  private startedToolItems = new Set<string>()
   // Sessions that have already had the system prompt prepended.
   private sentSystemPrompt = new Set<string>()
   // Pending approval requests awaiting a UI decision.
@@ -2849,6 +2857,34 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           rawInput: { query: item.query },
         })
         return
+      case "imageGeneration":
+        this.startedToolItems.add(id)
+        this.emit(sessionId, {
+          type: "tool_use_start",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          toolName: "image_generation",
+          kind: "other",
+          rawInput: {
+            ...(readString(item.revisedPrompt)
+              ? { revisedPrompt: readString(item.revisedPrompt) }
+              : {}),
+          },
+        })
+        return
+      case "imageView":
+        this.startedToolItems.add(id)
+        this.emit(sessionId, {
+          type: "tool_use_start",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          toolName: "image_view",
+          kind: "read",
+          rawInput: { path: readString(item.path) ?? "" },
+        })
+        return
       case "enteredReviewMode":
         this.emit(sessionId, {
           type: "mode_update",
@@ -3083,16 +3119,120 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         return
       }
       case "imageView": {
-        // The agent surfaced an image (path/url) — report as a tool result so
-        // the transcript records it.
+        const path = readString(item.path) ?? ""
+        if (!this.startedToolItems.delete(id)) {
+          this.emit(sessionId, {
+            type: "tool_use_start",
+            sessionId,
+            timestamp: new Date(),
+            toolUseId: id,
+            toolName: "image_view",
+            kind: "read",
+            rawInput: { path },
+          })
+        }
+        this.emit(sessionId, {
+          type: "tool_use_end",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          input: { path },
+        })
         this.emit(sessionId, {
           type: "tool_result",
           sessionId,
           timestamp: new Date(),
           toolUseId: id,
-          result: { path: readString(item.path) ?? "" },
+          result: { path },
           isError: false,
         })
+        return
+      }
+      case "imageGeneration": {
+        const revisedPrompt = readString(item.revisedPrompt)
+        const savedPath = readString(item.savedPath)
+        const fileId = readString(item.fileId)
+        const rawResult = readString(item.result)
+        const isError =
+          item.failure != null ||
+          item.status === "failed" ||
+          item.status === "declined" ||
+          item.status === "interrupted"
+        const input: Record<string, unknown> = {
+          ...(revisedPrompt ? { revisedPrompt } : {}),
+          ...(savedPath ? { savedPath } : {}),
+          ...(fileId ? { fileId } : {}),
+        }
+        if (!this.startedToolItems.delete(id)) {
+          this.emit(sessionId, {
+            type: "tool_use_start",
+            sessionId,
+            timestamp: new Date(),
+            toolUseId: id,
+            toolName: "image_generation",
+            kind: "other",
+            rawInput: input,
+          })
+        }
+        this.emit(sessionId, {
+          type: "tool_use_end",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          input,
+        })
+        const inlineImage = !isError && rawResult ? parseInlineImageResult(rawResult) : null
+        const toolPayload: Record<string, unknown> = {
+          status: readString(item.status) ?? (isError ? "failed" : "completed"),
+          ...(revisedPrompt ? { revisedPrompt } : {}),
+          ...(savedPath ? { savedPath } : {}),
+          ...(fileId ? { fileId } : {}),
+          ...(item.failure != null ? { failure: item.failure } : {}),
+          ...(inlineImage
+            ? {
+                content: [
+                  { type: "image", data: inlineImage.data, mimeType: inlineImage.mimeType },
+                ],
+              }
+            : {}),
+        }
+        this.emit(sessionId, {
+          type: "tool_result",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          result: toolPayload,
+          isError,
+        })
+        if (!isError) {
+          if (inlineImage) {
+            const filename = savedPath
+              ? savedPath.split(/[\\/]/).pop() ||
+                `generated-image.${imageExtOf(inlineImage.mimeType)}`
+              : `generated-image.${imageExtOf(inlineImage.mimeType)}`
+            this.emit(sessionId, {
+              type: "artifact_update",
+              sessionId,
+              timestamp: new Date(),
+              artifactId: `codex-image:${id}`,
+              name: filename,
+              complete: true,
+              blocks: [{ type: "image", mimeType: inlineImage.mimeType, data: inlineImage.data }],
+            })
+          } else if (savedPath || fileId) {
+            const uri = savedPath ? `file://${savedPath}` : `codex-file://${fileId}`
+            const name = savedPath ? savedPath.split(/[\\/]/).pop() || savedPath : fileId!
+            this.emit(sessionId, {
+              type: "artifact_update",
+              sessionId,
+              timestamp: new Date(),
+              artifactId: `codex-image:${id}`,
+              name,
+              complete: true,
+              blocks: [{ type: "resource_link", uri, name, mimeType: "image/png" }],
+            })
+          }
+        }
         return
       }
       case "exitedReviewMode": {
@@ -5506,6 +5646,82 @@ function mapCodexErrorCode(raw: unknown): string | undefined {
   return variant.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
 }
 
+function parseInlineImageResult(raw: string): { mimeType: string; data: string } | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const dataUrl = /^data:(image\/[\w.+-]+);base64,([\s\S]+)$/i.exec(trimmed)
+  if (dataUrl) {
+    return { mimeType: dataUrl[1]!.toLowerCase(), data: dataUrl[2]! }
+  }
+  const mimeType = trimmed.startsWith("/9j/")
+    ? "image/jpeg"
+    : trimmed.startsWith("R0lGOD")
+      ? "image/gif"
+      : trimmed.startsWith("UklGR")
+        ? "image/webp"
+        : "image/png"
+  return { mimeType, data: trimmed }
+}
+
+function imageExtOf(mimeType: string): string {
+  if (mimeType === "image/jpeg") return "jpg"
+  if (mimeType === "image/webp") return "webp"
+  if (mimeType === "image/gif") return "gif"
+  return "png"
+}
+
+function extractMediaContents(raw: unknown): ExternalAgentMessage["content"] {
+  if (!Array.isArray(raw)) return []
+  const out: ExternalAgentMessage["content"] = []
+  for (const part of raw) {
+    const obj = readObject(part)
+    if (!obj) continue
+    const type = readString(obj.type)
+    if (type === "text" || type === "input_text" || type === "output_text") {
+      const text = readString(obj.text)
+      if (text) out.push({ type: "text", text })
+      continue
+    }
+    if (type === "image" || type === "input_image") {
+      const url = readString(obj.url) ?? readString(obj.image_url) ?? readString(obj.imageUrl)
+      if (url) {
+        const inline = url.startsWith("data:") ? parseInlineImageResult(url) : null
+        if (inline) {
+          out.push({
+            type: "image",
+            source: { type: "base64", data: inline.data, mediaType: inline.mimeType },
+          })
+        } else {
+          out.push({ type: "resource_link", uri: url, name: "image", mimeType: "image/png" })
+        }
+      } else {
+        const data = readString(obj.data)
+        const mimeType = readString(obj.mimeType) ?? "image/png"
+        if (data) out.push({ type: "image", source: { type: "base64", data, mediaType: mimeType } })
+      }
+      continue
+    }
+    if (type === "localImage") {
+      const filePath = readString(obj.path)
+      if (filePath) {
+        out.push({
+          type: "resource_link",
+          uri: `file://${filePath}`,
+          name: filePath.split(/[\\/]/).pop() || filePath,
+          mimeType: "image/png",
+        })
+      }
+      continue
+    }
+    if (type === "audio") {
+      const data = readString(obj.data)
+      const mimeType = readString(obj.mimeType) ?? "audio/mpeg"
+      if (data) out.push({ type: "audio", data, mimeType })
+    }
+  }
+  return out
+}
+
 /** Rebuild session history from a `thread/resume` initialTurnsPage payload. */
 function hydrateMessagesFromTurns(
   turns: Array<{ items?: CodexThreadItem[] }> | undefined
@@ -5516,25 +5732,92 @@ function hydrateMessagesFromTurns(
     for (const item of turn.items ?? []) {
       if (!item || typeof item !== "object") continue
       if (item.type === "userMessage") {
-        const text = readString(item.text) ?? extractText(item.content)
-        if (text) {
+        const mediaContent = extractMediaContents(item.content)
+        const text = readString(item.text)
+        const content: ExternalAgentMessage["content"] =
+          mediaContent.length > 0
+            ? mediaContent
+            : text
+              ? [{ type: "text", text }]
+              : (() => {
+                  const extracted = extractText(item.content)
+                  return extracted ? [{ type: "text", text: extracted }] : []
+                })()
+        if (content.length > 0) {
           messages.push({
             id: item.id ?? `user_${messages.length}`,
             role: "user",
-            content: [{ type: "text", text }],
+            content,
             timestamp: new Date(),
           })
         }
       } else if (item.type === "agentMessage") {
+        const mediaContent = extractMediaContents(item.content)
         const text = readString(item.text) ?? extractText(item.content)
-        if (text) {
+        const content: ExternalAgentMessage["content"] =
+          item.phase === "commentary"
+            ? text
+              ? [{ type: "commentary", text, source: "codex" }]
+              : []
+            : mediaContent.length > 0
+              ? mediaContent
+              : text
+                ? [{ type: "text", text }]
+                : []
+        if (content.length > 0) {
           messages.push({
             id: item.id ?? `assistant_${messages.length}`,
             role: "assistant",
-            content:
-              item.phase === "commentary"
-                ? [{ type: "commentary", text, source: "codex" }]
-                : [{ type: "text", text }],
+            content,
+            timestamp: new Date(),
+          })
+        }
+      } else if (item.type === "imageGeneration") {
+        const rawResult = readString(item.result)
+        const savedPath = readString(item.savedPath)
+        const fileId = readString(item.fileId)
+        const isError =
+          item.failure != null ||
+          item.status === "failed" ||
+          item.status === "declined" ||
+          item.status === "interrupted"
+        const content: ExternalAgentMessage["content"] = []
+        if (!isError && rawResult) {
+          const inline = parseInlineImageResult(rawResult)
+          if (inline) {
+            content.push({
+              type: "image",
+              source: { type: "base64", data: inline.data, mediaType: inline.mimeType },
+            })
+          }
+        }
+        if (!isError && content.length === 0 && (savedPath || fileId)) {
+          const uri = savedPath ? `file://${savedPath}` : `codex-file://${fileId}`
+          const name = savedPath ? savedPath.split(/[\\/]/).pop() || savedPath : fileId!
+          content.push({ type: "resource_link", uri, name, mimeType: "image/png" })
+        }
+        if (content.length > 0) {
+          messages.push({
+            id: item.id ?? `image_gen_${messages.length}`,
+            role: "assistant",
+            content,
+            timestamp: new Date(),
+          })
+        }
+      } else if (item.type === "imageView") {
+        const filePath = readString(item.path)
+        if (filePath) {
+          messages.push({
+            id: item.id ?? `image_view_${messages.length}`,
+            role: "assistant",
+            content: [
+              {
+                type: "resource_link",
+                uri: `file://${filePath}`,
+                name: filePath.split(/[\\/]/).pop() || filePath,
+                mimeType: "image/png",
+              },
+            ],
             timestamp: new Date(),
           })
         }

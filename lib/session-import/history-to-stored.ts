@@ -43,6 +43,31 @@ export function historyPartToStoredPart(part: HistoryPart): Part {
       if (part.result?.ok === true) {
         built.state = "output-available"
         built.output = part.result.output
+        // Rollout-imported `image_generation_call` carries base64 bytes inside
+        // `output.base64`; project a rich `mcpContent` image block so the tool
+        // card renders the generated image instead of raw base64 JSON (F02).
+        if (
+          part.name === "image_generation" &&
+          part.result.output &&
+          typeof part.result.output === "object"
+        ) {
+          const base64 = (part.result.output as { base64?: unknown }).base64
+          if (typeof base64 === "string" && base64.trim()) {
+            const trimmed = base64.trim()
+            const dataUrl = /^data:(image\/[\w.+-]+);base64,([\s\S]+)$/i.exec(trimmed)
+            const mimeType = dataUrl
+              ? dataUrl[1]!.toLowerCase()
+              : trimmed.startsWith("/9j/")
+                ? "image/jpeg"
+                : trimmed.startsWith("R0lGOD")
+                  ? "image/gif"
+                  : trimmed.startsWith("UklGR")
+                    ? "image/webp"
+                    : "image/png"
+            const data = dataUrl ? dataUrl[2]! : trimmed
+            built.mcpContent = [{ type: "image", mimeType, data }]
+          }
+        }
       } else if (part.result?.ok === false) {
         built.state = "output-error"
         built.errorText = part.result.errorText

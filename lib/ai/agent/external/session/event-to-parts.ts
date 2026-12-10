@@ -23,8 +23,11 @@
 
 import type { UIMessage } from "ai"
 import type {
+  AcpContentBlock,
   ExternalAgentAsyncQuestion,
   ExternalAgentAsyncQuestionsEvent,
+  ExternalAgentContentBlockDeltaEvent,
+  ExternalAgentContentBlockStartEvent,
   ExternalAgentEvent,
   ExternalAgentArtifactUpdateEvent,
   ExternalAgentCommentaryDeltaEvent,
@@ -38,6 +41,7 @@ import type {
   ExternalAgentToolUseStartEvent,
 } from "@/types/agent/external-agent"
 import { artifactPartFromToolResult } from "@/lib/artifacts/tool-part"
+import type { McpResultBlock } from "@/lib/chat/parts-extensions"
 
 type Part = UIMessage["parts"][number]
 
@@ -89,6 +93,12 @@ export function applyExternalAgentEventToParts(
   switch (event.type) {
     case "artifact_update":
       return applyArtifactSnapshot(parts, event)
+    case "content_block_start":
+    case "content_block_delta":
+      return applyContentBlock(
+        parts,
+        event as ExternalAgentContentBlockStartEvent | ExternalAgentContentBlockDeltaEvent
+      )
     case "message_delta":
       return applyMessageDelta(parts, event as ExternalAgentMessageDeltaEvent)
     case "thinking":
@@ -114,61 +124,93 @@ export function applyExternalAgentEventToParts(
   }
 }
 
+function partFromAcpContentBlock(
+  block: AcpContentBlock,
+  meta: { externalArtifactId?: string; name?: string; complete?: boolean } = {}
+): Part {
+  const identity = meta.externalArtifactId ? { externalArtifactId: meta.externalArtifactId } : {}
+  if (block.type === "text") {
+    return {
+      ...identity,
+      type: "text",
+      text: block.text,
+      state: meta.complete === false ? "streaming" : "done",
+    } as Part
+  }
+  if (block.type === "resource") {
+    const resource = block.resource
+    const mediaType = resource.mimeType ?? "application/octet-stream"
+    return {
+      ...identity,
+      type: "file",
+      filename: resource.uri.split(/[/:]/).pop() || meta.name || "file",
+      mediaType,
+      url:
+        "blob" in resource
+          ? `data:${mediaType};base64,${resource.blob}`
+          : `data:${mediaType};charset=utf-8,${encodeURIComponent(resource.text)}`,
+    } as Part
+  }
+  if (block.type === "resource_link") {
+    // Provider resource identifiers may be opaque URIs, not browser links.
+    // Keep those visible without handing executable schemes to a file view.
+    if (!/^https?:\/\//i.test(block.uri)) {
+      return {
+        ...identity,
+        type: "text",
+        text: `${block.name} (${block.uri})`,
+        state: "done",
+      } as Part
+    }
+    return {
+      ...identity,
+      type: "file",
+      filename: block.name,
+      mediaType: block.mimeType ?? "application/octet-stream",
+      url: block.uri,
+    } as Part
+  }
+  return {
+    ...identity,
+    type: "file",
+    filename: meta.name ?? block.type,
+    mediaType: block.mimeType,
+    url: `data:${block.mimeType};base64,${block.data}`,
+  } as Part
+}
+
+function applyContentBlock(
+  parts: readonly Part[],
+  event: ExternalAgentContentBlockStartEvent | ExternalAgentContentBlockDeltaEvent
+): Part[] {
+  // Never project echoed user blocks into the assistant reply.
+  if (event.role === "user") return parts as Part[]
+  const block = event.block
+  if (!block || typeof block !== "object") return parts as Part[]
+  if (event.channel === "thought") {
+    return block.type === "text"
+      ? appendToOrCreateLast(parts, "reasoning", block.text)
+      : (parts as Part[])
+  }
+  if (block.type === "text") {
+    return appendToOrCreateLast(parts, "text", block.text)
+  }
+  return [...parts, partFromAcpContentBlock(block)]
+}
+
 function applyArtifactSnapshot(
   parts: readonly Part[],
   event: ExternalAgentArtifactUpdateEvent
 ): Part[] {
   const belongs = (part: Part) => (part as MutablePart).externalArtifactId === event.artifactId
   const first = parts.findIndex(belongs)
-  const next = event.blocks.map((block): Part => {
-    const identity = { externalArtifactId: event.artifactId }
-    if (block.type === "text")
-      return {
-        ...identity,
-        type: "text",
-        text: block.text,
-        state: event.complete ? "done" : "streaming",
-      } as Part
-    if (block.type === "resource") {
-      const resource = block.resource
-      const mediaType = resource.mimeType ?? "application/octet-stream"
-      return {
-        ...identity,
-        type: "file",
-        filename: resource.uri.split(/[/:]/).pop() || event.name || "file",
-        mediaType,
-        url:
-          "blob" in resource
-            ? `data:${mediaType};base64,${resource.blob}`
-            : `data:${mediaType};charset=utf-8,${encodeURIComponent(resource.text)}`,
-      } as Part
-    }
-    if (block.type === "resource_link") {
-      // Provider resource identifiers may be opaque URIs, not browser links.
-      // Keep those visible without handing executable schemes to a file view.
-      if (!/^https?:\/\//i.test(block.uri))
-        return {
-          ...identity,
-          type: "text",
-          text: `${block.name} (${block.uri})`,
-          state: "done",
-        } as Part
-      return {
-        ...identity,
-        type: "file",
-        filename: block.name,
-        mediaType: block.mimeType ?? "application/octet-stream",
-        url: block.uri,
-      } as Part
-    }
-    return {
-      ...identity,
-      type: "file",
-      filename: event.name ?? block.type,
-      mediaType: block.mimeType,
-      url: `data:${block.mimeType};base64,${block.data}`,
-    } as Part
-  })
+  const next = event.blocks.map((block): Part =>
+    partFromAcpContentBlock(block, {
+      externalArtifactId: event.artifactId,
+      name: event.name,
+      complete: event.complete,
+    })
+  )
   if (first < 0) return [...parts, ...next]
   return [...parts.slice(0, first), ...next, ...parts.slice(first).filter((part) => !belongs(part))]
 }
@@ -455,6 +497,7 @@ function applyToolResult(parts: readonly Part[], event: ExternalAgentToolResultE
     return [...parts.slice(0, idx), artifactPart as unknown as Part, ...parts.slice(idx + 1)]
   }
 
+  const mcpContent = event.isError ? undefined : extractExternalMcpContentBlocks(event.result)
   const updated: MutablePart = {
     ...cur,
     state: event.isError ? "output-error" : "output-available",
@@ -462,9 +505,62 @@ function applyToolResult(parts: readonly Part[], event: ExternalAgentToolResultE
     ...(Object.keys(toolMetadata).length > 0 ? { toolMetadata } : {}),
     ...(event.rawInput ? { input: event.rawInput } : {}),
     output: event.result,
+    ...(mcpContent ? { mcpContent } : {}),
     errorText: event.isError ? errorTextOf(event.result) : cur.errorText,
   }
   return [...parts.slice(0, idx), updated as unknown as Part, ...parts.slice(idx + 1)]
+}
+
+/**
+ * Extract rich MCP content blocks (image / audio / resource / resource_link)
+ * from external-agent tool results (ACP `{ content: [{ type: "content", content }] }`,
+ * Codex `mcpToolCall` `{ content: [...] }`, Codex `dynamicToolCall` `{ contentItems }`,
+ * or bare content arrays) so `McpToolBodyOrContent` renders rich cards (A08).
+ * Pure-text arrays stay on the flat `output` path, matching `sdk-message-adapter.ts`.
+ */
+function normalizeExternalMcpBlock(raw: unknown): McpResultBlock | null {
+  if (!raw || typeof raw !== "object") return null
+  const record = raw as Record<string, unknown>
+  // ACP wraps tool content blocks inside `{ type: "content", content: <AcpContentBlock> }`.
+  if (record.type === "content" && record.content && typeof record.content === "object") {
+    return normalizeExternalMcpBlock(record.content)
+  }
+  // Codex dynamicToolCall uses `inputText` / `inputImage` items.
+  if (record.type === "inputText" && typeof record.text === "string") {
+    return { type: "text", text: record.text }
+  }
+  if (record.type === "inputImage" && typeof record.imageUrl === "string") {
+    const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(record.imageUrl)
+    if (match) return { type: "image", mimeType: match[1], data: match[2] }
+    return { type: "resource_link", uri: record.imageUrl, name: "image", mimeType: "image/png" }
+  }
+  if (
+    record.type === "text" ||
+    record.type === "image" ||
+    record.type === "audio" ||
+    record.type === "resource" ||
+    record.type === "resource_link"
+  ) {
+    return record as unknown as McpResultBlock
+  }
+  return null
+}
+
+function extractExternalMcpContentBlocks(result: unknown): McpResultBlock[] | undefined {
+  let rawList: unknown[] | undefined
+  if (Array.isArray(result)) {
+    rawList = result
+  } else if (result && typeof result === "object") {
+    const rec = result as Record<string, unknown>
+    if (Array.isArray(rec.content)) rawList = rec.content
+    else if (Array.isArray(rec.contentItems)) rawList = rec.contentItems
+  }
+  if (!rawList || rawList.length === 0) return undefined
+  const blocks = rawList
+    .map(normalizeExternalMcpBlock)
+    .filter((block): block is McpResultBlock => block !== null)
+  if (blocks.length === 0) return undefined
+  return blocks.some((block) => block.type !== "text") ? blocks : undefined
 }
 
 function findToolIndexByCallId(parts: readonly Part[], toolUseId: string): number {
