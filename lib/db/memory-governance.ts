@@ -303,6 +303,16 @@ export async function countPendingMemoryJobsForRun(runId: string): Promise<numbe
   ).length
 }
 
+/** Permanently failed mining jobs attributable to a backfill run. */
+export async function countFailedMemoryJobsForRun(runId: string): Promise<number> {
+  if (!runId) return 0
+  const rows = await getDb()
+    .memoryJobs.where("dedupeKey")
+    .startsWith(`project-mining:${runId}:`)
+    .toArray()
+  return rows.filter((job) => job.status === "failed").length
+}
+
 export async function deleteMemoryEvidence(memoryId: string): Promise<void> {
   await getDb().memoryEvidence.where("memoryId").equals(memoryId).delete()
 }
@@ -450,7 +460,9 @@ export async function getMemoryJob(id: string): Promise<MemoryJob | undefined> {
 }
 
 export class MemoryJobWriteError extends Error {
-  constructor(readonly code: "job_claim_lost" | "source_deleted" | "source_changed") {
+  constructor(
+    readonly code: "job_claim_lost" | "source_deleted" | "source_changed" | "run_paused"
+  ) {
     super(code)
     this.name = "MemoryJobWriteError"
   }
@@ -523,6 +535,9 @@ export async function withMemoryJobWrite<T>(
       const runId = options?.runId ?? current.runId
       if (runId) {
         const run = await db.projectMiningRuns.get(runId)
+        if (run?.status === "paused") {
+          throw new MemoryJobWriteError("run_paused")
+        }
         if (!run || (run.status !== "running" && run.status !== "queued")) {
           throw new MemoryJobWriteError("job_claim_lost")
         }
@@ -609,13 +624,39 @@ export async function claimMemoryJob(
   })
 }
 
+function backfillRunIdForJob(job: MemoryJob): string | undefined {
+  if (job.runId) return job.runId
+  if (job.kind !== "project-mining" || !job.dedupeKey?.startsWith("project-mining:")) {
+    return undefined
+  }
+  if (job.sessionId) {
+    if (job.dedupeKey.startsWith(`project-mining:${job.sessionId}:`)) return undefined
+    const rest = job.dedupeKey.slice("project-mining:".length)
+    const idx = rest.indexOf(`:${job.sessionId}:`)
+    if (idx > 0) return rest.slice(0, idx)
+  }
+  const normalized = job.dedupeKey.replaceAll(":session-peer:", ":session-peer_")
+  const parts = normalized.split(":")
+  return parts[0] === "project-mining" && parts.length === 6 ? parts[1] : undefined
+}
+
 export async function claimNextMemoryJob(
   workerId: string,
   now: number = Date.now(),
   leaseTtlMs = MEMORY_JOB_LEASE_TTL_MS
 ): Promise<MemoryJob | undefined> {
   const db = getDb()
-  return db.transaction("rw", db.memoryJobs, async () => {
+  const tables = db.projectMiningRuns ? [db.memoryJobs, db.projectMiningRuns] : [db.memoryJobs]
+  return db.transaction("rw", tables, async () => {
+    const pausedRuns = db.projectMiningRuns
+      ? await db.projectMiningRuns.filter((run) => run.status === "paused").toArray()
+      : []
+    const pausedRunIds = new Set(pausedRuns.map((run) => run.id))
+    const isPausedBackfillJob = (job: MemoryJob) => {
+      if (pausedRunIds.size === 0 || job.kind !== "project-mining") return false
+      const runId = backfillRunIdForJob(job)
+      return Boolean(runId && pausedRunIds.has(runId))
+    }
     // `[status+queuedAt]` keeps the scan ordered by claim priority. `first()`
     // stops as soon as it reaches an eligible row, rather than materializing
     // every queued/running job and sorting both arrays in renderer memory.
@@ -623,17 +664,25 @@ export async function claimNextMemoryJob(
       db.memoryJobs
         .where("[status+queuedAt]")
         .between(["queued", 0], ["queued", Number.MAX_SAFE_INTEGER])
-        .filter((job) => (job.nextAttemptAt ?? 0) <= now)
+        .filter((job) => (job.nextAttemptAt ?? 0) <= now && !isPausedBackfillJob(job))
         .first(),
       db.memoryJobs
         .where("[status+queuedAt]")
         .between(["retry_wait", 0], ["retry_wait", Number.MAX_SAFE_INTEGER])
-        .filter((job) => (job.nextAttemptAt ?? Number.POSITIVE_INFINITY) <= now)
+        .filter(
+          (job) =>
+            (job.nextAttemptAt ?? Number.POSITIVE_INFINITY) <= now && !isPausedBackfillJob(job)
+        )
         .first(),
       db.memoryJobs
         .where("[status+queuedAt]")
         .between(["running", 0], ["running", Number.MAX_SAFE_INTEGER])
-        .filter((job) => job.leaseExpiresAt !== undefined && job.leaseExpiresAt <= now)
+        .filter(
+          (job) =>
+            job.leaseExpiresAt !== undefined &&
+            job.leaseExpiresAt <= now &&
+            !isPausedBackfillJob(job)
+        )
         .first(),
     ])
     const next = [queued, retryWait, expiredLease]
@@ -673,6 +722,36 @@ export async function claimNextMemoryJob(
  * the row must not be overwritten, which is what makes cancellation terminal.
  */
 export type MemoryJobCompletion = "finished" | "lost"
+
+/**
+ * Put a running job back into `queued` without burning an attempt when its
+ * parent backfill run was paused mid-flight.
+ */
+export async function requeuePausedMemoryJob(
+  id: string,
+  options: { workerId?: string; fencingEpoch?: number } = {}
+): Promise<MemoryJobCompletion> {
+  const db = getDb()
+  return db.transaction("rw", db.memoryJobs, async () => {
+    const current = await db.memoryJobs.get(id)
+    if (!current || current.status !== "running") return "lost"
+    if (options.workerId && current.leaseOwner !== options.workerId) return "lost"
+    if (options.fencingEpoch !== undefined && current.fencingEpoch !== options.fencingEpoch) {
+      return "lost"
+    }
+    if (current.cancellationRequestedAt !== undefined) return "lost"
+    await db.memoryJobs.update(id, {
+      status: "queued",
+      attempt: Math.max(0, (current.attempt ?? 1) - 1),
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+      heartbeatAt: undefined,
+      nextAttemptAt: undefined,
+      errorCode: undefined,
+    })
+    return "finished"
+  })
+}
 
 export async function finishMemoryJob(
   id: string,

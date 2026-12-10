@@ -1,10 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
-import { clearAll } from "@/lib/data/clear"
+import { clearAll, retryClearAllFailures } from "@/lib/data/clear"
 
 let mockLocale = "en"
 jest.mock("next-intl", () => ({
@@ -48,6 +48,7 @@ jest.mock("@/components/data/storage/storage-cleanup-dialog", () => ({
 jest.mock("@/lib/data/clear", () => ({
   clearAll: jest.fn(),
   clearTables: jest.fn(),
+  retryClearAllFailures: jest.fn(),
 }))
 const mockTrackEvent = jest.fn().mockResolvedValue(true)
 jest.mock("@/lib/telemetry/events/track-event", () => ({
@@ -95,6 +96,7 @@ import { MaintenanceTab } from "./maintenance-tab"
 beforeEach(() => {
   mockLocale = "en"
   jest.mocked(clearAll).mockReset()
+  jest.mocked(retryClearAllFailures).mockReset()
   jest.mocked(toast.success).mockClear()
   jest.mocked(toast.warning).mockClear()
   jest.mocked(toast.error).mockClear()
@@ -159,17 +161,183 @@ describe("<MaintenanceTab /> reset outcome", () => {
           { duration: 5000 }
         )
         expect(toast.success).not.toHaveBeenCalled()
+        expect(await screen.findByTestId("clear-all-partial-failures")).toBeInTheDocument()
+        expect(timer.mock.calls.some(([fn]) => String(fn).includes("reload"))).toBe(false)
       } else {
         expect(toast.success).toHaveBeenCalledWith("All data cleared. Reloading…")
         expect(toast.warning).not.toHaveBeenCalled()
+        expect(screen.queryByTestId("clear-all-partial-failures")).not.toBeInTheDocument()
+        const reloadTimerIndex = timer.mock.calls.findIndex(
+          ([fn, ms]) => ms === 250 && String(fn).includes("reload")
+        )
+        expect(reloadTimerIndex).toBeGreaterThanOrEqual(0)
+        clearTimeout(timer.mock.results[reloadTimerIndex].value)
       }
-      const reloadTimerIndex = timer.mock.calls.findIndex(
-        ([, ms]) => ms === (failures.length ? 5000 : 250)
-      )
-      expect(reloadTimerIndex).toBeGreaterThanOrEqual(0)
-      clearTimeout(timer.mock.results[reloadTimerIndex].value)
     } finally {
       timer.mockRestore()
+      jest.useRealTimers()
+    }
+  })
+
+  it("keeps partial cleanup retry UI open without auto-reloading, then reloads once retry resolves (F5)", async () => {
+    mockLocale = "en"
+    jest.useFakeTimers()
+    jest.mocked(clearAll).mockResolvedValue({
+      databaseReset: true,
+      cleanupFailures: ["providerSecrets", "passwordVault"],
+    })
+    jest.mocked(retryClearAllFailures).mockResolvedValue([])
+    const timer = jest.spyOn(globalThis, "setTimeout")
+    // jsdom locks `window.location.reload` and reports a virtual-console error
+    // when invoked; spying on `console.error` catches any unexpected reload call.
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    try {
+      render(<MaintenanceTab />)
+      await user.click(screen.getByRole("combobox"))
+      await user.click(screen.getByRole("option", { name: "Everything (entire database)" }))
+      await user.click(screen.getByRole("button", { name: "Clear…" }))
+      const dialog = screen.getByRole("alertdialog")
+      await user.type(within(dialog).getByRole("textbox"), "DELETE")
+      await user.click(within(dialog).getByRole("button", { name: "Permanently delete" }))
+
+      const retryBtn = await screen.findByTestId("clear-all-retry-button")
+      expect(screen.getByTestId("clear-all-partial-failures")).toBeInTheDocument()
+      expect(timer.mock.calls.some(([fn]) => String(fn).includes("reload"))).toBe(false)
+
+      // Advancing past the old 5s timeout must not force a reload or dismiss retry UI.
+      consoleError.mockClear()
+      act(() => {
+        jest.advanceTimersByTime(10_000)
+      })
+      expect(consoleError).not.toHaveBeenCalled()
+      expect(screen.getByTestId("clear-all-partial-failures")).toBeInTheDocument()
+      expect(screen.getByTestId("clear-all-retry-button")).toBeInTheDocument()
+
+      timer.mockClear()
+      await user.click(retryBtn)
+      await waitFor(() => {
+        expect(retryClearAllFailures).toHaveBeenCalledWith(["providerSecrets", "passwordVault"])
+        expect(screen.queryByTestId("clear-all-partial-failures")).not.toBeInTheDocument()
+      })
+      expect(toast.success).toHaveBeenCalledWith("Remaining items cleared. Reloading…")
+
+      const reloadTimerIndex = timer.mock.calls.findIndex(
+        ([fn, ms]) => ms === 250 && String(fn).includes("reload")
+      )
+      expect(reloadTimerIndex).toBeGreaterThanOrEqual(0)
+      act(() => {
+        jest.advanceTimersByTime(250)
+      })
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining("Not implemented: navigation"),
+        })
+      )
+    } finally {
+      timer.mockRestore()
+      consoleError.mockRestore()
+      jest.useRealTimers()
+    }
+  })
+
+  it("cancels a pending clearAll reload timer if MaintenanceTab unmounts (F5)", async () => {
+    mockLocale = "en"
+    jest.useFakeTimers()
+    jest.mocked(clearAll).mockResolvedValue({
+      databaseReset: true,
+      cleanupFailures: [],
+    })
+    const timer = jest.spyOn(globalThis, "setTimeout")
+    const clearSpy = jest.spyOn(globalThis, "clearTimeout")
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    try {
+      const { unmount } = render(<MaintenanceTab />)
+      await user.click(screen.getByRole("combobox"))
+      await user.click(screen.getByRole("option", { name: "Everything (entire database)" }))
+      await user.click(screen.getByRole("button", { name: "Clear…" }))
+      const dialog = screen.getByRole("alertdialog")
+      await user.type(within(dialog).getByRole("textbox"), "DELETE")
+      await user.click(within(dialog).getByRole("button", { name: "Permanently delete" }))
+      await waitFor(() => expect(clearAll).toHaveBeenCalledTimes(1))
+
+      const reloadTimerIndex = timer.mock.calls.findIndex(
+        ([fn, ms]) => ms === 250 && String(fn).includes("reload")
+      )
+      expect(reloadTimerIndex).toBeGreaterThanOrEqual(0)
+      const scheduledTimerId = timer.mock.results[reloadTimerIndex].value
+
+      clearSpy.mockClear()
+      consoleError.mockClear()
+      unmount()
+      expect(clearSpy).toHaveBeenCalledWith(scheduledTimerId)
+
+      act(() => {
+        jest.advanceTimersByTime(1000)
+      })
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      timer.mockRestore()
+      clearSpy.mockRestore()
+      consoleError.mockRestore()
+      jest.useRealTimers()
+    }
+  })
+
+  it("clears an existing reload timer when a later clearAll returns partial failures (F5)", async () => {
+    mockLocale = "en"
+    jest.useFakeTimers()
+    jest
+      .mocked(clearAll)
+      .mockResolvedValueOnce({ databaseReset: true, cleanupFailures: [] })
+      .mockResolvedValueOnce({ databaseReset: true, cleanupFailures: ["providerSecrets"] })
+    const timer = jest.spyOn(globalThis, "setTimeout")
+    const clearSpy = jest.spyOn(globalThis, "clearTimeout")
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    try {
+      render(<MaintenanceTab />)
+      await user.click(screen.getByRole("combobox"))
+      await user.click(screen.getByRole("option", { name: "Everything (entire database)" }))
+
+      await user.click(screen.getByRole("button", { name: "Clear…" }))
+      let dialog = screen.getByRole("alertdialog")
+      await user.type(within(dialog).getByRole("textbox"), "DELETE")
+      await user.click(within(dialog).getByRole("button", { name: "Permanently delete" }))
+      await waitFor(() => {
+        expect(clearAll).toHaveBeenCalledTimes(1)
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      })
+
+      const firstTimerIndex = timer.mock.calls.findIndex(
+        ([fn, ms]) => ms === 250 && String(fn).includes("reload")
+      )
+      expect(firstTimerIndex).toBeGreaterThanOrEqual(0)
+      const firstTimerId = timer.mock.results[firstTimerIndex].value
+
+      timer.mockClear()
+      clearSpy.mockClear()
+      consoleError.mockClear()
+
+      await user.click(screen.getByRole("button", { name: "Clear…" }))
+      dialog = screen.getByRole("alertdialog")
+      await user.type(within(dialog).getByRole("textbox"), "DELETE")
+      await user.click(within(dialog).getByRole("button", { name: "Permanently delete" }))
+      await screen.findByTestId("clear-all-retry-button")
+
+      expect(clearSpy).toHaveBeenCalledWith(firstTimerId)
+      expect(timer.mock.calls.some(([fn]) => String(fn).includes("reload"))).toBe(false)
+
+      act(() => {
+        jest.advanceTimersByTime(10_000)
+      })
+      expect(consoleError).not.toHaveBeenCalled()
+      expect(screen.getByTestId("clear-all-partial-failures")).toBeInTheDocument()
+    } finally {
+      timer.mockRestore()
+      clearSpy.mockRestore()
+      consoleError.mockRestore()
       jest.useRealTimers()
     }
   })

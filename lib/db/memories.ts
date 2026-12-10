@@ -29,7 +29,7 @@ import {
 } from "@cognia/memory/lifecycle/retrieval-feedback"
 import { buildRevisionSnapshot, isRevisionSnapshot } from "@cognia/memory/lifecycle/revision"
 import { memoryScopeSpecificity } from "@cognia/memory/retrieve/retriever"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 
 function newMemoryId(): string {
@@ -840,6 +840,9 @@ export async function hardDeleteMemories(ids: string[]): Promise<number> {
           acknowledgedDeviceIds: [],
           pendingDeviceIds: [],
           eligiblePurgeAt: now + 30 * 24 * 60 * 60 * 1000,
+          // Revision snapshots are never cited in SourcesPart.memoryRef; mark them
+          // scrubbed up front so only owner tombstones drive N4 crash recovery.
+          ...(row.revisionOf !== undefined ? { sourcesScrubbedAt: now } : {}),
         })
         // Snapshots still get a sync tombstone above (paired devices hold
         // them too), but the audit trail records the memory, once.
@@ -871,6 +874,58 @@ export async function hardDeleteMemories(ids: string[]): Promise<number> {
   if (!enclosingTransaction && deletedOwnerIds.length > 0) {
     const { scrubDeletedMemorySourcesFromMessages } = await import("./messages")
     await scrubDeletedMemorySourcesFromMessages(deletedOwnerIds)
+    await markMemoryTombstonesSourcesScrubbed(deletedOwnerIds)
   }
   return deletedCount
+}
+
+/**
+ * Record that historical reply `SourcesPart` excerpts for `memoryIds` have been
+ * scrubbed, clearing those tombstones from the crash-recovery backstop.
+ */
+export async function markMemoryTombstonesSourcesScrubbed(
+  ids: readonly string[],
+  now = Date.now(),
+  options: { byTombstoneId?: boolean } = {}
+): Promise<void> {
+  const uniqueIds = [...new Set(ids.filter(Boolean))]
+  if (uniqueIds.length === 0) return
+  const db = getDb()
+  if (!db.retrievalTombstones) return
+  await db.transaction("rw", db.retrievalTombstones, async () => {
+    const keys = options.byTombstoneId ? uniqueIds : uniqueIds.map((id) => `memory:${id}`)
+    const existing = await db.retrievalTombstones.bulkGet(keys)
+    const updated = existing
+      .filter((row): row is NonNullable<typeof row> =>
+        Boolean(row && row.sourcesScrubbedAt === undefined)
+      )
+      .map((row) => ({ ...row, sourcesScrubbedAt: now }))
+    if (updated.length > 0) {
+      await db.retrievalTombstones.bulkPut(updated)
+    }
+  })
+}
+
+/**
+ * Idempotent crash-recovery pass for `N4`: find deleted-memory tombstones
+ * whose post-commit `SourcesPart` scrub never completed (crash or transient
+ * Dexie error after `hardDeleteMemories`), scrub matching replies, and stamp
+ * `sourcesScrubbedAt` on the exact tombstone primary keys once scrubbing succeeds.
+ */
+export async function scrubPendingDeletedMemorySources(now = Date.now()): Promise<number> {
+  const scope = captureDatabaseScope()
+  const db = getDb()
+  if (!db.retrievalTombstones) return 0
+  const pending = await db.retrievalTombstones
+    .filter((row) => row.entityType === "memory" && row.sourcesScrubbedAt === undefined)
+    .toArray()
+  if (!scope.isActive() || pending.length === 0) return 0
+  const entityIds = [...new Set(pending.map((row) => row.entityId).filter(Boolean))]
+  const tombstoneIds = pending.map((row) => row.id)
+  const { scrubDeletedMemorySourcesFromMessages } = await import("./messages")
+  if (!scope.isActive()) return 0
+  const scrubbed = entityIds.length > 0 ? await scrubDeletedMemorySourcesFromMessages(entityIds) : 0
+  if (!scope.isActive()) return scrubbed
+  await markMemoryTombstonesSourcesScrubbed(tombstoneIds, now, { byTombstoneId: true })
+  return scrubbed
 }

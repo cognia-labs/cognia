@@ -1740,8 +1740,8 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         // from the previous provider would otherwise ride along and be sent to
         // the new provider's base URL. Only rewritten when the current default
         // model isn't servable by the new provider (see the resolver's contract).
-        const { resolveDefaultModelForProvider } = await import("@/lib/ai/model-options")
-        const syncedModel = resolveDefaultModelForProvider(
+        const { resolveSyncedDefaultModelForProvider } = await import("@/lib/ai/model-options")
+        const decision = resolveSyncedDefaultModelForProvider(
           providerId,
           cur?.defaultModel,
           cur?.providerSettings,
@@ -1749,7 +1749,11 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         )
         const next = await saveSettings({
           defaultProvider: providerId,
-          ...(syncedModel !== undefined ? { defaultModel: syncedModel } : {}),
+          ...(decision.action === "set"
+            ? { defaultModel: decision.model }
+            : decision.action === "clear"
+              ? { defaultModel: undefined }
+              : {}),
         })
         set({ settings: next })
         // `ApiKeyState` (Rust) is an Anthropic-only env slot — only push to it,

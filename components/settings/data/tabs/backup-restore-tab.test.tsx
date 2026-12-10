@@ -346,3 +346,27 @@ it("directs an oversized share to the lossless local export without opening a sh
   expect(mockToastError).toHaveBeenCalledWith("backup.shareScan.streamingRequired")
   expect(screen.queryByTestId("stub-share-dialog")).toBeNull()
 })
+
+it("enforces encrypted backups when Include API keys is enabled and blocks plaintext export (F8)", async () => {
+  const user = userEvent.setup()
+  render(<BackupRestoreTab />)
+
+  // Switch to plaintext first, then turn on Include API keys -> must auto-upgrade away from plaintext.
+  await user.click(screen.getByRole("button", { name: "choose-plaintext" }))
+  const switches = screen.getAllByRole("switch")
+  // switches[0] = includeSessions, switches[1] = includeApiKey
+  await user.click(switches[1]!)
+  expect(await screen.findByTestId("backup-credential-portability-note")).toBeInTheDocument()
+
+  // Switching back to plaintext while Include API keys stays on blocks export without calling run.
+  await user.click(screen.getByRole("button", { name: "choose-plaintext" }))
+  await user.click(screen.getByRole("button", { name: /exportButton/i }))
+  expect(mockToastError).toHaveBeenCalledWith("backup.apiKeysRequireEncryption")
+  expect(mockRun).not.toHaveBeenCalled()
+
+  // Preparing a plaintext share link with Include API keys enabled is also blocked.
+  mockToastError.mockClear()
+  await user.click(screen.getByTestId("backup-share-button"))
+  expect(mockToastError).toHaveBeenCalledWith("backup.apiKeysRequireEncryption")
+  expect(mockBuildBackupPackage).not.toHaveBeenCalled()
+})

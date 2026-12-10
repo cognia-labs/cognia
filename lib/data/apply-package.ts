@@ -841,7 +841,15 @@ async function applyBackupPackageLocked(
         } else if (opts.mergeStrategy === "skip") {
           incrementCounter(summary.skipped, "settings")
         } else {
-          await db.settings.put({ ...existing, ...incoming })
+          // Treat (defaultModel, defaultProvider) as an atomic pair owned by the restored
+          // snapshot: JSON omits undefined keys, so shallow-merging over `existing` would
+          // otherwise marry the backup's defaultModel with the target machine's old defaultProvider.
+          const {
+            defaultModel: _existingDefaultModel,
+            defaultProvider: _existingDefaultProvider,
+            ...existingWithoutDefaultModelPair
+          } = existing
+          await db.settings.put({ ...existingWithoutDefaultModelPair, ...incoming })
           incrementCounter(summary.overwritten, "settings")
         }
       } else if (restoredWallpaperAssets.updatedWallpapers) {

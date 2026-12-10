@@ -233,3 +233,28 @@ describe("scheduledBackupCompletedAt", () => {
     expect(scheduledBackupCompletedAt(name)).toBeNull()
   })
 })
+
+describe("pruneScheduledBackups with maxTotalBytes", () => {
+  it("prunes oldest backups once total folder size exceeds maxTotalBytes while keeping newest", () => {
+    const mb = 1024 * 1024
+    const candidates = [
+      { name: "b3.enc.cbk", completedAt: 300, sizeBytes: 6 * mb },
+      { name: "b2.enc.cbk", completedAt: 200, sizeBytes: 5 * mb },
+      { name: "b1.enc.cbk", completedAt: 100, sizeBytes: 5 * mb },
+    ]
+    // Under retainCount=5 all 3 would stay, but maxTotalBytes=10MB keeps only b3 (6MB)
+    // because b3 + b2 = 11MB > 10MB.
+    const removed = pruneScheduledBackups(candidates, 5, "b3.enc.cbk", 10 * mb)
+    expect(removed.map((c) => c.name)).toEqual(["b2.enc.cbk", "b1.enc.cbk"])
+  })
+
+  it("always keeps the newest backup even when it alone exceeds maxTotalBytes", () => {
+    const mb = 1024 * 1024
+    const candidates = [
+      { name: "newest.enc.cbk", completedAt: 200, sizeBytes: 25 * mb },
+      { name: "older.enc.cbk", completedAt: 100, sizeBytes: 1 * mb },
+    ]
+    const removed = pruneScheduledBackups(candidates, 5, "newest.enc.cbk", 10 * mb)
+    expect(removed.map((c) => c.name)).toEqual(["older.enc.cbk"])
+  })
+})

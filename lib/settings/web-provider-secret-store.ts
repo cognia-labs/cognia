@@ -22,7 +22,10 @@
 import Dexie, { type Table } from "dexie"
 
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
-import { getActiveBrowserVault } from "@/lib/runtime/browser-vault"
+import {
+  deleteBrowserVaultSecretsByPrefix,
+  getActiveBrowserVault,
+} from "@/lib/runtime/browser-vault"
 
 export const DEVICE_WRAPPED_SECRETS_DB_NAME = "cognia-provider-secrets"
 const DEVICE_KEY_ID = "device"
@@ -188,7 +191,36 @@ interface WebSecretEnvelope {
   value?: string
 }
 
+const ENVELOPE_CLOCK_STORAGE_KEY = "cognia.web-secret-clock.v1"
 let lastEnvelopeClock = 0
+
+function browserLocalStorage(): Storage | null {
+  if (typeof window === "undefined") return null
+  try {
+    return window.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+function readPersistedEnvelopeClock(): number {
+  try {
+    const raw = browserLocalStorage()?.getItem(ENVELOPE_CLOCK_STORAGE_KEY)
+    if (!raw) return 0
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+function writePersistedEnvelopeClock(clock: number): void {
+  try {
+    browserLocalStorage()?.setItem(ENVELOPE_CLOCK_STORAGE_KEY, String(clock))
+  } catch {
+    // Best-effort cross-reload watermark; in-memory clock still advances.
+  }
+}
 
 function parseWebSecretEnvelope(raw: string | null): WebSecretEnvelope | null {
   if (raw === null) return null
@@ -211,11 +243,12 @@ function parseWebSecretEnvelope(raw: string | null): WebSecretEnvelope | null {
 }
 
 function nextEnvelopeClock(...existing: Array<WebSecretEnvelope | null>): number {
-  let maxExisting = 0
+  let maxExisting = readPersistedEnvelopeClock()
   for (const entry of existing) {
     if (entry && entry.clock > maxExisting) maxExisting = entry.clock
   }
   lastEnvelopeClock = Math.max(Date.now(), lastEnvelopeClock + 1, maxExisting + 1)
+  writePersistedEnvelopeClock(lastEnvelopeClock)
   return lastEnvelopeClock
 }
 
@@ -319,10 +352,74 @@ export function createWebProviderSecretStore(
   }
 }
 
+/**
+ * Delete every device-wrapped IndexedDB secret whose key starts with `prefix`,
+ * and purge any matching entries in the active Browser Vault (or leave locked
+ * deletion tombstones when the vault is locked for that account) (F5).
+ */
+export async function deleteWebSecretsByPrefix(
+  prefix: string,
+  options?: { vaultPrefix?: string; accountId?: string }
+): Promise<number> {
+  if (!prefix || typeof indexedDB === "undefined") return 0
+  const rows = await database().secrets.where("name").startsWith(prefix).toArray()
+  const vault = getActiveBrowserVault()
+  const vaultPrefix = options?.vaultPrefix ?? VAULT_SECRET_PREFIX
+  const vaultFullPrefix = `${vaultPrefix}${prefix}`
+  const vaultMatches =
+    vault !== null &&
+    (!options?.accountId || !vault.localAccountId || vault.localAccountId === options.accountId)
+
+  let removed = 0
+  let purgedVaultDirectly = false
+  // Purge secrets stored directly in the Browser Vault (which deletes its
+  // device-wrapped copy on save/promotion). When the vault is locked or belongs
+  // to another account, delete matching rows directly by (accountId, name)
+  // prefix in IndexedDB so locked MCP secrets never survive clear-all (F5).
+  if (
+    vaultMatches &&
+    vault &&
+    typeof (vault as { deleteSecretsByPrefix?: (p: string) => Promise<number> })
+      .deleteSecretsByPrefix === "function"
+  ) {
+    removed += await (
+      vault as { deleteSecretsByPrefix: (p: string) => Promise<number> }
+    ).deleteSecretsByPrefix(vaultFullPrefix)
+    purgedVaultDirectly = true
+  } else if (options?.accountId && typeof deleteBrowserVaultSecretsByPrefix === "function") {
+    removed += await deleteBrowserVaultSecretsByPrefix(options.accountId, vaultFullPrefix)
+    purgedVaultDirectly = true
+  }
+
+  for (const row of rows) {
+    const deviceStore = createDeviceWrappedSecretStore()
+    if (vaultMatches && vault) {
+      await vault.deleteSecret(`${vaultPrefix}${row.name}`)
+      await deviceStore.delete(row.name)
+    } else if (vault === null && options?.accountId && !purgedVaultDirectly) {
+      const existing = parseWebSecretEnvelope(await deviceStore.load(row.name).catch(() => null))
+      const clock = nextEnvelopeClock(existing)
+      await deviceStore.save(
+        row.name,
+        serializeEnvelope({ __cogniaWebSecretV: 1, clock, op: "delete" })
+      )
+    } else {
+      await deviceStore.delete(row.name)
+    }
+    removed += 1
+  }
+  return removed
+}
+
 /** Test hook: forget the cached connection, device key and envelope clock. */
 export function __resetWebProviderSecretStoreForTesting(): void {
   db?.close()
   db = null
   deviceKey = null
   lastEnvelopeClock = 0
+  try {
+    browserLocalStorage()?.removeItem(ENVELOPE_CLOCK_STORAGE_KEY)
+  } catch {
+    // Ignore storage unavailability in tests.
+  }
 }

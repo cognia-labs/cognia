@@ -5,6 +5,7 @@
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
 import type { AppSettings } from "@cognia/agent-config-types"
+import { holdsSecret } from "@/lib/settings/profile-transfer"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import {
   __resetProviderSecretStoreForTesting,
@@ -252,5 +253,31 @@ describe("provider credentials in the settings row (ADR-0256)", () => {
       apiKeys: [`${SECRET}-pool-1`, `${SECRET}-pool-2`],
       enabled: true,
     })
+  })
+
+  it("splits skillsShToken and leaves no secret-bearing field in the raw settings row (F2)", async () => {
+    await saveSettings(
+      {
+        skillsShToken: `${SECRET}-skills-token`,
+        searchProviders: {
+          tavily: {
+            providerId: "tavily",
+            enabled: true,
+            priority: 1,
+            apiKey: `${SECRET}-search`,
+            apiKeys: [`${SECRET}-pool-1`],
+          },
+        } as unknown as AppSettings["searchProviders"],
+      },
+      { mirrorToHost: false }
+    )
+    const raw = await rawRow()
+    expect(JSON.stringify(raw)).not.toContain(SECRET)
+    expect(raw?.skillsShToken).toBeUndefined()
+    expect(holdsSecret(raw)).toBe(false)
+
+    __setProviderSecretBackendForTesting(backend)
+    const read = await getSettings()
+    expect(read.skillsShToken).toBe(`${SECRET}-skills-token`)
   })
 })

@@ -44,6 +44,7 @@ import { ReminderBanner } from "@/components/data/import/reminder-banner"
 import { StorageBreakdown } from "@/components/data/storage/storage-breakdown"
 import { StorageHealthDisplay } from "@/components/data/storage/storage-health-display"
 import { LocalPersistenceVisibilityPanel } from "@/components/data/storage/local-persistence-visibility-panel"
+import { CredentialInventoryCard } from "@/components/settings/data/credential-inventory-card"
 import { useStorageBreakdown, useStorageCleanup } from "@/hooks/storage"
 import { getCleanupTargetKey, getCleanupCategoryAvailability } from "@/lib/storage"
 import {
@@ -212,6 +213,8 @@ export function DataOverviewTab() {
           <LocalPersistenceVisibilityPanel />
         </Card>
       </div>
+
+      <CredentialInventoryCard />
 
       <details className="rounded-md border p-4 text-xs">
         <summary className="cursor-pointer font-medium">{t("retentionHealth.title")}</summary>

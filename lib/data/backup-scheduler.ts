@@ -51,6 +51,8 @@ export interface BackupFilesystem {
   writeTextFile(path: string, contents: string): Promise<void>
   readDirNames(path: string): Promise<string[]>
   remove(path: string): Promise<void>
+  /** Optional file-size lookup used when `maxTotalMb` is configured. */
+  statSize?(path: string): Promise<number | null>
 }
 
 /** Shared local file path for both interval and cron schedulers. */
@@ -250,7 +252,13 @@ async function runIntervalBackup(
       try {
         const names = await opts.filesystem.readDirNames(latestConfig.dirPath!)
         assertActive()
-        const candidates = names.flatMap((name) => {
+        const maxTotalBytes =
+          typeof latestConfig.maxTotalMb === "number" &&
+          Number.isFinite(latestConfig.maxTotalMb) &&
+          latestConfig.maxTotalMb > 0
+            ? Math.round(latestConfig.maxTotalMb * 1024 * 1024)
+            : undefined
+        const rawCandidates = names.flatMap((name) => {
           if (!name.endsWith(ownerSuffix)) return []
           const timestamp = scheduledBackupCompletedAt(name)
           if (timestamp === null) return []
@@ -261,7 +269,26 @@ async function runIntervalBackup(
             },
           ]
         })
-        const toRemove = pruneScheduledBackups(candidates, latestConfig.retainCount, target)
+        const statSize = opts.filesystem.statSize
+        const toRemove = maxTotalBytes
+          ? pruneScheduledBackups(
+              await Promise.all(
+                rawCandidates.map(async (entry) => {
+                  if (entry.name === target) return { ...entry, sizeBytes: written.sizeBytes }
+                  if (!statSize) return entry
+                  try {
+                    const size = await statSize(entry.name)
+                    return size != null ? { ...entry, sizeBytes: size } : entry
+                  } catch {
+                    return entry
+                  }
+                })
+              ),
+              latestConfig.retainCount,
+              target,
+              maxTotalBytes
+            )
+          : pruneScheduledBackups(rawCandidates, latestConfig.retainCount, target)
         for (const candidate of toRemove) {
           try {
             assertActive()

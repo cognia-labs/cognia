@@ -10,6 +10,7 @@ const writeTextFileMock = jest.fn(async () => undefined)
 const readDirMock = jest.fn(async () => [{ name: "a.enc.cbk" }, { name: "b.txt" }])
 const removeMock = jest.fn(async () => undefined)
 const mkdirMock = jest.fn(async () => undefined)
+const statMock = jest.fn(async () => ({ size: 4096 }))
 const mockWriteStream = jest.fn(async (..._args: unknown[]) => 1)
 jest.mock("@/lib/files/file-bridge", () => ({
   writeBackupStreamFile: (...args: unknown[]) => mockWriteStream(...args),
@@ -21,6 +22,7 @@ jest.mock(
     readDir: (...a: unknown[]) => readDirMock(...(a as [])),
     remove: (...a: unknown[]) => removeMock(...(a as [])),
     mkdir: (...a: unknown[]) => mkdirMock(...(a as [])),
+    stat: (...a: unknown[]) => statMock(...(a as [])),
   }),
   { virtual: true }
 )
@@ -92,6 +94,9 @@ describe("resolveBackupHostFilesystem", () => {
     expect(await host!.filesystem.readDirNames("/d")).toEqual(["a.enc.cbk", "b.txt"])
     await host!.filesystem.remove("/p")
     expect(removeMock).toHaveBeenCalledWith("/p")
+    expect(await host!.filesystem.statSize!("/p")).toBe(4096)
+    statMock.mockRejectedValueOnce(new Error("missing"))
+    expect(await host!.filesystem.statSize!("/missing")).toBeNull()
     mkdirMock.mockRejectedValueOnce(new Error("exists"))
     expect(await host!.resolveBackupDir()).toBe("/app-data/backups")
   })

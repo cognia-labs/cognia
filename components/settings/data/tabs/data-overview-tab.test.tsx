@@ -55,6 +55,9 @@ jest.mock("@/components/data/import/reminder-banner", () => ({ ReminderBanner: (
 jest.mock("@/components/data/storage/local-persistence-visibility-panel", () => ({
   LocalPersistenceVisibilityPanel: () => null,
 }))
+jest.mock("@/components/settings/data/credential-inventory-card", () => ({
+  CredentialInventoryCard: () => null,
+}))
 
 beforeEach(() => {
   mockSnapshot = null

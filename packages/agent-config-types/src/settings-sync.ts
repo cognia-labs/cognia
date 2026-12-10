@@ -342,11 +342,14 @@ export const SETTINGS_SYNC = {
   activeCustomThemeId: { category: "shared" },
   activePluginThemeId: { category: "shared" },
   accentColor: { category: "shared" },
-  defaultProvider: { category: "desktop-only" },
+  // Paired with `defaultModel` (`shared`): syncing only `defaultModel` without
+  // `defaultProvider` tears the pair across devices and sends one provider's
+  // model id to another provider's endpoint.
+  defaultProvider: { category: "shared" },
   externalAgentModelDefaults: {
     category: "device-local",
     rationale:
-      "A welcome-screen pick seeds the next conversation created on the SAME device (`createSession`); the conversation row then carries the choice and syncs with it. The keys are agent ids, and a phone's local agents are not the desktop's, so a default mirrored across devices would name agents the other side does not have.",
+      "A welcome-screen pick seeds the next conversation created on the SAME device (`createSession`). The keys are local or host-scoped agent ids that differ per device, so mirroring defaults across devices would name agents the other side does not have.",
   },
   defaultAccountIds: { category: "desktop-only" },
   petSettings: { category: "desktop-only" },

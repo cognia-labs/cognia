@@ -1108,4 +1108,36 @@ describe("CloudSignInGate with the official account", () => {
     expect(screen.queryByTestId("cloud-sign-in-official-google")).not.toBeInTheDocument()
     expect(screen.queryByTestId("cloud-sign-in-official-apple")).not.toBeInTheDocument()
   })
+
+  it("explains that a self-hosted deployment is needed when a pending invitation arrives in official/none mode and clears it on dismiss (F18/F41)", async () => {
+    const { rememberPendingInvitation, readPendingInvitation } =
+      await import("@/lib/identity/pending-invitation")
+    rememberPendingInvitation("valid_invitation_token_1234567890")
+    renderGate(deps({ discover: discoverOfficial() }))
+    expect(await screen.findByTestId("cloud-sign-in-invitation-failed")).toHaveTextContent(
+      "invitation.needsDeploymentTitle"
+    )
+    expect(screen.queryByTestId("cloud-sign-in-invitation-retry")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("cloud-sign-in-invitation-continue"))
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    expect(readPendingInvitation()).toBeNull()
+  })
+
+  it("does not silently skip a pending invitation when the tab previously chose Continue offline (F18)", async () => {
+    const { rememberPendingInvitation, clearPendingInvitation } =
+      await import("@/lib/identity/pending-invitation")
+    sessionStorage.setItem(`${CLOUD_OFFLINE_KEY_PREFIX}.acct_a`, "1")
+    rememberPendingInvitation("valid_invitation_token_offline_12345")
+    try {
+      renderGate(
+        deps({
+          discover: jest.fn(async () => deployment),
+          readState: jest.fn(async () => ({ status: "signed-out" as const })) as never,
+        })
+      )
+      expect(await screen.findByTestId("cloud-sign-in")).toHaveAttribute("data-view", "sign-in")
+    } finally {
+      clearPendingInvitation()
+    }
+  })
 })

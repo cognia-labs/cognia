@@ -1180,4 +1180,84 @@ describe("revision-aware delete & clear", () => {
     // Listed explicitly, but still history of a deleted owner: no audit row.
     expect(await db.memoryAuditEvents.where("memoryId").equals(m1Revisions[0].id).count()).toBe(0)
   })
+
+  it("recovers unscrubbed reply SourcesPart citations via scrubPendingDeletedMemorySources (N4)", async () => {
+    const { scrubPendingDeletedMemorySources } = await import("./memories")
+    const db = getDb()
+    await db.sessions.put({ id: "s-n4", title: "N4", createdAt: 1, updatedAt: 1 } as never)
+    await db.messages.put({
+      id: "msg-n4",
+      sessionId: "s-n4",
+      role: "assistant",
+      createdAt: 2,
+      parts: [
+        { type: "text", text: "Answer" },
+        {
+          type: "sources",
+          sources: [
+            {
+              id: "memory-m-crash",
+              memoryRef: "m-crash",
+              origin: "memory",
+              title: "Secret deleted fact",
+              snippet: "Secret deleted fact",
+            },
+          ],
+        },
+      ],
+    } as never)
+    // Simulate a crash right after canonical delete wrote the tombstone before post-commit scrub ran.
+    await db.retrievalTombstones.put({
+      id: "memory:m-crash",
+      entityType: "memory",
+      entityId: "m-crash",
+      corpusId: "memory:global",
+      createdAt: 10,
+      acknowledgedDeviceIds: [],
+      pendingDeviceIds: [],
+    })
+
+    expect(await scrubPendingDeletedMemorySources(500)).toBe(1)
+    const msg = await db.messages.get("msg-n4")
+    const sourcesPart = (
+      msg?.parts as Array<{ type: string; sources?: Array<Record<string, unknown>> }>
+    )[1]
+    expect(sourcesPart?.sources?.[0]?.title).toBe("")
+    expect(sourcesPart?.sources?.[0]).not.toHaveProperty("snippet")
+    expect((await db.retrievalTombstones.get("memory:m-crash"))?.sourcesScrubbedAt).toBe(500)
+
+    // Subsequent sweep is a no-op once sourcesScrubbedAt is stamped.
+    expect(await scrubPendingDeletedMemorySources(600)).toBe(0)
+
+    // Non-canonical tombstone primary key (e.g. from backup import) is stamped on its exact id
+    // and never loops on subsequent sweeps.
+    await db.retrievalTombstones.put({
+      id: "tomb-custom-1",
+      entityType: "memory",
+      entityId: "m-custom",
+      corpusId: "memory:global",
+      createdAt: 20,
+      acknowledgedDeviceIds: [],
+      pendingDeviceIds: [],
+    })
+    await scrubPendingDeletedMemorySources(700)
+    expect((await db.retrievalTombstones.get("tomb-custom-1"))?.sourcesScrubbedAt).toBe(700)
+    expect(await scrubPendingDeletedMemorySources(800)).toBe(0)
+  })
+
+  it("stamps sourcesScrubbedAt on owner and revision tombstones during hardDeleteMemories (N4)", async () => {
+    const { scrubPendingDeletedMemorySources } = await import("./memories")
+    const { m1Revisions } = await seedWithHistory()
+    const db = getDb()
+    await hardDeleteMemories(["m1"])
+    expect((await db.retrievalTombstones.get("memory:m1"))?.sourcesScrubbedAt).toEqual(
+      expect.any(Number)
+    )
+    for (const rev of m1Revisions) {
+      expect((await db.retrievalTombstones.get(`memory:${rev.id}`))?.sourcesScrubbedAt).toEqual(
+        expect.any(Number)
+      )
+    }
+    expect(await scrubPendingDeletedMemorySources()).toBe(0)
+  })
 })

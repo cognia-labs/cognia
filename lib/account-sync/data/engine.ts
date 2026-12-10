@@ -57,6 +57,12 @@ import type {
 export const PUSH_DEBOUNCE_MS = 1_500
 export const PUSH_MAX_DELAY_MS = 10_000
 export const LONG_POLL_WAIT_S = 25
+/**
+ * Minimum delay between consecutive fallback poll iterations when a server
+ * answers empty immediately (e.g. `MAX_PULL_WAIT_S=0`), preventing zero-delay
+ * HTTP Self-DDoS loops while preserving instant wakeups when batches arrive.
+ */
+export const POLL_EMPTY_IDLE_MS = 5_000
 export const SOCKET_PING_MS = 30_000
 /** The close code the Worker uses for a removed device's sockets. */
 export const REVOKED_CLOSE_CODE = 4403
@@ -112,6 +118,8 @@ export interface EngineDelays {
   pushMaxDelayMs: number
   pingMs: number
   longPollWaitS: number
+  /** Minimum wait after a fast empty poll response. */
+  pollEmptyIdleMs: number
   /** Wait before retrying after `failures` consecutive failures. */
   retryMs: (failures: number) => number
 }
@@ -153,6 +161,7 @@ const DEFAULT_DELAYS: EngineDelays = {
   pushMaxDelayMs: PUSH_MAX_DELAY_MS,
   pingMs: SOCKET_PING_MS,
   longPollWaitS: LONG_POLL_WAIT_S,
+  pollEmptyIdleMs: POLL_EMPTY_IDLE_MS,
   retryMs: (failures) => Math.min(5 * 60_000, 2_000 * 2 ** Math.max(0, failures - 1)),
 }
 
@@ -432,9 +441,19 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
         await waitUntilResumed()
         continue
       }
+      const started = Date.now()
       const ok = await enqueuePull(delays.longPollWaitS)
       if (!ok && !isOffline() && !isHidden()) {
         await new Promise<void>((resolve) => later(delays.retryMs(pullFailures), resolve))
+      } else if (
+        ok &&
+        delays.pollEmptyIdleMs > 0 &&
+        !isOffline() &&
+        !isHidden() &&
+        Date.now() - started < Math.min(1_000, Math.max(50, delays.longPollWaitS * 500))
+      ) {
+        const idleMs = Math.min(delays.pollEmptyIdleMs, Math.max(50, delays.longPollWaitS * 1_000))
+        await new Promise<void>((resolve) => later(idleMs, resolve))
       }
     }
   }
@@ -493,7 +512,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
       } catch {
         return
       }
-      if (message.type === "registry") deps.onRegistryChanged?.()
+      if (message.type === "registry" || message.type === "enroll") deps.onRegistryChanged?.()
       if (message.type === "ops" || message.type === "registry") void pull()
     }
     opened.onerror = () => undefined

@@ -1143,3 +1143,35 @@ it("does not promote an adopted pre-upgrade row's observed surface into explicit
     (await resolveRunAuthority({ parentRunId: "legacy-adoption-child" })).authority
   ).toBeUndefined()
 })
+
+test("isCurrentProcessInterruptClaim distinguishes live claims from a previous process's (B04)", async () => {
+  const { claimExecutionRunInterrupt, isCurrentProcessInterruptClaim } =
+    await import("./execution-runs")
+  await getDb().executionRunInterrupts.put({
+    id: "int-owner-check",
+    runId: "run-owner-check",
+    type: "tool_approval",
+    status: "pending",
+    title: "Run tool",
+    createdAt: 100,
+    expiresAt: 10_000,
+  } as never)
+  const claimed = await claimExecutionRunInterrupt("run-owner-check", "int-owner-check", {
+    token: "tok-1",
+    action: "approve",
+    at: 200,
+  })
+  expect("interrupt" in claimed).toBe(true)
+  if ("interrupt" in claimed) {
+    expect(isCurrentProcessInterruptClaim(claimed.interrupt.decidingClaim)).toBe(true)
+  }
+  expect(
+    isCurrentProcessInterruptClaim({
+      token: "tok-old",
+      ownerId: "dead-process-id",
+      action: "approve",
+      at: 200,
+    })
+  ).toBe(false)
+  expect(isCurrentProcessInterruptClaim(undefined)).toBe(false)
+})

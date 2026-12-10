@@ -64,6 +64,8 @@ export const DEFAULTS: AppSettings = {
   id: SINGLETON_ID,
   settingsIconStyle: "anime",
   defaultModel: undefined,
+  defaultProvider: undefined,
+  externalAgentModelDefaults: undefined,
   defaultSystemPrompt: undefined,
   defaultWorkingDir: undefined,
   activeProjectId: undefined,

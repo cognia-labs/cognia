@@ -64,4 +64,65 @@ describe("ScheduleCard", () => {
     expect(prompt).not.toContain("/Users/alice")
     expect(routerPushMock).toHaveBeenCalledWith("/")
   })
+
+  it("edits maxTotalMb as a local draft and commits on blur, Enter, or clear without writing per keystroke", async () => {
+    const user = userEvent.setup()
+    saveMock.mockClear()
+    const { rerender } = render(<ScheduleCard />)
+
+    const input = screen.getByLabelText("Max folder size (MB, 0 = unlimited)")
+    expect(input).toHaveAttribute("placeholder", "Unlimited")
+    await user.type(input, "250")
+    expect(saveMock).not.toHaveBeenCalled()
+
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
+    expect(saveMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        backupAutoSchedule: expect.objectContaining({ maxTotalMb: 250 }),
+      })
+    )
+
+    // Clearing the field and blurring resets maxTotalMb back to undefined (unlimited).
+    settingsState.settings.backupAutoSchedule = {
+      ...settingsState.settings.backupAutoSchedule,
+      maxTotalMb: 250,
+    }
+    rerender(<ScheduleCard />)
+    await user.clear(input)
+    await user.tab()
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(2))
+    expect(saveMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        backupAutoSchedule: expect.objectContaining({ maxTotalMb: undefined }),
+      })
+    )
+    settingsState.settings.backupAutoSchedule = {
+      ...DEFAULT_BACKUP_AUTO_SCHEDULE,
+      dirPath: "/Users/alice/Google Drive/private-backups",
+    }
+  })
+
+  it("reverts maxTotalMb draft on save failure and blocks duplicate Enter+Blur concurrent writes (TLC Model 6)", async () => {
+    const user = userEvent.setup()
+    let rejectSave!: (err: Error) => void
+    saveMock.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSave = reject
+        })
+    )
+    render(<ScheduleCard />)
+
+    const input = screen.getByLabelText("Max folder size (MB, 0 = unlimited)")
+    await user.type(input, "250")
+    await user.keyboard("{Enter}")
+    // Blurring while the first save is still in flight must not enqueue a second save.
+    input.blur()
+    expect(saveMock).toHaveBeenCalledTimes(1)
+
+    // When the save rejects, draft reverts to persisted unlimited ("") instead of staying at "250".
+    rejectSave(new Error("disk full"))
+    await waitFor(() => expect(input).toHaveValue(null))
+  })
 })

@@ -15,13 +15,24 @@ import { LIBRARY_OWNER_PREFIX, LIBRARY_REF_SESSION_ID } from "@/lib/db/message-m
 import { clearBrowserPreviewData } from "@/lib/browser/preview-data"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { purgeDatabaseAppData } from "@/lib/tauri/account-app-data"
-import { clearTables, clearAll } from "./clear"
+import { clearTables, clearAll, retryClearAllFailures } from "./clear"
 import { saveSettings } from "@/lib/db/settings"
+import { deleteMcpCredentials, purgeWebMcpCredentialsForAccount } from "@/lib/mcp/credentials"
 import {
   __resetProviderSecretStoreForTesting,
   __setProviderSecretBackendForTesting,
 } from "@/lib/settings/provider-secret-store"
 
+jest.mock("@/lib/mcp/credentials", () => {
+  const actual = jest.requireActual("@/lib/mcp/credentials")
+  return {
+    ...actual,
+    deleteMcpCredentials: jest.fn((...args: unknown[]) => actual.deleteMcpCredentials(...args)),
+    purgeWebMcpCredentialsForAccount: jest.fn((...args: unknown[]) =>
+      actual.purgeWebMcpCredentialsForAccount(...args)
+    ),
+  }
+})
 jest.mock("@/lib/browser/preview-data", () => ({ clearBrowserPreviewData: jest.fn() }))
 const clearPreview = clearBrowserPreviewData as jest.Mock
 jest.mock("@/lib/tauri/account-app-data", () => ({ purgeDatabaseAppData: jest.fn() }))
@@ -784,5 +795,70 @@ describe("provider credentials (ADR-0256)", () => {
     const name = getDb().name
     await clearAll()
     expect(values.has(name)).toBe(false)
+  })
+
+  it("surfaces passwordVault failure and allows retrying failed cleanup steps (F5)", async () => {
+    let attempts = 0
+    const result = await clearAll({
+      includePasswordVault: true,
+      clearPasswordVault: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error("vault locked")
+      },
+    })
+    expect(result.cleanupFailures).toContain("passwordVault")
+
+    const remaining = await retryClearAllFailures(result.cleanupFailures, {
+      clearPasswordVault: async () => {
+        attempts += 1
+      },
+    })
+    expect(remaining).toEqual([])
+    expect(attempts).toBe(2)
+  })
+
+  it("cleans up MCP server credentials when clearing mcpServers table or all data (F5)", async () => {
+    const db = getDb()
+    const server = {
+      id: "srv-1",
+      name: "Secure MCP",
+      transport: "stdio",
+      enabled: true,
+      config: {
+        command: "node",
+        args: ["server.js"],
+        env: { API_TOKEN: { secretRef: "mcp/srv-1/env/API_TOKEN" } },
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const actualMcp = jest.requireActual("@/lib/mcp/credentials")
+    const delMock = jest.mocked(deleteMcpCredentials).mockResolvedValue(1)
+    const purgeMock = jest.mocked(purgeWebMcpCredentialsForAccount).mockResolvedValue(1)
+    try {
+      delMock.mockClear()
+      purgeMock.mockClear()
+      await db.mcpServers.put(server as never)
+      await clearTables(["mcpServers"])
+      expect(await db.mcpServers.count()).toBe(0)
+      expect(delMock).toHaveBeenCalledWith(expect.objectContaining({ id: "srv-1" }))
+      expect(purgeMock).toHaveBeenCalledWith(getActiveAccountId())
+
+      delMock.mockClear()
+      purgeMock.mockClear()
+      await db.mcpServers.put(server as never)
+      delMock.mockRejectedValueOnce(new Error("keyring unavailable"))
+      const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => undefined)
+      try {
+        const res = await clearAll()
+        expect(res.cleanupFailures).toContain("mcpSecrets")
+        expect(delMock).toHaveBeenCalledWith(expect.objectContaining({ id: "srv-1" }))
+      } finally {
+        warn.mockRestore()
+      }
+    } finally {
+      delMock.mockImplementation((...args) => actualMcp.deleteMcpCredentials(...args))
+      purgeMock.mockImplementation((...args) => actualMcp.purgeWebMcpCredentialsForAccount(...args))
+    }
   })
 })

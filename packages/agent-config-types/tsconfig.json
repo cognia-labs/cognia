@@ -6,6 +6,6 @@
     "incremental": false,
     "ignoreDeprecations": "6.0"
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../../types/optional-modules.d.ts"],
   "exclude": ["node_modules", "dist"]
 }

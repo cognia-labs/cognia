@@ -3163,3 +3163,24 @@ it("deletes the conversation's plans and their trail with it", async () => {
   expect(await listPlanEvents("plan-doomed")).toEqual([])
   expect(await getPlan("plan-kept")).toBeDefined()
 })
+
+it("forkSessionFromParent preserves externalAgentModels and engineMode without applying global defaults", async () => {
+  await getDb().settings.put({
+    id: "singleton",
+    autoRouting: { enabled: true, defaultSelection: "auto" },
+    externalAgentModelDefaults: { codex: { kind: "native", modelId: "global-other" } },
+  } as never)
+  const parent = await createSession({
+    title: "Parent",
+    model: "gpt-5.4",
+    providerOverride: "openai",
+    engineMode: "pure",
+    externalAgentModels: { codex: { kind: "native", modelId: "parent-model" } },
+    engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-parent-1" },
+  })
+  const forked = await forkSessionFromParent(parent.id)
+  expect(forked.externalAgentModels).toEqual({ codex: { kind: "native", modelId: "parent-model" } })
+  expect(forked.engineMode).toBe("pure")
+  expect(forked.model).toBe("gpt-5.4")
+  expect(forked.providerOverride).toBe("openai")
+})

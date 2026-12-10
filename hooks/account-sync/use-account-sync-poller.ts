@@ -31,7 +31,7 @@ import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
 export const ACCOUNT_SYNC_POLLER_LOCK = "cognia-account-sync:enrollment-poller"
 /** Reduced fallback cadence when the data engine already holds a live WebSocket. */
-export const ACCOUNT_SYNC_SOCKET_POLL_MS = 60_000
+export const ACCOUNT_SYNC_SOCKET_POLL_MS = 5 * 60_000
 
 export interface UseAccountSyncPollerOptions {
   enabled: boolean
@@ -71,6 +71,9 @@ function contextResolver(): () => Promise<AccountSyncContext | null> {
 
 export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void {
   const refreshNonce = useAccountSyncStore((state) => state.refreshNonce)
+  const engineLive = useAccountSyncStore((state) =>
+    state.engineStatus?.kind === "running" ? state.engineStatus.live : null
+  )
   const lookNow = useRef<(() => void) | null>(null)
   const textRef = useRef(options.notificationText)
   useEffect(() => {
@@ -189,4 +192,15 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
   useEffect(() => {
     if (refreshNonce > 0) lookNow.current?.()
   }, [refreshNonce])
+
+  // Re-evaluate cadence immediately when the data engine drops from live WS
+  // back to polling so the enrollment poller never stalls on the 5 min timer.
+  const prevLiveRef = useRef<typeof engineLive>(engineLive)
+  useEffect(() => {
+    const prev = prevLiveRef.current
+    prevLiveRef.current = engineLive
+    if (prev === "socket" && engineLive !== "socket") {
+      lookNow.current?.()
+    }
+  }, [engineLive])
 }

@@ -83,6 +83,8 @@ const BUILTIN_SECTION_OWNED_KEYS: Partial<Record<SettingsSectionId, (keyof AppSe
     // Moved here from the former standalone "general" section (their UI now
     // lives in agent-runtime → Defaults).
     "defaultModel",
+    "defaultProvider",
+    "externalAgentModelDefaults",
     "defaultSystemPrompt",
     "defaultWorkingDir",
     "projectsRoot",

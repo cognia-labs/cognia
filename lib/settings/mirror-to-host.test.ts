@@ -209,3 +209,18 @@ describe("prepareSettingsMirror", () => {
     await expect(mirror!.enqueue({ theme: "dark" })).rejects.toThrow("quota exceeded")
   })
 })
+
+describe("hostSettingsPatch model/provider coherence", () => {
+  it("mirrors defaultProvider alongside defaultModel and drops external-agent markers", () => {
+    expect(hostSettingsPatch({ defaultModel: "gpt-5.4", defaultProvider: "openai" })).toEqual({
+      defaultModel: "gpt-5.4",
+      defaultProvider: "openai",
+    })
+    expect(
+      hostSettingsPatch({
+        defaultModel: "commandcode/x",
+        defaultProvider: "cognia:external-agent:pi-local",
+      })
+    ).toBeNull()
+  })
+})

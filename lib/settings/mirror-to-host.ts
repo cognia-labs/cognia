@@ -42,6 +42,7 @@ import { isCapacitor } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { MOBILE_WRITABLE_SETTING_KEYS } from "@cognia/agent-config-types/settings-sync"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 
 const WRITABLE = new Set<string>(MOBILE_WRITABLE_SETTING_KEYS as readonly string[])
 
@@ -75,8 +76,10 @@ export function isMirroredSettingsClient(): boolean {
 export function hostSettingsPatch(
   patch: Partial<Omit<AppSettings, "id">>
 ): Record<string, unknown> | null {
+  const skipExternalDefaultPair = isExternalAgentProviderId(patch.defaultProvider)
   const writable: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(patch)) {
+    if (skipExternalDefaultPair && (key === "defaultModel" || key === "defaultProvider")) continue
     if (WRITABLE.has(key)) writable[key] = value === undefined ? null : value
   }
   return Object.keys(writable).length > 0 ? writable : null

@@ -763,6 +763,22 @@ export function setDraftDebounced(
   pendingSaves.set(key, { timer, fire })
 }
 
+/** Count scheduled or in-flight debounced composer draft saves not yet persisted. */
+export function countPendingChatDraftWrites(): number {
+  return pendingSaves.size + debouncedWrites.size
+}
+
+/** Fire every scheduled debounced draft save immediately and await completion. */
+export async function flushAllPendingDrafts(): Promise<void> {
+  const scheduled = [...pendingSaves.entries()]
+  for (const [key, entry] of scheduled) {
+    clearTimeout(entry.timer)
+    pendingSaves.delete(key)
+    trackDebouncedWrite(entry.fire())
+  }
+  await flushDebouncedDraftWrites()
+}
+
 /** Resolves once every already-fired debounced write has hit Dexie. */
 export async function flushDebouncedDraftWrites(): Promise<void> {
   while (debouncedWrites.size > 0) {

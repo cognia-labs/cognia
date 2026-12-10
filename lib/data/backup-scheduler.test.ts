@@ -1015,3 +1015,55 @@ it("re-checks live retention settings after writing so stale pre-write schedule 
   expect(readDirNames).not.toHaveBeenCalled()
   expect(remove).not.toHaveBeenCalled()
 })
+
+it("prunes oldest backups when maxTotalMb is exceeded while always keeping the newest backup", async () => {
+  const realPrune = jest.requireActual("./scheduler").pruneScheduledBackups
+  mockPrune.mockImplementationOnce((...args: unknown[]) => realPrune(...args))
+  let writtenName = ""
+  const remove = jest.fn(async () => undefined)
+  mockGetSettings.mockResolvedValue({
+    backupAutoSchedule: {
+      enabled: true,
+      intervalDays: 1,
+      dirPath: "/dir",
+      retainCount: 10,
+      maxTotalMb: 3, // written (~9B) + f2 (2MB) <= 3MB; adding f1 (2MB) -> 4MB > 3MB -> remove f1
+    },
+  })
+
+  let f1 = ""
+  let f2 = ""
+  const statSize = jest.fn(async () => 2 * 1024 * 1024)
+  const ran = await runScheduledBackupOnce({
+    filesystem: {
+      writeTextFile: jest.fn(async (targetPath: string) => {
+        writtenName = targetPath.split("/").pop() ?? ""
+      }),
+      readDirNames: jest.fn(async () => {
+        const ownerSuffix = writtenName.match(/-owner-[a-f0-9]{64}\.enc\.cbk$/)![0]
+        f1 = `cognia-backup-2026-01-01-interval-20260101T000000000Z${ownerSuffix}`
+        f2 = `cognia-backup-2026-01-02-interval-20260102T000000000Z${ownerSuffix}`
+        return [f1, f2, writtenName]
+      }),
+      remove,
+      statSize,
+    },
+    messages,
+  })
+  expect(ran).toBe(true)
+  expect(statSize).toHaveBeenCalledWith(`/dir/${f1}`)
+  expect(statSize).toHaveBeenCalledWith(`/dir/${f2}`)
+  expect(mockPrune).toHaveBeenCalledWith(
+    expect.arrayContaining([
+      expect.objectContaining({ name: `/dir/${f1}`, sizeBytes: 2 * 1024 * 1024 }),
+      expect.objectContaining({ name: `/dir/${f2}`, sizeBytes: 2 * 1024 * 1024 }),
+    ]),
+    10,
+    `/dir/${writtenName}`,
+    3 * 1024 * 1024
+  )
+  expect(remove).toHaveBeenCalledTimes(1)
+  expect(remove).toHaveBeenCalledWith(`/dir/${f1}`)
+  expect(remove).not.toHaveBeenCalledWith(`/dir/${f2}`)
+  expect(remove).not.toHaveBeenCalledWith(`/dir/${writtenName}`)
+})

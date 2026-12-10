@@ -15,6 +15,7 @@ function settingsWithKeys(): Partial<AppSettings> {
   return {
     theme: "dark",
     apiKey: `${SECRET}-top`,
+    skillsShToken: `${SECRET}-skills`,
     providerSettings: {
       openai: {
         providerId: "openai",
@@ -54,6 +55,8 @@ describe("splitSettingsSecrets", () => {
     const { publicRow, secrets } = splitSettingsSecrets(settingsWithKeys())
     expect(JSON.stringify(publicRow)).not.toContain(SECRET)
     expect(secrets.apiKey).toBe(`${SECRET}-top`)
+    expect(secrets.skillsShToken).toBe(`${SECRET}-skills`)
+    expect(publicRow.skillsShToken).toBeUndefined()
     expect(Object.keys(secrets.providerSettings)).toEqual(["openai"])
     expect(Object.keys(secrets.customProviders)).toEqual(["relay", "#1"])
     expect(secrets.searchProviders).toEqual({

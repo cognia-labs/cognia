@@ -90,7 +90,7 @@ import {
   signInWithDeployment,
   type CloudSignInMethod,
 } from "@/lib/identity/cloud-sign-in-flow"
-import { readPendingInvitation } from "@/lib/identity/pending-invitation"
+import { clearPendingInvitation, readPendingInvitation } from "@/lib/identity/pending-invitation"
 import { isShareImportRoute } from "@/lib/share/viewer-context"
 import { useAccountStore } from "@/stores/account/account-store"
 import { captureAccountScope } from "@/lib/accounts/active-account-id"
@@ -413,15 +413,29 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
             depsRef.current.discover ?? (() => discoverDeployment({ localAccountId }))
           )()
           if (cancelled) return
+          const hasPendingInvite = Boolean(readPendingInvitation())
           if (discovery.status === "none") {
             deploymentRef.current = null
             officialRef.current = null
+            if (hasPendingInvite) {
+              setView({ kind: "invitation-failed", needsDeployment: true })
+              setPhase("screen")
+              return
+            }
             setPhase("pass")
             return
           }
           if (discovery.status === "official") {
             deploymentRef.current = null
             officialRef.current = discovery.deployment
+            // An organization invitation belongs to a self-hosted deployment,
+            // never the personal official account: explain instead of silently
+            // dropping the user back onto `/` with a stranded token (F18/F41).
+            if (hasPendingInvite) {
+              setView({ kind: "invitation-failed", needsDeployment: true })
+              setPhase("screen")
+              return
+            }
             const state = await (
               depsRef.current.readState ??
               ((id: string) => readCloudSessionState({ localAccountId: id }))
@@ -486,7 +500,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           }
           officialRef.current = null
           if (discovery.status === "unavailable") {
-            if (hasChosenOffline(localAccountId)) {
+            if (!hasPendingInvite && hasChosenOffline(localAccountId)) {
               setPhase("pass")
               return
             }
@@ -545,7 +559,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
             setPhase("pass")
             return
           }
-          if (hasChosenOffline(localAccountId)) {
+          if (!hasPendingInvite && hasChosenOffline(localAccountId)) {
             setPhase("pass")
             return
           }
@@ -567,7 +581,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           setPhase("screen")
         } catch (cause) {
           if (cancelled) return
-          if (hasChosenOffline(localAccountId)) {
+          if (!readPendingInvitation() && hasChosenOffline(localAccountId)) {
             setPhase("pass")
             return
           }
@@ -818,6 +832,9 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
         void settle(session, undefined, "keep-current")
       }}
       onContinueCurrent={() => {
+        // Abandoning the failed invitation drops its stored token so later
+        // navigation through an ungated route never unexpectedly replays it.
+        clearPendingInvitation()
         setError(null)
         setPhase("pass")
       }}

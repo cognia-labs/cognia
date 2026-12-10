@@ -1089,3 +1089,66 @@ describe("belief counters", () => {
     expect(computeBeliefInputsMock).not.toHaveBeenCalled()
   })
 })
+
+describe("paused backfill job preservation (A3)", () => {
+  it("skips queued jobs belonging to a paused backfill run while claiming unrelated jobs", async () => {
+    const {
+      claimNextMemoryJob,
+      enqueueMemoryJob,
+      requeuePausedMemoryJob,
+      countFailedMemoryJobsForRun,
+    } = await import("./memory-governance")
+    const { createProjectMiningRun, transitionProjectMiningRun } =
+      await import("./project-mining-runs")
+
+    const run = await createProjectMiningRun({
+      id: "pmr_paused_1",
+      projectId: "p1",
+      estimate: { sessions: 1, messages: 2, windows: 1, estimatedInputTokens: 100 },
+    })
+    await transitionProjectMiningRun(run.id, "queued")
+    await transitionProjectMiningRun(run.id, "paused")
+
+    const pausedJob = await enqueueMemoryJob({
+      dedupeKey: `project-mining:${run.id}:s1:m1:m2:2`,
+      kind: "project-mining",
+      runId: run.id,
+      sessionId: "s1",
+      projectId: "p1",
+      scope: "workspace",
+      provenance: "system",
+      evidenceIds: [],
+    })
+    const liveJob = await enqueueMemoryJob({
+      dedupeKey: "turn-extraction:s2:m1:m2:2",
+      kind: "turn-extraction",
+      sessionId: "s2",
+      scope: "global",
+      provenance: "user",
+      evidenceIds: [],
+    })
+
+    const claimed = await claimNextMemoryJob("worker-a", Date.now() + 10)
+    expect(claimed?.id).toBe(liveJob.id)
+    expect(await claimNextMemoryJob("worker-a", Date.now() + 10)).toBeUndefined()
+
+    // Resume the run -> pausedJob becomes claimable and can be requeued without losing attempts.
+    await transitionProjectMiningRun(run.id, "queued")
+    const claimedPaused = await claimNextMemoryJob("worker-a", Date.now() + 10)
+    expect(claimedPaused?.id).toBe(pausedJob.id)
+    expect(claimedPaused?.attempt).toBe(1)
+
+    await expect(
+      requeuePausedMemoryJob(pausedJob.id, {
+        workerId: "worker-a",
+        fencingEpoch: claimedPaused!.fencingEpoch,
+      })
+    ).resolves.toBe("finished")
+    const restored = await getDb().memoryJobs.get(pausedJob.id)
+    expect(restored?.status).toBe("queued")
+    expect(restored?.attempt).toBe(0)
+
+    await getDb().memoryJobs.update(pausedJob.id, { status: "failed" })
+    expect(await countFailedMemoryJobsForRun(run.id)).toBe(1)
+  })
+})

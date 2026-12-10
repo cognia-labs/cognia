@@ -37,7 +37,7 @@ import type {
   MemoryOperationResultPayload,
 } from "@/types/memory/governance"
 import { preserveRevisionIfTextChanges } from "./memories"
-import { getDb } from "./schema"
+import { activeDatabaseName, getDb, onActiveDatabaseChange } from "./schema"
 
 export interface MemoryOperationBinding {
   /** `TrustedMemoryCaller.principalId` — namespaces the operation id. */
@@ -261,15 +261,37 @@ export const MEMORY_OPERATION_LEASE_TTL_MS = 60_000
 const inFlightOperationHashes = new Map<string, string>()
 const stagedAppliedReceipts = new Map<string, MemoryOperationRow>()
 
+function scopedOperationCacheKey(key: string, dbName = activeDatabaseName()): string {
+  return `${dbName}:${key}`
+}
+
+/** Test / account-switch hook: drop in-memory operation caches for one database. */
+export function __resetMemoryOperationsForDatabase(dbName: string): void {
+  const prefix = `${dbName}:`
+  for (const cacheKey of inFlightOperationHashes.keys()) {
+    if (cacheKey.startsWith(prefix)) inFlightOperationHashes.delete(cacheKey)
+  }
+  for (const cacheKey of stagedAppliedReceipts.keys()) {
+    if (cacheKey.startsWith(prefix)) stagedAppliedReceipts.delete(cacheKey)
+  }
+}
+
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange((_nextName, prevName) => {
+    __resetMemoryOperationsForDatabase(prevName)
+  })
+}
+
 export function markMemoryOperationInFlight(key: string, requestHash = ""): () => void {
-  inFlightOperationHashes.set(key, requestHash)
+  const cacheKey = scopedOperationCacheKey(key)
+  inFlightOperationHashes.set(cacheKey, requestHash)
   return () => {
-    inFlightOperationHashes.delete(key)
+    inFlightOperationHashes.delete(cacheKey)
   }
 }
 
 export function isMemoryOperationInFlight(key: string): boolean {
-  return inFlightOperationHashes.has(key)
+  return inFlightOperationHashes.has(scopedOperationCacheKey(key))
 }
 
 export async function withMemoryStoreTransaction<T>(apply: () => Promise<T>): Promise<T> {
@@ -287,11 +309,11 @@ export async function withMemoryStoreTransaction<T>(apply: () => Promise<T>): Pr
  * persist and return the exact outcome without re-running the command.
  */
 export function stageAppliedMemoryOperation(receipt: MemoryOperationRow): void {
-  stagedAppliedReceipts.set(receipt.id, receipt)
+  stagedAppliedReceipts.set(scopedOperationCacheKey(receipt.id), receipt)
 }
 
 export function clearStagedMemoryOperation(key: string): void {
-  stagedAppliedReceipts.delete(key)
+  stagedAppliedReceipts.delete(scopedOperationCacheKey(key))
 }
 
 /**
@@ -315,8 +337,9 @@ export async function reconcilePendingMemoryOperation(
 > {
   const db = getDb()
   const key = `${binding.principalId}:${binding.operationId}`
-  if (inFlightOperationHashes.has(key)) {
-    const activeHash = inFlightOperationHashes.get(key)
+  const cacheKey = scopedOperationCacheKey(key, db.name)
+  if (inFlightOperationHashes.has(cacheKey)) {
+    const activeHash = inFlightOperationHashes.get(cacheKey)
     if (activeHash && activeHash !== binding.requestHash) return { state: "conflict" }
     return { state: "in_flight" }
   }
@@ -324,14 +347,14 @@ export async function reconcilePendingMemoryOperation(
   if (!prior) return { state: "unapplied" }
   if (prior.requestHash !== binding.requestHash) return { state: "conflict" }
   if (prior.resultCode !== MEMORY_OPERATION_PENDING) {
-    clearStagedMemoryOperation(key)
+    stagedAppliedReceipts.delete(cacheKey)
     return { state: "recovered", receipt: prior }
   }
 
-  const staged = stagedAppliedReceipts.get(key)
+  const staged = stagedAppliedReceipts.get(cacheKey)
   if (staged && staged.requestHash === binding.requestHash) {
     await db.memoryOperations.put(staged)
-    stagedAppliedReceipts.delete(key)
+    stagedAppliedReceipts.delete(cacheKey)
     return { state: "recovered", receipt: staged }
   }
 
@@ -340,18 +363,24 @@ export async function reconcilePendingMemoryOperation(
   )
   if (audits.length > 0) {
     const deleteAudits = audits.filter((event) => event.action === "deleted")
+    const clearAudit = deleteAudits.find((event) => event.metadata?.cleared === true)
     const primary = audits[0]!
-    const memoryId = deleteAudits.length > 1 ? "" : (primary.memoryId ?? "")
+    const memoryId =
+      clearAudit !== undefined || deleteAudits.length > 1 ? "" : (primary.memoryId ?? "")
     const reviewRequired = audits.some(
       (event) => event.reason === "external_procedural_edit_requires_review"
     )
     const piiRedacted = audits.some((event) => event.metadata?.piiRedacted === true)
+    const clearedCount =
+      clearAudit &&
+      typeof clearAudit.metadata?.clearedCount === "number" &&
+      Number.isFinite(clearAudit.metadata.clearedCount)
+        ? clearAudit.metadata.clearedCount
+        : deleteAudits.length
     const payload: MemoryOperationResultPayload = {
       ok: true,
       ...(memoryId ? { memoryId } : {}),
-      ...(deleteAudits.length > 0 && binding.kind === "manage" && primary.metadata?.cleared === true
-        ? { clearedCount: deleteAudits.length }
-        : {}),
+      ...(clearAudit !== undefined && binding.kind === "manage" ? { clearedCount } : {}),
       ...(reviewRequired ? { reviewRequired: true } : {}),
       ...(piiRedacted ? { piiRedacted: true } : {}),
     }
@@ -412,8 +441,9 @@ export async function reserveMemoryOperation(
 ): Promise<MemoryOperationReservation> {
   const db = getDb()
   const key = `${binding.principalId}:${binding.operationId}`
-  if (inFlightOperationHashes.has(key)) {
-    const activeHash = inFlightOperationHashes.get(key)
+  const cacheKey = scopedOperationCacheKey(key, db.name)
+  if (inFlightOperationHashes.has(cacheKey)) {
+    const activeHash = inFlightOperationHashes.get(cacheKey)
     if (activeHash && activeHash !== binding.requestHash) return { state: "conflict" }
     return { state: "in_flight" }
   }
@@ -425,7 +455,7 @@ export async function reserveMemoryOperation(
       if (prior.requestHash !== binding.requestHash) return { state: "conflict" }
       if (prior.resultCode === MEMORY_OPERATION_PENDING) {
         const expired = (prior.leaseExpiresAt ?? prior.createdAt + leaseTtlMs) <= now
-        if (!options.allowReclaim || !expired || inFlightOperationHashes.has(key)) {
+        if (!options.allowReclaim || !expired || inFlightOperationHashes.has(cacheKey)) {
           return { state: "in_flight" }
         }
       } else {
@@ -486,7 +516,7 @@ export async function awaitMemoryOperation(
 ): Promise<MemoryOperationRow | undefined> {
   const timeoutMs = options.timeoutMs ?? 5_000
   const key = `${principalId}:${operationId}`
-  if (timeoutMs <= 0 && inFlightOperationHashes.has(key)) return undefined
+  if (timeoutMs <= 0 && inFlightOperationHashes.has(scopedOperationCacheKey(key))) return undefined
   const intervalMs = options.intervalMs ?? 100
   const deadline = Date.now() + timeoutMs
   for (;;) {

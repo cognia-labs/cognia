@@ -31,11 +31,13 @@ export interface SettingsSecretSet {
   customProviders: Record<string, ProviderRowSecrets>
   /** Search providers, keyed like `AppSettings.searchProviders`. */
   searchProviders?: Record<string, SearchProviderSecrets>
+  /** Skills marketplace authentication token (`AppSettings.skillsShToken`). */
+  skillsShToken?: string
 }
 
 type ProviderFields = Pick<
   AppSettings,
-  "apiKey" | "providerSettings" | "customProviders" | "searchProviders"
+  "apiKey" | "providerSettings" | "customProviders" | "searchProviders" | "skillsShToken"
 >
 
 export function emptySecretSet(): SettingsSecretSet {
@@ -46,6 +48,7 @@ export function isEmptySecretSet(set: SettingsSecretSet | null | undefined): boo
   if (!set) return true
   return (
     set.apiKey === undefined &&
+    set.skillsShToken === undefined &&
     Object.keys(set.providerSettings).length === 0 &&
     Object.keys(set.customProviders).length === 0 &&
     Object.keys(set.searchProviders ?? {}).length === 0
@@ -110,6 +113,13 @@ export function splitSettingsSecrets<T extends Partial<ProviderFields>>(
     delete out.apiKey
   }
 
+  if ("skillsShToken" in out) {
+    if (typeof out.skillsShToken === "string" && out.skillsShToken.length > 0) {
+      secrets.skillsShToken = out.skillsShToken
+    }
+    delete out.skillsShToken
+  }
+
   const providerSettings = row.providerSettings
   if (providerSettings && typeof providerSettings === "object") {
     const next: Record<string, unknown> = {}
@@ -161,6 +171,7 @@ export function joinSettingsSecrets<T extends Partial<ProviderFields>>(
   const out: Record<string, unknown> = { ...row }
 
   if (secrets.apiKey !== undefined) out.apiKey = secrets.apiKey
+  if (secrets.skillsShToken !== undefined) out.skillsShToken = secrets.skillsShToken
 
   const providerSettings = row.providerSettings
   if (providerSettings && typeof providerSettings === "object") {
@@ -256,6 +267,8 @@ export function overlaySecretSets(
   }
   const apiKey = override.apiKey ?? b.apiKey
   if (apiKey !== undefined) out.apiKey = apiKey
+  const skillsShToken = override.skillsShToken ?? b.skillsShToken
+  if (skillsShToken !== undefined) out.skillsShToken = skillsShToken
   return out
 }
 
@@ -265,6 +278,7 @@ function normalizeSecretSetForCompare(
   const base = set ?? emptySecretSet()
   return {
     ...(base.apiKey !== undefined ? { apiKey: base.apiKey } : {}),
+    ...(base.skillsShToken !== undefined ? { skillsShToken: base.skillsShToken } : {}),
     providerSettings: base.providerSettings ?? {},
     customProviders: base.customProviders ?? {},
     searchProviders: base.searchProviders ?? {},

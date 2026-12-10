@@ -34,7 +34,11 @@ export async function getResource(id: string): Promise<SkillResource | undefined
   return getDb().skillResources.get(id)
 }
 
-export async function createResource(draft: SkillResourceDraft): Promise<SkillResource> {
+export async function createResource(
+  draft: SkillResourceDraft,
+  options: { db?: ReturnType<typeof getDb> } = {}
+): Promise<SkillResource> {
+  const db = options.db ?? getDb()
   const now = Date.now()
   // Disallow path traversal up-front; the validator will catch this too but
   // a defensive check keeps obviously-bad inputs out of IndexedDB.
@@ -46,7 +50,7 @@ export async function createResource(draft: SkillResourceDraft): Promise<SkillRe
   // validator at `lib/skills/validate.ts:69` so `Scripts/foo.sh` and
   // `scripts/foo.sh` can never coexist regardless of which gate runs first.
   const draftLower = draft.path.toLowerCase()
-  const siblings = await getDb().skillResources.where("skillId").equals(draft.skillId).toArray()
+  const siblings = await db.skillResources.where("skillId").equals(draft.skillId).toArray()
   if (siblings.some((r) => r.path.toLowerCase() === draftLower)) {
     throw new Error(`A resource at "${draft.path}" already exists for this skill.`)
   }
@@ -67,7 +71,7 @@ export async function createResource(draft: SkillResourceDraft): Promise<SkillRe
     createdAt: now,
     updatedAt: now,
   }
-  await getDb().skillResources.put(row)
+  await db.skillResources.put(row)
   return row
 }
 
@@ -105,8 +109,12 @@ export async function deleteResource(id: string): Promise<void> {
   await getDb().skillResources.delete(id)
 }
 
-export async function deleteResourcesForSkill(skillId: string): Promise<void> {
-  await getDb().skillResources.where("skillId").equals(skillId).delete()
+export async function deleteResourcesForSkill(
+  skillId: string,
+  options: { db?: ReturnType<typeof getDb> } = {}
+): Promise<void> {
+  const db = options.db ?? getDb()
+  await db.skillResources.where("skillId").equals(skillId).delete()
 }
 
 /**
@@ -116,15 +124,17 @@ export async function deleteResourcesForSkill(skillId: string): Promise<void> {
  */
 export async function replaceResourcesForSkill(
   skillId: string,
-  drafts: Array<Omit<SkillResourceDraft, "skillId"> | SkillResourceDraft>
+  drafts: Array<Omit<SkillResourceDraft, "skillId"> | SkillResourceDraft>,
+  options: { db?: ReturnType<typeof getDb> } = {}
 ): Promise<SkillResource[]> {
-  await deleteResourcesForSkill(skillId)
+  const db = options.db ?? getDb()
+  await deleteResourcesForSkill(skillId, { db })
   const created: SkillResource[] = []
   for (const draft of drafts) {
     // Skill id always comes from the caller; if a fully-shaped draft was
     // passed in, the `skillId` on the draft is overridden so a resource
     // can't accidentally end up under a different skill.
-    created.push(await createResource({ ...draft, skillId }))
+    created.push(await createResource({ ...draft, skillId }, { db }))
   }
   return created
 }

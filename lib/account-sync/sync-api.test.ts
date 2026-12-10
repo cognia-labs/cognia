@@ -159,17 +159,17 @@ describe("SyncApi", () => {
       fetchImpl: (async (url: string, init?: RequestInit) => {
         const parsed = new URL(url)
         calls.push({ method: init?.method ?? "GET", path: `${parsed.pathname}${parsed.search}` })
-        if (parsed.pathname === "/v1/snapshots/latest") {
+        if (parsed.pathname === "/snapshots/latest") {
           return new Response(JSON.stringify({ error: "not_found" }), { status: 404 })
         }
         if (parsed.pathname.includes("/chunks/")) {
           if (init?.method === "PUT") return new Response(null, { status: 204 })
           return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
         }
-        if (parsed.pathname.startsWith("/v1/snapshots/")) {
+        if (parsed.pathname.startsWith("/snapshots/")) {
           return Response.json({ ok: true })
         }
-        if (parsed.pathname === "/v1/leases/acquire" || parsed.pathname === "/v1/leases/renew") {
+        if (parsed.pathname === "/leases/acquire" || parsed.pathname === "/leases/renew") {
           return Response.json({
             resourceHash: "rh",
             holderDeviceId: "dev_1",
@@ -210,13 +210,13 @@ describe("SyncApi", () => {
     ).toEqual({ ok: true })
 
     expect(calls).toEqual([
-      { method: "GET", path: "/v1/snapshots/latest" },
-      { method: "PUT", path: "/v1/snapshots/snap_1/chunks/0?generation=4" },
-      { method: "GET", path: "/v1/snapshots/snap_1/chunks/0" },
-      { method: "POST", path: "/v1/snapshots/snap_1" },
-      { method: "POST", path: "/v1/leases/acquire" },
-      { method: "POST", path: "/v1/leases/renew" },
-      { method: "POST", path: "/v1/leases/release" },
+      { method: "GET", path: "/snapshots/latest" },
+      { method: "PUT", path: "/snapshots/snap_1/chunks/0?generation=4" },
+      { method: "GET", path: "/snapshots/snap_1/chunks/0" },
+      { method: "POST", path: "/snapshots/snap_1" },
+      { method: "POST", path: "/leases/acquire" },
+      { method: "POST", path: "/leases/renew" },
+      { method: "POST", path: "/leases/release" },
     ])
   })
 
@@ -240,10 +240,10 @@ describe("SyncApi", () => {
     const at = (baseUrl: string) =>
       new SyncApi({ baseUrl, spaceId: SPACE, accessToken: async () => "t", fetchImpl: fetch })
     expect(at("https://sync.test").socketUrl("tk")).toBe(
-      `wss://sync.test/v1/socket?space=${SPACE}&ticket=tk`
+      `wss://sync.test/socket?space=${SPACE}&ticket=tk`
     )
     expect(at("http://localhost:8788").socketUrl("tk")).toBe(
-      `ws://localhost:8788/v1/socket?space=${SPACE}&ticket=tk`
+      `ws://localhost:8788/socket?space=${SPACE}&ticket=tk`
     )
   })
 })

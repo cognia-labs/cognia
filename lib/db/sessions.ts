@@ -23,6 +23,7 @@ import { resolveScopeProjectId } from "./project-scope"
 import { getSettings } from "./settings"
 import { thinkingLevelPatch } from "@/lib/ai/thinking-level"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
 import {
   externalAgentIdFromProviderId,
   isGatewaySessionLink,
@@ -327,12 +328,17 @@ export async function createSession(
   let autoApplied: {
     systemPrompt?: string
     model?: string
+    providerOverride?: string
     permissionMode?: ChatSession["permissionMode"]
     workingDir?: string
   } = {}
   let autoAppliedPresetId: string | undefined
 
+  // A forked session carries its parent's own configuration and engine link;
+  // never auto-apply a default preset or global auto/external defaults onto it.
+  const isForkedSeed = partial?.engineSession !== undefined
   const shouldAutoApply =
+    !isForkedSeed &&
     !partial?.characterId &&
     !partial?.teamId &&
     !partial?.systemPrompt &&
@@ -378,7 +384,7 @@ export async function createSession(
   let defaultTier: ReturnType<typeof thinkingLevelPatch> | undefined
   let defaultModel: "auto" | undefined
   const inheritThinking = partial?.thinkingLevel === undefined && partial?.effort === undefined
-  if (partial?.model === undefined || inheritThinking) {
+  if (!isForkedSeed && (partial?.model === undefined || inheritThinking)) {
     try {
       const settings = await getSettings(scope)
       if (
@@ -392,6 +398,13 @@ export async function createSession(
         // model while keeping its prompt and other configuration. Leave the
         // row unpinned so it continues following the app default on later turns.
         autoApplied.model = undefined
+      } else if (partial?.model === undefined && autoApplied.model && !partial?.providerOverride) {
+        const coherent = buildCoherentSessionModelPatch({
+          nextModel: autoApplied.model,
+          session: {},
+          settings,
+        })
+        if (coherent.providerOverride) autoApplied.providerOverride = coherent.providerOverride
       }
       const level = settings.defaultThinkingLevel
       if (inheritThinking && level) defaultTier = thinkingLevelPatch(level)
@@ -420,7 +433,7 @@ export async function createSession(
   // that agent's native pick, so the default it chose keeps applying without
   // ever being written into `model` / `providerOverride` again.
   let agentModels: ChatSession["externalAgentModels"] | undefined
-  if (partial?.externalAgentModels === undefined) {
+  if (!isForkedSeed && partial?.externalAgentModels === undefined) {
     try {
       const settings = await getSettings(scope)
       const legacyModel = settings?.defaultModel?.trim()
@@ -459,6 +472,11 @@ export async function createSession(
     title: partial?.title ?? "New chat",
     kind: partial?.kind ?? "direct",
     model: partial?.model ?? defaultModel ?? autoApplied.model,
+    ...(partial?.providerOverride !== undefined
+      ? { providerOverride: partial.providerOverride }
+      : autoApplied.providerOverride !== undefined
+        ? { providerOverride: autoApplied.providerOverride }
+        : {}),
     ...(agentModels ? { externalAgentModels: agentModels } : {}),
     systemPrompt: partial?.systemPrompt ?? autoApplied.systemPrompt,
     workingDir: partial?.workingDir ?? autoApplied.workingDir,
@@ -1061,6 +1079,7 @@ export async function forkSessionFromParent(parentId: string): Promise<ChatSessi
     disabledSkillIds: parent.disabledSkillIds,
     model: parent.model,
     providerOverride: parent.providerOverride,
+    externalAgentModels: parent.externalAgentModels,
     accountId: parent.accountId,
     systemPrompt: parent.systemPrompt,
     activePresetId: parent.activePresetId,
@@ -1087,6 +1106,7 @@ export async function forkSessionFromParent(parentId: string): Promise<ChatSessi
     thinkingLevel: parent.thinkingLevel,
     runtimeRef: parent.runtimeRef,
     composition: inheritableComposition(parent.composition),
+    engineMode: parent.engineMode,
     engineSession,
   })
 }

@@ -4,8 +4,13 @@ import Dexie from "dexie"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
 
 const mockGetActiveBrowserVault = jest.fn()
+const mockDeleteBrowserVaultSecretsByPrefix = jest.fn<Promise<number>, [string, string]>(
+  async () => 0
+)
 jest.mock("@/lib/runtime/browser-vault", () => ({
   getActiveBrowserVault: () => mockGetActiveBrowserVault(),
+  deleteBrowserVaultSecretsByPrefix: (accountId: string, prefix: string) =>
+    mockDeleteBrowserVaultSecretsByPrefix(accountId, prefix),
 }))
 
 import {
@@ -13,6 +18,7 @@ import {
   __resetWebProviderSecretStoreForTesting,
   createDeviceWrappedSecretStore,
   createWebProviderSecretStore,
+  deleteWebSecretsByPrefix,
 } from "./web-provider-secret-store"
 
 const SECRET = "sk-synthetic-web-secret"
@@ -32,6 +38,7 @@ beforeEach(async () => {
   __resetWebProviderSecretStoreForTesting()
   await Dexie.delete(DEVICE_WRAPPED_SECRETS_DB_NAME)
   mockGetActiveBrowserVault.mockReturnValue(null)
+  mockDeleteBrowserVaultSecretsByPrefix.mockReset().mockResolvedValue(0)
 })
 
 describe("device-wrapped secret store", () => {
@@ -203,5 +210,108 @@ describe("web provider secret store", () => {
     expect(await store.load("cognia-account-acct_a-encrypted-v1")).toBe(SECRET)
     expect(vaultA.values.has("provider-secrets:cognia-account-acct_a-encrypted-v1")).toBe(true)
     expect(device.values.has("cognia-account-acct_a-encrypted-v1")).toBe(false)
+  })
+
+  it("deletes device-wrapped and vault entries matching a prefix (F5)", async () => {
+    const device = createDeviceWrappedSecretStore()
+    const vault = fakeVault("acct_a")
+    mockGetActiveBrowserVault.mockReturnValue(vault)
+    await device.save(
+      "mcp-account:acct_a:s1",
+      JSON.stringify({ __cogniaWebSecretV: 1, clock: 1, op: "set", value: "v1" })
+    )
+    await device.save(
+      "mcp-account:acct_b:s2",
+      JSON.stringify({ __cogniaWebSecretV: 1, clock: 1, op: "set", value: "v2" })
+    )
+    await vault.storeSecret("keyring:mcp-credentials/v1:mcp-account:acct_a:s1", "v1")
+
+    const removed = await deleteWebSecretsByPrefix("mcp-account:acct_a:", {
+      vaultPrefix: "keyring:mcp-credentials/v1:",
+      accountId: "acct_a",
+    })
+    expect(removed).toBe(1)
+    expect(await device.load("mcp-account:acct_a:s1")).toBeNull()
+    expect(await device.load("mcp-account:acct_b:s2")).not.toBeNull()
+    expect(vault.values.has("keyring:mcp-credentials/v1:mcp-account:acct_a:s1")).toBe(false)
+
+    // Also purges vault-only entries written while unlocked (no device row present) (F5/B4)
+    const vaultWithPrefix = {
+      ...vault,
+      deleteSecretsByPrefix: jest.fn(async (p: string) => {
+        let count = 0
+        for (const key of [...vault.values.keys()]) {
+          if (key.startsWith(p)) {
+            vault.values.delete(key)
+            count += 1
+          }
+        }
+        return count
+      }),
+    }
+    vault.values.set("keyring:mcp-credentials/v1:mcp-account:acct_a:vault-only", "v-secret")
+    mockGetActiveBrowserVault.mockReturnValue(vaultWithPrefix)
+    const vaultRemoved = await deleteWebSecretsByPrefix("mcp-account:acct_a:", {
+      vaultPrefix: "keyring:mcp-credentials/v1:",
+      accountId: "acct_a",
+    })
+    expect(vaultRemoved).toBe(1)
+    expect(vault.values.has("keyring:mcp-credentials/v1:mcp-account:acct_a:vault-only")).toBe(false)
+
+    // Locked vault: deletes vault-only rows directly via BrowserVaultRepository without unlocking (F5)
+    mockGetActiveBrowserVault.mockReturnValue(null)
+    await device.save("mcp-account:acct_a:locked-dev", "v-dev")
+    mockDeleteBrowserVaultSecretsByPrefix.mockResolvedValueOnce(2)
+    const lockedRemoved = await deleteWebSecretsByPrefix("mcp-account:acct_a:", {
+      vaultPrefix: "keyring:mcp-credentials/v1:",
+      accountId: "acct_a",
+    })
+    expect(mockDeleteBrowserVaultSecretsByPrefix).toHaveBeenCalledWith(
+      "acct_a",
+      "keyring:mcp-credentials/v1:mcp-account:acct_a:"
+    )
+    expect(lockedRemoved).toBe(3)
+    expect(await device.load("mcp-account:acct_a:locked-dev")).toBeNull()
+  })
+
+  it("keeps locked rotations ahead of prior Vault writes even when Date.now() jumps backward (F1)", async () => {
+    const device = memoryDevice()
+    const vault = fakeVault()
+    const backing = new Map<string, string>()
+    const hadWindow = "window" in globalThis
+    const originalWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        localStorage: {
+          getItem: (k: string) => backing.get(k) ?? null,
+          setItem: (k: string, v: string) => void backing.set(k, v),
+          removeItem: (k: string) => void backing.delete(k),
+        },
+      },
+    })
+    const nowSpy = jest.spyOn(Date, "now")
+    try {
+      nowSpy.mockReturnValue(2_000_000)
+      mockGetActiveBrowserVault.mockReturnValue(vault)
+      const store = createWebProviderSecretStore(device)
+      await store.save("db-skew", "v1-unlocked")
+
+      // Simulate NTP backward clock jump while locked
+      nowSpy.mockReturnValue(1_000_000)
+      mockGetActiveBrowserVault.mockReturnValue(null)
+      await store.save("db-skew", "v2-locked-after-skew")
+
+      // Unlock again: v2 must supersede v1 despite backward Date.now()
+      mockGetActiveBrowserVault.mockReturnValue(vault)
+      expect(await store.load("db-skew")).toBe("v2-locked-after-skew")
+    } finally {
+      nowSpy.mockRestore()
+      if (hadWindow) {
+        Object.defineProperty(globalThis, "window", { configurable: true, value: originalWindow })
+      } else {
+        delete (globalThis as { window?: unknown }).window
+      }
+    }
   })
 })

@@ -172,6 +172,8 @@ describe("gateway-request-log pure helpers", () => {
     expect(summarizeGatewayUsage([])).toEqual({
       requests: 0,
       errors: 0,
+      cancelled: 0,
+      unknownLatencyCount: 0,
       inputTokens: 0,
       outputTokens: 0,
       avgLatencyMs: 0,
@@ -183,6 +185,8 @@ describe("gateway-request-log pure helpers", () => {
     expect(summarizeGatewayUsage(rows)).toEqual({
       requests: 2,
       errors: 1,
+      cancelled: 0,
+      unknownLatencyCount: 0,
       inputTokens: 10,
       outputTokens: 20,
       avgLatencyMs: 200,
@@ -213,5 +217,43 @@ describe("gateway-request-log pure helpers", () => {
     })
     expect(byKey.has("")).toBe(false)
     expect(byKey.size).toBe(2)
+  })
+})
+
+it("counts streamOutcome error on HTTP 200, separates cancelled, and excludes legacy 0 ms placeholders (F02)", () => {
+  const rows = [
+    row("stream-fail", "1", {
+      requestId: "req-1",
+      status: 200,
+      stream: true,
+      streamOutcome: "error",
+      latencyMs: 600,
+    }),
+    row("stream-cancel", "2", {
+      requestId: "req-2",
+      status: 200,
+      stream: true,
+      streamOutcome: "cancelled",
+      latencyMs: 400,
+    }),
+    row("legacy-502", "3", {
+      status: 502,
+      latencyMs: 0,
+    }),
+  ]
+  expect(filterGatewayRequestLog(rows, { outcome: "errors" }).map((r) => r.id)).toEqual([
+    "stream-fail",
+    "legacy-502",
+  ])
+  expect(filterGatewayRequestLog(rows, { outcome: "ok" })).toEqual([])
+  expect(summarizeGatewayUsage(rows)).toEqual({
+    requests: 3,
+    errors: 2,
+    cancelled: 1,
+    unknownLatencyCount: 1,
+    inputTokens: 15,
+    outputTokens: 21,
+    // Only measured rows (600 ms and 400 ms) enter the average; legacy 0 ms 502 is excluded!
+    avgLatencyMs: 500,
   })
 })

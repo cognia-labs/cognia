@@ -52,6 +52,8 @@ export interface BackupCandidate {
   name: string
   /** Mtime / completedAt — newer is "younger". */
   completedAt: number
+  /** Optional file size in bytes, used when enforcing `maxTotalBytes`. */
+  sizeBytes?: number
 }
 
 const EXACT_BACKUP_TIME_SUFFIX = /-\d{8}T\d{9}Z-(?:[a-f0-9-]{36}-)?owner-[a-f0-9]{64}\.enc\.cbk$/
@@ -93,10 +95,10 @@ export function scheduledBackupCompletedAt(name: string): number | null {
 export function pruneScheduledBackups<T extends BackupCandidate>(
   candidates: T[],
   retainCount: number,
-  keepName?: string
+  keepName?: string,
+  maxTotalBytes?: number
 ): T[] {
   if (retainCount <= 0) return [...candidates]
-  if (candidates.length <= retainCount) return []
   const sorted = [...candidates].sort(
     (a, b) =>
       Number(b.name === keepName) - Number(a.name === keepName) ||
@@ -106,5 +108,24 @@ export function pruneScheduledBackups<T extends BackupCandidate>(
         Number(EXACT_BACKUP_TIME_SUFFIX.test(a.name)) ||
       (a.name < b.name ? 1 : a.name > b.name ? -1 : 0)
   )
-  return sorted.slice(retainCount)
+  const kept = sorted.slice(0, retainCount)
+  const removed = sorted.slice(retainCount)
+
+  if (typeof maxTotalBytes === "number" && Number.isFinite(maxTotalBytes) && maxTotalBytes > 0) {
+    let runningBytes = 0
+    for (let i = 0; i < kept.length; i += 1) {
+      const item = kept[i]
+      const size = typeof item.sizeBytes === "number" && item.sizeBytes > 0 ? item.sizeBytes : 0
+      // Always retain the newest (index 0, which is `keepName` when provided)
+      // even if that single snapshot alone exceeds the configured ceiling.
+      if (i === 0 || runningBytes + size <= maxTotalBytes) {
+        runningBytes += size
+      } else {
+        removed.push(...kept.slice(i))
+        break
+      }
+    }
+  }
+
+  return removed
 }

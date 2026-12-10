@@ -19,6 +19,7 @@ import {
   seedBuiltInSkills,
   setSkillStatus,
   updateSkill,
+  SkillDeletedDuringUpdateError,
   upsertSkillByCanonicalId,
 } from "./skills"
 import { createResource, listResourcesForSkill } from "./skill-resources"
@@ -826,5 +827,91 @@ describe("a skill's fork settings survive every write", () => {
     const result = await bulkImportSkills([forkDraft()], "overwrite")
     expect(result.updated).toBe(1)
     expect(await getSkill(existing.id)).toMatchObject({ context: "fork", agent: "reviewer" })
+  })
+})
+
+describe("upsertSkillByCanonicalId update invariants (HU-11, HU-12, HU-14, HU-19)", () => {
+  it("clears old resources when an authoritative empty resource list is supplied (HU-11)", async () => {
+    const first = await upsertSkillByCanonicalId({
+      draft: {
+        name: "ResourceSkill",
+        content: "v1",
+        resources: [
+          { kind: "script", name: "old.sh", path: "scripts/old.sh", content: "echo old" },
+        ],
+      },
+      canonicalId: "skillssh:org/repo/res",
+    })
+    expect((await listResourcesForSkill(first.skill.id)).map((r) => r.path)).toEqual([
+      "scripts/old.sh",
+    ])
+
+    await upsertSkillByCanonicalId({
+      draft: { name: "ResourceSkill", content: "v2", resources: [] },
+      canonicalId: "skillssh:org/repo/res",
+      updateOnlySkillId: first.skill.id,
+      preserveExistingStatus: true,
+    })
+    expect(await listResourcesForSkill(first.skill.id)).toEqual([])
+    expect((await getSkill(first.skill.id))?.content).toBe("v2")
+  })
+
+  it("preserves a disabled skill's status across content updates unless the new bundle errors (HU-12)", async () => {
+    const first = await upsertSkillByCanonicalId({
+      draft: { name: "QuietSkill", content: "v1", status: "disabled" },
+      canonicalId: "skillssh:org/repo/quiet",
+    })
+    expect((await getSkill(first.skill.id))?.status).toBe("disabled")
+
+    const updated = await upsertSkillByCanonicalId({
+      draft: { name: "QuietSkill", content: "v2", status: "enabled" },
+      canonicalId: "skillssh:org/repo/quiet",
+      updateOnlySkillId: first.skill.id,
+      preserveExistingStatus: true,
+    })
+    expect(updated.skill.status).toBe("disabled")
+    expect((await getSkill(first.skill.id))?.status).toBe("disabled")
+  })
+
+  it("refuses to recreate a skill deleted during an update (HU-19)", async () => {
+    const first = await upsertSkillByCanonicalId({
+      draft: { name: "Ephemeral", content: "v1" },
+      canonicalId: "skillssh:org/repo/ephemeral",
+    })
+    await deleteSkill(first.skill.id)
+
+    await expect(
+      upsertSkillByCanonicalId({
+        draft: { name: "Ephemeral", content: "v2" },
+        canonicalId: "skillssh:org/repo/ephemeral",
+        updateOnlySkillId: first.skill.id,
+        preserveExistingStatus: true,
+      })
+    ).rejects.toThrow(SkillDeletedDuringUpdateError)
+    expect(await getSkill(first.skill.id)).toBeUndefined()
+  })
+
+  it("aborts before writing when the signal is aborted or database scope changed (HU-14)", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      upsertSkillByCanonicalId({
+        draft: { name: "CrossTarget", content: "v2" },
+        canonicalId: "skillssh:org/repo/cross",
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ code: "cancelled" })
+
+    await expect(
+      upsertSkillByCanonicalId({
+        draft: { name: "CrossTarget", content: "v2" },
+        canonicalId: "skillssh:org/repo/cross",
+        scope: {
+          assertActive: () => {
+            throw Object.assign(new Error("scope changed"), { code: "database_scope_changed" })
+          },
+        },
+      })
+    ).rejects.toMatchObject({ code: "database_scope_changed" })
   })
 })

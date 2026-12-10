@@ -162,6 +162,10 @@ const PRESERVED_DECORATIONS = [
   "importDiverged",
   "importDivergedAt",
   "importOwnership",
+  // User-chosen Cognia routing/model overrides made before the first continued turn.
+  "providerOverride",
+  "externalAgentModels",
+  "runtimeRef",
 ] as const
 
 /** Overlay the existing row's user-owned decorations onto a re-parsed session. */
@@ -175,6 +179,11 @@ export function mergeImportedSession(
   const target = merged as unknown as Record<string, unknown>
   for (const key of PRESERVED_DECORATIONS) {
     if (source[key] !== undefined) target[key] = source[key]
+  }
+  // If the user explicitly pinned a providerOverride in Cognia before continuing,
+  // keep the paired `model` they chose rather than letting a re-import overwrite it.
+  if (existing.providerOverride !== undefined && existing.model !== undefined) {
+    merged.model = existing.model
   }
   // A manual rename (`titleAuto === false`) permanently opts out of auto-title,
   // so it must win over the re-derived title.

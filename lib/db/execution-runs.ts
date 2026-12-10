@@ -105,6 +105,13 @@ export { isOverdueOnlyInterrupt }
 export const INTERRUPT_CLAIM_MAX_AGE_MS = 3 * 60_000
 const interruptClaimOwnerId = crypto.randomUUID()
 
+/** Whether a persisted deciding claim was stamped by this running process. */
+export function isCurrentProcessInterruptClaim(
+  claim: ExecutionRunInterrupt["decidingClaim"] | undefined
+): boolean {
+  return Boolean(claim?.ownerId && claim.ownerId === interruptClaimOwnerId)
+}
+
 function interruptDecisionTables(
   db: ReturnType<typeof getDb>,
   includeChild = false,
@@ -199,17 +206,20 @@ export async function releaseExecutionRunInterruptClaim(
   interruptId: string,
   token: string,
   staleBefore?: number
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.executionRunInterrupts, async () => {
+  return db.transaction("rw", db.executionRunInterrupts, async () => {
     const row = await db.executionRunInterrupts.get(interruptId)
     if (
       row?.status === "pending" &&
       row.decidingClaim?.token === token &&
       (staleBefore === undefined ||
         (row.decidingClaim.renewedAt ?? row.decidingClaim.at) <= staleBefore)
-    )
+    ) {
       await db.executionRunInterrupts.update(interruptId, { decidingClaim: undefined })
+      return true
+    }
+    return false
   })
 }
 

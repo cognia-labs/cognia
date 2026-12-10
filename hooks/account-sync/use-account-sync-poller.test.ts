@@ -281,7 +281,7 @@ describe("useAccountSyncPoller", () => {
     expect(pollB).toHaveBeenCalledTimes(1)
   })
 
-  it("backs off to 60s cadence while the data engine socket is live and no requests are pending", async () => {
+  it("backs off to 5-minute cadence while the data engine socket is live and no requests are pending", async () => {
     useAccountSyncStore.getState().setEngineStatus({
       kind: "running",
       live: "socket",
@@ -317,6 +317,56 @@ describe("useAccountSyncPoller", () => {
     expect(poll).toHaveBeenCalledTimes(1)
     await act(async () => {
       jest.advanceTimersByTime(ACCOUNT_SYNC_SOCKET_POLL_MS - ACCOUNT_SYNC_POLL_MS)
+    })
+    await flush()
+    expect(poll).toHaveBeenCalledTimes(2)
+  })
+
+  it("wakes immediately when the data engine drops from socket back to poll", async () => {
+    useAccountSyncStore.getState().setEngineStatus({
+      kind: "running",
+      live: "socket",
+      pending: 0,
+      parked: { schema: 0, key: 0 },
+      lastSyncedAt: 1,
+      tooLarge: [],
+      error: null,
+      classes: { content: true, settings: true },
+    })
+    const poll = jest.fn(async (): Promise<PollResult> => ({
+      view: { kind: "signed-out" },
+      incoming: [],
+    }))
+    renderHook(() =>
+      useAccountSyncPoller({
+        enabled: true,
+        notificationText: text,
+        poll,
+        resolveContext: async () => context,
+        locks: null,
+      })
+    )
+    await act(async () => {
+      jest.advanceTimersByTime(0)
+    })
+    await flush()
+    expect(poll).toHaveBeenCalledTimes(1)
+
+    // Drop WS -> poll mode: poller wakes immediately instead of waiting 5 min.
+    await act(async () => {
+      useAccountSyncStore.getState().setEngineStatus({
+        kind: "running",
+        live: "poll",
+        pending: 0,
+        parked: { schema: 0, key: 0 },
+        lastSyncedAt: 1,
+        tooLarge: [],
+        error: null,
+        classes: { content: true, settings: true },
+      })
+    })
+    await act(async () => {
+      jest.advanceTimersByTime(0)
     })
     await flush()
     expect(poll).toHaveBeenCalledTimes(2)

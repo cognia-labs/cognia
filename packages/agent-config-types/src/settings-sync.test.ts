@@ -238,3 +238,12 @@ describe("NON_SYNCED_SETTING_REASONS", () => {
     }
   })
 })
+
+describe("defaultModel and defaultProvider sync parity", () => {
+  it("syncs defaultProvider as shared alongside defaultModel", () => {
+    expect(SETTINGS_SYNC.defaultModel.category).toBe("shared")
+    expect(SETTINGS_SYNC.defaultProvider.category).toBe("shared")
+    expect(CROSS_PLATFORM_SETTING_KEYS).toContain("defaultProvider")
+    expect(MOBILE_WRITABLE_SETTING_KEYS).toContain("defaultProvider")
+  })
+})

@@ -288,4 +288,20 @@ describe("createRecreatedDbTestFixture", () => {
       await fixture.dispose()
     }
   })
+
+  it("clears in-memory memory-operation caches on restore (N5)", async () => {
+    const { isMemoryOperationInFlight, markMemoryOperationInFlight } =
+      await import("./memory-operations")
+    const fixture = createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    try {
+      const release = markMemoryOperationInFlight("companion:dev:op1", "h1")
+      expect(isMemoryOperationInFlight("companion:dev:op1")).toBe(true)
+      await fixture.restore()
+      expect(isMemoryOperationInFlight("companion:dev:op1")).toBe(false)
+      release()
+    } finally {
+      await fixture.dispose()
+    }
+  })
 })

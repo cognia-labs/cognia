@@ -2,12 +2,15 @@ import type { Project } from "@/types"
 import { backfillRootsForRow } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {
+  claimProjectRemovalLease,
   getAllProjects,
   putProject,
   deleteProjectRow,
   loadActiveProjectId,
   persistActiveProjectId,
 } from "./projects"
+import { metadataWithRemovalMarker, readRemovalMarker } from "@/lib/workspace/workspace-removal"
+import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 
 const dbFixture = createDbTestFixture()
 
@@ -142,5 +145,54 @@ describe("v66 migration backfill", () => {
   it("backfillRootsForRow yields [] for a row with no dirs", () => {
     const row = { id: "y" } as unknown as Project
     expect(backfillRootsForRow(row).roots).toEqual([])
+  })
+})
+
+describe("claimProjectRemovalLease (F27)", () => {
+  it("atomically writes a removal lease and refuses when a foreign lease is active", async () => {
+    await putProject(makeProject("leased"))
+    const claimed = await claimProjectRemovalLease("leased", () => ({
+      mode: "detach",
+      startedAt: 100,
+      done: [],
+      schedules: [],
+      residue: [],
+      lease: { ownerId: "other-process", expiresAt: Date.now() + 60_000 },
+    }))
+    expect(readRemovalMarker(claimed)?.lease?.ownerId).toBe("other-process")
+
+    await expect(
+      claimProjectRemovalLease("leased", () => ({
+        mode: "detach",
+        startedAt: 200,
+        done: [],
+        schedules: [],
+        residue: [],
+        lease: { ownerId: "this-process", expiresAt: Date.now() + 60_000 },
+      }))
+    ).rejects.toBeInstanceOf(WorkspaceRemovalInProgressError)
+
+    // Once expired, another process can atomically take over the lease.
+    await putProject(
+      makeProject("leased", {
+        metadata: metadataWithRemovalMarker(undefined, {
+          mode: "detach",
+          startedAt: 100,
+          done: [],
+          schedules: [],
+          residue: [],
+          lease: { ownerId: "other-process", expiresAt: Date.now() - 1 },
+        }),
+      })
+    )
+    const reclaimed = await claimProjectRemovalLease("leased", () => ({
+      mode: "detach",
+      startedAt: 300,
+      done: [],
+      schedules: [],
+      residue: [],
+      lease: { ownerId: "this-process", expiresAt: Date.now() + 60_000 },
+    }))
+    expect(readRemovalMarker(reclaimed)?.lease?.ownerId).toBe("this-process")
   })
 })

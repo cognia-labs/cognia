@@ -2,6 +2,7 @@ import type {
   AuthConnectionIdentity,
   AuthConnectionRef,
   AuthConnectionStatus,
+  AuthMethod,
   AuthPrincipalKind,
 } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
@@ -20,6 +21,8 @@ export interface AuthConnectionRow {
   tenantLabel?: string
   principalId: string
   principalKind: AuthPrincipalKind
+  /** Authentication method used to establish this connection (plain metadata, never a secret). */
+  authMethod?: AuthMethod
   accountLabel: string
   scopes: string[]
   revision: number
@@ -47,6 +50,7 @@ export interface AuthConnectionRow {
     authorizationEpoch: string
     credentialVersion?: string
     bot: boolean
+    authMethod?: AuthMethod
     expiresAt?: string
   }
   createdAt: number

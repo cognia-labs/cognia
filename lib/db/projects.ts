@@ -9,6 +9,12 @@
 // its companion-sync `updatedAt` bump.
 
 import { workspaceIdForPath } from "@/lib/workspace/locate-workspace"
+import {
+  isForeignRemovalLeaseHeld,
+  metadataWithRemovalMarker,
+  type ProjectRemovalMarker,
+} from "@/lib/workspace/workspace-removal"
+import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import type { Project } from "@/types"
 import { getDb } from "./schema"
 import { getSettings, saveSettings } from "./settings"
@@ -22,6 +28,35 @@ export async function getAllProjects(): Promise<Project[]> {
 /** Upsert a single project row (keyed by `id`). */
 export async function putProject(project: Project): Promise<void> {
   await getDb().projects.put(project)
+}
+
+/**
+ * Atomically claim a cross-process removal lease on `id` inside one Dexie `rw`
+ * transaction (F27 / X11). Checks that no foreign non-expired lease is held,
+ * derives the marker from the latest persisted row, and writes the updated row
+ * before releasing the transaction lock.
+ */
+export async function claimProjectRemovalLease(
+  id: string,
+  buildMarker: (persisted: Project) => ProjectRemovalMarker,
+  fallbackRow?: Project
+): Promise<Project> {
+  const db = getDb()
+  return db.transaction("rw", db.projects, async () => {
+    const persisted = (await db.projects.get(id)) ?? fallbackRow
+    if (!persisted) throw new Error(`Workspace ${id} not found`)
+    if (isForeignRemovalLeaseHeld(persisted)) {
+      throw new WorkspaceRemovalInProgressError(id)
+    }
+    const marker = buildMarker(persisted)
+    const next: Project = {
+      ...persisted,
+      metadata: metadataWithRemovalMarker(persisted.metadata, marker),
+      updatedAt: new Date(),
+    }
+    await db.projects.put(next)
+    return next
+  })
 }
 
 /**

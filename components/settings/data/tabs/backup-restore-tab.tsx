@@ -101,6 +101,10 @@ function ExportBlock() {
   const [preparingShare, setPreparingShare] = useState(false)
 
   const onPrepareShare = async () => {
+    if (includeApiKey && encryption === "plaintext") {
+      toast.error(t("backup.apiKeysRequireEncryption"))
+      return
+    }
     if (encryption === "passphrase" && !passphrase) {
       toast.error(t("backup.passphraseRequired"))
       return
@@ -192,6 +196,10 @@ function ExportBlock() {
   }
 
   const onExport = async () => {
+    if (includeApiKey && encryption === "plaintext") {
+      toast.error(t("backup.apiKeysRequireEncryption"))
+      return
+    }
     if (encryption === "passphrase" && !passphrase) {
       toast.error(t("backup.passphraseRequired"))
       return
@@ -267,12 +275,29 @@ function ExportBlock() {
           </span>
         </label>
         <label className="flex items-start gap-2 text-sm">
-          <Switch checked={includeApiKey} onCheckedChange={setIncludeApiKey} />
+          <Switch
+            checked={includeApiKey}
+            onCheckedChange={(checked) => {
+              setIncludeApiKey(checked)
+              // F8: backups containing API keys must be encrypted.
+              if (checked && encryption === "plaintext") {
+                setEncryption("auto-key")
+              }
+            }}
+          />
           <span>
             <span className="font-medium">{t("includeApiKey")}</span>
             <span className="block text-[11px] text-muted-foreground">
               {t("includeApiKeyHint")}
             </span>
+            {includeApiKey ? (
+              <span
+                className="mt-0.5 block text-[11px] text-amber-700 dark:text-amber-400"
+                data-testid="backup-credential-portability-note"
+              >
+                {t("backup.credentialPortabilityNote")}
+              </span>
+            ) : null}
           </span>
         </label>
         <label className="flex items-start gap-2 text-sm">
@@ -292,6 +317,8 @@ function ExportBlock() {
         passphrase={passphrase}
         onPassphraseChange={setPassphrase}
         disabled={busy}
+        plaintextDisabled={includeApiKey}
+        plaintextDisabledReason={t("backup.apiKeysRequireEncryption")}
       />
 
       <div className="flex justify-end gap-2">

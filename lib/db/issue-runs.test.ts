@@ -533,4 +533,18 @@ describe("cascade", () => {
     await deleteIssueProject(projectId)
     expect(await listIssueRuns({ issueId: other.id })).toEqual([])
   })
+
+  it("releases requestKey when a cancelled settlement asks for it", async () => {
+    const claimed = await start({ requestKey: "req-paused" })
+    const settled = await settleIssueRun(claimed.id, {
+      status: "cancelled",
+      reason: "project paused while its engine was accepting the run",
+      releaseRequestKey: true,
+    })
+    expect(settled?.status).toBe("cancelled")
+    expect(settled?.requestKey).toBeUndefined()
+    expect(await findIssueRunByRequestKey(issueId, "req-paused")).toBeUndefined()
+    const retried = await start({ requestKey: "req-paused" })
+    expect(retried.id).not.toBe(claimed.id)
+  })
 })

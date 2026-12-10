@@ -2101,3 +2101,17 @@ describe("a turn's failure reason and its delivered message", () => {
     ).toBe(false)
   })
 })
+
+describe("session.model reset, auto, and marker rejection", () => {
+  it("accepts reset (null, null) and auto (null, auto) while rejecting markers and half-picks", () => {
+    const wrap = (intent: unknown) => isHostStateAction(action(intent as never))
+    expect(wrap({ kind: "session.model", provider: null, model: null })).toBe(true)
+    expect(wrap({ kind: "session.model", provider: null, model: "auto" })).toBe(true)
+    expect(wrap({ kind: "session.model", provider: "openai", model: "auto" })).toBe(false)
+    expect(
+      wrap({ kind: "session.model", provider: "cognia:external-agent:codex", model: "o4-mini" })
+    ).toBe(false)
+    expect(wrap({ kind: "session.model", provider: "openai", model: null })).toBe(false)
+    expect(wrap({ kind: "session.model", provider: null, model: "gpt-5.4" })).toBe(false)
+  })
+})

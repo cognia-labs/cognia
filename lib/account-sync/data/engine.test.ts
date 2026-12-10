@@ -519,6 +519,8 @@ describe("startAccountSyncEngine", () => {
     await until(() => hub.live().length === 1 && running(engine))
     hub.live()[0]!.receive({ type: "registry", head: { seq: 9, hash: "h" } })
     await until(() => onRegistryChanged.mock.calls.length === 1)
+    hub.live()[0]!.receive({ type: "enroll" })
+    await until(() => onRegistryChanged.mock.calls.length === 2)
     engine.stop()
     hub.dispose()
     closeAll(devices)

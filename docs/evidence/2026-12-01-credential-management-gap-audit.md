@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-12-01
-- Updated: 2026-12-01
+- Updated: 2026-12-06
 - Baseline: local dev 91345118cc2620dc28adb17592d6587515083ff8 with existing working-tree changes
 - Related: [Provider 配置审计](./2026-11-14-provider-configuration-mode-audit.md) · [运行环境审计](./2026-11-17-runtime-environment-management-gap-audit.md) · [远程环境与 SSH 审计](./2026-11-28-remote-local-env-and-ssh-gap-audit.md)
 
@@ -242,3 +242,24 @@ V1 的再现步骤是将 `createWebProviderSecretStore` 的两种存储替换为
 | --- | ---------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------ | ------- |
 | M1  | 交付当前功能范围、带证据分级的缺口清单、优先级和外部对照。 | 用工作树、合成探针、Jest/Rust 和公开文档交叉判断。 | F1–F32、现状表、业内实践、独立复核和验收顺序已记录。   | met     |
 | M2  | 真实平台的持久化、授权、导入和清理得到确认。               | 按 V5–V7 的专门环境和故障注入完成。                | 隔离真实 Profile、跨 Host 权限矩阵和恢复中断尚未验收。 | pending |
+
+## 2026-12-06 复查与修复收口
+
+基于 2026-12-06 工作树（基线 `1507ec6d14` 及同期合入提交 `2cf9d3381c`、`cfc5e95fe9`、`4f789e08b1`、`b9b8694e8f`、`62fc2520ac`、`98911b1350`、`1a93bb6687`、`05a93acd32`、`c1d51a1871` 与本轮修复）逐条复核并补齐了 32 项问题：
+
+- **此前已由合入提交闭环（23 项）**：F1、F9、F10、F11、F12、F13、F14、F15、F16、F18、F19、F20、F22、F23、F24、F25、F26、F27、F28、F29、F30、F31、F32。
+- **本轮工作树补齐与加固**：
+  - **F2**：将 `AppSettings.skillsShToken` 纳入 `lib/settings/provider-secret-split.ts` 拆分，并补充 `holdsSecret(rawRow) === false` 回归守卫（CLI 手动凭据仍按跨平台无头策略保留 0600 原子锁 JSON）。
+  - **F3 / F4 / F21**：并行工作树将 `crates/cognia-secrets/src/project_secrets.rs` 接入 `project_environment.rs`、`rpc/filesystem.rs`、`device_lifecycle.rs`、`lib/project-environment/setup-reuse.ts`（指纹 v3 纳入无值 preflight `revision`）及 `project-environment-manager.tsx`。
+  - **F5**：`crates/cognia-browser-cookies/src/passwords/vault.rs` 与 `src-tauri/src/browser/passwords.rs` 新增原子 `browser_password_clear_all`；`lib/settings/web-provider-secret-store.ts` + `lib/mcp/credentials.ts` 补齐 Web `mcp-account:*` 按账号清理；`lib/data/clear.ts` 与 `maintenance-tab.tsx` 补齐清除范围说明、本机密码库显式勾选项及部分清理失败重试入口（`retryClearAllFailures`）。
+  - **F6**：`vault.rs` 与 `src-tauri/src/browser/passwords.rs` 新增无密码导入预览（`browser_password_preview_browser` / `browser_password_preview_csv`）、逐条冲突覆盖提交（`browser_password_import_commit`）及批次撤销（`browser_password_import_undo`），前端 `browser-password-import-dialog.tsx` 接入预览、逐条勾选覆盖与撤销按钮。
+  - **F7 / F17**：`browser-cookie-import-dialog.tsx` 补齐展示 Rust 返回的 `skippedPartitioned`（CHIPS/容器 Cookie）与 `skippedSink`（目标浏览器拒绝计数）。书签/历史/完整 Profile 迁移向导与嵌入单站点 OS 在场策略留作产品范围决策。
+  - **F8**：`backup-restore-tab.tsx` 与 `encryption-options.tsx` 强制含 API 密钥的备份启用加密（禁用并阻断 `plaintext`，修正并发分支的 `"auto-key"` 枚举值）并展示凭据迁移范围说明；新增只读无值凭据总览 `lib/credentials/inventory.ts` 与 `components/settings/data/credential-inventory-card.tsx` 并挂载至 Data Overview 标签页。
+  - **边角加固（F26 / F28 / F29 / F30 / F31）**：`webrtc-card.tsx` 补齐 TURN 过期警告与续签入口（F26）；`sidecar/src/host/sessions/lifecycle.ts` 移除 `options &&` 前置以覆盖 `options === undefined`（F28）；`device_lifecycle.rs` 在 `forget_device` 失败时仍发布 `host://secrets-changed` 使缓存 fail-closed（F29）；`browser-preview-pane.tsx` 与 `local-chromium-preview.tsx` 透传递增 `navigationKey`（F30）；`lib/credentials/turn-credentials.ts` 的 `TauriKeyringStore` 改用 `localTransport ?? transport`（F31）。
+- **复查问题二次加固**：
+  - **锁定态 Browser Vault MCP 清理（P1）**：`lib/runtime/browser-vault.ts` 导出 `deleteBrowserVaultSecretsByPrefix`，`lib/settings/web-provider-secret-store.ts` 在 Vault 锁定或跨账号时直接按 `(accountId, name)` 前缀清理 IndexedDB 密文行，避免清除数据遗留锁定态 MCP 凭据。
+  - **CSV 导入 OS 在场错误透传（P1）**：`components/browser/vault/browser-password-import-dialog.tsx` 复用 `presenceOrGenericErrorKey`，CSV 预览/直接导入不再吞掉 `user_presence_cancelled` / `user_presence_denied` / `user_presence_unavailable`。
+  - **`clearTables(["mcpServers"])` 与桌面 `clearAll` MCP 凭据清理（P1）**：`lib/data/clear.ts` 在事务清除前快照 MCP 服务器配置，提交后逐项调用 `deleteMcpCredentials` 并执行 `purgeWebMcpCredentialsForAccount`，`clearAll` 失败纳入 `cleanupFailures: ["mcpSecrets"]` 且支持重试。
+  - **连续导入撤销状态重置、定时器清理与 TURN 手动续签推 Hub（P2）**：`browser-password-import-dialog.tsx` 为 `ImportResultView` 绑定批次序列 `key`；`maintenance-tab.tsx` 在卸载与重调度时清理 `reloadTimerRef`；`lib/signaling/desktop-controller.ts` 导出 `notifyProvisionedTurnRenewed`，`webrtc-card.tsx` 手动续签后同时重新推送 Rust SignalingHub 并防止无关设置变更回退；`protocol/companion-commands.json` 恢复基于 `HEAD` 顺序的最小增量 diff（+187 行，0 处重排噪音）。
+  - **低优先级打磨**：`lib/browser/passwords.ts` 优先走 `localTransport`；`credential-inventory-card.tsx` 展示 `expiresAt` / `updatedAt`；`backup-restore-tab.test.tsx` 补齐 `onPrepareShare` 含 API 密钥明文阻断测试；`project-environment-manager.tsx` 接入 Host 密钥删除按钮（`deleteProjectSecret`）。
+- **仍待真实环境验收项（V5–V7 / V10）**：真实配对手机/桌面端到端、真实 AI/TURN 供应商、原生 macOS/Windows/Linux 浏览器 Profile（含 App-Bound、Safari FDA、Firefox Primary Password）及产品级书签/历史迁移向导。

@@ -49,6 +49,20 @@ export function useCharacter(id: string | null | undefined) {
   return useDataAdapter().useCharacter(id)
 }
 
+function useNoopCharacter(_id: string | null | undefined) {
+  return undefined
+}
+
+/**
+ * Like {@link useCharacter}, returning `undefined` when no `DataAdapterProvider`
+ * is mounted (e.g. standalone composer widgets, stories, and hook tests).
+ */
+export function useOptionalCharacter(id: string | null | undefined) {
+  const adapter = useContext(DataAdapterContext)
+  const useResolvedCharacter = adapter ? adapter.useCharacter : useNoopCharacter
+  return useResolvedCharacter(id)
+}
+
 export function useSkillsByIds(ids: readonly string[] | null | undefined) {
   return useDataAdapter().useSkillsByIds(ids)
 }

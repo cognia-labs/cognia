@@ -453,8 +453,14 @@ export type SettleIssueRunInput =
    */
   | { status: "succeeded"; mode: "checkin"; note: string }
   | { status: "failed"; error: string; artifacts?: IssueRunArtifact[] }
-  /** `reason` is kept on the row's `error` field for the run history; it is not a failure. */
-  | { status: "cancelled"; reason?: string }
+  /**
+   * `reason` is kept on the row's `error` field for the run history; it is not
+   * a failure. `releaseRequestKey` clears the idempotency key when an unbound
+   * claim is aborted by a policy change during dispatch, so a later retry after
+   * the block lifts (e.g. resuming a paused project) is not answered with the
+   * aborted claim.
+   */
+  | { status: "cancelled"; reason?: string; releaseRequestKey?: boolean }
 
 /**
  * Move a run to a terminal state and append the matching trail event. Returns
@@ -518,6 +524,7 @@ export async function settleIssueRun(
       // A cancel is somebody's decision, not an engine failure: its own trail
       // kind, so a subscriber to `run_failed` never hears about it.
       if (input.reason) next.error = input.reason
+      if (input.releaseRequestKey) delete next.requestKey
       await appendIssueEvent({
         issueId: existing.issueId,
         payload: {

@@ -513,4 +513,75 @@ describe("reconcilePendingMemoryOperation", () => {
       reserveMemoryOperation(op, { now: 1_600, leaseTtlMs: 500, allowReclaim: true })
     ).resolves.toEqual({ state: "reserved" })
   })
+
+  it("recovers the summary clearedCount recorded on a single clear audit event (N5)", async () => {
+    const op = binding({ kind: "manage", operationId: "clear-summary" })
+    await reserveMemoryOperation(op, { now: 100, leaseTtlMs: 50 })
+    await getDb().memoryAuditEvents.add({
+      id: "mau_clear_summary",
+      action: "deleted",
+      reason: "user_clear",
+      metadata: {
+        operationKey: "plugin:demo:clear-summary",
+        cleared: true,
+        clearedCount: 3,
+      },
+      createdAt: 110,
+    })
+
+    const reconciled = await reconcilePendingMemoryOperation(op, { now: 200 })
+    expect(reconciled).toMatchObject({
+      state: "recovered",
+      receipt: {
+        resultCode: "ok",
+        memoryId: "",
+        resultPayload: { ok: true, clearedCount: 3 },
+      },
+    })
+  })
+
+  it("isolates in-memory staged receipts and in-flight locks per database (N5)", async () => {
+    const {
+      markMemoryOperationInFlight,
+      isMemoryOperationInFlight,
+      stageAppliedMemoryOperation,
+      __resetMemoryOperationsForDatabase,
+    } = await import("./memory-operations")
+    const op = binding({ kind: "manage", operationId: "db-scoped" })
+    const key = `${op.principalId}:${op.operationId}`
+    const release = markMemoryOperationInFlight(key, op.requestHash)
+    stageAppliedMemoryOperation({
+      id: key,
+      ...op,
+      memoryId: "m1",
+      resultCode: "ok",
+      resultPayload: { ok: true, memoryId: "m1" },
+      createdAt: 100,
+    })
+    expect(isMemoryOperationInFlight(key)).toBe(true)
+
+    __resetMemoryOperationsForDatabase(getDb().name)
+    expect(isMemoryOperationInFlight(key)).toBe(false)
+
+    await reserveMemoryOperation(op, { now: 100, leaseTtlMs: 50 })
+    // Staged receipt was cleared for this database, so reconciliation does not replay it.
+    await expect(reconcilePendingMemoryOperation(op, { now: 200 })).resolves.toEqual({
+      state: "unapplied",
+    })
+    release()
+
+    const { activateAccountDatabase, clearAccountDatabaseSelection } = await import("./schema")
+    try {
+      activateAccountDatabase("acct_ops_a", "target-a")
+      const releaseA = markMemoryOperationInFlight(key, op.requestHash)
+      expect(isMemoryOperationInFlight(key)).toBe(true)
+      activateAccountDatabase("acct_ops_b", "target-b")
+      expect(isMemoryOperationInFlight(key)).toBe(false)
+      activateAccountDatabase("acct_ops_a", "target-a")
+      expect(isMemoryOperationInFlight(key)).toBe(false)
+      releaseA()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
 })

@@ -30,6 +30,8 @@ import {
   clearDraft,
   DRAFT_ATTACHMENT_QUOTA_BYTES,
   enforceDraftAttachmentQuota,
+  countPendingChatDraftWrites,
+  flushAllPendingDrafts,
   flushDebouncedDraftWrites,
   getDraft,
   HOME_COMPOSER_DRAFT_KEY,
@@ -1087,5 +1089,13 @@ describe("waitForDraftAttachments (durable acknowledgement)", () => {
     const durable = waitForDraftAttachments("ses_cam", ["photo-1-0.jpeg"], leave.signal)
     leave.abort()
     await expect(durable).resolves.toBe(false)
+  })
+
+  it("reports pending debounced draft writes and flushes them on demand (HU-05)", async () => {
+    setDraftDebounced("ses_flush", "unsaved text", [], 60_000)
+    expect(countPendingChatDraftWrites()).toBeGreaterThanOrEqual(1)
+    await flushAllPendingDrafts()
+    expect(countPendingChatDraftWrites()).toBe(0)
+    expect((await getDb().chatDrafts.get("ses_flush"))?.text).toBe("unsaved text")
   })
 })

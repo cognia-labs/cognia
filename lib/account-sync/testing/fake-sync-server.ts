@@ -243,7 +243,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
     const requestMatch =
       /^\/v1\/enroll\/requests\/(req_[0-9A-Z]{26})(\/(nonce|reveal|deny))?$/.exec(path)
 
-    if (method === "GET" && path === "/v1/space") {
+    if (method === "GET" && path === "/space") {
       return state
         ? {
             state: "ready",
@@ -254,11 +254,11 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
           }
         : { state: "empty", protocolVersion: 1 }
     }
-    if (method === "GET" && path === "/v1/registry") {
+    if (method === "GET" && path === "/registry") {
       const after = Number(url.searchParams.get("after") ?? "-1")
       return { entries: entries.slice(after + 1), head: state?.head ?? null, more: false }
     }
-    if (method === "POST" && path === "/v1/space/genesis") {
+    if (method === "POST" && path === "/space/genesis") {
       if (state) throw new Refusal(409, "space_exists")
       const { entry, envelopes: values } = json()
       const { next, signed } = await append(null, [entry])
@@ -268,7 +268,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
       state = next
       return { head: next.head, epoch: next.epoch }
     }
-    if (method === "POST" && path === "/v1/registry") {
+    if (method === "POST" && path === "/registry") {
       const current = ready()
       const parsed = json()
       const first = parsed.entries?.[0]?.entry
@@ -334,17 +334,17 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
       state = next
       return { head: next.head, epoch: next.epoch }
     }
-    if (method === "GET" && path === "/v1/envelopes/recovery") {
+    if (method === "GET" && path === "/envelopes/recovery") {
       ready()
       return { envelope: envelopes.get(RECOVERY_SIGNER) }
     }
-    if (method === "GET" && path === "/v1/envelopes/self") {
+    if (method === "GET" && path === "/envelopes/self") {
       const deviceId = await active(request, body)
       const envelope = envelopes.get(deviceId)
       if (!envelope) throw new Refusal(404, "envelopes_incomplete")
       return { envelope }
     }
-    if (method === "POST" && path === "/v1/enroll/requests") {
+    if (method === "POST" && path === "/enroll/requests") {
       const current = ready()
       expire()
       if (
@@ -389,7 +389,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
       requests.set(created.requestId, created)
       return { requestId: created.requestId, expiresAt: created.expiresAt }
     }
-    if (method === "GET" && path === "/v1/enroll/requests") {
+    if (method === "GET" && path === "/enroll/requests") {
       const viewer = await active(request, body)
       expire()
       return {
@@ -467,7 +467,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
         return { state: reason }
       }
     }
-    if (method === "POST" && path === "/v1/ops") {
+    if (method === "POST" && path === "/ops") {
       const current = ready()
       const deviceId = await active(request, body)
       const raw = json().ops
@@ -503,7 +503,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
       for (const wake of waiting) wake()
       return { deviceSeq: fresh.at(-1)!.deviceSeq, firstSeq, lastSeq: batch.lastSeq }
     }
-    if (method === "GET" && path === "/v1/ops") {
+    if (method === "GET" && path === "/ops") {
       await active(request, body)
       const after = Number(url.searchParams.get("after") ?? "0")
       const wait = Number(url.searchParams.get("wait") ?? "0")
@@ -525,7 +525,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
         registryHead: state?.head ?? null,
       }
     }
-    if (method === "POST" && path === "/v1/socket/ticket") {
+    if (method === "POST" && path === "/socket/ticket") {
       const deviceId = await active(request, body)
       const ticket = `ticket-${tickets.size + 1}`
       tickets.set(ticket, deviceId)

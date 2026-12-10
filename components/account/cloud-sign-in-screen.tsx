@@ -67,7 +67,7 @@ export type CloudSignInView =
    * A person already in an organization opened an invitation and redeeming
    * it failed. They keep their current organization: retry, or continue.
    */
-  | { kind: "invitation-failed" }
+  | { kind: "invitation-failed"; needsDeployment?: boolean }
   | { kind: "unavailable"; baseUrl: string | null; message: string; canContinueOffline: boolean }
 
 export interface CloudSignInScreenProps {
@@ -163,10 +163,14 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
         {view.kind === "invitation-failed" ? (
           <div className="flex flex-col gap-3" data-testid="cloud-sign-in-invitation-failed">
             <Heading icon={<MailWarningIcon className="size-5" aria-hidden />}>
-              {t("invitation.failedTitle")}
+              {t(
+                view.needsDeployment ? "invitation.needsDeploymentTitle" : "invitation.failedTitle"
+              )}
             </Heading>
-            <p className="text-sm text-muted-foreground">{t("invitation.failedBody")}</p>
-            {props.onRetryInvitation ? (
+            <p className="text-sm text-muted-foreground">
+              {t(view.needsDeployment ? "invitation.needsDeploymentBody" : "invitation.failedBody")}
+            </p>
+            {!view.needsDeployment && props.onRetryInvitation ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -180,12 +184,12 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
             {props.onContinueCurrent ? (
               <Button
                 type="button"
-                variant="ghost"
+                variant={view.needsDeployment ? "default" : "ghost"}
                 disabled={busy}
                 onClick={props.onContinueCurrent}
                 data-testid="cloud-sign-in-invitation-continue"
               >
-                {t("invitation.continueCurrent")}
+                {t(view.needsDeployment ? "invitation.dismiss" : "invitation.continueCurrent")}
               </Button>
             ) : null}
           </div>
@@ -229,7 +233,7 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
 
         {view.kind === "choose" ||
         view.kind === "unaffiliated" ||
-        view.kind === "invitation-failed" ? (
+        (view.kind === "invitation-failed" && !view.needsDeployment) ? (
           <div className="flex flex-col gap-3">
             {view.kind === "invitation-failed" ? null : (
               <OfflineButton onClick={props.onContinueOffline} />

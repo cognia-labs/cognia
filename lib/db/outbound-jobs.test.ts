@@ -2198,3 +2198,31 @@ it("decides a draft approval on the clock at commit, not before the scope reads 
     await getDb().outboundQueue.where("conversationKey").equals("lark:a:ttl-race").count()
   ).toBe(0)
 })
+
+it("pre-warms execution admission modules outside the enqueue transaction so cold imports never suspend it", async () => {
+  const { default: Dexie } = await import("dexie")
+  const authority = await import("@/lib/execution/acting-authority")
+  const parent = await authority.startToolExecutionRun("qq-preload-session", {
+    localAuthorization: authority.LOCAL_PERSON_RUN,
+  })
+  const waitForSpy = jest.spyOn(Dexie, "waitFor")
+  try {
+    const row = await enqueueOutbound(
+      {
+        adapterId: "qq-1",
+        conversationKey: "qq-official:qq-1:peer",
+        source: "ai-run",
+        request: makeRequest(),
+      },
+      { executionContext: { executionRunId: parent.id } }
+    )
+    expect(waitForSpy).not.toHaveBeenCalled()
+    expect(await getDb().executionRuns.get(`execution:job:outbound:${row.id}`)).toMatchObject({
+      id: `execution:job:outbound:${row.id}`,
+      parentRunId: parent.id,
+      status: "running",
+    })
+  } finally {
+    waitForSpy.mockRestore()
+  }
+})

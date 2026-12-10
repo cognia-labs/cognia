@@ -327,8 +327,14 @@ export async function enqueueOutboundMany(
   // transaction outside that stale ambient zone or the send can be lost with
   // TransactionInactiveError.
   return Dexie.ignoreTransaction(async () => {
-    const { startJobExecutionRun } = await import("@/lib/execution/acting-authority")
-    await import("./execution-runs")
+    const [{ startJobExecutionRun, preloadJobExecutionRunModules }] = await Promise.all([
+      import("@/lib/execution/acting-authority"),
+      import("./execution-runs"),
+      import("@/lib/execution/run-authority"),
+      import("@/lib/execution/personal-egress"),
+      import("@/lib/execution/personal-sink"),
+    ])
+    await preloadJobExecutionRunModules?.()
     const db = getDb()
     const conversationKeys = Array.from(new Set(inputs.map((input) => input.conversationKey)))
     const overrides = await db.conversationOverrides

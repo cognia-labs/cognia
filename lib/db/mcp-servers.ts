@@ -191,6 +191,7 @@ export async function updateMcpServer(
       | "toolPermissionRules"
       | "trust"
       | "origin"
+      | "credentialVersion"
     >
   >
 ): Promise<void> {
@@ -207,7 +208,7 @@ export async function updateMcpServer(
     displayName: patch.displayName?.trim() || prev.displayName || nextName,
     schemaVersion: 1,
     revision: prev.revision ?? 1,
-    credentialVersion: prev.credentialVersion ?? 0,
+    credentialVersion: Math.max(prev.credentialVersion ?? 0, patch.credentialVersion ?? 0),
     origin: prev.origin ?? "manual",
     trust: prev.trust ?? { state: "legacy" },
     updatedAt: now,
@@ -268,7 +269,8 @@ export async function updateMcpServer(
       await enqueueSyncJobs(affectedApps, next.revision ?? 1, renamed ? [prev.name] : [])
     }
   )
-  if (canRun(prev) && !canRun(next)) await releaseMcpServerLeases(id)
+  const credentialRotated = (next.credentialVersion ?? 0) !== (prev.credentialVersion ?? 0)
+  if ((canRun(prev) && !canRun(next)) || credentialRotated) await releaseMcpServerLeases(id)
   wakeSyncCoordinator()
 }
 

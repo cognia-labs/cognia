@@ -56,6 +56,14 @@ async function createTauriBackupHost(): Promise<BackupHostFilesystem> {
         (await import("@/lib/files/file-bridge")).writeBackupStreamFile(path, source, assertActive),
       readDirNames: async (path) => (await fs.readDir(path)).map((entry) => entry.name),
       remove: (path) => fs.remove(path),
+      statSize: async (path) => {
+        try {
+          const info = await fs.stat(path)
+          return typeof info.size === "number" ? info.size : null
+        } catch {
+          return null
+        }
+      },
     },
     async resolveBackupDir() {
       const root = await appDataDir()

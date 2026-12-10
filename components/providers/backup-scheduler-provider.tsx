@@ -41,6 +41,15 @@ function tauriBackupFilesystem(): BackupFilesystem | null {
       const { remove } = await import("@tauri-apps/plugin-fs")
       await remove(path)
     },
+    async statSize(path) {
+      try {
+        const { stat } = await import("@tauri-apps/plugin-fs")
+        const info = await stat(path)
+        return typeof info.size === "number" ? info.size : null
+      } catch {
+        return null
+      }
+    },
   }
 }
 

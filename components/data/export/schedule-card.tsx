@@ -4,7 +4,7 @@
 // interval and retention, and (Tauri-only) picks a destination folder. The
 // scheduler's actual runner lives in `BackupSchedulerProvider`.
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
@@ -44,12 +44,21 @@ export function ScheduleCard() {
   const config = settings?.backupAutoSchedule ?? DEFAULT_BACKUP_AUTO_SCHEDULE
   const reminderDays = settings?.backupReminderDays ?? 7
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const formatMaxTotalMb = (val: number | undefined) => (val && val > 0 ? String(val) : "")
   // Local draft so typing does not write on every keystroke. Committed on blur
   // and immediately after a pick, which is `DirectoryField`'s contract.
   const [folderDraft, setFolderDraft] = useState(config.dirPath ?? "")
+  const [maxTotalMbDraft, setMaxTotalMbDraft] = useState(formatMaxTotalMb(config.maxTotalMb))
+  const [lastSavedMaxTotalMb, setLastSavedMaxTotalMb] = useState(config.maxTotalMb)
+  if (config.maxTotalMb !== lastSavedMaxTotalMb) {
+    setLastSavedMaxTotalMb(config.maxTotalMb)
+    setMaxTotalMbDraft(formatMaxTotalMb(config.maxTotalMb))
+  }
   const [cloudProviderId, setCloudProviderId] = useState<LocalCloudProviderId>("google-drive")
 
   const update = async (next: Partial<typeof config>) => {
+    busyRef.current = true
     setBusy(true)
     try {
       await save({ backupAutoSchedule: { ...config, ...next } })
@@ -57,7 +66,40 @@ export function ScheduleCard() {
       log.error("schedule-save-failed", { error, patch: Object.keys(next) })
       throw error
     } finally {
+      busyRef.current = false
       setBusy(false)
+    }
+  }
+
+  const safeUpdate = (next: Partial<typeof config>) => {
+    void update(next).catch((error) => {
+      toast.error(error instanceof Error ? error.message : String(error))
+    })
+  }
+
+  const commitMaxTotalMb = async (raw: string) => {
+    if (busy || busyRef.current) return
+    const trimmed = raw.trim()
+    let nextVal: number | undefined
+    if (!trimmed) {
+      nextVal = undefined
+    } else {
+      const parsed = Number(trimmed)
+      if (!Number.isFinite(parsed)) {
+        setMaxTotalMbDraft(formatMaxTotalMb(config.maxTotalMb))
+        return
+      }
+      const clamped = Math.max(0, Math.min(102400, Math.round(parsed)))
+      nextVal = clamped > 0 ? clamped : undefined
+    }
+    setMaxTotalMbDraft(formatMaxTotalMb(nextVal))
+    if (nextVal !== config.maxTotalMb) {
+      try {
+        await update({ maxTotalMb: nextVal })
+      } catch (error) {
+        setMaxTotalMbDraft(formatMaxTotalMb(config.maxTotalMb))
+        toast.error(error instanceof Error ? error.message : String(error))
+      }
     }
   }
 
@@ -112,12 +154,12 @@ export function ScheduleCard() {
         </span>
         <Switch
           checked={config.enabled}
-          onCheckedChange={(v) => void update({ enabled: v })}
+          onCheckedChange={(v) => safeUpdate({ enabled: v })}
           disabled={busy}
         />
       </label>
 
-      <div className="grid gap-2 sm:grid-cols-2">
+      <div className="grid gap-2 sm:grid-cols-3">
         <div className="space-y-1">
           <Label className="text-[11px]">{t("intervalLabel")}</Label>
           <Input
@@ -127,7 +169,7 @@ export function ScheduleCard() {
             value={config.intervalDays}
             onChange={(e) => {
               const v = Number(e.target.value)
-              if (Number.isFinite(v)) void update({ intervalDays: Math.max(1, Math.min(30, v)) })
+              if (Number.isFinite(v)) safeUpdate({ intervalDays: Math.max(1, Math.min(30, v)) })
             }}
             disabled={busy}
           />
@@ -141,7 +183,29 @@ export function ScheduleCard() {
             value={config.retainCount}
             onChange={(e) => {
               const v = Number(e.target.value)
-              if (Number.isFinite(v)) void update({ retainCount: Math.max(1, Math.min(50, v)) })
+              if (Number.isFinite(v)) safeUpdate({ retainCount: Math.max(1, Math.min(50, v)) })
+            }}
+            disabled={busy}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label className="text-[11px]" htmlFor="backup-max-total-mb">
+            {t("maxTotalMbLabel")}
+          </Label>
+          <Input
+            id="backup-max-total-mb"
+            type="number"
+            min={0}
+            max={102400}
+            value={maxTotalMbDraft}
+            placeholder={t("maxTotalMbPlaceholder")}
+            onChange={(e) => setMaxTotalMbDraft(e.target.value)}
+            onBlur={() => void commitMaxTotalMb(maxTotalMbDraft)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                void commitMaxTotalMb(maxTotalMbDraft)
+              }
             }}
             disabled={busy}
           />

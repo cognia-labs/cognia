@@ -32,12 +32,17 @@ function newId() {
   return "skill_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
 }
 
-export async function listSkills(): Promise<Skill[]> {
-  return getDb().skills.orderBy("name").toArray()
+export async function listSkills(
+  options: { db?: ReturnType<typeof getDb> } = {}
+): Promise<Skill[]> {
+  return (options.db ?? getDb()).skills.orderBy("name").toArray()
 }
 
-export async function getSkill(id: string): Promise<Skill | undefined> {
-  return getDb().skills.get(id)
+export async function getSkill(
+  id: string,
+  options: { db?: ReturnType<typeof getDb> } = {}
+): Promise<Skill | undefined> {
+  return (options.db ?? getDb()).skills.get(id)
 }
 
 export async function listSkillsByIds(ids: string[]): Promise<Skill[]> {
@@ -125,14 +130,43 @@ export function skillSourceFields(
 }
 
 /** Atomically store a skill row and, when supplied, replace its complete resource set. */
+/** Pin a skill persistence operation to the database active when it began. */
+export interface SkillDatabaseScope {
+  db?: ReturnType<typeof getDb>
+  assertActive?: () => void
+}
+
+export class SkillDeletedDuringUpdateError extends Error {
+  readonly code = "skill_deleted"
+
+  constructor(readonly skillId: string) {
+    super(`Skill "${skillId}" was deleted before the update completed`)
+    this.name = "SkillDeletedDuringUpdateError"
+  }
+}
+
+function assertNotAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return
+  throw Object.assign(new Error("Skill update cancelled"), {
+    name: "AbortError",
+    code: "cancelled",
+  })
+}
+
 export async function persistSkillBundle(input: {
   skill: Skill
   resources?: Array<Omit<SkillResourceDraft, "skillId">>
   ensureUniqueSlug?: boolean
   usedSlugs?: Set<string>
+  scope?: SkillDatabaseScope
+  signal?: AbortSignal
 }): Promise<void> {
-  const db = getDb()
+  assertNotAborted(input.signal)
+  input.scope?.assertActive?.()
+  const db = input.scope?.db ?? getDb()
   await db.transaction("rw", db.skills, db.skillResources, async () => {
+    assertNotAborted(input.signal)
+    input.scope?.assertActive?.()
     if (input.ensureUniqueSlug) {
       const used =
         input.usedSlugs ??
@@ -146,14 +180,14 @@ export async function persistSkillBundle(input: {
     }
     await db.skills.put(input.skill)
     if (input.resources !== undefined) {
-      await replaceResourcesForSkill(input.skill.id, input.resources)
+      await replaceResourcesForSkill(input.skill.id, input.resources, { db })
     }
   })
 }
 
 export async function createSkill(
   draft: SkillDraft,
-  options: { usedSlugs?: Set<string> } = {}
+  options: { usedSlugs?: Set<string>; scope?: SkillDatabaseScope; signal?: AbortSignal } = {}
 ): Promise<Skill> {
   const now = Date.now()
   const id = newId()
@@ -186,6 +220,8 @@ export async function createSkill(
     resources: draft.resources,
     ensureUniqueSlug: true,
     usedSlugs: options.usedSlugs,
+    scope: options.scope,
+    signal: options.signal,
   })
   return skill
 }
@@ -388,7 +424,7 @@ export function inferSource(skill: Skill): SkillSource {
  * "find-by-canonicalId, replace, never duplicate" semantics live in one
  * place rather than two slightly-different copies.
  */
-export function upsertSkillByCanonicalId(input: {
+export async function upsertSkillByCanonicalId(input: {
   draft: SkillDraft
   canonicalId: string
   /**
@@ -399,9 +435,33 @@ export function upsertSkillByCanonicalId(input: {
    */
   existingByCanonicalId?: Map<string, Skill>
   usedSlugs?: Set<string>
+  /** Pin writes to the target database and abort if the active scope changed (HU-14). */
+  scope?: SkillDatabaseScope
+  signal?: AbortSignal
+  /**
+   * When set, this is an in-place update of a specific existing skill row: if
+   * that row was deleted while downloading, fail instead of recreating it (HU-19).
+   */
+  updateOnlySkillId?: string
+  /**
+   * Preserve the user's existing enabled/disabled choice across content updates,
+   * unless the new bundle has runtime-blocking validation errors (HU-12).
+   */
+  preserveExistingStatus?: boolean
 }): Promise<{ skill: Skill; created: boolean }> {
-  const { draft, canonicalId, existingByCanonicalId, usedSlugs } = input
-  const db = getDb()
+  const {
+    draft,
+    canonicalId,
+    existingByCanonicalId,
+    usedSlugs,
+    scope,
+    signal,
+    updateOnlySkillId,
+    preserveExistingStatus,
+  } = input
+  assertNotAborted(signal)
+  scope?.assertActive?.()
+  const db = scope?.db ?? getDb()
   const knownSlugs =
     usedSlugs ??
     (existingByCanonicalId
@@ -409,60 +469,86 @@ export function upsertSkillByCanonicalId(input: {
           [...existingByCanonicalId.values()].map((skill) => skill.slug).filter(Boolean) as string[]
         )
       : undefined)
-  const persist = (existing: Skill | undefined): Promise<{ skill: Skill; created: boolean }> => {
-    if (!existing) {
-      return createSkill({ ...draft, canonicalId }, { usedSlugs: knownSlugs }).then((skill) => ({
-        skill,
-        created: true,
-      }))
+
+  const updateRowInTx = async (existing: Skill): Promise<{ skill: Skill; created: boolean }> => {
+    const availableSlugs = knownSlugs
+      ? new Set([...knownSlugs].filter((value) => value !== existing.slug))
+      : new Set(
+          (await db.skills.toArray())
+            .filter((row) => row.id !== existing.id)
+            .map((row) => row.slug)
+            .filter(Boolean) as string[]
+        )
+    const slug = draft.slug ? allocateUniqueSkillSlug(draft.slug, availableSlugs) : existing.slug
+    if (knownSlugs && slug) {
+      if (existing.slug) knownSlugs.delete(existing.slug)
+      knownSlugs.add(slug)
     }
+    const nextStatus = preserveExistingStatus
+      ? draft.status === "error"
+        ? "error"
+        : existing.status === "error"
+          ? (draft.status ?? "enabled")
+          : existing.status
+      : (draft.status ?? existing.status)
+    assertNotAborted(signal)
+    scope?.assertActive?.()
+    await db.skills.update(existing.id, {
+      slug,
+      name: draft.name,
+      ...skillSourceFields(draft),
+      category: draft.category ?? existing.category,
+      source: draft.source ?? existing.source,
+      status: nextStatus,
+      version: draft.version ?? existing.version,
+      author: draft.author ?? existing.author,
+      license: draft.license ?? existing.license,
+      canonicalId,
+      marketplaceSkillId: draft.marketplaceSkillId ?? existing.marketplaceSkillId,
+      marketplaceHash: draft.marketplaceHash ?? existing.marketplaceHash,
+      nativeDirectory: draft.nativeDirectory ?? existing.nativeDirectory,
+      syncOrigin: draft.syncOrigin ?? existing.syncOrigin,
+      syncFingerprint: draft.syncFingerprint ?? existing.syncFingerprint,
+      validationErrors: draft.validationErrors,
+      kind: draft.kind ?? existing.kind,
+      workflowId: draft.workflowId ?? existing.workflowId,
+      updatedAt: Date.now(),
+    })
+    if (draft.resources !== undefined) {
+      await replaceResourcesForSkill(existing.id, draft.resources, { db })
+    }
+    const refreshed = await db.skills.get(existing.id)
+    return { skill: refreshed ?? existing, created: false }
+  }
+
+  if (updateOnlySkillId) {
     return db.transaction("rw", db.skills, db.skillResources, async () => {
-      const availableSlugs = knownSlugs
-        ? new Set([...knownSlugs].filter((value) => value !== existing.slug))
-        : new Set(
-            (await db.skills.toArray())
-              .filter((row) => row.id !== existing.id)
-              .map((row) => row.slug)
-              .filter(Boolean) as string[]
-          )
-      const slug = draft.slug ? allocateUniqueSkillSlug(draft.slug, availableSlugs) : existing.slug
-      if (knownSlugs && slug) {
-        if (existing.slug) knownSlugs.delete(existing.slug)
-        knownSlugs.add(slug)
-      }
-      await db.skills.update(existing.id, {
-        slug,
-        name: draft.name,
-        ...skillSourceFields(draft),
-        category: draft.category ?? existing.category,
-        source: draft.source ?? existing.source,
-        status: draft.status ?? existing.status,
-        version: draft.version ?? existing.version,
-        author: draft.author ?? existing.author,
-        license: draft.license ?? existing.license,
-        canonicalId,
-        marketplaceSkillId: draft.marketplaceSkillId ?? existing.marketplaceSkillId,
-        marketplaceHash: draft.marketplaceHash ?? existing.marketplaceHash,
-        nativeDirectory: draft.nativeDirectory ?? existing.nativeDirectory,
-        syncOrigin: draft.syncOrigin ?? existing.syncOrigin,
-        syncFingerprint: draft.syncFingerprint ?? existing.syncFingerprint,
-        validationErrors: draft.validationErrors,
-        kind: draft.kind ?? existing.kind,
-        workflowId: draft.workflowId ?? existing.workflowId,
-        updatedAt: Date.now(),
-      })
-      if (draft.resources !== undefined) {
-        await replaceResourcesForSkill(existing.id, draft.resources)
-      }
-      const refreshed = await db.skills.get(existing.id)
-      return { skill: refreshed ?? existing, created: false }
+      assertNotAborted(signal)
+      scope?.assertActive?.()
+      const existing = await db.skills.get(updateOnlySkillId)
+      if (!existing) throw new SkillDeletedDuringUpdateError(updateOnlySkillId)
+      return updateRowInTx(existing)
     })
   }
-  if (existingByCanonicalId) return persist(existingByCanonicalId.get(canonicalId))
-  return db.skills
-    .toArray()
-    .then((skills) => skills.find((skill) => skill.canonicalId === canonicalId))
-    .then(persist)
+
+  const existing = existingByCanonicalId
+    ? existingByCanonicalId.get(canonicalId)
+    : (await db.skills.toArray()).find((skill) => skill.canonicalId === canonicalId)
+  assertNotAborted(signal)
+  scope?.assertActive?.()
+
+  if (!existing) {
+    const skill = await createSkill(
+      { ...draft, canonicalId },
+      { usedSlugs: knownSlugs, scope, signal }
+    )
+    return { skill, created: true }
+  }
+  return db.transaction("rw", db.skills, db.skillResources, async () => {
+    assertNotAborted(signal)
+    scope?.assertActive?.()
+    return updateRowInTx(existing)
+  })
 }
 
 /** What to do when a draft's name collides with an existing custom skill. */

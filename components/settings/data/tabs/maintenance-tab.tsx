@@ -5,7 +5,7 @@
 //   • Clear data — wipe one or more Dexie tables (typed-DELETE confirm)
 //   • Privacy — telemetry toggle + keyring-migration preview note
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -30,7 +30,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { clearAll, clearTables, type ClearableTable } from "@/lib/data/clear"
+import {
+  clearAll,
+  clearTables,
+  retryClearAllFailures,
+  type ClearAllFailureKind,
+  type ClearableTable,
+} from "@/lib/data/clear"
 import { useSettingsStore } from "@/stores/settings"
 import { toast } from "sonner"
 import { createLogger } from "@cognia/logging"
@@ -53,6 +59,7 @@ import {
 } from "@/lib/task-workspace/client"
 import { runWorkspaceUserAction } from "@/lib/task-workspace/user-action"
 import { hasHostRuntime } from "@/lib/platform/capabilities"
+import { isTauri } from "@/lib/tauri"
 import { useWorkspaceActionController } from "@/hooks/use-workspace-action-controller"
 import type {
   WorkspaceLifecyclePolicy,
@@ -470,29 +477,56 @@ function ClearBlock() {
   const t = useTranslations("settings.data")
   const [target, setTarget] = useState<ClearableTable | "all">("sessions")
   const [confirm, setConfirm] = useState("")
+  const [includePasswordVault, setIncludePasswordVault] = useState(false)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [partialFailures, setPartialFailures] = useState<ClearAllFailureKind[]>([])
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (reloadTimerRef.current) {
+        clearTimeout(reloadTimerRef.current)
+        reloadTimerRef.current = null
+      }
+    },
+    []
+  )
+
+  const labelFailures = (failures: readonly ClearAllFailureKind[]) =>
+    failures
+      .map((failure) => {
+        if (failure === "providerSecrets") return t("clearAllProviderSecrets")
+        if (failure === "mcpSecrets") return t("clearAllMcpSecrets")
+        if (failure === "browserPreview") return t("clearAllBrowserPreview")
+        if (failure === "passwordVault") return t("clearAllPasswordVault")
+        return t("clearAllAppData")
+      })
+      .join(", ")
 
   const run = async () => {
     setBusy(true)
     try {
       if (target === "all") {
         log.warn("clear_all_initiated")
-        const result = await clearAll()
+        const result = includePasswordVault
+          ? await clearAll({ includePasswordVault: true })
+          : await clearAll()
         log.warn("clear_all_completed")
-        if (result.cleanupFailures.length > 0) {
-          const items = result.cleanupFailures
-            .map((failure) => {
-              if (failure === "providerSecrets") return t("clearAllProviderSecrets")
-              if (failure === "browserPreview") return t("clearAllBrowserPreview")
-              return t("clearAllAppData")
-            })
-            .join(", ")
-          toast.warning(t("clearAllPartial", { items }), { duration: 5000 })
-        } else {
-          toast.success(t("clearAllSuccess"))
+        if (reloadTimerRef.current) {
+          clearTimeout(reloadTimerRef.current)
+          reloadTimerRef.current = null
         }
-        setTimeout(() => window.location.reload(), result.cleanupFailures.length ? 5000 : 250)
+        if (result.cleanupFailures.length > 0) {
+          const items = labelFailures(result.cleanupFailures)
+          toast.warning(t("clearAllPartial", { items }), { duration: 5000 })
+          setPartialFailures(result.cleanupFailures)
+        } else {
+          setPartialFailures([])
+          toast.success(t("clearAllSuccess"))
+          reloadTimerRef.current = setTimeout(() => window.location.reload(), 250)
+        }
       } else {
         log.info("clear_table_initiated", { table: target })
         await clearTables([target])
@@ -547,6 +581,26 @@ function ClearBlock() {
               </AlertDialogTitle>
               <AlertDialogDescription>{t("clearConfirmBody")}</AlertDialogDescription>
             </AlertDialogHeader>
+            {target === "all" && (
+              <div className="space-y-2 rounded-md border bg-muted/40 p-2.5 text-xs">
+                <p className="text-muted-foreground">{t("clearAllScopeNote")}</p>
+                {isTauri() && (
+                  <label className="flex items-start gap-2">
+                    <Switch
+                      checked={includePasswordVault}
+                      onCheckedChange={setIncludePasswordVault}
+                      data-testid="clear-all-password-vault-switch"
+                    />
+                    <span>
+                      <span className="font-medium">{t("clearAllPasswordVaultLabel")}</span>
+                      <span className="block text-[11px] text-muted-foreground">
+                        {t("clearAllPasswordVaultHint")}
+                      </span>
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
             <div className="space-y-1">
               <Label className="text-xs">{t("typeToConfirm")}</Label>
               <Input
@@ -573,6 +627,52 @@ function ClearBlock() {
           </AlertDialogContent>
         </AlertDialog>
       </div>
+      {partialFailures.length > 0 && (
+        <div
+          role="alert"
+          data-testid="clear-all-partial-failures"
+          className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs"
+        >
+          <p className="text-destructive">
+            {t("clearAllPartial", { items: labelFailures(partialFailures) })}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={retrying}
+              data-testid="clear-all-retry-button"
+              onClick={async () => {
+                if (reloadTimerRef.current) {
+                  clearTimeout(reloadTimerRef.current)
+                  reloadTimerRef.current = null
+                }
+                setRetrying(true)
+                try {
+                  const remaining = await retryClearAllFailures(partialFailures)
+                  if (remaining.length === 0) {
+                    setPartialFailures([])
+                    toast.success(t("clearAllRetryResolved"))
+                    reloadTimerRef.current = setTimeout(() => window.location.reload(), 250)
+                  } else {
+                    setPartialFailures(remaining)
+                    toast.warning(t("clearAllPartial", { items: labelFailures(remaining) }), {
+                      duration: 5000,
+                    })
+                  }
+                } finally {
+                  setRetrying(false)
+                }
+              }}
+            >
+              {t("clearAllRetryButton")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => window.location.reload()}>
+              {t("clearAllReloadNow")}
+            </Button>
+          </div>
+        </div>
+      )}
     </Card>
   )
 }
