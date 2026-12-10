@@ -53,6 +53,10 @@ export interface SharedLinkRow {
   revoked: boolean
   /** Files the share carries; absent for a share without files. */
   files?: SharedLinkFileSummary[]
+  /** True when the share carried files or inlined private chat media (used to enforce policy on renewal). */
+  hasFiles?: boolean
   /** The conversation the share was made from, when it was made from one. */
   sessionId?: string
+  /** All source conversations for a multi-conversation share, when more than one. */
+  sessionIds?: string[]
 }

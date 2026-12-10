@@ -126,6 +126,8 @@ interface Props {
   contentOptions?: React.ReactNode
   /** Offer the conversation's files (ADR-0222). */
   files?: ShareLinkFilesSource
+  /** All source conversations for multi-conversation shares (checked when attachments/inline media are carried). */
+  sessions?: readonly Pick<ChatSession, "id" | "collaboration">[]
   /**
    * Share files picked before the dialog opened, as a `file-bundle` (the
    * Files page, ADR-0223). Like a required `files` source, creating needs at
@@ -195,6 +197,7 @@ export function ShareLinkDialog({
   artifactSummary,
   contentOptions,
   files,
+  sessions,
   picked,
   onCreated,
   trigger,
@@ -251,7 +254,10 @@ export function ShareLinkDialog({
       ? confirmedPreview
       : null
   const isShowingPreview = previewOpen && activePreview !== null
-  const carriesFiles = included.length > 0 || (activePreview?.build.attachments.length ?? 0) > 0
+  const carriesFiles =
+    included.length > 0 ||
+    (activePreview?.build.attachments.length ?? 0) > 0 ||
+    (activePreview?.build.inlinedMediaCount ?? 0) > 0
 
   // Discard any in-flight preview request whose inputs were superseded;
   // `activePreview` itself is derived above so stale previews disappear on the
@@ -261,10 +267,11 @@ export function ShareLinkDialog({
   }, [sourceKey, selectionKey])
 
   // The effective policy decides which lifetimes a file share may ask for.
-  // Keyed by the conversation (or by there being picked files), not the
-  // `files` / `picked` objects, which callers build inline on every render.
+  // Keyed by the conversation (or by there being picked files / batch sessions),
+  // not inline object props.
   const filesSessionId = files?.session.id
-  const offersFiles = Boolean(filesSessionId) || Boolean(picked)
+  const hasBatchSessions = Boolean(sessions && sessions.length > 0)
+  const offersFiles = Boolean(filesSessionId) || Boolean(picked) || hasBatchSessions
   useEffect(() => {
     if (!offersFiles || !isOpen) return
     let current = true
@@ -429,8 +436,10 @@ export function ShareLinkDialog({
         burnAfterRead: limitMode === "burn",
         passphrase: passphrase || undefined,
         session: files?.session,
+        sessions,
         files: filesToSend,
         attachments: build.attachments,
+        inlinedMediaCount: build.inlinedMediaCount,
         confirmedSensitive: sensitiveToSend,
         onProgress: setProgress,
         signal: controller.signal,

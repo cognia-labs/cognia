@@ -6,6 +6,7 @@ const buildMultiChatShare = jest.fn()
 const assertChatShareAccess = jest.fn()
 let currentBuildPayload: () => Promise<unknown>
 let currentSourceKey: string | undefined
+let currentSessions: unknown
 
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
@@ -24,14 +25,17 @@ jest.mock("@/components/share/share-link-dialog", () => ({
     artifactSummary,
     buildPayload,
     sourceKey,
+    sessions,
   }: {
     open?: boolean
     artifactSummary?: React.ReactNode
     buildPayload: () => Promise<unknown>
     sourceKey?: string
+    sessions?: unknown
   }) => {
     currentBuildPayload = buildPayload
     currentSourceKey = sourceKey
+    currentSessions = sessions
     return open ? (
       <div>
         {artifactSummary}
@@ -113,4 +117,5 @@ test("updates sourceKey when selected sessions change so ShareLinkDialog invalid
     />
   )
   expect(currentSourceKey).not.toBe(initialKey)
+  expect(currentSessions).toHaveLength(3)
 })

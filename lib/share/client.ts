@@ -135,6 +135,8 @@ export class ShareFilesUploadError extends Error {
 export interface ShareBuild {
   payload: SharePayload
   attachments: CreateShareFile[]
+  /** Number of private media files embedded inline in the payload (still subject to file-sharing policy). */
+  inlinedMediaCount?: number
   /** Media references whose bytes were gone, named in the payload without a link. */
   unavailableMedia?: number
   /**
@@ -322,7 +324,11 @@ export async function createShareLink(
     ownerToken,
     ownerScope: input.ownerScope,
     files: entries.map((entry) => ({ path: entry.path, size: entry.size, sha256: entry.sha256 })),
+    ...(input.hasFiles || entries.length > 0 || payload.kind === "file-bundle"
+      ? { hasFiles: true }
+      : {}),
     sessionId: input.sessionId,
+    ...(input.sessionIds && input.sessionIds.length > 0 ? { sessionIds: input.sessionIds } : {}),
   }
 
   if (entries.length > 0) {

@@ -13,6 +13,11 @@ jest.mock("@/lib/db/shared-links", () => ({
   updateSharedLinkExpiry: (...a: unknown[]) => updateSharedLinkExpiryMock(...a),
 }))
 
+const assertFileShareRenewalAllowedMock = jest.fn<Promise<void>, unknown[]>(async () => undefined)
+jest.mock("@/lib/filespace/share-files", () => ({
+  assertFileShareRenewalAllowed: (...a: unknown[]) => assertFileShareRenewalAllowedMock(...a),
+}))
+
 import { extendShareLink } from "./renew"
 import { ShareNotConfiguredError, ShareRequestError } from "./client"
 
@@ -101,4 +106,20 @@ it("preserves a legacy share without expiry when the server returns no expiry", 
   fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) })
   await expect(extendShareLink("abc", 3600)).resolves.toBeUndefined()
   expect(updateSharedLinkExpiryMock).not.toHaveBeenCalled()
+})
+
+it("re-checks file-sharing policy before PATCHing and aborts without network when refused (#8)", async () => {
+  const fileRow = {
+    code: "abc",
+    kind: "file-bundle",
+    ownerToken: "tok",
+    url: "https://s.test/share/view?c=abc#k=key",
+    files: [{ path: "/workspace/a.pdf", size: 12, sha256: "aa" }],
+  }
+  getSharedLinkByCodeMock.mockResolvedValue(fileRow)
+  assertFileShareRenewalAllowedMock.mockRejectedValueOnce(new Error("public-snapshots-disabled"))
+
+  await expect(extendShareLink("abc", 7 * 86_400)).rejects.toThrow("public-snapshots-disabled")
+  expect(assertFileShareRenewalAllowedMock).toHaveBeenCalledWith(fileRow, 7 * 86_400)
+  expect(fetchMock).not.toHaveBeenCalled()
 })

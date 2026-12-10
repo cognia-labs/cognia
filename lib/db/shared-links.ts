@@ -56,7 +56,11 @@ export async function recordSharedLink(
     secretRefs: Object.keys(secretRefs).length > 0 ? secretRefs : undefined,
     revoked: partial.revoked ?? false,
     ...(partial.files && partial.files.length > 0 ? { files: partial.files } : {}),
+    ...(partial.hasFiles ? { hasFiles: true } : {}),
     ...(partial.sessionId ? { sessionId: partial.sessionId } : {}),
+    ...(partial.sessionIds && partial.sessionIds.length > 0
+      ? { sessionIds: [...new Set(partial.sessionIds)] }
+      : {}),
   }
   if (!activeScope.isActive()) {
     await deleteSharedLinkSecrets(row).catch(() => undefined)
@@ -86,7 +90,7 @@ export async function listSharedLinksForSession(
   opts?: { includeRevoked?: boolean }
 ): Promise<SharedLinkRow[]> {
   const rows = await listSharedLinks(opts)
-  return rows.filter((row) => row.sessionId === sessionId)
+  return rows.filter((row) => row.sessionId === sessionId || row.sessionIds?.includes(sessionId))
 }
 
 export async function getSharedLinkByCode(code: string): Promise<SharedLinkRow | undefined> {

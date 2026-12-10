@@ -33,8 +33,12 @@ export interface CreateShareInput {
   ownerScope?: string
   /** Files the share carries (ADR-0222). Policy is the caller's: see `lib/filespace/share-files.ts`. */
   files?: CreateShareFile[]
+  /** True when the payload carries files or inlined private chat media. */
+  hasFiles?: boolean
   /** The conversation the share is made from, recorded beside the link. */
   sessionId?: string
+  /** All source conversations when the share covers more than one conversation. */
+  sessionIds?: string[]
   onProgress?: (progress: CreateShareProgress) => void
   signal?: AbortSignal
 }

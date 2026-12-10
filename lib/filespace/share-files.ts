@@ -20,6 +20,8 @@ import {
 } from "@/lib/collab/shared-session-access"
 import { recordLibraryItemsShared, type LibraryItemSource } from "@/lib/db/files-library-items"
 import { libraryItemKey } from "@/lib/db/files-library-types"
+import { getSessionsByIds } from "@/lib/db/sessions"
+import type { SharedLinkRow } from "@/lib/db/shared-links"
 import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { loadLiveShareCodes } from "@/lib/files-library/sources"
 import {
@@ -51,9 +53,14 @@ export class FileShareRefusedError extends Error {
   }
 }
 
-export interface CreateFileShareInput extends Omit<CreateShareInput, "files" | "sessionId"> {
+export interface CreateFileShareInput extends Omit<
+  CreateShareInput,
+  "files" | "sessionId" | "sessionIds" | "hasFiles"
+> {
   /** The conversation the files come from; checked when it is shared through an org. */
   session?: Pick<ChatSession, "id" | "collaboration">
+  /** All source conversations for a multi-conversation share; each is checked when files/media are carried. */
+  sessions?: readonly Pick<ChatSession, "id" | "collaboration">[]
   files: ShareFileCandidate[]
   /**
    * Files the payload's builder produced itself — media a transcript could
@@ -61,6 +68,12 @@ export interface CreateFileShareInput extends Omit<CreateShareInput, "files" | "
    * sensitive floor does not apply, but they are files: policy does.
    */
   attachments?: CreateShareFile[]
+  /**
+   * Number of private chat media items embedded inline as `data:` URLs
+   * (`lib/share/chat-media.ts`). Subject to the same outbound file-sharing
+   * policy and shared-session authorization as standalone attachments (#6).
+   */
+  inlinedMediaCount?: number
   /** FileSpace paths of sensitive files the person explicitly chose to include. */
   confirmedSensitive?: ReadonlySet<string>
 }
@@ -88,6 +101,97 @@ export const defaultCreateFileShareDeps: CreateFileShareDeps = {
   },
 }
 
+const SHARED_SESSION_PREFIX = "shared:"
+
+function collectSourceSessions(
+  session: Pick<ChatSession, "id" | "collaboration"> | undefined,
+  sessions: readonly Pick<ChatSession, "id" | "collaboration">[] | undefined
+): Pick<ChatSession, "id" | "collaboration">[] {
+  const byId = new Map<string, Pick<ChatSession, "id" | "collaboration">>()
+  if (session) byId.set(session.id, session)
+  for (const entry of sessions ?? []) {
+    if (!byId.has(entry.id)) byId.set(entry.id, entry)
+  }
+  return [...byId.values()]
+}
+
+async function authorizeSessionsAndCheckFilePolicy(
+  sourceSessions: readonly Pick<ChatSession, "id" | "collaboration">[],
+  ttlSeconds: number | undefined,
+  deps: Pick<CreateFileShareDeps, "authorizeSharedSession" | "loadPolicy">
+): Promise<void> {
+  let newestRevision: number | undefined
+  for (const source of sourceSessions) {
+    let decided: { policyRevision: number } | null
+    try {
+      decided = await deps.authorizeSharedSession(source)
+    } catch (error) {
+      throw new FileShareRefusedError(
+        error instanceof SharedSessionAccessError && error.reason === "forbidden"
+          ? "shared-session-forbidden"
+          : "shared-session-unavailable"
+      )
+    }
+    if (decided) {
+      newestRevision = Math.max(newestRevision ?? 0, decided.policyRevision)
+    }
+  }
+  // When no shared session supplied an authoritative policy revision (e.g.,
+  // personal conversations in an org account), force a fresh org policy fetch
+  // so policy tightenings made on another device cannot be bypassed via cache.
+  const effective = await deps.loadPolicy(
+    newestRevision !== undefined ? { minOrgRevision: newestRevision } : { refreshOrg: true }
+  )
+  const denial = checkSnapshotFileShare(effective.policy, ttlSeconds)
+  if (denial) throw new FileShareRefusedError(denial)
+}
+
+export interface FileShareRenewalCheckDeps {
+  authorizeSharedSession: typeof assertSharedSessionFileShare
+  loadPolicy: typeof loadEffectiveFileSharingPolicy
+  getSessions: (ids: readonly string[]) => Promise<Pick<ChatSession, "id" | "collaboration">[]>
+}
+
+const defaultRenewalCheckDeps: FileShareRenewalCheckDeps = {
+  authorizeSharedSession: assertSharedSessionFileShare,
+  loadPolicy: loadEffectiveFileSharingPolicy,
+  getSessions: getSessionsByIds,
+}
+
+/** True when a persisted share link carried files or inlined private chat media. */
+export function sharedLinkCarriesFiles(
+  row: Pick<SharedLinkRow, "kind" | "files" | "hasFiles"> | undefined
+): boolean {
+  return Boolean(
+    row && (row.kind === "file-bundle" || row.hasFiles || (row.files && row.files.length > 0))
+  )
+}
+
+/**
+ * Re-verify shared-session authorization and fresh effective file-sharing
+ * policy before extending a link that carries files or inlined chat media (#8).
+ */
+export async function assertFileShareRenewalAllowed(
+  row: Pick<SharedLinkRow, "kind" | "files" | "hasFiles" | "sessionId" | "sessionIds"> | undefined,
+  ttlSeconds: number,
+  deps: Partial<FileShareRenewalCheckDeps> = {}
+): Promise<void> {
+  if (!sharedLinkCarriesFiles(row) || !row) return
+  const resolved = { ...defaultRenewalCheckDeps, ...deps }
+  const sourceIds = [
+    ...new Set([...(row.sessionId ? [row.sessionId] : []), ...(row.sessionIds ?? [])]),
+  ]
+  const loaded = sourceIds.length > 0 ? await resolved.getSessions(sourceIds) : []
+  const found = new Set(loaded.map((session) => session.id))
+  const unverifiableShared = sourceIds.some(
+    (id) => id.startsWith(SHARED_SESSION_PREFIX) && !found.has(id)
+  )
+  if (unverifiableShared) {
+    throw new FileShareRefusedError("shared-session-unavailable")
+  }
+  await authorizeSessionsAndCheckFilePolicy(loaded, ttlSeconds, resolved)
+}
+
 /** Check, then create the share. A share without files skips the file checks. */
 export async function createFileShare(
   input: CreateFileShareInput,
@@ -95,40 +199,39 @@ export async function createFileShare(
   deps: CreateFileShareDeps = defaultCreateFileShareDeps
 ): Promise<CreatedShare> {
   const dbScope = captureDatabaseScope()
-  const { session, files, attachments = [], confirmedSensitive, ...share } = input
-  if (files.length > 0 || attachments.length > 0) {
+  const {
+    session,
+    sessions,
+    files,
+    attachments = [],
+    inlinedMediaCount = 0,
+    confirmedSensitive,
+    ...share
+  } = input
+  const sourceSessions = collectSourceSessions(session, sessions)
+  const carriesFiles = files.length > 0 || attachments.length > 0 || inlinedMediaCount > 0
+  if (carriesFiles) {
     const unconfirmed = files.some((file) => file.sensitive && !confirmedSensitive?.has(file.path))
     if (unconfirmed) throw new FileShareRefusedError("sensitive-not-confirmed")
-
-    let decided: { policyRevision: number } | null = null
-    if (session) {
-      try {
-        decided = await deps.authorizeSharedSession(session)
-      } catch (error) {
-        throw new FileShareRefusedError(
-          error instanceof SharedSessionAccessError && error.reason === "forbidden"
-            ? "shared-session-forbidden"
-            : "shared-session-unavailable"
-        )
-      }
-    }
-    const effective = await deps.loadPolicy({ minOrgRevision: decided?.policyRevision })
-    const denial = checkSnapshotFileShare(effective.policy, share.ttlSeconds)
-    if (denial) throw new FileShareRefusedError(denial)
+    await authorizeSessionsAndCheckFilePolicy(sourceSessions, share.ttlSeconds, deps)
   }
+  const uploadedFiles = [
+    ...files.map((file) => ({
+      path: file.path,
+      name: file.name,
+      mime: file.mime,
+      open: file.open,
+    })),
+    ...attachments,
+  ]
+  const sourceIds = sourceSessions.map((entry) => entry.id)
   const created = await deps.createShareLink(
     {
       ...share,
-      sessionId: session?.id,
-      files: [
-        ...files.map((file) => ({
-          path: file.path,
-          name: file.name,
-          mime: file.mime,
-          open: file.open,
-        })),
-        ...attachments,
-      ],
+      sessionId: session?.id ?? (sourceIds.length === 1 ? sourceIds[0] : undefined),
+      ...(sourceIds.length > 1 ? { sessionIds: sourceIds } : {}),
+      ...(inlinedMediaCount > 0 && uploadedFiles.length === 0 ? { hasFiles: true } : {}),
+      files: uploadedFiles,
     },
     endpoint
   )

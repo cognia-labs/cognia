@@ -234,6 +234,20 @@ describe("MySharesPanel", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalled())
   })
 
+  it("shows the specific policy refusal reason when renewing a file link is denied (#8)", async () => {
+    const { FileShareRefusedError } = await import("@/lib/filespace/share-files")
+    extendShareLink.mockRejectedValueOnce(new FileShareRefusedError("public-snapshots-disabled"))
+    await seed({ kind: "file-bundle", hasFiles: true })
+    render(<MySharesPanel />)
+    await screen.findByText("My chat")
+    fireEvent.click(screen.getByRole("button", { name: "Extend expiry" }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Your file-sharing policy does not allow publishing files as links."
+      )
+    )
+  })
+
   it("shows the files a link carries and the conversation it came from", async () => {
     await getDb().sessions.put({ id: "s1", title: "Refactor" } as never)
     await seed({

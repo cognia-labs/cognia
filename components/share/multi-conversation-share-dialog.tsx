@@ -124,6 +124,7 @@ export function MultiConversationShareDialog({ sessions, open, onOpenChange }: P
       onOpenChange={onOpenChange}
       buildPayload={buildPayload}
       sourceKey={sourceKey}
+      sessions={sessions}
       artifactSummary={summary}
       contentOptions={<PublicChatScopeFields value={publicScope} onChange={setPublicScope} />}
     />

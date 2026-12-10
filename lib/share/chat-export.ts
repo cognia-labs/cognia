@@ -411,6 +411,7 @@ export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBui
       [{ session: args.session, stamp: snapshot.stamp }]
     ),
     attachments: media.attachments,
+    ...(media.inlined > 0 ? { inlinedMediaCount: media.inlined } : {}),
     unavailableMedia: media.unavailable,
     revalidate: () => assertSharedSessionExport(args.session),
   }
@@ -530,6 +531,7 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
   return {
     payload: bindChatSnapshot(payload, snapshots),
     attachments: media.attachments,
+    ...(media.inlined > 0 ? { inlinedMediaCount: media.inlined } : {}),
     unavailableMedia: media.unavailable,
     revalidate: () => assertChatShareAccess(args.sessions),
   }

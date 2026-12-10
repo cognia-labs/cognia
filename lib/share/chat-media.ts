@@ -38,6 +38,8 @@ export interface ChatShareMedia {
   messages: StoredMessage[]
   /** Media too large to inline, to be carried as share files. */
   attachments: CreateShareFile[]
+  /** Unique private media items embedded inline as `data:` URLs (still subject to file-sharing policy). */
+  inlined: number
   /** References whose bytes are no longer on this device. */
   unavailable: number
 }
@@ -99,6 +101,7 @@ export async function materializeChatShareMedia(
   const attachments: CreateShareFile[] = []
   const takenNames = new Set<string>()
   let budget = SHARE_INLINE_MEDIA_BUDGET_BYTES
+  let inlined = 0
   let unavailable = 0
 
   const resolve = async (hash: string, part: FileLikePart): Promise<Resolved> => {
@@ -113,6 +116,7 @@ export async function materializeChatShareMedia(
       const image = media.mediaType.startsWith("image/")
       if (image && blob.size <= SHARE_INLINE_IMAGE_MAX_BYTES && blob.size <= budget) {
         budget -= blob.size
+        inlined += 1
         const bytes = new Uint8Array(await blob.arrayBuffer())
         resolved = { kind: "inline", url: `data:${media.mediaType};base64,${encodeBase64(bytes)}` }
       } else {
@@ -164,5 +168,5 @@ export async function materializeChatShareMedia(
     }
     out.push(changed ? { ...message, parts } : message)
   }
-  return { messages: out, attachments, unavailable }
+  return { messages: out, attachments, inlined, unavailable }
 }
