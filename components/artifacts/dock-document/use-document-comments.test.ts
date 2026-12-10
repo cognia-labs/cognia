@@ -261,7 +261,7 @@ it("still persists remoteRevision and records provider completion if the user sw
     })
 
     const receipt = await pending
-    expect(receipt?.commentId).toBe("c99")
+    expect(receipt).toBeNull()
     expect(documentMemory(tab.id).remoteRevision).toBe("rev-99")
     await waitFor(() =>
       expect(captured).toContainEqual({

@@ -31,11 +31,17 @@ import {
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
 import {
   getActiveContextRevision,
+  getActiveWorkbench,
   getActiveWorkbenchPanels,
   revealActiveWorkbenchPanel,
   subscribeActiveContext,
 } from "@/lib/context-workbench/active-context"
 import type { ActiveContextPanel } from "@/lib/context-workbench/active-context"
+import {
+  beginRightPanelAttempt,
+  classifyRightPanelCategory,
+  classifyRightPanelSurface,
+} from "@/lib/telemetry/right-panel-telemetry"
 import { resolveWorkbenchPanelLabel } from "@/lib/context-workbench/panel-label"
 import {
   isDirectRecovery,
@@ -90,15 +96,35 @@ export function PanelQuickSwitch() {
     { preventDefault: true, editorSelectors: [".monaco-editor"] }
   )
 
-  const handleSelect = useCallback((panelId: string) => {
+  const handleSelect = useCallback((panel: ActiveContextPanel) => {
     setOpen(false)
-    revealActiveWorkbenchPanel(panelId)
+    const activeWorkbench = typeof getActiveWorkbench === "function" ? getActiveWorkbench() : null
+    const surface = classifyRightPanelSurface(activeWorkbench?.resource.kind)
+    const attempt = beginRightPanelAttempt({
+      surface,
+      entry: "shortcut",
+      panelCategory: classifyRightPanelCategory(panel.id, { isPlugin: Boolean(panel.pluginId) }),
+    })
+    const revealed = revealActiveWorkbenchPanel(panel.id)
+    if (!revealed) {
+      void attempt.settle("blocked", { reasonCode: "other" })
+    } else if (panel.unavailable) {
+      void attempt.settle("blocked", { reasonCode: panel.unavailable.reason })
+    } else {
+      void attempt.settle("ready")
+    }
   }, [])
 
   const handleRecovery = useCallback(
-    (recovery: DirectContextPanelRecovery) => {
+    (panel: ActiveContextPanel, recovery: DirectContextPanelRecovery) => {
       setOpen(false)
-      runRecovery(recovery)
+      const activeWorkbench = typeof getActiveWorkbench === "function" ? getActiveWorkbench() : null
+      runRecovery(recovery, {
+        scopeKey: activeWorkbench?.scopeKey,
+        panelId: panel.id,
+        surface: classifyRightPanelSurface(activeWorkbench?.resource.kind),
+        unavailableReason: panel.unavailable?.reason,
+      })
     },
     [runRecovery]
   )
@@ -150,7 +176,7 @@ export function PanelQuickSwitch() {
                     // The reason is searchable too: "offline" finds what the
                     // Host being away has stopped.
                     value={`${panelLabel(panel)} ${activity} ${panel.id}${reason ? ` ${reason}` : ""}`}
-                    onSelect={() => handleSelect(panel.id)}
+                    onSelect={() => handleSelect(panel)}
                     data-testid={`panel-quick-switch-item-${panel.id}`}
                     data-unavailable={unavailable ? unavailable.reason : undefined}
                   >
@@ -170,7 +196,7 @@ export function PanelQuickSwitch() {
                   {recovery ? (
                     <CommandItem
                       value={`${tAvailability(`recovery.${contextPanelRecoveryLabelKey(recovery)}`)} ${panelLabel(panel)} ${panel.id} recovery`}
-                      onSelect={() => handleRecovery(recovery)}
+                      onSelect={() => handleRecovery(panel, recovery)}
                       data-testid={`panel-quick-switch-recovery-${panel.id}`}
                       className="pl-6"
                     >

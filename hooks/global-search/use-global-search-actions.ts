@@ -26,7 +26,11 @@ import { getSession } from "@/lib/db/sessions"
 import { notifyExportOutcome } from "@/lib/files/export-feedback"
 import { revealSideChat } from "@/lib/slash-commands/actions/side-chat"
 import { focusSession, isOnChatRoute, CHAT_ROUTE } from "@/lib/chat/focus-session"
-import { revealActiveWorkbenchPanel } from "@/lib/context-workbench/active-context"
+import {
+  getActiveWorkbench,
+  getActiveWorkbenchPanels,
+  revealActiveWorkbenchPanel,
+} from "@/lib/context-workbench/active-context"
 import { inboxConversationHref } from "@/lib/inbox/conversation-href"
 import type { BuiltinCommandId } from "@/lib/global-search/providers/actions"
 import { clearAllGlobalSearchRecents, recordRecentItem } from "@/lib/global-search/recents"
@@ -38,6 +42,8 @@ import { trackEvent } from "@/lib/telemetry/events/track-event"
 import {
   beginRightPanelAttempt,
   classifyRightPanelCategory,
+  classifyRightPanelSurface,
+  resolveRightPanelLayout,
   type RightPanelAttemptEntry,
 } from "@/lib/telemetry/right-panel-telemetry"
 import { isTauri } from "@/lib/tauri"
@@ -431,16 +437,28 @@ export function useGlobalSearchActions({
           await runCommand(action.id)
           return
         case "reveal-panel": {
+          const activeWorkbench =
+            typeof getActiveWorkbench === "function" ? getActiveWorkbench() : null
+          const matchedPanel =
+            typeof getActiveWorkbenchPanels === "function"
+              ? getActiveWorkbenchPanels().find((candidate) => candidate.id === action.panelId)
+              : undefined
           const attempt = beginRightPanelAttempt({
-            surface: "chat-dock",
+            surface: classifyRightPanelSurface(activeWorkbench?.resource.kind),
             entry,
-            panelCategory: classifyRightPanelCategory(action.panelId),
+            panelCategory: classifyRightPanelCategory(action.panelId, {
+              isPlugin: Boolean(matchedPanel?.pluginId),
+            }),
+            layout: resolveRightPanelLayout(activeWorkbench?.layout.mode),
           })
           const revealed = revealActiveWorkbenchPanel(action.panelId)
-          void attempt.settle(
-            revealed ? "ready" : "blocked",
-            revealed ? undefined : { reasonCode: "other" }
-          )
+          if (!revealed) {
+            void attempt.settle("blocked", { reasonCode: "other" })
+          } else if (matchedPanel?.unavailable) {
+            void attempt.settle("blocked", { reasonCode: matchedPanel.unavailable.reason })
+          } else {
+            void attempt.settle("ready")
+          }
           return
         }
         case "quick-action":

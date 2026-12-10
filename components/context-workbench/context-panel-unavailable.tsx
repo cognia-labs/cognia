@@ -79,6 +79,7 @@ function toTelemetryRecoveryKind(recovery: ContextPanelRecovery): RightPanelReco
 export interface ContextPanelRecoveryTelemetryContext {
   scopeKey?: string
   panelId?: string
+  surface?: RightPanelSurface
   resourceKind?: string
   workbenchInstanceId?: string
   unavailableReason?: ContextPanelUnavailableReason
@@ -92,20 +93,34 @@ export interface ContextPanelRecoveryTelemetryContext {
  */
 export function useContextPanelRecovery(
   telemetry?: ContextPanelRecoveryTelemetryContext
-): (recovery: DirectContextPanelRecovery) => void {
+): (
+  recovery: DirectContextPanelRecovery,
+  callContext?: ContextPanelRecoveryTelemetryContext
+) => void {
   const router = useRouter()
   const requestOpenSettings = useUIStore((state) => state.requestOpenSettings)
-  const scopeKey = telemetry?.scopeKey
-  const panelId = telemetry?.panelId
-  const resourceKind = telemetry?.resourceKind
-  const workbenchInstanceId = telemetry?.workbenchInstanceId
-  const unavailableReason = telemetry?.unavailableReason
+  const defaultScopeKey = telemetry?.scopeKey
+  const defaultPanelId = telemetry?.panelId
+  const defaultSurface = telemetry?.surface
+  const defaultResourceKind = telemetry?.resourceKind
+  const defaultWorkbenchInstanceId = telemetry?.workbenchInstanceId
+  const defaultUnavailableReason = telemetry?.unavailableReason
   return useCallback(
-    (recovery: DirectContextPanelRecovery) => {
+    (recovery: DirectContextPanelRecovery, callContext?: ContextPanelRecoveryTelemetryContext) => {
+      const scopeKey = callContext?.scopeKey ?? defaultScopeKey
+      const panelId = callContext?.panelId ?? defaultPanelId
+      const surface =
+        callContext?.surface ??
+        defaultSurface ??
+        classifyRightPanelSurface(
+          callContext?.resourceKind ?? defaultResourceKind,
+          callContext?.workbenchInstanceId ?? defaultWorkbenchInstanceId
+        )
+      const unavailableReason = callContext?.unavailableReason ?? defaultUnavailableReason
       if (scopeKey && panelId) {
         beginRightPanelRecovery({
           scopeKey,
-          surface: classifyRightPanelSurface(resourceKind, workbenchInstanceId),
+          surface,
           panelCategory: classifyRightPanelCategory(panelId),
           unavailableReason: unavailableReason ?? "other",
           recoveryKind: toTelemetryRecoveryKind(recovery),
@@ -119,13 +134,14 @@ export function useContextPanelRecovery(
       else requestOpenSettings("connectivity")
     },
     [
-      panelId,
+      defaultPanelId,
+      defaultResourceKind,
+      defaultScopeKey,
+      defaultSurface,
+      defaultUnavailableReason,
+      defaultWorkbenchInstanceId,
       requestOpenSettings,
-      resourceKind,
       router,
-      scopeKey,
-      unavailableReason,
-      workbenchInstanceId,
     ]
   )
 }
@@ -212,8 +228,8 @@ function ContextPanelRecoveryAction({
   const run = useContextPanelRecovery({
     scopeKey,
     panelId,
+    surface,
     unavailableReason,
-    workbenchInstanceId: surface,
   })
   if (recovery.kind === "link-project")
     return (

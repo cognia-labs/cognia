@@ -29,9 +29,11 @@ import {
   updateContextComment,
 } from "@/lib/db/context-comments"
 import { REACTION_EMOJIS } from "@/lib/canvas/constants"
+import { useOptionalContextWorkbench } from "@/components/context-workbench/context-workbench"
 import {
   classifyRightPanelSurface,
   recordRightPanelAction,
+  resolveRightPanelLayout,
 } from "@/lib/telemetry/right-panel-telemetry"
 import type {
   ContextComment,
@@ -157,12 +159,15 @@ export function ContextCommentsPanel({
       }),
     [pending, completed]
   )
+  const workbench = useOptionalContextWorkbench()
+  const panelLayout = resolveRightPanelLayout(workbench?.layout.mode)
   const [draft, setDraft] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState(false)
   const [showResolved, setShowResolved] = useState(false)
   const [replyingTo, setReplyingTo] = useState<string | null>(null)
   const [replyDraft, setReplyDraft] = useState("")
+  const [submittingReply, setSubmittingReply] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState("")
 
@@ -197,21 +202,23 @@ export function ContextCommentsPanel({
         content,
       })
       void recordRightPanelAction({
-        surface: classifyRightPanelSurface(resource.kind),
+        surface: classifyRightPanelSurface(resource.kind, workbench?.workbenchInstanceId),
         panelCategory: "comments",
         actionKind: "comment",
         outcome: "succeeded",
         confirmationKind: "applied",
+        layout: panelLayout,
       })
       setDraft((current) => (current === draft ? "" : current))
     } catch {
       void recordRightPanelAction({
-        surface: classifyRightPanelSurface(resource.kind),
+        surface: classifyRightPanelSurface(resource.kind, workbench?.workbenchInstanceId),
         panelCategory: "comments",
         actionKind: "comment",
         outcome: "failed",
         confirmationKind: "none",
         reasonCode: "other",
+        layout: panelLayout,
       })
       setSubmitError(true)
     } finally {
@@ -221,7 +228,8 @@ export function ContextCommentsPanel({
 
   const submitReply = async (parentId: string) => {
     const content = replyDraft.trim()
-    if (!content) return
+    if (!content || submittingReply) return
+    setSubmittingReply(true)
     try {
       await replyToContextComment(parentId, {
         authorId: currentUserId,
@@ -229,23 +237,27 @@ export function ContextCommentsPanel({
         content,
       })
       void recordRightPanelAction({
-        surface: classifyRightPanelSurface(resource.kind),
+        surface: classifyRightPanelSurface(resource.kind, workbench?.workbenchInstanceId),
         panelCategory: "comments",
         actionKind: "comment",
         outcome: "succeeded",
         confirmationKind: "applied",
+        layout: panelLayout,
       })
       setReplyDraft("")
       setReplyingTo(null)
     } catch {
       void recordRightPanelAction({
-        surface: classifyRightPanelSurface(resource.kind),
+        surface: classifyRightPanelSurface(resource.kind, workbench?.workbenchInstanceId),
         panelCategory: "comments",
         actionKind: "comment",
         outcome: "failed",
         confirmationKind: "none",
         reasonCode: "other",
+        layout: panelLayout,
       })
+    } finally {
+      setSubmittingReply(false)
     }
   }
 
@@ -467,7 +479,11 @@ export function ContextCommentsPanel({
                       aria-label={t("replyPlaceholder")}
                     />
                     <div className="flex gap-1">
-                      <Button size="sm" onClick={() => void submitReply(root.id)}>
+                      <Button
+                        size="sm"
+                        disabled={!replyDraft.trim() || submittingReply}
+                        onClick={() => void submitReply(root.id)}
+                      >
                         {t("reply")}
                       </Button>
                       <Button size="sm" variant="ghost" onClick={() => setReplyingTo(null)}>

@@ -1,4 +1,5 @@
 import { detectPlatform } from "@/lib/platform/detect"
+import { getBehaviorTelemetrySettings } from "@/lib/telemetry/events/settings"
 import {
   beginTelemetryAttempt,
   resumeTelemetryAttempt,
@@ -40,6 +41,13 @@ export type RightPanelContinuityKind =
 const VISIT_ID_SESSION_KEY = "cognia-right-panel-visit-id"
 const LAST_ACTION_VISIT_STORAGE_KEY = "cognia-right-panel-last-action-visit"
 const PENDING_RECOVERY_INDEX_KEY = "cognia-right-panel-pending-recoveries"
+const MAX_VISIT_DEDUPE_ENTRIES = 500
+const PENDING_RECOVERY_TTL_MS = 30 * 60 * 1000
+
+function isRightPanelTelemetryConsented(): boolean {
+  const settings = getBehaviorTelemetrySettings()
+  return settings.enabled && settings.categories.app === true
+}
 
 function randomToken(prefix: string): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -49,17 +57,28 @@ function randomToken(prefix: string): string {
 }
 
 let memoryVisitId: string | null = null
+/** Latched once per visit so every action in a returning visit reports `returnVisit: true`. */
+let returningVisitLatch: boolean | null = null
 const completedActionsInCurrentVisit = new Set<string>()
 const exposedKeysInCurrentVisit = new Set<string>()
 let documentHiddenAt = Number.NEGATIVE_INFINITY
 let visibilityListenerAttached = false
-const openAttempts = new Set<{ abandon: (flush?: boolean) => void }>()
+const openAttempts = new Set<{ abandon: (flush?: boolean) => void; clearTimer: () => void }>()
 let pageHideListenerAttached = false
 
 function perfNow(): number {
   return typeof performance !== "undefined" && typeof performance.now === "function"
     ? performance.now()
     : Date.now()
+}
+
+function addBounded(set: Set<string>, value: string): void {
+  if (set.has(value)) return
+  if (set.size >= MAX_VISIT_DEDUPE_ENTRIES) {
+    const oldest = set.values().next().value
+    if (oldest !== undefined) set.delete(oldest)
+  }
+  set.add(value)
 }
 
 function ensureLifecycleListeners(): void {
@@ -84,6 +103,10 @@ function ensureLifecycleListeners(): void {
 
 export function getRightPanelVisitId(): string {
   if (memoryVisitId) return memoryVisitId
+  // Never persist tracking state to sessionStorage while telemetry consent is OFF.
+  if (!isRightPanelTelemetryConsented()) {
+    return randomToken("rpv")
+  }
   if (typeof sessionStorage !== "undefined") {
     try {
       const existing = sessionStorage.getItem(VISIT_ID_SESSION_KEY)
@@ -124,23 +147,40 @@ export function resolveRightPanelLayout(
   return "desktop-narrow"
 }
 
-/** Map a panel identifier to a closed low-cardinality category (never leaks plugin/task ids). */
-export function classifyRightPanelCategory(panelId?: string | null): RightPanelCategory {
+/** Map any first-party or plugin panel identifier to a closed low-cardinality category. */
+export function classifyRightPanelCategory(
+  panelId?: string | null,
+  options?: { isPlugin?: boolean }
+): RightPanelCategory {
   if (!panelId) return "other"
-  if (panelId.startsWith("plugin.") || panelId.startsWith("plugin:")) return "plugin"
+  if (
+    options?.isPlugin ||
+    panelId.startsWith("plugin.") ||
+    panelId.startsWith("plugin:") ||
+    panelId.includes(":")
+  ) {
+    return "plugin"
+  }
   switch (panelId) {
     case "workspace":
     case "files":
     case "search":
     case "editor":
     case "terminal":
+    case "sandbox-desktop":
+    case "conversation-files":
       return "workspace"
     case "review":
     case "source-control":
     case "git":
     case "changes":
+    case "conversation-changes":
+    case "proposal-review":
+    case "changelog":
+    case "history":
       return "review"
     case "artifact":
+    case "artifacts":
     case "preview":
       return "artifact"
     case "browser":
@@ -149,16 +189,36 @@ export function classifyRightPanelCategory(panelId?: string | null): RightPanelC
     case "document":
       return "document"
     case "sidechat":
+    case "session-sidechat":
+    case "resource-chat":
     case "ai":
+    case "ai-actions":
+    case "chat":
       return "sidechat"
     case "metadata":
     case "overview":
+    case "project-overview":
     case "sources":
+    case "session-sources":
     case "usage":
+    case "session-usage":
+    case "inspect":
+    case "inspector":
+    case "outline":
+    case "properties":
+    case "problems":
+    case "run-context":
+    case "squad-context":
+    case "team-members":
+    case "memory":
+    case "logs":
       return "overview"
     case "comments":
+    case "suggestions":
+    case "collaboration":
       return "comments"
     case "runs":
+    case "execution":
       return "runs"
     default:
       return "other"
@@ -169,7 +229,11 @@ export function classifyRightPanelSurface(
   resourceKind?: string | null,
   workbenchInstanceId?: string | null
 ): RightPanelSurface {
-  if (resourceKind === "project" || workbenchInstanceId?.includes("project")) {
+  if (
+    resourceKind === "project" ||
+    resourceKind === "project-file" ||
+    workbenchInstanceId?.includes("project")
+  ) {
     return "project-workbench"
   }
   if (resourceKind === "canvas-document" || workbenchInstanceId?.includes("canvas")) {
@@ -195,10 +259,13 @@ export interface RightPanelEntryExposureInput {
 export function recordRightPanelEntryExposure(
   input: RightPanelEntryExposureInput
 ): Promise<BehaviorEventDeliveryResult> | null {
+  // Never populate visit dedupe state or touch storage while consent is OFF;
+  // otherwise turning telemetry ON mid-visit would suppress future exposures.
+  if (!isRightPanelTelemetryConsented()) return null
   const visitId = getRightPanelVisitId()
   const key = `${visitId}:${input.dedupeKey ?? `${input.surface}:${input.entry}:${input.panelCategory}`}`
   if (exposedKeysInCurrentVisit.has(key)) return null
-  exposedKeysInCurrentVisit.add(key)
+  addBounded(exposedKeysInCurrentVisit, key)
   return trackEventDelivery("right_panel.entry.exposed", {
     surface: input.surface,
     entry: input.entry,
@@ -241,37 +308,40 @@ export interface RightPanelAttemptController {
  * - Emits `right_panel.attempt.started` immediately so unsettled attempts stay in the denominator.
  * - Freezes consent and sampling decision at start time via `beginTelemetryAttempt`.
  * - Keyed uniquely per attempt so concurrent split/parallel panels never cancel each other.
- * - Tracks background visibility without dropping ready outcomes after returning to foreground.
+ * - Tracks background visibility (including attempts started while hidden) without dropping ready.
  * - Settles once as `"timeout"` on deadline or `"abandoned"` on pagehide/unmount if never settled.
  */
 export function beginRightPanelAttempt(input: RightPanelAttemptInput): RightPanelAttemptController {
   ensureLifecycleListeners()
-  const visitId = getRightPanelVisitId()
+  const telemetryAttempt: TelemetryAttemptHandle = beginTelemetryAttempt("app")
+  const visitId = telemetryAttempt.consentedAtStart ? getRightPanelVisitId() : randomToken("rpv")
   const platform = input.platform ?? detectRightPanelPlatform()
   const layout = input.layout ?? "desktop-narrow"
   const warmth = input.warmth ?? "cold"
-  const telemetryAttempt: TelemetryAttemptHandle = beginTelemetryAttempt("app")
   const startedPerf = perfNow()
+  const hiddenAtStart = typeof document !== "undefined" && document.visibilityState === "hidden"
   let settled = false
   let timeoutId: ReturnType<typeof setTimeout> | null = null
 
-  const clearDeadline = () => {
+  const clearTimer = () => {
     if (timeoutId !== null) {
       clearTimeout(timeoutId)
       timeoutId = null
     }
   }
 
-  void telemetryAttempt.track("right_panel.attempt.started", {
-    attemptId: telemetryAttempt.attemptId,
-    visitId,
-    surface: input.surface,
-    entry: input.entry,
-    panelCategory: input.panelCategory,
-    platform,
-    layout,
-    warmth,
-  })
+  if (telemetryAttempt.consentedAtStart) {
+    void telemetryAttempt.track("right_panel.attempt.started", {
+      attemptId: telemetryAttempt.attemptId,
+      visitId,
+      surface: input.surface,
+      entry: input.entry,
+      panelCategory: input.panelCategory,
+      platform,
+      layout,
+      warmth,
+    })
+  }
 
   const settle = (
     outcome: RightPanelAttemptOutcome,
@@ -279,10 +349,14 @@ export function beginRightPanelAttempt(input: RightPanelAttemptInput): RightPane
   ): Promise<BehaviorEventDeliveryResult | null> => {
     if (settled) return Promise.resolve(null)
     settled = true
-    clearDeadline()
-    openAttempts.delete(handle)
+    clearTimer()
+    openAttempts.delete(trackedEntry)
+    if (!telemetryAttempt.consentedAtStart) {
+      return Promise.resolve({ delivered: [], failed: [], skippedReason: "disabled" })
+    }
     const durationMs = Math.max(0, Math.round(perfNow() - startedPerf))
     const hiddenDuringAttempt =
+      hiddenAtStart ||
       (typeof document !== "undefined" && document.visibilityState === "hidden") ||
       documentHiddenAt >= startedPerf
     return telemetryAttempt.track(
@@ -311,6 +385,13 @@ export function beginRightPanelAttempt(input: RightPanelAttemptInput): RightPane
   const abandon = (flushImmediately = false) =>
     settle("abandoned", { reasonCode: "unmounted", flushImmediately })
 
+  const trackedEntry = {
+    abandon: (flush?: boolean) => {
+      void abandon(flush)
+    },
+    clearTimer,
+  }
+
   const handle: RightPanelAttemptController = {
     attemptId: telemetryAttempt.attemptId,
     visitId,
@@ -320,13 +401,14 @@ export function beginRightPanelAttempt(input: RightPanelAttemptInput): RightPane
     settle,
     abandon,
   }
-  openAttempts.add(handle)
+  openAttempts.add(trackedEntry)
 
   if (input.timeoutMs !== undefined && input.timeoutMs > 0) {
     timeoutId = setTimeout(() => {
       timeoutId = null
       void settle("timeout")
     }, input.timeoutMs)
+    ;(timeoutId as { unref?: () => void }).unref?.()
   }
 
   return handle
@@ -365,19 +447,26 @@ function writeLastActionVisit(visitId: string): void {
  * Record a real right-panel value action receipt (#15, #16, #17, #21).
  * Distinguishes confirmed writes vs browser download handoff vs cancellations,
  * same-visit repeats (`repeatInVisit`), and prior-visit return (`returnVisit`).
+ * Performs zero storage writes while telemetry consent is OFF.
  */
 export function recordRightPanelAction(
   input: RightPanelActionInput
 ): Promise<BehaviorEventDeliveryResult> {
+  if (!isRightPanelTelemetryConsented()) {
+    return Promise.resolve({ delivered: [], failed: [], skippedReason: "disabled" })
+  }
   const visitId = getRightPanelVisitId()
-  const lastVisit = readLastActionVisit()
-  const returnVisit = Boolean(lastVisit && lastVisit !== visitId)
+  if (returningVisitLatch === null) {
+    const lastVisit = readLastActionVisit()
+    returningVisitLatch = Boolean(lastVisit && lastVisit !== visitId)
+  }
+  const returnVisit = returningVisitLatch
   const repeatKey = `${visitId}:${input.panelCategory}:${input.actionKind}`
   const isSuccess = input.outcome === "succeeded" || input.outcome === "handed-off"
   const repeatInVisit = isSuccess && completedActionsInCurrentVisit.has(repeatKey)
   if (isSuccess) {
-    completedActionsInCurrentVisit.add(repeatKey)
-    if (lastVisit !== visitId) writeLastActionVisit(visitId)
+    addBounded(completedActionsInCurrentVisit, repeatKey)
+    writeLastActionVisit(visitId)
   }
   return trackEventDelivery("right_panel.action.completed", {
     visitId,
@@ -412,22 +501,44 @@ function recoveryStorageKey(scopeKey: string, panelCategory: RightPanelCategory)
 }
 
 function loadPendingRecoveries(): void {
-  if (typeof sessionStorage === "undefined") return
-  try {
-    const raw = sessionStorage.getItem(PENDING_RECOVERY_INDEX_KEY)
-    if (!raw) return
-    const parsed = JSON.parse(raw) as Record<string, PendingRecoveryRecord>
-    for (const [key, value] of Object.entries(parsed)) {
-      if (!pendingRecoveries.has(key)) pendingRecoveries.set(key, value)
+  const now = Date.now()
+  let mutated = false
+  for (const [key, record] of pendingRecoveries) {
+    if (now - record.startedAt > PENDING_RECOVERY_TTL_MS) {
+      pendingRecoveries.delete(key)
+      mutated = true
     }
-  } catch {
-    /* ignore storage errors */
   }
+  if (typeof sessionStorage !== "undefined") {
+    try {
+      const raw = sessionStorage.getItem(PENDING_RECOVERY_INDEX_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, PendingRecoveryRecord>
+        for (const [key, value] of Object.entries(parsed)) {
+          if (
+            typeof value?.startedAt === "number" &&
+            now - value.startedAt <= PENDING_RECOVERY_TTL_MS
+          ) {
+            if (!pendingRecoveries.has(key)) pendingRecoveries.set(key, value)
+          } else {
+            mutated = true
+          }
+        }
+      }
+    } catch {
+      mutated = true
+    }
+  }
+  if (mutated && isRightPanelTelemetryConsented()) savePendingRecoveries()
 }
 
 function savePendingRecoveries(): void {
   if (typeof sessionStorage === "undefined") return
   try {
+    if (pendingRecoveries.size === 0) {
+      sessionStorage.removeItem(PENDING_RECOVERY_INDEX_KEY)
+      return
+    }
     sessionStorage.setItem(
       PENDING_RECOVERY_INDEX_KEY,
       JSON.stringify(Object.fromEntries(pendingRecoveries))
@@ -450,10 +561,17 @@ export interface RightPanelRecoveryInput {
  * Record the start of a recovery flow from an unavailable panel (#18).
  * Persists a frozen attempt snapshot so returning to the original task/panel
  * — even after route navigation or reload — emits the matching recovery receipt.
+ * Performs zero storage writes while telemetry consent is OFF.
  */
 export function beginRightPanelRecovery(input: RightPanelRecoveryInput): string {
+  if (!isRightPanelTelemetryConsented()) return ""
   loadPendingRecoveries()
   const key = recoveryStorageKey(input.scopeKey, input.panelCategory)
+  // If a prior recovery attempt for the same target is still open, settle it
+  // as abandoned before overwriting so denominator counts stay balanced.
+  if (pendingRecoveries.has(key)) {
+    void completeRightPanelRecovery(input.scopeKey, input.panelCategory, "abandoned")
+  }
   const persistKey = `cognia-rp-recovery:${key}`
   const attempt = beginTelemetryAttempt("app", { persistKey })
   const platform = input.platform ?? detectRightPanelPlatform()
@@ -492,7 +610,7 @@ export function completeRightPanelRecovery(
   if (!record) return Promise.resolve(null)
   pendingRecoveries.delete(key)
   savePendingRecoveries()
-  const attempt = resumeTelemetryAttempt(record.persistKey, "app")
+  const attempt = resumeTelemetryAttempt(record.persistKey, "app", PENDING_RECOVERY_TTL_MS)
   if (!attempt) return Promise.resolve(null)
   attempt.clearPersisted()
   return attempt.track("right_panel.recovery.settled", {
@@ -521,6 +639,9 @@ export interface RightPanelContinuityInput {
 export function recordRightPanelContinuity(
   input: RightPanelContinuityInput
 ): Promise<BehaviorEventDeliveryResult> {
+  if (!isRightPanelTelemetryConsented()) {
+    return Promise.resolve({ delivered: [], failed: [], skippedReason: "disabled" })
+  }
   return trackEventDelivery("right_panel.continuity.recorded", {
     continuityKind: input.continuityKind,
     surface: input.surface,
@@ -532,12 +653,14 @@ export function recordRightPanelContinuity(
   })
 }
 
-/** Test seam — resets visit caches, open attempts, and pending recoveries. */
+/** Test seam — resets visit caches, active timers, open attempts, and pending recoveries. */
 export function __resetRightPanelTelemetryForTests(): void {
+  for (const entry of openAttempts) entry.clearTimer()
+  openAttempts.clear()
   memoryVisitId = null
+  returningVisitLatch = null
   completedActionsInCurrentVisit.clear()
   exposedKeysInCurrentVisit.clear()
   pendingRecoveries.clear()
-  openAttempts.clear()
   documentHiddenAt = Number.NEGATIVE_INFINITY
 }

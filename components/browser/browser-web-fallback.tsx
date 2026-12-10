@@ -251,7 +251,19 @@ export function BrowserWebFallback({
             onClick={() => {
               setLoading(false)
               setFrameIssue("error")
-              void navAttemptRef.current?.settle("blocked", { reasonCode: "iframe-blocked" })
+              if (navAttemptRef.current && !navAttemptRef.current.settled) {
+                void navAttemptRef.current.settle("blocked", { reasonCode: "iframe-blocked" })
+              } else {
+                // Cross-origin `onLoad` already settled `unverified`; record the
+                // user-confirmed framing refusal explicitly rather than dropping it.
+                const reported = beginRightPanelAttempt({
+                  surface: "chat-dock",
+                  entry: "other",
+                  panelCategory: "browser",
+                  warmth: "warm",
+                })
+                void reported.settle("blocked", { reasonCode: "iframe-blocked" })
+              }
             }}
           >
             {t("loadError.frameHelp")}

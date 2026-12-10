@@ -121,6 +121,7 @@ import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import {
   classifyRightPanelCategory,
   recordRightPanelContinuity,
+  recordRightPanelEntryExposure,
   resolveRightPanelLayout,
 } from "@/lib/telemetry/right-panel-telemetry"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
@@ -485,6 +486,16 @@ export function DockTabStrip({
   useEffect(() => {
     if (activeKey) tabRefs.current.get(activeKey)?.scrollIntoView?.({ inline: "nearest" })
   }, [activeKey])
+
+  useEffect(() => {
+    if (keys.length === 0) return
+    void recordRightPanelEntryExposure({
+      surface: "chat-dock",
+      entry: "tab-strip",
+      panelCategory: classifyRightPanelCategory(activePanelId),
+      layout: resolveRightPanelLayout(layout?.mode, "desktop"),
+    })
+  }, [activePanelId, keys.length, layout?.mode])
 
   const activatePanel = (panelId: string) => {
     // Park the artifact rather than closing it: its tab stays on the strip.

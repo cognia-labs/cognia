@@ -15,6 +15,7 @@ import {
   beginRightPanelAttempt,
   beginRightPanelRecovery,
   classifyRightPanelCategory,
+  classifyRightPanelSurface,
   completeRightPanelRecovery,
   recordRightPanelAction,
   recordRightPanelContinuity,
@@ -223,10 +224,125 @@ describe("right-panel telemetry (#11-#14, #18, #20-#21, #24-#26)", () => {
     })
   })
 
-  it("collapses plugin panel ids to the closed plugin category", () => {
+  it("collapses plugin panel ids and maps real production panel ids and surfaces accurately", () => {
     expect(classifyRightPanelCategory("plugin.acme.secret-tool")).toBe("plugin")
+    expect(classifyRightPanelCategory("acme:custom-panel")).toBe("plugin")
     expect(classifyRightPanelCategory("workspace")).toBe("workspace")
     expect(classifyRightPanelCategory("cloud-document")).toBe("document")
+    expect(classifyRightPanelCategory("session-sidechat")).toBe("sidechat")
+    expect(classifyRightPanelCategory("conversation-changes")).toBe("review")
+    expect(classifyRightPanelCategory("project-overview")).toBe("overview")
+    expect(classifyRightPanelCategory("inspector")).toBe("overview")
+    expect(classifyRightPanelCategory("execution")).toBe("runs")
     expect(classifyRightPanelCategory("unknown-custom")).toBe("other")
+    expect(classifyRightPanelSurface("project-file")).toBe("project-workbench")
+    expect(classifyRightPanelSurface("canvas-document")).toBe("canvas-workbench")
+  })
+
+  it("writes zero localStorage/sessionStorage state while telemetry consent is OFF and latches returnVisit across a whole returning visit", async () => {
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: false,
+      destinations: { local: true, remote: false },
+    })
+    localStorage.removeItem("cognia-right-panel-last-action-visit")
+    sessionStorage.clear()
+    __resetRightPanelTelemetryForTests()
+
+    expect(
+      recordRightPanelEntryExposure({
+        surface: "chat-dock",
+        entry: "tab-strip",
+        panelCategory: "workspace",
+      })
+    ).toBeNull()
+    await recordRightPanelAction({
+      surface: "chat-dock",
+      panelCategory: "artifact",
+      actionKind: "copy",
+      outcome: "succeeded",
+      confirmationKind: "clipboard",
+    })
+    expect(
+      beginRightPanelRecovery({
+        scopeKey: "chat::session:s1",
+        surface: "chat-dock",
+        panelCategory: "workspace",
+        unavailableReason: "host-not-paired",
+        recoveryKind: "pair",
+      })
+    ).toBe("")
+    expect(localStorage.getItem("cognia-right-panel-last-action-visit")).toBeNull()
+    expect(sessionStorage.length).toBe(0)
+
+    // Enable consent mid-visit: exposure must NOT have been suppressed by the pre-consent render.
+    saveBehaviorTelemetrySettings({
+      ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+      enabled: true,
+      destinations: { local: true, remote: false },
+      sampleRate: 1,
+    })
+    const exposed = await recordRightPanelEntryExposure({
+      surface: "chat-dock",
+      entry: "tab-strip",
+      panelCategory: "workspace",
+    })
+    expect(exposed?.delivered).toEqual(["local"])
+
+    // Simulate returning visit with two distinct actions: BOTH must report returnVisit === true.
+    localStorage.setItem("cognia-right-panel-last-action-visit", "rpv-earlier-visit")
+    sessionStorage.clear()
+    __resetRightPanelTelemetryForTests()
+    jest.mocked(appendBehaviorEvent).mockClear()
+
+    await recordRightPanelAction({
+      surface: "chat-dock",
+      panelCategory: "artifact",
+      actionKind: "copy",
+      outcome: "succeeded",
+      confirmationKind: "clipboard",
+    })
+    await recordRightPanelAction({
+      surface: "chat-dock",
+      panelCategory: "artifact",
+      actionKind: "download",
+      outcome: "succeeded",
+      confirmationKind: "written",
+    })
+    const calls = jest.mocked(appendBehaviorEvent).mock.calls.map(([row]) => row)
+    expect(calls[0]!.attributes).toMatchObject({ returnVisit: true, repeatInVisit: false })
+    expect(calls[1]!.attributes).toMatchObject({ returnVisit: true, repeatInVisit: false })
+  })
+
+  it("abandons a prior pending recovery when overwritten for the same target", async () => {
+    const firstId = beginRightPanelRecovery({
+      scopeKey: "chat::session:s1",
+      surface: "chat-dock",
+      panelCategory: "workspace",
+      unavailableReason: "host-offline",
+      recoveryKind: "reconnect",
+    })
+    const secondId = beginRightPanelRecovery({
+      scopeKey: "chat::session:s1",
+      surface: "chat-dock",
+      panelCategory: "workspace",
+      unavailableReason: "host-offline",
+      recoveryKind: "reconnect",
+    })
+    await completeRightPanelRecovery("chat::session:s1", "workspace", "recovered")
+
+    const events = jest.mocked(appendBehaviorEvent).mock.calls.map(([row]) => row)
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        eventName: "right_panel.recovery.settled",
+        attributes: expect.objectContaining({ recoveryId: firstId, outcome: "abandoned" }),
+      })
+    )
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        eventName: "right_panel.recovery.settled",
+        attributes: expect.objectContaining({ recoveryId: secondId, outcome: "recovered" }),
+      })
+    )
   })
 })

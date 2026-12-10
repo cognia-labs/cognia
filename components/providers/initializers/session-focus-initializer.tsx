@@ -41,9 +41,13 @@ import { rememberedDockFor, useDockTabsStore } from "@/stores/artifact/dock-tabs
 import { retryTitleIfNeeded } from "@/lib/ai/generation/title-retry"
 import { subscribeResume } from "@/lib/capacitor/app"
 import { migrateLegacyConversationListState } from "@/lib/connectors/session-bindings"
+import { dockSessionScopeKey } from "@/lib/artifacts/dock-pages"
+import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 import {
+  classifyRightPanelCategory,
   detectRightPanelPlatform,
   recordRightPanelContinuity,
+  resolveRightPanelLayout,
 } from "@/lib/telemetry/right-panel-telemetry"
 
 /**
@@ -69,17 +73,27 @@ export function restoreDockFor(sessionId: string | null): void {
   if (remembered) {
     useArtifactDockLayoutStore.getState().restoreDock(remembered)
     const platform = detectRightPanelPlatform()
-    const isMobile = platform === "capacitor-ios" || platform === "capacitor-android"
+    const narrowViewport =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 767px)").matches
+    const isMobileSheet =
+      platform === "capacitor-ios" || platform === "capacitor-android" || narrowViewport
+    const rememberedLayout = sessionId
+      ? useContextWorkbenchStore.getState().layouts[dockSessionScopeKey(sessionId)]
+      : undefined
     // Attribute layout restore separately from content continuation and explicit
-    // reopen; on mobile, restoring layout keeps the sheet closed (`drawerVisible: false`) (#20).
+    // reopen; on mobile/compact sheets, restoring layout keeps the sheet closed (#20).
     void recordRightPanelContinuity({
       continuityKind: "layout-restore",
       surface: "chat-dock",
-      panelCategory: "other",
-      drawerVisible: !isMobile && remembered.open && !remembered.dismissed,
+      panelCategory: classifyRightPanelCategory(rememberedLayout?.activePanelId),
+      drawerVisible: !isMobileSheet && remembered.open && !remembered.dismissed,
       warmth: "warm",
       platform,
-      layout: isMobile ? "mobile-sheet" : "desktop-narrow",
+      layout: isMobileSheet
+        ? "mobile-sheet"
+        : resolveRightPanelLayout(rememberedLayout?.mode, "desktop"),
     })
   } else {
     parkIdleArtifactDock(sessionId)

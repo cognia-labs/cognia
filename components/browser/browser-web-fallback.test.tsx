@@ -361,6 +361,19 @@ describe("BrowserWebFallback", () => {
           }),
         })
       )
+
+      // Clicking frameHelp after an opaque cross-origin load still records blocked.
+      fireEvent.click(screen.getByRole("button", { name: "browser.loadError.frameHelp" }))
+      await waitFor(() =>
+        expect(captured).toContainEqual({
+          name: "right_panel.attempt.settled",
+          attributes: expect.objectContaining({
+            panelCategory: "browser",
+            outcome: "blocked",
+            reasonCode: "iframe-blocked",
+          }),
+        })
+      )
     } finally {
       configureBehaviorEventExporters([])
       configureBehaviorTelemetrySettings(null)

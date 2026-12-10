@@ -1544,16 +1544,28 @@ function ContextWorkbenchView({
   }
 
   const telemetrySurface = classifyRightPanelSurface(resource.kind, workbenchInstanceId)
-  const activePanelCategory = activePanel ? classifyRightPanelCategory(activePanel.id) : null
+  const activePanelCategory = activePanel
+    ? classifyRightPanelCategory(activePanel.id, { isPlugin: Boolean(activePanel.pluginId) })
+    : null
   const activeUnavailable = activePanel ? unavailabilityOf(activePanel.id) : undefined
   const activeWaitingForChatScope = Boolean(activePanel?.requiresChatScope && !resourceSession)
+  const pendingChatScopeAttemptRef = useRef<{
+    panelId: string
+    attempt: ReturnType<typeof beginRightPanelAttempt>
+  } | null>(null)
   useEffect(() => {
     if (concealed || bodyHidden || !activePanelCategory) return
     if (activeUnavailable || activeWaitingForChatScope) return
     // Complete any pending recovery flow once the original target panel is
     // visibly available again in this scope (#18).
     void completeRightPanelRecovery(scopeKey, activePanelCategory, "recovered")
+    if (activePanel && pendingChatScopeAttemptRef.current?.panelId === activePanel.id) {
+      const pending = pendingChatScopeAttemptRef.current
+      pendingChatScopeAttemptRef.current = null
+      void pending.attempt.settle("ready")
+    }
   }, [
+    activePanel,
     activePanelCategory,
     activeUnavailable,
     activeWaitingForChatScope,
@@ -1561,21 +1573,15 @@ function ContextWorkbenchView({
     concealed,
     scopeKey,
   ])
+  useEffect(() => {
+    return () => {
+      pendingChatScopeAttemptRef.current?.attempt.abandon()
+      pendingChatScopeAttemptRef.current = null
+    }
+  }, [scopeKey])
 
   const handleActivate = (panel: ContextPanelDefinition, source: "rail" | "tab" = "tab") => {
     touchActiveContextHost(scopeKey)
-    const panelUnavailable = unavailabilityOf(panel.id)
-    const activationAttempt = beginRightPanelAttempt({
-      surface: telemetrySurface,
-      entry: "header",
-      panelCategory: classifyRightPanelCategory(panel.id),
-      layout: resolveRightPanelLayout(layout.mode, placement),
-      warmth: layout.activatedPanelIds.includes(panel.id) ? "warm" : "cold",
-    })
-    void activationAttempt.settle(
-      panelUnavailable ? "blocked" : "ready",
-      panelUnavailable ? { reasonCode: panelUnavailable.reason } : undefined
-    )
     if (source === "rail" && bodyHidden) {
       // From the rail there is nothing to toggle shut — every click opens,
       // including a click on whatever was last in front. It then falls through
@@ -1604,6 +1610,22 @@ function ContextWorkbenchView({
       pushPanelHistory(scopeKey, panel.id)
       navigatePanel(scopeKey, panel.id, panel.preferredMode ?? "narrow")
       return
+    }
+    const panelUnavailable = unavailabilityOf(panel.id)
+    const activationAttempt = beginRightPanelAttempt({
+      surface: telemetrySurface,
+      entry: "header",
+      panelCategory: classifyRightPanelCategory(panel.id, { isPlugin: Boolean(panel.pluginId) }),
+      layout: resolveRightPanelLayout(layout.mode, placement),
+      warmth: layout.activatedPanelIds.includes(panel.id) ? "warm" : "cold",
+    })
+    if (panelUnavailable) {
+      void activationAttempt.settle("blocked", { reasonCode: panelUnavailable.reason })
+    } else if (panel.requiresChatScope && !resourceSession) {
+      pendingChatScopeAttemptRef.current?.attempt.settle("cancelled", { reasonCode: "superseded" })
+      pendingChatScopeAttemptRef.current = { panelId: panel.id, attempt: activationAttempt }
+    } else {
+      void activationAttempt.settle("ready")
     }
     let seen = lifecyclePanelsRef.current.get(scopeKey)
     if (!seen) {
@@ -2612,7 +2634,14 @@ function ContextWorkbenchView({
                             <DropdownMenuItem
                               className="pl-8"
                               data-testid={`context-workbench-recovery-${panel.id}`}
-                              onSelect={() => runRecovery(recovery)}
+                              onSelect={() =>
+                                runRecovery(recovery, {
+                                  scopeKey,
+                                  panelId: panel.id,
+                                  surface: telemetrySurface,
+                                  unavailableReason: unavailable.reason,
+                                })
+                              }
                             >
                               {t(
                                 `contextWorkbench.availability.recovery.${contextPanelRecoveryLabelKey(recovery)}`

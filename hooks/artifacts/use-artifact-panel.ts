@@ -57,6 +57,7 @@ import {
   onArtifactPreviewRequest,
 } from "@/lib/artifacts/preview-view-request"
 import { loggers } from "@cognia/logging"
+import { captureChatNavigation } from "@/components/chat/message-parts/chat-navigation-guard"
 import {
   recordRightPanelAction,
   resolveRightPanelLayout,
@@ -737,23 +738,25 @@ export function useArtifactPanelState() {
   const handleSaveToProject = async () => {
     if (!activeArtifact) return
     const sessionId = useChatStore.getState().activeSessionId
-    // Same chain the workspace panel resolves its root from — the
-    // conversation's execution root first, so a save defaults into the tree the
-    // agent is working in. Falls back to the project the artifact was authored
-    // under when the chat itself is unbound.
-    const session = sessionId ? await getSession(sessionId) : undefined
-    const { project, root } = resolveSessionExecutionRoot(
-      {
-        projectId: session?.projectId ?? activeArtifact.projectId,
-        ...(session?.executionContext ? { executionContext: session.executionContext } : {}),
-      },
-      useProjectStore.getState().projects
-    )
-    // Save-into-workspace is always the source text: the point is to drop a
-    // file the agent can then read and edit, not a picture of one.
-    const rendered = await renderArtifactExport(activeArtifact, "raw")
-    const filename = artifactExportFilename(activeArtifact, "raw")
+    const isCurrent = sessionId ? captureChatNavigation(sessionId) : null
+    let saved = false
     try {
+      // Same chain the workspace panel resolves its root from — the
+      // conversation's execution root first, so a save defaults into the tree the
+      // agent is working in. Falls back to the project the artifact was authored
+      // under when the chat itself is unbound.
+      const session = sessionId ? await getSession(sessionId) : undefined
+      const { project, root } = resolveSessionExecutionRoot(
+        {
+          projectId: session?.projectId ?? activeArtifact.projectId,
+          ...(session?.executionContext ? { executionContext: session.executionContext } : {}),
+        },
+        useProjectStore.getState().projects
+      )
+      // Save-into-workspace is always the source text: the point is to drop a
+      // file the agent can then read and edit, not a picture of one.
+      const rendered = await renderArtifactExport(activeArtifact, "raw")
+      const filename = artifactExportFilename(activeArtifact, "raw")
       const outcome = await saveExport({
         filename,
         data: rendered.data,
@@ -772,6 +775,7 @@ export function useArtifactPanelState() {
         })
         return
       }
+      saved = true
       if (isDesktop) setLastDownloadPath(outcome.location)
       const handedOff = outcome.confirmation === "handed-off" || outcome.platform === "web"
       void recordRightPanelAction({
@@ -784,10 +788,11 @@ export function useArtifactPanelState() {
       })
 
       // The dialog lets the user leave the project entirely; only a path that
-      // landed under a mounted root can be revealed in the workspace panel.
+      // landed under a mounted root can be revealed in the workspace panel, and
+      // only while the originating conversation is still active.
       const roots = project ? allRootPaths(project) : []
       const containing = roots.find((candidate) => outcome.location.startsWith(`${candidate}/`))
-      if (sessionId && containing) {
+      if (sessionId && containing && (!isCurrent || isCurrent())) {
         useArtifactDockLayoutStore.getState().revealWorkspaceFile({
           sessionId,
           rootPath: containing,
@@ -801,6 +806,17 @@ export function useArtifactPanelState() {
         revealed: Boolean(containing),
       })
     } catch (error) {
+      if (!saved) {
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "artifact",
+          actionKind: "save-to-project",
+          outcome: "failed",
+          confirmationKind: "none",
+          reasonCode: "other",
+          layout: currentPanelLayout,
+        })
+      }
       loggers.ui.error("artifacts.action.save-to-project-failed", error, {
         artifactId: activeArtifact.id,
       })

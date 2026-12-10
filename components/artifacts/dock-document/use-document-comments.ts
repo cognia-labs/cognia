@@ -307,6 +307,14 @@ export function useDocumentComments(sessionId: string, tab: DockDocumentTab) {
       const activeBinding = documentMemory(tab.id).binding
       if (!activeBinding) {
         setActionError("notAuthorized")
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "document",
+          actionKind: actionKey === "suggest" ? "apply-change" : "comment",
+          outcome: "failed",
+          confirmationKind: "none",
+          reasonCode: "not-authorized",
+        })
         return null
       }
       setBusyAction(actionKey)
@@ -322,6 +330,14 @@ export function useDocumentComments(sessionId: string, tab: DockDocumentTab) {
           dropDocumentIdentity(tab.id)
           setAccounts(available)
           setActionError("notAuthorized")
+          void recordRightPanelAction({
+            surface: "chat-dock",
+            panelCategory: "document",
+            actionKind: actionKey === "suggest" ? "apply-change" : "comment",
+            outcome: "failed",
+            confirmationKind: "none",
+            reasonCode: "not-authorized",
+          })
           return null
         }
         const receipt = await execute(buildRef(activeBinding), {
@@ -336,16 +352,27 @@ export function useDocumentComments(sessionId: string, tab: DockDocumentTab) {
         if (receipt.documentRevision) {
           updateDocumentMemory(tab.id, { remoteRevision: receipt.documentRevision })
         }
-        const applied = receipt.commentStatus === "applied"
+        if (receipt.operation === "suggest-edit" && receipt.bodyStatus === "applied") {
+          void recordRightPanelAction({
+            surface: "chat-dock",
+            panelCategory: "document",
+            actionKind: "apply-change",
+            outcome: "succeeded",
+            confirmationKind: "provider-receipt",
+          })
+        }
+        const commentApplied = receipt.commentStatus === "applied"
         void recordRightPanelAction({
           surface: "chat-dock",
           panelCategory: "document",
           actionKind: "comment",
-          outcome: applied ? "succeeded" : "failed",
+          outcome: commentApplied ? "succeeded" : "failed",
           confirmationKind: "provider-receipt",
-          ...(applied ? {} : { reasonCode: "provider-error" }),
+          ...(commentApplied ? {} : { reasonCode: "provider-error" }),
         })
-        if (!mounted.current || !currentTab()) return receipt
+        // Return `null` when unmounted or switched away so callers do not call
+        // React `setState` on an unmounted/background view after we recorded the receipt.
+        if (!mounted.current || !currentTab()) return null
         setLastReceipt(receipt)
         await refresh()
         return receipt

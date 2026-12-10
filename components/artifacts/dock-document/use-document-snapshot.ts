@@ -131,6 +131,7 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
   const requestId = useRef(0)
   const autoFetched = useRef<string | null>(null)
   const mounted = useRef(false)
+  const activeTelemetryAttemptRef = useRef<ReturnType<typeof beginRightPanelAttempt> | null>(null)
   const latest = memory?.latest
   const sent = memory?.sent ?? (memory?.seed?.origin === "sent" ? memory.seed : undefined)
   const content = !showLatest && sent ? sent : (latest ?? sent ?? memory?.seed)
@@ -140,6 +141,8 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
     subscribeDockDocumentLifecycle()
     return () => {
       mounted.current = false
+      activeTelemetryAttemptRef.current?.abandon()
+      activeTelemetryAttemptRef.current = null
       invalidateDocument(tab.id)
     }
   }, [tab.id])
@@ -223,17 +226,38 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
       if (!provider || !reach.available || !source.canReopen || !currentTab()) return
       const trigger: DocumentRefreshTrigger = options?.trigger ?? "manual"
       const hadCachedContent = Boolean(content)
+      activeTelemetryAttemptRef.current?.settle("cancelled", { reasonCode: "superseded" })
       const telemetryAttempt = beginRightPanelAttempt({
         surface: "chat-dock",
         entry: trigger === "auto" ? "auto-refresh" : "manual-refresh",
         panelCategory: "document",
         warmth: hadCachedContent ? "warm" : "cold",
       })
+      activeTelemetryAttemptRef.current = telemetryAttempt
+      const recordManualFailure = (reasonCode: RightPanelReasonCode) => {
+        if (trigger !== "manual") return
+        void recordRightPanelAction({
+          surface: "chat-dock",
+          panelCategory: "document",
+          actionKind: "refresh",
+          outcome: "failed",
+          confirmationKind: "none",
+          reasonCode,
+        })
+      }
       try {
         if (tab.remoteDocument?.connectionScoped) {
           const connection = await resolveKeptCopyConnection(tab.remoteDocument)
-          if (!connection || !currentTab()) {
+          if (!currentTab()) {
             void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
+            return
+          }
+          if (!connection) {
+            void telemetryAttempt.settle("blocked", {
+              reasonCode: "not-authorized",
+              staleCacheShown: hadCachedContent,
+            })
+            recordManualFailure("not-authorized")
             return
           }
           // Restore only the captured identity, never another account chosen by coincidence.
@@ -253,10 +277,12 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
       } catch (error) {
         const errorCode: DocsProviderErrorCode =
           error instanceof DocsProviderError ? error.code : "network"
+        const reasonCode = mapDocsErrorReason(errorCode)
         void telemetryAttempt.settle("failed", {
-          reasonCode: mapDocsErrorReason(errorCode),
+          reasonCode,
           staleCacheShown: hadCachedContent,
         })
+        recordManualFailure(reasonCode)
         // Resolving the binding reads the Host (IPC, keyring); a failure there is
         // a retryable preview error, never an unhandled rejection from void refresh().
         if (mounted.current && currentTab())
@@ -336,6 +362,7 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
               reasonCode: "not-authorized",
               staleCacheShown: false,
             })
+            recordManualFailure("not-authorized")
             return false
           }
           const held = useDockDocumentCache.getState().byId[tab.id]?.binding
@@ -468,19 +495,15 @@ export function useDocumentSnapshot(sessionId: string, tab: DockDocumentTab) {
             }
           )
           if (trigger === "manual") {
-            void recordRightPanelAction({
-              surface: "chat-dock",
-              panelCategory: "document",
-              actionKind: "refresh",
-              outcome: "failed",
-              confirmationKind: "none",
-              reasonCode: mapDocsErrorReason(errorCode),
-            })
+            recordManualFailure(mapDocsErrorReason(errorCode))
           }
         } else {
           void telemetryAttempt.settle("cancelled", { reasonCode: "superseded" })
         }
       } finally {
+        if (activeTelemetryAttemptRef.current === telemetryAttempt) {
+          activeTelemetryAttemptRef.current = null
+        }
         untrack()
         controller.abort()
       }
