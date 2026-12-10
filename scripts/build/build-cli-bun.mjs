@@ -468,6 +468,7 @@ for (const [variant, measurements] of Object.entries(sizeReport.variants)) {
   if (measurements.archive) console.log(`build-cli-bun: archived ${measurements.archive}`)
 }
 if (signingMode) console.log(`build-cli-bun: ${signingMode} signed macOS artifacts`)
+pluginArtifacts.release?.()
 console.log(`build-cli-bun: wrote ${path.relative(root, sizeReportFile)}`)
 if (sizeAcceptanceError) {
   throw new Error(`build-cli-bun: ${sizeAcceptanceError.message}`, {

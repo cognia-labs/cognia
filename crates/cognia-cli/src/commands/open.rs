@@ -348,10 +348,9 @@ mod tests {
     /// `buildConversationFilesDeeplink` is tested against too.
     #[test]
     fn files_links_match_the_shared_fixtures() {
-        let fixtures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../lib/filespace/link-fixtures.json"
-        ))
-        .expect("fixture json");
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../lib/filespace/link-fixtures.json"))
+                .expect("fixture json");
         let cases = fixtures["cases"].as_array().expect("cases");
         assert!(!cases.is_empty());
         for case in cases {

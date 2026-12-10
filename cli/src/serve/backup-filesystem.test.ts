@@ -119,6 +119,8 @@ describe("createNodeBackupFilesystem", () => {
 
     await filesystem.writeTextFile(target, "encrypted")
     expect(await readFile(target, "utf8")).toBe("encrypted")
+    expect(await filesystem.statSize!(target)).toBe(Buffer.byteLength("encrypted", "utf8"))
+    expect(await filesystem.statSize!(path.join(root, "missing.cbk"))).toBeNull()
     expect(await filesystem.readDirNames(path.dirname(target))).toEqual(["backup.enc.cbk"])
     await expect(filesystem.writeTextFile(target, "other owner")).rejects.toMatchObject({
       code: "EEXIST",

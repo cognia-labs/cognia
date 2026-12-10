@@ -23,6 +23,7 @@
  */
 import os from "node:os"
 
+import { APP_VERSION } from "@/lib/app-version"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import type { StartupAdmissionPort } from "@/lib/plugin/core/startup-admission"
 import { setHostAuthBackend } from "@/lib/plugin/auth/connection-credentials"
@@ -311,10 +312,11 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
           nodeHostSubscriber,
           startupAdmission: deps.startupAdmission ?? configuredStartupAdmission,
           lifecycleStateAdapter: createCliPluginLifecycleStateAdapter(home),
+          hostVersion: APP_VERSION,
           lifecycleFeatures: {
             ledgerV2: true,
             runtimeServices: true,
-            scopedRealms: false,
+            scopedRealms: true,
           },
         })
         // Native/external uninstalls bypass PluginManager.uninstallPlugin but

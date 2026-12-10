@@ -10,7 +10,7 @@
 //! authors' lockfiles. If esbuild isn't reachable, the error explains
 //! how to add it.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1025,15 +1025,13 @@ mod tests {
         std::fs::create_dir_all(root.join("dist")).unwrap();
         std::fs::write(root.join("dist/index.js"), "main").unwrap();
         std::os::unix::fs::symlink(outside.path(), root.join("assets")).unwrap();
-        assert!(
-            pack_frontend_bundle(
-                &root.join("plugin.zip"),
-                root,
-                &json!({"main":"dist/index.js"}),
-                "dist/index.js"
-            )
-            .is_err()
-        );
+        assert!(pack_frontend_bundle(
+            &root.join("plugin.zip"),
+            root,
+            &json!({"main":"dist/index.js"}),
+            "dist/index.js"
+        )
+        .is_err());
     }
     #[test]
     fn archive_includes_plugin_owned_lsp_and_ide_executables() {

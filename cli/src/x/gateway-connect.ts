@@ -107,6 +107,18 @@ export class RemoteGatewayRefusedError extends Error {
   }
 }
 
+/** An explicitly specified gateway could not be reached; never fail open to Node proxy. */
+export class GatewayUnavailableError extends Error {
+  constructor(readonly gatewayUrl: string) {
+    super(
+      `the explicitly configured cognia gateway at ${gatewayUrl} is not reachable.\n` +
+        `Refusing to fall back to the local Node proxy without gateway privacy and routing policies.\n` +
+        `Fix: start the Cognia gateway at ${gatewayUrl}, or omit --gateway / agentBackends.<agent>.gateway / ${GATEWAY_URL_ENV} / ${GATEWAY_PORT_ENV} / ${GATEWAY_KEY_ENV} to allow automatic fallback.`
+    )
+    this.name = "GatewayUnavailableError"
+  }
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // Constants
 // ────────────────────────────────────────────────────────────────────────────
@@ -168,6 +180,19 @@ export async function probeDesktopGateway(
 // ────────────────────────────────────────────────────────────────────────────
 
 /** Where to look for the desktop gateway. */
+/** Whether the caller explicitly targeted a gateway rather than relying on default auto-discovery. */
+export function hasExplicitGatewayTarget(deps: GatewayConnectDeps = {}): boolean {
+  const env = deps.env ?? process.env
+  return Boolean(
+    deps.gatewayUrl ||
+    deps.gatewayPort !== undefined ||
+    deps.gatewayApiKey ||
+    env[GATEWAY_URL_ENV] ||
+    env[GATEWAY_PORT_ENV] ||
+    env[GATEWAY_KEY_ENV]
+  )
+}
+
 export function resolveGatewayUrl(deps: GatewayConnectDeps = {}): string {
   const env = deps.env ?? process.env
   if (deps.gatewayUrl) return deps.gatewayUrl.replace(/\/$/, "")
@@ -241,7 +266,11 @@ export async function connectGateway(
     throw new GatewayCredentialError(baseUrl, "no ticket request was supplied for this launch")
   }
 
-  // Fallback: start the Node.js proxy with the CLI's own upstream keys.
+  if (hasExplicitGatewayTarget(deps)) {
+    throw new GatewayUnavailableError(gatewayUrl)
+  }
+
+  // Fallback (default auto-discovery only): start the Node.js proxy with the CLI's own upstream keys.
   const startProxy = deps.startProxy ?? startProxyServer
   const config = typeof proxyConfig === "function" ? proxyConfig() : proxyConfig
   const proxy: ProxyServer = await startProxy(config)

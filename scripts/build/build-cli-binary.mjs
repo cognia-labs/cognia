@@ -651,6 +651,7 @@ for (const t of TARGETS) {
   }
 }
 
+pluginArtifacts.release?.()
 console.log(`build-cli-binary: done — built [${built.join(", ")}]` + (skipped.length ? `, skipped [${skipped.join(", ")}]` : ""))
 if (built.length === 0) {
   console.error("build-cli-binary: no targets produced a binary")

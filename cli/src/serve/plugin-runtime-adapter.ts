@@ -1,3 +1,4 @@
+import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
 /** Node adapter for the headless PluginManager lifecycle. */
 
 import { loggers } from "@cognia/logging"
@@ -159,18 +160,33 @@ export function createNodePluginRuntimeAdapter(
       // the supervised brain the service transport provides their real
       // WASM/Python hosts, so project and activate them now. Hybrid is included
       // because both halves transition through one PluginManager lifecycle.
-      for (const entry of await discover()) {
-        if (
+      const nativeEntries = (await discover()).filter(
+        (entry) =>
           entry.manifest.type === "wasm" ||
           entry.manifest.type === "python" ||
           entry.manifest.type === "hybrid" ||
           entry.manifest.type === "vscode-extension"
-        ) {
-          try {
-            await reconcile({ action: "installed", pluginId: entry.id })
-          } catch (error) {
-            loggers.plugin.error(`Headless plugin activation failed: ${entry.id}`, error)
-          }
+      )
+      const byId = new Map(nativeEntries.map((entry) => [entry.id, entry]))
+      const { order } = resolveLoadOrder(
+        nativeEntries.map((entry) => ({
+          id: entry.id,
+          version: entry.manifest.version,
+          dependencies: entry.manifest.dependencies,
+          optionalDependencies: entry.manifest.optionalDependencies,
+          status: "installed" as const,
+        }))
+      )
+      const orderedIds = [
+        ...order,
+        ...nativeEntries.map((e) => e.id).filter((id) => !order.includes(id)),
+      ]
+      for (const id of orderedIds) {
+        if (!byId.has(id)) continue
+        try {
+          await reconcile({ action: "installed", pluginId: id })
+        } catch (error) {
+          loggers.plugin.error(`Headless plugin activation failed: ${id}`, error)
         }
       }
     },

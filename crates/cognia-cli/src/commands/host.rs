@@ -4176,10 +4176,18 @@ mod tests {
     #[test]
     fn canonical_operation_values_are_preserved() {
         for value in [json!(null), json!(false), json!("hello"), json!([1])] {
-            let outcome = parse_operation_response(HttpOutcome { status: 200, body: json!({"id":"op", "done":true,"status":"succeeded","result":value}) }).expect("canonical result");
+            let outcome = parse_operation_response(HttpOutcome {
+                status: 200,
+                body: json!({"id":"op", "done":true,"status":"succeeded","result":value}),
+            })
+            .expect("canonical result");
             assert_eq!(outcome.body, value);
         }
-        let cancelled = parse_operation_response(HttpOutcome {status:200, body:json!({"id":"op","done":true,"status":"cancelled"})}).expect_err("cancelled must fail");
+        let cancelled = parse_operation_response(HttpOutcome {
+            status: 200,
+            body: json!({"id":"op","done":true,"status":"cancelled"}),
+        })
+        .expect_err("cancelled must fail");
         assert_eq!(cancelled.code, "operation_cancelled");
     }
 

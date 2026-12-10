@@ -120,22 +120,24 @@ function foldData(row: Row): Row {
   return row
 }
 
+function quoteIdent(ident: string): string {
+  return `"${ident.replace(/"/g, '""')}"`
+}
+
 function tableNames(db: SqliteDb): string[] {
-  try {
-    return (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Row[])
-      .map((r) => (typeof r.name === "string" ? r.name : ""))
-      .filter(Boolean)
-  } catch {
-    return []
-  }
+  return (
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND (sql IS NULL OR UPPER(sql) NOT LIKE 'CREATE VIRTUAL TABLE%')"
+      )
+      .all() as Row[]
+  )
+    .map((r) => (typeof r.name === "string" ? r.name : ""))
+    .filter((name) => Boolean(name) && !isAuxiliaryTable(name))
 }
 
 function rowsAsMaps(db: SqliteDb, table: string): Row[] {
-  try {
-    return (db.prepare(`SELECT * FROM "${table}"`).all() as Row[]).map(foldData)
-  } catch {
-    return []
-  }
+  return (db.prepare(`SELECT * FROM ${quoteIdent(table)}`).all() as Row[]).map(foldData)
 }
 
 function findTable(tables: string[], want: string): string | undefined {
@@ -170,19 +172,106 @@ function messageTokens(m: Row): OpencodeTokens | undefined {
  * Build normalized sessions from an open DB. Exported for tests (which seed an
  * in-memory `DatabaseSync`).
  */
+function isAuxiliaryTable(name: string): boolean {
+  const lower = name.toLowerCase()
+  return (
+    lower.includes("_fts") ||
+    lower.startsWith("fts_") ||
+    lower.startsWith("sqlite_") ||
+    lower.endsWith("_vec")
+  )
+}
+
+function findOrderedTables(
+  tables: string[],
+  exactAllowlist: readonly string[],
+  fallbackPredicate: (lower: string) => boolean,
+  preferLater: (lower: string) => boolean
+): string[] {
+  let matched = tables.filter((t) => exactAllowlist.includes(t.toLowerCase()))
+  if (matched.length === 0) {
+    matched = tables.filter((t) => fallbackPredicate(t.toLowerCase()))
+  }
+  return matched.sort(
+    (a, b) => Number(preferLater(a.toLowerCase())) - Number(preferLater(b.toLowerCase()))
+  )
+}
+
+function readAndMergeTables(db: SqliteDb, tableList: string[]): Row[] {
+  if (tableList.length === 0) return []
+  if (tableList.length === 1) return rowsAsMaps(db, tableList[0])
+  const merged: Row[] = []
+  const prevTablesById = new Map<string, { slot: number; updated: number }>()
+  for (const tbl of tableList) {
+    const currentEntries: Array<{ id: string; slot: number; updated: number }> = []
+    for (const row of rowsAsMaps(db, tbl)) {
+      const id = firstStr(row, ["id"])
+      if (id) {
+        const updated =
+          nestedNum(row, "time", "updated", [
+            "updated",
+            "time_updated",
+            "updated_at",
+            "updatedAt",
+          ]) ||
+          nestedNum(row, "time", "created", ["created", "time_created", "created_at", "createdAt"])
+        const prev = prevTablesById.get(id)
+        if (prev) {
+          if (updated >= prev.updated) {
+            merged[prev.slot] = row
+            prev.updated = updated
+          }
+        } else {
+          currentEntries.push({ id, slot: merged.length, updated })
+          merged.push(row)
+        }
+      } else {
+        merged.push(row)
+      }
+    }
+    for (const entry of currentEntries) {
+      if (!prevTablesById.has(entry.id)) {
+        prevTablesById.set(entry.id, { slot: entry.slot, updated: entry.updated })
+      }
+    }
+  }
+  return merged
+}
+
+function asInteger(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw
+  if (typeof raw === "bigint") return Number(raw)
+  return null
+}
+
+function partOrdinal(row: Row): number | null {
+  return asInteger(row.ordinal) ?? asInteger(row.index)
+}
+
 export function buildSessions(db: SqliteDb): OpencodeSession[] {
   const tables = tableNames(db)
-  const sessionTbl = findTable(tables, "session") ?? "session"
-  const messageTbl = tables.find((t) => t.toLowerCase().includes("message")) ?? "message"
-  const partTbl =
-    tables.find((t) => t.toLowerCase() === "part" || t.toLowerCase().includes("part")) ?? "part"
+  const sessionTbl = findTable(tables, "session")
+  const messageTbls = findOrderedTables(
+    tables,
+    ["message", "messages", "session_message", "session_messages"],
+    (l) => l.endsWith("_message") || l.endsWith("_messages"),
+    (l) => l.includes("session_message")
+  )
+  const partTbls = findOrderedTables(
+    tables,
+    ["part", "parts", "session_part", "session_parts"],
+    (l) => l.endsWith("_part") || l.endsWith("_parts"),
+    (l) => l.includes("session_part")
+  )
 
-  const sessions = rowsAsMaps(db, sessionTbl)
-  const messages = rowsAsMaps(db, messageTbl)
-  const parts = rowsAsMaps(db, partTbl)
+  const sessions = sessionTbl ? rowsAsMaps(db, sessionTbl) : []
+  const messages = readAndMergeTables(db, messageTbls)
+  const parts = readAndMergeTables(db, partTbls)
   const jobTbl = tables.find((table) => {
     const name = table.toLowerCase()
-    return name === "job" || name === "jobs" || name.includes("background_job")
+    return (
+      name === "job" || name === "jobs" || name === "background_job" || name === "background_jobs"
+    )
   })
   const jobs = jobTbl ? rowsAsMaps(db, jobTbl) : []
 
@@ -212,16 +301,29 @@ export function buildSessions(db: SqliteDb): OpencodeSession[] {
 
   // `SELECT *` gives table-scan order — sort parts by id (lexicographically
   // ordered ULIDs) and messages by createdAt for a deterministic transcript.
-  const partsByMsg = new Map<string, Array<{ pid: string; part: OpencodePart }>>()
+  const partsByMsg = new Map<
+    string,
+    Array<{ ordinal: number | null; pid: string; part: OpencodePart }>
+  >()
   for (const p of parts) {
     const mid = firstStr(p, ["messageID", "message_id", "messageId"])
     if (!mid) continue
     const arr = partsByMsg.get(mid) ?? []
-    arr.push({ pid: firstStr(p, ["id"]) ?? "", part: p as unknown as OpencodePart })
+    arr.push({
+      ordinal: partOrdinal(p),
+      pid: firstStr(p, ["id"]) ?? "",
+      part: p as unknown as OpencodePart,
+    })
     partsByMsg.set(mid, arr)
   }
   for (const arr of partsByMsg.values()) {
-    arr.sort((a, b) => (a.pid < b.pid ? -1 : a.pid > b.pid ? 1 : 0))
+    const allHaveOrdinal = arr.every((entry) => entry.ordinal !== null)
+    arr.sort((a, b) => {
+      if (allHaveOrdinal && a.ordinal !== b.ordinal) {
+        return (a.ordinal as number) - (b.ordinal as number)
+      }
+      return a.pid < b.pid ? -1 : a.pid > b.pid ? 1 : 0
+    })
   }
 
   const msgsBySession = new Map<string, OpencodeMessage[]>()
@@ -274,17 +376,14 @@ export async function nodeOpencodeReader(home: string): Promise<OpencodeSession[
   if (!dbPath) return []
   const sqlite = await loadSqlite()
   if (!sqlite) return []
-  let db: SqliteDb
+  // Strictly read-only so a running OpenCode instance is never mutated.
+  const db = new sqlite.DatabaseSync(dbPath, { readOnly: true })
   try {
-    db = new sqlite.DatabaseSync(dbPath, { readOnly: true })
-  } catch {
     try {
-      db = new sqlite.DatabaseSync(dbPath)
+      db.prepare("PRAGMA busy_timeout = 5000").all()
     } catch {
-      return []
+      // Best-effort pragma on read-only handles.
     }
-  }
-  try {
     return buildSessions(db)
   } finally {
     try {

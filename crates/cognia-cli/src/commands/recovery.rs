@@ -80,8 +80,7 @@ pub fn run(
 /// The desktop app's recovery directory: the same path its recovery controller
 /// opens, so the CLI and the app always edit one policy file.
 fn default_dir() -> Result<PathBuf> {
-    let diagnostics = diagnostics_path()
-        .context("could not determine the local data directory")?;
+    let diagnostics = diagnostics_path().context("could not determine the local data directory")?;
     Ok(recovery_state_dir(&diagnostics))
 }
 
@@ -256,7 +255,9 @@ mod tests {
         let policy = status(&dir).policy.unwrap();
         assert!(applied_lines(&policy)
             .contains(&"User plugins: skipped (once, as requested).".to_string()));
-        assert!(lines.iter().any(|line| line.contains("skip user plugins once")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("skip user plugins once")));
     }
 
     #[test]
@@ -267,7 +268,9 @@ mod tests {
             recovery_state_dir(&diagnostics),
             "the CLI edits the file the recovery controller reads"
         );
-        assert!(default_dir().unwrap().ends_with("Cognia/diagnostics/recovery"));
+        assert!(default_dir()
+            .unwrap()
+            .ends_with("Cognia/diagnostics/recovery"));
     }
 
     #[test]

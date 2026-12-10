@@ -29,6 +29,7 @@ import { detectAgentCli, type SupportedAgent } from "../x/detect-cli"
 import { selectModel } from "../x/model-selector"
 import {
   GatewayCredentialError,
+  GatewayUnavailableError,
   RemoteGatewayRefusedError,
   connectGateway,
   type GatewayConnection,
@@ -273,7 +274,11 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
       env,
     })
   } catch (err) {
-    if (err instanceof GatewayCredentialError || err instanceof RemoteGatewayRefusedError) {
+    if (
+      err instanceof GatewayCredentialError ||
+      err instanceof GatewayUnavailableError ||
+      err instanceof RemoteGatewayRefusedError
+    ) {
       out.error(`\x1b[31m✗\x1b[0m ${err.message}\n`)
       return 1
     }

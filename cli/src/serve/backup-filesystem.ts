@@ -1,6 +1,6 @@
 /** Node filesystem adapter for the shared headless backup scheduler. */
 
-import { mkdir, readdir, readFile, rm, writeFile, open, link } from "node:fs/promises"
+import { mkdir, readdir, readFile, rm, stat, writeFile, open, link } from "node:fs/promises"
 import { randomUUID } from "node:crypto"
 import path from "node:path"
 
@@ -94,6 +94,14 @@ export function createNodeBackupFilesystem(installationId?: string): BackupFiles
     },
     async remove(target) {
       await rm(target, { force: true })
+    },
+    async statSize(target) {
+      try {
+        const info = await stat(target)
+        return typeof info.size === "number" ? info.size : null
+      } catch {
+        return null
+      }
     },
   }
 }

@@ -224,6 +224,7 @@ fn collect_answers(
             let items = [
                 "ts    (TypeScript frontend)",
                 "glance (TypeScript tray-panel glance module)",
+                "library (TypeScript reusable library plugin)",
                 "wasm  (Rust + cargo-component)",
                 "python (Python SDK entrypoint)",
                 "hybrid (Frontend + Python entries)",
@@ -235,15 +236,16 @@ fn collect_answers(
                     "Template kind",
                     &items,
                     0,
-                    "--kind ts|glance|wasm|python|hybrid|vscode-extension",
+                    "--kind ts|glance|library|wasm|python|hybrid|vscode-extension",
                 )
                 .map_err(|e| anyhow!("{e}"))?;
             match idx {
                 0 => TemplateKind::Ts,
                 1 => TemplateKind::Glance,
-                2 => TemplateKind::Wasm,
-                3 => TemplateKind::Python,
-                4 => TemplateKind::Hybrid,
+                2 => TemplateKind::Library,
+                3 => TemplateKind::Wasm,
+                4 => TemplateKind::Python,
+                5 => TemplateKind::Hybrid,
                 _ => TemplateKind::VscodeExtension,
             }
         }
@@ -323,6 +325,7 @@ fn kind_label(kind: TemplateKind) -> &'static str {
         TemplateKind::Wasm => "WASM",
         TemplateKind::Ts => "frontend TypeScript",
         TemplateKind::Glance => "glance module",
+        TemplateKind::Library => "library",
         TemplateKind::Python => "Python",
         TemplateKind::Hybrid => "hybrid",
         TemplateKind::VscodeExtension => "VS Code extension",
@@ -485,6 +488,7 @@ fn template_kind_name(kind: TemplateKind) -> &'static str {
         TemplateKind::Wasm => "wasm",
         TemplateKind::Ts => "ts",
         TemplateKind::Glance => "glance",
+        TemplateKind::Library => "library",
         TemplateKind::Python => "python",
         TemplateKind::Hybrid => "hybrid",
         TemplateKind::VscodeExtension => "vscode-extension",
@@ -496,6 +500,7 @@ fn manifest_plugin_type(kind: TemplateKind) -> &'static str {
         TemplateKind::Wasm => "wasm",
         TemplateKind::Ts => "frontend",
         TemplateKind::Glance => "frontend",
+        TemplateKind::Library => "frontend",
         TemplateKind::Python => "python",
         TemplateKind::Hybrid => "hybrid",
         TemplateKind::VscodeExtension => "vscode-extension",

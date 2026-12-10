@@ -16,6 +16,7 @@ pub enum TemplateKind {
     Wasm,
     Ts,
     Glance,
+    Library,
     Python,
     Hybrid,
     VscodeExtension,
@@ -26,10 +27,11 @@ impl TemplateKind {
     /// invariants. Test-only today (only the `.gitignore` invariant iterates
     /// it); un-gate when a production caller needs it.
     #[cfg(test)]
-    const ALL: [TemplateKind; 6] = [
+    const ALL: [TemplateKind; 7] = [
         Self::Wasm,
         Self::Ts,
         Self::Glance,
+        Self::Library,
         Self::Python,
         Self::Hybrid,
         Self::VscodeExtension,
@@ -40,11 +42,12 @@ impl TemplateKind {
             "wasm" => Ok(Self::Wasm),
             "ts" | "typescript" | "frontend" => Ok(Self::Ts),
             "glance" | "glance-module" => Ok(Self::Glance),
+            "library" | "lib" => Ok(Self::Library),
             "py" | "python" => Ok(Self::Python),
             "hybrid" => Ok(Self::Hybrid),
             "vscode" | "vs-code" | "vscode-extension" => Ok(Self::VscodeExtension),
             other => bail!(
-                "unknown template kind \"{other}\" — expected wasm, ts, glance, python, hybrid, or vscode-extension"
+                "unknown template kind \"{other}\" — expected wasm, ts, glance, library, python, hybrid, or vscode-extension"
             ),
         }
     }
@@ -114,6 +117,30 @@ pub mod glance {
         include_str!("../../../cognia-plugin-template-glance/src/__stubs__/plugin-sdk.ts");
     pub const GITIGNORE: &str = include_str!("../../../cognia-plugin-template-glance/.gitignore");
     pub const README: &str = include_str!("../../../cognia-plugin-template-glance/README.md");
+}
+
+// ── Library plugin template files (ADR-0226) ───────────────────────────────
+pub mod library {
+    pub const PNPM_WORKSPACE: &str =
+        include_str!("../../../cognia-plugin-template-library/pnpm-workspace.yaml");
+    pub const PACKAGE_JSON: &str =
+        include_str!("../../../cognia-plugin-template-library/package.json");
+    pub const TSCONFIG_JSON: &str =
+        include_str!("../../../cognia-plugin-template-library/tsconfig.json");
+    pub const JEST_CONFIG: &str =
+        include_str!("../../../cognia-plugin-template-library/jest.config.cjs");
+    pub const PLUGIN_JSON: &str =
+        include_str!("../../../cognia-plugin-template-library/plugin.json");
+    pub const SRC_INDEX_TS: &str =
+        include_str!("../../../cognia-plugin-template-library/src/index.ts");
+    pub const SRC_UTILS_CJS: &str =
+        include_str!("../../../cognia-plugin-template-library/src/utils.cjs");
+    pub const SRC_INDEX_TEST_TS: &str =
+        include_str!("../../../cognia-plugin-template-library/src/index.test.ts");
+    pub const SRC_STUB_SDK: &str =
+        include_str!("../../../cognia-plugin-template-library/src/__stubs__/plugin-sdk.ts");
+    pub const GITIGNORE: &str = include_str!("../../../cognia-plugin-template-library/.gitignore");
+    pub const README: &str = include_str!("../../../cognia-plugin-template-library/README.md");
 }
 
 // ── Python template files ──────────────────────────────────────────────────
@@ -333,6 +360,56 @@ pub fn files_for(kind: TemplateKind, plugin_name: &str) -> Vec<TemplateFile> {
             files.extend(author_type_files());
             files
         }
+        TemplateKind::Library => {
+            let mut files = vec![
+                TemplateFile {
+                    rel_path: PathBuf::from("package.json"),
+                    content: substitute_library_name(library::PACKAGE_JSON, plugin_name),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("pnpm-workspace.yaml"),
+                    content: library::PNPM_WORKSPACE.into(),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("tsconfig.json"),
+                    content: library::TSCONFIG_JSON.into(),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("jest.config.cjs"),
+                    content: library::JEST_CONFIG.into(),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("plugin.json"),
+                    content: substitute_library_name(library::PLUGIN_JSON, plugin_name),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("src").join("index.ts"),
+                    content: substitute_library_name(library::SRC_INDEX_TS, plugin_name),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("src").join("utils.cjs"),
+                    content: substitute_library_name(library::SRC_UTILS_CJS, plugin_name),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("src").join("index.test.ts"),
+                    content: substitute_library_name(library::SRC_INDEX_TEST_TS, plugin_name),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("src").join("__stubs__").join("plugin-sdk.ts"),
+                    content: library::SRC_STUB_SDK.into(),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from(".gitignore"),
+                    content: library::GITIGNORE.into(),
+                },
+                TemplateFile {
+                    rel_path: PathBuf::from("README.md"),
+                    content: substitute_library_name(library::README, plugin_name),
+                },
+            ];
+            files.extend(author_type_files());
+            files
+        }
         TemplateKind::Python => vec![
             TemplateFile {
                 rel_path: PathBuf::from("plugin.json"),
@@ -444,6 +521,14 @@ pub fn next_steps(kind: TemplateKind, target_dir: &Path) -> Vec<String> {
             "cognia plugin build".into(),
             "# installed and enabled: tray panel → Edit → add the module".into(),
         ],
+        TemplateKind::Library => vec![
+            cd,
+            "pnpm install   # (or npm install / yarn install)".into(),
+            "pnpm test      # the library template's jest tests should all pass".into(),
+            "cognia plugin doctor".into(),
+            "cognia plugin lint".into(),
+            "cognia plugin build".into(),
+        ],
         TemplateKind::Python => vec![
             cd,
             "python -m py_compile main.py".into(),
@@ -496,6 +581,12 @@ fn substitute_glance_name(content: &str, target_name: &str) -> String {
     content
         .replace("cognia-plugin-template-glance", target_name)
         .replace("Cognia Plugin Template Glance", &humanize(target_name))
+}
+
+fn substitute_library_name(content: &str, target_name: &str) -> String {
+    content
+        .replace("cognia-plugin-template-library", target_name)
+        .replace("Cognia Plugin Template Library", &humanize(target_name))
 }
 
 fn substitute_python_name(content: &str, target_name: &str) -> String {
@@ -559,6 +650,11 @@ mod tests {
         assert_eq!(TemplateKind::parse("typescript").unwrap(), TemplateKind::Ts);
         assert_eq!(TemplateKind::parse("frontend").unwrap(), TemplateKind::Ts);
         assert_eq!(TemplateKind::parse("glance").unwrap(), TemplateKind::Glance);
+        assert_eq!(
+            TemplateKind::parse("library").unwrap(),
+            TemplateKind::Library
+        );
+        assert_eq!(TemplateKind::parse("lib").unwrap(), TemplateKind::Library);
         assert_eq!(
             TemplateKind::parse("glance-module").unwrap(),
             TemplateKind::Glance
@@ -654,17 +750,25 @@ mod tests {
                     // capability table does not pair them with. Nothing to check.
                     continue;
                 };
-                let populated = fields.iter().any(|field| match manifest.get(*field) {
-                    Some(serde_json::Value::Array(entries)) => !entries.is_empty(),
-                    Some(serde_json::Value::Object(block)) if *field == "workflows" => {
-                        ["nodes", "triggers"].iter().any(|key| {
-                            block
-                                .get(*key)
-                                .and_then(serde_json::Value::as_array)
-                                .is_some_and(|entries| !entries.is_empty())
-                        })
+                let populated = fields.iter().any(|field| {
+                    let value = field
+                        .split(".")
+                        .try_fold(&manifest, |cur, seg| cur.get(seg));
+                    match value {
+                        Some(serde_json::Value::Array(entries)) => !entries.is_empty(),
+                        Some(serde_json::Value::Object(block)) if *field == "workflows" => {
+                            ["nodes", "triggers"].iter().any(|key| {
+                                block
+                                    .get(*key)
+                                    .and_then(serde_json::Value::as_array)
+                                    .is_some_and(|entries| !entries.is_empty())
+                            })
+                        }
+                        Some(serde_json::Value::Object(block)) if field.starts_with("library.") => {
+                            !block.is_empty()
+                        }
+                        _ => false,
                     }
-                    _ => false,
                 });
                 assert!(
                     populated,
@@ -701,7 +805,10 @@ mod tests {
                     continue;
                 }
                 for field in fields.iter() {
-                    let populated = match manifest.get(*field) {
+                    let value = field
+                        .split(".")
+                        .try_fold(&manifest, |cur, seg| cur.get(seg));
+                    let populated = match value {
                         Some(serde_json::Value::Array(entries)) => !entries.is_empty(),
                         Some(serde_json::Value::Object(block)) if *field == "workflows" => {
                             ["nodes", "triggers"].iter().any(|key| {
@@ -710,6 +817,9 @@ mod tests {
                                     .and_then(serde_json::Value::as_array)
                                     .is_some_and(|entries| !entries.is_empty())
                             })
+                        }
+                        Some(serde_json::Value::Object(block)) if field.starts_with("library.") => {
+                            !block.is_empty()
                         }
                         _ => false,
                     };
@@ -834,7 +944,10 @@ mod tests {
             "action.increment",
             "action.reset",
         ] {
-            assert!(source.contains(&format!("\"{key}\"")), "source never uses {key}");
+            assert!(
+                source.contains(&format!("\"{key}\"")),
+                "source never uses {key}"
+            );
             assert!(en.contains_key(key), "en is missing {key}");
         }
         // No startup event: an enabled plugin activates, and a declared module
@@ -889,12 +1002,16 @@ mod tests {
                 {
                     continue;
                 }
-                let Some(at) = line.rfind(" from ") else { continue };
+                let Some(at) = line.rfind(" from ") else {
+                    continue;
+                };
                 let rest = &line[at + 6..];
                 let Some(quote) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') else {
                     continue;
                 };
-                let Some(end) = rest[1..].find(quote) else { continue };
+                let Some(end) = rest[1..].find(quote) else {
+                    continue;
+                };
                 let specifier = &rest[1..1 + end];
                 if specifier.starts_with('.') || specifier.starts_with("@cognia/") {
                     continue;
@@ -923,6 +1040,7 @@ mod tests {
         for (kind, package_json) in [
             (TemplateKind::Ts, ts::PACKAGE_JSON),
             (TemplateKind::Glance, glance::PACKAGE_JSON),
+            (TemplateKind::Library, library::PACKAGE_JSON),
         ] {
             let package: serde_json::Value = serde_json::from_str(package_json).unwrap();
             for name in &imports {
@@ -1177,10 +1295,7 @@ mod tests {
         // so standalone author projects must be able to resolve that published
         // peer without relying on this repository's node_modules.
         let package: serde_json::Value = serde_json::from_str(ts::PACKAGE_JSON).expect("package");
-        assert_eq!(
-            package["dependencies"]["@agentclientprotocol/sdk"],
-            "1.5.0"
-        );
+        assert_eq!(package["dependencies"]["@agentclientprotocol/sdk"], "1.5.0");
         // They stay external at build time — the host hands out its instances.
         assert!(ts::PACKAGE_JSON.contains("--external:@cognia/plugin-sdk"));
         assert!(ts::PACKAGE_JSON.contains("--external:@cognia/plugin-ui"));

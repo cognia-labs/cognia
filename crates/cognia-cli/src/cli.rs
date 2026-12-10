@@ -721,7 +721,7 @@ pub(crate) enum PluginCommand {
         dir: Option<PathBuf>,
         /// Template kind: `ts` (default, frontend TypeScript), `glance`
         /// (frontend TypeScript contributing a tray-panel glance module),
-        /// `wasm` (Rust + cargo-component), `python`, `hybrid`, or
+        /// `library` (reusable library plugin), `wasm` (Rust + cargo-component), `python`, `hybrid`, or
         /// `vscode-extension` (`vscode` alias accepted).
         #[arg(long)]
         kind: Option<String>,

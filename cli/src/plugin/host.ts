@@ -14,6 +14,7 @@ import {
   type PackageReplacementOwner,
 } from "@/lib/plugin/lifecycle/replace-package"
 import type { PluginGraphReservation } from "@/lib/plugin/core/lifecycle-coordinator"
+import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
 
 import { discoverPlugins, type PluginFs } from "./discover-plugins"
 import type { StagedInstall } from "./install"
@@ -49,12 +50,14 @@ export interface HostManager {
   suspendPlugin: (id: string, reason?: string) => Promise<void>
   setPluginIntent: (id: string, intent: "enabled" | "disabled") => Promise<void>
   unloadPlugin: (id: string) => Promise<void>
+  uninstallPlugin?: (id: string, options?: { purgeData?: boolean }) => Promise<void>
   /** The manager's reload: quiesce, unload, and return to the state it was in. */
   reloadPlugin: (id: string, reason: string) => Promise<void>
   /** Serialize package I/O with activation of the same plugin. */
   withPluginPackageMutation: <T>(id: string, operation: () => Promise<T>) => Promise<T>
   reservePluginRuntimeGraph: (id: string) => PluginGraphReservation
   releasePluginRuntimeGraph: (reservation: PluginGraphReservation) => void
+  isRuntimeStopped?: (id: string) => Promise<boolean>
   list: () => Array<{
     id: string
     name: string
@@ -85,17 +88,66 @@ function originOf(pluginPath: string): PluginOrigin {
  * and skipped so the rest (and chat) keep working.
  */
 export async function registerDiskPlugins(deps: RegisterDeps): Promise<void> {
-  for (const entry of await deps.discover()) {
-    if (!entry.supported) continue
+  const discovered = (await deps.discover()).filter((entry) => entry.supported)
+  const registered: DiskPluginEntry[] = []
+
+  // Phase 1: Register every supported plugin first so dependencies are visible
+  // in the runtime store before any dependent loads or enables (P09).
+  for (const entry of discovered) {
     try {
       await deps.manager.registerDiskPlugin(entry.manifest, entry.dir)
-      if (!deps.disabled.has(entry.id)) {
-        await deps.manager.loadPlugin(entry.id)
-        await deps.manager.enablePlugin(entry.id)
-      }
+      registered.push(entry)
     } catch (err) {
       deps.notify(
         `Plugin "${entry.id}" failed to load: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+  }
+
+  // Phase 2: Resolve dependency order across the full registered set (plus any
+  // already-registered built-ins) so dependencies activate before dependents.
+  const byId = new Map(registered.map((entry) => [entry.id, entry]))
+  const existingRows = deps.manager.list?.() ?? []
+  const existingInputs = existingRows
+    .filter((row) => !byId.has(row.id))
+    .map((row) => ({
+      id: row.id,
+      version: row.version,
+      status: (row.status as import("@/types/plugin").PluginStatus) ?? "enabled",
+    }))
+  const { order, blocked, cycles } = resolveLoadOrder([
+    ...existingInputs,
+    ...registered.map((entry) => ({
+      id: entry.id,
+      version: entry.manifest.version,
+      dependencies: entry.manifest.dependencies,
+      optionalDependencies: entry.manifest.optionalDependencies,
+      status: deps.disabled.has(entry.id) ? ("disabled" as const) : ("installed" as const),
+    })),
+  ])
+
+  for (const cycle of cycles) {
+    for (const id of cycle) {
+      if (byId.has(id) && !deps.disabled.has(id)) {
+        deps.notify(`Plugin "${id}" failed to load: dependency cycle (${cycle.join(" -> ")})`)
+      }
+    }
+  }
+  for (const [id, reasons] of blocked) {
+    if (!byId.has(id) || deps.disabled.has(id)) continue
+    const summary = reasons.map((r) => `${r.dependencyId} (${r.kind})`).join(", ")
+    deps.notify(`Plugin "${id}" failed to load: missing or incompatible dependencies (${summary})`)
+  }
+
+  // Phase 3: Load & enable in topological dependency order.
+  for (const id of order) {
+    if (!byId.has(id) || deps.disabled.has(id)) continue
+    try {
+      await deps.manager.loadPlugin(id)
+      await deps.manager.enablePlugin(id)
+    } catch (err) {
+      deps.notify(
+        `Plugin "${id}" failed to load: ${err instanceof Error ? err.message : String(err)}`
       )
     }
   }
@@ -151,6 +203,7 @@ export async function replaceDiskPlugin(
 function hostPackageOwner(manager: HostManager): PackageReplacementOwner {
   return {
     statusOf: (id) => manager.list().find((plugin) => plugin.id === id)?.status,
+    ...(manager.isRuntimeStopped ? { isRuntimeStopped: manager.isRuntimeStopped } : {}),
     enablePlugin: (id, reason) => manager.enablePlugin(id, reason),
     disablePlugin: (id, reason) => manager.disablePlugin(id, reason),
     suspendPlugin: (id, reason) => manager.suspendPlugin(id, reason),
@@ -162,16 +215,20 @@ function hostPackageOwner(manager: HostManager): PackageReplacementOwner {
   }
 }
 
-/** Unload then remove the plugin's on-disk directory. */
+/** Uninstall (checking all installed dependents + cleaning store/resources) then remove disk directory. */
 export async function uninstallHostPlugin(
   id: string,
   dir: string,
   deps: {
-    manager: Pick<HostManager, "unloadPlugin">
+    manager: Pick<HostManager, "unloadPlugin"> & Partial<Pick<HostManager, "uninstallPlugin">>
     rm?: (p: string, opts: { recursive: boolean; force: boolean }) => Promise<void>
   }
 ): Promise<void> {
-  await deps.manager.unloadPlugin(id)
+  if (deps.manager.uninstallPlugin) {
+    await deps.manager.uninstallPlugin(id)
+  } else {
+    await deps.manager.unloadPlugin(id)
+  }
   await (deps.rm ?? ((p, o) => nodeFsPromises.rm(p, o)))(dir, { recursive: true, force: true })
   releaseAuthProviderOwnership(id)
 }

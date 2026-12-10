@@ -11,7 +11,7 @@ import {
   xCommand,
   type XCommandDeps,
 } from "./x-command"
-import { GatewayCredentialError } from "../x/gateway-connect"
+import { GatewayCredentialError, GatewayUnavailableError } from "../x/gateway-connect"
 import type { ResolvedConfig } from "../config/schema"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 
@@ -457,6 +457,28 @@ describe("xCommand", () => {
     expect(lines.join("")).toContain("cognia gateway (route ticket)")
     // No upstream-key warning in ticket mode: the gateway never needs one.
     expect(errors.join("")).not.toContain("No API key found")
+  })
+
+  it("fails closed and exits 1 when an explicit gateway target is unreachable", async () => {
+    const { sink, errors } = createOutput()
+    let launched = false
+    const args = parseArgv(["x", "claude", "--model", "m", "--gateway", "http://127.0.0.1:5555"])
+    const code = await xCommand(args, {
+      out: sink,
+      detect: async () => ({ installed: true, path: "/usr/bin/claude" }),
+      loadConfig: () => MOCK_CONFIG,
+      connect: async () => {
+        throw new GatewayUnavailableError("http://127.0.0.1:5555")
+      },
+      launch: async () => {
+        launched = true
+        return 0
+      },
+    })
+    expect(code).toBe(1)
+    expect(launched).toBe(false)
+    expect(errors.join("")).toContain("http://127.0.0.1:5555")
+    expect(errors.join("")).toContain("Refusing to fall back")
   })
 
   it("prints the fix and exits 1 when no gateway credential can be obtained", async () => {

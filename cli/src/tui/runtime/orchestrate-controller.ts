@@ -1,14 +1,14 @@
 /**
- * `/orchestrate <objective> [--consensus] [--verify]` controller.
+ * `/orchestrate <objective> [--panel]` controller.
  *
  * Analyzes an objective (reusing `planAutoOrchestration` — PII gate → routing
  * assessment → roster → tasks), chooses a concrete executor via the dispatcher,
- * then either RUNS it (council / ensemble / single analysis prompt, shown in the
- * scrollable document pager) or, for team-shaped executors, previews the plan
- * and defers execution to the desktop (the CLI has no renderer-side team
+ * then either RUNS it (a Router + Fusion Panel or a single routed prompt, shown
+ * in the scrollable document pager) or, for team-shaped executors, previews the
+ * plan and defers execution to the desktop (the CLI has no renderer-side team
  * runtime — same boundary as `/team auto`).
  *
- * `--consensus` opts into a council; `--verify` into a verification ensemble.
+ * `--panel` asks for a Panel: two models answer, a judge writes one answer.
  * Reuses the same client/settings/alias seams as `/team auto` and `/council`.
  * CLI is English-only; system messages are plain strings by repo convention.
  */
@@ -16,15 +16,15 @@ import {
   planAutoOrchestration,
   AutoOrchestrationPiiError,
 } from "@/lib/squads/auto/auto-orchestrate"
-import type { ConsensusSignal } from "@/lib/squads/auto/dispatch-executor"
+import type { PanelSignal } from "@/lib/squads/auto/dispatch-executor"
 import {
-  runCouncilFromProposal,
-  runEnsembleFromProposal,
-  type RunExecutorDeps,
+  routedAgentPrompt,
+  runPanelFromProposal,
+  runSingleSendFromProposal,
+  type RoutedPromptRunner,
 } from "@/lib/squads/auto/run-executor"
 import { renderProposalDoc } from "@/lib/squads/auto/preview-doc"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
-import { defaultCouncilRunPrompt } from "@/lib/ai/council/run-council"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { getSession } from "@/lib/db/sessions"
@@ -50,34 +50,31 @@ export interface OrchestrateDeps {
   plan?: typeof planAutoOrchestration
   /** Enabled routing aliases (defaults to the shared Dexie settings). */
   loadAliases?: () => Promise<string[]>
-  /** Routed prompt runner (defaults to the ADR-0043 routing engine). */
-  runPrompt?: RunExecutorDeps["runPrompt"]
+  /** Routed prompt runner for single-send (defaults to the ADR-0043 routing engine). */
+  runPrompt?: RoutedPromptRunner
+  /** The Panel executor; injected in tests. */
+  runPanel?: typeof runPanelFromProposal
 }
 
 const USAGE = [
   "Usage: /orchestrate <objective> — analyze a task and run the best multi-model shape.",
   "",
   "Optional flags:",
-  "- --consensus — convene a council of models and synthesize a consensus",
-  "- --verify — run a verification ensemble (N samples + synthesis)",
+  "- --panel — ask a Panel: two models answer independently, a judge writes one answer",
 ].join("\n")
 
 export interface ParsedOrchestrateArgs {
   objective: string
-  signal: ConsensusSignal
+  signal: PanelSignal
 }
 
-/** Extract `--consensus` / `--verify` flags; the remainder is the objective. */
+/** Extract the `--panel` flag; the remainder is the objective. */
 export function parseOrchestrateArgs(raw: string): ParsedOrchestrateArgs {
   let rest = raw ?? ""
-  const signal: ConsensusSignal = {}
-  if (/(^|\s)--consensus(\s|$)/.test(rest)) {
-    signal.consensusNeeded = true
-    rest = rest.replace(/(^|\s)--consensus(\s|$)/, " ")
-  }
-  if (/(^|\s)--verify(\s|$)/.test(rest)) {
-    signal.verificationNeeded = true
-    rest = rest.replace(/(^|\s)--verify(\s|$)/, " ")
+  const signal: PanelSignal = {}
+  if (/(^|\s)--panel(\s|$)/.test(rest)) {
+    signal.panelNeeded = true
+    rest = rest.replace(/(^|\s)--panel(\s|$)/, " ")
   }
   return { objective: rest.replace(/\s+/g, " ").trim(), signal }
 }
@@ -127,7 +124,7 @@ export async function orchestrateRun(rawArgs: string, deps: OrchestrateDeps): Pr
     proposal = await (deps.plan ?? planAutoOrchestration)({
       objective: parsed.objective,
       client,
-      consensusSignal: parsed.signal,
+      panelSignal: parsed.signal,
       ...(deps.signal ? { signal: deps.signal } : {}),
     })
   } catch (err) {
@@ -162,46 +159,45 @@ export async function orchestrateRun(rawArgs: string, deps: OrchestrateDeps): Pr
   // Analysis executors run right here.
   deps.dispatch({ type: "ACTIVITY_START", kind: "council", label: truncate(parsed.objective) })
   try {
-    // Like the desktop auto-compose dialog: Agent work, booked on
-    // agentsWorkflows (ADR-0188 D27), with no workspace in the TUI.
-    const runPrompt =
-      deps.runPrompt ??
-      (await defaultCouncilRunPrompt({
-        surface: "agentsWorkflows",
-        origin: "agent",
-        featureId: `cli-orchestrate:${kind}`,
-        workspaceId: null,
-      }))
-    const execDeps: RunExecutorDeps = {
-      loadAliases: deps.loadAliases ?? loadConfiguredAliases,
-      runPrompt,
-      log: (_level, message) => deps.dispatch({ type: "ACTIVITY_PROGRESS", note: message }),
-    }
-    let body: string
+    let result: { markdown: string; ok: boolean }
     let title: string
-    if (kind === "council") {
-      title = "Orchestrate · Council"
-      body = (await runCouncilFromProposal(proposal, execDeps)).markdown
-    } else if (kind === "ensemble") {
-      title = "Orchestrate · Ensemble"
-      body = (await runEnsembleFromProposal(proposal, execDeps)).markdown
+    if (kind === "panel") {
+      title = "Orchestrate · Panel"
+      result = await (deps.runPanel ?? runPanelFromProposal)(proposal, {
+        settings: appSettings,
+        // The TUI has no workspace to attribute the run to.
+        workspaceId: null,
+        scopeId: deps.sessionId,
+        featureId: "cli-orchestrate:panel",
+        ...(deps.signal ? { signal: deps.signal } : {}),
+      })
     } else {
-      // single-send: run the objective once through the top routing alias.
+      // single-send: run the objective once through the top routing alias,
+      // booked like the desktop dialog's as Agent work (ADR-0188 D27).
       title = "Orchestrate · Single agent"
-      const aliases = await execDeps.loadAliases()
-      if (aliases.length === 0) {
-        body =
-          "No models configured. Add a routing alias in Settings → Routing, or send the objective directly in chat."
-      } else {
-        const out = await runPrompt({ modelAlias: aliases[0], userPrompt: proposal.objective })
-        body = out.completion
-      }
+      const aliases = await (deps.loadAliases ?? loadConfiguredAliases)()
+      const runPrompt =
+        deps.runPrompt ??
+        (aliases.length > 0
+          ? await routedAgentPrompt({
+              surface: "agentsWorkflows",
+              origin: "agent",
+              featureId: "cli-orchestrate:single-send",
+              workspaceId: null,
+            })
+          : async () => ({ completion: "" }))
+      // With no alias, the planning client answers it instead.
+      result = await runSingleSendFromProposal(proposal, {
+        loadAliases: async () => aliases,
+        runPrompt,
+        client,
+      })
     }
     deps.dispatch({
       type: "OVERLAY_OPEN",
-      overlay: { kind: "document", title, body, format: "markdown" },
+      overlay: { kind: "document", title, body: result.markdown, format: "markdown" },
     })
-    deps.dispatch({ type: "ACTIVITY_END", status: "done" })
+    deps.dispatch({ type: "ACTIVITY_END", status: result.ok ? "done" : "error" })
   } catch (err) {
     deps.dispatch({ type: "NOTICE", message: `Orchestrate failed: ${errorMessage(err)}` })
     deps.dispatch({ type: "ACTIVITY_END", status: "error" })

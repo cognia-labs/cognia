@@ -8,12 +8,12 @@ use std::process::Command;
 
 use crate::cli::HostSkillScope;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 use super::embedded_skill_description;
-use super::{EMBEDDED_SKILLS, EmbeddedSkill, HostFailure};
+use super::{EmbeddedSkill, HostFailure, EMBEDDED_SKILLS};
 
 const MANIFEST_FILE: &str = ".cognia-host-manifest.json";
 const MANIFEST_OWNER: &str = "cognia-host";
@@ -821,13 +821,11 @@ mod tests {
         );
 
         let output = install_at_root(HostSkillScope::Project, &root).expect("managed upgrade");
-        assert!(
-            output["updated"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|path| path == "cognia-host/SKILL.md")
-        );
+        assert!(output["updated"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path == "cognia-host/SKILL.md"));
         assert_eq!(output["removed"], json!(["cognia-host-retired/SKILL.md"]));
         assert_eq!(
             fs::read_to_string(old_core).unwrap(),
@@ -845,13 +843,11 @@ mod tests {
         fs::write(&core, EMBEDDED_SKILLS[0].content).expect("partial install");
 
         let output = install_at_root(HostSkillScope::Project, &root).expect("recover install");
-        assert!(
-            output["unchanged"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|path| path == "cognia-host/SKILL.md")
-        );
+        assert!(output["unchanged"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path == "cognia-host/SKILL.md"));
         assert!(root.join(MANIFEST_FILE).is_file());
     }
 

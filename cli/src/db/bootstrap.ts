@@ -743,10 +743,157 @@ function resolveSourcesFactory(opts: EnsureCliDbOptions): () => Promise<readonly
  * or checkpoint was persisted at, so it restores onto the same schema. Shared
  * by the snapshot store here and the ledger store (`serve/durability.ts`).
  */
+const DISK_DEXIE_TABLE_NAME_RE = /^[a-z][a-zA-Z0-9_]{0,30}$/
+const MAX_DISK_DEXIE_TABLES = 20
+const DEXIE_KEY_PATH_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*$/
+
+function isValidDexieIndexSpec(spec: string, isPrimary: boolean): boolean {
+  const trimmed = spec.trim()
+  if (!trimmed) return false
+  let rest = trimmed
+  let isAutoIncrement = false
+  let isMultiEntry = false
+  if (rest.startsWith("++")) {
+    if (!isPrimary) return false
+    isAutoIncrement = true
+    rest = rest.slice(2).trim()
+    if (!rest) return true // outbound auto-increment primary key `++`
+  } else if (rest.startsWith("&")) {
+    rest = rest.slice(1).trim()
+  } else if (rest.startsWith("*")) {
+    if (isPrimary) return false
+    isMultiEntry = true
+    rest = rest.slice(1).trim()
+  }
+  if (!rest) return false
+  if (rest.startsWith("[")) {
+    if (isAutoIncrement || isMultiEntry || !rest.endsWith("]")) return false
+    const inner = rest.slice(1, -1)
+    const parts = inner.split("+")
+    if (parts.length < 2) return false
+    return parts.every((part) => DEXIE_KEY_PATH_RE.test(part.trim()))
+  }
+  return DEXIE_KEY_PATH_RE.test(rest)
+}
+
+export function isValidDexieSchemaString(schema: string): boolean {
+  if (typeof schema !== "string" || schema.trim().length === 0) return false
+  const parts = schema.split(",")
+  for (let i = 0; i < parts.length; i++) {
+    if (!isValidDexieIndexSpec(parts[i]!, i === 0)) return false
+  }
+  return true
+}
+
+function parseDiskPluginDexieBlock(
+  raw: unknown
+): NonNullable<import("@/types/plugin").PluginManifest["dexie"]> | null {
+  if (!raw || typeof raw !== "object") return null
+  const candidate = raw as { tables?: unknown; migrations?: unknown }
+  if (!Array.isArray(candidate.tables) || candidate.tables.length === 0) return null
+  if (candidate.tables.length > MAX_DISK_DEXIE_TABLES) return null
+  const tables: Array<{ name: string; schema: string }> = []
+  const seenNames = new Set<string>()
+  for (const item of candidate.tables) {
+    if (!item || typeof item !== "object") return null
+    const table = item as { name?: unknown; schema?: unknown }
+    if (
+      typeof table.name !== "string" ||
+      !DISK_DEXIE_TABLE_NAME_RE.test(table.name) ||
+      seenNames.has(table.name)
+    ) {
+      return null
+    }
+    if (typeof table.schema !== "string" || !isValidDexieSchemaString(table.schema)) {
+      return null
+    }
+    seenNames.add(table.name)
+    tables.push({ name: table.name, schema: table.schema })
+  }
+  let migrations:
+    NonNullable<import("@/types/plugin").PluginManifest["dexie"]>["migrations"] | undefined
+  if (candidate.migrations !== undefined) {
+    if (!Array.isArray(candidate.migrations)) return null
+    const validMigrations: NonNullable<
+      import("@/types/plugin").PluginManifest["dexie"]
+    >["migrations"] = []
+    for (const mig of candidate.migrations) {
+      if (!mig || typeof mig !== "object") return null
+      const m = mig as { toVersion?: unknown; upgrade?: unknown }
+      if (
+        typeof m.toVersion !== "number" ||
+        !Number.isSafeInteger(m.toVersion) ||
+        m.toVersion < 1 ||
+        typeof m.upgrade !== "string" ||
+        m.upgrade.trim().length === 0
+      ) {
+        return null
+      }
+      validMigrations.push({ toVersion: m.toVersion, upgrade: m.upgrade })
+    }
+    migrations = validMigrations
+  }
+  return {
+    tables,
+    ...(migrations !== undefined ? { migrations } : {}),
+  }
+}
+
+function collectDiskPluginDexieManifests(
+  roots: readonly string[],
+  directHomeRoots: ReadonlySet<string> = new Set()
+): Map<string, NonNullable<import("@/types/plugin").PluginManifest["dexie"]>> {
+  const found = new Map<string, NonNullable<import("@/types/plugin").PluginManifest["dexie"]>>()
+  const scannedDirs = new Set<string>()
+  const scanPluginsDir = (pluginsDir: string) => {
+    const resolvedDir = path.resolve(pluginsDir)
+    if (scannedDirs.has(resolvedDir)) return
+    scannedDirs.add(resolvedDir)
+    let entryNames: string[]
+    try {
+      entryNames = fs.readdirSync(resolvedDir)
+    } catch {
+      return
+    }
+    for (const entryName of entryNames) {
+      const pluginDir = path.join(resolvedDir, entryName)
+      let rawText: string | null = null
+      for (const filename of ["plugin.json", "manifest.json"] as const) {
+        try {
+          rawText = fs.readFileSync(path.join(pluginDir, filename), "utf8")
+          break
+        } catch {
+          // Try next manifest filename or skip non-directory / unreadable entries.
+        }
+      }
+      if (rawText === null) continue
+      try {
+        const raw = JSON.parse(rawText) as { id?: unknown; dexie?: unknown }
+        if (typeof raw?.id !== "string") continue
+        const id = raw.id.trim()
+        if (!id || id.includes(":") || found.has(id)) continue
+        const dexie = parseDiskPluginDexieBlock(raw.dexie)
+        if (dexie) found.set(id, dexie)
+      } catch {
+        // Ignore malformed manifests during schema preflight.
+      }
+    }
+  }
+  for (const root of roots) {
+    scanPluginsDir(path.join(root, ".cognia", "plugins"))
+    const resolved = path.resolve(root)
+    if (path.basename(resolved) === ".cognia" || directHomeRoots.has(resolved)) {
+      scanPluginsDir(path.join(root, "plugins"))
+    }
+  }
+  return found
+}
+
 export async function prepareBuiltinPluginSchema(
   sources: readonly SnapshotSource[],
   snapshotVersions: Readonly<Record<string, number>>,
-  snapshotTables: Readonly<Record<string, readonly string[]>> = {}
+  snapshotTables: Readonly<Record<string, readonly string[]>> = {},
+  options: { home?: string; diskPluginRoots?: readonly string[] } = {}
 ): Promise<void> {
   const primary = sources[0]
   if (!primary) return
@@ -757,13 +904,16 @@ export async function prepareBuiltinPluginSchema(
   // still undeclared, and their rows would be dropped on restore. So a table
   // the snapshot holds and this database does not declare also asks for it.
   const declared = new Set(primary.db.tables.map((table) => table.name))
-  const missingTables = (snapshotTables[primary.name] ?? []).some((name) => !declared.has(name))
+  const persistedTables = snapshotTables[primary.name] ?? []
+  const missingTables = persistedTables.some((name) => !declared.has(name))
   if (snapshotVersion <= primary.db.verno && !missingTables) return
 
-  const [{ getBrowserBuiltinRegistry }, { restorePluginTables }] = await Promise.all([
-    import("@/lib/plugin/core/browser-builtin-registry"),
-    import("@/lib/plugin/dexie/bridge"),
-  ])
+  const [{ getBrowserBuiltinRegistry }, { restorePluginTables }, { pluginDiscoveryRoots }] =
+    await Promise.all([
+      import("@/lib/plugin/core/browser-builtin-registry"),
+      import("@/lib/plugin/dexie/bridge"),
+      import("../plugin/discover-plugins"),
+    ])
   const manifestDexie = new Map(
     getBrowserBuiltinRegistry()
       .map((entry) => [entry.manifest.id, entry.manifest.dexie] as const)
@@ -772,6 +922,66 @@ export async function prepareBuiltinPluginSchema(
           entry[1] !== undefined
       )
   )
+
+  const envHome = resolveHome(process.env, os.homedir())
+  const directHomeRoots = new Set<string>([path.resolve(envHome)])
+  if (process.env.COGNIA_HOME?.trim())
+    directHomeRoots.add(path.resolve(process.env.COGNIA_HOME.trim()))
+  if (process.env.COGNIA_DATA_DIR?.trim()) {
+    directHomeRoots.add(path.resolve(process.env.COGNIA_DATA_DIR.trim()))
+  }
+  const extraHomeRoots: string[] = []
+  if (options.home) {
+    extraHomeRoots.push(options.home)
+    directHomeRoots.add(path.resolve(options.home))
+    if (path.basename(path.resolve(options.home)) === "serve") {
+      const parent = path.dirname(path.resolve(options.home))
+      extraHomeRoots.push(parent)
+      directHomeRoots.add(parent)
+    }
+  }
+  const diskRoots = options.diskPluginRoots
+    ? [...options.diskPluginRoots]
+    : [
+        ...new Set([
+          ...extraHomeRoots,
+          ...pluginDiscoveryRoots(process.env, process.cwd(), envHome),
+          os.homedir(),
+        ]),
+      ]
+  if (options.diskPluginRoots) {
+    for (const r of options.diskPluginRoots) directHomeRoots.add(path.resolve(r))
+  }
+
+  // When the snapshot/ledger supplies its persisted table list, restrict disk
+  // plugin pre-declaration to plugins that actually own at least one table in
+  // the snapshot so disabled, purged, or unrelated plugins in cwd/home never
+  // leak into isolated stores or poison boot (F3.4-1 / F3.4-3).
+  const persistedPluginIds =
+    persistedTables.length > 0
+      ? new Set(
+          persistedTables
+            .filter((name) => name.includes(":"))
+            .map((name) => name.slice(0, name.indexOf(":")))
+        )
+      : null
+  let disabledPlugins: Set<string> | undefined
+  if (!persistedPluginIds) {
+    try {
+      const { readDisabledPlugins } = await import("../plugin/plugin-state")
+      disabledPlugins = await readDisabledPlugins(options.home ?? envHome)
+    } catch {
+      disabledPlugins = undefined
+    }
+  }
+
+  for (const [id, dexie] of collectDiskPluginDexieManifests(diskRoots, directHomeRoots)) {
+    // Built-in declarations keep precedence over disk duplicates of the same id.
+    if (manifestDexie.has(id)) continue
+    if (persistedPluginIds && !persistedPluginIds.has(id)) continue
+    if (disabledPlugins?.has(id)) continue
+    manifestDexie.set(id, dexie)
+  }
   if (manifestDexie.size === 0) return
   // `minimumVersion` is what makes the restore land on the SAME number the
   // snapshot was written at. Runtime registration bumps once per table-owning
@@ -803,7 +1013,9 @@ function create(opts: EnsureCliDbOptions): CliDbHandle {
   const read = opts.readSnapshot ?? ((p) => (fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null))
   const write = opts.writeSnapshot ?? writeSnapshotAtomically
   const schedule = opts.schedule ?? defaultSchedule
-  const prepareDynamicSchema = opts.prepareDynamicSchema ?? prepareBuiltinPluginSchema
+  const prepareDynamicSchema =
+    opts.prepareDynamicSchema ??
+    ((sources, versions, tables) => prepareBuiltinPluginSchema(sources, versions, tables, { home }))
   // Production uses format v3: one file per database table. Injected snapshot
   // seams retain the format-v2 envelope so focused unit tests and embedders can
   // keep treating persistence as one opaque read/write operation.

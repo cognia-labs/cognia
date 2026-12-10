@@ -667,7 +667,7 @@ export async function runRuntimeRequest(
     case "hooks":
       return impl.hooksList({ dispatch, home: deps.home, osHome: deps.osHome, config })
     case "council":
-      return impl.councilRun(arg, { dispatch, signal })
+      return impl.councilRun(arg, { dispatch, config, sessionId, signal })
     case "orchestrate":
       return impl.orchestrateRun(arg, { dispatch, config, sessionId, signal })
     case "commit":

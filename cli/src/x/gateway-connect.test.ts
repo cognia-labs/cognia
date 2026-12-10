@@ -5,6 +5,7 @@
 import {
   DEFAULT_GATEWAY_PORT,
   GatewayCredentialError,
+  GatewayUnavailableError,
   RemoteGatewayRefusedError,
   connectGateway,
   isLoopbackUrl,
@@ -160,6 +161,39 @@ describe("connectGateway", () => {
     expect(conn.baseUrl).toBe("http://127.0.0.1:12345")
     expect(conn.apiKey).toBe("cgx-test")
     await conn.shutdown()
+  })
+
+  it("fails closed without starting node proxy when an explicit gateway target is unreachable", async () => {
+    const cases: Array<Record<string, unknown>> = [
+      { gatewayUrl: "http://127.0.0.1:54321", env: {} },
+      { env: { COGNIA_GATEWAY_URL: "http://127.0.0.1:54322" } },
+      { gatewayPort: 54323, env: {} },
+      { env: { COGNIA_GATEWAY_PORT: "54324" } },
+      { gatewayApiKey: "gw-explicit-key", env: {} },
+      { env: { COGNIA_GATEWAY_KEY: "gw-env-key" } },
+    ]
+    for (const extra of cases) {
+      let proxyBuilt = 0
+      let proxyStarted = 0
+      await expect(
+        connectGateway(
+          () => {
+            proxyBuilt += 1
+            return { anthropicApiKey: "sk-ant-real" }
+          },
+          {
+            probe: async () => ({ running: false }),
+            startProxy: async () => {
+              proxyStarted += 1
+              throw new Error("should not start fallback proxy")
+            },
+            ...(extra as Parameters<typeof connectGateway>[1]),
+          }
+        )
+      ).rejects.toBeInstanceOf(GatewayUnavailableError)
+      expect(proxyBuilt).toBe(0)
+      expect(proxyStarted).toBe(0)
+    }
   })
 
   it("respects custom gateway port", async () => {

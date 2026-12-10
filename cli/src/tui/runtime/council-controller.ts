@@ -1,112 +1,75 @@
 /**
- * `/council <question>` controller — run a multi-model consensus from the TUI.
+ * `/council <question>` controller — ask a Panel from the TUI (ADR-0268 R5).
  *
- * Fans the question out to several councillor models (routing aliases, ADR-0043),
- * then a synthesizer merges them into one answer with a confidence rating, and
- * drops the report into the scrollable document pager. Reuses the desktop engine
- * (`runCouncil` + `renderCouncilReport`) and the pure arg/roster helpers
- * (`parseCouncilArgs` / `resolveCouncilRoster`) verbatim — the CLI only had them
- * unwired. Aliases come from the shared Dexie settings, reachable here via
- * `ensureCliDb()` (installs the `window` + IndexedDB shims + restores the
- * `~/.cognia/db.json` snapshot), same as `/goal` and `/loop`.
+ * Two models answer independently, a judge compares them and one answer is
+ * written; the report opens in the scrollable document pager. It is the same
+ * Router + Fusion Panel the desktop `/council` asks (`askPanel`), routed
+ * against the TUI's resolved settings and ledgered in the CLI-local database
+ * (`ensureCliDb()` installs the `window` + IndexedDB shims and restores the
+ * `~/.cognia/db.json` snapshot), the conversation being its scope.
  *
  * CLI is English-only; system messages are plain strings by repo convention.
  */
-import {
-  runCouncil,
-  renderCouncilReport,
-  defaultCouncilRunPrompt,
-  type RunCouncilDeps,
-} from "@/lib/ai/council/run-council"
-import { parseCouncilArgs, resolveCouncilRoster } from "@/lib/ai/council/roster"
+import { askPanel, PANEL_SETUP_HINT, panelReportMarkdown } from "@/lib/router-fusion/gate/panel-run"
+import type { AppSettings } from "@cognia/agent-config-types"
 
 import { ensureCliDb } from "../../db/bootstrap"
+import type { ResolvedConfig } from "../../config/schema"
+import { resolveAppSettings } from "./goal-controller"
 import { errorMessage, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
 export interface CouncilDeps {
   dispatch: (action: TuiAction) => void
+  config: ResolvedConfig
+  sessionId: string
   signal?: AbortSignal
-  /** Open the CLI-local db before reading `modelMappings`. Defaults to
-   * {@link ensureCliDb}; injected as a no-op in tests. */
+  /** Open the CLI-local db first. Defaults to {@link ensureCliDb}; a no-op in tests. */
   ensureDb?: () => Promise<unknown>
-  /** Enabled routing aliases available to convene as councillors. Defaults to the
-   * shared Dexie `settings.modelMappings` (mirrors the GUI `handleCouncil`). */
-  loadAliases?: () => Promise<string[]>
-  /** Routed prompt runner. Defaults to the ADR-0043 routing engine. */
-  runPrompt?: RunCouncilDeps["runPrompt"]
-  /** Council engine seam (defaults to {@link runCouncil}). */
-  run?: typeof runCouncil
+  resolveSettings?: (sessionId: string, config: ResolvedConfig) => AppSettings | null
+  /** The Panel runner; injected in tests. */
+  ask?: typeof askPanel
 }
 
 const USAGE = [
-  "Usage: /council <question> — ask several models and synthesize a consensus.",
+  "Usage: /council <question> — two models answer independently, a judge compares them and writes one answer (a Panel).",
   "",
-  "Optional flags:",
-  "- --models alias1,alias2,alias3 — councillor model aliases (defaults to your configured routing aliases)",
-  "- --synth alias — synthesizer model alias",
+  PANEL_SETUP_HINT,
 ].join("\n")
 
-/** Default alias source: enabled model-mapping aliases from the shared settings. */
-async function loadConfiguredAliases(): Promise<string[]> {
-  const { getSettings } = await import("@/lib/db/settings")
-  const settings = await getSettings()
-  const mappings = Array.isArray(settings.modelMappings) ? settings.modelMappings : []
-  return mappings.filter((m) => m && m.enabled !== false && m.alias).map((m) => m.alias)
-}
-
 export async function councilRun(rawArgs: string, deps: CouncilDeps): Promise<void> {
-  const parsed = parseCouncilArgs(rawArgs ?? "")
-  if (!parsed.prompt) {
+  const question = (rawArgs ?? "").trim()
+  if (!question) {
     deps.dispatch({ type: "NOTICE", message: USAGE })
     return
   }
 
   await (deps.ensureDb ?? (() => ensureCliDb()))()
-  const aliases = await (deps.loadAliases ?? loadConfiguredAliases)()
-  const roster = resolveCouncilRoster(parsed, aliases)
-  if ("error" in roster) {
-    deps.dispatch({ type: "NOTICE", message: roster.error })
-    return
-  }
-
-  deps.dispatch({ type: "ACTIVITY_START", kind: "council", label: truncate(parsed.prompt) })
+  const settings = (deps.resolveSettings ?? resolveAppSettings)(deps.sessionId, deps.config)
+  deps.dispatch({ type: "ACTIVITY_START", kind: "council", label: truncate(question) })
   try {
-    // Like the desktop `/council`: a command typed in a conversation that is
-    // not a chat turn, booked on utilityLedger (ADR-0188 D27). The TUI has no
-    // workspace to attribute the calls to.
-    const runPrompt =
-      deps.runPrompt ??
-      (await defaultCouncilRunPrompt({
-        surface: "utilityLedger",
-        origin: "chat",
-        featureId: "cli-council",
-        workspaceId: null,
-      }))
-    const run = deps.run ?? runCouncil
-    const result = await run(
-      {
-        prompt: parsed.prompt,
-        councillors: roster.councillors,
-        synthesizerAlias: roster.synthesizerAlias,
-      },
-      {
-        runPrompt,
-        log: (_level, message) => deps.dispatch({ type: "ACTIVITY_PROGRESS", note: message }),
-      }
-    )
+    const outcome = await (deps.ask ?? askPanel)({
+      question,
+      origin: "agent",
+      featureId: "cli-council",
+      settings,
+      // The TUI has no workspace to attribute the run to.
+      workspaceId: null,
+      scopeId: deps.sessionId,
+      ...(deps.signal ? { signal: deps.signal } : {}),
+    })
     deps.dispatch({
       type: "OVERLAY_OPEN",
       overlay: {
         kind: "document",
-        title: "Council",
-        body: renderCouncilReport(result),
+        title: "Panel",
+        body: panelReportMarkdown(outcome),
         format: "markdown",
       },
     })
-    deps.dispatch({ type: "ACTIVITY_END", status: "done" })
+    deps.dispatch({ type: "ACTIVITY_END", status: outcome.kind === "answered" ? "done" : "error" })
   } catch (err) {
-    deps.dispatch({ type: "NOTICE", message: `Council failed: ${errorMessage(err)}` })
+    deps.dispatch({ type: "NOTICE", message: `Panel failed: ${errorMessage(err)}` })
     deps.dispatch({ type: "ACTIVITY_END", status: "error" })
   }
 }

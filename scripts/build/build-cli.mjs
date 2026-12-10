@@ -118,7 +118,8 @@ if (jsOnly) {
       ...(fs.existsSync(assets) ? files(assets) : []),
     ]))
   }
-  console.log(`build-cli: wrote ${path.relative(root, outdir)}/cognia-agent.mjs (JavaScript only)`)
+  pluginArtifacts.release?.()
+console.log(`build-cli: wrote ${path.relative(root, outdir)}/cognia-agent.mjs (JavaScript only)`)
   process.exit(0)
 }
 

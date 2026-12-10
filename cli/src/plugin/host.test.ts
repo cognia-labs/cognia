@@ -443,3 +443,61 @@ describe("defaultDiscoverDiskPlugins", () => {
     }
   })
 })
+
+describe("CLI dependency load-order and uninstall protection (P09)", () => {
+  it("registers all plugins first and enables dependencies before dependents regardless of discovery order", async () => {
+    const mgr = fakeManager()
+    const notify = jest.fn()
+    const consumer: DiskPluginEntry = {
+      id: "app-a",
+      dir: "/plugins/app-a",
+      supported: true,
+      manifest: {
+        ...manifest("app-a"),
+        dependencies: { "lib-b": "^1.0.0" },
+      },
+    }
+    const provider: DiskPluginEntry = {
+      id: "lib-b",
+      dir: "/plugins/lib-b",
+      supported: true,
+      manifest: manifest("lib-b"),
+    }
+
+    await registerDiskPlugins({
+      manager: mgr,
+      discover: async () => [consumer, provider],
+      disabled: new Set(),
+      notify,
+    })
+
+    expect(notify).not.toHaveBeenCalled()
+    expect(mgr.events.indexOf("register:app-a@/plugins/app-a")).toBeLessThan(
+      mgr.events.indexOf("load:lib-b")
+    )
+    expect(mgr.events.indexOf("register:lib-b@/plugins/lib-b")).toBeLessThan(
+      mgr.events.indexOf("load:lib-b")
+    )
+    expect(mgr.events.indexOf("enable:lib-b")).toBeLessThan(mgr.events.indexOf("load:app-a"))
+    expect(mgr.events.indexOf("enable:lib-b")).toBeLessThan(mgr.events.indexOf("enable:app-a"))
+  })
+
+  it("delegates uninstallHostPlugin to manager.uninstallPlugin and does not delete dir on rejection", async () => {
+    const rm = jest.fn(async () => undefined)
+    const uninstallPlugin = jest.fn(async () => {
+      throw new Error("required by disabled dependent")
+    })
+    const unloadPlugin = jest.fn(async () => undefined)
+
+    await expect(
+      uninstallHostPlugin("lib-b", "/plugins/lib-b", {
+        manager: { unloadPlugin, uninstallPlugin },
+        rm,
+      })
+    ).rejects.toThrow("required by disabled dependent")
+
+    expect(uninstallPlugin).toHaveBeenCalledWith("lib-b")
+    expect(unloadPlugin).not.toHaveBeenCalled()
+    expect(rm).not.toHaveBeenCalled()
+  })
+})

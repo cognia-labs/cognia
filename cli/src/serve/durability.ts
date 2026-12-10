@@ -113,7 +113,8 @@ export async function startDurability(opts: DurabilityOptions): Promise<Durabili
       prepareBuiltinPluginSchema(
         sources as unknown as SnapshotSource[],
         persistedVersions,
-        persistedTables
+        persistedTables,
+        { home: opts.home }
       ),
     whenReady: async () => {
       const { whenSeeded } = await import("@/lib/db/schema")

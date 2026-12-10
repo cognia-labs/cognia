@@ -267,16 +267,16 @@ export const COGNIA_COMMANDS: CommandDescriptor[] = [
   },
   {
     name: "council",
-    description: "ask several models the same question and synthesize a consensus",
+    description: "ask a Panel: two models answer, a judge writes one answer",
     category: "cognia",
-    argumentHint: "<question> [--models a,b,c] [--synth alias]",
+    argumentHint: "<question>",
     handler: rt("council", "run"),
   },
   {
     name: "orchestrate",
-    description: "analyze a task and run the best multi-model shape (council / ensemble / team)",
+    description: "analyze a task and run the best shape (single agent / Panel / team)",
     category: "cognia",
-    argumentHint: "<objective> [--consensus] [--verify]",
+    argumentHint: "<objective> [--panel]",
     handler: rt("orchestrate", "run"),
   },
   {

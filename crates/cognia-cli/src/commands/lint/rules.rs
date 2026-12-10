@@ -958,12 +958,120 @@ pub fn validate_manifest(manifest: &Value) -> Vec<Diagnostic> {
         validate_dexie_block(dexie, &mut out);
     }
 
+    // ── allowedExternalSchemes: parity with validation.ts
+    if let Some(schemes) = obj.get("allowedExternalSchemes") {
+        validate_allowed_external_schemes(schemes, &mut out);
+    }
+
     out
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Sub-validators
 // ─────────────────────────────────────────────────────────────────────────────
+
+
+const FORBIDDEN_EXTERNAL_URL_SCHEMES: &[&str] = &[
+    "http",
+    "file",
+    "filesystem",
+    "javascript",
+    "jscript",
+    "livescript",
+    "ecmascript",
+    "data",
+    "blob",
+    "vbscript",
+    "about",
+    "view-source",
+    "chrome",
+    "chrome-extension",
+    "moz-extension",
+    "edge",
+    "devtools",
+    "tauri",
+    "ipc",
+    "asset",
+    "cognia",
+    "shell",
+    "cmd",
+    "applescript",
+    "ms-msdt",
+    "ms-appinstaller",
+    "ms-officecmd",
+    "ms-word",
+    "ms-excel",
+    "ms-powerpoint",
+    "ms-visio",
+    "ms-access",
+    "ms-project",
+    "ms-publisher",
+    "ms-settings",
+    "ms-windows-store",
+    "ms-cxh",
+    "search-ms",
+    "mhtml",
+    "its",
+    "mk",
+    "res",
+    "hcp",
+    "smb",
+    "ssh",
+    "telnet",
+    "ftp",
+    "sftp",
+    "ldap",
+    "ldaps",
+    "afp",
+    "nfs",
+    "dav",
+    "davs",
+    "webdav",
+    "rdp",
+    "vnc",
+    "jnlp",
+    "jar",
+    "ws",
+    "wss",
+];
+
+fn validate_allowed_external_schemes(value: &Value, out: &mut Vec<Diagnostic>) {
+    let Some(items) = value.as_array() else {
+        out.push(Diagnostic {
+            severity: Severity::Error,
+            field: "allowedExternalSchemes".into(),
+            code: "manifest.allowedExternalSchemes.invalid".into(),
+            message: "\"allowedExternalSchemes\" must be an array of scheme strings".into(),
+            hint: None,
+        });
+        return;
+    };
+    for (idx, item) in items.iter().enumerate() {
+        let normalized = item
+            .as_str()
+            .map(|raw| {
+                let trimmed = raw.trim();
+                trimmed.strip_suffix(':').unwrap_or(trimmed).to_ascii_lowercase()
+            })
+            .unwrap_or_default();
+        let bytes = normalized.as_bytes();
+        let valid_syntax = !bytes.is_empty()
+            && bytes.len() <= 32
+            && bytes[0].is_ascii_lowercase()
+            && bytes[1..].iter().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')
+            });
+        if !valid_syntax || FORBIDDEN_EXTERNAL_URL_SCHEMES.contains(&normalized.as_str()) {
+            out.push(Diagnostic {
+                severity: Severity::Error,
+                field: format!("allowedExternalSchemes[{idx}]"),
+                code: "manifest.allowedExternalSchemes.invalid".into(),
+                message: format!("Disallowed or invalid external URL scheme {item}"),
+                hint: Some("Declare only safe custom app schemes such as \"feishu\" or \"lark\".".into()),
+            });
+        }
+    }
+}
 
 fn validate_wasm_block(block: Option<&Value>, out: &mut Vec<Diagnostic>) {
     let block = match block {
@@ -2324,6 +2432,38 @@ mod tests {
             assert!(
                 codes.contains(&expected.to_string()),
                 "missing {expected}: {codes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allowed_external_schemes_accepts_safe_schemes_and_rejects_forbidden_or_malformed() {
+        let base = |schemes: serde_json::Value| {
+            validate_manifest(&serde_json::json!({
+                "id": "demo-plugin",
+                "name": "Demo",
+                "version": "1.0.0",
+                "type": "frontend",
+                "main": "dist/index.js",
+                "allowedExternalSchemes": schemes
+            }))
+        };
+        let ok = base(serde_json::json!(["feishu", "lark"]));
+        assert!(
+            !ok.iter().any(|d| d.code == "manifest.allowedExternalSchemes.invalid"),
+            "unexpected diagnostics: {ok:?}"
+        );
+        for bad in [
+            serde_json::json!(["file"]),
+            serde_json::json!(["javascript"]),
+            serde_json::json!(["ms-word"]),
+            serde_json::json!(["feishu::"]),
+            serde_json::json!("feishu"),
+        ] {
+            let diags = base(bad.clone());
+            assert!(
+                diags.iter().any(|d| d.code == "manifest.allowedExternalSchemes.invalid"),
+                "expected invalid diagnostic for {bad}: {diags:?}"
             );
         }
     }

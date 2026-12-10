@@ -106,7 +106,10 @@ fn sqlite_file(path: &Path, database: &str) -> bool {
     let expected = database.file_name().and_then(|name| name.to_str());
     name.zip(expected).is_some_and(|(name, expected)| {
         name == expected
-            || matches!(name.strip_prefix(expected), Some("-wal" | "-shm" | "-journal"))
+            || matches!(
+                name.strip_prefix(expected),
+                Some("-wal" | "-shm" | "-journal")
+            )
     })
 }
 
@@ -347,9 +350,7 @@ where
         for issue in inventory.issues.iter().take(3) {
             summary.push_str(&format!(
                 "; {}: {} ({})",
-                issue.path,
-                issue.operation,
-                issue.error
+                issue.path, issue.operation, issue.error
             ));
         }
     }
@@ -397,31 +398,37 @@ mod tests {
     #[test]
     fn groups_host_stores_and_sqlite_sidecars_by_owner() {
         let directory = tempfile::tempdir().unwrap();
-        fixture(directory.path(), &[
-            ("cognia-server.sqlite", 11),
-            ("cognia-server.sqlite-wal", 7),
-            ("cognia-server.sqlite-shm", 3),
-            ("companion-signaling.sqlite", 13),
-            ("companion-idempotency.sqlite-journal", 17),
-            (".cognia/provider-profiles.sqlite", 19),
-            ("cognia/agent-sessions.sqlite", 23),
-            ("cognia/jobs.sqlite", 29),
-            ("cognia/jobs/job-1.log", 5),
-            ("cognia/jobs/job-1.log.1", 2),
-            ("cognia/secret-store.enc", 31),
-            ("companion/execution-bindings.json", 37),
-            ("cognia/companion/tls.pem", 41),
-            ("serve/durability/account/sqlite/store.sqlite", 43),
-            ("task-workspaces/task-workspaces.sqlite", 47),
-            ("task-workspaces/sources/project/file", 53),
-            ("task-workspaces/executions/run/file", 59),
-            ("task-workspaces/blobs/hash", 61),
-            ("task-workspaces/mirrors/repo.git/objects/pack/data", 67),
-            ("backups/volume.cgbk", 71),
-            ("cognia-server.sqlite.pre-suspend.bak", 83),
-            ("persons/member/serve/durability/member/sqlite/store.sqlite", 73),
-            ("persons/member/task-workspaces/blobs/hash", 79),
-        ]);
+        fixture(
+            directory.path(),
+            &[
+                ("cognia-server.sqlite", 11),
+                ("cognia-server.sqlite-wal", 7),
+                ("cognia-server.sqlite-shm", 3),
+                ("companion-signaling.sqlite", 13),
+                ("companion-idempotency.sqlite-journal", 17),
+                (".cognia/provider-profiles.sqlite", 19),
+                ("cognia/agent-sessions.sqlite", 23),
+                ("cognia/jobs.sqlite", 29),
+                ("cognia/jobs/job-1.log", 5),
+                ("cognia/jobs/job-1.log.1", 2),
+                ("cognia/secret-store.enc", 31),
+                ("companion/execution-bindings.json", 37),
+                ("cognia/companion/tls.pem", 41),
+                ("serve/durability/account/sqlite/store.sqlite", 43),
+                ("task-workspaces/task-workspaces.sqlite", 47),
+                ("task-workspaces/sources/project/file", 53),
+                ("task-workspaces/executions/run/file", 59),
+                ("task-workspaces/blobs/hash", 61),
+                ("task-workspaces/mirrors/repo.git/objects/pack/data", 67),
+                ("backups/volume.cgbk", 71),
+                ("cognia-server.sqlite.pre-suspend.bak", 83),
+                (
+                    "persons/member/serve/durability/member/sqlite/store.sqlite",
+                    73,
+                ),
+                ("persons/member/task-workspaces/blobs/hash", 79),
+            ],
+        );
         let report = inventory(directory.path(), |_| Ok(()));
         for (owner, expected) in [
             ("front-door", 21),
@@ -443,19 +450,25 @@ mod tests {
             assert_eq!(report.bytes_by_owner[owner], expected, "{owner}");
         }
         assert_eq!(report.files, 23);
-        assert_eq!(report.total_bytes, report.bytes_by_owner.values().sum::<u64>());
+        assert_eq!(
+            report.total_bytes,
+            report.bytes_by_owner.values().sum::<u64>()
+        );
         assert!(report.issues.is_empty());
     }
 
     #[test]
     fn unknown_files_are_never_dropped_or_matched_by_substring() {
         let directory = tempfile::tempdir().unwrap();
-        fixture(directory.path(), &[
-            ("unknown.sqlite", 5),
-            ("nested/companion-signaling.sqlite", 7),
-            ("task-workspaces-old/file", 11),
-            ("backups-old/file", 13),
-        ]);
+        fixture(
+            directory.path(),
+            &[
+                ("unknown.sqlite", 5),
+                ("nested/companion-signaling.sqlite", 7),
+                ("task-workspaces-old/file", 11),
+                ("backups-old/file", 13),
+            ],
+        );
         let report = inventory(directory.path(), |_| Ok(()));
         assert_eq!(report.bytes_by_owner["other"], 36);
         assert_eq!(report.total_bytes, 36);
@@ -472,8 +485,16 @@ mod tests {
         fixture(outside.path(), &[("large", 100_000)]);
         symlink(outside.path(), directory.path().join("outside")).unwrap();
         symlink(directory.path(), directory.path().join("cycle")).unwrap();
-        symlink("task-workspaces/blobs/real", directory.path().join("inside")).unwrap();
-        symlink(outside.path().join("missing"), directory.path().join("dangling")).unwrap();
+        symlink(
+            "task-workspaces/blobs/real",
+            directory.path().join("inside"),
+        )
+        .unwrap();
+        symlink(
+            outside.path().join("missing"),
+            directory.path().join("dangling"),
+        )
+        .unwrap();
         let link_bytes = ["outside", "cycle", "inside", "dangling"]
             .iter()
             .map(|path| {
@@ -497,7 +518,10 @@ mod tests {
         use std::os::unix::fs::symlink;
         let directory = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        fixture(directory.path(), &[("swapped/old", 5), ("backups/kept", 17)]);
+        fixture(
+            directory.path(),
+            &[("swapped/old", 5), ("backups/kept", 17)],
+        );
         fixture(outside.path(), &[("outside-data", 100_000)]);
         let report = inventory(directory.path(), |path| {
             if path == directory.path().join("swapped") {
@@ -516,7 +540,10 @@ mod tests {
     #[test]
     fn unreadable_directory_is_reported_and_siblings_are_counted() {
         let directory = tempfile::tempdir().unwrap();
-        fixture(directory.path(), &[("blocked/hidden", 100), ("backups/kept", 17)]);
+        fixture(
+            directory.path(),
+            &[("blocked/hidden", 100), ("backups/kept", 17)],
+        );
         let report = inventory(directory.path(), |path| {
             if path == directory.path().join("blocked") {
                 // Inject permission denial so this also exercises root/Windows.
@@ -534,13 +561,19 @@ mod tests {
             free_bytes: 2 * MIN_FREE_BYTES,
             total_bytes: 4 * MIN_FREE_BYTES,
         };
-        assert_eq!(check_status(Some(healthy), report.issues.is_empty()), "warn");
+        assert_eq!(
+            check_status(Some(healthy), report.issues.is_empty()),
+            "warn"
+        );
     }
 
     #[test]
     fn vanished_directory_does_not_abort_the_inventory() {
         let directory = tempfile::tempdir().unwrap();
-        fixture(directory.path(), &[("vanishing/file", 100), ("backups/kept", 17)]);
+        fixture(
+            directory.path(),
+            &[("vanishing/file", 100), ("backups/kept", 17)],
+        );
         let report = inventory(directory.path(), |path| {
             if path == directory.path().join("vanishing") {
                 fs::remove_dir_all(path).unwrap();
@@ -581,7 +614,10 @@ mod tests {
             (u64::MAX, u64::MAX, "ok"),
         ] {
             assert_eq!(
-                space_status(VolumeSpace { free_bytes, total_bytes }),
+                space_status(VolumeSpace {
+                    free_bytes,
+                    total_bytes
+                }),
                 expected
             );
         }
@@ -625,6 +661,9 @@ mod tests {
             report["detail"]["issues"][0]["operation"],
             "resolve-data-dir"
         );
-        assert_eq!(report["detail"]["thresholds"]["minFreeBytes"], MIN_FREE_BYTES);
+        assert_eq!(
+            report["detail"]["thresholds"]["minFreeBytes"],
+            MIN_FREE_BYTES
+        );
     }
 }

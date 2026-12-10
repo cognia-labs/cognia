@@ -136,6 +136,39 @@ maybe("buildSessions (node:sqlite)", () => {
     expect(sessions[0].updatedAt).toBe(9)
     expect(sessions[0].messages[0].parts[0]).toMatchObject({ text: "hi" })
   })
+
+  it("merges legacy part/message tables with OpenCode 2.4 session_part/session_message in ordinal order", () => {
+    const db = new sqlite!.DatabaseSync(":memory:")
+    db.exec(`
+      CREATE TABLE session (id TEXT, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE message (id TEXT, session_id TEXT, role TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE session_message (id TEXT, session_id TEXT, role TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE part (id TEXT, message_id TEXT, type TEXT, text TEXT, time_updated INTEGER);
+      CREATE TABLE session_part (id TEXT, message_id TEXT, ordinal INTEGER, type TEXT, text TEXT, time_updated INTEGER);
+      INSERT INTO session VALUES ('s1', 'Hybrid', '/repo', 100, 300);
+      INSERT INTO message VALUES ('m1', 's1', 'user', 100, 100);
+      INSERT INTO message VALUES ('m2', 's1', 'assistant', 200, 200);
+      INSERT INTO session_message VALUES ('m2', 's1', 'assistant', 200, 250);
+      INSERT INTO session_message VALUES ('m3', 's1', 'assistant', 300, 300);
+      INSERT INTO part VALUES ('p1', 'm1', 'text', 'hello', 100);
+      INSERT INTO part VALUES ('p2', 'm2', 'text', 'old-reply', 200);
+      INSERT INTO session_part VALUES ('p2', 'm2', 0, 'text', 'updated-reply', 250);
+      INSERT INTO session_part VALUES ('p_b', 'm3', 1, 'text', 'second-by-ordinal', 300);
+      INSERT INTO session_part VALUES ('p_a', 'm3', 0, 'text', 'first-by-ordinal', 300);
+    `)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sessions = buildSessions(db as any)
+    db.close()
+    expect(sessions).toHaveLength(1)
+    expect(sessions[0].messages).toHaveLength(3)
+    expect(sessions[0].messages[0].parts[0]).toMatchObject({ text: "hello" })
+    expect(sessions[0].messages[1].parts).toHaveLength(1)
+    expect(sessions[0].messages[1].parts[0]).toMatchObject({ text: "updated-reply" })
+    expect(sessions[0].messages[2].parts.map((p) => p.text)).toEqual([
+      "first-by-ordinal",
+      "second-by-ordinal",
+    ])
+  })
 })
 
 maybe("nodeOpencodeReader (seeded on disk)", () => {

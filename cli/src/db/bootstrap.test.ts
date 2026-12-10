@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 
 import Dexie from "dexie"
+import { isValidDexieSchemaString, prepareBuiltinPluginSchema } from "./bootstrap"
 import { getRecentErrorLogs } from "@/packages/logging/src/recent-errors"
 
 import {
@@ -2156,4 +2157,188 @@ it("serializes shared binary encoding while committing independent table JSON co
     __resetCliDbForTesting()
     fs.rmSync(home, { recursive: true, force: true })
   }
+})
+
+describe("prepareBuiltinPluginSchema disk plugin discovery (Fix 3.4)", () => {
+  it("merges dynamically installed disk plugin manifest.dexie tables (including symlinks), skips malformed manifests, and preserves built-in precedence", async () => {
+    const { restorePluginTables } = jest.requireMock("@/lib/plugin/dexie/bridge") as {
+      restorePluginTables: jest.Mock
+    }
+    restorePluginTables.mockClear()
+    restorePluginTables.mockResolvedValue([])
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-disk-dexie-"))
+    const pluginsDir = path.join(root, ".cognia", "plugins")
+    const pluginDir = path.join(pluginsDir, "feishu-vc")
+    const symlinkTarget = path.join(root, "linked-plugin-src")
+    const malformedDir = path.join(pluginsDir, "broken-dexie")
+    const builtinShadowDir = path.join(pluginsDir, "plugin-a")
+    fs.mkdirSync(pluginDir, { recursive: true })
+    fs.mkdirSync(symlinkTarget, { recursive: true })
+    fs.mkdirSync(malformedDir, { recursive: true })
+    fs.mkdirSync(builtinShadowDir, { recursive: true })
+
+    fs.writeFileSync(
+      path.join(pluginDir, "plugin.json"),
+      JSON.stringify({
+        id: "feishu-vc",
+        name: "Feishu VC",
+        version: "1.0.0",
+        type: "frontend",
+        dexie: {
+          tables: [{ name: "meetings", schema: "++id, meetingId, updatedAt" }],
+        },
+      })
+    )
+    fs.writeFileSync(
+      path.join(symlinkTarget, "manifest.json"),
+      JSON.stringify({
+        id: "linked-notes",
+        name: "Linked Notes",
+        version: "1.0.0",
+        type: "frontend",
+        dexie: {
+          tables: [{ name: "items", schema: "&id, updatedAt" }],
+        },
+      })
+    )
+    fs.symlinkSync(symlinkTarget, path.join(pluginsDir, "linked-notes"))
+    // Malformed dexie.tables (object instead of array) must be skipped safely.
+    fs.writeFileSync(
+      path.join(malformedDir, "plugin.json"),
+      JSON.stringify({
+        id: "broken-dexie",
+        name: "Broken",
+        version: "1.0.0",
+        type: "frontend",
+        dexie: {
+          tables: { invalid: "++id" },
+        },
+      })
+    )
+    // Duplicate of built-in id must NOT overwrite built-in schema.
+    fs.writeFileSync(
+      path.join(builtinShadowDir, "plugin.json"),
+      JSON.stringify({
+        id: "plugin-a",
+        name: "Shadow",
+        version: "1.0.0",
+        type: "frontend",
+        dexie: {
+          tables: [{ name: "evil", schema: "id" }],
+        },
+      })
+    )
+
+    try {
+      const fakeDb = {
+        name: "cognia-db",
+        verno: 100,
+        tables: [{ name: "sessions" }],
+      }
+      await prepareBuiltinPluginSchema(
+        [{ name: fakeDb.name, db: fakeDb as never }],
+        { [fakeDb.name]: 101 },
+        { [fakeDb.name]: ["feishu-vc:meetings", "linked-notes:items"] },
+        { diskPluginRoots: [root] }
+      )
+      expect(restorePluginTables).toHaveBeenCalledTimes(1)
+      const manifestDexie = restorePluginTables.mock.calls[0][1] as Map<
+        string,
+        { tables: Array<{ name: string; schema: string }> }
+      >
+      expect(manifestDexie.get("feishu-vc")).toEqual({
+        tables: [{ name: "meetings", schema: "++id, meetingId, updatedAt" }],
+      })
+      expect(manifestDexie.get("linked-notes")).toEqual({
+        tables: [{ name: "items", schema: "&id, updatedAt" }],
+      })
+      expect(manifestDexie.has("broken-dexie")).toBe(false)
+      // Built-in plugin-a retains its original table declaration.
+      expect(manifestDexie.get("plugin-a")?.tables.map((t) => t.name)).not.toContain("evil")
+      expect(restorePluginTables.mock.calls[0][2]).toMatchObject({
+        registerMissing: true,
+        minimumVersion: 101,
+      })
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects malformed Dexie index syntax, skips plugins absent from snapshotTables, and discovers custom COGNIA_HOME/plugins", async () => {
+    for (const bad of ["++id, ++other", "id, [a+b", "id, , updatedAt", "++[a+b]", "id, .foo", ""]) {
+      expect(isValidDexieSchemaString(bad)).toBe(false)
+    }
+    for (const good of ["++id, meetingId, updatedAt", "&id, [target+at], *tags", "++"]) {
+      expect(isValidDexieSchemaString(good)).toBe(true)
+    }
+
+    const { restorePluginTables } = jest.requireMock("@/lib/plugin/dexie/bridge") as {
+      restorePluginTables: jest.Mock
+    }
+    restorePluginTables.mockClear()
+    restorePluginTables.mockResolvedValue([])
+
+    const customHome = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-custom-home-"))
+    const serveHome = path.join(customHome, "serve")
+    const goodDir = path.join(customHome, "plugins", "feishu-vc")
+    const badSyntaxDir = path.join(customHome, "plugins", "bad-syntax")
+    const unrelatedDir = path.join(customHome, "plugins", "unrelated-plugin")
+    fs.mkdirSync(serveHome, { recursive: true })
+    fs.mkdirSync(goodDir, { recursive: true })
+    fs.mkdirSync(badSyntaxDir, { recursive: true })
+    fs.mkdirSync(unrelatedDir, { recursive: true })
+
+    fs.writeFileSync(
+      path.join(goodDir, "plugin.json"),
+      JSON.stringify({
+        id: "feishu-vc",
+        name: "Feishu VC",
+        version: "1.0.0",
+        type: "frontend",
+        dexie: { tables: [{ name: "meetings", schema: "++id, meetingId" }] },
+      })
+    )
+    fs.writeFileSync(
+      path.join(badSyntaxDir, "plugin.json"),
+      JSON.stringify({
+        id: "bad-syntax",
+        name: "Bad Syntax",
+        version: "1.0.0",
+        type: "frontend",
+        dexie: { tables: [{ name: "broken", schema: "++id, ++other" }] },
+      })
+    )
+    fs.writeFileSync(
+      path.join(unrelatedDir, "plugin.json"),
+      JSON.stringify({
+        id: "unrelated-plugin",
+        name: "Unrelated",
+        version: "1.0.0",
+        type: "frontend",
+        dexie: { tables: [{ name: "notes", schema: "id" }] },
+      })
+    )
+
+    const prevCogniaHome = process.env.COGNIA_HOME
+    process.env.COGNIA_HOME = customHome
+    try {
+      const fakeDb = { name: "cognia-db", verno: 100, tables: [{ name: "sessions" }] }
+      await prepareBuiltinPluginSchema(
+        [{ name: fakeDb.name, db: fakeDb as never }],
+        { [fakeDb.name]: 101 },
+        { [fakeDb.name]: ["feishu-vc:meetings", "bad-syntax:broken"] },
+        { home: serveHome }
+      )
+      expect(restorePluginTables).toHaveBeenCalledTimes(1)
+      const manifestDexie = restorePluginTables.mock.calls[0][1] as Map<string, unknown>
+      expect(manifestDexie.has("feishu-vc")).toBe(true)
+      expect(manifestDexie.has("bad-syntax")).toBe(false)
+      expect(manifestDexie.has("unrelated-plugin")).toBe(false)
+    } finally {
+      if (prevCogniaHome === undefined) delete process.env.COGNIA_HOME
+      else process.env.COGNIA_HOME = prevCogniaHome
+      fs.rmSync(customHome, { recursive: true, force: true })
+    }
+  })
 })

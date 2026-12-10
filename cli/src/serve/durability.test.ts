@@ -517,3 +517,80 @@ describe("value codec 1", () => {
     }
   })
 })
+
+describe("disk plugin Dexie schema recovery", () => {
+  it("restores dynamically installed disk plugin Dexie tables across headless brain restart", async () => {
+    const [{ installFakeIndexedDb }, { __resetDbForTesting, CURRENT_SCHEMA_VERSION }] =
+      await Promise.all([import("@/lib/headless/node-indexeddb"), import("@/lib/db/schema")])
+    const [{ openDurabilityStore }, { restorePluginTables }] = await Promise.all([
+      import("./persistence/store"),
+      import("@/lib/plugin/dexie/bridge"),
+    ])
+    const { prepareBuiltinPluginSchema } = await import("../db/bootstrap")
+    await installFakeIndexedDb()
+    __resetCliDbForTesting()
+    __resetDbForTesting()
+
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-serve-disk-plugin-"))
+    const pluginDir = path.join(home, ".cognia", "plugins", "feishu-vc")
+    fs.mkdirSync(pluginDir, { recursive: true })
+    const diskDexie = {
+      tables: [{ name: "meetings", schema: "id, meetingId, updatedAt" }],
+    }
+    fs.writeFileSync(
+      path.join(pluginDir, "plugin.json"),
+      JSON.stringify({
+        id: "feishu-vc",
+        name: "Feishu VC",
+        version: "1.0.0",
+        type: "frontend",
+        dexie: diskDexie,
+      })
+    )
+    const table = "feishu-vc:meetings"
+    const sources = async () => {
+      const db = getDb()
+      return [{ name: db.name, db: db as never }]
+    }
+
+    try {
+      const first = await openDurabilityStore({
+        home,
+        accountId: "acct_disk_plugin",
+        getSources: sources,
+        compactEveryCommits: 0,
+      })
+      await restorePluginTables(() => getDb(), new Map([["feishu-vc", diskDexie]]), {
+        registerMissing: true,
+      })
+      await getDb().table(table).put({ id: "m-1", meetingId: "7453201511", updatedAt: 42 })
+      await first.compact()
+      await first.close()
+
+      // Simulate cold restart with fresh in-memory IndexedDB.
+      await getDb().delete()
+      __resetDbForTesting()
+
+      const second = await openDurabilityStore({
+        home,
+        accountId: "acct_disk_plugin",
+        getSources: sources,
+        prepareDynamicSchema: (dbs, versions, tables) =>
+          prepareBuiltinPluginSchema(dbs as never, versions, tables, { home }),
+      })
+      expect(getDb().verno).toBe(CURRENT_SCHEMA_VERSION + 1)
+      expect(await getDb().table(table).get("m-1")).toEqual({
+        id: "m-1",
+        meetingId: "7453201511",
+        updatedAt: 42,
+      })
+      await second.close()
+    } finally {
+      await getDb()
+        .delete()
+        .catch(() => {})
+      __resetDbForTesting()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
