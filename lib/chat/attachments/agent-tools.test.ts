@@ -300,7 +300,7 @@ describe("session attachment tools", () => {
           },
         ],
         budget: { limit: 100, used: 10, truncated: false },
-      })),
+      })) as unknown as AttachmentToolDeps["search"],
     }
 
     const listed = await runAttachmentBuiltinTool("attachment_list", {}, storage, {

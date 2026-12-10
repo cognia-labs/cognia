@@ -180,6 +180,9 @@ describe("enforceVideoDeliveryForRoute", () => {
     expect(clonedManifest[1]).not.toBe(clonedManifest[2])
     const out = enforceVideoDeliveryForRoute(turn.content, clonedManifest, claude)
     expect(out.downgraded).toEqual([{ filename: "demo.mp4", reason: "runtime" }])
-    expect(out.content.filter((b) => b.type === "image")).toHaveLength(2) // 1 original image + 1 storyboard
+    expect(Array.isArray(out.content)).toBe(true)
+    expect((out.content as Array<{ type: string }>).filter((b) => b.type === "image")).toHaveLength(
+      2
+    ) // 1 original image + 1 storyboard
   })
 })

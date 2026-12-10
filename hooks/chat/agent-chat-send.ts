@@ -839,7 +839,9 @@ export async function runChatSend(
     const followUpText = steerTextOf(shared.content, sharedManifest?.length ?? 0)
     const sharedHasAttachments =
       steerBlocksOf(shared.content, sharedManifest?.length ?? 0).length > 0 ||
-      persistedMessage.parts.some((part) => part.type === "file" || part.type === "image")
+      persistedMessage.parts.some(
+        (part) => part.type === "file" || (part as { type: string }).type === "image"
+      )
     const steered =
       followUpText || sharedHasAttachments
         ? await steerSharedFollowUp(sessionId, {

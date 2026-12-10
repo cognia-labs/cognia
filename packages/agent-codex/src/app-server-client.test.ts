@@ -1476,11 +1476,11 @@ describe("CodexAppServerAdapter", () => {
       })
       const resumed = await adapter.resumeSession("thr_resumed")
       expect(resumed.messages).toHaveLength(3)
-      expect(resumed.messages[0]).toMatchObject({
+      expect(resumed.messages![0]).toMatchObject({
         role: "user",
         content: [{ type: "resource_link", uri: "file:///tmp/input.png", name: "input.png" }],
       })
-      expect(resumed.messages[1]).toMatchObject({
+      expect(resumed.messages![1]).toMatchObject({
         role: "assistant",
         content: [
           {
@@ -1489,7 +1489,7 @@ describe("CodexAppServerAdapter", () => {
           },
         ],
       })
-      expect(resumed.messages[2]).toMatchObject({
+      expect(resumed.messages![2]).toMatchObject({
         role: "assistant",
         content: [{ type: "resource_link", uri: "file:///tmp/viewed.png", name: "viewed.png" }],
       })

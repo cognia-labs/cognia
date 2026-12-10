@@ -600,6 +600,12 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
   }
 
   const gatewayController = !hostSelection ? new AbortController() : undefined
+  // The run id a host turn is addressed by. Hoisted above `try` so both the
+  // event handler and the catch-path outcome-unknown guard reference the exact
+  // same run id (F9).
+  const remoteRunId = hostSelection
+    ? `rer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    : null
   let externalTurnCompleted = false
   let settleExternalTurn!: () => void
   const externalTurnSettlement = new Promise<void>((resolve) => {
@@ -618,12 +624,6 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     const { remoteRunSupportsDecisionAnswers } = hostSelection
       ? await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
       : { remoteRunSupportsDecisionAnswers: null }
-    // The run id a host turn is addressed by. Captured here so the
-    // decision ids the event handler mints below refer to the same run
-    // the executor is about to start.
-    const remoteRunId = hostSelection
-      ? `rer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
-      : null
     const { applyExternalAgentEventToParts } =
       await import("@/lib/ai/agent/external/session/event-to-parts")
     const {

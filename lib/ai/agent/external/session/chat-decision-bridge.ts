@@ -573,6 +573,7 @@ export function registerExternalUserInputPermission(params: {
       ...(required.length > 0 ? { required } : {}),
     },
     propertyOrder,
+    raw: request as unknown as Record<string, unknown>,
     ...(choiceOrText.length > 0 ? { _meta: { userInput: { questions: choiceOrText } } } : {}),
   }
 

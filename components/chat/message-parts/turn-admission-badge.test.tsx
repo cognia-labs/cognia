@@ -21,13 +21,13 @@ jest.mock("@/hooks/chat/chat-send-bridge", () => ({
   retryChatTurn: jest.fn(() => true),
 }))
 
-const mockPersistMessages = jest.fn(async () => undefined)
+const mockPersistMessages = jest.fn<Promise<void>, unknown[]>(async () => undefined)
 jest.mock("@/lib/db/messages", () => ({
   persistMessages: (...args: unknown[]) => mockPersistMessages(...args),
 }))
 
 const mockQueryRunStatus = jest.fn()
-const mockRehydrateDecisions = jest.fn(async () => 0)
+const mockRehydrateDecisions = jest.fn<Promise<number>, unknown[]>(async () => 0)
 const mockClearPendingRun = jest.fn()
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
   queryRemoteExternalRunStatus: (...args: unknown[]) => mockQueryRunStatus(...args),

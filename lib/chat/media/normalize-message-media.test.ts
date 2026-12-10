@@ -142,8 +142,16 @@ describe("normalizeMessageMedia", () => {
     }
 
     const normalized = await normalizeMessageMedia(source)
-    const audioPart = normalized.parts[0] as { url: string; mediaType: string; byteSize: number }
-    const videoPart = normalized.parts[1] as { url: string; mediaType: string; byteSize: number }
+    const audioPart = normalized.parts[0] as unknown as {
+      url: string
+      mediaType: string
+      byteSize: number
+    }
+    const videoPart = normalized.parts[1] as unknown as {
+      url: string
+      mediaType: string
+      byteSize: number
+    }
     expect(isMediaRef(audioPart.url)).toBe(true)
     expect(audioPart.mediaType).toBe("audio/mpeg")
     expect(isMediaRef(videoPart.url)).toBe(true)

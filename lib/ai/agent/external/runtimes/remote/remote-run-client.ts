@@ -270,7 +270,7 @@ function pinRecoveredDecisionOrigin(
       },
       assertSupports(operation: HostConfigCommand) {
         if (origin.kind === "local") return
-        const manifest = authority.host?.featureManifest
+        const manifest = "host" in authority ? authority.host?.featureManifest : undefined
         if (manifest && !supportsHostFeatureOperation(manifest, HOST_CONFIGS_FEATURE, operation)) {
           throw new HostConfigsUnsupportedError("unsupported", operation)
         }
