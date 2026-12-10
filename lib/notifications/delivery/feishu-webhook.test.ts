@@ -100,22 +100,77 @@ describe("feishuSign", () => {
 })
 
 describe("buildFeishuWebhookBody", () => {
-  it("builds a plain-text body when there are no actions", () => {
+  it("always builds a Card JSON 2.0 body even when there are no actions", () => {
     const body = buildFeishuWebhookBody({ payload })
-    expect(body.msg_type).toBe("text")
-    expect((body.content as { text: string }).text).toContain("Deploy failed")
-    expect((body.content as { text: string }).text).toContain("boom")
+    expect(body.msg_type).toBe("interactive")
+    const card = body.card as {
+      schema: string
+      config: { summary: { content: string }; wide_screen_mode?: boolean }
+      header: { template: string; title: { content: string }; icon: { token: string } }
+      body: { elements: Array<Record<string, unknown>> }
+    }
+    expect(card.schema).toBe("2.0")
+    expect(card.config.wide_screen_mode).toBeUndefined()
+    expect(card.config.summary.content).toContain("Deploy failed")
+    expect(card.header).toMatchObject({
+      template: "red",
+      title: { content: "Deploy failed" },
+      icon: { token: "error_filled" },
+    })
+    expect(JSON.stringify(card.body.elements)).toContain("boom")
   })
 
-  it("builds an interactive card when actions are present", () => {
+  it("maps each notification level to its Card 2.0 header template and icon", () => {
+    const cases = [
+      ["info", "wathet", "info_outlined"],
+      ["success", "green", "succeed_filled"],
+      ["warning", "orange", "warning_outlined"],
+      ["error", "red", "error_filled"],
+    ] as const
+    for (const [level, template, icon] of cases) {
+      const card = buildFeishuWebhookBody({ payload: { ...payload, level } }).card as {
+        header: { template: string; icon: { token: string } }
+      }
+      expect(card.header.template).toBe(template)
+      expect(card.header.icon.token).toBe(icon)
+    }
+  })
+
+  it("renders valid HTTPS actions in a flow row with primary/default hierarchy and degrades non-HTTP refs", () => {
     const withActions: NotificationRenderedPayload = {
       ...payload,
-      actions: [{ kind: "link", label: "Open run", ref: "https://x" }],
+      body: "Host: runner-01\n<at id=all></at>\n+2 more",
+      clippedFactCount: 2,
+      actions: [
+        { kind: "open", label: "Open run", ref: "https://example.com/runs/1" },
+        { kind: "open", label: "Guide", ref: "https://example.com/guide" },
+        { kind: "open", label: "Desktop", ref: "cognia://notifications/n1" },
+      ],
     }
     const body = buildFeishuWebhookBody({ payload: withActions })
-    expect(body.msg_type).toBe("interactive")
-    const card = body.card as { header: { template: string } }
-    expect(card.header.template).toBe("red") // error level → red
+    const card = body.card as { body: { elements: Array<Record<string, unknown>> } }
+    const serialized = JSON.stringify(card)
+    // Untrusted `<at` is escaped so it cannot mass-mention the chat.
+    expect(serialized).not.toContain("<at id=all>")
+    expect(serialized).toContain("&#60;at id=all&#62;")
+    const buttonRow = card.body.elements.find((el) => el.tag === "column_set") as {
+      flex_mode: string
+      columns: Array<{
+        elements: Array<{ type: string; behaviors: Array<{ default_url: string }> }>
+      }>
+    }
+    expect(buttonRow.flex_mode).toBe("flow")
+    expect(buttonRow.columns).toHaveLength(2)
+    expect(buttonRow.columns[0].elements[0].type).toBe("primary_filled")
+    expect(buttonRow.columns[0].elements[0].behaviors[0].default_url).toBe(
+      "https://example.com/runs/1"
+    )
+    expect(buttonRow.columns[1].elements[0].type).toBe("default")
+    // Clipped count and non-HTTP deep link move to the quiet notation footer.
+    const footer = card.body.elements.at(-1) as { content: string; text_size: string }
+    expect(footer.text_size).toBe("notation")
+    expect(footer.content).toContain("+2 more")
+    expect(footer.content).toContain("cognia://notifications/n1")
   })
 
   it("stamps timestamp + sign when provided", () => {
@@ -338,5 +393,27 @@ describe("deliverFeishuWebhook", () => {
       deps: deps({ sendHttp: async () => http(200, "[]") }),
     })
     expect(resArr.outcome).toBe("timeout-unknown")
+  })
+})
+
+describe("buildFeishuWebhookBody structured fact tiles", () => {
+  it("renders >=2 Key: Value lines as a 2-column grey-50 fact grid", () => {
+    const body = buildFeishuWebhookBody({
+      payload: {
+        title: "API 网关告警",
+        body: "错误率超阈值\n服务: connector-gateway\n区域: cn-north-1\nP99 延迟: 2840 ms",
+        level: "error",
+        disclosureLevel: "internal",
+        contentHash: "hash-kv-1",
+        clippedFactCount: 2,
+        actions: [{ kind: "link", label: "查看看板", ref: "https://monitor.example.com/gw" }],
+      },
+    })
+    const json = JSON.stringify(body)
+    expect(json).toContain('"flex_mode":"bisect"')
+    expect(json).toContain("connector-gateway")
+    expect(json).toContain("cn-north-1")
+    expect(json).toContain("2840 ms")
+    expect(json).toContain("+2 more")
   })
 })

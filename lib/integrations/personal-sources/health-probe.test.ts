@@ -197,18 +197,19 @@ describe("personal-sources health-probe (F7)", () => {
       status: "missing_tools",
       serverId: server.id,
       verifiedTools: ["list-mail-messages"],
-      missingTools: ["list-calendar-events", "list-todo-tasks"],
+      missingTools: ["get-calendar-view", "list-todo-task-lists", "list-todo-tasks"],
     })
 
-    // Handshake with all required read-only tools returns `ready`.
+    // Handshake with all required read-only tools returns `ready` and persists discovered names to mcpCapabilityCache (F6/F7).
     const ready = await probePersonalDataSource("outlook", {
       credentialStore: store,
       discoverMcpServer: async () => ({
         ok: true,
-        toolCount: 3,
+        toolCount: 4,
         tools: [
           { name: "list-mail-messages" },
           { name: "list-calendar-events" },
+          { name: "list-todo-task-lists" },
           { name: "list-todo-tasks" },
         ],
         resources: [],
@@ -219,8 +220,15 @@ describe("personal-sources health-probe (F7)", () => {
     expect(ready).toMatchObject({
       status: "ready",
       serverId: server.id,
-      verifiedTools: ["list-mail-messages", "list-calendar-events", "list-todo-tasks"],
+      verifiedTools: [
+        "list-mail-messages",
+        "list-calendar-events",
+        "list-todo-task-lists",
+        "list-todo-tasks",
+      ],
     })
+    const cached = await getDb().mcpCapabilityCache.where("serverId").equals(server.id).toArray()
+    expect(cached[0]?.tools.map((t) => t.name)).toContain("list-todo-task-lists")
 
     // Handshake failing with 401/auth error classifies as `reauth_required`.
     const authRejected = await probePersonalDataSource("outlook", {
@@ -248,5 +256,101 @@ describe("personal-sources health-probe (F7)", () => {
     await setPersonalSourceEnabled("outlook", false)
     const disabled = await probePersonalDataSource("outlook", { credentialStore: store })
     expect(disabled.status).toBe("disabled")
+  })
+
+  it("does not misclassify Gmail autoauth package errors or EACCES as reauth_required, preserves resources/prompts, and propagates AbortError (B5)", async () => {
+    const { store } = makeMemoryKeyring()
+    await upsertPersonalSourceMcpServer({
+      sourceId: "gmail",
+      enabled: true,
+      credentialStore: store,
+    })
+    const spawnFail = await probePersonalDataSource("gmail", {
+      credentialStore: store,
+      discoverMcpServer: async () => ({
+        ok: false,
+        toolCount: 0,
+        tools: [],
+        resources: [],
+        prompts: [],
+        durationMs: 5,
+        error: "spawn npx -y @gongrzhe/server-gmail-autoauth-mcp ENOENT",
+      }),
+    })
+    expect(spawnFail.status).toBe("unreachable")
+
+    const eacces = await probePersonalDataSource("gmail", {
+      credentialStore: store,
+      discoverMcpServer: async () => ({
+        ok: false,
+        toolCount: 0,
+        tools: [],
+        resources: [],
+        prompts: [],
+        durationMs: 5,
+        error: "EACCES: permission denied, open /usr/local/bin/npx",
+      }),
+    })
+    expect(eacces.status).toBe("unreachable")
+
+    const ready = await probePersonalDataSource("gmail", {
+      credentialStore: store,
+      discoverMcpServer: async () => ({
+        ok: true,
+        toolCount: 2,
+        tools: [{ name: "search_emails" }, { name: "read_email" }],
+        resources: [{ uri: "gmail://labels", name: "Labels" }],
+        prompts: [{ name: "triage" }],
+        durationMs: 10,
+      }),
+    })
+    expect(ready.status).toBe("ready")
+    const cached = await getDb().mcpCapabilityCache.toArray()
+    expect(cached[0]?.resources).toHaveLength(1)
+    expect(cached[0]?.prompts).toHaveLength(1)
+
+    const ac = new AbortController()
+    ac.abort("user-cancelled")
+    await expect(
+      probePersonalDataSource("gmail", {
+        credentialStore: store,
+        signal: ac.signal,
+        discoverMcpServer: async () => {
+          const err = new Error("Aborted")
+          err.name = "AbortError"
+          throw err
+        },
+      })
+    ).rejects.toThrow(/Aborted|user-cancelled/)
+  })
+
+  it("scrubs bearer tokens and email PII from subprocess error details (Wave 6)", async () => {
+    const res = await probePersonalDataSource("lark", {
+      hostAvailable: true,
+      runLarkCli: async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr:
+          "401 Unauthorized for alice@corp.com Authorization: Bearer ya29.supersecretoken987654321",
+        notFound: false,
+      }),
+    })
+    expect(res.status).toBe("reauth_required")
+    expect(res.detail).not.toContain("alice@corp.com")
+    expect(res.detail).not.toContain("ya29.supersecretoken987654321")
+  })
+
+  it("scrubs JSON-quoted Google/Lark tokens without Bearer prefix in probe details (Wave 7)", async () => {
+    const res = await probePersonalDataSource("lark", {
+      hostAvailable: true,
+      runLarkCli: async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: `{"error":"invalid_grant","access_token":"ya29.a0AfH6SMB_real_google_oauth_token_123456","tenant_access_token":"t-g1041234567890abcdef1234567890"}`,
+        notFound: false,
+      }),
+    })
+    expect(res.detail).not.toContain("ya29.a0AfH6SMB_real_google_oauth_token_123456")
+    expect(res.detail).not.toContain("t-g1041234567890abcdef1234567890")
   })
 })

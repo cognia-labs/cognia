@@ -90,6 +90,8 @@ import {
   githubWebHost,
   isGithubWriteAction,
 } from "@/lib/policy/action-review/github-targets"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
+import type { AuthConnectionRow } from "@/lib/db/auth-connections"
 import type { OutboundTarget } from "@/lib/policy/action-review/outbound-targets"
 import {
   heldJobAnswerReceipt,
@@ -254,6 +256,326 @@ async function authorizeAccountConnection(
   throw required()
 }
 
+const OPAQUE_CURSOR_KEYS = new Set([
+  "page_token",
+  "sync_token",
+  "next_page_token",
+  "cursor",
+  "continuation_token",
+  "scroll_id",
+])
+
+const OPAQUE_ID_KEYS = new Set(["meeting_id", "meeting_no", "reserve_id", "room_id"])
+
+const OPAQUE_PROTOCOL_HEADERS = new Set([
+  "etag",
+  "if-none-match",
+  "idempotency-key",
+  "x-request-id",
+])
+
+// Word-bounded secret & PII smuggling guards covering every detector class in
+// `@cognia/redact` that could otherwise fit inside opaque vendor tokens/IDs.
+const KNOWN_SECRET_PREFIX_RE =
+  /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|EAA[A-Za-z0-9]{20,}|(?<![.:/])1\/\/[0-9A-Za-z_-]{20,})\b/
+const DASHED_SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/
+const CREDENTIAL_PATH_RE = /(?:^|[\\/])\.(?:ssh|aws|kube|gnupg|config[\\/]gcloud)(?![\w.-])/i
+const JWT_RE = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/
+const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/
+const CN_ID_RE = /\b\d{17}[\dXx]\b/
+const PASSPORT_RE = /\b(?:[A-Z]{1,2}\d{7,8}|[EeGg]\d{8}|[Ee][HhJj]\d{7})\b/
+const CN_OR_US_PHONE_RE = /^(?:1\d{10}|\d{10,11})$/
+// 13-16 digit contiguous or dashed payment cards; 19-digit vendor Snowflake IDs
+// starting with 6/7 (e.g. Feishu meeting_id `7453201511283036672`) are distinct.
+const PAYMENT_CARD_SHAPE_RE =
+  /(?:^|\D)(?:\d(?:[ -]?\d){12,15}|(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13}|6(?:011|5\d{2})\d{12}|62\d{14,17}|35\d{14}))(?:\D|$)/
+// Base64 padding `=` is permitted ONLY at the tail (`={0,2}`), never inside the
+// value (which prevents `AWS_SECRET_ACCESS_KEY=...` / `api_key=...` smuggling).
+const OPAQUE_CURSOR_VALUE_RE = /^[A-Za-z0-9_./+-]{1,510}={0,2}$/
+const OPAQUE_ID_VALUE_RE = /^[A-Za-z0-9_-]{1,64}$/
+const MEETING_PIN_VALUE_RE = /^[A-Za-z0-9]{1,12}$/
+const OPAQUE_HEADER_TOKEN_RE = /^(?:W\/)?"?[A-Za-z0-9_/+=-]{1,128}"?$/
+const OPAQUE_HEADER_INNER_RE = /^[A-Za-z0-9_/+-]{1,126}={0,2}$/
+const VENDOR_SNOWFLAKE_PATH_RE = /(\/(?:meetings|reserves|rooms)\/)([67]\d{18})(?=[/?#]|$)/g
+const JSON_OPAQUE_STRING_PAIR_RE =
+  /"(page_token|sync_token|next_page_token|cursor|continuation_token|scroll_id|meeting_id|meeting_no|reserve_id|room_id|password)"(\s*:\s*)"([^"\\]*)"/gi
+const JSON_OPAQUE_ID_NUMBER_PAIR_RE =
+  /"(meeting_id|meeting_no|reserve_id|room_id)"(\s*:\s*)([67]\d{18})\b/gi
+const JSON_MEETING_IDS_ARRAY_RE = /"(meeting_ids|reserve_ids|room_ids)"(\s*:\s*)\[([^\]]*)\]/gi
+
+function passesLuhn(digits: string): boolean {
+  let sum = 0
+  let double = false
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = digits.charCodeAt(i) - 48
+    if (d < 0 || d > 9) return false
+    if (double) {
+      d *= 2
+      if (d > 9) d -= 9
+    }
+    sum += d
+    double = !double
+  }
+  return sum % 10 === 0
+}
+
+const EMBEDDED_CARD_CANDIDATE_RE = /\b\d(?:[ -]?\d){12,18}\b/g
+
+function isPaymentCardDigits(digits: string): boolean {
+  if (digits.length < 13 || digits.length > 19 || !/^\d+$/.test(digits)) return false
+  if (!passesLuhn(digits)) return false
+  if (digits.length <= 16) return true
+  return /^62\d{14,17}$/.test(digits)
+}
+
+function looksLikePaymentCard(value: string): boolean {
+  const digits = value.replace(/[ -]/g, "")
+  if (isPaymentCardDigits(digits)) return true
+  if (/^\d{4}(?:[ -]\d{4}){3}$/.test(value)) return true
+  for (const match of value.matchAll(EMBEDDED_CARD_CANDIDATE_RE)) {
+    const candidateDigits = match[0].replace(/[ -]/g, "")
+    if (isPaymentCardDigits(candidateDigits)) return true
+  }
+  return PAYMENT_CARD_SHAPE_RE.test(value) && value.includes("-")
+}
+
+function containsDisallowedSecretOrPiiMarker(value: string): boolean {
+  return (
+    KNOWN_SECRET_PREFIX_RE.test(value) ||
+    DASHED_SSN_RE.test(value) ||
+    CREDENTIAL_PATH_RE.test(value) ||
+    JWT_RE.test(value) ||
+    IPV4_RE.test(value) ||
+    CN_ID_RE.test(value) ||
+    PASSPORT_RE.test(value) ||
+    looksLikePaymentCard(value)
+  )
+}
+
+function isSafeOpaqueCursorValue(value: string): boolean {
+  return OPAQUE_CURSOR_VALUE_RE.test(value) && !containsDisallowedSecretOrPiiMarker(value)
+}
+
+function isSafeOpaqueIdValue(value: string): boolean {
+  return OPAQUE_ID_VALUE_RE.test(value) && !containsDisallowedSecretOrPiiMarker(value)
+}
+
+function isSafeMeetingPinValue(value: string): boolean {
+  if (!MEETING_PIN_VALUE_RE.test(value)) return false
+  if (CN_OR_US_PHONE_RE.test(value)) return false
+  return !containsDisallowedSecretOrPiiMarker(value)
+}
+
+function isSafeOpaqueHeaderValue(value: string): boolean {
+  if (!OPAQUE_HEADER_TOKEN_RE.test(value)) return false
+  const inner = value.replace(/^W\//, "").replace(/^"|"$/g, "")
+  if (!OPAQUE_HEADER_INNER_RE.test(inner)) return false
+  return !containsDisallowedSecretOrPiiMarker(inner)
+}
+
+function sanitizeRawUrlForPiiScan(rawUrl: string): string {
+  // Operate directly on the raw URL string (never via `URLSearchParams.append`)
+  // so remaining query params keep their exact wire representation and cannot
+  // evade `@cognia/redact` detectors via percent-encoding drift.
+  const hashIdx = rawUrl.indexOf("#")
+  const withoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl
+  const hashPart = hashIdx >= 0 ? rawUrl.slice(hashIdx) : ""
+  const queryIdx = withoutHash.indexOf("?")
+  const basePath = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash
+  const rawQuery = queryIdx >= 0 ? withoutHash.slice(queryIdx + 1) : ""
+
+  const cleanedPath = basePath.replace(
+    VENDOR_SNOWFLAKE_PATH_RE,
+    (match, prefix: string, id: string) =>
+      looksLikePaymentCard(id) ? match : `${prefix}<VENDOR_ID>`
+  )
+  if (queryIdx < 0) return `${cleanedPath}${hashPart}`
+
+  const keptSegments: string[] = []
+  for (const segment of rawQuery.split("&")) {
+    const eqIdx = segment.indexOf("=")
+    if (eqIdx <= 0) {
+      keptSegments.push(segment)
+      continue
+    }
+    const rawKey = segment.slice(0, eqIdx)
+    const rawVal = segment.slice(eqIdx + 1)
+    const lowerKey = rawKey.toLowerCase()
+    let decodedVal = rawVal
+    try {
+      decodedVal = decodeURIComponent(rawVal)
+    } catch {
+      keptSegments.push(segment)
+      continue
+    }
+    const safeCursor = OPAQUE_CURSOR_KEYS.has(lowerKey) && isSafeOpaqueCursorValue(decodedVal)
+    const safeId = OPAQUE_ID_KEYS.has(lowerKey) && isSafeOpaqueIdValue(decodedVal)
+    if (safeCursor || safeId) continue
+    keptSegments.push(segment)
+  }
+  return keptSegments.length > 0
+    ? `${cleanedPath}?${keptSegments.join("&")}${hashPart}`
+    : `${cleanedPath}${hashPart}`
+}
+
+function sanitizeRawJsonBodyForPiiScan(rawBody: string): string {
+  // Replace ONLY validated opaque leaf tokens directly inside the raw JSON text
+  // without `JSON.parse`/`JSON.stringify` so duplicate keys and `"__proto__"`
+  // payloads can never drop or hide PII/secrets from the scanner.
+  let out = rawBody.replace(
+    JSON_OPAQUE_STRING_PAIR_RE,
+    (match, key: string, sep: string, val: string) => {
+      const lower = key.toLowerCase()
+      if (OPAQUE_CURSOR_KEYS.has(lower) && isSafeOpaqueCursorValue(val)) {
+        return `"${key}"${sep}"<OPAQUE>"`
+      }
+      if (OPAQUE_ID_KEYS.has(lower) && isSafeOpaqueIdValue(val)) {
+        return `"${key}"${sep}"<OPAQUE>"`
+      }
+      if (lower === "password" && isSafeMeetingPinValue(val)) {
+        return `"${key}"${sep}"<PIN>"`
+      }
+      return match
+    }
+  )
+  out = out.replace(JSON_OPAQUE_ID_NUMBER_PAIR_RE, (match, key: string, sep: string, id: string) =>
+    looksLikePaymentCard(id) ? match : `"${key}"${sep}0`
+  )
+  out = out.replace(JSON_MEETING_IDS_ARRAY_RE, (match, key: string, sep: string, inner: string) => {
+    const sanitizedInner = inner.replace(/"([^"\\]*)"/g, (itemMatch, itemVal: string) =>
+      isSafeOpaqueIdValue(itemVal) ? '"<OPAQUE>"' : itemMatch
+    )
+    return sanitizedInner === inner ? match : `"${key}"${sep}[${sanitizedInner}]`
+  })
+  return out
+}
+
+/**
+ * Produce a PII-scan projection of an integration HTTP request (Fix 3.2):
+ * masks ONLY strictly shape-validated opaque vendor cursors, 19-digit vendor
+ * Snowflake IDs, short alphanumeric meeting PINs (<=12 chars), and opaque
+ * protocol headers in-place on the raw wire strings — preserving duplicate JSON
+ * keys, `"__proto__"`, raw query encoding, and every PII/secret detector.
+ */
+export function sanitizeForIntegrationPiiScan(input: {
+  url: string
+  headers?: Record<string, string>
+  body?: string
+}): { url: string; headers?: Record<string, string>; body?: string } {
+  const scannedUrl = sanitizeRawUrlForPiiScan(input.url)
+
+  let scannedHeaders: Record<string, string> | undefined
+  if (input.headers) {
+    const kept: Record<string, string> = {}
+    for (const [k, v] of Object.entries(input.headers)) {
+      const lower = k.toLowerCase()
+      if (OPAQUE_PROTOCOL_HEADERS.has(lower) && isSafeOpaqueHeaderValue(v)) continue
+      kept[k] = v
+    }
+    if (Object.keys(kept).length > 0) scannedHeaders = kept
+  }
+
+  let scannedBody: string | undefined = input.body
+  if (typeof input.body === "string") {
+    const trimmed = input.body.trim()
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      scannedBody = sanitizeRawJsonBodyForPiiScan(input.body)
+    }
+  }
+
+  return {
+    url: scannedUrl,
+    ...(scannedHeaders ? { headers: scannedHeaders } : {}),
+    ...(scannedBody !== undefined ? { body: scannedBody } : {}),
+  }
+}
+
+/**
+ * Host-owned lookup of whether `account` holds an active, user-approved
+ * Consumer Grant (ADR-0246 `CapabilityGrant`) for `method` / `operation`.
+ */
+async function resolveExplicitConsumerGrant(
+  account: IntegrationAccountRow,
+  method: string,
+  operation?: RequestOperation,
+  scope?: { sessionId?: string; workflowId?: string }
+): Promise<{ grantId: string; operationId: string } | undefined> {
+  if (!account.connectionId) return undefined
+  let connection: AuthConnectionRow
+  try {
+    connection = await getConnectionManager().getConnection(
+      account.connectionId as AuthConnectionRef
+    )
+  } catch {
+    return undefined
+  }
+  if (
+    connection.status !== "connected" ||
+    connection.providerId !== account.providerId ||
+    connection.ownerPluginId !== account.providerOwnerPluginId
+  ) {
+    return undefined
+  }
+  const definition = getRegisteredIntegration(account.pluginId, account.integrationId)?.definition
+  const action =
+    operation && definition?.actions.find((candidate) => candidate.id === operation.actionId)
+  if (operation && !action) return undefined
+  const upperMethod = method.toUpperCase()
+  const operationId = operation
+    ? (action?.operationId ?? `${account.integrationId}.${operation.actionId}`)
+    : `${account.integrationId}.request.${upperMethod}`
+  const risk: ExternalCapability["risk"] = action
+    ? action.risk
+    : READ_METHODS.has(upperMethod)
+      ? "read"
+      : upperMethod === "DELETE"
+        ? "destructive"
+        : "write"
+  const projections = (await listServiceConnections({ pluginId: account.pluginId })).filter(
+    (candidate) =>
+      candidate.providerRef.kind === "integration" &&
+      candidate.providerRef.accountId === account.id &&
+      candidate.providerRef.authConnectionRef === account.connectionId
+  )
+  for (const projection of projections) {
+    const capability: ExternalCapability = {
+      pluginId: account.pluginId,
+      serviceId: projection.serviceId,
+      providerId: projection.providerId,
+      capabilityId: operation?.actionId ?? operationId,
+      operationId,
+      kind: "action",
+      risk,
+      scopeSelectors: action?.scopeSelectors,
+      surfaces: projection.enabledSurfaces,
+    }
+    const scopes = extractCapabilityResourceScopes(capability, operation?.input)
+    if (!scopes.ok) continue
+    const grants = await listConsumerGrants(projection.id, account.pluginId)
+    const authorization = authorizeExternalCapability({
+      capability,
+      connection: projection,
+      grants,
+      context: {
+        interactive: false,
+        accountId: account.id,
+        consumerPluginId: account.pluginId,
+        connectionRevision: connection.revision,
+        ...(scope?.sessionId ? { sessionId: scope.sessionId } : {}),
+        ...(scope?.workflowId ? { workflowId: scope.workflowId } : {}),
+        resourceScopes: scopes.scopes,
+      },
+    })
+    if (authorization.decision === "allow") {
+      return {
+        grantId: authorization.grantId ?? grants[0]?.id ?? projection.id,
+        operationId,
+      }
+    }
+  }
+  return undefined
+}
+
 /** An error the outbound policy raised: retrying cannot change it. */
 class OutboundPolicyError extends Error {
   readonly outboundPolicy = true
@@ -291,7 +613,8 @@ async function planAuthenticatedRequest(
   input: string,
   method: string,
   authorization: IntegrationAuthorization,
-  payload?: unknown
+  payload?: unknown,
+  options?: { operation?: RequestOperation; humanApprovedJob?: boolean }
 ): Promise<void> {
   if (READ_METHODS.has(method)) return
   const account = await getIntegrationAccount(pluginId, connectorAccountId)
@@ -309,6 +632,31 @@ async function planAuthenticatedRequest(
   const url = new URL(input)
   const requestUrl = `${url.origin}${url.pathname}`
   const category = apiBaseUrl ? "github" : "integration"
+  const grantScope =
+    authorization.kind === "plugin" || authorization.kind === "tool-call"
+      ? { sessionId: authorization.sessionId }
+      : authorization.kind === "workflow"
+        ? { workflowId: authorization.workflowId }
+        : authorization.kind === "job" && authorization.outbound?.rootSessionId
+          ? { sessionId: authorization.outbound.rootSessionId }
+          : undefined
+  let consumerGrant: { grantId: string; operationId: string } | undefined
+  if (category === "integration") {
+    consumerGrant =
+      (options?.operation
+        ? await resolveExplicitConsumerGrant(account, method, options.operation, grantScope)
+        : undefined) ?? (await resolveExplicitConsumerGrant(account, method, undefined, grantScope))
+  }
+  const effectiveAuthorization: IntegrationAuthorization =
+    category === "integration" && options?.humanApprovedJob
+      ? {
+          kind: "person",
+          surface: "action-approval",
+          ...(authorization.kind === "job" && authorization.outbound?.rootSessionId
+            ? { sessionId: authorization.outbound.rootSessionId }
+            : {}),
+        }
+      : authorization
   const decision = await planIntegrationWrite({
     category,
     targets: apiBaseUrl
@@ -332,9 +680,12 @@ async function planAuthenticatedRequest(
     payload,
     ...(apiBaseUrl ? { host: githubWebHost(apiBaseUrl) } : {}),
     ...(category === "integration"
-      ? { request: { integrationId: account.integrationId, method, url: requestUrl } }
+      ? {
+          request: { integrationId: account.integrationId, method, url: requestUrl },
+          ...(consumerGrant ? { consumerGrant } : {}),
+        }
       : {}),
-    authorization,
+    authorization: effectiveAuthorization,
     account: { pluginId, accountId: account.id },
   })
   await recordIntegrationReceipt(decision.receipt)
@@ -744,11 +1095,13 @@ async function authenticatedRequest<T>(
     )
   }
   if (
-    !hasNoLeakingPiiDeep({
-      url: input,
-      headers: init?.headers,
-      body: init?.body,
-    })
+    !hasNoLeakingPiiDeep(
+      sanitizeForIntegrationPiiScan({
+        url: input,
+        headers: init?.headers,
+        body: init?.body,
+      })
+    )
   ) {
     throw new Error(
       "Integration authenticated request blocked by the PII gate; redact identifiers and retry."
@@ -812,9 +1165,9 @@ export async function authenticatedIntegrationRequest<T>(
       }
     : undefined
   if (request?.signal?.aborted) throw new Error("Action cancelled or timed out")
-  // A raw request has no declared read contract: even GET query strings and
-  // custom headers can disclose run-derived content. Check before borrowing
-  // credentials or entering the transport, regardless of authorization mode.
+  // ADR-0243: every raw integration request (including GET) checks the personal
+  // sink before account lookup, credential access, or fetch so tainted runs
+  // cannot exfiltrate content via query parameters, headers, or path segments.
   await assertPersonalSink(
     captured === undefined
       ? explicitHostPersonalSinkContext("background-service")
@@ -1040,41 +1393,43 @@ export async function executeIntegrationAction(
   const existing = input.idempotencyKey
     ? await findIntegrationActionJobByIdempotencyKey(input.accountId, input.idempotencyKey)
     : undefined
+  const buildAuthorization = (): IntegrationAuthorization =>
+    botAuthorization ??
+    (caller?.kind === "tool-call"
+      ? {
+          kind: "tool-call",
+          pluginId,
+          ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+          executionRunId: caller.executionRunId,
+        }
+      : caller?.kind === "workflow"
+        ? caller.workflowId && caller.runId
+          ? { kind: "workflow", workflowId: caller.workflowId, runId: caller.runId }
+          : { kind: "plugin", pluginId }
+        : caller?.kind === "person"
+          ? {
+              kind: "person",
+              surface: caller.surface,
+              ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+            }
+          : {
+              kind: "plugin",
+              pluginId: callerPluginId,
+              sessionId: credentialContext?.sessionId,
+              executionRunId: credentialContext?.executionRunId,
+            })
+
   let planned: IntegrationWriteDecision | undefined
   let targets: OutboundTarget[] = []
+  let grantedWrite: { grantId: string; operationId: string } | undefined
   if (!existing && isGithubWriteAction({ definition: registered.definition, action })) {
     const host = githubWebHost(await integrationApiBaseUrl(account))
     targets = githubActionTargets(action, input.input, { host })
-    const authorization: IntegrationAuthorization =
-      botAuthorization ??
-      (caller?.kind === "tool-call"
-        ? {
-            kind: "tool-call",
-            pluginId,
-            ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
-            executionRunId: caller.executionRunId,
-          }
-        : caller?.kind === "workflow"
-          ? caller.workflowId && caller.runId
-            ? { kind: "workflow", workflowId: caller.workflowId, runId: caller.runId }
-            : { kind: "plugin", pluginId }
-          : caller?.kind === "person"
-            ? {
-                kind: "person",
-                surface: caller.surface,
-                ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
-              }
-            : {
-                kind: "plugin",
-                pluginId: callerPluginId,
-                sessionId: credentialContext?.sessionId,
-                executionRunId: credentialContext?.executionRunId,
-              })
     planned = await planIntegrationWrite({
       targets,
       operation: `${input.integrationId}.${input.actionId}`,
       host,
-      authorization,
+      authorization: buildAuthorization(),
       account: { pluginId, accountId: input.accountId },
       action: {
         actionId: action.id,
@@ -1083,8 +1438,50 @@ export async function executeIntegrationAction(
       },
     })
     await recordIntegrationReceipt(planned.receipt)
+  } else if (!existing && action.risk === "write") {
+    const scope =
+      caller?.kind === "workflow"
+        ? { workflowId: caller.workflowId }
+        : { sessionId: caller?.sessionId ?? credentialContext?.sessionId }
+    grantedWrite = await resolveExplicitConsumerGrant(
+      account,
+      "POST",
+      { actionId: action.id, input: input.input },
+      scope
+    )
+    if (grantedWrite) {
+      planned = await planIntegrationWrite({
+        category: "integration",
+        targets: [
+          {
+            kind: "unknown",
+            channel: "integration",
+            recipient: JSON.stringify([
+              pluginId,
+              input.integrationId,
+              input.accountId,
+              "ACTION",
+              action.id,
+            ]),
+          },
+        ],
+        operation: `${input.integrationId}.${input.actionId}`,
+        consumerGrant: grantedWrite,
+        authorization: buildAuthorization(),
+        account: { pluginId, accountId: input.accountId },
+        action: {
+          actionId: action.id,
+          ...(action.operationId ? { operationId: action.operationId } : {}),
+          risk: action.risk,
+        },
+      })
+      await recordIntegrationReceipt(planned.receipt)
+    }
   }
-  const unplannedStatus = action.risk === "read" || botBinding ? "queued" : "awaiting_approval"
+  const unplannedStatus =
+    action.risk === "read" || botBinding || (planned?.action === "proceed" && grantedWrite)
+      ? "queued"
+      : "awaiting_approval"
 
   await import("@/lib/db/execution-runs")
   const db = getDb()
@@ -1136,7 +1533,15 @@ export async function executeIntegrationAction(
           : {}),
         ...(planned?.action === "proceed" && planned.authorizedBy
           ? { authorizedBy: planned.authorizedBy }
-          : {}),
+          : grantedWrite
+            ? {
+                authorizedBy: {
+                  authority: "policy-rule" as const,
+                  grantScope: "policy" as const,
+                  policyRef: `consumer-grant:${grantedWrite.grantId}`,
+                },
+              }
+            : {}),
         risk: action.risk,
         idempotencyKey: input.idempotencyKey,
         attempts: 0,
@@ -1238,6 +1643,8 @@ export async function approveIntegrationActionJob(
     if (answer.actor !== "person") return job
     withdrawHeldIntegrationJob(jobId)
     hold = await answerHold(job, "approved", answer.forRequest)
+  } else if (answer.actor === "person" && !job.authorizedBy) {
+    hold = { authorizedBy: { authority: "human", grantScope: "once" } }
   }
   const approved = await updateIntegrationActionJob(
     jobId,
@@ -1468,7 +1875,11 @@ export async function runIntegrationActionJob(
               ...(job.outbound ? { outbound: job.outbound } : {}),
               covers: await githubJobTargets(job),
             },
-            { url: input, method, headers: init?.headers, body: init?.body }
+            { url: input, method, headers: init?.headers, body: init?.body },
+            {
+              operation: { actionId: job.actionId, input: job.input },
+              humanApprovedJob: job.authorizedBy?.authority === "human",
+            }
           )
         }
         if (controller.signal.aborted) throw new Error("Action cancelled or timed out")

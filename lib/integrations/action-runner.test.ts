@@ -51,6 +51,7 @@ import { isIntegrationRuntimeOwner } from "./runtime-owner"
 import {
   approveIntegrationActionJob,
   authenticatedIntegrationRequest,
+  sanitizeForIntegrationPiiScan,
   cancelIntegrationActionJob,
   cancelIntegrationActionJobsForAccounts,
   executeIntegrationAction,
@@ -2775,4 +2776,411 @@ describe("Integration action runner", () => {
       }
     }
   )
+})
+
+describe("integration PII projection and consumer grants (Fixes 3.1 & 3.2)", () => {
+  it("masks validated opaque Feishu cursors/Snowflake IDs/short PINs in-place while blocking ALL PII/secret smuggling vectors", async () => {
+    const { hasNoLeakingPiiDeep } = await import("@cognia/redact")
+
+    // Legitimate Feishu VC payloads: 19-digit Snowflake ID in path & body & array, opaque base64 cursor, 6-digit PIN.
+    const cleanProjection = sanitizeForIntegrationPiiScan({
+      url: "https://open.feishu.cn/open-apis/vc/v1/meetings/7453201511283036672?page_token=MTcwMDAwMDAwMA==&page_size=20",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Request-Id": "req_9876543210abcdef",
+        "X-Custom": "safe",
+      },
+      body: JSON.stringify({
+        meeting_id: "7453201511283036672",
+        meeting_ids: ["7453201511283036672"],
+        password: "123456",
+        page_token: "v2_opaque_cursor_token_abc123==",
+        topic: "Weekly sync",
+      }),
+    })
+    expect(cleanProjection.url).toBe(
+      "https://open.feishu.cn/open-apis/vc/v1/meetings/<VENDOR_ID>?page_size=20"
+    )
+    expect(cleanProjection.headers).toEqual({
+      "Content-Type": "application/json",
+      "X-Custom": "safe",
+    })
+    expect(hasNoLeakingPiiDeep(cleanProjection)).toBe(true)
+
+    // Every adversarial smuggling & parser-differential attack MUST fail the PII gate!
+    for (const bad of [
+      // Duplicate JSON key bypass attempt
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        body: '{"x":"alice@example.com","x":""}',
+      },
+      // __proto__ erasure bypass attempt
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        body: '{"__proto__":{"email":"alice@example.com"}}',
+      },
+      // URL query re-encoding bypass attempts alongside a valid page_token
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings?page_token=ok&u=alice@example.com",
+      },
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings?page_token=ok&h=Bearer eyJ1234567890abcdef",
+      },
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings?page_token=ok&k=OPENAI_API_KEY=mysecretvalue12345",
+      },
+      // JWT smuggling via page_token / X-Request-Id
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings?page_token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123456",
+      },
+      // Env/hinted secret smuggling via page_token
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings?page_token=AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      },
+      // CN national ID smuggling via meeting_id
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        body: JSON.stringify({ meeting_id: "11010519900307651X" }),
+      },
+      // Luhn Visa card smuggling via password / page_token
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        body: JSON.stringify({ password: "4532015112830366" }),
+      },
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings?page_token=4532015112830366",
+      },
+      // Passport & CN mobile phone smuggling via password
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        body: JSON.stringify({ note: "passport", password: "E12345678" }),
+      },
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        body: JSON.stringify({ password: "+86 13812345678" }),
+      },
+      // Public IPv4 smuggling via page_token
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings?page_token=203.0.113.42",
+      },
+      // Header & SSN smuggling
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        headers: { "User-Agent": "Mozilla/5.0 alice@example.com" },
+      },
+      {
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        body: JSON.stringify({ meeting_id: "123-45-6789" }),
+      },
+    ]) {
+      const proj = sanitizeForIntegrationPiiScan(bad)
+      if (hasNoLeakingPiiDeep(proj))
+        throw new Error(`Expected PII block for ${JSON.stringify(bad)} => ${JSON.stringify(proj)}`)
+    }
+    expect(
+      sanitizeForIntegrationPiiScan({
+        url: "https://open.feishu.cn/open-apis/vc/v1/meetings",
+        body: JSON.stringify({ password: "13812345678" }),
+      }).body
+    ).toBe(JSON.stringify({ password: "13812345678" }))
+  })
+
+  it("allows consumer-granted POST and non-GitHub write actions under integration enforce while keeping destructive/ungranted writes held (Fix 3.1)", async () => {
+    const providerId = "feishu-vc-provider"
+    const consumerPluginId = "feishu-vc-consumer"
+    const disposeProvider = registerAuthenticationProvider({
+      id: providerId,
+      pluginId: "feishu-owner",
+      label: "Feishu",
+      getSessions: async () => [],
+      createSession: async () => {
+        throw new Error("unused")
+      },
+      removeSession: async () => {},
+      authorization: { clientId: "cli_vc", issuer: "https://accounts.feishu.cn" },
+      exchange: jest.fn(),
+      describe: async (creds) => ({
+        issuer: "https://accounts.feishu.cn",
+        clientId: "cli_vc",
+        principal: { id: "bot_1", kind: "bot" },
+        accountLabel: "VC Bot",
+        scopes: creds.scopes,
+      }),
+    })
+    const handler = jest.fn(async (_input: unknown, context: IntegrationActionHandlerContext) => {
+      await context.authenticatedRequest("https://open.feishu.cn/open-apis/vc/v1/meetings/join", {
+        method: "POST",
+        body: JSON.stringify({ meeting_id: "7453201511283036672" }),
+      })
+      return { joined: true }
+    })
+    registerIntegrationDefinitions({
+      pluginId: consumerPluginId,
+      definitions: [
+        {
+          id: "feishu-vc",
+          label: "Feishu VC",
+          allowedOrigins: ["https://open.feishu.cn"],
+          resourceKinds: [],
+          eventTypes: [],
+          authStrategies: [
+            {
+              id: "feishu-bot",
+              label: "Feishu Bot",
+              type: "oauth2",
+              providerId,
+              scopes: ["vc:meeting"],
+            },
+          ],
+          actions: [
+            {
+              id: "join",
+              label: "Join meeting",
+              handler: "join",
+              risk: "write",
+              idempotency: "none",
+              inputSchema: { type: "object", properties: { meetingId: { type: "string" } } },
+            },
+            {
+              id: "destroy",
+              label: "Destroy meeting",
+              handler: "destroy",
+              risk: "destructive",
+              idempotency: "none",
+              inputSchema: { type: "object", properties: { meetingId: { type: "string" } } },
+            },
+          ],
+        },
+      ],
+      handlers: {
+        "feishu-vc:join": handler,
+        "feishu-vc:destroy": handler,
+      },
+    })
+    await getDb().plugins.put({
+      id: "feishu-owner",
+      manifest: {
+        id: "feishu-owner",
+        name: "Feishu Owner",
+        version: "1.0.0",
+        type: "frontend",
+      },
+      status: "enabled",
+      source: "local",
+      path: "local://feishu-owner",
+      config: {},
+      installedAt: Date.now(),
+      updatedAt: Date.now(),
+    } as never)
+
+    const secretValues = new Map<string, string>()
+    const lock: typeof import("@/lib/plugin/auth/connection-credentials").withAuthLock = (
+      name,
+      task
+    ) => withNamedLock(name, task, { mode: "in-process" })
+    const manager = new AuthConnectionManager({
+      credentials: new ConnectionCredentialStore(
+        new HostAuthSecrets("feishu-vc-test", {
+          native: false,
+          lock,
+          store: {
+            load: async (key) => secretValues.get(key) ?? null,
+            save: async (key, value) => {
+              secretValues.set(key, value)
+            },
+            delete: async (key) => {
+              secretValues.delete(key)
+            },
+            isPersistent: () => true,
+          },
+        })
+      ),
+      lock,
+      providerIdentity: async () => ({
+        providerId,
+        ownerPluginId: "feishu-owner",
+        publisher: null,
+        contractMajor: 1,
+      }),
+    })
+    jest.mocked(getConnectionManager).mockReturnValue(manager)
+    const connRef = await manager.createConnectionFromCredentials(
+      (await import("@/lib/plugin/auth/auth-provider-registry")).getProvider(providerId)!,
+      { accessToken: "bot-tok", scopes: ["vc:meeting"] },
+      { authMethod: "client-credentials" }
+    )
+    const account = await createIntegrationAccount(consumerPluginId, {
+      integrationId: "feishu-vc",
+      providerId,
+      connectionId: connRef,
+      authSessionId: connRef,
+      remoteAccountId: "bot_1",
+      label: "VC Bot",
+    })
+    await getDb().integrationAccounts.update(account.id, { providerOwnerPluginId: "feishu-owner" })
+    const now = new Date().toISOString()
+    await putServiceConnection({
+      id: "svc_feishu_vc_1",
+      pluginId: consumerPluginId,
+      serviceId: "feishu-vc",
+      providerId,
+      runtimeTargetId: "local",
+      status: "connected",
+      providerFingerprint: "fp-feishu-vc",
+      providerRef: {
+        kind: "integration",
+        accountId: account.id,
+        authConnectionRef: connRef,
+      },
+      enabledSurfaces: ["chat"],
+      createdAt: now,
+      updatedAt: now,
+    } as Parameters<typeof putServiceConnection>[0])
+    await putCapabilityGrant({
+      id: "grant_vc_write",
+      connectionId: "svc_feishu_vc_1",
+      consumerPluginId,
+      connectionRevision: 1,
+      providerFingerprint: "fp-feishu-vc",
+      accountId: account.id,
+      operationPatterns: ["feishu-vc.request.POST", "feishu-vc.join", "feishu-vc.destroy"],
+      allowDestructive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    const requestExec = jest.fn(async () => ({ status: 200, headers: {}, data: { ok: true } }))
+    setIntegrationAuthenticatedRequestExecutorForTesting(requestExec as never)
+    outboundSettings = {
+      agentPermissions: {
+        outboundAuthorizationByCategory: { integration: "enforce" },
+      },
+    }
+    try {
+      // 1. Raw POST under integration=enforce succeeds via explicit Consumer Grant with auditable receipt.
+      await expect(
+        authenticatedIntegrationRequest(
+          consumerPluginId,
+          account.id,
+          "https://open.feishu.cn/open-apis/vc/v1/meetings/join",
+          { method: "POST", body: JSON.stringify({ meeting_id: "7453201511283036672" }) },
+          { localAuthorization: LOCAL_PERSON_RUN }
+        )
+      ).resolves.toMatchObject({ status: 200 })
+      const receipts = await getDb().actionReviewReceipts.toArray()
+      expect(receipts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            decision: expect.objectContaining({
+              outcome: "allow",
+              authority: "policy-rule",
+              grant: expect.objectContaining({ policyRef: "consumer-grant:grant_vc_write" }),
+            }),
+          }),
+        ])
+      )
+
+      // 2. Non-GitHub risk="write" action with Consumer Grant executes directly without awaiting_approval.
+      const writeJob = await executeIntegrationAction(
+        consumerPluginId,
+        {
+          integrationId: "feishu-vc",
+          accountId: account.id,
+          actionId: "join",
+          input: { meetingId: "7453201511283036672" },
+        },
+        undefined,
+        { localAuthorization: LOCAL_PERSON_RUN }
+      )
+      expect(writeJob.status).toBe("succeeded")
+      expect(writeJob.authorizedBy).toMatchObject({
+        authority: "policy-rule",
+        grantScope: "policy",
+        policyRef: "consumer-grant:grant_vc_write",
+      })
+
+      // 2b. Action-only grant (without raw feishu-vc.request.POST) ALSO lets handler POST succeed under enforce!
+      await putCapabilityGrant({
+        id: "grant_vc_action_only",
+        connectionId: "svc_feishu_vc_1",
+        consumerPluginId,
+        connectionRevision: 1,
+        providerFingerprint: "fp-feishu-vc",
+        accountId: account.id,
+        operationPatterns: ["feishu-vc.join", "feishu-vc.request.DELETE"],
+        allowDestructive: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+      await getDb().capabilityGrants.delete("grant_vc_write")
+      const actionOnlyJob = await executeIntegrationAction(
+        consumerPluginId,
+        {
+          integrationId: "feishu-vc",
+          accountId: account.id,
+          actionId: "join",
+          input: { meetingId: "7453201511283036672" },
+        },
+        undefined,
+        { localAuthorization: LOCAL_PERSON_RUN }
+      )
+      expect(actionOnlyJob.status).toBe("succeeded")
+      // Raw DELETE with allowDestructive=false is STILL held under enforce!
+      await expect(
+        authenticatedIntegrationRequest(
+          consumerPluginId,
+          account.id,
+          "https://open.feishu.cn/open-apis/vc/v1/meetings/7453201511283036672",
+          { method: "DELETE" },
+          { localAuthorization: LOCAL_PERSON_RUN }
+        )
+      ).rejects.toThrow(/^outbound_held/)
+      await putCapabilityGrant({
+        id: "grant_vc_write",
+        connectionId: "svc_feishu_vc_1",
+        consumerPluginId,
+        connectionRevision: 1,
+        providerFingerprint: "fp-feishu-vc",
+        accountId: account.id,
+        operationPatterns: ["feishu-vc.destroy"],
+        allowDestructive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+
+      // 3. Destructive action STILL waits in awaiting_approval even with a consumer grant.
+      const destructiveJob = await executeIntegrationAction(
+        consumerPluginId,
+        {
+          integrationId: "feishu-vc",
+          accountId: account.id,
+          actionId: "destroy",
+          input: { meetingId: "7453201511283036672" },
+        },
+        undefined,
+        { localAuthorization: LOCAL_PERSON_RUN }
+      )
+      expect(destructiveJob.status).toBe("awaiting_approval")
+    } finally {
+      setIntegrationAuthenticatedRequestExecutorForTesting()
+      disposeProvider()
+      unregisterIntegrationsByPlugin(consumerPluginId)
+    }
+  })
+
+  it("does not strip prefixed passports, prefixed non-hyphen bank cards, or 19-digit UnionPay cards in sanitizeForIntegrationPiiScan", async () => {
+    const { sanitizeForIntegrationPiiScan } = await import("./action-runner")
+    const scanned = sanitizeForIntegrationPiiScan({
+      url: "https://api.example.test/meetings/6222021234567890128?cursor=p-E12345678&page_token=tok%2F4111111111111111",
+      headers: { "x-request-id": "tok/4111111111111111" },
+      body: '{"meeting_id":6222021234567890128,"cursor":"p-E12345678","page_token":"tok/4111111111111111"}',
+    })
+    expect(scanned.url).toContain("6222021234567890128")
+    expect(scanned.url).toContain("p-E12345678")
+    expect(scanned.url).toContain("4111111111111111")
+    expect(scanned.headers?.["x-request-id"]).toBe("tok/4111111111111111")
+    expect(scanned.body).toContain("6222021234567890128")
+    expect(scanned.body).toContain("p-E12345678")
+    expect(scanned.body).toContain("4111111111111111")
+  })
 })

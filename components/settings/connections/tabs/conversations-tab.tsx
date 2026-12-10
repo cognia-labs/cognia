@@ -363,6 +363,7 @@ function ComputerUseBadge({
         <TooltipContent className="max-w-xs text-xs">
           {t("computerUseTooltip")}
           {cu.managedByTarget ? ` ${t("computerUseTargetManaged")}` : null}
+          {standing?.hasDynamicRoutingRules ? ` ${t("computerUseDynamicRoutingNote")}` : null}
         </TooltipContent>
       </Tooltip>
     )
@@ -381,6 +382,7 @@ function ComputerUseBadge({
       </TooltipTrigger>
       <TooltipContent className="max-w-xs text-xs" data-testid={`cu-limited-reason-${rowId}`}>
         {cu.limitedBy.map((limit) => t(`computerUseLimitedBy.${limit}`)).join(" ")}
+        {standing?.hasDynamicRoutingRules ? ` ${t("computerUseDynamicRoutingNote")}` : null}
       </TooltipContent>
     </Tooltip>
   )

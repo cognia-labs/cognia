@@ -32,6 +32,7 @@ import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { BuiltInSkillAvailability } from "@/lib/skills/built-in/types"
 import type { AvatarSource, PlatformAvatarTarget } from "./platform-avatar"
 import type { StatusView } from "./commands/render"
+import type { ScheduledTask } from "@/types/scheduler"
 import type { ApprovalCardState } from "./hitl/approval-card-state"
 import type { PrincipalResolution, ResolvePrincipalInput } from "./principal/resolve"
 import { CONNECTOR_VENDORS } from "./adapters/_vendors"
@@ -198,12 +199,27 @@ export interface ConnectorVendorContribution {
       outcome: "applied" | "denied" | "unknown"
     ): Promise<MessageSegment>
     renderStatus?(view: StatusView): Promise<MessageSegment>
+    renderTasks?(
+      tasks: readonly ScheduledTask[],
+      quota: number,
+      conversationKey?: string,
+      options?: { filter?: "all" | "active" | "error"; step?: number }
+    ): Promise<MessageSegment>
+    renderScheduleCreated?(
+      task: ScheduledTask,
+      usedCount: number,
+      quota: number
+    ): Promise<MessageSegment>
   }
   /**
    * The closed form of an approval or question card. Platforms without it
    * keep the card as sent (`hitl/approval-card-state.ts`).
    */
-  closedApprovalSegment?(state: ApprovalCardState, detail?: string): Promise<MessageSegment>
+  closedApprovalSegment?(
+    state: ApprovalCardState,
+    detail?: string,
+    meta?: { actorName?: string; closedAtMs?: number }
+  ): Promise<MessageSegment>
   /** The agent-run reply (`runtime.ts`). */
   readonly reply?: {
     /** The turn's locale from the asker's message and the app language. */

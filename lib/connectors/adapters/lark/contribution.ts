@@ -332,11 +332,19 @@ export const larkContribution: ConnectorVendorContribution = {
   commands: {
     renderReply: async (command, text, outcome) =>
       (await import("./command-cards")).buildLarkCommandReply(command, text, outcome),
-    // Feishu draws the status view as tiles.
+    // Feishu draws the status view and scheduled tasks natively as Card 2.0.
     renderStatus: async (view) => (await import("./command-cards")).buildLarkStatusCard(view),
+    renderTasks: async (tasks, quota, conversationKey, options) =>
+      (await import("./command-cards")).buildLarkTasksCard(tasks, quota, {
+        conversationKey,
+        ...(options?.filter ? { filter: options.filter } : {}),
+        ...(options?.step !== undefined ? { step: options.step } : {}),
+      }),
+    renderScheduleCreated: async (task, usedCount, quota) =>
+      (await import("./command-cards")).buildLarkScheduleCreatedCard(task, usedCount, quota),
   },
-  closedApprovalSegment: async (state, detail) =>
-    (await import("./approval-card")).buildLarkClosedApprovalSegment(state, detail),
+  closedApprovalSegment: async (state, detail, meta) =>
+    (await import("./approval-card")).buildLarkClosedApprovalSegment(state, detail, meta),
   reply: {
     turnLocale: async (text, language) =>
       (await import("./card-kit")).larkReplyLocale(text, language),
@@ -348,9 +356,38 @@ export const larkContribution: ConnectorVendorContribution = {
     // the combined body, each card goes out as its own interactive message.
     finalGroups: async (segments, context) => {
       const [
-        { splitLarkCardSegments, withLarkResultCard },
+        { extractMermaidBlockCodes, splitLarkCardSegments, withLarkResultCard },
         { buildRunDetailsUrl, resolveWebEntryBase },
-      ] = await Promise.all([import("./result-card"), import("./entry/deep-links")])
+        { renderMermaidBlockSvg, rasterizeMermaidSvgToPngDataUrl },
+        { hasNoLeakingPii, normalizeForRedaction },
+      ] = await Promise.all([
+        import("./result-card"),
+        import("./entry/deep-links"),
+        import("./mermaid-diagram"),
+        import("@cognia/redact"),
+      ])
+      const mermaidImages: Record<number, string> = {}
+      const combinedText = segments
+        .filter(
+          (s): s is Extract<typeof s, { type: "text" | "markdown" }> =>
+            s.type === "text" || s.type === "markdown"
+        )
+        .map((s) => (s.type === "markdown" ? s.md : s.text))
+        .join("\n\n")
+      const mermaidBlocks = extractMermaidBlockCodes(combinedText)
+      for (let i = 0; i < mermaidBlocks.length && i < 3; i += 1) {
+        const block = mermaidBlocks[i]!
+        // Never rasterize leaking PII into an opaque PNG before the outbound PII gate.
+        if (!hasNoLeakingPii(normalizeForRedaction(block))) continue
+        const rendered = renderMermaidBlockSvg(block)
+        if (!rendered) continue
+        const dataUrl = await rasterizeMermaidSvgToPngDataUrl(
+          rendered.svg,
+          rendered.width,
+          rendered.height
+        )
+        if (dataUrl) mermaidImages[i] = dataUrl
+      }
       const carded = withLarkResultCard(segments, {
         presentation: context.presentationAdapter?.settings?.cardPresentation,
         status: context.status,
@@ -367,6 +404,7 @@ export const larkContribution: ConnectorVendorContribution = {
           buildRunDetailsUrl(context.runId, resolveWebEntryBase(context.receivingAdapter)) ??
           undefined,
         fallbackAnswer: context.fallbackAnswer,
+        ...(Object.keys(mermaidImages).length > 0 ? { mermaidImages } : {}),
       })
       const groups = splitLarkCardSegments(carded)
       // An empty list keeps the default single enqueue.

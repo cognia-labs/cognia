@@ -139,5 +139,56 @@ describe("useConversationStandings", () => {
       requested: true,
       effective: true,
     })
+    expect(result.current?.get("cov_1")?.hasDynamicRoutingRules).toBe(false)
+  })
+
+  it("flags when an adapter defines enabled dispatch rules that can override target or character (B07)", () => {
+    const withRule = conversationStanding({
+      override: override({ allowComputerUse: true }),
+      adapter: adapter({
+        dispatchRules: [
+          {
+            id: "r1",
+            enabled: true,
+            match: {},
+            action: { characterId: "char_other" },
+          } as never,
+        ],
+      }),
+      characters: new Map(),
+    })
+    expect(withRule.hasDynamicRoutingRules).toBe(true)
+
+    const disabledRule = conversationStanding({
+      override: override({ allowComputerUse: true }),
+      adapter: adapter({
+        dispatchRules: [
+          {
+            id: "r2",
+            enabled: false,
+            match: {},
+            action: { characterId: "char_other" },
+          } as never,
+        ],
+      }),
+      characters: new Map(),
+    })
+    expect(disabledRule.hasDynamicRoutingRules).toBe(false)
+
+    const whitespaceRule = conversationStanding({
+      override: override({ allowComputerUse: true }),
+      adapter: adapter({
+        dispatchRules: [
+          {
+            id: "r3",
+            enabled: true,
+            match: {},
+            action: { characterId: "   ", teamId: "" },
+          } as never,
+        ],
+      }),
+      characters: new Map(),
+    })
+    expect(whitespaceRule.hasDynamicRoutingRules).toBe(false)
   })
 })

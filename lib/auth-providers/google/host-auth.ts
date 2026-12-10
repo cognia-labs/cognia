@@ -215,6 +215,7 @@ async function publishGoogleSnapshot(
         authorizationEpoch: lineage.revision,
         credentialVersion: lineage.credentialRevision,
         bot: false,
+        authMethod: "oauth-pkce",
       }
     )
     if (lineage.status === "needs-reauth") await manager.retireHostConnection(ref, "needs-reauth")

@@ -328,6 +328,7 @@ async function publishLarkSnapshot(
       authorizationEpoch: snapshot.authorizationEpoch,
       credentialVersion: snapshot.refreshRevision ?? undefined,
       bot: snapshot.configured,
+      authMethod: "oauth-confidential",
       ...(expiresAt ? { expiresAt } : {}),
     },
     adapter.enabled

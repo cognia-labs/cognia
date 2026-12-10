@@ -223,4 +223,65 @@ describe("useAdapterHealth", () => {
       expect(result.current.lastError?.id).toBe("aud-merge-err")
     })
   })
+
+  it("marks a 12-hour-old running heartbeat stale (unknown) and drops its stale breaker/pending fields (F9, B3)", async () => {
+    await getDb().connectorHeartbeats.put({
+      id: "hb-stale-12h",
+      adapterId: "lark-stale",
+      kind: "adapter.heartbeat",
+      at: NOW - 12 * 60 * 60 * 1000,
+      fields: {
+        state: "running",
+        pendingOutboundCount: 9,
+        breakerState: "open",
+        breakerOpenedAt: NOW - 12 * 60 * 60 * 1000,
+        breakerFailureRate: 100,
+        breakerEventCount: 5,
+      },
+    })
+    const { result } = renderHook(() => useAdapterHealth("lark-stale", { now: () => NOW }))
+    await waitFor(() => {
+      expect(result.current.current.state).toBe("unknown")
+      expect(result.current.current.reason).toBe("heartbeat_stale")
+      expect(result.current.pendingOutboundCount).toBe(0)
+      expect(result.current.breaker).toBeNull()
+    })
+  })
+
+  it("isolates adapterId switches on tick 1 and includes real-time events arriving between 60s ticks (#7, #12)", async () => {
+    const baseNow = Date.now()
+    await getDb().connectorAudit.put({
+      id: "aud-a-err",
+      adapterId: "adapter-a",
+      kind: "adapter.error",
+      at: baseNow - 1000,
+      reason: "adapter_a_down",
+    })
+    const { result, rerender } = renderHook(({ id }: { id: string }) => useAdapterHealth(id), {
+      initialProps: { id: "adapter-a" },
+    })
+    await waitFor(() => {
+      expect(result.current.current.state).toBe("down")
+      expect(result.current.lastError?.id).toBe("aud-a-err")
+    })
+
+    // Switching adapterId must immediately enter loading state without showing Adapter A error.
+    rerender({ id: "adapter-b" })
+    expect(result.current.lastError).toBeUndefined()
+
+    // A real-time event arriving seconds after mount (before the next 60s tick) must appear in buckets.
+    const liveAt = Date.now() + 5_000
+    await getDb().connectorAudit.put({
+      id: "aud-b-live",
+      adapterId: "adapter-b",
+      kind: "adapter.error",
+      at: liveAt,
+      reason: "live_fault",
+    })
+    await waitFor(() => {
+      expect(result.current.current.state).toBe("down")
+      const totalEvents = result.current.buckets.reduce((sum, b) => sum + b.eventCount, 0)
+      expect(totalEvents).toBeGreaterThanOrEqual(1)
+    })
+  })
 })

@@ -326,8 +326,20 @@ describe("buildLarkResultCard — image extraction", () => {
 })
 
 describe("buildLarkResultCard — footer", () => {
+  const findByElementId = (list: CardElement[], id: string): CardElement | undefined => {
+    for (const el of list) {
+      if (el.element_id === id) return el
+      if (Array.isArray(el.columns)) {
+        for (const col of el.columns as Array<{ elements?: CardElement[] }>) {
+          const hit = col.elements ? findByElementId(col.elements, id) : undefined
+          if (hit) return hit
+        }
+      }
+    }
+    return undefined
+  }
   const footerContent = (card: Record<string, unknown>): string | undefined => {
-    return elements(card).find((el) => el.element_id === "footer")?.content as string | undefined
+    return findByElementId(elements(card), "footer")?.content as string | undefined
   }
 
   it("omits the footer entirely when there is nothing to say", () => {
@@ -335,7 +347,7 @@ describe("buildLarkResultCard — footer", () => {
     expect(elements(card).some((el) => el.tag === "hr" || el.element_id === "footer")).toBe(false)
   })
 
-  it("joins at + elapsed + details in one grey notation line, with no divider", () => {
+  it("splits initiator mention left and elapsed + sidebar details link right beneath a hairline divider", () => {
     const card = buildLarkResultCard({
       ...BASE,
       initiatorOpenId: "ou_abc123",
@@ -343,14 +355,31 @@ describe("buildLarkResultCard — footer", () => {
       elapsedMs: 4230,
     })
     const els = elements(card)
-    const noteIndex = els.findIndex((el) => el.element_id === "footer")
-    expect(els[noteIndex]).toMatchObject({ tag: "markdown", text_size: "notation" })
-    expect(els.some((el) => el.tag === "note" || el.tag === "hr")).toBe(false)
+    expect(els.some((el) => el.tag === "hr")).toBe(true)
+    const row = els.find((el) => el.element_id === "footer_row")
+    expect(row).toMatchObject({ tag: "column_set", flex_mode: "none" })
     // The mention stays outside any <font>, where it would not render as one.
-    expect(footerContent(card)).toBe(
-      "<at id=ou_abc123></at><font color='grey'> · </font><font color='grey'>用时 4.2s</font><font color='grey'> · </font>[查看详情](https://app.example.com/agent-runs?run=r1)"
+    expect(footerContent(card)).toBe("<at id=ou_abc123></at>")
+    const meta = findByElementId(els, "footer_meta")?.content as string
+    expect(meta).toContain("<font color='grey'>用时 4.2s</font>")
+    expect(meta).toContain(
+      "[查看详情](https://applink.feishu.cn/client/web_url/open?mode=sidebar-semi&width=800&url=https%3A%2F%2Fapp.example.com%2Fagent-runs%3Frun%3Dr1)"
     )
-    expect((els[noteIndex] as { element_id?: string }).element_id).toBe("footer")
+  })
+
+  it("softens markdown tables beyond Feishu's 5-table card ceiling and supports scheduled attribution", () => {
+    const sixTables = Array.from({ length: 6 }, (_, i) => `| H${i} |\n| --- |\n| V${i} |`).join(
+      "\n\n"
+    )
+    const card = buildLarkResultCard({
+      answer: sixTables,
+      status: "done",
+      scheduledTaskSource: { label: "每日发布巡检", url: "https://app.example.com/tasks/t1" },
+    })
+    const md = markdownTexts(card).join("\n")
+    expect((md.match(/\| --- \|/g) ?? []).length).toBe(5)
+    expect(JSON.stringify(card)).toContain("消息来自定时任务")
+    expect(JSON.stringify(card)).toContain("每日发布巡检")
   })
 
   it.each([
@@ -455,5 +484,28 @@ describe("buildLarkResultCardSegment / withLarkResultCard", () => {
     const segments: MessageSegment[] = [{ type: "image", url: "img_v3_x" }]
     expect(withLarkResultCard(segments, { status: "done" })).toBe(segments)
     expect(withLarkResultCard([], { status: "done" })).toEqual([])
+  })
+})
+
+describe("buildLarkResultCard — Mermaid, pagination, feedback, forward interaction", () => {
+  it("enables forward interaction, replaces Mermaid blocks with images, and renders pagination + feedback", () => {
+    const card = buildLarkResultCard({
+      answer: "架构如下：\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```",
+      status: "done",
+      mermaidImages: { 0: "img_mermaid_1" },
+      pagination: {
+        page: 1,
+        totalPages: 2,
+        nextValue: { action: "page", page: 2 },
+      },
+      feedback: { token: "fb_1", positiveCount: 2 },
+    })
+    expect((card.config as Record<string, unknown>).enable_forward_interaction).toBe(true)
+    const serialized = JSON.stringify(card)
+    expect(serialized).toContain('"img_key":"img_mermaid_1"')
+    expect(serialized).toContain("第 1 / 2 页")
+    expect(serialized).toContain("下一页")
+    expect(serialized).toContain("thumbsup_outlined")
+    expect(serialized).toContain("thumbdown_outlined")
   })
 })

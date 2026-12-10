@@ -107,67 +107,71 @@ test.describe("connectors — outbound dead-letter recovery", () => {
     await ensureAppMounted(page)
   })
 
-  test("@critical Retry all re-arms dead letters and records replay audits", async ({ page }) => {
-    await seedDeadletteredJobs(page)
+  test(
+    "@critical Retry all re-arms dead letters and records replay audits",
+    { annotation: { type: "playground-case", description: "connectors.deadletter-replay" } },
+    async ({ page }) => {
+      await seedDeadletteredJobs(page)
 
-    await expect(page.getByRole("tab", { name: "Outbound" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-    await page.getByRole("button", { name: "Filter Dead-lettered" }).click()
-
-    const firstRow = page.getByTestId(`outbound-row-${DEADLETTER_JOBS[0].id}`)
-    const secondRow = page.getByTestId(`outbound-row-${DEADLETTER_JOBS[1].id}`)
-    await expect(firstRow).toBeVisible()
-    await expect(secondRow).toBeVisible()
-
-    await firstRow
-      .getByRole("button", { name: `Expand details for job ${DEADLETTER_JOBS[0].id}` })
-      .click()
-    await expect(firstRow).toContainText("[platform_5xx] upstream unavailable")
-    await expect(firstRow).toContainText(`idem-${DEADLETTER_JOBS[0].id}`)
-
-    await page.getByRole("button", { name: "Retry all (2)" }).click()
-    const dialog = page.getByRole("alertdialog", {
-      name: "Re-enqueue all dead-lettered jobs?",
-    })
-    await expect(dialog).toBeVisible()
-    await dialog.getByRole("button", { name: "Retry all", exact: true }).click()
-
-    await expect(firstRow).toBeHidden()
-    await expect(secondRow).toBeHidden()
-    await expect(page.getByText("No outbound jobs in flight.")).toBeVisible()
-
-    await expect
-      .poll(async () => {
-        const { jobs: rows } = await page.evaluate(() => window.__cogniaE2EOutbound!.read())
-        return rows
-          .filter((row) => DEADLETTER_JOBS.some((job) => job.id === row.id))
-          .map((row) => ({
-            id: row.id,
-            status: row.status,
-            attempts: row.attempts,
-            hasError: row.lastError !== undefined || row.lastErrorCode !== undefined,
-          }))
-          .sort((a, b) => a.id.localeCompare(b.id))
-      })
-      .toEqual(
-        DEADLETTER_JOBS.map((job) => ({
-          id: job.id,
-          status: "pending",
-          attempts: 0,
-          hasError: false,
-        }))
+      await expect(page.getByRole("tab", { name: "Outbound" })).toHaveAttribute(
+        "aria-selected",
+        "true"
       )
+      await page.getByRole("button", { name: "Filter Dead-lettered" }).click()
 
-    await expect
-      .poll(async () => {
-        const { audit: rows } = await page.evaluate(() => window.__cogniaE2EOutbound!.read())
-        return rows
-          .filter((row) => row.kind === "outbound.replayed")
-          .map((row) => `${row.fields?.jobId}:${row.fields?.lastErrorCode}`)
-          .sort()
+      const firstRow = page.getByTestId(`outbound-row-${DEADLETTER_JOBS[0].id}`)
+      const secondRow = page.getByTestId(`outbound-row-${DEADLETTER_JOBS[1].id}`)
+      await expect(firstRow).toBeVisible()
+      await expect(secondRow).toBeVisible()
+
+      await firstRow
+        .getByRole("button", { name: `Expand details for job ${DEADLETTER_JOBS[0].id}` })
+        .click()
+      await expect(firstRow).toContainText("[platform_5xx] upstream unavailable")
+      await expect(firstRow).toContainText(`idem-${DEADLETTER_JOBS[0].id}`)
+
+      await page.getByRole("button", { name: "Retry all (2)" }).click()
+      const dialog = page.getByRole("alertdialog", {
+        name: "Re-enqueue all dead-lettered jobs?",
       })
-      .toEqual(DEADLETTER_JOBS.map((job) => `${job.id}:${job.errorCode}`).sort())
-  })
+      await expect(dialog).toBeVisible()
+      await dialog.getByRole("button", { name: "Retry all", exact: true }).click()
+
+      await expect(firstRow).toBeHidden()
+      await expect(secondRow).toBeHidden()
+      await expect(page.getByText("No outbound jobs in flight.")).toBeVisible()
+
+      await expect
+        .poll(async () => {
+          const { jobs: rows } = await page.evaluate(() => window.__cogniaE2EOutbound!.read())
+          return rows
+            .filter((row) => DEADLETTER_JOBS.some((job) => job.id === row.id))
+            .map((row) => ({
+              id: row.id,
+              status: row.status,
+              attempts: row.attempts,
+              hasError: row.lastError !== undefined || row.lastErrorCode !== undefined,
+            }))
+            .sort((a, b) => a.id.localeCompare(b.id))
+        })
+        .toEqual(
+          DEADLETTER_JOBS.map((job) => ({
+            id: job.id,
+            status: "pending",
+            attempts: 0,
+            hasError: false,
+          }))
+        )
+
+      await expect
+        .poll(async () => {
+          const { audit: rows } = await page.evaluate(() => window.__cogniaE2EOutbound!.read())
+          return rows
+            .filter((row) => row.kind === "outbound.replayed")
+            .map((row) => `${row.fields?.jobId}:${row.fields?.lastErrorCode}`)
+            .sort()
+        })
+        .toEqual(DEADLETTER_JOBS.map((job) => `${job.id}:${job.errorCode}`).sort())
+    }
+  )
 })

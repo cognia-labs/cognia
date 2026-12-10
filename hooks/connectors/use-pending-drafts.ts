@@ -20,6 +20,7 @@
 
 import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { listAllPendingDrafts } from "@/lib/db/connector-drafts"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
 
@@ -32,10 +33,15 @@ const NO_DRAFTS: ConnectorDraftRow[] = []
  * before the real queue arrives.
  */
 export function usePendingDraftsQuery(): ConnectorDraftRow[] | undefined {
-  return useLiveQuery<ConnectorDraftRow[]>(
-    () => (typeof window === "undefined" ? Promise.resolve([]) : listAllPendingDrafts()),
-    []
+  const dbEpoch = useActiveDatabaseEpoch()
+  const result = useLiveQuery<{ epoch: number; rows: ConnectorDraftRow[] }>(
+    async () => ({
+      epoch: dbEpoch,
+      rows: typeof window === "undefined" ? [] : await listAllPendingDrafts(),
+    }),
+    [dbEpoch]
   )
+  return result && result.epoch === dbEpoch ? result.rows : undefined
 }
 
 /** The queue, `[]` while loading — for badges and counts, where loading reads as zero. */

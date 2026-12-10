@@ -4,7 +4,10 @@ import {
   buildLarkCommandReply,
   buildLarkStatusCard,
   chineseHalf,
+  buildLarkScheduleCreatedCard,
+  buildLarkTasksCard,
 } from "./command-cards"
+import type { ScheduledTask } from "@/types/scheduler"
 import * as R from "@/lib/connectors/commands/render"
 
 type Card = {
@@ -166,5 +169,131 @@ describe("buildLarkBindNoticeCard", () => {
     expect(text).toContain('"content":"**fb&#95;6c93eq9g**","text_size":"heading-2"')
     expect(text).toContain("请把下面的绑定码发给管理员")
     expect(text).toContain("Ask your administrator to approve bind code")
+  })
+})
+
+describe("buildLarkTasksCard & buildLarkScheduleCreatedCard", () => {
+  const sampleTask = (over: Partial<ScheduledTask> = {}): ScheduledTask => ({
+    id: "tsk_84a19f00",
+    name: "IM: 每日汇总昨日 CI 失败与待办 PR",
+    type: "connection:scheduled:digest",
+    trigger: { type: "cron", cronExpression: "30 9 * * *" },
+    payload: { prompt: "汇总昨日 CI 失败与待办 PR" },
+    config: { timeout: 60_000, maxRetries: 0, retryDelay: 1_000, runMissedOnStartup: true },
+    notification: { onStart: false, onComplete: false, onError: true },
+    status: "active",
+    runCount: 7,
+    successCount: 5,
+    failureCount: 2,
+    consecutiveFailures: 2,
+    lastError: "ETIMEDOUT connecting to metrics",
+    nextRunAt: new Date("2026-12-09T01:30:00.000Z"),
+    createdAt: new Date("2026-12-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-12-08T00:00:00.000Z"),
+    ...over,
+  })
+
+  it("renders a guided empty card when no scheduled tasks exist", () => {
+    const card = payload(buildLarkTasksCard([], 8))
+    expect(card.header).toMatchObject({ title: { content: "定时任务" }, template: "wathet" })
+    const text = JSON.stringify(card.body)
+    expect(text).toContain("/schedule 30m")
+    expect(text).not.toContain("cognia://")
+  })
+
+  it("renders 1-4 tasks with local_datetime, cadence, health dots, and failure callout", () => {
+    const card = payload(buildLarkTasksCard([sampleTask()], 8))
+    expect(card.header).toMatchObject({ template: "orange" })
+    const text = JSON.stringify(card.body)
+    expect(text).toContain("每天 09:30")
+    expect(text).toContain("local_datetime millisecond=")
+    expect(text).toContain("连败 2 次")
+    expect(text).toContain("ETIMEDOUT connecting to metrics")
+    expect(text).toContain("<font color='green'>●</font>")
+    expect(text).not.toContain("cognia://")
+  })
+
+  it("switches to a native Card 2.0 table with date/options columns for 5+ tasks", () => {
+    const many = Array.from({ length: 5 }, (_, i) =>
+      sampleTask({
+        id: `tsk_${i}`,
+        name: `IM: Task ${i + 1}`,
+        consecutiveFailures: 0,
+        lastError: undefined,
+        trigger: { type: "interval", intervalMs: 1_800_000 },
+      })
+    )
+    const card = payload(buildLarkTasksCard(many, 8))
+    const table = card.body.elements.find((el) => el.tag === "table")
+    expect(table).toBeDefined()
+    expect(JSON.stringify(table)).toContain('"data_type":"options"')
+    expect(JSON.stringify(table)).toContain('"data_type":"date"')
+    expect(JSON.stringify(table)).toContain("每 30 分钟")
+  })
+
+  it("renders a green confirmation card with local_datetime when a task is created", () => {
+    const card = payload(buildLarkScheduleCreatedCard(sampleTask({ consecutiveFailures: 0 }), 2, 8))
+    expect(card.header).toMatchObject({ title: { content: "已创建定时任务" }, template: "green" })
+    const text = JSON.stringify(card.body)
+    expect(text).toContain("每天 09:30")
+    expect(text).toContain("2 / 8")
+    expect(text).toContain("local_datetime millisecond=")
+  })
+})
+
+describe("buildLarkTasksCard interactive controls", () => {
+  it("renders status filter tabs and per-row run/pause/confirm-delete callbacks", () => {
+    const baseTask = (id: string, name: string, status: "active" | "paused", fails = 0) => ({
+      id,
+      name,
+      status,
+      trigger: { type: "interval" as const, intervalMs: 1_800_000 },
+      payload: { prompt: name },
+      runCount: 7,
+      successCount: 7 - fails,
+      failureCount: fails,
+      consecutiveFailures: fails,
+      lastError: fails > 0 ? "504 timeout" : undefined,
+      nextRunAt: new Date(1765243800000),
+      createdAt: new Date(1765157400000),
+      updatedAt: new Date(1765157400000),
+    })
+    const seg = buildLarkTasksCard(
+      [
+        baseTask("task-1", "IM: 每日汇总 CI", "active", 0) as never,
+        baseTask("task-2", "IM: 网关巡检", "active", 2) as never,
+      ],
+      8,
+      { filter: "error", conversationKey: "lark:adp:oc_1", step: 2 }
+    )
+    const json = JSON.stringify((seg as { card: { payload: unknown } }).card.payload)
+    expect(json).toContain('"action":"schedule_task"')
+    expect(json).toContain("全部 2")
+    expect(json).toContain("异常 1")
+    expect(json).toContain("立即重试")
+    expect(json).toContain("确认删除该定时任务？")
+    expect(json).not.toContain("每日汇总 CI")
+  })
+
+  it("redacts leaking PII from task name and lastError before rendering the card", () => {
+    const task = {
+      id: "task-pii",
+      name: "IM: Email alice@secret-corp.example",
+      status: "active",
+      trigger: { type: "interval" as const, intervalMs: 1_800_000 },
+      payload: { prompt: "x" },
+      runCount: 1,
+      successCount: 0,
+      failureCount: 1,
+      consecutiveFailures: 1,
+      lastError: "auth failed with sk-ant-secretkey1234567890abcdef for alice@secret-corp.example",
+      nextRunAt: new Date(1765243800000),
+      createdAt: new Date(1765157400000),
+      updatedAt: new Date(1765157400000),
+    }
+    const seg = buildLarkTasksCard([task as never], 8, { conversationKey: "lark:adp:oc_1" })
+    const json = JSON.stringify((seg as { card: { payload: unknown } }).card.payload)
+    expect(json).not.toContain("alice@secret-corp.example")
+    expect(json).not.toContain("sk-ant-secretkey1234567890abcdef")
   })
 })

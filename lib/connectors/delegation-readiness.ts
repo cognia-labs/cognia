@@ -24,7 +24,7 @@ import {
 import type { McpAuditLogRow } from "@/types/external-bridge"
 
 import type { ImExecutionTarget } from "./effective-config"
-import type { HealthCellState } from "./health/derive-history"
+import { DEFAULT_HEARTBEAT_STALE_MS, type HealthCellState } from "./health/derive-history"
 import { connectorVendor } from "./vendor-contribution"
 
 export type DelegationAdapterStatus =
@@ -78,6 +78,10 @@ export interface DelegationReadinessReport {
 export interface EvaluateDelegationReadinessInput {
   adapterRow: AdapterInstanceRow | undefined
   adapterHealthState: HealthCellState
+  /** Timestamp (ms) of the newest health heartbeat/event backing `adapterHealthState` (F9). */
+  adapterHealthAt?: number
+  /** Optional heartbeat staleness TTL (defaults to `DEFAULT_HEARTBEAT_STALE_MS`). */
+  maxHeartbeatAgeMs?: number
   reauthRequired: boolean
   recoveryJobCount?: number
   targetKind: "inherit" | ImExecutionTarget["kind"]
@@ -120,11 +124,20 @@ export function deriveAdapterReadinessStatus(input: {
   adapterRow: AdapterInstanceRow | undefined
   healthState: HealthCellState
   reauthRequired: boolean
+  healthAt?: number
+  now?: number
+  maxHeartbeatAgeMs?: number
 }): DelegationAdapterStatus {
   if (!input.adapterRow) return "missing"
   if (!input.adapterRow.enabled) return "disabled"
   if (input.reauthRequired) return "reauth_required"
   if (input.healthState === "down" || input.healthState === "degraded") return "degraded"
+  const maxAgeMs = input.maxHeartbeatAgeMs ?? DEFAULT_HEARTBEAT_STALE_MS
+  const stale =
+    input.healthAt !== undefined && input.now !== undefined && input.now - input.healthAt > maxAgeMs
+  if (stale && (input.healthState === "running" || input.healthState === "starting")) {
+    return "unknown"
+  }
   if (input.healthState === "starting") return "starting"
   if (input.healthState === "running") return "ready"
   return "unknown"
@@ -454,6 +467,9 @@ export async function evaluateDelegationReadiness(
   const adapterStatus = deriveAdapterReadinessStatus({
     adapterRow: input.adapterRow,
     healthState: input.adapterHealthState,
+    healthAt: input.adapterHealthAt,
+    now,
+    maxHeartbeatAgeMs: input.maxHeartbeatAgeMs,
     reauthRequired: input.reauthRequired,
   })
 

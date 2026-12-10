@@ -3823,7 +3823,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           const finalGroups = connectorVendor(outboundTarget.deliveryTarget.address.platform)?.reply
             ?.finalGroups
           let vendorGroups: MessageSegment[][] | undefined
-          if (finalGroups) {
+          const { hasNoLeakingPiiDeep } = await import("@cognia/redact")
+          if (finalGroups && hasNoLeakingPiiDeep(outboundSegments)) {
             const presentationAdapter =
               outboundTarget.adapterId === adapterRow.id
                 ? adapterRow

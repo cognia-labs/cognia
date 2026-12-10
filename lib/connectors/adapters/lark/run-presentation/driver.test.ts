@@ -203,7 +203,8 @@ describe("Lark run presentation driver", () => {
       const status = card.body.elements.find(
         (element: { element_id: string }) => element.element_id === "run_status"
       )
-      expect(status.content).toContain("用时 2分23秒 · 2 个工具 · 2 个失败")
+      expect(status.content).toContain("**2分23秒**")
+      expect(status.content).toContain("**2 个工具 · 2 个失败**")
       const panel = card.body.elements.find(
         (element: { element_id: string }) => element.element_id === "run_progress"
       )
@@ -288,7 +289,7 @@ describe("Lark run presentation driver", () => {
       card.body.elements.find(
         (element: { element_id: string }) => element.element_id === "run_status"
       ).content
-    ).toContain("Progress 1/2")
+    ).toContain("**1/2**")
   })
 
   it.each(["en", "zh-CN"])(
@@ -347,7 +348,7 @@ describe("Lark run presentation driver", () => {
           icon_position: "follow_text",
           icon_expanded_angle: -180,
         },
-        border: { color: "grey", corner_radius: "5px" },
+        background_color: "grey-50",
         padding: "8px",
         vertical_spacing: "4px",
         elements: [{ tag: "markdown", element_id: "run_summary", text_size: "notation" }],
@@ -450,7 +451,7 @@ describe("Lark run presentation driver", () => {
         id: `tool-${index}`,
         kind: "tool",
         category: "read",
-        status: "completed",
+        status: "running",
         label: "~".repeat(120),
         target: { kind: "workspace_path", label: `src/${"~".repeat(116)}` },
         startedAt: 0,
@@ -630,8 +631,8 @@ describe("Lark run presentation driver", () => {
     expect(payload.body.elements[0]).toMatchObject({
       tag: "markdown",
       element_id: "run_status",
-      content: expect.stringContaining("需要你的操作"),
     })
+    expect(JSON.stringify(payload.body.elements[1])).toContain("需要你的操作")
     const panel = payload.body.elements.find((element) => element.element_id === "run_progress")
     expect(JSON.stringify(panel)).not.toContain("用时")
     expect(JSON.stringify(panel)).toContain("src/release.ts")
@@ -955,6 +956,8 @@ describe("Lark run presentation driver", () => {
       if (path === "/im/v1/message_cot?receive_id_type=chat_id") {
         return { data: { cot_id: "cot-1", message_id: "om-cot-1" } }
       }
+      if (path.startsWith("/im/v1/message_cot"))
+        return { data: { cot_id: "cot-1", message_id: "om-cot-1" } }
       if (path === "/cardkit/v1/cards") return { data: { card_id: "card-1" } }
       if (path.startsWith("/im/v1/messages")) return { data: { message_id: "msg-1" } }
       return { data: {} }
@@ -969,10 +972,10 @@ describe("Lark run presentation driver", () => {
       ["PUT", "/im/v1/message_cot"],
       ["POST", "/cardkit/v1/cards"],
       ["POST", "/im/v1/messages?receive_id_type=chat_id"],
-      ["POST", "/im/v1/messages/msg-1/push_follow_up"],
       ["PUT", "/cardkit/v1/cards/card-1/elements/run_summary/content"],
       ["PUT", "/cardkit/v1/cards/card-1/elements/run_actions"],
       ["PUT", "/im/v1/message_cot"],
+      ["POST", "/im/v1/message_cot/complete/cot-1?message_id=om-cot-1&reason=done"],
       ["PUT", "/cardkit/v1/cards/card-1"],
     ])
     expect(calls[1].body).toEqual(
@@ -982,16 +985,17 @@ describe("Lark run presentation driver", () => {
       expect.objectContaining({ receive_id: "chat-1", uuid: expect.any(String) })
     )
     expect(calls[2].body).toEqual(expect.objectContaining({ uuid: expect.any(String) }))
-    expect((calls[5].body as { sequence: number }).sequence).toBe(1)
-    expect((calls[6].body as { sequence: number }).sequence).toBe(2)
+    expect((calls[4].body as { sequence: number }).sequence).toBe(1)
+    expect((calls[5].body as { sequence: number }).sequence).toBe(2)
     expect((calls[8].body as { sequence: number }).sequence).toBe(3)
     // With a live COT the timeline rows live in that message; the card keeps
-    // the summary element (same id) plus a pointer line.
-    expect(JSON.stringify(calls[5].body)).toContain("Process shown in the thinking timeline above")
-    expect(JSON.stringify(calls[5].body)).not.toContain("│")
+    // a clean high-contrast summary strip (same element_id) without redundant
+    // pointer copy.
+    expect(JSON.stringify(calls[4].body)).toContain("**6s**")
+    expect(JSON.stringify(calls[4].body)).not.toContain("│")
     expect(JSON.stringify(calls[1].body)).toContain("src/release.ts")
-    expect(typeof (calls[6].body as { element: unknown }).element).toBe("string")
-    expect(JSON.parse((calls[6].body as { element: string }).element)).toEqual(
+    expect(typeof (calls[5].body as { element: unknown }).element).toBe("string")
+    expect(JSON.parse((calls[5].body as { element: string }).element)).toEqual(
       expect.objectContaining({
         tag: "column_set",
         element_id: "run_actions",
@@ -1006,8 +1010,9 @@ describe("Lark run presentation driver", () => {
     expect(JSON.stringify(calls[2].body)).not.toContain('\\"tag\\":\\"action\\"')
     const initialCard = JSON.parse((calls[2].body as { data: string }).data)
     expect(initialCard.body.elements[0]).toMatchObject({
-      tag: "markdown",
-      element_id: "run_summary",
+      tag: "interactive_container",
+      background_style: "grey-50",
+      elements: [expect.objectContaining({ tag: "markdown", element_id: "run_summary" })],
     })
     expect(JSON.stringify(initialCard)).not.toContain("collapsible_panel")
     const finalCard = JSON.parse((calls[8].body as { card: { data: string } }).card.data) as {
@@ -1050,17 +1055,22 @@ describe("Lark run presentation driver", () => {
       if (path.startsWith("/im/v1/messages")) return { data: { message_id: "msg-1" } }
       return { data: {} }
     })
-    const ref = await driver.open(target as RunPresentationTarget, snapshot(1))
+    await driver.open(target as RunPresentationTarget, snapshot(1))
 
-    // No thinking-timeline message: it has no thread form and would sit in the
-    // main chat. The card carries the timeline, and replies into the thread.
-    expect(calls.some((call) => call.path.includes("message_cot"))).toBe(false)
-    expect(ref.opaqueState?.cot).toEqual({ status: "disabled", reason: "thread" })
+    // Thread COT carries both origin_message_id and reply_in_thread: true so
+    // the thinking stream stays inside the thread alongside the reply card.
+    const cotCreate = calls.find(
+      (call) => call.path === "/im/v1/message_cot?receive_id_type=chat_id"
+    )
+    expect(cotCreate?.body).toEqual(
+      expect.objectContaining({
+        origin_message_id: target.sourceMessageId,
+        reply_in_thread: true,
+      })
+    )
     const send = calls.find((call) => call.path.endsWith("/reply"))
     expect(send?.path).toBe(`/im/v1/messages/${target.sourceMessageId}/reply`)
     expect(send?.body).toEqual(expect.objectContaining({ reply_in_thread: true }))
-    expect(calls.some((call) => call.path.includes("receive_id_type=chat_id"))).toBe(false)
-    expect(JSON.stringify(calls)).not.toContain("Process shown in the thinking timeline above")
   })
 
   it("headlines the state, measures it quietly, and offers each control as one compact button", async () => {
@@ -1093,29 +1103,46 @@ describe("Lark run presentation driver", () => {
     expect(actions.columns.map((column: { width: string }) => column.width)).toEqual(["auto"])
     expect(actions.columns[0].elements[0]).toMatchObject({
       text: { content: "停止" },
-      type: "danger",
+      type: "danger_text",
       icon: { token: "stop_outlined" },
     })
-    // Steer renders as a top-level Card 2.0 form with an input and submit button (F06).
+    // Steer renders as a top-level horizontal Card 2.0 form pairing input + submit cleanly.
     const steerForm = card.body.elements.find(
       (element: { element_id?: string }) => element.element_id === "run_steer_form"
     )
     expect(steerForm).toMatchObject({
       tag: "form",
       name: "run_steer_form",
+      direction: "horizontal",
       elements: [
-        expect.objectContaining({ tag: "input", name: "steerMessage" }),
-        expect.objectContaining({
-          tag: "button",
-          form_action_type: "submit",
-          text: { tag: "plain_text", content: "调整" },
-          behaviors: [
+        {
+          tag: "column_set",
+          columns: [
             expect.objectContaining({
-              type: "callback",
-              value: expect.objectContaining({ action: "steer", runId: "run-1", revision: 1 }),
+              elements: [expect.objectContaining({ tag: "input", name: "steerMessage" })],
+            }),
+            expect.objectContaining({
+              elements: [
+                expect.objectContaining({
+                  tag: "button",
+                  type: "primary_filled",
+                  form_action_type: "submit",
+                  text: { tag: "plain_text", content: "调整" },
+                  behaviors: [
+                    expect.objectContaining({
+                      type: "callback",
+                      value: expect.objectContaining({
+                        action: "steer",
+                        runId: "run-1",
+                        revision: 1,
+                      }),
+                    }),
+                  ],
+                }),
+              ],
             }),
           ],
-        }),
+        },
       ],
     })
 
@@ -1394,14 +1421,17 @@ describe("Lark run presentation driver", () => {
 
   it("pushes localized follow-up controls only for a direct-chat progress message", async () => {
     const calls: Array<{ path: string; body: unknown }> = []
-    const driver = createLarkRunPresentationDriver(async (_method, path, body) => {
-      calls.push({ path, body: body as { data?: string } })
-      if (path === "/cardkit/v1/cards") return { data: { card_id: "card-direct" } }
-      if (path === "/im/v1/messages?receive_id_type=chat_id") {
-        return { data: { message_id: "om-bot-progress" } }
-      }
-      return { data: {} }
-    })
+    const driver = createLarkRunPresentationDriver(
+      async (_method, path, body) => {
+        calls.push({ path, body: body as { data?: string } })
+        if (path === "/cardkit/v1/cards") return { data: { card_id: "card-direct" } }
+        if (path === "/im/v1/messages?receive_id_type=chat_id") {
+          return { data: { message_id: "om-bot-progress" } }
+        }
+        return { data: {} }
+      },
+      { followUpBubbles: true }
+    )
 
     const opened = await driver.open(directTarget, snapshot(1))
     const followUp = calls.find((call) => call.path.endsWith("/push_follow_up"))
@@ -1429,14 +1459,17 @@ describe("Lark run presentation driver", () => {
 
   it("caps push_follow_up at 3 tap items and excludes prefix-only steer bubbles while retaining typed steer matching (F15)", async () => {
     const calls: Array<{ path: string; body: unknown }> = []
-    const driver = createLarkRunPresentationDriver(async (_method, path, body) => {
-      calls.push({ path, body })
-      if (path === "/cardkit/v1/cards") return { data: { card_id: "card-f15" } }
-      if (path === "/im/v1/messages?receive_id_type=chat_id") {
-        return { data: { message_id: "om-bot-f15" } }
-      }
-      return { data: {} }
-    })
+    const driver = createLarkRunPresentationDriver(
+      async (_method, path, body) => {
+        calls.push({ path, body })
+        if (path === "/cardkit/v1/cards") return { data: { card_id: "card-f15" } }
+        if (path === "/im/v1/messages?receive_id_type=chat_id") {
+          return { data: { message_id: "om-bot-f15" } }
+        }
+        return { data: {} }
+      },
+      { followUpBubbles: true }
+    )
 
     const opened = await driver.open(directTarget, {
       ...snapshot(1),
@@ -1486,18 +1519,21 @@ describe("Lark run presentation driver", () => {
   it("reuses a durable pending follow-up registration after an ambiguous response", async () => {
     let followUpAttempts = 0
     const checkpoints: RunPresentationRef[] = []
-    const driver = createLarkRunPresentationDriver(async (_method, path) => {
-      if (path === "/cardkit/v1/cards") return { data: { card_id: "card-pending" } }
-      if (path === "/im/v1/messages?receive_id_type=chat_id") {
-        return { data: { message_id: "om-pending" } }
-      }
-      if (path.endsWith("/push_follow_up")) {
-        followUpAttempts += 1
-        if (followUpAttempts === 1) throw new Error("connection reset after write")
-        throw { code: 230008 }
-      }
-      return { data: {} }
-    })
+    const driver = createLarkRunPresentationDriver(
+      async (_method, path) => {
+        if (path === "/cardkit/v1/cards") return { data: { card_id: "card-pending" } }
+        if (path === "/im/v1/messages?receive_id_type=chat_id") {
+          return { data: { message_id: "om-pending" } }
+        }
+        if (path.endsWith("/push_follow_up")) {
+          followUpAttempts += 1
+          if (followUpAttempts === 1) throw new Error("connection reset after write")
+          throw { code: 230008 }
+        }
+        return { data: {} }
+      },
+      { followUpBubbles: true }
+    )
 
     const first = await driver.open(directTarget, snapshot(1), {
       checkpoint: async (ref) => {
@@ -1602,7 +1638,7 @@ it("shows elapsed time and truthful progress in the streaming body", async () =>
   )
   await driver.open(topicTarget, { ...snapshot(1), elapsedMs: 65000 })
   expect(created).toContain("1m 5s")
-  expect(created).toContain("Progress 1/2")
+  expect(created).toContain("**1/2**")
   expect(created).not.toContain("■")
 })
 
@@ -1734,14 +1770,16 @@ describe("Lark COT presentation", () => {
     expect(
       card.body.elements.some((element: { tag: string }) => element.tag === "collapsible_panel")
     ).toBe(false)
-    const summary = card.body.elements.find(
-      (element: { element_id: string }) => element.element_id === "run_summary"
+    const summaryContainer = card.body.elements.find(
+      (element: { tag?: string; elements?: Array<{ element_id?: string }> }) =>
+        element.tag === "interactive_container" &&
+        element.elements?.some((child) => child.element_id === "run_summary")
     )
-    expect(summary.text_size).toBe("notation")
-    expect(summary.content).toContain("&#60;at&#62;&#42;output&#95;name&#42;&#60;/at&#62;")
-    expect(summary.content).toContain(
-      "<font color='grey'>Process shown in the thinking timeline above</font>"
+    expect(summaryContainer).toBeDefined()
+    expect(JSON.stringify(card.body)).toContain(
+      "&#60;at&#62;&#42;output&#95;name&#42;&#60;/at&#62;"
     )
+    expect(JSON.stringify(card.body)).not.toContain("Process shown in the thinking timeline above")
     expect(JSON.stringify(card.body)).toContain("&#60;at&#62;&#42;node&#95;name&#42;&#60;/at&#62;")
     expect(JSON.stringify(card.body)).not.toContain("\\\\")
     expect(JSON.stringify(card.body)).not.toContain("<at>")
@@ -1787,11 +1825,12 @@ describe("Lark COT presentation", () => {
     )
     expect(ref.opaqueState?.presentedCot).toBe(true)
     const card = JSON.parse((calls[3].body as { data: string }).data)
+    expect(card.header).toMatchObject({ template: "wathet" })
     expect(card.body.elements[0]).toMatchObject({
-      tag: "markdown",
-      element_id: "run_summary",
+      tag: "interactive_container",
+      background_style: "grey-50",
+      elements: [expect.objectContaining({ tag: "markdown", element_id: "run_summary" })],
     })
-    expect(JSON.stringify(card)).toContain("Process shown in the thinking timeline above")
     expect(JSON.stringify(card)).not.toContain("collapsible_panel")
   })
 
@@ -1876,8 +1915,11 @@ describe("Lark COT presentation", () => {
     const updated = await driver.update(ref, next)
 
     expect(writes).toHaveLength(2)
-    expect(writes[1].map((event) => event.event_type)).toEqual(["TOOL_CALL_START"])
-    expect(JSON.parse(writes[1][0].content)).toEqual(
+    expect(writes[1].map((event) => event.event_type)).toEqual([
+      "REASONING_MESSAGE_END",
+      "TOOL_CALL_START",
+    ])
+    expect(JSON.parse(writes[1][1].content)).toEqual(
       expect.objectContaining({ toolCallId: "tool:bash", toolCallName: "Bash", icon: "bash" })
     )
     const cot = updated.opaqueState?.cot as {
@@ -2194,5 +2236,228 @@ describe("Squad review card controls (A09) and atomic CardKit replacement (A11)"
     expect(sendUuids[0]).not.toBe(sendUuids[1])
     // Resumed card-2 also received the latest completed snapshot mutation.
     expect(updatedCardIds).toContain("/cardkit/v1/cards/card-2")
+  })
+})
+
+describe("Flagship Card 2.0 workflow and run-state upgrades", () => {
+  it("renders small workflow DAGs as VChart circularProgress + topological interactive_container layers", () => {
+    const seg = buildLarkRunFallbackSegment(
+      {
+        ...snapshot(1),
+        locale: "zh-CN",
+        workflowGraph: {
+          workflowId: "wf-small",
+          sourceRunId: "src-1",
+          nodes: [
+            { id: "n1", title: "拉取变更", status: "completed", startedAt: 0, completedAt: 3200 },
+            {
+              id: "n2",
+              title: "类型检查",
+              status: "completed",
+              startedAt: 3200,
+              completedAt: 17700,
+            },
+            { id: "n3", title: "安全扫描", status: "in_progress", startedAt: 3200 },
+            { id: "n4", title: "生成摘要", status: "pending" },
+          ],
+          edges: [
+            { source: "n1", target: "n2" },
+            { source: "n1", target: "n3" },
+            { source: "n2", target: "n4" },
+            { source: "n3", target: "n4" },
+          ],
+        },
+      },
+      "https://app.cognia.example"
+    )
+    const card = (seg as { card: { payload: Record<string, unknown> } }).card.payload
+    const serialized = JSON.stringify(card)
+    expect(serialized).toContain('"type":"circularProgress"')
+    expect(serialized).toContain('"tag":"interactive_container"')
+    expect(serialized).toContain("阶段 2 · 并行 2 项")
+    expect(serialized).toContain("applink.feishu.cn/client/web_url/open")
+  })
+
+  it("switches large workflows (>8 nodes) to VChart linearProgress + native paginated table", () => {
+    const nodes = Array.from({ length: 10 }, (_, idx) => ({
+      id: `n${idx + 1}`,
+      title: `Step ${idx + 1}`,
+      status: idx < 4 ? ("completed" as const) : ("pending" as const),
+    }))
+    const seg = buildLarkRunFallbackSegment({
+      ...snapshot(1),
+      locale: "zh-CN",
+      workflowGraph: {
+        workflowId: "wf-big",
+        sourceRunId: "src-big",
+        nodes,
+        edges: nodes.slice(1).map((n, i) => ({ source: nodes[i]!.id, target: n.id })),
+      },
+    })
+    const card = (seg as { card: { payload: Record<string, unknown> } }).card.payload
+    const serialized = JSON.stringify(card)
+    expect(serialized).toContain('"type":"linearProgress"')
+    expect(serialized).toContain('"tag":"table"')
+    expect(serialized).toContain('"data_type":"options"')
+  })
+
+  it("renders usage spend, recovery_required callout, queue badge, and local_datetime expiry safely", () => {
+    const rec = buildLarkRunFallbackSegment({
+      ...snapshot(2, "recovery_required"),
+      locale: "zh-CN",
+      connectorQueueDepth: 2,
+      usage: {
+        promptTokens: 8000,
+        completionTokens: 4400,
+        totalTokens: 12400,
+        costUsd: 0.04,
+        wallTimeMs: 18000,
+      },
+    })
+    const recJson = JSON.stringify(rec)
+    expect(recJson).toContain("排队 +2")
+    expect(recJson).toContain("**12.4k tokens**")
+    expect(recJson).toContain("&#36;0.04")
+    expect(recJson).toContain("主机中断，运行已暂停在安全检查点")
+
+    const wait = buildLarkRunFallbackSegment({
+      ...snapshot(3, "waiting"),
+      locale: "zh-CN",
+      pendingInterrupt: {
+        id: "int-1",
+        title: "Secret operation title must stay hidden",
+        expiresAt: 1733707800000,
+      },
+    })
+    const waitJson = JSON.stringify(wait)
+    expect(waitJson).toContain("local_datetime millisecond='1733707800000'")
+    expect(waitJson).not.toContain("Secret operation title must stay hidden")
+  })
+
+  it("uploads and caches workflow DAG images and supports in-card switching between DAG image and pipeline view", async () => {
+    const uploadImage = jest.fn(async () => "img_dag_v1")
+    const renderWorkflowDagImage = jest.fn(async () => "data:image/png;base64,iVBORw0KGgo=")
+    const createdCards: Array<Record<string, unknown>> = []
+    const replacedCards: Array<Record<string, unknown>> = []
+    const driver = createLarkRunPresentationDriver(
+      async (method, path, body) => {
+        if (method === "POST" && path === "/cardkit/v1/cards") {
+          createdCards.push(JSON.parse((body as { data: string }).data))
+          return { data: { card_id: "card-wf-dag" } }
+        }
+        if (method === "PUT" && path === "/cardkit/v1/cards/card-wf-dag") {
+          replacedCards.push(JSON.parse((body as { card: { data: string } }).card.data))
+          return { data: {} }
+        }
+        if (path.startsWith("/im/v1/messages")) return { data: { message_id: "om-wf-dag" } }
+        return { data: {} }
+      },
+      { cot: false, uploadImage, renderWorkflowDagImage }
+    )
+    const wfSnap: RunProjectionSnapshot = {
+      ...snapshot(1),
+      locale: "zh-CN",
+      workflowGraph: {
+        workflowId: "wf-toggle",
+        sourceRunId: "src-toggle",
+        nodes: [
+          { id: "n1", title: "拉取变更", status: "completed", startedAt: 0, completedAt: 2000 },
+          { id: "n2", title: "安全扫描", status: "in_progress", startedAt: 2000 },
+        ],
+        edges: [{ source: "n1", target: "n2" }],
+      },
+    }
+
+    const opened = await driver.open(directTarget, wfSnap)
+    expect(uploadImage).toHaveBeenCalledTimes(1)
+    expect(renderWorkflowDagImage).toHaveBeenCalledTimes(1)
+    const initialJson = JSON.stringify(createdCards[0])
+    expect(initialJson).toContain('"tag":"img","img_key":"img_dag_v1"')
+    expect(initialJson).toContain("DAG 拓扑图")
+    expect(initialJson).toContain("阶段流水线")
+    expect(initialJson).toContain('"action":"workflow_view"')
+    expect(opened.opaqueState?.presentedWorkflowView).toBe("dag")
+
+    // Toggling workflowView to "pipeline" replaces the card in-place without re-uploading the DAG image!
+    const toggledRef: RunPresentationRef = {
+      ...opened,
+      opaqueState: { ...opened.opaqueState, workflowView: "pipeline", workflowViewStep: 1 },
+    }
+    const updated = await driver.update(toggledRef, wfSnap)
+    expect(uploadImage).toHaveBeenCalledTimes(1)
+    expect(updated.opaqueState?.presentedWorkflowView).toBe("pipeline")
+    const toggledJson = JSON.stringify(replacedCards[0])
+    expect(toggledJson).not.toContain('"tag":"img","img_key":"img_dag_v1"')
+    expect(toggledJson).toContain("阶段 1")
+    expect(toggledJson).toContain("DAG 拓扑图")
+  })
+
+  it("omits external push_follow_up pills by default while preserving persisted followUpControl", async () => {
+    const paths: string[] = []
+    const driver = createLarkRunPresentationDriver(
+      async (_method, path) => {
+        paths.push(path)
+        if (path === "/cardkit/v1/cards") return { data: { card_id: "card-clean" } }
+        return { data: { message_id: "om-clean" } }
+      },
+      { cot: false }
+    )
+    const opened = await driver.open(directTarget, snapshot(1))
+    expect(paths.some((p) => p.endsWith("/push_follow_up"))).toBe(false)
+    expect(opened.opaqueState?.followUpControl).toMatchObject({
+      platformMessageId: "om-clean",
+      runId: "run-1",
+    })
+  })
+  it("renders the 3rd workflow duration-breakdown VChart bar view and subagent worker panels", () => {
+    const seg = buildLarkRunFallbackSegment(
+      {
+        ...snapshot(2, "running"),
+        kind: "workflow",
+        locale: "zh-CN",
+        activeSteps: [
+          {
+            id: "worker:audit",
+            title: "Worker · 代码审计",
+            status: "in_progress",
+            startedAt: 1000,
+          },
+        ],
+        recentSteps: [
+          {
+            id: "worker:lint",
+            title: "Worker · 静态检查",
+            status: "completed",
+            startedAt: 0,
+            completedAt: 2500,
+          },
+        ],
+        workflowGraph: {
+          workflowId: "wf-dur",
+          sourceRunId: "src-dur",
+          nodes: [
+            { id: "n1", title: "拉取变更", status: "completed", startedAt: 0, completedAt: 3200 },
+            {
+              id: "n2",
+              title: "安全扫描",
+              status: "completed",
+              startedAt: 3200,
+              completedAt: 20200,
+            },
+          ],
+          edges: [{ source: "n1", target: "n2" }],
+        },
+      },
+      "https://app.cognia.example",
+      undefined,
+      { viewMode: "duration" }
+    )
+    const json = JSON.stringify((seg as { card: { payload: unknown } }).card.payload)
+    expect(json).toContain('"type":"bar"')
+    expect(json).toContain("耗时占比")
+    expect(json).toContain("当前最慢节点")
+    expect(json).toContain("Worker · 代码审计")
+    expect(json).toContain("Worker · 静态检查")
+    expect(json).toContain('"enable_forward_interaction":true')
   })
 })

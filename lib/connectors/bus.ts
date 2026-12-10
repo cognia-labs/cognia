@@ -4137,6 +4137,8 @@ export class ConnectorBus {
       // The text rides on the payload and never enters the run journal; the
       // engine's own steering seam owns its PII gate.
       "steer",
+      // Read-only in-card workflow presentation switcher (DAG image <-> pipeline/table).
+      "workflow_view",
     ])
     const isRunControl =
       Boolean(rawRunId) &&
@@ -4365,7 +4367,164 @@ export class ConnectorBus {
       })
     }
 
+    // In-card /tasks interactive controls (filter, run_now, pause, resume, delete).
+    // Strictly scoped to tasks whose provenance matches the current conversationKey.
+    if (event.payload?.action === "schedule_task") {
+      const taskAction =
+        typeof event.payload.taskAction === "string" ? event.payload.taskAction : ""
+      const convKey = resolvedConversationKey
+      if (!convKey || !["filter", "run_now", "pause", "resume", "delete"].includes(taskAction)) {
+        decide({ status: "failed" })
+        return true
+      }
+      const renderTasks = connectorVendor(event.platform)?.commands?.renderTasks
+      if (!renderTasks) {
+        decide({ status: "failed" })
+        return true
+      }
+      try {
+        const [
+          { getTaskScheduler },
+          { readScheduleProvenance },
+          { listVisibleScheduleTasks, MAX_SCHEDULES_PER_CONVERSATION },
+          { enqueueGoverned },
+        ] = await Promise.all([
+          import("@/lib/scheduler/task-scheduler"),
+          import("@/lib/scheduler/schedule-provenance"),
+          import("@/lib/connectors/commands/schedule"),
+          import("@/lib/connectors/delivery-gateway"),
+        ])
+        const scheduler = getTaskScheduler()
+        const taskId = typeof event.payload.taskId === "string" ? event.payload.taskId : ""
+        if (taskAction !== "filter") {
+          const all = await scheduler.getAllTasks()
+          const targetTask = all.find(
+            (t) => t.id === taskId && readScheduleProvenance(t)?.conversationKey === convKey
+          )
+          if (!targetTask) {
+            decide({ status: "expired" })
+            return true
+          }
+          if (taskAction === "run_now") await scheduler.runTaskNow(targetTask.id)
+          else if (taskAction === "pause") await scheduler.pauseTask(targetTask.id)
+          else if (taskAction === "resume") await scheduler.resumeTask(targetTask.id)
+          else if (taskAction === "delete") await scheduler.deleteTask(targetTask.id)
+        }
+        const refreshed = listVisibleScheduleTasks(await scheduler.getAllTasks(), convKey)
+        const nextFilter =
+          event.payload.filter === "active" || event.payload.filter === "error"
+            ? event.payload.filter
+            : "all"
+        const nextStep =
+          typeof event.payload.step === "number" && Number.isSafeInteger(event.payload.step)
+            ? event.payload.step + 1
+            : 1
+        if (event.originatingMessageId) {
+          const card = await renderTasks(refreshed, MAX_SCHEDULES_PER_CONVERSATION, convKey, {
+            filter: nextFilter,
+            step: nextStep,
+          })
+          await enqueueGoverned({
+            personalContext: personalSinkHost.explicitHostPersonalSinkContext("background-service"),
+            adapterId: event.adapterId,
+            conversationKey: convKey,
+            request: {
+              conversationRef: event.deliveryTarget?.conversationRef ?? {
+                platform: event.platform,
+                adapterId: event.adapterId,
+              },
+              ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
+              editTargetMessageId: event.originatingMessageId,
+              segments: [card],
+              metadata: { idempotencyKey: `schedule-task-ui:${event.triggerId}` },
+            },
+            // Automated source enforces delivery-gateway hasNoLeakingPiiDeep (matching /tasks).
+            source: "ai-run",
+            authorization: { kind: "system-notice", inboundConversationKey: convKey },
+          }).catch(() => undefined)
+        }
+        decide({ status: "accepted", kind: "run_control", action: `schedule_${taskAction}` })
+        return true
+      } catch {
+        decide({ status: "failed" })
+        return true
+      }
+    }
+
     if (isRunControl) {
+      if (runAction === "workflow_view") {
+        const requestedView =
+          event.payload?.workflowView === "dag" ||
+          event.payload?.workflowView === "pipeline" ||
+          event.payload?.workflowView === "duration"
+            ? event.payload.workflowView
+            : undefined
+        if (!requestedView) {
+          decide({ status: "failed" })
+          return true
+        }
+        const activeBinding =
+          hostRunControlBinding ?? (await resolveHostRunControlBinding(event, rawRunId))
+        const existingRun = await getDb()
+          .executionRuns.get(runId)
+          .catch(() => undefined)
+        if (!activeBinding || !existingRun?.latestSnapshot) {
+          decide({ status: "expired" })
+          return true
+        }
+        const prevStep =
+          typeof activeBinding.presentationState?.workflowViewStep === "number"
+            ? activeBinding.presentationState.workflowViewStep
+            : 0
+        const nextPresentationState = {
+          ...(activeBinding.presentationState ?? {}),
+          workflowView: requestedView,
+          workflowViewStep: prevStep + 1,
+        }
+        const { updateExecutionRunBinding } = await import("@/lib/db/execution-runs")
+        await updateExecutionRunBinding(activeBinding.id, {
+          presentationState: nextPresentationState,
+        })
+        const { getRunningAdapter } = await import("@/lib/connectors/lifecycle")
+        const runningAdapter = getRunningAdapter(event.adapterId)
+        const presentationDriver = runningAdapter?.adapter.runPresentation
+        if (presentationDriver) {
+          const ref = {
+            ...(activeBinding.platformMessageId
+              ? { platformMessageId: activeBinding.platformMessageId }
+              : {}),
+            opaqueState: {
+              ...nextPresentationState,
+              ...(activeBinding.deliveryTarget
+                ? {
+                    target: {
+                      adapterId: activeBinding.adapterId,
+                      conversationKey: activeBinding.conversationKey,
+                      sourceMessageId: activeBinding.sourceMessageId,
+                      deliveryTarget: activeBinding.deliveryTarget,
+                      recipientUserId: activeBinding.recipientUserId,
+                      recipientTeamId: activeBinding.recipientTeamId,
+                    },
+                  }
+                : {}),
+            },
+          }
+          const { projectImSafeSnapshot } = await import("@/lib/connectors/run-presentation/runner")
+          const projected = projectImSafeSnapshot(existingRun.latestSnapshot)
+          await presentationDriver
+            .update(ref, projected.snapshot, {
+              checkpoint: async (cp) => {
+                await updateExecutionRunBinding(activeBinding.id, {
+                  ...(cp.platformMessageId ? { platformMessageId: cp.platformMessageId } : {}),
+                  ...(cp.opaqueState ? { presentationState: cp.opaqueState } : {}),
+                })
+              },
+            })
+            .catch(() => undefined)
+        }
+        decide({ status: "accepted", kind: "run_control", action: "workflow_view" })
+        return true
+      }
       const steerMessage =
         typeof event.payload?.steerMessage === "string" ? event.payload.steerMessage.trim() : ""
       if (runAction === "steer" && !steerMessage) {
@@ -4613,6 +4772,10 @@ export class ConnectorBus {
         messageId: event.originatingMessageId,
         state,
         ...(detail ? { detail } : {}),
+        meta: {
+          ...(event.user.displayName ? { actorName: event.user.displayName } : {}),
+          closedAtMs: Date.now(),
+        },
       })
     }
 
@@ -4874,11 +5037,39 @@ export class ConnectorBus {
           import("@/lib/connectors/hitl/tool-approval"),
           import("@/lib/ai/agent/execution/hitl/approval-registry"),
         ])
+        const rawDenyReason =
+          decision === "deny" && typeof event.payload?.denyReason === "string"
+            ? event.payload.denyReason.trim().slice(0, 500)
+            : ""
+        if (rawDenyReason) {
+          const currentAdapter = await getAdapterInstance(event.adapterId)
+          const safety = inspectConnectorText(
+            rawDenyReason,
+            currentAdapter?.promptInjectionProtection !== false
+          )
+          if (safety.action !== "allow") {
+            decide({ status: "denied", reason: "content_safety_blocked" })
+            await appendAudit({
+              adapterId: event.adapterId,
+              kind: "inbound.policy_blocked",
+              at: Date.now(),
+              conversationKey: resolvedConversationKey ?? undefined,
+              reason: "content_safety_blocked",
+              fields: {
+                triggerId: event.triggerId,
+                reasonCodes: safety.reasonCodes,
+                stage: "callback-tool-deny-reason",
+              },
+            })
+            return false
+          }
+        }
         const { granted, resolved } = applyToolApprovalCallback({
           sessionId,
           requestId,
           toolName,
           decision,
+          ...(rawDenyReason ? { reason: rawDenyReason } : {}),
           resolve: resolveApproval,
         })
         decide(
@@ -4894,7 +5085,7 @@ export class ConnectorBus {
           kind: granted ? "tool_approve.granted" : "tool_approve.denied",
           at: Date.now(),
           conversationKey: resolvedConversationKey ?? undefined,
-          fields: { toolName, requestId, decision, resolved },
+          fields: { toolName, requestId, decision, resolved, hasReason: Boolean(rawDenyReason) },
         })
       } catch (err) {
         decide({ status: "failed" })

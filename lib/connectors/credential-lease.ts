@@ -68,6 +68,12 @@ let expiresAt = 0
 let deniedUntil = 0
 let inFlight: Promise<CredentialLeaseState> | null = null
 let consentCode: string | null = null
+/**
+ * Bumped on every clear. An in-flight request captures it so a settlement
+ * arriving after sign-out, unpair, or an explicit retry cannot install a stale
+ * lease, clobber a newer lease with an old refusal, or clear a newer retry slot.
+ */
+let epoch = 0
 
 /**
  * True on the profiles whose keyring lives on a paired host.
@@ -94,9 +100,12 @@ export async function ensureCredentialLease(): Promise<CredentialLeaseState> {
   if (now < deniedUntil) return "unavailable"
   if (inFlight) return inFlight
 
+  const askedUnder = epoch
+  const stillCurrent = (): boolean => epoch === askedUnder
   inFlight = (async (): Promise<CredentialLeaseState> => {
     try {
       const lease = await issueHostAdminLease([...CREDENTIAL_LEASE_OPERATIONS])
+      if (!stillCurrent()) return "unavailable"
       // A host that answers with an already-expired window is answering "no"
       // in a shape the cache would otherwise read as "yes, briefly".
       if (!lease?.token || lease.expiresAt <= Date.now()) {
@@ -112,6 +121,7 @@ export async function ensureCredentialLease(): Promise<CredentialLeaseState> {
       consentCode = null
       return "held"
     } catch (error) {
+      if (!stillCurrent()) return "unavailable"
       // Denied, unreachable, or not permitted on this device. Only one of
       // those is worth telling the operator apart: a host waiting on a human
       // (ADR-0153) is a state that ends by itself, and the code is what a
@@ -123,7 +133,7 @@ export async function ensureCredentialLease(): Promise<CredentialLeaseState> {
       expiresAt = 0
       return "unavailable"
     } finally {
-      inFlight = null
+      if (stillCurrent()) inFlight = null
     }
   })()
 
@@ -138,6 +148,7 @@ export async function ensureCredentialLease(): Promise<CredentialLeaseState> {
  * invalidate the device's standing with the host.
  */
 export function clearCredentialLease(): void {
+  epoch += 1
   expiresAt = 0
   deniedUntil = 0
   inFlight = null

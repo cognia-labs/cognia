@@ -211,7 +211,7 @@ function imSafeSnapshot(snapshot: RunProjectionSnapshot): RunProjectionSnapshot 
  * IM connector. If the normal safe projection ever still trips the shared PII
  * detector, replace all descriptive content with a constant-safe shell.
  */
-function projectImSafeSnapshot(snapshot: RunProjectionSnapshot): ImSafeProjection {
+export function projectImSafeSnapshot(snapshot: RunProjectionSnapshot): ImSafeProjection {
   const projected = imSafeSnapshot(snapshot)
   const sourceSafe = hasNoLeakingPiiDeep(snapshot)
   if (hasNoLeakingPiiDeep(projected)) {

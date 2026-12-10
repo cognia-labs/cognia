@@ -247,7 +247,7 @@ export function __setLarkCliBinaryForTests(path: string | null): void {
 }
 let testBinaryOverride: string | null = null
 
-function locateLarkCliBinary(): string {
+export function locateLarkCliBinary(): string {
   if (testBinaryOverride) return testBinaryOverride
   const fromEnv = process.env.LARK_CLI_BIN?.trim()
   if (fromEnv) return fromEnv

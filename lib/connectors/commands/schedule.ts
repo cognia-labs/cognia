@@ -43,6 +43,16 @@ interface ScheduleCommandInput {
     extraFields?: Record<string, unknown>
   ) => Promise<void>
   scheduler?: ScheduleCommandScheduler
+  renderTasks?: (
+    tasks: readonly ScheduledTask[],
+    quota: number,
+    conversationKey?: string
+  ) => Promise<MessageSegment>
+  renderScheduleCreated?: (
+    task: ScheduledTask,
+    usedCount: number,
+    quota: number
+  ) => Promise<MessageSegment>
 }
 
 type ParsedScheduleAction =
@@ -171,7 +181,16 @@ export async function handleScheduleCommand(input: ScheduleCommandInput): Promis
   const visible = listVisibleScheduleTasks(allTasks, input.event.conversationKey)
 
   if (input.name === "tasks") {
-    await input.reply(taskListSegments(visible), "applied", { taskCount: visible.length })
+    const segments = input.renderTasks
+      ? [
+          await input.renderTasks(
+            visible,
+            MAX_SCHEDULES_PER_CONVERSATION,
+            input.event.conversationKey
+          ),
+        ]
+      : taskListSegments(visible)
+    await input.reply(segments, "applied", { taskCount: visible.length })
     return
   }
 
@@ -251,6 +270,14 @@ export async function handleScheduleCommand(input: ScheduleCommandInput): Promis
     { imScheduleProvenance: provenance }
   )
 
+  if (input.renderScheduleCreated) {
+    await input.reply(
+      [await input.renderScheduleCreated(task, visible.length + 1, MAX_SCHEDULES_PER_CONVERSATION)],
+      "applied",
+      { taskId: task.id }
+    )
+    return
+  }
   await input.reply(
     [
       `已创建定时任务 / Scheduled task created: ${task.name}`,

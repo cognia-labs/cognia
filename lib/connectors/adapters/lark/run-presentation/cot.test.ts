@@ -74,12 +74,22 @@ describe("projectLarkCotEvents", () => {
       "REASONING_START",
       "REASONING_MESSAGE_START",
       "REASONING_MESSAGE_CONTENT",
+      "REASONING_MESSAGE_END",
       "TOOL_CALL_START",
     ])
-    expect(content(events[0]!)).toEqual({ threadId: "run-1", runId: "run-1" })
+    expect(content(events[0]!)).toEqual({
+      threadId: "run-1",
+      runId: "run-1",
+      input: {
+        statusText: {
+          running: { zh_cn: "正在处理任务", en_us: "Working on it" },
+          thinking: { zh_cn: "正在处理任务", en_us: "Working on it" },
+        },
+      },
+    })
     expect(content(events[2]!)).toEqual({ messageId: "reasoning_1", role: "reasoning" })
     expect(content(events[3]!)).toEqual({ messageId: "reasoning_1", delta: "Thinking" })
-    expect(content(events[4]!)).toEqual({
+    expect(content(events[5]!)).toEqual({
       toolCallId: "tool:read",
       toolCallName: "Read",
       title: "Read · src/a.ts",
@@ -628,7 +638,6 @@ describe("projectLarkCotEvents", () => {
       2_000
     )
     expect(types(done.events)).toEqual([
-      "REASONING_MESSAGE_END",
       "TOOL_CALL_END",
       "STEP_FINISHED",
       "REASONING_END",
@@ -914,5 +923,58 @@ describe("unsupported-probe cache", () => {
     expect(isLarkCotKnownUnsupported("lark-1", 1_000 + 6 * 60 * 60 * 1_000 - 1)).toBe(true)
     expect(isLarkCotKnownUnsupported("lark-1", 1_000 + 6 * 60 * 60 * 1_000)).toBe(false)
     expect(isLarkCotKnownUnsupported("lark-2", 1_000)).toBe(false)
+  })
+})
+
+describe("COT thread support and 950-event budget protection", () => {
+  it("passes reply_in_thread: true when creating a thread-anchored COT message", async () => {
+    const request = jest.fn(async () => ({ data: { cot_id: "cot-t", message_id: "om-t" } }))
+    const client = createLarkCotClient(request)
+    await client.create({ chatId: "oc_1", originMessageId: "om_root", replyInThread: true })
+    expect(request).toHaveBeenCalledWith("POST", "/im/v1/message_cot?receive_id_type=chat_id", {
+      receive_id: "oc_1",
+      origin_message_id: "om_root",
+      reply_in_thread: true,
+    })
+  })
+
+  it("closes gracefully with budgetExhausted before hitting Feishu's 1000-event cliff", () => {
+    const nearCeiling: LarkCotProjectionState = {
+      ...createLarkCotProjectionState(),
+      started: true,
+      reasoningStarted: true,
+      eventCount: 930,
+      lastTimestamp: 1_000,
+    }
+    const res = projectLarkCotEvents(
+      nearCeiling,
+      base({
+        locale: "zh-CN",
+        activities: [
+          {
+            id: "tool:late",
+            kind: "tool",
+            category: "read",
+            status: "running",
+            label: "Read",
+            startedAt: 1,
+          },
+        ],
+      }),
+      resolveActivityI18n("zh-CN"),
+      2_000
+    )
+    expect(res.budgetExhausted).toBe(true)
+    expect(res.terminalReason).toBe("done")
+    expect(res.state.budgetClosed).toBe(true)
+    expect(JSON.stringify(res.events)).toContain("后续进度请查看下方状态卡")
+    // Once closed by budget, further snapshots are a safe no-op.
+    const next = projectLarkCotEvents(
+      res.state,
+      base({ revision: 99 }),
+      resolveActivityI18n("zh-CN"),
+      3_000
+    )
+    expect(next.events).toEqual([])
   })
 })

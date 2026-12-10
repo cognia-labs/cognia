@@ -82,4 +82,18 @@ describe("larkCallbackToast", () => {
   it.each(["en", "en_us", "EN-GB"])("recognizes English locale %s", (locale) => {
     expect(larkCallbackToast({ status: "deduped" }, locale).content).toBe("Already handled")
   })
+  it("returns localized view-switched copy for workflow_view callbacks", () => {
+    expect(
+      larkCallbackToast(
+        { status: "accepted", kind: "run_control", action: "workflow_view" },
+        "zh_cn"
+      )
+    ).toMatchObject({ type: "success", content: "已切换视图" })
+    expect(
+      larkCallbackToast(
+        { status: "accepted", kind: "run_control", action: "workflow_view" },
+        "en_us"
+      )
+    ).toMatchObject({ type: "success", content: "View switched" })
+  })
 })

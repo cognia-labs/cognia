@@ -149,7 +149,10 @@ describe("createOutboundRunner", () => {
     expect(call).toHaveBeenCalledWith(
       "workflow_step_result",
       expect.objectContaining({ requestId: "rst-sensitive", chunk: '"secret-photo"' }),
-      { idempotencyKey: "mobile-step-result:rst-sensitive:0" }
+      {
+        idempotencyKey: "mobile-step-result:rst-sensitive:0",
+        traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/),
+      }
     )
     expect(await getDb().mobileOutboundQueue.count()).toBe(0)
     const receipt = await getDb().mobileStepReceipts.get("rst-sensitive")

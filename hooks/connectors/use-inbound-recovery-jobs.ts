@@ -10,20 +10,32 @@
  */
 
 import { useLiveQuery } from "dexie-react-hooks"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { getDb } from "@/lib/db/schema"
 import type { ConnectorInboundJobRow } from "@/lib/db/connector-types"
+
+const NO_RECOVERY_JOBS: ConnectorInboundJobRow[] = []
 
 export function useInboundRecoveryJobs(
   conversationKey: string | undefined
 ): ConnectorInboundJobRow[] {
-  return (
-    useLiveQuery<ConnectorInboundJobRow[]>(() => {
-      if (typeof window === "undefined" || !conversationKey) return Promise.resolve([])
-      return getDb()
-        .connectorInboundJobs.where("conversationKey")
-        .equals(conversationKey)
-        .filter((job) => job.status === "recovery_required")
-        .toArray()
-    }, [conversationKey]) ?? []
-  )
+  const dbEpoch = useActiveDatabaseEpoch()
+  const result = useLiveQuery<{
+    epoch: number
+    conversationKey: string
+    rows: ConnectorInboundJobRow[]
+  }>(async () => {
+    if (typeof window === "undefined" || !conversationKey) {
+      return { epoch: dbEpoch, conversationKey: conversationKey ?? "", rows: [] }
+    }
+    const rows = await getDb()
+      .connectorInboundJobs.where("conversationKey")
+      .equals(conversationKey)
+      .filter((job) => job.status === "recovery_required")
+      .toArray()
+    return { epoch: dbEpoch, conversationKey, rows }
+  }, [conversationKey, dbEpoch])
+  return result && result.epoch === dbEpoch && result.conversationKey === (conversationKey ?? "")
+    ? result.rows
+    : NO_RECOVERY_JOBS
 }

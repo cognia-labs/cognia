@@ -27,9 +27,14 @@ it("titles each closed state with its own icon and colour", () => {
     icon: { token: "succeed_filled" },
   })
   expect(header("skipped")).toMatchObject({ title: { content: "已跳过" } })
+  expect(header("failed")).toMatchObject({
+    title: { content: "处理失败" },
+    template: "red",
+    icon: { token: "error_filled" },
+  })
   expect(header("cancelled")).toMatchObject({
     title: { content: "已停止" },
-    template: "orange",
+    template: "grey",
     icon: { token: "stop_outlined" },
   })
 })
@@ -45,4 +50,14 @@ it("includes the optional detail above the closed notice", () => {
   expect(withDetail).toContain("Selected: A")
   const blank = JSON.stringify(buildLarkClosedApprovalSegment("answered", "   "))
   expect(blank).not.toContain("> ")
+})
+
+it("renders optional actor name and local_datetime timestamp when metadata is provided", () => {
+  const seg = buildLarkClosedApprovalSegment("approved", "shell_exec", {
+    actorName: "林夕",
+    closedAtMs: 1733707800000,
+  })
+  const text = JSON.stringify(seg)
+  expect(text).toContain("由 林夕 处理")
+  expect(text).toContain("local_datetime millisecond='1733707800000'")
 })

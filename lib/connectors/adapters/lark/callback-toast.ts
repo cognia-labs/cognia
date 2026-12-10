@@ -48,6 +48,24 @@ export function larkCallbackToast(
       )
     case "accepted":
       if (decision.kind === "run_control") {
+        if (decision.action === "workflow_view") {
+          return toast("success", "已切换视图", "View switched", locale)
+        }
+        if (decision.action === "schedule_run_now") {
+          return toast("success", "已触发立即运行", "Triggered immediate run", locale)
+        }
+        if (decision.action === "schedule_pause") {
+          return toast("info", "已暂停定时任务", "Scheduled task paused", locale)
+        }
+        if (decision.action === "schedule_resume") {
+          return toast("success", "已恢复定时任务", "Scheduled task resumed", locale)
+        }
+        if (decision.action === "schedule_delete") {
+          return toast("info", "已删除定时任务", "Scheduled task deleted", locale)
+        }
+        if (decision.action === "schedule_filter") {
+          return toast("success", "已切换筛选视图", "Filter updated", locale)
+        }
         return toast("success", "已发送", "Sent", locale)
       }
       if (decision.decision === "allow_session") {

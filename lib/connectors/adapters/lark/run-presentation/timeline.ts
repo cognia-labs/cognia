@@ -86,15 +86,9 @@ export function formatLarkRunTimeline(snapshot: RunProjectionSnapshot, i18n: Act
   if (snapshot.omittedActivityCount && snapshot.omittedActivityCount > 0) {
     lines.push(larkGreyText(i18n.omittedActivities(snapshot.omittedActivityCount)))
   }
-  let previousCommentary: string | undefined
-  for (const activity of activities) {
+  const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
+  const formatActivityRow = (activity: (typeof activities)[number]): string => {
     const label = i18n.activityLabel(activity)
-    if (activity.kind === "step" && activity.category === "status") {
-      if (label !== previousCommentary) lines.push(larkGreyText(label))
-      previousCommentary = label
-      continue
-    }
-    previousCommentary = undefined
     const approval = activity.approval?.status
     const status = activityStatusForPresentation(activity)
     const statusLabel =
@@ -105,10 +99,49 @@ export function formatLarkRunTimeline(snapshot: RunProjectionSnapshot, i18n: Act
       duration(activity.startedAt, activity.endedAt, i18n),
       activity.target?.label,
     ].filter(Boolean)
-    lines.push(
-      `${larkStatusTag(status, statusLabel)} ${escapeLarkCardText(label)}${metadata.length ? ` ${larkGreyText(`· ${metadata.join(" · ")}`)}` : ""}${activity.status === "failed" && activity.failureReason ? ` — ${escapeLarkCardText(activity.failureReason)}` : ""}`
-    )
+    return `${larkStatusTag(status, statusLabel)} ${escapeLarkCardText(label)}${metadata.length ? ` ${larkGreyText(`· ${metadata.join(" · ")}`)}` : ""}${activity.status === "failed" && activity.failureReason ? ` — ${escapeLarkCardText(activity.failureReason)}` : ""}`
   }
+
+  let completedToolBatch: (typeof activities)[number][] = []
+  const flushToolBatch = () => {
+    if (completedToolBatch.length === 0) return
+    if (completedToolBatch.length >= 5) {
+      const sample = completedToolBatch
+        .slice(0, 2)
+        .map((item) => i18n.activityLabel(item))
+        .join("、")
+      const summary = zh
+        ? `已调用 ${completedToolBatch.length} 次工具`
+        : `Called ${completedToolBatch.length} tools`
+      lines.push(`${larkStatusTag("completed", summary)} ${larkGreyText(`· ${sample}…`)}`)
+    } else {
+      for (const item of completedToolBatch) lines.push(formatActivityRow(item))
+    }
+    completedToolBatch = []
+  }
+
+  let previousCommentary: string | undefined
+  for (const activity of activities) {
+    const label = i18n.activityLabel(activity)
+    if (activity.kind === "step" && activity.category === "status") {
+      flushToolBatch()
+      if (label !== previousCommentary) lines.push(larkGreyText(label))
+      previousCommentary = label
+      continue
+    }
+    previousCommentary = undefined
+    const isCompletedPlainTool =
+      activity.kind === "tool" &&
+      activity.status === "completed" &&
+      (!activity.approval || activity.approval.status === "approved")
+    if (isCompletedPlainTool) {
+      completedToolBatch.push(activity)
+      continue
+    }
+    flushToolBatch()
+    lines.push(formatActivityRow(activity))
+  }
+  flushToolBatch()
   if (!activities.length) lines.push(larkGreyText(i18n.noPublicActivity))
   return lines.join("\n")
 }

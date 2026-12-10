@@ -22,6 +22,7 @@
  * older call sites that have not opted into the shared HostState lifecycle.
  */
 
+import { mintW3cTraceparent } from "@/lib/tauri/transport-types"
 import {
   CLAIM_RENEW_INTERVAL_MS,
   claimNext,
@@ -132,7 +133,7 @@ export interface OutboundDispatcher {
   call(
     command: string,
     payload: Record<string, unknown>,
-    opts: { idempotencyKey: string }
+    opts: { idempotencyKey: string; traceparent?: string }
   ): Promise<unknown>
 }
 
@@ -412,7 +413,10 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
         idempotencyKey = await sha256Uuid(`cognia:outbound-queue:${idempotencyKey}`)
       }
       const result = await withDeadline(
-        dispatcher.call(row.command, row.payload, { idempotencyKey }),
+        dispatcher.call(row.command, row.payload, {
+          idempotencyKey,
+          traceparent: mintW3cTraceparent(),
+        }),
         row.command,
         "dispatch",
         deadlineFor(row.command)

@@ -68,9 +68,17 @@ export interface LarkCotProjectionState {
   settled: string[]
   /** Pending interrupt currently represented by a `waiting:` step. */
   waitingInterruptId?: string
+  /** Total COT events emitted on this segment (conservative 950 budget). */
+  eventCount?: number
+  /** True once this segment closed at the 950-event budget ceiling. */
+  budgetClosed?: boolean
   /** Terminal events emitted; the projector is a no-op afterwards. */
   finished: boolean
 }
+
+/** Conservative per-COT event ceiling (empirical Feishu client cliff ~1,000). */
+export const LARK_COT_EVENT_BUDGET = 950
+const LARK_COT_CLOSING_RESERVE = 24
 
 export function createLarkCotProjectionState(): LarkCotProjectionState {
   return {
@@ -82,6 +90,7 @@ export function createLarkCotProjectionState(): LarkCotProjectionState {
     openTools: [],
     openSteps: {},
     settled: [],
+    eventCount: 0,
     finished: false,
   }
 }
@@ -123,6 +132,11 @@ export function isLarkCotProjectionState(value: unknown): value is LarkCotProjec
     Array.isArray(state.settled) &&
     state.settled.every((id) => typeof id === "string") &&
     (state.waitingInterruptId === undefined || typeof state.waitingInterruptId === "string") &&
+    (state.eventCount === undefined ||
+      (typeof state.eventCount === "number" &&
+        Number.isSafeInteger(state.eventCount) &&
+        state.eventCount >= 0)) &&
+    (state.budgetClosed === undefined || typeof state.budgetClosed === "boolean") &&
     typeof state.finished === "boolean"
   )
 }
@@ -198,8 +212,13 @@ export function projectLarkCotEvents(
   snapshot: RunProjectionSnapshot,
   i18n: ActivityI18n,
   now: number
-): { events: LarkCotEvent[]; state: LarkCotProjectionState; terminalReason?: "done" | "error" } {
-  if (state.finished) return { events: [], state }
+): {
+  events: LarkCotEvent[]
+  state: LarkCotProjectionState
+  terminalReason?: "done" | "error"
+  budgetExhausted?: boolean
+} {
+  if (state.finished || state.budgetClosed) return { events: [], state }
   const events: LarkCotEvent[] = []
   // Clone-on-write: `next` stays === `state` until something actually changes,
   // so callers can tell "no diff" apart from "diff written" by identity.
@@ -220,16 +239,18 @@ export function projectLarkCotEvents(
     const working = edit()
     const timestamp = Math.max(now, working.lastTimestamp + 1)
     working.lastTimestamp = timestamp
+    working.eventCount = (working.eventCount ?? 0) + 1
     events.push({ event_type: eventType, content: stringifyCotContent(content), timestamp })
   }
   const settle = (id: string): void => {
     const working = edit()
     if (!working.settled.includes(id)) working.settled.push(id)
   }
-  const closeReasoning = (): void => {
+  const closeReasoning = (markSettled = false): void => {
     const open = next.openReasoning
     if (!open) return
     push("REASONING_MESSAGE_END", { messageId: open.messageId })
+    if (markSettled) settle(open.sourceId)
     edit().openReasoning = undefined
   }
   const finishStep = (stepId: string): void => {
@@ -246,7 +267,16 @@ export function projectLarkCotEvents(
   }
 
   if (!next.started) {
-    push("RUN_STARTED", { threadId: snapshot.runId, runId: snapshot.runId })
+    push("RUN_STARTED", {
+      threadId: snapshot.runId,
+      runId: snapshot.runId,
+      input: {
+        statusText: {
+          running: { zh_cn: "正在处理任务", en_us: "Working on it" },
+          thinking: { zh_cn: "正在处理任务", en_us: "Working on it" },
+        },
+      },
+    })
     edit().started = true
   }
 
@@ -292,6 +322,7 @@ export function projectLarkCotEvents(
       // A pending approval still needs its gated tool row before execution starts.
       if (activity.status === "pending" && !approval) continue
       if (!next.openTools.includes(activity.id)) {
+        closeReasoning(true)
         const label = i18n.activityLabel(activity)
         push("TOOL_CALL_START", {
           toolCallId: activity.id,
@@ -390,6 +421,30 @@ export function projectLarkCotEvents(
     edit().openSteps[stepId] = stepName
   }
 
+  // Surface explicit queue/wait stage when the run is queued with no active
+  // tools/steps yet so users never stare at an empty spinner.
+  const queueStepId = "queue:waiting"
+  const isQueuedWait =
+    snapshot.status === "queued" &&
+    next.openTools.length === 0 &&
+    Object.keys(next.openSteps).filter((id) => id !== queueStepId).length === 0
+  if (isQueuedWait && !(queueStepId in next.openSteps) && !next.settled.includes(queueStepId)) {
+    const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
+    const depth = snapshot.connectorQueueDepth
+    const waitLabel = zh
+      ? depth && depth > 0
+        ? `排队等待执行中（前方 ${depth} 项）…`
+        : "排队等待调度中…"
+      : depth && depth > 0
+        ? `Queued for execution (${depth} ahead)…`
+        : "Queued for execution…"
+    push("STEP_STARTED", { stepId: queueStepId, stepName: waitLabel })
+    edit().openSteps[queueStepId] = waitLabel
+  } else if (!isQueuedWait && queueStepId in next.openSteps) {
+    finishStep(queueStepId)
+    settle(queueStepId)
+  }
+
   // A pending interrupt is a waiting STEP row — "任务进行中" until resolved.
   const pendingApprovalRequestId = snapshot.pendingInterrupt
     ? safeStableActivityId(
@@ -467,6 +522,34 @@ export function projectLarkCotEvents(
     edit().finished = true
   }
 
+  if (
+    !TERMINAL_RUN_STATUSES.has(snapshot.status) &&
+    (next.eventCount ?? 0) >= LARK_COT_EVENT_BUDGET - LARK_COT_CLOSING_RESERVE
+  ) {
+    closeReasoning()
+    for (const toolCallId of [...next.openTools]) endTool(toolCallId)
+    for (const stepId of Object.keys(next.openSteps)) finishStep(stepId)
+    if (!next.reasoningStarted) {
+      push("REASONING_START", { messageId: "reasoning" })
+      edit().reasoningStarted = true
+    }
+    const seq = edit().reasoningSequence + 1
+    edit().reasoningSequence = seq
+    const continuationId = `reasoning_${seq}`
+    const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
+    push("REASONING_MESSAGE_START", { messageId: continuationId, role: "reasoning" })
+    push("REASONING_MESSAGE_CONTENT", {
+      messageId: continuationId,
+      delta: zh
+        ? "任务仍在执行，后续进度请查看下方状态卡。"
+        : "Still running — subsequent progress continues in the card below.",
+    })
+    push("REASONING_MESSAGE_END", { messageId: continuationId })
+    push("REASONING_END", { messageId: "reasoning" })
+    edit().budgetClosed = true
+    return { events, state: next, terminalReason: "done", budgetExhausted: true }
+  }
+
   return { events, state: next, ...(terminalReason !== undefined ? { terminalReason } : {}) }
 }
 
@@ -501,7 +584,11 @@ export function createLarkCotClient(
   request: LarkRunRequest,
   options: LarkCotClientOptions = {}
 ): {
-  create(input: { chatId: string; originMessageId?: string }): Promise<LarkCotHandle>
+  create(input: {
+    chatId: string
+    originMessageId?: string
+    replyInThread?: boolean
+  }): Promise<LarkCotHandle>
   write(handle: LarkCotHandle, events: LarkCotEvent[]): Promise<void>
   complete(handle: LarkCotHandle, reason: "done" | "error" | "timeout"): Promise<void>
 } {
@@ -519,10 +606,11 @@ export function createLarkCotClient(
     })
 
   return {
-    async create({ chatId, originMessageId }) {
+    async create({ chatId, originMessageId, replyInThread }) {
       const response = (await request("POST", "/im/v1/message_cot?receive_id_type=chat_id", {
         receive_id: chatId,
         ...(originMessageId ? { origin_message_id: originMessageId } : {}),
+        ...(replyInThread ? { reply_in_thread: true } : {}),
       })) as { data?: { cot_id?: string; message_id?: string } }
       const cotId = response.data?.cot_id
       const messageId = response.data?.message_id

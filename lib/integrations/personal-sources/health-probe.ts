@@ -18,6 +18,7 @@ import {
 } from "@/lib/auth-providers/feishu/cli/auth-bridge"
 import {
   execLarkCli,
+  locateLarkCliBinary,
   type ExecLarkCliInput,
   type LarkCliResult,
 } from "@/lib/auth-providers/feishu/cli/exec-lark-cli"
@@ -37,10 +38,13 @@ import {
   type McpDiscoveryResult,
 } from "@/lib/mcp/discovery"
 import type { McpServer } from "@cognia/agent-config-types"
+import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
+import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
 import {
   PERSONAL_DATA_SOURCE_PRESETS,
   findPersonalSourceMcpServer,
   getPersonalDataSourcePreset,
+  normalizePersonalToolName,
   type PersonalDataSourceId,
 } from "./presets"
 
@@ -78,37 +82,69 @@ export interface ProbePersonalSourceOptions {
     abortSignal?: AbortSignal,
     dependencies?: McpDiscoveryDependencies
   ) => Promise<McpDiscoveryResult>
+  persistCapabilities?: (
+    server: McpServer,
+    tools: readonly { name: string; description?: string; inputSchema?: unknown }[]
+  ) => Promise<void>
 }
 
+// Word-bounded auth failure detector so package names like
+// `@gongrzhe/server-gmail-autoauth-mcp` (`autoauth`) or filesystem `EACCES:
+// permission denied` never misclassify as `reauth_required` (B5).
 const AUTH_FAILURE_RE =
-  /auth|unauthorized|401|403|forbidden|token|expired|credential|login|scope|permission|99991672|99991668/i
+  /\b(?:unauthorized|unauthenticated|auth(?:entication|orization)?\s*(?:failed|error|required|rejected|expired)|401|403|forbidden|invalid_grant|token\s*(?:expired|invalid|revoked|rejected)|expired\s*token|invalid\s*credential|missing\s*(?:scope|token|credential)|login\s*required|scope|permission\s*(?:denied|required|missing)\s*for\s*(?:scope|api|calendar|task|mail)|99991672|99991668)\b/i
+
+function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  return err instanceof Error && err.name === "AbortError"
+}
+
+function scrubProbeDetail(detail: string | undefined): string | undefined {
+  if (!detail) return detail
+  const trimmed = detail.trim()
+  if (!trimmed) return undefined
+  const redacted = redactText(normalizeForRedaction(trimmed)).redacted
+  return hasNoLeakingPii(redacted) ? redacted : "[redacted error detail]"
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return
+  if (signal.reason instanceof Error) throw signal.reason
+  const err = new Error(
+    typeof signal.reason === "string" && signal.reason
+      ? signal.reason
+      : "Personal source probe aborted"
+  )
+  err.name = "AbortError"
+  throw err
+}
 
 async function defaultRunLarkCli(args: readonly string[]): Promise<LarkCliProcessResult> {
-  return runLarkCliProcess("lark-cli", args, {
+  return runLarkCliProcess(locateLarkCliBinary(), args, {
     timeoutMs: 6_000,
     maxOutputBytes: 128 * 1024,
   })
 }
 
-function normalizeToolName(name: string): string {
-  const trimmed = name.trim().toLowerCase()
-  const bare = trimmed.includes("__") ? trimmed.slice(trimmed.lastIndexOf("__") + 2) : trimmed
-  return bare.replace(/[-_]+/g, "_")
-}
-
 function matchRequiredReadTools(
   advertisedTools: readonly { name: string }[],
-  requiredCapabilities: readonly string[]
+  requiredCapabilities: readonly string[],
+  alternatives?: Readonly<Record<string, readonly string[]>>
 ): { verifiedTools: string[]; missingTools: string[] } {
   const advertisedByNormalized = new Map<string, string>()
   for (const tool of advertisedTools) {
     if (typeof tool.name !== "string" || !tool.name.trim()) continue
-    advertisedByNormalized.set(normalizeToolName(tool.name), tool.name)
+    advertisedByNormalized.set(normalizePersonalToolName(tool.name), tool.name)
   }
   const verifiedTools: string[] = []
   const missingTools: string[] = []
   for (const required of requiredCapabilities) {
-    const matched = advertisedByNormalized.get(normalizeToolName(required))
+    const candidates = [required, ...(alternatives?.[required] ?? [])]
+    let matched: string | undefined
+    for (const candidate of candidates) {
+      matched = advertisedByNormalized.get(normalizePersonalToolName(candidate))
+      if (matched) break
+    }
     if (matched) {
       verifiedTools.push(matched)
     } else {
@@ -133,6 +169,14 @@ export async function probePersonalDataSource(
   sourceId: PersonalDataSourceId,
   options: ProbePersonalSourceOptions = {}
 ): Promise<PersonalDataSourceHealth> {
+  const result = await probePersonalDataSourceRaw(sourceId, options)
+  return result.detail ? { ...result, detail: scrubProbeDetail(result.detail) } : result
+}
+
+async function probePersonalDataSourceRaw(
+  sourceId: PersonalDataSourceId,
+  options: ProbePersonalSourceOptions = {}
+): Promise<PersonalDataSourceHealth> {
   const checkedAt = options.now ?? Date.now()
   if (options.hostAvailable === false) {
     return {
@@ -147,7 +191,9 @@ export async function probePersonalDataSource(
     const resolveAuth = options.resolveLarkAuth ?? (() => resolveLarkAuth({ identity: "user" }))
     const execLark = options.execLarkCli ?? execLarkCli
     try {
+      throwIfAborted(options.signal)
       const versionRes = await runner(["--version"])
+      throwIfAborted(options.signal)
       if (versionRes.notFound) {
         return {
           sourceId,
@@ -268,6 +314,7 @@ export async function probePersonalDataSource(
         checkedAt,
       }
     } catch (err) {
+      if (isAbortLikeError(err, options.signal)) throw err
       const message = err instanceof Error ? err.message : String(err)
       return {
         sourceId,
@@ -322,6 +369,7 @@ export async function probePersonalDataSource(
       resolveSecrets: (config) => resolveMcpSecrets(config, credentialStore),
     })
   } catch (err) {
+    if (isAbortLikeError(err, options.signal)) throw err
     const message = err instanceof Error ? err.message : String(err)
     return {
       sourceId,
@@ -343,9 +391,31 @@ export async function probePersonalDataSource(
     }
   }
 
+  const discoveredTools = discovery.tools ?? []
+  const persistCaps =
+    options.persistCapabilities ??
+    (async (srv, tools) => {
+      await recordMcpCapabilities(srv, {
+        tools: tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          inputSchema:
+            tool.inputSchema &&
+            typeof tool.inputSchema === "object" &&
+            !Array.isArray(tool.inputSchema)
+              ? (tool.inputSchema as Record<string, unknown>)
+              : { type: "object", properties: {} },
+        })),
+        resources: discovery.resources ?? [],
+        prompts: discovery.prompts ?? [],
+      })
+    })
+  await persistCaps(server, discoveredTools).catch(() => undefined)
+
   const { verifiedTools, missingTools } = matchRequiredReadTools(
-    discovery.tools ?? [],
-    preset.requiredReadCapabilities
+    discoveredTools,
+    preset.requiredReadCapabilities,
+    preset.requiredReadCapabilityAlternatives
   )
   if (missingTools.length > 0) {
     return {

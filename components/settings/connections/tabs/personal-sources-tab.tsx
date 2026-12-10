@@ -7,12 +7,13 @@
  *    backed by OS keyring secret storage and ADR-0239 outbound governance)
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import {
   CheckCircle2Icon,
   ExternalLinkIcon,
+  FileTextIcon,
   KeyRoundIcon,
   Loader2Icon,
   RefreshCwIcon,
@@ -38,9 +39,14 @@ import {
   parseCommandArgsLine,
   setPersonalSourceEnabled,
   upsertPersonalSourceMcpServer,
+  PersonalSourcePathError,
+  validatePersonalSourcePathValue,
   type PersonalDataSourceId,
   type PersonalDataSourcePreset,
 } from "@/lib/integrations/personal-sources/presets"
+import { isMcpSecretRef } from "@/lib/mcp/credentials"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { DEFAULT_RADAR_SETTINGS, type RadarExternalSourcesSettings } from "@/types/radar"
 
@@ -68,11 +74,21 @@ function statusBadgeVariant(
 interface McpDraftState {
   command: string
   argsLine: string
+  configEnvValue: string
   secretValue: string
+  hasSavedSecret: boolean
+  argsModified: boolean
   enabled: boolean
 }
 
-export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabProps) {
+export function PersonalSourcesTab(props: PersonalSourcesTabProps) {
+  // Key by active database epoch so switching Companion Hosts / accounts cleanly
+  // drops unsaved drafts (including secrets), health probes, and save queues (#5d).
+  const dbEpoch = useActiveDatabaseEpoch()
+  return <PersonalSourcesTabContent key={dbEpoch} {...props} />
+}
+
+function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabProps) {
   const t = useTranslations("settings.connections.personalSources")
   const [healthMap, setHealthMap] = useState<
     Partial<Record<PersonalDataSourceId, PersonalDataSourceHealth>>
@@ -80,62 +96,50 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
   const [probingId, setProbingId] = useState<PersonalDataSourceId | "all" | null>(null)
   const [savingId, setSavingId] = useState<PersonalDataSourceId | null>(null)
   const [radarSources, setRadarSources] = useState<RadarExternalSourcesSettings>({})
+  const dirtyIdsRef = useRef<Set<Exclude<PersonalDataSourceId, "lark">>>(new Set())
+  const radarSaveChainRef = useRef<Promise<void>>(Promise.resolve())
   const [drafts, setDrafts] = useState<
     Record<Exclude<PersonalDataSourceId, "lark">, McpDraftState>
   >(() => ({
     gmail: {
       command: "npx",
       argsLine: "-y @gongrzhe/server-gmail-autoauth-mcp",
+      configEnvValue: "",
       secretValue: "",
+      hasSavedSecret: false,
+      argsModified: false,
       enabled: true,
     },
     "google-calendar": {
       command: "npx",
       argsLine: "-y @cocal/google-calendar-mcp",
+      configEnvValue: "",
       secretValue: "",
+      hasSavedSecret: false,
+      argsModified: false,
       enabled: true,
     },
     outlook: {
       command: "npx",
       argsLine: "-y @softeria/ms-365-mcp-server",
+      configEnvValue: "",
       secretValue: "",
+      hasSavedSecret: false,
+      argsModified: false,
       enabled: true,
     },
   }))
 
+  const markDirty = (id: Exclude<PersonalDataSourceId, "lark">) => {
+    dirtyIdsRef.current.add(id)
+  }
+
+  // Refresh health statuses only — never clobber unsaved form drafts (B6).
   const refreshAll = useCallback(async () => {
     setProbingId("all")
     try {
       const results = await probeAllPersonalDataSources({ hostAvailable })
       setHealthMap(results)
-
-      const mcpIds: Array<Exclude<PersonalDataSourceId, "lark">> = [
-        "gmail",
-        "google-calendar",
-        "outlook",
-      ]
-      const existingServers = await Promise.all(
-        mcpIds.map((id) => findPersonalSourceMcpServer(id).catch(() => undefined))
-      )
-      setDrafts((prev) => {
-        const next = { ...prev }
-        mcpIds.forEach((id, idx) => {
-          const row = existingServers[idx]
-          if (!row) return
-          const cfg = row.config as { command?: string; args?: unknown[] }
-          const argsStr = Array.isArray(cfg.args)
-            ? cfg.args.filter((a): a is string => typeof a === "string").join(" ")
-            : prev[id].argsLine
-          next[id] = {
-            command:
-              typeof cfg.command === "string" && cfg.command ? cfg.command : prev[id].command,
-            argsLine: argsStr,
-            secretValue: "",
-            enabled: row.enabled,
-          }
-        })
-        return next
-      })
     } finally {
       setProbingId(null)
     }
@@ -148,33 +152,54 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
       "google-calendar",
       "outlook",
     ]
+    // Decouple fast local Dexie/settings hydration from slow MCP/CLI probes (B6).
     void Promise.all([
-      probeAllPersonalDataSources({ hostAvailable }),
       Promise.all(mcpIds.map((id) => findPersonalSourceMcpServer(id).catch(() => undefined))),
       getSettings().catch(() => undefined),
-    ]).then(([results, existingServers, appSettings]) => {
+    ]).then(([existingServers, appSettings]) => {
       if (cancelled) return
-      setHealthMap(results)
-      setRadarSources(appSettings?.attentionRadar?.externalSources ?? {})
+      setRadarSources((prev) => ({
+        ...(appSettings?.attentionRadar?.externalSources ?? {}),
+        ...prev,
+      }))
       setDrafts((prev) => {
         const next = { ...prev }
         mcpIds.forEach((id, idx) => {
+          if (dirtyIdsRef.current.has(id)) return
           const row = existingServers[idx]
           if (!row) return
-          const cfg = row.config as { command?: string; args?: unknown[] }
+          const preset = PERSONAL_DATA_SOURCE_PRESETS.find((p) => p.id === id)
+          const cfg = row.config as {
+            command?: string
+            args?: unknown[]
+            env?: Record<string, unknown>
+          }
           const argsStr = Array.isArray(cfg.args)
             ? cfg.args.filter((a): a is string => typeof a === "string").join(" ")
             : prev[id].argsLine
+          const savedPath =
+            preset?.configEnvKey && typeof cfg.env?.[preset.configEnvKey] === "string"
+              ? (cfg.env[preset.configEnvKey] as string)
+              : ""
+          const hasSavedSecret = Boolean(
+            preset?.secretEnvKey && isMcpSecretRef(cfg.env?.[preset.secretEnvKey])
+          )
           next[id] = {
             command:
               typeof cfg.command === "string" && cfg.command ? cfg.command : prev[id].command,
             argsLine: argsStr,
+            configEnvValue: savedPath,
             secretValue: "",
+            hasSavedSecret,
+            argsModified: false,
             enabled: row.enabled,
           }
         })
         return next
       })
+    })
+    void probeAllPersonalDataSources({ hostAvailable }).then((results) => {
+      if (!cancelled) setHealthMap(results)
     })
     return () => {
       cancelled = true
@@ -191,31 +216,61 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
     }
   }
 
-  const handleSaveMcpSource = async (preset: PersonalDataSourcePreset) => {
+  const handleSaveMcpSource = async (
+    preset: PersonalDataSourcePreset,
+    options: { clearSecret?: boolean } = {}
+  ) => {
     if (preset.id === "lark") return
     const id = preset.id
     const draft = drafts[id]
+    const scope = captureDatabaseScope()
     setSavingId(id)
     try {
-      await upsertPersonalSourceMcpServer({
+      if (preset.configEnvKey) {
+        validatePersonalSourcePathValue(draft.configEnvValue)
+      }
+      if (!scope.isActive()) return
+      const saved = await upsertPersonalSourceMcpServer({
         sourceId: id,
         displayName: t(`sources.${id}.title`),
         command: draft.command,
-        args: parseCommandArgsLine(draft.argsLine),
-        secretValue: draft.secretValue,
+        ...(draft.argsModified || !healthMap[id]?.serverId
+          ? { args: parseCommandArgsLine(draft.argsLine) }
+          : {}),
+        ...(preset.configEnvKey ? { configEnvValue: draft.configEnvValue } : {}),
+        ...(preset.secretEnvKey && !options.clearSecret ? { secretValue: draft.secretValue } : {}),
+        ...(options.clearSecret ? { clearSecret: true } : {}),
         enabled: draft.enabled,
       })
+      if (!scope.isActive()) return
+      dirtyIdsRef.current.delete(id)
+      const savedEnv = (saved.config as { env?: Record<string, unknown> } | undefined)?.env
+      const hasSavedSecret = Boolean(
+        preset.secretEnvKey && isMcpSecretRef(savedEnv?.[preset.secretEnvKey])
+      )
       setDrafts((prev) => ({
         ...prev,
-        [id]: { ...prev[id], secretValue: "" },
+        [id]: { ...prev[id], secretValue: "", hasSavedSecret, argsModified: false },
       }))
       const probed = await probePersonalDataSource(id, { hostAvailable })
+      if (!scope.isActive()) return
       setHealthMap((prev) => ({ ...prev, [id]: probed }))
       toast.success(t("toasts.saved", { name: t(`sources.${id}.title`) }))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("toasts.saveFailed"))
+      if (!scope.isActive()) return
+      if (err instanceof PersonalSourcePathError) {
+        const key =
+          err.code === "multiline"
+            ? "toasts.invalidPathMultiline"
+            : err.code === "pii"
+              ? "toasts.invalidPathPii"
+              : "toasts.invalidPathSecret"
+        toast.error(t(key))
+      } else {
+        toast.error(t("toasts.saveFailed"))
+      }
     } finally {
-      setSavingId(null)
+      if (scope.isActive()) setSavingId(null)
     }
   }
 
@@ -223,36 +278,58 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
     id: Exclude<PersonalDataSourceId, "lark">,
     enabled: boolean
   ) => {
+    const previous = drafts[id].enabled
+    const scope = captureDatabaseScope()
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], enabled } }))
-    const updated = await setPersonalSourceEnabled(id, enabled).catch(() => false)
-    if (updated) {
-      const probed = await probePersonalDataSource(id, { hostAvailable })
-      setHealthMap((prev) => ({ ...prev, [id]: probed }))
+    try {
+      if (!scope.isActive()) return
+      const updated = await setPersonalSourceEnabled(id, enabled)
+      if (!scope.isActive()) return
+      if (updated) {
+        const probed = await probePersonalDataSource(id, { hostAvailable })
+        if (scope.isActive()) setHealthMap((prev) => ({ ...prev, [id]: probed }))
+      }
+    } catch {
+      if (!scope.isActive()) return
+      setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], enabled: previous } }))
+      toast.error(t("toasts.saveFailed"))
     }
   }
 
   const handleToggleRadarInclusion = async (id: PersonalDataSourceId, enabled: boolean) => {
-    const nextExternalSources: RadarExternalSourcesSettings = {
-      ...radarSources,
-      [id]: enabled,
-    }
-    setRadarSources(nextExternalSources)
-    try {
-      const current = await getSettings().catch(() => undefined)
-      const currentRadar = current?.attentionRadar ?? DEFAULT_RADAR_SETTINGS
-      await saveSettings({
-        attentionRadar: {
-          ...currentRadar,
-          externalSources: {
-            ...currentRadar.externalSources,
-            [id]: enabled,
+    const scope = captureDatabaseScope()
+    let previousValue: boolean | undefined
+    setRadarSources((prev) => {
+      previousValue = prev[id]
+      return { ...prev, [id]: enabled }
+    })
+    const job = radarSaveChainRef.current.then(async () => {
+      if (!scope.isActive()) return
+      try {
+        const current = await getSettings().catch(() => undefined)
+        if (!scope.isActive()) return
+        const currentRadar = current?.attentionRadar ?? DEFAULT_RADAR_SETTINGS
+        const settingsScope = { db: getDb(), assertActive: () => scope.assertActive() }
+        await saveSettings(
+          {
+            attentionRadar: {
+              ...currentRadar,
+              externalSources: {
+                ...(currentRadar.externalSources ?? {}),
+                [id]: enabled,
+              },
+            },
           },
-        },
-      })
-    } catch (err) {
-      setRadarSources(radarSources)
-      toast.error(err instanceof Error ? err.message : t("toasts.saveFailed"))
-    }
+          { scope: settingsScope }
+        )
+      } catch {
+        if (!scope.isActive()) return
+        setRadarSources((prev) => ({ ...prev, [id]: previousValue }))
+        toast.error(t("toasts.saveFailed"))
+      }
+    })
+    radarSaveChainRef.current = job.catch(() => undefined)
+    await job
   }
 
   return (
@@ -291,7 +368,7 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span>{t("outboundGovernanceHint")}</span>
           <Link
-            href="?section=connections&connectionsTab=outbound"
+            href="/settings?section=connections&connectionsTab=outbound"
             className="font-medium underline underline-offset-2"
             data-testid="personal-sources-outbound-link"
           >
@@ -385,9 +462,6 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
                 {id === "lark" ? (
                   <div className="space-y-2 rounded-md border bg-muted/20 p-2.5 text-xs">
                     <p className="text-muted-foreground">{t("larkSetupHint")}</p>
-                    <code className="block rounded bg-background px-2 py-1 font-mono text-[11px]">
-                      {`${preset.defaultCommand} ${preset.defaultArgs.join(" ")}`}
-                    </code>
                   </div>
                 ) : isMcp && mcpDraft ? (
                   <div className="space-y-2.5 rounded-md border bg-muted/20 p-2.5 text-xs">
@@ -413,12 +487,13 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
                           className="h-7 font-mono text-xs"
                           disabled={!hostAvailable}
                           value={mcpDraft.command}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            markDirty(id)
                             setDrafts((prev) => ({
                               ...prev,
                               [id]: { ...prev[id], command: e.target.value },
                             }))
-                          }
+                          }}
                         />
                       </div>
                       <div className="col-span-2 space-y-1">
@@ -430,24 +505,69 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
                           className="h-7 font-mono text-xs"
                           disabled={!hostAvailable}
                           value={mcpDraft.argsLine}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            markDirty(id)
                             setDrafts((prev) => ({
                               ...prev,
-                              [id]: { ...prev[id], argsLine: e.target.value },
+                              [id]: { ...prev[id], argsLine: e.target.value, argsModified: true },
                             }))
-                          }
+                          }}
                         />
                       </div>
                     </div>
-                    {preset.secretEnvKey ? (
+                    {preset.configEnvKey ? (
                       <div className="space-y-1">
                         <Label
-                          htmlFor={`source-secret-${id}`}
+                          htmlFor={`source-config-env-${id}`}
                           className="flex items-center gap-1 text-[11px]"
                         >
-                          <KeyRoundIcon className="size-3 text-muted-foreground" aria-hidden />
-                          {t("secretLabel", { envKey: preset.secretEnvKey })}
+                          <FileTextIcon className="size-3 text-muted-foreground" aria-hidden />
+                          {t("configEnvLabel", { envKey: preset.configEnvKey })}
                         </Label>
+                        <Input
+                          id={`source-config-env-${id}`}
+                          type="text"
+                          className="h-7 font-mono text-xs"
+                          disabled={!hostAvailable}
+                          placeholder={t("configEnvPlaceholder")}
+                          value={mcpDraft.configEnvValue}
+                          onChange={(e) => {
+                            markDirty(id)
+                            setDrafts((prev) => ({
+                              ...prev,
+                              [id]: { ...prev[id], configEnvValue: e.target.value },
+                            }))
+                          }}
+                          data-testid={`personal-source-config-env-${id}`}
+                        />
+                      </div>
+                    ) : null}
+                    {preset.secretEnvKey ? (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label
+                            htmlFor={`source-secret-${id}`}
+                            className="flex items-center gap-1 text-[11px]"
+                          >
+                            <KeyRoundIcon className="size-3 text-muted-foreground" aria-hidden />
+                            {t("secretLabel", { envKey: preset.secretEnvKey })}
+                          </Label>
+                          {mcpDraft.hasSavedSecret ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-5 px-1.5 text-[11px] text-muted-foreground"
+                              disabled={!hostAvailable || savingId === id}
+                              onClick={() =>
+                                void handleSaveMcpSource(preset, { clearSecret: true })
+                              }
+                              data-testid={`personal-source-clear-secret-${id}`}
+                            >
+                              {t("clearSecretAction")}
+                            </Button>
+                          ) : null}
+                        </div>
                         <Input
                           id={`source-secret-${id}`}
                           type="password"
@@ -455,14 +575,26 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
                           disabled={!hostAvailable}
                           placeholder={t("secretPlaceholder")}
                           value={mcpDraft.secretValue}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            markDirty(id)
                             setDrafts((prev) => ({
                               ...prev,
                               [id]: { ...prev[id], secretValue: e.target.value },
                             }))
-                          }
+                          }}
                           data-testid={`personal-source-secret-${id}`}
                         />
+                      </div>
+                    ) : null}
+                    {preset.authCommandHint ? (
+                      <div className="space-y-1">
+                        <p className="text-[11px] text-muted-foreground">{t("mcpAuthHint")}</p>
+                        <code
+                          className="block rounded bg-background px-2 py-1 font-mono text-[11px]"
+                          data-testid={`personal-source-auth-cmd-${id}`}
+                        >
+                          {preset.authCommandHint}
+                        </code>
                       </div>
                     ) : null}
                   </div>

@@ -3,6 +3,7 @@ import { resolveEffectiveRouting } from "@/lib/connectors/dispatch-rules"
 import { resolveImHostCapabilities } from "@/lib/connectors/permission-resolve"
 import { resolveRequireHitlForWrites } from "@/lib/skills/built-in/channel-ceiling"
 import { projectStoredMode, type ImTargetKind } from "@/lib/connectors/composition/mode-projection"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import type {
   AgentAuthority,
@@ -178,16 +179,19 @@ export function resolveImEffectiveConfig(input: {
   // The session layer is not decoration: `resolveSendOptions` reads
   // `session.model` between the conversation override and the bot default, so
   // a facade that skips it reports a model the send will not use.
+  const sessionMarked = isExternalAgentProviderId(session?.providerOverride)
+  const cleanSessionProvider = sessionMarked ? undefined : session?.providerOverride
+  const cleanSessionModel = sessionMarked ? undefined : session?.model
   const provider: EffectiveConfigValue<string | undefined> = {
     requested: override?.providerOverride,
     effective: targetManaged
       ? undefined
-      : (override?.providerOverride ?? session?.providerOverride ?? adapter.defaultProvider),
+      : (override?.providerOverride ?? cleanSessionProvider ?? adapter.defaultProvider),
     source: targetManaged
       ? "target-managed"
       : override?.providerOverride
         ? "conversation-override"
-        : session?.providerOverride
+        : cleanSessionProvider
           ? "session"
           : adapter.defaultProvider
             ? "adapter-default"
@@ -198,12 +202,12 @@ export function resolveImEffectiveConfig(input: {
     requested: override?.modelOverride,
     effective: targetManaged
       ? undefined
-      : (override?.modelOverride ?? session?.model ?? adapter.defaultModel),
+      : (override?.modelOverride ?? cleanSessionModel ?? adapter.defaultModel),
     source: targetManaged
       ? "target-managed"
       : override?.modelOverride
         ? "conversation-override"
-        : session?.model
+        : cleanSessionModel
           ? "session"
           : adapter.defaultModel
             ? "adapter-default"

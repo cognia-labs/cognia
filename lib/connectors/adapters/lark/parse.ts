@@ -1168,6 +1168,8 @@ export function parseLarkInteractiveCallback(
   // lookup so toggling an option ON and then OFF is never dropped as a duplicate.
   const isRepeatableInteraction =
     action.value?.action === "steer" ||
+    action.value?.action === "workflow_view" ||
+    action.value?.action === "schedule_task" ||
     action.value?.action === "toggle" ||
     (bindingActionId?.endsWith(":toggle") ?? false) ||
     action.value?.surfaceId?.startsWith("au_") === true ||
@@ -1245,6 +1247,11 @@ export function parseLarkInteractiveCallback(
           ...(typeof steerRaw === "string" ? { steerMessage: steerRaw } : {}),
         }
       } else {
+        if (action.value?.action === "submit_text" && typeof formFields.customAnswer === "string") {
+          value = formFields.customAnswer
+        } else if (typeof action.value?.action === "string") {
+          value = action.value.action
+        }
         payload = formFields
       }
     }
@@ -1280,7 +1287,7 @@ export function parseLarkInteractiveCallback(
     // Legacy checkbox tag or a Card 2.0 native checker element.
     actionType = "checkbox"
     value = typeof action.checked === "boolean" ? String(action.checked) : (action.option ?? "")
-  } else if (action.tag === "button") {
+  } else if (action.tag === "button" || action.tag === "interactive_container") {
     actionType = "button"
     value =
       typeof action.value === "object" && action.value && "action" in action.value

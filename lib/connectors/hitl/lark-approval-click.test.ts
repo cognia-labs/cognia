@@ -111,3 +111,74 @@ it.each([
     expect(audit.some((entry) => entry.kind === "callback.unbound")).toBe(false)
   }
 )
+
+it("forwards optional denial reason submitted via tool_deny_reason_form to the waiting approval responder", async () => {
+  const adapter = await createAdapterInstance({
+    type: "lark",
+    displayName: "Approval Bot",
+    enabled: true,
+    transportMode: "gateway",
+    settings: { larkPrincipalRegistry: false, larkStrictCallbackAuthorization: "enforce" },
+    credentialsRef: { keyringService: "test", accounts: [] },
+    trigger: {
+      rules: [{ kind: "private-default" }],
+      blockers: [],
+      storeUnmatchedInDraftMode: false,
+    },
+    defaultMode: "auto",
+    mediaModelPolicy: "local_extract_only",
+  })
+  const surface = buildToolApprovalSurface({ bindingId: "req-reason", toolName: "git_push" })
+  const denyActionId = (surface.components.deny as { value: string }).value
+  const conversationKey = `lark:${adapter.id}:chat`
+  await recordCallbackBinding({
+    adapterId: adapter.id,
+    actionId: denyActionId,
+    surfaceId: "tool_approve:req-reason",
+    componentId: "deny",
+    conversationKey,
+    kind: "tool_approve",
+    allowedActions: ["cancel"],
+    actorScope: { mode: "initiator", allowedUserIds: ["user"] },
+    payload: {
+      sessionId: "session",
+      requestId: "req-reason",
+      toolName: "git_push",
+      decision: "deny",
+    },
+  })
+  const body = await buildLarkA2UICard({
+    adapterId: adapter.id,
+    surfaceId: "tool_approve:req-reason",
+    surface,
+    conversationKey,
+  })
+  const card = JSON.parse(body.content)
+  const form = card.body.elements.find(
+    (el: { tag: string; name?: string }) => el.tag === "form" && el.name === "tool_deny_reason_form"
+  )
+  expect(form).toBeDefined()
+  const submitBtn = form.elements[0].columns[1].elements[0]
+  const callback = parseLarkInteractiveCallback(adapter.id, "bot", {
+    schema: "2.0",
+    header: { event_type: "card.action.trigger", event_id: "evt-deny-reason" },
+    event: {
+      operator: { open_id: "user" },
+      action: {
+        tag: "button",
+        value: submitBtn.behaviors[0].value,
+        form_value: { denyReason: "请先补充边界单测再推送" },
+      },
+      context: { open_message_id: "message", open_chat_id: "chat" },
+    } as unknown as LarkEventEnvelope["event"],
+  })!
+  expect(callback.triggerId).toBe(denyActionId)
+  expect(callback.value).toBe("cancel")
+  expect(callback.payload).toMatchObject({ denyReason: "请先补充边界单测再推送" })
+
+  const pending = awaitApproval("session", "req-reason", { ttlMs: 0 })
+  const bus = getBus()
+  bus.routeHandler = jest.fn()
+  expect(await bus.dispatchConnectorCallback(callback)).toBe("terminal")
+  await expect(pending).resolves.toEqual({ decision: "deny", message: "请先补充边界单测再推送" })
+})

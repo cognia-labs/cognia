@@ -13,6 +13,17 @@ import {
   larkNote,
   larkReplyLocale,
   larkStatusTag,
+  LARK_CARD_STYLE_COLORS,
+  larkCircularProgressChart,
+  larkEyebrowRow,
+  larkFooterBar,
+  larkHealthDots,
+  larkInteractiveContainer,
+  larkLinearProgressChart,
+  larkLocalDateTimePair,
+  larkLocalDatetime,
+  larkPersonCapsule,
+  larkSidebarUrl,
   larkToneTemplate,
 } from "./card-kit"
 
@@ -208,5 +219,98 @@ describe("larkReplyLocale", () => {
     expect(larkReplyLocale("17*23", "en")).toBe("en")
     expect(larkReplyLocale("17*23", undefined)).toBe("zh-CN")
     expect(larkReplyLocale(undefined, "")).toBe("zh-CN")
+  })
+})
+
+describe("Card 2.0 editorial, person, chart, and interactive helpers", () => {
+  it("formats local_datetime tags and pairs", () => {
+    expect(larkLocalDatetime(1733707800000, "date_short")).toBe(
+      "<local_datetime millisecond='1733707800000' format_type='date_short'></local_datetime>"
+    )
+    expect(larkLocalDateTimePair(1733707800000)).toContain("format_type='time'")
+  })
+
+  it("emits person capsules only for valid open_id/union_id values", () => {
+    expect(larkPersonCapsule("ou_abc123")).toMatchObject({
+      tag: "person",
+      user_id: "ou_abc123",
+      style: "capsule",
+      show_avatar: true,
+      show_name: true,
+    })
+    expect(larkPersonCapsule("not-an-open-id")).toBeNull()
+  })
+
+  it("builds interactive_container, eyebrow rows, footer bars, and confirm buttons", () => {
+    const box = larkInteractiveContainer({
+      borderColor: "blue",
+      backgroundStyle: "cognia-surface",
+      cornerRadius: "8px",
+      hoverTips: "Upstream: #1",
+      elements: [{ tag: "markdown", content: "Node 1" }],
+      behaviors: [{ type: "open_url", default_url: "https://example.com" }],
+    })
+    expect(box).toMatchObject({
+      tag: "interactive_container",
+      has_border: true,
+      border_color: "blue",
+      hover_tips: { tag: "plain_text", content: "Upstream: #1" },
+    })
+    const eyebrow = larkEyebrowRow("Cognia", "35s")
+    expect(eyebrow).toMatchObject({ tag: "column_set", margin: "-4px 0 -2px 0" })
+    const footer = larkFooterBar(
+      [{ tag: "markdown", content: "left" }],
+      [{ tag: "markdown", content: "right" }]
+    )
+    expect(footer[0]).toMatchObject({ tag: "hr" })
+    expect(footer[1]).toMatchObject({ tag: "column_set" })
+    expect(larkFooterBar([], [])).toEqual([])
+    const btn = larkButton({
+      text: "Delete",
+      type: "danger_text",
+      confirm: { title: "Delete?", text: "Cannot undo." },
+      hoverTips: "Remove task",
+      behaviors: [],
+    })
+    expect(btn).toMatchObject({
+      confirm: { title: { content: "Delete?" }, text: { content: "Cannot undo." } },
+      hover_tips: { content: "Remove task" },
+    })
+  })
+
+  it("wraps HTTP URLs in Feishu sidebar AppLink without double-wrapping existing AppLinks", () => {
+    expect(larkSidebarUrl("https://app.example.com/runs/1")).toBe(
+      "https://applink.feishu.cn/client/web_url/open?mode=sidebar-semi&width=800&url=https%3A%2F%2Fapp.example.com%2Fruns%2F1"
+    )
+    const already = "https://applink.feishu.cn/client/web_url/open?url=https%3A%2F%2Fa.b"
+    expect(larkSidebarUrl(already)).toBe(already)
+    expect(larkSidebarUrl("cognia://runs/1")).toBe("cognia://runs/1")
+  })
+
+  it("builds health dots, VChart progress charts, style colors, and borderless panels", () => {
+    expect(larkHealthDots(["success", "failed", "skipped"])).toBe(
+      "<font color='green'>●</font> <font color='red'>●</font> <font color='grey'>○</font>"
+    )
+    expect(larkCircularProgressChart(0.75, "Workflow")).toMatchObject({
+      tag: "chart",
+      preview: false,
+      chart_spec: { type: "circularProgress" },
+    })
+    expect(larkLinearProgressChart(0.5, "Progress")).toMatchObject({
+      tag: "chart",
+      preview: false,
+      chart_spec: { type: "linearProgress" },
+    })
+    const card = larkCard({ elements: [], styleColors: LARK_CARD_STYLE_COLORS })
+    expect(card.config).toMatchObject({ style: { color: LARK_CARD_STYLE_COLORS } })
+    const panel = larkCollapsiblePanel({
+      title: "Process",
+      expanded: true,
+      borderless: true,
+      backgroundColor: "grey-50",
+      elements: [],
+    })
+    expect(panel).not.toHaveProperty("border")
+    expect(panel.background_color).toBe("grey-50")
   })
 })

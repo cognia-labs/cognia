@@ -16,15 +16,23 @@
 import type { MessageSegment } from "@/types/connectors/segment"
 import type { ControlCommandName } from "@/lib/connectors/commands/registry"
 import type { StatusView } from "@/lib/connectors/commands/render"
+import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
+import type { ScheduledTask } from "@/types/scheduler"
 import {
   LARK_ICON,
   escapeLarkCardText,
+  larkButton,
   larkCallout,
   larkCard,
+  larkCollapsiblePanel,
   larkFieldGrid,
+  larkGreyText,
+  larkHealthDots,
+  larkLocalDateTimePair,
   larkMarkdown,
   larkNote,
   larkSectionTitle,
+  larkStatusTag,
   type LarkCardTone,
   type LarkField,
   type LarkIcon,
@@ -81,8 +89,12 @@ export function chineseHalf(text: string): string {
 export function buildLarkCommandFrame(
   title: string,
   elements: Record<string, unknown>[],
-  tone: "info" | "success" | "warning" = "info",
-  options: { icon?: LarkIcon; subtitle?: string } = {}
+  tone: LarkCardTone = "info",
+  options: {
+    icon?: LarkIcon
+    subtitle?: string
+    tags?: Array<{ text: string; tone?: LarkCardTone }>
+  } = {}
 ): Record<string, unknown> {
   return larkCard({
     header: {
@@ -92,10 +104,13 @@ export function buildLarkCommandFrame(
         options.icon ??
         (tone === "warning"
           ? LARK_ICON.warning
-          : tone === "success"
-            ? LARK_ICON.success
-            : undefined),
+          : tone === "danger"
+            ? LARK_ICON.error
+            : tone === "success"
+              ? LARK_ICON.success
+              : undefined),
       ...(options.subtitle ? { subtitle: options.subtitle } : {}),
+      ...(options.tags?.length ? { tags: options.tags } : {}),
     },
     elements,
   })
@@ -171,23 +186,34 @@ function renderBlocks(blocks: Block[]): Record<string, unknown>[] {
       case "fields":
         elements.push(...larkFieldGrid(block.fields))
         break
-      case "commands":
-        // Eight rows to an element keeps a long list well inside the
-        // 200-component ceiling without merging every row into one block.
-        for (let index = 0; index < block.rows.length; index += 8) {
-          elements.push(
-            larkMarkdown(
-              block.rows
-                .slice(index, index + 8)
-                .map(
-                  (row) =>
-                    `\`${row.usage.replace(/`/g, "'")}\`　<font color='grey'>${escapeLarkCardText(row.desc)}</font>`
-                )
-                .join("\n")
+      case "commands": {
+        const formatRows = (rows: Array<{ usage: string; desc: string }>) =>
+          rows
+            .map(
+              (row) =>
+                `\`${row.usage.replace(/`/g, "'")}\`　<font color='grey'>${escapeLarkCardText(row.desc)}</font>`
             )
+            .join("\n")
+        const head = block.rows.slice(0, 8)
+        elements.push(larkMarkdown(formatRows(head)))
+        const rest = block.rows.slice(8)
+        if (rest.length > 0) {
+          const restElements: Record<string, unknown>[] = []
+          for (let index = 0; index < rest.length; index += 8) {
+            restElements.push(larkMarkdown(formatRows(rest.slice(index, index + 8))))
+          }
+          elements.push(
+            larkCollapsiblePanel({
+              title: `更多命令（${rest.length} 项）`,
+              expanded: false,
+              borderless: true,
+              backgroundColor: "grey-50",
+              elements: restElements,
+            })
           )
         }
         break
+      }
       case "list":
         elements.push(
           larkMarkdown(
@@ -262,19 +288,24 @@ export function buildLarkCommandReply(
  */
 export function buildLarkStatusCard(view: StatusView): MessageSegment {
   const value = (text: string) => escapeLarkCardText(chineseHalf(text || "—"))
+  const modelTag = chineseHalf(view.model || "—")
+    .split("（")[0]!
+    .trim()
+    .slice(0, 20)
+  const approvalTag = chineseHalf(view.approvalMode || "—").slice(0, 16)
   const primary: LarkField[] = [
     { label: "行为", value: value(view.behaviour) },
     { label: "模型", value: value(view.model) },
-    { label: "提供商", value: value(view.provider) },
     { label: "思考强度", value: value(view.reasoning) },
     { label: "审批", value: value(view.approvalMode) },
     { label: "角色", value: value(view.character) },
-    ...(view.assignee ? [{ label: "分配", value: value(view.assignee) }] : []),
     { label: "团队", value: value(view.team) },
+    ...(view.assignee ? [{ label: "分配", value: value(view.assignee) }] : []),
+  ]
+  const secondary: LarkField[] = [
+    { label: "提供商", value: value(view.provider) },
     { label: "角色团队", value: value(view.characterTeam) },
     { label: "工作流", value: value(view.workflow) },
-  ]
-  const route: LarkField[] = [
     { label: "来源", value: value(view.routeSource) },
     { label: "匹配规则", value: value(view.matchedRule) },
     { label: "回复 Adapter", value: value(view.responseAdapter) },
@@ -293,6 +324,10 @@ export function buildLarkStatusCard(view: StatusView): MessageSegment {
           subtitle: `${view.sessionTitle} · ${view.sessionIdPrefix}`,
           icon: LARK_ICON.settings,
           tone: "info",
+          tags: [
+            ...(modelTag ? [{ text: modelTag, tone: "info" as const }] : []),
+            ...(approvalTag ? [{ text: approvalTag, tone: "neutral" as const }] : []),
+          ],
         },
         summary: `会话状态 · ${view.model}`,
         elements: [
@@ -301,7 +336,7 @@ export function buildLarkStatusCard(view: StatusView): MessageSegment {
             tag: "collapsible_panel",
             expanded: false,
             header: {
-              title: { tag: "markdown", content: "**路由与规则**" },
+              title: { tag: "markdown", content: "**更多配置与路由规则**" },
               background_color: "grey-50",
               padding: "8px 12px 8px 12px",
               icon: { tag: "standard_icon", token: "down-small-ccm_outlined", size: "16px 16px" },
@@ -312,7 +347,7 @@ export function buildLarkStatusCard(view: StatusView): MessageSegment {
             padding: "8px 12px 12px 12px",
             vertical_spacing: "8px",
             elements: [
-              ...larkFieldGrid(route),
+              ...larkFieldGrid(secondary),
               larkSectionTitle("已启用规则（按优先级）"),
               larkMarkdown(rules),
             ],
@@ -326,7 +361,7 @@ export function buildLarkStatusCard(view: StatusView): MessageSegment {
 
 /**
  * Told to someone the bot does not know yet: the bind code an administrator
- * approves, large enough to read out, with the one thing to do next.
+ * approves, large enough to read out, with a crisp two-step onboarding guide.
  */
 export function buildLarkBindNoticeCard(bindCode: string): MessageSegment {
   const code = escapeLarkCardText(bindCode)
@@ -340,6 +375,7 @@ export function buildLarkBindNoticeCard(bindCode: string): MessageSegment {
           subtitle: "Cognia 还不认识这个飞书账号",
           icon: LARK_ICON.safe,
           tone: "warning",
+          tags: [{ text: "15 分钟内有效", tone: "warning" }],
         },
         summary: `需要先关联账号 · 绑定码 ${bindCode}`,
         elements: [
@@ -361,8 +397,433 @@ export function buildLarkBindNoticeCard(bindCode: string): MessageSegment {
               },
             ],
           },
+          ...larkFieldGrid([
+            {
+              label: "1. 发给管理员",
+              value: "在 Cognia 桌面端「飞书连接 → 成员绑定」输入绑定码审批",
+            },
+            { label: "2. 开始对话", value: "审批通过后直接回复消息即可生效，无需重新绑定" },
+          ]),
           larkNote(
             `This Feishu account is not linked to Cognia yet. Ask your administrator to approve bind code ${code}.`
+          ),
+        ],
+      }),
+    },
+  }
+}
+
+function formatScheduleCadence(task: ScheduledTask): string {
+  const { trigger } = task
+  if (trigger.type === "interval" && typeof trigger.intervalMs === "number") {
+    const sec = Math.max(1, Math.round(trigger.intervalMs / 1_000))
+    if (sec % 86_400 === 0) return `每 ${sec / 86_400} 天`
+    if (sec % 3_600 === 0) return `每 ${sec / 3_600} 小时`
+    if (sec % 60 === 0) return `每 ${sec / 60} 分钟`
+    return `每 ${sec} 秒`
+  }
+  if (trigger.type === "cron" && trigger.cronExpression) {
+    const expr = trigger.cronExpression.trim()
+    const parts = expr.split(/\s+/)
+    const [min, hour, dom, mon, dow] = parts.length === 6 ? parts.slice(1) : parts
+    if (min && hour && /^\d+$/.test(min) && /^\d+$/.test(hour) && dom === "*" && mon === "*") {
+      const hhmm = `${hour.padStart(2, "0")}:${min.padStart(2, "0")}`
+      if (dow === "*") return `每天 ${hhmm}`
+      if (dow === "1-5") return `工作日 ${hhmm}`
+      const weekMap: Record<string, string> = {
+        "0": "周日",
+        "1": "周一",
+        "2": "周二",
+        "3": "周三",
+        "4": "周四",
+        "5": "周五",
+        "6": "周六",
+        "7": "周日",
+      }
+      if (dow && weekMap[dow]) return `每${weekMap[dow]} ${hhmm}`
+    }
+    return `Cron ${expr}`
+  }
+  if (trigger.type === "once" && trigger.runAt) {
+    return "单次执行"
+  }
+  return trigger.type
+}
+
+function cleanTaskTitle(name: string): string {
+  const cleaned = name.replace(/^IM:\s*/i, "").trim() || name
+  const redacted = redactText(normalizeForRedaction(cleaned)).redacted
+  return hasNoLeakingPii(redacted) ? redacted : "定时任务"
+}
+
+function taskHealthPulse(task: ScheduledTask): string | undefined {
+  const total = Math.max(0, task.runCount ?? 0)
+  if (total === 0) return undefined
+  const fails = Math.min(7, Math.max(0, task.consecutiveFailures ?? task.failureCount ?? 0))
+  const shown = Math.min(7, total)
+  const oks = Math.max(0, shown - fails)
+  const outcomes: Array<"success" | "failed"> = [
+    ...Array.from({ length: oks }, () => "success" as const),
+    ...Array.from({ length: fails }, () => "failed" as const),
+  ]
+  return larkHealthDots(outcomes)
+}
+
+/**
+ * Native Feishu `/tasks` card: local_datetime next-run times, human-readable
+ * cadence, health pulse dots, error callout surface, and automatic Card 2.0
+ * native `table` switch when 5+ tasks are present. Never emits broken `cognia://` links.
+ */
+export type LarkTasksFilter = "all" | "active" | "error"
+
+export interface LarkTasksCardOptions {
+  filter?: LarkTasksFilter
+  conversationKey?: string
+  step?: number
+}
+
+export function buildLarkTasksCard(
+  tasks: readonly ScheduledTask[],
+  quota: number,
+  options: LarkTasksCardOptions = {}
+): MessageSegment {
+  const activeCount = tasks.filter((task) => task.status === "active").length
+  const failedCount = tasks.filter((task) => (task.consecutiveFailures ?? 0) > 0).length
+  const filter: LarkTasksFilter = options.filter ?? "all"
+  const step = options.step ?? 0
+  const convKey = options.conversationKey
+  const headerTags: Array<{ text: string; tone?: LarkCardTone }> = [
+    { text: `运行中 ${activeCount}`, tone: activeCount > 0 ? "success" : "neutral" },
+    ...(failedCount > 0 ? [{ text: `异常 ${failedCount}`, tone: "danger" as const }] : []),
+    { text: `配额 ${tasks.length}/${quota}`, tone: "neutral" },
+  ]
+
+  if (tasks.length === 0) {
+    return {
+      type: "card",
+      card: {
+        kind: "lark",
+        payload: larkCard({
+          header: {
+            title: "定时任务",
+            subtitle: "/tasks · 本会话暂无定时任务",
+            icon: LARK_ICON.calendar,
+            tone: "info",
+            tags: [{ text: `0/${quota}`, tone: "neutral" }],
+          },
+          summary: "定时任务 · 本会话暂无定时任务",
+          elements: [
+            larkCallout(
+              `**快速创建本会话定时任务**\n\`/schedule 30m 检查生产接口错误率\`\n\`/schedule cron 30 9 * * 1-5 汇总昨日 CI 与待办 PR\``,
+              "info",
+              LARK_ICON.calendar
+            ),
+            larkNote(`最小间隔 60 秒 · 单会话上限 ${quota} 个 · 执行异常时自动在群内提醒`),
+          ],
+        }),
+      },
+    }
+  }
+
+  const taskCallbackValue = (
+    taskAction: "filter" | "run_now" | "pause" | "resume" | "delete",
+    extra: Record<string, unknown>
+  ) => ({
+    actionId: `schedule_task:${taskAction}:${String(extra.taskId ?? extra.filter ?? "all")}:${step}`,
+    surfaceId: `schedule-list:${convKey ?? "local"}`,
+    componentId: `task-${taskAction}`,
+    action: "schedule_task",
+    taskAction,
+    ...(convKey ? { conversationKey: convKey } : {}),
+    filter,
+    step,
+    ...extra,
+  })
+
+  const filteredTasks = tasks.filter((task) => {
+    if (filter === "active") return task.status === "active"
+    if (filter === "error") return (task.consecutiveFailures ?? 0) > 0
+    return true
+  })
+
+  const elements: Record<string, unknown>[] = []
+
+  // Status filter bar when 2+ tasks exist
+  if (tasks.length >= 2) {
+    const filterBtn = (mode: LarkTasksFilter, label: string) =>
+      larkButton({
+        text: label,
+        type: filter === mode ? "primary_filled" : "default",
+        size: "small",
+        behaviors: [
+          {
+            type: "callback",
+            value: taskCallbackValue("filter", { filter: mode }),
+          },
+        ],
+      })
+    elements.push({
+      tag: "column_set",
+      flex_mode: "none",
+      horizontal_spacing: "6px",
+      columns: [
+        { tag: "column", width: "auto", elements: [filterBtn("all", `全部 ${tasks.length}`)] },
+        { tag: "column", width: "auto", elements: [filterBtn("active", `运行中 ${activeCount}`)] },
+        ...(failedCount > 0
+          ? [
+              {
+                tag: "column",
+                width: "auto",
+                elements: [filterBtn("error", `异常 ${failedCount}`)],
+              },
+            ]
+          : []),
+      ],
+    })
+  }
+
+  if (filteredTasks.length === 0) {
+    elements.push(
+      larkCallout(
+        filter === "error"
+          ? "**当前无异常任务** · 所有定时任务均运行正常。"
+          : "**当前筛选条件下暂无任务** · 点击上方「全部」查看全部定时任务。",
+        "info",
+        LARK_ICON.info
+      )
+    )
+  } else if (filteredTasks.length <= 4) {
+    filteredTasks.forEach((task, idx) => {
+      const consecutiveFails = task.consecutiveFailures ?? 0
+      const isFailing = consecutiveFails > 0
+      const statusKey = isFailing
+        ? "failed"
+        : task.status === "active"
+          ? "completed"
+          : task.status === "paused"
+            ? "waiting"
+            : "skipped"
+      const statusText = isFailing
+        ? `连败 ${consecutiveFails} 次`
+        : task.status === "active"
+          ? "运行中"
+          : task.status === "paused"
+            ? "已暂停"
+            : task.status
+      const cadence = formatScheduleCadence(task)
+      const nextRun =
+        task.status === "active" && task.nextRunAt
+          ? `下次 ${larkLocalDateTimePair(task.nextRunAt.getTime())}`
+          : task.status === "paused"
+            ? "已暂停触发"
+            : "—"
+      const pulse = taskHealthPulse(task)
+      const stats =
+        task.runCount > 0
+          ? `${task.successCount} 成功${task.failureCount > 0 ? ` · ${task.failureCount} 失败` : ""}`
+          : "尚未执行"
+      const metaLine = [
+        larkGreyText(cadence),
+        larkGreyText(`#${idx + 1} · ${task.id.slice(0, 8)}`),
+        nextRun,
+        pulse,
+        larkGreyText(stats),
+      ]
+        .filter(Boolean)
+        .join(larkGreyText(" · "))
+
+      const safeTaskName = cleanTaskTitle(task.name)
+      const tileElements: Record<string, unknown>[] = [
+        larkMarkdown(
+          `${larkStatusTag(statusKey, statusText)} **${escapeLarkCardText(safeTaskName)}**`
+        ),
+        larkMarkdown(metaLine, { text_size: "notation" }),
+      ]
+      if (isFailing && task.lastError) {
+        const redactedErr = redactText(normalizeForRedaction(task.lastError.slice(0, 120))).redacted
+        const safeErr = hasNoLeakingPii(redactedErr) ? redactedErr : "执行失败（详情已脱敏）"
+        tileElements.push(
+          larkMarkdown(`<font color='red'>上次错误：${escapeLarkCardText(safeErr)}</font>`, {
+            text_size: "notation",
+          })
+        )
+      }
+
+      // Per-row interactive micro actions (run now / pause-resume / confirm-delete)
+      const rowActions: Record<string, unknown>[] = [
+        larkButton({
+          text: isFailing ? "立即重试" : "立即运行",
+          type: isFailing ? "primary_filled" : "text",
+          size: "small",
+          icon: isFailing ? LARK_ICON.refresh : LARK_ICON.resume,
+          behaviors: [
+            { type: "callback", value: taskCallbackValue("run_now", { taskId: task.id }) },
+          ],
+        }),
+        larkButton({
+          text: task.status === "active" ? "暂停" : "恢复",
+          type: "text",
+          size: "small",
+          icon: task.status === "active" ? LARK_ICON.pause : LARK_ICON.resume,
+          behaviors: [
+            {
+              type: "callback",
+              value: taskCallbackValue(task.status === "active" ? "pause" : "resume", {
+                taskId: task.id,
+              }),
+            },
+          ],
+        }),
+        larkButton({
+          text: "删除",
+          type: "danger_text",
+          size: "small",
+          icon: LARK_ICON.close,
+          confirm: {
+            title: "确认删除该定时任务？",
+            text: `删除「${safeTaskName.slice(0, 40)}」后将立即停止调度，此操作不可撤销。`,
+          },
+          behaviors: [
+            { type: "callback", value: taskCallbackValue("delete", { taskId: task.id }) },
+          ],
+        }),
+      ]
+
+      tileElements.push({
+        tag: "column_set",
+        flex_mode: "flow",
+        horizontal_spacing: "6px",
+        columns: rowActions.map((btn) => ({
+          tag: "column",
+          width: "auto",
+          elements: [btn],
+        })),
+      })
+
+      elements.push({
+        tag: "column_set",
+        background_style: isFailing ? "red-50" : "grey-50",
+        columns: [
+          {
+            tag: "column",
+            width: "weighted",
+            weight: 1,
+            padding: "10px 12px 8px 12px",
+            vertical_spacing: "4px",
+            elements: tileElements,
+          },
+        ],
+      })
+    })
+  } else {
+    elements.push({
+      tag: "table",
+      page_size: 5,
+      row_height: "low",
+      header_style: {
+        text_align: "left",
+        text_size: "notation",
+        background_style: "grey",
+        text_color: "grey",
+        bold: true,
+        lines: 1,
+      },
+      columns: [
+        { name: "idx", display_name: "#", data_type: "text", width: "auto" },
+        { name: "name", display_name: "任务", data_type: "text", width: "auto" },
+        { name: "cadence", display_name: "周期", data_type: "text", width: "auto" },
+        { name: "status", display_name: "状态", data_type: "options", width: "auto" },
+        {
+          name: "nextRun",
+          display_name: "下次运行",
+          data_type: "date",
+          date_format: "MM/DD HH:mm",
+          width: "auto",
+        },
+      ],
+      rows: filteredTasks.map((task, idx) => {
+        const fails = task.consecutiveFailures ?? 0
+        const statusOpt =
+          fails > 0
+            ? [{ text: `连败 ${fails}`, color: "red" }]
+            : task.status === "active"
+              ? [{ text: "运行中", color: "green" }]
+              : task.status === "paused"
+                ? [{ text: "已暂停", color: "orange" }]
+                : [{ text: task.status, color: "neutral" }]
+        return {
+          idx: String(idx + 1),
+          name: cleanTaskTitle(task.name).replace(/<at\b/gi, "<\u200Bat"),
+          cadence: formatScheduleCadence(task),
+          status: statusOpt,
+          ...(task.nextRunAt ? { nextRun: task.nextRunAt.getTime() } : {}),
+        }
+      }),
+    })
+  }
+
+  elements.push(
+    larkNote("快捷命令：新增 `/schedule 30m <提示词>` · 关闭 `/schedule off <序号或 ID>`")
+  )
+
+  return {
+    type: "card",
+    card: {
+      kind: "lark",
+      payload: larkCard({
+        header: {
+          title: "定时任务",
+          subtitle: "/tasks",
+          icon: LARK_ICON.calendar,
+          tone: failedCount > 0 ? "warning" : "info",
+          tags: headerTags,
+        },
+        summary: `定时任务 · ${tasks.length} 个任务（运行中 ${activeCount}）`,
+        elements,
+      }),
+    },
+  }
+}
+
+/** Green confirmation card rendered when `/schedule` creates a new recurring task. */
+export function buildLarkScheduleCreatedCard(
+  task: ScheduledTask,
+  usedCount: number,
+  quota: number
+): MessageSegment {
+  const cadence = formatScheduleCadence(task)
+  const prompt =
+    typeof task.payload?.prompt === "string" && task.payload.prompt.trim()
+      ? task.payload.prompt.trim()
+      : cleanTaskTitle(task.name)
+  return {
+    type: "card",
+    card: {
+      kind: "lark",
+      payload: larkCard({
+        header: {
+          title: "已创建定时任务",
+          subtitle: "/schedule",
+          icon: LARK_ICON.success,
+          tone: "success",
+          tags: [{ text: cadence, tone: "success" }],
+        },
+        summary: `已创建定时任务 · ${cleanTaskTitle(task.name)}`,
+        elements: [
+          ...larkFieldGrid([
+            { label: "执行周期", value: escapeLarkCardText(cadence) },
+            {
+              label: "下次运行",
+              value: task.nextRunAt ? larkLocalDateTimePair(task.nextRunAt.getTime()) : "—",
+            },
+            { label: "任务编号", value: `\`${escapeLarkCardText(task.id.slice(0, 8))}\`` },
+            { label: "会话配额", value: `${usedCount} / ${quota}` },
+          ]),
+          larkCallout(escapeLarkCardText(prompt.slice(0, 400)), "neutral", LARK_ICON.calendar),
+          larkNote(
+            "发送 `/tasks` 查看全部任务，或 `/schedule off " +
+              escapeLarkCardText(task.id.slice(0, 8)) +
+              "` 关闭。"
           ),
         ],
       }),

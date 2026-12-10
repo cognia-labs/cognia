@@ -2318,6 +2318,10 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         statusReactions: true,
         webEntryBaseUrl: opts.webEntryBaseUrl,
         cot: true,
+        uploadImage: async (sourceUrl) => {
+          const accessToken = await getTat("transport")
+          return connectorsLarkUploadImage({ accessToken, sourceUrl })
+        },
         presentation: opts.cardPresentation,
       }
     ),

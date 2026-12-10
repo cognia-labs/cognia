@@ -25,6 +25,8 @@ export async function settleApprovalCard(input: {
   jobId?: string
   /** Optional echo rendered above the closed notice (e.g. the given answer). */
   detail?: string
+  /** Optional decision metadata (who decided + Unix ms timestamp). */
+  meta?: { actorName?: string; closedAtMs?: number }
 }): Promise<void> {
   const closedSegment = connectorVendor(input.conversationRef.platform)?.closedApprovalSegment
   if (!closedSegment) {
@@ -34,7 +36,7 @@ export async function settleApprovalCard(input: {
     return
   }
   try {
-    const segment = await closedSegment(input.state, input.detail)
+    const segment = await closedSegment(input.state, input.detail, input.meta)
     const idempotencyKey = `approval-state:${input.surfaceId}:${input.state}`
     let delivery: OutboundJobRow | undefined
     if (!input.messageId && input.jobId) {

@@ -11,7 +11,9 @@
  *    `radarReports.sources` (only `{ id, source: "external", at }`, matching B1).
  */
 
-import { gateTextForModel } from "@cognia/redact"
+import { sha256Hex } from "@cognia/agent"
+import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
+import { runtimeFingerprint } from "@/lib/mcp/runtime-gateway"
 import {
   execLarkCli,
   type ExecLarkCliInput,
@@ -20,9 +22,11 @@ import {
 import { invokeMcpTool, type InvokeMcpToolInput, type InvokeMcpToolResult } from "@/lib/mcp/invoke"
 import type { McpServer } from "@cognia/agent-config-types"
 import type { RadarDataItem, RadarExternalSourcesSettings } from "@/types/radar"
+import { getDb } from "@/lib/db/schema"
 import {
   PERSONAL_DATA_SOURCE_PRESETS,
   findPersonalSourceMcpServer,
+  normalizePersonalToolName,
   type PersonalDataSourceId,
 } from "./presets"
 
@@ -35,6 +39,104 @@ export interface ExternalRadarSignalDeps {
   execLarkCli?: (input: ExecLarkCliInput) => Promise<LarkCliResult>
   findMcpServer?: (sourceId: PersonalDataSourceId) => Promise<McpServer | undefined>
   invokeMcpTool?: (input: InvokeMcpToolInput) => Promise<InvokeMcpToolResult>
+  /** Optional discovered tool names for a server (defaults to `db.mcpCapabilityCache`). */
+  listCachedTools?: (server: McpServer) => Promise<readonly string[]>
+}
+
+async function defaultListCachedTools(
+  server: McpServer,
+  now: number = Date.now()
+): Promise<readonly string[]> {
+  if (typeof indexedDB === "undefined") return []
+  try {
+    const expectedFingerprint = runtimeFingerprint(server)
+    const rows = await getDb().mcpCapabilityCache.where("serverId").equals(server.id).toArray()
+    const fresh = rows.filter(
+      (row) =>
+        (row.expiresAt === undefined || row.expiresAt > now) &&
+        (!row.fingerprint || row.fingerprint === expectedFingerprint)
+    )
+    if (fresh.length === 0) return []
+    fresh.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    return fresh[0].tools
+      .map((tool) => tool.name)
+      .filter((name): name is string => typeof name === "string" && name.trim().length > 0)
+  } catch {
+    return []
+  }
+}
+
+function resolveAdvertisedToolName(
+  advertisedTools: readonly string[],
+  candidates: readonly string[]
+): { toolName: string; matchedFromCache: boolean } {
+  const byNormalized = new Map<string, string>()
+  for (const name of advertisedTools) {
+    if (typeof name !== "string" || !name.trim()) continue
+    byNormalized.set(normalizePersonalToolName(name), name)
+  }
+  for (const candidate of candidates) {
+    const hit = byNormalized.get(normalizePersonalToolName(candidate))
+    if (hit) return { toolName: hit, matchedFromCache: true }
+  }
+  return { toolName: candidates[0], matchedFromCache: false }
+}
+
+function alternateSeparatorName(name: string): string | null {
+  if (name.includes("-")) return name.replace(/-/g, "_")
+  if (name.includes("_")) return name.replace(/_/g, "-")
+  return null
+}
+
+function isUnknownToolError(res: InvokeMcpToolResult | undefined): boolean {
+  if (!res?.isError) return false
+  const text = (res.content ?? [])
+    .map((part) => {
+      const rec =
+        part && typeof part === "object" && !Array.isArray(part)
+          ? (part as Record<string, unknown>)
+          : undefined
+      return typeof rec?.text === "string" ? rec.text : ""
+    })
+    .join(" ")
+  return /unknown tool|tool.*not found|unrecognized tool|invalid tool|method not found/i.test(text)
+}
+
+async function invokeResolvedMcpTool(
+  invoke: (input: InvokeMcpToolInput) => Promise<InvokeMcpToolResult>,
+  server: McpServer,
+  advertisedTools: readonly string[],
+  candidates: readonly string[],
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+  timeoutMs: number
+): Promise<{ res: InvokeMcpToolResult | undefined; toolName: string }> {
+  const resolved = resolveAdvertisedToolName(advertisedTools, candidates)
+  const first = await invoke({
+    serverId: server.id,
+    toolName: resolved.toolName,
+    args,
+    signal,
+    surface: "workflow",
+    interactive: false,
+    deadlineMs: timeoutMs,
+  }).catch(() => undefined)
+  if (!signal.aborted && !resolved.matchedFromCache && isUnknownToolError(first)) {
+    const alt = alternateSeparatorName(resolved.toolName)
+    if (alt && alt !== resolved.toolName) {
+      const retry = await invoke({
+        serverId: server.id,
+        toolName: alt,
+        args,
+        signal,
+        surface: "workflow",
+        interactive: false,
+        deadlineMs: timeoutMs,
+      }).catch(() => undefined)
+      return { res: retry, toolName: alt }
+    }
+  }
+  return { res: first, toolName: resolved.toolName }
 }
 
 export interface CollectExternalRadarOptions {
@@ -89,10 +191,43 @@ function createTimedSignal(
 function scrubExternalSummary(raw: string): string | null {
   const collapsed = raw.replace(/\s+/g, " ").trim()
   if (!collapsed) return null
-  const gated = gateTextForModel(collapsed)
-  if (!gated.ok) return null
-  const scrubbed = gated.text.replace(/\s+/g, " ").trim().slice(0, MAX_SUMMARY_CHARS)
+  // Always run full redaction before `hasNoLeakingPii` so phone numbers and
+  // credential file paths (e.g. ~/.ssh/...) never short-circuit past redactText (A4).
+  const redacted = redactText(normalizeForRedaction(collapsed)).redacted
+  if (!hasNoLeakingPii(redacted)) return null
+  const scrubbed = redacted.replace(/\s+/g, " ").trim().slice(0, MAX_SUMMARY_CHARS)
   return scrubbed || null
+}
+
+function stableExternalItemKey(rawId: string): string {
+  return sha256Hex(rawId).slice(0, 16)
+}
+
+function toRfc3339Seconds(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z")
+}
+
+/**
+ * Parse plain-text blocks returned by `@gongrzhe/server-gmail-autoauth-mcp`
+ * (`ID: ...\nSubject: ...\nFrom: ...\nDate: ...`, A3.2).
+ */
+function extractGmailTextRecords(text: string): Record<string, unknown>[] {
+  const blocks = text.split(/\n\s*\n+/)
+  const out: Record<string, unknown>[] = []
+  for (const block of blocks) {
+    const rec: Record<string, unknown> = {}
+    for (const line of block.split(/\r?\n/)) {
+      const match = /^\s*(ID|Subject|Date|Received)\s*:\s*(.+?)\s*$/i.exec(line)
+      if (!match) continue
+      const key = match[1].toLowerCase()
+      const val = match[2].trim()
+      if (key === "id") rec.id = val
+      else if (key === "subject") rec.subject = val
+      else if (key === "date" || key === "received") rec.date = val
+    }
+    if (typeof rec.subject === "string" && rec.subject) out.push(rec)
+  }
+  return out
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -241,7 +376,7 @@ function extractCalendarItems(
     )
     if (!text) continue
     out.push({
-      id: `ext:${sourceId}:calendar:${entry.id}`,
+      id: `ext:${sourceId}:calendar:${stableExternalItemKey(entry.id)}`,
       text,
       source: "external",
       at: entry.startMs && entry.startMs <= now ? entry.startMs : now,
@@ -258,10 +393,13 @@ function extractEmailItems(
   payload: unknown,
   now: number
 ): RadarDataItem[] {
-  const rows = extractRecords(payload).slice(0, MAX_ITEMS_PER_SIGNAL)
+  const parsedRows =
+    typeof payload === "string" ? extractGmailTextRecords(payload) : extractRecords(payload)
+  const rows = parsedRows.slice(0, MAX_ITEMS_PER_SIGNAL)
   const out: RadarDataItem[] = []
   rows.forEach((row, idx) => {
-    const subject = pickString(row, ["subject", "title", "snippet", "name"])
+    // Never fall back to raw message body `snippet` (A4).
+    const subject = pickString(row, ["subject", "title", "name"])
     if (!subject) return
     const id = pickString(row, ["id", "threadId", "messageId"]) || `mail${idx}`
     const receivedMs =
@@ -269,7 +407,7 @@ function extractEmailItems(
     const text = scrubExternalSummary(`Unread email awaiting reply (${sourceLabel}): ${subject}`)
     if (!text) return
     out.push({
-      id: `ext:${sourceId}:email:${id}`,
+      id: `ext:${sourceId}:email:${stableExternalItemKey(id)}`,
       text,
       source: "external",
       at: receivedMs,
@@ -303,7 +441,7 @@ function extractTaskItems(
     )
     if (!text) return
     out.push({
-      id: `ext:${sourceId}:task:${id}`,
+      id: `ext:${sourceId}:task:${stableExternalItemKey(id)}`,
       text,
       source: "external",
       at: dueMs && dueMs <= now ? dueMs : now,
@@ -358,18 +496,20 @@ async function collectFromGmail(
 ): Promise<RadarDataItem[]> {
   const findServer = deps.findMcpServer ?? findPersonalSourceMcpServer
   const invoke = deps.invokeMcpTool ?? invokeMcpTool
+  const listTools = deps.listCachedTools ?? ((srv: McpServer) => defaultListCachedTools(srv, now))
   const server = await findServer("gmail")
   if (!isUsableMcpServer(server)) return []
-  const res = await invoke({
-    serverId: server.id,
-    toolName: "search_emails",
-    args: { query: "is:unread newer_than:7d", maxResults: MAX_ITEMS_PER_SIGNAL },
+  const advertised = await listTools(server).catch(() => [])
+  const { res } = await invokeResolvedMcpTool(
+    invoke,
+    server,
+    advertised,
+    ["search_emails"],
+    { query: "is:unread newer_than:7d", maxResults: MAX_ITEMS_PER_SIGNAL },
     signal,
-    surface: "workflow",
-    interactive: false,
-    deadlineMs: timeoutMs,
-  })
-  if (res.isError) return []
+    timeoutMs
+  )
+  if (!res || res.isError) return []
   return extractEmailItems("gmail", "Gmail", parseMcpToolPayload(res), now)
 }
 
@@ -381,22 +521,24 @@ async function collectFromGoogleCalendar(
 ): Promise<RadarDataItem[]> {
   const findServer = deps.findMcpServer ?? findPersonalSourceMcpServer
   const invoke = deps.invokeMcpTool ?? invokeMcpTool
+  const listTools = deps.listCachedTools ?? ((srv: McpServer) => defaultListCachedTools(srv, now))
   const server = await findServer("google-calendar")
   if (!isUsableMcpServer(server)) return []
-  const res = await invoke({
-    serverId: server.id,
-    toolName: "list-events",
-    args: {
+  const advertised = await listTools(server).catch(() => [])
+  const { res } = await invokeResolvedMcpTool(
+    invoke,
+    server,
+    advertised,
+    ["list-events"],
+    {
       calendarId: "primary",
-      timeMin: new Date(now).toISOString(),
-      timeMax: new Date(now + CALENDAR_LOOKAHEAD_MS).toISOString(),
+      timeMin: toRfc3339Seconds(now),
+      timeMax: toRfc3339Seconds(now + CALENDAR_LOOKAHEAD_MS),
     },
     signal,
-    surface: "workflow",
-    interactive: false,
-    deadlineMs: timeoutMs,
-  })
-  if (res.isError) return []
+    timeoutMs
+  )
+  if (!res || res.isError) return []
   return extractCalendarItems("google-calendar", "Google Calendar", parseMcpToolPayload(res), now)
 }
 
@@ -408,39 +550,77 @@ async function collectFromOutlook(
 ): Promise<RadarDataItem[]> {
   const findServer = deps.findMcpServer ?? findPersonalSourceMcpServer
   const invoke = deps.invokeMcpTool ?? invokeMcpTool
+  const listTools = deps.listCachedTools ?? ((srv: McpServer) => defaultListCachedTools(srv, now))
   const server = await findServer("outlook")
   if (!isUsableMcpServer(server)) return []
+  const advertised = await listTools(server).catch(() => [])
   const startIso = new Date(now).toISOString()
   const endIso = new Date(now + CALENDAR_LOOKAHEAD_MS).toISOString()
 
-  const [calRes, mailRes, taskRes] = await Promise.all([
-    invoke({
-      serverId: server.id,
-      toolName: "list-calendar-events",
-      args: { startDateTime: startIso, endDateTime: endIso },
+  const calResolution = resolveAdvertisedToolName(advertised, [
+    "get-calendar-view",
+    "list-calendar-events",
+  ])
+  const usesCalendarView = normalizePersonalToolName(calResolution.toolName) === "get_calendar_view"
+  const calArgs = usesCalendarView
+    ? { startDateTime: startIso, endDateTime: endIso }
+    : {
+        filter: `start/dateTime ge '${startIso}' and start/dateTime le '${endIso}'`,
+        top: MAX_ITEMS_PER_SIGNAL,
+      }
+
+  const invokeOutlookCalendar = async () => {
+    const primary = await invokeResolvedMcpTool(
+      invoke,
+      server,
+      advertised,
+      ["get-calendar-view", "list-calendar-events"],
+      calArgs,
       signal,
-      surface: "workflow",
-      interactive: false,
-      deadlineMs: timeoutMs,
-    }).catch(() => undefined),
-    invoke({
-      serverId: server.id,
-      toolName: "list-mail-messages",
-      args: { filter: "isRead eq false", top: MAX_ITEMS_PER_SIGNAL },
+      timeoutMs
+    )
+    if (
+      !signal.aborted &&
+      usesCalendarView &&
+      !calResolution.matchedFromCache &&
+      isUnknownToolError(primary.res)
+    ) {
+      return invokeResolvedMcpTool(
+        invoke,
+        server,
+        advertised,
+        ["list-calendar-events"],
+        {
+          filter: `start/dateTime ge '${startIso}' and start/dateTime le '${endIso}'`,
+          top: MAX_ITEMS_PER_SIGNAL,
+        },
+        signal,
+        timeoutMs
+      )
+    }
+    return primary
+  }
+
+  const [{ res: calRes }, { res: mailRes }, { res: listsRes }] = await Promise.all([
+    invokeOutlookCalendar(),
+    invokeResolvedMcpTool(
+      invoke,
+      server,
+      advertised,
+      ["list-mail-messages"],
+      { filter: "isRead eq false", top: MAX_ITEMS_PER_SIGNAL },
       signal,
-      surface: "workflow",
-      interactive: false,
-      deadlineMs: timeoutMs,
-    }).catch(() => undefined),
-    invoke({
-      serverId: server.id,
-      toolName: "list-todo-tasks",
-      args: { filter: "status ne 'completed'", top: MAX_ITEMS_PER_SIGNAL },
+      timeoutMs
+    ),
+    invokeResolvedMcpTool(
+      invoke,
+      server,
+      advertised,
+      ["list-todo-task-lists"],
+      { top: 5 },
       signal,
-      surface: "workflow",
-      interactive: false,
-      deadlineMs: timeoutMs,
-    }).catch(() => undefined),
+      timeoutMs
+    ),
   ])
 
   const items: RadarDataItem[] = []
@@ -450,8 +630,33 @@ async function collectFromOutlook(
   if (mailRes && !mailRes.isError) {
     items.push(...extractEmailItems("outlook", "Outlook", parseMcpToolPayload(mailRes), now))
   }
-  if (taskRes && !taskRes.isError) {
-    items.push(...extractTaskItems("outlook", "Outlook", parseMcpToolPayload(taskRes), now))
+  if (listsRes && !listsRes.isError && !signal.aborted) {
+    const taskListIds = extractRecords(parseMcpToolPayload(listsRes))
+      .map((row) => pickString(row, ["id", "todoTaskListId"]))
+      .filter((id): id is string => Boolean(id))
+      .slice(0, 3)
+    const taskResults = await Promise.all(
+      taskListIds.map((todoTaskListId) =>
+        invokeResolvedMcpTool(
+          invoke,
+          server,
+          advertised,
+          ["list-todo-tasks"],
+          {
+            todoTaskListId,
+            filter: "status ne 'completed'",
+            top: MAX_ITEMS_PER_SIGNAL,
+          },
+          signal,
+          timeoutMs
+        )
+      )
+    )
+    for (const { res: taskRes } of taskResults) {
+      if (taskRes && !taskRes.isError) {
+        items.push(...extractTaskItems("outlook", "Outlook", parseMcpToolPayload(taskRes), now))
+      }
+    }
   }
   return items
 }

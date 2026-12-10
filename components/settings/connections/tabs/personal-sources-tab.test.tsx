@@ -86,8 +86,11 @@ describe("PersonalSourcesTab (F7)", () => {
       "reauth_required"
     )
 
-    fireEvent.change(screen.getByTestId("personal-source-secret-gmail"), {
-      target: { value: "gmail-secret-123" },
+    expect(screen.getByTestId("personal-source-auth-cmd-gmail")).toHaveTextContent(
+      "npx -y @gongrzhe/server-gmail-autoauth-mcp auth"
+    )
+    fireEvent.change(screen.getByTestId("personal-source-config-env-gmail"), {
+      target: { value: "/Users/me/.gmail-mcp/gcp-oauth.keys.json" },
     })
     fireEvent.click(screen.getByTestId("personal-source-save-gmail"))
 
@@ -97,7 +100,25 @@ describe("PersonalSourcesTab (F7)", () => {
           sourceId: "gmail",
           command: "npx",
           args: ["-y", "@gongrzhe/server-gmail-autoauth-mcp"],
-          secretValue: "gmail-secret-123",
+          configEnvValue: "/Users/me/.gmail-mcp/gcp-oauth.keys.json",
+          enabled: true,
+        })
+      )
+    })
+
+    // Outlook exposes keyring bearer token input under MS365_MCP_OAUTH_TOKEN + CLI login hint.
+    expect(screen.getByTestId("personal-source-auth-cmd-outlook")).toHaveTextContent(
+      "npx -y @softeria/ms-365-mcp-server --login"
+    )
+    fireEvent.change(screen.getByTestId("personal-source-secret-outlook"), {
+      target: { value: "outlook-bearer-token" },
+    })
+    fireEvent.click(screen.getByTestId("personal-source-save-outlook"))
+    await waitFor(() => {
+      expect(mockUpsertMcp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceId: "outlook",
+          secretValue: "outlook-bearer-token",
           enabled: true,
         })
       )
@@ -134,11 +155,25 @@ describe("PersonalSourcesTab (F7)", () => {
 
     fireEvent.click(screen.getByTestId("personal-source-radar-lark"))
     await waitFor(() => {
-      expect(mockSaveSettings).toHaveBeenCalledWith({
-        attentionRadar: expect.objectContaining({
-          externalSources: expect.objectContaining({ lark: true }),
-        }),
-      })
+      expect(mockSaveSettings).toHaveBeenCalledWith(
+        {
+          attentionRadar: expect.objectContaining({
+            externalSources: expect.objectContaining({ lark: true }),
+          }),
+        },
+        expect.objectContaining({ scope: expect.anything() })
+      )
     })
+  })
+
+  it("shows localized saveFailed instead of raw storage error messages on Radar toggle failure (Wave 7 #10)", async () => {
+    const { toast } = await import("sonner")
+    mockSaveSettings.mockRejectedValueOnce(new Error("IndexedDB quota exceeded raw detail"))
+    render(<PersonalSourcesTab hostAvailable />)
+    await screen.findByTestId("personal-source-radar-lark")
+    fireEvent.click(screen.getByTestId("personal-source-radar-lark"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    const msg = (toast.error as jest.Mock).mock.calls.at(-1)?.[0] as string
+    expect(msg).not.toContain("IndexedDB quota exceeded raw detail")
   })
 })

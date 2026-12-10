@@ -230,4 +230,79 @@ describe("pending approval", () => {
 
     expect(credentialConsentCode()).toBeNull()
   })
+
+  it("drops a stale in-flight lease that resolves after clearCredentialLease()", async () => {
+    let resolveFirst!: (value: { token: string; operations: string[]; expiresAt: number }) => void
+    mockIssue.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve
+        })
+    )
+
+    const first = ensureCredentialLease()
+    clearCredentialLease()
+
+    resolveFirst({ token: "stale-token", operations: [], expiresAt: Date.now() + HOUR })
+    await expect(first).resolves.toBe("unavailable")
+    expect(connectorDeviceLease()).toBeNull()
+  })
+
+  it("does not let a stale failure wipe a freshly minted retry lease or poison cooldown", async () => {
+    let rejectFirst!: (error: unknown) => void
+    mockIssue
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject
+          })
+      )
+      .mockResolvedValueOnce({ token: "fresh-token", operations: [], expiresAt: Date.now() + HOUR })
+
+    const first = ensureCredentialLease()
+    clearCredentialLease()
+
+    await expect(ensureCredentialLease()).resolves.toBe("held")
+    expect(connectorDeviceLease()).toBe("fresh-token")
+
+    rejectFirst(new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED (code OLD1)", "OLD1"))
+    await expect(first).resolves.toBe("unavailable")
+
+    expect(connectorDeviceLease()).toBe("fresh-token")
+    expect(credentialConsentCode()).toBeNull()
+    await expect(ensureCredentialLease()).resolves.toBe("held")
+  })
+
+  it("does not let a stale request's finally block clear a newer retry's in-flight slot", async () => {
+    let resolveFirst!: (value: { token: string; operations: string[]; expiresAt: number }) => void
+    let resolveSecond!: (value: { token: string; operations: string[]; expiresAt: number }) => void
+    mockIssue
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          })
+      )
+
+    const first = ensureCredentialLease()
+    clearCredentialLease()
+    const second = ensureCredentialLease()
+
+    resolveFirst({ token: "stale-short", operations: [], expiresAt: Date.now() + 10_000 })
+    await first
+
+    // Calling again while the second request is still pending must coalesce onto it, not issue a third RPC.
+    const coalesced = ensureCredentialLease()
+    expect(mockIssue).toHaveBeenCalledTimes(2)
+
+    resolveSecond({ token: "fresh-token", operations: [], expiresAt: Date.now() + HOUR })
+    await expect(Promise.all([second, coalesced])).resolves.toEqual(["held", "held"])
+    expect(connectorDeviceLease()).toBe("fresh-token")
+  })
 })

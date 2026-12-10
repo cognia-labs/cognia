@@ -21,12 +21,14 @@
  * Re-derives every time a relevant audit row lands (live query).
  */
 
-import { useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { getDb } from "@/lib/db/schema"
 import type { AuditEntry } from "@/types/connectors/audit"
 import type { ConnectorAuditRow } from "@/lib/db/connector-types"
 import {
+  DEFAULT_HEARTBEAT_STALE_MS,
   deriveCurrentState,
   deriveHistory,
   deriveLastError,
@@ -97,38 +99,77 @@ export interface UseAdapterHealthOptions {
 
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000
 
+const HEALTH_TICK_MS = 60_000
+
 export function useAdapterHealth(
   adapterId: string | null | undefined,
   options: UseAdapterHealthOptions = {}
 ): UseAdapterHealthResult {
+  const dbEpoch = useActiveDatabaseEpoch()
   const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS
-  const now = (options.now ?? Date.now)()
-  const since = now - windowMs
+  const hasCustomClock = options.now !== undefined
+  const [tickNow, setTickNow] = useState<number>(() => Date.now())
+  useEffect(() => {
+    if (hasCustomClock) return
+    const timer = setInterval(() => setTickNow(Date.now()), HEALTH_TICK_MS)
+    return () => clearInterval(timer)
+  }, [hasCustomClock])
 
-  const entries = useLiveQuery<AuditEntry[]>(() => {
-    if (typeof window === "undefined" || !adapterId) return Promise.resolve([])
+  const now = options.now ? options.now() : tickNow
+  // Snap the Dexie range lower bound to 1-minute buckets so 1s UI clocks
+  // (e.g. health-detail.tsx) never thrash IndexedDB liveQuery subscriptions (C3).
+  const querySince = hasCustomClock
+    ? now - windowMs
+    : Math.floor(now / HEALTH_TICK_MS) * HEALTH_TICK_MS - windowMs
+
+  const entriesResult = useLiveQuery<{
+    epoch: number
+    adapterId: string
+    rows: AuditEntry[]
+  }>(async () => {
+    if (typeof window === "undefined" || !adapterId) {
+      return { epoch: dbEpoch, adapterId: adapterId ?? "", rows: [] }
+    }
     const db = getDb()
     const range: [start: [string, number], end: [string, number]] = [
-      [adapterId, since],
+      [adapterId, querySince],
       [adapterId, Number.MAX_SAFE_INTEGER],
     ]
-    return Promise.all([
+    const [audit, heartbeats] = await Promise.all([
       db.connectorAudit.where("[adapterId+at]").between(range[0], range[1]).toArray(),
       db.connectorHeartbeats.where("[adapterId+at]").between(range[0], range[1]).toArray(),
-    ]).then(([audit, heartbeats]) => [...audit, ...heartbeats])
-  }, [adapterId, since])
+    ])
+    return { epoch: dbEpoch, adapterId, rows: [...audit, ...heartbeats] }
+  }, [adapterId, querySince, dbEpoch])
+  const entries =
+    entriesResult &&
+    entriesResult.epoch === dbEpoch &&
+    entriesResult.adapterId === (adapterId ?? "")
+      ? entriesResult.rows
+      : undefined
 
   return useMemo(() => {
     const list = entries ?? []
-    const buckets = deriveHistory(list, { now, windowMs, bucketMs: options.bucketMs })
-    const current = deriveCurrentState(list)
-    // Fallback only — the real count comes from the latest heartbeat row's
-    // `fields.pendingOutboundCount` below; 0 when no heartbeat has fired yet.
+    const maxEntryAt = list.reduce((max, entry) => (entry.at > max ? entry.at : max), 0)
+    // Advance bucket upper bound past live events arriving between 60s clock ticks
+    // when no deterministic test clock is supplied (C3).
+    const effectiveNow = hasCustomClock ? now : Math.max(now, maxEntryAt + 1)
+    const buckets = deriveHistory(list, {
+      now: effectiveNow,
+      windowMs,
+      bucketMs: options.bucketMs,
+    })
+    const current = deriveCurrentState(list, { now: effectiveNow })
     const pending = 0
     const latestHeartbeat = [...list]
       .filter((e) => e.kind === "adapter.heartbeat")
       .sort((a, b) => b.at - a.at)[0]
-    const fields = latestHeartbeat?.fields as Record<string, unknown> | undefined
+    const heartbeatFresh =
+      latestHeartbeat !== undefined &&
+      effectiveNow - latestHeartbeat.at <= DEFAULT_HEARTBEAT_STALE_MS
+    const fields = heartbeatFresh
+      ? (latestHeartbeat.fields as Record<string, unknown> | undefined)
+      : undefined
     const pendingOutboundCount = (fields?.pendingOutboundCount as number | undefined) ?? pending
 
     const breakerState = fields?.breakerState
@@ -171,7 +212,7 @@ export function useAdapterHealth(
       rateBucket,
       atGateBlocks,
     }
-  }, [entries, now, windowMs, options.bucketMs])
+  }, [entries, hasCustomClock, now, windowMs, options.bucketMs])
 }
 
 export type { HealthBucket, HealthCellState }

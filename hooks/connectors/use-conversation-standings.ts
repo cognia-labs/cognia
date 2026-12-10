@@ -33,6 +33,11 @@ export interface ConversationStanding {
   requireHitlForWrites: boolean
   /** The bot this conversation belongs to no longer exists. */
   adapterMissing: boolean
+  /**
+   * True when the bot defines enabled dispatch rules that can reroute a turn to
+   * a different character, team or workflow per message (B07).
+   */
+  hasDynamicRoutingRules: boolean
 }
 
 function adapterIdOf(conversationKey: string): string | undefined {
@@ -65,6 +70,7 @@ export function conversationStanding(input: {
       },
       requireHitlForWrites: resolveRequireHitlForWrites(undefined, override),
       adapterMissing: true,
+      hasDynamicRoutingRules: false,
     }
   }
   const config = resolveImEffectiveConfig({
@@ -83,6 +89,17 @@ export function conversationStanding(input: {
     }),
     requireHitlForWrites: resolveRequireHitlForWrites(adapter, override),
     adapterMissing: false,
+    hasDynamicRoutingRules: Boolean(
+      adapter.dispatchRules?.some(
+        (rule) =>
+          rule.enabled !== false &&
+          Boolean(
+            rule.action?.characterId?.trim() ||
+            rule.action?.teamId?.trim() ||
+            rule.action?.workflowId?.trim()
+          )
+      )
+    ),
   }
 }
 

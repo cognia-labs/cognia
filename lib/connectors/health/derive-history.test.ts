@@ -140,10 +140,148 @@ describe("deriveCurrentState", () => {
   })
 
   it("heartbeat state 'running' surfaces as running by default", () => {
-    const result = deriveCurrentState([
-      audit({ kind: "adapter.heartbeat", at: NOW - 30_000, fields: {} }),
-    ])
+    const result = deriveCurrentState(
+      [audit({ kind: "adapter.heartbeat", at: NOW - 30_000, fields: {} })],
+      { now: NOW }
+    )
     expect(result.state).toBe("running")
+  })
+
+  it("degrades stale running/starting heartbeats to unknown when older than TTL, without masking newer faults or adapter.stopped (F9, B3)", () => {
+    const twelveHoursAgo = NOW - 12 * 60 * 60 * 1000
+    const stale = deriveCurrentState(
+      [audit({ kind: "adapter.heartbeat", at: twelveHoursAgo, fields: { state: "running" } })],
+      { now: NOW }
+    )
+    expect(stale).toMatchObject({ state: "unknown", reason: "heartbeat_stale", at: twelveHoursAgo })
+
+    // A newer fault event (adapter.error / delivery.deadlettered) MUST NOT be masked by an older heartbeat!
+    const masked = deriveCurrentState(
+      [
+        audit({ kind: "adapter.heartbeat", at: NOW - 10 * 60_000, fields: { state: "running" } }),
+        audit({ kind: "adapter.error", at: NOW - 60_000, reason: "transport_error" }),
+      ],
+      { now: NOW }
+    )
+    expect(masked).toMatchObject({ state: "down", reason: "transport_error" })
+
+    // An explicit adapter.stopped event stays starting/stopped rather than reporting heartbeat_stale,
+    // even when an older heartbeat preceded it.
+    const stopped = deriveCurrentState(
+      [
+        audit({
+          kind: "adapter.heartbeat",
+          at: twelveHoursAgo - 60_000,
+          fields: { state: "running" },
+        }),
+        audit({ kind: "adapter.stopped", at: twelveHoursAgo, reason: "user_disabled" }),
+      ],
+      { now: NOW }
+    )
+    expect(stopped).toMatchObject({
+      state: "starting",
+      reason: "user_disabled",
+      at: twelveHoursAgo,
+    })
+
+    // Without heartbeats, a 23h-old error must not override a fresh delivery.success (#11).
+    const recoveredNoHeartbeat = deriveCurrentState(
+      [
+        audit({ kind: "delivery.error", at: NOW - 23 * 60 * 60 * 1000, reason: "transient" }),
+        audit({ kind: "delivery.success", at: NOW - 1000 }),
+      ],
+      { now: NOW }
+    )
+    expect(recoveredNoHeartbeat.state).toBe("running")
+
+    // An explicit stop after a fault beats the older fault (#11).
+    const stoppedAfterError = deriveCurrentState(
+      [
+        audit({ kind: "adapter.heartbeat", at: NOW - 30_000, fields: { state: "running" } }),
+        audit({ kind: "adapter.error", at: NOW - 20_000, reason: "network" }),
+        audit({ kind: "adapter.stopped", at: NOW - 10_000, reason: "stopped_by_user" }),
+      ],
+      { now: NOW }
+    )
+    expect(stoppedAfterError).toMatchObject({ state: "starting", reason: "stopped_by_user" })
+
+    // A fault after heartbeat followed by a healthy recovery signal does not linger (#11).
+    const recoveredAfterHeartbeat = deriveCurrentState(
+      [
+        audit({ kind: "adapter.heartbeat", at: NOW - 30_000, fields: { state: "running" } }),
+        audit({ kind: "delivery.error", at: NOW - 20_000, reason: "transient" }),
+        audit({ kind: "delivery.success", at: NOW - 5_000 }),
+      ],
+      { now: NOW }
+    )
+    expect(recoveredAfterHeartbeat.state).toBe("running")
+
+    // #8a boundary preserved: delivery.success MUST NOT override a down or stale inbound heartbeat.
+    const downHeartbeatWithOutbound = deriveCurrentState(
+      [
+        audit({
+          kind: "adapter.heartbeat",
+          at: NOW - 40_000,
+          fields: { state: "down", reason: "ws_closed" },
+        }),
+        audit({ kind: "delivery.success", at: NOW - 5_000 }),
+      ],
+      { now: NOW }
+    )
+    expect(downHeartbeatWithOutbound).toMatchObject({ state: "down", reason: "ws_closed" })
+
+    const staleHeartbeatWithOutbound = deriveCurrentState(
+      [
+        audit({ kind: "adapter.heartbeat", at: NOW - 10 * 60_000, fields: { state: "running" } }),
+        audit({ kind: "delivery.success", at: NOW - 5_000 }),
+      ],
+      { now: NOW }
+    )
+    expect(staleHeartbeatWithOutbound).toMatchObject({
+      state: "unknown",
+      reason: "heartbeat_stale",
+    })
+
+    // #8b: An explicit fresh adapter.started resets a prior down or stale heartbeat.
+    const restartedAfterDown = deriveCurrentState(
+      [
+        audit({
+          kind: "adapter.heartbeat",
+          at: NOW - 40_000,
+          fields: { state: "down", reason: "ws_closed" },
+        }),
+        audit({ kind: "adapter.started", at: NOW - 10_000 }),
+      ],
+      { now: NOW }
+    )
+    expect(restartedAfterDown).toMatchObject({ state: "running", at: NOW - 10_000 })
+
+    // #8c: Deterministic same-millisecond tie-breaking regardless of array order.
+    const tieStopA = deriveCurrentState(
+      [
+        audit({ kind: "adapter.error", at: NOW - 1000, reason: "crash" }),
+        audit({ kind: "adapter.stopped", at: NOW - 1000, reason: "shutdown" }),
+      ],
+      { now: NOW }
+    )
+    const tieStopB = deriveCurrentState(
+      [
+        audit({ kind: "adapter.stopped", at: NOW - 1000, reason: "shutdown" }),
+        audit({ kind: "adapter.error", at: NOW - 1000, reason: "crash" }),
+      ],
+      { now: NOW }
+    )
+    expect(tieStopA).toMatchObject({ state: "starting", reason: "shutdown" })
+    expect(tieStopB).toMatchObject({ state: "starting", reason: "shutdown" })
+
+    const tieFault = deriveCurrentState(
+      [
+        audit({ kind: "adapter.heartbeat", at: NOW - 1000, fields: { state: "running" } }),
+        audit({ kind: "adapter.error", at: NOW - 1000, reason: "same_ms_error" }),
+      ],
+      { now: NOW }
+    )
+    expect(tieFault).toMatchObject({ state: "down", reason: "same_ms_error" })
   })
 })
 

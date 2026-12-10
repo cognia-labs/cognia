@@ -3,10 +3,11 @@
  */
 
 import { renderHook } from "@testing-library/react"
+import { activeDatabaseEpoch } from "@/lib/db/schema"
 
 const mockUseLiveQuery = jest.fn()
 jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: () => mockUseLiveQuery(),
+  useLiveQuery: (...args: unknown[]) => mockUseLiveQuery(...args),
 }))
 
 jest.mock("@/lib/db/connector-drafts", () => ({
@@ -25,9 +26,11 @@ const DRAFTS = [
   { id: "d3", conversationKey: "lark:a2:U9", status: "pending", createdAt: 1, segments: [] },
 ]
 
+const tagged = <T>(rows: T, epoch = activeDatabaseEpoch()) => ({ epoch, rows })
+
 describe("usePendingDrafts", () => {
   it("returns the live-queried rows", () => {
-    mockUseLiveQuery.mockReturnValue(DRAFTS)
+    mockUseLiveQuery.mockReturnValue(tagged(DRAFTS))
     const { result } = renderHook(() => usePendingDrafts())
     expect(result.current).toHaveLength(3)
   })
@@ -47,7 +50,7 @@ describe("usePendingDraftsQuery", () => {
   })
 
   it("returns an empty queue as [] once resolved", () => {
-    mockUseLiveQuery.mockReturnValue([])
+    mockUseLiveQuery.mockReturnValue(tagged([]))
     const { result } = renderHook(() => usePendingDraftsQuery())
     expect(result.current).toEqual([])
   })
@@ -55,7 +58,7 @@ describe("usePendingDraftsQuery", () => {
 
 describe("usePendingDraftCounts", () => {
   it("groups pending drafts by conversationKey", () => {
-    mockUseLiveQuery.mockReturnValue(DRAFTS)
+    mockUseLiveQuery.mockReturnValue(tagged(DRAFTS))
     const { result } = renderHook(() => usePendingDraftCounts())
     expect(result.current.get("slack:a1:C1")).toBe(2)
     expect(result.current.get("lark:a2:U9")).toBe(1)
@@ -63,8 +66,29 @@ describe("usePendingDraftCounts", () => {
   })
 
   it("returns an empty map when there are no drafts", () => {
-    mockUseLiveQuery.mockReturnValue([])
+    mockUseLiveQuery.mockReturnValue(tagged([]))
     const { result } = renderHook(() => usePendingDraftCounts())
     expect(result.current.size).toBe(0)
+  })
+})
+
+describe("usePendingDraftsQuery account-switch reactivity (F28, B4)", () => {
+  it("passes the active database epoch into useLiveQuery deps", () => {
+    mockUseLiveQuery.mockClear()
+    mockUseLiveQuery.mockReturnValue(tagged([]))
+    renderHook(() => usePendingDraftsQuery())
+    const deps = mockUseLiveQuery.mock.calls[0]?.[1] as unknown[]
+    expect(Array.isArray(deps)).toBe(true)
+    expect(deps).toHaveLength(1)
+    expect(typeof deps[0]).toBe("number")
+  })
+
+  it("treats stale-epoch liveQuery results as loading (undefined) on the first render tick after account switch", () => {
+    mockUseLiveQuery.mockReturnValue(tagged(DRAFTS, activeDatabaseEpoch() - 1))
+    const { result: queryResult } = renderHook(() => usePendingDraftsQuery())
+    expect(queryResult.current).toBeUndefined()
+
+    const { result: draftsResult } = renderHook(() => usePendingDrafts())
+    expect(draftsResult.current).toEqual([])
   })
 })

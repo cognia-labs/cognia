@@ -1310,6 +1310,8 @@ export async function maybeHandleControlCommand(
         characterId: override?.characterId ?? resolved.characterId,
         reply,
         scheduler: deps.scheduler,
+        renderTasks: vendor?.commands?.renderTasks,
+        renderScheduleCreated: vendor?.commands?.renderScheduleCreated,
       })
       return true
     }

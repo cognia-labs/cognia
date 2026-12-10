@@ -448,6 +448,13 @@ export function makeImPermissionResponder(
 
     // 4. Suspend until the button-press callback resolves us (or TTL denies).
     const decision = await settle()
+    const deniedReason =
+      !expired &&
+      decision.decision === "deny" &&
+      typeof decision.message === "string" &&
+      decision.message.trim()
+        ? decision.message.trim().slice(0, 300)
+        : undefined
     void settleApprovalCard({
       personalContext: ctx.runId
         ? personalSinkHost.personalSinkContextForRun(
@@ -461,6 +468,8 @@ export function makeImPermissionResponder(
       surfaceId,
       jobId: approvalJobId,
       state: expired ? "expired" : decision.decision === "allow" ? "approved" : "denied",
+      ...(deniedReason ? { detail: `**拒绝原因**：${deniedReason}` } : {}),
+      meta: { closedAtMs: Date.now() },
     })
     if (ctx.runId && interruptId) {
       const { resolveRunInterruptFromSource } = await import("@/lib/execution/run-control")
@@ -489,11 +498,14 @@ export function applyToolApprovalCallback(input: {
   requestId: string
   toolName: string
   decision: ToolApprovalDecision
+  /** Optional human-supplied denial reason forwarded back to the agent turn. */
+  reason?: string
   resolve: (sessionId: string, requestId: string, decision: CapturePermissionDecision) => boolean
 }): { granted: boolean; resolved: boolean } {
   const granted = input.decision !== "deny"
+  const trimmedReason = input.reason?.trim().slice(0, 500)
   const capture: CapturePermissionDecision = !granted
-    ? { decision: "deny" }
+    ? { decision: "deny", ...(trimmedReason ? { message: trimmedReason } : {}) }
     : input.decision === "allow_request"
       ? { decision: "allow", forRequest: true }
       : { decision: "allow" }

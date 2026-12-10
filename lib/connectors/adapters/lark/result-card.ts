@@ -42,7 +42,10 @@ import {
 } from "./card-presentation"
 import {
   LARK_ICON,
+  escapeLarkCardText,
   larkCardHeader,
+  larkButton,
+  larkSidebarUrl,
   larkToneTemplate,
   type LarkCardTone,
   type LarkIcon,
@@ -65,6 +68,23 @@ export interface LarkResultCardInput {
   presentation?: unknown
   /** The reader's language (`larkReplyLocale`); Chinese when unknown. */
   locale?: string
+  /** Optional scheduled task attribution rendered quietly above the footer. */
+  scheduledTaskSource?: { label: string; url?: string }
+  /** Pre-rendered Mermaid diagram image keys/data-URLs keyed by 0-based mermaid block index. */
+  mermaidImages?: Record<number, string>
+  /** Optional multi-page answer pagination bar (prev/next callbacks). */
+  pagination?: {
+    page: number
+    totalPages: number
+    prevValue?: Record<string, unknown>
+    nextValue?: Record<string, unknown>
+  }
+  /** Optional lightweight 👍/👎 micro-feedback controls in the result footer. */
+  feedback?: {
+    token: string
+    positiveCount?: number
+    negativeCount?: number
+  }
 }
 
 /** Lark markdown elements silently truncate oversized content; stay well under. */
@@ -131,6 +151,44 @@ function neutralizeMentions(text: string): string {
   return text.replace(MENTION_OPENER_PATTERN, `<${ZWSP}at`)
 }
 
+const MAX_RESULT_MARKDOWN_TABLES = 5
+
+function isMarkdownTableDelimiter(line: string): boolean {
+  const normalized = line.trim().replace(/^\|/, "").replace(/\|$/, "")
+  const cells = normalized.split("|").map((cell) => cell.trim())
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell))
+}
+
+/**
+ * Feishu Card 2.0 rejects cards carrying more than 5 Markdown tables. Keep the
+ * first 5 tables intact and soften extra delimiter rows so content survives.
+ */
+function guardMarkdownTableLimit(markdown: string): string {
+  const lines = markdown.split("\n")
+  let fence: { marker: string; len: number } | null = null
+  let tables = 0
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const line = lines[i] ?? ""
+    const fenceMatch = /^\s*(\`{3,}|~{3,})(.*)$/.exec(line)
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0]!
+      const len = fenceMatch[1].length
+      if (!fence) fence = { marker, len }
+      else if (fence.marker === marker && len >= fence.len && !fenceMatch[2].trim()) fence = null
+      continue
+    }
+    if (fence) continue
+    const next = lines[i + 1] ?? ""
+    if (line.includes("|") && !isMarkdownTableDelimiter(line) && isMarkdownTableDelimiter(next)) {
+      tables += 1
+      if (tables > MAX_RESULT_MARKDOWN_TABLES) {
+        lines[i + 1] = ""
+      }
+    }
+  }
+  return lines.join("\n")
+}
+
 /**
  * One-line escaped quote for the `> 回复：…` element. Whitespace collapses
  * (the blockquote is a single-line gist), the result clamps to 120 chars,
@@ -155,6 +213,7 @@ function isCardImageSource(url: string): boolean {
   return (
     /^https?:\/\//i.test(url) ||
     /^data:image\//i.test(url) ||
+    /^img_[A-Za-z0-9_-]+$/.test(url) ||
     url.startsWith("/") ||
     url.startsWith("./") ||
     url.startsWith("~/") ||
@@ -245,29 +304,86 @@ function summaryContent(answer: string, status: LarkResultCardStatus, text: Resu
  */
 function footerElements(input: LarkResultCardInput, text: ResultText): Record<string, unknown>[] {
   const grey = (content: string) => `<font color='grey'>${content}</font>`
-  const parts: string[] = []
-  if (input.initiatorOpenId && OPEN_ID_PATTERN.test(input.initiatorOpenId)) {
-    parts.push(`<at id=${input.initiatorOpenId}></at>`)
+  const out: Record<string, unknown>[] = []
+  if (input.scheduledTaskSource?.label?.trim()) {
+    const label = escapeLarkCardText(input.scheduledTaskSource.label.trim())
+    const zh = !input.locale || input.locale.toLowerCase().startsWith("zh")
+    const prefix = zh ? "消息来自定时任务" : "From scheduled task"
+    const sourceText =
+      input.scheduledTaskSource.url && WEB_URL_PATTERN.test(input.scheduledTaskSource.url)
+        ? `${grey(`${prefix} · `)}[${label}](${larkSidebarUrl(input.scheduledTaskSource.url)})`
+        : grey(`${prefix} · ${label}`)
+    out.push({
+      tag: "markdown",
+      element_id: "scheduled_source",
+      content: sourceText,
+      text_size: "notation",
+    })
   }
+  const hasInitiator = Boolean(input.initiatorOpenId && OPEN_ID_PATTERN.test(input.initiatorOpenId))
+  const rightParts: string[] = []
   if (input.elapsedMs !== undefined && Number.isFinite(input.elapsedMs)) {
-    parts.push(grey(text.elapsed((input.elapsedMs / 1000).toFixed(1))))
+    rightParts.push(grey(text.elapsed((input.elapsedMs / 1000).toFixed(1))))
   }
   if (input.detailsUrl && WEB_URL_PATTERN.test(input.detailsUrl)) {
-    parts.push(`[${text.details}](${input.detailsUrl})`)
+    rightParts.push(`[${text.details}](${larkSidebarUrl(input.detailsUrl)})`)
   }
   if (input.status === "interrupted") {
-    parts.push(`<font color='red'>${text.interruptedNote}</font>`)
+    rightParts.push(`<font color='red'>${text.interruptedNote}</font>`)
   }
-  if (parts.length === 0) return []
-  return [
-    {
-      tag: "markdown",
-      element_id: "footer",
-      content: parts.join(grey(" · ")),
-      text_size: "notation",
-      margin: "4px 0 0 0",
-    },
-  ]
+  if (!hasInitiator && rightParts.length === 0) return out
+
+  out.push({ tag: "hr", margin: "2px 0 -2px 0" })
+  if (hasInitiator && rightParts.length > 0) {
+    out.push({
+      tag: "column_set",
+      element_id: "footer_row",
+      flex_mode: "none",
+      horizontal_spacing: "8px",
+      margin: "-2px 0 -4px 0",
+      columns: [
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          vertical_align: "center",
+          elements: [
+            {
+              tag: "markdown",
+              element_id: "footer",
+              content: `<at id=${input.initiatorOpenId}></at>`,
+              text_size: "notation",
+            },
+          ],
+        },
+        {
+          tag: "column",
+          width: "auto",
+          horizontal_align: "right",
+          vertical_align: "center",
+          elements: [
+            {
+              tag: "markdown",
+              element_id: "footer_meta",
+              content: rightParts.join(grey(" · ")),
+              text_size: "notation",
+              text_align: "right",
+            },
+          ],
+        },
+      ],
+    })
+    return out
+  }
+
+  out.push({
+    tag: "markdown",
+    element_id: "footer",
+    content: hasInitiator ? `<at id=${input.initiatorOpenId}></at>` : rightParts.join(grey(" · ")),
+    text_size: "notation",
+    margin: "-2px 0 -4px 0",
+  })
+  return out
 }
 
 /**
@@ -277,6 +393,93 @@ function footerElements(input: LarkResultCardInput, text: ResultText): Record<st
  * banner); `error` and `interrupted` carry a coloured title bar. Every
  * status uses the selected presentation width.
  */
+const MERMAID_FENCE_RE = /```mermaid\s*\n([\s\S]*?)\n```/gi
+
+/** Extract fenced `mermaid` code blocks in document order for async pre-rendering. */
+export function extractMermaidBlockCodes(markdown: string): string[] {
+  const out: string[] = []
+  MERMAID_FENCE_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = MERMAID_FENCE_RE.exec(markdown)) !== null) {
+    out.push(match[1] ?? "")
+  }
+  return out
+}
+
+function replaceMermaidWithImages(answer: string, mermaidImages?: Record<number, string>): string {
+  if (!mermaidImages || Object.keys(mermaidImages).length === 0) return answer
+  let idx = 0
+  return answer.replace(MERMAID_FENCE_RE, (full) => {
+    const key = mermaidImages[idx]
+    idx += 1
+    if (!key) return full
+    return `\n![Mermaid diagram](${key})\n`
+  })
+}
+
+function paginationElement(
+  pagination: NonNullable<LarkResultCardInput["pagination"]>,
+  locale?: string
+): Record<string, unknown> {
+  const zh = !locale || locale.toLowerCase().startsWith("zh")
+  const cols: Record<string, unknown>[] = []
+  if (pagination.page > 1 && pagination.prevValue) {
+    cols.push({
+      tag: "column",
+      width: "auto",
+      vertical_align: "center",
+      elements: [
+        larkButton({
+          text: zh ? "上一页" : "Prev",
+          type: "default",
+          size: "small",
+          icon: LARK_ICON.left,
+          behaviors: [{ type: "callback", value: pagination.prevValue }],
+        }),
+      ],
+    })
+  }
+  cols.push({
+    tag: "column",
+    width: "weighted",
+    weight: 1,
+    horizontal_align: "center",
+    vertical_align: "center",
+    elements: [
+      {
+        tag: "markdown",
+        content: `<font color='grey'>${zh ? `第 ${pagination.page} / ${pagination.totalPages} 页` : `Page ${pagination.page} / ${pagination.totalPages}`}</font>`,
+        text_size: "notation",
+        text_align: "center",
+      },
+    ],
+  })
+  if (pagination.page < pagination.totalPages && pagination.nextValue) {
+    cols.push({
+      tag: "column",
+      width: "auto",
+      horizontal_align: "right",
+      vertical_align: "center",
+      elements: [
+        larkButton({
+          text: zh ? "下一页" : "Next",
+          type: "default",
+          size: "small",
+          icon: LARK_ICON.right,
+          behaviors: [{ type: "callback", value: pagination.nextValue }],
+        }),
+      ],
+    })
+  }
+  return {
+    tag: "column_set",
+    element_id: "answer_pagination",
+    flex_mode: "none",
+    horizontal_spacing: "8px",
+    columns: cols,
+  }
+}
+
 export function buildLarkResultCard(input: LarkResultCardInput): Record<string, unknown> {
   const presentation = normalizeLarkCardPresentation(input.presentation)
   const text = resultText(input.locale)
@@ -292,7 +495,9 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
 
   let mdCount = 0
   let imgCount = 0
-  const answer = neutralizeMentions(input.answer)
+  const answer = guardMarkdownTableLimit(
+    replaceMermaidWithImages(neutralizeMentions(input.answer), input.mermaidImages)
+  )
   for (const part of tokenizeAnswer(answer)) {
     if (part.kind === "img") {
       elements.push({
@@ -301,6 +506,9 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
         // Placeholder: the URL/path rides here until the upload pre-pass
         // swaps in a real image_key (or degrades to a link / drops it).
         img_key: part.url,
+        mode: "fit_horizontal",
+        preview: true,
+        corner_radius: "8px",
         alt: { tag: "plain_text", content: part.alt || "image" },
       })
       imgCount += 1
@@ -321,6 +529,10 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
     elements.push({ tag: "markdown", element_id: "answer", content: "—" })
   }
 
+  if (input.pagination && input.pagination.totalPages > 1) {
+    elements.push(paginationElement(input.pagination, input.locale))
+  }
+
   if (presentation.showFooter)
     elements.push(
       ...footerElements(
@@ -329,10 +541,82 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
       )
     )
 
+  if (input.feedback?.token) {
+    const zh = !input.locale || input.locale.toLowerCase().startsWith("zh")
+    const upLabel =
+      input.feedback.positiveCount && input.feedback.positiveCount > 0
+        ? String(input.feedback.positiveCount)
+        : ""
+    const downLabel =
+      input.feedback.negativeCount && input.feedback.negativeCount > 0
+        ? String(input.feedback.negativeCount)
+        : ""
+    elements.push({
+      tag: "column_set",
+      element_id: "feedback_row",
+      flex_mode: "none",
+      horizontal_spacing: "6px",
+      margin: "-2px 0 -4px 0",
+      columns: [
+        {
+          tag: "column",
+          width: "auto",
+          vertical_align: "center",
+          elements: [
+            larkButton({
+              text: upLabel || (zh ? "有帮助" : "Helpful"),
+              type: "text",
+              size: "small",
+              icon: LARK_ICON.thumbsUp,
+              hoverTips: zh ? "这条回答有帮助" : "Helpful answer",
+              behaviors: [
+                {
+                  type: "callback",
+                  value: {
+                    actionId: `feedback:${input.feedback.token}:positive`,
+                    action: "feedback",
+                    token: input.feedback.token,
+                    value: "positive",
+                  },
+                },
+              ],
+            }),
+          ],
+        },
+        {
+          tag: "column",
+          width: "auto",
+          vertical_align: "center",
+          elements: [
+            larkButton({
+              text: downLabel || (zh ? "需改进" : "Needs work"),
+              type: "text",
+              size: "small",
+              icon: LARK_ICON.thumbsDown,
+              hoverTips: zh ? "这条回答需要改进" : "Needs improvement",
+              behaviors: [
+                {
+                  type: "callback",
+                  value: {
+                    actionId: `feedback:${input.feedback.token}:negative`,
+                    action: "feedback",
+                    token: input.feedback.token,
+                    value: "negative",
+                  },
+                },
+              ],
+            }),
+          ],
+        },
+      ],
+    })
+  }
+
   const card: Record<string, unknown> = {
     schema: "2.0",
     config: {
       update_multi: true,
+      enable_forward_interaction: true,
       ...larkCardConfigStyle(presentation),
       width_mode: presentation.width,
       summary: { content: summaryContent(input.answer, input.status, text) },
@@ -341,8 +625,17 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
   }
   if (input.status !== "done") {
     const header = HEADER_BY_STATUS[input.status]
+    const elapsedTag =
+      presentation.showElapsed && input.elapsedMs !== undefined && Number.isFinite(input.elapsedMs)
+        ? [{ text: `${(Math.max(0, input.elapsedMs) / 1000).toFixed(1)}s`, tone: header.tone }]
+        : undefined
     card["header"] = {
-      ...larkCardHeader({ title: header.title(text), tone: header.tone, icon: header.icon }),
+      ...larkCardHeader({
+        title: header.title(text),
+        tone: header.tone,
+        icon: header.icon,
+        tags: presentation.headerTags ? undefined : elapsedTag,
+      }),
       ...larkCardHeaderExtras(presentation),
       template: larkCardHeaderTheme(presentation, larkToneTemplate(header.tone)),
     }
@@ -429,6 +722,10 @@ export interface WithLarkResultCardInput extends Omit<LarkResultCardInput, "answ
    * e.g. an empty `outboundSegments` whose whole reply is the card.
    */
   fallbackAnswer?: string
+  mermaidImages?: Record<number, string>
+  scheduledTaskSource?: { label: string; url?: string }
+  pagination?: LarkResultCardInput["pagination"]
+  feedback?: LarkResultCardInput["feedback"]
 }
 
 /**

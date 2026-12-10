@@ -82,57 +82,211 @@ async function defaultHmacSha256Base64(key: string, message: string): Promise<st
   return btoa(bin)
 }
 
-/** The Feishu webhook request body for a rendered payload. */
+interface FeishuWebhookTone {
+  template: "wathet" | "green" | "orange" | "red"
+  color: "blue" | "green" | "orange" | "red"
+  icon: "info_outlined" | "succeed_filled" | "warning_outlined" | "error_filled"
+  tag: string
+}
+
+const FEISHU_WEBHOOK_TONES: Record<string, FeishuWebhookTone> = {
+  error: { template: "red", color: "red", icon: "error_filled", tag: "错误" },
+  warning: { template: "orange", color: "orange", icon: "warning_outlined", tag: "告警" },
+  success: { template: "green", color: "green", icon: "succeed_filled", tag: "成功" },
+  info: { template: "wathet", color: "blue", icon: "info_outlined", tag: "通知" },
+}
+
+const HTTP_URL_PATTERN = /^https?:\/\/\S+$/i
+const CLIPPED_LINE_PATTERN = /^\+(\d+)\s+more$/i
+
+/**
+ * Escape untrusted notification text for Card 2.0 `markdown` elements.
+ * Keeps zero runtime `@/` imports so Node CI scripts can import `feishuSign`
+ * directly and `notifications` stays in the `kernel` layer.
+ */
+function escapeWebhookCardMarkdown(text: string): string {
+  return text.replace(/[&<>\\`*_~[\]()#$!|]/g, (char) => `&#${char.charCodeAt(0)};`)
+}
+
+function webhookToneForLevel(level: string): FeishuWebhookTone {
+  return FEISHU_WEBHOOK_TONES[level] ?? FEISHU_WEBHOOK_TONES.info
+}
+
+function isHttpUrl(url: string): boolean {
+  if (!HTTP_URL_PATTERN.test(url.trim())) return false
+  try {
+    const parsed = new URL(url.trim())
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The Feishu webhook request body for a rendered payload.
+ *
+ * Always emits Card JSON 2.0 (`schema: "2.0"`) aligned with Cognia's shared
+ * Feishu visual grammar (`card-kit.ts`) so even action-less alerts preserve
+ * severity colour, icon, summary preview, and quiet clipped-fact footers.
+ */
 export function buildFeishuWebhookBody(input: {
   payload: NotificationRenderedPayload
   timestampSec?: string
   sign?: string
 }): Record<string, unknown> {
   const { payload } = input
-  // An interactive card when there's structure (actions), else plain text.
-  // `+N more` clipped facts are already folded into `payload.body` upstream.
-  const text = `${payload.title}\n\n${payload.body}`.trim()
-  const body: Record<string, unknown> =
-    payload.actions && payload.actions.length > 0
-      ? {
-          msg_type: "interactive",
-          card: {
-            config: { wide_screen_mode: true },
-            header: {
-              title: { tag: "plain_text", content: payload.title },
-              template: feishuTemplateForLevel(payload.level),
+  const tone = webhookToneForLevel(payload.level)
+  const title = payload.title.trim() || "Cognia"
+
+  // Extract trailing `+N more` lines already folded into `payload.body`
+  // upstream so they render in the quiet notation footer rather than body prose.
+  const rawLines = payload.body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const bodyLines: string[] = []
+  let clippedNote: string | undefined
+  for (const line of rawLines) {
+    const match = CLIPPED_LINE_PATTERN.exec(line)
+    if (match) {
+      clippedNote = `+${match[1]} more`
+    } else {
+      bodyLines.push(line)
+    }
+  }
+  if (!clippedNote && payload.clippedFactCount > 0) {
+    clippedNote = `+${payload.clippedFactCount} more`
+  }
+
+  // Detect structured `Key: Value` / `键：值` fact lines (when >=2 exist) and
+  // render them as a crisp 2-column grey-50 tile grid instead of a flat text wall.
+  const FACT_LINE_RE = /^([^:\uFF1A\n]{1,24})[:\uFF1A]\s+(.+)$/
+  const proseLines: string[] = []
+  const factPairs: Array<{ label: string; value: string }> = []
+  for (const line of bodyLines) {
+    const m = FACT_LINE_RE.exec(line)
+    if (m && !/^https?$/i.test(m[1]!.trim()) && m[2]!.trim().length <= 120) {
+      factPairs.push({ label: m[1]!.trim(), value: m[2]!.trim() })
+    } else {
+      proseLines.push(line)
+    }
+  }
+  const useFactGrid = factPairs.length >= 2
+  const finalProse = useFactGrid ? proseLines : bodyLines
+
+  const elements: Record<string, unknown>[] = []
+  if (finalProse.length > 0 || !useFactGrid) {
+    elements.push({
+      tag: "markdown",
+      content: finalProse.length > 0 ? finalProse.map(escapeWebhookCardMarkdown).join("\n") : "—",
+    })
+  }
+  if (useFactGrid) {
+    const visibleFacts = factPairs.slice(0, 8)
+    for (let i = 0; i < visibleFacts.length; i += 2) {
+      const pair = visibleFacts.slice(i, i + 2)
+      elements.push({
+        tag: "column_set",
+        flex_mode: pair.length === 2 ? "bisect" : "none",
+        horizontal_spacing: "8px",
+        columns: pair.map((fact) => ({
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          background_style: "grey-50",
+          padding: "8px 10px 8px 10px",
+          vertical_spacing: "2px",
+          elements: [
+            {
+              tag: "markdown",
+              content: `<font color='grey'>${escapeWebhookCardMarkdown(fact.label)}</font>\n**${escapeWebhookCardMarkdown(fact.value)}**`,
+              text_size: "notation",
             },
-            elements: [
-              { tag: "div", text: { tag: "lark_md", content: payload.body } },
-              {
-                tag: "action",
-                actions: payload.actions.map((a) => ({
-                  tag: "button",
-                  text: { tag: "plain_text", content: a.label },
-                  type: "primary",
-                  url: a.ref,
-                })),
-              },
-            ],
+          ],
+        })),
+      })
+    }
+  }
+
+  const linkActions: Array<{ label: string; url: string }> = []
+  const fallbackRefs: string[] = []
+  for (const action of payload.actions ?? []) {
+    const label = action.label.trim() || "Open"
+    const ref = action.ref.trim()
+    if (isHttpUrl(ref)) {
+      linkActions.push({ label, url: ref })
+    } else if (ref) {
+      fallbackRefs.push(`${label}: ${ref}`)
+    }
+  }
+
+  if (linkActions.length > 0) {
+    elements.push({
+      tag: "column_set",
+      flex_mode: "flow",
+      horizontal_spacing: "8px",
+      columns: linkActions.slice(0, 5).map((action, index) => ({
+        tag: "column",
+        width: "auto",
+        elements: [
+          {
+            tag: "button",
+            text: { tag: "plain_text", content: action.label },
+            type: index === 0 ? "primary_filled" : "default",
+            size: "small",
+            ...(index === 0 ? { icon: { tag: "standard_icon", token: "sharelink_outlined" } } : {}),
+            behaviors: [{ type: "open_url", default_url: action.url }],
           },
-        }
-      : { msg_type: "text", content: { text } }
+        ],
+      })),
+    })
+  }
+
+  const footerParts = [clippedNote, ...fallbackRefs].filter((part): part is string => Boolean(part))
+  if (footerParts.length > 0) {
+    elements.push(
+      { tag: "hr", margin: "2px 0 -2px 0" },
+      {
+        tag: "markdown",
+        content: `<font color='grey'>${escapeWebhookCardMarkdown(footerParts.join(" · "))}</font>`,
+        text_size: "notation",
+      }
+    )
+  }
+
+  const summary = bodyLines[0] ? `${title} · ${bodyLines[0]}` : title
+  const body: Record<string, unknown> = {
+    msg_type: "interactive",
+    card: {
+      schema: "2.0",
+      config: {
+        update_multi: true,
+        width_mode: "default",
+        summary: { content: summary.slice(0, 120) },
+      },
+      header: {
+        title: { tag: "plain_text", content: title },
+        icon: { tag: "standard_icon", token: tone.icon, color: tone.color },
+        text_tag_list: [
+          {
+            tag: "text_tag",
+            text: { tag: "plain_text", content: tone.tag },
+            color: tone.color,
+          },
+        ],
+        template: tone.template,
+        padding: "12px 16px 12px 16px",
+      },
+      body: {
+        padding: "12px 16px 16px 16px",
+        vertical_spacing: "8px",
+        elements,
+      },
+    },
+  }
   if (input.timestampSec) body.timestamp = input.timestampSec
   if (input.sign) body.sign = input.sign
   return body
-}
-
-function feishuTemplateForLevel(level: string): string {
-  switch (level) {
-    case "error":
-      return "red"
-    case "warning":
-      return "orange"
-    case "success":
-      return "green"
-    default:
-      return "blue"
-  }
 }
 
 /**

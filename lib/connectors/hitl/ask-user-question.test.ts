@@ -877,12 +877,11 @@ describe("runImAskUser", () => {
     // Flush microtasks so the pre-record + enqueue chain has run.
     await new Promise((r) => setTimeout(r, 0))
     // One binding row per interactive component, before the card enqueued.
-    // singleArgs → two select buttons + skip (allowText is false when options
-    // exist and the model did not ask for free text).
+    // singleArgs → two select buttons + default custom text input + skip = 4 bindings.
     const boundActionIds = d.recordBinding.mock.calls.map(
       (c) => (c[0] as { actionId: string }).actionId
     )
-    expect(boundActionIds.length).toBe(3)
+    expect(boundActionIds.length).toBe(4)
     for (const call of d.recordBinding.mock.calls) {
       expect(call[0]).toMatchObject({ kind: "ask_user", adapterId: "adp-1" })
       expect((call[0] as { payload: Record<string, unknown> }).payload).toMatchObject({

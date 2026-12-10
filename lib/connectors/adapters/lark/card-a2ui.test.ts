@@ -927,7 +927,8 @@ it("does not turn ordinary form buttons or links into submit actions", async () 
   expect(elements[2].form_action_type).toBeUndefined()
   expect(elements[2].behaviors[0]).toEqual({
     type: "open_url",
-    default_url: "https://example.com/help",
+    default_url:
+      "https://applink.feishu.cn/client/web_url/open?mode=sidebar-semi&width=800&url=https%3A%2F%2Fexample.com%2Fhelp",
   })
   expect(elements[3]).toMatchObject({ tag: "button", form_action_type: "submit" })
 })
@@ -999,4 +1000,223 @@ it("keeps pie charts on the first metric and normalizes table page sizes", async
     data: { values: [{ name: "A", sales: 10, cost: 5 }] },
   })
   expect(elements[1].page_size).toBe(2)
+})
+
+describe("Card 2.0 A2UI flagship upgrades", () => {
+  it("renders AskUser options as selectable interactive_container cards and round-trips callbacks", async () => {
+    const body = await buildLarkA2UICard({
+      adapterId: "adp_lk",
+      surfaceId: "au_1234567890abcdef",
+      conversationKey: "lark:adp_lk:oc_chat",
+      surface: {
+        rootId: "root",
+        dataModel: {},
+        components: {
+          root: { component: "Card", title: "需要你的回答", children: ["q", "opts", "actions"] },
+          q: { component: "Text", text: "部署到哪个环境？" },
+          opts: { component: "Column", children: ["opt_0", "opt_1"] },
+          opt_0: { component: "Button", text: "✓ Staging", variant: "primary", action: "toggle" },
+          opt_1: { component: "Button", text: "Canary", action: "toggle" },
+          actions: { component: "Row", children: ["submit", "skip"] },
+          submit: { component: "Button", text: "提交", variant: "primary", action: "submit" },
+          skip: { component: "Button", text: "跳过", action: "skip" },
+        },
+      },
+    })
+    const card = JSON.parse(body.content)
+    expect(card.header.text_tag_list).toMatchObject([{ text: { content: "需要回答" } }])
+    const containers = card.body.elements.filter(
+      (el: { tag?: string }) => el.tag === "interactive_container"
+    )
+    expect(containers).toHaveLength(2)
+    expect(containers[0]).toMatchObject({ border_color: "blue", background_style: "blue-50" })
+    expect(containers[1]).toMatchObject({ border_color: "grey" })
+    const cb = parseLarkInteractiveCallback("adp_lk", "bot", {
+      schema: "2.0",
+      header: { event_type: "card.action.trigger", event_id: "evt_ic" },
+      event: {
+        operator: { open_id: "ou_1" },
+        action: { tag: "interactive_container", value: containers[0].behaviors[0].value },
+        context: { open_message_id: "om_1", open_chat_id: "oc_1" },
+      } as unknown as LarkEventEnvelope["event"],
+    })
+    expect(cb).toMatchObject({ actionType: "button", value: "toggle" })
+  })
+
+  it("upgrades approval buttons to primary_filled/danger, adds privacy callout + confirm on disclosure, and softens non-HTTP links", async () => {
+    const approval = JSON.parse(
+      (
+        await buildLarkA2UICard({
+          adapterId: "adp_lk",
+          surfaceId: "tool_approve:req1",
+          surface: {
+            rootId: "root",
+            dataModel: {},
+            components: {
+              root: { component: "Card", title: "工具授权", children: ["actions", "link"] },
+              actions: { component: "Row", children: ["allow", "deny", "allowSession"] },
+              allow: { component: "Button", text: "允许", action: "approve" },
+              deny: { component: "Button", text: "拒绝", action: "cancel" },
+              allowSession: { component: "Button", text: "本会话始终允许", action: "approve" },
+              link: { component: "Link", text: "打开桌面", href: "cognia://runs/1" },
+            },
+          },
+        })
+      ).content
+    )
+    const btns = approval.body.elements[0].columns.map(
+      (c: { elements: Array<{ type: string }> }) => c.elements[0]
+    )
+    expect(btns[0].type).toBe("primary_filled")
+    expect(btns[1].type).toBe("danger")
+    expect(btns[2].type).toBe("default")
+    expect(approval.body.elements[1]).toMatchObject({ tag: "markdown", text_size: "notation" })
+    expect(approval.body.elements[1].content).not.toContain("](cognia://")
+
+    const disclosure = JSON.parse(
+      (
+        await buildLarkA2UICard({
+          adapterId: "adp_lk",
+          surfaceId: "personal_disclosure:rcpt1",
+          surface: {
+            rootId: "root",
+            dataModel: {},
+            components: {
+              root: { component: "Column", children: ["share", "private"] },
+              share: { component: "Button", text: "分享到群", action: "share" },
+              private: { component: "Button", text: "保持私密", action: "private" },
+            },
+          },
+        })
+      ).content
+    )
+    expect(JSON.stringify(disclosure.body.elements[0])).toContain("仅你可见")
+    expect(JSON.stringify(disclosure.body)).toContain("确认分享到群聊？")
+  })
+})
+
+describe("buildLarkA2UICard — rich & complex visual AUQ", () => {
+  it("renders side-by-side visual option gallery, chart/table visuals, recommended tags, and single-language copy", async () => {
+    const { buildAskUserSurface } = await import("@/lib/connectors/hitl/ask-user-question")
+    const surface = buildAskUserSurface({
+      request: {
+        header: "界面方案",
+        question: "更偏好哪一版卡片排版？",
+        step: { current: 1, total: 2 },
+        visual: {
+          kind: "chart",
+          title: "可读性评分",
+          chartSpec: {
+            type: "bar",
+            data: {
+              values: [
+                { k: "A", v: 92 },
+                { k: "B", v: 84 },
+              ],
+            },
+          },
+        },
+        options: [
+          {
+            value: "a",
+            label: "方案 A · 编辑排版",
+            description: "信息密度高，留白克制",
+            recommended: true,
+            preview: "img_mockup_a",
+            previewFormat: "image",
+          },
+          {
+            value: "b",
+            label: "方案 B · 经典卡片",
+            description: "结构保守，兼容老习惯",
+            preview: "img_mockup_b",
+            previewFormat: "image",
+          },
+        ],
+        multiSelect: false,
+        allowText: true,
+      },
+      binding: {
+        sessionId: "s1",
+        toolUseId: "tu1",
+        actorScope: { mode: "conversation" },
+        expiresAt: Date.now() + 60_000,
+      },
+    })
+    const body = await buildLarkA2UICard({
+      adapterId: "adp_auq",
+      surfaceId: "au_visual_gallery",
+      surface,
+    })
+    const card = JSON.parse(body.content)
+    const json = JSON.stringify(card)
+    expect(card.header.title.content).toBe("需要你的回答")
+    expect(json).toContain("界面方案")
+    expect(json).toContain("问题 1/2")
+    expect(json).toContain('"tag":"chart"')
+    expect(json).toContain('"flex_mode":"bisect"')
+    expect(json).toContain('"img_key":"img_mockup_a"')
+    expect(json).toContain('"img_key":"img_mockup_b"')
+    expect(json).toContain("<text_tag color='green'>推荐</text_tag>")
+    expect(json).not.toContain("/ Skip")
+  })
+  it("renders horizontal auq_custom_form and bordered vertically-centered skip button on AUQ cards", async () => {
+    const { buildAskUserSurface } = await import("@/lib/connectors/hitl/ask-user-question")
+    const surface = buildAskUserSurface({
+      request: {
+        question: "选择加速层？",
+        options: [
+          { value: "redis", label: "Redis" },
+          { value: "lru", label: "LRU" },
+        ],
+        multiSelect: true,
+        allowText: true,
+      },
+      binding: {
+        sessionId: "s2",
+        toolUseId: "tu2",
+        actorScope: { mode: "conversation" },
+        expiresAt: Date.now() + 60_000,
+      },
+    })
+    const body = await buildLarkA2UICard({
+      adapterId: "adp_auq",
+      surfaceId: "au_custom_input",
+      surface,
+    })
+    const card = JSON.parse(body.content)
+    const form = card.body.elements.find(
+      (el: { tag?: string; name?: string }) => el.tag === "form" && el.name === "auq_custom_form"
+    )
+    expect(form).toBeDefined()
+    const submitBtn = form.elements[0].columns[1].elements[0]
+    expect(submitBtn.text.content).toBe("发送回答")
+
+    // Action row buttons are vertically centered and skip uses bordered "default" (not floating text).
+    const actionRow = card.body.elements[card.body.elements.length - 1]
+    expect(actionRow.tag).toBe("column_set")
+    expect(
+      actionRow.columns.every((c: { vertical_align?: string }) => c.vertical_align === "center")
+    ).toBe(true)
+    const skipBtn = actionRow.columns[1].elements[0]
+    expect(skipBtn.text.content).toBe("跳过")
+    expect(skipBtn.type).toBe("default")
+
+    // Custom answer form submits cleanly through parseLarkInteractiveCallback
+    const cb = parseLarkInteractiveCallback("adp_auq", "ou_bot", {
+      schema: "2.0",
+      header: { event_type: "card.action.trigger", event_id: "evt_custom" },
+      event: {
+        operator: { open_id: "ou_user" },
+        context: { open_chat_id: "oc_1", open_message_id: "om_1" },
+        action: {
+          tag: "button",
+          value: submitBtn.behaviors[0].value,
+          form_value: { customAnswer: "我更希望用本地 SQLite 缓存" },
+        },
+      },
+    } as never)!
+    expect(cb.value).toBe("我更希望用本地 SQLite 缓存")
+    expect(cb.payload).toMatchObject({ customAnswer: "我更希望用本地 SQLite 缓存" })
+  })
 })

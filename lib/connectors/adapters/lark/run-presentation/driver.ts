@@ -35,7 +35,12 @@ import {
   RUN_ACTION_LABEL_EN,
   RUN_ACTION_LABEL_ZH,
 } from "@/lib/connectors/run-presentation/follow-up-items"
-import { formatLarkRunTimeline, larkActivityCount, larkMilestoneLine } from "./timeline"
+import { formatLarkRunTimeline, larkActivityCount } from "./timeline"
+import {
+  computeWorkflowLayers,
+  renderWorkflowDagPngDataUrl,
+  type WorkflowGraph,
+} from "./workflow-dag-image"
 import {
   createLarkCotClient,
   createLarkCotProjectionState,
@@ -52,10 +57,19 @@ import {
   escapeLarkCardText,
   larkButton,
   larkButtonRow,
+  larkCallout,
   larkCardHeader,
+  larkCircularProgressChart,
   larkCollapsiblePanel,
+  larkDurationBarChart,
   larkGreyText,
+  larkInteractiveContainer,
+  larkLinearProgressChart,
+  larkLocalDateTimePair,
   larkMarkdown,
+  larkNote,
+  larkSidebarUrl,
+  larkStatusTag,
   larkToneTemplate,
   type LarkCardTone,
   type LarkIcon,
@@ -69,7 +83,7 @@ const CARD_CREATED_AT_KEY = "cardCreatedAt"
 const SUMMARY_ELEMENT_ID = "run_summary"
 const STATUS_ELEMENT_ID = "run_status"
 const ACTIONS_ELEMENT_ID = "run_actions"
-const CARD_LAYOUT_VERSION = 4
+const CARD_LAYOUT_VERSION = 6
 const MAX_MUTATION_ATTEMPTS = 3
 const MUTATION_SAFETY_VERSION = 1
 
@@ -211,6 +225,18 @@ export interface LarkRunPresentationDriverOptions {
    * run. Pass `false` to disable the feature entirely.
    */
   cot?: boolean
+  /**
+   * Push external P2P follow-up suggestion pills below the card via
+   * `/im/v1/messages/{id}/push_follow_up`. Off by default because Card 2.0
+   * already renders native interactive controls inside the card and Feishu
+   * never clears pushed pills on completion. Persisted `followUpControl` text
+   * matching always stays active regardless of this switch.
+   */
+  followUpBubbles?: boolean
+  /** Upload a PNG data URL to Feishu `/im/v1/images` and return its `image_key`. */
+  uploadImage?: (dataUrl: string) => Promise<string | undefined>
+  /** Render a workflow DAG graph to a PNG data URL (defaults to browser canvas rasterizer). */
+  renderWorkflowDagImage?: (graph: WorkflowGraph, locale?: string) => Promise<string | undefined>
   presentation?: Partial<LarkCardPresentation>
 }
 
@@ -239,47 +265,465 @@ function deterministicUuid(input: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
-/** A bounded native dependency map; no inferred links or headless image process. */
-function workflowElements(snapshot: RunProjectionSnapshot): Record<string, unknown>[] {
+const NODE_SURFACE_STYLE: Record<
+  "running" | "completed" | "failed" | "blocked" | "pending" | "skipped",
+  { background: string; border: string; tableColor: string }
+> = {
+  completed: { background: "green-50", border: "green", tableColor: "green" },
+  running: { background: "blue-50", border: "blue", tableColor: "turquoise" },
+  failed: { background: "red-50", border: "red", tableColor: "red" },
+  blocked: { background: "orange-50", border: "orange", tableColor: "orange" },
+  pending: { background: "grey-50", border: "grey", tableColor: "neutral" },
+  skipped: { background: "grey-50", border: "grey", tableColor: "neutral" },
+}
+
+function formatNodeElapsed(
+  startedAt: number | undefined,
+  completedAt: number | undefined,
+  i18n: ReturnType<typeof resolveActivityI18n>
+): string | undefined {
+  return startedAt !== undefined &&
+    completedAt !== undefined &&
+    Number.isFinite(startedAt) &&
+    Number.isFinite(completedAt) &&
+    completedAt >= startedAt
+    ? i18n.elapsed(Math.round((completedAt - startedAt) / 100) / 10)
+    : undefined
+}
+
+export type WorkflowCardViewMode = "dag" | "pipeline" | "duration"
+
+export interface WorkflowCardDisplayOptions {
+  dagImageKey?: string
+  viewMode?: WorkflowCardViewMode
+  viewStep?: number
+}
+
+interface WorkflowDagImageCache {
+  signature: string
+  imageKey: string
+}
+
+function workflowDagImageState(
+  ref: RunPresentationRef | undefined
+): WorkflowDagImageCache | undefined {
+  const raw = ref?.opaqueState?.workflowDagImage
+  if (!raw || typeof raw !== "object") return undefined
+  const entry = raw as Partial<WorkflowDagImageCache>
+  return typeof entry.signature === "string" && typeof entry.imageKey === "string"
+    ? { signature: entry.signature, imageKey: entry.imageKey }
+    : undefined
+}
+
+function resolveWorkflowViewMode(
+  ref: RunPresentationRef | undefined,
+  dagImageKey: string | undefined
+): WorkflowCardViewMode {
+  const saved = ref?.opaqueState?.workflowView
+  if (saved === "pipeline") return "pipeline"
+  if (saved === "duration") return "duration"
+  if (saved === "dag" && dagImageKey) return "dag"
+  return dagImageKey ? "dag" : "pipeline"
+}
+
+/**
+ * Flagship Card 2.0 workflow presentation with in-card view switching:
+ * - When a rendered DAG topology image (`dagImageKey`) is available, shows a
+ *   segmented view switcher (`DAG 拓扑图` ⇄ `阶段流水线` / `节点表格`) right
+ *   under the VChart progress hero, defaulting to the clickable zoomable DAG
+ *   image + active focus node banner.
+ * - Pipeline/list view renders topological `interactive_container` stage cards
+ *   (≤ 8 nodes & width ≤ 3) or a VChart `linearProgress` + native paginated
+ *   Card 2.0 `table` for larger workflows.
+ */
+function workflowElements(
+  snapshot: RunProjectionSnapshot,
+  detailsUrl?: string,
+  workflowDisplay: WorkflowCardDisplayOptions = {}
+): Record<string, unknown>[] {
   const graph = snapshot.workflowGraph
   if (!graph?.nodes.length) return []
+  const safeRunId = safeStableActivityId(snapshot.runId)
   const i18n = resolveActivityI18n(snapshot.locale)
+  const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
   const nodes = graph.nodes.slice(0, 16)
-  const index = new Map(graph.nodes.map((node, i) => [node.id, i + 1]))
+  const index = new Map(nodes.map((node, i) => [node.id, i + 1]))
+  const edges = graph.edges.filter((edge) => index.has(edge.source) && index.has(edge.target))
+  const layers = computeWorkflowLayers(nodes, edges)
+  const parents = new Map<string, number[]>()
+  const children = new Map<string, number[]>()
+  for (const edge of edges) {
+    const s = index.get(edge.source)!
+    const t = index.get(edge.target)!
+    parents.set(edge.target, [...(parents.get(edge.target) ?? []), s])
+    children.set(edge.source, [...(children.get(edge.source) ?? []), t])
+  }
+
+  const completed = nodes.filter((node) => node.status === "completed").length
+  const total = Math.max(1, nodes.length)
+  const ratio = completed / total
+  const activeNode = nodes.find((node) => node.status === "in_progress" || node.status === "failed")
+  const maxLayerWidth = layers.reduce((max, layer) => Math.max(max, layer.length), 0)
+  const usePipelineCards = nodes.length <= 8 && maxLayerWidth <= 3
+  const openBehavior = detailsUrl
+    ? [{ type: "open_url", default_url: larkSidebarUrl(detailsUrl) }]
+    : undefined
+
+  const dagImageKey = workflowDisplay.dagImageKey
+  const effectiveView: WorkflowCardViewMode =
+    workflowDisplay.viewMode === "duration"
+      ? "duration"
+      : workflowDisplay.viewMode === "pipeline"
+        ? "pipeline"
+        : dagImageKey
+          ? "dag"
+          : "pipeline"
+
+  const focusLine = activeNode
+    ? `${zh ? "当前焦点：" : "Active: "}**${escapeLarkCardText(sanitizeActivityLabel(activeNode.title, i18n.milestoneStatus(activeNode.status)))}**`
+    : completed === nodes.length
+      ? zh
+        ? "全部节点已执行完成"
+        : "All workflow nodes completed"
+      : zh
+        ? "等待下一阶段触发"
+        : "Waiting for next stage"
+
   const rows: Record<string, unknown>[] = []
-  for (let i = 0; i < nodes.length; i += 2) {
+  if (effectiveView === "dag" || effectiveView === "duration" || usePipelineCards) {
     rows.push({
       tag: "column_set",
-      columns: nodes.slice(i, i + 2).map((node) => ({
-        tag: "column",
-        width: "weighted",
-        weight: 1,
-        elements: [
-          larkMarkdown(
-            `${larkGreyText(`${index.get(node.id)} ·`)} ${larkMilestoneLine(node, i18n)}`,
-            { text_size: "notation" }
-          ),
-        ],
-      })),
+      flex_mode: "none",
+      horizontal_spacing: "12px",
+      columns: [
+        {
+          tag: "column",
+          width: "92px",
+          vertical_align: "center",
+          elements: [larkCircularProgressChart(ratio, i18n.workflowOverview, 84)],
+        },
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          vertical_align: "center",
+          vertical_spacing: "4px",
+          elements: [
+            larkMarkdown(
+              `**${escapeLarkCardText(i18n.workflowOverview)}** ${larkGreyText(`· ${completed}/${nodes.length}`)}`
+            ),
+            larkMarkdown(focusLine, { text_size: "notation" }),
+          ],
+        },
+      ],
     })
   }
-  const edges = graph.edges.filter((edge) => index.has(edge.source) && index.has(edge.target))
-  rows.push(
-    larkMarkdown(
-      larkGreyText(
-        i18n.workflowDependencies(
-          edges
-            .slice(0, 24)
-            .map((edge) => `${index.get(edge.source)} → ${index.get(edge.target)}`)
-            .join(" · ")
+
+  const timedNodes = nodes
+    .map((node) => {
+      const end =
+        node.completedAt !== undefined && Number.isFinite(node.completedAt)
+          ? node.completedAt
+          : node.status === "in_progress"
+            ? snapshot.updatedAt
+            : undefined
+      const sec =
+        node.startedAt !== undefined &&
+        end !== undefined &&
+        Number.isFinite(node.startedAt) &&
+        end >= node.startedAt
+          ? Math.max(0.1, Math.round((end - node.startedAt) / 100) / 10)
+          : undefined
+      return sec !== undefined
+        ? {
+            name: `#${index.get(node.id)} ${sanitizeActivityLabel(node.title, i18n.milestoneStatus(node.status))}`,
+            seconds: sec,
+            status: node.status === "in_progress" ? "running" : node.status,
+          }
+        : undefined
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+    .sort((a, b) => b.seconds - a.seconds)
+
+  // Segmented in-card view switcher (DAG image <-> pipeline/table <-> duration breakdown).
+  if (dagImageKey || timedNodes.length >= 2) {
+    const altViewLabel = usePipelineCards
+      ? zh
+        ? "阶段流水线"
+        : "Stages"
+      : zh
+        ? "节点表格"
+        : "Table"
+    const viewButton = (mode: WorkflowCardViewMode, label: string, icon: LarkIcon) =>
+      larkButton({
+        text: label,
+        type: effectiveView === mode ? "primary_filled" : "default",
+        size: "small",
+        icon,
+        behaviors: [
+          {
+            type: "callback",
+            value: {
+              actionId: `run:${safeRunId}:workflow_view:${mode}:${snapshot.revision}:${workflowDisplay.viewStep ?? 0}`,
+              surfaceId: `execution-run:${safeRunId}`,
+              componentId: `run-workflow-view-${mode}`,
+              action: "workflow_view",
+              workflowView: mode,
+              runId: safeRunId,
+              revision: snapshot.revision,
+            },
+          },
+        ],
+      })
+    rows.push({
+      tag: "column_set",
+      flex_mode: "none",
+      horizontal_spacing: "6px",
+      columns: [
+        ...(dagImageKey
+          ? [
+              {
+                tag: "column",
+                width: "auto",
+                vertical_align: "center",
+                elements: [viewButton("dag", zh ? "DAG 拓扑图" : "DAG View", LARK_ICON.switch)],
+              },
+            ]
+          : []),
+        {
+          tag: "column",
+          width: "auto",
+          vertical_align: "center",
+          elements: [viewButton("pipeline", altViewLabel, LARK_ICON.list)],
+        },
+        ...(timedNodes.length >= 1
+          ? [
+              {
+                tag: "column",
+                width: "auto",
+                vertical_align: "center",
+                elements: [
+                  viewButton("duration", zh ? "耗时占比" : "Durations", LARK_ICON.history),
+                ],
+              },
+            ]
+          : []),
+      ],
+    })
+  }
+
+  if (effectiveView === "duration") {
+    if (timedNodes.length > 0) {
+      const slowest = timedNodes[0]!
+      const totalSec = timedNodes.reduce((sum, item) => sum + item.seconds, 0)
+      const pct = totalSec > 0 ? Math.round((slowest.seconds / totalSec) * 100) : 100
+      rows.push(
+        larkDurationBarChart(timedNodes, Math.min(220, 76 + timedNodes.length * 26)),
+        larkNote(
+          escapeLarkCardText(
+            zh
+              ? `当前最慢节点：${slowest.name}（${slowest.seconds}s · 占已统计耗时 ${pct}%）`
+              : `Slowest node: ${slowest.name} (${slowest.seconds}s · ${pct}% of recorded time)`
+          )
         )
-      ),
-      { text_size: "notation" }
+      )
+    } else {
+      rows.push(
+        larkNote(
+          escapeLarkCardText(
+            zh ? "暂无可统计的节点耗时，执行后自动汇总。" : "No node durations recorded yet."
+          )
+        )
+      )
+    }
+    return rows
+  }
+
+  if (effectiveView === "dag" && dagImageKey) {
+    rows.push({
+      tag: "img",
+      img_key: dagImageKey,
+      mode: "fit_horizontal",
+      preview: true,
+      corner_radius: "8px",
+      alt: {
+        tag: "plain_text",
+        content: zh
+          ? `工作流 DAG 拓扑图（已完成 ${completed}/${nodes.length}）`
+          : `Workflow DAG (${completed}/${nodes.length} completed)`,
+      },
+    })
+    if (activeNode) {
+      const status = activeNode.status === "in_progress" ? "running" : activeNode.status
+      const style = NODE_SURFACE_STYLE[status] ?? NODE_SURFACE_STYLE.pending
+      const num = index.get(activeNode.id)!
+      const nodeTitle = sanitizeActivityLabel(
+        activeNode.title,
+        i18n.milestoneStatus(activeNode.status)
+      )
+      const up = parents.get(activeNode.id)
+      const down = children.get(activeNode.id)
+      const relParts = [
+        `#${num}`,
+        up?.length ? `${zh ? "上游" : "From"} ${up.map((n) => `#${n}`).join("/")}` : undefined,
+        down?.length ? `${zh ? "下游" : "To"} ${down.map((n) => `#${n}`).join("/")}` : undefined,
+      ].filter(Boolean)
+      rows.push(
+        larkInteractiveContainer({
+          backgroundStyle: style.background,
+          borderColor: style.border,
+          hasBorder: true,
+          cornerRadius: "8px",
+          padding: "8px 10px 8px 10px",
+          verticalSpacing: "2px",
+          behaviors: openBehavior,
+          elements: [
+            larkMarkdown(
+              `${larkStatusTag(status, i18n.activityStatus(status))} **${escapeLarkCardText(nodeTitle)}** ${larkGreyText(`· ${relParts.join(" · ")}`)}`,
+              { text_size: "notation" }
+            ),
+          ],
+        })
+      )
+    }
+    rows.push(
+      larkNote(
+        escapeLarkCardText(
+          zh
+            ? "点击拓扑图可原生放大查看 · 点击上方切换「阶段流水线 / 节点表格」"
+            : "Tap the DAG image to zoom · Switch views above for per-node details"
+        )
+      )
     )
-  )
+    if (graph.nodes.length > 16 || edges.length > 24)
+      rows.push(larkMarkdown(larkGreyText(i18n.workflowPartial), { text_size: "notation" }))
+    return rows
+  }
+
+  if (usePipelineCards) {
+    layers.forEach((layer, layerIndex) => {
+      const doneInLayer = layer.filter((node) => node.status === "completed").length
+      const stageLabel = zh
+        ? `阶段 ${layerIndex + 1}${layer.length > 1 ? ` · 并行 ${layer.length} 项` : ""}（${doneInLayer}/${layer.length}）`
+        : `Stage ${layerIndex + 1}${layer.length > 1 ? ` · ${layer.length} parallel` : ""} (${doneInLayer}/${layer.length})`
+      rows.push(larkNote(escapeLarkCardText(stageLabel)))
+      rows.push({
+        tag: "column_set",
+        flex_mode: layer.length === 2 ? "bisect" : layer.length === 3 ? "trisect" : "none",
+        horizontal_spacing: "8px",
+        columns: layer.map((node) => {
+          const status = node.status === "in_progress" ? "running" : node.status
+          const style = NODE_SURFACE_STYLE[status] ?? NODE_SURFACE_STYLE.pending
+          const num = index.get(node.id)!
+          const title = sanitizeActivityLabel(node.title, i18n.milestoneStatus(node.status))
+          const elapsed = formatNodeElapsed(node.startedAt, node.completedAt, i18n)
+          const up = parents.get(node.id)
+          const down = children.get(node.id)
+          const tipParts = [
+            `#${num} ${title}`,
+            up?.length
+              ? `${zh ? "上游" : "From"}: ${up.map((n) => `#${n}`).join(", ")}`
+              : undefined,
+            down?.length
+              ? `${zh ? "下游" : "To"}: ${down.map((n) => `#${n}`).join(", ")}`
+              : undefined,
+          ].filter(Boolean)
+          return {
+            tag: "column",
+            width: "weighted",
+            weight: 1,
+            elements: [
+              larkInteractiveContainer({
+                backgroundStyle: style.background,
+                borderColor: style.border,
+                hasBorder: true,
+                cornerRadius: "8px",
+                padding: "8px 10px 8px 10px",
+                verticalSpacing: "2px",
+                hoverTips: tipParts.join(" · ").replace(/<at\b/gi, "<\u200Bat"),
+                behaviors: openBehavior,
+                elements: [
+                  larkMarkdown(
+                    `${larkStatusTag(status, i18n.activityStatus(status))} **${escapeLarkCardText(title)}**`,
+                    { text_size: "notation" }
+                  ),
+                  larkNote(escapeLarkCardText([`#${num}`, elapsed].filter(Boolean).join(" · "))),
+                ],
+              }),
+            ],
+          }
+        }),
+      })
+    })
+  } else {
+    rows.push(
+      larkMarkdown(
+        `**${escapeLarkCardText(i18n.workflowOverview)}** ${larkGreyText(`· ${completed}/${nodes.length}`)}`
+      ),
+      larkLinearProgressChart(ratio, `${completed}/${nodes.length}`, 52),
+      {
+        tag: "table",
+        page_size: 5,
+        row_height: "low",
+        header_style: {
+          text_align: "left",
+          text_size: "notation",
+          background_style: "grey",
+          text_color: "grey",
+          bold: true,
+          lines: 1,
+        },
+        columns: [
+          { name: "stage", display_name: zh ? "阶段" : "Stage", data_type: "text", width: "auto" },
+          { name: "title", display_name: zh ? "节点" : "Node", data_type: "text", width: "auto" },
+          {
+            name: "status",
+            display_name: zh ? "状态" : "Status",
+            data_type: "options",
+            width: "auto",
+          },
+          {
+            name: "elapsed",
+            display_name: zh ? "耗时" : "Time",
+            data_type: "text",
+            width: "auto",
+            horizontal_align: "right",
+          },
+        ],
+        rows: layers.flatMap((layer, layerIndex) =>
+          layer.map((node) => {
+            const status = node.status === "in_progress" ? "running" : node.status
+            const style = NODE_SURFACE_STYLE[status] ?? NODE_SURFACE_STYLE.pending
+            return {
+              stage: `S${layerIndex + 1}`,
+              title: `${index.get(node.id)}. ${sanitizeActivityLabel(node.title, i18n.milestoneStatus(node.status)).replace(/<at\b/gi, "<\u200Bat")}`,
+              status: [{ text: i18n.activityStatus(status), color: style.tableColor }],
+              elapsed: formatNodeElapsed(node.startedAt, node.completedAt, i18n) ?? "—",
+            }
+          })
+        ),
+      }
+    )
+  }
+
+  if (edges.length > 0) {
+    rows.push(
+      larkMarkdown(
+        larkGreyText(
+          i18n.workflowDependencies(
+            edges
+              .slice(0, 24)
+              .map((edge) => `${index.get(edge.source)} → ${index.get(edge.target)}`)
+              .join(" · ")
+          )
+        ),
+        { text_size: "notation" }
+      )
+    )
+  }
   if (graph.nodes.length > 16 || edges.length > 24)
     rows.push(larkMarkdown(larkGreyText(i18n.workflowPartial), { text_size: "notation" }))
-  return [larkMarkdown(larkGreyText(i18n.workflowOverview), { text_size: "notation" }), ...rows]
+  return rows
 }
 
 function graphSignature(snapshot: RunProjectionSnapshot): string {
@@ -303,21 +747,25 @@ function runStatusLook(status: RunProjectionSnapshot["status"]): {
   if (status === "failed") return { tone: "danger", icon: LARK_ICON.error }
   if (status === "cancelled") return { tone: "neutral", icon: LARK_ICON.stop }
   if (status === "paused") return { tone: "warning", icon: LARK_ICON.pause }
-  if (status === "waiting" || status === "recovery_required")
-    return { tone: "warning", icon: LARK_ICON.approval }
+  if (status === "recovery_required") return { tone: "warning", icon: LARK_ICON.refresh }
+  if (status === "waiting") return { tone: "warning", icon: LARK_ICON.approval }
   return { tone: "info", icon: LARK_ICON.waiting }
 }
 
-/** Each control's button: the decision it asks for is filled, stopping is red. */
+/**
+ * Each control's button: the decision it asks for is filled; ambient controls
+ * (`pause`, `stop`, `open_details`) stay lightweight text buttons so active
+ * run cards never look like heavy forms.
+ */
 const ACTION_LOOK: Record<RunControlAction, { type: string; icon: LarkIcon }> = {
   approve: { type: "primary_filled", icon: LARK_ICON.done },
   deny: { type: "danger", icon: LARK_ICON.close },
-  stop: { type: "danger", icon: LARK_ICON.stop },
-  pause: { type: "default", icon: LARK_ICON.pause },
-  resume: { type: "primary", icon: LARK_ICON.resume },
-  retry: { type: "primary", icon: LARK_ICON.refresh },
-  steer: { type: "default", icon: LARK_ICON.edit },
-  open_details: { type: "default", icon: LARK_ICON.link },
+  stop: { type: "danger_text", icon: LARK_ICON.stop },
+  pause: { type: "text", icon: LARK_ICON.pause },
+  resume: { type: "primary_filled", icon: LARK_ICON.resume },
+  retry: { type: "primary_filled", icon: LARK_ICON.refresh },
+  steer: { type: "primary_filled", icon: LARK_ICON.edit },
+  open_details: { type: "text", icon: LARK_ICON.link },
 }
 
 function requiresAppSquadReview(snapshot: RunProjectionSnapshot): boolean {
@@ -357,12 +805,117 @@ function hasRenderedCardActions(snapshot: RunProjectionSnapshot, webBase?: strin
   return remaining.length > 0 || (needsAppReview && Boolean(detailsUrl))
 }
 
+/** Render per-worker borderless collapsible panels for Squad / subagent steps. */
+function subagentPanelElements(snapshot: RunProjectionSnapshot): Record<string, unknown>[] {
+  const allSteps = [...snapshot.activeSteps, ...snapshot.recentSteps]
+  const workers = allSteps.filter(
+    (step) => step.id.startsWith("worker:") || step.id.startsWith("subagent:")
+  )
+  if (workers.length === 0) return []
+  const i18n = resolveActivityI18n(snapshot.locale)
+  const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
+  const seen = new Set<string>()
+  const panels: Record<string, unknown>[] = []
+  for (const worker of workers) {
+    if (seen.has(worker.id) || panels.length >= 4) continue
+    seen.add(worker.id)
+    const status = worker.status === "in_progress" ? "running" : worker.status
+    const label = sanitizeActivityLabel(worker.title, zh ? "子代理任务" : "Worker")
+    const elapsed = formatNodeElapsed(worker.startedAt, worker.completedAt, i18n)
+    const statusText = i18n.activityStatus(status)
+    panels.push(
+      larkCollapsiblePanel({
+        title: `${label} · ${statusText}${elapsed ? ` (${elapsed})` : ""}`,
+        borderless: true,
+        backgroundColor: "grey-50",
+        expanded: status === "running" || status === "failed",
+        elements: [
+          larkMarkdown(
+            `${larkStatusTag(status, statusText)} **${escapeLarkCardText(label)}**${elapsed ? ` ${larkGreyText(`· ${elapsed}`)}` : ""}`,
+            { text_size: "notation" }
+          ),
+        ],
+      })
+    )
+  }
+  return panels
+}
+
+/** Render structured artifact tiles instead of plain unstyled filenames. */
+function artifactElements(
+  snapshot: RunProjectionSnapshot,
+  presentation: LarkCardPresentation
+): Record<string, unknown>[] {
+  if (!presentation.showArtifacts || snapshot.artifacts.length === 0) return []
+  const i18n = resolveActivityI18n(snapshot.locale)
+  const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
+  const visible = snapshot.artifacts.slice(0, 5)
+  const extra = snapshot.artifacts.length - visible.length
+  return [
+    {
+      tag: "div",
+      icon: { tag: "standard_icon", token: LARK_ICON.folder, color: "grey" },
+      text: {
+        tag: "plain_text",
+        content: `${i18n.artifactsLabel} · ${snapshot.artifacts.length}`,
+        text_size: "notation",
+        text_color: "grey",
+      },
+    },
+    ...visible.map((artifact) => {
+      const name = escapeLarkCardText(sanitizeActivityLabel(artifact.title, i18n.artifactsLabel))
+      const isVerification = artifact.kind === "verification"
+      const badge = isVerification
+        ? artifact.verification?.conclusion === "passed"
+          ? larkStatusTag("completed", zh ? "通过" : "Passed")
+          : artifact.verification?.conclusion === "failed"
+            ? larkStatusTag("failed", zh ? "失败" : "Failed")
+            : larkStatusTag("pending", zh ? "待确认" : "Inconclusive")
+        : larkGreyText(zh ? "产物" : "Artifact")
+      return larkInteractiveContainer({
+        backgroundStyle: "grey-50",
+        borderColor: "grey",
+        hasBorder: true,
+        cornerRadius: "8px",
+        padding: "6px 10px 6px 10px",
+        elements: [
+          {
+            tag: "column_set",
+            flex_mode: "none",
+            horizontal_spacing: "8px",
+            columns: [
+              {
+                tag: "column",
+                width: "weighted",
+                weight: 1,
+                vertical_align: "center",
+                elements: [larkMarkdown(`**${name}**`, { text_size: "notation" })],
+              },
+              {
+                tag: "column",
+                width: "auto",
+                horizontal_align: "right",
+                vertical_align: "center",
+                elements: [larkMarkdown(badge, { text_size: "notation" })],
+              },
+            ],
+          },
+        ],
+      })
+    }),
+    ...(extra > 0
+      ? [larkNote(escapeLarkCardText(zh ? `另有 ${extra} 项产物` : `+${extra} more artifacts`))]
+      : []),
+  ]
+}
+
 function cardJson(
   snapshot: RunProjectionSnapshot,
   streaming: boolean,
   webBase?: string | null,
   cotActive = false,
-  presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION
+  presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION,
+  workflowDisplay: WorkflowCardDisplayOptions = {}
 ): Record<string, unknown> {
   const safeRunId = safeStableActivityId(snapshot.runId)
   const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
@@ -409,7 +962,7 @@ function cardJson(
           text: snapshot.workflowGraph ? i18n.fullWorkflow : actionLabel.open_details,
           type: ACTION_LOOK.open_details.type as Parameters<typeof larkButton>[0]["type"],
           icon: ACTION_LOOK.open_details.icon,
-          behaviors: [{ type: "open_url", default_url: detailsUrl! }],
+          behaviors: [{ type: "open_url", default_url: larkSidebarUrl(detailsUrl!) }],
         })
       )
       continue
@@ -511,44 +1064,232 @@ function cardJson(
         tag: "form",
         name: "run_steer_form",
         element_id: "run_steer_form",
+        direction: "horizontal",
+        horizontal_spacing: "8px",
         elements: [
           {
-            tag: "input",
-            name: "steerMessage",
-            element_id: "run_steer_input",
-            width: "fill",
-            placeholder: {
-              tag: "plain_text",
-              content: zh ? "输入调整指令…" : "Type steer instructions…",
-            },
-          },
-          {
-            tag: "button",
-            name: "run_steer_submit",
-            text: { tag: "plain_text", content: actionLabel.steer },
-            type: ACTION_LOOK.steer.type,
-            form_action_type: "submit",
-            behaviors: [
+            tag: "column_set",
+            flex_mode: "none",
+            horizontal_spacing: "8px",
+            columns: [
               {
-                type: "callback",
-                value: {
-                  actionId: `run:${safeRunId}:steer:${snapshot.revision}`,
-                  surfaceId: `execution-run:${safeRunId}`,
-                  componentId: "run-action-steer",
-                  action: "steer",
-                  runId: safeRunId,
-                  revision: snapshot.revision,
-                },
+                tag: "column",
+                width: "weighted",
+                weight: 1,
+                vertical_align: "center",
+                elements: [
+                  {
+                    tag: "input",
+                    name: "steerMessage",
+                    element_id: "run_steer_input",
+                    width: "fill",
+                    placeholder: {
+                      tag: "plain_text",
+                      content: zh ? "随时插话调整方向…" : "Type steer instructions…",
+                    },
+                  },
+                ],
+              },
+              {
+                tag: "column",
+                width: "auto",
+                vertical_align: "center",
+                elements: [
+                  {
+                    tag: "button",
+                    name: "run_steer_submit",
+                    text: { tag: "plain_text", content: actionLabel.steer },
+                    type: ACTION_LOOK.steer.type,
+                    size: "small",
+                    form_action_type: "submit",
+                    behaviors: [
+                      {
+                        type: "callback",
+                        value: {
+                          actionId: `run:${safeRunId}:steer:${snapshot.revision}`,
+                          surfaceId: `execution-run:${safeRunId}`,
+                          componentId: "run-action-steer",
+                          action: "steer",
+                          runId: safeRunId,
+                          revision: snapshot.revision,
+                        },
+                      },
+                    ],
+                  },
+                ],
               },
             ],
           },
         ],
       }
     : undefined
+
+  // Auto header tags surface kind, progress/tools, and queued turns at a glance.
+  const autoTags: Array<{ text: string; tone?: LarkCardTone }> = []
+  autoTags.push({ text: i18n.runKind(snapshot.kind), tone: look.tone })
+  if (snapshot.progress.trustworthy && snapshot.progress.total > 0) {
+    autoTags.push({
+      text: `${snapshot.progress.completed}/${snapshot.progress.total}`,
+      tone: "neutral",
+    })
+  } else if ((snapshot.toolCount ?? 0) > 0) {
+    autoTags.push({
+      text: i18n.toolSummary(snapshot.toolCount ?? 0, snapshot.failedToolCount ?? 0),
+      tone: (snapshot.failedToolCount ?? 0) > 0 ? "danger" : "neutral",
+    })
+  }
+  if (snapshot.connectorQueueDepth && snapshot.connectorQueueDepth > 0) {
+    autoTags.push({
+      text: zh
+        ? `排队 +${snapshot.connectorQueueDepth}`
+        : `+${snapshot.connectorQueueDepth} queued`,
+      tone: "warning",
+    })
+  }
+
+  // Prominent semantic callouts for states that need immediate human attention.
+  const calloutElements: Record<string, unknown>[] = []
+  if (snapshot.status === "recovery_required") {
+    calloutElements.push(
+      larkCallout(
+        `**${escapeLarkCardText(zh ? "主机中断，运行已暂停在安全检查点" : "Run interrupted — paused at a safe checkpoint")}**\n${larkGreyText(
+          zh
+            ? "点击下方按钮从检查点继续，或放弃本次运行。"
+            : "Resume from the last checkpoint or stop this run."
+        )}`,
+        "warning",
+        LARK_ICON.refresh
+      )
+    )
+  } else if (snapshot.status === "paused") {
+    calloutElements.push(
+      larkCallout(
+        `**${escapeLarkCardText(zh ? "执行已暂停" : "Execution paused")}**\n${larkGreyText(
+          zh
+            ? "已保存当前步骤与上下文，随时可补充指令或继续执行。"
+            : "Progress is saved — steer or resume when ready."
+        )}`,
+        "warning",
+        LARK_ICON.pause
+      )
+    )
+  } else if (snapshot.status === "failed") {
+    const failedActivity = runActivitiesForPresentation(snapshot).find(
+      (activity) => activity.status === "failed" && activity.failureReason
+    )
+    if (failedActivity?.failureReason) {
+      calloutElements.push(
+        larkCallout(
+          `**${escapeLarkCardText(zh ? "失败原因" : "Failure")}**：${escapeLarkCardText(failedActivity.failureReason)}`,
+          "danger",
+          LARK_ICON.error
+        )
+      )
+    }
+  } else if (snapshot.pendingInterrupt) {
+    // Never copy raw `pendingInterrupt.title` onto the shared run card (PII/disclosure
+    // boundary): use localized `i18n.actionNeeded` plus the safe expiry timestamp.
+    const expiry =
+      snapshot.pendingInterrupt.expiresAt && Number.isFinite(snapshot.pendingInterrupt.expiresAt)
+        ? ` · ${zh ? "截止" : "Expires"} ${larkLocalDateTimePair(snapshot.pendingInterrupt.expiresAt)}`
+        : ""
+    calloutElements.push(
+      larkCallout(
+        `**${escapeLarkCardText(i18n.actionNeeded)}**\n${larkGreyText(
+          requiresAppSquadReview(snapshot)
+            ? zh
+              ? "此审查需要补充参数或选择恢复主机，请在详情页中完成。"
+              : "This review requires structured parameters — open details in Cognia to complete it."
+            : i18n.approvalHint
+        )}${expiry}`,
+        "warning",
+        LARK_ICON.approval
+      )
+    )
+  }
+
+  // Build balanced footer action bar: control buttons left, open_details right.
+  let detailsButton: Record<string, unknown> | undefined
+  const controlButtons: Record<string, unknown>[] = []
+  for (const btn of actions) {
+    const behaviors = btn.behaviors as Array<{ type?: string }> | undefined
+    if (behaviors?.[0]?.type === "open_url" && !detailsButton) {
+      detailsButton = btn
+    } else {
+      controlButtons.push(btn)
+    }
+  }
+  let actionsBlock: Record<string, unknown> | undefined
+  if (controlButtons.length > 0 && detailsButton) {
+    actionsBlock = {
+      tag: "column_set",
+      element_id: ACTIONS_ELEMENT_ID,
+      flex_mode: "none",
+      horizontal_spacing: "8px",
+      columns: [
+        ...controlButtons.map((button) => ({
+          tag: "column",
+          width: "auto",
+          vertical_align: "center",
+          elements: [button],
+        })),
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          horizontal_align: "right",
+          vertical_align: "center",
+          elements: [detailsButton],
+        },
+      ],
+    }
+  } else if (detailsButton) {
+    const footerHint = zh
+      ? snapshot.status === "completed"
+        ? "执行已收敛为终态"
+        : statusLabel
+      : snapshot.status === "completed"
+        ? "Run completed"
+        : statusLabel
+    actionsBlock = {
+      tag: "column_set",
+      element_id: ACTIONS_ELEMENT_ID,
+      flex_mode: "none",
+      horizontal_spacing: "8px",
+      columns: [
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          vertical_align: "center",
+          elements: [
+            larkMarkdown(larkGreyText(escapeLarkCardText(footerHint)), { text_size: "notation" }),
+          ],
+        },
+        {
+          tag: "column",
+          width: "auto",
+          horizontal_align: "right",
+          vertical_align: "center",
+          elements: [detailsButton],
+        },
+      ],
+    }
+  } else if (controlButtons.length > 0) {
+    actionsBlock = larkButtonRow(controlButtons, { element_id: ACTIONS_ELEMENT_ID })
+  }
+
+  const workerPanels = subagentPanelElements(snapshot)
+  const artifactsBlock = artifactElements(snapshot, presentation)
+  const hasFooter = Boolean(actionsBlock || steerForm)
+
   return {
     schema: "2.0",
     config: {
       update_multi: true,
+      ...(snapshot.workflowGraph && !snapshot.pendingInterrupt
+        ? { enable_forward_interaction: true }
+        : {}),
       ...larkCardConfigStyle(presentation),
       width_mode: presentation.width,
       streaming_mode: streaming,
@@ -559,13 +1300,13 @@ function cardJson(
         print_strategy: "fast",
       },
     },
-    // The state is the headline; the request or localized kind is the subtitle.
     header: {
       ...larkCardHeader({
         title: statusLabel,
         subtitle: clamp(title, 120),
         icon: look.icon,
         tone: look.tone,
+        tags: presentation.headerTags ? undefined : autoTags,
       }),
       ...larkCardHeaderExtras(presentation),
       template: larkCardHeaderTheme(presentation, larkToneTemplate(look.tone)),
@@ -574,17 +1315,26 @@ function cardJson(
       ...larkCardBodyStyle(presentation),
       elements: [
         ...(!cotActive ? [statusElement(snapshot, presentation)] : []),
-        ...workflowElements(snapshot),
-        // With a live COT message the process timeline renders there; the
-        // panel collapses to a single summary element (same element_id, so
-        // stream_summary mutations keep working). Without COT the collapsible
-        // panel carries the full in-card timeline as before.
+        ...calloutElements,
+        ...workflowElements(snapshot, detailsUrl, workflowDisplay),
+        // With a live COT message the process timeline renders above; keep the
+        // summary element inside a crisp subtle metric bar (same element_id so
+        // stream_summary mutations keep working smoothly). Without COT the
+        // borderless grey-50 collapsible panel carries the grouped timeline.
         cotActive
-          ? summaryElement(snapshot, cotActive, presentation)
+          ? larkInteractiveContainer({
+              backgroundStyle: "grey-50",
+              hasBorder: false,
+              cornerRadius: "8px",
+              padding: "8px 12px 8px 12px",
+              elements: [summaryElement(snapshot, cotActive, presentation)],
+            })
           : {
               ...larkCollapsiblePanel({
                 title: i18n.activityHeading(larkActivityCount(snapshot)),
                 elementId: "run_progress",
+                borderless: true,
+                backgroundColor: "grey-50",
                 expanded:
                   presentation.history === "expanded" ||
                   (presentation.history === "auto" &&
@@ -593,7 +1343,10 @@ function cardJson(
               }),
               ...larkCardPanelStyle(presentation),
             },
-        ...(actions.length > 0 ? [larkButtonRow(actions, { element_id: ACTIONS_ELEMENT_ID })] : []),
+        ...workerPanels,
+        ...artifactsBlock,
+        ...(hasFooter ? [{ tag: "hr", margin: "4px 0 0 0" }] : []),
+        ...(actionsBlock ? [actionsBlock] : []),
         ...(steerForm ? [steerForm] : []),
       ],
     },
@@ -604,14 +1357,22 @@ function cardJson(
 export function buildLarkRunFallbackSegment(
   snapshot: RunProjectionSnapshot,
   webBase?: string | null,
-  preferences?: unknown
+  preferences?: unknown,
+  workflowDisplay: WorkflowCardDisplayOptions = {}
 ): MessageSegment {
   return {
     type: "card",
     card: {
       kind: "lark",
       payload: JSON.parse(
-        serializeCard(snapshot, false, webBase, false, normalizeLarkCardPresentation(preferences))
+        serializeCard(
+          snapshot,
+          false,
+          webBase,
+          false,
+          normalizeLarkCardPresentation(preferences),
+          workflowDisplay
+        )
       ),
     },
   }
@@ -622,12 +1383,22 @@ function serializeCard(
   streaming: boolean,
   webBase?: string | null,
   cotActive = false,
-  presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION
+  presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION,
+  workflowDisplay: WorkflowCardDisplayOptions = {}
 ): string {
-  let json = JSON.stringify(cardJson(snapshot, streaming, webBase, cotActive, presentation))
+  let json = JSON.stringify(
+    cardJson(snapshot, streaming, webBase, cotActive, presentation, workflowDisplay)
+  )
   if (new TextEncoder().encode(json).byteLength <= CARD_LIMIT_BYTES) return json
   json = JSON.stringify(
-    cardJson(trimCardSnapshot(snapshot), streaming, webBase, cotActive, presentation)
+    cardJson(
+      trimCardSnapshot(snapshot),
+      streaming,
+      webBase,
+      cotActive,
+      presentation,
+      workflowDisplay
+    )
   )
   if (new TextEncoder().encode(json).byteLength > CARD_LIMIT_BYTES) {
     throw new Error("Lark CardKit projection exceeds 30KB after safe trimming")
@@ -645,6 +1416,17 @@ function trimCardSnapshot(snapshot: RunProjectionSnapshot): RunProjectionSnapsho
     recentSteps: [],
     pendingSteps: snapshot.pendingSteps.slice(0, 2),
     artifacts: [],
+    ...(snapshot.workflowGraph
+      ? {
+          workflowGraph: {
+            ...snapshot.workflowGraph,
+            nodes: snapshot.workflowGraph.nodes.slice(0, 10).map((node) => ({
+              ...node,
+              title: node.title.length > 32 ? `${node.title.slice(0, 31)}…` : node.title,
+            })),
+          },
+        }
+      : {}),
   }
 }
 
@@ -652,14 +1434,16 @@ function cardNeedsTrimming(
   snapshot: RunProjectionSnapshot,
   webBase: string | null | undefined,
   cotActive: boolean,
-  presentation: LarkCardPresentation
+  presentation: LarkCardPresentation,
+  workflowDisplay: WorkflowCardDisplayOptions = {}
 ): boolean {
   const card = cardJson(
     snapshot,
     ["running", "queued"].includes(snapshot.status),
     webBase,
     cotActive,
-    presentation
+    presentation,
+    workflowDisplay
   )
   return new TextEncoder().encode(JSON.stringify(card)).byteLength > CARD_LIMIT_BYTES
 }
@@ -701,13 +1485,11 @@ function statusElement(
 
 function statusContent(
   snapshot: RunProjectionSnapshot,
-  cotActive = false,
+  _cotActive = false,
   presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION
 ): string {
   const i18n = resolveActivityI18n(snapshot.locale)
-  const safeLabel = (value: unknown, fallback: string) =>
-    escapeLarkCardText(sanitizeActivityLabel(value, fallback))
-  // The header names the state; this line only measures it.
+  const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
   const hasPlan =
     snapshot.kind === "workflow" ||
     snapshot.kind === "plan" ||
@@ -725,56 +1507,50 @@ function statusContent(
         activity.approval?.status === "denied" ||
         activity.approval?.status === "expired"
     ).length
-  const measures = [
-    presentation.showElapsed ? i18n.runElapsed(snapshot.elapsedMs / 1000) : undefined,
-    presentation.showProgress
-      ? !hasPlan
-        ? i18n.toolSummary(toolCount, failedToolCount)
-        : snapshot.progress.trustworthy && snapshot.progress.total > 0
-          ? `${i18n.progressLabel} ${snapshot.progress.completed}/${snapshot.progress.total}`
-          : i18n.completedActivities(snapshot.progress.completed)
-      : undefined,
-  ].filter(Boolean)
-  const overview = measures.length ? larkGreyText(measures.join(" · ")) : undefined
-  const zh = snapshot.locale?.toLowerCase().startsWith("zh") === true
-  const waiting = snapshot.pendingInterrupt
-    ? `**${escapeLarkCardText(i18n.actionNeeded)}**\n${larkGreyText(
-        requiresAppSquadReview(snapshot)
-          ? zh
-            ? "此审查需要补充参数或选择恢复主机，请在详情页中完成。"
-            : "This review requires structured parameters — open details in Cognia to complete it."
-          : i18n.approvalHint
-      )}`
-    : undefined
-  const artifacts =
-    presentation.showArtifacts && snapshot.artifacts.length > 0
-      ? `${larkGreyText(`${i18n.artifactsLabel} · ${snapshot.artifacts.length}`)}\n` +
-        snapshot.artifacts
-          .slice(0, 5)
-          .map((artifact) => safeLabel(artifact.title, i18n.artifactsLabel))
-          .join("\n")
+  const usageTokens =
+    snapshot.usage && snapshot.usage.totalTokens > 0
+      ? snapshot.usage.totalTokens >= 1_000
+        ? `${(snapshot.usage.totalTokens / 1_000).toFixed(1)}k tokens`
+        : `${snapshot.usage.totalTokens} tokens`
       : undefined
-  // Every control is a button on this card, so the typed-reply hint other
-  // platforms print would only repeat them.
-  const lines = [
-    overview,
-    waiting,
-    artifacts,
-    cotActive ? larkGreyText(i18n.cotProcessInline) : undefined,
-  ]
-    .filter(Boolean)
-    .join("\n")
+  const usageCost =
+    snapshot.usage && typeof snapshot.usage.costUsd === "number" && snapshot.usage.costUsd > 0
+      ? `$${snapshot.usage.costUsd.toFixed(snapshot.usage.costUsd < 0.01 ? 4 : 2)}`
+      : undefined
+  const usageSegment = usageTokens
+    ? `${larkGreyText(zh ? "用量" : "Usage")} **${escapeLarkCardText(usageTokens)}**${usageCost ? ` ${larkGreyText(`(${usageCost})`)}` : ""}`
+    : undefined
+
+  const elapsedFormatted = presentation.showElapsed
+    ? i18n.runElapsed(snapshot.elapsedMs / 1000)
+    : undefined
+  const elapsedSegment = elapsedFormatted
+    ? zh && elapsedFormatted.startsWith("用时 ")
+      ? `${larkGreyText("用时")} **${escapeLarkCardText(elapsedFormatted.slice(3))}**`
+      : `${larkGreyText(zh ? "用时" : "Elapsed")} **${escapeLarkCardText(elapsedFormatted)}**`
+    : undefined
+  const progressSegment = presentation.showProgress
+    ? !hasPlan
+      ? `${larkGreyText(zh ? "工具" : "Tools")} **${escapeLarkCardText(i18n.toolSummary(toolCount, failedToolCount))}**`
+      : snapshot.progress.trustworthy && snapshot.progress.total > 0
+        ? `${larkGreyText(i18n.progressLabel)} **${snapshot.progress.completed}/${snapshot.progress.total}**`
+        : `**${escapeLarkCardText(i18n.completedActivities(snapshot.progress.completed))}**`
+    : undefined
+
+  const measures = [elapsedSegment, progressSegment, usageSegment].filter(Boolean)
+  const overview = measures.length ? measures.join(` ${larkGreyText("·")} `) : undefined
   // An empty markdown element is not a valid card component.
-  return lines || larkGreyText(i18n.runStatus(snapshot.status))
+  return overview || larkGreyText(i18n.runStatus(snapshot.status))
 }
 
 function actionsElement(
   snapshot: RunProjectionSnapshot,
   webBase?: string | null,
   cotActive = false,
-  presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION
+  presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION,
+  workflowDisplay: WorkflowCardDisplayOptions = {}
 ): Record<string, unknown> {
-  const card = cardJson(snapshot, true, webBase, cotActive, presentation) as {
+  const card = cardJson(snapshot, true, webBase, cotActive, presentation, workflowDisplay) as {
     body: { elements: Array<Record<string, unknown> & { element_id?: string }> }
   }
   return (
@@ -791,9 +1567,10 @@ function renderedContent(
   snapshot: RunProjectionSnapshot,
   webBase?: string | null,
   cotActive = false,
-  presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION
+  presentation: LarkCardPresentation = DEFAULT_LARK_CARD_PRESENTATION,
+  workflowDisplay: WorkflowCardDisplayOptions = {}
 ): Record<Exclude<PendingCardMutation["operation"], "batch_update">, string> {
-  const visible = cardNeedsTrimming(snapshot, webBase, cotActive, presentation)
+  const visible = cardNeedsTrimming(snapshot, webBase, cotActive, presentation, workflowDisplay)
     ? trimCardSnapshot(snapshot)
     : snapshot
   return {
@@ -803,7 +1580,7 @@ function renderedContent(
     ),
     update_status: deterministicUuid(JSON.stringify(statusElement(visible, presentation))),
     update_actions: deterministicUuid(
-      JSON.stringify(actionsElement(visible, webBase, cotActive, presentation))
+      JSON.stringify(actionsElement(visible, webBase, cotActive, presentation, workflowDisplay))
     ),
     replace_card: deterministicUuid(
       serializeCard(
@@ -811,7 +1588,8 @@ function renderedContent(
         ["running", "queued"].includes(snapshot.status),
         webBase,
         cotActive,
-        presentation
+        presentation,
+        workflowDisplay
       )
     ),
   }
@@ -1035,6 +1813,7 @@ export function createLarkRunPresentationDriver(
       events,
       state: projection,
       terminalReason,
+      budgetExhausted,
     } = projectLarkCotEvents(
       current.projection,
       snapshot,
@@ -1045,8 +1824,54 @@ export function createLarkRunPresentationDriver(
     const handle = { cotId: current.cotId, messageId: current.messageId }
     try {
       if (events.length > 0) await cot.write(handle, events)
-      // RUN_FINISHED auto-completes; only an error terminal needs the call.
-      if (terminalReason === "error") await cot.complete(handle, "error")
+      // Feishu requires an explicit /message_cot/complete call for BOTH done
+      // and error terminals (and budget rotation) so the COT header transitions
+      // from "任务进行中" to "任务已完成 ⌄".
+      if (budgetExhausted) {
+        await cot.complete(handle, "done")
+        const segmentIndex =
+          typeof ref.opaqueState?.cotSegmentIndex === "number" ? ref.opaqueState.cotSegmentIndex : 1
+        const target = ref.opaqueState?.target as RunPresentationTarget | undefined
+        const delivery = target?.deliveryTarget
+        const chatId = delivery?.address.containerId
+        if (segmentIndex < 5 && delivery && chatId) {
+          try {
+            const inThread = presentsInThread(delivery)
+            const anchor = target.sourceMessageId ?? delivery.sourceMessageId
+            if (!inThread || anchor) {
+              const nextHandle = await cot.create({
+                chatId,
+                ...(anchor ? { originMessageId: anchor } : {}),
+                ...(inThread ? { replyInThread: true } : {}),
+              })
+              const nextSegRef: RunPresentationRef = {
+                ...ref,
+                opaqueState: {
+                  ...ref.opaqueState,
+                  cotSegmentIndex: segmentIndex + 1,
+                  cot: {
+                    status: "active",
+                    cotId: nextHandle.cotId,
+                    messageId: nextHandle.messageId,
+                    projection: createLarkCotProjectionState(),
+                  },
+                },
+              }
+              await checkpoint?.(nextSegRef)
+              return nextSegRef
+            }
+          } catch {
+            // Fall through cleanly to card-only fallback when segment rotation fails.
+          }
+        }
+        const rotated: RunPresentationRef = {
+          ...ref,
+          opaqueState: { ...ref.opaqueState, cot: { status: "disabled", reason: "budget" } },
+        }
+        await checkpoint?.(rotated)
+        return rotated
+      }
+      if (terminalReason) await cot.complete(handle, terminalReason)
     } catch (error) {
       const unsupported = isLarkCotUnsupportedError(error)
       const reason = unsupported
@@ -1107,14 +1932,18 @@ export function createLarkRunPresentationDriver(
     const delivery = target.deliveryTarget
     const chatId = delivery?.address.containerId
     if (!delivery || !chatId) return ref
-    // message_cot has no reply_in_thread: in a thread it could only sit in the
-    // main chat as a quote, which is the clutter threads exist to remove. The
-    // card's own timeline carries the process there instead.
-    if (presentsInThread(delivery)) return disable("thread")
+    const inThread = presentsInThread(delivery)
     const anchor = target.sourceMessageId ?? delivery.sourceMessageId
+    // Thread COT requires a real anchor message so `reply_in_thread: true`
+    // stays inside the topic rather than posting to the main chat.
+    if (inThread && !anchor) return disable("thread")
     let handle: { cotId: string; messageId: string }
     try {
-      handle = await cot.create({ chatId, ...(anchor ? { originMessageId: anchor } : {}) })
+      handle = await cot.create({
+        chatId,
+        ...(anchor ? { originMessageId: anchor } : {}),
+        ...(inThread ? { replyInThread: true } : {}),
+      })
     } catch (error) {
       if (isLarkCotUnsupportedError(error)) {
         rememberLarkCotUnsupported(target.adapterId, "unsupported", now())
@@ -1140,6 +1969,59 @@ export function createLarkRunPresentationDriver(
     return syncCot(active, snapshot, checkpoint)
   }
 
+  function workflowDisplayFor(
+    ref: RunPresentationRef | undefined,
+    snapshot: RunProjectionSnapshot
+  ): WorkflowCardDisplayOptions {
+    const cached = workflowDagImageState(ref)
+    const sig = graphSignature(snapshot)
+    const dagImageKey = cached && cached.signature === sig ? cached.imageKey : undefined
+    const rawStep = ref?.opaqueState?.workflowViewStep
+    const viewStep = typeof rawStep === "number" && Number.isSafeInteger(rawStep) ? rawStep : 0
+    return {
+      ...(dagImageKey ? { dagImageKey } : {}),
+      viewMode: resolveWorkflowViewMode(ref, dagImageKey),
+      viewStep,
+    }
+  }
+
+  /**
+   * Render and upload the workflow DAG topology PNG once per graph state change,
+   * caching `{ signature, imageKey }` inside `opaqueState.workflowDagImage`.
+   * Any failure degrades silently to native stage cards / table.
+   */
+  async function ensureWorkflowDagImage(
+    ref: RunPresentationRef,
+    snapshot: RunProjectionSnapshot,
+    checkpoint?: (ref: RunPresentationRef) => Promise<void>
+  ): Promise<RunPresentationRef> {
+    const graph = snapshot.workflowGraph
+    if (!graph?.nodes.length || !options.uploadImage) return ref
+    // Fail closed: never rasterize and upload workflow graph data containing leaking PII.
+    if (!hasNoLeakingPiiDeep(graph)) return ref
+    const sig = graphSignature(snapshot)
+    const cached = workflowDagImageState(ref)
+    if (cached && cached.signature === sig) return ref
+    try {
+      const renderFn = options.renderWorkflowDagImage ?? renderWorkflowDagPngDataUrl
+      const dataUrl = await renderFn(graph, snapshot.locale)
+      if (!dataUrl) return ref
+      const imageKey = await options.uploadImage(dataUrl)
+      if (!imageKey) return ref
+      const next: RunPresentationRef = {
+        ...ref,
+        opaqueState: {
+          ...ref.opaqueState,
+          workflowDagImage: { signature: sig, imageKey },
+        },
+      }
+      await checkpoint?.(next)
+      return next
+    } catch {
+      return ref
+    }
+  }
+
   async function ensureFollowUpControl(
     ref: RunPresentationRef,
     target: RunPresentationTarget,
@@ -1147,10 +2029,14 @@ export function createLarkRunPresentationDriver(
     checkpoint?: (ref: RunPresentationRef) => Promise<void>
   ): Promise<RunPresentationRef> {
     const platformMessageId = ref.platformMessageId
+    const shouldPushExternalBubbles =
+      options.followUpBubbles === true &&
+      !["completed", "failed", "cancelled"].includes(snapshot.status)
     if (
       platformMessageId &&
       target.deliveryTarget &&
-      (target.deliveryTarget.address.scopeKind === "thread" ||
+      (!shouldPushExternalBubbles ||
+        target.deliveryTarget.address.scopeKind === "thread" ||
         presentsInThread(target.deliveryTarget))
     ) {
       const next = {
@@ -1280,6 +2166,7 @@ export function createLarkRunPresentationDriver(
       opaqueState: { ...previousRef?.opaqueState, pendingCreate },
     })
     const cotActive = cotOpaqueState(previousRef)?.status === "active"
+    const workflowDisplay = workflowDisplayFor(previousRef, snapshot)
     const created = (await request("POST", "/cardkit/v1/cards", {
       type: "card_json",
       data: serializeCard(
@@ -1287,7 +2174,8 @@ export function createLarkRunPresentationDriver(
         ["running", "queued"].includes(snapshot.status),
         options.webEntryBaseUrl,
         cotActive,
-        presentation
+        presentation,
+        workflowDisplay
       ),
       uuid: pendingCreate.uuid,
     })) as { data?: { card_id?: string } }
@@ -1308,12 +2196,15 @@ export function createLarkRunPresentationDriver(
           : undefined,
         presentedStatus: snapshot.status,
         presentedGraph: graphSignature(snapshot),
+        presentedWorkflowView: workflowDisplay.viewMode,
+        presentedWorkflowDagKey: workflowDisplay.dagImageKey ?? "",
         presentedActivityCount: larkActivityCount(snapshot),
         presentedTrimmed: cardNeedsTrimming(
           snapshot,
           options.webEntryBaseUrl,
           cotActive,
-          presentation
+          presentation,
+          workflowDisplay
         ),
         presentedCot: cotActive,
         presentedLayout: CARD_LAYOUT_VERSION,
@@ -1322,7 +2213,8 @@ export function createLarkRunPresentationDriver(
           snapshot,
           options.webEntryBaseUrl,
           cotActive,
-          presentation
+          presentation,
+          workflowDisplay
         ),
         pendingCreate: undefined,
       },
@@ -1368,6 +2260,7 @@ export function createLarkRunPresentationDriver(
     }
     const cotState = cotOpaqueState(previousRef)
     const cotActive = cotState?.status === "active"
+    const workflowDisplay = workflowDisplayFor(previousRef, snapshot)
     let cardId = pendingReplacement.cardId
     let cardCreatedAt = pendingReplacement.cardCreatedAt
     if (!cardId) {
@@ -1385,7 +2278,8 @@ export function createLarkRunPresentationDriver(
           ["running", "queued"].includes(snapshot.status),
           options.webEntryBaseUrl,
           cotActive,
-          presentation
+          presentation,
+          workflowDisplay
         ),
         uuid: pendingReplacement.uuid,
       })) as { data?: { card_id?: string } }
@@ -1424,18 +2318,40 @@ export function createLarkRunPresentationDriver(
           !resumedExistingCard && snapshot.allowedActions.includes("steer")
             ? snapshot.revision
             : undefined,
+        ...(previousRef.opaqueState?.workflowDagImage
+          ? { workflowDagImage: previousRef.opaqueState.workflowDagImage }
+          : {}),
+        ...(previousRef.opaqueState?.workflowView
+          ? { workflowView: previousRef.opaqueState.workflowView }
+          : {}),
         presentedStatus: resumedExistingCard ? undefined : snapshot.status,
         presentedGraph: resumedExistingCard ? undefined : graphSignature(snapshot),
+        presentedWorkflowView: resumedExistingCard ? undefined : workflowDisplay.viewMode,
+        presentedWorkflowDagKey: resumedExistingCard
+          ? undefined
+          : (workflowDisplay.dagImageKey ?? ""),
         presentedActivityCount: resumedExistingCard ? undefined : larkActivityCount(snapshot),
         presentedTrimmed: resumedExistingCard
           ? undefined
-          : cardNeedsTrimming(snapshot, options.webEntryBaseUrl, cotActive, presentation),
+          : cardNeedsTrimming(
+              snapshot,
+              options.webEntryBaseUrl,
+              cotActive,
+              presentation,
+              workflowDisplay
+            ),
         presentedCot: cotActive,
         presentedLayout: CARD_LAYOUT_VERSION,
         presentedPreferences: JSON.stringify(presentation),
         presentedContent: resumedExistingCard
           ? undefined
-          : renderedContent(snapshot, options.webEntryBaseUrl, cotActive, presentation),
+          : renderedContent(
+              snapshot,
+              options.webEntryBaseUrl,
+              cotActive,
+              presentation,
+              workflowDisplay
+            ),
         pendingCreate: undefined,
         pendingMutation: undefined,
         pendingReplacement: undefined,
@@ -1460,6 +2376,7 @@ export function createLarkRunPresentationDriver(
     const current = state(ref)
     const cotState = cotOpaqueState(ref)
     const cotActive = cotState?.status === "active"
+    const workflowDisplay = workflowDisplayFor(ref, snapshot)
     if (now() - current.cardCreatedAt >= 14 * 24 * 60 * 60 * 1_000) {
       const replaced = await replaceCard(ref, current.target, snapshot, checkpoint)
       return replaced.ref
@@ -1486,7 +2403,13 @@ export function createLarkRunPresentationDriver(
       if (hasRenderedCardActions(snapshot, options.webEntryBaseUrl)) {
         batchElements.push({
           operation: "update_actions",
-          element: actionsElement(snapshot, options.webEntryBaseUrl, cotActive, presentation),
+          element: actionsElement(
+            snapshot,
+            options.webEntryBaseUrl,
+            cotActive,
+            presentation,
+            workflowDisplay
+          ),
         })
       }
       batchElements = batchElements.filter(({ operation: part, element }) => {
@@ -1559,7 +2482,13 @@ export function createLarkRunPresentationDriver(
                             presentation,
                             current.elementIds.summary
                           )
-                        : actionsElement(snapshot, options.webEntryBaseUrl, cotActive, presentation)
+                        : actionsElement(
+                            snapshot,
+                            options.webEntryBaseUrl,
+                            cotActive,
+                            presentation,
+                            workflowDisplay
+                          )
                   ),
                   sequence,
                   uuid: mutationUuid(operation),
@@ -1580,7 +2509,8 @@ export function createLarkRunPresentationDriver(
                       snapshot.status === "running" || snapshot.status === "queued",
                       options.webEntryBaseUrl,
                       cotActive,
-                      presentation
+                      presentation,
+                      workflowDisplay
                     ),
                   },
                   sequence,
@@ -1596,6 +2526,8 @@ export function createLarkRunPresentationDriver(
     // already on screen. Advancing the checkpoint is part of delivery.
     if (!current.pendingMutation && previousContent?.[operation] === content) return ref
     const pending = current.pendingMutation ?? desired
+    // Fail closed: never dispatch or checkpoint a card mutation from a snapshot containing leaking PII.
+    if (!current.pendingMutation && !hasNoLeakingPiiDeep(snapshot)) return ref
     const pendingRef: RunPresentationRef = {
       ...ref,
       opaqueState: { ...ref.opaqueState, pendingMutation: pending },
@@ -1641,7 +2573,13 @@ export function createLarkRunPresentationDriver(
         lastAcknowledgedSequence: pending.sequence,
         presentedContent: matchesDesired
           ? operation === "replace_card"
-            ? renderedContent(snapshot, options.webEntryBaseUrl, cotActive, presentation)
+            ? renderedContent(
+                snapshot,
+                options.webEntryBaseUrl,
+                cotActive,
+                presentation,
+                workflowDisplay
+              )
             : operation === "batch_update"
               ? {
                   ...previousContent,
@@ -1656,9 +2594,19 @@ export function createLarkRunPresentationDriver(
           ? {
               presentedStatus: matchesDesired ? snapshot.status : undefined,
               presentedGraph: matchesDesired ? graphSignature(snapshot) : undefined,
+              presentedWorkflowView: matchesDesired ? workflowDisplay.viewMode : undefined,
+              presentedWorkflowDagKey: matchesDesired
+                ? (workflowDisplay.dagImageKey ?? "")
+                : undefined,
               presentedActivityCount: matchesDesired ? larkActivityCount(snapshot) : undefined,
               presentedTrimmed: matchesDesired
-                ? cardNeedsTrimming(snapshot, options.webEntryBaseUrl, cotActive, presentation)
+                ? cardNeedsTrimming(
+                    snapshot,
+                    options.webEntryBaseUrl,
+                    cotActive,
+                    presentation,
+                    workflowDisplay
+                  )
                 : undefined,
               presentedCot: matchesDesired ? cotActive : undefined,
               presentedLayout: matchesDesired ? CARD_LAYOUT_VERSION : undefined,
@@ -1706,7 +2654,8 @@ export function createLarkRunPresentationDriver(
       )
       if (!provisional?.opaqueState?.cardId) {
         const withCot = await maybeOpenCot(provisional, target, snapshot, options?.checkpoint)
-        return openCard(target, snapshot, options?.checkpoint, withCot)
+        const withDag = await ensureWorkflowDagImage(withCot, snapshot, options?.checkpoint)
+        return openCard(target, snapshot, options?.checkpoint, withDag)
       }
       if (provisional.platformMessageId) {
         const current = state(provisional)
@@ -1741,7 +2690,9 @@ export function createLarkRunPresentationDriver(
       )
       ref = await react(ref, state(ref).target, reactionFor(snapshot), mutationOptions?.checkpoint)
       ref = await syncCot(ref, snapshot, mutationOptions?.checkpoint)
+      ref = await ensureWorkflowDagImage(ref, snapshot, mutationOptions?.checkpoint)
       const current = state(ref)
+      const wfDisplay = workflowDisplayFor(ref, snapshot)
       if (
         // An element update must not undo the 30KB projection. Replace the
         // bounded card until it fits again, then restore the complete layout.
@@ -1750,7 +2701,8 @@ export function createLarkRunPresentationDriver(
           snapshot,
           options.webEntryBaseUrl,
           cotOpaqueState(ref)?.status === "active",
-          presentation
+          presentation,
+          wfDisplay
         ) ||
         ref.opaqueState?.presentedLayout !== CARD_LAYOUT_VERSION ||
         ref.opaqueState?.presentedPreferences !== JSON.stringify(presentation) ||
@@ -1760,6 +2712,8 @@ export function createLarkRunPresentationDriver(
           ref.opaqueState?.presentedSteerRevision !== snapshot.revision) ||
         ref.opaqueState?.presentedStatus !== snapshot.status ||
         (ref.opaqueState?.presentedGraph ?? "") !== graphSignature(snapshot) ||
+        (ref.opaqueState?.presentedWorkflowView ?? "") !== (wfDisplay.viewMode ?? "") ||
+        (ref.opaqueState?.presentedWorkflowDagKey ?? "") !== (wfDisplay.dagImageKey ?? "") ||
         (cotOpaqueState(ref)?.status !== "active" &&
           ref.opaqueState?.presentedActivityCount !== larkActivityCount(snapshot)) ||
         // A COT that just died mid-run means the card on screen has no
@@ -1805,6 +2759,7 @@ export function createLarkRunPresentationDriver(
       )
       ref = await react(ref, state(ref).target, reactionFor(snapshot), mutationOptions?.checkpoint)
       ref = await syncCot(ref, snapshot, mutationOptions?.checkpoint)
+      ref = await ensureWorkflowDagImage(ref, snapshot, mutationOptions?.checkpoint)
       return mutate(ref, snapshot, "replace_card", mutationOptions?.checkpoint)
     },
   }

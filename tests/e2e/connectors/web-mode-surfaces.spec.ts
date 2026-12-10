@@ -30,15 +30,19 @@ test.describe("connectors — web-mode surfaces", () => {
     await page.goto("about:blank")
   })
 
-  test("@smoke Settings → Connections explains the host capability boundary", async ({ page }) => {
-    await page.goto("/settings?section=connections", { waitUntil: "domcontentloaded" })
-    await expect(page.getByText("Not available on this host", { exact: true })).toBeVisible({
-      timeout: 15_000,
-    })
-    await expect(
-      page.getByText(/needs the desktop app, or a paired host that runs it/i)
-    ).toBeVisible()
-  })
+  test(
+    "@smoke Settings → Connections explains the host capability boundary",
+    { annotation: { type: "playground-case", description: "connectors.web-boundary" } },
+    async ({ page }) => {
+      await page.goto("/settings?section=connections", { waitUntil: "domcontentloaded" })
+      await expect(page.getByText("Not available on this host", { exact: true })).toBeVisible({
+        timeout: 15_000,
+      })
+      await expect(
+        page.getByText(/needs the desktop app, or a paired host that runs it/i)
+      ).toBeVisible()
+    }
+  )
 
   test("inbox explains the missing host and opens pairing", async ({ page }) => {
     await page.goto("/inbox", { waitUntil: "domcontentloaded" })

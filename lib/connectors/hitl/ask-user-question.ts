@@ -170,10 +170,54 @@ export function buildAskUserSurface(input: {
   const selected = new Set(input.selected ?? [])
   const title = "需要你的回答 / Your answer is needed"
   const components: Record<string, unknown> = {
-    root: { component: "Card", title, children: ["q"] },
-    q: { component: "Text", text: request.question },
+    root: {
+      component: "Card",
+      title,
+      children: ["q"],
+      ...(request.header ? { auqHeader: request.header } : {}),
+      ...(request.step ? { auqStep: request.step } : {}),
+      auqMultiSelect: request.multiSelect,
+    },
+    q: { component: "Text", text: request.question, variant: "heading3" },
   }
   const rootChildren = components.root as { children: string[] }
+
+  if (request.context) {
+    components["ctx"] = { component: "Text", text: request.context, variant: "context" }
+    rootChildren.children.push("ctx")
+  }
+  if (request.visual) {
+    if (request.visual.kind === "image") {
+      components["visual"] = {
+        component: "Image",
+        src: request.visual.src,
+        alt: request.visual.alt ?? request.visual.title ?? "Visual preview",
+        ...(request.visual.title ? { title: request.visual.title } : {}),
+      }
+    } else if (request.visual.kind === "chart") {
+      components["visual"] = {
+        component: "Chart",
+        chartSpec: request.visual.chartSpec,
+        ...(request.visual.title ? { title: request.visual.title } : {}),
+        ...(request.visual.heightPx ? { heightPx: request.visual.heightPx } : {}),
+      }
+    } else if (request.visual.kind === "table") {
+      components["visual"] = {
+        component: "Table",
+        columns: request.visual.columns,
+        rows: request.visual.rows,
+        ...(request.visual.title ? { title: request.visual.title } : {}),
+      }
+    } else if (request.visual.kind === "mermaid") {
+      components["visual"] = {
+        component: "Mermaid",
+        code: request.visual.code,
+        ...(request.visual.imageSrc ? { src: request.visual.imageSrc } : {}),
+        ...(request.visual.title ? { title: request.visual.title } : {}),
+      }
+    }
+    if (components["visual"]) rootChildren.children.push("visual")
+  }
 
   if (request.options.length > 0) {
     const optIds: string[] = []
@@ -185,6 +229,11 @@ export function buildAskUserSurface(input: {
         component: "Button",
         text: picked ? `✓ ${option.label}` : option.label,
         action: request.multiSelect ? "toggle" : "select",
+        optionIndex: index + 1,
+        ...(option.description ? { description: option.description } : {}),
+        ...(option.recommended ? { recommended: true } : {}),
+        ...(option.preview ? { preview: option.preview } : {}),
+        ...(option.previewFormat ? { previewFormat: option.previewFormat } : {}),
         ...(picked ? { variant: "primary" } : {}),
         ...bindingHintProps(binding, request.multiSelect ? "toggle" : "select", option.value),
       }
@@ -440,6 +489,7 @@ export async function settleAskUserCard(
       ...(formatted
         ? { detail: `**${meta.request.question.slice(0, 200)}**\n> ${formatted.slice(0, 280)}` }
         : {}),
+      meta: { closedAtMs: Date.now() },
     })
     return
   }
@@ -676,7 +726,12 @@ export async function applyAskUserCallback(
           )
         : []
       const selected = [...new Set([...entry.selected, ...payloadValues])]
-      const text = op === "submit_text" ? (payloadValue ?? event.value ?? "") : ""
+      const formCustomText =
+        typeof event.payload?.customAnswer === "string"
+          ? event.payload.customAnswer.trim()
+          : undefined
+      const text =
+        formCustomText || (op === "submit_text" ? (payloadValue ?? event.value ?? "") : "")
       const resolved = resolveAskUser(
         entry.sessionId,
         entry.toolUseId,

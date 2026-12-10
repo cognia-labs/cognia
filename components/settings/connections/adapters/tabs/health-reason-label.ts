@@ -16,6 +16,7 @@ export const KNOWN_HEALTH_REASONS = [
   "auth_failed",
   "credentials_missing",
   "credentials_unavailable",
+  "heartbeat_stale",
   "no_data",
   "transport_error",
 ] as const

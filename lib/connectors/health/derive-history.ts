@@ -42,6 +42,20 @@ export interface DeriveHistoryOptions {
 
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000
 const DEFAULT_BUCKET_MS = 30 * 60 * 1000
+/**
+ * Maximum age of a `running` / `starting` heartbeat or activity signal before
+ * it is treated as stale (`unknown`). Active heartbeats fire every 30s and
+ * passive heartbeats every 60s, so 5 minutes tolerates brief stalls while
+ * ensuring a 12-hour-old heartbeat never reads as healthy (F9).
+ */
+export const DEFAULT_HEARTBEAT_STALE_MS = 5 * 60 * 1000
+
+export interface DeriveCurrentStateOptions {
+  /** Current clock ms. When provided, stale running/starting signals degrade to `unknown`. */
+  now?: number
+  /** Override heartbeat freshness TTL (default 5 min). */
+  maxHeartbeatAgeMs?: number
+}
 
 function classify(entry: AuditEntry): HealthCellState {
   const kind = entry.kind
@@ -142,29 +156,88 @@ export function deriveHistory(
  * Find the latest `adapter.heartbeat` row's snapshot OR fall back to the
  * latest state-bearing kind. Used by the Health Tab pill.
  */
-export function deriveCurrentState(entries: AuditEntry[]): {
+export function deriveCurrentState(
+  entries: AuditEntry[],
+  options: DeriveCurrentStateOptions = {}
+): {
   state: HealthCellState
   reason?: string
   lastActivityAt?: number
   at?: number
 } {
   if (entries.length === 0) return { state: "unknown" }
-  const sorted = [...entries].sort((a, b) => b.at - a.at)
-  for (const entry of sorted) {
-    if (entry.kind === "adapter.heartbeat") {
-      const fields = entry.fields ?? {}
-      const state = (fields.state as HealthCellState | undefined) ?? "running"
-      return {
-        state,
-        reason: fields.reason as string | undefined,
-        lastActivityAt: fields.lastActivityAt as number | undefined,
-        at: entry.at,
+  const now = options.now
+  const maxAgeMs = options.maxHeartbeatAgeMs ?? DEFAULT_HEARTBEAT_STALE_MS
+  const isStale = (at: number): boolean => now !== undefined && now - at > maxAgeMs
+
+  // Deterministic same-millisecond precedence: terminal stop > down fault >
+  // degraded fault > explicit restart (adapter.started) > heartbeat > other (#8c).
+  const sameTsRank = (entry: AuditEntry): number => {
+    if (entry.kind === "adapter.stopped") return 5
+    if (entry.kind === "adapter.heartbeat") return 1
+    if (entry.kind === "adapter.started") return 2
+    const kindState = classify(entry)
+    if (kindState === "down") return 4
+    if (kindState === "degraded") return 3
+    return 0
+  }
+  const sorted = [...entries].sort((a, b) => b.at - a.at || sameTsRank(b) - sameTsRank(a))
+  if (sorted[0].kind === "adapter.stopped") {
+    return { state: classify(sorted[0]), reason: sorted[0].reason, at: sorted[0].at }
+  }
+  const latestHeartbeat = sorted.find((entry) => entry.kind === "adapter.heartbeat")
+  if (latestHeartbeat) {
+    // Scan events newer than (or same-ms ahead of) the latest heartbeat:
+    //  - faults override the older heartbeat;
+    //  - adapter.started (written only once observed === "running") resets a prior
+    //    down/stale heartbeat while still respecting heartbeat TTL (#8b);
+    //  - non-lifecycle running events (e.g. delivery.success) end the newer-fault
+    //    scan WITHOUT overriding a down/stale inbound heartbeat (#8a boundary).
+    for (const entry of sorted) {
+      if (entry === latestHeartbeat || entry.at < latestHeartbeat.at) break
+      if (entry.kind === "adapter.heartbeat") continue
+      if (entry.kind === "adapter.started") {
+        if (isStale(entry.at)) {
+          return { state: "unknown", reason: "heartbeat_stale", at: entry.at }
+        }
+        return { state: "running", reason: entry.reason, at: entry.at }
       }
+      const kindState = classify(entry)
+      if (kindState === "down" || kindState === "degraded") {
+        return { state: kindState, reason: entry.reason, at: entry.at }
+      }
+      if (kindState === "running") break
+    }
+  }
+  if (latestHeartbeat) {
+    const fields = latestHeartbeat.fields ?? {}
+    const state = (fields.state as HealthCellState | undefined) ?? "running"
+    if ((state === "running" || state === "starting") && isStale(latestHeartbeat.at)) {
+      return {
+        state: "unknown",
+        reason: "heartbeat_stale",
+        lastActivityAt: fields.lastActivityAt as number | undefined,
+        at: latestHeartbeat.at,
+      }
+    }
+    return {
+      state,
+      reason: fields.reason as string | undefined,
+      lastActivityAt: fields.lastActivityAt as number | undefined,
+      at: latestHeartbeat.at,
     }
   }
   // No heartbeats — synthesise from the latest classifying event.
   const latest = sorted[0]
-  return { state: classify(latest), reason: latest.reason, at: latest.at }
+  const state = classify(latest)
+  if (
+    latest.kind !== "adapter.stopped" &&
+    (state === "running" || state === "starting") &&
+    isStale(latest.at)
+  ) {
+    return { state: "unknown", reason: "heartbeat_stale", at: latest.at }
+  }
+  return { state, reason: latest.reason, at: latest.at }
 }
 
 /**

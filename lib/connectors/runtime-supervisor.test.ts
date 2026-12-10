@@ -346,4 +346,180 @@ describe("ConnectorRuntimeSupervisor", () => {
 
     expect(maxActive).toBeLessThanOrEqual(4)
   })
+
+  it("retains a partially started transport when start-failure cleanup rejects so the next generation cannot double-start (HU-13)", async () => {
+    const broken = adapter("adapter-1")
+    broken.stop = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("stop rejected"))
+      .mockResolvedValueOnce(undefined)
+    const replacement = adapter("adapter-1")
+    let builds = 0
+    const runtime = definition("adapter-1", {
+      build: jest.fn(async () => {
+        builds += 1
+        return builds === 1 ? broken : replacement
+      }),
+      start: jest.fn(async (instance) => {
+        if (instance === broken) throw new Error("partial start failed")
+      }),
+    })
+    const supervisor = new ConnectorRuntimeSupervisor({ audit: jest.fn() })
+    supervisor.setDefinition(runtime)
+
+    await supervisor.reconcileAdapter("adapter-1", "initial")
+
+    expect(broken.stop).toHaveBeenCalledTimes(1)
+    expect(supervisor.getRunningAdapter("adapter-1")?.adapter).toBe(broken)
+    expect(supervisor.getSnapshot("adapter-1")).toMatchObject({
+      observedState: "failed",
+      reasonCode: "stop_failed",
+    })
+
+    // Next generation stops the retained handle before building replacement.
+    await supervisor.reconcileAdapter("adapter-1", "retry")
+    expect(broken.stop).toHaveBeenCalledTimes(2)
+    expect(runtime.build).toHaveBeenCalledTimes(2)
+    expect(supervisor.getRunningAdapter("adapter-1")?.adapter).toBe(replacement)
+  })
+
+  it("applies stopTimeoutMs to start-failure cleanup so a hung stop() never wedges subsequent reloads (HU-22)", async () => {
+    let releaseHungStop!: () => void
+    const hung = adapter("adapter-1")
+    hung.stop = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseHungStop = resolve
+        })
+    )
+    const runtime = definition("adapter-1", {
+      build: jest.fn(async () => hung),
+      start: jest.fn(async () => {
+        throw new Error("start boom")
+      }),
+    })
+    const supervisor = new ConnectorRuntimeSupervisor({
+      audit: jest.fn(),
+      stopTimeoutMs: 10,
+    })
+    supervisor.setDefinition(runtime)
+
+    await supervisor.reconcileAdapter("adapter-1", "initial")
+
+    expect(supervisor.getSnapshot("adapter-1")).toMatchObject({
+      observedState: "failed",
+      reasonCode: "stop_timeout",
+    })
+    expect(supervisor.getRunningAdapter("adapter-1")?.adapter).toBe(hung)
+
+    // Subsequent reload is NOT blocked by the earlier hung stop(); once it can
+    // stop cleanly, the next generation proceeds.
+    hung.stop = jest.fn().mockResolvedValue(undefined)
+    runtime.start = jest.fn().mockResolvedValue(undefined)
+    await supervisor.reconcileAdapter("adapter-1", "recovery")
+    releaseHungStop()
+
+    expect(supervisor.getSnapshot("adapter-1")).toMatchObject({
+      observedState: "running",
+      reasonCode: "recovery",
+    })
+  })
+
+  it("does not call start() when a generation is superseded during registerRust()", async () => {
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve
+    })
+    let releaseRegisterRust!: () => void
+    const startedGens: number[] = []
+    const runtime = definition("adapter-1", {
+      registerRust: jest.fn(async (_adapter, generation) => {
+        if (generation === 1) {
+          markEntered()
+          await new Promise<void>((resolve) => {
+            releaseRegisterRust = resolve
+          })
+        }
+      }),
+      start: jest.fn(async (_adapter, _signal, generation) => {
+        startedGens.push(generation)
+      }),
+    })
+    const supervisor = new ConnectorRuntimeSupervisor({ audit: jest.fn() })
+    supervisor.setDefinition(runtime)
+
+    const first = supervisor.reconcileAdapter("adapter-1", "boot")
+    await entered
+    const second = supervisor.restartAdapter("adapter-1", "user_restart")
+    releaseRegisterRust()
+    await Promise.all([first, second])
+
+    expect(startedGens).toEqual([2])
+    expect(runtime.unregisterRust).toHaveBeenCalledWith("adapter-1", 1)
+  })
+
+  it("publishes stopped when removeDefinition() is raced by suspendOwner()", async () => {
+    let markStopping!: () => void
+    const stopping = new Promise<void>((resolve) => {
+      markStopping = resolve
+    })
+    let releaseStop!: () => void
+    const running = adapter("adapter-1")
+    running.stop = jest.fn(() => {
+      markStopping()
+      return new Promise<void>((resolve) => {
+        releaseStop = resolve
+      })
+    })
+    const runtime = definition("adapter-1", {
+      build: jest.fn(async () => running),
+    })
+    const supervisor = new ConnectorRuntimeSupervisor({ audit: jest.fn() })
+    supervisor.setDefinition(runtime)
+
+    await supervisor.reconcileAdapter("adapter-1", "boot")
+    expect(supervisor.getSnapshot("adapter-1")?.observedState).toBe("running")
+
+    const removing = supervisor.removeDefinition("adapter-1", "user_deleted")
+    await stopping
+    const suspending = supervisor.suspendOwner(runtime.owner)
+    releaseStop()
+    await Promise.all([removing, suspending])
+
+    expect(supervisor.hasDefinition("adapter-1")).toBe(false)
+    expect(supervisor.getRunningAdapter("adapter-1")).toBeUndefined()
+    expect(supervisor.getSnapshot("adapter-1")?.observedState).toBe("stopped")
+  })
+
+  it("does not overwrite a live adopted adapter when stale build disposal fails", async () => {
+    let markBuilding!: () => void
+    const enteredBuild = new Promise<void>((resolve) => {
+      markBuilding = resolve
+    })
+    let releaseBuild!: () => void
+    const stale = adapter("stale-built")
+    stale.stop = jest.fn().mockRejectedValue(new Error("stop_boom"))
+    const adopted = adapter("adopted-live")
+    const runtime = definition("adapter-1", {
+      build: jest.fn(async () => {
+        markBuilding()
+        await new Promise<void>((resolve) => {
+          releaseBuild = resolve
+        })
+        return stale
+      }),
+    })
+    const supervisor = new ConnectorRuntimeSupervisor({ audit: jest.fn() })
+    supervisor.setDefinition(runtime)
+
+    const building = supervisor.reconcileAdapter("adapter-1", "boot")
+    await enteredBuild
+    supervisor.adoptRunningAdapter(runtime, adopted, new AbortController())
+    expect(supervisor.getRunningAdapter("adapter-1")?.adapter).toBe(adopted)
+
+    releaseBuild()
+    await building
+
+    expect(supervisor.getRunningAdapter("adapter-1")?.adapter).toBe(adopted)
+  })
 })

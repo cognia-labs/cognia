@@ -6,7 +6,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
 function renderWithTooltipProvider(ui: React.ReactElement) {
-  return render(<TooltipProvider>{ui}</TooltipProvider>)
+  return render(<TooltipProvider delayDuration={0}>{ui}</TooltipProvider>)
 }
 
 // ---------------------------------------------------------------------------
@@ -65,7 +65,11 @@ jest.mock("@/hooks/connectors/use-conversation-standings", () => ({
   useConversationStandings: () => mockStandings,
 }))
 
-function standing(patch: Partial<ConversationStanding["computerUse"]> = {}, hitl = true) {
+function standing(
+  patch: Partial<ConversationStanding["computerUse"]> = {},
+  hitl = true,
+  extra: Partial<Pick<ConversationStanding, "adapterMissing" | "hasDynamicRoutingRules">> = {}
+) {
   return {
     computerUse: {
       requested: false,
@@ -75,7 +79,8 @@ function standing(patch: Partial<ConversationStanding["computerUse"]> = {}, hitl
       ...patch,
     },
     requireHitlForWrites: hitl,
-    adapterMissing: false,
+    adapterMissing: extra.adapterMissing ?? false,
+    hasDynamicRoutingRules: extra.hasDynamicRoutingRules ?? false,
   } satisfies ConversationStanding
 }
 
@@ -224,6 +229,25 @@ describe("ConversationsTab", () => {
     )
     expect(screen.getByTestId("conversations-summary-hitl")).toHaveTextContent(
       "Writes without confirmation: 1"
+    )
+  })
+
+  it("notes dynamic dispatch routing rules in the Computer Use tooltip (B07)", async () => {
+    mockOverrides = [makeOverride("ov-dyn", "telegram:a1:9", { allowComputerUse: true })]
+    mockStandings = new Map([
+      [
+        "ov-dyn",
+        standing({ requested: true, effective: false, limitedBy: ["character"] }, true, {
+          hasDynamicRoutingRules: true,
+        }),
+      ],
+    ])
+    renderWithTooltipProvider(<ConversationsTab />)
+    const badge = screen.getByTestId("cu-limited-badge-ov-dyn")
+    fireEvent.pointerMove(badge, { pointerType: "mouse" })
+    fireEvent.focus(badge)
+    await waitFor(() =>
+      expect(screen.getByTestId("cu-limited-reason-ov-dyn")).toHaveTextContent(/routing rules/i)
     )
   })
 

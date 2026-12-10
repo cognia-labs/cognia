@@ -47,6 +47,25 @@ describe("delegation-readiness (F9)", () => {
         reauthRequired: false,
       })
     ).toBe("unknown")
+    const now = 1_765_000_000_000
+    expect(
+      deriveAdapterReadinessStatus({
+        adapterRow,
+        healthState: "running",
+        healthAt: now - 12 * 60 * 60 * 1000,
+        now,
+        reauthRequired: false,
+      })
+    ).toBe("unknown")
+    expect(
+      deriveAdapterReadinessStatus({
+        adapterRow,
+        healthState: "running",
+        healthAt: now - 30_000,
+        now,
+        reauthRequired: false,
+      })
+    ).toBe("ready")
     expect(
       deriveAdapterReadinessStatus({
         adapterRow,

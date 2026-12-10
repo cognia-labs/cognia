@@ -102,6 +102,16 @@ export class ConnectorRuntimeSupervisor {
     this.definitions.set(id, disabled)
     this.pendingRemoval.add(id)
     await this.reconcileAdapter(id, reason)
+    // Wait for any newer queued lane (e.g. suspendOwner racing removal) before
+    // deleting the definition, so that lane still sees the disabled definition
+    // and publishes the terminal "stopped" snapshot.
+    let lastAwaited: Promise<void> | undefined
+    while (this.pendingRemoval.has(id)) {
+      const queued = this.lanes.get(id)
+      if (!queued || queued === lastAwaited) break
+      lastAwaited = queued
+      await queued.catch(() => undefined)
+    }
     if (this.pendingRemoval.has(id) && !this.active.has(id)) {
       this.definitions.delete(id)
       this.pendingRemoval.delete(id)
@@ -179,6 +189,7 @@ export class ConnectorRuntimeSupervisor {
     this.setDefinition(definition)
     const adoptedGeneration = generation ?? (this.requestedGeneration.get(definition.id) ?? 0) + 1
     this.requestedGeneration.set(definition.id, adoptedGeneration)
+    this.inProgress.get(definition.id)?.abort()
     this.active.set(definition.id, {
       adapter,
       abortController,
@@ -280,6 +291,10 @@ export class ConnectorRuntimeSupervisor {
         }
         await definition.registerRust(built, generation)
         rustRegistered = true
+        if (!this.isLatest(id, generation)) {
+          await this.disposeStale(definition, built, abortController, generation, rustRegistered)
+          return
+        }
         this.publishSnapshot(definition, generation, "starting", reason)
         await definition.start(built, abortController.signal, generation)
         if (!this.isLatest(id, generation)) {
@@ -318,14 +333,40 @@ export class ConnectorRuntimeSupervisor {
       } catch (error) {
         abortController.abort()
         if (publishAttempted) definition.unpublish(id, generation)
-        this.active.delete(id)
-        if (built) await built.stop().catch(() => undefined)
-        if (rustRegistered) await definition.unregisterRust(id, generation).catch(() => undefined)
+        if (this.active.get(id)?.generation === generation) this.active.delete(id)
+        let cleanupFailureReason: string | null = null
+        if (built) {
+          const stopped = await this.stopWithTimeout(built)
+          if (!stopped.ok) {
+            // Retain the unconfirmed transport so the next generation must stop
+            // it before building a second live connection, and never block the
+            // per-connector lane behind an unbounded stop(). Never overwrite a
+            // newer generation (e.g. an adopted live adapter) already in active.
+            const existing = this.active.get(id)
+            if (!existing || existing.generation <= generation) {
+              this.active.set(id, { adapter: built, abortController, generation, definition })
+            }
+            cleanupFailureReason = stopped.reason
+          } else if (rustRegistered) {
+            try {
+              await definition.unregisterRust(id, generation)
+            } catch {
+              const existing = this.active.get(id)
+              if (!existing || existing.generation <= generation) {
+                this.active.set(id, { adapter: built, abortController, generation, definition })
+              }
+              cleanupFailureReason = "rust_unregister_failed"
+            }
+          }
+        } else if (rustRegistered) {
+          await definition.unregisterRust(id, generation).catch(() => undefined)
+        }
         if (!this.isLatest(id, generation)) return
         const reasonCode =
-          typeof error === "object" && error !== null && "reasonCode" in error
+          cleanupFailureReason ??
+          (typeof error === "object" && error !== null && "reasonCode" in error
             ? String(error.reasonCode)
-            : "start_failed"
+            : "start_failed")
         this.publishSnapshot(definition, generation, "failed", reasonCode)
         await this.auditError(id, reasonCode, error)
       } finally {
@@ -354,16 +395,22 @@ export class ConnectorRuntimeSupervisor {
     const stopped = await this.stopWithTimeout(adapter)
     if (!stopped.ok) {
       // A superseded build/start may already own a live transport. Retain it
-      // as the cleanup target for the newest lane; otherwise that lane would
-      // start a replacement after a failed stale stop and create two sockets.
-      this.active.set(definition.id, { adapter, abortController, generation, definition })
+      // as the cleanup target for the newest lane (without overwriting a newer
+      // live generation such as an adopted adapter).
+      const existing = this.active.get(definition.id)
+      if (!existing || existing.generation <= generation) {
+        this.active.set(definition.id, { adapter, abortController, generation, definition })
+      }
       return
     }
     if (rustRegistered) {
       try {
         await definition.unregisterRust(definition.id, generation)
       } catch {
-        this.active.set(definition.id, { adapter, abortController, generation, definition })
+        const existing = this.active.get(definition.id)
+        if (!existing || existing.generation <= generation) {
+          this.active.set(definition.id, { adapter, abortController, generation, definition })
+        }
       }
     }
   }
@@ -388,8 +435,11 @@ export class ConnectorRuntimeSupervisor {
   ): Promise<{ ok: true } | { ok: false; reason: "stop_timeout" | "stop_failed" }> {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
+      const stopPromise = Promise.resolve().then(() => adapter.stop())
+      // Prevent an UnhandledPromiseRejection if stop() rejects after stopTimeoutMs (HU-22).
+      void stopPromise.catch(() => undefined)
       await Promise.race([
-        adapter.stop(),
+        stopPromise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("stop_timeout")), this.stopTimeoutMs)
         }),

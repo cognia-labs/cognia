@@ -534,6 +534,91 @@ describe("ConnectorBus.dispatchConnectorCallback", () => {
     unregister()
   })
 
+  it("toggles workflow_view in binding presentationState when provenance matches and denies forged cards", async () => {
+    const bus = getBus()
+    await getDb().executionRuns.put({
+      id: "run-wf-view-1",
+      kind: "workflow",
+      sourceId: "wf-1",
+      title: "Release workflow",
+      status: "running",
+      currentRevision: 2,
+      startedAt: 1,
+      updatedAt: 2,
+      latestSnapshot: {
+        runId: "run-wf-view-1",
+        kind: "workflow",
+        title: "Release workflow",
+        status: "running",
+        revision: 2,
+        startedAt: 1,
+        updatedAt: 2,
+        elapsedMs: 1000,
+        progress: { completed: 1, total: 2, trustworthy: true },
+        activeSteps: [],
+        recentSteps: [],
+        pendingSteps: [],
+        pendingStepCount: 0,
+        activities: [],
+        artifacts: [],
+        allowedActions: ["open_details"],
+      },
+    })
+    await getDb().executionRunBindings.put({
+      id: "wf-binding-1",
+      runId: "run-wf-view-1",
+      adapterId: "adp_tg",
+      conversationKey: "telegram:adp_tg:c1",
+      platformMessageId: "msg_1",
+      status: "active",
+      deliveryMode: "native",
+      presentationState: { workflowView: "dag", workflowViewStep: 0 },
+      lastProjectedRevision: 2,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+
+    const decisions: Array<{ status: string; action?: string }> = []
+    await bus.dispatchConnectorCallback(
+      makeEvent({
+        triggerId: "run:run-wf-view-1:workflow_view:pipeline:2:0",
+        surfaceId: "execution-run:run-wf-view-1",
+        originatingMessageId: "forged_msg",
+        value: "workflow_view",
+        payload: {
+          runId: "run-wf-view-1",
+          action: "workflow_view",
+          workflowView: "pipeline",
+          revision: 2,
+        },
+      }),
+      { onDecision: (d) => decisions.push(d as { status: string; action?: string }) }
+    )
+    expect(decisions[0]?.status).toBe("denied")
+
+    await bus.dispatchConnectorCallback(
+      makeEvent({
+        triggerId: "run:run-wf-view-1:workflow_view:pipeline:2:0",
+        surfaceId: "execution-run:run-wf-view-1",
+        originatingMessageId: "msg_1",
+        value: "workflow_view",
+        payload: {
+          runId: "run-wf-view-1",
+          action: "workflow_view",
+          workflowView: "pipeline",
+          revision: 2,
+        },
+      }),
+      { onDecision: (d) => decisions.push(d as { status: string; action?: string }) }
+    )
+    expect(decisions[1]).toMatchObject({ status: "accepted", action: "workflow_view" })
+    const saved = await getDb().executionRunBindings.get("wf-binding-1")
+    expect(saved?.presentationState).toMatchObject({
+      workflowView: "pipeline",
+      workflowViewStep: 1,
+    })
+  })
+
   it("audits callback.handler_failed when handler throws", async () => {
     const bus = getBus()
     bus.callbackHandler = () => {

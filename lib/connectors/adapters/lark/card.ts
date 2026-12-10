@@ -19,12 +19,17 @@ import {
   type A2UIWalkNode,
   bindingHintFields,
 } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
-import { buildLarkCommandFrame } from "./command-cards"
+import { buildLarkCommandFrame, buildLarkCommandReply, chineseHalf } from "./command-cards"
 import {
   LARK_ICON,
   escapeLarkCardText,
   larkButtonRow,
+  larkCallout,
   larkCard,
+  larkCollapsiblePanel,
+  larkInteractiveContainer,
+  larkNote,
+  larkSidebarUrl,
   type LarkCardTone,
   type LarkIcon,
 } from "./card-kit"
@@ -71,16 +76,46 @@ function usesCommandFrame(surfaceId: string): boolean {
  * approval asks for a decision (orange), a question asks for an answer, help
  * and the schedule list inform.
  */
-function surfaceHeaderStyle(surfaceId: string): { tone: LarkCardTone; icon?: LarkIcon } {
-  if (/^(tool_approve:|plan_approve:|media_grant:|wfsurf:)/.test(surfaceId))
-    return { tone: "warning", icon: LARK_ICON.approval }
-  if (surfaceId.startsWith("au_")) return { tone: "info", icon: LARK_ICON.help }
+function surfaceHeaderStyle(surfaceId: string): {
+  tone: LarkCardTone
+  icon?: LarkIcon
+  tags?: Array<{ text: string; tone?: LarkCardTone }>
+} {
+  if (surfaceId.startsWith("tool_approve:"))
+    return {
+      tone: "warning",
+      icon: LARK_ICON.approval,
+      tags: [{ text: "需授权", tone: "warning" }],
+    }
+  if (surfaceId.startsWith("plan_approve:"))
+    return {
+      tone: "warning",
+      icon: LARK_ICON.approval,
+      tags: [{ text: "待批准", tone: "warning" }],
+    }
+  if (surfaceId.startsWith("media_grant:"))
+    return { tone: "warning", icon: LARK_ICON.safe, tags: [{ text: "附件授权", tone: "warning" }] }
+  if (/^(wfsurf:|wffanout:)/.test(surfaceId))
+    return {
+      tone: "warning",
+      icon: LARK_ICON.approval,
+      tags: [{ text: "工作流审批", tone: "warning" }],
+    }
+  if (surfaceId.startsWith("au_"))
+    return { tone: "info", icon: LARK_ICON.help, tags: [{ text: "需要回答", tone: "info" }] }
   if (/^(help:|welcome:)/.test(surfaceId)) return { tone: "info", icon: LARK_ICON.bot }
   if (surfaceId.startsWith("schedule-list-")) return { tone: "info", icon: LARK_ICON.calendar }
+  if (/^(issue:|issue-)/.test(surfaceId))
+    return { tone: "info", icon: LARK_ICON.todo, tags: [{ text: "Issue", tone: "info" }] }
+  if (surfaceId.startsWith("room_handoff:"))
+    return { tone: "info", icon: LARK_ICON.member, tags: [{ text: "小队转交", tone: "info" }] }
   return { tone: "info" }
 }
 
-export { buildLarkCommandFrame, buildLarkCommandReply } from "./command-cards"
+const APPROVAL_SURFACE_PATTERN =
+  /^(tool_approve:|plan_approve:|media_grant:|wfsurf:|wffanout:|room_handoff:|personal_disclosure:)/
+
+export { buildLarkCommandFrame, buildLarkCommandReply }
 
 // ---------------------------------------------------------------------------
 // Segment → Lark body
@@ -269,6 +304,31 @@ interface LarkCardElement {
 export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<LarkMessageBody> {
   const nodes = new Map<string, A2UIWalkNode>()
   walkA2UISurface(input.surface, (node) => nodes.set(node.id, node))
+  const denyNode = nodes.get("deny")
+  const isToolApprovalCard =
+    input.surfaceId.startsWith("tool_approve:") ||
+    (denyNode?.component === "Button" &&
+      typeof denyNode.raw.value === "string" &&
+      denyNode.raw.value.startsWith("tool_deny:"))
+  const isAskUserCard = input.surfaceId.startsWith("au_")
+  const isApprovalCard = APPROVAL_SURFACE_PATTERN.test(input.surfaceId) || isToolApprovalCard
+  const cleanApprovalCopy = (text: string) =>
+    isApprovalCard || isAskUserCard ? chineseHalf(text) : text
+  const rootRaw = nodes.get(input.surface.rootId)?.raw ?? {}
+  const auqTags: Array<{ text: string; tone?: LarkCardTone }> = []
+  if (isAskUserCard) {
+    const auqHeader = typeof rootRaw.auqHeader === "string" ? rootRaw.auqHeader.trim() : ""
+    const auqStep = rootRaw.auqStep as { current?: number; total?: number } | undefined
+    if (auqHeader) auqTags.push({ text: auqHeader.slice(0, 18), tone: "info" })
+    if (auqStep && typeof auqStep.current === "number" && typeof auqStep.total === "number") {
+      auqTags.push({ text: `问题 ${auqStep.current}/${auqStep.total}`, tone: "neutral" })
+    }
+    if (rootRaw.auqMultiSelect === true) {
+      auqTags.push({ text: "多选", tone: "info" })
+    } else if (auqTags.length === 0) {
+      auqTags.push({ text: "需要回答", tone: "info" })
+    }
+  }
   const visited = new Set<string>()
   let header: { title: { content: string; tag: string } } | undefined
   let tableCount = 0
@@ -322,46 +382,119 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
       case "Card": {
         const title = stringValue(raw.title)
         const result: LarkCardElement[] = []
-        if (title && !header) header = { title: plain(title) }
+        if (title && !header) header = { title: plain(cleanApprovalCopy(title)) }
         else if (title) result.push(markdown(`**${escapeLarkMarkdown(title)}**`))
         if (raw.description) result.push(markdown(escapeLarkMarkdown(stringValue(raw.description))))
         return [...result, ...groupButtons(await children())]
       }
       case "Text": {
-        const text = escapeLarkMarkdown(stringValue(raw.text))
-        return text
-          ? [markdown(/^heading[123]$/.test(stringValue(raw.variant)) ? `**${text}**` : text)]
-          : []
+        const rawText = stringValue(raw.text)
+        if (!rawText) return []
+        if (isApprovalCard && node.id === "recipients") {
+          return [
+            larkCallout(
+              escapeLarkMarkdown(rawText),
+              "warning",
+              LARK_ICON.warning
+            ) as LarkCardElement,
+          ]
+        }
+        const cleaned = node.id === "prompt" ? cleanApprovalCopy(rawText) : rawText
+        const text = escapeLarkMarkdown(cleaned)
+        return [markdown(/^heading[123]$/.test(stringValue(raw.variant)) ? `**${text}**` : text)]
       }
-      case "Link":
-        return raw.href
-          ? [
-              markdown(
-                `[${escapeLarkMarkdown(stringValue(raw.text) || stringValue(raw.href))}](${stringValue(raw.href)})`
-              ),
-            ]
-          : []
-      case "Alert":
+      case "Link": {
+        const href = stringValue(raw.href).trim()
+        if (!href) return []
+        const linkLabel = escapeLarkMarkdown(stringValue(raw.text) || href)
+        if (/^https?:\/\//i.test(href)) {
+          return [markdown(`[${linkLabel}](${larkSidebarUrl(href)})`)]
+        }
+        // Feishu Card 2.0 markdown only permits http(s) hyperlinks; keep
+        // internal/app deep-links readable as quiet notation instead of dead links.
         return [
-          markdown(
-            `⚠️ **${escapeLarkMarkdown(stringValue(raw.title) || "Alert")}** ${escapeLarkMarkdown(stringValue(raw.message) || stringValue(raw.text))}`
+          larkNote(
+            linkLabel === escapeLarkMarkdown(href)
+              ? linkLabel
+              : `${linkLabel} · ${escapeLarkMarkdown(href)}`
           ),
         ]
+      }
+      case "Alert": {
+        const alertVariant = stringValue(raw.variant)
+        const alertTone: LarkCardTone =
+          alertVariant === "destructive" || alertVariant === "error"
+            ? "danger"
+            : alertVariant === "success"
+              ? "success"
+              : alertVariant === "info"
+                ? "info"
+                : "warning"
+        const alertIcon =
+          alertTone === "danger"
+            ? LARK_ICON.error
+            : alertTone === "success"
+              ? LARK_ICON.success
+              : alertTone === "info"
+                ? LARK_ICON.info
+                : LARK_ICON.warning
+        const alertTitle = escapeLarkMarkdown(stringValue(raw.title) || "Alert")
+        const alertBody = escapeLarkMarkdown(stringValue(raw.message) || stringValue(raw.text))
+        return [
+          larkCallout(
+            alertBody ? `**${alertTitle}** ${alertBody}` : `**${alertTitle}**`,
+            alertTone,
+            alertIcon
+          ) as LarkCardElement,
+        ]
+      }
       case "Divider":
         return [{ tag: "hr" }]
       case "Image": {
-        const src = stringValue(raw.src) || stringValue(raw.url)
-        if (!src) return []
+        const imgSrc = stringValue(raw.src) || stringValue(raw.url)
+        if (!imgSrc) return []
         const alt = stringValue(raw.alt) || "image"
+        const imgTitle = stringValue(raw.title)
+        const isDirectKey = /^img_[A-Za-z0-9_-]+$/.test(imgSrc) || /^data:image\//i.test(imgSrc)
+        const imgEl: LarkCardElement =
+          !isDirectKey && imgSrc.includes("://")
+            ? markdown(`[${escapeLarkMarkdown(alt)}](${imgSrc})`)
+            : {
+                tag: "img",
+                img_key: imgSrc,
+                mode: "fit_horizontal",
+                preview: true,
+                corner_radius: "8px",
+                alt: plain(alt),
+              }
         return [
-          src.includes("://")
-            ? markdown(`[${escapeLarkMarkdown(alt)}](${src})`)
-            : { tag: "img", img_key: src, alt: plain(alt) },
+          ...(imgTitle ? [larkNote(escapeLarkMarkdown(imgTitle)) as LarkCardElement] : []),
+          imgEl,
+        ]
+      }
+      case "Mermaid": {
+        const mmSrc = stringValue(raw.src)
+        const mmTitle = stringValue(raw.title)
+        const mmCode = stringValue(raw.code)
+        const isImg = /^img_[A-Za-z0-9_-]+$/.test(mmSrc) || /^data:image\//i.test(mmSrc)
+        return [
+          ...(mmTitle ? [larkNote(escapeLarkMarkdown(mmTitle)) as LarkCardElement] : []),
+          isImg
+            ? ({
+                tag: "img",
+                img_key: mmSrc,
+                mode: "fit_horizontal",
+                preview: true,
+                corner_radius: "8px",
+                alt: plain(mmTitle || "流程图预览"),
+              } as LarkCardElement)
+            : markdown(`\`\`\`mermaid\n${mmCode}\n\`\`\``),
         ]
       }
       case "Button": {
         const href = stringValue(raw.href) || stringValue(raw.url)
         const action = stringValue(raw.action)
+        const buttonText = stringValue(raw.text) || action || "Button"
         const formAction = inForm
           ? raw.formAction === "reset" || action === "reset"
             ? "reset"
@@ -369,25 +502,170 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
               ? "submit"
               : undefined
           : undefined
+
+        // AskUser option choices render as rich bordered selectable
+        // `interactive_container` cards with description, recommended badge,
+        // numbered index pill, and optional visual/markdown preview.
+        if (isAskUserCard && node.id.startsWith("opt_") && !inForm && !href) {
+          const picked = raw.variant === "primary" || buttonText.startsWith("✓ ")
+          const cleanLabel = buttonText.replace(/^✓\s+/, "")
+          const optIdx =
+            typeof raw.optionIndex === "number" && Number.isInteger(raw.optionIndex)
+              ? raw.optionIndex
+              : Number(node.id.slice(4)) + 1
+          const optDesc = stringValue(raw.description)
+          const optPreview = stringValue(raw.preview)
+          const optFormat = stringValue(raw.previewFormat)
+          const isRecommended = raw.recommended === true
+          const isImgPreview =
+            Boolean(optPreview) &&
+            (optFormat === "image" ||
+              /^img_[A-Za-z0-9_-]+$/.test(optPreview) ||
+              /^data:image\//i.test(optPreview))
+          const titleBits = [
+            `**${escapeLarkMarkdown(cleanLabel)}**`,
+            isRecommended ? "<text_tag color='green'>推荐</text_tag>" : undefined,
+          ]
+            .filter(Boolean)
+            .join(" ")
+          const leftBody = optDesc
+            ? `${titleBits}\n<font color='grey'>${escapeLarkMarkdown(optDesc)}</font>`
+            : titleBits
+          const rightBadge = picked
+            ? "<text_tag color='blue'>✓ 已选</text_tag>"
+            : Number.isFinite(optIdx)
+              ? `\`${optIdx}\``
+              : ""
+          const cardInner: Record<string, unknown>[] = []
+          if (isImgPreview) {
+            cardInner.push({
+              tag: "img",
+              img_key: optPreview,
+              mode: "fit_horizontal",
+              preview: true,
+              corner_radius: "6px",
+              alt: plain(cleanLabel),
+            })
+          }
+          cardInner.push({
+            tag: "column_set",
+            flex_mode: "none",
+            horizontal_spacing: "8px",
+            columns: [
+              {
+                tag: "column",
+                width: "weighted",
+                weight: 1,
+                vertical_align: "center",
+                elements: [markdown(leftBody)],
+              },
+              ...(rightBadge
+                ? [
+                    {
+                      tag: "column",
+                      width: "auto",
+                      horizontal_align: "right",
+                      vertical_align: "center",
+                      elements: [markdown(rightBadge)],
+                    },
+                  ]
+                : []),
+            ],
+          })
+          const inlineShortPreview =
+            Boolean(optPreview) && !isImgPreview && optPreview.length <= 240
+          if (inlineShortPreview) {
+            cardInner.push({
+              tag: "markdown",
+              content: optPreview.replace(/<at\b/gi, "<\u200Bat"),
+              text_size: "notation",
+            })
+          }
+          const optionCard = larkInteractiveContainer({
+            hasBorder: true,
+            borderColor: picked ? "blue" : "grey",
+            backgroundStyle: picked ? "blue-50" : "default",
+            cornerRadius: "8px",
+            padding: "8px 12px 8px 12px",
+            verticalSpacing: "6px",
+            behaviors: await callback(node),
+            elements: cardInner,
+          }) as LarkCardElement
+          if (isImgPreview) {
+            optionCard._auqVisualCard = true
+          }
+          if (optPreview && !isImgPreview && !inlineShortPreview) {
+            return [
+              optionCard,
+              larkCollapsiblePanel({
+                title: `展开「${cleanLabel.slice(0, 24)}」方案预览`,
+                borderless: true,
+                backgroundColor: "grey-50",
+                expanded: false,
+                elements: [
+                  {
+                    tag: "markdown",
+                    content: optPreview.slice(0, 1200).replace(/<at\b/gi, "<\u200Bat"),
+                    text_size: "notation",
+                  },
+                ],
+              }) as LarkCardElement,
+            ]
+          }
+          return [optionCard]
+        }
+
+        const isApprovalSurface = isApprovalCard || node.id === "btn_confirm"
+        const displayButtonText =
+          isApprovalSurface || isAskUserCard ? cleanApprovalCopy(buttonText) : buttonText
+        const approvalIcon =
+          isApprovalSurface &&
+          (node.id === "allow" || node.id === "approve" || node.id === "btn_confirm")
+            ? { tag: "standard_icon", token: LARK_ICON.done }
+            : isApprovalSurface && (node.id === "deny" || node.id === "reject")
+              ? { tag: "standard_icon", token: LARK_ICON.close }
+              : undefined
+        const resolvedType =
+          raw.variant === "primary"
+            ? "primary_filled"
+            : raw.variant === "destructive"
+              ? "danger"
+              : input.surfaceId.startsWith("au_") && node.id === "skip"
+                ? "default"
+                : isApprovalSurface &&
+                    (node.id === "allow" ||
+                      node.id === "approve" ||
+                      node.id === "btn_confirm" ||
+                      node.id === "session")
+                  ? "primary_filled"
+                  : isApprovalSurface && (node.id === "deny" || node.id === "reject")
+                    ? "danger"
+                    : "default"
+
+        const confirmDialog =
+          input.surfaceId.startsWith("personal_disclosure:") && node.id === "share"
+            ? {
+                title: plain("确认分享到群聊？"),
+                text: plain("确认后该回复将公开发送到当前群聊，群内所有成员可见。"),
+              }
+            : undefined
+
         return [
           {
             tag: "button",
             ...common,
-            text: plain(stringValue(raw.text) || action || "Button"),
+            text: plain(displayButtonText),
+            ...(approvalIcon ? { icon: approvalIcon } : {}),
             // The one action a card asks for is filled; the rest stay quiet.
-            type:
-              raw.variant === "primary"
-                ? "primary_filled"
-                : raw.variant === "destructive"
-                  ? "danger"
-                  : "default",
+            type: resolvedType,
             size: "medium",
+            ...(confirmDialog ? { confirm: confirmDialog } : {}),
             ...(formAction ? { form_action_type: formAction } : {}),
             ...(formAction === "reset"
               ? {}
               : {
                   behaviors: href
-                    ? [{ type: "open_url", default_url: href }]
+                    ? [{ type: "open_url", default_url: larkSidebarUrl(href) }]
                     : await callback(node, inForm ? { formNames: true } : {}),
                 }),
           },
@@ -406,13 +684,66 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
           },
         ]
       case "TextField":
-      case "TextArea":
+      case "TextArea": {
+        if (isAskUserCard && node.id === "answer_text" && !inForm) {
+          const hasOptions = nodes.has("opts")
+          const submitBehaviors = await callback(node, { action: "submit_text" })
+          return [
+            {
+              tag: "form",
+              name: "auq_custom_form",
+              direction: "horizontal",
+              horizontal_spacing: "8px",
+              elements: [
+                {
+                  tag: "column_set",
+                  flex_mode: "none",
+                  horizontal_spacing: "8px",
+                  columns: [
+                    {
+                      tag: "column",
+                      width: "weighted",
+                      weight: 1,
+                      vertical_align: "center",
+                      elements: [
+                        {
+                          tag: "input",
+                          name: "customAnswer",
+                          width: "fill",
+                          placeholder: plain(
+                            hasOptions ? "其他想法？直接输入自定义回答…" : "输入你的回答…"
+                          ),
+                        },
+                      ],
+                    },
+                    {
+                      tag: "column",
+                      width: "auto",
+                      vertical_align: "center",
+                      elements: [
+                        {
+                          tag: "button",
+                          name: "auq_custom_submit",
+                          text: plain("发送回答"),
+                          type: hasOptions ? "default" : "primary_filled",
+                          size: "medium",
+                          form_action_type: "submit",
+                          behaviors: submitBehaviors,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ]
+        }
         return [
           {
             tag: "input",
             ...common,
-            placeholder: plain(label || "Input"),
-            ...(raw.label ? { label: plain(stringValue(raw.label)) } : {}),
+            placeholder: plain(cleanApprovalCopy(label || "Input")),
+            ...(raw.label ? { label: plain(cleanApprovalCopy(stringValue(raw.label))) } : {}),
             default_value: stringValue(raw.value),
             input_type:
               node.component === "TextArea"
@@ -429,6 +760,7 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
             behaviors: await callback(node),
           },
         ]
+      }
       case "Select":
       case "RadioGroup": {
         const options = Array.isArray(raw.options)
@@ -540,7 +872,12 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
         // A row of buttons sits at the buttons' own width, left-aligned,
         // rather than stretched into equal columns with gaps between.
         if (rendered.length && rendered.every((element) => element.tag === "button"))
-          return [larkButtonRow(rendered) as LarkCardElement]
+          return [
+            ...(isAskUserCard && node.id === "actions"
+              ? [{ tag: "hr", margin: "4px 0 0 0" } as LarkCardElement]
+              : []),
+            larkButtonRow(rendered) as LarkCardElement,
+          ]
         return rendered.length
           ? [
               {
@@ -558,15 +895,57 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
         if (depth >= 4 || containsTag(rendered, ["table", "form"]))
           return [markdown(`**${escapeLarkMarkdown(stringValue(raw.title))}**`), ...rendered]
         return [
-          {
-            tag: "collapsible_panel",
+          larkCollapsiblePanel({
+            title: stringValue(raw.title) || "Details",
             expanded: raw.open === true || raw.defaultOpen === true,
-            header: { title: plain(stringValue(raw.title) || "Details") },
+            borderless: true,
+            backgroundColor: "grey-50",
             elements: rendered,
-          },
+          }) as LarkCardElement,
         ]
       }
       case "Table": {
+        if (
+          Array.isArray(raw.columns) &&
+          Array.isArray(raw.rows) &&
+          raw.columns.length > 0 &&
+          isRecord(raw.columns[0]) &&
+          "name" in raw.columns[0] &&
+          "label" in raw.columns[0]
+        ) {
+          const tblTitle = stringValue(raw.title)
+          const cols = raw.columns
+            .filter(isRecord)
+            .slice(0, 6)
+            .map((c) => ({
+              name: stringValue(c.name),
+              display_name: stringValue(c.label) || stringValue(c.name),
+              data_type: "text",
+              width: "auto",
+            }))
+            .filter((c) => c.name)
+          const tblRows = raw.rows.filter(isRecord).slice(0, 10)
+          if (cols.length > 0 && tblRows.length > 0) {
+            return [
+              ...(tblTitle ? [larkNote(escapeLarkMarkdown(tblTitle)) as LarkCardElement] : []),
+              {
+                tag: "table",
+                page_size: 5,
+                row_height: "low",
+                header_style: {
+                  text_align: "left",
+                  text_size: "notation",
+                  background_style: "grey",
+                  text_color: "grey",
+                  bold: true,
+                  lines: 1,
+                },
+                columns: cols,
+                rows: tblRows,
+              },
+            ]
+          }
+        }
         const columns = Array.isArray(raw.columns) ? raw.columns.filter(isRecord) : []
         const rows = Array.isArray(raw.data) ? raw.data.filter(isRecord) : []
         const title = raw.title
@@ -593,6 +972,23 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
         ]
       }
       case "Chart": {
+        if (isRecord(raw.chartSpec)) {
+          const chartTitle = stringValue(raw.title)
+          const h =
+            typeof raw.heightPx === "number" && Number.isFinite(raw.heightPx)
+              ? Math.max(100, Math.min(280, Math.round(raw.heightPx)))
+              : 170
+          return [
+            ...(chartTitle ? [larkNote(escapeLarkMarkdown(chartTitle)) as LarkCardElement] : []),
+            {
+              tag: "chart",
+              preview: false,
+              height: `${h}px`,
+              color_theme: "brand",
+              chart_spec: raw.chartSpec,
+            },
+          ]
+        }
         const data = Array.isArray(raw.data) ? raw.data.filter(isRecord) : []
         const type = stringValue(raw.chartType)
         if (inForm || !["bar", "line", "area", "pie", "donut", "scatter", "radar"].includes(type))
@@ -640,8 +1036,37 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
         ]
       case "Column":
       case "List":
-      case "ButtonGroup":
-        return groupButtons(await children())
+      case "ButtonGroup": {
+        const rendered = await children()
+        if (
+          isAskUserCard &&
+          node.id === "opts" &&
+          rendered.length >= 2 &&
+          rendered.length <= 3 &&
+          rendered.every((el) => el._auqVisualCard === true)
+        ) {
+          const cleaned = rendered.map((el) => {
+            const copy = { ...el }
+            delete copy._auqVisualCard
+            return copy
+          })
+          return [
+            {
+              tag: "column_set",
+              flex_mode: cleaned.length === 2 ? "bisect" : "trisect",
+              horizontal_spacing: "8px",
+              columns: cleaned.map((cardEl) => ({
+                tag: "column",
+                width: "weighted",
+                weight: 1,
+                elements: [cardEl],
+              })),
+            },
+          ]
+        }
+        for (const el of rendered) delete el._auqVisualCard
+        return groupButtons(rendered)
+      }
       default:
         return [
           markdown(
@@ -659,20 +1084,94 @@ export async function buildLarkA2UICard(input: LarkA2UIMapperInput): Promise<Lar
         ]
     }
   }
-  const elements = await render(input.surface.rootId)
-  if (!elements.length && !header)
+  const renderedElements = await render(input.surface.rootId)
+  if (!renderedElements.length && !header)
     return { msg_type: "text", content: JSON.stringify({ text: "[empty]" }) }
-  const style = surfaceHeaderStyle(input.surfaceId)
+  if (isToolApprovalCard && denyNode && typeof denyNode.raw.value === "string") {
+    const denyBehaviors = await callback(denyNode)
+    renderedElements.push(
+      { tag: "hr", margin: "4px 0 0 0" } as LarkCardElement,
+      {
+        tag: "form",
+        name: "tool_deny_reason_form",
+        direction: "horizontal",
+        horizontal_spacing: "8px",
+        elements: [
+          {
+            tag: "column_set",
+            flex_mode: "none",
+            horizontal_spacing: "8px",
+            columns: [
+              {
+                tag: "column",
+                width: "weighted",
+                weight: 1,
+                vertical_align: "center",
+                elements: [
+                  {
+                    tag: "input",
+                    name: "denyReason",
+                    width: "fill",
+                    placeholder: plain("可选：填写拒绝原因或修改建议，告诉助手为何拒绝…"),
+                  },
+                ],
+              },
+              {
+                tag: "column",
+                width: "auto",
+                vertical_align: "center",
+                elements: [
+                  {
+                    tag: "button",
+                    name: "tool_deny_reason_submit",
+                    text: plain("带原因拒绝"),
+                    type: "danger",
+                    size: "small",
+                    icon: { tag: "standard_icon", token: LARK_ICON.close },
+                    form_action_type: "submit",
+                    behaviors: denyBehaviors,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      } as LarkCardElement
+    )
+  }
+  const elements = input.surfaceId.startsWith("personal_disclosure:")
+    ? [
+        larkCallout(
+          "**仅你可见** · 此回复包含个人私密信息，群内其他成员不可见。",
+          "neutral",
+          LARK_ICON.safe
+        ) as LarkCardElement,
+        ...renderedElements,
+      ]
+    : renderedElements
+  const baseStyle = surfaceHeaderStyle(input.surfaceId)
+  const style =
+    isAskUserCard && auqTags.length > 0 ? { ...baseStyle, tags: auqTags.slice(0, 3) } : baseStyle
   const card = usesCommandFrame(input.surfaceId)
     ? buildLarkCommandFrame(
         header?.title.content ?? input.surface.title ?? "Cognia",
         elements,
         "info",
-        style.icon ? { icon: style.icon } : {}
+        {
+          ...(style.icon ? { icon: style.icon } : {}),
+          ...(style.tags ? { tags: style.tags } : {}),
+        }
       )
     : larkCard({
         ...(header
-          ? { header: { title: header.title.content, tone: style.tone, icon: style.icon } }
+          ? {
+              header: {
+                title: header.title.content,
+                tone: style.tone,
+                icon: style.icon,
+                ...(style.tags ? { tags: style.tags } : {}),
+              },
+            }
           : {}),
         elements,
       })
