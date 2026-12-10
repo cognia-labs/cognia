@@ -127,11 +127,40 @@ export type SharedFollowUpOutcome = "steered" | "queued" | "none"
  */
 export async function steerSharedFollowUp(
   localSessionId: string,
-  message: { messageId: string; content: SendContent },
+  message: { messageId: string; content: SendContent; hasAttachments?: boolean },
   deps: SharedRunSteerDeps = {}
 ): Promise<SharedFollowUpOutcome> {
-  const steer = deps.steer ?? steerRun
   const heldHere = Boolean((deps.heldRunId ?? activeSharedRunId)(localSessionId))
+  // Live shared steer carries text only; a message with attachments must queue
+  // by `messageId` when a run is active (or fall through to normal shared
+  // reply when idle) so media parts are never silently dropped (A09).
+  if (message.hasAttachments) {
+    let runActive = heldHere
+    if (!runActive) {
+      const shared = await sharedBinding(localSessionId, deps)
+      if (shared.kind === "shared") {
+        try {
+          const lease = await shared.context.client.getActiveSessionRunLease(
+            shared.context.orgId,
+            shared.sharedSessionId
+          )
+          runActive = Boolean(lease)
+        } catch {
+          runActive = false
+        }
+      }
+    }
+    if (!runActive) return "none"
+    return (await queueAsNextRunInput(
+      localSessionId,
+      message.messageId,
+      `steer-media:${message.messageId}`,
+      deps
+    ))
+      ? "queued"
+      : "none"
+  }
+  const steer = deps.steer ?? steerRun
   const outcome = await steer({
     target: { sessionId: localSessionId },
     origin: "person",

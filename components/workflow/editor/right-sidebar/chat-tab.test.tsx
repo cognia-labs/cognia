@@ -341,15 +341,34 @@ describe("prependWorkflowRefs", () => {
     expect(out[0].text).toBe("Referring to these workflow elements: @node:n_a\n\nhi")
   })
 
-  it("unshifts a text block when the content has none", () => {
-    const out = prependWorkflowRefs([{ type: "image" }] as never, [
-      { type: "node", id: "n_a", label: "A", kind: "k" },
-    ]) as Array<{ type: string; text?: string }>
+  it("appends a text block after attachment blocks when the content has no user text (A03)", () => {
+    const out = prependWorkflowRefs(
+      [{ type: "image" }] as never,
+      [{ type: "node", id: "n_a", label: "A", kind: "k" }],
+      1
+    ) as Array<{ type: string; text?: string }>
     expect(out).toHaveLength(2)
-    expect(out[0]).toEqual({
+    expect(out[0]).toEqual({ type: "image" })
+    expect(out[1]).toEqual({
       type: "text",
       text: "Referring to these workflow elements: @node:n_a\n\n",
     })
+  })
+
+  it("skips leading attachment text blocks so workflow refs stay aligned past manifest entries (A03)", () => {
+    const out = prependWorkflowRefs(
+      [
+        { type: "text", text: "Video description block" },
+        { type: "document", source: { type: "base64", media_type: "video/mp4", data: "AA==" } },
+        { type: "text", text: "Explain this clip" },
+      ] as never,
+      [{ type: "node", id: "n_a", label: "A", kind: "k" }],
+      2
+    ) as Array<{ type: string; text?: string }>
+    expect(out[0]?.text).toBe("Video description block")
+    expect(out[2]?.text).toBe(
+      "Referring to these workflow elements: @node:n_a\n\nExplain this clip"
+    )
   })
 })
 

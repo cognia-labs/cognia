@@ -9143,6 +9143,31 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
       content: "add the tests first",
     })
     expect(sendPromptMock).not.toHaveBeenCalled()
+
+    // A09: a shared follow-up with an image marks `hasAttachments: true` so it
+    // never drops attachments into text-only live steer.
+    steerSharedFollowUpMock.mockClear()
+    await act(async () => {
+      await result.current.send(
+        [
+          {
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" },
+          },
+          { type: "text", text: "check this screenshot" },
+        ],
+        undefined,
+        {
+          attachmentManifest: [{ filename: "shot.png", mediaType: "image/png", kind: "image" }],
+        }
+      )
+    })
+    const postedWithImg = sendSharedSessionMessageMock.mock.calls.at(-1)?.[1] as { id: string }
+    expect(steerSharedFollowUpMock).toHaveBeenCalledWith("sess-shared-steer", {
+      messageId: postedWithImg.id,
+      content: "check this screenshot",
+      hasAttachments: true,
+    })
   })
 
   it("asks for a reply to every human turn of an auto room, unless the turn steered a run (ADR-0177 batch 5)", async () => {

@@ -199,8 +199,10 @@ export function WorkflowEditorChatTab({
         // them. Unknown ids fall through verbatim so the agent can flag
         // dangling references. Chips + ring clear once the turn is sent.
         const refs = useChatStore.getState().referencedWorkflowElements
-        const withRefs = refs.length > 0 ? prependWorkflowRefs(content, refs) : content
-        const expanded = applyWorkflowMentionExpansion(withRefs, useStore)
+        const attachmentCount = manifest?.length ?? 0
+        const withRefs =
+          refs.length > 0 ? prependWorkflowRefs(content, refs, attachmentCount) : content
+        const expanded = applyWorkflowMentionExpansion(withRefs, useStore, attachmentCount)
         await claude.send(expanded, undefined, {
           sessionId: effectiveSessionId ?? undefined,
           attachmentManifest: manifest,
@@ -404,29 +406,42 @@ export type { EditorStore }
  * the first text block (or the string) so no empty leading block is created.
  * Exported for unit testing without rendering the component.
  */
-function prependWorkflowRefs(content: SendContent, refs: WorkflowElementRef[]): SendContent {
+function prependWorkflowRefs(
+  content: SendContent,
+  refs: WorkflowElementRef[],
+  attachmentCount = 0
+): SendContent {
   const tokens = refs.map((r) => `@${r.type}:${r.id}`).join(" ")
   const prefix = `Referring to these workflow elements: ${tokens}\n\n`
   if (typeof content === "string") return prefix + content
-  const idx = content.findIndex((b) => b.type === "text")
+  // Merge into the first user-authored text block AFTER the attachment prefix,
+  // or append a new text block after all attachments so `manifest[0..N-1]` stays
+  // aligned with `content[0..N-1]` and video downgrade never overwrites refs (A03).
+  const idx = content.findIndex((b, index) => index >= attachmentCount && b.type === "text")
   if (idx >= 0) {
     const next = content.slice()
     const block = next[idx] as Extract<SendContentBlock, { type: "text" }>
     next[idx] = { ...block, text: prefix + block.text }
     return next
   }
-  return [{ type: "text", text: prefix } as SendContentBlock, ...content]
+  return [...content, { type: "text", text: prefix } as SendContentBlock]
 }
 
 export { prependWorkflowRefs }
 
-function applyWorkflowMentionExpansion(content: SendContent, useStore: EditorStore): SendContent {
+function applyWorkflowMentionExpansion(
+  content: SendContent,
+  useStore: EditorStore,
+  attachmentCount = 0
+): SendContent {
   const snapshot = snapshotFromEditorState(useStore.getState())
   if (typeof content === "string") {
     return expandWorkflowMentions(content, snapshot)
   }
-  return content.map((block) =>
-    block.type === "text" ? { ...block, text: expandWorkflowMentions(block.text, snapshot) } : block
+  return content.map((block, index) =>
+    index >= attachmentCount && block.type === "text"
+      ? { ...block, text: expandWorkflowMentions(block.text, snapshot) }
+      : block
   )
 }
 

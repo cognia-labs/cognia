@@ -172,4 +172,14 @@ describe("enforceVideoDeliveryForRoute", () => {
     })
     expect(out.downgraded).toEqual([{ filename: "demo.mp4", reason: "team" }])
   })
+
+  it("emits one storyboard even when multi-block manifest entries were cloned by queue replay (A03)", () => {
+    const turn = nativeTurn()
+    // Simulate `mergeSteerReferences` stripping `original` into distinct shallow copies.
+    const clonedManifest = turn.manifest.map((entry) => ({ ...entry }))
+    expect(clonedManifest[1]).not.toBe(clonedManifest[2])
+    const out = enforceVideoDeliveryForRoute(turn.content, clonedManifest, claude)
+    expect(out.downgraded).toEqual([{ filename: "demo.mp4", reason: "runtime" }])
+    expect(out.content.filter((b) => b.type === "image")).toHaveLength(2) // 1 original image + 1 storyboard
+  })
 })

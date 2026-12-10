@@ -164,6 +164,39 @@ describe("steerSharedFollowUp", () => {
     ).resolves.toBe("none")
     expect(c.enqueueSessionRunInput).not.toHaveBeenCalled()
   })
+
+  it("queues attachment follow-ups by full messageId instead of text-only live steer when a run is active (A09)", async () => {
+    const c = client()
+    c.getActiveSessionRunLease.mockResolvedValue({ runId: "remote-run-1" } as never)
+    const steer = jest.fn(async () => delivered)
+    await expect(
+      steerSharedFollowUp(
+        "local-1",
+        { messageId: "msg-img", content: "look at this", hasAttachments: true },
+        deps(c, { steer })
+      )
+    ).resolves.toBe("queued")
+    expect(steer).not.toHaveBeenCalled()
+    expect(c.enqueueSessionRunInput).toHaveBeenCalledWith("org", "shared-1", {
+      payload: { messageId: "msg-img" },
+      operationId: "steer-media:msg-img",
+    })
+  })
+
+  it("returns none for attachment follow-ups when no shared run is active so auto-reply answers the full message (A09)", async () => {
+    const c = client()
+    c.getActiveSessionRunLease.mockResolvedValue(null as never)
+    const steer = jest.fn(async () => delivered)
+    await expect(
+      steerSharedFollowUp(
+        "local-1",
+        { messageId: "msg-img", content: "look at this", hasAttachments: true },
+        deps(c, { steer })
+      )
+    ).resolves.toBe("none")
+    expect(steer).not.toHaveBeenCalled()
+    expect(c.enqueueSessionRunInput).not.toHaveBeenCalled()
+  })
 })
 
 describe("applySharedRunSteer", () => {

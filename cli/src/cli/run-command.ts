@@ -19,6 +19,8 @@ import type { AgentWorkspaceCaptureReceipt } from "@cognia/agent-config-types/ag
 import { loadConfig as defaultLoadConfig } from "../config/load"
 import { configureCliLogging as defaultConfigureLogging } from "../config/cli-logging"
 import { createPermissionGate } from "../agent/permission-gate"
+import { formatAttachmentNotice } from "../tui/runtime/attachment-notice"
+import type { AttachmentSummary } from "../agent/session-context"
 import { runHeadlessTurn as defaultRun } from "../agent/run"
 import { maybePushHandoff as defaultPushHandoff } from "./handoff-cmd"
 import { boolFlag, numberFlag, stringFlag, type ParsedArgs } from "./args"
@@ -253,6 +255,7 @@ async function runCommandInner(
 
   const streamEvents = format === "stream-json"
   let streamedText = false
+  let attachmentSummary: AttachmentSummary | undefined
   try {
     const result = await run({
       config,
@@ -261,6 +264,9 @@ async function runCommandInner(
       ...(boolFlag(args, "no-session") ? { persist: false } : {}),
       timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : undefined,
       ...(maxTurns !== undefined && maxTurns >= 1 ? { maxSteps: Math.floor(maxTurns) } : {}),
+      onAttachments: (summary) => {
+        attachmentSummary = summary
+      },
       onEvent: (event) => {
         if (streamEvents) {
           out.json(event)
@@ -273,10 +279,17 @@ async function runCommandInner(
       },
     })
 
+    const attachmentWarning =
+      attachmentSummary &&
+      (attachmentSummary.skipped.length > 0 || attachmentSummary.failed.length > 0)
+        ? formatAttachmentNotice(attachmentSummary)
+        : null
+
     if (format === "text") {
       // Non-streaming providers emit no text-delta; print the final reply once.
       if (!streamedText) out.write(result.text)
       out.write("\n")
+      if (attachmentWarning) out.error(`attachments: ${attachmentWarning}`)
       reportWorkspaceCapture(out, result.workspaceCapture)
     } else {
       // Both `json` and `stream-json` end with the authoritative result object;
@@ -289,6 +302,7 @@ async function runCommandInner(
         usage: result.usage,
         sdkSessionId: result.sdkSessionId,
         ...(result.workspaceCapture ? { workspaceCapture: result.workspaceCapture } : {}),
+        ...(attachmentWarning ? { attachments: attachmentSummary } : {}),
       })
     }
 

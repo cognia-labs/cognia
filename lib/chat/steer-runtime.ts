@@ -590,11 +590,15 @@ function mergeSteerReferences(
   )
   const summaries = queue.flatMap((entry) => (entry.promptPreamble ? [entry.promptPreamble] : []))
   const attachmentManifest = queue.some((entry) => entry.attachmentManifest?.length)
-    ? queue.flatMap((entry) =>
-        (entry.blocks ?? []).map((block, index): AttachmentManifestEntry => {
+    ? queue.flatMap((entry) => {
+        const cloned = new Map<AttachmentManifestEntry, AttachmentManifestEntry>()
+        return (entry.blocks ?? []).map((block, index): AttachmentManifestEntry => {
           const known = entry.attachmentManifest?.[index]
           if (known) {
+            const cached = cloned.get(known)
+            if (cached) return cached
             const { original: _original, ...metadata } = known
+            cloned.set(known, metadata)
             return metadata
           }
           return {
@@ -603,7 +607,7 @@ function mergeSteerReferences(
             kind: block.type === "image" ? "image" : "document",
           }
         })
-      )
+      })
     : undefined
   if (
     !localAuthorization &&

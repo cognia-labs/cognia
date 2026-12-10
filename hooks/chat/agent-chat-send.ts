@@ -837,15 +837,20 @@ export async function runChatSend(
     // the transcript either way; a steer that cannot land leaves it a
     // message, or the next run's input on the holder.
     const followUpText = steerTextOf(shared.content, sharedManifest?.length ?? 0)
-    const steered = followUpText
-      ? await steerSharedFollowUp(sessionId, {
-          messageId: persistedMessage.id,
-          content: followUpText,
-        }).catch((error) => {
-          console.warn("shared follow-up steer failed", error)
-          return "none" as const
-        })
-      : ("none" as const)
+    const sharedHasAttachments =
+      steerBlocksOf(shared.content, sharedManifest?.length ?? 0).length > 0 ||
+      persistedMessage.parts.some((part) => part.type === "file" || part.type === "image")
+    const steered =
+      followUpText || sharedHasAttachments
+        ? await steerSharedFollowUp(sessionId, {
+            messageId: persistedMessage.id,
+            content: followUpText,
+            ...(sharedHasAttachments ? { hasAttachments: true } : {}),
+          }).catch((error) => {
+            console.warn("shared follow-up steer failed", error)
+            return "none" as const
+          })
+        : ("none" as const)
     // A room that answers every human turn (ADR-0177 batch 5): ask for
     // this one, the way "Request AI" does, unless it steered a run that
     // is already answering. Read off the mirror the post just refreshed.
@@ -1770,26 +1775,42 @@ export async function runChatSend(
   //   • "modify" with `additionalContext` — fold into the appendSystemPrompt
   //     slot so the SDK passes it through as a system-prompt extension.
   // Errors bubble up as `proceed` (adapter-hooks swallows internally).
+  // Whether a Squad takes this turn. Computed before video delivery gating so
+  // Squad turns downgrade native video to sampled frames upfront instead of
+  // marking the user's attachment card `native` and then omitting the video (A03).
+  const turnComposition =
+    isSessionAside || turnRoute
+      ? {
+          ...(callOptions?.compositionOverride ?? sessionComposition(session)),
+          orchestration: "direct" as const,
+        }
+      : (callOptions?.compositionOverride ?? null)
+  const squadDecision = resolveTurnSquad({
+    turnOverride: turnComposition,
+    session,
+  })
   // Native video, decided for real. The composer chose native from its
   // guess at the route; `sendOptions` is the route that will run. A native
   // payload that route cannot take is swapped for the sampled payload its
   // manifest carries before anything reads the content.
+  const baseVideoRouteFacts = videoRouteFacts({
+    providerId: sendOptions.provider,
+    modelId: sendOptions.model,
+    runtimeAdapter: sendOptions.execution?.runtimeAdapter,
+    providerSettings: readSettings()?.providerSettings,
+    customProviders: readSettings()?.customProviders,
+    teamRoom: session?.kind === "team" || Boolean(squadDecision.squadId),
+    externalAgent: turnLane.kind !== "builtin" && sendOptions.toolSurface !== "none",
+    sharedCollaboration: Boolean(session?.collaboration),
+    standalone: isStandaloneChatMode(),
+  })
   const videoGuard = enforceVideoDeliveryForRoute(
     content,
     callOptions?.attachmentManifest,
-    videoRouteFacts({
-      providerId: sendOptions.provider,
-      modelId: sendOptions.model,
-      runtimeAdapter: sendOptions.execution?.runtimeAdapter,
-      providerSettings: readSettings()?.providerSettings,
-      customProviders: readSettings()?.customProviders,
-      teamRoom: session?.kind === "team",
-      sharedCollaboration: Boolean(session?.collaboration),
-      standalone: isStandaloneChatMode(),
-    })
+    baseVideoRouteFacts
   )
   const turnContent = videoGuard.content
-  const turnManifest = videoGuard.manifest
+  let turnManifest = videoGuard.manifest
   for (const downgrade of videoGuard.downgraded) {
     toast.info(
       tVideo("nativeDowngraded", {
@@ -2268,21 +2289,6 @@ export async function runChatSend(
   // A sealed Router + Fusion turn (one the check before the build did not
   // foresee as host-state) is dispatched here, where its run is created:
   // host-state sends never stamp (ADR-0188 B1).
-  // Whether a Squad takes this turn (the branch below the transcript write).
-  // An addressed turn is one direct turn by definition, so it opts out of
-  // the Squad binding (`resolveTurnSquad`: any non-team orchestration on
-  // the turn override beats the session's Squad).
-  const turnComposition =
-    isSessionAside || turnRoute
-      ? {
-          ...(callOptions?.compositionOverride ?? sessionComposition(session)),
-          orchestration: "direct" as const,
-        }
-      : (callOptions?.compositionOverride ?? null)
-  const squadDecision = resolveTurnSquad({
-    turnOverride: turnComposition,
-    session,
-  })
   // Team files reach a direct turn only (ADR-0262 S6): a Squad or a Router +
   // Fusion run hands the turn to an executor with no step that fetches them.
   // Refused before anything is written, so the composer keeps them.
@@ -2936,6 +2942,53 @@ export async function runChatSend(
       : turnRuntimeRef?.kind === "external"
         ? turnRuntimeRef.agentId
         : undefined
+  // Late rule-based delegation moves a built-in turn onto an external agent
+  // after the initial video route check. Downgrade any native video payload to
+  // its sampled fallback so the external agent gets frames instead of dropping
+  // the video, and update the persisted user card so it matches delivery (A03).
+  if (delegation?.targetAgentId && Array.isArray(effectiveContent)) {
+    const delegatedVideo = enforceVideoDeliveryForRoute(
+      effectiveContent.slice(leadingCount),
+      turnManifest,
+      { ...baseVideoRouteFacts, externalAgent: true }
+    )
+    if (delegatedVideo.downgraded.length > 0 || delegatedVideo.dropped > 0) {
+      for (const downgrade of delegatedVideo.downgraded) {
+        toast.info(
+          tVideo("nativeDowngraded", {
+            filename: downgrade.filename,
+            reason: tVideo(`nativeReason.${downgrade.reason}` as never),
+          })
+        )
+      }
+      if (delegatedVideo.dropped > 0) {
+        toast.warning(tVideo("nativeDropped", { count: delegatedVideo.dropped }))
+      }
+      const nextTurnBlocks = Array.isArray(delegatedVideo.content) ? delegatedVideo.content : []
+      effectiveContent = [...effectiveContent.slice(0, leadingCount), ...nextTurnBlocks]
+      turnManifest = delegatedVideo.manifest
+      externalTurn = externalTurnPrompt(effectiveContent, turnManifest?.length ?? 0, leadingCount)
+      const anchor = skipAppend ? lastUserMessage(previousMessages) : userMsg
+      if (anchor) {
+        const rebuilt = await persistAttachments(
+          makeUserMessage(delegatedVideo.content, anchor.id, turnManifest)
+        )
+        if (rebuilt) {
+          const updatedAnchor: UIMessage = {
+            ...anchor,
+            parts: rebuilt.parts,
+          }
+          if (anchor.id === userMsg.id) userMsg = updatedAnchor
+          const current = store.getState().sessions[sessionId]?.messages ?? []
+          const replaced = current.map((message) =>
+            message.id === anchor.id ? updatedAnchor : message
+          )
+          store.getState().replaceSessionMessages(sessionId, replaced)
+          await persistMessages(sessionId, replaced).catch(() => undefined)
+        }
+      }
+    }
+  }
   // Delegation rules resolve after the user row is assembled. Keep the
   // actual runtime on that anchor so a generic continuation does not
   // re-evaluate prompt-matching rules and silently change agents.

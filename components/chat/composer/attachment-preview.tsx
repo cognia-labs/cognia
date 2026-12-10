@@ -306,11 +306,10 @@ export function AttachmentPreview(props: AttachmentPreviewProps) {
 
   const activeImage = lightboxIndex !== null ? imageItems[lightboxIndex] : undefined
 
-  // Images and video are what a recipient that cannot see images misses;
-  // documents still reach it as text. On an external agent's lane a video
-  // travels as sampled frames, which are images, so it counts there; on the
-  // built-in lane a model without vision still takes a video through its own
-  // route (see `videoRoute`), so only images count.
+  // Images and sampled video frames are what a recipient that cannot see
+  // images misses; documents still reach it as text. Only a native video route
+  // on the built-in lane bypasses vision — sampled frames/storyboards on a
+  // visionless built-in model still require image vision (F03).
   const imageInput = props.imageInput
   const agentLane =
     imageInput?.accepted === false &&
@@ -320,7 +319,15 @@ export function AttachmentPreview(props: AttachmentPreviewProps) {
     const video =
       mediaType.startsWith("video/") ||
       isVideoDescriptor({ name: ("filename" in f ? f.filename : undefined) ?? "", mediaType })
-    if (video) return agentLane
+    if (video) {
+      if (agentLane) return true
+      const videoState = staged.byId.get(f.id)?.video
+      const nativeDelivery =
+        props.videoRoute?.available === true &&
+        videoState?.settings.delivery === "native" &&
+        Boolean(videoState.result?.native)
+      return !nativeDelivery
+    }
     return mediaType.startsWith("image/")
   })
   const imageIds = visualItems

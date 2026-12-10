@@ -774,15 +774,47 @@ describe("AttachmentPreview — images the model will not see", () => {
     expect(notice).toHaveAttribute("title", expect.stringContaining("these 2 images and videos"))
   })
 
-  it("names the built-in model that cannot see images, counting images only", () => {
+  it("warns for both images and sampled video on a built-in model without vision, skipping only native videos (F03)", () => {
     stage([
       { id: "a", mediaType: "image/png", filename: "pic.png", url: "blob:x" },
       { id: "v", mediaType: "video/mp4", filename: "clip.mp4" },
     ])
-    renderPreview(<AttachmentPreview videoRoute={ROUTE} imageInput={NO_VISION} />)
+    const { rerender } = renderPreview(
+      <AttachmentPreview videoRoute={ROUTE} imageInput={NO_VISION} />
+    )
     const notice = screen.getByTestId("attachment-visual-notice")
     expect(notice).toHaveTextContent("DeepSeek V4 Pro can't see images")
-    expect(notice).toHaveAttribute("title", expect.stringContaining("this one"))
+    expect(notice).toHaveAttribute("title", expect.stringContaining("these 2"))
+
+    // When the video is actually configured for native delivery on a video-capable route, only the image counts.
+    stage(
+      [
+        { id: "a", mediaType: "image/png", filename: "pic.png", url: "blob:x" },
+        { id: "v", mediaType: "video/mp4", filename: "clip.mp4" },
+      ],
+      {
+        v: {
+          ...ready(),
+          video: {
+            settings: { ...DEFAULT_VIDEO_SETTINGS, delivery: "native" },
+            result: {
+              settings: { ...DEFAULT_VIDEO_SETTINGS, delivery: "native" },
+              native: { bytes: new Uint8Array([1]), mediaType: "video/mp4" },
+              sampled: { frames: [], delivery: "storyboard" },
+            } as unknown as VideoPreprocessResult,
+          },
+        },
+      }
+    )
+    rerender(
+      <TooltipProvider>
+        <AttachmentPreview videoRoute={{ available: true }} imageInput={NO_VISION} />
+      </TooltipProvider>
+    )
+    expect(screen.getByTestId("attachment-visual-notice")).toHaveAttribute(
+      "title",
+      expect.stringContaining("this one")
+    )
   })
 
   it("counts a video on an agent's lane, whose sampled frames are images", () => {

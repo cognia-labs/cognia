@@ -61,15 +61,21 @@ export function enforceVideoDeliveryForRoute(
   const nextManifest: AttachmentManifestEntry[] = []
   const downgraded: VideoRouteDowngrade[] = []
   let dropped = 0
-  const replaced = new Set<AttachmentManifestEntry>()
+  // Key by stable attachment identity (`groupId` / `attachmentId`) rather than
+  // object identity alone: steer queue replay clones manifest entries per block,
+  // which otherwise downgraded the same multi-block video twice (A03).
+  const replaced = new Set<string | AttachmentManifestEntry>()
+  const nativeIdentity = (entry: AttachmentManifestEntry): string | AttachmentManifestEntry =>
+    entry.video?.info.groupId || entry.extractedContent?.attachmentId || entry
 
   content.forEach((block, index) => {
     const entry = manifest?.[index]
     const native = entry?.video?.info.delivery === "native" ? entry : undefined
 
     if (native) {
-      if (replaced.has(native)) return
-      replaced.add(native)
+      const key = nativeIdentity(native)
+      if (replaced.has(key)) return
+      replaced.add(key)
       const fallback = native.video!.fallback
       if (!fallback) {
         // Every block of this video is dropped; count the file itself once.

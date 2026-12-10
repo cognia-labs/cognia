@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: standard
 - Created: 2026-10-26
-- Updated: 2026-10-26
+- Updated: 2026-12-11
 - Related: ADR-0224; ChatGPT conversation 6aded4ea-37b0-83ec-a63a-bc71f8604fe6
 
 ## Original request
@@ -24,6 +24,18 @@
 | O5  | The native service CLI defaults to system scope on macOS/Linux and requires a non-root service account. Windows has no Host service backend.                               | Verified | `crates/cognia-server/src/main.rs:380-412`, `crates/cognia-host-service/src/lib.rs:14-15,29-63,254-257`; service definition tests passed.                                                | -          |
 | O6  | The graphical installer connects over saved SSH profiles and installs/queries/uninstalls user scope only; its UI defaults off in production unless explicitly enabled.     | Verified | `crates/cognia-host-installer/src/session.rs:521-522,739-740,961`, `lib/host-installer/feature-flag.ts`, `components/devices/host-install/host-install-sheet.tsx`; inspected 2026-10-26. | -          |
 | G2  | Compare the supplied desktop-plus-daemon proposal with existing implementation and identify the smallest complete next steps.                                              | Agreed   | Original assessment request plus the user's full proposal supplied on 2026-10-26.                                                                                                        | Q1         |
+| G3 | 盘点自启缺口、各类 Agent 的可用范围和业内实践。 | Agreed | 2026-12-11 用户要求复核。 | - |
+| O7 | 桌面常驻状态取自模式位与当前 Host 路由。系统自启写入失败仍可能保留启用状态，账户锁定则会挡住在 AccountGate 下的运行时。 | Verified | 2026-12-11 本地 dev d52b6a688a 的当前工作树，核对 [Host 模式](../../lib/tauri/host-mode.ts#L91)、[状态投影](../../lib/platform/hosting.ts#L38) 和 [AppRuntime](../../components/runtime/app-runtime.tsx#L286)。 | O1 |
+| O8 | 独立 Host 的系统服务覆盖 macOS/Linux。Worker 另有 Windows 登录任务、macOS 用户 LaunchAgent 和 Linux user unit/XDG 路径。 | Verified | 2026-12-11 [Host 服务](../../crates/cognia-host-service/src/lib.rs#L29)、[SSH 安装器](../../crates/cognia-host-installer/src/session.rs#L417)、[Worker 服务](../../cli/src/worker/daemon-service.ts#L124)。 | O4, O5, O6 |
+| O9 | 外部 Agent 恢复注册后可选自动连接。Host runtime 的启动回执先于异步 rehydrate 完成。scheduler 在它之前注册并可处理启动补跑。 | Verified | 2026-12-11 [启动顺序](../../lib/headless/bootstrap.ts#L142)、[运行时注册](../../lib/headless/runtimes/initializers.ts#L28)、[rehydrate](../../lib/ai/agent/external/session/rehydrate.ts#L192)、[任务恢复](../../lib/scheduler/task-scheduler.ts#L1102)。证据覆盖代码顺序。 | O4 |
+| O10 | 外部定时任务的 AbortSignal 用于入口判断和工作区租约，未传入 manager 执行。Windows Worker 删除登录任务丢弃命令返回状态。 | Verified | 2026-12-11 [外部执行器](../../lib/scheduler/executors/index.ts#L1581)、[manager 取消](../../lib/ai/agent/external/manager.ts#L5995)、[Worker 卸载](../../cli/src/worker/daemon-service.ts#L147)。 | O8 |
+| O11 | 目录有 41 个 runtime、44 个 preset，9 个 runtime 条目声明 Windows。协议能力描述的是适配器会话能力。 | Verified | 2026-12-11 [运行目录](../../protocol/external-agent-runtimes.json)、[协议能力](../../protocol/agent-capabilities.json) 与 V9。 | - |
+| Q2 | 已安装包能否在真实冷启动、无用户登录、账户锁定、断网恢复和 Host 切换下运行或安全阻塞？ | Open | 需要不同 OS 的打包环境、服务账户和已授权测试 Agent。 | O7, O8, O9 |
+| G4 | 对抗性复核自启、独立 Host 和内置任务恢复。 | Agreed | 2026-12-11 用户请求本地复核。 | G3 |
+| O12 | 注册失败保留桌面启用状态，旧的原生命令读回可以覆盖新写入。 | Verified | 2026-12-11 V12 两个行为反例，[Host 模式](../../lib/tauri/host-mode.ts#L74)。 | O7 |
+| O13 | 一次短暂数据库故障让调度恢复丢失本轮重试机会。启动清理的陈旧快照可覆盖已落库完成态。 | Verified | 2026-12-11 V12，使用任务调度器和真实 SchedulerDatabase 搭配 fake IndexedDB。 | - |
+| O14 | 系统服务重装失败可留下停机服务。manager 查询失败可令卸载错误地成功。 | Verified | 2026-12-11 V13，使用真实 ServiceIo 调用者，注入 manager 故障。 | O8 |
+| O15 | Host 安全启动的 mode 和 held replays 在 CLI readiness 投影中丢失。 | Verified | 2026-12-11 V14，从当前源码提取投影器和类型，在离线 Rust harness 验证。 | O8 |
 
 ## Problem frame
 
@@ -87,6 +99,11 @@ Platform sources: [Apple launchd daemon/agent lifecycle](https://developer.apple
 | R2  | Concurrent operations lose transitions or stale reads overwrite events. | medium   | Failure injection checklist; O2                     | Operations serialize and consumers retain the newest registration event.                   | Two toggles leave registration on, or a stale read/host completion overwrites a newer event. |
 | R3  | A browser/pet window invokes desktop-only permissions.                  | medium   | Cognia risk catalog; least-privilege pet capability | Browser operations remain inert and pet windows skip autostart reads.                      | Browser or pet tests invoke native autostart.                                                |
 | R4  | Registration checks are mistaken for actual login-launch proof.         | medium   | ADR-0224; O3                                        | Existing native boot policy remains unchanged; platform acceptance is reported separately. | Actual login fails or a hidden host unexpectedly reveals itself.                             |
+| R5 | Host 状态显示可用时，后台工作仍可能卡在注册、账户解锁或渲染器。 | high | O7, O9 | 状态可以区分配置、OS 有效授权、执行面就绪和每个 Agent 的阻塞原因。 | 登录项存在或进程活着，但启动探针、目标 Agent 或已入队任务不可用。 |
+| R6 | 外部 Agent 首次恢复启动或取消的结果与调度器显示分离。 | high | O9, O10 | 启动顺序约束有持久任务依赖，取消要能到达实际执行器。 | 启动补跑早于配置注册，或界面已取消仍观察到该轮执行。 |
+| R7 | 登录 Worker 被误当成系统 Host，或卸载报告成功但系统仍保留登录任务。 | medium | O8, O10 | 部署类型和有效状态可核对。 | 未登录的 Windows 主机上以 Worker 验收独立 Host，或删除失败后 CLI 仍返回未安装。 |
+| R8 | 系统服务维修或卸载失败后丢失已运行的服务或错误清理安装目录。 | high | O14 | 维修失败保留旧版本及定义；仅在确认停止时允许后续清理。 | 新 bootstrap 失败后旧服务停机，或服务状态未知时移除定义。 |
+| R9 | 启动挂起或恢复扫描干扰内置任务状态。 | high | O12, O13, O15 | 新的用户意图与任务终态保持可见；恢复能重试和区分降级。 | 拒绝被显示为已开启、完成态变为取消、短暂数据库失败后长期显示运行中、或安全启动丢失阻塞信息。 |
 
 ## Verification obligations
 
@@ -100,6 +117,12 @@ Platform sources: [Apple launchd daemon/agent lifecycle](https://developer.apple
 | V6  | R4         | Run production static export.                                                                                 | tool         | `pnpm build` reached Next.js webpack compilation, then reported `ENOSPC`; stopped this task's remaining build process tree. `.cache/autostart-build.log`.                                                                                                                                                                                                                                                                                                                  | Production build not completed.                                                                                                                      | blocked |
 | V7  | R4         | Verify packaged-app login launch and hidden-host behavior.                                                    | real-env     | No packaged-app login/reboot run performed in this session.                                                                                                                                                                                                                                                                                                                                                                                                                | Actual OS login and platform approval overrides.                                                                                                     | blocked |
 | V8  | R4         | Compare every supplied proposal layer against owning source and run focused existing service/installer tests. | tool         | `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo test -p cognia-host-service --lib --locked`: 39 passed. Node 26 `pnpm test -- lib/host-installer/feature-flag.test.ts lib/host-installer/flow.test.ts lib/host-installer/client.test.ts components/devices/host-install/host-install-sheet.test.tsx --runInBand`: 4 suites / 22 tests passed. Logs: `.cache/autostart-host-service-tests.log`, `.cache/autostart-host-installer-tests.log`.                                  | Service definitions, fake-IO lifecycle, user/system scopes, installer feature gate and UI entry. No real OS service mutation or reboot test.         | passed  |
+| V9 | R5, R6, R7 | 重新运行桌面自启/托盘、Agent rehydrate、调度及执行恢复、Worker 和 Host 服务的现有检查。 | tool | 2026-12-11，分两次跑 `pnpm test`，6 suites 270 passed 和 3 suites 171 passed。Host crate `cargo test -p cognia-host-service --lib --locked` 56 passed。外部目录 `pnpm audit:external-agent-runtimes` 通过。 | 注册状态、调度、恢复决策、模拟平台服务、生成目录。真实 Agent 和登录服务属于 V11。 | passed |
+| V10 | R5, R6 | 运行 Headless runtime bootstrap 与失败恢复套件。 | tool | 合跑时 2 suites 失败，5 条失败。Node smoke 的 scheduler 和 room-result-delivery 报 undefined.pathname，workflow 夹具中 4 项调用计数为 0。Jest 报未关闭的异步操作，记录结果后结束本次进程。 | 审计工作树上的 Jest 夹具。真实服务影响待独立确认。 | failed |
+| V11 | R5, R6, R7 | 在已安装桌面包和已配置系统服务逐项执行下述验收场景。 | real-env | 本轮源码和组件检查，未执行真实冷启动、供应商认证、GUI 驱动或重启。 | macOS、Linux、Windows 的真实安装路径与权限。 | planned |
+| V12 | R5, R9 | 向当前桌面 Host 模式、调度启动和调度数据库注入异常及交错顺序，运行原套件作对照。 | tool | 正常 6 suites 299 passed。对抗性探针 4 个契约反例，分别为启用失败残留、旧读覆盖新状态、恢复失败无后续重试、完成态被取消覆盖。 | Jest 调用当前工作树函数，IPC 和数据库时序可重复控制。 | passed |
+| V13 | R8 | 模拟 launchd 重装时新定义启动失败和 Linux 停止、状态查询同失败。 | tool | 使用本机 Cargo 构建产物链接的 Rust 探针，两个预期契约均失败。Linux 实际结果为返回成功、定义删除、服务仍运行。 | 故障注入使用 ServiceIo 替身，没有调用真实服务管理器。 | passed |
+| V14 | R9 | 向当前 CLI readiness 投影传入包含安全模式与重放 hold 的成功响应。 | tool | 独立离线 Rust 探针复用当前投影和类型，保留 `ready: true`，文本只输出 `ready`，JSON 丢失 mode 和 recovery。 | 验证 CLI 投影，不涉及真机服务安装。 | passed |
 
 ## Decisions
 
@@ -108,6 +131,8 @@ Platform sources: [Apple launchd daemon/agent lifecycle](https://developer.apple
 | D1  | 2026-10-26 | Repair existing wrappers and consumers without replacing native launch mechanisms.                                                                                                                                                                                 | implement | O1, O2, G1, C1 | Reference text or native evidence requires another mechanism.                                 |
 | D2  | 2026-10-26 | Split static gates, actual desktop UI and OS login into separate obligations; retain every original obligation.                                                                                                                                                    | diagnose  | O1, O2, O3     | Any check is incorrectly taken as evidence for another boundary.                              |
 | D3  | 2026-10-26 | Reuse the existing Host/service architecture; prioritize explicit local service lifecycle and independent product controls, then Windows and real unattended acceptance. This follow-up audits and plans the architecture; it does not silently install a service. | diagnose  | O4, O5, O6, G2 | A source or real-machine test disproves the identified ownership, scope or platform boundary. |
+| D4 | 2026-12-11 | 优先验证并收敛配置/注册/就绪状态和外部任务启动依赖。系统服务继续沿用已有 Host 架构。保持安全启动、逐项 owner 和补跑约束。 | diagnose | G3, O7, O8, O9, O10, O11 | 隔离冷启动测试证实已有端到端注册屏障，或产品对登录与无人值守的要求改变。 |
+| D5 | 2026-12-11 | 优先保护卸载、重装和终态写入边界，再修复桌面状态收敛、恢复重试和 safe readiness 的传递。 | diagnose | G4, O12, O13, O14, O15 | 真机复核证明有额外运行期防护或产品的可用性承诺发生变化。 |
 
 ## Residual risks
 
@@ -118,6 +143,10 @@ Platform sources: [Apple launchd daemon/agent lifecycle](https://developer.apple
 | X3  | Real UI, production export and login acceptance remain incomplete.                                        | V4, V6, V7 | Cold builds exhausted disk space. Stopped this task's builds and removed 103 ignored Rust incremental directories created during this session (6.25 GiB), after confirming no Cargo/rustc process was active. Disk recovered from about 155 MiB to 13 GiB; later observed 11 GiB with another build active. | Retry in an environment with sufficient build space, then inspect desktop settings and run packaged-app login acceptance. | open   |
 | X4  | macOS effective approval may differ from the recorded plist.                                              | O3, R4     | Current native plugin reports registration only.                                                                                                                                                                                                                                                            | Design and validate richer platform-status reporting separately.                                                          | open   |
 | X5  | Independent Desktop controls, local system-service management and Windows SCM remain implementation work. | O5, O6, G2 | The supplied proposal goes beyond the existing login-start reliability fix.                                                                                                                                                                                                                                 | Execute the implementation sequence above, then V7 and the unattended acceptance matrix.                                  | open   |
+| X6 | Headless bootstrap 的当前测试证据为红，且存在 teardown 尾部活动。 | V10 | 失败发生在隔离 Jest 夹具，生产等价性待查。 | 在实际 Headless 启动环境重跑并定位各故障。 | open |
+| X7 | 系统授权、Windows Worker 登录执行、Host 开机可用性和多 Agent 恢复交付未实机验收。 | Q2, V11 | 需要已安装包、系统服务账号和供应商会话。 | 按以下验收路径取得分平台代理和任务证据。 | open |
+| X8 | 服务卸载和维修失败分支已在 IO 接缝复现，真实安装影响待验。 | R8, V13 | 未执行实际安装或卸载。 | 预装一个测试服务，在专用机器注入 manager 失败或无权限，核查进程、定义、启用状态和目录。 | open |
+| X9 | 桌面模式、调度恢复与安全启动降级仍有经过故障注入证实的差距。 | R9, V12, V14 | 本轮产物为审查记录。 | 修复后将反例转作回归测试，并跑真实桌面和 Headless 冷启动。 | open |
 
 ## Outcome
 
@@ -126,3 +155,71 @@ Platform sources: [Apple launchd daemon/agent lifecycle](https://developer.apple
 | M1  | Registration state and error semantics are consistent across settings, tray and host activation. | Behavioral regressions on 2026-10-26.               | Original regressions reproduced; final 143 tests passed. Real UI carried in X3.                                                  | met     |
 | M2  | Installed app launches at login with its existing visibility policy.                             | Packaged-app login/reboot acceptance.               | Not exercised; carried in X3 and X4.                                                                                             | pending |
 | M3  | Supplied desktop/daemon proposal mapped to current source and actionable gaps.                   | Source comparison and existing tests on 2026-10-26. | Comparison complete; 39 Rust and 22 installer tests passed. Missing implementation and real acceptance remain explicit in X3/X5. | met     |
+
+| M4 | 自启层次、Agent 支持和优先缺口有源码、测试和业内实践依据。 | 2026-12-11 工作树和公开一手资料。 | 完成支持矩阵与优先级；实机义务保留在 X7。 | met |
+
+| M5 | 对抗性反例覆盖自启状态、系统服务故障、调度恢复和降级反馈。 | 2026-12-11 本地故障注入。 | 7 个坏路径在注入环境违反目标契约，299 项正常路径通过。 | met |
+
+## 2026-12-11 自启与 Agent 支持复核
+
+本轮复核围绕用户登录、系统启动、运行时就绪、已中断工作的恢复。按 Standard 处理。已有 Desktop、Host 和 Worker 可复用，平台状态与 Agent 启动依赖分别核验。观察基线为本地 `dev` 的 `d52b6a688a` 及并行工作树。
+
+### 启动入口
+
+| 场景 | 支持与条件 |
+| --- | --- |
+| 桌面登录后拉起 Cognia | macOS LaunchAgent、Linux XDG、Windows Run 注册。带 `--autostart`。启用 Host 模式时隐藏窗口，窗口关闭到托盘。Settings/Tray 已读回和同步注册结果。macOS 当前读文件存在，Linux XDG 同样基于文件。Windows 所锁版本还会读 `StartupApproved`。 |
+| 机器开机后在无人登录时服务 | `cognia-server service install --scope system` 在 macOS/Linux 有独立服务和非 root 执行账号。SSH 安装器固定为 user scope，Linux user scope 的 boot 行为依赖 linger。Windows SCM 后端缺失。 |
+| 单独启动执行 Worker | `cognia-agent worker service` 注册 Worker。macOS LaunchAgent 和 Linux user systemd 有过程监管，Linux XDG 降级只有登录拉起。Windows 是 ONLOGON 任务。 |
+| Web 与 Capacitor | 可在前台或通过配对 Host 使用相关功能。设备自身的桌面登录自启和独立 Host 归属由各自能力控制。 |
+
+### Agent 支持
+
+| 类型 | 启动与恢复边界 |
+| --- | --- |
+| Cognia 内置 Agent、AI SDK、Claude Agent SDK | 按任务启动。桌面后台运行时依赖账户初始化，独立 Host 有工作 outbox、后台恢复、预算和 lease。符合保存条件的任务按策略恢复。直接聊天、孤儿运行、权限待决与有副作用任务各有终态处理。 |
+| Teams/Squads、Workflow、Bot、连接器 | Host Brain 分别安装运行时。Scheduler 已有补跑窗口、次数与重叠策略。Workflow 重放受安全启动门控，Bot/连接器有各自队列或 lease。迁移前需核对目标 Host 的 owner、凭据、工作区和插件。 |
+| Codex App Server/SIWC、Pi RPC、OpenCode/服务版 | 有适配器会话恢复入口。配置恢复、自动连接、恢复原会话、续跑同一 turn 分别验收。Cognia 托管模型的外部 Agent 凭据按任务租用，连接入口可提前返回，实际子进程在执行时启动。 |
+| ACP（Claude Code ACP、Gemini CLI、Copilot CLI、Cursor、Qwen、Kimi 等） | 可恢复本机或 Host 的配置，透过协议协商会话恢复能力。版本、认证、沙箱和权限条件逐项判断。 |
+| DeepSeek Harness | DSH SDK 适配器目前不暴露跨进程 session resume。渠道认证文件中 ACP 条目另有 resume 能力记录，不能移用于 SDK。 |
+| Aider、Continue、Codebuff、OpenClaude、Crush、Rovo | Aider、Continue、Codebuff 为桥接等价会话恢复。OpenClaude、Crush、Rovo 能力表声明原生会话恢复。启动前仍须符合目标 Host 的安装、授权和运行条件。 |
+| A2A、远端 OpenCode、插件适配器 | 远端由其服务负责生命周期，Cognia 消费连接和任务状态。A2A 保留远端 context，插件适配器依赖其注册和启动准入。 |
+| 依赖可交互桌面的 Agent | OS GUI/窗口/输入等要求在线的交互会话。远程浏览器与受管沙箱有自己的能力和生命周期，按具体部署验收。 |
+
+### 优先缺口
+
+1. **P1 · 当前 Host 状态可能早于实际能力。** `setHostMode(true)` 先持久化 Rust 标志并发布，再写自启和关窗行为。中途失败仍可能显示 hosting，账户锁住时也可能没有下游运行时。macOS 当前 plist 存在检查无法区分系统后台项目授权。Windows 当前通过 StartupApproved 提供布尔结果，产品仍缺阻塞原因和最近登录结果。建议分开显示 OS 授权和有效注册、进程健康、账户和执行面、目标 Agent readiness。
+2. **P1 · 桌面隐藏时缺少心跳失联闭环。** `webview_watchdog::decide` 对隐藏窗口返回 Idle。原生进程终止回调是一条单独路径。隐藏状态下的假死需单独验收，生产无人值守工作优先用独立 Host。
+3. **P1 · 外部 Agent 冷启动和补跑缺依赖屏障。** Headless scheduler 初始化排在 external-agent 注册前，后者的 rehydrate 是异步后台启动。外部定时任务进入 manager 时要求适配器已存在。首轮补跑可能遇到 Agent not found。需要区分等待注册、等待凭据、需要授权和已就绪，仅延迟依赖该 Agent 的任务。
+4. **P1 · 外部定时任务的中途取消未交给 manager。** 执行器传给工作区租约和入口检查的 signal 未进入 `executeOnExternalAgent` 参数。manager 已有 signal 到实际停止的链路。需要以停止确认和最终状态验收。已有权限 ceiling 和 sandbox 仍在 manager 内强制。
+5. **P2 · 自动连接和 Worker 覆盖粒度粗。** `autoConnectOnStartup` 默认关，开启作用于整组适用配置。Headless rehydrate 使用 Promise.all，启动连接超时 wrapper 不取消底层工作，manager 仍有自己的重试与部分协议的串行策略。建议每 Agent 管理按需/连接策略、网络就绪后的有界重试和可解释阻塞原因。Worker 在 Windows 不设置失败重启策略，删除命令失败仍返回未安装。在 Linux user systemd 部分成功后走 XDG 回退时需核对残留启用状态。
+6. **P2 · 缺少产品化独立 Host 安装路径。** 支持的 macOS/Linux 系统服务可从纯命令行安装。设备页的 SSH 流安装 user scope。需让产品明确展示登录范围、系统范围、Host 身份和运行账户。Windows 有 Worker 登录任务，完整 Host 的系统服务仍缺。OS 启动后解锁、系统空闲睡眠、合盖、关机和网络可达属于不同可用条件。
+
+### 行业对照
+
+- Apple `SMAppService` 将注册和授权状态显式呈现，还可读取旧 plist 授权并引导到系统设置。Microsoft 区分启动项被用户或管理员禁用，并提供独立的 SCM 生命周期。适合借鉴可解释状态与作用域，保持现有登录标识及迁移语义。 [Apple Service Management](https://developer.apple.com/documentation/servicemanagement/smappservice) · [Microsoft StartupTaskState](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptaskstate?view=winrt-28000) · [Windows Service Startup](https://learn.microsoft.com/en-us/windows/win32/services/service-startup)
+- OpenClaw Gateway 把服务进程、应用 readiness、控制和故障历史分开。Cognia 已有独立 Host 的 `service status`、`/readyz`、Brain watchdog 和安全启动，值得把有效状态接到桌面和每个 Agent。 [OpenClaw 服务管理](https://docs.openclaw.ai/cli/gateway/service) · [OpenClaw 故障诊断](https://docs.openclaw.ai/gateway/troubleshooting/gateway-service-and-process) · [systemd 服务文档](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
+- Temporal 把补跑窗口、重叠、人工 backfill 和副作用幂等独立建模。Cognia 已有补跑窗口、重叠和 slot，接下来应让重启后的每项工作返回恢复、等待或跳过及原因，并验证同一触发对应的外部副作用至多交付一次。 [Temporal Schedule](https://docs.temporal.io/schedule) · [Temporal Activity Idempotency](https://docs.temporal.io/activity-definition#idempotency)
+
+### 打包环境验收
+
+- 登录前后分别检查注册、窗口和实际执行事件。包括系统设置撤权、账户锁、关窗到托盘、退出、断网后恢复、安装路径变化。macOS/Linux 系统 Host 要在无 GUI 用户登录时验证 `/readyz` 与一条测试任务。
+- 在同一 Host 分别恢复内置、Codex 或 Pi、ACP、DSH 和远端 Agent。覆盖离线漏跑、适配器迟到、凭据过期、审批暂停和取消后执行停止。检查 owner 和发生时间键，验证发消息或写入产生的副作用只有一次。
+- 分别终止或挂起 renderer、Brain 和 Worker。确认 watchdog 的预算、日志及安全启动可解释，任务等待与端侧状态一致。
+
+## 2026-12-11 本地对抗性复核
+
+基线为 `f2687d4ce6` 及当前工作树。范围覆盖桌面自启、独立 Host 服务和内置调度。以本地故障注入替代跨 Agent 审查。
+
+| 优先级 | 反例 | 用户影响与修复边界 |
+| --- | --- | --- |
+| P1 | Linux 的 `disable --now` 和 `is-active` 都报 manager 通信失败。卸载仍移除 unit，并成功返回，模拟中的进程仍在线。 [卸载](../../crates/cognia-host-service/src/lib.rs#L845) | SSH 安装器依赖成功返回继续移除安装目录，明确授权清数据时还会移除数据目录。可靠确认已停/未安装后才能继续清理。官方建议读取明确的 unit 状态和子状态。 [SSH 调用者](../../crates/cognia-host-installer/src/session.rs#L1143) · [systemctl 手册](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#Exit%20status) |
+| P1 | macOS 服务重装先 `bootout`，再覆盖定义和 `bootstrap`。第二步 manager 拒绝启动时，探针观察到旧服务停机。 [服务安装](../../crates/cognia-host-service/src/lib.rs#L802) | 服务安装路径还会先切 `install/current`。维修失败要恢复被替换的定义、原有版本指针及加载状态。现有热更新的 trial 回滚是另一条路径。 [服务安装入口](../../crates/cognia-host-service/src/server.rs#L590) |
+| P1 | 启动扫尾先读到 running，另一路写 completed，扫尾仍批量写回旧快照。探针最终得到 cancelled。 [调度数据库](../../lib/scheduler/scheduler-db.ts#L784) | 可覆盖已落库的结果，故障注入证明存储层允许该交错。需要事务内判断当前状态、归属和启动代次，再做有条件更新。真机发生频率未知。 |
+| P1 | 打开桌面 Host 模式时，模拟 OS 拒绝注册后仍保留启用状态。另一探针让旧读延迟，在成功启用后把界面改回关闭。 [模式状态](../../lib/tauri/host-mode.ts#L74) | 模式切换须有一致的失败状态和写入序列，旧读取不能覆盖新写入。已有自启注册队列覆盖登录注册操作，缺少跨模式操作的一致性。 |
+| P2 | 第一次恢复扫描发生暂态 DB 错误后，scheduler 仍报告 initialized。过三个定时检查周期，扫描调用次数仍是一次。 [启动扫尾](../../lib/scheduler/task-scheduler.ts#L1027) | 上次留下的运行可能持续显示 running。先完成成功扫描，失败时保留待恢复并有界重试。 |
+| P2 | 安全模式 `/readyz` 返回成功及 `replaysHeld`，CLI 投影只显示 ready。相同实例和版本的 SSH 安装检查会接受这个结果。 [CLI 状态转换](../../crates/cognia-server/src/main.rs#L1070) · [SSH 就绪判定](../../crates/cognia-host-installer/src/session.rs#L989) | 安全启动仍可接受读服务请求，保留 HTTP 200。CLI 与设备页应呈现 safe mode 和被挂起的恢复工作，以便区分服务可达与自动化工作就绪。 |
+
+上一轮的隐藏窗口心跳结论继续成立。运行中 WebView 的死锁与原生进程退出是两条路径；账户锁定属于有意的执行边界。优先为后台工作提供能反映这两种阻塞的健康信号。系统服务的 Windows 支持缺口属于功能范围；已有系统服务的安全维修和卸载缺口优先级更高。
+
+验证台账在 `.cache/autostart-adversarial-2026-12-11/`，包括 Jest/Rust 探针源码和运行日志。临时测试文件已清理。测试源只用于故障注入，本轮未改运行时代码。

@@ -461,6 +461,46 @@ describe("runCommand", () => {
     expect(s.jsonl).toHaveLength(0) // text mode keeps stdout for the reply only
   })
 
+  it("reports skipped and failed attachments in text stderr and json output (F03)", async () => {
+    const skippedSummary = {
+      imageCount: 0,
+      documentCount: 0,
+      injectedFiles: [],
+      ocr: [],
+      failed: [],
+      skipped: ["clip.mp4", "voice.mp3"],
+    }
+    const textSink = sink()
+    const run = jest.fn(async (opts) => {
+      opts.onAttachments?.(skippedSummary)
+      return { sessionId: "s1", text: "ok" }
+    })
+    expect(
+      await runCommand(parseArgv(["run", "analyze @clip.mp4 @voice.mp3"]), {
+        out: textSink.out,
+        loadConfig: () => cfg(),
+        run,
+        ...noStdin,
+      })
+    ).toBe(0)
+    expect(textSink.stderr.join("")).toContain("clip.mp4")
+    expect(textSink.stderr.join("")).toContain("voice.mp3")
+
+    const jsonSink = sink()
+    expect(
+      await runCommand(parseArgv(["run", "analyze @clip.mp4", "--output-format", "json"]), {
+        out: jsonSink.out,
+        loadConfig: () => cfg(),
+        run,
+        ...noStdin,
+      })
+    ).toBe(0)
+    expect(jsonSink.jsonl[0]).toMatchObject({
+      type: "result",
+      attachments: { skipped: ["clip.mp4", "voice.mp3"] },
+    })
+  })
+
   it("terminates the JSONL stream with an error result when the turn throws", async () => {
     // A failing run used to write NOTHING to stdout in json/stream-json mode —
     // the reason went to stderr as prose — so a consumer could not tell a

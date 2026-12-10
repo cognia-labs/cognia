@@ -211,15 +211,23 @@ export function useAgentChat() {
       manifest: readonly AttachmentManifestEntry[] | undefined
     ) => {
       const named = (attachments: ReadonlyArray<number | null>) => {
-        const names = [
-          ...new Set(
-            attachments.map(
-              (index) =>
-                (index !== null ? manifest?.[index]?.filename : undefined) ||
-                tAttachments("fallbackName")
-            )
-          ),
-        ]
+        // Deduplicate by distinct attachment identity rather than filename so
+        // multi-block parts of one video count once while two separate files
+        // sharing the same filename still report count=2 (F03).
+        const seen = new Set<string>()
+        const names: string[] = []
+        attachments.forEach((index, position) => {
+          const entry = index !== null ? manifest?.[index] : undefined
+          const key =
+            index === null
+              ? `unnamed:${position}`
+              : entry?.video?.info.groupId ||
+                entry?.extractedContent?.attachmentId ||
+                `idx:${index}`
+          if (seen.has(key)) return
+          seen.add(key)
+          names.push(entry?.filename || tAttachments("fallbackName"))
+        })
         return { count: names.length, names: names.join(", ") }
       }
       const others: Array<number | null> = [
