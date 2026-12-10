@@ -38,6 +38,7 @@
  */
 
 import { publishHostEvent } from "@/lib/companion/host-event-publisher"
+import { isDeviceForegroundOnReadyStream } from "@/lib/companion/device-presence-registry"
 import { approvalPushTargets } from "@/lib/companion/remote-attach-registry"
 
 export const NEEDS_INPUT_CHANNEL = "companion://needs-input"
@@ -81,4 +82,60 @@ export async function notifyRemoteNeedsInput(payload: NeedsInputPayload): Promis
   // frame is on screen and a native alert would duplicate it.
   if (targetDeviceIds.length === 0) return
   await publishHostEvent(NEEDS_INPUT_CHANNEL, buildNeedsInputEmit(payload, targetDeviceIds))
+}
+
+export interface ExternalDecisionNeedsInputPayload {
+  sessionId: string
+  decisionId: string
+  deviceId?: string
+  runId?: string
+}
+
+/** Deep link that opens the chat session for a pending external-agent decision (F3). */
+export function externalNeedsInputHref(
+  sessionId: string,
+  decisionId: string,
+  runId?: string
+): string {
+  const params = new URLSearchParams({ session: sessionId, decision: decisionId })
+  if (runId) params.set("run", runId)
+  return `/?${params.toString()}`
+}
+
+export function buildExternalNeedsInputEmit(
+  payload: Omit<ExternalDecisionNeedsInputPayload, "deviceId">,
+  targetDeviceIds: string[]
+): NeedsInputEmit {
+  return {
+    sessionId: payload.sessionId,
+    requestId: payload.decisionId,
+    targetDeviceIds,
+    href: externalNeedsInputHref(payload.sessionId, payload.decisionId, payload.runId),
+    dedupeKey: payload.decisionId,
+  }
+}
+
+/**
+ * Notify the single device authorized to answer a pending external-agent
+ * decision (permission, elicitation, or non-blocking question) when that device
+ * is not already foreground on a ready event stream (F3).
+ *
+ * Says where, never what: only opaque ids and the session deep link ride to the
+ * push provider; the device re-queries the Host for the live decision payload
+ * once opened.
+ */
+export async function notifyExternalDecisionNeedsInput(
+  payload: ExternalDecisionNeedsInputPayload,
+  now = Date.now()
+): Promise<void> {
+  const deviceId = payload.deviceId?.trim()
+  if (!deviceId) return
+  if (isDeviceForegroundOnReadyStream(deviceId, now)) return
+  await publishHostEvent(
+    NEEDS_INPUT_CHANNEL,
+    buildExternalNeedsInputEmit(
+      { sessionId: payload.sessionId, decisionId: payload.decisionId, runId: payload.runId },
+      [deviceId]
+    )
+  )
 }

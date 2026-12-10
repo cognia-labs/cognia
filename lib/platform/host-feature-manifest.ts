@@ -813,6 +813,11 @@ export function buildLocalHostFeatureManifest({
         // so both blocking and non-blocking Codex/OpenCode forms resolve over
         // the native RPC channel without leaking secrets into chat.
         "external_agent_resolve_decision_answers",
+        // A capability marker: `external_agent_session_query` accepts
+        // `{ operation: "runStatus", runId? }` so clients can recover active
+        // runs, settled outcomes, and still-open pending decisions after
+        // backgrounding, cold start, or lost control (F3, F8, F9).
+        "external_agent_run_status_query",
       ],
     }
     // Starting the process. Named per operation like its neighbours: a host

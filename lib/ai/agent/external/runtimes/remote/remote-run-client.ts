@@ -49,6 +49,8 @@ import {
   REMOTE_RUN_MAX_ATTACHMENTS,
   remoteRunAttachmentScope,
   type RemoteAttachmentsWithheldFrame,
+  type RemoteExternalPendingDecisionSnapshot,
+  type RemoteExternalRunInspection,
   type RemoteRunAttachment,
   type RemoteRunFrame,
 } from "./remote-run-service"
@@ -73,7 +75,13 @@ import {
 } from "./remote-host-configs"
 
 export { EXTERNAL_RUN_EVENT_TOPIC }
-export type { RemoteAttachmentsWithheldFrame, RemoteRunAttachment, RemoteRunFrame }
+export type {
+  RemoteAttachmentsWithheldFrame,
+  RemoteExternalPendingDecisionSnapshot,
+  RemoteExternalRunInspection,
+  RemoteRunAttachment,
+  RemoteRunFrame,
+}
 
 // Subscription ownership bounds the lifetime of these pins. In particular,
 // capture callers that only retain a run/decision id still use the dispatch
@@ -137,6 +145,323 @@ export function __resetRemoteRunOriginsForTests(): void {
   for (const pin of runOrigins.values()) for (const stop of pin.stops) stop()
   runOrigins.clear()
   decisionOrigins.clear()
+  __resetPendingRemoteRunsForTests()
+}
+
+// ---------------------------------------------------------------------------
+// Durable pending-run tracking & cold-start / reopen recovery (F3, F8, F9)
+// ---------------------------------------------------------------------------
+
+const PENDING_REMOTE_RUNS_KEY = "cognia.remoteExternalRuns.v1"
+
+export interface PersistedRemoteExternalRun {
+  runId: string
+  chatSessionId: string
+  agentId: string
+  stamp: ExternalAgentConfigStamp
+  origin: TaskWorkspaceOrigin
+  externalSessionId?: string
+  startedAt: number
+  outcomeUnknown?: boolean
+}
+
+const memoryPendingRuns = new Map<string, PersistedRemoteExternalRun>()
+
+function readPendingRunStorage(): Record<string, PersistedRemoteExternalRun> {
+  if (typeof window !== "undefined" && typeof window.localStorage !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(PENDING_REMOTE_RUNS_KEY)
+      if (!raw) return {}
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, PersistedRemoteExternalRun>
+      }
+    } catch {
+      // Fall through to in-memory copy when storage is unavailable or corrupted.
+    }
+  }
+  return Object.fromEntries(memoryPendingRuns.entries())
+}
+
+function writePendingRunStorage(records: Record<string, PersistedRemoteExternalRun>): void {
+  memoryPendingRuns.clear()
+  for (const [key, value] of Object.entries(records)) memoryPendingRuns.set(key, value)
+  if (typeof window !== "undefined" && typeof window.localStorage !== "undefined") {
+    try {
+      if (Object.keys(records).length === 0) {
+        window.localStorage.removeItem(PENDING_REMOTE_RUNS_KEY)
+      } else {
+        window.localStorage.setItem(PENDING_REMOTE_RUNS_KEY, JSON.stringify(records))
+      }
+    } catch {
+      // Best effort: quota/private-mode errors must never break execution.
+    }
+  }
+}
+
+export function recordPendingRemoteRun(entry: PersistedRemoteExternalRun): void {
+  const records = readPendingRunStorage()
+  records[entry.chatSessionId] = {
+    ...entry,
+    stamp: { ...entry.stamp },
+    origin: { ...entry.origin },
+  }
+  writePendingRunStorage(records)
+}
+
+export function markPendingRemoteRunUnknown(chatSessionId: string, runId: string): void {
+  const records = readPendingRunStorage()
+  const current = records[chatSessionId]
+  if (!current || current.runId !== runId) return
+  records[chatSessionId] = { ...current, outcomeUnknown: true }
+  writePendingRunStorage(records)
+}
+
+export function clearPendingRemoteRun(chatSessionId: string, runId?: string): void {
+  const records = readPendingRunStorage()
+  const current = records[chatSessionId]
+  if (!current) return
+  if (runId && current.runId !== runId) return
+  delete records[chatSessionId]
+  writePendingRunStorage(records)
+}
+
+export function getPendingRemoteRun(chatSessionId: string): PersistedRemoteExternalRun | null {
+  return readPendingRunStorage()[chatSessionId] ?? null
+}
+
+export function listPendingRemoteRuns(): PersistedRemoteExternalRun[] {
+  return Object.values(readPendingRunStorage())
+}
+
+export function __resetPendingRemoteRunsForTests(): void {
+  writePendingRunStorage({})
+}
+
+/**
+ * Pin a standalone decision origin retrieved via `queryRemoteExternalRunStatus`
+ * after cold start / reopen so `resolveRemotePermission` / `resolveRemoteAnswers`
+ * / `resolveRemoteElicitation` can route straight back to the owning Host (F3, F8).
+ */
+function pinRecoveredDecisionOrigin(
+  decisionId: string,
+  origin: TaskWorkspaceOrigin,
+  decisionAnswersSupported = hostSupportsDecisionAnswers()
+): void {
+  if (decisionOrigins.has(decisionId)) return
+  const pin: RunOriginPin = {
+    origin: { ...origin },
+    refs: 1,
+    decisions: new Set([decisionId]),
+    stops: new Set(),
+    target: Promise.resolve(
+      origin.kind === "local"
+        ? {
+            origin,
+            transport: taskWorkspaceHostTransport(),
+            assertCurrent() {},
+            close() {},
+          }
+        : openTaskWorkspaceOrigin(origin, { retainedRun: true })
+    ).then((authority) => ({
+      ...authority,
+      assertCurrent() {
+        authority.assertCurrent()
+      },
+      assertSupports(operation: HostConfigCommand) {
+        if (origin.kind === "local") return
+        const manifest = authority.host?.featureManifest
+        if (manifest && !supportsHostFeatureOperation(manifest, HOST_CONFIGS_FEATURE, operation)) {
+          throw new HostConfigsUnsupportedError("unsupported", operation)
+        }
+      },
+    })),
+    ready: Promise.resolve(),
+    sessionResetSupported: hostSupportsSessionResetTurns(),
+    heartbeatSupported: hostSupportsRunHeartbeat(),
+    decisionAnswersSupported: origin.kind === "local" ? true : decisionAnswersSupported,
+    started: new Set(),
+  }
+  void pin.target.catch(() => undefined)
+  decisionOrigins.set(decisionId, pin)
+}
+
+/**
+ * Query the owning Host for authoritative status of active/recent runs and
+ * still-open pending decisions (F3, F8, F9).
+ */
+export async function queryRemoteExternalRunStatus(input: {
+  chatSessionId: string
+  stamp: ExternalAgentConfigStamp
+  runId?: string
+  externalSessionId?: string
+  origin?: TaskWorkspaceOrigin
+}): Promise<RemoteExternalRunInspection> {
+  const origin = input.origin ?? captureTaskWorkspaceOrigin()
+  const requestId = `run_status_${crypto.randomUUID()}`
+  const result = await callHostConfigCommandAtOrigin<{ value: RemoteExternalRunInspection }>(
+    origin,
+    HOST_CONFIG_COMMANDS.sessionQuery,
+    {
+      requestId,
+      chatSessionId: input.chatSessionId,
+      externalSessionId: input.externalSessionId || input.runId || input.chatSessionId,
+      stamp: { ...input.stamp },
+      action: {
+        operation: "runStatus",
+        ...(input.runId ? { runId: input.runId } : {}),
+      },
+    }
+  )
+  const inspection = result?.value ?? { activeRuns: [], pendingDecisions: [] }
+  for (const pending of inspection.pendingDecisions ?? []) {
+    pinRecoveredDecisionOrigin(pending.decisionId, origin)
+  }
+  return inspection
+}
+
+/**
+ * Re-register pending decisions returned by `queryRemoteExternalRunStatus` into
+ * the chat decision stores so a reopened or cold-started mobile shell displays
+ * live approvals, Codex/MCP forms, elicitations, and async questions (F3, F8).
+ */
+export async function rehydrateRemotePendingDecisions(input: {
+  chatSessionId: string
+  agentId: string
+  inspection: RemoteExternalRunInspection
+}): Promise<number> {
+  const pendingList = input.inspection.pendingDecisions ?? []
+  if (pendingList.length === 0) return 0
+  const [
+    {
+      hasStructuredUserInput,
+      registerExternalApproval,
+      registerExternalElicitation,
+      registerExternalQuestionTarget,
+      registerExternalUserInputPermission,
+    },
+    { useChatStore },
+    { useExternalElicitationStore },
+  ] = await Promise.all([
+    import("../../session/chat-decision-bridge"),
+    import("@/stores/chat"),
+    import("@/stores/agent/external-elicitation-store"),
+  ])
+
+  let restored = 0
+  for (const item of pendingList) {
+    const event = item.event
+    if (!event) continue
+    if (event.type === "permission_request") {
+      if (hasStructuredUserInput(event.request)) {
+        const pending = registerExternalUserInputPermission({
+          agentId: item.agentId || input.agentId,
+          chatSessionId: input.chatSessionId,
+          event,
+          remoteDecisionId: item.decisionId,
+        })
+        if (pending) {
+          useExternalElicitationStore.getState().push(pending)
+          restored += 1
+        }
+      } else {
+        const approval = registerExternalApproval({
+          agentId: item.agentId || input.agentId,
+          chatSessionId: input.chatSessionId,
+          event,
+          remoteDecisionId: item.decisionId,
+        })
+        if (approval) {
+          useChatStore.getState().pushApproval(approval)
+          restored += 1
+        }
+      }
+    } else if (event.type === "elicitation_request") {
+      const pending = registerExternalElicitation({
+        agentId: item.agentId || input.agentId,
+        chatSessionId: input.chatSessionId,
+        event,
+        remoteDecisionId: item.decisionId,
+      })
+      if (pending) {
+        useExternalElicitationStore.getState().push(pending)
+        restored += 1
+      }
+    } else if (event.type === "async_questions" && event.requestId) {
+      const registered = registerExternalQuestionTarget({
+        agentId: item.agentId || input.agentId,
+        chatSessionId: input.chatSessionId,
+        event,
+        remoteDecisionId: item.decisionId,
+      })
+      if (registered) restored += 1
+    }
+  }
+  return restored
+}
+
+export interface RecoverRemoteExternalRunResult {
+  status: "none" | "running" | "completed" | "failed" | "cancelled" | "interrupted"
+  restoredDecisions: number
+  inspection?: RemoteExternalRunInspection
+  pendingRun?: PersistedRemoteExternalRun
+}
+
+/**
+ * Reconcile a persisted in-flight or unknown-outcome remote external run after
+ * mobile cold start or reopening from a needs-input push (F3, F8, F9).
+ */
+export async function recoverRemoteExternalRun(
+  chatSessionId: string,
+  options?: {
+    stamp?: ExternalAgentConfigStamp
+    runId?: string
+    agentId?: string
+    origin?: TaskWorkspaceOrigin
+  }
+): Promise<RecoverRemoteExternalRunResult> {
+  const pendingRun = getPendingRemoteRun(chatSessionId)
+  const stamp = options?.stamp ?? pendingRun?.stamp
+  const runId = options?.runId ?? pendingRun?.runId
+  const agentId = options?.agentId ?? pendingRun?.agentId ?? stamp?.configId ?? ""
+  const origin = options?.origin ?? pendingRun?.origin
+  if (!stamp) return { status: "none", restoredDecisions: 0 }
+
+  const inspection = await queryRemoteExternalRunStatus({
+    chatSessionId,
+    stamp,
+    ...(runId ? { runId } : {}),
+    ...(pendingRun?.externalSessionId ? { externalSessionId: pendingRun.externalSessionId } : {}),
+    ...(origin ? { origin } : {}),
+  })
+  const restoredDecisions = await rehydrateRemotePendingDecisions({
+    chatSessionId,
+    agentId,
+    inspection,
+  })
+  const state = inspection.run?.state
+  if (state === "running" || (!runId && inspection.activeRuns.length > 0)) {
+    return {
+      status: "running",
+      restoredDecisions,
+      inspection,
+      ...(pendingRun ? { pendingRun } : {}),
+    }
+  }
+  if (state === "completed" || state === "failed" || state === "cancelled") {
+    if (pendingRun) clearPendingRemoteRun(chatSessionId, pendingRun.runId)
+    return {
+      status: state,
+      restoredDecisions,
+      inspection,
+      ...(pendingRun ? { pendingRun } : {}),
+    }
+  }
+  if (pendingRun) {
+    markPendingRemoteRunUnknown(chatSessionId, pendingRun.runId)
+    return { status: "interrupted", restoredDecisions, inspection, pendingRun }
+  }
+  return { status: "none", restoredDecisions, inspection }
 }
 
 /**

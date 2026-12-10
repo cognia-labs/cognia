@@ -102,6 +102,12 @@ import {
   EXTERNAL_RUN_EVENT_TOPIC,
   REMOTE_RUN_COMMANDS,
   cancelRemoteExternalTurn,
+  clearPendingRemoteRun,
+  getPendingRemoteRun,
+  markPendingRemoteRunUnknown,
+  queryRemoteExternalRunStatus,
+  recordPendingRemoteRun,
+  recoverRemoteExternalRun,
   remoteRunSupportsDecisionAnswers,
   resolveRemoteAnswers,
   resolveRemoteElicitation,
@@ -2024,5 +2030,122 @@ describe("structured decision answers and async_questions origin pinning (F1, F7
     } finally {
       stop()
     }
+  })
+})
+
+describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", () => {
+  it("queries runStatus, pins decision origins for recovered approvals, and clears settled runs", async () => {
+    const origin: TaskWorkspaceOrigin = { kind: "remote", hostId: "host-A" }
+    const stamp = { configId: "eac_1", revision: "r1", lifecycleGeneration: 1 }
+    let runState: "running" | "completed" | "unknown" = "running"
+    jest.mocked(acquireManagementChannel).mockResolvedValue({
+      host: {
+        id: "host-A",
+        featureManifest: {
+          schemaVersion: 1,
+          features: {
+            "external-agent.host-configs": {
+              version: 1,
+              operations: [
+                ...Object.values(REMOTE_RUN_COMMANDS),
+                "external_agent_session_query",
+                HOST_CONFIG_CAPABILITIES.resolveDecisionAnswers,
+              ],
+            },
+          },
+        },
+      },
+      transport: {
+        call: async (command: string) => {
+          if (command === "external_agent_session_query") {
+            return {
+              value: {
+                run: {
+                  runId: "run-cold",
+                  chatSessionId: "chat-cold",
+                  agentId: "eac_1",
+                  state: runState,
+                  seq: 4,
+                },
+                activeRuns:
+                  runState === "running"
+                    ? [{ runId: "run-cold", chatSessionId: "chat-cold", agentId: "eac_1", seq: 4 }]
+                    : [],
+                pendingDecisions:
+                  runState === "running"
+                    ? [
+                        {
+                          decisionId: "run-cold:perm-7",
+                          runId: "run-cold",
+                          kind: "permission",
+                          agentId: "eac_1",
+                          externalSessionId: "ext-1",
+                          responseRequestId: "perm-7",
+                          createdAt: 1,
+                          expiresAt: 120_001,
+                          event: {
+                            type: "permission_request",
+                            timestamp: new Date(1),
+                            sessionId: "ext-1",
+                            request: {
+                              id: "perm-7",
+                              requestId: "perm-7",
+                              sessionId: "ext-1",
+                              title: "Approve build",
+                              kind: "execute",
+                              toolInfo: { id: "perm-7", name: "bash", category: "execute" },
+                              options: [],
+                            },
+                          },
+                        },
+                      ]
+                    : [],
+              },
+            }
+          }
+          return { resolved: true }
+        },
+        subscribe: () => () => {},
+        whenSubscribed: async () => {},
+        hasSubscribedChannels: () => true,
+      },
+      release: jest.fn(),
+    } as never)
+
+    recordPendingRemoteRun({
+      runId: "run-cold",
+      chatSessionId: "chat-cold",
+      agentId: "eac_1",
+      stamp,
+      origin,
+      startedAt: 1,
+    })
+    markPendingRemoteRunUnknown("chat-cold", "run-cold")
+    expect(getPendingRemoteRun("chat-cold")?.outcomeUnknown).toBe(true)
+
+    const running = await recoverRemoteExternalRun("chat-cold")
+    expect(running.status).toBe("running")
+    expect(running.restoredDecisions).toBe(1)
+    expect(remoteExternalDecisionOrigin("run-cold:perm-7")).toEqual(origin)
+    await expect(resolveRemotePermission("run-cold:perm-7", "allow")).resolves.toEqual({
+      resolved: true,
+    })
+
+    // Once Host confirms completed, recovery clears the pending record.
+    runState = "completed"
+    const completed = await recoverRemoteExternalRun("chat-cold")
+    expect(completed.status).toBe("completed")
+    expect(getPendingRemoteRun("chat-cold")).toBeNull()
+
+    // Explicit status query works even when no local pending record exists.
+    runState = "unknown"
+    const direct = await queryRemoteExternalRunStatus({
+      chatSessionId: "chat-cold",
+      stamp,
+      runId: "run-cold",
+      origin,
+    })
+    expect(direct.run?.state).toBe("unknown")
+    clearPendingRemoteRun("chat-cold")
   })
 })

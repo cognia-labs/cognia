@@ -104,6 +104,9 @@ export const HOST_CONFIG_CAPABILITIES = Object.freeze({
   // `external_agent_resolve_decision` accepts structured `answers` and
   // registers non-blocking `async_questions` requests on the Host.
   resolveDecisionAnswers: "external_agent_resolve_decision_answers",
+  // `external_agent_session_query` accepts `{ operation: "runStatus", runId? }`
+  // to inspect active runs, settled outcomes, and pending decisions.
+  runStatusQuery: "external_agent_run_status_query",
 } as const)
 
 export type HostConfigCapability =
@@ -526,6 +529,14 @@ export function hostSupportsRunHeartbeat(): boolean {
  */
 export function hostSupportsDecisionAnswers(): boolean {
   return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.resolveDecisionAnswers).ok
+}
+
+/**
+ * Does the active Host support querying authoritative run status and pending
+ * decisions via `external_agent_session_query` (`{ operation: "runStatus" }`)?
+ */
+export function hostSupportsRunStatusQuery(): boolean {
+  return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runStatusQuery).ok
 }
 
 /**

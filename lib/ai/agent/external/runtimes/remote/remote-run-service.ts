@@ -300,6 +300,7 @@ export type RemoteRunStart =
 
 interface PendingDecision {
   runId: string
+  chatSessionId: string
   kind: "permission" | "elicitation" | "question"
   agentId: string
   /** The agent's own session id — where the answer has to be delivered. */
@@ -309,6 +310,10 @@ interface PendingDecision {
   /** Only this device may answer. Undefined when the host started the run. */
   deviceId?: string
   options?: AcpPermissionOption[]
+  /** Original event payload so a reopened client can render the exact prompt (F3). */
+  event: ExternalAgentEvent
+  createdAt: number
+  expiresAt: number
   reply?: (response: AcpPermissionResponse) => void
   timer: ReturnType<typeof setTimeout>
   /**
@@ -319,6 +324,83 @@ interface PendingDecision {
   delivering?: Promise<void>
   /** The expiry came due while an answer was in flight; apply it if that fails. */
   expireWhenDelivered?: boolean
+}
+
+export interface RemoteExternalRunOutcomeSnapshot {
+  runId: string
+  chatSessionId: string
+  agentId: string
+  externalSessionId?: string
+  state: "running" | "completed" | "failed" | "cancelled" | "unknown"
+  seq: number
+  error?: string
+  settledAt?: number
+  workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
+}
+
+export interface RemoteExternalPendingDecisionSnapshot {
+  decisionId: string
+  runId: string
+  kind: PendingDecision["kind"]
+  agentId: string
+  externalSessionId: string
+  responseRequestId: string
+  createdAt: number
+  expiresAt: number
+  event: ExternalAgentEvent
+}
+
+export interface RemoteExternalRunInspection {
+  run?: RemoteExternalRunOutcomeSnapshot
+  activeRuns: Array<{
+    runId: string
+    chatSessionId: string
+    agentId: string
+    externalSessionId?: string
+    seq: number
+  }>
+  pendingDecisions: RemoteExternalPendingDecisionSnapshot[]
+}
+
+/** Bounded retention for settled run outcomes so clients can verify F8/F9 without blind retry. */
+const RECENT_OUTCOME_TTL_MS = 30 * 60_000
+const RECENT_OUTCOME_MAX = 200
+
+interface SettledRunOutcome {
+  runId: string
+  chatSessionId: string
+  agentId: string
+  deviceId?: string
+  externalSessionId?: string
+  state: "completed" | "failed" | "cancelled"
+  seq: number
+  error?: string
+  settledAt: number
+  workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
+}
+
+const recentRunOutcomes = new Map<string, SettledRunOutcome>()
+
+function recordSettledOutcome(entry: SettledRunOutcome): void {
+  const cutoff = entry.settledAt - RECENT_OUTCOME_TTL_MS
+  for (const [id, existing] of recentRunOutcomes) {
+    if (existing.settledAt < cutoff) recentRunOutcomes.delete(id)
+  }
+  recentRunOutcomes.delete(entry.runId)
+  recentRunOutcomes.set(entry.runId, entry)
+  while (recentRunOutcomes.size > RECENT_OUTCOME_MAX) {
+    const oldest = recentRunOutcomes.keys().next().value
+    if (!oldest) break
+    recentRunOutcomes.delete(oldest)
+  }
+}
+
+export interface PersistedSessionOwnerRecord {
+  agentId: string
+  sessionId: string
+  chatSessionId: string
+  deviceId?: string
+  revision: string
 }
 
 interface ActiveRun {
@@ -438,6 +520,27 @@ export interface RemoteRunDeps {
     workingDirectory?: string
     projectPath?: string
   }) => Promise<{ captureAvailable: boolean }>
+  /** Notify the authorized device when an external run blocks on user input (F3). */
+  notifyNeedsInput: (input: {
+    sessionId: string
+    decisionId: string
+    deviceId?: string
+    runId?: string
+  }) => Promise<void>
+  /** Persist native session ownership across Host restarts (F8). */
+  persistSessionOwner: (record: PersistedSessionOwnerRecord) => Promise<void>
+  /** Recover persisted native session ownership after a Host restart (F8). */
+  loadSessionOwner: (
+    agentId: string,
+    sessionId: string,
+    chatSessionId: string
+  ) => Promise<PersistedSessionOwnerRecord | null>
+  /** Clear persisted native session ownership when a session is reset/closed. */
+  forgetPersistedSessionOwner: (
+    agentId: string,
+    sessionId: string,
+    chatSessionId: string
+  ) => Promise<void>
 }
 
 /** The slice of `ExternalAgentManager` this module uses. */
@@ -580,6 +683,83 @@ const defaultDeps: RemoteRunDeps = {
     const { openHostTaskWorkspaceTurn } = await import("@/lib/task-workspace/host-turn")
     return openHostTaskWorkspaceTurn({ ...input, agentKind: "external" })
   },
+  notifyNeedsInput: async (input) => {
+    const { notifyExternalDecisionNeedsInput } =
+      await import("@/lib/companion/needs-input-notifier")
+    await notifyExternalDecisionNeedsInput(input)
+  },
+  persistSessionOwner: defaultPersistSessionOwner,
+  loadSessionOwner: defaultLoadSessionOwner,
+  forgetPersistedSessionOwner: defaultForgetPersistedSessionOwner,
+}
+
+type SessionWithExternalOwners = {
+  remoteExternalOwners?: Record<string, { deviceId?: string; revision: string; updatedAt: number }>
+}
+
+export async function defaultPersistSessionOwner(
+  record: PersistedSessionOwnerRecord
+): Promise<void> {
+  const { getDb } = await import("@/lib/db/schema")
+  const db = getDb()
+  const key = `${record.agentId}:${record.sessionId}`
+  await db.sessions
+    .where("id")
+    .equals(record.chatSessionId)
+    .modify((session) => {
+      const target = session as unknown as SessionWithExternalOwners
+      const current = target.remoteExternalOwners ?? {}
+      target.remoteExternalOwners = {
+        ...current,
+        [key]: {
+          ...(record.deviceId ? { deviceId: record.deviceId } : {}),
+          revision: record.revision,
+          updatedAt: deps.now(),
+        },
+      }
+    })
+    .catch(() => undefined)
+}
+
+export async function defaultLoadSessionOwner(
+  agentId: string,
+  sessionId: string,
+  chatSessionId: string
+): Promise<PersistedSessionOwnerRecord | null> {
+  const { getDb } = await import("@/lib/db/schema")
+  const session = await getDb()
+    .sessions.get(chatSessionId)
+    .catch(() => undefined)
+  const entry = (session as unknown as SessionWithExternalOwners | undefined)
+    ?.remoteExternalOwners?.[`${agentId}:${sessionId}`]
+  if (!entry || typeof entry.revision !== "string") return null
+  return {
+    agentId,
+    sessionId,
+    chatSessionId,
+    ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
+    revision: entry.revision,
+  }
+}
+
+export async function defaultForgetPersistedSessionOwner(
+  agentId: string,
+  sessionId: string,
+  chatSessionId: string
+): Promise<void> {
+  const { getDb } = await import("@/lib/db/schema")
+  const key = `${agentId}:${sessionId}`
+  await getDb()
+    .sessions.where("id")
+    .equals(chatSessionId)
+    .modify((session) => {
+      const target = session as unknown as SessionWithExternalOwners
+      if (!target.remoteExternalOwners || !(key in target.remoteExternalOwners)) return
+      const next = { ...target.remoteExternalOwners }
+      delete next[key]
+      target.remoteExternalOwners = next
+    })
+    .catch(() => undefined)
 }
 
 /**
@@ -787,6 +967,7 @@ export function __resetRemoteRunStateForTests(): void {
     if (owner.timer) clearTimeout(owner.timer)
   }
   sessionOwners.clear()
+  recentRunOutcomes.clear()
   runs.clear()
   decisions.clear()
   resetHostConfigMountsForTests()
@@ -1054,6 +1235,18 @@ async function settle(
       finalTerminal,
       finalError
     )
+    recordSettledOutcome({
+      runId: run.runId,
+      chatSessionId: run.chatSessionId,
+      agentId: run.agentId,
+      ...(run.deviceId ? { deviceId: run.deviceId } : {}),
+      ...(run.externalSessionId ? { externalSessionId: run.externalSessionId } : {}),
+      state: finalTerminal,
+      seq: frame.seq,
+      ...(finalError ? { error: finalError } : {}),
+      settledAt: deps.now(),
+      ...(run.workspaceUnavailable ? { workspaceUnavailable: run.workspaceUnavailable } : {}),
+    })
     const published = publishInOrder(run, frame)
     // After the first attempt has finished, so a copy never overtakes the
     // frames queued ahead of the original.
@@ -1104,16 +1297,31 @@ function registerDecision(run: ActiveRun, event: ExternalAgentEvent): void {
   // brain process from exiting for two minutes after its last turn.
   ;(timer as { unref?: () => void }).unref?.()
 
+  const createdAt = deps.now()
   decisions.set(id, {
     runId: run.runId,
+    chatSessionId: run.chatSessionId,
     kind,
     agentId: run.agentId,
     externalSessionId,
     responseRequestId,
     deviceId: run.deviceId,
     options: request?.options as AcpPermissionOption[] | undefined,
+    event,
+    createdAt,
+    expiresAt: createdAt + DECISION_TIMEOUT_MS,
     timer,
   })
+  // Push an id-only "needs input" notification to the authorized device when
+  // it is not already foreground on a ready event stream (F3).
+  void deps
+    .notifyNeedsInput({
+      sessionId: run.chatSessionId,
+      decisionId: id,
+      deviceId: run.deviceId,
+      runId: run.runId,
+    })
+    .catch(() => undefined)
 }
 
 function forget(id: string): PendingDecision | undefined {
@@ -1388,11 +1596,12 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         request.externalSessionId &&
         !isGatewayTaskSessionId(request.externalSessionId)
       )
-        assertSessionOwner(
+        await assertSessionOwnerAsync(
           agentId,
           request.externalSessionId,
           request.chatSessionId,
-          request.callerDeviceId
+          request.callerDeviceId,
+          manager
         )
       // Placed before anything starts: a refused environment fails the turn
       // here instead of starting the agent where it must not run.
@@ -1438,9 +1647,18 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
           if (!previous) continue
           const owner = sessionOwners.get(`${agentId}:${previous}`)
           if (owner)
-            assertSessionOwner(agentId, previous, request.chatSessionId, request.callerDeviceId)
+            await assertSessionOwnerAsync(
+              agentId,
+              previous,
+              request.chatSessionId,
+              request.callerDeviceId,
+              manager
+            )
           await manager.closeSession(agentId, previous)
           sessionOwners.delete(`${agentId}:${previous}`)
+          await deps
+            .forgetPersistedSessionOwner(agentId, previous, request.chatSessionId)
+            .catch(() => undefined)
         }
       }
       controller.signal.throwIfAborted()
@@ -1598,6 +1816,100 @@ export function activeRemoteExternalRuns(): Array<{
   }))
 }
 
+/**
+ * Authoritative Host-side view of active/recent runs and still-open pending
+ * decisions for a conversation, scoped strictly to `callerDeviceId` (F3/F8/F9).
+ */
+export function inspectRemoteExternalRuns(input: {
+  chatSessionId: string
+  runId?: string
+  callerDeviceId?: string
+}): RemoteExternalRunInspection {
+  const belongsToCaller = (ownerDeviceId?: string) =>
+    !ownerDeviceId || ownerDeviceId === input.callerDeviceId
+  const activeRuns = [...runs.values()]
+    .filter((run) => run.chatSessionId === input.chatSessionId && belongsToCaller(run.deviceId))
+    .map((run) => ({
+      runId: run.runId,
+      chatSessionId: run.chatSessionId,
+      agentId: run.agentId,
+      ...(run.externalSessionId ? { externalSessionId: run.externalSessionId } : {}),
+      seq: run.seq,
+    }))
+
+  const pendingDecisions: RemoteExternalPendingDecisionSnapshot[] = []
+  for (const [decisionId, decision] of decisions) {
+    if (decision.chatSessionId !== input.chatSessionId) continue
+    if (!belongsToCaller(decision.deviceId)) continue
+    if (input.runId && decision.runId !== input.runId) continue
+    pendingDecisions.push({
+      decisionId,
+      runId: decision.runId,
+      kind: decision.kind,
+      agentId: decision.agentId,
+      externalSessionId: decision.externalSessionId,
+      responseRequestId: decision.responseRequestId,
+      createdAt: decision.createdAt,
+      expiresAt: decision.expiresAt,
+      event: decision.event,
+    })
+  }
+
+  let runSnapshot: RemoteExternalRunOutcomeSnapshot | undefined
+  if (input.runId) {
+    const active = runs.get(input.runId)
+    if (
+      active &&
+      active.chatSessionId === input.chatSessionId &&
+      belongsToCaller(active.deviceId)
+    ) {
+      runSnapshot = {
+        runId: active.runId,
+        chatSessionId: active.chatSessionId,
+        agentId: active.agentId,
+        ...(active.externalSessionId ? { externalSessionId: active.externalSessionId } : {}),
+        state: "running",
+        seq: active.seq,
+      }
+    } else {
+      const settled = recentRunOutcomes.get(input.runId)
+      if (
+        settled &&
+        settled.chatSessionId === input.chatSessionId &&
+        belongsToCaller(settled.deviceId)
+      ) {
+        runSnapshot = {
+          runId: settled.runId,
+          chatSessionId: settled.chatSessionId,
+          agentId: settled.agentId,
+          ...(settled.externalSessionId ? { externalSessionId: settled.externalSessionId } : {}),
+          state: settled.state,
+          seq: settled.seq,
+          ...(settled.error ? { error: settled.error } : {}),
+          settledAt: settled.settledAt,
+          ...(settled.workspaceUnavailable
+            ? { workspaceUnavailable: settled.workspaceUnavailable }
+            : {}),
+        }
+      } else {
+        runSnapshot = {
+          runId: input.runId,
+          chatSessionId: input.chatSessionId,
+          agentId: "",
+          state: "unknown",
+          seq: 0,
+        }
+      }
+    }
+  }
+
+  return {
+    ...(runSnapshot ? { run: runSnapshot } : {}),
+    activeRuns,
+    pendingDecisions,
+  }
+}
+
 // Session operations reuse the run admission and decision channels. Native IDs
 // alone never confer authority over another paired device's conversation.
 interface SessionOwner {
@@ -1625,6 +1937,15 @@ function bindSessionOwner(
     pending: [],
   }
   sessionOwners.set(key, owner)
+  void deps
+    .persistSessionOwner({
+      agentId,
+      sessionId,
+      chatSessionId: identity.chatSessionId,
+      ...(identity.deviceId ? { deviceId: identity.deviceId } : {}),
+      revision: identity.revision,
+    })
+    .catch(() => undefined)
   // Bridge the brief native-session creation -> browser watch admission gap.
   // Once attached, the existing companion event bus owns replay and ordering.
   owner.unsubscribe = manager.addEventListener?.(agentId, (event) => {
@@ -1698,6 +2019,12 @@ const sessionOperationSchema = z.discriminatedUnion("operation", [
           reasoningEffort: z.string().min(1).max(32).optional(),
         })
         .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("runStatus"),
+      runId: z.string().min(1).optional(),
     })
     .strict(),
   z
@@ -1802,6 +2129,7 @@ export interface RemoteSessionRequest extends RemoteSessionTarget {
   callerDeviceId?: string
 }
 export const REMOTE_SESSION_READS = new Set<RemoteSessionOperation["operation"]>([
+  "runStatus",
   "gooseChildren",
   "gooseInspect",
   "nativeSubagents",
@@ -1815,13 +2143,34 @@ export const REMOTE_SESSION_READS = new Set<RemoteSessionOperation["operation"]>
   "unwatch",
 ])
 
-function assertSessionOwner(
+async function assertSessionOwnerAsync(
   agentId: string,
   sessionId: string,
   chatSessionId: string,
-  callerDeviceId?: string
-) {
-  const owner = sessionOwners.get(`${agentId}:${sessionId}`)
+  callerDeviceId?: string,
+  manager?: ExternalRunManager
+): Promise<SessionOwner> {
+  const key = `${agentId}:${sessionId}`
+  let owner = sessionOwners.get(key)
+  if (!owner) {
+    const persisted = await deps
+      .loadSessionOwner(agentId, sessionId, chatSessionId)
+      .catch(() => null)
+    if (
+      persisted &&
+      persisted.chatSessionId === chatSessionId &&
+      persisted.deviceId === callerDeviceId
+    ) {
+      owner = {
+        chatSessionId: persisted.chatSessionId,
+        deviceId: persisted.deviceId,
+        revision: persisted.revision,
+        pending: [],
+      }
+      if (manager) bindSessionOwner(manager, agentId, sessionId, owner)
+      else sessionOwners.set(key, owner)
+    }
+  }
   if (!owner || owner.chatSessionId !== chatSessionId || owner.deviceId !== callerDeviceId)
     throw new Error("External session does not belong to this caller and conversation")
   return owner
@@ -1847,7 +2196,20 @@ export async function executeRemoteSessionOperation(
   const action = sessionOperationSchema.parse(request.action)
   if (readOnly && !REMOTE_SESSION_READS.has(action.operation))
     throw new Error("Session mutation requires interactive authorization")
-  const owner = assertSessionOwner(
+  // Authoritative run-status / pending-decisions query (F3, F8, F9): works
+  // even before `session_start`, after settle, or after a Host restart when no
+  // live adapter session exists. Scoped strictly to `callerDeviceId` +
+  // `chatSessionId`.
+  if (action.operation === "runStatus") {
+    return {
+      value: inspectRemoteExternalRuns({
+        chatSessionId: request.chatSessionId,
+        ...(action.runId ? { runId: action.runId } : {}),
+        callerDeviceId: request.callerDeviceId,
+      }),
+    }
+  }
+  const owner = await assertSessionOwnerAsync(
     request.stamp.configId,
     request.externalSessionId,
     request.chatSessionId,

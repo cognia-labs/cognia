@@ -18,20 +18,24 @@
  * every turn that ran normally.
  */
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import type { UIMessage } from "ai"
-import { ClockIcon, RotateCcwIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react"
+import { ClockIcon, RefreshCwIcon, RotateCcwIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import {
+  markTurnAdmission,
   resolveTurnAdmissionDisplay,
   turnAdmissionMetaOf,
+  type TurnAdmissionMeta,
   type TurnAdmissionWait,
 } from "@/lib/chat/turn-admission"
 import { cancelQueuedChatTurn, isChatTurnQueued } from "@/lib/execution/chat-lease"
 import { retryChatTurn } from "@/hooks/chat/chat-send-bridge"
 import { dispatchComposerAppend } from "@/components/chat/composer"
 import { useChatStore, useSessionStatus } from "@/stores/chat"
+import { persistMessages } from "@/lib/db/messages"
 import { extractPlainText } from "@/lib/inbox/extract-plain-text"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import { refusedHostMessageOf } from "@/lib/chat/refused-host-message"
@@ -68,6 +72,10 @@ export function TurnAdmissionBadge({
     }
     return false
   })
+  const [checkingStatus, setCheckingStatus] = useState(false)
+  const [outcomeProbe, setOutcomeProbe] = useState<"idle" | "running" | "unknown" | "check_failed">(
+    "idle"
+  )
 
   const refusal = refusedHostMessageOf(message)
   const meta = refusal
@@ -86,7 +94,76 @@ export function TurnAdmissionBadge({
 
   const display = resolveTurnAdmissionDisplay(meta, { stillQueued: isChatTurnQueued(sessionId) })
   const idle = status === "idle" || status === "error"
-  const canRetry = !refusal && display !== "queued" && idle && isLastUserTurn
+  // F9: never offer a blind Retry while Host execution outcome is unknown.
+  const canRetry =
+    !refusal && display !== "queued" && display !== "outcome_unknown" && idle && isLastUserTurn
+  const canCheckOutcome =
+    meta.state === "outcome_unknown" &&
+    idle &&
+    Boolean(meta.configId && meta.revision && meta.lifecycleGeneration !== undefined)
+
+  const updateRowAdmission = async (nextMeta: TurnAdmissionMeta | null) => {
+    const messages = useChatStore.getState().sessions[sessionId]?.messages
+    if (!messages) return
+    const updated = markTurnAdmission(messages, message.id, nextMeta)
+    useChatStore.getState().replaceSessionMessages(sessionId, updated)
+    await persistMessages(sessionId, updated).catch(() => undefined)
+  }
+
+  const handleCheckOutcome = async () => {
+    if (
+      meta.state !== "outcome_unknown" ||
+      !meta.configId ||
+      !meta.revision ||
+      meta.lifecycleGeneration === undefined ||
+      checkingStatus
+    ) {
+      return
+    }
+    setCheckingStatus(true)
+    try {
+      const {
+        clearPendingRemoteRun,
+        queryRemoteExternalRunStatus,
+        rehydrateRemotePendingDecisions,
+      } = await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+      const inspection = await queryRemoteExternalRunStatus({
+        chatSessionId: sessionId,
+        runId: meta.runId,
+        stamp: {
+          configId: meta.configId,
+          revision: meta.revision,
+          lifecycleGeneration: meta.lifecycleGeneration,
+        },
+      })
+      await rehydrateRemotePendingDecisions({
+        chatSessionId: sessionId,
+        agentId: meta.configId,
+        inspection,
+      })
+      const state = inspection.run?.state ?? "unknown"
+      if (state === "running") {
+        setOutcomeProbe("running")
+      } else if (state === "completed") {
+        clearPendingRemoteRun(sessionId, meta.runId)
+        await updateRowAdmission(null)
+      } else if (state === "failed" || state === "cancelled") {
+        clearPendingRemoteRun(sessionId, meta.runId)
+        await updateRowAdmission({
+          state: "failed",
+          code: "externalAgentRunFailed",
+          detail: inspection.run?.error ?? state,
+          at: inspection.run?.settledAt ?? meta.at,
+        })
+      } else {
+        setOutcomeProbe("unknown")
+      }
+    } catch {
+      setOutcomeProbe("check_failed")
+    } finally {
+      setCheckingStatus(false)
+    }
+  }
 
   const describeWait = (wait: TurnAdmissionWait): string => {
     if (wait.reason === "capacity") return t("waiting.capacity")
@@ -115,6 +192,18 @@ export function TurnAdmissionBadge({
   } else if (display === "interrupted") {
     text = t("interrupted")
     title = t("interruptedHint")
+  } else if (meta.state === "outcome_unknown") {
+    text =
+      outcomeProbe === "running"
+        ? t("outcomeStillRunning")
+        : outcomeProbe === "unknown"
+          ? t("outcomeNotFoundOnHost")
+          : outcomeProbe === "check_failed"
+            ? t("outcomeCheckFailed")
+            : t("outcomeUnknown")
+    title = [t("outcomeUnknownHint"), meta.detail ? t("detail", { detail: meta.detail }) : null]
+      .filter(Boolean)
+      .join("\n")
   } else if (meta.state === "failed") {
     text = t("failed", { reason: failureLabel(meta.code) })
     title = [failureHint(meta.code), meta.detail ? t("detail", { detail: meta.detail }) : null]
@@ -159,6 +248,36 @@ export function TurnAdmissionBadge({
         >
           <Undo2Icon className="size-3" aria-hidden />
           {t("cancel")}
+        </button>
+      )}
+      {canCheckOutcome && (
+        <button
+          type="button"
+          disabled={checkingStatus}
+          onClick={() => void handleCheckOutcome()}
+          aria-label={t("ariaCheckStatus")}
+          className="flex items-center gap-0.5 underline-offset-2 hover:underline disabled:opacity-50"
+          data-testid="turn-admission-check-status"
+        >
+          <RefreshCwIcon className={cn("size-3", checkingStatus && "animate-spin")} aria-hidden />
+          {t("checkStatus")}
+        </button>
+      )}
+      {meta.state === "outcome_unknown" && outcomeProbe === "unknown" && idle && isLastUserTurn && (
+        <button
+          type="button"
+          onClick={async () => {
+            const { clearPendingRemoteRun } =
+              await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+            clearPendingRemoteRun(sessionId, meta.runId)
+            retryChatTurn(sessionId)
+          }}
+          aria-label={t("ariaRetryAnyway")}
+          className="flex items-center gap-0.5 underline-offset-2 hover:underline"
+          data-testid="turn-admission-retry-anyway"
+        >
+          <RotateCcwIcon className="size-3" aria-hidden />
+          {t("retryAnyway")}
         </button>
       )}
       {canRetry && (

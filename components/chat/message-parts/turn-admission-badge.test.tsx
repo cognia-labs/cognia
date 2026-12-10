@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { UIMessage } from "ai"
 
 // The composer module pulls in the whole chat stack; only the append bridge
@@ -19,6 +19,20 @@ jest.mock("@/lib/execution/chat-lease", () => ({
 
 jest.mock("@/hooks/chat/chat-send-bridge", () => ({
   retryChatTurn: jest.fn(() => true),
+}))
+
+const mockPersistMessages = jest.fn(async () => undefined)
+jest.mock("@/lib/db/messages", () => ({
+  persistMessages: (...args: unknown[]) => mockPersistMessages(...args),
+}))
+
+const mockQueryRunStatus = jest.fn()
+const mockRehydrateDecisions = jest.fn(async () => 0)
+const mockClearPendingRun = jest.fn()
+jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
+  queryRemoteExternalRunStatus: (...args: unknown[]) => mockQueryRunStatus(...args),
+  rehydrateRemotePendingDecisions: (...args: unknown[]) => mockRehydrateDecisions(...args),
+  clearPendingRemoteRun: (...args: unknown[]) => mockClearPendingRun(...args),
 }))
 
 import { TurnAdmissionBadge } from "./turn-admission-badge"
@@ -166,5 +180,80 @@ describe("TurnAdmissionBadge", () => {
     seed([older], { status: "streaming" })
     render(<TurnAdmissionBadge message={older} sessionId={SID} />)
     expect(screen.queryByTestId("turn-admission-retry")).not.toBeInTheDocument()
+  })
+
+  it("blocks blind Retry when Host outcome is unknown and checks original runId before allowing retry (F9)", async () => {
+    mockQueryRunStatus.mockReset()
+    mockRehydrateDecisions.mockReset().mockResolvedValue(0)
+    mockClearPendingRun.mockReset()
+
+    const unknownMeta: TurnAdmissionMeta = {
+      state: "outcome_unknown",
+      runId: "rer_orig_1",
+      configId: "eac_1",
+      revision: "r1",
+      lifecycleGeneration: 2,
+      detail: "control_lost",
+      at: 10,
+    }
+    const message = userMessage("u1", unknownMeta)
+    seed([message])
+    const { rerender } = render(<TurnAdmissionBadge message={message} sessionId={SID} />)
+
+    // Blind Retry must NOT be offered while outcome is unknown.
+    expect(screen.getByTestId("turn-admission-badge")).toHaveAttribute(
+      "data-state",
+      "outcome_unknown"
+    )
+    expect(screen.queryByTestId("turn-admission-retry")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("turn-admission-retry-anyway")).not.toBeInTheDocument()
+    expect(screen.getByTestId("turn-admission-check-status")).toBeInTheDocument()
+
+    // 1) Host says original run is still running -> keep Retry blocked.
+    mockQueryRunStatus.mockResolvedValueOnce({
+      run: { runId: "rer_orig_1", chatSessionId: SID, agentId: "eac_1", state: "running", seq: 3 },
+      activeRuns: [],
+      pendingDecisions: [],
+    })
+    fireEvent.click(screen.getByTestId("turn-admission-check-status"))
+    expect(await screen.findByText(/still executing on Host/i)).toBeInTheDocument()
+    expect(screen.queryByTestId("turn-admission-retry")).not.toBeInTheDocument()
+    expect(retryMock).not.toHaveBeenCalled()
+
+    // 2) Host says original run is unknown (Host restarted) -> offers explicit "Run again anyway".
+    mockQueryRunStatus.mockResolvedValueOnce({
+      run: { runId: "rer_orig_1", chatSessionId: SID, agentId: "", state: "unknown", seq: 0 },
+      activeRuns: [],
+      pendingDecisions: [],
+    })
+    fireEvent.click(screen.getByTestId("turn-admission-check-status"))
+    const retryAnyway = await screen.findByTestId("turn-admission-retry-anyway")
+    fireEvent.click(retryAnyway)
+    await waitFor(() => expect(mockClearPendingRun).toHaveBeenCalledWith(SID, "rer_orig_1"))
+    expect(retryMock).toHaveBeenCalledWith(SID)
+
+    // 3) Host says original run already completed -> clears badge, never retries.
+    retryMock.mockClear()
+    const completedMsg = userMessage("u2", { ...unknownMeta, runId: "rer_orig_2" })
+    act(() => {
+      seed([completedMsg])
+    })
+    rerender(<TurnAdmissionBadge message={completedMsg} sessionId={SID} />)
+    mockQueryRunStatus.mockResolvedValueOnce({
+      run: {
+        runId: "rer_orig_2",
+        chatSessionId: SID,
+        agentId: "eac_1",
+        state: "completed",
+        seq: 9,
+      },
+      activeRuns: [],
+      pendingDecisions: [],
+    })
+    fireEvent.click(screen.getByTestId("turn-admission-check-status"))
+    await waitFor(() => expect(mockClearPendingRun).toHaveBeenCalledWith(SID, "rer_orig_2"))
+    const storedAfterComplete = useChatStore.getState().sessions[SID].messages[0]
+    expect(storedAfterComplete.metadata).not.toHaveProperty("turnAdmission")
+    expect(retryMock).not.toHaveBeenCalled()
   })
 })

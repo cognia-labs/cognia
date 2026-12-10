@@ -22,8 +22,20 @@ let startReply: unknown = { started: true, runId: "run-1" }
 let subscribedRunId: string | undefined
 
 const channelReady: string[] = []
+const pendingRecorded: Array<Record<string, unknown>> = []
+const pendingUnknown: Array<{ chatSessionId: string; runId: string }> = []
+const pendingCleared: Array<{ chatSessionId: string; runId?: string }> = []
 let waitForChannel: Promise<void> | undefined
 jest.mock("./remote-run-client", () => ({
+  recordPendingRemoteRun: (entry: Record<string, unknown>) => {
+    pendingRecorded.push(entry)
+  },
+  markPendingRemoteRunUnknown: (chatSessionId: string, runId: string) => {
+    pendingUnknown.push({ chatSessionId, runId })
+  },
+  clearPendingRemoteRun: (chatSessionId: string, runId?: string) => {
+    pendingCleared.push({ chatSessionId, runId })
+  },
   subscribeRemoteExternalRun: (runId: string, h: never) => {
     subscribedRunId = runId
     handlers = h
@@ -1130,5 +1142,48 @@ describe("the turn's images", () => {
     await flushRunDispatch()
     handlers?.onTerminal("completed")
     await pending
+  })
+
+  it("records pending run before dispatch, clears on terminal, and marks outcome unknown on control_lost (F8, F9)", async () => {
+    pendingRecorded.length = 0
+    pendingUnknown.length = 0
+    pendingCleared.length = 0
+    const onDispatching = jest.fn()
+
+    // Normal completion records before start and clears on terminal.
+    const okRun = executeOnRemoteHostAgent("go", {
+      stamp: STAMP,
+      chatSessionId: "chat-track",
+      newRunId: () => "run-track-1",
+      onDispatching,
+    })
+    await flushRunDispatch()
+    expect(onDispatching).toHaveBeenCalledTimes(1)
+    expect(pendingRecorded).toEqual([
+      expect.objectContaining({ runId: "run-track-1", chatSessionId: "chat-track" }),
+    ])
+    handlers?.onTerminal("completed")
+    await okRun
+    expect(pendingCleared).toContainEqual({ chatSessionId: "chat-track", runId: "run-track-1" })
+
+    // Control loss preserves the pending record as outcomeUnknown instead of clearing it.
+    jest.useFakeTimers()
+    try {
+      pendingUnknown.length = 0
+      const lostRun = executeOnRemoteHostAgent("go", {
+        stamp: STAMP,
+        chatSessionId: "chat-track",
+        newRunId: () => "run-track-2",
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      handlers?.onControlLost?.(new Error("socket dropped"))
+      await jest.advanceTimersByTimeAsync(120_000)
+      const outcome = await lostRun
+      expect(outcome).toMatchObject({ success: false, failureReason: "control_lost" })
+      expect(pendingUnknown).toContainEqual({ chatSessionId: "chat-track", runId: "run-track-2" })
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

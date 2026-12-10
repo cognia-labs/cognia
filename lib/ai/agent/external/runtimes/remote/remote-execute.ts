@@ -43,6 +43,9 @@ import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-conf
 
 import {
   cancelRemoteExternalTurn,
+  clearPendingRemoteRun,
+  markPendingRemoteRunUnknown,
+  recordPendingRemoteRun,
   remoteExternalRunOrigin,
   stageRemoteRunAttachments,
   startRemoteExternalTurn,
@@ -99,6 +102,8 @@ export interface RemoteExecuteOptions {
    * one, never sent without it.
    */
   resetExternalSession?: boolean
+  /** Called immediately before `startRemoteExternalTurn` hits the wire (F9). */
+  onDispatching?: () => void
   /** Admission acknowledged by the Host; a refusal never consumes a reset. */
   onStarted?: () => void
   /** The model this conversation picked, replayed onto the host's session. */
@@ -378,6 +383,11 @@ export async function executeOnRemoteHostAgent(
     ended = true
     controlLoss.dispose()
     stop()
+    if (reason === "control_lost") {
+      markPendingRemoteRunUnknown(options.chatSessionId, runId)
+    } else {
+      clearPendingRemoteRun(options.chatSessionId, runId)
+    }
     settle({
       runId,
       success: false,
@@ -434,6 +444,7 @@ export async function executeOnRemoteHostAgent(
         if (ended) return
         ended = true
         controlLoss.dispose()
+        clearPendingRemoteRun(options.chatSessionId, runId)
         // A completed turn with frames missing is not a success: the reply on
         // screen is not the one the agent gave (audit F1).
         const incomplete = terminal === "completed" && missingFrames > 0
@@ -535,31 +546,48 @@ export async function executeOnRemoteHostAgent(
       finished.then(() => false),
     ])
     if (!ready || ended) return await finished
-    const started = await Promise.race([
-      startRemoteExternalTurn({
-        runId,
-        origin: workspaceOrigin,
-        chatSessionId: options.chatSessionId,
-        stamp: options.stamp,
-        prompt,
-        model: options.model,
-        reasoningEffort: options.reasoningEffort,
-        systemPrompt: options.systemPrompt,
-        allowedTools: options.allowedTools,
-        externalSessionId: options.externalSessionId,
-        ...(options.resetExternalSession === true ? { resetExternalSession: true } : {}),
-        // An explicit `null` ("native") is only sent to a Host that knows the
-        // field. An older Host never took a per-turn selection at all: its own
-        // configuration decides, exactly as it did before this axis existed.
-        ...(options.cogniaModel !== undefined && hostTakesCogniaModel
-          ? { cogniaModel: options.cogniaModel }
-          : {}),
-        ...(attachments.length > 0 ? { attachments } : {}),
-      }),
-      abandoned.then(() => undefined),
-    ])
+    recordPendingRemoteRun({
+      runId,
+      chatSessionId: options.chatSessionId,
+      agentId: options.stamp.configId,
+      stamp: options.stamp,
+      origin: workspaceOrigin,
+      ...(options.externalSessionId ? { externalSessionId: options.externalSessionId } : {}),
+      startedAt,
+    })
+    options.onDispatching?.()
+    let started: Awaited<ReturnType<typeof startRemoteExternalTurn>> | undefined
+    try {
+      started = await Promise.race([
+        startRemoteExternalTurn({
+          runId,
+          origin: workspaceOrigin,
+          chatSessionId: options.chatSessionId,
+          stamp: options.stamp,
+          prompt,
+          model: options.model,
+          reasoningEffort: options.reasoningEffort,
+          systemPrompt: options.systemPrompt,
+          allowedTools: options.allowedTools,
+          externalSessionId: options.externalSessionId,
+          ...(options.resetExternalSession === true ? { resetExternalSession: true } : {}),
+          // An explicit `null` ("native") is only sent to a Host that knows the
+          // field. An older Host never took a per-turn selection at all: its own
+          // configuration decides, exactly as it did before this axis existed.
+          ...(options.cogniaModel !== undefined && hostTakesCogniaModel
+            ? { cogniaModel: options.cogniaModel }
+            : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
+        }),
+        abandoned.then(() => undefined),
+      ])
+    } catch (error) {
+      markPendingRemoteRunUnknown(options.chatSessionId, runId)
+      throw error
+    }
     if (!started) return await finished
     if (!started.started) {
+      clearPendingRemoteRun(options.chatSessionId, runId)
       stop()
       return null
     }

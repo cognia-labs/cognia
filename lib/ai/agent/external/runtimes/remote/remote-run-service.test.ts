@@ -16,8 +16,12 @@ import {
   MODEL_REPORT_TIMEOUT_MS,
   activeRemoteExternalRuns,
   cancelRemoteExternalRun,
+  defaultForgetPersistedSessionOwner,
+  defaultLoadSessionOwner,
+  defaultPersistSessionOwner,
   defaultPlaceRemoteRun,
   defaultPrepareRemoteExecution,
+  inspectRemoteExternalRuns,
   remoteDecisionId,
   resolveRemoteDecision,
   startRemoteExternalRun as startRemoteExternalRunImpl,
@@ -161,6 +165,10 @@ function setup(
     placeRun: async () => ({}),
     openWorkspace: async () => null,
     prepareExecution: async () => ({ captureAvailable: true }),
+    notifyNeedsInput: async () => undefined,
+    persistSessionOwner: async () => undefined,
+    loadSessionOwner: async () => null,
+    forgetPersistedSessionOwner: async () => undefined,
   })
 
   h = {
@@ -2344,6 +2352,186 @@ describe("execution placement, handoff cwd, and paired desktop environment (F2, 
       expect(reconnect).toHaveBeenCalledWith("eac_1")
       expect(outcome).toEqual({ captureAvailable: false })
     } finally {
+      await fixture.dispose()
+    }
+  })
+})
+
+describe("approval push, reopen runStatus query, and Host restart ownership recovery (F3, F8, F9)", () => {
+  it("triggers device-scoped needs-input push and exposes pending decisions via runStatus query (F3)", async () => {
+    const pushed: Array<{
+      sessionId: string
+      decisionId: string
+      deviceId?: string
+      runId?: string
+    }> = []
+    const undo = __setRemoteRunDepsForTests({
+      notifyNeedsInput: async (payload) => {
+        pushed.push(payload)
+      },
+    })
+    try {
+      await startRemoteExternalRun({
+        runId: "run-push",
+        chatSessionId: "chat-push",
+        stamp: STAMP,
+        prompt: "hi",
+        callerDeviceId: "phone",
+      })
+      h.emit(
+        evt({
+          type: "permission_request",
+          sessionId: "ext-push",
+          request: {
+            id: "perm-1",
+            requestId: "perm-1",
+            title: "Run tests",
+            kind: "execute",
+            toolInfo: { id: "perm-1", name: "bash", category: "execute" },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          },
+        } as never)
+      )
+      await flush()
+
+      expect(pushed).toEqual([
+        {
+          sessionId: "chat-push",
+          decisionId: "run-push:perm-1",
+          deviceId: "phone",
+          runId: "run-push",
+        },
+      ])
+
+      // Owner device sees running run and pending decision payload via runStatus query.
+      const ownerView = (
+        await executeRemoteSessionOperation(
+          {
+            requestId: "q-1",
+            chatSessionId: "chat-push",
+            externalSessionId: "run-push",
+            stamp: STAMP,
+            callerDeviceId: "phone",
+            action: { operation: "runStatus", runId: "run-push" },
+          },
+          true
+        )
+      ).value as ReturnType<typeof inspectRemoteExternalRuns>
+      expect(ownerView.run).toMatchObject({
+        runId: "run-push",
+        state: "running",
+        externalSessionId: "ext-push",
+      })
+      expect(ownerView.pendingDecisions).toHaveLength(1)
+      expect(ownerView.pendingDecisions[0]).toMatchObject({
+        decisionId: "run-push:perm-1",
+        kind: "permission",
+        responseRequestId: "perm-1",
+      })
+
+      // Another device must not see this caller's run or pending decision.
+      const foreignView = inspectRemoteExternalRuns({
+        chatSessionId: "chat-push",
+        runId: "run-push",
+        callerDeviceId: "other-phone",
+      })
+      expect(foreignView.run?.state).toBe("unknown")
+      expect(foreignView.activeRuns).toEqual([])
+      expect(foreignView.pendingDecisions).toEqual([])
+
+      // After settlement, runStatus reports the authoritative terminal state (F9).
+      h.finish()
+      await flush()
+      const settledView = inspectRemoteExternalRuns({
+        chatSessionId: "chat-push",
+        runId: "run-push",
+        callerDeviceId: "phone",
+      })
+      expect(settledView.run).toMatchObject({
+        runId: "run-push",
+        state: "completed",
+      })
+      expect(settledView.activeRuns).toEqual([])
+      expect(settledView.pendingDecisions).toEqual([])
+    } finally {
+      undo()
+    }
+  })
+
+  it("recovers durable native session ownership from db.sessions after a Host restart while blocking foreign devices (F8)", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const undo = __setRemoteRunDepsForTests({
+      persistSessionOwner: defaultPersistSessionOwner,
+      loadSessionOwner: defaultLoadSessionOwner,
+      forgetPersistedSessionOwner: defaultForgetPersistedSessionOwner,
+    })
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().sessions.put({
+        id: "chat-restart",
+        title: "Restart test",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      // First turn establishes native session ownership and persists it durably.
+      await startRemoteExternalRun({
+        runId: "run-before-restart",
+        chatSessionId: "chat-restart",
+        stamp: STAMP,
+        prompt: "step 1",
+        callerDeviceId: "phone",
+      })
+      h.emit(evt({ type: "session_start", sessionId: "native-survives" }))
+      h.finish({ sessionId: "native-survives" })
+      await flush()
+
+      // Simulate Host restart: wipe all in-memory maps while Dexie stays intact.
+      __resetRemoteRunStateForTests()
+      setup()
+      const undo2 = __setRemoteRunDepsForTests({
+        persistSessionOwner: defaultPersistSessionOwner,
+        loadSessionOwner: defaultLoadSessionOwner,
+        forgetPersistedSessionOwner: defaultForgetPersistedSessionOwner,
+      })
+      try {
+        // Rightful device can resume the native session after Host restart.
+        await startRemoteExternalRun({
+          runId: "run-after-restart",
+          chatSessionId: "chat-restart",
+          stamp: STAMP,
+          prompt: "step 2",
+          externalSessionId: "native-survives",
+          callerDeviceId: "phone",
+        })
+        await flush()
+        expect(h.manager.executed).toHaveLength(1)
+        expect(h.manager.executed[0]).toMatchObject({ sessionId: "native-survives" })
+        h.finish({ sessionId: "native-survives" })
+        await flush()
+
+        // A different device is STILL rejected even after Host restart.
+        await startRemoteExternalRun({
+          runId: "run-hijack",
+          chatSessionId: "chat-restart",
+          stamp: STAMP,
+          prompt: "steal",
+          externalSessionId: "native-survives",
+          callerDeviceId: "attacker",
+        })
+        await flush()
+        await flush()
+        const terminal = h.frames.find((f) => f.runId === "run-hijack" && f.terminal)
+        expect(terminal).toMatchObject({
+          terminal: "failed",
+          error: expect.stringMatching(/does not belong/),
+        })
+      } finally {
+        undo2()
+      }
+    } finally {
+      undo()
       await fixture.dispose()
     }
   })

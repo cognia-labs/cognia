@@ -1,8 +1,11 @@
 /** @jest-environment jsdom */
 import {
   NEEDS_INPUT_CHANNEL,
+  buildExternalNeedsInputEmit,
   buildNeedsInputEmit,
+  externalNeedsInputHref,
   needsInputHref,
+  notifyExternalDecisionNeedsInput,
   notifyRemoteNeedsInput,
 } from "./needs-input-notifier"
 import {
@@ -128,5 +131,74 @@ describe("notifyRemoteNeedsInput", () => {
 
     expect(mockEmit).toHaveBeenCalledTimes(1)
     expect(mockEmit.mock.calls[0]?.[0]).toBe(NEEDS_INPUT_CHANNEL)
+  })
+})
+
+describe("notifyExternalDecisionNeedsInput (F3)", () => {
+  it("builds an id-only deep link to the chat session without leaking tool/prompt content", () => {
+    expect(externalNeedsInputHref("chat-1", "run-1:req-9", "run-1")).toBe(
+      "/?session=chat-1&decision=run-1%3Areq-9&run=run-1"
+    )
+    expect(
+      buildExternalNeedsInputEmit(
+        { sessionId: "chat-1", decisionId: "run-1:req-9", runId: "run-1" },
+        ["phone-a"]
+      )
+    ).toEqual({
+      sessionId: "chat-1",
+      requestId: "run-1:req-9",
+      targetDeviceIds: ["phone-a"],
+      href: "/?session=chat-1&decision=run-1%3Areq-9&run=run-1",
+      dedupeKey: "run-1:req-9",
+    })
+  })
+
+  it("notifies only the owning device when it is backgrounded or disconnected", async () => {
+    const now = Date.now()
+    syncEventStreams({
+      deviceId: "phone-a",
+      streams: [{ leaseId: "esl-a", transport: "ws", state: "ready", openedAt: now }],
+      at: now,
+    })
+    setDeviceAttention("phone-a", "background", now)
+
+    await notifyExternalDecisionNeedsInput(
+      { sessionId: "chat-1", decisionId: "run-1:req-1", deviceId: "phone-a", runId: "run-1" },
+      now
+    )
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+    expect(mockEmit).toHaveBeenCalledWith(
+      NEEDS_INPUT_CHANNEL,
+      expect.objectContaining({
+        sessionId: "chat-1",
+        requestId: "run-1:req-1",
+        targetDeviceIds: ["phone-a"],
+        dedupeKey: "run-1:req-1",
+      })
+    )
+  })
+
+  it("suppresses push when the owning device is already foreground on a ready stream", async () => {
+    const now = Date.now()
+    syncEventStreams({
+      deviceId: "phone-a",
+      streams: [{ leaseId: "esl-a", transport: "ws", state: "ready", openedAt: now }],
+      at: now,
+    })
+    setDeviceAttention("phone-a", "foreground", now)
+
+    await notifyExternalDecisionNeedsInput(
+      { sessionId: "chat-1", decisionId: "run-1:req-1", deviceId: "phone-a", runId: "run-1" },
+      now
+    )
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it("does not fan out when no authorized deviceId is present", async () => {
+    await notifyExternalDecisionNeedsInput({
+      sessionId: "chat-1",
+      decisionId: "run-1:req-1",
+    })
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 })

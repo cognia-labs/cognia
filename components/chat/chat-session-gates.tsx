@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback } from "react"
+import { useCallback, useEffect } from "react"
 import type {
   ApprovalDecision,
   ApprovalResponseOptions,
@@ -30,6 +30,22 @@ export function ChatSessionGates({
   const approvals = useSessionPendingApprovals(sessionId)
   const approval = approvals.find((a) => a.status !== "interrupted") ?? approvals[0] ?? null
   const pending = useSessionPendingElicitation(sessionId)
+
+  // Rehydrate still-open remote external-agent approvals/forms/questions when a
+  // conversation reopens after backgrounding, cold start, or tapping a push
+  // notification (F3, F8). Zero-cost when no pending remote run is recorded.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const { getPendingRemoteRun, recoverRemoteExternalRun } =
+        await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+      if (cancelled || !getPendingRemoteRun(sessionId)) return
+      await recoverRemoteExternalRun(sessionId).catch(() => undefined)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId])
   const respond = useCallback(
     async (decision: ApprovalDecision, options?: ApprovalResponseOptions) => {
       if (!approval) return

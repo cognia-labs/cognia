@@ -43,8 +43,23 @@ export type TurnAdmissionMeta =
       detail?: string
       at: number
     }
+  | {
+      /**
+       * A remote external run was dispatched (or lost control) and its outcome
+       * on the Host could not be confirmed (F9). Blind Retry is suppressed so a
+       * duplicate runId cannot re-execute side effects until the original runId
+       * is checked on the Host.
+       */
+      state: "outcome_unknown"
+      runId: string
+      configId?: string
+      revision?: string
+      lifecycleGeneration?: number
+      detail?: string
+      at: number
+    }
 
-export type TurnAdmissionDisplay = "queued" | "failed" | "interrupted"
+export type TurnAdmissionDisplay = "queued" | "failed" | "interrupted" | "outcome_unknown"
 
 const KEY = "turnAdmission"
 
@@ -60,6 +75,9 @@ export function turnAdmissionMetaOf(metadata: unknown): TurnAdmissionMeta | null
     return value as TurnAdmissionMeta
   }
   if (meta.state === "failed" && typeof meta.code === "string") return value as TurnAdmissionMeta
+  if (meta.state === "outcome_unknown" && typeof meta.runId === "string" && meta.runId.length > 0) {
+    return value as TurnAdmissionMeta
+  }
   return null
 }
 
@@ -128,5 +146,6 @@ export function resolveTurnAdmissionDisplay(
   ctx: { stillQueued: boolean }
 ): TurnAdmissionDisplay {
   if (meta.state === "failed") return "failed"
+  if (meta.state === "outcome_unknown") return "outcome_unknown"
   return ctx.stillQueued ? "queued" : "interrupted"
 }

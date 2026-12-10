@@ -464,14 +464,23 @@ export function effectiveController(sessionId: string, at: number): string | nul
  * - Not a device that is **foreground with a ready stream**: it already has the
  *   frame on screen, and a native alert on top of it is a duplicate.
  */
+/**
+ * True when `deviceId` is currently foreground with a ready live event stream
+ * — meaning in-band frames are already on screen and a native push would
+ * duplicate them. Used by both builtin and external-agent needs-input notifiers.
+ */
+export function isDeviceForegroundOnReadyStream(deviceId: string, at: number): boolean {
+  const entry = devices.get(deviceId)
+  return (
+    entry !== undefined && derivePlane(entry, at) === "ready" && entry.attention === "foreground"
+  )
+}
+
 export function notifiableControllers(sessionId: string, at: number): string[] {
   const targets: string[] = []
   for (const lease of sessionLeases(sessionId, at)) {
     if (lease.mode !== "control") continue
-    const entry = devices.get(lease.deviceId)
-    const inBand =
-      entry !== undefined && derivePlane(entry, at) === "ready" && entry.attention === "foreground"
-    if (inBand) continue
+    if (isDeviceForegroundOnReadyStream(lease.deviceId, at)) continue
     targets.push(lease.deviceId)
   }
   return targets

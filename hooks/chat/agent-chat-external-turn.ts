@@ -432,6 +432,8 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
    * approval behind a dialog nothing can answer, hanging that turn too.
    * Idempotent, so running it twice costs nothing.
    */
+  let remoteRunDispatched = false
+  let remoteOutcomeUnknown = false
   const releaseExternalDecisionSurfaces = async (): Promise<void> => {
     const { deliverExternalElicitation, releaseExternalApprovals, elicitationCancelResponse } =
       await import("@/lib/ai/agent/external/session/chat-decision-bridge")
@@ -442,6 +444,9 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       await import("@/stores/agent/external-elicitation-store")
     const stranded = elicitations.getState().clearSession(sessionId)
     if (stranded.length === 0) return
+    // If control was lost while the Host run may still be alive, do NOT send
+    // cancel RPCs to the Host — the user can still reopen and answer them.
+    if (remoteOutcomeUnknown) return
     // Best effort: the adapter is usually already gone, which is why the
     // question was stranded in the first place. Telling it the user
     // walked away costs nothing and lets an agent that IS still
@@ -1620,6 +1625,9 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             },
             chatSessionId: sessionId,
             ...(resetExternalSession ? { resetExternalSession: true } : {}),
+            onDispatching: () => {
+              remoteRunDispatched = true
+            },
             onStarted: () => {
               remoteRunAccepted = true
               persistExternalSession(pendingRemoteSessionId)
@@ -1713,6 +1721,41 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
 
     if (!result) {
       await handleExternalFailure("No external agent available for this request")
+      return true
+    }
+
+    // F9: when control was lost after dispatch, the Host may still be running
+    // or have already completed the task. Never delete the partial reply, never
+    // fall back to built-in, and never offer a blind Retry with a new runId.
+    const controlLost =
+      hostSelection &&
+      remoteRunId &&
+      "failureReason" in result &&
+      result.failureReason === "control_lost"
+    if (controlLost) {
+      remoteOutcomeUnknown = true
+      const unknownTurn = turnMessageId(next, skipAppend ? null : userMsg.id)
+      const currentMessages = store.getState().sessions[sessionId]?.messages ?? next
+      const closed = closeOpenToolParts(
+        currentMessages,
+        result.error ?? "Control lost; remote run outcome unconfirmed"
+      ).messages
+      const marked = markTurnAdmission(closed, unknownTurn, {
+        state: "outcome_unknown",
+        runId: remoteRunId,
+        configId: hostSelection.configId,
+        revision: hostSelection.revision,
+        lifecycleGeneration: hostSelection.lifecycleGeneration,
+        ...(result.error ? { detail: result.error } : {}),
+        at: Date.now(),
+      })
+      store.getState().replaceSessionMessages(sessionId, marked)
+      await persistMessages(sessionId, marked).catch(() => undefined)
+      store.getState().setSessionStatus(sessionId, "idle")
+      await finishDirectChatExecutionRun(sessionId, "failed")
+      chatTurnPerformance.finish(sessionId, "failed", {
+        failure: runtimeFailureSource("external_error", result.error ?? "control_lost"),
+      })
       return true
     }
 
@@ -1889,6 +1932,40 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
   } catch (err) {
     if (gatewayController?.signal.aborted) return true
     const error = err instanceof Error ? err : new Error(String(err))
+    // F9: if `startRemoteExternalTurn` was already dispatched over the wire and
+    // failed with an ambiguous transport/timeout error (not a definitive
+    // pre-dispatch capability/policy refusal), treat the outcome as unknown
+    // instead of offering a blind Retry that could duplicate side effects.
+    const { HostConfigsUnsupportedError } =
+      await import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs")
+    if (
+      hostSelection &&
+      remoteRunId &&
+      remoteRunDispatched &&
+      !(error instanceof HostConfigsUnsupportedError)
+    ) {
+      remoteOutcomeUnknown = true
+      const unknownTurn = turnMessageId(next, skipAppend ? null : userMsg.id)
+      const currentMessages = store.getState().sessions[sessionId]?.messages ?? next
+      const closed = closeOpenToolParts(currentMessages, error.message).messages
+      const marked = markTurnAdmission(closed, unknownTurn, {
+        state: "outcome_unknown",
+        runId: remoteRunId,
+        configId: hostSelection.configId,
+        revision: hostSelection.revision,
+        lifecycleGeneration: hostSelection.lifecycleGeneration,
+        detail: error.message,
+        at: Date.now(),
+      })
+      store.getState().replaceSessionMessages(sessionId, marked)
+      await persistMessages(sessionId, marked).catch(() => undefined)
+      store.getState().setSessionStatus(sessionId, "idle")
+      await finishDirectChatExecutionRun(sessionId, "failed")
+      chatTurnPerformance.finish(sessionId, "failed", {
+        failure: runtimeFailureSource("external_error", error.message),
+      })
+      return true
+    }
     await handleExternalFailure(error.message, error)
   } finally {
     try {
