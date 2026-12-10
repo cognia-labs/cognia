@@ -116,7 +116,7 @@ export function detectRightPanelPlatform(): RightPanelPlatform {
 
 export function resolveRightPanelLayout(
   mode?: "collapsed" | "narrow" | "wide" | "focus" | null,
-  placement?: "desktop" | "mobile-sheet" | "mobile" | null
+  placement?: string | null
 ): RightPanelLayout {
   if (placement === "mobile-sheet" || placement === "mobile") return "mobile-sheet"
   if (mode === "focus") return "desktop-focus"
