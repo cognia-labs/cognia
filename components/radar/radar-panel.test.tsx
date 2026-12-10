@@ -212,11 +212,51 @@ describe("RadarPanel", () => {
     await userEvent.click(gmailSwitch)
     await userEvent.click(screen.getByTestId("radar-settings-save"))
     await waitFor(() =>
-      expect(mockSaveSettings).toHaveBeenCalledWith({
-        attentionRadar: expect.objectContaining({
-          externalSources: expect.objectContaining({ lark: true, gmail: true }),
-        }),
-      })
+      expect(mockSaveSettings).toHaveBeenCalledWith(
+        {
+          attentionRadar: expect.objectContaining({
+            externalSources: expect.objectContaining({ lark: true, gmail: true }),
+          }),
+        },
+        expect.objectContaining({ scope: expect.anything() })
+      )
     )
+  })
+
+  it("keeps busy state active when Force regenerate supersedes an in-flight run (Wave 7 #9b)", async () => {
+    let resolveSecond!: (val: null) => void
+    ;(runRadarReport as jest.Mock)
+      .mockImplementationOnce(
+        ({ signal }: { signal?: AbortSignal }) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              const err = new Error("aborted")
+              err.name = "AbortError"
+              reject(err)
+            })
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          })
+      )
+
+    render(<RadarPanel />)
+    const forceBtn = await screen.findByTestId("radar-force-regenerate")
+    const runBtn = screen.getByRole("button", { name: /generate a new radar report/i })
+
+    await userEvent.click(runBtn)
+    expect(runBtn).toBeDisabled()
+
+    await userEvent.click(forceBtn)
+    // Even after the aborted first run settles its finally block, busy must remain true for run #2.
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(runBtn).toBeDisabled()
+
+    resolveSecond(null)
+    await waitFor(() => expect(runBtn).not.toBeDisabled())
   })
 })

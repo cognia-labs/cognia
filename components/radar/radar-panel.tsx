@@ -49,7 +49,8 @@ import { RadarSource, RadarSuggestions } from "./radar-suggestions"
 import { RadarReportSkeleton } from "./radar-report-skeleton"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
 import { resolveRadarCron, syncRadarCronToScheduler } from "@/lib/radar/radar-cron-bridge"
-import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { captureDatabaseScope, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import {
   DEFAULT_RADAR_SETTINGS,
@@ -89,13 +90,29 @@ export function RadarPanel() {
   const runAbortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
 
+  const dbEpoch = useActiveDatabaseEpoch()
   const [reportId, setReportId] = useState("")
-  const reports = useLiveQuery(() => listAllRadarReports(), [])
-  const report = useLiveQuery<RadarReport | null>(
-    async () =>
-      (reportId ? await getRadarReport(reportId) : await getLatestRadarReport("self")) ?? null,
-    [reportId]
+  const reportsResult = useLiveQuery(
+    async () => ({ epoch: dbEpoch, rows: await listAllRadarReports() }),
+    [dbEpoch]
   )
+  const reports = reportsResult && reportsResult.epoch === dbEpoch ? reportsResult.rows : undefined
+  const reportResult = useLiveQuery<{
+    epoch: number
+    reportId: string
+    row: RadarReport | null
+  }>(
+    async () => ({
+      epoch: dbEpoch,
+      reportId,
+      row: (reportId ? await getRadarReport(reportId) : await getLatestRadarReport("self")) ?? null,
+    }),
+    [reportId, dbEpoch]
+  )
+  const report =
+    reportResult && reportResult.epoch === dbEpoch && reportResult.reportId === reportId
+      ? reportResult.row
+      : undefined
 
   useEffect(() => {
     mountedRef.current = true
@@ -120,6 +137,7 @@ export function RadarPanel() {
       setBusy(false)
       setSaving(false)
       setReportId("")
+      setSettings(DEFAULT_RADAR_SETTINGS)
       reloadSettings()
     })
     return () => {
@@ -162,9 +180,9 @@ export function RadarPanel() {
       } finally {
         if (runAbortRef.current === controller) {
           runAbortRef.current = null
-        }
-        if (mountedRef.current && scope.isActive()) {
-          setBusy(false)
+          if (mountedRef.current && scope.isActive()) {
+            setBusy(false)
+          }
         }
       }
     },
@@ -185,7 +203,8 @@ export function RadarPanel() {
         )
         return
       }
-      await saveSettings({ attentionRadar: settings })
+      const settingsScope = { db: getDb(), assertActive: () => scope.assertActive() }
+      await saveSettings({ attentionRadar: settings }, { scope: settingsScope })
       if (!mountedRef.current || !scope.isActive()) return
       const action = await syncRadarCronToScheduler(settings.schedule, settings.enabled, scope)
       if (!mountedRef.current || !scope.isActive()) return
@@ -354,13 +373,17 @@ export function RadarPanel() {
                 size="sm"
                 className="flex-wrap justify-start"
                 aria-labelledby="radar-schedule-mode-label"
-                onValueChange={(mode) =>
-                  mode &&
+                onValueChange={(mode) => {
+                  if (!mode) return
+                  const nextMode = mode as RadarScheduleMode
                   setSettings({
                     ...settings,
-                    schedule: { ...settings.schedule, mode: mode as RadarScheduleMode },
+                    ...(nextMode === "daily" && settings.intervalDays > 1
+                      ? { intervalDays: 1 }
+                      : {}),
+                    schedule: { ...settings.schedule, mode: nextMode },
                   })
-                }
+                }}
               >
                 {(["off", "daily", "weekly", "custom"] as RadarScheduleMode[]).map((mode) => (
                   <ToggleGroupItem key={mode} value={mode}>

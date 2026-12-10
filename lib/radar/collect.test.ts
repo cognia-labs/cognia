@@ -156,6 +156,37 @@ describe("collectRadarItems", () => {
   })
 })
 
+describe("collectRadarItems Wave 7 phone & credential-path scrubbing (Decision 2)", () => {
+  it("scrubs phone numbers and credential paths from surviving obligations while still dropping strong PII leaks", async () => {
+    mockList.mockResolvedValue([])
+    const items = await collectRadarItems({
+      windowDays: 14,
+      now: NOW,
+      loadObligations: async () => [
+        {
+          id: "draft:phone-path",
+          text: "Follow up at 13800138000 about ~/.ssh/id_rsa rotation",
+          source: "obligation",
+          at: NOW - 1000,
+          importance: 9,
+          kind: "pending-draft",
+        },
+        {
+          id: "draft:email-leak",
+          text: "Send contract to bob@example.com",
+          source: "obligation",
+          at: NOW - 1000,
+          importance: 9,
+          kind: "pending-draft",
+        },
+      ],
+    })
+    expect(items.map((i) => i.id)).toEqual(["draft:phone-path"])
+    expect(items[0]?.text).not.toContain("13800138000")
+    expect(items[0]?.text).not.toContain(".ssh/id_rsa")
+  })
+})
+
 describe("computeHeatmap", () => {
   it("produces one cell per window day with correct counts", () => {
     const items: RadarDataItem[] = [

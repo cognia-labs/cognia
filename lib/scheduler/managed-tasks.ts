@@ -41,6 +41,7 @@ export async function saveManagedTask(
     description: next.description,
     trigger: next.trigger,
     payload: next.payload,
+    config: next.config,
     notification: next.notification,
     tags: next.tags,
   })

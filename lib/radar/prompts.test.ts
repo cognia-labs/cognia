@@ -32,3 +32,21 @@ describe("radar's prompt contribution", () => {
     expect((await radarModule.prompts()).prompts).toBe(prompts)
   })
 })
+
+describe("briefing prioritization for obligation/external signals (F26)", () => {
+  it("instructs the model to lead with urgent obligations and external calendar/mail signals", () => {
+    const msg = buildRadarUserMessage(
+      [
+        {
+          id: "ext:lark:calendar:e1",
+          text: "Calendar conflict: Standup",
+          source: "external",
+          at: 0,
+        },
+      ],
+      "zh-CN"
+    )
+    expect(msg).toContain("Prioritize urgent calendar conflicts")
+    expect(RADAR_SYSTEM_PROMPT.defaultBody).toContain("personal assistant")
+  })
+})

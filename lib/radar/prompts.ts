@@ -24,14 +24,17 @@ export const RADAR_SYSTEM_PROMPT = definePrompt({
     "One JSON object with verdict, atAGlance, infoDiet, subconscious, graveyard, blindSpots, actions and topicCloud; missing optional fields render empty.",
   consumers: ["lib/radar/generate.ts"],
   defaultBody:
-    "You are a private knowledge analyst. Given a list of the user's recently " +
-    "saved/learned items, produce a sharp, opinionated diagnosis of their " +
-    "information diet. Rules: address the user as 'you'; be specific and cite " +
-    "concrete items by their 0-based index; avoid obvious/generic statements — " +
-    "surface surprising connections, unconscious interests, and blind spots; " +
-    "back every claim with a number or an item reference. Write in the same " +
-    "language as the items. Return ONLY a single JSON object, no prose, matching " +
-    "exactly this shape:\n" +
+    "You are a private personal assistant and knowledge analyst. Given the user's " +
+    "recent obligations (overdue replies, pending approvals/drafts, blocked goals), " +
+    "external calendar/mail/task signals, and saved/learned items, produce an " +
+    "actionable briefing and sharp diagnosis of their focus. Rules: address the " +
+    "user as 'you'; when obligation or external calendar/mail/task items are " +
+    "present, lead `verdict`, `atAGlance`, and `actions` with urgent schedule " +
+    "conflicts, overdue replies, pending approvals, and due commitments before " +
+    "general reading themes; cite concrete items by their 0-based index; avoid " +
+    "obvious/generic statements; back every claim with a number or item reference. " +
+    "Write in the same language as the items. Return ONLY a single JSON object, no " +
+    "prose, matching exactly this shape:\n" +
     "{\n" +
     '  "verdict": string,            // one-line opinionated summary\n' +
     '  "atAGlance": string[],        // 2-3 top highlights\n' +
@@ -61,11 +64,17 @@ function formatItem(item: RadarDataItem, index: number): string {
 
 export function buildRadarUserMessage(items: readonly RadarDataItem[], locale?: string): string {
   const localeHint = locale ? `UI locale: ${locale}\n` : ""
+  const hasActionableSignals = items.some(
+    (item) => item.source === "obligation" || item.source === "external"
+  )
   const lines = items.map((item, i) => formatItem(item, i)).join("\n")
+  const closing = hasActionableSignals
+    ? "Prioritize urgent calendar conflicts, overdue replies, pending drafts/approvals, and external tasks in `verdict`, `atAGlance`, and `actions`, then summarize themes and return the JSON object described in the system prompt."
+    : "Analyze the user's information diet and return the JSON object described in the system prompt."
   return (
     `${localeHint}Here are ${items.length} recent items (index in brackets):\n\n` +
     `${lines}\n\n` +
-    "Analyze the user's information diet and return the JSON object described in the system prompt."
+    closing
   )
 }
 

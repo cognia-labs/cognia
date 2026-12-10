@@ -22,6 +22,8 @@ import {
 import { DEFAULT_RADAR_SETTINGS, RADAR_MIN_ITEMS, type RadarReport } from "@/types/radar"
 
 const DAY_MS = 86_400_000
+/** Short duplicate-fire guard for cron-scheduled briefings (F26). */
+const SCHEDULED_DEDUPE_WINDOW_MS = 5 * 60 * 1_000
 
 /** Thrown when no renderer-side LLM key resolves for the radar. */
 export class NoRadarModelError extends Error {
@@ -34,6 +36,12 @@ export class NoRadarModelError extends Error {
 export interface RunRadarOptions {
   /** Bypass the interval + skip guards (the "Run now" button). */
   force?: boolean
+  /**
+   * True when triggered by the cron scheduler (`daily` / `weekly` / `custom`).
+   * Scheduled fires honor their own cron cadence rather than `intervalDays` so
+   * daily briefings are not silently skipped under default `intervalDays: 3` (F26).
+   */
+  scheduled?: boolean
   /**
    * Supersede any in-flight generation for the active account instead of
    * joining it (the "Force regenerate" action, B3).
@@ -167,7 +175,8 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
     if (activeDatabaseName() !== expectedDatabase || activeDatabaseEpoch() !== expectedEpoch) {
       throw new RadarAccountChangedError(expectedDatabase, activeDatabaseName())
     }
-    if (latest && now - latest.generatedAt < intervalDays * DAY_MS) {
+    const minGapMs = opts.scheduled ? SCHEDULED_DEDUPE_WINDOW_MS : intervalDays * DAY_MS
+    if (latest && now - latest.generatedAt < minGapMs) {
       return null
     }
   }
@@ -175,8 +184,16 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
   // Re-check single-flight in case another caller entered generation while we
   // were checking settings/interval guards.
   const raced = inFlightByScope.get(scopeKey)
-  if (!opts.fresh && raced && !raced.controller.signal.aborted) {
-    return awaitWithCallerSignal(raced, opts.signal)
+  if (raced && !raced.controller.signal.aborted) {
+    if (opts.fresh) {
+      raced.superseded = true
+      inFlightByScope.delete(scopeKey)
+      const supersedeErr = new Error("Radar report superseded by force regenerate")
+      supersedeErr.name = "AbortError"
+      raced.controller.abort(supersedeErr)
+    } else {
+      return awaitWithCallerSignal(raced, opts.signal)
+    }
   }
 
   const runController = new AbortController()
@@ -219,7 +236,12 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
           signal: runController.signal,
         })
         assertActiveAndNotAborted()
-        if (items.length < RADAR_MIN_ITEMS) return null
+        const hasUrgentPersonalSignal = items.some(
+          (item) => item.source === "obligation" || item.source === "external"
+        )
+        if (items.length === 0 || (!hasUrgentPersonalSignal && items.length < RADAR_MIN_ITEMS)) {
+          return null
+        }
 
         const corpusKey = items.map((item) => `${item.source}:${item.id}:${item.at}`).join("|")
         if (attempt > 0 && corpusKey === previousCorpusKey) {
@@ -235,6 +257,14 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
           signal: runController.signal,
         })
         assertActiveAndNotAborted()
+        if (
+          !out.verdict.trim() &&
+          out.atAGlance.length === 0 &&
+          out.actions.length === 0 &&
+          out.topicCloud.length === 0
+        ) {
+          return null
+        }
         const reportId = newReportId(now)
         const report: RadarReport = {
           id: reportId,

@@ -42,19 +42,13 @@ import { subscribeSchedulerHostTarget } from "@/lib/scheduler/scheduler-host-tar
 import type {
   CreateScheduledTaskInput,
   ScheduledTask,
-  ScheduledTaskStatus,
   TaskExecution,
   TaskExecutionTriggerSource,
   UpdateScheduledTaskInput,
 } from "@/types/scheduler"
-import { isOwnedElsewhere } from "@/lib/placement/ownership"
-import {
-  makeUnifiedId,
-  PLACEHOLDER_CAPABILITIES,
-  unifiedKindForTaskType,
-  type UnifiedScheduledItem,
-  type UnifiedItemStatus,
-} from "@/types/scheduler/unified"
+import { unifiedKindForTaskType, type UnifiedScheduledItem } from "@/types/scheduler/unified"
+import { toUnified } from "./app-task-mapper"
+export { toUnified }
 import { requireSourceOutcome } from "./outcome"
 import type {
   ScheduledItemSource,
@@ -368,58 +362,3 @@ function createTaskSource(
  * Map an internal `ScheduledTask` row to the unified shape. Exported so the
  * adapter test can assert on the conversion without a Dexie roundtrip.
  */
-export function toUnified(task: ScheduledTask): UnifiedScheduledItem {
-  const kind = task.type === "plugin" ? "plugin" : "app"
-  return {
-    unifiedId: makeUnifiedId(kind, task.id),
-    kind,
-    sourceId: task.id,
-    name: task.name,
-    description: task.description,
-    status: mapAppStatus(task.status),
-    triggerSummary: {
-      type: task.trigger.type,
-      cron: task.trigger.cronExpression,
-      intervalMs: task.trigger.intervalMs,
-      runAtMs: task.trigger.runAt ? task.trigger.runAt.getTime() : undefined,
-      eventType: task.trigger.eventType,
-      timezone: task.trigger.timezone,
-      ...(task.trigger.excludedDates?.length ? { excludedDates: task.trigger.excludedDates } : {}),
-      ...(task.trigger.nextRunOverride
-        ? {
-            nextRunOverrideMs: task.trigger.nextRunOverride.runAt.getTime(),
-            ...(task.trigger.nextRunOverride.replacesSlot
-              ? { replacesSlotMs: task.trigger.nextRunOverride.replacesSlot.getTime() }
-              : {}),
-          }
-        : {}),
-    },
-    nextRunAt: task.nextRunAt ? task.nextRunAt.getTime() : undefined,
-    lastRunAt: task.lastRunAt ? task.lastRunAt.getTime() : undefined,
-    successCount: task.successCount,
-    failureCount: task.failureCount,
-    tags: task.tags,
-    projectId: task.projectId,
-    createdBySource: task.createdBy?.kind,
-    origin: {
-      tableName: "scheduledTasks",
-      deepLinkHref: `/scheduler?taskId=${encodeURIComponent(task.id)}`,
-    },
-    // A placeholder for an item a paired host runs (ADR-0224) does nothing here.
-    ...(isOwnedElsewhere(task.owner)
-      ? { owner: task.owner, capabilities: PLACEHOLDER_CAPABILITIES }
-      : { capabilities: { runNow: true, pause: true, edit: true, delete: true } }),
-  }
-}
-
-function mapAppStatus(status: ScheduledTaskStatus): UnifiedItemStatus {
-  switch (status) {
-    case "active":
-    case "paused":
-    case "disabled":
-    case "expired":
-      return status
-    default:
-      return "unknown"
-  }
-}

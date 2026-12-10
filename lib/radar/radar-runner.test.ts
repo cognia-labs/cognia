@@ -96,10 +96,42 @@ describe("runRadarReport", () => {
     expect(await runRadarReport({ now: NOW, force: true })).not.toBeNull()
   })
 
-  it("skips when there are too few items", async () => {
+  it("skips when there are too few pure memory/capture items", async () => {
     mockCollect.mockResolvedValue(items(2))
     expect(await runRadarReport({ now: NOW })).toBeNull()
     expect(mockGenerate).not.toHaveBeenCalled()
+  })
+
+  it("does not skip scheduled daily briefings under default intervalDays=3 or when urgent obligations exist (< RADAR_MIN_ITEMS) (F26)", async () => {
+    // Day 2 scheduled run with prior report 24h ago must NOT skip under intervalDays=3.
+    mockLatest.mockResolvedValue({ generatedAt: NOW - 86_400_000 })
+    mockCollect.mockResolvedValue([
+      { id: "sla:lark:b1:c1", text: "Overdue SLA", source: "obligation", at: NOW },
+      { id: "ext:lark:calendar:e1", text: "Calendar conflict", source: "external", at: NOW },
+    ])
+    const report = await runRadarReport({ now: NOW, scheduled: true })
+    expect(report).not.toBeNull()
+    expect(report?.itemCount).toBe(2)
+    expect(mockGenerate).toHaveBeenCalledTimes(1)
+
+    // Duplicate scheduled fire within 5 minutes still deduplicates cleanly.
+    mockLatest.mockResolvedValue({ generatedAt: NOW - 60_000 })
+    expect(await runRadarReport({ now: NOW, scheduled: true })).toBeNull()
+
+    // Degenerate all-empty LLM response must not overwrite the latest report (C2).
+    mockLatest.mockResolvedValue(undefined)
+    mockGenerate.mockResolvedValueOnce({
+      verdict: "   ",
+      atAGlance: [],
+      infoDiet: "",
+      subconscious: "",
+      graveyard: [],
+      blindSpots: "",
+      actions: [],
+      topicCloud: [],
+    })
+    expect(await runRadarReport({ now: NOW, scheduled: true })).toBeNull()
+    expect(mockSave).toHaveBeenCalledTimes(1)
   })
 
   it("throws NoRadarModelError when no client resolves", async () => {

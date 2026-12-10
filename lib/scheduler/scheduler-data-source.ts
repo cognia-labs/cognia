@@ -11,12 +11,16 @@ import { transport } from "@/lib/tauri"
 import { getEffectiveSchedulerHostTarget } from "./scheduler-host-target"
 import { schedulerDb } from "./scheduler-db"
 import { resolveTaskWorkspace } from "./task-workspace-binding"
-import {
-  getTaskScheduler,
-  type CancelExecutionOutcome,
-  type ResendNotificationOutcome,
-  type UpdateTaskOptions,
+import type {
+  CancelExecutionOutcome,
+  ResendNotificationOutcome,
+  UpdateTaskOptions,
 } from "./task-scheduler"
+
+async function loadTaskScheduler() {
+  const { getTaskScheduler } = await import("./task-scheduler")
+  return getTaskScheduler()
+}
 
 export interface SchedulerDataSource {
   readonly host: "local" | "remote"
@@ -82,7 +86,7 @@ class LocalSchedulerDataSource implements SchedulerDataSource {
     // legitimate fallback. `createTask` itself still resolves the creating
     // conversation's workspace for the callers that bypass this one (the
     // workflow node, an interval `/loop`) — see `resolveTaskWorkspace`.
-    return getTaskScheduler().createTask({
+    return (await loadTaskScheduler()).createTask({
       ...input,
       projectId: await resolveTaskWorkspace(input),
       // Said even when the answer is `undefined`: an unattributed row IS the
@@ -92,45 +96,45 @@ class LocalSchedulerDataSource implements SchedulerDataSource {
     })
   }
 
-  updateTask(
+  async updateTask(
     taskId: string,
     input: UpdateScheduledTaskInput,
     _taskType?: string,
     options?: UpdateTaskOptions
   ) {
-    return getTaskScheduler().updateTask(taskId, input, options)
+    return (await loadTaskScheduler()).updateTask(taskId, input, options)
   }
 
-  deleteTask(taskId: string) {
-    return getTaskScheduler().deleteTask(taskId)
+  async deleteTask(taskId: string) {
+    return (await loadTaskScheduler()).deleteTask(taskId)
   }
 
-  getTask(taskId: string) {
-    return getTaskScheduler().getTask(taskId)
+  async getTask(taskId: string) {
+    return (await loadTaskScheduler()).getTask(taskId)
   }
 
-  pauseTask(taskId: string) {
-    return getTaskScheduler().pauseTask(taskId)
+  async pauseTask(taskId: string) {
+    return (await loadTaskScheduler()).pauseTask(taskId)
   }
 
-  resumeTask(taskId: string) {
-    return getTaskScheduler().resumeTask(taskId)
+  async resumeTask(taskId: string) {
+    return (await loadTaskScheduler()).resumeTask(taskId)
   }
 
-  runTaskNow(taskId: string, options?: { triggerSource?: TaskExecutionTriggerSource }) {
-    return getTaskScheduler().runTaskNow(taskId, options)
+  async runTaskNow(taskId: string, options?: { triggerSource?: TaskExecutionTriggerSource }) {
+    return (await loadTaskScheduler()).runTaskNow(taskId, options)
   }
 
-  backfillTask(taskId: string, range: { start: Date; end: Date }) {
-    return getTaskScheduler().backfillTask(taskId, range)
+  async backfillTask(taskId: string, range: { start: Date; end: Date }) {
+    return (await loadTaskScheduler()).backfillTask(taskId, range)
   }
 
-  skipNextOccurrence(taskId: string) {
-    return getTaskScheduler().skipNextOccurrence(taskId)
+  async skipNextOccurrence(taskId: string) {
+    return (await loadTaskScheduler()).skipNextOccurrence(taskId)
   }
 
-  rescheduleNextOccurrence(taskId: string, runAt: Date) {
-    return getTaskScheduler().rescheduleNextOccurrence(taskId, runAt)
+  async rescheduleNextOccurrence(taskId: string, runAt: Date) {
+    return (await loadTaskScheduler()).rescheduleNextOccurrence(taskId, runAt)
   }
 
   listTasks(filter?: TaskFilter) {
@@ -155,27 +159,27 @@ class LocalSchedulerDataSource implements SchedulerDataSource {
     return schedulerDb.getUpcomingTasks(limit)
   }
 
-  exportTasks(taskIds?: string[]) {
-    return getTaskScheduler().exportTasks(taskIds)
+  async exportTasks(taskIds?: string[]) {
+    return (await loadTaskScheduler()).exportTasks(taskIds)
   }
 
-  importTasks(
+  async importTasks(
     data: { version: number; tasks: ScheduledTask[] },
     mode: "merge" | "replace" = "merge"
   ) {
-    return getTaskScheduler().importTasks(data, mode)
+    return (await loadTaskScheduler()).importTasks(data, mode)
   }
 
   cleanupOldExecutions(maxAgeDays: number) {
     return schedulerDb.cleanupOldExecutions(maxAgeDays)
   }
 
-  cancelExecution(executionId: string) {
-    return getTaskScheduler().cancelExecution(executionId)
+  async cancelExecution(executionId: string) {
+    return (await loadTaskScheduler()).cancelExecution(executionId)
   }
 
-  resendExecutionNotification(executionId: string, options?: { failedOnly?: boolean }) {
-    return getTaskScheduler().resendExecutionNotification(executionId, options)
+  async resendExecutionNotification(executionId: string, options?: { failedOnly?: boolean }) {
+    return (await loadTaskScheduler()).resendExecutionNotification(executionId, options)
   }
 }
 

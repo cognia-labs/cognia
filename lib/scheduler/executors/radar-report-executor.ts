@@ -7,7 +7,9 @@
 // a renderer-side LLM client, both of which exist in web mode too.
 
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
+import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { notify as centerNotify } from "@/lib/notifications/runtime"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
 import { loggers } from "@cognia/logging"
@@ -28,8 +30,12 @@ export async function executeRadarReportTask(
   if (signal.aborted) {
     return { success: false, error: "Radar report cancelled" }
   }
+  const scope = captureDatabaseScope()
+  const isManualRun = execution.triggerSource === "run-now"
   try {
-    const report = await runRadarReport({ signal })
+    const report = await runRadarReport(
+      isManualRun ? { signal, force: true } : { signal, scheduled: true }
+    )
     if (!report) {
       log.info("Scheduler radar-report skipped (guard)", {
         taskId: task.id,
@@ -42,22 +48,28 @@ export async function executeRadarReportTask(
       executionId: execution.id,
       itemCount: report.itemCount,
     })
-    // Actionable-only notification (F6): surface a notification when scheduled
-    // Radar generation discovers concrete suggestions, while keeping empty or
-    // skipped runs silent (`notification.onComplete` stays false).
+    // Actionable-only, content-free localized notification (F6, A4, B8):
+    // never place LLM-generated private prose inside a `fixed-notice` envelope
+    // that fans out to lock-screen OS notifications and remote companion feeds;
+    // verify the originating account scope is still active before writing.
     const actionCount = Array.isArray(report.actions) ? report.actions.length : 0
-    if (actionCount > 0) {
+    if (actionCount > 0 && scope.isActive()) {
       try {
+        const t = await getRuntimeTranslator("radar")
+        if (!scope.isActive()) {
+          return { success: true, output: { itemCount: report.itemCount, reportId: report.id } }
+        }
         await centerNotify(
           {
             source: "scheduler",
             level: "info",
-            title: `Attention Radar: ${actionCount} new suggestion${actionCount === 1 ? "" : "s"}`,
-            body:
-              report.verdict?.trim() || report.actions[0] || "New suggestions ready for review.",
+            directed: true,
+            title: t("notify.briefingTitle", { count: actionCount }),
+            body: t("notify.briefingBody"),
+            href: "/inbox/needs-me",
             dedupeKey: `radar-report:actionable:${report.id}`,
             groupKey: `task:${task.id}`,
-            sourceRef: { kind: "task", id: task.id },
+            sourceRef: { kind: "radar-report", id: report.id },
           },
           { personalContext: explicitHostPersonalSinkContext("fixed-notice") }
         )

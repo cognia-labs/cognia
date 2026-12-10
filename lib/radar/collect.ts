@@ -20,7 +20,7 @@ import {
   applyStableKeyPrecedence,
   isMemoryEligibleForRetrieval,
 } from "@cognia/memory/retrieve/retriever"
-import { hasNoLeakingPii } from "@cognia/redact"
+import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
 import { collectExternalRadarSignals } from "@/lib/integrations/personal-sources/radar-signals"
 import { smartPreFilter } from "./prefilter"
 import { radarItemPromptText } from "./prompts"
@@ -287,10 +287,25 @@ export async function collectRadarItems(opts: CollectRadarOptions = {}): Promise
 
   // Belt-and-suspenders PII gate before anything reaches the model, on the
   // stored text and on the collapsed form the request carries (X13).
-  const safe = [...memItems, ...capItems, ...obligationItems, ...externalItems, ...extra].filter(
-    (i) =>
-      i.text.trim().length > 0 && hasNoLeakingPii(i.text) && hasNoLeakingPii(radarItemPromptText(i))
-  )
+  // First drop strong leaks (preserving drop-on-leak contract), then scrub
+  // surviving items via redactText so phones / credential paths never reach LLM.
+  const safe: RadarDataItem[] = []
+  for (const item of [...memItems, ...capItems, ...obligationItems, ...externalItems, ...extra]) {
+    if (
+      item.text.trim().length === 0 ||
+      !hasNoLeakingPii(item.text) ||
+      !hasNoLeakingPii(radarItemPromptText(item))
+    ) {
+      continue
+    }
+    const scrubbedText = redactText(normalizeForRedaction(item.text)).redacted.trim()
+    if (!scrubbedText) continue
+    const scrubbed = scrubbedText === item.text ? item : { ...item, text: scrubbedText }
+    if (!hasNoLeakingPii(scrubbed.text) || !hasNoLeakingPii(radarItemPromptText(scrubbed))) {
+      continue
+    }
+    safe.push(scrubbed)
+  }
 
   return smartPreFilter(safe, maxItems)
 }

@@ -56,7 +56,15 @@ describe("syncRadarCronToScheduler", () => {
     const r = await syncRadarCronToScheduler({ mode: "daily" })
     expect(r.action).toBe("created")
     expect(mockCreateRadar).toHaveBeenCalledWith(
-      expect.objectContaining({ id: RADAR_REPORT_TASK_ID, type: "radar-report" })
+      expect.objectContaining({
+        id: RADAR_REPORT_TASK_ID,
+        type: "radar-report",
+        config: expect.objectContaining({
+          runMissedOnStartup: true,
+          missedRunPolicy: "latest",
+          maxMissedRuns: 1,
+        }),
+      })
     )
     expect(mockArmRadar).not.toHaveBeenCalled()
   })
@@ -76,5 +84,52 @@ describe("syncRadarCronToScheduler", () => {
   it("skips when off and no row", async () => {
     db.getTask.mockResolvedValue(null)
     expect((await syncRadarCronToScheduler(undefined)).action).toBe("skipped")
+  })
+
+  it("upgrades legacy default Radar tasks to enable runMissedOnStartup while preserving explicit user missedRunPolicy (Wave 7 #9a)", async () => {
+    const legacyTask = {
+      id: RADAR_REPORT_TASK_ID,
+      type: "radar-report",
+      config: {
+        timeout: 180_000,
+        maxRetries: 1,
+        retryDelay: 60_000,
+        runMissedOnStartup: false,
+        allowConcurrent: false,
+      },
+      notification: { onStart: false, onComplete: false, onError: true },
+      tags: ["radar", "insights"],
+    }
+    db.getTask.mockResolvedValueOnce(legacyTask as never)
+    const res = await syncRadarCronToScheduler({ mode: "daily" })
+    expect(res.action).toBe("updated")
+    expect(mockArmRadar).toHaveBeenCalledWith(
+      RADAR_REPORT_TASK_ID,
+      expect.objectContaining({
+        config: expect.objectContaining({
+          runMissedOnStartup: true,
+          missedRunPolicy: "latest",
+          maxMissedRuns: 1,
+        }),
+      })
+    )
+
+    // Explicit user choice ("skip") must be preserved untouched.
+    mockArmRadar.mockClear()
+    const userCustomTask = {
+      ...legacyTask,
+      config: { ...legacyTask.config, runMissedOnStartup: false, missedRunPolicy: "skip" },
+    }
+    db.getTask.mockResolvedValueOnce(userCustomTask as never)
+    await syncRadarCronToScheduler({ mode: "daily" })
+    expect(mockArmRadar).toHaveBeenCalledWith(
+      RADAR_REPORT_TASK_ID,
+      expect.objectContaining({
+        config: expect.objectContaining({
+          runMissedOnStartup: false,
+          missedRunPolicy: "skip",
+        }),
+      })
+    )
   })
 })

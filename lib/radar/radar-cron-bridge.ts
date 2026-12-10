@@ -39,7 +39,9 @@ function defaultConfig(): TaskExecutionConfig {
     maxRetries: 1,
     retryDelay: 5 * 60_000,
     maxRetryDelay: 30 * 60_000,
-    runMissedOnStartup: false,
+    runMissedOnStartup: true,
+    missedRunPolicy: "latest",
+    maxMissedRuns: 1,
     allowConcurrent: false,
   }
 }
@@ -61,7 +63,20 @@ function buildTask(
     type: "radar-report",
     trigger: { type: "cron", cronExpression, timezone: schedule.timezone },
     payload: {},
-    config: existing?.config ?? defaultConfig(),
+    // Upgrade legacy default Radar tasks (where missedRunPolicy was unset and
+    // runMissedOnStartup defaulted to false) to enable catch-up without
+    // overriding an explicit user-configured missedRunPolicy (#9a).
+    config: existing?.config
+      ? existing.config.runMissedOnStartup === false &&
+        existing.config.missedRunPolicy === undefined
+        ? {
+            ...existing.config,
+            runMissedOnStartup: true,
+            missedRunPolicy: "latest",
+            maxMissedRuns: 1,
+          }
+        : existing.config
+      : defaultConfig(),
     notification: existing?.notification ?? defaultNotification(),
     status: "active",
     tags: existing?.tags ?? ["radar", "insights"],

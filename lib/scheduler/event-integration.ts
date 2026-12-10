@@ -5,7 +5,6 @@
  * Allows other parts of the application to trigger tasks based on events.
  */
 
-import { getTaskScheduler } from "./task-scheduler"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
@@ -79,6 +78,7 @@ export async function emitSchedulerEvent(
   eventSource?: string
 ): Promise<void> {
   try {
+    const { getTaskScheduler } = await import("./task-scheduler")
     const scheduler = getTaskScheduler()
 
     log.debug(`Emitting scheduler event: ${eventType}`, { data, eventSource })
