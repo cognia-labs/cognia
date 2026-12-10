@@ -406,3 +406,79 @@ it("preserves local externalAgentModels across Host session deltas and ignores H
   expect(row?.runtimeRef).toEqual({ kind: "external", agentId: "codex" })
   expect(row?.externalAgentModels).toEqual({ codex: { kind: "native", modelId: "o4-mini" } })
 })
+
+it("preserves mobile executionContext when a Host session delta omits executionContext and workingDir (F2)", async () => {
+  const localContext = {
+    location: "managedWorktree" as const,
+    projectId: "proj-1",
+    projectRoot: "/repo",
+    rootId: "r-2",
+    environmentId: "env-1",
+    taskWorkspace: { taskId: "task-workspace:s-mobile", workspaceKey: "s-mobile" },
+    execution: {
+      mode: "managed" as const,
+      environmentId: "env-1",
+      base: { kind: "gitRef" as const, gitRef: "origin/feature" },
+      roots: [],
+    },
+  }
+  await getDb().sessions.put({
+    id: "s-mobile",
+    title: "Mobile chat",
+    createdAt: 1,
+    updatedAt: 10,
+    projectId: "proj-1",
+    executionContext: localContext,
+  } as never)
+
+  await syncSessions(
+    transportFor([
+      {
+        id: "s-mobile",
+        title: "Host synced title",
+        projectId: "proj-1",
+        createdAt: 1,
+        updatedAt: 20,
+      },
+    ]),
+    { since: 0 }
+  )
+
+  const row = await getDb().sessions.get("s-mobile")
+  expect(row?.title).toBe("Host synced title")
+  expect(row?.executionContext).toEqual(localContext)
+})
+
+it("does not shadow a Host handoff workingDir with stale local executionContext (F2, F13)", async () => {
+  await getDb().sessions.put({
+    id: "s-handoff",
+    title: "Local before handoff",
+    createdAt: 1,
+    updatedAt: 10,
+    executionContext: {
+      location: "local",
+      projectId: "proj-1",
+      projectRoot: "/old-desktop/repo",
+      taskWorkspace: { taskId: "task-workspace:s-handoff", workspaceKey: "s-handoff" },
+    },
+  } as never)
+
+  await syncSessions(
+    transportFor([
+      {
+        id: "s-handoff",
+        title: "Handed off",
+        projectId: "proj-1",
+        workingDir: "/host/checkouts/handoff-1",
+        handoffSource: "thread-handoff",
+        createdAt: 1,
+        updatedAt: 20,
+      },
+    ]),
+    { since: 0 }
+  )
+
+  const row = await getDb().sessions.get("s-handoff")
+  expect(row?.workingDir).toBe("/host/checkouts/handoff-1")
+  expect(row?.executionContext).toBeUndefined()
+})

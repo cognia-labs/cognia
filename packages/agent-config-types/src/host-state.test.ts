@@ -967,6 +967,20 @@ describe("wire guards", () => {
       seed: { projectId: "p1", characterId: "c1", model: "gpt-test", provider: "openai" },
     },
     { kind: "session.create", seed: { agentRuntimeId: "claude-agent-acp" } },
+    {
+      kind: "session.create",
+      seed: {
+        projectId: "p1",
+        execution: {
+          location: "managedWorktree",
+          mode: "managed",
+          rootId: "r-1",
+          environmentId: "env-1",
+          worktreeName: "feat/mobile",
+          base: { kind: "gitRef", gitRef: "origin/main" },
+        },
+      },
+    },
     { kind: "session.rename", title: "t" },
     { kind: "session.archive", archived: true },
     { kind: "session.pin", pinned: false },
@@ -1124,6 +1138,12 @@ describe("wire guards", () => {
       { kind: "session.create", seed: { model: "m", providerCredentials: { apiKey: "k" } } },
       { kind: "session.create", seed: { model: "x".repeat(MAX_SESSION_SEED_VALUE_LENGTH + 1) } },
       { kind: "session.create", seed: "p1" },
+      { kind: "session.create", seed: { execution: { location: "remote" } } },
+      { kind: "session.create", seed: { execution: { location: "local", projectRoot: "/bad" } } },
+      {
+        kind: "session.create",
+        seed: { execution: { location: "managedWorktree", base: { kind: "gitRef", gitRef: "" } } },
+      },
       { kind: "session.rename" },
       { kind: "session.archive", archived: "yes" },
       { kind: "session.pin" },

@@ -153,6 +153,37 @@ export interface HostStatePromptPreamble {
  * the Host does not have is dropped, not refused: a paired client's own
  * workspaces are normal, and the Host row must never point at nothing.
  */
+/** Closed workspace baseline seed on `session.create`. No filesystem paths. */
+export type HostStateSessionBaseSeed =
+  | { kind: "workingState" }
+  | { kind: "localHead" }
+  | { kind: "remoteDefault" }
+  | { kind: "gitRef"; gitRef: string }
+  | {
+      kind: "pullRequest"
+      provider: string
+      repo: string
+      number: number
+      fetchRef?: string
+      headSha?: string
+    }
+
+/**
+ * Closed, id/ref-only execution placement seed for `session.create` (F2).
+ *
+ * Carries the user's chosen location (`local` vs `managedWorktree`), project
+ * root id, project environment id, managed worktree branch name, and Git base
+ * ref — never raw Host filesystem paths.
+ */
+export interface HostStateSessionExecutionSeed {
+  location: "local" | "managedWorktree"
+  mode?: "local" | "managed" | "permanent"
+  rootId?: string
+  environmentId?: string
+  worktreeName?: string
+  base?: HostStateSessionBaseSeed
+}
+
 export interface HostStateSessionSeed {
   /** Owning workspace; kept only when it is one of the Host's projects. */
   projectId?: string
@@ -169,6 +200,8 @@ export interface HostStateSessionSeed {
    * ignore it.
    */
   agentRuntimeId?: string
+  /** Chosen checkout / worktree / environment / Git baseline for this conversation. */
+  execution?: HostStateSessionExecutionSeed
 }
 
 /** Longest seed id/pick the wire accepts. */
@@ -2707,17 +2740,82 @@ function isSeedValue(value: unknown): boolean {
   )
 }
 
+function isSessionBaseSeed(value: unknown): value is HostStateSessionBaseSeed {
+  if (!isRecord(value) || typeof value.kind !== "string") return false
+  if (
+    value.kind === "workingState" ||
+    value.kind === "localHead" ||
+    value.kind === "remoteDefault"
+  ) {
+    return hasOnlyKeys(value, ["kind"])
+  }
+  if (value.kind === "gitRef") {
+    return (
+      hasOnlyKeys(value, ["kind", "gitRef"]) &&
+      typeof value.gitRef === "string" &&
+      isSeedValue(value.gitRef)
+    )
+  }
+  if (value.kind === "pullRequest") {
+    return (
+      hasOnlyKeys(value, ["kind", "provider", "repo", "number", "fetchRef", "headSha"]) &&
+      typeof value.provider === "string" &&
+      isSeedValue(value.provider) &&
+      typeof value.repo === "string" &&
+      isSeedValue(value.repo) &&
+      typeof value.number === "number" &&
+      Number.isInteger(value.number) &&
+      value.number > 0 &&
+      isSeedValue(value.fetchRef) &&
+      isSeedValue(value.headSha)
+    )
+  }
+  return false
+}
+
+function isSessionExecutionSeed(value: unknown): value is HostStateSessionExecutionSeed {
+  if (value === undefined) return true
+  if (!isRecord(value)) return false
+  if (
+    !hasOnlyKeys(value, ["location", "mode", "rootId", "environmentId", "worktreeName", "base"])
+  ) {
+    return false
+  }
+  if (value.location !== "local" && value.location !== "managedWorktree") return false
+  if (
+    value.mode !== undefined &&
+    value.mode !== "local" &&
+    value.mode !== "managed" &&
+    value.mode !== "permanent"
+  ) {
+    return false
+  }
+  if (!isSeedValue(value.rootId)) return false
+  if (!isSeedValue(value.environmentId)) return false
+  if (!isSeedValue(value.worktreeName)) return false
+  if (value.base !== undefined && !isSessionBaseSeed(value.base)) return false
+  return true
+}
+
 /** An empty seed is refused: a client with nothing to seed omits the field. */
 function isSessionSeed(value: unknown): value is HostStateSessionSeed {
   return (
     isRecord(value) &&
     Object.keys(value).length > 0 &&
-    hasOnlyKeys(value, ["projectId", "characterId", "model", "provider", "agentRuntimeId"]) &&
+    hasOnlyKeys(value, [
+      "projectId",
+      "characterId",
+      "model",
+      "provider",
+      "agentRuntimeId",
+      "execution",
+    ]) &&
     isSeedValue(value.projectId) &&
     isSeedValue(value.characterId) &&
     isSeedValue(value.model) &&
     isSeedValue(value.provider) &&
-    isSeedValue(value.agentRuntimeId)
+    isSeedValue(value.agentRuntimeId) &&
+    isSessionExecutionSeed(value.execution)
   )
 }
 

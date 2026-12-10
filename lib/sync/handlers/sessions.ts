@@ -33,7 +33,11 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
                 const local = existing.get(row.id)
                 // Device-local binding, non-builtin lane and per-agent model picks stay
                 // with this device. Everything else on the row (working dir, SDK resume
-                // ids, execution context) is the source Host's truth.
+                // ids, execution context) is the source Host's truth — except when the
+                // incoming Host row carries neither an executionContext nor an explicit
+                // workingDir (e.g. a newly created mobile chat syncing back from an
+                // older Host or racing session.create), in which case preserving the
+                // local executionContext avoids wiping the user's checkout/base choice.
                 const merged = row.executionContext
                   ? {
                       ...row,
@@ -42,7 +46,9 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
                         local?.executionContext
                       ),
                     }
-                  : row
+                  : local?.executionContext && !row.workingDir
+                    ? { ...row, executionContext: local.executionContext }
+                    : row
                 const { runtimeRef: incomingLane, ...rest } = merged
                 const lane = deviceLane(incomingLane, local?.runtimeRef)
                 return {

@@ -16,6 +16,8 @@ import {
   MODEL_REPORT_TIMEOUT_MS,
   activeRemoteExternalRuns,
   cancelRemoteExternalRun,
+  defaultPlaceRemoteRun,
+  defaultPrepareRemoteExecution,
   remoteDecisionId,
   resolveRemoteDecision,
   startRemoteExternalRun as startRemoteExternalRunImpl,
@@ -2104,5 +2106,245 @@ describe("structured decision answers and non-blocking async_questions (F1, F7)"
         answers: { q: ["yes"] },
       })
     ).resolves.toEqual({ resolved: false, reason: "unknown" })
+  })
+})
+
+describe("execution placement, handoff cwd, and paired desktop environment (F2, F10, F13)", () => {
+  it("forwards placed Git baseline, projectId, environmentKind, and worktreeName to openWorkspace (F2)", async () => {
+    const openWorkspace = jest.fn(async () => ({
+      workingDirectory: "/worktrees/feat",
+      bundleTurnId: "bt-1",
+      runs: [
+        {
+          runId: "run-base",
+          taskId: "task-1",
+          workspaceRoot: "/worktrees/feat",
+          executionRoot: "/worktrees/feat",
+          origin: { kind: "local" as const },
+        },
+      ],
+      settle: async () => [],
+    }))
+    const undo = __setRemoteRunDepsForTests({
+      placeRun: async () => ({
+        workingDirectory: "/host/repo",
+        projectId: "proj-1",
+        environmentKind: "permanent",
+        worktreeName: "feat/branch",
+        base: { kind: "gitRef", gitRef: "origin/main" },
+      }),
+      openWorkspace,
+    })
+    try {
+      await startRemoteExternalRun({
+        runId: "run-base",
+        chatSessionId: "chat-base",
+        stamp: STAMP,
+        prompt: "hi",
+      })
+      expect(openWorkspace).toHaveBeenCalledWith({
+        runId: "run-base",
+        chatSessionId: "chat-base",
+        agentId: "eac_1",
+        workingDirectory: "/host/repo",
+        base: { kind: "gitRef", gitRef: "origin/main" },
+        projectId: "proj-1",
+        environmentKind: "permanent",
+        worktreeName: "feat/branch",
+      })
+    } finally {
+      undo()
+    }
+  })
+
+  it("prefers validated handoff session.workingDir over project root and agent default cwd (F13)", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().projects.put({
+        id: "proj-h",
+        name: "Original",
+        roots: [{ id: "r1", path: "/host/original-project", isPrimary: true }],
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await getDb().sessions.put({
+        id: "chat-handoff",
+        title: "Handed off",
+        projectId: "proj-h",
+        workingDir: "/host/checkouts/handoff-checkout-42",
+        handoffSource: "thread-handoff",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      const placed = await defaultPlaceRemoteRun(
+        {
+          agentId: "eac_1",
+          chatSessionId: "chat-handoff",
+          manager: {
+            ...h.manager,
+            getAgent: () => ({ config: { id: "eac_1", process: { cwd: "/agent/default" } } }),
+          },
+        },
+        { hostWorkingDirectory: async ({ cwd }) => cwd }
+      )
+      expect(placed.workingDirectory).toBe("/host/checkouts/handoff-checkout-42")
+      expect(placed.observeInPlace).toBe(true)
+      expect(placed.projectId).toBe("proj-h")
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("resolves selected rootId and Git base from Host session executionContext (F2)", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().projects.put({
+        id: "proj-multi",
+        name: "Multi",
+        roots: [
+          { id: "r-primary", path: "/host/repo-a", isPrimary: true },
+          { id: "r-second", path: "/host/repo-b", isPrimary: false },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await getDb().sessions.put({
+        id: "chat-multi",
+        title: "Second root",
+        projectId: "proj-multi",
+        executionContext: {
+          location: "managedWorktree",
+          projectId: "proj-multi",
+          projectRoot: "",
+          rootId: "r-second",
+          environmentId: "env-rust",
+          requestedWorktreeName: "fix/second",
+          taskWorkspace: { taskId: "t", workspaceKey: "k" },
+          execution: {
+            mode: "managed",
+            environmentId: "env-rust",
+            base: { kind: "gitRef", gitRef: "origin/develop" },
+            roots: [],
+          },
+        },
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      const placed = await defaultPlaceRemoteRun(
+        {
+          agentId: "eac_1",
+          chatSessionId: "chat-multi",
+          manager: h.manager,
+        },
+        { hostWorkingDirectory: async ({ cwd }) => cwd }
+      )
+      expect(placed).toMatchObject({
+        workingDirectory: "/host/repo-b",
+        projectId: "proj-multi",
+        base: { kind: "gitRef", gitRef: "origin/develop" },
+        worktreeName: "fix/second",
+      })
+      expect(placed.observeInPlace).toBeUndefined()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("places project runtime environment on a paired desktop Host and refuses/respawns accordingly (F10)", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const placeAgentRunMock = jest.fn()
+    const agentNeedsRespawnMock = jest.fn()
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().projects.put({
+        id: "proj-env",
+        name: "Env Project",
+        roots: [{ id: "r1", path: "/host/env-repo", isPrimary: true }],
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await getDb().sessions.put({
+        id: "chat-env",
+        title: "Env Chat",
+        projectId: "proj-env",
+        executionContext: {
+          location: "local",
+          projectId: "proj-env",
+          projectRoot: "/host/env-repo",
+          environmentId: "env-docker-1",
+          taskWorkspace: { taskId: "t", workspaceKey: "k" },
+        },
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      // Refused environment blocks the desktop Host run before spawn.
+      placeAgentRunMock.mockResolvedValueOnce({
+        kind: "refused",
+        code: "environment_unavailable",
+        detail: "Container driver offline",
+      })
+      await expect(
+        defaultPrepareRemoteExecution(
+          {
+            agentId: "eac_1",
+            chatSessionId: "chat-env",
+            manager: h.manager,
+            workingDirectory: "/host/env-repo",
+            projectPath: "/host/env-repo",
+          },
+          {
+            isHeadless: () => false,
+            placeAgentRun: placeAgentRunMock as never,
+            agentNeedsRespawn: agentNeedsRespawnMock as never,
+          }
+        )
+      ).rejects.toThrow(/Container driver offline|environment_unavailable/)
+      expect(placeAgentRunMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: "eac_1",
+          projectId: "proj-env",
+          environmentId: "env-docker-1",
+          executionRoot: "/host/env-repo",
+          surface: "interactive",
+        })
+      )
+
+      // Placed in a different environment triggers reconnect on a connected agent.
+      const reconnect = jest.fn(async () => undefined)
+      placeAgentRunMock.mockResolvedValueOnce({
+        kind: "placed",
+        target: { kind: "remote" },
+      })
+      agentNeedsRespawnMock.mockReturnValueOnce(true)
+      const outcome = await defaultPrepareRemoteExecution(
+        {
+          agentId: "eac_1",
+          chatSessionId: "chat-env",
+          manager: {
+            ...h.manager,
+            getAgent: () => ({ connectionStatus: "connected" }),
+            reconnect,
+          },
+          workingDirectory: "/host/env-repo",
+        },
+        {
+          isHeadless: () => false,
+          placeAgentRun: placeAgentRunMock as never,
+          agentNeedsRespawn: agentNeedsRespawnMock as never,
+        }
+      )
+      expect(reconnect).toHaveBeenCalledWith("eac_1")
+      expect(outcome).toEqual({ captureAvailable: false })
+    } finally {
+      await fixture.dispose()
+    }
   })
 })

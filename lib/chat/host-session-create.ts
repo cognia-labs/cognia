@@ -24,7 +24,11 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { HostStateSessionSeed } from "@cognia/agent-config-types/host-state"
+import type {
+  HostStateSessionBaseSeed,
+  HostStateSessionExecutionSeed,
+  HostStateSessionSeed,
+} from "@cognia/agent-config-types/host-state"
 
 /** Long enough for an online Host's round trip, short enough not to stall "new chat". */
 export const HOST_SESSION_CREATE_WAIT_MS = 5_000
@@ -52,8 +56,33 @@ export interface HostSessionCreateDeps {
   timeoutMs?: number
 }
 
+function sessionExecutionSeed(
+  context: ChatSession["executionContext"]
+): HostStateSessionExecutionSeed | undefined {
+  if (!context) return undefined
+  const location = context.location
+  if (location !== "local" && location !== "managedWorktree") return undefined
+  const base: HostStateSessionBaseSeed | undefined =
+    context.execution?.base ??
+    (context.baseRef?.trim() ? { kind: "gitRef", gitRef: context.baseRef.trim() } : undefined)
+  const environmentId = context.environmentId?.trim() || context.execution?.environmentId?.trim()
+  const rootId = context.rootId?.trim()
+  const worktreeName =
+    location === "managedWorktree" ? context.requestedWorktreeName?.trim() || undefined : undefined
+  const mode = context.execution?.mode
+  return {
+    location,
+    ...(mode ? { mode } : {}),
+    ...(rootId ? { rootId } : {}),
+    ...(environmentId ? { environmentId } : {}),
+    ...(worktreeName ? { worktreeName } : {}),
+    ...(base ? { base } : {}),
+  }
+}
+
 /** The session's own choices, as the closed wire seed. Empty when there are none. */
 export function hostSessionSeed(session: ChatSession): HostStateSessionSeed | undefined {
+  const execution = sessionExecutionSeed(session.executionContext)
   const seed: HostStateSessionSeed = {
     ...(session.projectId ? { projectId: session.projectId } : {}),
     ...(session.characterId ? { characterId: session.characterId } : {}),
@@ -62,6 +91,7 @@ export function hostSessionSeed(session: ChatSession): HostStateSessionSeed | un
     // P6g: an org member's pick of an allowed agent; the Host keeps it only
     // for a partition, and the member's brain checks the allowlist every turn.
     ...(session.agentRuntimeId ? { agentRuntimeId: session.agentRuntimeId } : {}),
+    ...(execution ? { execution } : {}),
   }
   return Object.keys(seed).length > 0 ? seed : undefined
 }

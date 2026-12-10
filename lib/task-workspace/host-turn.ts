@@ -1,5 +1,7 @@
 import { taskWorkspaceHostTransport } from "./origin"
+import { resolvePullRequestWorkspaceBase } from "./pull-request-base"
 import type { Transport } from "@/lib/tauri/transport-types"
+import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
 import type {
   ResourceChange,
   TaskRun,
@@ -17,6 +19,11 @@ export async function openHostTaskWorkspaceTurn(
     workingDirectory: string
     agentKind?: string
     observeInPlace?: boolean
+    /** Requested Git baseline for managed turns; defaults to `workingState`. */
+    base?: SessionWorkspaceBaseSpec
+    projectId?: string
+    environmentKind?: "managed" | "permanent"
+    worktreeName?: string
   },
   target: Pick<Transport, "call"> = taskWorkspaceHostTransport()
 ) {
@@ -63,12 +70,19 @@ export async function openHostTaskWorkspaceTurn(
       },
     }
   }
+  const requestedBase: SessionWorkspaceBaseSpec = input.base ?? { kind: "workingState" }
+  const resolvedBase =
+    requestedBase.kind === "pullRequest"
+      ? await resolvePullRequestWorkspaceBase(input.workingDirectory, requestedBase)
+      : requestedBase
   const bundle = await target.call<WorkspaceBundle>("task_workspace_bundle_acquire", {
     input: {
       ownerType: "session",
       ownerRef: input.chatSessionId,
-      environmentKind: "managed",
-      base: { kind: "workingState" },
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+      environmentKind: input.environmentKind ?? "managed",
+      base: resolvedBase,
+      ...(input.worktreeName ? { requestedName: input.worktreeName } : {}),
       roots: [{ logicalRootId: "primary", role: "primary", sourceRoot: input.workingDirectory }],
     },
   })

@@ -54,6 +54,41 @@ describe("hostSessionSeed", () => {
     ).toEqual({ agentRuntimeId: "claude-agent-acp", model: "m", provider: "deepseek" })
   })
 
+  it("carries execution placement choices (location, rootId, environmentId, worktreeName, base) without host paths (F2)", () => {
+    expect(
+      hostSessionSeed(
+        session({
+          projectId: "p1",
+          executionContext: {
+            location: "managedWorktree",
+            projectId: "p1",
+            projectRoot: "/mobile-or-host/never-on-the-wire",
+            rootId: "root-2",
+            environmentId: "env-node",
+            requestedWorktreeName: "feat/mobile-fix",
+            taskWorkspace: { taskId: "task-workspace:s", workspaceKey: "s" },
+            execution: {
+              mode: "managed",
+              environmentId: "env-node",
+              base: { kind: "gitRef", gitRef: "origin/main" },
+              roots: [{ logicalRootId: "root-2", role: "primary", aliasPath: "/never" }],
+            },
+          },
+        })
+      )
+    ).toEqual({
+      projectId: "p1",
+      execution: {
+        location: "managedWorktree",
+        mode: "managed",
+        rootId: "root-2",
+        environmentId: "env-node",
+        worktreeName: "feat/mobile-fix",
+        base: { kind: "gitRef", gitRef: "origin/main" },
+      },
+    })
+  })
+
   it("is omitted when the session has no choices to seed", () => {
     expect(hostSessionSeed(session())).toBeUndefined()
   })

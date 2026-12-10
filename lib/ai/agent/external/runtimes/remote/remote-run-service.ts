@@ -52,6 +52,7 @@ import type {
 import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-config-store"
 import type { ApprovalDecision } from "@cognia/agent-config-types"
 import type { ResourceChange } from "@/lib/task-workspace/types"
+import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
 import { externalAgentWorkspaceCaptureSupport } from "@/lib/task-workspace/capture-support"
 
 import { mountHostConfigAgent, resetHostConfigMountsForTests } from "../../config/host-config-mount"
@@ -412,6 +413,10 @@ export interface RemoteRunDeps {
     workingDirectory?: string
     captureUnavailable?: RemoteRunFrame["workspaceUnavailable"]
     observeInPlace?: boolean
+    base?: SessionWorkspaceBaseSpec
+    projectId?: string
+    environmentKind?: "managed" | "permanent"
+    worktreeName?: string
   }>
   /** Host-local capture authority, independent of a renderer's selected remote Host. */
   openWorkspace: (input: {
@@ -420,6 +425,10 @@ export interface RemoteRunDeps {
     agentId: string
     workingDirectory: string
     observeInPlace?: boolean
+    base?: SessionWorkspaceBaseSpec
+    projectId?: string
+    environmentKind?: "managed" | "permanent"
+    worktreeName?: string
   }) => Promise<RemoteRunWorkspaceLease | null>
   /** Mount/place the actual alias, after acquisition; report remote-only filesystems. */
   prepareExecution: (input: {
@@ -565,51 +574,139 @@ const defaultDeps: RemoteRunDeps = {
     const { consumeAttachmentRefs } = await import("@/lib/db/session-attachment-uploads")
     await consumeAttachmentRefs(refs)
   },
-  placeRun: async ({ agentId, chatSessionId, manager }) => {
-    const [{ getSession }, { resolveSessionWorkspaceRoot }] = await Promise.all([
-      import("@/lib/db/sessions"),
-      import("@/lib/task-workspace/session-execution-context"),
-    ])
-    const session = await getSession(chatSessionId)
-    const context = session?.executionContext
-    const projectId = context?.projectId || session?.projectId
-    // A workspace whose folder is not on this Host runs in a clone of its
-    // repository (ADR-0224 A11).
-    const [{ getDb }, { hostWorkingDirectory }] = await Promise.all([
-      import("@/lib/db/schema"),
-      import("@/lib/remote-host/code-supply/host-project-source"),
-    ])
-    const project = projectId ? await getDb().projects.get(projectId) : undefined
-    const { allRootPaths } = await import("@/lib/workspace/roots")
-    const agent = manager.getAgent(agentId) as { config?: ExternalAgentConfig } | undefined
-    const cwd = await hostWorkingDirectory({
-      cwd:
-        (context ? resolveSessionWorkspaceRoot(context) : undefined) ??
-        (project ? allRootPaths(project)[0] : undefined) ??
-        agent?.config?.process?.cwd,
-      project,
-    })
-    const support = externalAgentWorkspaceCaptureSupport(agent?.config)
-    return {
-      ...(cwd ? { workingDirectory: cwd } : {}),
-      ...(!support.available ? { captureUnavailable: support.reason } : {}),
-      ...(context?.location === "local" ? { observeInPlace: true } : {}),
-    }
+  placeRun: defaultPlaceRemoteRun,
+  prepareExecution: defaultPrepareRemoteExecution,
+  openWorkspace: async (input) => {
+    const { openHostTaskWorkspaceTurn } = await import("@/lib/task-workspace/host-turn")
+    return openHostTaskWorkspaceTurn({ ...input, agentKind: "external" })
   },
-  prepareExecution: async ({ agentId, chatSessionId, manager, workingDirectory, projectPath }) => {
-    if (!isHeadlessHost()) return { captureAvailable: true }
-    const [{ getSession }, { ensureHostAgentPlacement }] = await Promise.all([
-      import("@/lib/db/sessions"),
-      import("@/lib/sandbox/host-agent-placement"),
-    ])
-    const session = await getSession(chatSessionId)
-    const context = session?.executionContext
-    const projectId = context?.projectId || session?.projectId
+}
+
+/**
+ * Default Host run placement: resolves cwd with validated handoff `workingDir`
+ * first (F13), then materialized/selected executionContext root, then project
+ * root, then agent default cwd; forwards the session's Git baseline and
+ * worktree choices to Task Workspace (F2).
+ */
+export async function defaultPlaceRemoteRun(
+  {
+    agentId,
+    chatSessionId,
+    manager,
+  }: {
+    agentId: string
+    chatSessionId: string
+    manager: ExternalRunManager
+  },
+  overrides?: {
+    hostWorkingDirectory?: (input: {
+      cwd?: string
+      project?: unknown
+    }) => Promise<string | undefined>
+  }
+) {
+  const [{ getSession }, { resolveSessionWorkspaceRoot }] = await Promise.all([
+    import("@/lib/db/sessions"),
+    import("@/lib/task-workspace/session-execution-context"),
+  ])
+  const session = await getSession(chatSessionId)
+  const context = session?.executionContext
+  const projectId = context?.projectId || session?.projectId
+  // A workspace whose folder is not on this Host runs in a clone of its
+  // repository (ADR-0224 A11).
+  const [{ getDb }, { hostWorkingDirectory }] = await Promise.all([
+    import("@/lib/db/schema"),
+    import("@/lib/remote-host/code-supply/host-project-source"),
+  ])
+  const project = projectId ? await getDb().projects.get(projectId) : undefined
+  const { allRootPaths } = await import("@/lib/workspace/roots")
+  const agent = manager.getAgent(agentId) as { config?: ExternalAgentConfig } | undefined
+  // A validated handoff checkout (`session.workingDir`) wins over project
+  // defaults, matching the built-in engine (`lib/claude/build-options.ts`).
+  const sessionWorkingDir = session?.workingDir?.trim() || undefined
+  const materializedRoot =
+    context?.worktreePath || context?.execution?.bundleId
+      ? resolveSessionWorkspaceRoot(context)
+      : undefined
+  const selectedProjectRoot =
+    context?.rootId && project
+      ? project.roots.find((root) => root.id === context.rootId)?.path
+      : undefined
+  const contextRoot = context ? resolveSessionWorkspaceRoot(context) : undefined
+  const resolveHostCwd = overrides?.hostWorkingDirectory ?? hostWorkingDirectory
+  const cwd = await resolveHostCwd({
+    cwd:
+      sessionWorkingDir ??
+      materializedRoot ??
+      selectedProjectRoot ??
+      contextRoot ??
+      (project ? allRootPaths(project)[0] : undefined) ??
+      agent?.config?.process?.cwd,
+    project,
+  })
+  const support = externalAgentWorkspaceCaptureSupport(agent?.config)
+  const base: SessionWorkspaceBaseSpec | undefined =
+    context?.execution?.base ??
+    (context?.baseRef?.trim() ? { kind: "gitRef", gitRef: context.baseRef.trim() } : undefined)
+  const observeInPlace =
+    context?.location === "local" ||
+    Boolean(session?.handoffSource === "thread-handoff" && sessionWorkingDir && !context)
+  return {
+    ...(cwd ? { workingDirectory: cwd } : {}),
+    ...(!support.available ? { captureUnavailable: support.reason } : {}),
+    ...(observeInPlace ? { observeInPlace: true } : {}),
+    ...(base ? { base } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(context?.execution?.mode === "permanent" ? { environmentKind: "permanent" as const } : {}),
+    ...(context?.location === "managedWorktree" && context.requestedWorktreeName
+      ? { worktreeName: context.requestedWorktreeName }
+      : {}),
+  }
+}
+
+/**
+ * Default Host execution environment placement (F10).
+ *
+ * Headless Hosts place every project run via `ensureHostAgentPlacement`
+ * (container default unless opted out). Paired desktop Hosts resolve the
+ * session's project runtime environment via `placeAgentRun` — the same gate
+ * desktop-local turns use (`ensureExternalAgentReady`) — refusing unready or
+ * disallowed environments before spawn and restarting connected agents that
+ * live in a different environment.
+ */
+export async function defaultPrepareRemoteExecution(
+  {
+    agentId,
+    chatSessionId,
+    manager,
+    workingDirectory,
+    projectPath,
+  }: {
+    agentId: string
+    chatSessionId: string
+    manager: ExternalRunManager
+    workingDirectory?: string
+    projectPath?: string
+  },
+  overrides?: {
+    isHeadless?: () => boolean
+    placeAgentRun?: typeof import("@/lib/sandbox/run-environment").placeAgentRun
+    agentNeedsRespawn?: typeof import("@/lib/sandbox/run-environment").agentNeedsRespawn
+  }
+): Promise<{ captureAvailable: boolean }> {
+  const { getSession } = await import("@/lib/db/sessions")
+  const session = await getSession(chatSessionId)
+  const context = session?.executionContext
+  const projectId = context?.projectId || session?.projectId
+  const environmentId = context?.environmentId ?? context?.execution?.environmentId
+
+  if ((overrides?.isHeadless ?? isHeadlessHost)()) {
+    const { ensureHostAgentPlacement } = await import("@/lib/sandbox/host-agent-placement")
     const placement = await ensureHostAgentPlacement(
       {
         agentId,
         ...(projectId ? { projectId } : {}),
-        ...(context?.environmentId ? { environmentId: context.environmentId } : {}),
+        ...(environmentId ? { environmentId } : {}),
         ...(workingDirectory ? { cwd: workingDirectory } : {}),
         ...(projectPath ? { projectPath } : {}),
       },
@@ -628,11 +725,39 @@ const defaultDeps: RemoteRunDeps = {
         placement.outcome.target?.kind === "remote"
       ),
     }
-  },
-  openWorkspace: async (input) => {
-    const { openHostTaskWorkspaceTurn } = await import("@/lib/task-workspace/host-turn")
-    return openHostTaskWorkspaceTurn({ ...input, agentKind: "external" })
-  },
+  }
+
+  // Paired desktop Host: apply the project's configured runtime environment
+  // (off-path is a cheap no-op when the project has no runtime selection).
+  if (!projectId) return { captureAvailable: true }
+  const [{ getDb }, { agentNeedsRespawn, placeAgentRun, RunEnvironmentRefusedError }] =
+    await Promise.all([import("@/lib/db/schema"), import("@/lib/sandbox/run-environment")])
+  const project = await getDb().projects.get(projectId)
+  const outcome = await (overrides?.placeAgentRun ?? placeAgentRun)({
+    agentId,
+    projectId,
+    ...(environmentId ? { environmentId } : {}),
+    project: project ?? null,
+    executionRoot: workingDirectory ?? projectPath ?? null,
+    surface: "interactive",
+  })
+  if (outcome.kind === "refused") {
+    const message = await import("@/lib/sandbox/environment-outcome-message")
+      .then((module) => module.outcomeMessage(outcome))
+      .catch(() => undefined)
+    throw new RunEnvironmentRefusedError(outcome.code, message ?? outcome.code, outcome.detail)
+  }
+  const agent = manager.getAgent(agentId) as { connectionStatus?: string } | undefined
+  if (
+    agent?.connectionStatus === "connected" &&
+    (overrides?.agentNeedsRespawn ?? agentNeedsRespawn)(agentId, outcome)
+  ) {
+    if (!manager.reconnect) throw new Error("this agent manager cannot restart an agent")
+    await manager.reconnect(agentId)
+  }
+  return {
+    captureAvailable: !(outcome.kind === "placed" && outcome.target?.kind === "remote"),
+  }
 }
 
 let deps: RemoteRunDeps = defaultDeps
@@ -1281,13 +1406,17 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
             agentId,
             workingDirectory: placed.workingDirectory,
             ...(placed.observeInPlace ? { observeInPlace: true } : {}),
+            ...(placed.base ? { base: placed.base } : {}),
+            ...(placed.projectId ? { projectId: placed.projectId } : {}),
+            ...(placed.environmentKind ? { environmentKind: placed.environmentKind } : {}),
+            ...(placed.worktreeName ? { worktreeName: placed.worktreeName } : {}),
           })) ?? undefined
       }
       run.workspacePending = false
       if (!run.workspace) run.workspaceUnavailable = placed.captureUnavailable ?? "no-workspace"
       controller.signal.throwIfAborted()
       const prepared =
-        run.workspace || placed.workingDirectory || isHeadlessHost()
+        run.workspace || placed.workingDirectory || placed.projectId || isHeadlessHost()
           ? await deps.prepareExecution({
               agentId,
               chatSessionId: request.chatSessionId,

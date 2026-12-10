@@ -103,3 +103,39 @@ it("rejects old Hosts that silently ignore observed mode", async () => {
     )
   ).rejects.toThrow("in place")
 })
+
+it("forwards explicit Git ref baseline, environmentKind, projectId, and worktreeName to bundle acquire (F2)", async () => {
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce({ bundleId: "bundle-ref" })
+    .mockResolvedValueOnce({
+      bundleTurnId: "turn-ref",
+      primaryAlias: "/worktree-ref",
+      runs: [{ run: { taskId: "task", runId: "run-ref", executionRoot: "/worktree-ref" } }],
+    })
+  const lease = await openHostTaskWorkspaceTurn(
+    {
+      runId: "run-ref",
+      chatSessionId: "chat-ref",
+      agentId: "agent",
+      workingDirectory: "/source",
+      projectId: "proj-1",
+      environmentKind: "permanent",
+      worktreeName: "feat/mobile-base",
+      base: { kind: "gitRef", gitRef: "origin/release-2" },
+    },
+    { call }
+  )
+  expect(lease.workingDirectory).toBe("/worktree-ref")
+  expect(call).toHaveBeenNthCalledWith(1, "task_workspace_bundle_acquire", {
+    input: {
+      ownerType: "session",
+      ownerRef: "chat-ref",
+      projectId: "proj-1",
+      environmentKind: "permanent",
+      base: { kind: "gitRef", gitRef: "origin/release-2" },
+      requestedName: "feat/mobile-base",
+      roots: [{ logicalRootId: "primary", role: "primary", sourceRoot: "/source" }],
+    },
+  })
+})
