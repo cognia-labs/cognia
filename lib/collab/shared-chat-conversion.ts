@@ -22,6 +22,11 @@ import { assertSharedChatClientEnabled } from "./shared-chat-feature"
 import { personalMarkContextForSession } from "@/lib/execution/personal-marks"
 import { readHostPersonContext, recordPersonalSinkReceipt } from "@/lib/execution/personal-sink"
 import { effectivePersonalMarks } from "@cognia/plugin-contract/types/execution/personal-visibility"
+import { resolveAuthoritativeSessionMessages } from "@/lib/export/resolve-session-messages"
+import {
+  createSharedAssistantProjector,
+  type SharedToolDetail,
+} from "./shared-assistant-projection"
 import { projectSharedPersonalMessages } from "./shared-personal-projection"
 
 type SharedChatConversionClient = { readonly baseUrl?: string } & Pick<
@@ -280,11 +285,81 @@ async function readSource(localSessionId: string): Promise<{
   if (!session) throw new Error(`Local session ${localSessionId} does not exist`)
   assertSessionWritable(session, "metadata")
   if (session.collaboration) throw new Error("Session is already shared")
-  const messages = await db.messages
-    .where("[sessionId+createdAt]")
-    .between([localSessionId, 0], [localSessionId, Number.MAX_SAFE_INTEGER])
-    .sortBy("createdAt")
-  return { session, messages }
+  // On paired companion devices local Dexie only holds a bounded recent window;
+  // pull complete authoritative history from the Host and fail explicitly if
+  // unreachable rather than silently importing 0 or partial messages (#10).
+  const resolved = await resolveAuthoritativeSessionMessages(session, { database: db })
+  return { session: resolved.session, messages: resolved.messages }
+}
+
+function isToolLikePart(part: unknown): boolean {
+  if (!part || typeof part !== "object") return false
+  const type = (part as { type?: unknown }).type
+  return typeof type === "string" && (type.startsWith("tool-") || type === "dynamic-tool")
+}
+
+function stripImportedToolOutputForSummary(part: unknown, tier: SharedToolDetail): unknown {
+  if (tier !== "summary" || !isToolLikePart(part)) return part
+  const record = part as Record<string, unknown>
+  if (!("output" in record)) return part
+  const { output: _output, ...rest } = record
+  return rest
+}
+
+function stripProviderFields(part: StoredMessage["parts"][number]): StoredMessage["parts"][number] {
+  if (!part || typeof part !== "object") return part
+  const record = part as Record<string, unknown>
+  if (
+    !("providerMetadata" in record) &&
+    !("callProviderMetadata" in record) &&
+    !("rawInput" in record) &&
+    !("rawOutput" in record)
+  ) {
+    return part
+  }
+  const {
+    providerMetadata: _pm,
+    callProviderMetadata: _cpm,
+    rawInput: _ri,
+    rawOutput: _ro,
+    ...rest
+  } = record
+  return rest as StoredMessage["parts"][number]
+}
+
+/**
+ * Apply the same room tool-detail and PII projection used by live shared runs
+ * to imported historical messages (#12). Verified uploaded shared attachments
+ * (`cognia://shared-attachment/...`) are preserved on assistant messages while
+ * reasoning, raw tool args/outputs (at `summary` tier), and PII are projected.
+ */
+function projectImportedMessageParts(
+  message: StoredMessage,
+  uploadedParts: StoredMessage["parts"],
+  projector: ReturnType<typeof createSharedAssistantProjector>,
+  tier: SharedToolDetail,
+  wasWithheldPersonal: boolean
+): StoredMessage["parts"] {
+  const remoteClean = projectRemoteDocumentData(uploadedParts, true)
+  if (wasWithheldPersonal) return remoteClean
+
+  if (message.role === "assistant") {
+    const projected = projector
+      .project(message.id, remoteClean, "settled")
+      .map((part) => stripImportedToolOutputForSummary(part, tier)) as StoredMessage["parts"]
+    const sharedAttachments = remoteClean
+      .filter((part) => sharedAttachmentId(part) !== null)
+      .map(stripProviderFields)
+    return [...projected, ...sharedAttachments]
+  }
+
+  return remoteClean
+    .filter((part) => {
+      if (!part || typeof part !== "object") return true
+      const type = (part as { type?: unknown }).type
+      return type !== "reasoning" && !isToolLikePart(part)
+    })
+    .map(stripProviderFields)
 }
 
 export async function convertLocalSessionToShared(
@@ -372,6 +447,13 @@ export async function convertLocalSessionToShared(
     throw new Error("Shared import recovery requires event history")
   }
 
+  const roomToolDetail: SharedToolDetail =
+    (remoteDraft as SharedSession & { toolDetail?: SharedToolDetail }).toolDetail ?? "summary"
+  const assistantProjector = createSharedAssistantProjector({
+    tier: roomToolDetail,
+    workspaceRoot: local.workingDir,
+  })
+
   const imported: Array<{
     source: StoredMessage
     event: SessionEvent
@@ -379,6 +461,7 @@ export async function convertLocalSessionToShared(
   }> = []
   for (const message of messages) {
     if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
+    const wasWithheldPersonal = projection.withheldMessageIds.includes(message.id)
     const existing = existingImports.get(`${prefix}:message:${message.id}`)
     if (existing) {
       if (
@@ -388,10 +471,7 @@ export async function convertLocalSessionToShared(
       )
         throw new Error("Shared import history does not match the local message")
       const parts = existing.payload.parts as StoredMessage["parts"]
-      if (
-        projection.withheldMessageIds.includes(message.id) &&
-        JSON.stringify(parts) !== JSON.stringify(message.parts)
-      ) {
+      if (wasWithheldPersonal && JSON.stringify(parts) !== JSON.stringify(message.parts)) {
         // A correction cannot erase the original bytes in append-only history.
         // Never activate or adopt an old draft that already contains them.
         throw new Error("Shared import contains previously published personal content")
@@ -426,7 +506,13 @@ export async function convertLocalSessionToShared(
     const uploaded = hasFilePart(message)
       ? await uploadMessageAttachments(client, input, remoteDraft, message)
       : { parts: message.parts, attachmentIds: [] }
-    const parts = projectRemoteDocumentData(uploaded.parts, true)
+    const parts = projectImportedMessageParts(
+      message,
+      uploaded.parts,
+      assistantProjector,
+      roomToolDetail,
+      wasWithheldPersonal
+    )
     if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
     const author = authorFor(message, identity.userId)
     // Whitelist the reference subset of the row's metadata: imported messages
@@ -482,18 +568,26 @@ export async function convertLocalSessionToShared(
     if (current.collaboration) throw new Error("Session became shared during conversion")
 
     for (const row of imported) {
-      await db.messages.update(row.source.id, {
+      const collaboration = {
+        remoteMessageId: row.source.id,
+        author: authorFor(row.source, identity.userId),
+        sourceEventId: row.event.id,
+        eventSequence: row.event.sequence,
+        version: 1,
+      }
+      const updated = await db.messages.update(row.source.id, {
         // Keep the importing device's verified local media references renderable.
         // Other participants resolve the server references when projecting events.
         parts: row.source.parts,
-        collaboration: {
-          remoteMessageId: row.source.id,
-          author: authorFor(row.source, identity.userId),
-          sourceEventId: row.event.id,
-          eventSequence: row.event.sequence,
-          version: 1,
-        },
+        collaboration,
       })
+      if (updated === 0) {
+        await db.messages.put({
+          ...row.source,
+          sessionId: local.id,
+          collaboration,
+        })
+      }
     }
     await db.sessions.update(local.id, {
       collaboration: {

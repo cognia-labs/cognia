@@ -2101,6 +2101,52 @@ fn message_owned_by(event: &SessionEvent, user_id: &str) -> bool {
     }
 }
 
+fn sanitize_imported_message_parts(
+    payload: &mut serde_json::Value,
+    tool_detail: crate::chat::ToolDetail,
+) {
+    let Some(parts) = payload
+        .get_mut("parts")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut sanitized = Vec::with_capacity(parts.len());
+    for mut part in std::mem::take(parts) {
+        let Some(obj) = part.as_object_mut() else {
+            sanitized.push(part);
+            continue;
+        };
+        let part_type = obj
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if part_type == "reasoning" {
+            continue;
+        }
+        obj.remove("providerMetadata");
+        obj.remove("callProviderMetadata");
+        obj.remove("rawInput");
+        obj.remove("rawOutput");
+        let is_tool = part_type.starts_with("tool-") || part_type == "dynamic-tool";
+        if is_tool && tool_detail == crate::chat::ToolDetail::Summary {
+            obj.remove("output");
+            obj.remove("result");
+            if let Some(input) = obj
+                .get_mut("input")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                input.retain(|key, _| {
+                    matches!(key.as_str(), "file_path" | "sharedDiffStats" | "paths" | "url")
+                });
+            }
+        }
+        sanitized.push(part);
+    }
+    *parts = sanitized;
+}
+
 fn normalize_human_message(
     session: &crate::chat::SharedSession,
     member: &crate::chat::SessionMembership,
@@ -2121,7 +2167,9 @@ fn normalize_human_message(
         && session.created_by_user_id == member.user_id
     {
         // Preserve historical authors and roles only during the creator's
-        // explicit private-transcript import, before activation.
+        // explicit private-transcript import, before activation, while
+        // enforcing the room's tool_detail policy and stripping reasoning.
+        sanitize_imported_message_parts(payload, session.tool_detail);
         return Ok(());
     }
     if payload.get("role").and_then(serde_json::Value::as_str) != Some("user")
@@ -6896,5 +6944,39 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
             projected[1].payload,
             serde_json::json!({"targetMessageId":"secret","redacted":true})
         );
+    }
+
+    #[test]
+    fn sanitize_imported_message_parts_strips_reasoning_and_raw_tool_details_in_summary_mode() {
+        let mut payload = serde_json::json!({
+            "messageId": "m1",
+            "role": "assistant",
+            "imported": true,
+            "parts": [
+                { "type": "reasoning", "text": "private chain of thought" },
+                {
+                    "type": "tool-bash",
+                    "toolCallId": "c1",
+                    "state": "output-available",
+                    "input": { "command": "cat /etc/shadow", "file_path": "src/app.ts" },
+                    "output": "raw secret stdout",
+                    "providerMetadata": { "sig": "internal" }
+                },
+                { "type": "text", "text": "visible reply", "providerMetadata": { "x": 1 } }
+            ]
+        });
+
+        sanitize_imported_message_parts(&mut payload, crate::chat::ToolDetail::Summary);
+
+        let parts = payload["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "tool-bash");
+        assert!(parts[0].get("output").is_none());
+        assert!(parts[0].get("providerMetadata").is_none());
+        assert_eq!(
+            parts[0]["input"],
+            serde_json::json!({ "file_path": "src/app.ts" })
+        );
+        assert_eq!(parts[1], serde_json::json!({ "type": "text", "text": "visible reply" }));
     }
 }

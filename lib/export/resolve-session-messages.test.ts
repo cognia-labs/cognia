@@ -12,6 +12,11 @@ jest.mock("@/lib/sync/session-history", () => ({
   readCompleteSessionHistory: (...args: unknown[]) => readCompleteMock(...args),
 }))
 
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 import { resolveAuthoritativeSessionMessages } from "./resolve-session-messages"
 
 function makeSession(id: string): ChatSession {
@@ -110,6 +115,36 @@ describe("resolveAuthoritativeSessionMessages (F1 / F25)", () => {
     } finally {
       otherDb.close()
       await otherDb.delete()
+    }
+  })
+
+  it("reads local messages on cold standalone BYOK mobile sessions without requiring pairing (#11)", async () => {
+    const db = getDb()
+    await db.messages.put(makeMessage("m-local-byok", "s-cold-byok", 100))
+    // Cold session: session-history mode is not yet initialized (`null`).
+    getHistoryModeMock.mockReturnValue(null)
+    readCompleteMock.mockRejectedValue(new Error("not_paired"))
+    setRuntimeSnapshot({
+      target: { id: "mobile-standalone", kind: "standalone", platform: "mobile" },
+      vaultState: "unavailable",
+      connectionState: "offline",
+    })
+    useSettingsStore.setState({
+      settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: "standalone" },
+    })
+
+    try {
+      const resolved = await resolveAuthoritativeSessionMessages(makeSession("s-cold-byok"), {
+        database: db,
+      })
+      expect(resolved.source).toBe("local")
+      expect(resolved.messages.map((m) => m.id)).toEqual(["m-local-byok"])
+      expect(readCompleteMock).not.toHaveBeenCalled()
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+      useSettingsStore.setState({
+        settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: undefined },
+      })
     }
   })
 })

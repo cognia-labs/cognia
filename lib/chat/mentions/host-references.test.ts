@@ -16,6 +16,12 @@ import {
   type HostHistoryReferenceClient,
 } from "./host-references"
 
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
+import { useSettingsStore } from "@/stores/settings/settings-store"
+
 let profile: HostProfile = "desktop"
 jest.mock("@/lib/platform/capabilities", () => ({
   detectHostProfile: () => profile,
@@ -60,6 +66,10 @@ function fakeHost(over: Partial<HostHistoryReferenceClient> = {}): {
 
 afterEach(() => {
   profile = "desktop"
+  __resetRuntimeSnapshotForTesting()
+  useSettingsStore.setState({
+    settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: undefined },
+  })
   __setHostHistoryReferenceClientForTests(null)
 })
 
@@ -73,6 +83,33 @@ describe("historyReferencesLiveOnHost", () => {
     ["web-standalone", false],
   ] as const)("%s → %s", (name, expected) => {
     expect(historyReferencesLiveOnHost(name)).toBe(expected)
+  })
+
+  it("returns false on standalone BYOK mobile even when detectHostProfile reports mobile-companion (#11)", () => {
+    profile = "mobile-companion"
+    useSettingsStore.setState({
+      settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: "standalone" },
+    })
+    expect(historyReferencesLiveOnHost()).toBe(false)
+
+    // Explicit standalone runtime target also stays local.
+    useSettingsStore.setState({
+      settings: { ...useSettingsStore.getState().settings, mobileRuntimeMode: undefined },
+    })
+    setRuntimeSnapshot({
+      target: { id: "mobile-standalone", kind: "standalone", platform: "mobile" },
+      vaultState: "unavailable",
+      connectionState: "offline",
+    })
+    expect(historyReferencesLiveOnHost()).toBe(false)
+
+    // Paired mobile companion still resolves on Host.
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "mobile", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    expect(historyReferencesLiveOnHost()).toBe(true)
   })
 })
 

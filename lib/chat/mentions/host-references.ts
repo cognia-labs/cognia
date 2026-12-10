@@ -30,6 +30,8 @@
 
 import { loggers } from "@cognia/logging"
 import { detectHostProfile, type HostProfile } from "@/lib/platform/capabilities"
+import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import { getMobileRuntimeMode } from "@/lib/runtime/standalone-mode"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 import type {
@@ -102,12 +104,24 @@ export function isHistoryReferenceKind(value: unknown): value is HistoryReferenc
 /**
  * Does this shell's history live on a host it is paired to?
  *
- * Keyed on the profile, not on `!isTauri()`: a standalone browser has no host
- * to ask and its own database IS its history, and the headless brain is the
- * host. Only the two companion profiles hold a partial copy.
+ * Keyed on runtime mode / target, not just `detectPlatform() === "mobile"`:
+ * a standalone BYOK phone (`mobile-standalone`) and a standalone browser own
+ * their own local history and have no paired host to ask. Only active
+ * companion shells (`mobile-companion` / `cloud-companion`) hold a partial copy.
  */
-export function historyReferencesLiveOnHost(profile: HostProfile = detectHostProfile()): boolean {
-  return profile === "mobile-companion" || profile === "cloud-companion"
+export function historyReferencesLiveOnHost(profile?: HostProfile): boolean {
+  if (profile !== undefined) {
+    return profile === "mobile-companion" || profile === "cloud-companion"
+  }
+  const target = getRuntimeSnapshot().target
+  if (target !== null) {
+    return target.kind === "companion"
+  }
+  const detected = detectHostProfile()
+  if (detected === "mobile-companion" && getMobileRuntimeMode() === "standalone") {
+    return false
+  }
+  return detected === "mobile-companion" || detected === "cloud-companion"
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
