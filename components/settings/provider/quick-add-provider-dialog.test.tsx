@@ -6,6 +6,23 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QuickAddProviderDialog, QUICK_ADD_PRESETS } from "./quick-add-provider-dialog"
 
+const mockAttemptTrack = jest.fn(async (..._args: unknown[]) => ({
+  delivered: ["local"],
+  failed: [],
+}))
+jest.mock("@/lib/telemetry/events/attempt", () => ({
+  beginTelemetryAttempt: jest.fn(() => ({
+    attemptId: "att-test-1",
+    category: "app",
+    consentedAtStart: true,
+    sampledIn: true,
+    sampleRate: 1,
+    startedAt: Date.now(),
+    track: (...args: unknown[]) => mockAttemptTrack(...args),
+    clearPersisted: jest.fn(),
+  })),
+}))
+
 // Mock next-intl
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -370,6 +387,41 @@ describe("QuickAddProviderDialog", () => {
 
       await userEvent.type(apiKeyInput, "-retry")
       expect(screen.queryByText("configTab.connectionFailed")).not.toBeInTheDocument()
+    })
+
+    it("emits correlated provider setup funnel events across start, test, and save (audit F09)", async () => {
+      apiTest.testCustomProviderConnectionByProtocol.mockResolvedValueOnce({
+        success: false,
+        message: "API error: 401",
+      })
+      render(<QuickAddProviderDialog {...defaultProps} />)
+      await userEvent.click(screen.getByText("SiliconFlow (硅基流动)"))
+      await userEvent.type(screen.getByLabelText("apiKey"), "sk-test-key")
+      await userEvent.click(screen.getByText("test"))
+      expect(await screen.findByText("configTab.connectionFailed")).toBeInTheDocument()
+
+      await userEvent.click(screen.getByText("save"))
+      await waitFor(() => expect(mockAddCustomProvider).toHaveBeenCalledTimes(1))
+
+      expect(mockAttemptTrack).toHaveBeenCalledWith("settings.provider.setup.started", {
+        entry: "quick_add",
+        presetCategory: "china",
+      })
+      expect(mockAttemptTrack).toHaveBeenCalledWith(
+        "settings.provider.setup.tested",
+        expect.objectContaining({
+          entry: "quick_add",
+          outcome: "auth_error",
+        })
+      )
+      expect(mockAttemptTrack).toHaveBeenCalledWith(
+        "settings.provider.setup.completed",
+        expect.objectContaining({
+          entry: "quick_add",
+          outcome: "saved",
+          testState: "failed",
+        })
+      )
     })
   })
 })

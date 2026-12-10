@@ -26,7 +26,7 @@
  * centered max width and the sections flow into two columns.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { motion, useReducedMotion } from "motion/react"
@@ -63,6 +63,8 @@ import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { snapshotSyncStates } from "@/lib/sync/companion-sync"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { bucketTelemetryCount } from "@/lib/telemetry/settings-metrics"
 import { formatRelative } from "@cognia/time"
 
 export default function MePage() {
@@ -117,6 +119,55 @@ export default function MePage() {
     () => (query.trim() ? entries.filter((e) => matchMeEntry(e, query, t)) : []),
     [entries, query, t]
   )
+
+  // Measure `/me` search zero-results, latency, and abandonment without ever
+  // recording raw query text (audit F07).
+  const meSearchStartedAtRef = useRef<number | null>(null)
+  const meSearchSelectedRef = useRef(false)
+  const meSearchLastCountRef = useRef(0)
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (!trimmed) {
+      if (meSearchStartedAtRef.current !== null && !meSearchSelectedRef.current) {
+        void trackEvent("settings.search.abandoned", {
+          surface: "mobile_me",
+          hadHits: meSearchLastCountRef.current > 0,
+          durationMs: Math.max(0, Date.now() - meSearchStartedAtRef.current),
+        })
+      }
+      meSearchStartedAtRef.current = null
+      meSearchSelectedRef.current = false
+      meSearchLastCountRef.current = 0
+      return
+    }
+    if (meSearchStartedAtRef.current === null) {
+      meSearchStartedAtRef.current = Date.now()
+      meSearchSelectedRef.current = false
+    }
+    meSearchLastCountRef.current = filtered.length
+    const timer = setTimeout(() => {
+      const startedAt = meSearchStartedAtRef.current ?? Date.now()
+      void trackEvent("settings.search.completed", {
+        surface: "mobile_me",
+        hitBucket: bucketTelemetryCount(filtered.length),
+        durationMs: Math.max(0, Date.now() - startedAt),
+      })
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [query, filtered.length])
+
+  useEffect(
+    () => () => {
+      if (meSearchStartedAtRef.current !== null && !meSearchSelectedRef.current) {
+        void trackEvent("settings.search.abandoned", {
+          surface: "mobile_me",
+          hadHits: meSearchLastCountRef.current > 0,
+          durationMs: Math.max(0, Date.now() - meSearchStartedAtRef.current),
+        })
+      }
+    },
+    []
+  )
   const pinnedEntries = useMemo(
     () => entries.filter((e) => pinnedIds.includes(e.id)),
     [entries, pinnedIds]
@@ -144,14 +195,20 @@ export default function MePage() {
     const testid = opts?.favorite ? `me-row-fav-${entry.id}` : `me-row-${entry.id}`
     return (
       <LongPress key={testid} onLongPress={() => void togglePin(entry.id)} className="block">
-        <MeRow
-          icon={entry.icon}
-          spotIcon={entry.spotIcon}
-          label={t(entry.labelKey)}
-          href={entry.href}
-          value={rowValue(entry)}
-          testid={testid}
-        />
+        <div
+          onClick={() => {
+            if (query.trim()) meSearchSelectedRef.current = true
+          }}
+        >
+          <MeRow
+            icon={entry.icon}
+            spotIcon={entry.spotIcon}
+            label={t(entry.labelKey)}
+            href={entry.href}
+            value={rowValue(entry)}
+            testid={testid}
+          />
+        </div>
       </LongPress>
     )
   }

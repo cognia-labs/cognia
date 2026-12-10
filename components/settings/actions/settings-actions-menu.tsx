@@ -47,6 +47,8 @@ import {
   serializeSettingsProfile,
   importSettingsProfile,
 } from "@/lib/settings/profile-transfer"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { bucketTelemetryCount, classifySettingsErrorCode } from "@/lib/telemetry/settings-metrics"
 import { ChangedSettingsDialog } from "./changed-settings-dialog"
 
 const IMPORT_ERROR_KEYS = new Set([
@@ -78,6 +80,11 @@ export function SettingsActionsMenu() {
       serializeSettingsProfile(profile),
       "application/json"
     )
+    void trackEvent("settings.maintenance.completed", {
+      operation: "profile_export",
+      outcome: "succeeded",
+      appliedBucket: bucketTelemetryCount(Object.keys(profile.settings).length),
+    })
     toast.success(t("exportedToast"))
   }
 
@@ -87,10 +94,21 @@ export function SettingsActionsMenu() {
       const result = importSettingsProfile(text)
       if (!result.ok) {
         const key = IMPORT_ERROR_KEYS.has(result.errorKey) ? result.errorKey : "generic"
+        void trackEvent("settings.maintenance.completed", {
+          operation: "profile_import",
+          outcome: "invalid",
+          errorCode: key,
+        })
         toast.error(t(`importErrors.${key}` as never))
         return
       }
       await save(result.patch)
+      void trackEvent("settings.maintenance.completed", {
+        operation: "profile_import",
+        outcome: "succeeded",
+        appliedBucket: bucketTelemetryCount(Object.keys(result.patch).length),
+        skippedBucket: bucketTelemetryCount(result.skipped.length),
+      })
       toast.success(
         result.skipped.length > 0
           ? t("importedSkippedToast", {
@@ -99,7 +117,12 @@ export function SettingsActionsMenu() {
             })
           : t("importedToast")
       )
-    } catch {
+    } catch (error) {
+      void trackEvent("settings.maintenance.completed", {
+        operation: "profile_import",
+        outcome: "failed",
+        errorCode: classifySettingsErrorCode(error),
+      })
       toast.error(t("importErrors.generic"))
     }
   }
@@ -111,9 +134,22 @@ export function SettingsActionsMenu() {
   }
 
   const handleReset = async () => {
-    await resetSettings()
-    setResetOpen(false)
-    toast.success(t("resetToast"))
+    try {
+      await resetSettings()
+      void trackEvent("settings.maintenance.completed", {
+        operation: "reset_all",
+        outcome: "succeeded",
+      })
+      setResetOpen(false)
+      toast.success(t("resetToast"))
+    } catch (error) {
+      void trackEvent("settings.maintenance.completed", {
+        operation: "reset_all",
+        outcome: "failed",
+        errorCode: classifySettingsErrorCode(error),
+      })
+      throw error
+    }
   }
 
   return (

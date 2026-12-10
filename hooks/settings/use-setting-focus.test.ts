@@ -13,11 +13,17 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(searchString),
 }))
 
+const mockTrackEvent = jest.fn(async (..._args: unknown[]) => true)
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}))
+
 import { useSettingFocus } from "./use-setting-focus"
 
 beforeEach(() => {
   jest.useFakeTimers()
   replaceMock.mockClear()
+  mockTrackEvent.mockClear()
   searchString = ""
   document.body.innerHTML = ""
   // jsdom doesn't implement scrollIntoView.
@@ -60,6 +66,14 @@ describe("useSettingFocus", () => {
 
     expect(el.scrollIntoView).toHaveBeenCalled()
     expect(el.classList.contains("ring-2")).toBe(true)
+    expect(mockTrackEvent).toHaveBeenCalledWith(
+      "settings.control.focused",
+      expect.objectContaining({
+        sectionId: "general",
+        controlId: "default-model",
+        outcome: "found",
+      })
+    )
     expect(replaceMock).toHaveBeenCalledTimes(1)
     expect(replaceMock.mock.calls[0][0]).not.toContain("focus")
     expect(replaceMock.mock.calls[0][0]).toContain("section=general")
@@ -71,12 +85,20 @@ describe("useSettingFocus", () => {
     expect(el.classList.contains("ring-2")).toBe(false)
   })
 
-  it("clears the param after the retry budget when no anchor mounts", () => {
-    searchString = "focus=never-here"
+  it("clears the param after the retry budget when no anchor mounts and records not_found with allowlisted id (audit F07)", () => {
+    searchString = "section=data&focus=never-here"
     renderHook(() => useSettingFocus())
     act(() => {
       jest.advanceTimersByTime(60 * 21)
     })
+    expect(mockTrackEvent).toHaveBeenCalledWith(
+      "settings.control.focused",
+      expect.objectContaining({
+        sectionId: "data",
+        controlId: "unknown",
+        outcome: "not_found",
+      })
+    )
     expect(replaceMock).toHaveBeenCalledTimes(1)
     expect(replaceMock.mock.calls[0][0]).not.toContain("focus")
   })

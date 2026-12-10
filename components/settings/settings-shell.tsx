@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useState, type ComponentType } from "react"
+import { Suspense, useEffect, useRef, useState, type ComponentType } from "react"
 import dynamic from "next/dynamic"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
@@ -17,6 +17,7 @@ import { SettingsEmptyState } from "./common/settings-section"
 import { useMediaQuery } from "@/hooks/ui"
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { resetKeysForSection } from "@/lib/settings/section-keys"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { useSettingsSectionReachability } from "@/hooks/settings/use-settings-section-reachability"
 import { useSettingFocus } from "@/hooks/settings/use-setting-focus"
 import {
@@ -425,11 +426,34 @@ function SettingsShellInner({ actions }: Props) {
   const openSettingsFinder = () => requestCommandPalette({ query: "in:settings ", scope: "pages" })
 
   const requested = searchParams.get("section")
+  const focusParam = searchParams.get("focus")
   const redirectTarget = requested ? DEPRECATED_REDIRECT[requested] : undefined
   const activeSection: SettingsSectionId = isSection(requested)
     ? requested
     : (redirectTarget ?? DEFAULT_SECTION)
   const dormantRequest = requested !== null && DORMANT_MODULE_SECTIONS.has(requested)
+  const pendingSourceRef = useRef<"sidebar" | null>(null)
+  const lastTrackedSectionKeyRef = useRef<string | null>(null)
+
+  // Emit unified section-level views on desktop `/settings?section=...` so
+  // switching sections is measurable on the same sectionId vocabulary as
+  // compact `/me/*` sub-pages (audit F06).
+  useEffect(() => {
+    const canonicalSection = dormantRequest && requested ? requested : activeSection
+    const source =
+      pendingSourceRef.current ??
+      (redirectTarget ? "redirect" : focusParam ? "search" : requested ? "deep_link" : "initial")
+    pendingSourceRef.current = null
+    const viewKey = `${canonicalSection}:${String(!dormantRequest)}:${source}`
+    if (lastTrackedSectionKeyRef.current === viewKey) return
+    lastTrackedSectionKeyRef.current = viewKey
+    void trackEvent("settings.section.viewed", {
+      sectionId: canonicalSection,
+      shell: "desktop",
+      source,
+      reachable: !dormantRequest,
+    })
+  }, [activeSection, dormantRequest, focusParam, redirectTarget, requested])
 
   // Rewrite deprecated `?section=` deep links to their new home. Done in an
   // effect (router writes can't happen during render); the body already
@@ -449,6 +473,7 @@ function SettingsShellInner({ actions }: Props) {
   }, [redirectTarget, requested, router, searchParams])
 
   const handleSectionSelect = (section: SettingsSectionId) => {
+    pendingSourceRef.current = "sidebar"
     const next = new URLSearchParams(searchParams.toString())
     next.set("section", section)
     router.replace(`/settings?${next.toString()}`, { scroll: false })

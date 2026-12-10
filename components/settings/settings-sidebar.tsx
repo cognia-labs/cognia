@@ -37,6 +37,8 @@ import { useSettingsSectionReachability } from "@/hooks/settings/use-settings-se
 import { useSettingsSidebarCollapse } from "@/hooks/settings/use-settings-sidebar-collapse"
 import { MobileSpotIcon, type MobileSpotIconName } from "@/components/mobile/mobile-spot-icon"
 import { useSettingsStore } from "@/stores/settings"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { bucketTelemetryCount } from "@/lib/telemetry/settings-metrics"
 import { cn } from "@/lib/utils"
 import iconManifest from "@/public/icons/cognia-mobile-spots/icon-manifest.json"
 
@@ -86,6 +88,55 @@ export function SettingsSidebar({ activeSection, onSelect, searchQuery, onSearch
   const filtered = useMemo(
     () => navItems.filter((item) => isSearchMatch(item, searchQuery, tRoot)),
     [navItems, searchQuery, tRoot]
+  )
+
+  // Measure sidebar filter zero-results, latency, and abandonment without ever
+  // leaving the raw query text in telemetry (audit F07).
+  const searchStartedAtRef = useRef<number | null>(null)
+  const searchSelectedRef = useRef(false)
+  const lastFilteredCountRef = useRef(0)
+  useEffect(() => {
+    const trimmed = searchQuery.trim()
+    if (!trimmed) {
+      if (searchStartedAtRef.current !== null && !searchSelectedRef.current) {
+        void trackEvent("settings.search.abandoned", {
+          surface: "settings_sidebar",
+          hadHits: lastFilteredCountRef.current > 0,
+          durationMs: Math.max(0, Date.now() - searchStartedAtRef.current),
+        })
+      }
+      searchStartedAtRef.current = null
+      searchSelectedRef.current = false
+      lastFilteredCountRef.current = 0
+      return
+    }
+    if (searchStartedAtRef.current === null) {
+      searchStartedAtRef.current = Date.now()
+      searchSelectedRef.current = false
+    }
+    lastFilteredCountRef.current = filtered.length
+    const timer = setTimeout(() => {
+      const startedAt = searchStartedAtRef.current ?? Date.now()
+      void trackEvent("settings.search.completed", {
+        surface: "settings_sidebar",
+        hitBucket: bucketTelemetryCount(filtered.length),
+        durationMs: Math.max(0, Date.now() - startedAt),
+      })
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [searchQuery, filtered.length])
+
+  useEffect(
+    () => () => {
+      if (searchStartedAtRef.current !== null && !searchSelectedRef.current) {
+        void trackEvent("settings.search.abandoned", {
+          surface: "settings_sidebar",
+          hadHits: lastFilteredCountRef.current > 0,
+          durationMs: Math.max(0, Date.now() - searchStartedAtRef.current),
+        })
+      }
+    },
+    []
   )
 
   const grouped = useMemo(() => {
@@ -198,6 +249,7 @@ export function SettingsSidebar({ activeSection, onSelect, searchQuery, onSearch
                               <SidebarMenuButton
                                 isActive={activeSection === item.id}
                                 onClick={() => {
+                                  if (searching) searchSelectedRef.current = true
                                   onSelect(item.id)
                                   setOpenMobile(false)
                                 }}

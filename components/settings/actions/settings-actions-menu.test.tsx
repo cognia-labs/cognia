@@ -37,6 +37,11 @@ jest.mock("sonner", () => ({
   },
 }))
 
+const mockTrackEvent = jest.fn(async (..._args: unknown[]) => true)
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}))
+
 import { SettingsActionsMenu } from "./settings-actions-menu"
 import {
   exportSettingsProfile,
@@ -50,6 +55,7 @@ beforeEach(() => {
   downloadFileMock.mockClear()
   toastSuccess.mockClear()
   toastError.mockClear()
+  mockTrackEvent.mockClear()
 })
 
 describe("SettingsActionsMenu", () => {
@@ -105,14 +111,25 @@ describe("SettingsActionsMenu", () => {
     await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
     expect(saveMock.mock.calls[0][0]).toEqual({ language: "zh-CN", colorTheme: "ocean" })
     expect(toastSuccess).toHaveBeenCalledWith("importedSkippedToast")
+    expect(mockTrackEvent).toHaveBeenCalledWith("settings.maintenance.completed", {
+      operation: "profile_import",
+      outcome: "succeeded",
+      appliedBucket: "2_5",
+      skippedBucket: "1",
+    })
   })
 
-  it("toasts an error on an invalid import file", async () => {
+  it("toasts an error on an invalid import file and reports invalid outcome (audit F10)", async () => {
     const file = fakeFile("{not json", "bad.json")
     render(<SettingsActionsMenu />)
     fireEvent.change(screen.getByTestId("settings-import-input"), { target: { files: [file] } })
     await waitFor(() => expect(toastError).toHaveBeenCalled())
     expect(saveMock).not.toHaveBeenCalled()
+    expect(mockTrackEvent).toHaveBeenCalledWith("settings.maintenance.completed", {
+      operation: "profile_import",
+      outcome: "invalid",
+      errorCode: "invalidJson",
+    })
   })
 
   it("opens the changed-settings review dialog from the menu", async () => {

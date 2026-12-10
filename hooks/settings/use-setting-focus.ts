@@ -14,6 +14,11 @@
 
 import { useEffect } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
+import {
+  KNOWN_SETTING_CONTROL_IDS,
+  normalizeKnownSettingControlId,
+} from "@/lib/telemetry/settings-metrics"
 
 const HIGHLIGHT_CLASSES = ["ring-2", "ring-ring", "ring-offset-2", "rounded-md"]
 const HIGHLIGHT_MS = 1800
@@ -24,6 +29,7 @@ export function useSettingFocus(): void {
   const router = useRouter()
   const searchParams = useSearchParams()
   const focus = searchParams.get("focus")
+  const sectionId = searchParams.get("section") ?? "default"
 
   useEffect(() => {
     // Guard the selector against anything that isn't a plain control id.
@@ -32,6 +38,15 @@ export function useSettingFocus(): void {
     let cancelled = false
     let attempts = 0
     let timer: ReturnType<typeof setTimeout>
+    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now()
+    const safeControlId = normalizeKnownSettingControlId(focus, KNOWN_SETTING_CONTROL_IDS)
+    const elapsedMs = () =>
+      Math.max(
+        0,
+        Math.round(
+          (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt
+        )
+      )
 
     const clearParam = () => {
       const next = new URLSearchParams(searchParams.toString())
@@ -46,11 +61,23 @@ export function useSettingFocus(): void {
         el.scrollIntoView?.({ behavior: "smooth", block: "center" })
         el.classList.add(...HIGHLIGHT_CLASSES)
         window.setTimeout(() => el.classList.remove(...HIGHLIGHT_CLASSES), HIGHLIGHT_MS)
+        void trackEvent("settings.control.focused", {
+          sectionId,
+          controlId: safeControlId,
+          outcome: "found",
+          durationMs: elapsedMs(),
+        })
         clearParam()
         return
       }
       attempts += 1
       if (attempts >= MAX_ATTEMPTS) {
+        void trackEvent("settings.control.focused", {
+          sectionId,
+          controlId: safeControlId,
+          outcome: "not_found",
+          durationMs: elapsedMs(),
+        })
         clearParam()
         return
       }
@@ -62,5 +89,5 @@ export function useSettingFocus(): void {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [focus, router, searchParams])
+  }, [focus, router, searchParams, sectionId])
 }

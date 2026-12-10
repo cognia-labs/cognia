@@ -2,6 +2,10 @@ import { render } from "@testing-library/react"
 
 const mockPathname = jest.fn(() => "/memory")
 
+const mockTrackEvent = jest.fn(async (..._args: unknown[]) => true)
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}))
 jest.mock("@/lib/telemetry/app-session", () => ({
   trackAppLaunched: jest.fn(async () => true),
   trackScreenViewed: jest.fn(async () => true),
@@ -19,6 +23,7 @@ const viewed = trackScreenViewed as jest.Mock
 beforeEach(() => {
   launched.mockClear()
   viewed.mockClear()
+  mockTrackEvent.mockClear()
   mockPathname.mockReturnValue("/memory")
 })
 
@@ -47,5 +52,16 @@ describe("TelemetrySessionInitializer", () => {
     rerender(<TelemetrySessionInitializer />)
     expect(viewed).toHaveBeenLastCalledWith("/settings")
     expect(viewed).toHaveBeenCalledTimes(2)
+  })
+
+  it("emits canonical settings.section.viewed for compact /me/* routes (audit F06)", () => {
+    mockPathname.mockReturnValue("/me/logs")
+    render(<TelemetrySessionInitializer />)
+    expect(mockTrackEvent).toHaveBeenCalledWith("settings.section.viewed", {
+      sectionId: "logs",
+      shell: "compact",
+      source: "mobile_me",
+      reachable: true,
+    })
   })
 })

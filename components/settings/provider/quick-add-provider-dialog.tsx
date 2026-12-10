@@ -5,7 +5,7 @@
  * Provides preset configurations for popular third-party API providers
  */
 
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { ExternalLink, Eye, EyeOff, Zap, Search } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
@@ -34,6 +34,8 @@ import {
 import { getCustomProviderReadiness } from "./provider-readiness"
 import { ConnectionStatusCard, toConnectionCardResult } from "./connection-status-card"
 import { useSecretReveal } from "@/hooks/use-secret-reveal"
+import { beginTelemetryAttempt, type TelemetryAttemptHandle } from "@/lib/telemetry/events/attempt"
+import { classifyProviderTestOutcome } from "@/lib/telemetry/settings-metrics"
 
 export type { BuiltInProviderQuickAddPreset as QuickAddPreset } from "@cognia/provider-types/built-in-provider-catalog"
 export const QUICK_ADD_PRESETS: QuickAddPreset[] = buildQuickAddProviderPresets()
@@ -90,6 +92,8 @@ function buildQuickAddProviderDraft(preset: QuickAddPreset, apiKey: string) {
   }
 }
 
+const nowMs = (): number => Date.now()
+
 export function QuickAddProviderDialog({
   open,
   onOpenChange,
@@ -116,6 +120,10 @@ export function QuickAddProviderDialog({
   } = useConnectionTest()
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all")
   const [searchQuery, setSearchQuery] = useState("")
+  // Correlate start, test, save, and abandonment under one task-sampled attempt
+  // so sampling below 100% never splits funnel steps (audit F09 / F11).
+  const setupAttemptRef = useRef<TelemetryAttemptHandle | null>(null)
+  const setupTestStateRef = useRef<"passed" | "failed" | "skipped">("skipped")
 
   const filteredPresets = useMemo(() => {
     return QUICK_ADD_PRESETS.filter((preset) => {
@@ -145,26 +153,56 @@ export function QuickAddProviderDialog({
     setApiKey("")
     setSaveError(null)
     resetTestResult()
+    const attempt = beginTelemetryAttempt("app")
+    setupAttemptRef.current = attempt
+    setupTestStateRef.current = "skipped"
+    void attempt.track("settings.provider.setup.started", {
+      entry: "quick_add",
+      presetCategory: preset.category,
+    })
   }
 
   const handleTestConnection = async () => {
     if (!selectedPreset || !apiKey) return
-    await runConnectionTest(
+    const attempt = setupAttemptRef.current ?? beginTelemetryAttempt("app")
+    setupAttemptRef.current = attempt
+    const startedAt = nowMs()
+    const result = await runConnectionTest(
       selectedPreset.baseURL,
       apiKey,
       selectedPreset.apiProtocol,
       selectedPreset.defaultModel
     )
+    const outcome = classifyProviderTestOutcome(
+      result,
+      providerReadiness ? !providerReadiness.eligibility.enable.allowed : false
+    )
+    setupTestStateRef.current = outcome === "succeeded" ? "passed" : "failed"
+    void attempt.track("settings.provider.setup.tested", {
+      entry: "quick_add",
+      outcome,
+      durationMs: Math.max(0, nowMs() - startedAt),
+    })
   }
 
   const handleSave = async () => {
     if (!providerDraft || !providerReadiness?.eligibility.enable.allowed || isSaving) return
 
+    const attempt = setupAttemptRef.current ?? beginTelemetryAttempt("app")
+    setupAttemptRef.current = attempt
     setIsSaving(true)
     setSaveError(null)
     try {
       const providerId = await addCustomProvider(providerDraft)
       const addedName = providerDraft.customName
+      void attempt.track("settings.provider.setup.completed", {
+        entry: "quick_add",
+        outcome: "saved",
+        testState: setupTestStateRef.current,
+        durationMs: Math.max(0, nowMs() - attempt.startedAt),
+      })
+      setupAttemptRef.current = null
+      setupTestStateRef.current = "skipped"
       setSelectedPreset(null)
       setApiKey("")
       resetTestResult()
@@ -172,12 +210,29 @@ export function QuickAddProviderDialog({
       onAdded?.(providerId, addedName)
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error))
+      void attempt.track("settings.provider.setup.completed", {
+        entry: "quick_add",
+        outcome: "failed",
+        testState: setupTestStateRef.current,
+        durationMs: Math.max(0, nowMs() - attempt.startedAt),
+      })
     } finally {
       setIsSaving(false)
     }
   }
 
   const handleBack = () => {
+    if (setupAttemptRef.current) {
+      const attempt = setupAttemptRef.current
+      setupAttemptRef.current = null
+      void attempt.track("settings.provider.setup.completed", {
+        entry: "quick_add",
+        outcome: "abandoned",
+        testState: setupTestStateRef.current,
+        durationMs: Math.max(0, nowMs() - attempt.startedAt),
+      })
+      setupTestStateRef.current = "skipped"
+    }
     setSelectedPreset(null)
     setApiKey("")
     setSaveError(null)
@@ -192,7 +247,20 @@ export function QuickAddProviderDialog({
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!isSaving || nextOpen) onOpenChange(nextOpen)
+        if (!isSaving || nextOpen) {
+          if (!nextOpen && setupAttemptRef.current) {
+            const attempt = setupAttemptRef.current
+            setupAttemptRef.current = null
+            void attempt.track("settings.provider.setup.completed", {
+              entry: "quick_add",
+              outcome: "abandoned",
+              testState: setupTestStateRef.current,
+              durationMs: Math.max(0, nowMs() - attempt.startedAt),
+            })
+            setupTestStateRef.current = "skipped"
+          }
+          onOpenChange(nextOpen)
+        }
       }}
     >
       <DialogContent className="sm:max-w-[600px] max-h-[85vh]">

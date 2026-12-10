@@ -85,6 +85,10 @@ jest.mock("@/lib/shell/command-palette-request", () => ({
   requestCommandPalette: (...args: unknown[]) => requestCommandPalette(...args),
 }))
 
+const mockTrackEvent = jest.fn(async (..._args: unknown[]) => true)
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}))
 jest.mock("@/hooks/settings/use-setting-focus", () => ({
   useSettingFocus: jest.fn(),
 }))
@@ -442,5 +446,31 @@ describe("SettingsShell — sidebar auto-collapse", () => {
     // the user just opened is worse than having no rule at all.
     rerender(<SettingsShell />)
     expect(screen.getByTestId("sidebar-provider")).toHaveAttribute("data-open", "true")
+  })
+})
+
+describe("SettingsShell — section view telemetry (audit F06)", () => {
+  beforeEach(() => {
+    mockTrackEvent.mockClear()
+    mockSection = "appearance"
+  })
+
+  it("emits distinct settings.section.viewed events as desktop sections switch", () => {
+    const { rerender } = render(<SettingsShell />)
+    expect(mockTrackEvent).toHaveBeenCalledWith("settings.section.viewed", {
+      sectionId: "appearance",
+      shell: "desktop",
+      source: "deep_link",
+      reachable: true,
+    })
+
+    mockSection = "logs"
+    rerender(<SettingsShell />)
+    expect(mockTrackEvent).toHaveBeenLastCalledWith("settings.section.viewed", {
+      sectionId: "logs",
+      shell: "desktop",
+      source: "deep_link",
+      reachable: true,
+    })
   })
 })

@@ -8,6 +8,8 @@ import { usePathname } from "next/navigation"
 import { resolveObservabilityRuntime } from "@/lib/logging/observability-runtime"
 import { isTauri } from "@/lib/platform/detect"
 import { trackAppLaunched, trackScreenViewed } from "@/lib/telemetry/app-session"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { canonicalSettingsSectionForCompactRoute } from "@/lib/telemetry/settings-metrics"
 
 /**
  * App-session behavior telemetry (ADR-0074).
@@ -47,6 +49,15 @@ export function TelemetrySessionInitializer() {
 
   useEffect(() => {
     void trackScreenViewed(pathname)
+    const compactSection = canonicalSettingsSectionForCompactRoute(pathname)
+    if (compactSection) {
+      void trackEvent("settings.section.viewed", {
+        sectionId: compactSection,
+        shell: "compact",
+        source: "mobile_me",
+        reachable: true,
+      })
+    }
   }, [pathname])
 
   return null

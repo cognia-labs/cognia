@@ -39,6 +39,8 @@ import {
   settingsSectionLabelKey,
   type SettingsSectionId,
 } from "@/components/settings/settings-nav-config"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { bucketTelemetryCount, classifySettingsErrorCode } from "@/lib/telemetry/settings-metrics"
 
 const SECTION_LABEL_KEY: Partial<Record<SettingsSectionId, string>> = Object.fromEntries(
   SETTINGS_NAV.map((n) => [n.id, settingsSectionLabelKey(n)])
@@ -71,10 +73,23 @@ export function ChangedSettingsDialog({
   }
 
   const runReset = async (keys: (keyof AppSettings)[]) => {
+    const operation = keys.length === 1 ? "changed_item_reset" : "changed_group_reset"
     setBusy(true)
     try {
       await resetSettings(keys)
+      void trackEvent("settings.maintenance.completed", {
+        operation,
+        outcome: "succeeded",
+        appliedBucket: bucketTelemetryCount(keys.length),
+      })
       toast.success(t("changedReview.resetToast"))
+    } catch (error) {
+      void trackEvent("settings.maintenance.completed", {
+        operation,
+        outcome: "failed",
+        errorCode: classifySettingsErrorCode(error),
+      })
+      throw error
     } finally {
       setBusy(false)
     }
