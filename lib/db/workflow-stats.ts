@@ -71,15 +71,26 @@ async function readLibraryStats(now: number): Promise<LibraryStats> {
   let failed = 0
   let failedToday = 0
   try {
-    const recentRuns = await db.workflowRuns.where("startedAt").aboveOrEqual(sevenDaysAgo).toArray()
+    const todayMs = todayStart.getTime()
+    const [recentRuns, completedTodayRuns] = await Promise.all([
+      db.workflowRuns.where("startedAt").aboveOrEqual(sevenDaysAgo).toArray(),
+      db.workflowRuns.where("completedAt").aboveOrEqual(todayMs).toArray(),
+    ])
     runs7d = recentRuns.length
+    const failedTodayIds = new Set<string>()
     for (const run of recentRuns) {
       if (run.status === "succeeded") succeeded += 1
       else if (run.status === "failed") {
         failed += 1
-        if ((run.completedAt ?? run.startedAt) >= todayStart.getTime()) failedToday += 1
+        if ((run.completedAt ?? run.startedAt) >= todayMs) failedTodayIds.add(run.id)
       }
     }
+    // Also count runs that started >7d ago (e.g., long waiting approval) and
+    // failed today via the `completedAt` index.
+    for (const run of completedTodayRuns) {
+      if (run.status === "failed") failedTodayIds.add(run.id)
+    }
+    failedToday = failedTodayIds.size
   } catch {
     // Table may not exist (fresh install / older schema). Silently no-op so
     // the dashboard collapses rather than erroring.

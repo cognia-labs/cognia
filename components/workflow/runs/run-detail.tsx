@@ -394,6 +394,7 @@ function RunDetailInner({
               <span data-testid="run-usage-pill">
                 {" · "}
                 {t("totalTokens", { tokens: formatTokens(usageSummary.totalTokens) })}
+                {exportMeta.completeness !== "complete" ? "+" : ""}
                 {usageSummary.totalCostUsd !== undefined
                   ? ` · ${t("totalCost", { cost: formatCostUsd(usageSummary.totalCostUsd) })}${usageSummary.hasUnknownCost || exportMeta.completeness !== "complete" ? "+" : ""}`
                   : ""}
@@ -561,7 +562,12 @@ function RunDetailInner({
                       : "",
                   })
                 : exportMeta.completeness === "offline-snapshot"
-                  ? t("logStatus.offlineSnapshot")
+                  ? exportMeta.prunedAt !== undefined
+                    ? `${t("logStatus.offlineSnapshot")} ${t("logStatus.pruned", {
+                        count: exportMeta.prunedEventCount ?? 0,
+                        date: new Date(exportMeta.prunedAt).toLocaleDateString(),
+                      })}`
+                    : t("logStatus.offlineSnapshot")
                   : exportMeta.completeness === "partial"
                     ? t("logStatus.partialLoading")
                     : exportMeta.totalEventCount !== undefined

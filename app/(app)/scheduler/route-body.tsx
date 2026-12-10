@@ -242,7 +242,7 @@ function SchedulerPageBody() {
   const items = useLocalisedItems(rawItems)
   const now = useMinuteClock()
   const outcomeSince = useMemo(() => outcomeWindowStart(now, OUTCOME_STRIP_DAYS), [now])
-  const { runs: recentRuns } = useUnifiedRecentRuns({ since: outcomeSince })
+  const { runs: recentRuns } = useUnifiedRecentRuns({ limit: 200, coverSince: outcomeSince })
 
   // --- Scope, filter, order ---
   const localProjectId = useProjectStore((s) => s.activeProjectId)
@@ -348,11 +348,11 @@ function SchedulerPageBody() {
     if (!selection.runId) return null
     return (
       itemRuns.find((run) => run.unifiedId === selection.runId) ??
-      recentRuns.find((run) => run.unifiedId === selection.runId) ??
+      scopedRuns.find((run) => run.unifiedId === selection.runId) ??
       null
     )
-  }, [selection.runId, itemRuns, recentRuns])
-  const sheetRuns = itemRuns.length > 0 ? itemRuns : recentRuns
+  }, [selection.runId, itemRuns, scopedRuns])
+  const sheetRuns = itemRuns.length > 0 ? itemRuns : scopedRuns
 
   // --- Dialog state ---
   const [showCreateSheet, setShowCreateSheet] = useState(false)
@@ -426,7 +426,7 @@ function SchedulerPageBody() {
     pauseTask,
     resumeTask,
     deleteTask,
-    runs: recentRuns,
+    runs: scopedRuns,
     onOpenRun: (runUnifiedId) => selection.openRun(runUnifiedId),
     announcesOutcome: (item, outcome) =>
       isAppTableKind(item.kind) && taskAnnouncesOutcome(tasksById.get(item.sourceId), outcome),
@@ -620,10 +620,10 @@ function SchedulerPageBody() {
   )
   const handleCancelRunId = useCallback(
     (runUnifiedId: string) => {
-      const run = recentRuns.find((candidate) => candidate.unifiedId === runUnifiedId)
+      const run = scopedRuns.find((candidate) => candidate.unifiedId === runUnifiedId)
       if (run) void handleCancelRun(run)
     },
-    [recentRuns, handleCancelRun]
+    [scopedRuns, handleCancelRun]
   )
 
   const handleResendNotification = useCallback(
@@ -1007,7 +1007,7 @@ function SchedulerPageBody() {
                     agenda={agenda}
                     agendaDays={AGENDA_DAYS}
                     now={now}
-                    recentRuns={recentRuns}
+                    recentRuns={scopedRuns}
                     runningCount={runningCount}
                     selectedKinds={filter.kinds}
                     onToggleKind={filter.toggleKind}

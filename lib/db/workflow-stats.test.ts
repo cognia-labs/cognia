@@ -123,5 +123,17 @@ describe("getLibraryStats", () => {
     expect(afterFailure.runs7d).toBe(4)
     expect(afterFailure.successRate).toBe(0.5)
     expect(afterFailure.failedToday).toBe(1)
+
+    // A run that started >7 days ago (e.g. long waiting approval) and failed today also counts in failedToday.
+    await getDb().workflowRuns.put(
+      makeRun("r_old_fail_today", {
+        status: "failed",
+        startedAt: now - 8 * 24 * 60 * 60 * 1000,
+        completedAt: now - 100,
+      })
+    )
+    const afterLongWaitFailure = await getLibraryStats(now, { bypassCache: true })
+    expect(afterLongWaitFailure.runs7d).toBe(4)
+    expect(afterLongWaitFailure.failedToday).toBe(2)
   })
 })

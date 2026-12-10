@@ -62,6 +62,14 @@ export function extractWorkflowRunNowTriggerId(payload: unknown): string | undef
 export function resolveWorkflowScheduleOwnership(
   row: Pick<WorkflowRunRow, "triggerKind" | "triggerId" | "triggerPayload" | "executionBinding">
 ): { triggerId: string; triggerSource: "schedule" | "manual" } | undefined {
+  // App-table scheduled tasks (`type: "workflow"`) already record their own
+  // `TaskExecution` under `app-source` (`caller: "scheduler:task:<id>"`).
+  // Excluding them here prevents double-counting one execution across both
+  // `app` and `workflow` sources and avoids mistaking user `inputs.triggerId`
+  // for a workflow cron schedule.
+  if (row.executionBinding?.caller?.startsWith("scheduler:task:")) {
+    return undefined
+  }
   if (row.triggerKind === "trigger.cron" && row.triggerId) {
     return { triggerId: row.triggerId, triggerSource: "schedule" }
   }
@@ -69,8 +77,7 @@ export function resolveWorkflowScheduleOwnership(
   if (
     row.triggerKind === "trigger.manual" &&
     payloadTriggerId &&
-    (row.executionBinding?.caller === "scheduler:run-now" ||
-      row.executionBinding?.entrypoint === "schedule")
+    row.executionBinding?.caller === "scheduler:run-now"
   ) {
     return { triggerId: payloadTriggerId, triggerSource: "manual" }
   }

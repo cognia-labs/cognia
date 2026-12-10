@@ -186,7 +186,7 @@ function MobileSchedulerBody() {
   const tick = useNowTicker()
   const now = Math.floor(tick / 60_000) * 60_000
   const outcomeSince = useMemo(() => outcomeWindowStart(now, OUTCOME_STRIP_DAYS), [now])
-  const { runs: recentRuns } = useUnifiedRecentRuns({ since: outcomeSince })
+  const { runs: recentRuns } = useUnifiedRecentRuns({ limit: 200, coverSince: outcomeSince })
 
   const host = useSchedulerHostSummary()
   const localProjectId = useProjectStore((s) => s.activeProjectId)
@@ -281,10 +281,10 @@ function MobileSchedulerBody() {
     if (!selection.runId) return null
     return (
       itemRuns.find((run) => run.unifiedId === selection.runId) ??
-      recentRuns.find((run) => run.unifiedId === selection.runId) ??
+      scopedRuns.find((run) => run.unifiedId === selection.runId) ??
       null
     )
-  }, [selection.runId, itemRuns, recentRuns])
+  }, [selection.runId, itemRuns, scopedRuns])
 
   // --- Sheets and dialogs ---
   const [showCreateSheet, setShowCreateSheet] = useState(false)
@@ -399,7 +399,7 @@ function MobileSchedulerBody() {
     pauseTask,
     resumeTask,
     deleteTask,
-    runs: recentRuns,
+    runs: scopedRuns,
     onOpenRun: (runUnifiedId) => selection.openRun(runUnifiedId),
     announcesOutcome: (item, outcome) =>
       isAppTableKind(item.kind) && taskAnnouncesOutcome(tasksById.get(item.sourceId), outcome),
@@ -432,10 +432,10 @@ function MobileSchedulerBody() {
   )
   const handleCancelRunId = useCallback(
     (runUnifiedId: string) => {
-      const run = recentRuns.find((candidate) => candidate.unifiedId === runUnifiedId)
+      const run = scopedRuns.find((candidate) => candidate.unifiedId === runUnifiedId)
       if (run) void handleCancelRun(run)
     },
-    [recentRuns, handleCancelRun]
+    [scopedRuns, handleCancelRun]
   )
 
   const handleResendNotification = useCallback(
@@ -748,18 +748,18 @@ function MobileSchedulerBody() {
               id="mobile-recent-runs"
               title={t("mobile.recentRunsTitle")}
               meta={
-                recentRuns.length > 0
-                  ? String(Math.min(recentRuns.length, MOBILE_RECENT_RUNS))
+                scopedRuns.length > 0
+                  ? String(Math.min(scopedRuns.length, MOBILE_RECENT_RUNS))
                   : undefined
               }
             >
-              {recentRuns.length === 0 ? (
+              {scopedRuns.length === 0 ? (
                 <p className="text-xs text-muted-foreground" data-testid="mobile-scheduler-no-runs">
                   {t("mobile.noRuns")}
                 </p>
               ) : (
                 <div className="-mx-2 flex flex-col" data-testid="mobile-scheduler-runs">
-                  {recentRuns.slice(0, MOBILE_RECENT_RUNS).map((run) => (
+                  {scopedRuns.slice(0, MOBILE_RECENT_RUNS).map((run) => (
                     <RunRow
                       key={run.unifiedId}
                       run={run}
@@ -937,7 +937,7 @@ function MobileSchedulerBody() {
           if (!open) selection.openRun(null)
         }}
         run={selectedRun}
-        runs={itemRuns.length > 0 ? itemRuns : recentRuns}
+        runs={itemRuns.length > 0 ? itemRuns : scopedRuns}
         onNavigate={handleOpenRun}
         onOpenItem={handleSelectUnifiedId}
         onCancelRun={handleCancelRun}

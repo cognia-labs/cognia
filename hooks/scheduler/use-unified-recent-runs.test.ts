@@ -296,6 +296,26 @@ describe("loadUnifiedRecentRuns", () => {
     expect(loaded).toHaveLength(206)
     expect(loaded.some((r) => r.unifiedId === "workflow:older-fail")).toBe(true)
     expect(loaded.some((r) => r.unifiedId === "workflow:outside-window")).toBe(false)
+
+    // With coverSince + limit, every run inside the 14-day window AND older
+    // infrequent runs (e.g. a monthly schedule) are preserved together.
+    const covered = await loadUnifiedRecentRuns(registry, { limit: 200, coverSince: windowStart })
+    expect(covered).toHaveLength(206)
+    const quietRegistry = createSchedulerSourceRegistry()
+    quietRegistry.register({
+      kind: "workflow",
+      listRuns: jest.fn(async (lim, opts?: { since?: number }) =>
+        opts?.since !== undefined
+          ? all.filter((r) => r.startedAt >= opts.since!)
+          : [all.at(-1)!].slice(0, lim)
+      ),
+    } as unknown as ScheduledItemSource)
+    const coveredWithMonthly = await loadUnifiedRecentRuns(quietRegistry, {
+      limit: 50,
+      coverSince: windowStart,
+    })
+    expect(coveredWithMonthly.some((r) => r.unifiedId === "workflow:older-fail")).toBe(true)
+    expect(coveredWithMonthly.some((r) => r.unifiedId === "workflow:outside-window")).toBe(true)
   })
 })
 

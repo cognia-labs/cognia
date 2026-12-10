@@ -62,6 +62,22 @@ describe("scheduler run mappers", () => {
     const mapped = toUnifiedFromWorkflowRun(runNowRow)
     expect(mapped.itemUnifiedId).toBe("workflow:wf%3A1:trigger-1")
     expect(mapped.triggerSource).toBe("manual")
+
+    // App-table scheduled workflow tasks (`caller: "scheduler:task:*"`) are
+    // owned by app-source and must not be claimed as workflow schedule runs.
+    const appTaskWorkflowRow = {
+      ...runNowRow,
+      id: "app-task-wf",
+      triggerKind: "trigger.cron",
+      triggerId: "trigger-1",
+      executionBinding: {
+        ...runNowRow.executionBinding!,
+        entrypoint: "schedule",
+        caller: "scheduler:task:task-42",
+      },
+    } as unknown as WorkflowRunRow
+    expect(toUnifiedFromWorkflowRun(appTaskWorkflowRow).itemUnifiedId).toBe("workflow:wf:1")
+    expect(toUnifiedFromWorkflowRun(appTaskWorkflowRow).triggerSource).toBeUndefined()
   })
 
   it("classifies task executions by their owning source", () => {

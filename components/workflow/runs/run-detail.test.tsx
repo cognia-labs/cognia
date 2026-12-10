@@ -434,9 +434,15 @@ describe("RunDetail", () => {
   it("flags an offline cached snapshot banner when the paired Host is unreachable (ADV-11)", async () => {
     mockAuthority = "host"
     await seedFinishedRun()
+    await getDb().workflowRuns.update("run1", {
+      prunedAt: 1_700_000_000_000,
+      prunedEventCount: 19,
+    })
     hostCall.mockRejectedValue(new Error("desktop offline"))
     wrap()
-    expect(await screen.findByTestId("run-detail-log-banner")).toHaveTextContent(/cached snapshot/i)
+    const banner = await screen.findByTestId("run-detail-log-banner")
+    expect(banner).toHaveTextContent(/cached snapshot/i)
+    expect(banner).toHaveTextContent(/19/)
   })
 
   it("navigates to the new run without reporting an error when retry enters waiting (R02-03)", async () => {
