@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Journey Playground</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./app.mjs"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <h1 class="brand">
+          <svg class="brand-mark" viewBox="0 0 28 12" aria-hidden="true">
+            <path d="M4 6h20" />
+            <circle cx="4" cy="6" r="3" />
+            <circle cx="14" cy="6" r="3" />
+            <circle cx="24" cy="6" r="3" />
+          </svg>
+          <span><span class="brand-prefix">Cognia </span>Journey Playground</span>
+        </h1>
+        <p id="index-meta" class="index-meta"></p>
+        <div id="topbar-actions" class="topbar-actions"></div>
+      </div>
+    </header>
+    <div class="layout">
+      <aside class="sidebar" aria-label="Journeys">
+        <div class="search">
+          <svg
+            class="icon search-icon"
+            viewBox="0 0 24 24"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="6.5" />
+            <path d="m20 20-4.2-4.2" />
+          </svg>
+          <input
+            id="journey-search"
+            type="search"
+            placeholder="Search journeys, tests, stories"
+            aria-label="Filter journeys"
+            autocomplete="off"
+          />
+          <kbd aria-hidden="true">/</kbd>
+        </div>
+        <div id="sidebar-filters" class="sidebar-filters"></div>
+        <nav id="journey-nav" aria-label="Journey list"></nav>
+        <div id="health"></div>
+      </aside>
+      <main id="main" tabindex="-1">
+        <div id="banners"></div>
+        <div id="view" class="view"><p class="empty">Loading the index…</p></div>
+      </main>
+    </div>
+    <div id="toast" class="toast-region" role="status" aria-live="polite"></div>
+    <dialog id="shortcuts" aria-labelledby="shortcuts-title">
+      <form method="dialog">
+        <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+        <dl class="keys">
+          <div>
+            <dt><kbd>/</kbd></dt>
+            <dd>Search journeys</dd>
+          </div>
+          <div>
+            <dt><kbd>j</kbd> <kbd>k</kbd></dt>
+            <dd>Next or previous journey</dd>
+          </div>
+          <div>
+            <dt><kbd>o</kbd></dt>
+            <dd>Back to the overview</dd>
+          </div>
+          <div>
+            <dt><kbd>t</kbd></dt>
+            <dd>Switch theme</dd>
+          </div>
+          <div>
+            <dt><kbd>?</kbd></dt>
+            <dd>Show these shortcuts</dd>
+          </div>
+          <div>
+            <dt><kbd>Esc</kbd></dt>
+            <dd>Leave the search box or close this dialog</dd>
+          </div>
+        </dl>
+        <button class="btn" value="close">Close</button>
+      </form>
+    </dialog>
+  </body>
+</html>

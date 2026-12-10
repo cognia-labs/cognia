@@ -170,3 +170,28 @@ test("unsupported elements and non-Card2 payloads are explicit rather than false
   assert.match(html, /Unsupported preview element: chart&lt;script&gt;/)
   assert.doesNotMatch(html, /<script>/)
 })
+
+test("renders collapsible_panel sections into native details elements in offline preview", () => {
+  const html = renderPreview(
+    renderCard({
+      title: "Daily digest",
+      level: "warning",
+      sections: [{ title: "Workflow breakdown", collapsible: true, lines: ["CI · 0 failed"] }],
+    })
+  )
+  assert.match(html, /<details class="panel"><summary>Workflow breakdown \(1\)<\/summary>/)
+})
+
+test("renders chart elements into offline SVG sparklines in HTML preview", () => {
+  const html = renderPreview(
+    renderCard({
+      title: "Digest trend",
+      trend: [
+        { label: "12-07", rate: 91.8 },
+        { label: "12-08", rate: 94.2 },
+      ],
+    })
+  )
+  assert.match(html, /aria-label="Trend chart"/)
+  assert.doesNotMatch(html, /Unsupported preview element/)
+})

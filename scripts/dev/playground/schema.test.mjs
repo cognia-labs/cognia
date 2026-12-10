@@ -2,11 +2,9 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import {
-  assertContainedPath,
   catalogSchema,
   checkJsonDepth,
   finalizePlaygroundIndex,
-  isSafeHttpUrl,
   parseBoundedJson,
   sanitizeErrorSummary,
 } from "./schema.mjs"
@@ -15,7 +13,7 @@ test("committed journeys.json satisfies catalogSchema", () => {
   const raw = readFileSync(new URL("./journeys.json", import.meta.url), "utf8")
   const parsed = catalogSchema.parse(JSON.parse(raw))
   assert.equal(parsed.schemaVersion, 1)
-  assert.equal(parsed.journeys.length, 5)
+  assert.equal(parsed.journeys.length, 13)
   assert.equal(parsed.journeys[0].id, "web-chat.send-and-restore")
   assert.equal(parsed.journeys[0].storybookTargets.length, 3)
   assert.equal(parsed.journeys[0].playwrightTargets.length, 1)
@@ -43,19 +41,16 @@ test("parseBoundedJson enforces size and nesting depth limits", () => {
   assert.throws(() => checkJsonDepth(deep, 10), /nesting depth exceeds limit/)
 })
 
-test("assertContainedPath blocks path traversal and isSafeHttpUrl blocks javascript URLs", () => {
-  assert.throws(
-    () => assertContainedPath("/tmp/playground", "../secret.txt"),
-    /escapes allowed root/
-  )
-  assert.equal(
-    assertContainedPath("/tmp/playground", "runs/exec-1/report.json"),
-    "/tmp/playground/runs/exec-1/report.json"
-  )
-  assert.equal(isSafeHttpUrl("https://github.com/cognia-labs/cognia"), true)
-  assert.equal(isSafeHttpUrl("http://localhost:6006/?path=/story/a--b"), true)
-  assert.equal(isSafeHttpUrl("javascript:alert(1)"), false)
-  assert.equal(isSafeHttpUrl("file:///etc/passwd"), false)
+test("catalogSchema only accepts http(s) Storybook URLs", () => {
+  const load = () => JSON.parse(readFileSync(new URL("./journeys.json", import.meta.url), "utf8"))
+  for (const url of ["javascript:alert(1)", "file:///etc/passwd"]) {
+    const raw = load()
+    raw.storybookBaseUrl = url
+    assert.throws(() => catalogSchema.parse(raw), /http/)
+  }
+  const raw = load()
+  raw.storybookBaseUrl = "http://localhost:6006"
+  assert.equal(catalogSchema.parse(raw).storybookBaseUrl, "http://localhost:6006")
 })
 
 test("sanitizeErrorSummary strips ANSI codes and truncates cleanly", () => {

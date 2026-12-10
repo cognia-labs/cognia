@@ -56,6 +56,8 @@ export function renderCard({
   summary,
   tags = [],
   metrics = [],
+  trend = [],
+  deltaText = "",
   sections = [],
   lines = [],
   actions = [],
@@ -91,6 +93,15 @@ export function renderCard({
     tags: list(tags, 3)
       .map((tag) => text(tag, 60))
       .filter(Boolean),
+    deltaText: text(deltaText, 32),
+    trend: list(trend, 14)
+      .map((point) => ({
+        label: text(point?.label, 16),
+        rate: Number.isFinite(Number(point?.rate))
+          ? Math.max(0, Math.min(100, Math.round(Number(point.rate) * 10) / 10))
+          : null,
+      }))
+      .filter((point) => point.label && point.rate !== null),
     metrics: list(metrics, 6).map((metric) => ({
       label: text(metric?.label, 80),
       value: text(metric?.value, 160),
@@ -100,6 +111,7 @@ export function renderCard({
       .filter(Boolean),
     sections: list(sections, 6).map((section) => ({
       title: text(section?.title, 160) || "Details",
+      collapsible: section?.collapsible === true,
       lines: list(section?.lines, 16)
         .map((line) => text(line, 800))
         .filter(Boolean),
@@ -116,6 +128,14 @@ export function renderCard({
         : level === "success"
           ? "green"
           : "blue"
+  const headerIcon =
+    level === "error"
+      ? { tag: "standard_icon", token: "error_filled", color: "red" }
+      : level === "warning"
+        ? { tag: "standard_icon", token: "warning_outlined", color: "orange" }
+        : level === "success"
+          ? { tag: "standard_icon", token: "succeed_filled", color: "green" }
+          : { tag: "standard_icon", token: "info_outlined", color: "blue" }
   function build() {
     let primaryUsed = false
     function actionRow(items) {
@@ -146,7 +166,59 @@ export function renderCard({
       ]
     }
     const elements = []
-    if (model.summary) elements.push(textBlock(model.summary))
+    if (model.trend.length >= 2) {
+      const latest = model.trend[model.trend.length - 1]
+      elements.push({
+        tag: "column_set",
+        flex_mode: "none",
+        horizontal_spacing: "12px",
+        columns: [
+          {
+            tag: "column",
+            width: "weighted",
+            weight: 1,
+            vertical_align: "center",
+            vertical_spacing: "4px",
+            elements: [
+              textBlock(
+                model.deltaText ? `${latest.rate}% (${model.deltaText})` : `${latest.rate}%`,
+                "heading-2"
+              ),
+              ...(model.summary ? [textBlock(model.summary, "notation", "grey")] : []),
+            ],
+          },
+          {
+            tag: "column",
+            width: "weighted",
+            weight: 1,
+            vertical_align: "center",
+            elements: [
+              {
+                tag: "chart",
+                preview: false,
+                height: "110px",
+                color_theme: "brand",
+                chart_spec: {
+                  type: "area",
+                  data: { values: model.trend.map((p) => ({ day: p.label, rate: p.rate })) },
+                  xField: "day",
+                  yField: "rate",
+                  point: { visible: true, style: { size: 4 } },
+                  line: { style: { lineWidth: 2, curveType: "monotone" } },
+                  axes: [
+                    { orient: "left", min: 0, max: 100, tick: { tickCount: 3 } },
+                    { orient: "bottom", domainLine: { visible: false }, tick: { visible: false } },
+                  ],
+                  legends: { visible: false },
+                },
+              },
+            ],
+          },
+        ],
+      })
+    } else if (model.summary) {
+      elements.push(textBlock(model.summary))
+    }
     for (let index = 0; index < model.metrics.length; index += 2) {
       elements.push({
         tag: "column_set",
@@ -169,6 +241,28 @@ export function renderCard({
     if (model.lines.length) elements.push(textBlock(model.lines.join("\n")))
     elements.push(...actionRow(model.actions))
     for (const section of model.sections) {
+      if (section.collapsible && section.lines.length > 0 && section.actions.length === 0) {
+        elements.push({
+          tag: "collapsible_panel",
+          expanded: false,
+          background_color: "grey-50",
+          header: {
+            title: { tag: "plain_text", content: `${section.title} (${section.lines.length})` },
+            icon: {
+              tag: "standard_icon",
+              token: "down-small-ccm_outlined",
+              color: "grey",
+              size: "16px 16px",
+            },
+            icon_position: "right",
+            icon_expanded_angle: -180,
+          },
+          padding: "8px 12px 10px 12px",
+          vertical_spacing: "4px",
+          elements: [textBlock(section.lines.join("\n"), "notation", "grey")],
+        })
+        continue
+      }
       elements.push({ tag: "hr" }, textBlock(section.title, "heading-4"))
       if (section.lines.length) elements.push(textBlock(section.lines.join("\n")))
       elements.push(...actionRow(section.actions))
@@ -204,8 +298,9 @@ export function renderCard({
         },
         header: {
           title: { tag: "plain_text", content: model.title },
+          icon: headerIcon,
           template,
-          padding: "12px 16px",
+          padding: "12px 16px 12px 16px",
           ...(model.subtitle ? { subtitle: { tag: "plain_text", content: model.subtitle } } : {}),
           ...(model.tags.length
             ? {

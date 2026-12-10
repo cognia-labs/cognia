@@ -249,6 +249,20 @@ test("CI impact distinguishes an ordinary UI edit from native and independent wo
     "packages/plugin-sdk/src/api/index.ts",
     "types/plugin/plugin-manifest.ts",
     "lib/plugin/distribution/product-profile.json",
+    "app/globals.css",
+    "app/typeset.css",
+    "lib/plugin/styles/plugin-stylesheet.ts",
+    "lib/plugin/core/shared-modules.ts",
+    "lib/plugin/core/sdk-subpath-loaders.ts",
+    "lib/icons/lucide-catalog.generated.json",
+    "src-tauri/wit/cognia-plugin.wit",
+    "packages/github-bot-kit/src/index.ts",
+    "plugin-sdk/python/src/cognia/bot.py",
+    "tsconfig.json",
+    "scripts/plugin/authoring-kit.mjs",
+    "scripts/plugin/plugin-styles.mjs",
+    "scripts/plugin/build-frontend-plugins.mjs",
+    "scripts/build/plugin-style-contract.mjs",
   ])
     assert.equal(classifyCiImpact([file]).cogniaPlugins, true, file)
   for (const file of [

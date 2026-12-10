@@ -1,22 +1,23 @@
+import { mkdirSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { z } from "zod"
 
 export const SCHEMA_VERSION = 1
 export const MAX_INDEX_BYTES = 1024 * 1024 // 1 MiB budget
-export const MAX_JSON_DEPTH = 24
-export const MAX_INPUT_BYTES = 32 * 1024 * 1024 // 32 MiB defensive input guard
-export const MAX_ERROR_SUMMARY_CHARS = 500
+const MAX_JSON_DEPTH = 24
+const MAX_INPUT_BYTES = 32 * 1024 * 1024 // 32 MiB defensive input guard
+const MAX_ERROR_SUMMARY_CHARS = 500
 export const MAX_STEP_COUNT = 80
 
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,119}$/i
 
-export const safeIdSchema = z
+const safeIdSchema = z
   .string()
   .min(1)
   .max(120)
   .regex(SAFE_ID_RE, "Identifier must contain only letters, digits, '.', '_' or '-'")
 
-export const safeRelPathSchema = z
+const safeRelPathSchema = z
   .string()
   .min(1)
   .max(512)
@@ -30,7 +31,7 @@ export const safeRelPathSchema = z
     "Path must be a clean repository-relative path without traversal"
   )
 
-export const safeHttpUrlSchema = z
+const safeHttpUrlSchema = z
   .string()
   .url()
   .refine((value) => {
@@ -42,7 +43,7 @@ export const safeHttpUrlSchema = z
     }
   }, "URL must use http:// or https://")
 
-export const storybookTargetSchema = z.object({
+const storybookTargetSchema = z.object({
   id: safeIdSchema,
   storyId: safeIdSchema,
   title: z.string().min(1).max(200),
@@ -51,23 +52,35 @@ export const storybookTargetSchema = z.object({
   doesNotProve: z.string().min(1).max(400),
 })
 
-export const playwrightTargetSchema = z.object({
-  id: safeIdSchema,
-  configId: z.enum(["product", "storybook"]),
-  configFile: safeRelPathSchema,
-  project: z.string().min(1).max(120),
-  file: safeRelPathSchema,
-  specFileRelative: safeRelPathSchema,
-  title: z.string().min(1).max(400),
-  grep: z.string().min(1).max(300),
-  tags: z.array(z.string().min(1).max(60)).default([]),
-  annotationType: z.string().min(1).max(80).default("playground-case"),
-  annotationValue: z.string().min(1).max(120),
-  proves: z.string().min(1).max(400),
-  doesNotProve: z.string().min(1).max(400),
-})
+const PRODUCT_E2E_CONFIG = "playwright.config.ts"
+const PRODUCT_E2E_DIR = "tests/e2e/"
 
-export const jestTargetSchema = z.object({
+/**
+ * A product E2E test. The spec tags it with the `playground-case` annotation
+ * whose description is `id`; `configFile` and `specFileRelative` (the path
+ * `--test-list` and the JSON report use, relative to the config's testDir) are
+ * derived, not written in the catalog.
+ */
+const playwrightTargetSchema = z
+  .object({
+    id: safeIdSchema,
+    project: z.string().min(1).max(120),
+    file: safeRelPathSchema.refine(
+      (value) => value.startsWith(PRODUCT_E2E_DIR),
+      `Playwright targets are product specs under ${PRODUCT_E2E_DIR}`
+    ),
+    title: z.string().min(1).max(400),
+    grep: z.string().min(1).max(300),
+    proves: z.string().min(1).max(400),
+    doesNotProve: z.string().min(1).max(400),
+  })
+  .transform((target) => ({
+    ...target,
+    configFile: PRODUCT_E2E_CONFIG,
+    specFileRelative: target.file.slice(PRODUCT_E2E_DIR.length),
+  }))
+
+const jestTargetSchema = z.object({
   id: safeIdSchema,
   file: safeRelPathSchema,
   ancestorTitles: z.array(z.string().min(1).max(200)).optional(),
@@ -76,7 +89,7 @@ export const jestTargetSchema = z.object({
   doesNotProve: z.string().min(1).max(400),
 })
 
-export const visualTargetSchema = z.object({
+const visualTargetSchema = z.object({
   id: safeIdSchema,
   source: z.enum(["storybook", "product-e2e"]),
   storyId: safeIdSchema.optional(),
@@ -85,7 +98,7 @@ export const visualTargetSchema = z.object({
   relationship: z.enum(["direct", "related"]).default("related"),
 })
 
-export const evidenceRefSchema = z.object({
+const evidenceRefSchema = z.object({
   kind: z.enum(["storybook", "playwright", "jest", "visual"]),
   targetId: safeIdSchema.nullable(),
   stepTitle: z.string().min(1).max(300).optional(),
@@ -93,7 +106,7 @@ export const evidenceRefSchema = z.object({
   note: z.string().min(1).max(400),
 })
 
-export const checkpointSchema = z.object({
+const checkpointSchema = z.object({
   id: safeIdSchema,
   title: z.string().min(1).max(200),
   precondition: z.string().min(1).max(400),
@@ -101,7 +114,7 @@ export const checkpointSchema = z.object({
   evidenceRefs: z.array(evidenceRefSchema).min(1),
 })
 
-export const journeySchema = z.object({
+const journeySchema = z.object({
   id: safeIdSchema,
   title: z.string().min(1).max(200),
   summary: z.string().min(1).max(600),
@@ -178,15 +191,15 @@ export const catalogSchema = z
     }
   })
 
-export const sourceKindSchema = z.enum(["product-e2e", "storybook", "jest"])
-export const triggerStatusSchema = z.enum([
+const sourceKindSchema = z.enum(["product-e2e", "storybook", "jest"])
+const triggerStatusSchema = z.enum([
   "triggered",
   "path-filtered",
   "in-progress",
   "missing",
   "unknown",
 ])
-export const executionConclusionSchema = z.enum([
+const executionConclusionSchema = z.enum([
   "success",
   "failure",
   "cancelled",
@@ -195,7 +208,7 @@ export const executionConclusionSchema = z.enum([
   "not-triggered",
   "unknown",
 ])
-export const selectionStatusSchema = z.enum([
+const selectionStatusSchema = z.enum([
   "ran",
   "path-filtered",
   "incremental-unselected",
@@ -204,7 +217,7 @@ export const selectionStatusSchema = z.enum([
   "unmapped",
   "unknown",
 ])
-export const artifactAvailabilitySchema = z.enum([
+const artifactAvailabilitySchema = z.enum([
   "cached-local",
   "downloadable",
   "not-retained",
@@ -213,7 +226,7 @@ export const artifactAvailabilitySchema = z.enum([
   "unauthorized",
 ])
 
-export const stepSchema = z.lazy(() =>
+const stepSchema = z.lazy(() =>
   z.object({
     title: z.string().max(300),
     subtitle: z.string().max(300).nullable().optional(),
@@ -223,7 +236,7 @@ export const stepSchema = z.lazy(() =>
   })
 )
 
-export const artifactRefSchema = z.object({
+const artifactRefSchema = z.object({
   kind: z.enum(["trace", "html-report", "screenshot", "video", "visual-diff"]),
   name: z.string().min(1).max(200),
   artifactId: z.number().int().positive().nullable().default(null),
@@ -234,7 +247,7 @@ export const artifactRefSchema = z.object({
   expiresAt: z.string().nullable().default(null),
 })
 
-export const attemptSchema = z.object({
+const attemptSchema = z.object({
   retryIndex: z.number().int().nonnegative(),
   status: z.enum(["passed", "failed", "timedOut", "skipped", "interrupted", "unknown"]),
   durationMs: z.number().nonnegative(),
@@ -245,7 +258,7 @@ export const attemptSchema = z.object({
   artifacts: z.array(artifactRefSchema).default([]),
 })
 
-export const caseResultSchema = z.object({
+const caseResultSchema = z.object({
   executionKey: z.string().min(1).max(200),
   journeyId: safeIdSchema,
   source: sourceKindSchema,
@@ -298,7 +311,7 @@ export const executionSchema = z.object({
   expiresAt: z.string().nullable().default(null),
 })
 
-export const sourceErrorSchema = z.object({
+const sourceErrorSchema = z.object({
   source: z.string().min(1).max(60),
   reasonCode: z.enum([
     "invalid-json",
@@ -315,7 +328,7 @@ export const sourceErrorSchema = z.object({
   at: z.string(),
 })
 
-export const historyPointSchema = z.object({
+const historyPointSchema = z.object({
   executionKey: z.string().min(1).max(200),
   testedSha: z.string().max(64).default(""),
   prNumber: z.number().int().positive().nullable().default(null),
@@ -325,7 +338,7 @@ export const historyPointSchema = z.object({
   createdAt: z.string(),
 })
 
-export const stabilitySeriesSchema = z.object({
+const stabilitySeriesSchema = z.object({
   seriesKey: z.string().min(1).max(400),
   journeyId: safeIdSchema,
   targetId: safeIdSchema,
@@ -347,7 +360,7 @@ export const stabilitySeriesSchema = z.object({
   points: z.array(historyPointSchema).default([]),
 })
 
-export const systemHealthSchema = z.object({
+const systemHealthSchema = z.object({
   scannedAt: z.string(),
   e2eSpecs: z.object({
     totalFiles: z.number().int().nonnegative(),
@@ -394,7 +407,7 @@ export const systemHealthSchema = z.object({
     .default([]),
 })
 
-export const playgroundIndexSchema = z.object({
+const playgroundIndexSchema = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   generatedAt: z.string(),
   truncated: z.boolean().default(false),
@@ -465,21 +478,12 @@ export function sanitizeErrorSummary(text, maxChars = MAX_ERROR_SUMMARY_CHARS) {
   return `${collapsed.slice(0, maxChars - 1)}…`
 }
 
-/** Verify a resolved path stays strictly inside `rootDir` (blocks traversal & symlink escape). */
-export function assertContainedPath(rootDir, targetPath) {
-  const absRoot = path.resolve(rootDir)
-  const absTarget = path.resolve(absRoot, targetPath)
-  const rel = path.relative(absRoot, absTarget)
-  if (!rel || rel === ".") return absRoot
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new Error(`Path escapes allowed root: ${targetPath}`)
-  }
-  return absTarget
-}
-
-/** Validate URL protocol strictly (only http/https). */
-export function isSafeHttpUrl(url) {
-  return safeHttpUrlSchema.safeParse(url).success
+/** Write via a temp file and rename, so readers never see a half-written file. */
+export function atomicWriteFile(targetPath, content) {
+  mkdirSync(path.dirname(targetPath), { recursive: true })
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`
+  writeFileSync(tmpPath, content, "utf8")
+  renameSync(tmpPath, targetPath)
 }
 
 /**

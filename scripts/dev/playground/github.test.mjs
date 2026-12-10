@@ -5,12 +5,13 @@ import path from "node:path"
 import { test } from "node:test"
 import {
   frontendImpactTriggered,
+  ghJsonWithRetry,
   importReport,
   openTrace,
   pullPrEvidence,
-  selectDefaultAttempt,
   storybookPathsTriggered,
 } from "./github.mjs"
+import { selectDefaultAttempt } from "./ui/model.mjs"
 
 test("path-filter helpers match real storybook.yml and impacts.frontend asymmetry", () => {
   // Editing app route or web E2E triggers frontend E2E, NOT Storybook
@@ -247,6 +248,88 @@ test("importReport marks missing metadata as revision unverified", () => {
     const index = JSON.parse(readFileSync(res.indexPath, "utf8"))
     assert.equal(index.executions[0].revisionVerified, false)
     assert.ok(index.executions[0].revisionNote.includes("unverified"))
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test("ghJsonWithRetry retries transient failures once and stops immediately on 401 unauthorized", async () => {
+  let transientCalls = 0
+  const recovered = await ghJsonWithRetry(["api", "repos/a/b"], process.cwd(), async () => {
+    transientCalls += 1
+    if (transientCalls === 1) return { exitCode: 1, stdout: "", stderr: "502 Bad Gateway" }
+    return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: "" }
+  })
+  assert.deepEqual(recovered, { ok: true })
+  assert.equal(transientCalls, 2)
+
+  let authCalls = 0
+  await assert.rejects(
+    () =>
+      ghJsonWithRetry(["api", "repos/a/b"], process.cwd(), async () => {
+        authCalls += 1
+        return { exitCode: 1, stdout: "", stderr: "HTTP 401 Unauthorized" }
+      }),
+    /401 Unauthorized/
+  )
+  assert.equal(authCalls, 1)
+})
+
+test("openTrace rejects expired or trace-free attempts with actionable errors", async () => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "cognia-pg-trace-err-"))
+  try {
+    const cacheDir = path.join(tempRoot, ".cache/playground")
+    const pwJson = path.join(tempRoot, "pw.json")
+    writeFileSync(
+      pwJson,
+      JSON.stringify({
+        suites: [
+          {
+            title: "web/standalone-chat.spec.ts",
+            file: "web/standalone-chat.spec.ts",
+            suites: [
+              {
+                title: "web — standalone chat",
+                specs: [
+                  {
+                    id: "spec-no-trace",
+                    title: "@smoke @critical sends, streams, and restores a browser-native turn",
+                    file: "web/standalone-chat.spec.ts",
+                    tests: [
+                      {
+                        projectName: "chromium",
+                        status: "expected",
+                        annotations: [
+                          { type: "playground-case", description: "web-chat.send-and-restore" },
+                        ],
+                        results: [{ retry: 0, status: "passed", duration: 1200, attachments: [] }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+    )
+    const imp = importReport({
+      repoRoot: tempRoot,
+      cacheDir,
+      source: "product-e2e",
+      reportPath: pwJson,
+    })
+    await assert.rejects(
+      () =>
+        openTrace({
+          repoRoot: tempRoot,
+          cacheDir,
+          executionKey: imp.executionKey,
+          caseId: "web-chat.send-and-restore",
+          dryRun: true,
+        }),
+      /did not retain a trace attachment/
+    )
   } finally {
     rmSync(tempRoot, { recursive: true, force: true })
   }

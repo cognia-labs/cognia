@@ -55,6 +55,26 @@ function elementHtml(element, depth = 0) {
       })
       .join("")}</div>`
   }
+  if (element.tag === "collapsible_panel") {
+    const title = plainText(element.header?.title) || "Details"
+    const inner = Array.isArray(element.elements)
+      ? element.elements.map((child) => elementHtml(child, depth + 1)).join("")
+      : ""
+    return `<details class="panel"${element.expanded ? " open" : ""}><summary>${title}</summary>${inner}</details>`
+  }
+  if (element.tag === "chart") {
+    const spec = element.chart_spec ?? {}
+    const values = Array.isArray(spec.data?.values) ? spec.data.values : []
+    const pts = values
+      .map((v, idx) => {
+        const rate = Number(v?.rate ?? v?.value ?? 0)
+        const x = values.length > 1 ? Math.round((idx / (values.length - 1)) * 180) + 10 : 100
+        const y = Math.round(52 - (Math.max(0, Math.min(100, rate)) / 100) * 44)
+        return `${x},${y}`
+      })
+      .join(" ")
+    return `<div class="metric"><svg viewBox="0 0 200 60" width="100%" height="60" role="img" aria-label="Trend chart"><polyline points="${escape(pts)}" fill="none" stroke="#238452" stroke-width="2" /></svg></div>`
+  }
   return `<p class="unsupported">Unsupported preview element: ${escape(element.tag)}</p>`
 }
 

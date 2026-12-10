@@ -41,7 +41,7 @@ function parsePort(value, fallback) {
   return num
 }
 
-export function createProgram(deps = {}) {
+function createProgram(deps = {}) {
   const repoRoot = deps.repoRoot ?? process.cwd()
   const out = deps.stdout ?? process.stdout
   const errOut = deps.stderr ?? process.stderr

@@ -121,7 +121,7 @@ test("adaptPlaywrightReport matches playground-case annotation, preserves flaky 
   })
 
   assert.equal(adapted.hits, 1)
-  assert.equal(adapted.caseResults.length, 8)
+  assert.equal(adapted.caseResults.length, 23)
   const cr = adapted.caseResults.find((c) => c.targetId === "web-chat.send-and-restore")
   assert.equal(cr.outcome, "flaky")
   assert.equal(cr.gateConclusion, "gate-failed (failOnFlakyTests)")
@@ -180,7 +180,7 @@ test("adaptPlaywrightReport maps Storybook stories via storybook-id annotation a
     ["en-light", "zh-dark"]
   )
   const unselected = adapted.caseResults.filter((c) => c.selectionStatus === "tag-unselected")
-  assert.equal(unselected.length, 12) // remaining 12 mapped Storybook targets absent in this fixture
+  assert.equal(unselected.length, 23) // remaining 12 mapped Storybook targets absent in this fixture
 })
 
 test("adaptJestJUnit matches testsuite file path and distinguishes incremental-unselected", () => {
@@ -288,4 +288,99 @@ test("rebuildIndex isolates corrupted snapshots without losing valid sources and
   } finally {
     rmSync(tempRoot, { recursive: true, force: true })
   }
+})
+
+test("adaptPlaywrightReport handles expected-failure, interrupted, shard-missing, and Storybook visual targets", () => {
+  const catalog = loadCatalog()
+  const partialExec = sampleExecution({ completeness: "partial" })
+  const e2eAdapted = adaptPlaywrightReport({
+    catalog,
+    execution: partialExec,
+    rawReport: {
+      suites: [
+        {
+          title: "goals/goal-lifecycle.spec.ts",
+          file: "goals/goal-lifecycle.spec.ts",
+          specs: [
+            {
+              id: "g-1",
+              title: "@critical creates, pauses, restores, resumes, and stops a goal",
+              file: "goals/goal-lifecycle.spec.ts",
+              tests: [
+                {
+                  projectName: "chromium",
+                  expectedStatus: "failed",
+                  status: "expected",
+                  annotations: [{ type: "playground-case", description: "goals.lifecycle" }],
+                  results: [{ retry: 0, status: "failed", duration: 900, attachments: [] }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          title: "browser/web-preview.spec.ts",
+          file: "browser/web-preview.spec.ts",
+          specs: [
+            {
+              id: "b-1",
+              title: "@smoke opens an actual iframe and exposes the shared engine selector",
+              file: "browser/web-preview.spec.ts",
+              tests: [
+                {
+                  projectName: "chromium",
+                  expectedStatus: "passed",
+                  status: "unexpected",
+                  annotations: [{ type: "playground-case", description: "browser.web-preview" }],
+                  results: [{ retry: 0, status: "interrupted", duration: 300, attachments: [] }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  })
+
+  const goal = e2eAdapted.caseResults.find((c) => c.targetId === "goals.lifecycle")
+  assert.equal(goal.outcome, "expected-failure")
+  const preview = e2eAdapted.caseResults.find((c) => c.targetId === "browser.web-preview")
+  assert.equal(preview.outcome, "interrupted")
+  const missing = e2eAdapted.caseResults.find((c) => c.targetId === "web-chat.send-and-restore")
+  assert.equal(missing.selectionStatus, "shard-missing")
+
+  const sbExec = sampleExecution({
+    executionKey: "ci:sb:vis:1",
+    source: "storybook",
+    mode: "storybook-quality",
+  })
+  const sbVisual = adaptPlaywrightReport({
+    catalog,
+    execution: sbExec,
+    rawReport: {
+      suites: [
+        {
+          title: "workshop.spec.ts",
+          file: "workshop.spec.ts",
+          specs: [
+            {
+              id: "vis-1",
+              title: "@visual deterministic loading tokens and primitives",
+              file: "workshop.spec.ts",
+              tests: [
+                {
+                  projectName: "en-light",
+                  status: "expected",
+                  results: [{ retry: 0, status: "passed", duration: 400, attachments: [] }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  })
+  const vis = sbVisual.caseResults.find((c) => c.targetId === "storybook-loading-visual")
+  assert.ok(vis)
+  assert.equal(vis.outcome, "passed")
 })

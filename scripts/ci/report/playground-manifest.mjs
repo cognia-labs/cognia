@@ -14,9 +14,9 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Command } from "commander"
 
-export const MANIFEST_SCHEMA_VERSION = 1
+const MANIFEST_SCHEMA_VERSION = 1
 
-export function normalizeExpectedShards(projects, shardsPerProject) {
+function normalizeExpectedShards(projects, shardsPerProject) {
   const expected = []
   for (const project of projects) {
     for (let shard = 1; shard <= shardsPerProject; shard += 1) {

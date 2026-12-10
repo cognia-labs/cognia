@@ -122,6 +122,6 @@ test("CLI coverage emits JSON system health summary", async () => {
   })
   assert.equal(code, 0)
   const parsed = JSON.parse(stdout.text())
-  assert.equal(parsed.playground.journeys, 5)
+  assert.equal(parsed.playground.journeys, 13)
   assert.equal(parsed.governance.expiredExceptions.length, 0)
 })

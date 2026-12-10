@@ -227,7 +227,6 @@ test("aggregateCiPlayground joins both workflows with manifest verification and 
       triggeringWorkflow: "CI/CD Pipeline",
       outIndex,
       outSummary,
-      changedFiles: ["components/chat/chat-view.tsx"],
       ghExec: makeFakeGh({
         ciDone: true,
         sbDone: true,

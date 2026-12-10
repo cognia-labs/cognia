@@ -1,22 +1,16 @@
 import { createHash } from "node:crypto"
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseJUnitDetailed } from "../../ci/report/junit.mjs"
+import { projectPlaywrightTests } from "../../ci/report/playwright.mjs"
 import { auditE2eSystem } from "./coverage.mjs"
 import { buildStabilityHistory, loadPersistedHistory, savePersistedHistory } from "./history.mjs"
-import { projectPlaywrightTests } from "../../ci/report/playwright.mjs"
 import {
   MAX_INDEX_BYTES,
   MAX_STEP_COUNT,
   SCHEMA_VERSION,
+  atomicWriteFile,
   catalogSchema,
   executionSchema,
   finalizePlaygroundIndex,
@@ -29,13 +23,11 @@ export const DEFAULT_CATALOG_PATH = path.join(MODULE_DIR, "journeys.json")
 export const DEFAULT_CACHE_DIR = ".cache/playground"
 
 export function loadCatalog(catalogPath = DEFAULT_CATALOG_PATH) {
-  const raw = readFileSync(catalogPath, "utf8")
-  return catalogSchema.parse(parseBoundedJson(raw))
+  return catalogSchema.parse(parseBoundedJson(readFileSync(catalogPath, "utf8")))
 }
 
-export function buildStorybookPermalink(baseUrl, storyId) {
-  const trimmed = baseUrl.replace(/\/$/, "")
-  return `${trimmed}/?path=/story/${encodeURIComponent(storyId)}`
+function buildStorybookPermalink(baseUrl, storyId) {
+  return `${baseUrl.replace(/\/$/, "")}/?path=/story/${encodeURIComponent(storyId)}`
 }
 
 export function computeDigest(text) {
@@ -45,68 +37,58 @@ export function computeDigest(text) {
     .slice(0, 16)}`
 }
 
+function buildStoryStatuses(catalog, entries = null) {
+  const statuses = {}
+  let missingCount = 0
+  for (const target of catalog.journeys.flatMap((j) => j.storybookTargets)) {
+    const entry = entries?.[target.storyId]
+    const indexed = Boolean(entry && entry.type === "story")
+    const qualityTagged = Boolean(
+      indexed && Array.isArray(entry.tags) && entry.tags.includes("quality")
+    )
+    if (!indexed) missingCount += 1
+    statuses[target.storyId] = {
+      indexed,
+      qualityTagged,
+      permalink: buildStorybookPermalink(catalog.storybookBaseUrl, target.storyId),
+    }
+  }
+  return { statuses, missingCount }
+}
+
 export function inspectStorybookCatalog(catalog, repoRoot) {
   const absIndexPath = path.resolve(repoRoot, catalog.storybookIndexPath)
-  const storyStatuses = {}
-  const allStories = catalog.journeys.flatMap((j) => j.storybookTargets)
+  const base = {
+    baseUrl: catalog.storybookBaseUrl,
+    indexPath: catalog.storybookIndexPath,
+  }
 
   if (!existsSync(absIndexPath)) {
-    for (const target of allStories) {
-      storyStatuses[target.storyId] = {
-        indexed: false,
-        qualityTagged: false,
-        permalink: buildStorybookPermalink(catalog.storybookBaseUrl, target.storyId),
-      }
-    }
     return {
+      ...base,
       available: false,
-      baseUrl: catalog.storybookBaseUrl,
-      indexPath: catalog.storybookIndexPath,
-      storyStatuses,
+      storyStatuses: buildStoryStatuses(catalog).statuses,
       note: "Storybook static index not built yet. Run `pnpm storybook:quality:build` to generate index.json, or `pnpm storybook` to browse live stories.",
     }
   }
 
   try {
     const parsed = parseBoundedJson(readFileSync(absIndexPath, "utf8"))
-    const entries = parsed?.entries ?? {}
-    let missingCount = 0
-    for (const target of allStories) {
-      const entry = entries[target.storyId]
-      const indexed = Boolean(entry && entry.type === "story")
-      const qualityTagged = Boolean(
-        indexed && Array.isArray(entry.tags) && entry.tags.includes("quality")
-      )
-      if (!indexed) missingCount += 1
-      storyStatuses[target.storyId] = {
-        indexed,
-        qualityTagged,
-        permalink: buildStorybookPermalink(catalog.storybookBaseUrl, target.storyId),
-      }
-    }
+    const { statuses, missingCount } = buildStoryStatuses(catalog, parsed?.entries ?? {})
     return {
+      ...base,
       available: true,
-      baseUrl: catalog.storybookBaseUrl,
-      indexPath: catalog.storybookIndexPath,
-      storyStatuses,
+      storyStatuses: statuses,
       note:
         missingCount > 0
           ? `${missingCount} mapped story(s) missing from ${catalog.storybookIndexPath}. Rebuild with \`pnpm storybook:quality:build\`.`
           : "All mapped stories indexed in local Storybook quality build.",
     }
   } catch (error) {
-    for (const target of allStories) {
-      storyStatuses[target.storyId] = {
-        indexed: false,
-        qualityTagged: false,
-        permalink: buildStorybookPermalink(catalog.storybookBaseUrl, target.storyId),
-      }
-    }
     return {
+      ...base,
       available: false,
-      baseUrl: catalog.storybookBaseUrl,
-      indexPath: catalog.storybookIndexPath,
-      storyStatuses,
+      storyStatuses: buildStoryStatuses(catalog).statuses,
       note: `Failed to parse ${catalog.storybookIndexPath}: ${sanitizeErrorSummary(error instanceof Error ? error.message : String(error), 180)}`,
     }
   }
@@ -184,9 +166,6 @@ function buildAttemptRecords(projected, reportArtifactMeta) {
       if (!kind) continue
       if (kind === "trace") hasTrace = true
       const localPath = att.path && existsSync(att.path) ? att.path : null
-      const availability = localPath
-        ? "cached-local"
-        : (reportArtifactMeta?.availability ?? "not-retained")
       artifacts.push({
         kind,
         name: att.name,
@@ -194,20 +173,23 @@ function buildAttemptRecords(projected, reportArtifactMeta) {
         artifactName: reportArtifactMeta?.artifactName ?? null,
         localCachePath: localPath,
         remoteUrl: reportArtifactMeta?.remoteUrl ?? null,
-        availability,
+        availability: localPath
+          ? "cached-local"
+          : (reportArtifactMeta?.availability ?? "not-retained"),
         expiresAt: reportArtifactMeta?.expiresAt ?? null,
       })
     }
     if (reportArtifactMeta?.htmlReport) {
+      const html = reportArtifactMeta.htmlReport
       artifacts.push({
         kind: "html-report",
-        name: reportArtifactMeta.htmlReport.name ?? "playwright-report",
-        artifactId: reportArtifactMeta.htmlReport.artifactId ?? null,
-        artifactName: reportArtifactMeta.htmlReport.artifactName ?? null,
-        localCachePath: reportArtifactMeta.htmlReport.localCachePath ?? null,
-        remoteUrl: reportArtifactMeta.htmlReport.remoteUrl ?? null,
-        availability: reportArtifactMeta.htmlReport.availability ?? "downloadable",
-        expiresAt: reportArtifactMeta.htmlReport.expiresAt ?? null,
+        name: html.name ?? "playwright-report",
+        artifactId: html.artifactId ?? null,
+        artifactName: html.artifactName ?? null,
+        localCachePath: html.localCachePath ?? null,
+        remoteUrl: html.remoteUrl ?? null,
+        availability: html.availability ?? "downloadable",
+        expiresAt: html.expiresAt ?? null,
       })
     }
     return {
@@ -229,8 +211,11 @@ function hasAnnotation(projected, type, value) {
   )
 }
 
+/** Product specs tag the test a target maps to with `{ type: "playground-case", description: <target id> }`. */
+const PLAYGROUND_CASE_ANNOTATION = "playground-case"
+
 function matchProductTarget(projected, target) {
-  if (hasAnnotation(projected, target.annotationType, target.annotationValue)) {
+  if (hasAnnotation(projected, PLAYGROUND_CASE_ANNOTATION, target.id)) {
     return !target.project || projected.project === target.project
   }
   const normalizedFile = String(projected.file ?? "").replaceAll("\\", "/")
@@ -238,8 +223,11 @@ function matchProductTarget(projected, target) {
     normalizedFile === target.file ||
     normalizedFile === target.specFileRelative ||
     normalizedFile.endsWith(`/${target.specFileRelative}`)
-  const projectMatches = !target.project || projected.project === target.project
-  return fileMatches && projectMatches && projected.title.includes(target.grep)
+  return (
+    fileMatches &&
+    (!target.project || projected.project === target.project) &&
+    projected.title.includes(target.grep)
+  )
 }
 
 function matchStorybookTarget(projected, target) {
@@ -253,6 +241,59 @@ function matchStorybookTarget(projected, target) {
 function matchVisualTarget(projected, target) {
   if (target.storyId && hasAnnotation(projected, "storybook-id", target.storyId)) return true
   return projected.title.includes(target.title)
+}
+
+function buildMatchedCaseResult({
+  execution,
+  journeyId,
+  targetId,
+  match,
+  reportArtifactMeta,
+  failOnFlaky,
+}) {
+  const outcome = resolvePlaywrightOutcome(match)
+  return {
+    executionKey: execution.executionKey,
+    journeyId,
+    source: execution.source,
+    targetId,
+    project: match.project,
+    testId: match.id,
+    file: match.file,
+    title: match.title,
+    selectionStatus: "ran",
+    expectedStatus: match.expectedStatus,
+    outcome,
+    gateConclusion: outcome === "flaky" && failOnFlaky ? "gate-failed (failOnFlakyTests)" : outcome,
+    attempts: buildAttemptRecords(match, reportArtifactMeta),
+  }
+}
+
+function buildUnselectedCaseResult({
+  execution,
+  journeyId,
+  targetId,
+  project,
+  file,
+  title,
+  selectionStatus,
+  gateConclusion,
+}) {
+  return {
+    executionKey: execution.executionKey,
+    journeyId,
+    source: execution.source,
+    targetId,
+    project,
+    testId: "",
+    file,
+    title,
+    selectionStatus,
+    expectedStatus: "passed",
+    outcome: selectionStatus === "unknown" ? "unknown" : "unselected",
+    gateConclusion,
+    attempts: [],
+  }
 }
 
 /**
@@ -270,6 +311,7 @@ export function adaptPlaywrightReport({
   const results = []
   let hits = 0
   let misses = 0
+  const missingSelection = execution.completeness === "partial" ? "shard-missing" : "tag-unselected"
 
   for (const journey of catalog.journeys) {
     if (execution.source === "product-e2e") {
@@ -277,44 +319,33 @@ export function adaptPlaywrightReport({
         const matches = projectedList.filter((item) => matchProductTarget(item, target))
         if (matches.length === 0) {
           misses += 1
-          results.push({
-            executionKey: execution.executionKey,
-            journeyId: journey.id,
-            source: "product-e2e",
-            targetId: target.id,
-            project: target.project,
-            testId: "",
-            file: target.file,
-            title: target.title,
-            selectionStatus:
-              execution.completeness === "partial" ? "shard-missing" : "tag-unselected",
-            expectedStatus: "passed",
-            outcome: "unselected",
-            gateConclusion:
-              execution.completeness === "partial" ? "partial-shards" : "not-selected",
-            attempts: [],
-          })
+          results.push(
+            buildUnselectedCaseResult({
+              execution,
+              journeyId: journey.id,
+              targetId: target.id,
+              project: target.project,
+              file: target.file,
+              title: target.title,
+              selectionStatus: missingSelection,
+              gateConclusion:
+                execution.completeness === "partial" ? "partial-shards" : "not-selected",
+            })
+          )
           continue
         }
         hits += matches.length
         for (const match of matches) {
-          const outcome = resolvePlaywrightOutcome(match)
-          results.push({
-            executionKey: execution.executionKey,
-            journeyId: journey.id,
-            source: "product-e2e",
-            targetId: target.id,
-            project: match.project,
-            testId: match.id,
-            file: match.file,
-            title: match.title,
-            selectionStatus: "ran",
-            expectedStatus: match.expectedStatus,
-            outcome,
-            gateConclusion:
-              outcome === "flaky" && failOnFlaky ? "gate-failed (failOnFlakyTests)" : outcome,
-            attempts: buildAttemptRecords(match, reportArtifactMeta),
-          })
+          results.push(
+            buildMatchedCaseResult({
+              execution,
+              journeyId: journey.id,
+              targetId: target.id,
+              match,
+              reportArtifactMeta,
+              failOnFlaky,
+            })
+          )
         }
       }
     } else if (execution.source === "storybook") {
@@ -322,65 +353,48 @@ export function adaptPlaywrightReport({
         const matches = projectedList.filter((item) => matchStorybookTarget(item, target))
         if (matches.length === 0) {
           misses += 1
-          results.push({
-            executionKey: execution.executionKey,
-            journeyId: journey.id,
-            source: "storybook",
-            targetId: target.id,
-            project: "",
-            testId: "",
-            file: target.storyFile,
-            title: target.title,
-            selectionStatus:
-              execution.completeness === "partial" ? "shard-missing" : "tag-unselected",
-            expectedStatus: "passed",
-            outcome: "unselected",
-            gateConclusion: "not-in-selection",
-            attempts: [],
-          })
+          results.push(
+            buildUnselectedCaseResult({
+              execution,
+              journeyId: journey.id,
+              targetId: target.id,
+              project: "",
+              file: target.storyFile,
+              title: target.title,
+              selectionStatus: missingSelection,
+              gateConclusion: "not-in-selection",
+            })
+          )
           continue
         }
         hits += matches.length
         for (const match of matches) {
-          const outcome = resolvePlaywrightOutcome(match)
-          results.push({
-            executionKey: execution.executionKey,
-            journeyId: journey.id,
-            source: "storybook",
-            targetId: target.id,
-            project: match.project,
-            testId: match.id,
-            file: match.file,
-            title: match.title,
-            selectionStatus: "ran",
-            expectedStatus: match.expectedStatus,
-            outcome,
-            gateConclusion: outcome === "flaky" ? "gate-failed (failOnFlakyTests)" : outcome,
-            attempts: buildAttemptRecords(match, reportArtifactMeta),
-          })
+          results.push(
+            buildMatchedCaseResult({
+              execution,
+              journeyId: journey.id,
+              targetId: target.id,
+              match,
+              reportArtifactMeta,
+              failOnFlaky: true,
+            })
+          )
         }
       }
 
       for (const visual of journey.visualTargets.filter((v) => v.source === "storybook")) {
-        const matches = projectedList.filter((item) => matchVisualTarget(item, visual))
-        for (const match of matches) {
+        for (const match of projectedList.filter((item) => matchVisualTarget(item, visual))) {
           hits += 1
-          const outcome = resolvePlaywrightOutcome(match)
-          results.push({
-            executionKey: execution.executionKey,
-            journeyId: journey.id,
-            source: "storybook",
-            targetId: visual.id,
-            project: match.project,
-            testId: match.id,
-            file: match.file,
-            title: match.title,
-            selectionStatus: "ran",
-            expectedStatus: match.expectedStatus,
-            outcome,
-            gateConclusion: outcome,
-            attempts: buildAttemptRecords(match, reportArtifactMeta),
-          })
+          results.push(
+            buildMatchedCaseResult({
+              execution,
+              journeyId: journey.id,
+              targetId: visual.id,
+              match,
+              reportArtifactMeta,
+              failOnFlaky: false,
+            })
+          )
         }
       }
     }
@@ -395,8 +409,7 @@ export function adaptPlaywrightReport({
  * Pure.
  */
 export function adaptJestJUnit({ catalog, xmlDocuments, execution }) {
-  const parsedDocs = xmlDocuments.map((xml) => parseJUnitDetailed(xml))
-  const allCases = parsedDocs.flatMap((doc) => doc.cases)
+  const allCases = xmlDocuments.flatMap((xml) => parseJUnitDetailed(xml).cases)
   const results = []
   let hits = 0
   let misses = 0
@@ -409,36 +422,32 @@ export function adaptJestJUnit({ catalog, xmlDocuments, execution }) {
         if (itemFile !== normalizedTargetFile && !itemFile.endsWith(`/${normalizedTargetFile}`)) {
           return false
         }
-        if (target.ancestorTitles?.length) {
-          const prefixMatch = target.ancestorTitles.every(
-            (ancestor, idx) => item.ancestorTitles[idx] === ancestor
-          )
-          if (!prefixMatch) return false
+        if (
+          target.ancestorTitles?.length &&
+          !target.ancestorTitles.every((ancestor, idx) => item.ancestorTitles[idx] === ancestor)
+        ) {
+          return false
         }
-        if (target.name && item.name !== target.name) return false
-        return true
+        return !target.name || item.name === target.name
       })
 
       if (matched.length === 0) {
         misses += 1
         const selectionStatus =
           execution.completeness === "partial" ? "shard-missing" : "incremental-unselected"
-        results.push({
-          executionKey: execution.executionKey,
-          journeyId: journey.id,
-          source: "jest",
-          targetId: target.id,
-          project: "jest",
-          testId: "",
-          file: target.file,
-          title: target.name ? `${target.file} › ${target.name}` : target.file,
-          selectionStatus,
-          expectedStatus: "passed",
-          outcome: "unselected",
-          gateConclusion:
-            selectionStatus === "shard-missing" ? "missing-shard" : "not-selected-by-jest-plan",
-          attempts: [],
-        })
+        results.push(
+          buildUnselectedCaseResult({
+            execution,
+            journeyId: journey.id,
+            targetId: target.id,
+            project: "jest",
+            file: target.file,
+            title: target.name ? `${target.file} › ${target.name}` : target.file,
+            selectionStatus,
+            gateConclusion:
+              selectionStatus === "shard-missing" ? "missing-shard" : "not-selected-by-jest-plan",
+          })
+        )
         continue
       }
 
@@ -497,7 +506,10 @@ export function adaptJestJUnit({ catalog, xmlDocuments, execution }) {
 export function adaptUntriggeredSource({ catalog, execution }) {
   const results = []
   const selectionStatus = execution.triggerStatus === "path-filtered" ? "path-filtered" : "unknown"
-  const outcome = execution.triggerStatus === "path-filtered" ? "unselected" : "unknown"
+  const gateConclusion =
+    execution.triggerStatus === "path-filtered"
+      ? "not-triggered (path filter)"
+      : execution.conclusion
 
   for (const journey of catalog.journeys) {
     const targets =
@@ -523,67 +535,57 @@ export function adaptUntriggeredSource({ catalog, execution }) {
             }))
 
     for (const target of targets) {
-      results.push({
-        executionKey: execution.executionKey,
-        journeyId: journey.id,
-        source: execution.source,
-        targetId: target.id,
-        project: target.project,
-        testId: "",
-        file: target.file,
-        title: target.title,
-        selectionStatus,
-        expectedStatus: "passed",
-        outcome,
-        gateConclusion:
-          execution.triggerStatus === "path-filtered"
-            ? "not-triggered (path filter)"
-            : execution.conclusion,
-        attempts: [],
-      })
+      results.push(
+        buildUnselectedCaseResult({
+          execution,
+          journeyId: journey.id,
+          targetId: target.id,
+          project: target.project,
+          file: target.file,
+          title: target.title,
+          selectionStatus,
+          gateConclusion,
+        })
+      )
     }
   }
 
   return { caseResults: results, hits: 0, misses: results.length }
 }
 
-export function sanitizeExecutionFilename(executionKey) {
+function sanitizeExecutionFilename(executionKey) {
   return String(executionKey).replace(/[^a-zA-Z0-9._-]+/g, "_")
 }
 
-export function atomicWriteFile(targetPath, content) {
-  mkdirSync(path.dirname(targetPath), { recursive: true })
-  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`
-  writeFileSync(tmpPath, content, "utf8")
-  renameSync(tmpPath, targetPath)
-}
-
-/**
- * Persist one normalized execution snapshot (execution + caseResults + sourceErrors)
- * under `<cacheDir>/executions/` idempotently.
- */
 export function storeExecutionSnapshot(cacheDir, snapshot) {
   const validatedExecution = executionSchema.parse(snapshot.execution)
-  const dir = path.join(cacheDir, "executions")
-  mkdirSync(dir, { recursive: true })
-  const filename = `${sanitizeExecutionFilename(validatedExecution.executionKey)}.json`
-  const payload = {
-    schemaVersion: SCHEMA_VERSION,
-    execution: validatedExecution,
-    caseResults: snapshot.caseResults ?? [],
-    sourceErrors: snapshot.sourceErrors ?? [],
-    parsedArtifacts: Number(snapshot.parsedArtifacts ?? 1),
-    hits: Number(snapshot.hits ?? 0),
-    misses: Number(snapshot.misses ?? 0),
-  }
-  atomicWriteFile(path.join(dir, filename), JSON.stringify(payload, null, 2))
-  return path.join(dir, filename)
+  const filePath = path.join(
+    cacheDir,
+    "executions",
+    `${sanitizeExecutionFilename(validatedExecution.executionKey)}.json`
+  )
+  atomicWriteFile(
+    filePath,
+    JSON.stringify(
+      {
+        schemaVersion: SCHEMA_VERSION,
+        execution: validatedExecution,
+        caseResults: snapshot.caseResults ?? [],
+        sourceErrors: snapshot.sourceErrors ?? [],
+        parsedArtifacts: Number(snapshot.parsedArtifacts ?? 1),
+        hits: Number(snapshot.hits ?? 0),
+        misses: Number(snapshot.misses ?? 0),
+      },
+      null,
+      2
+    )
+  )
+  return filePath
 }
 
 /**
  * Rebuild `.cache/playground/index.json` atomically from the checked-in catalog,
  * local Storybook index (if built), and all persisted execution snapshots.
- * Corrupted snapshots are isolated into `sourceErrors` without wiping healthy ones.
  */
 export function rebuildIndex({
   repoRoot,
@@ -611,9 +613,8 @@ export function rebuildIndex({
       .sort()
 
     for (const file of files) {
-      const fullPath = path.join(execDir, file)
       try {
-        const snapshot = parseBoundedJson(readFileSync(fullPath, "utf8"))
+        const snapshot = parseBoundedJson(readFileSync(path.join(execDir, file), "utf8"))
         if (snapshot?.schemaVersion !== SCHEMA_VERSION) {
           sourceErrors.push({
             source: file,
@@ -656,40 +657,37 @@ export function rebuildIndex({
   )
 
   const priorHistory = loadPersistedHistory(cacheDir)
-  const history = buildStabilityHistory({
-    executions,
-    caseResults,
-    priorSeries: priorHistory,
-  })
+  const history = buildStabilityHistory({ executions, caseResults, priorSeries: priorHistory })
   if (history.length > 0) savePersistedHistory(cacheDir, history)
   const systemHealth = existsSync(path.join(repoRoot, "tests/e2e"))
-    ? auditE2eSystem({ repoRoot, catalogPath })
+    ? auditE2eSystem({ repoRoot, catalog })
     : null
 
-  const rawIndex = {
-    schemaVersion: SCHEMA_VERSION,
-    generatedAt: new Date().toISOString(),
-    truncated: false,
-    truncationReason: "",
-    catalog,
-    storybookCatalog,
-    executions,
-    caseResults,
-    sourceErrors,
-    history,
-    systemHealth,
-    stats: {
-      durationMs: Math.max(0, Date.now() - started),
-      parsedArtifacts,
-      mappedHits,
-      mappedMisses,
-      untriggeredSources,
-      partialExecutions,
-      indexBytes: 0,
+  const { index, json } = finalizePlaygroundIndex(
+    {
+      schemaVersion: SCHEMA_VERSION,
+      generatedAt: new Date().toISOString(),
+      truncated: false,
+      truncationReason: "",
+      catalog,
+      storybookCatalog,
+      executions,
+      caseResults,
+      sourceErrors,
+      history,
+      systemHealth,
+      stats: {
+        durationMs: Math.max(0, Date.now() - started),
+        parsedArtifacts,
+        mappedHits,
+        mappedMisses,
+        untriggeredSources,
+        partialExecutions,
+        indexBytes: 0,
+      },
     },
-  }
-
-  const { index, json } = finalizePlaygroundIndex(rawIndex, maxBytes)
+    maxBytes
+  )
   const indexPath = path.join(cacheDir, "index.json")
   atomicWriteFile(indexPath, json)
   return { index, indexPath }

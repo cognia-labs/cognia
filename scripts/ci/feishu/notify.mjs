@@ -454,6 +454,7 @@ async function digestEvidence(client, repository, now) {
         : []),
       {
         title: "Workflow breakdown",
+        collapsible: true,
         lines: ranked
           .slice(0, 15)
           .map((group) => `${group.name} · ${group.failed} failed / ${group.total} runs`),

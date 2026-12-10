@@ -274,7 +274,7 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
     // (plugins/ until it leaves this repository, the producer, the authoring
     // inputs and the curation).
     cogniaPlugins: any(
-      /^(?:integrations\/cognia-plugins\.json|package\.json|pnpm-lock\.yaml)$|^(?:plugins|scripts\/plugin\/artifacts|packages\/plugin-(?:sdk|ui|contract)|types\/plugin|lib\/plugin\/distribution)\/|^scripts\/(?:gates\/check-cognia-plugins|build\/(?:fetch|pin|source-proof|stage)-plugin-artifacts|build\/plugin-(?:artifact-[a-z]+|release-fixture|compiler-contract))(?:\.test)?\.mjs$/
+      /^(?:integrations\/cognia-plugins\.json|package\.json|pnpm-lock\.yaml|tsconfig\.json|app\/(?:globals|typeset)\.css|lib\/plugin\/(?:styles\/plugin-stylesheet|core\/(?:shared-modules|sdk-subpath-loaders))\.ts|lib\/icons\/lucide-catalog\.generated\.json|src-tauri\/wit\/cognia-plugin\.wit)$|^(?:plugins|scripts\/plugin\/artifacts|packages\/(?:plugin-(?:sdk|ui|contract)|github-bot-kit)|plugin-sdk\/python|types\/plugin|lib\/plugin\/distribution)\/|^scripts\/(?:gates\/check-cognia-plugins|plugin\/(?:authoring-kit|plugin-styles|build-frontend-plugins)|build\/(?:fetch|pin|source-proof|stage)-plugin-artifacts|build\/plugin-(?:artifact-[a-z]+|release-fixture|compiler-contract|style-contract))(?:\.test)?\.mjs$/
     ),
     productionBuild:
       rust ||

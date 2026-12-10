@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
-import { execa } from "execa"
 import {
   DEFAULT_CACHE_DIR,
   DEFAULT_CATALOG_PATH,
@@ -12,7 +11,9 @@ import {
   rebuildIndex,
   storeExecutionSnapshot,
 } from "./adapters.mjs"
-import { assertContainedPath, parseBoundedJson, sanitizeErrorSummary } from "./schema.mjs"
+import { execCommand } from "./runner.mjs"
+import { parseBoundedJson, sanitizeErrorSummary } from "./schema.mjs"
+import { selectDefaultAttempt } from "./ui/model.mjs"
 
 const STORYBOOK_PATH_PATTERNS = [
   /^\.storybook\//,
@@ -57,15 +58,6 @@ export function frontendImpactTriggered(changedFiles) {
   return changedFiles.some((file) => FRONTEND_IMPACT_PATTERNS.some((re) => re.test(file)))
 }
 
-async function defaultExec(cmd, args, options = {}) {
-  return await execa(cmd, args, {
-    cwd: options.cwd,
-    env: options.env ? { ...process.env, ...options.env } : process.env,
-    stdio: options.stdio ?? "pipe",
-    reject: false,
-  })
-}
-
 function mapConclusion(run) {
   if (!run) return "unknown"
   if (run.status && run.status !== "completed") return "in-progress"
@@ -83,7 +75,8 @@ function mapConclusion(run) {
   }
 }
 
-function findFilesRecursive(rootDir, predicate) {
+/** Regular files under `rootDir`, sorted. Symlinks are never followed, so an extracted artifact cannot reach outside it. */
+function findFiles(rootDir, predicate) {
   if (!existsSync(rootDir)) return []
   const matches = []
   const stack = [rootDir]
@@ -91,10 +84,8 @@ function findFilesRecursive(rootDir, predicate) {
     const current = stack.pop()
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name)
-      assertContainedPath(rootDir, path.relative(rootDir, full))
-      if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) stack.push(full)
-      else if (entry.isFile() && predicate(entry.name, full)) matches.push(full)
+      else if (entry.isFile() && predicate(entry.name)) matches.push(full)
     }
   }
   return matches.sort()
@@ -110,84 +101,440 @@ function pickLatestRun(runs, predicate) {
   })[0]
 }
 
-async function ghJson(args, repoRoot, ghExec) {
-  const res = await ghExec("gh", args, { cwd: repoRoot })
-  if (res.exitCode !== 0) {
-    const msg = sanitizeErrorSummary(res.stderr || res.stdout || `gh exited ${res.exitCode}`, 240)
-    const code = /401|403|not logged in|authentication/i.test(msg) ? "unauthorized" : "api-error"
-    const err = new Error(msg)
-    err.reasonCode = code
-    throw err
+function makeSourceError(source, reasonCode, message) {
+  return {
+    source,
+    reasonCode,
+    message: sanitizeErrorSummary(message, 260),
+    at: new Date().toISOString(),
   }
-  return parseBoundedJson(String(res.stdout ?? "{}"))
 }
 
-async function downloadArtifactViaGh({
+/** Run read-only `gh` returning JSON with one automatic retry on transient failure. */
+export async function ghJsonWithRetry(args, repoRoot, ghExec = execCommand) {
+  let lastError = null
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const res = await ghExec("gh", args, { cwd: repoRoot })
+    if (res.exitCode === 0) return parseBoundedJson(String(res.stdout ?? "{}"))
+    const msg = sanitizeErrorSummary(res.stderr || res.stdout || `gh exited ${res.exitCode}`, 240)
+    const isAuth = /401|403|not logged in|authentication/i.test(msg)
+    const err = new Error(msg)
+    err.reasonCode = isAuth ? "unauthorized" : "api-error"
+    lastError = err
+    if (isAuth) break
+  }
+  throw lastError
+}
+
+async function downloadArtifactWithRetry({
   repoRoot,
   repository,
   runId,
   artifactName,
   destDir,
-  ghExec,
+  ghExec = execCommand,
 }) {
   mkdirSync(destDir, { recursive: true })
   const args = ["run", "download", String(runId), "--name", artifactName, "--dir", destDir]
   if (repository) args.push("--repo", repository)
-  const res = await ghExec("gh", args, { cwd: repoRoot })
-  if (res.exitCode !== 0) {
-    const msg = sanitizeErrorSummary(res.stderr || res.stdout || `download failed`, 240)
+  let lastError = null
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const res = await ghExec("gh", args, { cwd: repoRoot })
+    if (res.exitCode === 0) return destDir
+    const msg = sanitizeErrorSummary(res.stderr || res.stdout || "download failed", 240)
     const err = new Error(`Failed to download artifact ${artifactName}: ${msg}`)
     err.reasonCode = /401|403/i.test(msg) ? "unauthorized" : "api-error"
-    throw err
+    lastError = err
+    if (err.reasonCode === "unauthorized") break
   }
-  return destDir
+  throw lastError
+}
+
+function artifactDir(cacheDir, runId, runAttempt, artifactName) {
+  return path.join(cacheDir, "artifacts", `${runId}-${runAttempt}`, artifactName)
+}
+
+function runAttemptOf(run) {
+  return Number(run.run_attempt ?? 1)
+}
+
+function isFresh(artifact) {
+  return Boolean(artifact && !artifact.expired)
+}
+
+function artifactAvailability(artifact, localDir) {
+  if (localDir) return "cached-local"
+  if (!artifact) return "missing"
+  return artifact.expired ? "expired" : "downloadable"
+}
+
+/** Report-artifact metadata attached to every attempt of a Playwright-shaped run. */
+function reportArtifactMeta({ artifact, run, localDir, fallbackName, reportName }) {
+  const base = {
+    artifactId: artifact?.id ?? null,
+    artifactName: artifact?.name ?? fallbackName,
+    availability: artifactAvailability(artifact, localDir),
+    remoteUrl: run.html_url ?? null,
+    expiresAt: artifact?.expires_at ?? null,
+  }
+  return {
+    ...base,
+    htmlReport: artifact ? { ...base, name: reportName, localCachePath: localDir } : null,
+  }
+}
+
+function readJsonReport(file) {
+  const text = readFileSync(file, "utf8")
+  return { raw: parseBoundedJson(text), digest: computeDigest(text) }
 }
 
 /**
- * Pull CI evidence for a PR (both `CI/CD Pipeline` and `Storybook`) via local
- * authenticated `gh` CLI without requiring any CI workflow changes.
+ * Download one run artifact into the cache and `read` it. A failed download or
+ * an unreadable payload becomes a source error on `errors`, and `null`.
  */
-export async function pullPrEvidence({
+async function fetchArtifact(ctx, run, artifact, source, errors, read) {
+  const destDir = artifactDir(ctx.cacheDir, run.id, runAttemptOf(run), artifact.name)
+  try {
+    await downloadArtifactWithRetry({
+      repoRoot: ctx.repoRoot,
+      repository: ctx.repository,
+      runId: run.id,
+      artifactName: artifact.name,
+      destDir,
+      ghExec: ctx.ghExec,
+    })
+    return read(destDir)
+  } catch (err) {
+    const reasonCode = err.reasonCode ?? (err instanceof SyntaxError ? "invalid-json" : "api-error")
+    errors.push(makeSourceError(source, reasonCode, err.message))
+    return null
+  }
+}
+
+async function listRunArtifacts(ctx, run) {
+  const payload = await ghJsonWithRetry(
+    ["api", `repos/${ctx.repository}/actions/runs/${run.id}/artifacts?per_page=100`],
+    ctx.repoRoot,
+    ctx.ghExec
+  )
+  return Array.isArray(payload.artifacts) ? payload.artifacts : []
+}
+
+/** Fields every CI-run execution shares. */
+function ciExecutionBase(ctx, run) {
+  return {
+    origin: "ci",
+    revisionVerified: true,
+    repository: ctx.repository,
+    prHeadSha: ctx.headSha,
+    worktreeDirty: false,
+    runId: run.id,
+    runAttempt: runAttemptOf(run),
+    runUrl: run.html_url ?? null,
+    createdAt: run.created_at ?? new Date().toISOString(),
+  }
+}
+
+function storeAdapted(ctx, execution, adapted, { sourceErrors = [], parsedArtifacts }) {
+  storeExecutionSnapshot(ctx.cacheDir, {
+    execution,
+    caseResults: adapted.caseResults,
+    sourceErrors,
+    parsedArtifacts,
+    hits: adapted.hits,
+    misses: adapted.misses,
+  })
+  return execution.executionKey
+}
+
+/** A source whose workflow never ran for this head SHA: placeholders that say why. */
+function storeUntriggered(
+  ctx,
+  { source, workflowName, mode, triggerStatus, revisionNote, completenessNote }
+) {
+  const keyPrefix = ctx.prNumber
+    ? `pr-${ctx.prNumber}:${ctx.headSha.slice(0, 12)}`
+    : ctx.headSha.slice(0, 12)
+  const execution = {
+    executionKey: `ci:${source}:${keyPrefix}`,
+    origin: "ci",
+    source,
+    triggerStatus,
+    revisionVerified: true,
+    revisionNote,
+    repository: ctx.repository,
+    workflowName,
+    prNumber: ctx.prNumber,
+    prHeadSha: ctx.headSha,
+    testedSha: ctx.headSha,
+    buildSha: "",
+    worktreeDirty: false,
+    mode,
+    runId: null,
+    runAttempt: null,
+    runUrl: ctx.prUrl,
+    conclusion: triggerStatus === "path-filtered" ? "not-triggered" : "unknown",
+    completeness: "empty",
+    completenessNote,
+    contentDigest: "",
+    createdAt: new Date().toISOString(),
+    expiresAt: null,
+  }
+  return storeAdapted(ctx, execution, adaptUntriggeredSource({ catalog: ctx.catalog, execution }), {
+    parsedArtifacts: 0,
+  })
+}
+
+async function collectProductE2e(ctx, run, artifacts) {
+  const source = "product-e2e"
+  const jsonArt = artifacts.find((a) => a.name === "playwright-json")
+  const htmlArt = artifacts.find((a) => a.name === "playwright-report")
+  const manifestArt = artifacts.find((a) => a.name === "playground-manifest-product-e2e")
+  const errors = []
+
+  const manifest = isFresh(manifestArt)
+    ? await fetchArtifact(ctx, run, manifestArt, source, errors, (dir) => {
+        const file = findFiles(dir, (name) => name.endsWith(".json"))[0]
+        return file ? parseBoundedJson(readFileSync(file, "utf8")) : null
+      })
+    : null
+  const localHtmlDir =
+    ctx.withReports && isFresh(htmlArt)
+      ? await fetchArtifact(ctx, run, htmlArt, source, errors, (dir) =>
+          existsSync(path.join(dir, "index.html")) ? dir : null
+        )
+      : null
+  let report = null
+  if (isFresh(jsonArt)) {
+    report = await fetchArtifact(ctx, run, jsonArt, source, errors, (dir) => {
+      const file = findFiles(dir, (name) => name.endsWith(".json"))[0]
+      return file ? readJsonReport(file) : null
+    })
+  } else if (jsonArt?.expired) {
+    errors.push(
+      makeSourceError(source, "expired", "playwright-json artifact expired (14-day retention).")
+    )
+  }
+
+  const completed = run.status === "completed"
+  const pathFiltered = !jsonArt && completed && frontendImpactTriggered(ctx.changedFiles) === false
+  const execution = {
+    ...ciExecutionBase(ctx, run),
+    executionKey: `ci:${source}:${run.id}:${runAttemptOf(run)}`,
+    source,
+    triggerStatus: !completed
+      ? "in-progress"
+      : pathFiltered
+        ? "path-filtered"
+        : jsonArt
+          ? "triggered"
+          : "missing",
+    revisionNote: manifest
+      ? `Shard manifest verified buildSha=${String(manifest.buildSha || "").slice(0, 12)} (${manifest.presentShardCount}/${manifest.expectedShardCount} shards).`
+      : "Associated by head SHA (this run has no shard manifest).",
+    workflowName: run.name ?? "CI/CD Pipeline",
+    prNumber: ctx.prNumber ?? manifest?.prNumber ?? null,
+    testedSha: manifest?.testedSha || run.head_sha || ctx.headSha,
+    buildSha: manifest?.buildSha || "",
+    mode: "ci-static",
+    conclusion: pathFiltered ? "not-triggered" : mapConclusion(run),
+    completeness: manifest?.completeness || (report ? "complete" : "empty"),
+    completenessNote:
+      manifest?.completenessNote ||
+      (report
+        ? "Loaded merged playwright-json from CI/CD Pipeline."
+        : pathFiltered
+          ? "Frontend E2E was skipped by change impact filter."
+          : jsonArt?.expired
+            ? "playwright-json expired; inspect original CI run."
+            : "playwright-json not available yet for this run."),
+    contentDigest: report?.digest ?? "",
+    expiresAt: jsonArt?.expires_at ?? null,
+  }
+
+  const adapted = report
+    ? adaptPlaywrightReport({
+        catalog: ctx.catalog,
+        rawReport: report.raw,
+        execution,
+        reportArtifactMeta: reportArtifactMeta({
+          artifact: htmlArt,
+          run,
+          localDir: localHtmlDir,
+          fallbackName: "playwright-report",
+          reportName: "playwright-report",
+        }),
+        failOnFlaky: true,
+      })
+    : adaptUntriggeredSource({ catalog: ctx.catalog, execution })
+  return storeAdapted(ctx, execution, adapted, {
+    sourceErrors: errors,
+    parsedArtifacts: (report ? 1 : 0) + (manifest ? 1 : 0),
+  })
+}
+
+async function collectJest(ctx, run, artifacts) {
+  const source = "jest"
+  const shards = artifacts.filter((a) => /^jest-shard-\d+$/.test(a.name))
+  const errors = []
+  const xmlDocs = []
+  let missingShard = false
+  for (const shard of shards) {
+    if (shard.expired) {
+      missingShard = true
+      errors.push(makeSourceError(source, "expired", `${shard.name} expired (7-day retention).`))
+      continue
+    }
+    const docs = await fetchArtifact(ctx, run, shard, source, errors, (dir) =>
+      findFiles(dir, (name) => name.endsWith(".xml")).map((file) => readFileSync(file, "utf8"))
+    )
+    if (docs) xmlDocs.push(...docs)
+    else missingShard = true
+  }
+
+  const execution = {
+    ...ciExecutionBase(ctx, run),
+    executionKey: `ci:${source}:${run.id}:${runAttemptOf(run)}`,
+    source,
+    triggerStatus:
+      run.status !== "completed"
+        ? "in-progress"
+        : shards.length > 0
+          ? "triggered"
+          : "path-filtered",
+    revisionNote: "PR Jest runs incrementally via jest-plan (7-day shard retention).",
+    workflowName: run.name ?? "CI/CD Pipeline",
+    prNumber: ctx.prNumber,
+    testedSha: run.head_sha || ctx.headSha,
+    buildSha: "",
+    mode: "jest-ci",
+    conclusion: shards.length > 0 ? mapConclusion(run) : "not-triggered",
+    completeness: xmlDocs.length === 0 ? "empty" : missingShard ? "partial" : "complete",
+    completenessNote:
+      xmlDocs.length > 0
+        ? `Loaded ${xmlDocs.length} Jest JUnit XML shard document(s).`
+        : "No Jest JUnit shard XMLs available for this run.",
+    contentDigest: xmlDocs.length > 0 ? computeDigest(xmlDocs.join("\n")) : "",
+    expiresAt: shards[0]?.expires_at ?? null,
+  }
+  const adapted =
+    xmlDocs.length > 0
+      ? adaptJestJUnit({ catalog: ctx.catalog, xmlDocuments: xmlDocs, execution })
+      : adaptUntriggeredSource({ catalog: ctx.catalog, execution })
+  return storeAdapted(ctx, execution, adapted, {
+    sourceErrors: errors,
+    parsedArtifacts: xmlDocs.length,
+  })
+}
+
+async function collectStorybook(ctx, run, artifacts) {
+  const source = "storybook"
+  const artifact = artifacts.find((a) => a.name === "storybook-quality")
+  const errors = []
+  let bundle = null
+  if (isFresh(artifact)) {
+    bundle = await fetchArtifact(ctx, run, artifact, source, errors, (dir) => {
+      const resultsFile =
+        findFiles(dir, (name) => name === "results.json")[0] ??
+        findFiles(dir, (name) => name.endsWith(".json") && name !== "playground-manifest.json")[0]
+      const manifestFile = findFiles(dir, (name) => name === "playground-manifest.json")[0]
+      const htmlIndex = findFiles(dir, (name) => name === "index.html")[0]
+      return {
+        report: resultsFile ? readJsonReport(resultsFile) : null,
+        manifest: manifestFile ? parseBoundedJson(readFileSync(manifestFile, "utf8")) : null,
+        htmlDir: htmlIndex ? path.dirname(htmlIndex) : null,
+      }
+    })
+  } else if (artifact?.expired) {
+    errors.push(
+      makeSourceError(source, "expired", "storybook-quality artifact expired (7-day retention).")
+    )
+  }
+  const { report = null, manifest = null, htmlDir = null } = bundle ?? {}
+
+  const execution = {
+    ...ciExecutionBase(ctx, run),
+    executionKey: `ci:${source}:${run.id}:${runAttemptOf(run)}`,
+    source,
+    triggerStatus: run.status !== "completed" ? "in-progress" : "triggered",
+    revisionNote: manifest
+      ? `Storybook manifest verified (${manifest.storySelectionCount} selected story files).`
+      : "Storybook quality suite (macos-26, retries: 0, 7-day retention).",
+    workflowName: run.name ?? "Storybook",
+    prNumber: ctx.prNumber ?? manifest?.prNumber ?? null,
+    testedSha: manifest?.testedSha || run.head_sha || ctx.headSha,
+    buildSha: manifest?.buildSha || "",
+    mode: "storybook-quality",
+    conclusion: mapConclusion(run),
+    completeness: report ? "complete" : "empty",
+    completenessNote:
+      manifest?.completenessNote ||
+      (report
+        ? "Loaded storybook-quality results.json."
+        : artifact?.expired
+          ? "storybook-quality expired."
+          : "storybook-quality artifact unavailable."),
+    contentDigest: report?.digest ?? "",
+    expiresAt: artifact?.expires_at ?? null,
+  }
+  const adapted = report
+    ? adaptPlaywrightReport({
+        catalog: ctx.catalog,
+        rawReport: report.raw,
+        execution,
+        reportArtifactMeta: reportArtifactMeta({
+          artifact,
+          run,
+          localDir: htmlDir,
+          fallbackName: "storybook-quality",
+          reportName: "storybook-playwright-report",
+        }),
+        failOnFlaky: true,
+      })
+    : adaptUntriggeredSource({ catalog: ctx.catalog, execution })
+  return storeAdapted(ctx, execution, adapted, {
+    sourceErrors: errors,
+    parsedArtifacts: (report ? 1 : 0) + (manifest ? 1 : 0),
+  })
+}
+
+/**
+ * Shared CI evidence collector reused by both `pnpm playground pull --pr` and
+ * `scripts/ci/report/playground-aggregate.mjs` (`.github/workflows/report.yml`).
+ */
+export async function collectCiEvidence({
   repoRoot,
   cacheDir = path.resolve(repoRoot, DEFAULT_CACHE_DIR),
   catalogPath = DEFAULT_CATALOG_PATH,
-  pr,
-  sha = null,
+  repository,
+  headSha,
+  prNumber = null,
+  prUrl = null,
+  changedFiles = [],
   withReports = false,
-  repository = null,
-  ghExec = defaultExec,
+  ghExec = execCommand,
 }) {
-  const prNumber = Number(pr)
-  if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new Error(`Invalid PR number: ${pr}`)
-  }
-
-  const catalog = loadCatalog(catalogPath)
-  const repoArgs = repository ? ["--repo", repository] : []
-  const repoInfo = repository
-    ? { nameWithOwner: repository }
-    : await ghJson(["repo", "view", "--json", "nameWithOwner"], repoRoot, ghExec)
-  const repoSlug = repoInfo.nameWithOwner
-
-  const prInfo = await ghJson(
-    ["pr", "view", String(prNumber), ...repoArgs, "--json", "number,headRefOid,url,files"],
+  const ctx = {
     repoRoot,
-    ghExec
-  )
-  const targetSha = sha || prInfo.headRefOid
-  const changedFiles = Array.isArray(prInfo.files)
-    ? prInfo.files.map((f) => String(f.path ?? ""))
-    : []
-  const runsPayload = await ghJson(
+    cacheDir,
+    catalog: loadCatalog(catalogPath),
+    repository,
+    headSha,
+    prNumber: prNumber ? Number(prNumber) : null,
+    prUrl: prUrl ?? null,
+    changedFiles,
+    withReports,
+    ghExec,
+  }
+  const runsPayload = await ghJsonWithRetry(
     [
       "api",
-      `repos/${repoSlug}/actions/runs?head_sha=${encodeURIComponent(targetSha)}&per_page=100`,
+      `repos/${repository}/actions/runs?head_sha=${encodeURIComponent(headSha)}&per_page=100`,
     ],
     repoRoot,
     ghExec
   )
   const runs = Array.isArray(runsPayload.workflow_runs) ? runsPayload.workflow_runs : []
-
   const ciRun = pickLatestRun(
     runs,
     (r) => r.name === "CI/CD Pipeline" || String(r.path ?? "").endsWith("/ci.yml")
@@ -197,520 +544,113 @@ export async function pullPrEvidence({
     (r) => r.name === "Storybook" || String(r.path ?? "").endsWith("/storybook.yml")
   )
 
-  const summary = {
-    repository: repoSlug,
-    prNumber,
-    prHeadSha: targetSha,
-    executions: [],
-    warnings: [],
-  }
+  const executionKeys = []
 
-  // ── 1. CI/CD Pipeline → Product E2E + Jest ────────────────────────────────
-  if (!ciRun) {
-    const triggered = frontendImpactTriggered(changedFiles)
-    const triggerStatus = triggered === false ? "path-filtered" : "missing"
-    const execObj = {
-      executionKey: `ci:product-e2e:pr-${prNumber}:${targetSha.slice(0, 12)}`,
-      origin: "ci",
-      source: "product-e2e",
-      triggerStatus,
-      revisionVerified: true,
-      revisionNote: "Associated by PR head SHA (no CI/CD Pipeline run found)",
-      repository: repoSlug,
-      workflowName: "CI/CD Pipeline",
-      prNumber,
-      prHeadSha: targetSha,
-      testedSha: targetSha,
-      buildSha: "",
-      worktreeDirty: false,
-      mode: "ci-static",
-      runId: null,
-      runAttempt: null,
-      runUrl: prInfo.url ?? null,
-      conclusion: triggerStatus === "path-filtered" ? "not-triggered" : "unknown",
-      completeness: "empty",
-      completenessNote:
-        triggerStatus === "path-filtered"
-          ? "Changed files did not trigger frontend E2E impact."
-          : "No CI/CD Pipeline run found for this PR head SHA.",
-      contentDigest: "",
-      createdAt: new Date().toISOString(),
-      expiresAt: null,
-    }
-    const adapted = adaptUntriggeredSource({ catalog, execution: execObj })
-    storeExecutionSnapshot(cacheDir, {
-      execution: execObj,
-      caseResults: adapted.caseResults,
-      parsedArtifacts: 0,
-      hits: 0,
-      misses: adapted.misses,
-    })
-    summary.executions.push(execObj.executionKey)
+  if (ciRun) {
+    const artifacts = await listRunArtifacts(ctx, ciRun)
+    executionKeys.push(await collectProductE2e(ctx, ciRun, artifacts))
+    executionKeys.push(await collectJest(ctx, ciRun, artifacts))
   } else {
-    const attempt = Number(ciRun.run_attempt ?? 1)
-    const artifactsPayload = await ghJson(
-      ["api", `repos/${repoSlug}/actions/runs/${ciRun.id}/artifacts?per_page=100`],
-      repoRoot,
-      ghExec
-    )
-    const artifacts = Array.isArray(artifactsPayload.artifacts) ? artifactsPayload.artifacts : []
-    const pwJsonArt = artifacts.find((a) => a.name === "playwright-json")
-    const pwHtmlArt = artifacts.find((a) => a.name === "playwright-report")
-    const manifestArt = artifacts.find((a) => a.name === "playground-manifest-product-e2e")
-    const jestShardArts = artifacts.filter((a) => /^jest-shard-\d+$/.test(a.name))
-
-    // Product E2E
-    const e2eKey = `ci:product-e2e:${ciRun.id}:${attempt}`
-    const e2eErrors = []
-    let e2eRaw = null
-    let e2eDigest = ""
-    let localHtmlDir = null
-    let e2eManifest = null
-
-    if (manifestArt && !manifestArt.expired) {
-      const mDest = path.join(cacheDir, "artifacts", `${ciRun.id}-${attempt}`, "manifest-e2e")
-      try {
-        await downloadArtifactViaGh({
-          repoRoot,
-          repository: repoSlug,
-          runId: ciRun.id,
-          artifactName: manifestArt.name,
-          destDir: mDest,
-          ghExec,
-        })
-        const mFiles = findFilesRecursive(mDest, (name) => name.endsWith(".json"))
-        if (mFiles[0]) e2eManifest = parseBoundedJson(readFileSync(mFiles[0], "utf8"))
-      } catch (err) {
-        e2eErrors.push({
-          source: "product-e2e",
-          reasonCode: err.reasonCode ?? "api-error",
-          message: sanitizeErrorSummary(err.message, 260),
-          at: new Date().toISOString(),
-        })
-      }
-    }
-
-    if (pwHtmlArt && !pwHtmlArt.expired && withReports) {
-      const dest = path.join(cacheDir, "artifacts", `${ciRun.id}-${attempt}`, "playwright-report")
-      try {
-        await downloadArtifactViaGh({
-          repoRoot,
-          repository: repoSlug,
-          runId: ciRun.id,
-          artifactName: "playwright-report",
-          destDir: dest,
-          ghExec,
-        })
-        if (existsSync(path.join(dest, "index.html"))) localHtmlDir = dest
-      } catch (err) {
-        e2eErrors.push({
-          source: "product-e2e",
-          reasonCode: err.reasonCode ?? "api-error",
-          message: sanitizeErrorSummary(err.message, 260),
-          at: new Date().toISOString(),
-        })
-      }
-    }
-
-    if (pwJsonArt && !pwJsonArt.expired) {
-      const dest = path.join(cacheDir, "artifacts", `${ciRun.id}-${attempt}`, "playwright-json")
-      try {
-        await downloadArtifactViaGh({
-          repoRoot,
-          repository: repoSlug,
-          runId: ciRun.id,
-          artifactName: "playwright-json",
-          destDir: dest,
-          ghExec,
-        })
-        const jsonFiles = findFilesRecursive(dest, (name) => name.endsWith(".json"))
-        if (jsonFiles.length > 0) {
-          const text = readFileSync(jsonFiles[0], "utf8")
-          e2eDigest = computeDigest(text)
-          e2eRaw = parseBoundedJson(text)
-        }
-      } catch (err) {
-        e2eErrors.push({
-          source: "product-e2e",
-          reasonCode: err.reasonCode ?? "api-error",
-          message: sanitizeErrorSummary(err.message, 260),
-          at: new Date().toISOString(),
-        })
-      }
-    } else if (pwJsonArt?.expired) {
-      e2eErrors.push({
+    const triggerStatus =
+      frontendImpactTriggered(changedFiles) === false ? "path-filtered" : "missing"
+    executionKeys.push(
+      storeUntriggered(ctx, {
         source: "product-e2e",
-        reasonCode: "expired",
-        message: "playwright-json artifact has expired (14-day retention).",
-        at: new Date().toISOString(),
+        workflowName: "CI/CD Pipeline",
+        mode: "ci-static",
+        triggerStatus,
+        revisionNote: "Associated by head SHA (no CI/CD Pipeline run found).",
+        completenessNote:
+          triggerStatus === "path-filtered"
+            ? "Changed files did not trigger frontend E2E impact."
+            : "No CI/CD Pipeline run found for this head SHA.",
       })
-    }
-
-    const e2ePathFiltered =
-      !pwJsonArt && ciRun.status === "completed" && frontendImpactTriggered(changedFiles) === false
-    const e2eExecution = {
-      executionKey: e2eKey,
-      origin: "ci",
-      source: "product-e2e",
-      triggerStatus:
-        ciRun.status !== "completed"
-          ? "in-progress"
-          : e2ePathFiltered
-            ? "path-filtered"
-            : pwJsonArt
-              ? "triggered"
-              : "missing",
-      revisionVerified: true,
-      revisionNote: e2eManifest
-        ? `P2 manifest verified buildSha=${String(e2eManifest.buildSha || "").slice(0, 12)} (${e2eManifest.presentShardCount}/${e2eManifest.expectedShardCount} shards).`
-        : "Associated by PR head SHA via gh (no P2 manifest in this run).",
-      repository: repoSlug,
-      workflowName: ciRun.name ?? "CI/CD Pipeline",
-      prNumber,
-      prHeadSha: targetSha,
-      testedSha: e2eManifest?.testedSha || ciRun.head_sha || targetSha,
-      buildSha: e2eManifest?.buildSha || "",
-      worktreeDirty: false,
-      mode: "ci-static",
-      runId: ciRun.id,
-      runAttempt: attempt,
-      runUrl: ciRun.html_url ?? null,
-      conclusion: e2ePathFiltered ? "not-triggered" : mapConclusion(ciRun),
-      completeness: e2eManifest?.completeness || (e2eRaw ? "complete" : "empty"),
-      completenessNote: e2eManifest?.completenessNote
-        ? e2eManifest.completenessNote
-        : e2eRaw
-          ? "Loaded merged playwright-json from CI/CD Pipeline."
-          : e2ePathFiltered
-            ? "Frontend E2E was skipped by change impact filter."
-            : pwJsonArt?.expired
-              ? "playwright-json expired; inspect original CI run."
-              : "playwright-json not available yet for this run.",
-      contentDigest: e2eDigest,
-      createdAt: ciRun.created_at ?? new Date().toISOString(),
-      expiresAt: pwJsonArt?.expires_at ?? null,
-    }
-
-    const reportAvailability = localHtmlDir
-      ? "cached-local"
-      : pwHtmlArt
-        ? pwHtmlArt.expired
-          ? "expired"
-          : "downloadable"
-        : "missing"
-
-    const e2eAdapted = e2eRaw
-      ? adaptPlaywrightReport({
-          catalog,
-          rawReport: e2eRaw,
-          execution: e2eExecution,
-          reportArtifactMeta: {
-            artifactId: pwHtmlArt?.id ?? null,
-            artifactName: pwHtmlArt?.name ?? "playwright-report",
-            availability: reportAvailability,
-            remoteUrl: ciRun.html_url ?? null,
-            expiresAt: pwHtmlArt?.expires_at ?? null,
-            htmlReport: pwHtmlArt
-              ? {
-                  name: "playwright-report",
-                  artifactId: pwHtmlArt.id,
-                  artifactName: pwHtmlArt.name,
-                  localCachePath: localHtmlDir,
-                  remoteUrl: ciRun.html_url ?? null,
-                  availability: reportAvailability,
-                  expiresAt: pwHtmlArt.expires_at ?? null,
-                }
-              : null,
-          },
-          failOnFlaky: true,
-        })
-      : adaptUntriggeredSource({ catalog, execution: e2eExecution })
-
-    storeExecutionSnapshot(cacheDir, {
-      execution: e2eExecution,
-      caseResults: e2eAdapted.caseResults,
-      sourceErrors: e2eErrors,
-      parsedArtifacts: e2eRaw ? 1 : 0,
-      hits: e2eAdapted.hits,
-      misses: e2eAdapted.misses,
-    })
-    summary.executions.push(e2eKey)
-
-    // Jest JUnit shards from same CI run
-    const jestKey = `ci:jest:${ciRun.id}:${attempt}`
-    const jestErrors = []
-    const xmlDocs = []
-    let missingShard = false
-
-    for (const shard of jestShardArts) {
-      if (shard.expired) {
-        missingShard = true
-        jestErrors.push({
-          source: "jest",
-          reasonCode: "expired",
-          message: `${shard.name} expired (7-day retention).`,
-          at: new Date().toISOString(),
-        })
-        continue
-      }
-      const dest = path.join(cacheDir, "artifacts", `${ciRun.id}-${attempt}`, shard.name)
-      try {
-        await downloadArtifactViaGh({
-          repoRoot,
-          repository: repoSlug,
-          runId: ciRun.id,
-          artifactName: shard.name,
-          destDir: dest,
-          ghExec,
-        })
-        for (const xmlFile of findFilesRecursive(dest, (name) => name.endsWith(".xml"))) {
-          xmlDocs.push(readFileSync(xmlFile, "utf8"))
-        }
-      } catch (err) {
-        missingShard = true
-        jestErrors.push({
-          source: "jest",
-          reasonCode: err.reasonCode ?? "api-error",
-          message: sanitizeErrorSummary(err.message, 260),
-          at: new Date().toISOString(),
-        })
-      }
-    }
-
-    const jestExecution = {
-      executionKey: jestKey,
-      origin: "ci",
-      source: "jest",
-      triggerStatus:
-        ciRun.status !== "completed"
-          ? "in-progress"
-          : jestShardArts.length > 0
-            ? "triggered"
-            : "path-filtered",
-      revisionVerified: true,
-      revisionNote: "PR Jest runs incrementally via jest-plan (7-day shard retention).",
-      repository: repoSlug,
-      workflowName: ciRun.name ?? "CI/CD Pipeline",
-      prNumber,
-      prHeadSha: targetSha,
-      testedSha: ciRun.head_sha ?? targetSha,
-      buildSha: "",
-      worktreeDirty: false,
-      mode: "jest-ci",
-      runId: ciRun.id,
-      runAttempt: attempt,
-      runUrl: ciRun.html_url ?? null,
-      conclusion: jestShardArts.length > 0 ? mapConclusion(ciRun) : "not-triggered",
-      completeness: xmlDocs.length === 0 ? "empty" : missingShard ? "partial" : "complete",
-      completenessNote:
-        xmlDocs.length > 0
-          ? `Loaded ${xmlDocs.length} Jest JUnit XML shard document(s).`
-          : "No Jest JUnit shard XMLs available for this run.",
-      contentDigest: xmlDocs.length > 0 ? computeDigest(xmlDocs.join("\n")) : "",
-      createdAt: ciRun.created_at ?? new Date().toISOString(),
-      expiresAt: jestShardArts[0]?.expires_at ?? null,
-    }
-
-    const jestAdapted =
-      xmlDocs.length > 0
-        ? adaptJestJUnit({ catalog, xmlDocuments: xmlDocs, execution: jestExecution })
-        : adaptUntriggeredSource({ catalog, execution: jestExecution })
-
-    storeExecutionSnapshot(cacheDir, {
-      execution: jestExecution,
-      caseResults: jestAdapted.caseResults,
-      sourceErrors: jestErrors,
-      parsedArtifacts: xmlDocs.length,
-      hits: jestAdapted.hits,
-      misses: jestAdapted.misses,
-    })
-    summary.executions.push(jestKey)
+    )
   }
 
-  // ── 2. Storybook Workflow ─────────────────────────────────────────────────
-  if (!sbRun) {
-    const sbTriggered = storybookPathsTriggered(changedFiles)
-    const triggerStatus = sbTriggered === false ? "path-filtered" : "missing"
-    const sbExec = {
-      executionKey: `ci:storybook:pr-${prNumber}:${targetSha.slice(0, 12)}`,
-      origin: "ci",
-      source: "storybook",
-      triggerStatus,
-      revisionVerified: true,
-      revisionNote:
-        triggerStatus === "path-filtered"
-          ? "Storybook workflow did not trigger because PR paths did not match .github/workflows/storybook.yml."
-          : "No Storybook workflow run found for this PR head SHA.",
-      repository: repoSlug,
-      workflowName: "Storybook",
-      prNumber,
-      prHeadSha: targetSha,
-      testedSha: targetSha,
-      buildSha: "",
-      worktreeDirty: false,
-      mode: "storybook-quality",
-      runId: null,
-      runAttempt: null,
-      runUrl: prInfo.url ?? null,
-      conclusion: triggerStatus === "path-filtered" ? "not-triggered" : "unknown",
-      completeness: "empty",
-      completenessNote:
-        triggerStatus === "path-filtered"
-          ? "Path filter skipped Storybook (e.g. changes only under app/**/*.tsx or tests/e2e/web/**)."
-          : "Storybook run missing for this revision.",
-      contentDigest: "",
-      createdAt: new Date().toISOString(),
-      expiresAt: null,
-    }
-    const adapted = adaptUntriggeredSource({ catalog, execution: sbExec })
-    storeExecutionSnapshot(cacheDir, {
-      execution: sbExec,
-      caseResults: adapted.caseResults,
-      parsedArtifacts: 0,
-      hits: 0,
-      misses: adapted.misses,
-    })
-    summary.executions.push(sbExec.executionKey)
+  if (sbRun) {
+    executionKeys.push(await collectStorybook(ctx, sbRun, await listRunArtifacts(ctx, sbRun)))
   } else {
-    const attempt = Number(sbRun.run_attempt ?? 1)
-    const sbKey = `ci:storybook:${sbRun.id}:${attempt}`
-    const artifactsPayload = await ghJson(
-      ["api", `repos/${repoSlug}/actions/runs/${sbRun.id}/artifacts?per_page=100`],
-      repoRoot,
-      ghExec
-    )
-    const artifacts = Array.isArray(artifactsPayload.artifacts) ? artifactsPayload.artifacts : []
-    const sbArt = artifacts.find((a) => a.name === "storybook-quality")
-    const sbErrors = []
-    let sbRaw = null
-    let sbDigest = ""
-    let sbHtmlDir = null
-
-    if (sbArt && !sbArt.expired) {
-      const dest = path.join(cacheDir, "artifacts", `${sbRun.id}-${attempt}`, "storybook-quality")
-      try {
-        await downloadArtifactViaGh({
-          repoRoot,
-          repository: repoSlug,
-          runId: sbRun.id,
-          artifactName: "storybook-quality",
-          destDir: dest,
-          ghExec,
-        })
-        const jsonFiles = findFilesRecursive(
-          dest,
-          (name) => name === "results.json" || name.endsWith(".json")
-        )
-        const resultsJson =
-          jsonFiles.find((f) => path.basename(f) === "results.json") ?? jsonFiles[0]
-        if (resultsJson) {
-          const text = readFileSync(resultsJson, "utf8")
-          sbDigest = computeDigest(text)
-          sbRaw = parseBoundedJson(text)
-        }
-        const htmlIndex = findFilesRecursive(dest, (name) => name === "index.html")[0]
-        if (htmlIndex) sbHtmlDir = path.dirname(htmlIndex)
-      } catch (err) {
-        sbErrors.push({
-          source: "storybook",
-          reasonCode: err.reasonCode ?? "api-error",
-          message: sanitizeErrorSummary(err.message, 260),
-          at: new Date().toISOString(),
-        })
-      }
-    } else if (sbArt?.expired) {
-      sbErrors.push({
+    const triggerStatus =
+      storybookPathsTriggered(changedFiles) === false ? "path-filtered" : "missing"
+    executionKeys.push(
+      storeUntriggered(ctx, {
         source: "storybook",
-        reasonCode: "expired",
-        message: "storybook-quality artifact expired (7-day retention).",
-        at: new Date().toISOString(),
+        workflowName: "Storybook",
+        mode: "storybook-quality",
+        triggerStatus,
+        revisionNote:
+          triggerStatus === "path-filtered"
+            ? "Storybook workflow did not trigger because PR paths did not match .github/workflows/storybook.yml."
+            : "No Storybook workflow run found for this head SHA.",
+        completenessNote:
+          triggerStatus === "path-filtered"
+            ? "Path filter skipped Storybook (e.g. changes only under app/**/*.tsx or tests/e2e/web/**)."
+            : "Storybook run missing or pending for this revision.",
       })
-    }
-
-    const sbExecution = {
-      executionKey: sbKey,
-      origin: "ci",
-      source: "storybook",
-      triggerStatus: sbRun.status !== "completed" ? "in-progress" : "triggered",
-      revisionVerified: true,
-      revisionNote: "Storybook quality suite (macos-26, retries: 0, 7-day retention).",
-      repository: repoSlug,
-      workflowName: sbRun.name ?? "Storybook",
-      prNumber,
-      prHeadSha: targetSha,
-      testedSha: sbRun.head_sha ?? targetSha,
-      buildSha: "",
-      worktreeDirty: false,
-      mode: "storybook-quality",
-      runId: sbRun.id,
-      runAttempt: attempt,
-      runUrl: sbRun.html_url ?? null,
-      conclusion: mapConclusion(sbRun),
-      completeness: sbRaw ? "complete" : "empty",
-      completenessNote: sbRaw
-        ? "Loaded storybook-quality results.json."
-        : sbArt?.expired
-          ? "storybook-quality expired."
-          : "storybook-quality artifact unavailable.",
-      contentDigest: sbDigest,
-      createdAt: sbRun.created_at ?? new Date().toISOString(),
-      expiresAt: sbArt?.expires_at ?? null,
-    }
-
-    const sbAvailability = sbHtmlDir
-      ? "cached-local"
-      : sbArt
-        ? sbArt.expired
-          ? "expired"
-          : "downloadable"
-        : "missing"
-
-    const sbAdapted = sbRaw
-      ? adaptPlaywrightReport({
-          catalog,
-          rawReport: sbRaw,
-          execution: sbExecution,
-          reportArtifactMeta: {
-            artifactId: sbArt?.id ?? null,
-            artifactName: sbArt?.name ?? "storybook-quality",
-            availability: sbAvailability,
-            remoteUrl: sbRun.html_url ?? null,
-            expiresAt: sbArt?.expires_at ?? null,
-            htmlReport: sbArt
-              ? {
-                  name: "storybook-playwright-report",
-                  artifactId: sbArt.id,
-                  artifactName: sbArt.name,
-                  localCachePath: sbHtmlDir,
-                  remoteUrl: sbRun.html_url ?? null,
-                  availability: sbAvailability,
-                  expiresAt: sbArt.expires_at ?? null,
-                }
-              : null,
-          },
-          failOnFlaky: true,
-        })
-      : adaptUntriggeredSource({ catalog, execution: sbExecution })
-
-    storeExecutionSnapshot(cacheDir, {
-      execution: sbExecution,
-      caseResults: sbAdapted.caseResults,
-      sourceErrors: sbErrors,
-      parsedArtifacts: sbRaw ? 1 : 0,
-      hits: sbAdapted.hits,
-      misses: sbAdapted.misses,
-    })
-    summary.executions.push(sbKey)
+    )
   }
 
   const { index, indexPath } = rebuildIndex({ repoRoot, cacheDir, catalogPath })
-  return { ...summary, indexPath, stats: index.stats }
+  return { executionKeys, index, indexPath }
 }
 
-/**
- * Offline / fallback manual import for user-downloaded reports.
- * Missing metadata marks `revisionVerified: false` so it never merges across sources.
- */
+/** Pull CI evidence for a PR via the local authenticated `gh` CLI. */
+export async function pullPrEvidence({
+  repoRoot,
+  cacheDir = path.resolve(repoRoot, DEFAULT_CACHE_DIR),
+  catalogPath = DEFAULT_CATALOG_PATH,
+  pr,
+  sha = null,
+  withReports = false,
+  repository = null,
+  ghExec = execCommand,
+}) {
+  const prNumber = Number(pr)
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    throw new Error(`Invalid PR number: ${pr}`)
+  }
+
+  const repoArgs = repository ? ["--repo", repository] : []
+  const repoInfo = repository
+    ? { nameWithOwner: repository }
+    : await ghJsonWithRetry(["repo", "view", "--json", "nameWithOwner"], repoRoot, ghExec)
+  const repoSlug = repoInfo.nameWithOwner
+
+  const prInfo = await ghJsonWithRetry(
+    ["pr", "view", String(prNumber), ...repoArgs, "--json", "number,headRefOid,url,files"],
+    repoRoot,
+    ghExec
+  )
+  const targetSha = sha || prInfo.headRefOid
+  const changedFiles = Array.isArray(prInfo.files)
+    ? prInfo.files.map((f) => String(f.path ?? ""))
+    : []
+
+  const { executionKeys, index, indexPath } = await collectCiEvidence({
+    repoRoot,
+    cacheDir,
+    catalogPath,
+    repository: repoSlug,
+    headSha: targetSha,
+    prNumber,
+    prUrl: prInfo.url ?? null,
+    changedFiles,
+    withReports,
+    ghExec,
+  })
+
+  return {
+    repository: repoSlug,
+    prNumber,
+    prHeadSha: targetSha,
+    executions: executionKeys,
+    indexPath,
+    stats: index.stats,
+  }
+}
+
+/** Offline / fallback manual import for user-downloaded reports. */
 export function importReport({
   repoRoot,
   cacheDir = path.resolve(repoRoot, DEFAULT_CACHE_DIR),
@@ -744,9 +684,8 @@ export function importReport({
   let xmlDocuments = []
   let rawJson = null
   if (source === "jest") {
-    const stat = statSync(absReport)
-    const files = stat.isDirectory()
-      ? findFilesRecursive(absReport, (name) => name.endsWith(".xml"))
+    const files = statSync(absReport).isDirectory()
+      ? findFiles(absReport, (name) => name.endsWith(".xml"))
       : [absReport]
     if (files.length === 0) throw new Error(`No JUnit .xml files found under ${reportPath}`)
     xmlDocuments = files.map((f) => readFileSync(f, "utf8"))
@@ -824,23 +763,22 @@ export function importReport({
   }
 }
 
-/**
- * Pick the default attempt for diagnosis: first failing attempt when present,
- * otherwise retry 0.
- */
-export function selectDefaultAttempt(caseResult, requestedRetry = null) {
-  const attempts = caseResult.attempts ?? []
-  if (attempts.length === 0) return null
-  if (requestedRetry !== null && requestedRetry !== undefined) {
-    return attempts.find((a) => a.retryIndex === Number(requestedRetry)) ?? null
+async function launchViewer({ viewer, targetPath, caseResult, attempt, dryRun, exec, repoRoot }) {
+  const args = ["exec", "playwright", viewer, targetPath]
+  if (!dryRun) await exec("pnpm", args, { cwd: repoRoot, stdio: "inherit" })
+  const anchor =
+    viewer === "show-report" && caseResult.testId ? ` — anchor #?testId=${caseResult.testId}` : ""
+  return {
+    viewer,
+    targetPath,
+    retryIndex: attempt.retryIndex,
+    testId: caseResult.testId || null,
+    command: `pnpm ${args.join(" ")}`,
+    lookupHint: `${caseResult.project} › ${caseResult.title} (retry #${attempt.retryIndex})${anchor}`,
   }
-  return attempts.find((a) => a.status === "failed" || a.status === "timedOut") ?? attempts[0]
 }
 
-/**
- * Resolve a trace ZIP or HTML report (downloading lazily via `gh` when needed)
- * and launch Playwright's native `show-trace` or `show-report`.
- */
+/** Resolve a trace ZIP or HTML report (downloading lazily via `gh`) and open the Playwright viewer. */
 export async function openTrace({
   repoRoot,
   cacheDir = path.resolve(repoRoot, DEFAULT_CACHE_DIR),
@@ -850,8 +788,8 @@ export async function openTrace({
   retry = null,
   project = null,
   dryRun = false,
-  ghExec = defaultExec,
-  exec = defaultExec,
+  ghExec = execCommand,
+  exec = execCommand,
 }) {
   const indexPath = path.join(cacheDir, "index.json")
   const index = existsSync(indexPath)
@@ -859,58 +797,45 @@ export async function openTrace({
     : rebuildIndex({ repoRoot, cacheDir, catalogPath }).index
 
   const execution = index.executions.find((e) => e.executionKey === executionKey)
-  if (!execution) {
-    throw new Error(`Execution not found in local index: ${executionKey}`)
-  }
+  if (!execution) throw new Error(`Execution not found in local index: ${executionKey}`)
 
-  const matchingCases = index.caseResults.filter(
+  const caseResult = index.caseResults.find(
     (c) =>
       c.executionKey === executionKey &&
       (c.targetId === caseId || c.journeyId === caseId) &&
       (!project || c.project === project)
   )
-  if (matchingCases.length === 0) {
+  if (!caseResult) {
     throw new Error(`Case "${caseId}" not found under execution "${executionKey}".`)
   }
-  const caseResult = matchingCases[0]
   const attempt = selectDefaultAttempt(caseResult, retry)
   if (!attempt) {
-    throw new Error(`No recorded attempts for "${caseId}" in "${executionKey}".`)
+    throw new Error(
+      retry === null
+        ? `No recorded attempts for "${caseId}" in "${executionKey}".`
+        : `Retry #${retry} was not recorded for "${caseId}" in "${executionKey}".`
+    )
   }
+  const launch = (viewer, targetPath) =>
+    launchViewer({ viewer, targetPath, caseResult, attempt, dryRun, exec, repoRoot })
 
-  // 1. Prefer directly cached local trace zip
   const traceArtifact = attempt.artifacts.find((a) => a.kind === "trace")
   if (traceArtifact?.localCachePath && existsSync(traceArtifact.localCachePath)) {
-    const command = ["exec", "playwright", "show-trace", traceArtifact.localCachePath]
-    if (!dryRun) await exec("pnpm", command, { cwd: repoRoot, stdio: "inherit" })
-    return {
-      viewer: "show-trace",
-      targetPath: traceArtifact.localCachePath,
-      retryIndex: attempt.retryIndex,
-      command: `pnpm ${command.join(" ")}`,
-      lookupHint: `${caseResult.project} › ${caseResult.title} (retry #${attempt.retryIndex})`,
-    }
+    return launch("show-trace", traceArtifact.localCachePath)
   }
 
-  // 2. Prefer cached local HTML report directory
   const htmlArtifact = attempt.artifacts.find((a) => a.kind === "html-report")
   let htmlDir =
     htmlArtifact?.localCachePath && existsSync(path.join(htmlArtifact.localCachePath, "index.html"))
       ? htmlArtifact.localCachePath
       : null
 
-  // 3. Lazily download artifact via gh if downloadable
   const downloadable = traceArtifact ?? htmlArtifact
-  if (!htmlDir && downloadable && downloadable.availability === "downloadable" && execution.runId) {
+  if (!htmlDir && downloadable?.availability === "downloadable" && execution.runId) {
     const artifactName = downloadable.artifactName || "playwright-report"
-    const destDir = path.join(
-      cacheDir,
-      "artifacts",
-      `${execution.runId}-${execution.runAttempt ?? 1}`,
-      artifactName
-    )
-    if (!existsSync(path.join(destDir, "index.html"))) {
-      await downloadArtifactViaGh({
+    const destDir = artifactDir(cacheDir, execution.runId, execution.runAttempt ?? 1, artifactName)
+    if (findFiles(destDir, (name) => name === "index.html").length === 0) {
+      await downloadArtifactWithRetry({
         repoRoot,
         repository: execution.repository || null,
         runId: execution.runId,
@@ -919,39 +844,14 @@ export async function openTrace({
         ghExec,
       })
     }
-    const foundIndex = findFilesRecursive(destDir, (name) => name === "index.html")[0]
+    const foundIndex = findFiles(destDir, (name) => name === "index.html")[0]
     if (foundIndex) htmlDir = path.dirname(foundIndex)
 
-    // If a single trace zip is directly available under test-results, open it directly
-    const zips = findFilesRecursive(
-      destDir,
-      (name) => name.endsWith(".zip") && name.includes("trace")
-    )
-    if (zips.length === 1) {
-      const command = ["exec", "playwright", "show-trace", zips[0]]
-      if (!dryRun) await exec("pnpm", command, { cwd: repoRoot, stdio: "inherit" })
-      return {
-        viewer: "show-trace",
-        targetPath: zips[0],
-        retryIndex: attempt.retryIndex,
-        command: `pnpm ${command.join(" ")}`,
-        lookupHint: `${caseResult.project} › ${caseResult.title} (retry #${attempt.retryIndex})`,
-      }
-    }
+    const zips = findFiles(destDir, (name) => name.endsWith(".zip") && name.includes("trace"))
+    if (zips.length === 1) return launch("show-trace", zips[0])
   }
 
-  if (htmlDir) {
-    const command = ["exec", "playwright", "show-report", htmlDir]
-    if (!dryRun) await exec("pnpm", command, { cwd: repoRoot, stdio: "inherit" })
-    return {
-      viewer: "show-report",
-      targetPath: htmlDir,
-      retryIndex: attempt.retryIndex,
-      testId: caseResult.testId || null,
-      command: `pnpm ${command.join(" ")}`,
-      lookupHint: `${caseResult.project} › ${caseResult.title} (retry #${attempt.retryIndex})${caseResult.testId ? ` — anchor #?testId=${caseResult.testId}` : ""}`,
-    }
-  }
+  if (htmlDir) return launch("show-report", htmlDir)
 
   const reason =
     downloadable?.availability === "expired"

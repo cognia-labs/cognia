@@ -45,16 +45,10 @@
       "playwrightTargets": [
         {
           "id": "web-chat.send-and-restore",
-          "configId": "product",
-          "configFile": "playwright.config.ts",
           "project": "chromium",
           "file": "tests/e2e/web/standalone-chat.spec.ts",
-          "specFileRelative": "web/standalone-chat.spec.ts",
           "title": "web — standalone chat › @smoke @critical sends, streams, and restores a browser-native turn",
           "grep": "sends, streams, and restores a browser-native turn",
-          "tags": ["smoke", "critical"],
-          "annotationType": "playground-case",
-          "annotationValue": "web-chat.send-and-restore",
           "proves": "Real app boot, New chat composer send, Anthropic mock stream, encrypted Dexie row commit, and reload restore.",
           "doesNotProve": "429 rate-limit retry path, live Anthropic API, Tauri native shell, or mobile WebView."
         }
@@ -209,31 +203,19 @@
       "playwrightTargets": [
         {
           "id": "mobile-pair.complete",
-          "configId": "product",
-          "configFile": "playwright.config.ts",
           "project": "mobile-pixel-7",
           "file": "tests/e2e/mobile/pair-flow.spec.ts",
-          "specFileRelative": "mobile/pair-flow.spec.ts",
           "title": "mobile pair flow — cgnp3 + DPoP round-trip › @smoke @critical happy path pairs and persists the device config",
           "grep": "happy path pairs and persists the device config",
-          "tags": ["smoke", "critical"],
-          "annotationType": "playground-case",
-          "annotationValue": "mobile-pair.complete",
           "proves": "cgnp3 registration, DPoP public/private JWK split storage, host_feature_manifest activation, push token registration, and PairedStep transition.",
           "doesNotProve": "Real Android/iOS Keychain hardware backing or LAN TLS certificate pinning."
         },
         {
           "id": "mobile-pair.expired-invite",
-          "configId": "product",
-          "configFile": "playwright.config.ts",
           "project": "mobile-pixel-7",
           "file": "tests/e2e/mobile/pair-flow.spec.ts",
-          "specFileRelative": "mobile/pair-flow.spec.ts",
           "title": "mobile pair flow — cgnp3 + DPoP round-trip › expired Owner invitation: server returns 401 and leaves no paired target",
           "grep": "expired Owner invitation: server returns 401 and leaves no paired target",
-          "tags": [],
-          "annotationType": "playground-case",
-          "annotationValue": "mobile-pair.expired-invite",
           "proves": "Expired invitation returns 401, surfaces recoverable pair-error, keeps user on pair step, and persists zero host credentials.",
           "doesNotProve": "Native deep-link OS handoff or live Host JWT clock skew."
         }
@@ -342,31 +324,19 @@
       "playwrightTargets": [
         {
           "id": "web-onboarding.fresh-route",
-          "configId": "product",
-          "configFile": "playwright.config.ts",
           "project": "chromium",
           "file": "tests/e2e/web/onboarding.spec.ts",
-          "specFileRelative": "web/onboarding.spec.ts",
           "title": "web — first-run onboarding › @critical routes a fresh install into the flow and forks on the first screen",
           "grep": "routes a fresh install into the flow and forks on the first screen",
-          "tags": ["critical"],
-          "annotationType": "playground-case",
-          "annotationValue": "web-onboarding.fresh-route",
           "proves": "Client-side redirect to /onboarding and visibility of recommended vs custom path CTAs.",
           "doesNotProve": "Live OAuth sign-in or desktop Tauri environment scan."
         },
         {
           "id": "web-onboarding.recommended-path",
-          "configId": "product",
-          "configFile": "playwright.config.ts",
           "project": "chromium",
           "file": "tests/e2e/web/onboarding.spec.ts",
-          "specFileRelative": "web/onboarding.spec.ts",
           "title": "web — first-run onboarding › @critical the recommended path is one screen, sign-in included",
           "grep": "the recommended path is one screen, sign-in included",
-          "tags": ["critical"],
-          "annotationType": "playground-case",
-          "annotationValue": "web-onboarding.recommended-path",
           "proves": "Clicking recommended CTA opens consolidated express screen without extra wizard steps.",
           "doesNotProve": "Real cloud identity sign-in."
         }
@@ -471,16 +441,10 @@
       "playwrightTargets": [
         {
           "id": "web-files.library-lifecycle",
-          "configId": "product",
-          "configFile": "playwright.config.ts",
           "project": "chromium",
           "file": "tests/e2e/web/files-library.spec.ts",
-          "specFileRelative": "web/files-library.spec.ts",
           "title": "@smoke files: upload, find, favorite, file, rename, trash, restore and delete for good",
           "grep": "files: upload, find, favorite, file, rename, trash, restore and delete for good",
-          "tags": ["smoke"],
-          "annotationType": "playground-case",
-          "annotationValue": "web-files.library-lifecycle",
           "proves": "Full end-to-end browser file CRUD, folder filing, search, favorite, trash, restore, and permanent delete.",
           "doesNotProve": "Remote Host file streaming or mobile Capacitor filesystem APIs."
         }
@@ -564,31 +528,19 @@
       "playwrightTargets": [
         {
           "id": "web-bots.pause-and-bind",
-          "configId": "product",
-          "configFile": "playwright.config.ts",
           "project": "chromium",
           "file": "tests/e2e/bots/control-plane.spec.ts",
-          "specFileRelative": "bots/control-plane.spec.ts",
           "title": "Bot control plane — paired browser › @critical persists owner-routed pause and input binding across reload",
           "grep": "persists owner-routed pause and input binding across reload",
-          "tags": ["critical"],
-          "annotationType": "playground-case",
-          "annotationValue": "web-bots.pause-and-bind",
           "proves": "Pause/resume/cancel automation mutations, input slot binding across reload, and distinct operationId leases.",
           "doesNotProve": "Live external IM delivery or multi-host consensus."
         },
         {
           "id": "web-bots.host-feature-refusal",
-          "configId": "product",
-          "configFile": "playwright.config.ts",
           "project": "chromium",
           "file": "tests/e2e/bots/control-plane.spec.ts",
-          "specFileRelative": "bots/control-plane.spec.ts",
           "title": "Bot control plane — paired browser › @critical refuses automation controls when the Host lacks the feature",
           "grep": "refuses automation controls when the Host lacks the feature",
-          "tags": ["critical"],
-          "annotationType": "playground-case",
-          "annotationValue": "web-bots.host-feature-refusal",
           "proves": "Pause, cancel, and input slot controls stay disabled when Host feature manifest omits automation support.",
           "doesNotProve": "Server-side enforcement on a real Host binary."
         }
@@ -646,6 +598,807 @@
               "targetId": "web-bots.host-feature-refusal",
               "relation": "direct",
               "note": "Chromium @critical E2E proves disabled controls under missing Host feature."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "agent-runs.squad-cockpit",
+      "title": "Agent Runs: Squad Cockpit, Blocking, and Live Steering",
+      "summary": "Unified Squad runtime and Runs tab cockpit verifying blocked-Squad editability, blocked resume parking, and honest degraded/queued steering under durable receipts.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["seeded Squad store / durable run receipts"],
+        "boundaries": [
+          "Browser runtime cockpit only; live desktop sidecar child spawning requires native Tauri host.",
+          "Storybook ReviewForm previews plan/budget/recovery forms in isolation without run-state mutations."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "squad-review-plan",
+          "storyId": "agent-runs-reviewform--plan",
+          "title": "Agent Runs / ReviewForm (Plan)",
+          "storyFile": "components/agent-runs/squad-review-form.stories.tsx",
+          "proves": "Typed plan review form renders controls and submission affordances.",
+          "doesNotProve": "Run persistence or reload recovery of pending review state."
+        },
+        {
+          "id": "squad-review-budget",
+          "storyId": "agent-runs-reviewform--budget",
+          "title": "Agent Runs / ReviewForm (Budget)",
+          "storyFile": "components/agent-runs/squad-review-form.stories.tsx",
+          "proves": "Budget approval form renders limits and action buttons cleanly.",
+          "doesNotProve": "Orchestrator budget enforcement."
+        },
+        {
+          "id": "squad-review-recovery",
+          "storyId": "agent-runs-reviewform--recovery-host-required",
+          "title": "Agent Runs / ReviewForm (RecoveryHostRequired)",
+          "storyFile": "components/agent-runs/squad-review-form.stories.tsx",
+          "proves": "Host-required recovery warning renders when desktop runtime is absent.",
+          "doesNotProve": "Live sidecar reconnect or process resume."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "agent-runs.blocked-squad",
+          "project": "chromium",
+          "file": "tests/e2e/agent-runs/squad-run-controls.spec.ts",
+          "title": "squads — one runtime, one cockpit, one review contract › @critical a blocked Squad is visible and editable but cannot start",
+          "grep": "a blocked Squad is visible and editable but cannot start",
+          "proves": "Blocked Squad stays visible and editable while start control is prevented.",
+          "doesNotProve": "Live child agent execution."
+        },
+        {
+          "id": "agent-runs.runs-cockpit",
+          "project": "chromium",
+          "file": "tests/e2e/agent-runs/squad-run-controls.spec.ts",
+          "title": "squads — one runtime, one cockpit, one review contract › @critical the Runs tab is the cockpit, and a resume on a blocked Squad parks the run",
+          "grep": "the Runs tab is the cockpit, and a resume on a blocked Squad parks the run",
+          "proves": "Runs tab acts as primary cockpit and parks resumes against blocked Squads.",
+          "doesNotProve": "Real multi-agent child processes."
+        },
+        {
+          "id": "agent-runs.live-steer",
+          "project": "chromium",
+          "file": "tests/e2e/agent-runs/squad-run-controls.spec.ts",
+          "title": "squads — one runtime, one cockpit, one review contract › @critical steers a live Squad run honestly: degraded with zero active children, queued when durable receipt holds it",
+          "grep": "steers a live Squad run honestly",
+          "proves": "Honest degraded/queued steering outcomes based on active child presence and durable receipt.",
+          "doesNotProve": "Live LLM provider tool execution."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "squad-review-form-unit",
+          "file": "components/agent-runs/squad-review-form.test.tsx",
+          "proves": "Co-located Jest unit assertions for SquadReviewForm fields and callbacks.",
+          "doesNotProve": "Full /squads cockpit routing or IndexedDB run state."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "squad-blocked-guard",
+          "title": "Block starting an unready Squad while keeping it editable",
+          "precondition": "Seeded blocked Squad on /squads.",
+          "observable": "Squad opens for edits while start/resume transitions park safely.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "squad-review-recovery",
+              "relation": "related",
+              "note": "RecoveryHostRequired previews degraded runtime notice."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "agent-runs.blocked-squad",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves blocked start guard."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "agent-runs.runs-cockpit",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves Runs cockpit parks blocked resume."
+            }
+          ]
+        },
+        {
+          "id": "squad-live-steer",
+          "title": "Steer live Squad run with honest degraded or queued receipt feedback",
+          "precondition": "Active Squad run with zero active children or held durable receipt.",
+          "observable": "Steer action reports degraded or queued state truthfully without fake success.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "squad-review-plan",
+              "relation": "related",
+              "note": "ReviewForm previews typed operator inputs."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "agent-runs.live-steer",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves degraded/queued steering."
+            },
+            {
+              "kind": "jest",
+              "targetId": "squad-review-form-unit",
+              "relation": "related",
+              "note": "Unit assertions for SquadReviewForm."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "issues.board-and-run-ownership",
+      "title": "Issues Board: Project Creation, Drag Flow, and Run Column Ownership",
+      "summary": "Kanban issue creation, card dragging across columns, active run column ownership, cancel hand-back, and review parking.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["synthetic browser Dexie issues & run store"],
+        "boundaries": [
+          "Browser board state and synthetic run lifecycle; does not exercise external GitHub/Linear sync webhooks."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "issues-run-strip",
+          "storyId": "issues-issuerunstrip--retry-then-success",
+          "title": "Issues / IssueRunStrip (RetryThenSuccess)",
+          "storyFile": "components/issues/runs/issue-run-strip.stories.tsx",
+          "proves": "Run history strip displays retry-then-success status cleanly.",
+          "doesNotProve": "Board column ownership transitions."
+        },
+        {
+          "id": "issues-wakeup-chip",
+          "storyId": "issues-wakeupcuechip--paused-with-held-inputs",
+          "title": "Issues / WakeupCueChip (PausedWithHeldInputs)",
+          "storyFile": "components/issues/board/wakeup-cue-chip.stories.tsx",
+          "proves": "Paused-with-held-inputs wakeup badge renders accessible text.",
+          "doesNotProve": "Actual run pause/resume scheduler."
+        },
+        {
+          "id": "issues-bulk-toolbar",
+          "storyId": "issues-issuebulktoolbar--mixed-selection",
+          "title": "Issues / IssueBulkToolbar (MixedSelection)",
+          "storyFile": "components/issues/list/issue-bulk-toolbar.stories.tsx",
+          "proves": "Bulk selection toolbar handles mixed editable/read-only issues.",
+          "doesNotProve": "Bulk Dexie mutations."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "issues.create-and-drag",
+          "project": "chromium",
+          "file": "tests/e2e/issues/issue-state-flow.spec.ts",
+          "title": "issues — state flow › creates the first project with its first issue, then drags the card",
+          "grep": "creates the first project with its first issue, then drags the card",
+          "proves": "First project + issue creation and drag-and-drop column transition.",
+          "doesNotProve": "Remote issue tracker sync."
+        },
+        {
+          "id": "issues.run-column-ownership",
+          "project": "chromium",
+          "file": "tests/e2e/issues/issue-state-flow.spec.ts",
+          "title": "issues — state flow › a run owns the column, a cancel hands the issue back, a finish parks it in review",
+          "grep": "a run owns the column, a cancel hands the issue back, a finish parks it in review",
+          "proves": "Run ownership locks column, cancel returns issue, completion moves issue to review.",
+          "doesNotProve": "Live external agent runtime execution."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "issue-run-strip-unit",
+          "file": "components/issues/runs/issue-run-strip.test.tsx",
+          "proves": "Co-located Jest unit assertions for IssueRunStrip.",
+          "doesNotProve": "Kanban board drag-and-drop."
+        },
+        {
+          "id": "issue-bulk-toolbar-unit",
+          "file": "components/issues/list/issue-bulk-toolbar.test.tsx",
+          "proves": "Co-located Jest unit assertions for IssueBulkToolbar.",
+          "doesNotProve": "Full board state machine."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "issues-create-drag",
+          "title": "Create project + issue and drag card across columns",
+          "precondition": "Empty issues workspace.",
+          "observable": "New issue card appears and moves across board columns on drag.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "issues-bulk-toolbar",
+              "relation": "related",
+              "note": "Bulk toolbar states verified in Storybook."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "issues.create-and-drag",
+              "relation": "direct",
+              "note": "Chromium E2E proves creation and card drag."
+            }
+          ]
+        },
+        {
+          "id": "issues-run-ownership",
+          "title": "Enforce run column ownership, cancel hand-back, and review parking",
+          "precondition": "Board with issue linked to an active run.",
+          "observable": "Active run owns column; cancel hands back; finish parks in review.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "issues-run-strip",
+              "relation": "related",
+              "note": "IssueRunStrip previews run retry/success transitions."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "issues.run-column-ownership",
+              "relation": "direct",
+              "note": "Chromium E2E proves run ownership lifecycle."
+            },
+            {
+              "kind": "jest",
+              "targetId": "issue-run-strip-unit",
+              "relation": "related",
+              "note": "Unit assertions for IssueRunStrip."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mobile-fleet.devices-and-host-health",
+      "title": "Mobile Fleet & Devices: Snapshot Triage, Live Updates, and Host Health",
+      "summary": "Mobile viewport Agent Fleet triage, reply/focus actions, live snapshot updates, and device list / Host contract version notices.",
+      "environment": {
+        "surface": "mobile-viewport",
+        "runner": "mobile-pixel-7",
+        "mocks": ["mock-v2-server fleet RPC", "Capacitor mock"],
+        "boundaries": [
+          "Pixel 7 browser viewport emulation against mock V2 server; does not prove native push wakeups or real LAN hosts."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "devices-mixed-fleet",
+          "storyId": "devices-devicelistpane--mixed-fleet",
+          "title": "Devices / DeviceListPane (MixedFleet)",
+          "storyFile": "components/devices/device-list-pane.stories.tsx",
+          "proves": "Mixed host/companion fleet list renders health indicators and filters.",
+          "doesNotProve": "Live V2 fleet RPC streaming."
+        },
+        {
+          "id": "devices-needs-attention",
+          "storyId": "devices-devicelistpane--needs-attention",
+          "title": "Devices / DeviceListPane (NeedsAttention)",
+          "storyFile": "components/devices/device-list-pane.stories.tsx",
+          "proves": "Attention-only filter surfaces degraded devices clearly.",
+          "doesNotProve": "Backend alert resolution."
+        },
+        {
+          "id": "devices-host-behind",
+          "storyId": "devices-hostversionnotice--host-behind",
+          "title": "Devices / HostVersionNotice (HostBehind)",
+          "storyFile": "components/devices/host-version-notice.stories.tsx",
+          "proves": "Contract-version mismatch warning renders actionable upgrade guidance.",
+          "doesNotProve": "Actual Host binary upgrade."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "mobile-fleet.triage-and-reply",
+          "project": "mobile-pixel-7",
+          "file": "tests/e2e/mobile/fleet-control.spec.ts",
+          "title": "mobile — Agent Fleet control › triages a snapshot, responds, replies, focuses, and receives a live update",
+          "grep": "triages a snapshot, responds, replies, focuses, and receives a live update",
+          "proves": "End-to-end fleet snapshot triage, respond/reply/focus mutations, and live update ingestion on Pixel 7 viewport.",
+          "doesNotProve": "Real iOS/Android native WebView or cellular reconnect."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "device-list-pane-unit",
+          "file": "components/devices/device-list-pane.test.tsx",
+          "proves": "Co-located Jest unit assertions for DeviceListPane filtering and keyboard nav.",
+          "doesNotProve": "Live fleet WebSocket/polling updates."
+        },
+        {
+          "id": "host-version-notice-unit",
+          "file": "components/devices/host-version-notice.test.tsx",
+          "proves": "Co-located Jest unit assertions for contract-version mismatch rules.",
+          "doesNotProve": "Real Host version negotiation."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "fleet-triage-live",
+          "title": "Triage fleet snapshot, reply, focus, and receive live update",
+          "precondition": "Paired mobile viewport connected to mock V2 fleet server.",
+          "observable": "Operator triages, responds, replies, focuses an agent, and sees live snapshot refresh.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "devices-mixed-fleet",
+              "relation": "related",
+              "note": "DeviceListPane previews mixed fleet states."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "mobile-fleet.triage-and-reply",
+              "relation": "direct",
+              "note": "Pixel 7 E2E proves full triage & live update loop."
+            },
+            {
+              "kind": "jest",
+              "targetId": "device-list-pane-unit",
+              "relation": "related",
+              "note": "Unit assertions for DeviceListPane."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "workflows.manual-trigger-and-failure",
+      "title": "Workflows: Manual Trigger, Loop Execution, and Failure Propagation",
+      "summary": "Visual workflow editor manual run persistence, deterministic loop iteration count, and real throwing-node failure propagation.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["seeded synthetic workflow graphs in browser Dexie"],
+        "boundaries": [
+          "Browser workflow orchestrator only; Rust/Tauri native workflow nodes require desktop host.",
+          "No Storybook quality stories currently map to the React Flow canvas; Storybook column honestly reports unmapped."
+        ]
+      },
+      "storybookTargets": [],
+      "playwrightTargets": [
+        {
+          "id": "workflows.manual-trigger",
+          "project": "chromium",
+          "file": "tests/e2e/workflows/editor-run-manual-trigger.spec.ts",
+          "title": "workflow editor — manual trigger run › @critical Run drives the orchestrator and persists a run row",
+          "grep": "Run drives the orchestrator and persists a run row",
+          "proves": "Clicking Run executes the workflow orchestrator and persists a durable run row.",
+          "doesNotProve": "External HTTP/LLM node network calls."
+        },
+        {
+          "id": "workflows.failure-path",
+          "project": "chromium",
+          "file": "tests/e2e/workflows/engine/run-failure.spec.ts",
+          "title": "workflow engine — real failure path › @critical a node that throws drives the run to a failed status",
+          "grep": "a node that throws drives the run to a failed status",
+          "proves": "Throwing node marks run status failed with error diagnostics rather than hanging.",
+          "doesNotProve": "Cross-process crash recovery."
+        },
+        {
+          "id": "workflows.loop-iterations",
+          "project": "chromium",
+          "file": "tests/e2e/workflows/engine/loop-iterations.spec.ts",
+          "title": "workflow engine — loop iterations › @critical a times:3 loop runs the body exactly 3 times",
+          "grep": "a times:3 loop runs the body exactly 3 times",
+          "proves": "Deterministic times:3 loop executes body exactly 3 iterations.",
+          "doesNotProve": "Nested dynamic parallel fan-out."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "workflow-builtins-unit",
+          "file": "lib/workflow/nodes/built-ins/index.test.ts",
+          "proves": "Jest unit assertions for built-in workflow node executors.",
+          "doesNotProve": "React Flow canvas wiring or browser Dexie persistence."
+        },
+        {
+          "id": "workflow-recovery-unit",
+          "file": "lib/workflow/nodes/plans/run-recovery.test.ts",
+          "proves": "Jest unit assertions for workflow plan run recovery semantics.",
+          "doesNotProve": "Full browser editor UI."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "workflow-run-and-loop",
+          "title": "Execute manual workflow trigger and deterministic loop iterations",
+          "precondition": "Seeded minimal and times:3 loop workflows in browser Dexie.",
+          "observable": "Manual Run persists run row; times:3 loop executes exactly 3 times.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": null,
+              "relation": "unmapped",
+              "note": "No Storybook quality story covers the workflow editor canvas yet."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "workflows.manual-trigger",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves manual trigger persistence."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "workflows.loop-iterations",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves exact 3x loop execution."
+            },
+            {
+              "kind": "jest",
+              "targetId": "workflow-builtins-unit",
+              "relation": "related",
+              "note": "Unit assertions for built-in nodes."
+            }
+          ]
+        },
+        {
+          "id": "workflow-real-failure",
+          "title": "Propagate throwing-node exception to failed run status",
+          "precondition": "Seeded workflow containing a node that throws.",
+          "observable": "Run settles to failed status without silent swallow.",
+          "evidenceRefs": [
+            {
+              "kind": "playwright",
+              "targetId": "workflows.failure-path",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves real failure propagation."
+            },
+            {
+              "kind": "jest",
+              "targetId": "workflow-recovery-unit",
+              "relation": "related",
+              "note": "Unit assertions for run recovery."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "goals.lifecycle-and-persistence",
+      "title": "Goals: Create, Pause, Restore, Resume, and Stop Lifecycle",
+      "summary": "Autonomous Goal console lifecycle verifying creation, pause, reload restoration, resume, and terminal stop persistence.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["synthetic browser Dexie goals store"],
+        "boundaries": [
+          "Browser goal console state and Dexie persistence; headless background daemon ticks require Host scheduler."
+        ]
+      },
+      "storybookTargets": [],
+      "playwrightTargets": [
+        {
+          "id": "goals.lifecycle",
+          "project": "chromium",
+          "file": "tests/e2e/goals/goal-lifecycle.spec.ts",
+          "title": "goals — product lifecycle › @critical creates, pauses, restores, resumes, and stops a goal",
+          "grep": "creates, pauses, restores, resumes, and stops a goal",
+          "proves": "Full UI + Dexie state transitions across create, pause, reload restore, resume, and stop.",
+          "doesNotProve": "Live scheduled LLM goal turns."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "goals-db-unit",
+          "file": "lib/db/goals.test.ts",
+          "proves": "Dexie goals table CRUD and migration invariants.",
+          "doesNotProve": "Goal console UI state transitions."
+        },
+        {
+          "id": "goal-executor-unit",
+          "file": "lib/scheduler/executors/goal-executor.test.ts",
+          "proves": "Goal scheduler executor logic and budget stops.",
+          "doesNotProve": "Browser console rendering."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "goal-full-lifecycle",
+          "title": "Create, pause, reload-restore, resume, and stop a goal",
+          "precondition": "Authenticated web session at /goals.",
+          "observable": "Each lifecycle transition updates UI state and survives reload.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": null,
+              "relation": "unmapped",
+              "note": "No dedicated Goal console story in quality selection yet."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "goals.lifecycle",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves complete goal lifecycle."
+            },
+            {
+              "kind": "jest",
+              "targetId": "goals-db-unit",
+              "relation": "related",
+              "note": "Dexie goals table unit assertions."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "connectors.deadletter-and-web-boundary",
+      "title": "Connectors: Dead-Letter Replay Audit and Web Host Boundary",
+      "summary": "Outbound connector dead-letter retry-all replay audits plus plain-web capability boundary notices on Settings → Connections.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["seeded dead-letter outbound jobs in Dexie"],
+        "boundaries": [
+          "Browser UI and local audit trail only; live Lark/QQ/Slack/Telegram delivery requires credentialed bot runtime."
+        ]
+      },
+      "storybookTargets": [],
+      "playwrightTargets": [
+        {
+          "id": "connectors.deadletter-replay",
+          "project": "chromium",
+          "file": "tests/e2e/connectors/outbound-deadletter-recovery.spec.ts",
+          "title": "connectors — outbound dead-letter recovery › @critical Retry all re-arms dead letters and records replay audits",
+          "grep": "Retry all re-arms dead letters and records replay audits",
+          "proves": "Retry all transitions dead-lettered outbound jobs and writes replay audit records.",
+          "doesNotProve": "Actual external IM delivery."
+        },
+        {
+          "id": "connectors.web-boundary",
+          "project": "chromium",
+          "file": "tests/e2e/connectors/web-mode-surfaces.spec.ts",
+          "title": "connectors — web-mode surfaces › @smoke Settings → Connections explains the host capability boundary",
+          "grep": "Settings → Connections explains the host capability boundary",
+          "proves": "Plain web Connections settings transparently communicates desktop/host capability limits.",
+          "doesNotProve": "Live paired Host connector bridge."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "connectors-receipts-unit",
+          "file": "lib/connectors/delivery-receipts.test.ts",
+          "proves": "Jest unit assertions for connector delivery receipts and retry state.",
+          "doesNotProve": "Settings UI or browser IndexedDB replay audit rendering."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "connectors-replay-audit",
+          "title": "Re-arm dead-lettered outbound jobs and record replay audits",
+          "precondition": "Seeded dead-lettered outbound connector jobs.",
+          "observable": "Retry all re-arms jobs and appends auditable replay entries.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": null,
+              "relation": "unmapped",
+              "note": "No connector dead-letter story in quality selection yet."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "connectors.deadletter-replay",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves dead-letter replay audit."
+            },
+            {
+              "kind": "jest",
+              "targetId": "connectors-receipts-unit",
+              "relation": "related",
+              "note": "Unit assertions for delivery receipts."
+            }
+          ]
+        },
+        {
+          "id": "connectors-web-capability-notice",
+          "title": "Explain host capability boundary in plain web Connections",
+          "precondition": "Plain web browser without Tauri or paired Host.",
+          "observable": "Settings → Connections clearly states host boundary without dead controls.",
+          "evidenceRefs": [
+            {
+              "kind": "playwright",
+              "targetId": "connectors.web-boundary",
+              "relation": "direct",
+              "note": "Chromium @smoke E2E proves web capability boundary."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eval.model-evaluation-lab",
+      "title": "Model Evaluation Lab: Variant Serving and Preflight Contract",
+      "summary": "Model evaluation lab route boot, served eval variant verification, and starter/preflight contract.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["browser eval lab Dexie store"],
+        "boundaries": [
+          "Browser-owned Lab UI and preflight contract; live multi-model provider scoring requires configured API keys."
+        ]
+      },
+      "storybookTargets": [],
+      "playwrightTargets": [
+        {
+          "id": "eval.lab-preflight",
+          "project": "chromium",
+          "file": "tests/e2e/eval/model-evaluation-lab.spec.ts",
+          "title": "model evaluation lab › @critical verifies the served eval variant and Lab starter/preflight contract",
+          "grep": "verifies the served eval variant and Lab starter/preflight contract",
+          "proves": "Served eval route variant renders and enforces Lab starter/preflight contract.",
+          "doesNotProve": "Live model scoring throughput or external benchmark datasets."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "eval-lab-db-unit",
+          "file": "lib/db/eval-lab.test.ts",
+          "proves": "Dexie eval-lab persistence and variant schema invariants.",
+          "doesNotProve": "Browser Lab UI rendering."
+        },
+        {
+          "id": "eval-runs-db-unit",
+          "file": "lib/db/eval-runs.test.ts",
+          "proves": "Eval run state storage and aggregation helpers.",
+          "doesNotProve": "Preflight UI interaction."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "eval-variant-preflight",
+          "title": "Verify served eval variant and starter preflight contract",
+          "precondition": "Static or dev web app serving /eval.",
+          "observable": "Served eval variant matches contract and displays starter preflight checks.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": null,
+              "relation": "unmapped",
+              "note": "No Eval Lab story in quality selection yet."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "eval.lab-preflight",
+              "relation": "direct",
+              "note": "Chromium @critical E2E proves variant & preflight contract."
+            },
+            {
+              "kind": "jest",
+              "targetId": "eval-lab-db-unit",
+              "relation": "related",
+              "note": "Dexie eval-lab unit assertions."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "browser.web-preview-and-plugins",
+      "title": "Browser Preview & Plugin UI: Iframe Engine Selector and Host Surfaces",
+      "summary": "Standalone web browser preview iframe + shared engine selector, plus reference plugin mounting across production UI host surfaces and creator review/permission panels.",
+      "environment": {
+        "surface": "web",
+        "runner": "chromium",
+        "mocks": ["in-browser reference plugin & local preview URL"],
+        "boundaries": [
+          "Browser web preview and reference plugin harness; native desktop webviews and browser extension companion use separate lanes."
+        ]
+      },
+      "storybookTargets": [
+        {
+          "id": "creator-permission-diff",
+          "storyId": "creator-permissiondiff--pending",
+          "title": "Creator / PermissionDiff (Pending)",
+          "storyFile": "components/creator/permission-diff-panel.stories.tsx",
+          "proves": "Pending plugin permission diff review renders added/removed grants clearly.",
+          "doesNotProve": "Runtime capability enforcement in host."
+        },
+        {
+          "id": "creator-review-blocked",
+          "storyId": "creator-review--blocked",
+          "title": "Creator / Review (Blocked)",
+          "storyFile": "components/creator/review-panel.stories.tsx",
+          "proves": "Blocked plugin review panel surfaces failure findings cleanly.",
+          "doesNotProve": "Actual plugin install gating."
+        }
+      ],
+      "playwrightTargets": [
+        {
+          "id": "browser.web-preview",
+          "project": "chromium",
+          "file": "tests/e2e/browser/web-preview.spec.ts",
+          "title": "standalone Web browser preview › @smoke opens an actual iframe and exposes the shared engine selector",
+          "grep": "opens an actual iframe and exposes the shared engine selector",
+          "proves": "Built-in preview opens real iframe and renders shared engine selector.",
+          "doesNotProve": "Cloud browser provider or Chrome extension CDP attachment."
+        },
+        {
+          "id": "plugins.surface-mount",
+          "project": "chromium",
+          "file": "tests/e2e/plugin-ui-surfaces.spec.ts",
+          "title": "plugin UI surfaces › enables the reference plugin and mounts every production host",
+          "grep": "enables the reference plugin and mounts every production host",
+          "proves": "Reference plugin enables and mounts into every production host surface.",
+          "doesNotProve": "Signed third-party marketplace WASM plugins."
+        }
+      ],
+      "jestTargets": [
+        {
+          "id": "browser-engine-unit",
+          "file": "lib/workflow/nodes/browser/engine.test.ts",
+          "proves": "Unit assertions for browser engine selection and fallback rules.",
+          "doesNotProve": "Real iframe DOM loading."
+        },
+        {
+          "id": "creator-permission-diff-unit",
+          "file": "components/creator/permission-diff-panel.test.tsx",
+          "proves": "Co-located Jest unit assertions for PermissionDiffPanel.",
+          "doesNotProve": "Live plugin surface mount."
+        }
+      ],
+      "visualTargets": [],
+      "checkpoints": [
+        {
+          "id": "browser-iframe-preview",
+          "title": "Open built-in iframe preview and expose shared engine selector",
+          "precondition": "Standalone web browser surface.",
+          "observable": "Iframe loads target URL and engine selector offers available engines.",
+          "evidenceRefs": [
+            {
+              "kind": "playwright",
+              "targetId": "browser.web-preview",
+              "relation": "direct",
+              "note": "Chromium @smoke E2E proves real iframe & engine selector."
+            },
+            {
+              "kind": "jest",
+              "targetId": "browser-engine-unit",
+              "relation": "related",
+              "note": "Unit assertions for browser engine."
+            }
+          ]
+        },
+        {
+          "id": "plugins-host-surfaces",
+          "title": "Enable reference plugin and mount across production host surfaces",
+          "precondition": "Reference plugin available in browser harness.",
+          "observable": "Every production plugin host mounts cleanly; permission diff reviews gate changes.",
+          "evidenceRefs": [
+            {
+              "kind": "storybook",
+              "targetId": "creator-permission-diff",
+              "relation": "related",
+              "note": "PermissionDiffPanel previews pending grant review."
+            },
+            {
+              "kind": "storybook",
+              "targetId": "creator-review-blocked",
+              "relation": "related",
+              "note": "ReviewPanel previews blocked review findings."
+            },
+            {
+              "kind": "playwright",
+              "targetId": "plugins.surface-mount",
+              "relation": "direct",
+              "note": "Chromium E2E proves all production host surface mounts."
+            },
+            {
+              "kind": "jest",
+              "targetId": "creator-permission-diff-unit",
+              "relation": "related",
+              "note": "Unit assertions for PermissionDiffPanel."
             }
           ]
         }

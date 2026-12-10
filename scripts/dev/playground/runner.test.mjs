@@ -225,7 +225,29 @@ test("checkCatalog distinguishes missing Storybook cache from broken references"
   assert.ok(entry.startsWith("[chromium] › web/standalone-chat.spec.ts › "))
 
   const fakeExec = async (_cmd, args) => {
-    if (args.includes("--list")) return { exitCode: 0, stdout: makeListJson(), stderr: "" }
+    if (args.includes("--list")) {
+      const proj = args[args.indexOf("--project") + 1]
+      const matching = catalog.journeys
+        .flatMap((j) => j.playwrightTargets)
+        .filter((t) => t.project === proj)
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          suites: matching.map((t) => ({
+            title: t.specFileRelative,
+            file: t.specFileRelative,
+            specs: [
+              {
+                title: t.title,
+                file: t.specFileRelative,
+                tests: [{ projectName: t.project, results: [] }],
+              },
+            ],
+          })),
+        }),
+        stderr: "",
+      }
+    }
     return { exitCode: 0, stdout: "", stderr: "" }
   }
   const result = await checkCatalog({
@@ -234,4 +256,48 @@ test("checkCatalog distinguishes missing Storybook cache from broken references"
     exec: fakeExec,
   })
   assert.equal(result.ok, true)
+})
+
+test("runScene records partial execution when Playwright exits non-zero without JSON, and debugScene blocks occupied static port", async () => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "cognia-pg-fail-"))
+  try {
+    const cacheDir = path.join(tempRoot, ".cache/playground")
+    const fakeExec = async (cmd, args) => {
+      if (cmd === "pnpm" && args.includes("--list"))
+        return { exitCode: 0, stdout: makeListJson(), stderr: "" }
+      if (cmd === "git" && args[0] === "rev-parse")
+        return { exitCode: 0, stdout: "fedcba987654\n", stderr: "" }
+      if (cmd === "git" && args[0] === "status")
+        return { exitCode: 0, stdout: " M foo.ts\n", stderr: "" }
+      return { exitCode: 1, stdout: "", stderr: "crash" }
+    }
+    const res = await runScene({
+      repoRoot: tempRoot,
+      cacheDir,
+      sceneId: "web-chat.send-and-restore",
+      mode: "dev",
+      exec: fakeExec,
+    })
+    assert.equal(res.exitCode, 1)
+    assert.equal(res.conclusion, "failure")
+    const index = JSON.parse(readFileSync(res.indexPath, "utf8"))
+    assert.equal(index.executions[0].completeness, "partial")
+    assert.equal(index.executions[0].worktreeDirty, true)
+
+    await assert.rejects(
+      () =>
+        debugScene({
+          repoRoot: tempRoot,
+          cacheDir,
+          sceneId: "web-chat.send-and-restore",
+          mode: "static",
+          port: 3000,
+          exec: fakeExec,
+          portCheck: async () => true,
+        }),
+      /Port 3000 is already listening/
+    )
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
 })

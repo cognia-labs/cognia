@@ -9,11 +9,11 @@
  * can be pruned or deleted without affecting current execution snapshots.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { SCHEMA_VERSION, parseBoundedJson } from "./schema.mjs"
+import { SCHEMA_VERSION, atomicWriteFile, parseBoundedJson } from "./schema.mjs"
 
-export const DEFAULT_MAX_HISTORY_POINTS = 20
+const DEFAULT_MAX_HISTORY_POINTS = 20
 
 function seriesKey(entry) {
   return [
@@ -162,23 +162,14 @@ export function loadPersistedHistory(cacheDir) {
 }
 
 export function savePersistedHistory(cacheDir, series) {
-  const dir = path.join(cacheDir, "history")
-  mkdirSync(dir, { recursive: true })
-  const target = path.join(dir, "series.json")
-  const tmp = `${target}.tmp.${process.pid}.${Date.now()}`
-  writeFileSync(
-    tmp,
+  const target = path.join(cacheDir, "history", "series.json")
+  atomicWriteFile(
+    target,
     JSON.stringify(
-      {
-        schemaVersion: SCHEMA_VERSION,
-        updatedAt: new Date().toISOString(),
-        series,
-      },
+      { schemaVersion: SCHEMA_VERSION, updatedAt: new Date().toISOString(), series },
       null,
       2
-    ),
-    "utf8"
+    )
   )
-  renameSync(tmp, target)
   return target
 }

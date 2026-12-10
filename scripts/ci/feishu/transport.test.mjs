@@ -431,3 +431,44 @@ test("enforces the same deadline while reading a stalled response body", async (
   t.mock.timers.tick(10_000)
   assert.deepEqual(await pending, { outcome: "delivery-unknown", attempts: 1 })
 })
+
+test("renders semantic header icons and folds collapsible sections into collapsible_panel", () => {
+  const card = renderCard({
+    title: "Daily digest",
+    level: "warning",
+    sections: [
+      {
+        title: "Workflow breakdown",
+        collapsible: true,
+        lines: ["CI · 1 failed / 10 runs", "Docs · 0 failed / 4 runs"],
+      },
+    ],
+  }).card
+  assert.deepEqual(card.header.icon, {
+    tag: "standard_icon",
+    token: "warning_outlined",
+    color: "orange",
+  })
+  const panel = card.body.elements.find((el) => el.tag === "collapsible_panel")
+  assert.ok(panel)
+  assert.equal(panel.expanded, false)
+  assert.equal(panel.header.title.content, "Workflow breakdown (2)")
+})
+
+test("renders VChart area 7-day trend chart and delta readout when trend points are provided", () => {
+  const payload = renderCard({
+    title: "Cognia daily digest",
+    summary: "38 runs · 2 failed",
+    level: "warning",
+    deltaText: "+2.4%",
+    trend: [
+      { label: "12-06", rate: 90.4 },
+      { label: "12-07", rate: 91.8 },
+      { label: "12-08", rate: 94.2 },
+    ],
+  })
+  const json = JSON.stringify(payload)
+  assert.match(json, /"tag":"chart"/)
+  assert.match(json, /"type":"area"/)
+  assert.ok(json.includes("94.2% (+2.4%)"))
+})

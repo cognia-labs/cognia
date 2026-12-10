@@ -43,17 +43,19 @@ function parseSpecMetadata(source) {
     if (hasVisual) tags.visual += 1
     if (!hasSmoke && !hasCritical && !hasA11y && !hasVisual) tags.untagged += 1
   }
-  const hasPlaygroundAnnotation =
-    source.includes('"playground-case"') || source.includes("'playground-case'")
-  return { testCount, tags, hasPlaygroundAnnotation }
+  return { testCount, tags }
 }
 
 /**
  * Audit the repository's E2E specs, Storybook quality selection, governance
  * debt ledger, and Journey Playground coverage. Pure-ish over `repoRoot`.
  */
-export function auditE2eSystem({ repoRoot, catalogPath = DEFAULT_CATALOG_PATH, now = new Date() }) {
-  const catalog = loadCatalog(catalogPath)
+export function auditE2eSystem({
+  repoRoot,
+  catalogPath = DEFAULT_CATALOG_PATH,
+  catalog = loadCatalog(catalogPath),
+  now = new Date(),
+}) {
   const e2eRoot = path.join(repoRoot, "tests/e2e")
   const specFiles = walkSpecs(e2eRoot)
 

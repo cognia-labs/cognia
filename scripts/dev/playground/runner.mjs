@@ -4,9 +4,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  rmSync,
   openSync,
   readFileSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -26,6 +26,29 @@ import {
 } from "./adapters.mjs"
 import { parseBoundedJson, sanitizeErrorSummary } from "./schema.mjs"
 
+/** Shared subprocess runner reused across Playground CLI & GitHub adapters. */
+export async function execCommand(cmd, args, options = {}) {
+  const child = execa(cmd, args, {
+    cwd: options.cwd,
+    env: options.env ? { ...process.env, ...options.env } : process.env,
+    stdio: options.stdio ?? "pipe",
+    reject: false,
+  })
+
+  if (!options.forwardSignals) return await child
+
+  const onSigInt = () => child.kill("SIGINT")
+  const onSigTerm = () => child.kill("SIGTERM")
+  process.on("SIGINT", onSigInt)
+  process.on("SIGTERM", onSigTerm)
+  try {
+    return await child
+  } finally {
+    process.off("SIGINT", onSigInt)
+    process.off("SIGTERM", onSigTerm)
+  }
+}
+
 export function resolveJourneyTarget(catalog, sceneId, requestedProject = null) {
   for (const journey of catalog.journeys) {
     for (const target of journey.playwrightTargets) {
@@ -39,8 +62,10 @@ export function resolveJourneyTarget(catalog, sceneId, requestedProject = null) 
       }
     }
   }
-  const available = catalog.journeys.map((j) => j.id).join(", ")
-  throw new Error(`Unknown playground scene "${sceneId}". Available scenes: ${available}`)
+  const available = catalog.journeys.flatMap((j) => [j.id, ...j.playwrightTargets.map((t) => t.id)])
+  throw new Error(
+    `Unknown playground scene "${sceneId}". Available scenes: ${[...new Set(available)].join(", ")}`
+  )
 }
 
 function isPidAlive(pid) {
@@ -53,10 +78,7 @@ function isPidAlive(pid) {
   }
 }
 
-/**
- * Acquire a lightweight PID-checked lockfile. Automatically reclaims stale
- * locks whose owning PID is no longer alive.
- */
+/** Acquire a lightweight PID-checked lockfile, reclaiming stale dead-PID locks. */
 export function acquireLock(lockPath, metadata = {}) {
   mkdirSync(path.dirname(lockPath), { recursive: true })
   const payload = JSON.stringify({
@@ -76,7 +98,7 @@ export function acquireLock(lockPath, metadata = {}) {
         try {
           unlinkSync(lockPath)
         } catch {
-          // Ignore already removed lock
+          // Already removed
         }
       }
     } catch (error) {
@@ -102,7 +124,6 @@ export function acquireLock(lockPath, metadata = {}) {
   throw new Error(`Could not acquire lock at ${lockPath}`)
 }
 
-/** Probe whether a TCP port is currently accepting connections on loopback. */
 export function isPortListening(port, host = "127.0.0.1", timeoutMs = 400) {
   return new Promise((resolve) => {
     const socket = net.createConnection({ port, host })
@@ -120,31 +141,7 @@ export function isPortListening(port, host = "127.0.0.1", timeoutMs = 400) {
   })
 }
 
-async function defaultExec(cmd, args, options = {}) {
-  const child = execa(cmd, args, {
-    cwd: options.cwd,
-    env: options.env ? { ...process.env, ...options.env } : process.env,
-    stdio: options.stdio ?? "pipe",
-    reject: false,
-  })
-
-  if (options.forwardSignals) {
-    const onSigInt = () => child.kill("SIGINT")
-    const onSigTerm = () => child.kill("SIGTERM")
-    process.on("SIGINT", onSigInt)
-    process.on("SIGTERM", onSigTerm)
-    try {
-      return await child
-    } finally {
-      process.off("SIGINT", onSigInt)
-      process.off("SIGTERM", onSigTerm)
-    }
-  }
-
-  return await child
-}
-
-export async function readGitContext(repoRoot, exec = defaultExec) {
+async function readGitContext(repoRoot, exec = execCommand) {
   const [shaRes, statusRes] = await Promise.all([
     exec("git", ["rev-parse", "HEAD"], { cwd: repoRoot }),
     exec("git", ["status", "--porcelain"], { cwd: repoRoot }),
@@ -155,19 +152,15 @@ export async function readGitContext(repoRoot, exec = defaultExec) {
   return { testedSha, worktreeDirty }
 }
 
-/**
- * Format an exact Playwright `--test-list` line for one mapped target.
- * Playwright matches `[project] › relative/spec.ts › describe › title`.
- */
 export function buildTestListEntry(target) {
   return `[${target.project}] › ${target.specFileRelative} › ${target.title}`
 }
 
-export async function discoverPlaywrightTarget({
+async function discoverPlaywrightTarget({
   repoRoot,
   target,
   testListPath = null,
-  exec = defaultExec,
+  exec = execCommand,
 }) {
   const args = [
     "exec",
@@ -180,12 +173,8 @@ export async function discoverPlaywrightTarget({
     "--list",
     "--reporter",
     "json",
+    ...(testListPath ? ["--test-list", testListPath] : [target.file]),
   ]
-  if (testListPath) {
-    args.push("--test-list", testListPath)
-  } else {
-    args.push(target.file)
-  }
   const result = await exec("pnpm", args, { cwd: repoRoot })
   if (result.exitCode !== 0) {
     return {
@@ -221,23 +210,61 @@ export async function discoverPlaywrightTarget({
   }
 }
 
-/**
- * Validate the static journey catalog, Storybook index (distinguishing absent
- * local cache from broken story IDs), Playwright single-target discovery, and
- * Jest file paths.
- */
+/** Shared static/dev runtime guard used by both `runScene` and `debugScene`. */
+async function withPreparedRuntime(
+  { repoRoot, cacheDir, sceneId, mode, port, skipBuild, lockLabel, exec, portCheck },
+  fn
+) {
+  if (mode !== "dev" && mode !== "static") {
+    throw new Error(`Unsupported mode "${mode}". Use "dev" or "static".`)
+  }
+  let releaseLock = null
+  try {
+    const env = {
+      PLAYWRIGHT_PORT: String(port),
+      PLAYWRIGHT_BASE_URL: `http://localhost:${port}`,
+    }
+    if (mode === "static") {
+      releaseLock = acquireLock(path.join(cacheDir, "static-build.lock"), {
+        sceneId,
+        mode: lockLabel,
+        port,
+      })
+      if (await portCheck(port)) {
+        throw new Error(
+          `Port ${port} is already listening. Static mode refuses to reuse an existing server so evidence reflects a fresh build; stop the listener on port ${port} or pass --port <free-port>.`
+        )
+      }
+      if (!skipBuild) {
+        const buildRes = await exec("pnpm", ["test:e2e:build"], {
+          cwd: repoRoot,
+          stdio: "inherit",
+          forwardSignals: true,
+        })
+        if (buildRes.exitCode !== 0) {
+          throw new Error(`Static E2E build failed with exit code ${buildRes.exitCode}`)
+        }
+      }
+      env.PLAYWRIGHT_STATIC = "1"
+      env.PLAYWRIGHT_REUSE_SERVER = "0"
+    }
+    return await fn(env)
+  } finally {
+    if (releaseLock) releaseLock()
+  }
+}
+
 export async function checkCatalog({
   repoRoot,
   catalogPath = DEFAULT_CATALOG_PATH,
   strictCache = false,
-  exec = defaultExec,
+  exec = execCommand,
 }) {
   const catalog = loadCatalog(catalogPath)
   const errors = []
   const warnings = []
   const checks = []
 
-  // 1. Storybook index check
   const sb = inspectStorybookCatalog(catalog, repoRoot)
   if (!sb.available) {
     const msg = `Storybook cache missing (${catalog.storybookIndexPath}). Run \`pnpm storybook:quality:build\` to build it.`
@@ -269,7 +296,8 @@ export async function checkCatalog({
     }
   }
 
-  // 2. Playwright discovery & Jest file existence
+  const pwGroups = new Map()
+
   for (const journey of catalog.journeys) {
     for (const story of journey.storybookTargets) {
       if (!existsSync(path.resolve(repoRoot, story.storyFile))) {
@@ -284,53 +312,70 @@ export async function checkCatalog({
     }
 
     for (const target of journey.playwrightTargets) {
-      const absSpec = path.resolve(repoRoot, target.file)
-      if (!existsSync(absSpec)) {
+      if (!existsSync(path.resolve(repoRoot, target.file))) {
         errors.push(`Playwright spec not found: ${target.file}`)
         checks.push({ kind: "playwright", id: target.id, status: "error", detail: "spec missing" })
         continue
       }
-      const listDir = mkdtempSync(path.join(tmpdir(), "cognia-pg-check-"))
-      let discovery
-      try {
-        const listFile = path.join(listDir, "test-list.txt")
-        writeFileSync(listFile, `${buildTestListEntry(target)}\n`, "utf8")
-        discovery = await discoverPlaywrightTarget({
-          repoRoot,
-          target,
-          testListPath: listFile,
-          exec,
-        })
-      } finally {
-        rmSync(listDir, { recursive: true, force: true })
+      const key = `${target.configFile}::${target.project}`
+      const group = pwGroups.get(key) ?? []
+      group.push(target)
+      pwGroups.set(key, group)
+    }
+
+    for (const jestTarget of journey.jestTargets) {
+      if (!existsSync(path.resolve(repoRoot, jestTarget.file))) {
+        errors.push(`Jest file not found: ${jestTarget.file}`)
+        checks.push({ kind: "jest", id: jestTarget.id, status: "error", detail: "file missing" })
+      } else {
+        checks.push({ kind: "jest", id: jestTarget.id, status: "ok", detail: jestTarget.file })
       }
-      if (!discovery.ok) {
+    }
+  }
+
+  for (const targets of pwGroups.values()) {
+    const listDir = mkdtempSync(path.join(tmpdir(), "cognia-pg-check-"))
+    let discovery
+    try {
+      const listFile = path.join(listDir, "test-list.txt")
+      writeFileSync(listFile, `${targets.map(buildTestListEntry).join("\n")}\n`, "utf8")
+      discovery = await discoverPlaywrightTarget({
+        repoRoot,
+        target: targets[0],
+        testListPath: listFile,
+        exec,
+      })
+    } finally {
+      rmSync(listDir, { recursive: true, force: true })
+    }
+    if (discovery.error) {
+      for (const target of targets) {
+        errors.push(`Playwright discovery for "${target.id}" failed (${discovery.error})`)
+        checks.push({ kind: "playwright", id: target.id, status: "error", detail: discovery.error })
+      }
+      continue
+    }
+    const specs = discovery.specs ?? []
+    for (const target of targets) {
+      const expectedTitle = `${target.specFileRelative} › ${target.title}`
+      const matched = specs.filter(
+        (spec) =>
+          spec.project === target.project &&
+          (spec.title === expectedTitle ||
+            (spec.file === target.specFileRelative && spec.title.includes(target.grep)))
+      )
+      if (matched.length !== 1) {
         errors.push(
-          `Playwright discovery for "${target.id}" expected 1 test, found ${discovery.count}${discovery.error ? ` (${discovery.error})` : ""}`
+          `Playwright discovery for "${target.id}" expected 1 test, found ${matched.length}`
         )
         checks.push({
           kind: "playwright",
           id: target.id,
           status: "error",
-          detail: `found ${discovery.count}`,
+          detail: `found ${matched.length}`,
         })
       } else {
-        checks.push({
-          kind: "playwright",
-          id: target.id,
-          status: "ok",
-          detail: discovery.specs[0].title,
-        })
-      }
-    }
-
-    for (const jestTarget of journey.jestTargets) {
-      const absJest = path.resolve(repoRoot, jestTarget.file)
-      if (!existsSync(absJest)) {
-        errors.push(`Jest file not found: ${jestTarget.file}`)
-        checks.push({ kind: "jest", id: jestTarget.id, status: "error", detail: "file missing" })
-      } else {
-        checks.push({ kind: "jest", id: jestTarget.id, status: "ok", detail: jestTarget.file })
+        checks.push({ kind: "playwright", id: target.id, status: "ok", detail: matched[0].title })
       }
     }
   }
@@ -345,10 +390,6 @@ export async function checkCatalog({
   }
 }
 
-/**
- * Execute one mapped scene headlessly using exact `--test-list` selection,
- * isolated per-run output directories, and automatic local index archiving.
- */
 export async function runScene({
   repoRoot,
   cacheDir = path.resolve(repoRoot, DEFAULT_CACHE_DIR),
@@ -358,12 +399,9 @@ export async function runScene({
   project = null,
   port = 3000,
   skipBuild = false,
-  exec = defaultExec,
+  exec = execCommand,
   portCheck = isPortListening,
 }) {
-  if (mode !== "dev" && mode !== "static") {
-    throw new Error(`Unsupported run mode "${mode}". Use "dev" or "static".`)
-  }
   const catalog = loadCatalog(catalogPath)
   const { target } = resolveJourneyTarget(catalog, sceneId, project)
 
@@ -376,179 +414,137 @@ export async function runScene({
   mkdirSync(runDir, { recursive: true })
   writeFileSync(testListPath, `${buildTestListEntry(target)}\n`, "utf8")
 
-  // Confirm exact single-test discovery via --test-list before running
-  const discovery = await discoverPlaywrightTarget({
-    repoRoot,
-    target,
-    testListPath,
-    exec,
-  })
+  const discovery = await discoverPlaywrightTarget({ repoRoot, target, testListPath, exec })
   if (!discovery.ok) {
     throw new Error(
       `Exact --test-list selection for "${sceneId}" matched ${discovery.count} test(s); expected 1.${discovery.error ? ` ${discovery.error}` : ""}`
     )
   }
 
-  let releaseLock = null
-  try {
-    if (mode === "static") {
-      releaseLock = acquireLock(path.join(cacheDir, "static-build.lock"), {
-        sceneId,
-        mode: "static",
-        port,
-      })
-      if (await portCheck(port)) {
-        throw new Error(
-          `Port ${port} is already listening. Static mode refuses to reuse an existing server so evidence reflects a fresh build; stop the listener on port ${port} or pass --port <free-port>.`
-        )
-      }
-      if (!skipBuild) {
-        const buildRes = await exec("pnpm", ["test:e2e:build"], {
+  return await withPreparedRuntime(
+    { repoRoot, cacheDir, sceneId, mode, port, skipBuild, lockLabel: "static", exec, portCheck },
+    async (baseEnv) => {
+      const runRes = await exec(
+        "pnpm",
+        [
+          "exec",
+          "playwright",
+          "test",
+          "--config",
+          target.configFile,
+          "--project",
+          target.project,
+          "--test-list",
+          testListPath,
+          "--output",
+          resultsDir,
+          "--add-reporter",
+          "json",
+        ],
+        {
           cwd: repoRoot,
+          env: {
+            ...baseEnv,
+            PLAYWRIGHT_JSON_OUTPUT_NAME: jsonPath,
+            PLAYWRIGHT_HTML_OUTPUT_DIR: htmlDir,
+          },
           stdio: "inherit",
           forwardSignals: true,
-        })
-        if (buildRes.exitCode !== 0) {
-          throw new Error(`Static E2E build failed with exit code ${buildRes.exitCode}`)
         }
+      )
+
+      const { testedSha, worktreeDirty } = await readGitContext(repoRoot, exec)
+      const executionKey = `local:product-e2e:${execId}`
+      let rawReport = null
+      let contentDigest = ""
+      if (existsSync(jsonPath)) {
+        const rawText = readFileSync(jsonPath, "utf8")
+        contentDigest = computeDigest(rawText)
+        rawReport = parseBoundedJson(rawText)
+      }
+
+      const conclusion =
+        runRes.exitCode === 0
+          ? "success"
+          : runRes.exitCode === 130 || runRes.signal
+            ? "cancelled"
+            : "failure"
+
+      const execution = {
+        executionKey,
+        origin: "local",
+        source: "product-e2e",
+        triggerStatus: "triggered",
+        revisionVerified: Boolean(testedSha),
+        revisionNote: worktreeDirty
+          ? "Local run with uncommitted worktree edits"
+          : "Clean local worktree",
+        repository: "",
+        workflowName: "local-playground",
+        prNumber: null,
+        prHeadSha: testedSha,
+        testedSha,
+        buildSha: testedSha,
+        worktreeDirty,
+        mode,
+        runId: null,
+        runAttempt: null,
+        runUrl: null,
+        conclusion,
+        completeness: rawReport ? "complete" : "partial",
+        completenessNote: rawReport
+          ? `Local ${mode} run stored in ${path.relative(repoRoot, runDir)}`
+          : "Playwright exited without producing JSON report",
+        contentDigest,
+        createdAt: new Date().toISOString(),
+        expiresAt: null,
+      }
+
+      const htmlReportAvailable = existsSync(path.join(htmlDir, "index.html"))
+      const adapted = rawReport
+        ? adaptPlaywrightReport({
+            catalog,
+            rawReport,
+            execution,
+            reportArtifactMeta: {
+              artifactName: `local:${execId}`,
+              availability: "cached-local",
+              htmlReport: htmlReportAvailable
+                ? {
+                    name: "playwright-report",
+                    artifactName: `local:${execId}`,
+                    localCachePath: htmlDir,
+                    availability: "cached-local",
+                  }
+                : null,
+            },
+            failOnFlaky: false,
+          })
+        : { caseResults: [], hits: 0, misses: 1 }
+
+      storeExecutionSnapshot(cacheDir, {
+        execution,
+        caseResults: adapted.caseResults,
+        parsedArtifacts: rawReport ? 1 : 0,
+        hits: adapted.hits,
+        misses: adapted.misses,
+      })
+
+      const { indexPath } = rebuildIndex({ repoRoot, cacheDir, catalogPath })
+      return {
+        executionKey,
+        exitCode: runRes.exitCode ?? 1,
+        mode,
+        runDir,
+        jsonPath: rawReport ? jsonPath : null,
+        htmlDir: htmlReportAvailable ? htmlDir : null,
+        indexPath,
+        conclusion,
       }
     }
-
-    const env = {
-      PLAYWRIGHT_JSON_OUTPUT_NAME: jsonPath,
-      PLAYWRIGHT_HTML_OUTPUT_DIR: htmlDir,
-      PLAYWRIGHT_PORT: String(port),
-      PLAYWRIGHT_BASE_URL: `http://localhost:${port}`,
-    }
-    if (mode === "static") {
-      env.PLAYWRIGHT_STATIC = "1"
-      env.PLAYWRIGHT_REUSE_SERVER = "0"
-    }
-
-    const pwArgs = [
-      "exec",
-      "playwright",
-      "test",
-      "--config",
-      target.configFile,
-      "--project",
-      target.project,
-      "--test-list",
-      testListPath,
-      "--output",
-      resultsDir,
-      "--add-reporter",
-      "json",
-    ]
-
-    const runRes = await exec("pnpm", pwArgs, {
-      cwd: repoRoot,
-      env,
-      stdio: "inherit",
-      forwardSignals: true,
-    })
-
-    const { testedSha, worktreeDirty } = await readGitContext(repoRoot, exec)
-    const executionKey = `local:product-e2e:${execId}`
-    let rawReport = null
-    let contentDigest = ""
-    if (existsSync(jsonPath)) {
-      const rawText = readFileSync(jsonPath, "utf8")
-      contentDigest = computeDigest(rawText)
-      rawReport = parseBoundedJson(rawText)
-    }
-
-    const conclusion =
-      runRes.exitCode === 0
-        ? "success"
-        : runRes.exitCode === 130 || runRes.signal
-          ? "cancelled"
-          : "failure"
-
-    const execution = {
-      executionKey,
-      origin: "local",
-      source: "product-e2e",
-      triggerStatus: "triggered",
-      revisionVerified: Boolean(testedSha),
-      revisionNote: worktreeDirty
-        ? "Local run with uncommitted worktree edits"
-        : "Clean local worktree",
-      repository: "",
-      workflowName: "local-playground",
-      prNumber: null,
-      prHeadSha: testedSha,
-      testedSha,
-      buildSha: testedSha,
-      worktreeDirty,
-      mode,
-      runId: null,
-      runAttempt: null,
-      runUrl: null,
-      conclusion,
-      completeness: rawReport ? "complete" : "partial",
-      completenessNote: rawReport
-        ? `Local ${mode} run stored in ${path.relative(repoRoot, runDir)}`
-        : "Playwright exited without producing JSON report",
-      contentDigest,
-      createdAt: new Date().toISOString(),
-      expiresAt: null,
-    }
-
-    const htmlReportAvailable = existsSync(path.join(htmlDir, "index.html"))
-    const adapted = rawReport
-      ? adaptPlaywrightReport({
-          catalog,
-          rawReport,
-          execution,
-          reportArtifactMeta: {
-            artifactName: `local:${execId}`,
-            availability: "cached-local",
-            htmlReport: htmlReportAvailable
-              ? {
-                  name: "playwright-report",
-                  artifactName: `local:${execId}`,
-                  localCachePath: htmlDir,
-                  availability: "cached-local",
-                }
-              : null,
-          },
-          failOnFlaky: false,
-        })
-      : { caseResults: [], hits: 0, misses: 1 }
-
-    storeExecutionSnapshot(cacheDir, {
-      execution,
-      caseResults: adapted.caseResults,
-      parsedArtifacts: rawReport ? 1 : 0,
-      hits: adapted.hits,
-      misses: adapted.misses,
-    })
-
-    const { indexPath } = rebuildIndex({ repoRoot, cacheDir, catalogPath })
-
-    return {
-      executionKey,
-      exitCode: runRes.exitCode ?? 1,
-      mode,
-      runDir,
-      jsonPath: rawReport ? jsonPath : null,
-      htmlDir: htmlReportAvailable ? htmlDir : null,
-      indexPath,
-      conclusion,
-    }
-  } finally {
-    if (releaseLock) releaseLock()
-  }
+  )
 }
 
-/**
- * Open Playwright interactive UI Mode (`--ui`) for one mapped scene.
- *
- * Playwright 1.65's `runUIMode` drops `--test-list`, so interactive debugging
- * explicitly scopes by verified `spec + --project + --grep` and does NOT
- * archive an execution record into `.cache/playground/index.json`.
- */
 export async function debugScene({
   repoRoot,
   cacheDir = path.resolve(repoRoot, DEFAULT_CACHE_DIR),
@@ -558,12 +554,9 @@ export async function debugScene({
   project = null,
   port = 3000,
   skipBuild = false,
-  exec = defaultExec,
+  exec = execCommand,
   portCheck = isPortListening,
 }) {
-  if (mode !== "dev" && mode !== "static") {
-    throw new Error(`Unsupported debug mode "${mode}". Use "dev" or "static".`)
-  }
   const catalog = loadCatalog(catalogPath)
   const { target } = resolveJourneyTarget(catalog, sceneId, project)
 
@@ -572,68 +565,42 @@ export async function debugScene({
     throw new Error(`Target discovery for "${sceneId}" expected 1 test, found ${discovery.count}.`)
   }
 
-  let releaseLock = null
-  try {
-    if (mode === "static") {
-      releaseLock = acquireLock(path.join(cacheDir, "static-build.lock"), {
-        sceneId,
-        mode: "static-debug",
-        port,
-      })
-      if (await portCheck(port)) {
-        throw new Error(
-          `Port ${port} is already listening. Stop the listener or pass --port <free-port> before starting static UI Mode.`
-        )
-      }
-      if (!skipBuild) {
-        const buildRes = await exec("pnpm", ["test:e2e:build"], {
+  return await withPreparedRuntime(
+    {
+      repoRoot,
+      cacheDir,
+      sceneId,
+      mode,
+      port,
+      skipBuild,
+      lockLabel: "static-debug",
+      exec,
+      portCheck,
+    },
+    async (baseEnv) => {
+      const res = await exec(
+        "pnpm",
+        [
+          "exec",
+          "playwright",
+          "test",
+          "--config",
+          target.configFile,
+          "--project",
+          target.project,
+          "--grep",
+          target.grep,
+          "--ui",
+          target.file,
+        ],
+        {
           cwd: repoRoot,
+          env: baseEnv,
           stdio: "inherit",
           forwardSignals: true,
-        })
-        if (buildRes.exitCode !== 0) {
-          throw new Error(`Static E2E build failed with exit code ${buildRes.exitCode}`)
         }
-      }
+      )
+      return { exitCode: res.exitCode ?? 0, mode, targetId: target.id, archived: false }
     }
-
-    const env = {
-      PLAYWRIGHT_PORT: String(port),
-      PLAYWRIGHT_BASE_URL: `http://localhost:${port}`,
-    }
-    if (mode === "static") {
-      env.PLAYWRIGHT_STATIC = "1"
-      env.PLAYWRIGHT_REUSE_SERVER = "0"
-    }
-
-    const pwArgs = [
-      "exec",
-      "playwright",
-      "test",
-      "--config",
-      target.configFile,
-      "--project",
-      target.project,
-      "--grep",
-      target.grep,
-      "--ui",
-      target.file,
-    ]
-
-    const res = await exec("pnpm", pwArgs, {
-      cwd: repoRoot,
-      env,
-      stdio: "inherit",
-      forwardSignals: true,
-    })
-
-    return {
-      exitCode: res.exitCode ?? 0,
-      mode,
-      targetId: target.id,
-      archived: false,
-    }
-  } finally {
-    if (releaseLock) releaseLock()
-  }
+  )
 }
