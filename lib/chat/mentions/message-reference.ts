@@ -169,23 +169,38 @@ export function projectReferencePart(part: unknown): string {
   }
 }
 
+export interface ProjectMessageBodyOptions {
+  /**
+   * Include tool calls and their outputs. Default `true` for `@msg:` references
+   * and whole-message summaries; set `false` for prose-only contexts such as
+   * in-chat Explain so collapsed tool I/O is never silently attached.
+   */
+  includeTools?: boolean
+}
+
 /**
- * One message as the model should read it: its readable parts plus every tool
- * output, in document order, newlines intact.
+ * One message as the model should read it: its readable parts plus (by default)
+ * every tool output, in document order, newlines intact.
  *
  * The composer's context envelope is stripped from a user turn (see
  * {@link REFERENCE_PREAMBLE_OMITTED_NOTE} for why it is noted rather than
  * silently dropped).
  */
-export function projectMessageBody(parts: unknown): string {
+export function projectMessageBody(
+  parts: unknown,
+  options: ProjectMessageBodyOptions = {}
+): string {
   if (!Array.isArray(parts)) return ""
+  const includeTools = options.includeTools ?? true
   const hadPreamble = promptPreambleOfParts(parts) !== null
   const buf: string[] = []
   for (const part of stripPromptPreambleFromParts(parts)) {
     if (!part || typeof part !== "object") continue
+    const toolPart = isToolPart(part as { type?: unknown })
+    if (toolPart && !includeTools) continue
     const readable = projectReferencePart(part)
     if (readable) buf.push(readable)
-    if (isToolPart(part as { type?: unknown })) {
+    if (toolPart) {
       const output = projectToolOutputText(part as { output?: unknown; state?: unknown })
       // Labelled, because the line above already contributed the tool name and
       // its arguments — without the label the two run together and the model

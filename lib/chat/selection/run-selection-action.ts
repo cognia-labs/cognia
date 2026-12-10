@@ -306,6 +306,9 @@ export async function runSelectionAction(
   } = input
 
   if (action === "summarize") {
+    if (!segments && text.trim() && !isPiiSafe(text)) {
+      return { kind: "unavailable", reason: "pii" }
+    }
     const outcome = await summarizeMaterial({
       segments: segments ?? text.split(/\n{2,}/),
       purpose: "selection",
@@ -331,13 +334,22 @@ export async function runSelectionAction(
       : outcome
   }
 
+  if (!text.trim()) return { kind: "unavailable", reason: "empty" }
+  // Screen the complete unsplit selection and full surrounding context BEFORE
+  // chunking or clamping, so secrets straddling a chunk cut, paragraph break,
+  // or 4,000-char clamp edge cannot evade detection.
+  if (!isPiiSafe(text)) return { kind: "unavailable", reason: "pii" }
+  if (action === "explain" && input.context?.trim() && !isPiiSafe(input.context)) {
+    return { kind: "unavailable", reason: "pii" }
+  }
+
   const context =
     action === "explain" && input.context ? clampSelectionContext(input.context, text) : ""
   // The context is re-sent with every chunk, so it comes off the chunk budget.
   const chunks = packSegments(text.split(/\n{2,}/), Math.max(1_000, chunkChars - context.length))
   if (chunks.length === 0) return { kind: "unavailable", reason: "empty" }
-  // Every call's input is checked before the first call, so a refusal sends
-  // nothing rather than the first half.
+  // Every call's final input is checked too before the first call, so a refusal
+  // sends nothing rather than the first half.
   if (!chunks.every((chunk) => isPiiSafe(chunk)) || (context && !isPiiSafe(context))) {
     return { kind: "unavailable", reason: "pii" }
   }

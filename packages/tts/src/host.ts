@@ -49,6 +49,12 @@ export interface TtsHost {
    * `synthesize` calls (such as IM voice notes) are unaffected.
    */
   canStartPlayback?: () => boolean
+  /**
+   * Account/database partition namespace for the IndexedDB TTS audio cache.
+   * When provided, cache keys, reads, stats, and clears stay isolated per
+   * account so cached audio and text prefixes never cross account boundaries.
+   */
+  cacheNamespace?: () => string
   /** Surface a user-visible notification (the app binds sonner toasts). */
   notify?: {
     message: (text: string) => void

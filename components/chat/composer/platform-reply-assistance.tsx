@@ -72,7 +72,12 @@ export function PlatformReplyAssistance({
           appSettings: settings,
           override: settings?.composerAssistance?.model,
           featureId: "im-reply-copilot",
-        }) ?? buildHeadlessTurnLlmClient({ session, label: t("dialog.title") })
+        }) ??
+        buildHeadlessTurnLlmClient({
+          session,
+          override: settings?.composerAssistance?.model,
+          label: t("dialog.title"),
+        })
       const context = await loadCopilotContext(session, settings)
       if (controller.signal.aborted) return
       const result = await runCopilot({

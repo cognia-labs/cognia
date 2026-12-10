@@ -374,4 +374,22 @@ describe("MessageSelectionToolbar", () => {
     await screen.findByTestId("message-selection-result")
     expect(screen.queryByRole("toolbar", { name: copy.toolbarLabel })).toBeNull()
   })
+
+  it("disables Summarize, Explain, and Translate with a waiting notice while a touched reply is still streaming (#27)", async () => {
+    const { row } = renderToolbar()
+    row("m2").closest("[data-msg-id]")!.setAttribute("data-msg-streaming", "true")
+    act(() => selectText(row("m2")))
+
+    expect(await screen.findByTestId("message-selection-streaming-wait")).toHaveTextContent(
+      copy.waitingForStream
+    )
+    expect(screen.getByRole("button", { name: copy.summarize })).toBeDisabled()
+    expect(screen.getByRole("button", { name: copy.explain })).toBeDisabled()
+    expect(screen.getByRole("button", { name: copy.translate })).toBeDisabled()
+    expect(screen.getByRole("button", { name: copy.chooseLanguage })).toBeDisabled()
+    // Reference still works on a streaming selection.
+    expect(screen.getByRole("button", { name: copy.reference })).not.toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: copy.explain }))
+    expect(mockRun).not.toHaveBeenCalled()
+  })
 })

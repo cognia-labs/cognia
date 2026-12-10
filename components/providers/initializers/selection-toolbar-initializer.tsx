@@ -435,7 +435,12 @@ export function SelectionToolbarInitializer() {
               appSettings,
               override: appSettings?.composerAssistance?.model,
               featureId: "selection-rewrite",
-            }) ?? buildHeadlessTurnLlmClient({ session: null, label: "Selection rewrite" })
+            }) ??
+            buildHeadlessTurnLlmClient({
+              session: null,
+              override: appSettings?.composerAssistance?.model,
+              label: "Selection rewrite",
+            })
           if (!client) {
             await emitResult({ ok: false, error: "noModel" })
             return
@@ -451,13 +456,17 @@ export function SelectionToolbarInitializer() {
           }
           const allowlist = (await getPref<string[]>(SELECTION_DIRECT_REPLACE_ALLOWLIST_PREF)) ?? []
           await requireCandidate(candidate.id, signal)
+          const modelLabel = client.model || appSettings?.composerAssistance?.model?.model
+          const attribution = modelLabel
+            ? `${tRef.current("cogniaAttribution")} · ${modelLabel}`
+            : tRef.current("cogniaAttribution")
           await emitResult({
             ok: true,
             result:
               enhanced.kind === "variants"
                 ? { kind: "variants", variants: enhanced.variants }
                 : { kind: "text", text: enhanced.text },
-            attribution: tRef.current("cogniaAttribution"),
+            attribution,
             output: "replace",
             directReplaceAllowed:
               allowlist.includes("cognia:rewrite") || allowlist.includes(request.actionId),

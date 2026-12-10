@@ -17,6 +17,7 @@ jest.mock("@/stores/settings", () => ({
 
 import { isTauri } from "@/lib/tauri"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
+import { resolveSendOptions } from "@/lib/claude/build-options"
 import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
 import {
   buildHeadlessTurnLlmClient,
@@ -26,6 +27,7 @@ import {
 
 const mockTauri = jest.mocked(isTauri)
 const mockCompanion = jest.mocked(hasWebCompanionTarget)
+const mockResolve = jest.mocked(resolveSendOptions)
 const mockRun = jest.mocked(runAndCaptureAssistantReply)
 
 beforeEach(() => {
@@ -126,6 +128,90 @@ describe("streaming a headless turn", () => {
     await client.complete("rewrite this")
     expect(mockRun.mock.calls[0]![3]).not.toHaveProperty("onPartial")
   })
+
+  it("preserves explicit model/provider overrides and clears mismatched session accountId (#24)", async () => {
+    mockResolve.mockResolvedValueOnce({
+      provider: "openai",
+      model: "gpt-4o-mini",
+    })
+    const client = buildHeadlessTurnLlmClient({
+      session: {
+        id: "s1",
+        providerOverride: "anthropic",
+        model: "claude-sonnet-4-6",
+        accountId: "anth-acct",
+      } as never,
+      override: { providerOverride: "openai", model: "gpt-4o-mini" },
+      label: "Selection rewrite",
+    })!
+    expect(client.provider).toBe("openai")
+    expect(client.model).toBe("gpt-4o-mini")
+    await client.complete("rewrite this")
+    expect(mockResolve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: expect.objectContaining({
+          providerOverride: "openai",
+          model: "gpt-4o-mini",
+        }),
+      })
+    )
+    expect(mockResolve.mock.calls[0]![0].session).not.toHaveProperty("accountId")
+  })
+
+  it("forwards output limits, sampling params, non-interactive clamps, and usage (#26)", async () => {
+    mockRun.mockResolvedValueOnce({
+      text: "clean output",
+      usage: { inputTokens: 12, outputTokens: 8 },
+    })
+    const onUsage = jest.fn()
+    const client = buildHeadlessTurnLlmClient({ session: null, label: "Selection rewrite" })!
+    await expect(
+      client.complete("rewrite this", {
+        system: "Be concise.",
+        maxTokens: 512,
+        temperature: 0.2,
+        stopSequences: ["END"],
+        maxRetries: 1,
+        onUsage,
+      })
+    ).resolves.toBe("clean output")
+
+    const [, , sendOptions] = mockRun.mock.calls[0]!
+    expect(sendOptions).toMatchObject({
+      systemPrompt: "Be concise.",
+      permissionMode: "dontAsk",
+      compaction: { enabled: false },
+      modelParams: {
+        maxOutputTokens: 512,
+        temperature: 0.2,
+        stopSequences: ["END"],
+        maxRetries: 1,
+      },
+    })
+    expect(onUsage).toHaveBeenCalledWith({ inputTokens: 12, outputTokens: 8 })
+  })
+
+  it.each([
+    {
+      label: "max_tokens truncation",
+      turnOutcome: { kind: "degraded", reason: "output_truncated", stopReason: "max_tokens" },
+    },
+    {
+      label: "refusal",
+      turnOutcome: { kind: "degraded", reason: "refusal", stopReason: "refusal" },
+    },
+    {
+      label: "max_turns ceiling",
+      turnOutcome: { kind: "ceiling", reason: "max_turns", subtype: "error_max_turns" },
+    },
+  ])(
+    "rejects partial content when the headless turn ends unfinished ($label) (#26)",
+    async ({ turnOutcome }) => {
+      mockRun.mockResolvedValueOnce({ text: "truncated partial", turnOutcome })
+      const client = buildHeadlessTurnLlmClient({ session: null, label: "Selection rewrite" })!
+      await expect(client.complete("rewrite this")).rejects.toThrow(/Headless turn failed/)
+    }
+  )
 })
 
 describe("deltasFromRunningTotal", () => {

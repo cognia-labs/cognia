@@ -125,7 +125,9 @@ export function useSelectionActionRun() {
         const [session, storedContext] = await Promise.all([
           getSession(request.sessionId).catch(() => undefined),
           request.action === "explain"
-            ? loadMessageBodies(request.sessionId, request.messageIds).catch(() => null)
+            ? loadMessageBodies(request.sessionId, request.messageIds, {
+                includeTools: false,
+              }).catch(() => null)
             : Promise.resolve(null),
         ])
         const client = await buildAgentBackedLlmClient({

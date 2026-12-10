@@ -84,12 +84,14 @@ export async function loadSessionMessages(
  */
 export async function loadMessageBodies(
   sessionId: string,
-  messageIds: readonly string[]
+  messageIds: readonly string[],
+  options: { includeTools?: boolean } = {}
 ): Promise<string | null> {
   if (messageIds.length === 0) return null
   const rows = await loadSessionMessages(sessionId, messageIds)
+  const includeTools = options.includeTools ?? false
   const bodies = rows.flatMap((row) => {
-    const body = row ? projectMessageBody(row.parts) : ""
+    const body = row ? projectMessageBody(row.parts, { includeTools }) : ""
     return body ? [body] : []
   })
   return bodies.length > 0 ? bodies.join("\n\n") : null

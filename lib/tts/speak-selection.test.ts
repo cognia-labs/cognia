@@ -78,6 +78,8 @@ describe("speakSelection", () => {
     // chat message being read at the same time.
     expect(opts.source).toBe("selection")
     expect(opts.sourceId).toBe("c1")
+    // Desktop selections skip persistent IndexedDB caching (#08).
+    expect(opts.cacheEnabled).toBe(false)
     expect(opts.providerSettings.openai).toEqual({ apiKey: "sk-test" })
   })
 })

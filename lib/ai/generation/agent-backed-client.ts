@@ -79,5 +79,9 @@ export async function buildAgentBackedLlmClient({
     featureId,
   }).catch(() => null)
   if (direct) return direct
-  return buildHeadlessTurnLlmClient({ session: session ?? null, label })
+  return buildHeadlessTurnLlmClient({
+    session: session ?? null,
+    ...(override ? { override } : {}),
+    label,
+  })
 }

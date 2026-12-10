@@ -80,6 +80,8 @@ export interface SelectionAnchor {
   messageIds: string[]
   /** Those messages' rendered text, which an explanation reads for context. */
   context: string
+  /** True while any touched message row is still streaming and not yet settled in storage. */
+  streaming: boolean
   /** The live range, so a popover follows the text as the transcript scrolls. */
   range: Range | null
 }
@@ -138,11 +140,13 @@ export function useTranscriptSelection(
       }
       const rows = messageRowsInRange(container, range)
       const ids = [...new Set(rows.map((row) => row.dataset.msgId!).filter(Boolean))]
+      const streaming = rows.some((row) => row.dataset.msgStreaming === "true")
       setAnchor({
         text,
         rect: rectOf(range) ?? { left: 0, top: 0, right: 0, bottom: 0 },
         messageIds: ids,
         context: rows.map((row) => row.textContent?.trim() ?? "").join("\n\n"),
+        streaming,
         range: range.cloneRange(),
       })
     }
@@ -264,7 +268,7 @@ export function MessageSelectionToolbar({
 
   const onRun = useCallback(
     (action: SelectionAction, chosenLocale?: TargetLocale) => {
-      if (!anchor) return
+      if (!anchor || anchor.messageIds.length === 0 || anchor.streaming) return
       setPanelAnchor(anchor)
       start(action, anchor, chosenLocale)
     },
@@ -293,6 +297,8 @@ export function MessageSelectionToolbar({
     [panelAnchor]
   )
   const canReference = Boolean(anchor && anchor.messageIds.length > 0)
+  const canRunActions = Boolean(anchor && anchor.messageIds.length > 0 && !anchor.streaming)
+  const actionDisabledHint = anchor?.streaming ? t("waitingForStream") : undefined
 
   return (
     <>
@@ -347,6 +353,8 @@ export function MessageSelectionToolbar({
               size="sm"
               variant="ghost"
               className="h-7 gap-1.5 px-2 text-xs"
+              disabled={!canRunActions}
+              title={actionDisabledHint}
               onClick={() => onRun("summarize")}
             >
               <ScrollTextIcon className="size-3.5" />
@@ -357,6 +365,8 @@ export function MessageSelectionToolbar({
               size="sm"
               variant="ghost"
               className="h-7 gap-1.5 px-2 text-xs"
+              disabled={!canRunActions}
+              title={actionDisabledHint}
               onClick={() => onRun("explain")}
             >
               <SparklesIcon className="size-3.5" />
@@ -368,7 +378,10 @@ export function MessageSelectionToolbar({
                 size="sm"
                 variant="ghost"
                 className="h-7 gap-1.5 rounded-e-none px-2 text-xs"
-                title={t("translateInto", { language: tLanguage(targetLocale) })}
+                disabled={!canRunActions}
+                title={
+                  actionDisabledHint ?? t("translateInto", { language: tLanguage(targetLocale) })
+                }
                 onClick={() => onRun("translate")}
               >
                 <LanguagesIcon className="size-3.5" />
@@ -381,6 +394,8 @@ export function MessageSelectionToolbar({
                     size="sm"
                     variant="ghost"
                     className="h-7 rounded-s-none px-1"
+                    disabled={!canRunActions}
+                    title={actionDisabledHint}
                     aria-label={t("chooseLanguage")}
                   >
                     <ChevronDownIcon className="size-3" />
@@ -407,6 +422,15 @@ export function MessageSelectionToolbar({
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
+            {anchor?.streaming ? (
+              <span
+                role="status"
+                className="px-2 text-[11px] text-muted-foreground"
+                data-testid="message-selection-streaming-wait"
+              >
+                {t("waitingForStream")}
+              </span>
+            ) : null}
           </div>
         </PopoverContent>
       </Popover>

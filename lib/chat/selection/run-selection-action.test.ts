@@ -314,6 +314,53 @@ describe("outcomes that are not results", () => {
   })
 
   it.each(["explain", "translate", "summarize"] as const)(
+    "%s: screens the unsplit selection before chunking so cross-boundary secrets cannot slip through (#05)",
+    async (action) => {
+      const client = completeClient(() => "never")
+      const { hasNoLeakingPii } =
+        jest.requireActual<typeof import("@cognia/redact")>("@cognia/redact")
+      // Multi-line PEM block split across paragraph/chunk boundaries.
+      const pem = [
+        "-----BEGIN PRIVATE KEY-----",
+        "a".repeat(600),
+        "",
+        "b".repeat(600),
+        "-----END PRIVATE KEY-----",
+      ].join("\n")
+      const outcome = await runSelectionAction(
+        input({
+          action,
+          client,
+          text: pem,
+          chunkChars: 1_000,
+          isPiiSafe: hasNoLeakingPii,
+        })
+      )
+      expect(outcome).toEqual({ kind: "unavailable", reason: "pii" })
+      expect(client.complete).not.toHaveBeenCalled()
+    }
+  )
+
+  it("screens the full surrounding context before clamping at 4,000 chars (#05)", async () => {
+    const client = completeClient(() => "never")
+    const { hasNoLeakingPii } =
+      jest.requireActual<typeof import("@cognia/redact")>("@cognia/redact")
+    const secret = "alice.tester@example.com"
+    const context = `${"x".repeat(3_990)} ${secret} ${"y".repeat(3_990)}`
+    const outcome = await runSelectionAction(
+      input({
+        action: "explain",
+        client,
+        text: "x".repeat(20),
+        context,
+        isPiiSafe: hasNoLeakingPii,
+      })
+    )
+    expect(outcome).toEqual({ kind: "unavailable", reason: "pii" })
+    expect(client.complete).not.toHaveBeenCalled()
+  })
+
+  it.each(["explain", "translate", "summarize"] as const)(
     "%s: says no model can run here",
     async (action) => {
       await expect(runSelectionAction(input({ action, client: null }))).resolves.toEqual({

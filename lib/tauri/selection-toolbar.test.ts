@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event"
 import { invoke } from "@tauri-apps/api/core"
+import type { RegionPickerCapabilities } from "@/lib/tauri/region-picker"
 
 import {
   captureClipboardSelection,
@@ -171,12 +172,19 @@ it("starts the region picker through the toolbar's own grant, as the toolbar", a
 })
 
 it("reads the region picker's capabilities, and hides the action when that fails", async () => {
-  const capabilities = {
+  const capabilities: RegionPickerCapabilities = {
     supported: true,
     platform: "macos",
+    platformSupported: true,
     screenRecording: "granted",
     accessibility: "missing",
     elementSnap: false,
+    rollout: {
+      enabled: true,
+      elementSnap: false,
+      defaults: { enabled: false, elementSnap: false },
+      preferences: { enabled: true },
+    },
   }
   invokeMock.mockResolvedValueOnce(capabilities)
   await expect(getRegionPickerCapabilitiesFromToolbar()).resolves.toEqual(capabilities)

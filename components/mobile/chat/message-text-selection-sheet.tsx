@@ -74,12 +74,15 @@ export interface MessageTextSelectionSheetProps {
   message: UIMessage | null
   /** The conversation it belongs to: references stage into its composer. */
   sessionId: string | null
+  /** True while the conversation is still streaming and the reply is not yet settled in storage. */
+  isStreaming?: boolean
   onOpenChange: (open: boolean) => void
 }
 
 export function MessageTextSelectionSheet({
   message,
   sessionId,
+  isStreaming = false,
   onOpenChange,
 }: MessageTextSelectionSheetProps) {
   const t = useTranslations("mobile.messageTextSelection")
@@ -110,6 +113,7 @@ export function MessageTextSelectionSheet({
             key={message.id}
             message={message}
             sessionId={sessionId}
+            isStreaming={isStreaming}
             onDone={() => onOpenChange(false)}
           />
         ) : null}
@@ -121,10 +125,12 @@ export function MessageTextSelectionSheet({
 function SelectionBody({
   message,
   sessionId,
+  isStreaming,
   onDone,
 }: {
   message: UIMessage
   sessionId: string
+  isStreaming: boolean
   onDone: () => void
 }) {
   const t = useTranslations("mobile.messageTextSelection")
@@ -179,11 +185,12 @@ function SelectionBody({
 
   const onRun = useCallback(
     (action: SelectionAction, locale?: TargetLocale) => {
+      if (isStreaming) return
       void selectionFeedback()
       setRunScope(selected ? "selection" : "message")
       actions.start(action, passage, locale)
     },
-    [actions, passage, selected]
+    [actions, isStreaming, passage, selected]
   )
 
   const onReferenceResult = useCallback(
@@ -253,9 +260,11 @@ function SelectionBody({
                 aria-live="polite"
                 data-testid="message-text-selection-scope"
               >
-                {selected
-                  ? t("scopeSelection", { title: selectionTitleFor(selected) })
-                  : t("scopeMessage")}
+                {isStreaming
+                  ? tSelection("waitingForStream")
+                  : selected
+                    ? t("scopeSelection", { title: selectionTitleFor(selected) })
+                    : t("scopeMessage")}
               </span>
               {selected ? (
                 <Button
@@ -282,14 +291,14 @@ function SelectionBody({
               <FloatingBarAction
                 label={tSelection("summarize")}
                 icon={ScrollTextIcon}
-                disabled={!text}
+                disabled={!text || isStreaming}
                 onClick={() => onRun("summarize")}
                 data-testid="message-text-selection-summarize"
               />
               <FloatingBarAction
                 label={tSelection("explain")}
                 icon={SparklesIcon}
-                disabled={!text}
+                disabled={!text || isStreaming}
                 onClick={() => onRun("explain")}
                 data-testid="message-text-selection-explain"
               />
@@ -298,7 +307,7 @@ function SelectionBody({
                   <FloatingBarAction
                     label={tSelection("translate")}
                     icon={LanguagesIcon}
-                    disabled={!text}
+                    disabled={!text || isStreaming}
                     data-testid="message-text-selection-translate"
                   />
                 </DropdownMenuTrigger>

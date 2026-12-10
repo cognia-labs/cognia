@@ -25,8 +25,9 @@
  * so a configured BYOK key still gets the cheap fast model.
  */
 
-import type { ChatSession } from "@cognia/agent-config-types"
+import type { ChatSession, UtilityModelConfig } from "@cognia/agent-config-types"
 import type { LlmClient, LlmClientCallOptions } from "@/lib/twin/distill/llm"
+import { capturedTurnUnfinished } from "@/lib/ai/agent/execution/capture-types"
 import { isTauri } from "@/lib/tauri"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { useSettingsStore } from "@/stores/settings"
@@ -38,6 +39,13 @@ export interface BuildHeadlessTurnClientArgs {
    * user's conversation is never touched.
    */
   session: ChatSession | null | undefined
+  /**
+   * Optional per-feature provider/model override (e.g. `composerAssistance.model`).
+   * Applied over `session` so falling back to a headless turn preserves an
+   * explicitly configured utility model instead of silently reverting to the
+   * app default.
+   */
+  override?: UtilityModelConfig
   /** Broker lease label, i.e. what this shows up as in the runs console. */
   label: string
 }
@@ -131,9 +139,24 @@ export async function* deltasFromRunningTotal(
  */
 export function buildHeadlessTurnLlmClient({
   session,
+  override,
   label,
 }: BuildHeadlessTurnClientArgs): LlmClient | null {
   if (!canRunHeadlessTurn()) return null
+
+  const initialProvider = override?.providerOverride || session?.providerOverride
+  const initialModel = override?.model || session?.model
+  const keepSessionAccount =
+    Boolean(session?.accountId) &&
+    (!override?.providerOverride || override.providerOverride === session?.providerOverride)
+
+  const client: LlmClient = {
+    ...(initialProvider ? { provider: initialProvider } : {}),
+    ...(initialModel ? { model: initialModel } : {}),
+    complete: (prompt, options) => runTurn(prompt, options),
+    stream: (prompt, options) =>
+      deltasFromRunningTotal((onTotal) => runTurn(prompt, options, onTotal)),
+  }
 
   const runTurn = async (
     prompt: string,
@@ -158,13 +181,33 @@ export function buildHeadlessTurnLlmClient({
     } = await resolveSendOptions({
       session: {
         id: turnSessionId,
-        ...(session?.model ? { model: session.model } : {}),
-        ...(session?.providerOverride ? { providerOverride: session.providerOverride } : {}),
-        ...(session?.accountId ? { accountId: session.accountId } : {}),
+        ...(initialModel ? { model: initialModel } : {}),
+        ...(initialProvider ? { providerOverride: initialProvider } : {}),
+        ...(keepSessionAccount && session?.accountId ? { accountId: session.accountId } : {}),
         ...(session?.characterId ? { characterId: session.characterId } : {}),
       } as unknown as ChatSession,
       appSettings: useSettingsStore.getState().settings,
     })
+
+    if (base.provider) client.provider = base.provider
+    if (base.model) client.model = base.model
+
+    const modelParams =
+      options?.maxTokens !== undefined ||
+      options?.temperature !== undefined ||
+      options?.stopSequences !== undefined ||
+      options?.maxRetries !== undefined ||
+      base.modelParams
+        ? {
+            ...base.modelParams,
+            ...(options?.maxTokens !== undefined ? { maxOutputTokens: options.maxTokens } : {}),
+            ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+            ...(options?.stopSequences !== undefined
+              ? { stopSequences: options.stopSequences }
+              : {}),
+            ...(options?.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+          }
+        : undefined
 
     const result = await runAndCaptureAssistantReply(
       turnSessionId,
@@ -172,9 +215,12 @@ export function buildHeadlessTurnLlmClient({
       {
         ...base,
         ...(options?.system ? { systemPrompt: options.system } : {}),
-        // One shot, no tools, no MCP: the caller wants text back, and an
-        // agent that can reach for Read/Bash here would be answering the
-        // draft instead of rewriting it.
+        ...(modelParams ? { modelParams } : {}),
+        // One shot, no tools, no MCP, no compaction, non-interactive permissions:
+        // the caller wants text back, and an agent that can reach for Read/Bash
+        // here would be answering the draft instead of rewriting it.
+        permissionMode: "dontAsk",
+        compaction: { enabled: false },
         toolSurface: "none",
         allowedTools: [],
         mcpServers: {},
@@ -186,12 +232,18 @@ export function buildHeadlessTurnLlmClient({
         ...(onPartial ? { onPartial } : {}),
       }
     )
+    if (result.usage) {
+      options?.onUsage?.({
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+      })
+    }
+    const unfinished = capturedTurnUnfinished(result)
+    if (unfinished) {
+      throw new Error(`Headless turn failed (${unfinished})`)
+    }
     return result.text
   }
 
-  return {
-    complete: (prompt, options) => runTurn(prompt, options),
-    stream: (prompt, options) =>
-      deltasFromRunningTotal((onTotal) => runTurn(prompt, options, onTotal)),
-  }
+  return client
 }

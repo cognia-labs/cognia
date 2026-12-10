@@ -190,7 +190,7 @@ describe("useSelectionActionRun", () => {
     await act(async () => {
       await result.current.run(request())
     })
-    expect(mockLoadBodies).toHaveBeenCalledWith("s1", ["m1"])
+    expect(mockLoadBodies).toHaveBeenCalledWith("s1", ["m1"], { includeTools: false })
     expect((llm.complete as jest.Mock).mock.calls[0]![0]).toContain("the stored message body")
 
     await act(async () => {

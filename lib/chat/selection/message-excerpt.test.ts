@@ -154,6 +154,29 @@ describe("loadMessageBodies", () => {
     await seed("m1", "private", { sessionId: "other" })
     await expect(loadMessageBodies("s1", ["m1"])).resolves.toBeNull()
   })
+
+  it("omits collapsed tool inputs and outputs by default, keeping visible prose only (#04)", async () => {
+    await getDb().messages.add({
+      id: "m-tools",
+      sessionId: "s1",
+      role: "assistant",
+      parts: [
+        { type: "text", text: "Visible summary." },
+        {
+          type: "tool-Read",
+          toolCallId: "t1",
+          state: "output-available",
+          input: { file_path: "/etc/secrets.env" },
+          output: "TOP_SECRET_TOOL_OUTPUT",
+        },
+      ],
+      createdAt: 3,
+    })
+    await expect(loadMessageBodies("s1", ["m-tools"])).resolves.toBe("Visible summary.")
+    await expect(loadMessageBodies("s1", ["m-tools"], { includeTools: true })).resolves.toContain(
+      "TOP_SECRET_TOOL_OUTPUT"
+    )
+  })
 })
 
 describe("staleness", () => {

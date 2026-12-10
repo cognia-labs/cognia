@@ -44,6 +44,9 @@ export async function speakSelection({
   await ttsOrchestrator.speak(text, {
     source: "selection",
     sourceId: candidateId,
+    // Cross-application desktop selections must not persist text prefixes or
+    // audio in the long-lived IndexedDB TTS cache.
+    cacheEnabled: false,
     speechSettings: selectSpeechSettings(speechSettingsView.get()),
     providerSettings: providerKeyMapToSettingsMap(speechProviderKeys()),
   })

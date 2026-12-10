@@ -65,9 +65,12 @@ describe("buildAgentBackedLlmClient", () => {
     await expect(buildAgentBackedLlmClient(ARGS)).resolves.toBeNull()
   })
 
-  it("forwards a feature's own model override to the direct leg", async () => {
+  it("forwards a feature's own model override to both the direct and headless fallback legs (#24)", async () => {
     await buildAgentBackedLlmClient({ ...ARGS, override: { model: "haiku" } })
     expect(mockBuildAgentRole).toHaveBeenCalledWith(
+      expect.objectContaining({ override: { model: "haiku" } })
+    )
+    expect(mockBuildHeadless).toHaveBeenCalledWith(
       expect.objectContaining({ override: { model: "haiku" } })
     )
   })

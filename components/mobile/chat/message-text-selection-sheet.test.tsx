@@ -323,4 +323,20 @@ describe("MessageTextSelectionSheet", () => {
     setup()
     expect(screen.queryByText(copy.askInAside)).toBeNull()
   })
+
+  it("disables Summarize, Explain, and Translate with a waiting hint while streaming (#27)", () => {
+    render(
+      <MessageTextSelectionSheet
+        message={message()}
+        sessionId="s1"
+        isStreaming
+        onOpenChange={jest.fn()}
+      />
+    )
+    expect(scope()).toHaveTextContent(copy.waitingForStream)
+    expect(screen.getByTestId("message-text-selection-summarize")).toBeDisabled()
+    expect(screen.getByTestId("message-text-selection-explain")).toBeDisabled()
+    expect(screen.getByTestId("message-text-selection-translate")).toBeDisabled()
+    expect(screen.getByTestId("message-text-selection-reference")).not.toBeDisabled()
+  })
 })

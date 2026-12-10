@@ -222,10 +222,18 @@ export async function summarizeMaterial(input: SummarizeMaterialInput): Promise<
     promptContext,
   } = input
 
+  const joined = segments
+    .map((segment) => segment.trim())
+    .filter(Boolean)
+    .join("\n\n")
+  if (!joined) return { kind: "unavailable", reason: "empty" }
+  // Check the unsplit source first so secrets spanning a chunk cut or
+  // multi-line PEM blocks split on blank lines cannot slip past the gate.
+  if (!isPiiSafe(joined)) return { kind: "unavailable", reason: "pii" }
+
   const chunks = packSegments(segments, chunkChars)
   if (chunks.length === 0) return { kind: "unavailable", reason: "empty" }
-  // Every chunk is checked before the first call, so a refusal sends nothing
-  // at all rather than half the material.
+  // Also check each packed chunk before the first call as defense-in-depth.
   if (!chunks.every((chunk) => isPiiSafe(chunk))) return { kind: "unavailable", reason: "pii" }
   if (!client) return { kind: "unavailable", reason: "no-client" }
 

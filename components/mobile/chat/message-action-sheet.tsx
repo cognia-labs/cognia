@@ -863,6 +863,7 @@ export function MessageActionSheet({
       <MessageTextSelectionSheet
         message={textTarget?.message ?? null}
         sessionId={textTarget?.sessionId ?? null}
+        isStreaming={branchSessionStreaming}
         onOpenChange={(next) => {
           if (!next) setTextTarget(null)
         }}

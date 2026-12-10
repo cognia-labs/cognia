@@ -6,6 +6,7 @@
  */
 
 import "fake-indexeddb/auto"
+import { setTtsHost } from "./host"
 import {
   generateCacheKey,
   getCachedOrGenerate,
@@ -15,12 +16,13 @@ import {
 import type { TTSSettings } from "./types"
 
 beforeEach(async () => {
+  setTtsHost({})
   // Close any existing connection then clear via the cache manager (which
   // uses the same db handle, so we don't deadlock on `deleteDatabase`).
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db = (ttsCache as any).db as IDBDatabase | null
   if (db) {
-    await ttsCache.clear()
+    await ttsCache.clearAll()
   }
 })
 
@@ -320,5 +322,36 @@ describe("getCachedTtsResponseOrGenerate", () => {
     // Audio is cached for next time, but this caller must not play it.
     await expect(pending).resolves.toMatchObject({ success: false, errorType: "cancelled" })
     setSpy.mockRestore()
+  })
+})
+
+describe("account namespace isolation (#08)", () => {
+  afterEach(() => {
+    setTtsHost({})
+  })
+
+  it("derives distinct keys and isolates reads, stats, and clears across accounts", async () => {
+    let activeNamespace = "acct-a"
+    setTtsHost({ cacheNamespace: () => activeNamespace })
+
+    const keyA = await generateCacheKey("shared phrase", "openai", { openaiVoice: "alloy" })
+    await ttsCache.set(keyA, new Blob(["audio-a"]), "audio/mpeg", "openai", "shared phrase")
+
+    activeNamespace = "acct-b"
+    const keyB = await generateCacheKey("shared phrase", "openai", { openaiVoice: "alloy" })
+    expect(keyB).not.toBe(keyA)
+    // Even knowing Account A's exact key, Account B cannot read or see it.
+    expect(await ttsCache.get(keyA)).toBeNull()
+    expect(await ttsCache.getStats()).toEqual({ totalSize: 0, entryCount: 0, providers: {} })
+
+    await ttsCache.set(keyB, new Blob(["audio-bb"]), "audio/mpeg", "openai", "shared phrase")
+    expect((await ttsCache.getStats()).entryCount).toBe(1)
+
+    // Clearing Account B leaves Account A untouched.
+    await ttsCache.clear()
+    expect(await ttsCache.get(keyB)).toBeNull()
+
+    activeNamespace = "acct-a"
+    expect(await ttsCache.get(keyA)).not.toBeNull()
   })
 })

@@ -7,6 +7,7 @@
  * first, then oldest by createdAt until under the cap.
  */
 
+import { getTtsHost } from "./host"
 import { getAdapter } from "./providers/registry"
 import { getTTSError, type TTSProvider, type TTSResponse, type TTSSettings } from "./types"
 
@@ -15,9 +16,17 @@ const DB_VERSION = 1
 const STORE_NAME = "audio-cache"
 const CACHE_TTL = 24 * 60 * 60 * 1000
 const MAX_CACHE_SIZE = 100 * 1024 * 1024
+const DEFAULT_CACHE_NAMESPACE = "default"
+
+export function currentCacheNamespace(): string {
+  const ns = getTtsHost().cacheNamespace?.()?.trim()
+  return ns || DEFAULT_CACHE_NAMESPACE
+}
 
 export interface TTSCacheEntry {
   key: string
+  /** Account/database namespace that owns this cached entry. */
+  namespace?: string
   audioBlob: Blob
   mimeType: string
   createdAt: number
@@ -28,15 +37,18 @@ export interface TTSCacheEntry {
 }
 
 /**
- * Cache key derived from text + provider + provider-relevant settings. Two
- * calls with the same text but a different voice/model must NOT collide.
+ * Cache key derived from account namespace + text + provider +
+ * provider-relevant settings. Two calls with the same text under different
+ * accounts or different voice/model must NOT collide.
  */
 export async function generateCacheKey(
   text: string,
   provider: TTSProvider,
-  settings: Partial<TTSSettings>
+  settings: Partial<TTSSettings>,
+  namespace = currentCacheNamespace()
 ): Promise<string> {
   const params = {
+    ...(namespace !== DEFAULT_CACHE_NAMESPACE ? { namespace } : {}),
     text,
     provider,
     pronunciationDict: settings.ttsPronunciationDictionary,
@@ -92,7 +104,7 @@ class TTSCacheManager {
     return this.initPromise
   }
 
-  async get(key: string): Promise<TTSCacheEntry | null> {
+  async get(key: string, namespace = currentCacheNamespace()): Promise<TTSCacheEntry | null> {
     await this.init()
     if (!this.db) return null
     return new Promise((resolve, reject) => {
@@ -101,11 +113,19 @@ class TTSCacheManager {
       req.onerror = () => reject(new Error("Failed to get cached audio"))
       req.onsuccess = () => {
         const entry = req.result as TTSCacheEntry | undefined
-        if (entry && entry.expiresAt < Date.now()) {
+        if (!entry) {
+          resolve(null)
+          return
+        }
+        if ((entry.namespace ?? DEFAULT_CACHE_NAMESPACE) !== namespace) {
+          resolve(null)
+          return
+        }
+        if (entry.expiresAt < Date.now()) {
           void this.delete(key).catch(() => {})
           resolve(null)
         } else {
-          resolve(entry ?? null)
+          resolve(entry)
         }
       }
     })
@@ -116,13 +136,15 @@ class TTSCacheManager {
     audioBlob: Blob,
     mimeType: string,
     provider: TTSProvider,
-    text: string
+    text: string,
+    namespace = currentCacheNamespace()
   ): Promise<void> {
     await this.init()
     if (!this.db) return
     const now = Date.now()
     const entry: TTSCacheEntry = {
       key,
+      namespace,
       audioBlob,
       mimeType,
       createdAt: now,
@@ -153,7 +175,36 @@ class TTSCacheManager {
     })
   }
 
-  async clear(): Promise<void> {
+  /** Clear cached entries belonging to the active account namespace. */
+  async clear(namespace = currentCacheNamespace()): Promise<void> {
+    await this.clearNamespace(namespace)
+  }
+
+  /** Clear every cached entry belonging to `namespace` without touching other accounts. */
+  async clearNamespace(namespace: string): Promise<void> {
+    await this.init()
+    if (!this.db) return
+    return new Promise((resolve, reject) => {
+      const tx = this.db!.transaction(STORE_NAME, "readwrite")
+      const req = tx.objectStore(STORE_NAME).openCursor()
+      req.onerror = () => reject(new Error("Failed to clear cache"))
+      req.onsuccess = () => {
+        const cur = req.result
+        if (!cur) {
+          resolve()
+          return
+        }
+        const entry = cur.value as TTSCacheEntry
+        if ((entry.namespace ?? DEFAULT_CACHE_NAMESPACE) === namespace) {
+          cur.delete()
+        }
+        cur.continue()
+      }
+    })
+  }
+
+  /** Clear every cached entry across all namespaces. */
+  async clearAll(): Promise<void> {
     await this.init()
     if (!this.db) return
     return new Promise((resolve, reject) => {
@@ -164,7 +215,7 @@ class TTSCacheManager {
     })
   }
 
-  async getCacheSize(): Promise<number> {
+  async getCacheSize(namespace?: string): Promise<number> {
     await this.init()
     if (!this.db) return 0
     return new Promise((resolve, reject) => {
@@ -173,12 +224,18 @@ class TTSCacheManager {
       req.onerror = () => reject(new Error("Failed to get cache size"))
       req.onsuccess = () => {
         const entries = req.result as TTSCacheEntry[]
-        resolve(entries.reduce((acc, e) => acc + e.size, 0))
+        const filtered =
+          namespace === undefined
+            ? entries.filter(
+                (e) => (e.namespace ?? DEFAULT_CACHE_NAMESPACE) === currentCacheNamespace()
+              )
+            : entries.filter((e) => (e.namespace ?? DEFAULT_CACHE_NAMESPACE) === namespace)
+        resolve(filtered.reduce((acc, e) => acc + e.size, 0))
       }
     })
   }
 
-  async getStats(): Promise<{
+  async getStats(namespace = currentCacheNamespace()): Promise<{
     totalSize: number
     entryCount: number
     providers: Partial<Record<TTSProvider, number>>
@@ -190,7 +247,9 @@ class TTSCacheManager {
       const req = tx.objectStore(STORE_NAME).getAll()
       req.onerror = () => reject(new Error("Failed to get cache stats"))
       req.onsuccess = () => {
-        const entries = req.result as TTSCacheEntry[]
+        const entries = (req.result as TTSCacheEntry[]).filter(
+          (e) => (e.namespace ?? DEFAULT_CACHE_NAMESPACE) === namespace
+        )
         const providers: Partial<Record<TTSProvider, number>> = {}
         let total = 0
         for (const e of entries) {
@@ -198,6 +257,20 @@ class TTSCacheManager {
           providers[e.provider] = (providers[e.provider] ?? 0) + 1
         }
         resolve({ totalSize: total, entryCount: entries.length, providers })
+      }
+    })
+  }
+
+  private async getTotalDatabaseSize(): Promise<number> {
+    await this.init()
+    if (!this.db) return 0
+    return new Promise((resolve, reject) => {
+      const tx = this.db!.transaction(STORE_NAME, "readonly")
+      const req = tx.objectStore(STORE_NAME).getAll()
+      req.onerror = () => reject(new Error("Failed to get cache size"))
+      req.onsuccess = () => {
+        const entries = req.result as TTSCacheEntry[]
+        resolve(entries.reduce((acc, e) => acc + e.size, 0))
       }
     })
   }
@@ -219,7 +292,7 @@ class TTSCacheManager {
         } else resolve()
       }
     })
-    const totalSize = await this.getCacheSize()
+    const totalSize = await this.getTotalDatabaseSize()
     if (totalSize > MAX_CACHE_SIZE) {
       await this.removeOldestEntries(totalSize - MAX_CACHE_SIZE)
     }

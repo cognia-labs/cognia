@@ -85,7 +85,12 @@ export function EnhanceButton({
           appSettings,
           override: appSettings?.composerAssistance?.model,
           featureId: "composer-enhance",
-        }) ?? buildHeadlessTurnLlmClient({ session: session ?? null, label: "Prompt enhancement" })
+        }) ??
+        buildHeadlessTurnLlmClient({
+          session: session ?? null,
+          override: appSettings?.composerAssistance?.model,
+          label: "Prompt enhancement",
+        })
       if (!client) {
         // The action is the whole point of the message — but only when the
         // caller gave us somewhere to send them.

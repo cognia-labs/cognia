@@ -101,6 +101,19 @@ describe("summarizeMaterial", () => {
     expect(llm.complete).not.toHaveBeenCalled()
   })
 
+  it("screens the full unsplit material before chunking (#05)", async () => {
+    const llm = client(["never"])
+    const out = await summarizeMaterial({
+      segments: ["BEGIN_TOKEN", "END_TOKEN"],
+      purpose: "selection",
+      client: llm,
+      chunkChars: 12,
+      isPiiSafe: (text) => !(text.includes("BEGIN_TOKEN") && text.includes("END_TOKEN")),
+    })
+    expect(out).toEqual({ kind: "unavailable", reason: "pii" })
+    expect(llm.complete).not.toHaveBeenCalled()
+  })
+
   it("reports why it could not summarize instead of inventing a digest", async () => {
     expect(
       await summarizeMaterial({ segments: ["  "], purpose: "selection", client: null })

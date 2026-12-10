@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { SessionEvent } from "@cognia/agent-config-types"
+import { resolveAuthoritativeSessionMessages } from "@/lib/export/resolve-session-messages"
 import {
   SharedChatTeamSessionUnsupportedError,
   convertLocalSessionToShared,
@@ -9,9 +10,25 @@ import {
 } from "./shared-chat-conversion"
 import { CollabError } from "./client"
 
+jest.mock("@/lib/export/resolve-session-messages", () => {
+  const actual = jest.requireActual("@/lib/export/resolve-session-messages")
+  return {
+    ...actual,
+    resolveAuthoritativeSessionMessages: jest.fn((...args: unknown[]) =>
+      actual.resolveAuthoritativeSessionMessages(...args)
+    ),
+  }
+})
+
 jest.mock("@/lib/db/schema", () => {
   const actual = jest.requireActual("@/lib/db/schema")
-  return { ...actual, getDb: jest.fn(actual.getDb) }
+  const getDbMock = jest.fn((...args: unknown[]) => actual.getDb(...args))
+  return new Proxy(actual, {
+    get(target, prop, receiver) {
+      if (prop === "getDb") return getDbMock
+      return Reflect.get(target, prop, receiver)
+    },
+  })
 })
 jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
@@ -1080,3 +1097,177 @@ it.each([true, false])(
     jest.mocked(getDb).mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
   }
 )
+
+describe("authoritative host history & assistant projection during conversion (#10, #12)", () => {
+  beforeAll(dbFixture.initialize)
+  beforeEach(async () => {
+    await dbFixture.restore()
+    await getDb().sessions.put({
+      id: "paired_1",
+      title: "Paired chat",
+      kind: "direct",
+      workingDir: "/Users/alice/work/repo",
+      createdAt: 1,
+      updatedAt: 2,
+    } as never)
+  })
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+  afterAll(dbFixture.dispose)
+
+  function makeClient() {
+    let sequence = 0
+    const remote = {
+      id: "shared_paired",
+      orgId: "org_1",
+      workspaceId: "workspace_1",
+      title: "Paired chat",
+      status: "importing" as const,
+      toolDetail: "summary" as const,
+      createdBy: { kind: "human" as const, id: "user_1" },
+      createdAt: 10,
+      updatedAt: 10,
+      revision: 1,
+      policyRevision: 1,
+    }
+    return {
+      identity: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }),
+      createSharedSession: jest.fn().mockResolvedValue(remote),
+      appendSessionEvent: jest.fn(async (_orgId, sessionId, input) => ({
+        id: `event_${++sequence}`,
+        sessionId,
+        sequence,
+        kind: input.kind,
+        actor: { kind: "human" as const, id: "user_1" },
+        payload: input.payload,
+        createdAt: 10 + sequence,
+        operationId: input.operationId,
+      })),
+      updateSharedSession: jest
+        .fn()
+        .mockResolvedValue({ ...remote, status: "active", revision: 2 }),
+      listSessionEvents: jest.fn(async () => []),
+      initializeSessionAttachment: jest.fn(async () => ({
+        attachment: { id: "att_1" },
+        ticket: "tick_1",
+      })),
+      uploadSessionAttachment: jest.fn(async () => undefined),
+      commitSessionAttachment: jest.fn(async () => undefined),
+    }
+  }
+
+  it("pulls complete Host history on paired clients when local Dexie cache is empty (#10)", async () => {
+    // Local Dexie has 0 cached messages, while the Host holds 2 authoritative rows.
+    const hostMessages = [
+      {
+        id: "host_m1",
+        sessionId: "paired_1",
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: "First question" }],
+        createdAt: 100,
+      },
+      {
+        id: "host_m2",
+        sessionId: "paired_1",
+        role: "assistant" as const,
+        parts: [{ type: "text" as const, text: "Host answer" }],
+        createdAt: 200,
+      },
+    ]
+    jest.mocked(resolveAuthoritativeSessionMessages).mockResolvedValueOnce({
+      session: (await getDb().sessions.get("paired_1"))!,
+      messages: hostMessages as never,
+      source: "host",
+    })
+    const client = makeClient()
+
+    const result = await convertLocalSessionToShared(client, {
+      localSessionId: "paired_1",
+      orgId: "org_1",
+      workspaceId: "workspace_1",
+    })
+
+    expect(result.importedMessageCount).toBe(2)
+    expect(client.appendSessionEvent).toHaveBeenCalledTimes(2)
+    // Authoritative Host rows missing locally were also persisted with collaboration refs.
+    expect((await getDb().messages.get("host_m1"))?.collaboration?.remoteMessageId).toBe("host_m1")
+    expect((await getDb().messages.get("host_m2"))?.collaboration?.remoteMessageId).toBe("host_m2")
+  })
+
+  it("fails conversion explicitly instead of activating an empty room when Host history is unreachable (#10)", async () => {
+    jest
+      .mocked(resolveAuthoritativeSessionMessages)
+      .mockRejectedValueOnce(new Error("host offline"))
+    const client = makeClient()
+
+    await expect(
+      convertLocalSessionToShared(client, {
+        localSessionId: "paired_1",
+        orgId: "org_1",
+        workspaceId: "workspace_1",
+      })
+    ).rejects.toThrow("host offline")
+    expect(client.createSharedSession).not.toHaveBeenCalled()
+    expect(client.updateSharedSession).not.toHaveBeenCalled()
+  })
+
+  it("projects assistant reasoning, raw tool args/outputs, and PII on full-history import while keeping uploaded attachments (#12)", async () => {
+    await getDb().messages.put({
+      id: "asst_1",
+      sessionId: "paired_1",
+      role: "assistant",
+      createdAt: 100,
+      parts: [
+        { type: "reasoning", text: "HIDDEN_REASONING_THOUGHT" },
+        {
+          type: "tool-bash",
+          toolCallId: "tc-1",
+          state: "output-available",
+          input: { command: "cat /etc/passwd && echo secret-cmd" },
+          output: "RAW_TOOL_STDOUT_SHOULD_NOT_LEAK",
+        },
+        {
+          type: "tool-edit",
+          toolCallId: "tc-2",
+          state: "output-available",
+          input: {
+            file_path: "/Users/alice/work/repo/src/index.ts",
+            old_string: "SECRET_OLD_CODE",
+            new_string: "SECRET_NEW_CODE",
+          },
+          output: "ok",
+        },
+        { type: "text", text: "Contact alice@example.com for deploy status" },
+        {
+          type: "file",
+          mediaType: "text/plain",
+          filename: "report.txt",
+          url: "data:text/plain;base64,aGVsbG8=",
+        },
+      ],
+    } as never)
+
+    const client = makeClient()
+    await convertLocalSessionToShared(client, {
+      localSessionId: "paired_1",
+      orgId: "org_1",
+      workspaceId: "workspace_1",
+      readAttachment: async () => new Uint8Array([104, 101, 108, 108, 111]),
+    })
+
+    const importedParts = client.appendSessionEvent.mock.calls[0][2].payload.parts as Array<
+      Record<string, unknown>
+    >
+    const serialized = JSON.stringify(importedParts)
+    expect(serialized).not.toContain("HIDDEN_REASONING_THOUGHT")
+    expect(serialized).not.toContain("cat /etc/passwd")
+    expect(serialized).not.toContain("RAW_TOOL_STDOUT_SHOULD_NOT_LEAK")
+    expect(serialized).not.toContain("SECRET_OLD_CODE")
+    expect(serialized).not.toContain("SECRET_NEW_CODE")
+    expect(serialized).not.toContain("alice@example.com")
+    // Summary projection keeps safe workspace-relative edit stats & uploaded attachment ref.
+    expect(serialized).toContain("src/index.ts")
+    expect(serialized).toContain("cognia://shared-attachment/att_1")
+  })
+})

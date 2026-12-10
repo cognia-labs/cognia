@@ -84,6 +84,8 @@ export interface TTSOrchestratorSpeakOptions {
   sourceId?: string
   speechSettings?: SpeechSettings
   providerSettings?: ProviderSettingsMap
+  /** Per-call override for persistent IndexedDB audio caching (defaults to `speechSettings.ttsCacheEnabled`). */
+  cacheEnabled?: boolean
   onStart?: () => void
   onEnd?: () => void
   onError?: (error: string) => void
@@ -94,7 +96,7 @@ export interface TTSOrchestratorSpeakOptions {
 
 export interface TTSSynthesisOptions extends Pick<
   TTSOrchestratorSpeakOptions,
-  "provider" | "speechSettings" | "providerSettings"
+  "provider" | "speechSettings" | "providerSettings" | "cacheEnabled"
 > {
   signal?: AbortSignal
   /** Additional sink policy, including local/cached audio exported elsewhere. */
@@ -169,6 +171,7 @@ export class TTSOrchestrator {
       chunk,
       speechSettings,
       providerSettings: options.providerSettings,
+      cacheEnabled: options.cacheEnabled,
       signal: options.signal ?? new AbortController().signal,
       requestId: crypto.randomUUID(),
       onGenerated: () => {
@@ -268,6 +271,7 @@ export class TTSOrchestrator {
                     chunk: chunks[index],
                     speechSettings,
                     providerSettings,
+                    cacheEnabled: options.cacheEnabled,
                     signal: bufferedAbort.signal,
                     requestId,
                   })
@@ -417,6 +421,7 @@ export class TTSOrchestrator {
             chunk: piece,
             speechSettings,
             providerSettings,
+            cacheEnabled: options.cacheEnabled,
             signal: bufferedAbort.signal,
             requestId,
           })
@@ -621,6 +626,7 @@ export class TTSOrchestrator {
     chunk: string
     speechSettings: SpeechSettings
     providerSettings: ProviderSettingsMap
+    cacheEnabled?: boolean
     signal: AbortSignal
     requestId: string
     onGenerated?: () => void
@@ -635,6 +641,7 @@ export class TTSOrchestrator {
     )
       return ttsFailure("pii-blocked")
 
+    const cacheEnabled = params.cacheEnabled ?? speechSettings.ttsCacheEnabled
     const cacheKey = await generateCacheKey(chunk, provider, ttsSettings)
     return getCachedTtsResponseOrGenerate(
       cacheKey,
@@ -662,7 +669,7 @@ export class TTSOrchestrator {
       },
       provider,
       chunk,
-      speechSettings.ttsCacheEnabled,
+      cacheEnabled,
       signal
     )
   }
