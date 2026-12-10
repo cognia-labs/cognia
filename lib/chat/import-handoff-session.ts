@@ -24,12 +24,13 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import type { ThreadHandoffContinuation } from "@cognia/agent-config-types/thread-handoff"
 import {
-  resolveExternalAgentBinding,
+  pickExternalAgentForPreset,
+  presetFamilyOf,
   toExternalAgentCandidate,
   type ExternalAgentCandidateSource,
 } from "@/lib/ai/agent/external/config/agent-binding"
 import { getDb } from "@/lib/db/schema"
-import { detectPlatform, type AppPlatform } from "@/lib/platform/detect"
+import { detectPlatform, type Platform } from "@/lib/platform/detect"
 import { invalidatePersistSnapshot, toStoredMessageRow } from "@/lib/db/messages"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { buildHandoffContext } from "@/lib/chat/handoff-context"
@@ -378,7 +379,7 @@ export interface ResolvedHandoffTargetContinuation {
 }
 
 export interface ResolveHandoffTargetContinuationDeps {
-  platform?: AppPlatform
+  platform?: Platform
   resolveCharacterById?: (id: string) => Promise<unknown | undefined>
   externalAgents?: readonly ExternalAgentCandidateSource[]
 }
@@ -445,13 +446,19 @@ export async function resolveHandoffTargetContinuation(
           (await import("@/stores/agent/external-agent-store")).useExternalAgentStore.getState()
             .agents ?? {}
         )
-      const candidates = sources.map((config) => toExternalAgentCandidate(config))
-      const resolution = resolveExternalAgentBinding(
-        { presetId: continuation.runtimeFamily },
-        { stored: candidates }
-      )
-      if (resolution.ok) {
-        runtimeRef = { kind: "external", agentId: resolution.agentId }
+      const enabledCandidates = sources
+        .map((config) => toExternalAgentCandidate(config))
+        .filter((candidate) => candidate.enabled)
+      let matchedAgentId: string | undefined
+      for (const familyMember of presetFamilyOf(continuation.runtimeFamily)) {
+        const picked = pickExternalAgentForPreset(enabledCandidates, familyMember)
+        if (picked) {
+          matchedAgentId = picked.id
+          break
+        }
+      }
+      if (matchedAgentId) {
+        runtimeRef = { kind: "external", agentId: matchedAgentId }
         engineMode = continuation.engineMode
       }
     } catch {

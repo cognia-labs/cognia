@@ -233,7 +233,7 @@ function inferPortableExternalPreset(agentId: string | undefined): string | unde
   if (!agentId) return undefined
   const directRuntime = findRuntimeById(agentId) ?? findRuntimeByPresetId(agentId)
   if (directRuntime) {
-    const preset = directRuntime.presetIds?.[0] ?? directRuntime.id
+    const preset = directRuntime.presetIds?.[0] ?? directRuntime.runtimeId
     return presetFamilyOf(preset)[0]
   }
   const normalized = agentId.trim().toLowerCase()
@@ -251,9 +251,14 @@ function inferPortableExternalPreset(agentId: string | undefined): string | unde
   return undefined
 }
 
+type HandoffExternalAgentLike = Pick<
+  ExternalAgentConfig,
+  "id" | "metadata" | "protocol" | "transport" | "process"
+>
+
 async function resolveSourceHandoffEngine(
   session: ChatSession,
-  externalAgents?: Readonly<Record<string, ExternalAgentConfig>>
+  externalAgents?: Readonly<Record<string, HandoffExternalAgentLike>>
 ): Promise<ResolvedSourceHandoffEngine> {
   const claudeCodeId = sidecarNativeId(session.engineSession, "claude-agent-sdk")
   const aiSdkId = sidecarNativeId(session.engineSession, "ai-sdk")
@@ -276,7 +281,9 @@ async function resolveSourceHandoffEngine(
         ? (session.engineSession.agentId ?? extLink?.agentId)
         : undefined
   if (externalAgentId || session.runtimeRef?.kind === "host") {
-    let config = externalAgentId ? externalAgents?.[externalAgentId] : undefined
+    let config: HandoffExternalAgentLike | undefined = externalAgentId
+      ? externalAgents?.[externalAgentId]
+      : undefined
     if (!config && externalAgentId && !externalAgents) {
       try {
         const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
@@ -286,13 +293,12 @@ async function resolveSourceHandoffEngine(
       }
     }
     const rawPreset = config ? externalAgentPresetIdOf(config) : undefined
+    const matchedRuntime = config ? findRuntimeForConfig(config) : undefined
     const presetFromConfig =
       rawPreset && rawPreset !== "custom"
         ? presetFamilyOf(rawPreset)[0]
         : config
-          ? (findRuntimeForConfig(config)?.presetIds?.[0] ??
-            findRuntimeForConfig(config)?.id ??
-            config.protocol)
+          ? (matchedRuntime?.presetIds?.[0] ?? matchedRuntime?.runtimeId ?? config.protocol)
           : undefined
     const presetFromImport = session.importRuntimeBinding?.presetId
       ? presetFamilyOf(session.importRuntimeBinding.presetId)[0]

@@ -1,6 +1,10 @@
 /** @jest-environment jsdom */
 import { conversationToCanonical } from "@/lib/session-import/codec-types"
-import { importHandoffSession, canonicalTurnToHandoffMessage } from "./import-handoff-session"
+import {
+  importHandoffSession,
+  canonicalTurnToHandoffMessage,
+  resolveHandoffTargetContinuation,
+} from "./import-handoff-session"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getSession } from "@/lib/db/sessions"
@@ -451,3 +455,61 @@ it.each([undefined, { note: "legacy" }])(
     )
   }
 )
+
+describe("resolveHandoffTargetContinuation (O4)", () => {
+  it("matches a Codex external runtime family onto the target host's own enabled config and keeps engineMode", async () => {
+    const resolved = await resolveHandoffTargetContinuation(
+      {
+        sourceRuntime: "codex-app-server",
+        runtimeKind: "external",
+        runtimeFamily: "codex-app-server",
+        engineMode: "pure",
+        systemPrompt: "Strict review",
+        characterId: "char-present",
+        model: "o3",
+        providerOverride: "openai",
+      },
+      {
+        platform: "tauri",
+        resolveCharacterById: async (id) => (id === "char-present" ? { id } : undefined),
+        externalAgents: [
+          {
+            id: "target-codex-1",
+            enabled: true,
+            metadata: { preset: "codex" },
+            createdAt: 100,
+          },
+        ],
+      }
+    )
+    expect(resolved).toEqual({
+      model: "o3",
+      provider: "openai",
+      systemPrompt: "Strict review",
+      characterId: "char-present",
+      runtimeRef: { kind: "external", agentId: "target-codex-1" },
+      engineMode: "pure",
+    })
+  })
+
+  it("drops unavailable external runtimeRef on mobile and omits missing target characterId", async () => {
+    const resolved = await resolveHandoffTargetContinuation(
+      {
+        sourceRuntime: "codex-app-server",
+        runtimeKind: "external",
+        runtimeFamily: "codex-app-server",
+        engineMode: "pure",
+        systemPrompt: "Strict review",
+        characterId: "char-missing",
+      },
+      {
+        platform: "mobile",
+        resolveCharacterById: async () => undefined,
+        externalAgents: [
+          { id: "desktop-only-codex", enabled: true, metadata: { preset: "codex" } },
+        ],
+      }
+    )
+    expect(resolved).toEqual({ systemPrompt: "Strict review" })
+  })
+})
