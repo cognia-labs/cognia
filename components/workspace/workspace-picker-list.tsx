@@ -63,6 +63,7 @@ import { NewWorkspaceDialog } from "@/components/workspace/new-workspace-dialog"
 import { AdoptWorkspacesDialog } from "@/components/workspace/adopt-workspaces-dialog"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { useSharedWorkspaces } from "@/hooks/collab/use-shared-workspaces"
+import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { sharedWorkspaceHref, type SharedWorkspaceEntry } from "@/lib/collab/shared-workspaces"
 import type { Project } from "@/types"
 
@@ -95,6 +96,8 @@ export interface WorkspacePickerActions {
  */
 function useCanOpenFolder(): boolean {
   const gate = useWorkspaceCommandGate()
+  const pairedClient = useIsPairedWorkspaceClient()
+  if (pairedClient) return false
   return isTauri() || gate("fs_list_workspace_dir").available
 }
 
@@ -222,6 +225,7 @@ export function WorkspacePickerList({
   const activeProjectId = selection ? selection.activeId : localActiveProjectId
   const setActiveProject = useProjectStore((s) => s.setActiveProject)
   const updateProject = useProjectStore((s) => s.updateProject)
+  const pairedClient = useIsPairedWorkspaceClient()
 
   const [query, setQuery] = useState("")
   // project id to "has any untrusted root".
@@ -371,7 +375,7 @@ export function WorkspacePickerList({
             </span>
           )}
         </button>
-        {!selection && (
+        {!selection && !pairedClient && (
           <button
             type="button"
             aria-label={p.pinned ? t("unpin", { name: p.name }) : t("pin", { name: p.name })}
@@ -554,32 +558,36 @@ export function WorkspacePickerList({
       {actions && (
         <>
           <Separator className="my-1" />
-          {actions.canOpenFolder &&
+          {!pairedClient &&
+            actions.canOpenFolder &&
             footerButton(
               "workspace-switcher-open-folder",
               <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />,
               t("openFolder"),
               () => runAction(actions.openFolder)
             )}
-          {footerButton(
-            "workspace-switcher-new",
-            <PlusIcon className="size-4 shrink-0 text-muted-foreground" />,
-            t("newWorkspace"),
-            () => runAction(actions.newWorkspace)
+          {!pairedClient &&
+            footerButton(
+              "workspace-switcher-new",
+              <PlusIcon className="size-4 shrink-0 text-muted-foreground" />,
+              t("newWorkspace"),
+              () => runAction(actions.newWorkspace)
+            )}
+          {!pairedClient && (
+            <AdoptEntry
+              render={(count) =>
+                footerButton(
+                  "workspace-switcher-adopt",
+                  <FolderSearchIcon className="size-4 shrink-0 text-muted-foreground" />,
+                  t("adoptEntry"),
+                  () => runAction(actions.adopt),
+                  <Badge variant="secondary" className="shrink-0 font-normal tabular-nums">
+                    {count}
+                  </Badge>
+                )
+              }
+            />
           )}
-          <AdoptEntry
-            render={(count) =>
-              footerButton(
-                "workspace-switcher-adopt",
-                <FolderSearchIcon className="size-4 shrink-0 text-muted-foreground" />,
-                t("adoptEntry"),
-                () => runAction(actions.adopt),
-                <Badge variant="secondary" className="shrink-0 font-normal tabular-nums">
-                  {count}
-                </Badge>
-              )
-            }
-          />
           {footerButton(
             "workspace-switcher-manage",
             <SlidersHorizontalIcon className="size-4 shrink-0 text-muted-foreground" />,

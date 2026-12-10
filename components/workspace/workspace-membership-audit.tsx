@@ -64,11 +64,17 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   "session.ownership.reclaimed",
   "session.ownership.succeeded",
   "session.ownership.vacated",
+  "workspace.archived",
+  "workspace.created",
   "workspace.member.changed",
   "workspace.member.expired",
   "workspace.member.expiry",
   "workspace.member.left",
   "workspace.member.removed",
+  "workspace.purged",
+  "workspace.renamed",
+  "workspace.restored",
+  "workspace.retired",
 ] as const
 
 /** Shared-conversation access and emergency reads. */

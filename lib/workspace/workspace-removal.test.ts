@@ -1,4 +1,7 @@
 import {
+  currentRemovalLeaseOwnerId,
+  hasActiveRemovalLease,
+  isForeignRemovalLeaseHeld,
   metadataWithRemovalMarker,
   readRemovalMarker,
   REMOVAL_METADATA_KEY,
@@ -67,5 +70,29 @@ describe("removal errors", () => {
       marker,
       cause,
     })
+  })
+})
+
+describe("cross-process removal lease (F27 / X11)", () => {
+  it("parses and evaluates active vs expired and own vs foreign leases", () => {
+    const project = {
+      metadata: metadataWithRemovalMarker(undefined, {
+        ...marker,
+        lease: { ownerId: "other-process", expiresAt: 5_000 },
+      }),
+    }
+    expect(hasActiveRemovalLease(project, 4_000)).toBe(true)
+    expect(isForeignRemovalLeaseHeld(project, 4_000)).toBe(true)
+    expect(hasActiveRemovalLease(project, 5_000)).toBe(false)
+    expect(isForeignRemovalLeaseHeld(project, 5_000)).toBe(false)
+
+    const own = {
+      metadata: metadataWithRemovalMarker(undefined, {
+        ...marker,
+        lease: { ownerId: currentRemovalLeaseOwnerId, expiresAt: 5_000 },
+      }),
+    }
+    expect(hasActiveRemovalLease(own, 4_000)).toBe(true)
+    expect(isForeignRemovalLeaseHeld(own, 4_000)).toBe(false)
   })
 })

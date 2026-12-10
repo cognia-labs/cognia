@@ -35,6 +35,26 @@ export const REMOVAL_METADATA_KEY = "cognia:removal"
 export const PROJECT_REMOVAL_STAGES = ["contents", "cleanup", "schedules", "ports", "row"] as const
 export type ProjectRemovalStage = (typeof PROJECT_REMOVAL_STAGES)[number]
 
+/**
+ * Cross-process lease stamped onto the durable removal marker while a removal
+ * is actively executing (F27 / X11). Prevents another process sharing the same
+ * database (e.g. Headless brain + Desktop) from writing into, moving sessions
+ * into, freezing handoffs in, or starting a competing removal on the workspace.
+ */
+export interface ProjectRemovalLease {
+  ownerId: string
+  expiresAt: number
+}
+
+/** How long a removal lease stays valid without a stage refresh. */
+export const REMOVAL_LEASE_TTL_MS = 2 * 60_000
+
+/** Stable owner id for this running process's removal leases. */
+export const currentRemovalLeaseOwnerId: string =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `removal-owner-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
 export interface ProjectRemovalMarker {
   mode: ProjectRemovalMode
   startedAt: number
@@ -46,6 +66,8 @@ export interface ProjectRemovalMarker {
   scheduleResults?: ScheduleRebindResult[]
   /** Cleanup a committed deletion left behind; the row stays until it is done. */
   residue: ProjectCleanupStep[]
+  /** Active cross-process lease while a removal is executing; cleared on stop/failure. */
+  lease?: ProjectRemovalLease
   /** Why the last attempt stopped. */
   failure?: { stage: ProjectRemovalStage; message: string; at: number }
 }
@@ -77,6 +99,15 @@ export function readRemovalMarker(
     ? (value.residue.filter((s) => typeof s === "string" && CLEANUP.has(s)) as ProjectCleanupStep[])
     : []
   const failure = value.failure as ProjectRemovalMarker["failure"] | undefined
+  const rawLease = value.lease as Partial<ProjectRemovalLease> | undefined
+  const lease =
+    rawLease &&
+    typeof rawLease === "object" &&
+    typeof rawLease.ownerId === "string" &&
+    rawLease.ownerId.length > 0 &&
+    typeof rawLease.expiresAt === "number"
+      ? { ownerId: rawLease.ownerId, expiresAt: rawLease.expiresAt }
+      : undefined
   return {
     mode: value.mode as ProjectRemovalMode,
     startedAt: value.startedAt,
@@ -86,6 +117,7 @@ export function readRemovalMarker(
       ? { scheduleResults: value.scheduleResults as ScheduleRebindResult[] }
       : {}),
     residue,
+    ...(lease ? { lease } : {}),
     ...(failure &&
     typeof failure === "object" &&
     STAGES.has(failure.stage) &&
@@ -93,6 +125,25 @@ export function readRemovalMarker(
       ? { failure }
       : {}),
   }
+}
+
+/** True when any process currently holds a non-expired removal lease on `project` (F27 / X11). */
+export function hasActiveRemovalLease(
+  project: Pick<Project, "metadata"> | null | undefined,
+  now: number = Date.now()
+): boolean {
+  const lease = readRemovalMarker(project)?.lease
+  return Boolean(lease && lease.expiresAt > now)
+}
+
+/** True when a DIFFERENT process holds a non-expired removal lease on `project` (F27 / X11). */
+export function isForeignRemovalLeaseHeld(
+  project: Pick<Project, "metadata"> | null | undefined,
+  now: number = Date.now(),
+  ownerId: string = currentRemovalLeaseOwnerId
+): boolean {
+  const lease = readRemovalMarker(project)?.lease
+  return Boolean(lease && lease.expiresAt > now && lease.ownerId !== ownerId)
 }
 
 /** `metadata` with the marker set, or removed when `marker` is `undefined`. */

@@ -6,6 +6,10 @@ import {
   openPathAsWorkspace,
   openPathAsWorkspaceWhenLoaded,
 } from "./open-folder"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import * as tauri from "@/lib/tauri"
@@ -112,6 +116,32 @@ describe("openPathAsWorkspace", () => {
     expect(useProjectStore.getState().projects.find((p) => p.id === archived.id)?.isArchived).toBe(
       true
     )
+  })
+
+  it("refuses local workspace creation and local unarchive on a paired client (F13)", () => {
+    const live = openPathAsWorkspace("/Users/me/live")!
+    const archived = openPathAsWorkspace("/Users/me/archived")!
+    useProjectStore.setState((s) => ({
+      projects: s.projects.map((p) => (p.id === archived.id ? { ...p, isArchived: true } : p)),
+      activeProjectId: null,
+    }))
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    try {
+      expect(openPathAsWorkspace("/Users/me/brand-new")).toBeNull()
+      expect(openPathAsWorkspace("/Users/me/archived")).toBeNull()
+      expect(useProjectStore.getState().projects).toHaveLength(2)
+      expect(
+        useProjectStore.getState().projects.find((p) => p.id === archived.id)?.isArchived
+      ).toBe(true)
+      expect(openPathAsWorkspace("/Users/me/live")?.id).toBe(live.id)
+      expect(useProjectStore.getState().activeProjectId).toBe(live.id)
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+    }
   })
 })
 

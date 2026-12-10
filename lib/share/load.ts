@@ -76,6 +76,18 @@ export function parseShareLocation(
   return { code, key }
 }
 
+/** True when the URL carries both a share code and a syntactically valid key. */
+export function hasValidShareLocation(search: string, hash: string): boolean {
+  const loc = parseShareLocation(search, hash)
+  if (!loc) return false
+  try {
+    decodeShareKey(loc.key)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * GET the opaque envelope and the read ticket that comes with it. Returns
  * null on 404 (expired / burned / revoked). This is the counted view.

@@ -44,7 +44,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { sharedWorkspaceStateOf, type SharedWorkspaceState } from "@/lib/collab/shared-workspaces"
-import { getCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
+import { getCollabWorkspace, removeCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
 import { getOrg } from "@/lib/db/identity"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -201,8 +201,16 @@ export function SharedWorkspaceView({ orgId, workspaceId }: SharedWorkspaceViewP
             </AlertDescription>
           </Alert>
           <div className="grid items-start gap-3.5 @3xl/workspace-pane:grid-cols-2">
-            <WorkspaceAccessSummary workspaceId={workspaceId} />
-            <WorkspaceMembers workspaceId={workspaceId} />
+            <WorkspaceAccessSummary workspaceId={workspaceId} sharedWorkspaceState={state} />
+            <WorkspaceMembers
+              workspaceId={workspaceId}
+              onLeft={() => {
+                // Drop the local mirror immediately so the read-only shared view
+                // transitions away from stale membership data without waiting for
+                // the background collab refresh (F29/F30).
+                void removeCollabWorkspace(orgId, workspaceId).catch(() => undefined)
+              }}
+            />
             <WorkspaceActivity workspaceId={workspaceId} />
             <SharedWorkspaceIssues orgId={orgId} workspaceId={workspaceId} />
             <SharedWorkspaceConversations orgId={orgId} workspaceId={workspaceId} />

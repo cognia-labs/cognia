@@ -37,10 +37,15 @@ import {
   type CollabFeatureState,
 } from "@/lib/collab/capabilities"
 import { cn } from "@/lib/utils"
+import { useMemo } from "react"
 import {
   useOrgCapabilities,
   type UseOrgCapabilitiesDeps,
 } from "@/hooks/collab/use-org-capabilities"
+import { useHostTrust } from "@/hooks/workspace/use-host-trust"
+import { resolveEffectiveWorkspaceAccess } from "@/lib/workspace/effective-access"
+import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
+import { useProjectStore } from "@/stores/project/project-store"
 
 const STATE_TONE: Record<CollabFeatureState, string> = {
   available: "border-emerald-500/30 text-emerald-700 dark:text-emerald-400",
@@ -52,9 +57,18 @@ const STATE_TONE: Record<CollabFeatureState, string> = {
 export interface WorkspaceAccessSummaryProps {
   workspaceId: string | null
   deps?: UseOrgCapabilitiesDeps
+  /** Optional shared-workspace lifecycle state when viewing a folderless shared workspace (F07/F30). */
+  sharedWorkspaceState?: "active" | "archived" | "retired"
+  /** Optional override for tests; otherwise derived from `useHostTrust` over the workspace's roots. */
+  folderTrustOverride?: "trusted" | "restricted" | "no-folders" | "unknown"
 }
 
-export function WorkspaceAccessSummary({ workspaceId, deps }: WorkspaceAccessSummaryProps) {
+export function WorkspaceAccessSummary({
+  workspaceId,
+  deps,
+  sharedWorkspaceState,
+  folderTrustOverride,
+}: WorkspaceAccessSummaryProps) {
   const t = useTranslations("workspace.access")
   const tCaps = useTranslations("collabCapabilities")
   const tWorkspaceRole = useTranslations("workspace.members.role")
@@ -63,13 +77,55 @@ export function WorkspaceAccessSummary({ workspaceId, deps }: WorkspaceAccessSum
   const format = useFormatter()
   // Re-render once a minute so "confirmed 2 minutes ago" keeps telling the truth.
   const now = useNow({ updateInterval: 60_000 })
+  const project = useProjectStore((s) =>
+    workspaceId ? s.projects.find((candidate) => candidate.id === workspaceId) : undefined
+  )
+  const rootPaths = useMemo(
+    () => (project?.roots ?? []).map((root) => root.path).filter(Boolean),
+    [project?.roots]
+  )
+  const { trusted: hostTrustMap, refresh: refreshHostTrust } = useHostTrust(
+    folderTrustOverride ? [] : rootPaths
+  )
+  const folderTrust: "trusted" | "restricted" | "no-folders" | "unknown" = useMemo(() => {
+    if (folderTrustOverride) return folderTrustOverride
+    if (rootPaths.length === 0) return "no-folders"
+    const verdicts = rootPaths.map((path) => hostTrustMap[path])
+    if (verdicts.some((value) => value === false)) return "restricted"
+    if (verdicts.every((value) => value === true)) return "trusted"
+    return "unknown"
+  }, [folderTrustOverride, hostTrustMap, rootPaths])
+
+  const pairedClient = useIsPairedWorkspaceClient()
+  const effective = useMemo(
+    () =>
+      resolveEffectiveWorkspaceAccess({
+        collabStatus: view.status,
+        collabRefreshError: view.status === "ready" ? view.refreshError : null,
+        collabActionCount: view.status === "ready" ? view.capabilities.actions.size : undefined,
+        workspaceArchived: Boolean(project?.isArchived),
+        ...(sharedWorkspaceState ? { sharedWorkspaceState } : {}),
+        folderTrust,
+        pairedClient,
+      }),
+    [folderTrust, pairedClient, project?.isArchived, sharedWorkspaceState, view]
+  )
+  // Local/host layers shown beside the collaboration standing (collab's own
+  // stale/hidden/error messages already appear in the body below).
+  const crossLayerLimits = effective.limits.filter((limit) => limit.layer !== "collab")
 
   if (!workspaceId) return null
 
-  // Not configured is the ordinary case for a workspace nobody shares; the
-  // members card already says how to set collaboration up, so this one stays
-  // out of the way rather than repeating it.
-  if (view.status === "unavailable" && view.reason === "not-configured") return null
+  // Not configured is the ordinary case for a workspace nobody shares; stay out
+  // of the way unless another layer (folder trust, archive, paired client) is
+  // actively restricting this workspace (F07).
+  if (
+    view.status === "unavailable" &&
+    view.reason === "not-configured" &&
+    crossLayerLimits.length === 0
+  ) {
+    return null
+  }
 
   return (
     <ConsoleSection
@@ -85,7 +141,10 @@ export function WorkspaceAccessSummary({ workspaceId, deps }: WorkspaceAccessSum
           variant="ghost"
           className="size-6"
           aria-label={t("refresh")}
-          onClick={view.refresh}
+          onClick={() => {
+            view.refresh()
+            if (!folderTrustOverride) void refreshHostTrust()
+          }}
           data-testid="workspace-access-refresh"
         >
           <RefreshCwIcon className="size-3.5" aria-hidden />
@@ -93,6 +152,51 @@ export function WorkspaceAccessSummary({ workspaceId, deps }: WorkspaceAccessSum
       }
     >
       <div className="flex flex-col gap-3 text-xs" data-testid="workspace-access">
+        {crossLayerLimits.length > 0 ? (
+          <section
+            aria-labelledby="workspace-access-limits-heading"
+            data-testid="workspace-access-effective-limits"
+            className="flex flex-col gap-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h4
+                id="workspace-access-limits-heading"
+                className="font-medium text-muted-foreground"
+              >
+                {t("effectiveLimitsHeading")}
+              </h4>
+              <Badge
+                variant="outline"
+                className={cn(
+                  "text-[10px] font-normal",
+                  effective.verdict === "blocked"
+                    ? "border-amber-500/30 text-amber-700 dark:text-amber-400"
+                    : "text-muted-foreground"
+                )}
+                data-testid="workspace-access-verdict"
+              >
+                {t(`verdict.${effective.verdict}`)}
+              </Badge>
+            </div>
+            <ul className="flex flex-col gap-1">
+              {crossLayerLimits.map((limit) => (
+                <li
+                  key={limit.code}
+                  data-testid={`workspace-access-limit-${limit.code}`}
+                  className={cn(
+                    "flex items-start gap-1.5 rounded-md border px-2 py-1.5",
+                    limit.severity === "blocking"
+                      ? "border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-400"
+                      : "border-border bg-muted/40 text-muted-foreground"
+                  )}
+                >
+                  <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                  <span>{t(`effectiveLimits.${limit.code}`)}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {view.status === "loading" ? (
           <div
             role="status"
@@ -209,7 +313,7 @@ export function WorkspaceAccessSummary({ workspaceId, deps }: WorkspaceAccessSum
               </ul>
             </section>
           </>
-        ) : (
+        ) : view.status === "unavailable" && view.reason === "not-configured" ? null : (
           <p
             className={cn(
               "text-muted-foreground",

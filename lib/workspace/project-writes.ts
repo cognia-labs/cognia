@@ -24,12 +24,55 @@ import type {
 import type { Project } from "@/types"
 import type { WorkspaceRoot } from "@/types/workspace"
 import type { ProjectRemovalMode } from "@/lib/db/project-scope"
+import { useSyncExternalStore } from "react"
+import type { WorkspaceCapabilityOverlay } from "@/lib/workspace/capability-overlay"
+import { getRuntimeSnapshot, subscribeRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import { isRemoteHostActive, subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import {
   useProjectStore,
+  type CreateProjectOptions,
   type ProjectRemovalSummary,
   type ProjectUpdates,
 } from "@/stores/project/project-store"
 import { normalizeRoots } from "./roots"
+
+/**
+ * True when this device is acting as a paired client whose `projects` table is
+ * a Host-synced mirror rather than the local authoritative store (F13).
+ * Uses the same authority rule as `memoryWriteAuthority`: either a desktop
+ * driving a selected remote Host or a companion shell paired to a Host.
+ */
+export function isPairedWorkspaceClient(): boolean {
+  return isRemoteHostActive() || getRuntimeSnapshot().target?.kind === "companion"
+}
+
+/** Subscribe to changes that can flip {@link isPairedWorkspaceClient}. */
+export function subscribePairedWorkspaceClient(listener: () => void): () => void {
+  const offSnapshot = subscribeRuntimeSnapshot(listener)
+  const offRemote = subscribeActiveRemoteTransport(listener)
+  return () => {
+    offSnapshot()
+    offRemote()
+  }
+}
+
+/** Reactive wrapper around {@link isPairedWorkspaceClient} for React components. */
+export function useIsPairedWorkspaceClient(): boolean {
+  return useSyncExternalStore(subscribePairedWorkspaceClient, isPairedWorkspaceClient, () => false)
+}
+
+export type WorkspaceHostManagedOperation =
+  "create" | "capabilityOverlay" | "update" | "archive" | "remove"
+
+/** Raised when a paired client attempts a workspace write only the Host owns (F13). */
+export class WorkspaceHostManagedWriteError extends Error {
+  readonly operation: WorkspaceHostManagedOperation
+  constructor(operation: WorkspaceHostManagedOperation) {
+    super(`Workspace ${operation} is managed on the Host`)
+    this.name = "WorkspaceHostManagedWriteError"
+    this.operation = operation
+  }
+}
 
 export type ProjectWriteOutcome =
   | { kind: "written"; project: Project }
@@ -134,6 +177,12 @@ export async function saveWorkspaceChanges(
       return { kind: "sent-to-host" }
     }
   }
+  // Never fall back to mutating a paired client's synced mirror locally (F13):
+  // e.g. when a desktop is driving a remote Host without companion HostState
+  // negotiation or before the session-index channel snapshot confirms.
+  if (isPairedWorkspaceClient()) {
+    throw new WorkspaceHostManagedWriteError("update")
+  }
   return {
     kind: "written",
     project: await useProjectStore.getState().updateProjectDurably(id, updates),
@@ -148,6 +197,9 @@ export async function setWorkspaceArchived(
   currentProject(id)
   if (await sendToHost({ kind: "project.archive", projectId: id, archived })) {
     return { kind: "sent-to-host" }
+  }
+  if (isPairedWorkspaceClient()) {
+    throw new WorkspaceHostManagedWriteError("archive")
   }
   return {
     kind: "written",
@@ -164,5 +216,33 @@ export async function removeWorkspace(
   if (await sendToHost({ kind: "project.remove", projectId: id, mode })) {
     return { kind: "sent-to-host" }
   }
+  if (isPairedWorkspaceClient()) {
+    throw new WorkspaceHostManagedWriteError("remove")
+  }
   return { kind: "removed", summary: await useProjectStore.getState().deleteProject(id, mode) }
+}
+
+/**
+ * Create a new workspace on this Host. Refused on a paired client so it cannot
+ * write a local-only orphan row that never reaches the Host (F13).
+ */
+export async function createWorkspace(options: CreateProjectOptions): Promise<Project> {
+  if (isPairedWorkspaceClient()) {
+    throw new WorkspaceHostManagedWriteError("create")
+  }
+  return useProjectStore.getState().createProjectDurably(options)
+}
+
+/**
+ * Persist a workspace's capability overlay durably on its owning Host. Refused
+ * on a paired client whose `projects` rows are synced from the Host (F13).
+ */
+export async function saveWorkspaceCapabilities(
+  id: string,
+  capabilityOverlay: WorkspaceCapabilityOverlay
+): Promise<Project> {
+  if (isPairedWorkspaceClient()) {
+    throw new WorkspaceHostManagedWriteError("capabilityOverlay")
+  }
+  return useProjectStore.getState().updateProjectDurably(id, { capabilityOverlay })
 }

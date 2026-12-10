@@ -85,8 +85,16 @@ import {
 } from "@/lib/runtime/runtime-target-context"
 import { useProjectStore } from "./project-store"
 import type { Project } from "@/types"
-import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
-import { readRemovalMarker } from "@/lib/workspace/workspace-removal"
+import {
+  isWorkspaceBeingRemoved,
+  WorkspaceRemovalInProgressError,
+} from "@/lib/workspace/workspace-removal-fence"
+import {
+  currentRemovalLeaseOwnerId,
+  hasActiveRemovalLease,
+  metadataWithRemovalMarker,
+  readRemovalMarker,
+} from "@/lib/workspace/workspace-removal"
 
 function projectFixture(overrides: Partial<Project> = {}): Project {
   const now = new Date("2026-01-01T00:00:00.000Z")
@@ -866,6 +874,61 @@ describe("project-store roots", () => {
       expect(deleteProjectCascade).not.toHaveBeenCalled()
       expect(detachProjectContents).not.toHaveBeenCalled()
       expect(useProjectStore.getState().projects).toEqual([fallback])
+    })
+
+    it("refuses deletion when another process holds an active removal lease (F27 / X11)", async () => {
+      const foreignLeased = projectFixture({
+        id: "p_foreign_lease",
+        metadata: metadataWithRemovalMarker(undefined, {
+          mode: "detach",
+          startedAt: Date.now() - 1_000,
+          done: [],
+          schedules: [],
+          residue: [],
+          lease: { ownerId: "other-brain", expiresAt: Date.now() + 60_000 },
+        }),
+      })
+      useProjectStore.setState({ projects: [foreignLeased], loaded: true })
+      getAllProjects.mockResolvedValueOnce([foreignLeased])
+
+      await expect(
+        useProjectStore.getState().deleteProject(foreignLeased.id, "detach")
+      ).rejects.toBeInstanceOf(WorkspaceRemovalInProgressError)
+      expect(detachProjectContents).not.toHaveBeenCalled()
+      expect(deleteProjectCascade).not.toHaveBeenCalled()
+      expect(deleteProjectRow).not.toHaveBeenCalled()
+    })
+
+    it("clears its own durable removal lease on failure even when the in-memory reference diverged (F27 / X11)", async () => {
+      const project = projectFixture({ id: "p_diverge_lease" })
+      useProjectStore.setState({ projects: [project], loaded: true })
+      let latestPersisted: Project = project
+      putProject.mockImplementation(async (row: Project) => {
+        latestPersisted = row
+      })
+      getAllProjects.mockImplementation(async () => [latestPersisted])
+      detachProjectContents.mockImplementationOnce(async () => {
+        // Simulate a concurrent in-memory replacement while the persisted row
+        // still carries this process's removal lease.
+        useProjectStore.setState({
+          projects: [
+            {
+              ...latestPersisted,
+              name: "Edited concurrently",
+            },
+          ],
+        })
+      })
+
+      await expect(
+        useProjectStore.getState().deleteProject(project.id, "detach")
+      ).rejects.toMatchObject({
+        cause: new Error("Workspace changed during deletion; retry deletion"),
+      })
+      expect(readRemovalMarker(latestPersisted)?.lease).toBeUndefined()
+      expect(hasActiveRemovalLease(latestPersisted)).toBe(false)
+      const [inMemory] = useProjectStore.getState().projects
+      expect(readRemovalMarker(inMemory)?.lease?.ownerId).not.toBe(currentRemovalLeaseOwnerId)
     })
 
     it("makes Default active when the active workspace is removed", async () => {

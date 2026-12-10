@@ -117,6 +117,7 @@ const grantProjectSecretMock = jest.fn<
   revision: "rev-1",
   authorizedWorkspaces: ["/repo"],
 }))
+const deleteProjectSecretMock = jest.fn<Promise<boolean>, unknown[]>(async () => true)
 jest.mock("@/lib/project-environment/project-secrets", () => {
   const actual = jest.requireActual("@/lib/project-environment/project-secrets")
   return {
@@ -126,6 +127,7 @@ jest.mock("@/lib/project-environment/project-secrets", () => {
     requestProjectSecretsLease: (...args: unknown[]) => requestProjectSecretsLeaseMock(...args),
     setProjectSecret: (...args: unknown[]) => setProjectSecretMock(...args),
     grantProjectSecret: (...args: unknown[]) => grantProjectSecretMock(...args),
+    deleteProjectSecret: (...args: unknown[]) => deleteProjectSecretMock(...args),
   }
 })
 import { ProjectEnvironmentManager } from "./project-environment-manager"
@@ -1142,5 +1144,31 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
       })
     })
     expect(screen.queryByTestId("project-secret-consent")).not.toBeInTheDocument()
+  })
+
+  it("deletes a listed Host secret via deleteProjectSecret and removes it from the chip list (F3)", async () => {
+    deleteProjectSecretMock.mockClear().mockResolvedValue(true)
+    listMock.mockResolvedValue([stored()])
+    listProjectSecretsMock
+      .mockResolvedValueOnce([
+        { name: "npm_token", revision: "rev-1", authorizedWorkspaces: ["/repo"] },
+      ])
+      .mockResolvedValueOnce([])
+    preflightProjectSecretsMock.mockResolvedValue([])
+
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    const deleteBtn = await screen.findByTestId("project-secret-delete-npm_token")
+    fireEvent.click(deleteBtn)
+
+    await waitFor(() =>
+      expect(deleteProjectSecretMock).toHaveBeenCalledWith(
+        "npm_token",
+        expect.objectContaining({ remote: false }),
+        undefined
+      )
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId("project-secret-delete-npm_token")).not.toBeInTheDocument()
+    )
   })
 })

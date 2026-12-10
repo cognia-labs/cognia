@@ -44,6 +44,7 @@ import { appendIssueEvent } from "@/lib/db/issue-events"
 import { listIssueRuns } from "@/lib/db/issue-runs"
 import {
   IssueRunRefusedError,
+  isDerivedDispatchRefusalCancelReason,
   listIssueRunOptions,
   startIssueRun,
   steerIssueRun,
@@ -143,7 +144,10 @@ const HELD_REFUSALS: ReadonlySet<IssueRunRefusalReason> = new Set([
  * starts a run again. Durable: it is read off the run history, not memory.
  */
 async function stoppedByPerson(issueId: string): Promise<boolean> {
-  const latest = (await listIssueRuns({ issueId }))[0]
+  const runs = await listIssueRuns({ issueId })
+  const latest = runs.find(
+    (run) => !(run.status === "cancelled" && isDerivedDispatchRefusalCancelReason(run.error))
+  )
   return latest?.status === "cancelled"
 }
 

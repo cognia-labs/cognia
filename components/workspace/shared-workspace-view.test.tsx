@@ -120,9 +120,15 @@ describe("SharedWorkspaceView (F30)", () => {
       "readOnlyDescription"
     )
     expect(screen.queryByTestId("shared-workspace-state")).not.toBeInTheDocument()
-    for (const name of ["access", "members", "activity"]) {
-      expect(sectionProps[name]?.at(-1)).toEqual({ workspaceId: "ws-1" })
-    }
+    expect(sectionProps.access?.at(-1)).toEqual({
+      workspaceId: "ws-1",
+      sharedWorkspaceState: "active",
+    })
+    expect(sectionProps.members?.at(-1)).toEqual({
+      workspaceId: "ws-1",
+      onLeft: expect.any(Function),
+    })
+    expect(sectionProps.activity?.at(-1)).toEqual({ workspaceId: "ws-1" })
     for (const name of ["issues", "conversations"]) {
       expect(sectionProps[name]?.at(-1)).toEqual({ orgId: "org_a", workspaceId: "ws-1" })
     }
@@ -141,8 +147,22 @@ describe("SharedWorkspaceView (F30)", () => {
       expect(screen.getByTestId("shared-workspace-read-only")).toHaveTextContent(
         `stateNote.${state}`
       )
+      expect(sectionProps.access?.at(-1)).toEqual({
+        workspaceId: "ws-1",
+        sharedWorkspaceState: state,
+      })
     }
   )
+
+  it("drops the local mirror immediately when the member leaves the shared workspace (F29/F30)", async () => {
+    await replaceCollabWorkspaces("org_a", [row()])
+    render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" />)
+    expect(await screen.findByRole("heading", { name: "Mercury" })).toBeInTheDocument()
+    const onLeft = (sectionProps.members?.at(-1) as { onLeft?: () => void } | undefined)?.onLeft
+    expect(typeof onLeft).toBe("function")
+    act(() => onLeft?.())
+    expect(await screen.findByTestId("shared-workspace-gone")).toBeInTheDocument()
+  })
 
   it("refuses a link without an org or a workspace", () => {
     render(<SharedWorkspaceView orgId={null} workspaceId="ws-1" />)

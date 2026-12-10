@@ -64,3 +64,57 @@ it("asks again after a trust change this app made", async () => {
   })
   await waitFor(() => expect(result.current.trusted).toEqual({ "/a": true }))
 })
+
+it("does not return stale verdicts from previous paths while the next query is in flight", async () => {
+  isHostTrusted.mockResolvedValueOnce(true)
+  let resolveNext!: (value: boolean) => void
+  isHostTrusted.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        resolveNext = resolve
+      })
+  )
+  const { result, rerender } = renderHook(({ paths }) => useHostTrust(paths), {
+    initialProps: { paths: ["/a"] },
+  })
+  await waitFor(() => expect(result.current.trusted).toEqual({ "/a": true }))
+  rerender({ paths: ["/b"] })
+  expect(result.current.trusted).toEqual({})
+  await act(async () => {
+    resolveNext(false)
+  })
+  await waitFor(() => expect(result.current.trusted).toEqual({ "/b": false }))
+})
+
+it("clears cached verdicts across ['/a'] -> [] -> ['/a'] and ignores out-of-order slower responses", async () => {
+  isHostTrusted.mockResolvedValueOnce(true)
+  let resolveSlow!: (value: boolean) => void
+  isHostTrusted.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        resolveSlow = resolve
+      })
+  )
+  const { result, rerender } = renderHook(({ paths }) => useHostTrust(paths), {
+    initialProps: { paths: ["/a"] as string[] },
+  })
+  await waitFor(() => expect(result.current.trusted).toEqual({ "/a": true }))
+
+  // Moving to an empty workspace and back must not flash the old verdict.
+  rerender({ paths: [] })
+  expect(result.current.trusted).toEqual({})
+  rerender({ paths: ["/a"] })
+  expect(result.current.trusted).toEqual({})
+
+  // A newer manual refresh beats the older in-flight query.
+  isHostTrusted.mockResolvedValueOnce(false)
+  await act(async () => {
+    await result.current.refresh()
+  })
+  expect(result.current.trusted).toEqual({ "/a": false })
+
+  await act(async () => {
+    resolveSlow(true)
+  })
+  expect(result.current.trusted).toEqual({ "/a": false })
+})

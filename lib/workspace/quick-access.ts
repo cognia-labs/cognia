@@ -1,11 +1,6 @@
 /**
- * Which workspaces get a shortcut: the ones the user pinned, and the ones they
- * used last.
- *
- * One definition, read by the workspace picker's Pinned / Recent groups
- * (`components/workspace/workspace-picker-list.tsx`) and by the expanded
- * sidebar's workspace shortcuts (`components/shell/sidebar-workspace-shortcuts.tsx`).
- * Two copies of "recent" is how two lists start disagreeing about it.
+ * Which workspaces surface in the workspace picker's Pinned / Recent groups
+ * (`components/workspace/workspace-picker-list.tsx`).
  */
 
 import type { Project } from "@/types"
@@ -47,27 +42,4 @@ export function recentWorkspaces<T extends QuickAccessRow>(
     .filter((row) => !exclude?.(row))
     .sort((a, b) => lastUsedAt(b) - lastUsedAt(a))
     .slice(0, count)
-}
-
-export interface WorkspaceShortcuts<T> {
-  pinned: T[]
-  /** Recently used and not pinned: a pinned workspace already has its row. */
-  recent: T[]
-}
-
-/**
- * The workspaces worth one click from the sidebar: pinned first, then the
- * recent ones. The active workspace is left out (the sidebar is already
- * headed by it, and a shortcut to where you are switches nothing), and so is
- * an archived one.
- */
-export function workspaceShortcuts<T extends QuickAccessRow>(
-  rows: readonly T[],
-  activeId: string | null
-): WorkspaceShortcuts<T> {
-  const candidates = rows.filter((row) => !row.isArchived && row.id !== activeId)
-  return {
-    pinned: pinnedWorkspaces(candidates),
-    recent: recentWorkspaces(candidates, { exclude: (row) => Boolean(row.pinned) }),
-  }
 }

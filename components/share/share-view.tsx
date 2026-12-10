@@ -45,6 +45,7 @@ import type { Locale } from "@/i18n/config"
 import { defaultShareBaseUrl } from "@/lib/share/default-endpoint"
 import {
   decryptEnvelope,
+  hasValidShareLocation,
   loadShare,
   openShare,
   type ShareLoadErrorReason,
@@ -88,8 +89,10 @@ export function ShareView({ source }: { source: ShareViewSource }) {
   const locale = useLocale() as Locale
   const appServesOrigin = useAppServesThisOrigin()
   // The public page on the public share deployment: there `/` redirects back
-  // to the viewer, and there is no app to open.
-  const publicHost = source.mode === "public" && appServesOrigin === false
+  // to the viewer, and there is no app to open. Default to the product site
+  // before hydration (`appServesOrigin === null`) so the static HTML of
+  // `/share/view` never emits `<Link href="/">` on the public share host.
+  const publicHost = source.mode === "public" && appServesOrigin !== true
   const importHref = useImportHref(source.mode === "public" && appServesOrigin === true)
   const [state, setState] = useState<ShareLoadState>({ status: "loading" })
   /**
@@ -107,8 +110,11 @@ export function ShareView({ source }: { source: ShareViewSource }) {
   useEffect(() => {
     let active = true
     if (!initialLoad.current || initialLoad.current.source !== source) {
-      // Download the renderer while the envelope is in flight.
-      void loadPayloadView().catch(() => undefined)
+      const hasShareLink = hasValidShareLocation(window.location.search, window.location.hash)
+      // Download the renderer while the envelope is in flight, only when the
+      // URL carries a share code and valid key (bare or malformed /share/view
+      // never renders a payload).
+      if (hasShareLink) void loadPayloadView().catch(() => undefined)
       initialLoad.current = {
         source,
         promise: (async () => {
@@ -130,10 +136,17 @@ export function ShareView({ source }: { source: ShareViewSource }) {
   }, [source])
 
   // The public route's payload mounts under the full catalog: download it
-  // while the envelope is in flight, too. The bundler keeps one request per
-  // chunk, so the gate's own load later resolves from it.
+  // while the envelope is in flight, only when the URL actually carries a
+  // share link (otherwise a bare or invalid visit keeps only the small
+  // `publicShare` catalog). The bundler keeps one request per chunk, so the
+  // gate's own load later resolves from it.
   useEffect(() => {
-    if (source.mode === "public") preloadMessages(locale)
+    if (
+      source.mode === "public" &&
+      hasValidShareLocation(window.location.search, window.location.hash)
+    ) {
+      preloadMessages(locale)
+    }
   }, [source.mode, locale])
 
   useEffect(() => {

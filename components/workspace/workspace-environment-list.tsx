@@ -89,6 +89,7 @@ import { formatBytes } from "@/lib/agent/utils"
 import { useSessionStore } from "@/stores/chat/session-store"
 import { cn } from "@/lib/utils"
 import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
+import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { runWorkspaceUserAction } from "@/lib/task-workspace/user-action"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -865,7 +866,7 @@ export function WorkspaceEnvironmentList({
     const firstDestructive = actions.findIndex((action) => action.destructive)
     return (
       <div className="flex shrink-0 items-center justify-end gap-0.5">
-        {hasAction(row, "open") && canOpenPaths ? (
+        {hasAction(row, "open") && canOpenPaths && !pairedClient ? (
           <Button
             size="icon-sm"
             variant="ghost"
@@ -910,6 +911,7 @@ export function WorkspaceEnvironmentList({
     )
   }
 
+  const pairedClient = useIsPairedWorkspaceClient()
   const canOpenPaths = !rootDir || !isRemoteGitTarget(rootDir)
   const canPrune = Boolean(rows?.some((row) => hasAction(row, "prune")))
   const offerSearch = (scoped?.length ?? 0) >= SEARCH_THRESHOLD || trimmedQuery.length > 0

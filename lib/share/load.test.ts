@@ -1,4 +1,5 @@
 import {
+  hasValidShareLocation,
   parseShareLocation,
   fetchEnvelope,
   decryptEnvelope,
@@ -40,6 +41,19 @@ describe("parseShareLocation", () => {
 
   it("returns null when the key is missing", () => {
     expect(parseShareLocation("?c=AbC123", "")).toBeNull()
+  })
+})
+
+describe("hasValidShareLocation", () => {
+  const VALID_KEY = "A".repeat(43)
+
+  it("accepts a share code paired with a valid 32-byte base64url key", () => {
+    expect(hasValidShareLocation("?c=AbC123", `#k=${VALID_KEY}`)).toBe(true)
+  })
+
+  it("rejects missing params or syntactically invalid keys", () => {
+    expect(hasValidShareLocation("", "")).toBe(false)
+    expect(hasValidShareLocation("?c=AbC123", "#k=not-a-valid-key")).toBe(false)
   })
 })
 

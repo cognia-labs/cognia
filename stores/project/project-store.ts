@@ -28,6 +28,7 @@ import type { WorkspaceRoot } from "@/types/workspace"
 import { normalizeRoots, syncDerivedDirFields, rootsFromLegacy } from "@/lib/workspace/roots"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import {
+  claimProjectRemovalLease,
   getAllProjects,
   loadActiveProjectId,
   putProject,
@@ -48,10 +49,16 @@ import {
   type ScheduleRebindResult,
 } from "@/lib/workspace/rebind-workspace-schedules"
 import { releaseProjectPortLeases } from "@/lib/task-workspace/execution-port-lease"
-import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import {
+  fenceWorkspaceForRemoval,
+  WorkspaceRemovalInProgressError,
+} from "@/lib/workspace/workspace-removal-fence"
+import {
+  currentRemovalLeaseOwnerId,
+  isForeignRemovalLeaseHeld,
   metadataWithRemovalMarker,
   readRemovalMarker,
+  REMOVAL_LEASE_TTL_MS,
   WorkspaceBusyError,
   WorkspaceRemovalIncompleteError,
   type ProjectRemovalMarker,
@@ -356,32 +363,73 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       }
       if (sessions.some((s) => s.handoffLock)) throw new WorkspaceBusyError(id, "session-locked")
 
-      const previous = readRemovalMarker(project)
-      // Once the contents are settled the mode is decided: what moved to
-      // Default cannot afterwards be deleted "with the workspace".
-      const settled = previous?.done.includes("contents") ?? false
-      const mode = settled ? previous!.mode : requestedMode
-      let marker: ProjectRemovalMarker = settled
-        ? { ...previous!, failure: undefined }
-        : {
-            mode,
-            startedAt: previous?.startedAt ?? Date.now(),
-            done: [],
-            schedules: await planWorkspaceScheduleRebind(
-              id,
-              mode,
-              sessions.map((s) => s.id)
-            ),
-            residue: [],
-          }
-      // The record lands before the first commit; a failure here changes
-      // nothing else.
+      // Pre-compute the schedule plan outside the Dexie transaction (it reads
+      // the scheduler store) only when contents are not already settled; if a
+      // persisted retry already settled `contents`, the atomic claim below
+      // preserves that attempt's mode and schedule plan.
+      const memorySettled = readRemovalMarker(project)?.done.includes("contents") ?? false
+      const plannedSchedules = memorySettled
+        ? []
+        : await planWorkspaceScheduleRebind(
+            id,
+            requestedMode,
+            sessions.map((s) => s.id)
+          )
+      const freshLease = () => ({
+        ownerId: currentRemovalLeaseOwnerId,
+        expiresAt: Date.now() + REMOVAL_LEASE_TTL_MS,
+      })
+      const buildInitialMarker = (base: Project): ProjectRemovalMarker => {
+        const previous = readRemovalMarker(base)
+        // Once the contents are settled the mode is decided: what moved to
+        // Default cannot afterwards be deleted "with the workspace".
+        const settled = previous?.done.includes("contents") ?? false
+        return settled
+          ? { ...previous!, lease: freshLease(), failure: undefined }
+          : {
+              mode: requestedMode,
+              startedAt: previous?.startedAt ?? Date.now(),
+              done: [],
+              schedules: plannedSchedules,
+              residue: [],
+              lease: freshLease(),
+            }
+      }
       if (get().projects.find((item) => item.id === id) !== project) {
         throw new Error("Workspace changed during deletion; retry deletion")
       }
-      let expected = await writeRemovalMarker(project, marker)
+      // F27 / X11: atomically check foreign leases and persist ours inside one
+      // Dexie `rw` transaction so two processes/tabs cannot both pass the check.
+      let marker!: ProjectRemovalMarker
+      let expected: Project
+      if (typeof claimProjectRemovalLease === "function") {
+        markPending(id)
+        try {
+          expected = await claimProjectRemovalLease(
+            id,
+            (persisted) => {
+              marker = buildInitialMarker(persisted)
+              return marker
+            },
+            project
+          )
+        } finally {
+          settlePending(id)
+        }
+        set((state) => ({
+          projects: state.projects.map((p) => (p.id === id ? expected : p)),
+        }))
+      } else {
+        const persisted = (await getAllProjects()).find((item) => item.id === id)
+        if (isForeignRemovalLeaseHeld(persisted ?? project)) {
+          throw new WorkspaceRemovalInProgressError(id)
+        }
+        marker = buildInitialMarker(persisted ?? project)
+        expected = await writeRemovalMarker(project, marker)
+      }
+      const mode = marker.mode
       const step = async (next: ProjectRemovalMarker) => {
-        marker = next
+        marker = { ...next, lease: freshLease() }
         expected = await writeRemovalMarker(expected, marker)
       }
       const assertUnchanged = () => {
@@ -428,15 +476,51 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         await deleteProjectRow(id)
         return { fallback, summary: { schedules: marker.scheduleResults ?? [] } }
       } catch (error) {
+        const { lease: _released, ...withoutLease } = marker
         const failed: ProjectRemovalMarker = {
-          ...marker,
+          ...withoutLease,
           failure: {
             stage,
             message: error instanceof Error ? error.message : String(error),
             at: Date.now(),
           },
         }
-        await writeRemovalMarker(expected, failed).catch(() => undefined)
+        try {
+          await writeRemovalMarker(expected, failed)
+        } catch {
+          // If the in-memory reference diverged (e.g. a concurrent edit triggered
+          // `assertUnchanged()`), still clear our own durable lease on the latest
+          // persisted row so a failed removal never strands a 2-minute zombie
+          // lease (F27 / X11).
+          const latest = (await getAllProjects().catch(() => [])).find((item) => item.id === id)
+          if (latest) {
+            const latestMarker = readRemovalMarker(latest)
+            if (latestMarker?.lease?.ownerId === currentRemovalLeaseOwnerId) {
+              const { lease: _stale, ...rest } = latestMarker
+              const nextMarker: ProjectRemovalMarker = {
+                ...rest,
+                failure: failed.failure,
+              }
+              const cleaned: Project = {
+                ...latest,
+                metadata: metadataWithRemovalMarker(latest.metadata, nextMarker),
+                updatedAt: nowDate(),
+              }
+              await writeRow(cleaned).catch(() => undefined)
+              set((state) => ({
+                projects: state.projects.map((p) =>
+                  p.id === id && readRemovalMarker(p)?.lease?.ownerId === currentRemovalLeaseOwnerId
+                    ? {
+                        ...p,
+                        metadata: metadataWithRemovalMarker(p.metadata, nextMarker),
+                        updatedAt: cleaned.updatedAt,
+                      }
+                    : p
+                ),
+              }))
+            }
+          }
+        }
         throw new WorkspaceRemovalIncompleteError(id, failed, { cause: error })
       }
     } finally {

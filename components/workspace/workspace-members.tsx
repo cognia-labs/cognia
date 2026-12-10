@@ -129,9 +129,11 @@ export interface WorkspaceMembersProps {
   workspaceId: string | null
   /** Test seam for the admin hook. Production passes nothing. */
   adminDeps?: UseMembershipAdminDeps
+  /** Fired once the current user has left this workspace on the server (F29/F30). */
+  onLeft?: () => void
 }
 
-export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersProps) {
+export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMembersProps) {
   const t = useTranslations("workspace.members")
   const tCommon = useTranslations("common")
   const format = useFormatter()
@@ -278,6 +280,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps }: WorkspaceMembersPro
       await admin.leaveWorkspace({ ...input, reason: t("reason.left") })
       toast.success(t("toast.left"))
       setLeaveOpen(false)
+      onLeft?.()
       wrote()
     } catch (cause) {
       toast.error(t("toast.failed"), { description: explain(cause) })

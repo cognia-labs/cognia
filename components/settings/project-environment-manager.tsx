@@ -92,6 +92,7 @@ import { useMigrationLease } from "@/hooks/remote-host/use-migration-lease"
 import {
   defaultSecretRefForVariable,
   grantProjectSecret,
+  deleteProjectSecret,
   listProjectSecrets,
   looksLikeSecretVariableName,
   parseDotEnv,
@@ -571,6 +572,17 @@ export function ProjectEnvironmentManager({
       await grantProjectSecret({ name: trimmedName, cwd: executionRoot, adminLease }, route)
       await refreshSecretPreflight(secrets, route)
       setMessage({ kind: "success", text: t("secretActions.granted", { name: trimmedName }) })
+    })
+  }
+
+  const handleDeleteHostSecret = async (name: string) => {
+    const trimmedName = name.trim()
+    if (!trimmedName) return
+    await runHostSecretWrite(async ({ route, adminLease }) => {
+      await deleteProjectSecret(trimmedName, route, adminLease)
+      setHostSecrets((current) => current.filter((entry) => entry.name !== trimmedName))
+      await refreshSecretPreflight(secrets, route)
+      setMessage({ kind: "success", text: t("secretActions.deleted", { name: trimmedName }) })
     })
   }
 
@@ -1430,28 +1442,43 @@ export function ProjectEnvironmentManager({
                 <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
                   <span className="text-muted-foreground">{t("secretActions.bindExisting")}:</span>
                   {hostSecrets.slice(0, 8).map((entry) => (
-                    <Button
+                    <span
                       key={entry.name}
-                      size="sm"
-                      variant="secondary"
-                      className="h-6 px-2 font-mono text-[11px]"
-                      disabled={secretOpBusy}
-                      onClick={async () => {
-                        await handleGrantSecret(entry.name)
-                        if (!secrets.some((r) => r.keyringRef.trim() === entry.name)) {
-                          const defaultVar = entry.name
-                            .toUpperCase()
-                            .replace(/[^A-Z0-9_]+/g, "_")
-                            .replace(/^[0-9]+/, "_")
-                          setSecrets((current) => [
-                            ...current,
-                            { variable: defaultVar || "SECRET_VALUE", keyringRef: entry.name },
-                          ])
-                        }
-                      }}
+                      className="inline-flex items-center rounded-md bg-secondary"
                     >
-                      {entry.name}
-                    </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-6 rounded-r-none px-2 font-mono text-[11px]"
+                        disabled={secretOpBusy}
+                        onClick={async () => {
+                          await handleGrantSecret(entry.name)
+                          if (!secrets.some((r) => r.keyringRef.trim() === entry.name)) {
+                            const defaultVar = entry.name
+                              .toUpperCase()
+                              .replace(/[^A-Z0-9_]+/g, "_")
+                              .replace(/^[0-9]+/, "_")
+                            setSecrets((current) => [
+                              ...current,
+                              { variable: defaultVar || "SECRET_VALUE", keyringRef: entry.name },
+                            ])
+                          }
+                        }}
+                      >
+                        {entry.name}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 w-6 rounded-l-none px-0 text-muted-foreground hover:text-destructive"
+                        aria-label={t("secretActions.deleteHostSecret", { name: entry.name })}
+                        data-testid={`project-secret-delete-${entry.name}`}
+                        disabled={secretOpBusy}
+                        onClick={() => void handleDeleteHostSecret(entry.name)}
+                      >
+                        <XIcon className="size-3" />
+                      </Button>
+                    </span>
                   ))}
                 </div>
               ) : null}

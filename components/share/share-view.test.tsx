@@ -25,6 +25,10 @@ jest.mock("@/lib/share/load", () => ({
   loadShare: jest.fn(),
   decryptEnvelope: jest.fn(),
   openShare: jest.fn(),
+  hasValidShareLocation: (search: string, hash: string) =>
+    jest
+      .requireActual<typeof import("@/lib/share/load")>("@/lib/share/load")
+      .hasValidShareLocation(search, hash),
 }))
 
 jest.mock("@/components/share/payload-view", () => ({
@@ -261,7 +265,10 @@ describe("ShareView", () => {
     // The page renders from the `share` scope alone (i18n/route-messages.ts):
     // a gone, broken or locked link costs no full catalog. A payload reads the
     // chat, A2UI, workflow and template namespaces, so it waits for every one.
+    const VALID_SHARE_KEY = "A".repeat(43)
+
     it("mounts a ready payload only once the full catalog has arrived", async () => {
+      window.history.replaceState(null, "", `/share/view?c=code-1#k=${VALID_SHARE_KEY}`)
       let deliver: (messages: never) => void = () => {}
       jest.mocked(loadMessages).mockReturnValue(new Promise((resolve) => (deliver = resolve)))
       mockLoadShare.mockResolvedValue({ status: "ready", payload: PAYLOAD })
@@ -275,12 +282,40 @@ describe("ShareView", () => {
     })
 
     it("loads no full catalog for a link that is gone", async () => {
+      window.history.replaceState(null, "", `/share/view?c=code-1#k=${VALID_SHARE_KEY}`)
       mockLoadShare.mockResolvedValue({ status: "unavailable" })
       render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
       await waitFor(() =>
         expect(screen.getByText("This link is no longer available")).toBeInTheDocument()
       )
       expect(loadMessages).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ["bare URL", "/share/view", "not-a-link", "This is not a valid share link."],
+      [
+        "malformed key",
+        "/share/view?c=code-1#k=not-a-valid-key",
+        "invalid-key",
+        "This link is invalid or its key is wrong.",
+      ],
+    ] as const)(
+      "does not preload the full catalog on %s",
+      async (_label, url, reason, expectedText) => {
+        window.history.replaceState(null, "", url)
+        mockLoadShare.mockResolvedValue({ status: "error", reason })
+        render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+        await waitFor(() => expect(screen.getByText(expectedText)).toBeInTheDocument())
+        expect(preloadMessages).not.toHaveBeenCalled()
+        expect(loadMessages).not.toHaveBeenCalled()
+      }
+    )
+
+    it("prerenders product-site links rather than / during SSR", async () => {
+      const { renderToStaticMarkup } = await import("react-dom/server")
+      const html = renderToStaticMarkup(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+      expect(html).toContain(`href="${WEBSITE_URL}"`)
+      expect(html).not.toContain('href="/"')
     })
 
     it("keeps the passphrase round-trip", async () => {

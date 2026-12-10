@@ -136,37 +136,66 @@ export function OrganizationWorkspacesSection({
   const tCommon = useTranslations("common")
   const format = useFormatter()
   const admin = useMembershipAdmin(null, adminDeps)
-  const [view, setView] = useState<ListView>({ status: "idle" })
+  const [scopedView, setScopedView] = useState<{ scope: string; view: ListView } | null>(null)
   const [reload, setReload] = useState(0)
-  const [nameDialog, setNameDialog] = useState<NameDialog | null>(null)
+  const [nameDialogState, setNameDialogState] = useState<{
+    scope: string
+    dialog: NameDialog
+  } | null>(null)
   const [nameDraft, setNameDraft] = useState("")
-  const [retireTarget, setRetireTarget] = useState<CollabWorkspace | null>(null)
+  const [retireState, setRetireState] = useState<{
+    scope: string
+    target: CollabWorkspace
+  } | null>(null)
 
-  const contextRef = useRef(admin.context)
-  useEffect(() => {
-    contextRef.current = admin.context
-  })
   const allowed = admin.status === "ready" && admin.canManageOrg && admin.context !== null
-  const orgId = admin.context?.orgId ?? null
+  // Bind workspace data and destructive dialogs to (baseUrl, orgId, userId) so switching
+  // orgs, users or servers immediately hides stale rows and closes stale confirms (F17).
+  const scopeKey =
+    allowed && admin.context
+      ? [admin.context.client.baseUrl, admin.context.orgId, admin.context.userId].join("\u0000")
+      : null
+  const view: ListView = useMemo(
+    () => (scopeKey && scopedView?.scope === scopeKey ? scopedView.view : { status: "idle" }),
+    [scopeKey, scopedView]
+  )
+  const nameDialog = scopeKey && nameDialogState?.scope === scopeKey ? nameDialogState.dialog : null
+  const retireTarget = scopeKey && retireState?.scope === scopeKey ? retireState.target : null
+  const setNameDialog = (dialog: NameDialog | null) =>
+    setNameDialogState(dialog && scopeKey ? { scope: scopeKey, dialog } : null)
+  const setRetireTarget = (target: CollabWorkspace | null) =>
+    setRetireState(target && scopeKey ? { scope: scopeKey, target } : null)
 
-  const load = useCallback(async (signal: AbortSignal) => {
-    const context = contextRef.current
-    if (!context) return
-    setView({ status: "loading" })
+  const latestRef = useRef({ context: admin.context, scopeKey })
+  useEffect(() => {
+    latestRef.current = { context: admin.context, scopeKey }
+  })
+
+  const load = useCallback(async (signal: AbortSignal, askedScope: string) => {
+    const context = latestRef.current.context
+    if (!context || latestRef.current.scopeKey !== askedScope) return
+    setScopedView({ scope: askedScope, view: { status: "loading" } })
     try {
       const workspaces = await context.client.listWorkspaces(context.orgId, { signal })
-      if (!signal.aborted) setView({ status: "ready", workspaces })
+      if (!signal.aborted && latestRef.current.scopeKey === askedScope) {
+        setScopedView({ scope: askedScope, view: { status: "ready", workspaces } })
+      }
     } catch (cause) {
-      if (!signal.aborted) setView({ status: "error", failure: toMembershipAdminFailure(cause) })
+      if (!signal.aborted && latestRef.current.scopeKey === askedScope) {
+        setScopedView({
+          scope: askedScope,
+          view: { status: "error", failure: toMembershipAdminFailure(cause) },
+        })
+      }
     }
   }, [])
 
   useEffect(() => {
-    if (!allowed || !orgId) return
+    if (!scopeKey) return
     const controller = new AbortController()
-    queueMicrotask(() => void load(controller.signal))
+    queueMicrotask(() => void load(controller.signal, scopeKey))
     return () => controller.abort()
-  }, [allowed, orgId, reload, load])
+  }, [scopeKey, reload, load])
 
   const workspaces = useMemo(
     () => (view.status === "ready" ? orderSharedWorkspaces(view.workspaces) : []),

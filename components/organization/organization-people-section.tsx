@@ -125,39 +125,66 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
   const tCommon = useTranslations("common")
   const format = useFormatter()
   const admin = useMembershipAdmin(null, adminDeps)
-  const [view, setView] = useState<RosterView>({ status: "idle" })
+  const [scopedView, setScopedView] = useState<{ scope: string; view: RosterView } | null>(null)
   const [query, setQuery] = useState("")
   const [reload, setReload] = useState(0)
-  const [offboardTarget, setOffboardTarget] = useState<CollabOrgRosterPerson | null>(null)
-  const [transferTarget, setTransferTarget] = useState<{ userId: string; name: string } | null>(
-    null
-  )
+  const [offboardState, setOffboardState] = useState<{
+    scope: string
+    target: CollabOrgRosterPerson
+  } | null>(null)
+  const [transferState, setTransferState] = useState<{
+    scope: string
+    target: { userId: string; name: string }
+  } | null>(null)
 
-  const contextRef = useRef(admin.context)
-  useEffect(() => {
-    contextRef.current = admin.context
-  })
   const allowed = admin.status === "ready" && admin.canManageOrg && admin.context !== null
-  const orgId = admin.context?.orgId ?? null
+  // Bind roster data and destructive dialogs to (baseUrl, orgId, userId) so switching
+  // orgs, users or servers immediately hides stale rows and closes stale confirms (F17).
+  const scopeKey =
+    allowed && admin.context
+      ? [admin.context.client.baseUrl, admin.context.orgId, admin.context.userId].join("\u0000")
+      : null
+  const view: RosterView = useMemo(
+    () => (scopeKey && scopedView?.scope === scopeKey ? scopedView.view : { status: "idle" }),
+    [scopeKey, scopedView]
+  )
+  const offboardTarget = scopeKey && offboardState?.scope === scopeKey ? offboardState.target : null
+  const transferTarget = scopeKey && transferState?.scope === scopeKey ? transferState.target : null
+  const setOffboardTarget = (target: CollabOrgRosterPerson | null) =>
+    setOffboardState(target && scopeKey ? { scope: scopeKey, target } : null)
+  const setTransferTarget = (target: { userId: string; name: string } | null) =>
+    setTransferState(target && scopeKey ? { scope: scopeKey, target } : null)
 
-  const load = useCallback(async (signal: AbortSignal) => {
-    const context = contextRef.current
-    if (!context) return
-    setView({ status: "loading" })
+  const latestRef = useRef({ context: admin.context, scopeKey })
+  useEffect(() => {
+    latestRef.current = { context: admin.context, scopeKey }
+  })
+
+  const load = useCallback(async (signal: AbortSignal, askedScope: string) => {
+    const context = latestRef.current.context
+    if (!context || latestRef.current.scopeKey !== askedScope) return
+    setScopedView({ scope: askedScope, view: { status: "loading" } })
     try {
       const roster = await context.client.listOrgRoster(context.orgId, { signal })
-      if (!signal.aborted) setView({ status: "ready", roster })
+      if (!signal.aborted && latestRef.current.scopeKey === askedScope) {
+        setScopedView({ scope: askedScope, view: { status: "ready", roster } })
+      }
     } catch (cause) {
-      if (!signal.aborted) setView({ status: "error", failure: toMembershipAdminFailure(cause) })
+      if (!signal.aborted && latestRef.current.scopeKey === askedScope) {
+        setScopedView({
+          scope: askedScope,
+          view: { status: "error", failure: toMembershipAdminFailure(cause) },
+        })
+      }
     }
   }, [])
 
   useEffect(() => {
-    if (!allowed || !orgId) return
+    if (!scopeKey) return
     const controller = new AbortController()
-    queueMicrotask(() => void load(controller.signal))
+    queueMicrotask(() => void load(controller.signal, scopeKey))
     return () => controller.abort()
-  }, [allowed, orgId, reload, load])
+  }, [scopeKey, reload, load])
 
   const people = useMemo(
     () => (view.status === "ready" ? filterRoster(view.roster.people, query) : []),

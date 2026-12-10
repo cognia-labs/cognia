@@ -18,6 +18,7 @@
 
 import { useCallback, useMemo, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import Link from "next/link"
 import { FileStackIcon, PlugIcon, SparklesIcon, type LucideIcon } from "lucide-react"
 
@@ -42,6 +43,10 @@ import {
   type WorkspaceCapabilityOverlay,
   type WorkspaceCapabilityState,
 } from "@/lib/workspace/capability-overlay"
+import {
+  useIsPairedWorkspaceClient,
+  saveWorkspaceCapabilities,
+} from "@/lib/workspace/project-writes"
 import { useProjectStore } from "@/stores/project/project-store"
 
 import { WorkspaceCogsetBinding } from "./workspace-cogset-binding"
@@ -74,7 +79,7 @@ export function WorkspaceCapabilities({ workspaceId }: WorkspaceCapabilitiesProp
     const project = s.projects.find((candidate) => candidate.id === workspaceId)
     return project?.capabilityOverlay as WorkspaceCapabilityOverlay | undefined
   })
-  const updateProject = useProjectStore((s) => s.updateProject)
+  const pairedClient = useIsPairedWorkspaceClient()
 
   const skills = useClientLiveQuery(() => listSkills(), [], [])
   const servers = useClientLiveQuery(() => listMcpServers(), [], [])
@@ -140,12 +145,16 @@ export function WorkspaceCapabilities({ workspaceId }: WorkspaceCapabilitiesProp
       if (skills) known.skill = skillRows.map((row) => row.id)
       if (servers) known.mcpServer = serverRows.map((row) => row.id)
       known.template = templateRows.map((row) => row.id)
+      if (pairedClient) return
       const pruned = pruneCapabilityOverlay(overlay, known)
-      updateProject(workspaceId, {
-        capabilityOverlay: withCapabilityState(pruned, kind, id, state),
+      void saveWorkspaceCapabilities(
+        workspaceId,
+        withCapabilityState(pruned, kind, id, state)
+      ).catch(() => {
+        toast.error(t("saveFailed"))
       })
     },
-    [overlay, servers, serverRows, skills, skillRows, templateRows, updateProject, workspaceId]
+    [overlay, pairedClient, servers, serverRows, skills, skillRows, t, templateRows, workspaceId]
   )
 
   const overrideCount = countCapabilityOverrides(overlay)
@@ -175,6 +184,14 @@ export function WorkspaceCapabilities({ workspaceId }: WorkspaceCapabilitiesProp
           ) : null}
         </div>
         <p className="text-xs text-muted-foreground">{t("description")}</p>
+        {pairedClient ? (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="workspace-capabilities-host-managed"
+          >
+            {t("managedOnHost")}
+          </p>
+        ) : null}
       </header>
 
       {/*
@@ -190,7 +207,7 @@ export function WorkspaceCapabilities({ workspaceId }: WorkspaceCapabilitiesProp
         loading={skills === undefined}
         rows={skillRows}
         overlay={overlay}
-        disabled={!workspaceId}
+        disabled={!workspaceId || pairedClient}
         onSet={setState}
       />
 
@@ -203,7 +220,7 @@ export function WorkspaceCapabilities({ workspaceId }: WorkspaceCapabilitiesProp
         loading={servers === undefined}
         rows={serverRows}
         overlay={overlay}
-        disabled={!workspaceId}
+        disabled={!workspaceId || pairedClient}
         onSet={setState}
       />
 
@@ -218,7 +235,7 @@ export function WorkspaceCapabilities({ workspaceId }: WorkspaceCapabilitiesProp
         loading={templateOwners === undefined}
         rows={templateRows}
         overlay={overlay}
-        disabled={!workspaceId}
+        disabled={!workspaceId || pairedClient}
         onSet={setState}
       />
 

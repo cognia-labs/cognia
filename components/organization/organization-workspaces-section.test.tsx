@@ -247,4 +247,50 @@ describe("OrganizationWorkspacesSection", () => {
       "unavailable.not-signed-in"
     )
   })
+
+  it("clears stale workspaces and closes retire confirm when org/server scope switches (F17/F01)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    await putOrgMembership({ orgId: "org_beta", userId: "usr_ada", role: "admin", now: 1 })
+    const clientA = {
+      listWorkspaces: jest.fn(async () => list()),
+    }
+    const clientB = {
+      baseUrl: "https://collab-b.test",
+      listWorkspaces: jest.fn(async () => [
+        {
+          id: "proj_beta",
+          orgId: "org_beta",
+          name: "Beta",
+          state: "active" as const,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ]),
+    }
+    const { rerender } = render(<OrganizationWorkspacesSection adminDeps={deps(clientA)} />)
+    fireEvent.click(await screen.findByTestId("org-workspace-retire-proj_a"))
+    expect(await screen.findByTestId("org-workspace-retire-confirm")).toBeInTheDocument()
+
+    rerender(
+      <OrganizationWorkspacesSection
+        adminDeps={{
+          resolveContext: async () => ({
+            client: clientB as never,
+            orgId: "org_beta",
+            userId: "usr_ada",
+            localAccountId: "acct_1",
+          }),
+          registry: {
+            get: async () =>
+              ({ id: "acct_1", cloud: { orgId: "org_beta", userId: "usr_ada" } }) as never,
+          },
+        }}
+      />
+    )
+    await waitFor(() => {
+      expect(screen.queryByTestId("org-workspace-retire-confirm")).not.toBeInTheDocument()
+      expect(screen.queryByTestId("org-workspace-proj_a")).not.toBeInTheDocument()
+    })
+    expect(await screen.findByTestId("org-workspace-proj_beta")).toBeInTheDocument()
+  })
 })

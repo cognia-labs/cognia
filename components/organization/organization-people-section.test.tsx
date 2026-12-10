@@ -238,4 +238,63 @@ describe("OrganizationPeopleSection", () => {
     expect(await screen.findByText("errors.forbidden")).toBeInTheDocument()
     expect(screen.getByText("loadFailed")).toBeInTheDocument()
   })
+
+  it("clears stale rows and closes open destructive dialogs when org/user scope switches (F17/F04)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "owner", now: 1 })
+    await putOrgMembership({ orgId: "org_beta", userId: "usr_ada", role: "owner", now: 1 })
+    let resolveBeta!: (value: ReturnType<typeof roster>) => void
+    const clientA = {
+      listOrgRoster: jest.fn(async () => roster()),
+    }
+    const clientB = {
+      baseUrl: "https://collab-b.test",
+      listOrgRoster: jest.fn(
+        () =>
+          new Promise<ReturnType<typeof roster>>((resolve) => {
+            resolveBeta = resolve
+          })
+      ),
+    }
+    const { rerender } = render(<OrganizationPeopleSection adminDeps={deps(clientA)} />)
+    expect(await screen.findByTestId("org-person-usr_cleo")).toBeInTheDocument()
+    // Open offboard confirmation for Cleo in org A.
+    fireEvent.click(screen.getByTestId("org-person-offboard-usr_cleo"))
+    expect(await screen.findByTestId("org-person-offboard-confirm")).toBeInTheDocument()
+
+    // Switch to org B (different server + org): stale rows and confirm dialog must disappear immediately.
+    rerender(
+      <OrganizationPeopleSection
+        adminDeps={{
+          resolveContext: async () => ({
+            client: clientB as never,
+            orgId: "org_beta",
+            userId: "usr_ada",
+            localAccountId: "acct_1",
+          }),
+          registry: {
+            get: async () =>
+              ({ id: "acct_1", cloud: { orgId: "org_beta", userId: "usr_ada" } }) as never,
+          },
+        }}
+      />
+    )
+    await waitFor(() => {
+      expect(screen.queryByTestId("org-person-usr_cleo")).not.toBeInTheDocument()
+      expect(screen.queryByTestId("org-person-offboard-confirm")).not.toBeInTheDocument()
+    })
+    resolveBeta(
+      roster({
+        people: [
+          {
+            userId: "usr_ada",
+            displayName: "Ada",
+            orgRole: "owner",
+            seats: [],
+            ownedConversations: 0,
+          },
+        ],
+      })
+    )
+    expect(await screen.findByTestId("org-person-usr_ada")).toBeInTheDocument()
+  })
 })

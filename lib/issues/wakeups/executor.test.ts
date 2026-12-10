@@ -488,6 +488,48 @@ describe("delivering", () => {
     }
   )
 
+  it("holds the wakeup and resumes cleanly when the project pauses mid-dispatch", async () => {
+    let pauseOnce = true
+    const cancels: string[] = []
+    registerIssueRunAdapter({
+      ...engine(),
+      start: async (_target, context) => {
+        starts.push(context)
+        if (pauseOnce) {
+          pauseOnce = false
+          await updateIssueProject(containerId, { status: "paused" })
+        }
+        return { targetId: `t-${starts.length}`, status: "running" }
+      },
+      cancel: async (run) => {
+        cancels.push(run.targetId)
+      },
+    })
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, {}, { adapterId: "fake" })
+    const first = harness(task)
+    const deferred = await first.execute(fired(task, comment(issue.id)), EXECUTION, SIGNAL)
+    expect(deferred).toMatchObject({
+      success: true,
+      terminalReason: "wakeup-deferred",
+      output: { outcome: "deferred", why: "project-paused" },
+    })
+    expect(cancels).toEqual(["t-1"])
+
+    // Reopening the project must NOT treat the pause-aborted claim as stoppedByPerson.
+    await updateIssueProject(containerId, { status: "in_progress" })
+    const second = harness(
+      wakeupTask(issue.id, {}, { adapterId: "fake", deferred: first.calls.deferred[0] })
+    )
+    const resumed = await second.execute(
+      { ...task, payload: { ...task.payload, [WAKEUP_RELEASE_FLAG]: true } },
+      EXECUTION,
+      SIGNAL
+    )
+    expect(resumed).toMatchObject({ success: true, output: { outcome: "run" } })
+    expect(starts).toHaveLength(2)
+  })
+
   it("carries the sub-issue barrier a gate reached into the brief", async () => {
     registerIssueRunAdapter(engine())
     const issue = await makeIssue({ assignee: AGENT })

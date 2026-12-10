@@ -32,6 +32,13 @@ jest.mock("@/hooks/collab/use-org-capabilities", () => ({
   useOrgCapabilities: (workspaceId: string | null) => ({ ...view, workspaceId, refresh }),
 }))
 
+const mockIsHostTrusted = jest.fn(async (_path: string) => true)
+jest.mock("@/lib/workspace/host-trust", () => ({
+  isHostTrusted: (path: string) => mockIsHostTrusted(path),
+  onHostTrustChange: () => () => undefined,
+  hostTrustVersion: () => 0,
+}))
+
 import { WorkspaceAccessSummary } from "./workspace-access-summary"
 
 function readyView() {
@@ -164,6 +171,75 @@ describe("WorkspaceAccessSummary", () => {
     fireEvent.click(screen.getByTestId("workspace-access-refresh"))
     expect(refresh).toHaveBeenCalled()
   })
+
+  it("explains cross-layer active limits from folder trust, archive and paired client mode (F07)", async () => {
+    const { useProjectStore } = await import("@/stores/project/project-store")
+    const { setRuntimeSnapshot, __resetRuntimeSnapshotForTesting } =
+      await import("@/lib/runtime/runtime-snapshot-store")
+    useProjectStore.setState({
+      projects: [{ id: "ws_1", name: "Vault", roots: [], isArchived: true } as never],
+    })
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    try {
+      view = readyView()
+      const { unmount } = render(
+        <WorkspaceAccessSummary workspaceId="ws_1" folderTrustOverride="restricted" />
+      )
+      expect(screen.getByTestId("workspace-access-effective-limits")).toBeInTheDocument()
+      expect(screen.getByTestId("workspace-access-limit-workspace_archived")).toHaveTextContent(
+        "workspace.access.effectiveLimits.workspace_archived"
+      )
+      expect(screen.getByTestId("workspace-access-limit-folder_untrusted")).toHaveTextContent(
+        "workspace.access.effectiveLimits.folder_untrusted"
+      )
+      expect(
+        screen.getByTestId("workspace-access-limit-paired_client_host_managed")
+      ).toHaveTextContent("workspace.access.effectiveLimits.paired_client_host_managed")
+      unmount()
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+      useProjectStore.setState({ projects: [] })
+    }
+  })
+
+  it("still renders cross-layer limits when collaboration is not-configured (F07)", () => {
+    view = { status: "unavailable", reason: "not-configured" }
+    render(<WorkspaceAccessSummary workspaceId="ws_1" folderTrustOverride="restricted" />)
+    expect(screen.getByTestId("workspace-access-effective-limits")).toBeInTheDocument()
+    expect(screen.getByTestId("workspace-access-limit-folder_untrusted")).toBeInTheDocument()
+  })
+
+  it("rechecks Host folder trust alongside collaboration capabilities when Refresh is clicked (F07)", async () => {
+    mockIsHostTrusted.mockReset().mockResolvedValue(false)
+    const { useProjectStore } = await import("@/stores/project/project-store")
+    useProjectStore.setState({
+      projects: [
+        {
+          id: "ws_1",
+          name: "Repo",
+          roots: [{ id: "r1", path: "/srv/repo", isPrimary: true }],
+        } as never,
+      ],
+    })
+    try {
+      view = readyView()
+      const { unmount } = render(<WorkspaceAccessSummary workspaceId="ws_1" />)
+      await Promise.resolve()
+      const callsBefore = mockIsHostTrusted.mock.calls.length
+      fireEvent.click(screen.getByTestId("workspace-access-refresh"))
+      await Promise.resolve()
+      expect(refresh).toHaveBeenCalled()
+      expect(mockIsHostTrusted.mock.calls.length).toBeGreaterThan(callsBefore)
+      unmount()
+    } finally {
+      mockIsHostTrusted.mockReset().mockResolvedValue(true)
+      useProjectStore.setState({ projects: [] })
+    }
+  })
 })
 
 describe("collabCapabilities catalogue", () => {
@@ -196,5 +272,22 @@ describe("collabCapabilities catalogue", () => {
     const en = (enWorkspace as { access: unknown }).access
     const zh = (zhWorkspace as { access: unknown }).access
     expect(keys(zh).sort()).toEqual(keys(en).sort())
+  })
+
+  it("surfaces sharedWorkspaceState retired and verdict badge even without a local project row (F07/F30)", async () => {
+    view = { status: "unavailable", reason: "not-configured" }
+    render(
+      <WorkspaceAccessSummary
+        workspaceId="ws-shared-retired"
+        sharedWorkspaceState="retired"
+        folderTrustOverride="no-folders"
+      />
+    )
+    expect(await screen.findByTestId("workspace-access-limit-workspace_retired")).toHaveTextContent(
+      "workspace.access.effectiveLimits.workspace_retired"
+    )
+    expect(screen.getByTestId("workspace-access-verdict")).toHaveTextContent(
+      "workspace.access.verdict.blocked"
+    )
   })
 })

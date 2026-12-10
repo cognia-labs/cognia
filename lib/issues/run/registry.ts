@@ -367,18 +367,54 @@ export async function startIssueRun(
   if (!tree.ok) throw new IssueRunRefusedError(tree.reason, tree.detail)
   const parentRunId = input.parentRunId?.trim()
 
+  // Re-check tracker policy (project pause/close, triage, finished, blockers)
+  // atomically with the claim so a pause or edit that landed while the engine
+  // checked eligibility cannot race past the refusal.
+  const db = getDb()
   let claim: IssueRun
+  let claimedTarget: IssueRunTarget
   try {
-    claim = await claimIssueRun({
-      issueId: target.issue.id,
-      projectId: target.issue.projectId,
-      adapterId: adapter.id,
-      kind: adapter.kind,
-      by: input.by,
-      ...(input.wakeup ? { wakeup: input.wakeup } : {}),
-      ...(parentRunId ? { parentRunId } : {}),
-      ...(input.requestKey ? { requestKey: input.requestKey } : {}),
-    })
+    const claimed = await db.transaction(
+      "rw",
+      db.issueRuns,
+      db.issues,
+      db.issueProjects,
+      db.issueEvents,
+      async () => {
+        // Preserve idempotency for a racing duplicate key before re-applying
+        // policy checks: if the winning call already claimed (and even settled)
+        // this key, `startIssueRunOnce` must answer with that run.
+        if (input.requestKey) {
+          const prior = await findIssueRunByRequestKey(input.issueId, input.requestKey)
+          if (prior) throw new IssueRunRequestKeyError(input.issueId, prior.id)
+        }
+        const freshIssue = await db.issues.get(input.issueId)
+        if (!freshIssue) throw new Error(`Issue not found: ${input.issueId}`)
+        const freshProject = await db.issueProjects.get(freshIssue.issueProjectId)
+        const freshTarget: IssueRunTarget = {
+          issue: freshIssue,
+          project: freshProject,
+          ...(input.credentialContext ? { credentialContext: input.credentialContext } : {}),
+        }
+        const freshVerdict = await trackerVerdict(freshTarget, input.origin)
+        if (!freshVerdict.ok) {
+          throw new IssueRunRefusedError(freshVerdict.reason, freshVerdict.detail)
+        }
+        const row = await claimIssueRun({
+          issueId: freshIssue.id,
+          projectId: freshIssue.projectId,
+          adapterId: adapter.id,
+          kind: adapter.kind,
+          by: input.by,
+          ...(input.wakeup ? { wakeup: input.wakeup } : {}),
+          ...(parentRunId ? { parentRunId } : {}),
+          ...(input.requestKey ? { requestKey: input.requestKey } : {}),
+        })
+        return { claim: row, target: freshTarget }
+      }
+    )
+    claim = claimed.claim
+    claimedTarget = claimed.target
   } catch (error) {
     if (error instanceof IssueRunActiveError) throw new IssueRunRefusedError("run-active")
     throw error
@@ -386,7 +422,7 @@ export async function startIssueRun(
 
   let dispatch: IssueRunDispatch
   try {
-    dispatch = await adapter.start(target, {
+    dispatch = await adapter.start(claimedTarget, {
       runId: claim.id,
       by: input.by,
       origin: input.origin,
@@ -404,11 +440,11 @@ export async function startIssueRun(
     throw error
   }
 
-  const bound = await acceptIssueRunDispatch(claim.id, dispatch, input.by)
-  if (bound) return bound
-  // The claim was settled while the engine accepted (a run-level cancel, or
-  // the issue was finished meanwhile), or its row is gone. Either way the
-  // item the engine just created has no tracker left: stop it.
+  const accepted = await acceptIssueRunDispatch(claim.id, dispatch, input.by, input.origin)
+  if (accepted.outcome === "bound") return accepted.run
+  // The claim was settled while the engine accepted (a run-level cancel, the
+  // issue was finished, or a derived run's project/triage closed meanwhile), or
+  // its row is gone. Either way the engine item has no tracker left: stop it.
   const settled = await getIssueRun(claim.id)
   if (adapter.cancel) {
     await adapter.cancel({
@@ -416,6 +452,9 @@ export async function startIssueRun(
       targetId: dispatch.targetId,
       ...targetRefOf(dispatch),
     })
+  }
+  if (accepted.outcome === "refused") {
+    throw new IssueRunRefusedError(accepted.reason)
   }
   if (!settled) throw new Error(`Issue run ${claim.id} vanished during dispatch`)
   return settled
@@ -461,6 +500,22 @@ export async function startIssueRunOnce(
 export const ISSUE_FINISHED_DURING_DISPATCH =
   "issue finished while its engine was accepting the run"
 
+/** Cancel reasons recorded when a derived dispatch is aborted by a policy change during `adapter.start`. */
+const DERIVED_DISPATCH_REFUSAL_REASONS: Readonly<
+  Record<"project-paused" | "project-closed" | "issue-in-triage", string>
+> = {
+  "project-paused": "project paused while its engine was accepting the run",
+  "project-closed": "project closed while its engine was accepting the run",
+  "issue-in-triage": "issue entered triage while its engine was accepting the run",
+}
+
+const DERIVED_DISPATCH_REFUSAL_TEXTS = new Set(Object.values(DERIVED_DISPATCH_REFUSAL_REASONS))
+
+/** True when a run was cancelled only because a derived dispatch raced a project pause/close or triage. */
+export function isDerivedDispatchRefusalCancelReason(reason: string | undefined): boolean {
+  return reason !== undefined && DERIVED_DISPATCH_REFUSAL_TEXTS.has(reason)
+}
+
 function targetRefOf(dispatch: IssueRunDispatch): Pick<IssueRun, "targetRef"> {
   return dispatch.targetRef ? { targetRef: dispatch.targetRef } : {}
 }
@@ -471,38 +526,69 @@ function dispatchErrorText(error: unknown): string {
   return text.trim() || "dispatch failed"
 }
 
+type AcceptDispatchOutcome =
+  | { outcome: "bound"; run: IssueRun }
+  | { outcome: "cancelled" }
+  | { outcome: "refused"; reason: "project-paused" | "project-closed" | "issue-in-triage" }
+
 /**
  * Bind what the engine accepted onto the claim and give the runtime the
  * column, in one transaction. `statusBefore` is read from the issue here,
  * just before it moves: a person may have moved it between the claim and
  * the engine's answer (any column but `in_progress`, which the claim holds).
- * Returns `undefined` when the claim was settled meanwhile (a cancel).
  *
- * The issue is re-checked here, in the same transaction: a person may have
- * marked it Done or Canceled while the engine was accepting (the claim locks
- * only `in_progress`). Binding then would leave an engine running against a
- * finished issue, so the claim is settled as cancelled instead and the caller
- * stops the engine item it got.
+ * The issue and its project are re-checked here, in the same transaction:
+ * a person may have marked the issue Done or Canceled, moved it into triage,
+ * or paused/closed the project while the engine was accepting. Binding then
+ * would leave an engine running against finished or paused work, so the claim
+ * is settled as cancelled instead and the caller stops the engine item it got.
  */
 async function acceptIssueRunDispatch(
   runId: string,
   dispatch: IssueRunDispatch,
-  by: IssueActor
-): Promise<IssueRun | undefined> {
+  by: IssueActor,
+  origin: IssueRunOrigin
+): Promise<AcceptDispatchOutcome> {
   const db = getDb()
-  return db.transaction("rw", db.issueRuns, db.issues, db.issueEvents, async () => {
-    const claim = await db.issueRuns.get(runId)
-    if (!claim || !isActiveIssueRunStatus(claim.status)) return undefined
-    const issue = await db.issues.get(claim.issueId)
-    if (!issue || issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
-      await settleIssueRun(runId, { status: "cancelled", reason: ISSUE_FINISHED_DURING_DISPATCH })
-      return undefined
+  return db.transaction(
+    "rw",
+    db.issueRuns,
+    db.issues,
+    db.issueProjects,
+    db.issueEvents,
+    async (): Promise<AcceptDispatchOutcome> => {
+      const claim = await db.issueRuns.get(runId)
+      if (!claim || !isActiveIssueRunStatus(claim.status)) return { outcome: "cancelled" }
+      const issue = await db.issues.get(claim.issueId)
+      if (!issue || issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
+        await settleIssueRun(runId, { status: "cancelled", reason: ISSUE_FINISHED_DURING_DISPATCH })
+        return { outcome: "cancelled" }
+      }
+      if (!isNamedRunOrigin(origin)) {
+        const project = await db.issueProjects.get(issue.issueProjectId)
+        const refusal =
+          issue.triage === "pending"
+            ? ("issue-in-triage" as const)
+            : project && !isIssueProjectOpen(project.status)
+              ? project.status === "paused"
+                ? ("project-paused" as const)
+                : ("project-closed" as const)
+              : null
+        if (refusal) {
+          await settleIssueRun(runId, {
+            status: "cancelled",
+            reason: DERIVED_DISPATCH_REFUSAL_REASONS[refusal],
+            releaseRequestKey: true,
+          })
+          return { outcome: "refused", reason: refusal }
+        }
+      }
+      const bound = await bindIssueRunDispatch(runId, dispatch, issue.status)
+      if (!bound) return { outcome: "cancelled" }
+      await applyRuntimeIssueStatus(claim.issueId, "in_progress", by)
+      return { outcome: "bound", run: bound }
     }
-    const bound = await bindIssueRunDispatch(runId, dispatch, issue?.status)
-    if (!bound) return undefined
-    await applyRuntimeIssueStatus(claim.issueId, "in_progress", by)
-    return bound
-  })
+  )
 }
 
 /** The runtime actor stamped on status changes the bridge makes on an engine's behalf. */

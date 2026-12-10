@@ -1344,3 +1344,159 @@ it("preserves Host credential proof for adapter availability and dispatch withou
   )
   expect(adapter.starts[0].credentialContext).toBe(credentialContext)
 })
+
+describe("pause and close races during derived dispatch", () => {
+  it.each([
+    ["paused", "project-paused"],
+    ["completed", "project-closed"],
+    ["canceled", "project-closed"],
+  ] as const)(
+    "refuses a derived run before engine start when the project becomes %s during canRun",
+    async (status, reason) => {
+      const registry = new IssueRunRegistry()
+      const adapter = fakeAdapter({
+        canRun: async () => {
+          await updateIssueProject(projectId, { status })
+          return { ok: true }
+        },
+      })
+      registry.register(adapter)
+      const issue = await makeIssue()
+      await expect(
+        startIssueRun(
+          { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "wakeup" },
+          registry
+        )
+      ).rejects.toMatchObject({ reason })
+      expect(adapter.starts).toHaveLength(0)
+      expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
+      expect((await getIssue(issue.id))!.status).toBe("todo")
+    }
+  )
+
+  it.each([
+    ["paused", "project-paused"],
+    ["completed", "project-closed"],
+    ["canceled", "project-closed"],
+  ] as const)(
+    "cancels the engine item, refuses, and preserves requestKey when the project becomes %s during start",
+    async (status, reason) => {
+      const registry = new IssueRunRegistry()
+      let pauseOnce = true
+      const adapter = fakeAdapter({
+        start: async (target) => {
+          adapter.starts.push(target)
+          if (pauseOnce) {
+            pauseOnce = false
+            await updateIssueProject(projectId, { status })
+          }
+          return { targetId: `engine-${adapter.starts.length}`, status: "running" }
+        },
+      })
+      registry.register(adapter)
+      const issue = await makeIssue()
+
+      await expect(
+        startIssueRunOnce(
+          {
+            issueId: issue.id,
+            adapterId: "fake",
+            by: HUMAN,
+            origin: "plugin",
+            requestKey: "delivery:attempt:1",
+          },
+          registry
+        )
+      ).rejects.toMatchObject({ reason })
+
+      expect(adapter.cancels).toHaveLength(1)
+      expect(adapter.cancels[0]).toMatchObject({ targetId: "engine-1" })
+      expect((await getIssue(issue.id))!.status).toBe("todo")
+      expect(await listIssueRuns({ issueId: issue.id, activeOnly: true })).toEqual([])
+
+      // Reopening the project lets the same requestKey dispatch cleanly.
+      await updateIssueProject(projectId, { status: "in_progress" })
+      const resumed = await startIssueRunOnce(
+        {
+          issueId: issue.id,
+          adapterId: "fake",
+          by: HUMAN,
+          origin: "plugin",
+          requestKey: "delivery:attempt:1",
+        },
+        registry
+      )
+      expect(resumed.created).toBe(true)
+      expect(resumed.run.status).toBe("running")
+      expect((await getIssue(issue.id))!.status).toBe("in_progress")
+    }
+  )
+
+  it("still lets a named interactive run bind when the project pauses during canRun or start", async () => {
+    const registry = new IssueRunRegistry()
+    const adapter = fakeAdapter({
+      canRun: async () => {
+        await updateIssueProject(projectId, { status: "paused" })
+        return { ok: true }
+      },
+    })
+    registry.register(adapter)
+    const issue = await makeIssue()
+    const run = await startIssueRun(
+      { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+      registry
+    )
+    expect(run.status).toBe("running")
+    expect(adapter.starts).toHaveLength(1)
+    expect(adapter.cancels).toHaveLength(0)
+  })
+
+  it("still returns the existing run for a duplicate requestKey when the project pauses during canRun", async () => {
+    const registry = new IssueRunRegistry()
+    let releaseCanRun!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseCanRun = resolve
+    })
+    let calls = 0
+    const adapter = fakeAdapter({
+      canRun: async () => {
+        calls += 1
+        if (calls === 2) await gate
+        return { ok: true }
+      },
+    })
+    registry.register(adapter)
+    const issue = await makeIssue()
+
+    // Start two concurrent calls with the same requestKey: call 1 claims and
+    // settles, then the project pauses while call 2 is still in canRun.
+    const firstPromise = startIssueRunOnce(
+      {
+        issueId: issue.id,
+        adapterId: "fake",
+        by: HUMAN,
+        origin: "plugin",
+        requestKey: "dup-key",
+      },
+      registry
+    )
+    const secondPromise = startIssueRunOnce(
+      {
+        issueId: issue.id,
+        adapterId: "fake",
+        by: HUMAN,
+        origin: "plugin",
+        requestKey: "dup-key",
+      },
+      registry
+    )
+    const first = await firstPromise
+    await settleIssueRun(first.run.id, { status: "succeeded" })
+    await updateIssueProject(projectId, { status: "paused" })
+    releaseCanRun()
+
+    const second = await secondPromise
+    expect(second.created).toBe(false)
+    expect(second.run.id).toBe(first.run.id)
+  })
+})

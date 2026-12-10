@@ -65,6 +65,10 @@ import {
   useWorkspacePickerRequests,
   WorkspacePickerList,
 } from "./workspace-picker-list"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
 import { useProjectStore } from "@/stores/project/project-store"
 
 /** Mounts the list exactly the way both real callers do. */
@@ -388,5 +392,54 @@ describe("useWorkspacePickerDialogs", () => {
     render(<ManageHarness />)
     fireEvent.click(screen.getByRole("button", { name: "manage" }))
     expect(screen.getByTestId("manage-dialog")).toHaveAttribute("data-initial-id", "")
+  })
+
+  it("hides the local-only pin button on a paired client (F13)", async () => {
+    const { setRuntimeSnapshot, __resetRuntimeSnapshotForTesting } =
+      await import("@/lib/runtime/runtime-snapshot-store")
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    try {
+      render(
+        <WorkspacePickerList
+          actions={{
+            manage: () => {},
+            newWorkspace: () => {},
+            adopt: async () => {},
+            openFolder: async () => {},
+            canOpenFolder: false,
+          }}
+        />
+      )
+      expect(screen.queryByTestId("workspace-pin-p1")).toBeNull()
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+    }
+  })
+})
+
+describe("WorkspacePickerList — paired client (F13)", () => {
+  afterEach(() => {
+    __resetRuntimeSnapshotForTesting()
+  })
+
+  it("hides local-only open-folder, new-workspace, adopt and pin actions on a paired client", () => {
+    seed(2)
+    adoptionMock.mockReturnValue({ candidates: [{ path: "/srv/unclaimed" }] })
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    render(<Harness />)
+
+    expect(screen.queryByTestId("workspace-switcher-open-folder")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-switcher-new")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-switcher-adopt")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-pin-p0")).not.toBeInTheDocument()
+    expect(screen.getByTestId("workspace-switcher-manage")).toBeInTheDocument()
   })
 })

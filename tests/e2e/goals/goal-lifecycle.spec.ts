@@ -27,79 +27,83 @@ test.describe("goals — product lifecycle", () => {
     await expect(page.getByTestId("goal-console")).toBeVisible()
   })
 
-  test("@critical creates, pauses, restores, resumes, and stops a goal", async ({ page }) => {
-    await page.getByTestId("goal-console-header").getByTestId("goal-quick-create-trigger").click()
+  test(
+    "@critical creates, pauses, restores, resumes, and stops a goal",
+    { annotation: { type: "playground-case", description: "goals.lifecycle" } },
+    async ({ page }) => {
+      await page.getByTestId("goal-console-header").getByTestId("goal-quick-create-trigger").click()
 
-    const createDialog = page.getByTestId("goal-quick-create-dialog")
-    await createDialog.getByTestId("goal-quick-create-objective").fill(OBJECTIVE)
-    await createDialog.getByTestId("goal-quick-create-submit").click()
+      const createDialog = page.getByTestId("goal-quick-create-dialog")
+      await createDialog.getByTestId("goal-quick-create-objective").fill(OBJECTIVE)
+      await createDialog.getByTestId("goal-quick-create-submit").click()
 
-    // Creating a goal opens the new conversation the loop runs in.
-    await expect(page).toHaveURL(/\/\?session=[^&]+$/)
-    await page.goBack({ waitUntil: "domcontentloaded" })
-    await expect(page).toHaveURL(/\/goals$/)
+      // Creating a goal opens the new conversation the loop runs in.
+      await expect(page).toHaveURL(/\/\?session=[^&]+$/)
+      await page.goBack({ waitUntil: "domcontentloaded" })
+      await expect(page).toHaveURL(/\/goals$/)
 
-    const goalRow = page.getByTestId("goal-list-row").filter({ hasText: OBJECTIVE })
-    await expect(goalRow).toHaveCount(1)
-    await expect(goalRow.getByTestId("goal-status-chip")).toHaveAttribute("data-status", "active")
-    await goalRow.getByTestId("goal-control-pause").click()
+      const goalRow = page.getByTestId("goal-list-row").filter({ hasText: OBJECTIVE })
+      await expect(goalRow).toHaveCount(1)
+      await expect(goalRow.getByTestId("goal-status-chip")).toHaveAttribute("data-status", "active")
+      await goalRow.getByTestId("goal-control-pause").click()
 
-    await expect(goalRow.getByTestId("goal-status-chip")).toHaveAttribute("data-status", "paused")
-    await expect(goalRow.getByTestId("goal-control-resume")).toBeVisible()
-    await expect(goalRow.getByTestId("goal-control-pause")).toHaveCount(0)
+      await expect(goalRow.getByTestId("goal-status-chip")).toHaveAttribute("data-status", "paused")
+      await expect(goalRow.getByTestId("goal-control-resume")).toBeVisible()
+      await expect(goalRow.getByTestId("goal-control-pause")).toHaveCount(0)
 
-    // Selecting the row opens it in the inspector and puts it in the address.
-    await goalRow.getByTestId("goal-list-row-select").click()
-    await expect(page).toHaveURL(/[?&]goal=/)
-    const inspector = page.getByTestId("goal-detail-panel")
-    await expect(inspector).toBeVisible()
-    await expect(inspector).toContainText(OBJECTIVE)
-    await inspector.getByTestId("goal-tab-activity").click()
+      // Selecting the row opens it in the inspector and puts it in the address.
+      await goalRow.getByTestId("goal-list-row-select").click()
+      await expect(page).toHaveURL(/[?&]goal=/)
+      const inspector = page.getByTestId("goal-detail-panel")
+      await expect(inspector).toBeVisible()
+      await expect(inspector).toContainText(OBJECTIVE)
+      await inspector.getByTestId("goal-tab-activity").click()
 
-    const activity = inspector.getByTestId("goal-activity-list")
-    await expect(activity.locator('[data-kind="goal_created"]')).toHaveCount(1)
-    await expect(activity).toContainText("Goal created")
-    await expect(activity.locator('[data-kind="user_paused"]')).toHaveCount(1, {
-      timeout: 20_000,
-    })
-    await expect(activity).toContainText("Paused")
-    await expect(activity).toContainText("User paused")
+      const activity = inspector.getByTestId("goal-activity-list")
+      await expect(activity.locator('[data-kind="goal_created"]')).toHaveCount(1)
+      await expect(activity).toContainText("Goal created")
+      await expect(activity.locator('[data-kind="user_paused"]')).toHaveCount(1, {
+        timeout: 20_000,
+      })
+      await expect(activity).toContainText("Paused")
+      await expect(activity).toContainText("User paused")
 
-    // Closing the inspector clears the selection from the address.
-    await inspector.getByTestId("goal-detail-close").click()
-    await expect(inspector).toHaveCount(0)
-    await expect(page).not.toHaveURL(/[?&]goal=/)
+      // Closing the inspector clears the selection from the address.
+      await inspector.getByTestId("goal-detail-close").click()
+      await expect(inspector).toHaveCount(0)
+      await expect(page).not.toHaveURL(/[?&]goal=/)
 
-    await page.reload({ waitUntil: "domcontentloaded" })
+      await page.reload({ waitUntil: "domcontentloaded" })
 
-    const restoredRow = page.getByTestId("goal-list-row").filter({ hasText: OBJECTIVE })
-    await expect(restoredRow).toHaveCount(1)
-    await expect(restoredRow.getByTestId("goal-status-chip")).toHaveAttribute(
-      "data-status",
-      "paused"
-    )
-    await restoredRow.getByTestId("goal-control-resume").click()
-    await expect(restoredRow.getByTestId("goal-status-chip")).toHaveAttribute(
-      "data-status",
-      "active"
-    )
+      const restoredRow = page.getByTestId("goal-list-row").filter({ hasText: OBJECTIVE })
+      await expect(restoredRow).toHaveCount(1)
+      await expect(restoredRow.getByTestId("goal-status-chip")).toHaveAttribute(
+        "data-status",
+        "paused"
+      )
+      await restoredRow.getByTestId("goal-control-resume").click()
+      await expect(restoredRow.getByTestId("goal-status-chip")).toHaveAttribute(
+        "data-status",
+        "active"
+      )
 
-    // Stop is terminal, so it asks first.
-    await restoredRow.getByTestId("goal-control-stop").click()
-    const stopConfirm = page.getByTestId("goal-stop-confirm")
-    await expect(stopConfirm).toBeVisible()
-    await expect(stopConfirm).toContainText(OBJECTIVE)
-    await stopConfirm.getByTestId("goal-stop-confirm-action").click()
+      // Stop is terminal, so it asks first.
+      await restoredRow.getByTestId("goal-control-stop").click()
+      const stopConfirm = page.getByTestId("goal-stop-confirm")
+      await expect(stopConfirm).toBeVisible()
+      await expect(stopConfirm).toContainText(OBJECTIVE)
+      await stopConfirm.getByTestId("goal-stop-confirm-action").click()
 
-    await expect(restoredRow).toHaveCount(0)
-    await page.getByTestId("goal-console-tab-history").click()
-    await expect(page).toHaveURL(/[?&]tab=history/)
-    const historyRow = page.getByTestId("goals-history-row").filter({ hasText: OBJECTIVE })
-    await expect(historyRow).toHaveCount(1)
-    await expect(historyRow.getByTestId("goal-status-chip")).toHaveAttribute(
-      "data-status",
-      "stopped"
-    )
-    await expect(historyRow.getByTestId("goal-status-chip")).toContainText("stopped")
-  })
+      await expect(restoredRow).toHaveCount(0)
+      await page.getByTestId("goal-console-tab-history").click()
+      await expect(page).toHaveURL(/[?&]tab=history/)
+      const historyRow = page.getByTestId("goals-history-row").filter({ hasText: OBJECTIVE })
+      await expect(historyRow).toHaveCount(1)
+      await expect(historyRow.getByTestId("goal-status-chip")).toHaveAttribute(
+        "data-status",
+        "stopped"
+      )
+      await expect(historyRow.getByTestId("goal-status-chip")).toContainText("stopped")
+    }
+  )
 })

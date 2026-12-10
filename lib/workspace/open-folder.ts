@@ -3,6 +3,7 @@ import { nanoid } from "nanoid"
 import type { Project } from "@/types"
 import { isTauri } from "@/lib/tauri"
 import { useProjectStore } from "@/stores/project/project-store"
+import { isPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { primaryRootOf } from "@/lib/workspace/roots"
 
 /** Last path segment, for the default workspace name. */
@@ -30,6 +31,16 @@ export function openPathAsWorkspace(path: string, name?: string): Project | null
   const { projects, createProject, setActiveProject, unarchiveProject } = useProjectStore.getState()
   const matching = projects.filter((p) => primaryRootOf(p)?.path === trimmed)
   const existing = matching.find((p) => !p.isArchived) ?? matching[0]
+  if (isPairedWorkspaceClient()) {
+    // Paired clients mirror the Host's `projects` rows (F13): switching to an
+    // already-live Host workspace is safe, but creating an orphan row or
+    // locally unarchiving an archived Host workspace would diverge from Host.
+    if (existing && !existing.isArchived) {
+      setActiveProject(existing.id)
+      return existing
+    }
+    return null
+  }
   if (existing) {
     if (existing.isArchived) unarchiveProject(existing.id)
     setActiveProject(existing.id)

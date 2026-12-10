@@ -41,7 +41,12 @@ import { useProjectStore } from "@/stores/project/project-store"
 
 import { WorkspaceCapabilities } from "./workspace-capabilities"
 
-const updateProject = jest.fn()
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
+
+const updateProjectDurably = jest.fn(async () => ({ id: "w1", name: "Workspace", roots: [] }))
 
 function seed(capabilityOverlay?: Record<string, unknown>) {
   useProjectStore.setState({
@@ -53,12 +58,13 @@ function seed(capabilityOverlay?: Record<string, unknown>) {
         ...(capabilityOverlay ? { capabilityOverlay } : {}),
       },
     ],
-    updateProject,
+    updateProjectDurably,
   } as unknown as Parameters<typeof useProjectStore.setState>[0])
 }
 
 beforeEach(() => {
-  updateProject.mockClear()
+  __resetRuntimeSnapshotForTesting()
+  updateProjectDurably.mockClear()
   listSkillsMock.mockReturnValue([
     { id: "sk-on", name: "Skill On", status: "enabled" },
     { id: "sk-off", name: "Skill Off", status: "disabled" },
@@ -91,7 +97,7 @@ it("writes an override when a row is switched off", () => {
   render(<WorkspaceCapabilities workspaceId="w1" />)
 
   fireEvent.click(screen.getByTestId("workspace-capability-skill-sk-on-off"))
-  expect(updateProject).toHaveBeenCalledWith("w1", {
+  expect(updateProjectDurably).toHaveBeenCalledWith("w1", {
     capabilityOverlay: { skill: { "sk-on": false } },
   })
 })
@@ -101,7 +107,7 @@ it("clears the override rather than storing a tombstone", () => {
   render(<WorkspaceCapabilities workspaceId="w1" />)
 
   fireEvent.click(screen.getByTestId("workspace-capability-skill-sk-on-inherit"))
-  expect(updateProject).toHaveBeenCalledWith("w1", { capabilityOverlay: {} })
+  expect(updateProjectDurably).toHaveBeenCalledWith("w1", { capabilityOverlay: {} })
 })
 
 it("keeps the other kind's overrides when writing one", () => {
@@ -109,7 +115,7 @@ it("keeps the other kind's overrides when writing one", () => {
   render(<WorkspaceCapabilities workspaceId="w1" />)
 
   fireEvent.click(screen.getByTestId("workspace-capability-skill-sk-off-on"))
-  expect(updateProject).toHaveBeenCalledWith("w1", {
+  expect(updateProjectDurably).toHaveBeenCalledWith("w1", {
     capabilityOverlay: { mcpServer: { "mcp-1": false }, skill: { "sk-off": true } },
   })
 })
@@ -120,7 +126,7 @@ it("drops an override for a capability that no longer exists", () => {
   render(<WorkspaceCapabilities workspaceId="w1" />)
 
   fireEvent.click(screen.getByTestId("workspace-capability-skill-sk-on-inherit"))
-  expect(updateProject).toHaveBeenCalledWith("w1", { capabilityOverlay: {} })
+  expect(updateProjectDurably).toHaveBeenCalledWith("w1", { capabilityOverlay: {} })
 })
 
 it("counts the overrides this workspace holds", () => {
@@ -160,7 +166,7 @@ it("does not offer a control for a capability that cannot be switched", () => {
   render(<WorkspaceCapabilities workspaceId="w1" />)
 
   fireEvent.click(screen.getByTestId("workspace-capability-mcpServer-mcp-1-on"))
-  expect(updateProject).not.toHaveBeenCalled()
+  expect(updateProjectDurably).not.toHaveBeenCalled()
 })
 
 it("still offers a control for a trusted server that is globally off", () => {
@@ -171,7 +177,7 @@ it("still offers a control for a trusted server that is globally off", () => {
   render(<WorkspaceCapabilities workspaceId="w1" />)
 
   fireEvent.click(screen.getByTestId("workspace-capability-mcpServer-mcp-1-on"))
-  expect(updateProject).toHaveBeenCalledWith("w1", {
+  expect(updateProjectDurably).toHaveBeenCalledWith("w1", {
     capabilityOverlay: { mcpServer: { "mcp-1": true } },
   })
 })
@@ -191,7 +197,7 @@ it("refuses to write while no workspace is resolved", () => {
   render(<WorkspaceCapabilities workspaceId={null} />)
 
   fireEvent.click(screen.getByTestId("workspace-capability-skill-sk-on-off"))
-  expect(updateProject).not.toHaveBeenCalled()
+  expect(updateProjectDurably).not.toHaveBeenCalled()
 })
 
 it("says so when a library is empty instead of rendering a blank section", () => {
@@ -263,4 +269,26 @@ it("draws each library as a console card inside its own pane container", () => {
     screen.getByTestId("workspace-capability-skill-sk-on")
   )
   expect(screen.getByTestId("workspace-capability-skill-sk-on")).toHaveClass("rounded-control")
+})
+
+it("renders capability overrides read-only on a paired client so local Dexie is never silently mutated (F13)", () => {
+  setRuntimeSnapshot({
+    target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },
+    vaultState: "unlocked",
+    connectionState: "online",
+  })
+  try {
+    seed({ skill: { "sk-on": false } })
+    render(<WorkspaceCapabilities workspaceId="w1" />)
+
+    expect(screen.getByTestId("workspace-capabilities-host-managed")).toHaveTextContent(
+      "managedOnHost"
+    )
+    const toggle = screen.getByTestId("workspace-capability-skill-sk-on-on")
+    expect(toggle).toBeDisabled()
+    fireEvent.click(toggle)
+    expect(updateProjectDurably).not.toHaveBeenCalled()
+  } finally {
+    __resetRuntimeSnapshotForTesting()
+  }
 })

@@ -91,75 +91,91 @@ async function startRun(page: Page, card: Locator): Promise<Locator> {
 }
 
 test.describe("issues — state flow", () => {
-  test("creates the first project with its first issue, then drags the card", async ({ page }) => {
-    await bootBoard(page)
-    const card = await createFirstIssue(page, "Fix the flaky sync")
-    await expect(column(page, "backlog").locator(card)).toBeVisible()
+  test(
+    "creates the first project with its first issue, then drags the card",
+    { annotation: { type: "playground-case", description: "issues.create-and-drag" } },
+    async ({ page }) => {
+      await bootBoard(page)
+      const card = await createFirstIssue(page, "Fix the flaky sync")
+      await expect(column(page, "backlog").locator(card)).toBeVisible()
 
-    // Keyboard drag: Space picks up, the arrow crosses one column, Space drops.
-    await card.focus()
-    await page.keyboard.press("Space")
-    await expect(page.getByTestId("issue-drag-overlay")).toBeVisible()
-    await page.keyboard.press("ArrowRight")
-    await page.keyboard.press("Space")
-    await expect(page.getByTestId("issue-drag-overlay")).toBeHidden()
-    await expect(column(page, "todo").locator(localCard(page, "Fix the flaky sync"))).toBeVisible()
+      // Keyboard drag: Space picks up, the arrow crosses one column, Space drops.
+      await card.focus()
+      await page.keyboard.press("Space")
+      await expect(page.getByTestId("issue-drag-overlay")).toBeVisible()
+      await page.keyboard.press("ArrowRight")
+      await page.keyboard.press("Space")
+      await expect(page.getByTestId("issue-drag-overlay")).toBeHidden()
+      await expect(
+        column(page, "todo").locator(localCard(page, "Fix the flaky sync"))
+      ).toBeVisible()
 
-    // The move is durable: it survives a reload.
-    await page.reload({ waitUntil: "domcontentloaded" })
-    await expect(column(page, "todo").locator(localCard(page, "Fix the flaky sync"))).toBeVisible()
-  })
+      // The move is durable: it survives a reload.
+      await page.reload({ waitUntil: "domcontentloaded" })
+      await expect(
+        column(page, "todo").locator(localCard(page, "Fix the flaky sync"))
+      ).toBeVisible()
+    }
+  )
 
-  test("a run owns the column, a cancel hands the issue back, a finish parks it in review", async ({
-    page,
-  }) => {
-    await bootBoard(page)
-    const card = await createFirstIssue(page, "Audit the release evidence")
-    await expect(column(page, "backlog").locator(card)).toBeVisible()
+  test(
+    "a run owns the column, a cancel hands the issue back, a finish parks it in review",
+    { annotation: { type: "playground-case", description: "issues.run-column-ownership" } },
+    async ({ page }) => {
+      await bootBoard(page)
+      const card = await createFirstIssue(page, "Audit the release evidence")
+      await expect(column(page, "backlog").locator(card)).toBeVisible()
 
-    const detail = await startRun(page, card)
-    const running = column(page, "in_progress").locator(card)
-    await expect(running).toBeVisible()
-    await expect(page.locator('[data-testid^="issue-card-running-local:"]')).toBeVisible()
+      const detail = await startRun(page, card)
+      const running = column(page, "in_progress").locator(card)
+      await expect(running).toBeVisible()
+      await expect(page.locator('[data-testid^="issue-card-running-local:"]')).toBeVisible()
 
-    // A drag greys every other column out and the drop is refused.
-    await card.focus()
-    await page.keyboard.press("Space")
-    await expect(page.getByTestId("issue-drag-overlay")).toBeVisible()
-    await expect(column(page, "todo")).toHaveAttribute("data-dimmed", "true")
-    await expect(column(page, "in_review")).toHaveAttribute("data-dimmed", "true")
-    await expect(column(page, "in_progress")).not.toHaveAttribute("data-dimmed", "true")
-    await page.keyboard.press("ArrowLeft")
-    await page.keyboard.press("Space")
-    await expect(page.getByTestId("issue-drag-overlay")).toBeHidden()
-    await expect(running).toBeVisible()
+      // A drag greys every other column out and the drop is refused.
+      await card.focus()
+      await page.keyboard.press("Space")
+      await expect(page.getByTestId("issue-drag-overlay")).toBeVisible()
+      await expect(column(page, "todo")).toHaveAttribute("data-dimmed", "true")
+      await expect(column(page, "in_review")).toHaveAttribute("data-dimmed", "true")
+      await expect(column(page, "in_progress")).not.toHaveAttribute("data-dimmed", "true")
+      await page.keyboard.press("ArrowLeft")
+      await page.keyboard.press("Space")
+      await expect(page.getByTestId("issue-drag-overlay")).toBeHidden()
+      await expect(running).toBeVisible()
 
-    // The status menu offers no other column while the run holds the issue.
-    await card.click({ button: "right" })
-    await page.getByTestId("issue-context-status").hover()
-    await expect(page.getByTestId("issue-context-status-todo")).toHaveAttribute("data-disabled", "")
-    await expect(page.getByTestId("issue-context-status-done")).toHaveAttribute("data-disabled", "")
-    await page.keyboard.press("Escape")
-    await page.keyboard.press("Escape")
+      // The status menu offers no other column while the run holds the issue.
+      await card.click({ button: "right" })
+      await page.getByTestId("issue-context-status").hover()
+      await expect(page.getByTestId("issue-context-status-todo")).toHaveAttribute(
+        "data-disabled",
+        ""
+      )
+      await expect(page.getByTestId("issue-context-status-done")).toHaveAttribute(
+        "data-disabled",
+        ""
+      )
+      await page.keyboard.press("Escape")
+      await page.keyboard.press("Escape")
 
-    // Cancel: back to Backlog, where the run took it from, not a fixed Todo.
-    await detail.getByTestId("issue-run-cancel").click()
-    await expect(page.getByText("Run cancelled")).toBeVisible()
-    await expect(detail.getByTestId("issue-run-cancelled")).toBeVisible()
-    await expect(column(page, "backlog").locator(card)).toBeVisible()
-    await expect(page.locator('[data-testid^="issue-card-running-local:"]')).toHaveCount(0)
+      // Cancel: back to Backlog, where the run took it from, not a fixed Todo.
+      await detail.getByTestId("issue-run-cancel").click()
+      await expect(page.getByText("Run cancelled")).toBeVisible()
+      await expect(detail.getByTestId("issue-run-cancelled")).toBeVisible()
+      await expect(column(page, "backlog").locator(card)).toBeVisible()
+      await expect(page.locator('[data-testid^="issue-card-running-local:"]')).toHaveCount(0)
 
-    // A second run that finishes advances to In Review and stops there.
-    await startRun(page, card)
-    await expect(column(page, "in_progress").locator(card)).toBeVisible()
-    await page.evaluate(
-      (identifier) => window.__cogniaE2EIssues!.finishActiveRun(identifier, "succeeded"),
-      FIRST_IDENTIFIER
-    )
-    await expect(column(page, "in_review").locator(card)).toBeVisible()
-    await expect(detail.getByTestId("issue-run-succeeded")).toBeVisible()
-    await expect(detail.getByTestId("issue-run-trigger")).toBeEnabled()
-  })
+      // A second run that finishes advances to In Review and stops there.
+      await startRun(page, card)
+      await expect(column(page, "in_progress").locator(card)).toBeVisible()
+      await page.evaluate(
+        (identifier) => window.__cogniaE2EIssues!.finishActiveRun(identifier, "succeeded"),
+        FIRST_IDENTIFIER
+      )
+      await expect(column(page, "in_review").locator(card)).toBeVisible()
+      await expect(detail.getByTestId("issue-run-succeeded")).toBeVisible()
+      await expect(detail.getByTestId("issue-run-trigger")).toBeEnabled()
+    }
+  )
 
   test("a federated agent task follows its engine live", async ({ page }) => {
     await bootBoard(page)

@@ -7,6 +7,9 @@ jest.mock("@/lib/db/mobile-outbound-queue", () => ({
 
 const store = {
   projects: [] as Project[],
+  createProjectDurably: jest.fn(async (options: { name: string }) =>
+    project({ id: "p-new", name: options.name })
+  ),
   updateProjectDurably: jest.fn(
     async (id: string, updates: Partial<Project>) => ({ id, ...updates }) as Project
   ),
@@ -17,10 +20,22 @@ jest.mock("@/stores/project/project-store", () => ({
 }))
 
 import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import {
+  createWorkspace,
   hostProjectChanges,
+  isPairedWorkspaceClient,
   removeWorkspace,
+  saveWorkspaceCapabilities,
   saveWorkspaceChanges,
   setWorkspaceArchived,
+  WorkspaceHostManagedWriteError,
 } from "./project-writes"
 
 function project(overrides: Partial<Project> = {}): Project {
@@ -45,8 +60,11 @@ function project(overrides: Partial<Project> = {}): Project {
 beforeEach(() => {
   enqueue.mockReset().mockResolvedValue(null)
   store.projects = [project()]
+  store.createProjectDurably.mockClear()
   store.updateProjectDurably.mockClear()
   store.deleteProject.mockClear()
+  __resetRuntimeSnapshotForTesting()
+  clearActiveRuntimeTargetContext()
 })
 
 describe("hostProjectChanges", () => {
@@ -160,5 +178,62 @@ describe("on its own Host", () => {
 
   it("refuses an unknown workspace", async () => {
     await expect(setWorkspaceArchived("gone", true)).rejects.toThrow(/not found/)
+  })
+
+  it("refuses host-only workspace creation and capability writes on a paired client (F13)", async () => {
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    try {
+      expect(isPairedWorkspaceClient()).toBe(true)
+      await expect(createWorkspace({ name: "Orphan" })).rejects.toBeInstanceOf(
+        WorkspaceHostManagedWriteError
+      )
+      await expect(
+        saveWorkspaceCapabilities("p1", { skill: { "sk-1": false } })
+      ).rejects.toBeInstanceOf(WorkspaceHostManagedWriteError)
+      await expect(saveWorkspaceChanges("p1", { name: "LocalFallback" })).rejects.toBeInstanceOf(
+        WorkspaceHostManagedWriteError
+      )
+      await expect(saveWorkspaceChanges("p1", { pinned: true })).rejects.toBeInstanceOf(
+        WorkspaceHostManagedWriteError
+      )
+      await expect(setWorkspaceArchived("p1", true)).rejects.toBeInstanceOf(
+        WorkspaceHostManagedWriteError
+      )
+      await expect(removeWorkspace("p1", "detach")).rejects.toBeInstanceOf(
+        WorkspaceHostManagedWriteError
+      )
+      expect(store.createProjectDurably).not.toHaveBeenCalled()
+      expect(store.updateProjectDurably).not.toHaveBeenCalled()
+      expect(store.deleteProject).not.toHaveBeenCalled()
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+    }
+  })
+
+  it("permits workspace creation and capability writes on an unlocked local desktop Host (F13)", async () => {
+    setActiveRuntimeTargetContext("acct_local1", "local-host")
+    setRuntimeSnapshot({
+      target: { id: "local-host", kind: "standalone", platform: "web" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    try {
+      expect(isPairedWorkspaceClient()).toBe(false)
+      await expect(createWorkspace({ name: "Local" })).resolves.toMatchObject({ name: "Local" })
+      await expect(
+        saveWorkspaceCapabilities("p1", { skill: { "sk-1": false } })
+      ).resolves.toMatchObject({ id: "p1" })
+      expect(store.createProjectDurably).toHaveBeenCalledWith({ name: "Local" })
+      expect(store.updateProjectDurably).toHaveBeenCalledWith("p1", {
+        capabilityOverlay: { skill: { "sk-1": false } },
+      })
+    } finally {
+      clearActiveRuntimeTargetContext()
+      __resetRuntimeSnapshotForTesting()
+    }
   })
 })
