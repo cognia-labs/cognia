@@ -169,4 +169,40 @@ describe("NarrowDockBrowser (A14)", () => {
     const view = render(<NarrowDockBrowser sessionId={null} active />)
     expect(view.container).toBeEmptyDOMElement()
   })
+
+  it("lets the compact drawer switch, close, and add saved page tabs in the session", () => {
+    seedTabs(
+      "task-a",
+      [
+        { id: "ta", url: "https://a.test/" },
+        { id: "tb", url: "https://b.test/" },
+      ],
+      "tb"
+    )
+    render(<NarrowDockBrowser sessionId="task-a" active />)
+
+    expect(screen.getByTestId("narrow-dock-page-tabs")).toHaveAttribute("role", "tablist")
+    expect(screen.getByRole("tab", { name: "b.test" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("tab", { name: "a.test" })).toHaveAttribute("aria-selected", "false")
+
+    // Switch to the other saved page tab.
+    fireEvent.click(screen.getByRole("tab", { name: "a.test" }))
+    expect(pane()).toHaveAttribute("data-tab", "ta")
+    expect(selectActivePageTab(useDockTabsStore.getState(), "task-a")?.id).toBe("ta")
+
+    // Close the second saved page tab directly from the compact drawer.
+    const tabB = screen.getByTestId("narrow-dock-page-tab-tb")
+    const closeB = tabB.querySelector("button:not([role='tab'])") as HTMLButtonElement
+    fireEvent.click(closeB)
+    expect(useDockTabsStore.getState().bySession["task-a"]?.pages.map((p) => p.id)).toEqual(["ta"])
+    expect(useDockTabsStore.getState().bySession["task-a"]?.closedTabs).toHaveLength(1)
+    expect(pane()).toHaveAttribute("data-tab", "ta")
+
+    // Open a new page via the `+` control.
+    fireEvent.click(screen.getByTestId("narrow-dock-new-page"))
+    expect(screen.getByTestId("start-page")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "open page" }))
+    expect(useDockTabsStore.getState().bySession["task-a"]?.pages).toHaveLength(2)
+    expect(pane()).toHaveAttribute("data-url", "https://typed.test/")
+  })
 })

@@ -156,13 +156,22 @@ interface ContextWorkbenchValue {
   scopeKey: string
   layout: ContextWorkbenchLayout
   /**
-   * The DOM ids that tie a host-drawn tab strip (`tabStrip="external"`) to the
-   * pane in front, per the W3C tabs pattern: the strip's selected tab takes
-   * `selectedTabId` and points `aria-controls` at `panelId`, and that pane is
-   * labelled by the tab. The strip lives in the host, so this is the only way
-   * the two halves can name each other.
+   * The DOM ids and split state that tie a host-drawn tab strip
+   * (`tabStrip="external"`) to the panes it controls, per the W3C tabs pattern:
+   * - Single-pane mode: the selected tab takes `selectedTabId` and `panelId`,
+   *   and unselected tabs backed by mounted panels resolve `aria-controls` via
+   *   `panelIdFor(panelId)` without waiting for activation.
+   * - Split mode: `splitActive` is true (panes become `role="region"`), so the
+   *   external strip degrades from `tablist`/`tab` to `group`/`button` with
+   *   `aria-pressed` for both primary and `secondaryPanelId`.
    */
-  tabAssociation: { selectedTabId: string; panelId: string | null }
+  tabAssociation: {
+    selectedTabId: string
+    panelId: string | null
+    splitActive: boolean
+    secondaryPanelId: string | null
+    panelIdFor: (panelId: string) => string | null
+  }
 }
 
 const ContextWorkbenchContext = createContext<ContextWorkbenchValue | null>(null)
@@ -1507,7 +1516,18 @@ function ContextWorkbenchView({
     invokePanelLifecycle(panel, phase)
   }
 
+  const restoreFocusAfterSplitCloseRef = useRef(false)
+  const splitBarRef = useRef<HTMLDivElement | null>(null)
   const handleCloseSplit = () => {
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null
+    const secondaryNode = secondaryPanelId
+      ? (bodyRef.current?.querySelector<HTMLElement>(`[data-panel-id="${secondaryPanelId}"]`) ??
+        null)
+      : null
+    const focusLeavingSplit =
+      activeEl instanceof HTMLElement &&
+      Boolean(splitBarRef.current?.contains(activeEl) || secondaryNode?.contains(activeEl))
+    if (focusLeavingSplit) restoreFocusAfterSplitCloseRef.current = true
     closeSplit(scopeKey)
     const remaining = layout.activePanelId ? [layout.activePanelId] : []
     lastVisiblePanelsRef.current.set(scopeKey, new Set(remaining))
@@ -1832,13 +1852,72 @@ function ContextWorkbenchView({
     [tabDomIdPrefix]
   )
   const splitTitleDomId = (panelId: string) => `${tabDomIdPrefix}-split-title-${panelId}`
-  const tabAssociation = useMemo(
-    () => ({
+  const mountedPanelIds = new Set<string>()
+  for (const panel of resolvedPanels) {
+    const activatedIn =
+      panel.scope === "session" && sessionActivatedPanelIds
+        ? sessionActivatedPanelIds
+        : layout.activatedPanelIds
+    const isVisible = layout.activePanelId === panel.id || secondaryPanelId === panel.id
+    if (panel.retention === "ephemeral") {
+      if (isVisible && !concealed) mountedPanelIds.add(panel.id)
+    } else if (isVisible || activatedIn.includes(panel.id)) {
+      mountedPanelIds.add(panel.id)
+    }
+  }
+  const mountedPanelKey = Array.from(mountedPanelIds).join("\u0000")
+  const activeSplitPanelId = splitActive ? layout.splitPanelId : null
+  const tabAssociation = useMemo(() => {
+    const mounted = new Set(mountedPanelKey ? mountedPanelKey.split("\u0000") : [])
+    return {
       selectedTabId: externalSelectedTabId,
       panelId: layout.activePanelId ? panelDomId(layout.activePanelId) : null,
-    }),
-    [externalSelectedTabId, layout.activePanelId, panelDomId]
-  )
+      splitActive,
+      secondaryPanelId: activeSplitPanelId,
+      panelIdFor: (panelId: string) => (mounted.has(panelId) ? panelDomId(panelId) : null),
+    }
+  }, [
+    activeSplitPanelId,
+    externalSelectedTabId,
+    layout.activePanelId,
+    mountedPanelKey,
+    panelDomId,
+    splitActive,
+  ])
+  useEffect(() => {
+    if (splitActive || !restoreFocusAfterSplitCloseRef.current) return
+    restoreFocusAfterSplitCloseRef.current = false
+    const candidates: Array<HTMLElement | null> = [
+      externalTabs ? document.getElementById(externalSelectedTabId) : null,
+      layout.activePanelId
+        ? document.getElementById(`${tabDomIdPrefix}-tab-${layout.activePanelId}`)
+        : null,
+      headerElementRef.current?.querySelector<HTMLElement>(
+        '[role="tab"][aria-selected="true"], [data-workbench-active-tab] button, button:not([disabled])'
+      ) ?? null,
+      sectionRef.current?.querySelector<HTMLElement>(
+        '[data-testid="context-workbench-activity-rail"] button:not([disabled])'
+      ) ?? null,
+      layout.activePanelId ? document.getElementById(panelDomId(layout.activePanelId)) : null,
+      sectionRef.current,
+    ]
+    const target = candidates.find(
+      (element): element is HTMLElement =>
+        element !== null && !element.hasAttribute("disabled") && element.closest("[inert]") === null
+    )
+    if (!target) return
+    if (target.tabIndex < 0 && !target.hasAttribute("tabindex")) {
+      target.tabIndex = -1
+    }
+    target.focus()
+  }, [
+    externalSelectedTabId,
+    externalTabs,
+    layout.activePanelId,
+    panelDomId,
+    splitActive,
+    tabDomIdPrefix,
+  ])
   const value = useMemo(
     () => ({ workbenchInstanceId, resource, scopeKey, layout, tabAssociation }),
     [layout, resource, scopeKey, tabAssociation, workbenchInstanceId]
@@ -2972,6 +3051,7 @@ function ContextWorkbenchView({
                   does. */}
               {splitActive && splitPanel ? (
                 <div
+                  ref={splitBarRef}
                   className="absolute inset-x-0 z-20 flex items-center gap-1 border-y bg-muted/40 px-2"
                   style={{ top: "var(--wb-split)", height: SPLIT_BAR_HEIGHT }}
                   data-testid="context-workbench-split-bar"

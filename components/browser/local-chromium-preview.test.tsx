@@ -1027,6 +1027,33 @@ it("hides extensions when attached to the user's Chrome", () => {
   expect(screen.queryByTestId("extensions-panel")).toBeNull()
 })
 
+it("reports rememberable page navigations via onNavigated for user-chrome tabs", () => {
+  const onNavigated = jest.fn()
+  const session = makeSession({
+    pages: [{ id: "p1", url: "https://example.com/start", title: "Start", active: true }],
+  })
+  const { rerender } = renderPreview(session, { backend: "user-chrome", onNavigated })
+  expect(onNavigated).toHaveBeenCalledWith("https://example.com/start")
+
+  onNavigated.mockClear()
+  userChromeMock.mockReturnValue(
+    makeSession({
+      pages: [{ id: "p1", url: "https://example.com/next", title: "Next", active: true }],
+    })
+  )
+  rerender(<LocalChromiumPreview backend="user-chrome" onNavigated={onNavigated} />)
+  expect(onNavigated).toHaveBeenCalledWith("https://example.com/next")
+
+  onNavigated.mockClear()
+  userChromeMock.mockReturnValue(
+    makeSession({
+      pages: [{ id: "p1", url: "about:blank", title: "", active: true }],
+    })
+  )
+  rerender(<LocalChromiumPreview backend="user-chrome" onNavigated={onNavigated} />)
+  expect(onNavigated).not.toHaveBeenCalled()
+})
+
 it("shows a starting state", () => {
   renderPreview(makeSession({ state: "starting", engine: null, pages: [], sessionId: null }))
   expect(screen.getByText("Starting the local browser…")).toBeInTheDocument()

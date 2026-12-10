@@ -166,20 +166,24 @@ jest.mock("@/components/browser/browser-downloads-panel", () => ({
     <div data-testid="downloads-button" data-chat={chatSessionId ?? ""} />
   ),
 }))
+let mockLocalPreviewProps: Record<string, unknown> = {}
 jest.mock("@/components/browser/local-chromium-preview", () => ({
-  LocalChromiumPreview: (props: Record<string, unknown>) => (
-    <div
-      data-testid="local-chromium-preview"
-      data-backend={String(props.backend)}
-      data-browser={String(props.userChromeBrowser ?? "")}
-      data-initial={String(props.initialUrl ?? "")}
-      data-owner={String(props.owner ?? "")}
-      data-tag={String(props.pageTag ?? "")}
-      data-hide-tab-row={String(props.hideTabRow ?? false)}
-    >
-      {props.toolbarExtras as React.ReactNode}
-    </div>
-  ),
+  LocalChromiumPreview: (props: Record<string, unknown>) => {
+    mockLocalPreviewProps = props
+    return (
+      <div
+        data-testid="local-chromium-preview"
+        data-backend={String(props.backend)}
+        data-browser={String(props.userChromeBrowser ?? "")}
+        data-initial={String(props.initialUrl ?? "")}
+        data-owner={String(props.owner ?? "")}
+        data-tag={String(props.pageTag ?? "")}
+        data-hide-tab-row={String(props.hideTabRow ?? false)}
+      >
+        {props.toolbarExtras as React.ReactNode}
+      </div>
+    )
+  },
 }))
 jest.mock("@/components/browser/vault/browser-autofill-prompt", () => ({
   BrowserAutofillPrompt: ({ backend, url }: { backend: string; url: string }) => (
@@ -2026,6 +2030,23 @@ describe("dock page tabs", () => {
     )
     const local = screen.getByTestId("local-chromium-preview")
     expect(local).toHaveAttribute("data-initial", currentUrl)
+  })
+
+  it("writes user-chrome in-page navigations back to the dock page tab", () => {
+    mockDefaultBackend = "user-chrome"
+    mockUserChrome = [
+      { browser: "chrome", label: "Chrome", userDataDir: "/c", available: true, reason: null },
+    ]
+    const page = dockPage({ engine: "auto" })
+    renderPane(<BrowserPreviewPane initialUrl="https://example.com/a" dockPage={page} />)
+
+    expect(screen.getByTestId("local-chromium-preview")).toHaveAttribute(
+      "data-backend",
+      "user-chrome"
+    )
+    expect(typeof mockLocalPreviewProps.onNavigated).toBe("function")
+    act(() => (mockLocalPreviewProps.onNavigated as (url: string) => void)("https://example.com/b"))
+    expect(page.onNavigated).toHaveBeenCalledWith("https://example.com/b")
   })
 })
 

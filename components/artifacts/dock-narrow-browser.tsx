@@ -19,22 +19,34 @@
  * address opens a page tab, which this view then shows.
  */
 
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useState } from "react"
+import { useTranslations } from "next-intl"
+import { GlobeIcon, PlusIcon, XIcon } from "lucide-react"
 
 import { BrowserPreviewPane } from "@/components/browser/browser-preview-pane"
-import { dockSessionScopeKey, openDockPage, setDockPageEngine } from "@/lib/artifacts/dock-pages"
+import { Button } from "@/components/ui/button"
+import {
+  activateDockPageTab,
+  closeDockPageTab,
+  dockSessionScopeKey,
+  openDockPage,
+  setDockPageEngine,
+} from "@/lib/artifacts/dock-pages"
 import { chatPageOwner } from "@/lib/browser/shared-local-browser"
+import { cn } from "@/lib/utils"
 import {
   selectActivePageTab,
   selectPageTabs,
   useDockTabsStore,
   type DockPageEngine,
+  type DockPageTab,
 } from "@/stores/artifact/dock-tabs-store"
 import { useSessionMessages } from "@/stores/chat"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
 
 import { DockNewTabPage } from "./dock-new-tab-page"
 import { DOCK_SESSION_PANEL_META } from "./dock-panel-meta"
+import { pageTabLabel } from "./dock-tab-strip"
 
 export interface NarrowDockBrowserProps {
   sessionId: string | null
@@ -43,10 +55,18 @@ export interface NarrowDockBrowserProps {
 }
 
 export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps) {
+  const tTabs = useTranslations("contextWorkbench.dockTabs")
+  const pages = useDockTabsStore((state) => selectPageTabs(state, sessionId))
   const activeTab = useDockTabsStore((state) => selectActivePageTab(state, sessionId))
-  const lastTab = useDockTabsStore((state) => selectPageTabs(state, sessionId).at(-1) ?? null)
+  const lastTab = pages.at(-1) ?? null
   const tab = activeTab ?? lastTab
   const tabId = tab?.id ?? null
+  const [creatingNewTab, setCreatingNewTab] = useState(false)
+  const [prevSessionId, setPrevSessionId] = useState(sessionId)
+  if (sessionId !== prevSessionId) {
+    setPrevSessionId(sessionId)
+    if (creatingNewTab) setCreatingNewTab(false)
+  }
 
   // Shown, so it is the tab in front: the strip highlights it once the window
   // widens, and the agent's first page fills it (`setFocusPageTagResolver`).
@@ -68,29 +88,136 @@ export function NarrowDockBrowser({ sessionId, active }: NarrowDockBrowserProps)
     },
     [sessionId, tabId]
   )
+  const handleSelectPage = useCallback(
+    (id: string) => {
+      if (!sessionId) return
+      setCreatingNewTab(false)
+      activateDockPageTab(sessionId, id)
+    },
+    [sessionId]
+  )
+  const handleClosePage = useCallback(
+    (page: DockPageTab, index: number) => {
+      if (!sessionId) return
+      if (page.url) {
+        useDockTabsStore.getState().rememberClosedTab(sessionId, {
+          kind: "page",
+          url: page.url,
+          title: page.title,
+          engine: page.engine,
+          index,
+        })
+      }
+      closeDockPageTab(sessionId, page.id)
+    },
+    [sessionId]
+  )
 
   if (!sessionId) return null
   if (!tab) return <NarrowDockStartPage sessionId={sessionId} />
   return (
-    <BrowserPreviewPane
-      key={tab.id}
-      sessionId={sessionId}
-      initialUrl={tab.url}
-      dockPage={{
-        owner: chatPageOwner(sessionId),
-        tabId: tab.id,
-        engine: tab.engine,
-        onEngineChange,
-        onNavigated,
-      }}
-    />
+    <div className="flex h-full min-h-0 flex-col">
+      {pages.length > 0 ? (
+        <div
+          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b bg-muted/30 px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          role="tablist"
+          aria-label={tTabs("label")}
+          data-testid="narrow-dock-page-tabs"
+        >
+          {pages.map((page, index) => {
+            const label = pageTabLabel(page)
+            const selected = !creatingNewTab && page.id === tab.id
+            return (
+              <div
+                key={page.id}
+                data-testid={`narrow-dock-page-tab-${page.id}`}
+                data-active={selected || undefined}
+                className={cn(
+                  "flex h-7 min-w-24 max-w-44 shrink-0 items-center rounded-md border",
+                  selected
+                    ? "bg-background shadow-2xs"
+                    : "border-transparent bg-muted/40 hover:bg-accent/50"
+                )}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  title={page.url}
+                  className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2 text-left text-xs"
+                  onClick={() => handleSelectPage(page.id)}
+                >
+                  <GlobeIcon className="size-3 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 truncate">{label}</span>
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={tTabs("close", { name: label })}
+                  className="mr-0.5 size-5 shrink-0"
+                  onClick={() => handleClosePage(page, index)}
+                >
+                  <XIcon className="size-3" />
+                </Button>
+              </div>
+            )
+          })}
+          <Button
+            type="button"
+            variant={creatingNewTab ? "secondary" : "ghost"}
+            size="icon"
+            aria-label={tTabs("newTab")}
+            data-testid="narrow-dock-new-page"
+            className="size-6 shrink-0"
+            onClick={() => setCreatingNewTab(true)}
+          >
+            <PlusIcon className="size-3.5" />
+          </Button>
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1">
+        {creatingNewTab ? (
+          <NarrowDockStartPage
+            sessionId={sessionId}
+            onOpenedPage={() => setCreatingNewTab(false)}
+          />
+        ) : (
+          <BrowserPreviewPane
+            key={tab.id}
+            sessionId={sessionId}
+            initialUrl={tab.url}
+            dockPage={{
+              owner: chatPageOwner(sessionId),
+              tabId: tab.id,
+              engine: tab.engine,
+              onEngineChange,
+              onNavigated,
+            }}
+          />
+        )}
+      </div>
+    </div>
   )
 }
 
 /** The New Tab page, standing in for a browser with no page tab yet. */
-function NarrowDockStartPage({ sessionId }: { sessionId: string }) {
+function NarrowDockStartPage({
+  sessionId,
+  onOpenedPage,
+}: {
+  sessionId: string
+  onOpenedPage?: () => void
+}) {
   const messages = useSessionMessages(sessionId)
-  const openPage = useCallback((url: string) => void openDockPage(sessionId, url), [sessionId])
+  const openPage = useCallback(
+    (url: string) => {
+      onOpenedPage?.()
+      void openDockPage(sessionId, url)
+    },
+    [onOpenedPage, sessionId]
+  )
   const openPanel = useCallback(
     (panelId: string) => {
       const mode = DOCK_SESSION_PANEL_META[panelId]?.preferredMode ?? "narrow"

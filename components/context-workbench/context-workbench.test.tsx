@@ -2396,6 +2396,24 @@ describe("ContextWorkbench — vertical split", () => {
     expect(ratio()).toBe(50)
   })
 
+  it("moves focus to a retained workbench control when closing the secondary split pane from the keyboard", () => {
+    renderSplit()
+    openSplit()
+    act(() => useContextWorkbenchStore.getState().setNavigationStyle("tabs"))
+
+    const closeSplitButton = screen.getByTestId("context-workbench-close-split")
+    closeSplitButton.focus()
+    expect(document.activeElement).toBe(closeSplitButton)
+
+    fireEvent.click(closeSplitButton)
+
+    expect(screen.queryByTestId("context-workbench-close-split")).not.toBeInTheDocument()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(screen.getByTestId("context-workbench")).toContainElement(
+      document.activeElement as HTMLElement
+    )
+  })
+
   it("keeps a crashing second pane from taking the first one down", () => {
     const consoleError = jest.spyOn(console, "error").mockImplementation(() => undefined)
     let broken = true

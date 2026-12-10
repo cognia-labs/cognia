@@ -1590,3 +1590,51 @@ it("resolves a selected artifact Metadata tab uniquely to the visible artifact p
   expect(resolved?.closest("[hidden]")).toBeNull()
   expect(resolved).toHaveAttribute("aria-labelledby", tab.id)
 })
+
+it("associates unselected desktop tabs with their mounted panels before activation", () => {
+  render(<ArtifactDock />)
+  act(() => {
+    const store = useContextWorkbenchStore.getState()
+    store.navigatePanel("test:artifact::session:sess-1", "metadata")
+    store.navigatePanel("test:artifact::session:sess-1", "workspace")
+  })
+
+  const activeTab = screen.getByRole("tab", { selected: true })
+  const inactiveTabs = screen.getAllByRole("tab", { selected: false })
+  expect(activeTab.getAttribute("aria-controls")).toBeTruthy()
+  const metadataTab = inactiveTabs.find((tab) => {
+    const controls = tab.getAttribute("aria-controls")
+    return controls
+      ? document.getElementById(controls)?.getAttribute("data-panel-id") === "metadata"
+      : false
+  })
+  expect(metadataTab).toBeDefined()
+  const panel = document.getElementById(metadataTab!.getAttribute("aria-controls")!)
+  expect(panel).toHaveAttribute("data-panel-id", "metadata")
+})
+
+it("switches the external Chat Dock strip from tablist to group with aria-pressed during split mode", () => {
+  render(<ArtifactDock />)
+  act(() => {
+    const store = useContextWorkbenchStore.getState()
+    store.navigatePanel("test:artifact::session:sess-1", "metadata", "wide")
+    store.activateSplit("test:artifact::session:sess-1", "workspace")
+  })
+
+  const strip = screen.getByTestId("dock-tab-strip")
+  expect(strip).toHaveAttribute("role", "group")
+  expect(within(strip).queryAllByRole("tab")).toHaveLength(0)
+
+  const primaryButton = within(screen.getByTestId("dock-tab-panel:metadata")).getAllByRole(
+    "button"
+  )[0]
+  const secondaryButton = within(screen.getByTestId("dock-tab-panel:workspace")).getAllByRole(
+    "button"
+  )[0]
+  expect(primaryButton).toHaveAttribute("aria-pressed", "true")
+  expect(primaryButton).not.toHaveAttribute("aria-selected")
+  expect(secondaryButton).toHaveAttribute("aria-pressed", "true")
+  expect(secondaryButton).not.toHaveAttribute("aria-selected")
+  expect(document.querySelector('[data-panel-id="metadata"]')).toHaveAttribute("role", "region")
+  expect(document.querySelector('[data-panel-id="workspace"]')).toHaveAttribute("role", "region")
+})

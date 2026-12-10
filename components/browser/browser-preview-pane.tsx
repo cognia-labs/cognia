@@ -788,6 +788,9 @@ export function BrowserPreviewPane({
         requestedUrl={surfaceRequest?.url}
         requestNonce={surfaceRequest?.nonce}
         backendSwitcher={backendSwitcher}
+        onNavigated={
+          backend.backend === "user-chrome" || !dockPage ? onSurfaceNavigated : undefined
+        }
         {...(dockPage && backend.backend === "local-chromium"
           ? {
               owner: dockPage.owner,

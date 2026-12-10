@@ -410,7 +410,12 @@ export function DockTabStrip({
   const tabRefs = useRef(new Map<DockTabKey, HTMLButtonElement>())
   // The workbench this strip heads, for the W3C tabs association: the strip's
   // selected tab names the pane in front and is what that pane is labelled by.
+  // While split is active, the workbench switches its panes from `tabpanel` to
+  // two `region`s, so this strip degrades from `tablist`/`tab` to a `group` of
+  // toggle buttons matching the workbench's own internal strip.
   const tabAssociation = useOptionalContextWorkbench()?.tabAssociation ?? null
+  const splitActive = tabAssociation?.splitActive === true
+  const secondaryPanelId = splitActive ? (tabAssociation?.secondaryPanelId ?? null) : null
   // A close that has to wait for a live document page to agree (it may be
   // showing an unsaved-changes prompt). The strip leaves the tab in front until
   // the page is really gone, then finishes the close as if it were immediate.
@@ -826,7 +831,7 @@ export function DockTabStrip({
       <div className="relative flex min-w-0 flex-1">
         <div
           ref={setStrip}
-          role="tablist"
+          role={splitActive ? "group" : "tablist"}
           aria-label={t("label")}
           data-testid="dock-tab-strip"
           onKeyDown={handleKeyDown}
@@ -841,6 +846,29 @@ export function DockTabStrip({
             const pending = tab.kind === "panel" && pendingPanelIds.includes(tab.panelId)
             const sourceInView =
               artifact !== null && !active && activeTurnMessageIds.includes(artifact.messageId)
+            const isSecondary =
+              splitActive &&
+              secondaryPanelId !== null &&
+              (tab.kind === "panel"
+                ? tab.panelId === secondaryPanelId
+                : tab.kind === "page"
+                  ? secondaryPanelId === DOCK_BROWSER_PANEL_ID && tab.tabId === activePageTabId
+                  : tab.kind === "doc"
+                    ? secondaryPanelId === DOCK_DOCUMENT_PANEL_ID &&
+                      tab.docTabId === activeDocumentTabId
+                    : false)
+            const ariaControls =
+              !splitActive && tabAssociation
+                ? active
+                  ? (tabAssociation.panelId ?? undefined)
+                  : tab.kind === "panel"
+                    ? (tabAssociation.panelIdFor(tab.panelId) ?? undefined)
+                    : tab.kind === "page"
+                      ? (tabAssociation.panelIdFor(DOCK_BROWSER_PANEL_ID) ?? undefined)
+                      : tab.kind === "doc"
+                        ? (tabAssociation.panelIdFor(DOCK_DOCUMENT_PANEL_ID) ?? undefined)
+                        : undefined
+                : undefined
             return (
               <ContextMenu key={key}>
                 <ContextMenuTrigger asChild>
@@ -848,6 +876,7 @@ export function DockTabStrip({
                     draggable
                     data-testid={`dock-tab-${key}`}
                     data-active={active || undefined}
+                    data-split-secondary={isSecondary || undefined}
                     data-source-in-view={sourceInView || undefined}
                     onDragStart={(event) => {
                       setDragged(key)
@@ -885,14 +914,17 @@ export function DockTabStrip({
                         else tabRefs.current.delete(key)
                       }}
                       type="button"
-                      role="tab"
-                      id={active && tabAssociation ? tabAssociation.selectedTabId : undefined}
-                      aria-selected={active}
-                      aria-controls={
-                        active && tabAssociation?.panelId ? tabAssociation.panelId : undefined
+                      role={splitActive ? undefined : "tab"}
+                      id={
+                        !splitActive && active && tabAssociation
+                          ? tabAssociation.selectedTabId
+                          : undefined
                       }
+                      aria-selected={splitActive ? undefined : active}
+                      aria-pressed={splitActive ? active || isSecondary : undefined}
+                      aria-controls={ariaControls}
                       aria-keyshortcuts={TAB_ARIA_KEYSHORTCUTS}
-                      tabIndex={active || (!activeKey && index === 0) ? 0 : -1}
+                      tabIndex={splitActive || active || (!activeKey && index === 0) ? 0 : -1}
                       className="relative flex h-full min-w-0 flex-1 items-center gap-1.5 pl-2 text-xs outline-offset-[-2px]"
                       title={
                         artifact && jumpToMessage
