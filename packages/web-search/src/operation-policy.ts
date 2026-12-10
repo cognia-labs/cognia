@@ -116,9 +116,19 @@ export function createOperationDeadline(
 export function createAttemptSignal(
   parent: AbortSignal,
   budgetMs: number
-): { signal: AbortSignal; dispose: () => void } {
+): { signal: AbortSignal; timedOut: () => boolean; dispose: () => void } {
   const deadline = createOperationDeadline(budgetMs, parent)
-  return { signal: deadline.signal, dispose: deadline.dispose }
+  return { signal: deadline.signal, timedOut: deadline.timedOut, dispose: deadline.dispose }
+}
+
+/** True for a deadline or transport timeout error (distinct from caller cancellation). */
+export function isTimeoutLike(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  if (error instanceof OperationTimeoutError) return true
+  const name = (error as { name?: unknown }).name
+  if (name === "TimeoutError") return true
+  const message = error instanceof Error ? error.message : ""
+  return /(?:^|\b)(?:timed?\s*out|timeout)(?:\b|$)/i.test(message)
 }
 
 /** True for a caller abort, a deadline abort, or an error shaped like either. */

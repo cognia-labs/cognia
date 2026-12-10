@@ -1,17 +1,22 @@
 /**
  * Hostname → platform-scraper routing for the web reader.
  *
- * `scrapePlatform` is tried BEFORE the generic fetch+extract in `web_fetch`:
- * for the handful of sites where a bespoke scraper beats generic extraction
- * (WeChat, X/Twitter, YouTube) it returns clean Markdown; for everything else
- * it returns `null` and the caller falls through to local extraction (and, if
- * that is too thin, the Jina fallback).
+ * `readPlatform` returns a typed {@link PlatformReadOutcome} that preserves HTTP
+ * failures, decoded-byte ceiling rejections and abort propagation for the
+ * configured Reader. `scrapePlatform` wraps it as `ReaderResult | null` for
+ * best-effort callers (such as twin URL ingest).
  */
 
-import { scrapeWeChat } from "./platform-scrapers/wechat"
-import { scrapeX } from "./platform-scrapers/x-twitter"
-import { scrapeYouTube } from "./platform-scrapers/youtube"
-import { safeHostname, type ReaderFetch, type ReaderResult } from "./types"
+import { RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
+import { readWeChat } from "./platform-scrapers/wechat"
+import { readX } from "./platform-scrapers/x-twitter"
+import { readYouTube } from "./platform-scrapers/youtube"
+import {
+  safeHostname,
+  type PlatformReadOutcome,
+  type ReaderFetch,
+  type ReaderResult,
+} from "./types"
 
 function isHost(host: string, base: string): boolean {
   return host === base || host.endsWith(`.${base}`)
@@ -32,21 +37,43 @@ export function platformReaderFor(url: string): "platform" | "fxtwitter" | null 
 }
 
 /**
- * Route a URL to its platform scraper, or return `null` when no scraper
- * applies. Never throws — individual scrapers swallow their own failures.
+ * Route a URL to its platform reader, preserving typed failure reasons, HTTP
+ * statuses, byte ceilings and caller aborts.
+ */
+export async function readPlatform(
+  url: string,
+  fetchImpl: ReaderFetch,
+  signal?: AbortSignal,
+  byteCeiling: number = RESPONSE_BYTE_CEILING
+): Promise<PlatformReadOutcome> {
+  const host = safeHostname(url)
+  if (!host) {
+    return { ok: false, reason: "unsupported-site", error: "invalid URL" }
+  }
+  if (isHost(host, "mp.weixin.qq.com")) return readWeChat(url, fetchImpl, signal, byteCeiling)
+  if (isHost(host, "x.com") || isHost(host, "twitter.com")) {
+    return readX(url, fetchImpl, signal, byteCeiling)
+  }
+  if (isHost(host, "youtube.com") || isHost(host, "youtu.be")) {
+    return readYouTube(url, fetchImpl, signal, byteCeiling)
+  }
+  return { ok: false, reason: "unsupported-site", error: "no platform reader handles this host" }
+}
+
+/**
+ * Best-effort wrapper over {@link readPlatform} returning `null` on any failure
+ * or when no scraper applies (never throws).
  */
 export async function scrapePlatform(
   url: string,
   fetchImpl: ReaderFetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  byteCeiling: number = RESPONSE_BYTE_CEILING
 ): Promise<ReaderResult | null> {
-  const host = safeHostname(url)
-  if (!host) return null
-
-  if (isHost(host, "mp.weixin.qq.com")) return scrapeWeChat(url, fetchImpl, signal)
-  if (isHost(host, "x.com") || isHost(host, "twitter.com")) return scrapeX(url, fetchImpl, signal)
-  if (isHost(host, "youtube.com") || isHost(host, "youtu.be")) {
-    return scrapeYouTube(url, fetchImpl, signal)
+  try {
+    const outcome = await readPlatform(url, fetchImpl, signal, byteCeiling)
+    return outcome.ok ? outcome.result : null
+  } catch {
+    return null
   }
-  return null
 }

@@ -115,6 +115,7 @@ export interface RemoteBrowserStreamOptions {
 export class RemoteBrowserStream {
   private socket: WebSocket | null = null
   private lease: RemoteBrowserLease | null = null
+  private generation = 0
   private readonly createSocket: (url: string) => WebSocket
 
   constructor(private readonly options: RemoteBrowserStreamOptions) {
@@ -122,19 +123,40 @@ export class RemoteBrowserStream {
   }
 
   async connect(): Promise<void> {
+    const previous = this.socket
+    this.socket = null
+    previous?.close()
+    this.lease = null
+    const attempt = ++this.generation
     this.options.onState?.("connecting")
     const { ticket } = await this.options.issueTicket()
+    if (this.generation !== attempt) return
     const socket = this.createSocket(
       remoteBrowserWebSocketUrl(this.options.serverBaseUrl, this.options.sessionId, ticket)
     )
     socket.binaryType = "arraybuffer"
     this.socket = socket
-    socket.onopen = () => this.options.onState?.("connected")
-    socket.onerror = () => this.options.onState?.("failed")
-    socket.onclose = () => {
-      if (this.socket === socket) this.options.onState?.("offline")
+    socket.onopen = () => {
+      if (this.socket !== socket) return
+      this.options.onState?.("connected")
     }
-    socket.onmessage = (event) => this.handleMessage(event.data)
+    socket.onerror = () => {
+      if (this.socket !== socket) return
+      this.options.onState?.("failed")
+    }
+    socket.onclose = () => {
+      if (this.socket !== socket) return
+      this.socket = null
+      if (this.lease !== null) {
+        this.lease = null
+        this.options.onLease?.(null)
+      }
+      this.options.onState?.("offline")
+    }
+    socket.onmessage = (event) => {
+      if (this.socket !== socket) return
+      this.handleMessage(event.data, socket)
+    }
   }
 
   takeover(): void {
@@ -142,19 +164,22 @@ export class RemoteBrowserStream {
   }
 
   sendInput(input: BrowserInput): boolean {
-    if (!this.lease || this.lease.controller.kind !== "human") return false
+    if (!this.socket || !this.lease || this.lease.controller.kind !== "human") return false
+    if (typeof this.socket.readyState === "number" && this.socket.readyState !== 1) return false
     this.sendEnvelope("input", { epoch: this.lease.epoch, input })
     return true
   }
 
   close(): void {
+    this.generation += 1
     const socket = this.socket
     this.socket = null
     socket?.close()
     this.lease = null
   }
 
-  private handleMessage(data: string | ArrayBuffer | Blob): void {
+  private handleMessage(data: string | ArrayBuffer | Blob, socket: WebSocket): void {
+    if (this.socket !== socket) return
     if (data instanceof ArrayBuffer) {
       try {
         const frame = decodeRemoteBrowserFrame(data)
@@ -166,7 +191,9 @@ export class RemoteBrowserStream {
       return
     }
     if (typeof data !== "string") {
-      void data.arrayBuffer().then((buffer) => this.handleMessage(buffer))
+      void data.arrayBuffer().then((buffer) => {
+        if (this.socket === socket) this.handleMessage(buffer, socket)
+      })
       return
     }
     try {

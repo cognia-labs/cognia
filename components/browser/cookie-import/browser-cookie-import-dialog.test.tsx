@@ -337,3 +337,21 @@ it("reports when sources cannot be listed or none exist", async () => {
   renderDialog()
   expect(await screen.findByText(copy.noSources)).toBeInTheDocument()
 })
+
+it("surfaces skippedPartitioned and skippedSink counts alongside App-Bound skips (F7, F17)", async () => {
+  const user = userEvent.setup()
+  ;(importCookiesV2 as jest.Mock).mockResolvedValue({
+    kind: "ok",
+    injected: 2,
+    skippedAppBound: 1,
+    skippedPartitioned: 3,
+    skippedSink: 4,
+    domains: ["github.com"],
+  })
+  renderDialog()
+  await user.click(await screen.findByRole("button", { name: copy.import }))
+  await waitFor(() => {
+    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("3"))
+    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("4"))
+  })
+})

@@ -243,3 +243,124 @@ describe("canvasPointToFrame", () => {
     ).toEqual({ x: 0, y: 0 })
   })
 })
+
+describe("RemoteBrowserStream lifecycle fencing", () => {
+  it("does not open a zombie socket when close() runs while issueTicket() is in flight", async () => {
+    let resolveTicket!: (value: { ticket: string; expiresAt: number }) => void
+    const createSocket = jest.fn(() => new FakeSocket() as unknown as WebSocket)
+    const onState = jest.fn()
+    const stream = new RemoteBrowserStream({
+      sessionId: "browser-1",
+      serverBaseUrl: "https://cloud.example.com",
+      issueTicket: () =>
+        new Promise((resolve) => {
+          resolveTicket = resolve
+        }),
+      createSocket,
+      onState,
+    })
+
+    const connecting = stream.connect()
+    stream.close()
+    resolveTicket({ ticket: "late", expiresAt: Date.now() + 60_000 })
+    await connecting
+
+    expect(createSocket).not.toHaveBeenCalled()
+    expect(onState).toEqual(expect.any(Function))
+    expect(onState.mock.calls).toEqual([["connecting"]])
+  })
+
+  it("closes an existing socket before opening a replacement on reconnect", async () => {
+    const sockets: Array<FakeSocket & { closed: boolean }> = []
+    const stream = new RemoteBrowserStream({
+      sessionId: "browser-1",
+      serverBaseUrl: "https://cloud.example.com",
+      issueTicket: async () => ({ ticket: "once", expiresAt: Date.now() + 60_000 }),
+      createSocket: () => {
+        const s = Object.assign(new FakeSocket(), { closed: false })
+        const origClose = s.close.bind(s)
+        s.close = () => {
+          s.closed = true
+          origClose()
+        }
+        sockets.push(s)
+        return s as unknown as WebSocket
+      },
+    })
+
+    await stream.connect()
+    await stream.connect()
+
+    expect(sockets).toHaveLength(2)
+    expect(sockets[0].closed).toBe(true)
+    expect(sockets[1].closed).toBe(false)
+  })
+
+  it("ignores late onopen/onerror/onmessage callbacks from a closed socket", async () => {
+    const socket = new FakeSocket()
+    const onState = jest.fn()
+    const onLease = jest.fn()
+    const onFrame = jest.fn()
+    const stream = new RemoteBrowserStream({
+      sessionId: "browser-1",
+      serverBaseUrl: "https://cloud.example.com",
+      issueTicket: async () => ({ ticket: "once", expiresAt: Date.now() + 60_000 }),
+      createSocket: () => socket as unknown as WebSocket,
+      onState,
+      onLease,
+      onFrame,
+    })
+
+    await stream.connect()
+    socket.onopen?.()
+    stream.close()
+
+    socket.onopen?.()
+    socket.onerror?.()
+    socket.onmessage?.({ data: frameBytes() })
+    socket.onmessage?.({
+      data: JSON.stringify({
+        version: 1,
+        type: "result",
+        payload: { lease: { epoch: 7, controller: { kind: "human", id: "d1" } } },
+      }),
+    })
+
+    expect(onState.mock.calls).toEqual([["connecting"], ["connected"]])
+    expect(onLease).not.toHaveBeenCalled()
+    expect(onFrame).not.toHaveBeenCalled()
+  })
+
+  it("clears the human control lease and rejects sendInput() when the socket disconnects", async () => {
+    const socket = Object.assign(new FakeSocket(), { readyState: 1 })
+    const onLease = jest.fn()
+    const onState = jest.fn()
+    const stream = new RemoteBrowserStream({
+      sessionId: "browser-1",
+      serverBaseUrl: "https://cloud.example.com",
+      issueTicket: async () => ({ ticket: "once", expiresAt: Date.now() + 60_000 }),
+      createSocket: () => socket as unknown as WebSocket,
+      onLease,
+      onState,
+    })
+
+    await stream.connect()
+    socket.onopen?.()
+    socket.onmessage?.({
+      data: JSON.stringify({
+        version: 1,
+        type: "result",
+        payload: { lease: { epoch: 9, controller: { kind: "human", id: "device-1" } } },
+      }),
+    })
+    expect(stream.sendInput({ kind: "key", payload: { type: "keyDown", key: "a" } })).toBe(true)
+
+    socket.readyState = 3
+    socket.onclose?.()
+
+    expect(onLease).toHaveBeenLastCalledWith(null)
+    expect(onState).toHaveBeenLastCalledWith("offline")
+    expect(stream.sendInput({ kind: "key", payload: { type: "keyDown", key: "b" } })).toBe(false)
+    expect(socket.sent).toHaveLength(1)
+  })
+})

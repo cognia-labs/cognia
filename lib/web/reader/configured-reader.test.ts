@@ -10,6 +10,7 @@ import {
   READER_DISTILL_PROMPT,
   planReaders,
   readWithPolicy,
+  usableReaders,
   type FetchSummarize,
   type ReaderHostDeps,
 } from "./configured-reader"
@@ -882,5 +883,412 @@ describe("generic distillation prompt (ADR-0236)", () => {
     const miss = make()
     await readWithPolicy({ url: "https://site.example/a", prompt: "who?" }, miss.deps)
     expect(miss.fetchImpl).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("2026-11-30 adversarial audit fixes", () => {
+  function redirectTo(location: string, status = 302): Response {
+    return {
+      ok: false,
+      status,
+      headers: { get: (k: string) => (k.toLowerCase() === "location" ? location : null) },
+      text: async () => "",
+    } as unknown as Response
+  }
+
+  it("#1 stops before starting model distillation when authority changes during fetch", async () => {
+    let active = "account-a"
+    const summarize = jest.fn(async () => "should not run")
+    const { deps } = host(
+      () => {
+        active = "account-b"
+        return res(ARTICLE)
+      },
+      {
+        scope: "account-a",
+        activeScope: () => active,
+        policy: policy({ distillation: "best-effort" }),
+        summarize,
+      }
+    )
+    expect(
+      await readWithPolicy({ url: "https://site.example/a", prompt: "facts" }, deps)
+    ).toMatchObject({
+      ok: false,
+      reason: "scope-changed",
+    })
+    expect(summarize).not.toHaveBeenCalled()
+  })
+
+  it("#2/#3 refuses opaque redirects without replaying a POST or auto-following hops", async () => {
+    const { deps, fetchImpl } = host(
+      () =>
+        ({
+          type: "opaqueredirect",
+          status: 0,
+          ok: false,
+          headers: { get: () => null },
+        }) as unknown as Response
+    )
+    const out = await readWithPolicy(
+      { url: "https://api.example/submit", method: "POST", body: '{"order":1}' },
+      deps
+    )
+    expect(out).toMatchObject({ ok: false, code: "blocked" })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it("#2 refuses unverified automatic redirects when transportManualRedirects is false", async () => {
+    const { deps } = host(
+      () => Object.assign(res(ARTICLE), { url: "https://other.example/redirected" }) as Response,
+      { transportManualRedirects: false }
+    )
+    expect(await readWithPolicy({ url: "https://site.example/start" }, deps)).toMatchObject({
+      ok: false,
+      code: "blocked",
+    })
+  })
+
+  it("#4 enforces shared byteCeiling on platform scrapers (YouTube)", async () => {
+    const player = { videoDetails: { title: "Big", shortDescription: "long description text" } }
+    const html = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(player)};</script></html>`
+    const { deps } = host(() => res(html), {
+      policy: policy({ enable: ["platform", "direct"] }),
+      byteCeiling: 24,
+    })
+    expect(
+      await readWithPolicy(
+        { url: "https://www.youtube.com/watch?v=abc123", reader: "platform" },
+        deps
+      )
+    ).toMatchObject({
+      ok: false,
+      reason: "too-large",
+    })
+  })
+
+  it("#6 does not misreport HEAD 200 or GET 304 with large Content-Length as too-large", async () => {
+    const headHost = host(() => res("", { status: 200, contentLength: 99_999_999 }), {
+      byteCeiling: 1024,
+    })
+    expect(
+      await readWithPolicy({ url: "https://site.example/big.bin", method: "HEAD" }, headHost.deps)
+    ).toMatchObject({ ok: true, status: 200, body: "" })
+
+    const notModifiedHost = host(() => res("", { status: 304, contentLength: 99_999_999 }), {
+      byteCeiling: 1024,
+    })
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/big.bin", headers: { "If-None-Match": '"v1"' } },
+        notModifiedHost.deps
+      )
+    ).toMatchObject({ ok: false, status: 304, body: "" })
+  })
+
+  it("#7 preserves HEAD across 301/302/303 redirects and rewrites only POST on 301/302", async () => {
+    for (const status of [301, 302, 303]) {
+      const { deps, fetchImpl } = host((url) =>
+        url.endsWith("/old")
+          ? redirectTo("https://site.example/new", status)
+          : res("", { status: 200 })
+      )
+      await readWithPolicy({ url: "https://site.example/old", method: "HEAD" }, deps)
+      expect(fetchImpl.mock.calls[1][1]).toMatchObject({ method: "HEAD" })
+    }
+    const postHost = host((url) =>
+      url.endsWith("/old")
+        ? redirectTo("https://site.example/new", 302)
+        : res("done", { contentType: "text/plain" })
+    )
+    await readWithPolicy(
+      { url: "https://site.example/old", method: "POST", body: "x=1" },
+      postHost.deps
+    )
+    expect(postHost.fetchImpl.mock.calls[1][1]).toMatchObject({ method: "GET" })
+    expect((postHost.fetchImpl.mock.calls[1][1] as RequestInit).body).toBeUndefined()
+  })
+
+  it("#8 decodes non-UTF-8 text losslessly and base64-encodes raw binary without U+FFFD corruption", async () => {
+    const latin1Bytes = new Uint8Array([0x63, 0x61, 0x66, 0xe9]) // "café" in ISO-8859-1
+    const latin1Host = host(
+      () =>
+        new Response(latin1Bytes, {
+          status: 200,
+          headers: { "content-type": "text/plain; charset=iso-8859-1" },
+        })
+    )
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/latin1.txt", format: "raw" },
+        latin1Host.deps
+      )
+    ).toMatchObject({ ok: true, body: "café", encoding: "windows-1252" })
+
+    const binBytes = new Uint8Array([0x00, 0xff, 0x80, 0x41])
+    const binHost = host(
+      () =>
+        new Response(binBytes, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        })
+    )
+    expect(
+      await readWithPolicy({ url: "https://site.example/data.bin", format: "raw" }, binHost.deps)
+    ).toMatchObject({ ok: true, binary: true, encoding: "base64", body: "AP+AQQ==" })
+  })
+
+  it("#9 preserves JSON and source code verbatim under format: text without HTML parsing", async () => {
+    const payload = JSON.stringify({ snippet: "Array<string> &amp; <b>literal</b>" })
+    const { deps } = host(() => res(payload, { contentType: "application/json" }))
+    const out = await readWithPolicy({ url: "https://api.example/data.json", format: "text" }, deps)
+    expect(out).toMatchObject({
+      ok: true,
+      text: payload,
+      extraction: "json",
+    })
+  })
+
+  it("#10 does not misclassify a short public article mentioning paywall as auth-required", async () => {
+    const html =
+      "<html><body><article><h1>Open Access</h1><p>This short note explains why removing a paywall and members only wall helps readers.</p></article></body></html>"
+    const { deps } = host(() => res(html))
+    const out = await readWithPolicy({ url: "https://blog.example/open" }, deps)
+    expect(out).toMatchObject({ ok: true })
+    expect(String((out as { text?: string }).text)).toContain("paywall")
+
+    // Real paywall with structural CTA button still triggers auth-required.
+    const realWall = host(() =>
+      res(
+        "<html><body><p>Members only content</p><button><span>Sign in</span></button></body></html>"
+      )
+    )
+    expect(
+      await readWithPolicy({ url: "https://blog.example/gated" }, realWall.deps)
+    ).toMatchObject({
+      ok: false,
+      reason: "auth-required",
+    })
+  })
+
+  it("#11 treats metadata-only Jina output as empty and continues fallback", async () => {
+    const { deps } = host(
+      (url) =>
+        url.startsWith("https://r.jina.ai/")
+          ? res("Title: Only Meta\nURL Source: https://spa.example\nMarkdown Content:\n   ", {
+              contentType: "text/plain",
+            })
+          : res("<html><body></body></html>"),
+      { policy: policy({ enable: ["direct", "jina"], externalFallback: true }) }
+    )
+    const out = await readWithPolicy({ url: "https://spa.example/", reader: "jina" }, deps)
+    expect(out).toMatchObject({ ok: false, reason: "all-readers-failed" })
+  })
+
+  it("#12 does not pollute cache with a temporarily failed best-effort distillation", async () => {
+    const cache = new FetchCache()
+    let failModel = true
+    const summarize = jest.fn(async () => {
+      if (failModel) throw new Error("temporary 503")
+      return "distilled answer"
+    })
+    const { deps } = host(() => res(ARTICLE), {
+      cache,
+      policy: policy({ distillation: "best-effort" }),
+      summarize,
+    })
+    const first = await readWithPolicy({ url: "https://site.example/a", prompt: "key?" }, deps)
+    expect(first).toMatchObject({ ok: true, distilled: false })
+    failModel = false
+    const second = await readWithPolicy({ url: "https://site.example/a", prompt: "key?" }, deps)
+    expect(second).toMatchObject({ ok: true, distilled: true, text: "distilled answer" })
+    expect(second).not.toHaveProperty("cacheHit", true)
+  })
+
+  it("#13 fails closed before issuing any network request when required distillation has no model", async () => {
+    const { deps, fetchImpl } = host(() => res(ARTICLE), {
+      policy: policy({ enable: ["direct", "jina"], distillation: "required" }),
+    })
+    const out = await readWithPolicy({ url: "https://site.example/a" }, deps)
+    expect(out).toMatchObject({ ok: false, reason: "distillation-unavailable" })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it("#14 distinguishes transport timeouts from caller cancellation and rejects late adapter results", async () => {
+    const timeoutHost = host(async () => {
+      throw new DOMException("Transport timed out", "TimeoutError")
+    })
+    expect(
+      await readWithPolicy({ url: "https://site.example/slow" }, timeoutHost.deps)
+    ).toMatchObject({
+      ok: false,
+      reason: "timeout",
+    })
+
+    // Adapter ignores attempt.signal and resolves late after the 10ms attempt budget.
+    let lateTimer: ReturnType<typeof setTimeout> | undefined
+    const lateHost = host(
+      () =>
+        new Promise<Response>((resolve) => {
+          lateTimer = setTimeout(() => resolve(res(ARTICLE)), 30)
+        }),
+      { attemptBudgetMs: 10 }
+    )
+    try {
+      expect(
+        await readWithPolicy({ url: "https://site.example/late" }, lateHost.deps)
+      ).toMatchObject({
+        ok: false,
+        reason: "timeout",
+      })
+    } finally {
+      if (lateTimer) clearTimeout(lateTimer)
+    }
+
+    // Hung adapter that ignores attempt.signal and never settles still times out promptly at attemptBudgetMs and falls back.
+    const hungHost = host(
+      (url) =>
+        url.startsWith("https://r.jina.ai/")
+          ? res("Title: OK\nMarkdown Content:\nFallback body", { contentType: "text/plain" })
+          : new Promise<Response>(() => {}),
+      {
+        policy: policy({ enable: ["direct", "jina"], externalFallback: true }),
+        attemptBudgetMs: 15,
+      }
+    )
+    expect(await readWithPolicy({ url: "https://site.example/hung" }, hungHost.deps)).toMatchObject(
+      {
+        ok: true,
+        reader: "jina",
+        text: "Fallback body",
+      }
+    )
+  })
+
+  it("#15 preserves long YouTube transcripts for unified pagination with truncated: true and nextOffset", async () => {
+    const longTranscript = "transcript segment ".repeat(2_600).trim()
+    const player = {
+      videoDetails: { title: "Long Talk", shortDescription: "desc" },
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [{ baseUrl: "https://captions.example/track", languageCode: "en" }],
+        },
+      },
+    }
+    const watchHtml = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(player)};</script></html>`
+    const { deps } = host((url) =>
+      url.includes("captions.example") ? res(`<text>${longTranscript}</text>`) : res(watchHtml)
+    )
+    const out = (await readWithPolicy(
+      { url: "https://www.youtube.com/watch?v=long123" },
+      deps
+    )) as Record<string, unknown>
+    expect(out.ok).toBe(true)
+    expect(out.truncated).toBe(true)
+    expect(typeof out.nextOffset).toBe("number")
+    expect(Number(out.totalLength)).toBeGreaterThan(45_000)
+  })
+
+  it("#16 surfaces platform HTTP failures with real status instead of collapsing to empty content", async () => {
+    const { deps } = host(() => res("Too Many Requests", { status: 429 }), {
+      policy: policy({ enable: ["platform"] }),
+    })
+    const out = await readWithPolicy(
+      { url: "https://www.youtube.com/watch?v=rate429", reader: "platform" },
+      deps
+    )
+    expect(out).toMatchObject({ ok: false, reason: "all-readers-failed" })
+    expect(String((out as { error?: string }).error)).toContain("429")
+  })
+
+  it("#17 usableReaders excludes credentialed readers without stored keys", () => {
+    const p = policy({ enable: ["direct", "tavily", "exa"] })
+    expect(
+      usableReaders({
+        policy: p,
+        credentialFor: (id) => (id === "exa" ? "exa-key" : undefined),
+      })
+    ).toEqual(["direct", "exa"])
+  })
+
+  it("#21 reports the final redirected URL while retaining requestedUrl", async () => {
+    const { deps } = host((url) =>
+      url.endsWith("/old") ? redirectTo("https://site.example/new", 302) : res(ARTICLE)
+    )
+    const out = await readWithPolicy({ url: "https://site.example/old" }, deps)
+    expect(out).toMatchObject({
+      ok: true,
+      url: "https://site.example/new",
+      requestedUrl: "https://site.example/old",
+      finalUrl: "https://site.example/new",
+    })
+  })
+
+  it("#22 clamps caller maxBytes to the shared default output ceiling", async () => {
+    const body = "x".repeat(120_000)
+    const { deps } = host(() => res(body, { contentType: "text/plain" }))
+    const out = (await readWithPolicy(
+      { url: "https://site.example/big.txt", format: "raw", maxBytes: 120_000 },
+      deps
+    )) as { body: string; truncated: boolean; readWindow: { cap: number } }
+    expect(out.body.length).toBe(65_536)
+    expect(out.readWindow.cap).toBe(65_536)
+    expect(out.truncated).toBe(true)
+
+    const tiny = (await readWithPolicy(
+      { url: "https://site.example/big.txt", format: "raw", maxBytes: 0.5 },
+      deps
+    )) as { body: string; readWindow: { cap: number }; nextOffset: number }
+    expect(tiny.body.length).toBe(1)
+    expect(tiny.readWindow.cap).toBe(1)
+    expect(tiny.nextOffset).toBe(1)
+  })
+
+  it("#23 detects page version change across cache expiry during offset paging", async () => {
+    let now = 0
+    let version = "ABCDEF"
+    const cache = new FetchCache({ ttl: 100, now: () => now })
+    const { deps } = host(() => res(version, { contentType: "text/plain" }), { cache, scope: "s" })
+
+    const page1 = (await readWithPolicy(
+      { url: "https://site.example/doc.txt", maxBytes: 3 },
+      deps
+    )) as { body: string; nextOffset: number; snapshotId: string }
+    expect(page1.body).toBe("ABC")
+    expect(page1.snapshotId).toBeTruthy()
+
+    const page2 = (await readWithPolicy(
+      {
+        url: "https://site.example/doc.txt",
+        offset: page1.nextOffset,
+        maxBytes: 3,
+        snapshotId: page1.snapshotId,
+      },
+      deps
+    )) as { body: string; cacheHit: boolean }
+    expect(page2).toMatchObject({ body: "DEF", cacheHit: true })
+
+    // Advance past cache TTL and mutate source document.
+    now = 500
+    version = "UVWXYZ"
+    // Both with AND without explicit snapshotId, stale offset paging detects the version change.
+    expect(
+      await readWithPolicy(
+        {
+          url: "https://site.example/doc.txt",
+          offset: page1.nextOffset,
+          maxBytes: 3,
+          snapshotId: page1.snapshotId,
+        },
+        deps
+      )
+    ).toMatchObject({ ok: false, reason: "snapshot-changed" })
+
+    expect(
+      await readWithPolicy(
+        { url: "https://site.example/doc.txt", offset: page1.nextOffset, maxBytes: 3 },
+        deps
+      )
+    ).toMatchObject({ ok: false, reason: "snapshot-changed" })
   })
 })

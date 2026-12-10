@@ -174,6 +174,16 @@ export class BrowserVaultRepository {
     await this.db.secrets.delete([assertAccountId(localAccountId), assertSecretName(name)])
   }
 
+  async deleteSecretsByPrefix(localAccountId: string, prefix: string): Promise<number> {
+    const normalized = assertAccountId(localAccountId)
+    if (!prefix) return 0
+    return this.db.secrets
+      .where("accountId")
+      .equals(normalized)
+      .filter((row) => row.name.startsWith(prefix))
+      .delete()
+  }
+
   close(): void {
     this.db.close()
   }
@@ -363,6 +373,10 @@ export class BrowserVaultSession {
 
   async deleteSecret(name: string): Promise<void> {
     await repository().deleteSecret(this.localAccountId, assertSecretName(name))
+  }
+
+  async deleteSecretsByPrefix(prefix: string): Promise<number> {
+    return repository().deleteSecretsByPrefix(this.localAccountId, prefix)
   }
 
   private requireMasterKey(): CryptoKey {
@@ -825,6 +839,21 @@ export function lockBrowserVault(): void {
 export async function deleteBrowserVault(localAccountId: string): Promise<void> {
   if (activeBrowserVaultSession?.localAccountId === localAccountId) lockBrowserVault()
   await repository().delete(localAccountId)
+}
+
+/**
+ * Delete every Browser Vault secret for `localAccountId` whose name starts
+ * with `prefix`. Safe to call while the vault is locked because IndexedDB
+ * indexes `(accountId, name)` without decrypting ciphertext (F5).
+ */
+export async function deleteBrowserVaultSecretsByPrefix(
+  localAccountId: string,
+  prefix: string
+): Promise<number> {
+  const normalized = assertAccountId(localAccountId)
+  if (!prefix || typeof indexedDB === "undefined") return 0
+  if (!browserVaultRepository && !(await Dexie.exists(BROWSER_VAULT_DB_NAME))) return 0
+  return repository().deleteSecretsByPrefix(normalized, prefix)
 }
 
 function repository(): BrowserVaultRepository {

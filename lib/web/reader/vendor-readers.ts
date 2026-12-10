@@ -19,7 +19,7 @@ import { readWithExa } from "@cognia/web-search/providers/exa"
 import { fetchWithDeepSeek } from "@cognia/web-search/providers/deepseek"
 import { fetchWithTinyFish } from "@cognia/web-search/providers/tinyfish"
 import { extractHttpStatus } from "@cognia/web-search/retry"
-import { isAbortLike } from "@cognia/web-search/operation-policy"
+import { isAbortLike, isTimeoutLike } from "@cognia/web-search/operation-policy"
 import {
   boundedDetail,
   type ReadFailure,
@@ -132,7 +132,9 @@ export async function readWithVendor(
       }
     }
   } catch (error) {
-    if (options.signal.aborted || isAbortLike(error)) throw error
+    if (options.signal.aborted) throw error
+    if (isTimeoutLike(error)) return failure(reader, "attempt-timeout", boundedDetail(error))
+    if (isAbortLike(error)) throw error
     const status = extractHttpStatus(error)
     return failure(reader, classifyVendorStatus(status), boundedDetail(error), status)
   }

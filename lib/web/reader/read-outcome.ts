@@ -39,6 +39,7 @@ export type ReadFailureClass =
   | "cancelled"
   | "timeout"
   | "invalid"
+  | "unsupported-content"
 
 const FALLBACK_ELIGIBLE: ReadonlySet<ReadFailureClass> = new Set([
   "network",
@@ -74,6 +75,10 @@ export interface ReadContent {
   statusSource: StatusSource
   /** How the text was obtained. */
   extraction: "html" | "markdown" | "text" | "json"
+  /** Final URL observed by the transport after redirects, when known. */
+  finalUrl?: string
+  /** Text encoding label when decoded from bytes. */
+  encoding?: string
 }
 
 /** A direct HTTP outcome surfaced verbatim (raw body, non-HTML text, error page). */
@@ -86,6 +91,14 @@ export interface ReadHttp {
   body: string
   /** Set when the outcome is also a failure the router may act on. */
   failure?: ReadFailureClass
+  /** Final URL observed by the transport after redirects, when known. */
+  finalUrl?: string
+  /** Content encoding label (e.g. "utf-8", "windows-1252", "base64"). */
+  encoding?: string
+  /** True when raw binary bytes were losslessly encoded (e.g. base64). */
+  binary?: true
+  /** Diagnostic warnings attached to the HTTP outcome. */
+  warnings?: string[]
 }
 
 /** A non-text body that was not converted. */
@@ -96,6 +109,8 @@ export interface ReadBinary {
   status: number
   contentType: string
   isPdf: boolean
+  /** Final URL observed by the transport after redirects, when known. */
+  finalUrl?: string
 }
 
 export interface ReadFailure {

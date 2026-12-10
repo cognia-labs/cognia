@@ -8,10 +8,14 @@
  * are preferred, else the first available; auto-generated captions are fine.
  */
 
-import type { ReaderFetch, ReaderResult } from "../types"
-
-/** Cap transcript length so a 3-hour video can't blow up the tool result. */
-const TRANSCRIPT_CHAR_CAP = 40_000
+import { RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
+import { evaluateFetchTarget } from "@/lib/web/fetch-guard"
+import {
+  readBoundedPlatformText,
+  type PlatformReadOutcome,
+  type ReaderFetch,
+  type ReaderResult,
+} from "../types"
 
 export function extractVideoId(url: string): string | null {
   try {
@@ -112,34 +116,56 @@ function pickTrack(tracks: CaptionTrack[]): CaptionTrack | null {
   return en ?? tracks[0]
 }
 
-export async function scrapeYouTube(
+export async function readYouTube(
   url: string,
   fetchImpl: ReaderFetch,
-  signal?: AbortSignal
-): Promise<ReaderResult | null> {
+  signal?: AbortSignal,
+  byteCeiling: number = RESPONSE_BYTE_CEILING
+): Promise<PlatformReadOutcome> {
   const id = extractVideoId(url)
-  if (!id) return null
-
-  let html: string
-  try {
-    const res = await fetchImpl(`https://www.youtube.com/watch?v=${id}&hl=en`, {
-      method: "GET",
-      headers: { "Accept-Language": "en-US,en;q=0.9" },
-      ...(signal ? { signal } : {}),
-    })
-    if (!res.ok) return null
-    html = await res.text()
-  } catch {
-    return null
+  if (!id) {
+    return {
+      ok: false,
+      reason: "unsupported-site",
+      statusSource: "origin",
+      error: "URL does not contain a YouTube video id",
+    }
   }
 
-  const jsonStr = extractJsonAfter(html, "ytInitialPlayerResponse")
-  if (!jsonStr) return null
+  const watch = await readBoundedPlatformText(
+    `https://www.youtube.com/watch?v=${id}&hl=en`,
+    fetchImpl,
+    {
+      headers: { "Accept-Language": "en-US,en;q=0.9" },
+      signal,
+      byteCeiling,
+      statusSource: "origin",
+      label: "YouTube",
+    }
+  )
+  if (!watch.ok) return watch
+
+  const jsonStr = extractJsonAfter(watch.text, "ytInitialPlayerResponse")
+  if (!jsonStr) {
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: watch.status,
+      statusSource: "origin",
+      error: "YouTube page contained no player metadata",
+    }
+  }
   let player: PlayerResponse
   try {
     player = JSON.parse(jsonStr) as PlayerResponse
   } catch {
-    return null
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: watch.status,
+      statusSource: "origin",
+      error: "YouTube player metadata could not be parsed",
+    }
   }
 
   const details = player.videoDetails
@@ -149,17 +175,28 @@ export async function scrapeYouTube(
   let transcript = ""
   const tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? []
   const track = pickTrack(tracks)
-  if (track?.baseUrl) {
-    try {
-      const capRes = await fetchImpl(track.baseUrl, {
-        method: "GET",
-        ...(signal ? { signal } : {}),
-      })
-      if (capRes.ok) {
-        transcript = parseTimedText(await capRes.text())
+  if (track?.baseUrl && evaluateFetchTarget(track.baseUrl, { allowPrivateHosts: false }).allowed) {
+    const remainingBudget = byteCeiling - watch.bytesUsed
+    if (remainingBudget <= 0) {
+      return {
+        ok: false,
+        reason: "too-large",
+        status: watch.status,
+        statusSource: "origin",
+        error: `Response body exceeds the ${byteCeiling}-byte transport ceiling`,
       }
-    } catch {
-      // No transcript — fall back to title + description only.
+    }
+    const cap = await readBoundedPlatformText(track.baseUrl, fetchImpl, {
+      signal,
+      byteCeiling: remainingBudget,
+      statusSource: "origin",
+      label: "YouTube captions",
+    })
+    if (!cap.ok) {
+      if (cap.reason === "too-large") return cap
+      // Missing/unavailable captions degrade to title + description.
+    } else {
+      transcript = parseTimedText(cap.text)
     }
   }
 
@@ -167,21 +204,45 @@ export async function scrapeYouTube(
   if (title) parts.push(`# ${title}`)
   if (details?.author) parts.push(`*by ${details.author}*`)
   if (description) parts.push("## Description", description)
-  if (transcript) {
-    const capped =
-      transcript.length > TRANSCRIPT_CHAR_CAP
-        ? transcript.slice(0, TRANSCRIPT_CHAR_CAP) + " …"
-        : transcript
-    parts.push("## Transcript", capped)
-  }
+  // Keep the full transcript intact up to the shared byteCeiling so the Reader's
+  // uniform windowing/pagination reports accurate `truncated` and `nextOffset`.
+  if (transcript) parts.push("## Transcript", transcript)
 
   const markdown = parts.join("\n\n").trim()
-  if (!markdown) return null
+  if (!markdown) {
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: watch.status,
+      statusSource: "origin",
+      error: "YouTube video produced no readable text",
+    }
+  }
 
   return {
-    markdown,
-    ...(title ? { title } : {}),
-    source: "youtube",
-    url,
+    ok: true,
+    status: watch.status,
+    statusSource: "origin",
+    ...(watch.finalUrl ? { finalUrl: watch.finalUrl } : {}),
+    result: {
+      markdown,
+      ...(title ? { title } : {}),
+      source: "youtube",
+      url,
+    },
+  }
+}
+
+export async function scrapeYouTube(
+  url: string,
+  fetchImpl: ReaderFetch,
+  signal?: AbortSignal,
+  byteCeiling: number = RESPONSE_BYTE_CEILING
+): Promise<ReaderResult | null> {
+  try {
+    const outcome = await readYouTube(url, fetchImpl, signal, byteCeiling)
+    return outcome.ok ? outcome.result : null
+  } catch {
+    return null
   }
 }

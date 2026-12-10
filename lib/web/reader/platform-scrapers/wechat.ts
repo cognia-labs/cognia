@@ -1,32 +1,47 @@
 /**
- * WeChat MP article scraper (mp.weixin.qq.com).
+ * WeChat Official Account (mp.weixin.qq.com) article scraper.
  *
- * WeChat articles put the real body in `#js_content` and the title in
+ * WeChat articles place the real article body inside `#js_content` and the title in
  * `#activity-name`; the surrounding page is boilerplate the generic extractor
- * mangles. We fetch the origin HTML directly, pull those two nodes, and convert
- * the body to Markdown with the shared `htmlToMarkdown` walker.
+ * mangles. We fetch the origin HTML directly under the shared decoded-byte
+ * ceiling, pull those two nodes, and convert the body to Markdown with the
+ * shared `htmlToMarkdown` walker.
  */
 
 import { htmlToMarkdown } from "@cognia/document/parsers/html-parser"
-import type { ReaderFetch, ReaderResult } from "../types"
+import { RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
+import {
+  readBoundedPlatformText,
+  type PlatformReadOutcome,
+  type ReaderFetch,
+  type ReaderResult,
+} from "../types"
 
-export async function scrapeWeChat(
+export async function readWeChat(
   url: string,
   fetchImpl: ReaderFetch,
-  signal?: AbortSignal
-): Promise<ReaderResult | null> {
-  let html: string
-  try {
-    const res = await fetchImpl(url, { method: "GET", ...(signal ? { signal } : {}) })
-    if (!res.ok) return null
-    html = await res.text()
-  } catch {
-    return null
+  signal?: AbortSignal,
+  byteCeiling: number = RESPONSE_BYTE_CEILING
+): Promise<PlatformReadOutcome> {
+  const page = await readBoundedPlatformText(url, fetchImpl, {
+    signal,
+    byteCeiling,
+    statusSource: "origin",
+    label: "WeChat",
+  })
+  if (!page.ok) return page
+  if (!page.text) {
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: page.status,
+      statusSource: "origin",
+      error: "WeChat page returned an empty body",
+    }
   }
-  if (!html) return null
 
   const cheerio = await import("cheerio")
-  const $ = cheerio.load(html)
+  const $ = cheerio.load(page.text)
 
   const title =
     $("#activity-name").text().trim() ||
@@ -35,17 +50,61 @@ export async function scrapeWeChat(
     undefined
 
   const content = $("#js_content")
-  if (content.length === 0) return null
+  if (content.length === 0) {
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: page.status,
+      statusSource: "origin",
+      error: "WeChat article body (#js_content) was not present",
+    }
+  }
   const inner = content.html()
-  if (!inner) return null
+  if (!inner) {
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: page.status,
+      statusSource: "origin",
+      error: "WeChat article body was empty",
+    }
+  }
 
   const markdown = (await htmlToMarkdown(inner)).trim()
-  if (!markdown) return null
+  if (!markdown) {
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: page.status,
+      statusSource: "origin",
+      error: "WeChat article produced no readable markdown",
+    }
+  }
 
   return {
-    markdown,
-    ...(title ? { title } : {}),
-    source: "wechat",
-    url,
+    ok: true,
+    status: page.status,
+    statusSource: "origin",
+    ...(page.finalUrl ? { finalUrl: page.finalUrl } : {}),
+    result: {
+      markdown,
+      ...(title ? { title } : {}),
+      source: "wechat",
+      url,
+    },
+  }
+}
+
+export async function scrapeWeChat(
+  url: string,
+  fetchImpl: ReaderFetch,
+  signal?: AbortSignal,
+  byteCeiling: number = RESPONSE_BYTE_CEILING
+): Promise<ReaderResult | null> {
+  try {
+    const outcome = await readWeChat(url, fetchImpl, signal, byteCeiling)
+    return outcome.ok ? outcome.result : null
+  } catch {
+    return null
   }
 }

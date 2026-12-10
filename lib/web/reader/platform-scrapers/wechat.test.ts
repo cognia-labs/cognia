@@ -1,4 +1,4 @@
-import { scrapeWeChat } from "./wechat"
+import { readWeChat, scrapeWeChat } from "./wechat"
 
 function res(body: string, opts: { ok?: boolean; status?: number } = {}): Response {
   return {
@@ -47,6 +47,23 @@ describe("scrapeWeChat", () => {
   it("returns null on a non-ok response", async () => {
     const fetchImpl = jest.fn(async () => res("x", { ok: false, status: 404 }))
     expect(await scrapeWeChat("u", fetchImpl as unknown as typeof fetch)).toBeNull()
+  })
+
+  it("enforces byteCeiling and preserves HTTP failure status in readWeChat", async () => {
+    const oversized = jest.fn(async () => res(ARTICLE))
+    expect(
+      await readWeChat(
+        "https://mp.weixin.qq.com/s/abc",
+        oversized as unknown as typeof fetch,
+        undefined,
+        24
+      )
+    ).toMatchObject({ ok: false, reason: "too-large" })
+
+    const denied = jest.fn(async () => res("forbidden", { ok: false, status: 403 }))
+    expect(
+      await readWeChat("https://mp.weixin.qq.com/s/abc", denied as unknown as typeof fetch)
+    ).toMatchObject({ ok: false, reason: "http-error", status: 403, statusSource: "origin" })
   })
 
   it("returns null when the fetch throws", async () => {

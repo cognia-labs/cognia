@@ -1,4 +1,4 @@
-import { platformReaderFor, scrapePlatform } from "./dispatch"
+import { platformReaderFor, readPlatform, scrapePlatform } from "./dispatch"
 
 function res(body: string, contentType = "text/html"): Response {
   return {
@@ -54,6 +54,33 @@ describe("scrapePlatform", () => {
   it("returns null for a malformed URL", async () => {
     const fetchImpl = jest.fn(async () => res("x"))
     expect(await scrapePlatform("not a url", fetchImpl as unknown as typeof fetch)).toBeNull()
+  })
+})
+
+describe("readPlatform", () => {
+  it("preserves HTTP status failures and byte ceiling rejections instead of returning empty", async () => {
+    const rateLimited = jest.fn(async () => ({
+      ok: false,
+      status: 429,
+      headers: { get: () => "text/plain" },
+      text: async () => "Too Many Requests",
+    }))
+    await expect(
+      readPlatform("https://www.youtube.com/watch?v=abc", rateLimited as unknown as typeof fetch)
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "http-error",
+      status: 429,
+      statusSource: "origin",
+    })
+
+    const huge = jest.fn(async () => res("x".repeat(200)))
+    await expect(
+      readPlatform("https://mp.weixin.qq.com/s/abc", huge as unknown as typeof fetch, undefined, 32)
+    ).resolves.toMatchObject({
+      ok: false,
+      reason: "too-large",
+    })
   })
 })
 

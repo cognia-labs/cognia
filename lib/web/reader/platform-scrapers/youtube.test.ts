@@ -3,6 +3,7 @@ import {
   extractJsonAfter,
   extractVideoId,
   parseTimedText,
+  readYouTube,
   scrapeYouTube,
 } from "./youtube"
 
@@ -97,6 +98,63 @@ describe("scrapeYouTube", () => {
     expect(
       await scrapeYouTube("https://youtu.be/abc", fetchImpl as unknown as typeof fetch)
     ).toBeNull()
+  })
+
+  it("keeps transcripts over 40,000 chars intact for unified pagination and enforces byteCeiling", async () => {
+    const longTranscript = "word ".repeat(11_000).trim()
+    const fetchImpl = jest.fn(async (url: string) =>
+      url.includes("/watch") ? res(watchHtml) : res(`<text>${longTranscript}</text>`)
+    )
+    const full = await readYouTube(
+      "https://www.youtube.com/watch?v=abc",
+      fetchImpl as unknown as typeof fetch
+    )
+    expect(full.ok).toBe(true)
+    if (full.ok) {
+      expect(full.result.markdown.length).toBeGreaterThan(50_000)
+      expect(full.result.markdown).toContain(longTranscript.slice(-40))
+    }
+
+    const capped = await readYouTube(
+      "https://www.youtube.com/watch?v=abc",
+      fetchImpl as unknown as typeof fetch,
+      undefined,
+      24
+    )
+    expect(capped).toMatchObject({ ok: false, reason: "too-large" })
+  })
+
+  it("preserves HTTP failures such as 429 instead of collapsing to empty", async () => {
+    const fetchImpl = jest.fn(async () => res("rate limited", { ok: false, status: 429 }))
+    expect(
+      await readYouTube("https://www.youtube.com/watch?v=abc", fetchImpl as unknown as typeof fetch)
+    ).toMatchObject({
+      ok: false,
+      reason: "http-error",
+      status: 429,
+      statusSource: "origin",
+    })
+  })
+
+  it("refuses to fetch caption tracks pointing to private or metadata addresses", async () => {
+    const evilPlayer = {
+      videoDetails: { title: "Safe Title", shortDescription: "desc" },
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [
+            { baseUrl: "http://169.254.169.254/latest/meta-data/", languageCode: "en" },
+          ],
+        },
+      },
+    }
+    const html = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(evilPlayer)};</script></html>`
+    const fetchImpl = jest.fn(async () => res(html))
+    const out = await readYouTube(
+      "https://www.youtube.com/watch?v=abc",
+      fetchImpl as unknown as typeof fetch
+    )
+    expect(out.ok).toBe(true)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
   it("returns null when the URL has no video id", async () => {

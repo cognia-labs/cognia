@@ -68,6 +68,12 @@ export interface FetchCacheLike {
   set(key: string, value: unknown, size?: number): boolean | void
   /** Drop every entry of one scope (account/profile/credential change). */
   clearScope?(scope: string): void
+  /**
+   * Last snapshot id observed for `key` if an earlier entry expired by TTL.
+   * Lets paged continuation (`offset > 0`) detect a page version change even
+   * after the body itself was evicted on expiry.
+   */
+  getExpiredSnapshot?(key: string): string | undefined
 }
 
 interface FetchCacheEntry {
@@ -86,6 +92,14 @@ export interface FetchCacheOptions {
   now?: () => number
 }
 
+function extractSnapshotId(value: unknown): string | undefined {
+  return value &&
+    typeof value === "object" &&
+    typeof (value as { snapshotId?: unknown }).snapshotId === "string"
+    ? (value as { snapshotId: string }).snapshotId
+    : undefined
+}
+
 /** Character weight of a cached value: the strings it would hand back. */
 export function representationSize(value: unknown): number {
   if (typeof value === "string") return value.length
@@ -102,6 +116,7 @@ export function representationSize(value: unknown): number {
 /** TTL + LRU cache bounded by entries AND characters. */
 export class FetchCache implements FetchCacheLike {
   private cache = new Map<string, FetchCacheEntry>()
+  private expiredSnapshots = new Map<string, { snapshotId: string; scope: string }>()
   private totalChars = 0
   private readonly maxSize: number
   private readonly ttl: number
@@ -121,6 +136,8 @@ export class FetchCache implements FetchCacheLike {
     const entry = this.cache.get(key)
     if (!entry) return null
     if (this.now() - entry.timestamp > this.ttl) {
+      const snapshotId = extractSnapshotId(entry.value)
+      if (snapshotId) this.recordExpiredSnapshot(key, snapshotId, entry.scope)
       this.delete(key, entry)
       return null
     }
@@ -131,7 +148,13 @@ export class FetchCache implements FetchCacheLike {
   }
 
   set(key: string, value: unknown, size: number = representationSize(value)): boolean {
-    if (size > this.maxEntryChars) return false
+    const scope = key.split("\u0000")[1] ?? ""
+    this.expiredSnapshots.delete(key)
+    if (size > this.maxEntryChars) {
+      const snapshotId = extractSnapshotId(value)
+      if (snapshotId) this.recordExpiredSnapshot(key, snapshotId, scope)
+      return false
+    }
     const existing = this.cache.get(key)
     if (existing) this.delete(key, existing)
     while (
@@ -140,23 +163,43 @@ export class FetchCache implements FetchCacheLike {
     ) {
       const oldestKey = this.cache.keys().next().value
       if (oldestKey === undefined) break
-      this.delete(oldestKey, this.cache.get(oldestKey)!)
+      const evicted = this.cache.get(oldestKey)!
+      const evictedSnapshot = extractSnapshotId(evicted.value)
+      if (evictedSnapshot) this.recordExpiredSnapshot(oldestKey, evictedSnapshot, evicted.scope)
+      this.delete(oldestKey, evicted)
     }
-    const scope = key.split("\u0000")[1] ?? ""
     this.cache.set(key, { value, timestamp: this.now(), size, scope })
     this.totalChars += size
     return true
+  }
+
+  getExpiredSnapshot(key: string): string | undefined {
+    return this.expiredSnapshots.get(key)?.snapshotId
   }
 
   clearScope(scope: string): void {
     for (const [key, entry] of this.cache) {
       if (entry.scope === scope) this.delete(key, entry)
     }
+    for (const [key, entry] of this.expiredSnapshots) {
+      if (entry.scope === scope) this.expiredSnapshots.delete(key)
+    }
   }
 
   clear(): void {
     this.cache.clear()
+    this.expiredSnapshots.clear()
     this.totalChars = 0
+  }
+
+  private recordExpiredSnapshot(key: string, snapshotId: string, scope: string): void {
+    this.expiredSnapshots.delete(key)
+    while (this.expiredSnapshots.size >= this.maxSize) {
+      const oldest = this.expiredSnapshots.keys().next().value
+      if (oldest === undefined) break
+      this.expiredSnapshots.delete(oldest)
+    }
+    this.expiredSnapshots.set(key, { snapshotId, scope })
   }
 
   get size(): number {

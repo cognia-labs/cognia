@@ -1,9 +1,16 @@
 /**
- * Decoded-byte ceilings on HTTP response bodies, shared by Search and the
- * Reader so neither can buffer an unbounded body before its own output caps
- * apply. A declared `Content-Length` over the ceiling is refused before any
- * byte is read; a streamed body is cut off (and its source cancelled) at the
- * first chunk past the ceiling.
+ * Decoded-byte ceilings, bodyless-response checks, and charset-aware decoding
+ * on HTTP response bodies, shared by Search and the Reader so neither can
+ * buffer an unbounded body before its own output caps apply.
+ *
+ * - Bodyless responses (HEAD requests and 101/103/204/205/304 statuses) carry
+ *   no body even when `Content-Length` describes the represented resource; they
+ *   return empty bytes/text without tripping the ceiling.
+ * - A declared `Content-Length` over the ceiling on a body-bearing response is
+ *   refused before any byte is read; a streamed body is cut off (and its source
+ *   cancelled) at the first chunk past the ceiling.
+ * - Text decoding honours declared `charset=` parameters instead of silently
+ *   rewriting non-UTF-8 text with U+FFFD replacement characters.
  */
 
 export class ResponseTooLargeError extends Error {
@@ -15,29 +22,128 @@ export class ResponseTooLargeError extends Error {
   }
 }
 
+export class UnsupportedCharsetError extends Error {
+  readonly charset: string
+  constructor(charset: string) {
+    super(`Unsupported response charset: ${charset}`)
+    this.name = "UnsupportedCharsetError"
+    this.charset = charset
+  }
+}
+
 export function isResponseTooLarge(error: unknown): error is ResponseTooLargeError {
   return error instanceof ResponseTooLargeError
 }
 
+export class InvalidEncodedBytesError extends Error {
+  readonly encoding: string
+  constructor(encoding: string) {
+    super(`Response bytes are not valid ${encoding}`)
+    this.name = "InvalidEncodedBytesError"
+    this.encoding = encoding
+  }
+}
+
+export function isUnsupportedCharset(error: unknown): error is UnsupportedCharsetError {
+  return error instanceof UnsupportedCharsetError
+}
+
+export function isInvalidEncodedBytes(error: unknown): error is InvalidEncodedBytesError {
+  return error instanceof InvalidEncodedBytesError
+}
+
+export const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304])
+
+/** True when RFC 9110 forbids a response body (HEAD or null-body status). */
+export function isBodylessResponse(res: Pick<Response, "status">, method?: string): boolean {
+  if (method && method.toUpperCase() === "HEAD") return true
+  return NULL_BODY_STATUSES.has(res.status)
+}
+
 function declaredLength(res: Response): number {
-  return Number(res.headers?.get?.("content-length") ?? "")
+  const raw = res.headers?.get?.("content-length")
+  if (!raw || !raw.trim()) return Number.NaN
+  return Number(raw)
+}
+
+/** Extract the declared charset parameter from a Content-Type header, if any. */
+export function parseContentTypeCharset(
+  contentType: string | null | undefined
+): string | undefined {
+  if (!contentType) return undefined
+  const match = /(?:^|;)\s*charset\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s]+))/i.exec(contentType)
+  const raw = (match?.[1] ?? match?.[2] ?? match?.[3])?.trim()
+  return raw || undefined
+}
+
+/** Sniff an HTML `<meta charset>` declaration from the leading ASCII bytes. */
+function sniffHtmlMetaCharset(bytes: Uint8Array): string | undefined {
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.byteLength, 2048)))
+  const direct = /<meta\b[^>]*\bcharset\s*=\s*["']?\s*([a-z0-9._-]+)/i.exec(head)
+  if (direct?.[1]) return direct[1].trim()
+  const equiv =
+    /<meta\b[^>]*http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["']([^"']+)["']/i.exec(
+      head
+    )
+  return equiv?.[1] ? parseContentTypeCharset(equiv[1]) : undefined
+}
+
+/** Encode raw bytes as standard base64 without Node-only Buffer APIs. */
+export function encodeBytesBase64(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) return ""
+  let binary = ""
+  const stride = 0x8000
+  for (let i = 0; i < bytes.byteLength; i += stride) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + stride))
+  }
+  return btoa(binary)
+}
+
+function concatChunks(chunks: Uint8Array[], totalLength: number): Uint8Array {
+  if (chunks.length === 0) return new Uint8Array(0)
+  if (chunks.length === 1) return chunks[0]
+  const out = new Uint8Array(totalLength)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+export interface ReadBodyOptions {
+  /** HTTP request method, so HEAD responses are recognized as bodyless. */
+  method?: string
+  /** Override Content-Type header when decoding text. */
+  contentType?: string
+  /** When true, invalid byte sequences throw TypeError instead of inserting U+FFFD. */
+  fatal?: boolean
 }
 
 /**
- * Read a body as text under `ceiling` decoded bytes. Streams when the
- * transport exposes a body stream, cancelling at the ceiling; otherwise reads
- * the text and checks its size (UTF-16 length is a lower bound on UTF-8 bytes,
- * enough to refuse a runaway).
+ * Read a response body as raw bytes under `ceiling` decoded bytes.
+ * Bodyless responses (HEAD, 204, 304, …) return an empty buffer without
+ * consulting `Content-Length`. Streams are cancelled on the first chunk past
+ * the ceiling; transports without a stream fall back to `arrayBuffer()` or
+ * UTF-8 byte counting of `text()`.
  */
-export async function readBodyBounded(res: Response, ceiling: number): Promise<string> {
+export async function readBytesBounded(
+  res: Response,
+  ceiling: number,
+  options: Pick<ReadBodyOptions, "method"> = {}
+): Promise<Uint8Array> {
+  if (isBodylessResponse(res, options.method)) {
+    const stream = (res as { body?: ReadableStream<Uint8Array> | null }).body
+    await stream?.cancel?.().catch(() => {})
+    return new Uint8Array(0)
+  }
   const declared = declaredLength(res)
   if (Number.isFinite(declared) && declared > ceiling) throw new ResponseTooLargeError(ceiling)
   const stream = (res as { body?: ReadableStream<Uint8Array> | null }).body
   if (stream && typeof stream.getReader === "function") {
     const reader = stream.getReader()
-    const decoder = new TextDecoder()
+    const chunks: Uint8Array[] = []
     let received = 0
-    let text = ""
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
@@ -46,24 +152,95 @@ export async function readBodyBounded(res: Response, ceiling: number): Promise<s
         await reader.cancel().catch(() => {})
         throw new ResponseTooLargeError(ceiling)
       }
-      text += decoder.decode(value, { stream: true })
+      chunks.push(value)
     }
-    return text + decoder.decode()
+    return concatChunks(chunks, received)
+  }
+  if (typeof (res as { arrayBuffer?: () => Promise<ArrayBuffer> }).arrayBuffer === "function") {
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    if (bytes.byteLength > ceiling) throw new ResponseTooLargeError(ceiling)
+    return bytes
   }
   const text = await res.text()
-  if (text.length > ceiling) throw new ResponseTooLargeError(ceiling)
-  return text
+  const bytes = new TextEncoder().encode(text)
+  if (bytes.byteLength > ceiling) throw new ResponseTooLargeError(ceiling)
+  return bytes
 }
 
-const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304])
+export interface DecodedTextBody {
+  text: string
+  /** Canonical WHATWG encoding label used to decode `bytes`. */
+  encoding: string
+  /** True when the encoding came from Content-Type or HTML meta rather than the UTF-8 default. */
+  declared: boolean
+}
+
+/**
+ * Decode `bytes` using the declared charset (or HTML `<meta charset>` when
+ * applicable), defaulting to UTF-8. Throws {@link UnsupportedCharsetError} if
+ * an explicit charset label is not supported by `TextDecoder`.
+ */
+export function decodeResponseBytes(
+  bytes: Uint8Array,
+  contentType: string | null | undefined,
+  options: { fatal?: boolean; sniffHtmlMeta?: boolean } = {}
+): DecodedTextBody {
+  const headerCharset = parseContentTypeCharset(contentType)
+  const metaCharset =
+    !headerCharset && options.sniffHtmlMeta && /html/i.test(contentType ?? "")
+      ? sniffHtmlMetaCharset(bytes)
+      : undefined
+  const requested = headerCharset ?? metaCharset
+  const label = requested ?? "utf-8"
+  let decoder: TextDecoder
+  try {
+    decoder = new TextDecoder(label, { fatal: options.fatal === true })
+  } catch {
+    throw new UnsupportedCharsetError(label)
+  }
+  let text: string
+  try {
+    text = decoder.decode(bytes)
+  } catch {
+    throw new InvalidEncodedBytesError(decoder.encoding)
+  }
+  return {
+    text,
+    encoding: decoder.encoding,
+    declared: Boolean(requested),
+  }
+}
+
+/**
+ * Read a body as text under `ceiling` decoded bytes, honouring bodyless
+ * responses and declared character encodings.
+ */
+export async function readBodyBounded(
+  res: Response,
+  ceiling: number,
+  options: ReadBodyOptions = {}
+): Promise<string> {
+  if (isBodylessResponse(res, options.method)) {
+    const stream = (res as { body?: ReadableStream<Uint8Array> | null }).body
+    await stream?.cancel?.().catch(() => {})
+    return ""
+  }
+  const bytes = await readBytesBounded(res, ceiling, options)
+  const contentType = options.contentType ?? res.headers?.get?.("content-type") ?? ""
+  return decodeResponseBytes(bytes, contentType, {
+    fatal: options.fatal,
+    sniffHtmlMeta: true,
+  }).text
+}
 
 /**
  * Wrap a response so every later `json()` / `text()` / stream read stops at
- * `ceiling` bytes. Throws immediately on an oversized declared length. A
- * response without a readable stream (test doubles, some native bridges that
- * already bounded the body) is returned unchanged.
+ * `ceiling` bytes. Bodyless statuses (204, 304, …) are returned unchanged
+ * before checking `Content-Length`; oversized body-bearing responses throw
+ * immediately on an oversized declared length.
  */
-export function limitResponseBody(res: Response, ceiling: number): Response {
+export function limitResponseBody(res: Response, ceiling: number, method?: string): Response {
+  if (isBodylessResponse(res, method)) return res
   const declared = declaredLength(res)
   if (Number.isFinite(declared) && declared > ceiling) throw new ResponseTooLargeError(ceiling)
   const body = (res as { body?: ReadableStream<Uint8Array> | null }).body
@@ -71,8 +248,7 @@ export function limitResponseBody(res: Response, ceiling: number): Response {
     !body ||
     typeof body.pipeThrough !== "function" ||
     typeof TransformStream === "undefined" ||
-    typeof Response === "undefined" ||
-    NULL_BODY_STATUSES.has(res.status)
+    typeof Response === "undefined"
   ) {
     return res
   }

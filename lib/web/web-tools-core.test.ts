@@ -4,6 +4,7 @@ import {
   webFetch,
   webSearch,
   buildFetchExtractor,
+  selectRelevantPageContent,
   type WebSearchDeps,
 } from "./web-tools-core"
 import {
@@ -124,7 +125,10 @@ describe("webFetch", () => {
           ok: true,
           status: 200,
           headers: new Headers({ "content-type": "application/json" }),
-          text: async () => "",
+          text: async () =>
+            JSON.stringify({
+              tweet: { text: "a tweet", author: { name: "Jane", screen_name: "jane" } },
+            }),
           json: async () => ({
             tweet: { text: "a tweet", author: { name: "Jane", screen_name: "jane" } },
           }),
@@ -438,14 +442,15 @@ describe("webFetch", () => {
     expect(String(out.note)).toMatch(/pdf/i)
   })
 
-  it("returns raw bytes for binary content when format is raw", async () => {
+  it("returns lossless base64 bytes for binary content when format is raw", async () => {
     const fetchImpl = jest.fn(async () => res("rawpngbytes", "image/png"))
     const out = (await webFetch(
       { url: "https://x.test/logo.png", format: "raw" },
       { fetchImpl }
     )) as Record<string, unknown>
-    expect(out.binary).toBeUndefined()
-    expect(unwrapUntrustedContent(String(out.body))).toBe("rawpngbytes")
+    expect(out.binary).toBe(true)
+    expect(out.encoding).toBe("base64")
+    expect(unwrapUntrustedContent(String(out.body))).toBe(btoa("rawpngbytes"))
   })
 
   it("pages a long page via offset and reports totalLength + nextOffset", async () => {
@@ -495,6 +500,43 @@ describe("buildFetchExtractor", () => {
     expect(prompt).toContain("what?")
     expect(prompt).toContain("page text")
     expect(options?.system).toMatch(/extract only/i)
+  })
+
+  it("selects relevant tail sections beyond the 32 Ki prefix and reports partial coverage (#24)", async () => {
+    const intro = "# Overview\n\nOpening summary paragraph.\n\n"
+    const filler = Array.from(
+      { length: 45 },
+      (_, i) => `## Section ${i}\n\n${"filler prose ".repeat(70)}\n\n`
+    ).join("")
+    const tail = "## Final Pricing Appendix\n\nThe exact TAIL_MARKER_99 value is 42.75 USD.\n"
+    const page = intro + filler + tail
+    expect(page.length).toBeGreaterThan(36_000)
+
+    const complete = jest.fn(async (_prompt: string) => "TAIL_MARKER_99 is 42.75 USD")
+    const extract = buildFetchExtractor({ complete })
+    const result = await extract.distillWithCoverage!(page, "What is the TAIL_MARKER_99 value?")
+    expect(result.text).toBe("TAIL_MARKER_99 is 42.75 USD")
+    expect(result.coverage?.partial).toBe(true)
+    expect(result.coverage?.totalChars).toBe(page.length)
+    const [prompt] = complete.mock.calls[0]
+    expect(prompt).toContain("TAIL_MARKER_99")
+    expect(prompt).toContain("42.75 USD")
+    expect(prompt).toContain("Page excerpts")
+
+    // Also verifies CJK relevance matching near the end of a long page.
+    const cjkTail = "\n\n## 结算说明\n\n最终返还比例为百分之八十五。\n"
+    const selected = selectRelevantPageContent(
+      intro + filler + cjkTail,
+      "最终返还比例是多少？",
+      8_000
+    )
+    expect(selected.content).toContain("最终返还比例为百分之八十五")
+    expect(selected.coverage.partial).toBe(true)
+
+    // Tiny maxChars still returns a bounded excerpt instead of an empty string.
+    const tiny = selectRelevantPageContent("a".repeat(2_000) + " NEEDLE", "NEEDLE", 40)
+    expect(tiny.content.length).toBeGreaterThan(0)
+    expect(tiny.content.length).toBeLessThanOrEqual(40)
   })
 
   it("bounds the page text fed to the model", async () => {

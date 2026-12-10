@@ -38,29 +38,33 @@ test.describe("standalone Web browser preview", () => {
     }
   })
 
-  test("@smoke opens an actual iframe and exposes the shared engine selector", async ({ page }) => {
-    const input = page.getByRole("textbox", { name: "http://localhost:3000" })
-    await expect(input).toBeVisible()
-    await input.fill(`${site.origin}/frame`)
-    await input.press("Enter")
-    const frame = page.frameLocator('iframe[title="Web page preview"]')
-    await frame.getByRole("textbox", { name: "Frame note" }).fill("Web preview works")
-    await frame.getByRole("button", { name: "Save frame" }).click()
-    await expect(frame.locator("body")).toHaveAttribute("data-saved", "true")
-    await input.fill(`${site.origin}/changed`)
-    await input.press("Enter")
-    await expect(frame.getByRole("heading", { name: "Redesigned dashboard" })).toBeVisible()
-    await page.getByRole("button", { name: "Back", exact: true }).click()
-    await expect(input).toHaveValue(`${site.origin}/frame`)
-    await expect(frame.getByRole("textbox", { name: "Frame note" })).toBeVisible()
-    await page.getByRole("button", { name: "More browser actions" }).click()
-    await expect(page.getByRole("combobox", { name: "Browser engine" })).toBeVisible()
-    await page.screenshot({
-      path: ".cache/browser-web-access/web-preview.png",
-      fullPage: true,
-      animations: "disabled",
-    })
-  })
+  test(
+    "@smoke opens an actual iframe and exposes the shared engine selector",
+    { annotation: { type: "playground-case", description: "browser.web-preview" } },
+    async ({ page }) => {
+      const input = page.getByRole("textbox", { name: "http://localhost:3000" })
+      await expect(input).toBeVisible()
+      await input.fill(`${site.origin}/frame`)
+      await input.press("Enter")
+      const frame = page.frameLocator('iframe[title="Web page preview"]')
+      await frame.getByRole("textbox", { name: "Frame note" }).fill("Web preview works")
+      await frame.getByRole("button", { name: "Save frame" }).click()
+      await expect(frame.locator("body")).toHaveAttribute("data-saved", "true")
+      await input.fill(`${site.origin}/changed`)
+      await input.press("Enter")
+      await expect(frame.getByRole("heading", { name: "Redesigned dashboard" })).toBeVisible()
+      await page.getByRole("button", { name: "Back", exact: true }).click()
+      await expect(input).toHaveValue(`${site.origin}/frame`)
+      await expect(frame.getByRole("textbox", { name: "Frame note" })).toBeVisible()
+      await page.getByRole("button", { name: "More browser actions" }).click()
+      await expect(page.getByRole("combobox", { name: "Browser engine" })).toBeVisible()
+      await page.screenshot({
+        path: ".cache/browser-web-access/web-preview.png",
+        fullPage: true,
+        animations: "disabled",
+      })
+    }
+  )
 
   test("keeps a framing-denied URL available for manual recovery and external open", async ({
     page,

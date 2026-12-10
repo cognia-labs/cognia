@@ -21,6 +21,7 @@ use crate::ImportError;
 pub const PASSWORD_SERVICE: &str = "cognia.browser.passwords";
 pub const METADATA_SERVICE: &str = "cognia.browser.passwords.meta";
 pub const NEVER_SAVE_SERVICE: &str = "cognia.browser.passwords.never";
+pub const BATCH_SERVICE: &str = "cognia.browser.passwords.batches";
 
 /// One atomic mutation inside [`VaultBackend::apply_batch`] (F20).
 #[derive(Clone, Copy, Debug)]
@@ -197,7 +198,48 @@ pub enum ImportConflictPolicy {
     Overwrite,
 }
 
+/// Classification of one candidate entry during a dry-run import preview (F6).
+/// Never carries passwords.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportPreviewStatus {
+    New,
+    Identical,
+    Conflict,
+    Invalid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreviewEntry {
+    pub index: usize,
+    pub origin: String,
+    pub realm: Option<String>,
+    pub username: String,
+    pub status: ImportPreviewStatus,
+}
+
+/// Value-free metadata recorded for an import batch so newly added entries can
+/// be undone safely without storing overwritten passwords (F6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportBatchRecord {
+    pub id: String,
+    pub source: String,
+    pub imported_at: i64,
+    pub created_ids: Vec<String>,
+    pub updated_count: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportBatchOutcome {
+    pub batch_id: Option<String>,
+    pub tally: ImportTally,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportTally {
     pub imported: usize,
     pub updated: usize,
@@ -359,13 +401,22 @@ impl<B: VaultBackend> Vault<B> {
         now: i64,
         policy: ImportConflictPolicy,
     ) -> Result<SaveOutcome, ImportError> {
+        let _guard = self.lock();
+        self.save_with_policy_locked(credential, now, policy)
+    }
+
+    fn save_with_policy_locked(
+        &self,
+        credential: NewCredential,
+        now: i64,
+        policy: ImportConflictPolicy,
+    ) -> Result<SaveOutcome, ImportError> {
         let origin = normalize_origin(&credential.origin).ok_or(ImportError::InvalidDomain)?;
         if credential.password.is_empty() {
             return Err(ImportError::InvalidFormat);
         }
         let realm = credential.realm.filter(|realm| !realm.trim().is_empty());
         let note = clean_note(credential.note);
-        let _guard = self.lock();
         if let Some(mut existing) =
             self.find_exact(&origin, realm.as_deref(), &credential.username)?
         {
@@ -550,6 +601,276 @@ impl<B: VaultBackend> Vault<B> {
         tally
     }
 
+    /// Classify incoming imported credentials against the vault (including
+    /// intra-batch duplicate keys) without writing anything or returning
+    /// passwords (F6).
+    pub fn preview_import(
+        &self,
+        credentials: &[ImportedCredential],
+    ) -> Result<Vec<ImportPreviewEntry>, ImportError> {
+        let _guard = self.lock();
+        let existing = self.list()?;
+        let mut seen_in_batch: std::collections::HashMap<
+            (String, Option<String>, String),
+            (&SecretString, Option<String>),
+        > = std::collections::HashMap::new();
+        let mut out = Vec::with_capacity(credentials.len());
+        for (index, credential) in credentials.iter().enumerate() {
+            let realm = credential
+                .realm
+                .as_ref()
+                .filter(|realm| !realm.trim().is_empty())
+                .cloned();
+            let Some(origin) = normalize_origin(&credential.origin) else {
+                out.push(ImportPreviewEntry {
+                    index,
+                    origin: credential.origin.clone(),
+                    realm,
+                    username: credential.username.clone(),
+                    status: ImportPreviewStatus::Invalid,
+                });
+                continue;
+            };
+            if credential.password.is_empty() {
+                out.push(ImportPreviewEntry {
+                    index,
+                    origin,
+                    realm,
+                    username: credential.username.clone(),
+                    status: ImportPreviewStatus::Invalid,
+                });
+                continue;
+            }
+            let note = clean_note(credential.note.clone());
+            let key = (origin.clone(), realm.clone(), credential.username.clone());
+            let matched = existing.iter().find(|meta| {
+                meta.origin == origin
+                    && meta.realm == realm
+                    && meta.username == credential.username
+            });
+            let status = if let Some(meta) = matched {
+                let current = self
+                    .backend
+                    .get(PASSWORD_SERVICE, &meta.id)?
+                    .map(SecretString::from);
+                let same_password = current.as_ref() == Some(&credential.password);
+                let note_changes = note.is_some() && note != meta.note;
+                if same_password && !note_changes {
+                    ImportPreviewStatus::Identical
+                } else {
+                    ImportPreviewStatus::Conflict
+                }
+            } else if let Some((prev_password, prev_note)) = seen_in_batch.get(&key) {
+                let same_password = *prev_password == &credential.password;
+                let note_changes = note.is_some() && &note != prev_note;
+                if same_password && !note_changes {
+                    ImportPreviewStatus::Identical
+                } else {
+                    ImportPreviewStatus::Conflict
+                }
+            } else {
+                seen_in_batch.insert(key, (&credential.password, note));
+                ImportPreviewStatus::New
+            };
+            out.push(ImportPreviewEntry {
+                index,
+                origin,
+                realm,
+                username: credential.username.clone(),
+                status,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Save imported credentials with a default conflict policy plus optional
+    /// per-index overrides, holding the vault lock across the full batch and
+    /// recording value-free batch metadata for undo (F6).
+    pub fn import_with_overrides(
+        &self,
+        credentials: Vec<ImportedCredential>,
+        source: &str,
+        now: i64,
+        default_policy: ImportConflictPolicy,
+        overwrite_indices: &std::collections::HashSet<usize>,
+        skip_indices: &std::collections::HashSet<usize>,
+    ) -> ImportBatchOutcome {
+        let _guard = self.lock();
+        let mut tally = ImportTally::default();
+        let mut created_ids = Vec::new();
+        for (index, credential) in credentials.into_iter().enumerate() {
+            if skip_indices.contains(&index) {
+                tally.skipped += 1;
+                continue;
+            }
+            let policy = if overwrite_indices.contains(&index) {
+                ImportConflictPolicy::Overwrite
+            } else {
+                default_policy
+            };
+            match self.save_with_policy_locked(
+                NewCredential::from_imported(credential, source),
+                now,
+                policy,
+            ) {
+                Ok(SaveOutcome::Created(meta)) => {
+                    tally.imported += 1;
+                    created_ids.push(meta.id);
+                }
+                Ok(SaveOutcome::Updated(_)) => tally.updated += 1,
+                Ok(SaveOutcome::Unchanged(_)) => tally.skipped += 1,
+                Err(ImportError::CredentialExists) => {
+                    tally.conflicts_skipped += 1;
+                    tally.skipped += 1;
+                }
+                Err(ImportError::InvalidDomain | ImportError::InvalidFormat) => {
+                    tally.invalid += 1;
+                    tally.skipped += 1;
+                }
+                Err(_) => {
+                    tally.failed += 1;
+                }
+            }
+        }
+        let batch_id = if !created_ids.is_empty() {
+            let record = ImportBatchRecord {
+                id: new_id(),
+                source: source.to_owned(),
+                imported_at: now,
+                created_ids,
+                updated_count: tally.updated,
+            };
+            match serde_json::to_string(&record)
+                .map_err(|_| ImportError::InvalidFormat)
+                .and_then(|json| self.backend.set(BATCH_SERVICE, &record.id, &json))
+            {
+                Ok(()) => Some(record.id),
+                Err(error) => {
+                    log::warn!("browser password vault batch metadata write failed: {error:?}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        ImportBatchOutcome { batch_id, tally }
+    }
+
+    /// List recorded value-free import batches, most recent first (F6).
+    #[cfg(test)]
+    pub fn list_import_batches(&self) -> Result<Vec<ImportBatchRecord>, ImportError> {
+        let _guard = self.lock();
+        let ids = self.backend.list_accounts(BATCH_SERVICE)?;
+        let mut batches = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(raw) = self.backend.get(BATCH_SERVICE, &id)? {
+                if let Ok(record) = serde_json::from_str::<ImportBatchRecord>(&raw) {
+                    batches.push(record);
+                }
+            }
+        }
+        batches.sort_by(|a, b| b.imported_at.cmp(&a.imported_at).then_with(|| a.id.cmp(&b.id)));
+        Ok(batches)
+    }
+
+    /// Undo the newly created entries of one import batch atomically (F6).
+    /// Returns how many credentials were removed.
+    pub fn undo_import_batch(&self, batch_id: &str) -> Result<usize, ImportError> {
+        if !valid_id(batch_id) {
+            return Err(ImportError::CredentialNotFound);
+        }
+        let _guard = self.lock();
+        let raw = self
+            .backend
+            .get(BATCH_SERVICE, batch_id)?
+            .ok_or(ImportError::CredentialNotFound)?;
+        let record: ImportBatchRecord =
+            serde_json::from_str(&raw).map_err(|_| ImportError::InvalidFormat)?;
+        // Check presence by account key only so plaintext passwords are never
+        // decrypted onto the heap during undo.
+        let meta_ids: std::collections::HashSet<String> = self
+            .backend
+            .list_accounts(METADATA_SERVICE)?
+            .into_iter()
+            .collect();
+        let password_ids: std::collections::HashSet<String> = self
+            .backend
+            .list_accounts(PASSWORD_SERVICE)?
+            .into_iter()
+            .collect();
+        let existing_ids: Vec<&str> = record
+            .created_ids
+            .iter()
+            .filter(|id| meta_ids.contains(id.as_str()) || password_ids.contains(id.as_str()))
+            .map(String::as_str)
+            .collect();
+        let mut mutations = Vec::with_capacity(existing_ids.len() * 2 + 1);
+        for id in &existing_ids {
+            mutations.push(VaultMutation::Delete {
+                service: PASSWORD_SERVICE,
+                account: id,
+            });
+            mutations.push(VaultMutation::Delete {
+                service: METADATA_SERVICE,
+                account: id,
+            });
+        }
+        mutations.push(VaultMutation::Delete {
+            service: BATCH_SERVICE,
+            account: batch_id,
+        });
+        self.backend.apply_batch(&mutations)?;
+        Ok(existing_ids.len())
+    }
+
+    /// Atomically remove every stored password, metadata record, never-save
+    /// entry, and import batch record from the vault (F5).
+    pub fn clear_all(&self) -> Result<usize, ImportError> {
+        let _guard = self.lock();
+        let password_ids = self.backend.list_accounts(PASSWORD_SERVICE)?;
+        let meta_ids = self.backend.list_accounts(METADATA_SERVICE)?;
+        let never_ids = self.backend.list_accounts(NEVER_SAVE_SERVICE)?;
+        let batch_ids = self.backend.list_accounts(BATCH_SERVICE)?;
+        let mut credential_ids = std::collections::BTreeSet::new();
+        for id in &password_ids {
+            credential_ids.insert(id.clone());
+        }
+        for id in &meta_ids {
+            credential_ids.insert(id.clone());
+        }
+        let mut mutations = Vec::with_capacity(
+            password_ids.len() + meta_ids.len() + never_ids.len() + batch_ids.len(),
+        );
+        for id in &password_ids {
+            mutations.push(VaultMutation::Delete {
+                service: PASSWORD_SERVICE,
+                account: id,
+            });
+        }
+        for id in &meta_ids {
+            mutations.push(VaultMutation::Delete {
+                service: METADATA_SERVICE,
+                account: id,
+            });
+        }
+        for id in &never_ids {
+            mutations.push(VaultMutation::Delete {
+                service: NEVER_SAVE_SERVICE,
+                account: id,
+            });
+        }
+        for id in &batch_ids {
+            mutations.push(VaultMutation::Delete {
+                service: BATCH_SERVICE,
+                account: id,
+            });
+        }
+        if !mutations.is_empty() {
+            self.backend.apply_batch(&mutations)?;
+        }
+        Ok(credential_ids.len())
+    }
+
     /// Save every imported credential, overwriting conflicts.
     pub fn import(
         &self,
@@ -585,6 +906,7 @@ impl<B: VaultBackend> Vault<B> {
 
     pub fn add_never_save(&self, origin: &str) -> Result<(), ImportError> {
         let origin = normalize_origin(origin).ok_or(ImportError::InvalidDomain)?;
+        let _guard = self.lock();
         self.backend.set(NEVER_SAVE_SERVICE, &origin, "1")
     }
 
@@ -597,6 +919,7 @@ impl<B: VaultBackend> Vault<B> {
 
     pub fn remove_never_save(&self, origin: &str) -> Result<(), ImportError> {
         let origin = normalize_origin(origin).ok_or(ImportError::InvalidDomain)?;
+        let _guard = self.lock();
         self.backend.delete(NEVER_SAVE_SERVICE, &origin)
     }
 
@@ -1253,5 +1576,184 @@ mod tests {
         );
         assert_eq!(fail_tally.failed, 1);
         assert_eq!(fail_tally.skipped, 0);
+    }
+
+    #[test]
+    fn preview_per_item_override_batch_undo_and_clear_all_work_atomically() {
+        let vault = Vault::new(MemoryBackend::default());
+        let kept = vault
+            .save(new_credential("https://keep.example", "alice", "old-keep"), 100)
+            .unwrap()
+            .into_meta();
+        let overwritten = vault
+            .save(new_credential("https://over.example", "bob", "old-over"), 100)
+            .unwrap()
+            .into_meta();
+
+        let incoming = vec![
+            ImportedCredential {
+                origin: "https://keep.example".into(),
+                realm: None,
+                username: "alice".into(),
+                password: SecretString::from("new-keep".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            },
+            ImportedCredential {
+                origin: "https://over.example".into(),
+                realm: None,
+                username: "bob".into(),
+                password: SecretString::from("new-over".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            },
+            ImportedCredential {
+                origin: "https://fresh.example".into(),
+                realm: None,
+                username: "carol".into(),
+                password: SecretString::from("fresh-pass".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            },
+            ImportedCredential {
+                origin: "javascript:alert(1)".into(),
+                realm: None,
+                username: "bad".into(),
+                password: SecretString::from("x".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            },
+        ];
+
+        let preview = vault.preview_import(&incoming).unwrap();
+        assert_eq!(preview.len(), 4);
+        assert_eq!(preview[0].status, ImportPreviewStatus::Conflict);
+        assert_eq!(preview[1].status, ImportPreviewStatus::Conflict);
+        assert_eq!(preview[2].status, ImportPreviewStatus::New);
+        assert_eq!(preview[3].status, ImportPreviewStatus::Invalid);
+
+        let mut overwrite_indices = std::collections::HashSet::new();
+        overwrite_indices.insert(1);
+        let skip_indices = std::collections::HashSet::new();
+        let outcome = vault.import_with_overrides(
+            incoming,
+            "csv:chrome",
+            200,
+            ImportConflictPolicy::KeepExisting,
+            &overwrite_indices,
+            &skip_indices,
+        );
+        assert_eq!(outcome.tally.imported, 1);
+        assert_eq!(outcome.tally.updated, 1);
+        assert_eq!(outcome.tally.conflicts_skipped, 1);
+        assert_eq!(outcome.tally.invalid, 1);
+        assert_eq!(vault.password(&kept.id).unwrap().expose(), "old-keep");
+        assert_eq!(vault.password(&overwritten.id).unwrap().expose(), "new-over");
+
+        let batch_id = outcome.batch_id.expect("batch id recorded");
+        assert_eq!(vault.list_import_batches().unwrap().len(), 1);
+        let undone = vault.undo_import_batch(&batch_id).unwrap();
+        assert_eq!(undone, 1);
+        assert_eq!(vault.list().unwrap().len(), 2);
+        assert!(vault.list_import_batches().unwrap().is_empty());
+
+        vault.add_never_save("https://never.example").unwrap();
+        let cleared = vault.clear_all().unwrap();
+        assert_eq!(cleared, 2);
+        assert!(vault.list().unwrap().is_empty());
+        assert!(!vault.is_never_save("https://never.example").unwrap());
+    }
+
+    #[test]
+    fn preview_detects_identical_and_intra_batch_duplicates_and_undo_rejects_bad_batch_ids() {
+        let vault = Vault::new(MemoryBackend::default());
+        vault
+            .save(new_credential("https://same.example", "alice", "same-pw"), 100)
+            .unwrap();
+        let incoming = vec![
+            ImportedCredential {
+                origin: "https://same.example".into(),
+                realm: None,
+                username: "alice".into(),
+                password: SecretString::from("same-pw".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            },
+            ImportedCredential {
+                origin: "https://dup.example".into(),
+                realm: None,
+                username: "bob".into(),
+                password: SecretString::from("pw1".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            },
+            ImportedCredential {
+                origin: "https://dup.example".into(),
+                realm: None,
+                username: "bob".into(),
+                password: SecretString::from("pw2".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            },
+        ];
+        let preview = vault.preview_import(&incoming).unwrap();
+        assert_eq!(preview[0].status, ImportPreviewStatus::Identical);
+        assert_eq!(preview[1].status, ImportPreviewStatus::New);
+        assert_eq!(preview[2].status, ImportPreviewStatus::Conflict);
+
+        let mut skip_indices = std::collections::HashSet::new();
+        skip_indices.insert(2);
+        let outcome = vault.import_with_overrides(
+            incoming,
+            "csv",
+            200,
+            ImportConflictPolicy::KeepExisting,
+            &std::collections::HashSet::new(),
+            &skip_indices,
+        );
+        assert_eq!(outcome.tally.imported, 1);
+        assert_eq!(outcome.tally.skipped, 2);
+
+        // Invalid and missing batch IDs fail cleanly
+        assert_eq!(
+            vault.undo_import_batch("not-a-hex-id"),
+            Err(ImportError::CredentialNotFound)
+        );
+        assert_eq!(
+            vault.undo_import_batch("00000000000000000000000000000000"),
+            Err(ImportError::CredentialNotFound)
+        );
+
+        // Metadata write failure rolls back the individual credential write cleanly
+        vault
+            .backend
+            .fail_meta_writes
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let fail_outcome = vault.import_with_overrides(
+            vec![ImportedCredential {
+                origin: "https://rollback.example".into(),
+                realm: None,
+                username: "dan".into(),
+                password: SecretString::from("pw-rollback".to_string()),
+                created_at: None,
+                last_used_at: None,
+                note: None,
+            }],
+            "csv",
+            300,
+            ImportConflictPolicy::KeepExisting,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+        );
+        assert_eq!(fail_outcome.tally.failed, 1);
+        assert!(fail_outcome.batch_id.is_none());
+        assert_eq!(vault.list().unwrap().len(), 2);
     }
 }

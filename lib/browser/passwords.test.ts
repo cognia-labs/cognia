@@ -1,9 +1,20 @@
-jest.mock("@/lib/tauri", () => ({ transport: { call: jest.fn() } }))
+let mockLocalTransport: { call: jest.Mock } | undefined
+jest.mock("@/lib/tauri", () => ({
+  get localTransport() {
+    return mockLocalTransport
+  },
+  transport: { call: jest.fn() },
+}))
 
 import { transport } from "@/lib/tauri"
 import {
   copyCredential,
+  clearAllCredentials,
+  commitPasswordImport,
   deleteCredential,
+  previewPasswordsFromBrowser,
+  previewPasswordsFromCsv,
+  undoPasswordImport,
   exportCredentials,
   fillCredential,
   getPendingSave,
@@ -21,7 +32,10 @@ import {
 
 const call = transport.call as jest.Mock
 
-beforeEach(() => call.mockReset())
+beforeEach(() => {
+  mockLocalTransport = undefined
+  call.mockReset()
+})
 
 const meta = {
   id: "c1",
@@ -188,4 +202,66 @@ it("asks Rust to fill and normalizes absent fields to null", async () => {
   await expect(
     fillCredential({ target: "embedded", credentialId: "c1", url: "https://a.com" })
   ).resolves.toEqual({ filled: false, username: null, reason: null })
+})
+
+it("clears all saved credentials atomically through browser_password_clear_all (F5)", async () => {
+  call.mockResolvedValueOnce({ removed: 4 })
+  await expect(clearAllCredentials()).resolves.toEqual({ removed: 4 })
+  expect(call).toHaveBeenLastCalledWith("browser_password_clear_all", {})
+})
+
+it("previews, commits with per-item overrides, and undoes password import batches (F6)", async () => {
+  const preview = {
+    previewId: "pv-1",
+    entries: [
+      { index: 0, origin: "https://a.com", realm: null, username: "u", status: "conflict" },
+    ],
+    skipped: 0,
+    skippedAppBound: 0,
+    errors: [],
+  }
+  call.mockResolvedValueOnce(preview)
+  await expect(previewPasswordsFromBrowser("chrome", "Default")).resolves.toEqual(preview)
+  expect(call).toHaveBeenLastCalledWith("browser_password_preview_browser", {
+    browser: "chrome",
+    profile: "Default",
+  })
+
+  call.mockResolvedValueOnce(preview)
+  await previewPasswordsFromCsv("/tmp/p.csv", "chrome")
+  expect(call).toHaveBeenLastCalledWith("browser_password_preview_csv", {
+    path: "/tmp/p.csv",
+    format: "chrome",
+  })
+
+  call.mockResolvedValueOnce({
+    imported: 1,
+    updated: 1,
+    skipped: 0,
+    skippedAppBound: 0,
+    batchId: "b1",
+    errors: [],
+  })
+  await commitPasswordImport({
+    previewId: "pv-1",
+    conflictPolicy: "keep_existing",
+    overwriteIndices: [0],
+  })
+  expect(call).toHaveBeenLastCalledWith("browser_password_import_commit", {
+    previewId: "pv-1",
+    conflictPolicy: "keep_existing",
+    overwriteIndices: [0],
+  })
+
+  call.mockResolvedValueOnce({ removed: 1 })
+  await expect(undoPasswordImport("b1")).resolves.toEqual({ removed: 1 })
+  expect(call).toHaveBeenLastCalledWith("browser_password_import_undo", { batchId: "b1" })
+})
+
+it("prefers localTransport over the routed transport when available", async () => {
+  const localCall = jest.fn().mockResolvedValueOnce([])
+  mockLocalTransport = { call: localCall }
+  await listCredentials()
+  expect(localCall).toHaveBeenCalledWith("browser_password_list", {})
+  expect(call).not.toHaveBeenCalled()
 })

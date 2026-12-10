@@ -23,13 +23,13 @@
  * Fallback-eligible failures: network rejection, too-little extracted text,
  * convertible binary (PDF), a public anti-bot answer, an attempt timeout, a
  * vendor failure. Terminal: 404/410, a login/paywall/auth challenge, an
- * ambiguous 403, a policy refusal, an oversized body, cancellation, and the
- * operation deadline.
+ * ambiguous 403, a policy refusal, an oversized body, unsupported content,
+ * cancellation, and the operation deadline.
  *
  * Budgets come from `@cognia/web-search/operation-policy`: 60 s per read,
  * 20 s per attempt, 3 attempts, 8 MiB decoded body, bounded admission per
- * scope. After cancellation nothing further runs: no fallback, no
- * distillation, no cache write, no late result.
+ * scope. After cancellation or an authority change nothing further runs: no
+ * fallback, no distillation, no cache write, no late result.
  */
 
 import type {
@@ -47,13 +47,25 @@ import {
   EXTRACTED_RESULT_MAX_CHARS,
   getOperationAdmission,
   isAbortLike,
+  isTimeoutLike,
   OperationAdmissionError,
   RAW_RESULT_MAX_CHARS,
   READ_ATTEMPT_BUDGET_MS,
   RESPONSE_BYTE_CEILING,
   type OperationAdmission,
 } from "@cognia/web-search/operation-policy"
-import { readBodyBounded, ResponseTooLargeError } from "@cognia/web-search/bounded-response"
+import {
+  decodeResponseBytes,
+  encodeBytesBase64,
+  isBodylessResponse,
+  isInvalidEncodedBytes,
+  isResponseTooLarge,
+  isUnsupportedCharset,
+  parseContentTypeCharset,
+  readBytesBounded,
+  ResponseTooLargeError,
+} from "@cognia/web-search/bounded-response"
+import { opaqueDigest } from "@cognia/web-search/search-cache"
 import type { PluginHostToolErrorCode } from "@/types/plugin/plugin-host-tools"
 import {
   assertFetchTargetAllowed,
@@ -63,9 +75,9 @@ import {
 import { fetchCacheKey, representationSize, type FetchCacheLike } from "@/lib/web/fetch-cache"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
-import { platformReaderFor, scrapePlatform } from "./dispatch"
+import { platformReaderFor, readPlatform } from "./dispatch"
 import { readViaJina } from "./jina"
-import { readWithVendor } from "./vendor-readers"
+import { classifyVendorStatus, readWithVendor } from "./vendor-readers"
 import {
   boundedDetail,
   isFallbackEligible,
@@ -85,16 +97,25 @@ export interface ReadRequest {
   method?: string
   headers?: Record<string, string>
   body?: string
-  /** Read-window cap, in CHARACTERS (legacy name). */
+  /** Read-window cap, in CHARACTERS (legacy name; clamped to the shared output ceiling). */
   maxBytes?: number
   format?: FetchFormat
   prompt?: string
   /** Read-window start, in characters. */
   offset?: number
+  /** Snapshot identifier returned by an earlier page read to enforce same-version paging. */
+  snapshotId?: string
   /** Pin one reader. Strict unless `allowFallback: true`. */
   reader?: WebReaderId
   /** `false` turns a configured default reader into a strict pin; `true` lets a pinned reader fall back. */
   allowFallback?: boolean
+}
+
+export interface DistillationCoverage {
+  inspectedChars: number
+  totalChars: number
+  partial: boolean
+  ranges?: Array<{ start: number; end: number }>
 }
 
 /** Distill page text down to just the content relevant to `prompt`. */
@@ -109,6 +130,15 @@ export type FetchSummarize = ((
    * (ADR-0236) is never answered from a distillation made under the old one.
    */
   instructions?: () => string
+  /**
+   * Optional extended entry returning both the distilled text and how much of
+   * the page was inspected when the page exceeded the extractor input budget.
+   */
+  distillWithCoverage?: (
+    text: string,
+    prompt: string,
+    signal?: AbortSignal
+  ) => Promise<{ text: string; coverage?: DistillationCoverage }>
 }
 
 export interface ReaderHostDeps {
@@ -123,9 +153,9 @@ export interface ReaderHostDeps {
   scope?: string
   /**
    * The current authority. Compared with `scope` before every outbound stage,
-   * before a cache hit is served and before publishing; a mismatch (account
-   * switch, or the host revoking the settings this read was planned under)
-   * stops the read.
+   * before distillation, before a cache hit is served and before publishing; a
+   * mismatch (account switch, or the host revoking the settings this read was
+   * planned under) stops the read immediately.
    */
   activeScope?: () => string | undefined
   allowPrivateHosts?: boolean
@@ -138,6 +168,13 @@ export interface ReaderHostDeps {
   hostReachable?: Partial<Record<WebReaderId, boolean>>
   /** Whether the transport cancels the physical request on abort (disclosed when false). */
   transportCancels?: boolean
+  /**
+   * Whether the transport honors `redirect: "manual"` so each redirect hop can
+   * be checked before it is followed. Defaults to `true`. When `false`, any
+   * redirect followed automatically without hop checks is refused unless
+   * private hosts are explicitly allowed.
+   */
+  transportManualRedirects?: boolean
   admission?: OperationAdmission
   /** Test seams. */
   attemptBudgetMs?: number
@@ -157,6 +194,7 @@ export type ReaderFailureReason =
   | "cancelled"
   | "timeout"
   | "scope-changed"
+  | "snapshot-changed"
   | "admission-full"
   | "distillation-unavailable"
   | "distillation-failed"
@@ -200,8 +238,33 @@ const MIN_LOCAL_EXTRACT = 200
 
 const ANTI_BOT_MARKERS =
   /(just a moment|cf-chl|cf_chl|attention required|captcha|ddos-guard|datadome|perimeterx|_incapsula_|access denied by|checking your browser)/i
-const LOGIN_MARKERS =
-  /(sign[ -]?in to continue|log[ -]?in to continue|please (?:sign|log)[ -]?in|subscribe to (?:continue|read)|paywall|members only|登录后(?:查看|继续|阅读)|请先登录)/i
+
+/** Imperative sign-in / subscription gate phrases. */
+const AUTH_GATE_PHRASES =
+  /(sign[ -]?in to continue|log[ -]?in to continue|please (?:sign|log)[ -]?in|you must (?:be )?log(?:ged)?[ -]?in|subscribe to (?:continue|read)|登录后(?:查看|继续|阅读)|请先登录)/i
+
+/** Weak topical words that also occur in normal articles discussing paywalls. */
+const WEAK_PAYWALL_MARKERS = /(paywall|members only|subscription required|subscriber[- ]only)/i
+
+/** Structural login/paywall HTML cues (password inputs, auth forms, login/subscribe CTAs). */
+const AUTH_STRUCTURE_MARKERS =
+  /(<input\b[^>]*\btype\s*=\s*["']?password["']?|<form\b[^>]*\b(?:login|log-in|signin|sign-in|auth|subscribe|paywall)\b|<a\b[^>]*\bhref\s*=\s*["'][^"']*\b(?:login|log-in|signin|sign-in|subscribe|paywall)\b|<(?:a|button)\b[^>]*>(?:\s*<[^>]+>\s*)*(?:sign[ -]?in|log[ -]?in|subscribe|登录|立即登录|订阅)(?:\s*<[^>]+>\s*)*<\/(?:a|button)>)/i
+
+function isAuthWallPage(text: string, rawHtml: string): boolean {
+  if (text.length >= MIN_LOCAL_EXTRACT) return false
+  const hasAuthStructure = AUTH_STRUCTURE_MARKERS.test(rawHtml)
+  const hasArticleTag = /<article\b/i.test(rawHtml)
+  if (AUTH_GATE_PHRASES.test(text)) {
+    // Either paired with a real auth form/CTA, or a bare gate stub with no article prose.
+    return hasAuthStructure || (!hasArticleTag && text.length <= 80)
+  }
+  // Topical words like "paywall" or "members only" need structural gate evidence
+  // so short public articles discussing paywalls are never misclassified.
+  if (WEAK_PAYWALL_MARKERS.test(text || rawHtml)) {
+    return hasAuthStructure
+  }
+  return false
+}
 
 function fail(
   code: PluginHostToolErrorCode,
@@ -220,8 +283,18 @@ function isTextualContentType(contentType: string): boolean {
   )
 }
 
+function isHtmlResponse(contentType: string, raw: string): boolean {
+  if (/\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)) return true
+  if (contentType.trim()) return false
+  return /^\s*<(?:!doctype\s+html|html|head|body|article|main|section|div|p|h[1-6])\b/i.test(raw)
+}
+
 function looksLikePdf(contentType: string, url: string): boolean {
   return /application\/pdf/i.test(contentType) || /\.pdf(?:$|[?#])/i.test(url)
+}
+
+function computeSnapshotId(url: string, content: string): string {
+  return `snap:${content.length.toString(36)}:${opaqueDigest(`${url}\u0000${content}`)}`
 }
 
 /**
@@ -234,7 +307,10 @@ export function windowText(
   cap: number
 ): { slice: string; total: number; start: number; truncated: boolean; nextOffset?: number } {
   const total = text.length
-  const start = offset && offset > 0 ? Math.min(Math.floor(offset), total) : 0
+  const start =
+    typeof offset === "number" && Number.isFinite(offset) && offset > 0
+      ? Math.min(Math.floor(offset), total)
+      : 0
   const slice = text.slice(start, start + cap)
   const end = start + slice.length
   const truncated = end < total
@@ -249,7 +325,13 @@ function classifyOriginStatus(status: number, body: string): ReadFailureClass | 
   if (status === 401 || status === 407) return "auth-required"
   if (status === 403 || status === 429 || status === 503) {
     if (ANTI_BOT_MARKERS.test(body)) return "anti-bot"
-    if (status === 403 && LOGIN_MARKERS.test(body)) return "auth-required"
+    if (
+      status === 403 &&
+      (AUTH_GATE_PHRASES.test(body) ||
+        (WEAK_PAYWALL_MARKERS.test(body) && AUTH_STRUCTURE_MARKERS.test(body)))
+    ) {
+      return "auth-required"
+    }
     if (status === 429) return "anti-bot"
     return status === 403 ? "ambiguous-forbidden" : undefined
   }
@@ -267,13 +349,27 @@ interface ResolvedRequest {
 }
 
 /** Is `reader` usable on this host for this policy (ignoring the URL)? */
-function readerUsable(reader: WebReaderId, deps: ReaderHostDeps): boolean {
+function readerUsable(
+  reader: WebReaderId,
+  deps: Pick<ReaderHostDeps, "policy" | "hostReachable" | "credentialFor">
+): boolean {
   if (!deps.policy.enabled.has(reader)) return false
   if (deps.hostReachable && deps.hostReachable[reader] === false) return false
   if ((CREDENTIALED_WEB_READER_IDS as readonly string[]).includes(reader)) {
     return Boolean(deps.credentialFor?.(reader as CredentialedWebReaderId)?.trim())
   }
   return true
+}
+
+/**
+ * Readers that are enabled, reachable on this host, AND have any required
+ * credential. Shared by execution planning and tool-description disclosure so
+ * the model is never promised an unusable reader.
+ */
+export function usableReaders(
+  deps: Pick<ReaderHostDeps, "policy" | "hostReachable" | "credentialFor">
+): WebReaderId[] {
+  return [...deps.policy.enabled].filter((id) => readerUsable(id, deps))
 }
 
 /**
@@ -286,7 +382,7 @@ export function planReaders(
   deps: Pick<ReaderHostDeps, "policy" | "hostReachable" | "credentialFor">
 ): { plan: WebReaderId[]; strict: boolean; pinned?: WebReaderId } {
   const policy = deps.policy
-  const usable = (id: WebReaderId) => readerUsable(id, deps as ReaderHostDeps)
+  const usable = (id: WebReaderId) => readerUsable(id, deps)
   const platform = platformReaderFor(url)
   const auto: WebReaderId[] = []
   if (platform && usable(platform)) auto.push(platform)
@@ -327,7 +423,12 @@ interface ReadRepresentation {
   status: number
   statusSource: StatusSource
   originStatus?: number
+  /** Final URL when known (else requested URL). */
   url: string
+  /** Original URL requested by the caller. */
+  requestedUrl?: string
+  /** Final URL after redirects, set when it differs from `requestedUrl`. */
+  finalUrl?: string
   contentType: string
   reader: WebReaderId
   source?: string
@@ -336,34 +437,59 @@ interface ReadRepresentation {
   text?: string
   /** Raw body for non-extracted responses. */
   body?: string
+  /** Encoding of `text` / `body` (e.g. "utf-8", "windows-1252", "base64"). */
+  encoding?: string
+  /** Deterministic content snapshot identifier for same-version pagination. */
+  snapshotId?: string
   binary?: true
   note?: string
   extraction?: string
   distilled?: boolean
+  distillationCoverage?: DistillationCoverage
   warnings?: string[]
 }
 
 function shapeWindow(
   rep: ReadRepresentation,
   request: ReadRequest,
-  extras: { cacheHit?: boolean; cacheBypass?: string; attempts?: WebReaderId[] }
+  extras: {
+    cacheHit?: boolean
+    cacheBypass?: string
+    extraWarnings?: string[]
+    attempts?: WebReaderId[]
+  }
 ): Record<string, unknown> {
   const isText = typeof rep.text === "string"
-  const userCap = request.maxBytes && request.maxBytes > 0 ? request.maxBytes : undefined
-  const cap = userCap ?? (isText ? EXTRACTED_RESULT_MAX_CHARS : RAW_RESULT_MAX_CHARS)
+  const defaultCap = isText ? EXTRACTED_RESULT_MAX_CHARS : RAW_RESULT_MAX_CHARS
+  const requestedCap =
+    typeof request.maxBytes === "number" &&
+    Number.isFinite(request.maxBytes) &&
+    request.maxBytes > 0
+      ? Math.max(1, Math.floor(request.maxBytes))
+      : undefined
+  // Callers may narrow the output window, never amplify it past the shared ceiling.
+  const cap = requestedCap !== undefined ? Math.min(requestedCap, defaultCap) : defaultCap
   const content = isText ? rep.text! : rep.body
   const win = content !== undefined ? windowText(content, request.offset, cap) : undefined
-  const warnings = [...(rep.warnings ?? []), ...(extras.cacheBypass ? [extras.cacheBypass] : [])]
+  const warnings = [
+    ...(rep.warnings ?? []),
+    ...(extras.extraWarnings ?? []),
+    ...(extras.cacheBypass ? [extras.cacheBypass] : []),
+  ]
+  const redirected = Boolean(rep.finalUrl && rep.requestedUrl && rep.finalUrl !== rep.requestedUrl)
   return {
     ok: rep.ok,
     status: rep.status,
     url: rep.url,
+    ...(redirected ? { requestedUrl: rep.requestedUrl, finalUrl: rep.finalUrl } : {}),
     contentType: rep.contentType,
+    ...(rep.encoding ? { encoding: rep.encoding } : {}),
     ...(rep.source ? { source: rep.source } : {}),
     reader: rep.reader,
     statusSource: rep.statusSource,
     ...(rep.originStatus !== undefined ? { originStatus: rep.originStatus } : {}),
     ...(rep.title ? { title: rep.title } : {}),
+    ...(rep.snapshotId ? { snapshotId: rep.snapshotId } : {}),
     ...(win
       ? {
           [isText ? "text" : "body"]: win.slice,
@@ -373,9 +499,10 @@ function shapeWindow(
           readWindow: { offset: win.start, cap, unit: "characters" as const },
         }
       : {}),
-    ...(rep.binary ? { binary: true as const, note: rep.note } : {}),
+    ...(rep.binary ? { binary: true as const, ...(rep.note ? { note: rep.note } : {}) } : {}),
     ...(rep.extraction ? { extraction: rep.extraction } : {}),
     ...(rep.distilled !== undefined ? { distilled: rep.distilled } : {}),
+    ...(rep.distillationCoverage ? { distillationCoverage: rep.distillationCoverage } : {}),
     ...(warnings.length ? { warnings } : {}),
     ...(extras.cacheHit ? { cacheHit: true } : {}),
     ...(extras.attempts && extras.attempts.length > 1 ? { attemptedReaders: extras.attempts } : {}),
@@ -481,6 +608,16 @@ export async function readWithPolicy(
     )
   }
 
+  // Fail closed BEFORE admission or any network / paid-reader call when
+  // required distillation is on and this host has no utility model.
+  if (policy.distillation === "required" && !deps.summarize) {
+    return fail(
+      "unsupported-host",
+      "distillation-unavailable",
+      "Required distillation is on but no utility model is available on this host; configure one or change the Reader distillation setting."
+    )
+  }
+
   const admission = deps.admission ?? getOperationAdmission()
   const scope = deps.scope ?? "default"
   // The whole-read deadline starts before admission: time spent queued for a
@@ -493,6 +630,13 @@ export async function readWithPolicy(
     deadline.dispose()
     if (error instanceof OperationAdmissionError) {
       return fail("rate-limited", "admission-full", error.message)
+    }
+    if (deps.activeScope && deps.activeScope() !== deps.scope) {
+      return fail(
+        "execution-failed",
+        "scope-changed",
+        "Read discarded: the account, runtime or Reader settings changed during the request"
+      )
     }
     return deadline.timedOut() && !deps.signal?.aborted
       ? fail(
@@ -519,14 +663,23 @@ async function runRead(
   timedOut: () => boolean
 ): Promise<Record<string, unknown> | ReaderFailureResult> {
   const policy = deps.policy
-  const cancelledResult = (): ReaderFailureResult =>
-    timedOut() && !deps.signal?.aborted
+  const scopeChanged = () => Boolean(deps.activeScope && deps.activeScope() !== deps.scope)
+  const scopeChangedResult = () =>
+    fail(
+      "execution-failed",
+      "scope-changed",
+      "Read discarded: the account, runtime or Reader settings changed during the request"
+    )
+  const cancelledResult = (): ReaderFailureResult => {
+    if (scopeChanged()) return scopeChangedResult()
+    return timedOut() && !deps.signal?.aborted
       ? fail(
           "execution-failed",
           "timeout",
           `web_fetch exceeded its ${Math.round(policy.timeoutMs / 1000)}s budget`
         )
       : fail("execution-failed", "cancelled", "web_fetch was cancelled")
+  }
 
   // Plan. Direct-only and private requests never consult remote readers.
   let plan: WebReaderId[]
@@ -583,23 +736,27 @@ async function runRead(
         distillation: policy.distillation,
       })
     : ""
-  const scopeChanged = () => Boolean(deps.activeScope && deps.activeScope() !== deps.scope)
-  const scopeChangedResult = () =>
-    fail(
-      "execution-failed",
-      "scope-changed",
-      "Read discarded: the account, runtime or Reader settings changed during the request"
-    )
+  const isPagedContinuation =
+    typeof request.offset === "number" && Number.isFinite(request.offset) && request.offset > 0
+  let expiredSnapshotId: string | undefined
   if (cacheable) {
     const hit = deps.cache!.get(cacheKey) as ReadRepresentation | null
     // A hit is published under the same authority as a fresh read: not after
     // cancellation, not across a scope change, and only while the reader that
     // produced it is still enabled, credentialed and reachable here.
     if (hit && readerUsable(hit.reader, deps)) {
-      if (signal.aborted) return cancelledResult()
       if (scopeChanged()) return scopeChangedResult()
+      if (signal.aborted) return cancelledResult()
+      if (request.snapshotId && hit.snapshotId && hit.snapshotId !== request.snapshotId) {
+        return fail(
+          "execution-failed",
+          "snapshot-changed",
+          "The cached page snapshot does not match the requested snapshotId; re-read from offset 0 without snapshotId to view the updated page."
+        )
+      }
       return shapeWindow(hit, request, { cacheHit: true })
     }
+    expiredSnapshotId = deps.cache!.getExpiredSnapshot?.(cacheKey)
   }
 
   const maxAttempts = Math.max(1, policy.maxAttempts)
@@ -611,6 +768,7 @@ async function runRead(
 
   for (const reader of plan) {
     if (attempted.length >= maxAttempts) break
+    if (scopeChanged()) return scopeChangedResult()
     if (signal.aborted) return cancelledResult()
     // External readers run only as the pinned reader or after an eligible failure.
     const isRemote = REMOTE_WEB_READER_IDS.includes(reader) && reader !== "fxtwitter"
@@ -624,20 +782,37 @@ async function runRead(
       break
     }
     if (!readerUsable(reader, deps)) continue
-    // Nothing leaves the host under an authority that has since changed.
-    if (scopeChanged()) return scopeChangedResult()
     attempted.push(reader)
 
     let outcome: StageOutcome
     try {
       outcome = await runStage(reader, resolved, deps, signal)
     } catch (error) {
-      if (signal.aborted || isAbortLike(error)) return cancelledResult()
-      outcome = {
-        kind: "failure",
-        reader,
-        failure: "network",
-        detail: boundedDetail(error),
+      if (scopeChanged()) return scopeChangedResult()
+      if (signal.aborted) return cancelledResult()
+      if (isTimeoutLike(error)) {
+        outcome = {
+          kind: "failure",
+          reader,
+          failure: "attempt-timeout",
+          detail: boundedDetail(error) || "reader attempt timed out",
+        }
+      } else if (isAbortLike(error) && deps.signal?.aborted) {
+        return cancelledResult()
+      } else if (isResponseTooLarge(error)) {
+        outcome = {
+          kind: "failure",
+          reader,
+          failure: "too-large",
+          detail: error.message,
+        }
+      } else {
+        outcome = {
+          kind: "failure",
+          reader,
+          failure: "network",
+          detail: boundedDetail(error),
+        }
       }
     }
 
@@ -664,7 +839,7 @@ async function runRead(
     }
     if (outcome.kind === "failure") {
       lastFailure = outcome
-      if (outcome.failure === "too-large") {
+      if (outcome.failure === "too-large" || outcome.failure === "unsupported-content") {
         terminal = outcome
         break
       }
@@ -697,6 +872,9 @@ async function runRead(
     }
   }
 
+  // Re-verify authority BEFORE distillation so an account/Host/settings change
+  // during the fetch stage can never start an unauthorized utility-model call.
+  if (scopeChanged()) return scopeChangedResult()
   if (signal.aborted) return cancelledResult()
 
   // Whenever this read distills (a `prompt`, best-effort or required), a
@@ -719,36 +897,77 @@ async function runRead(
       status: terminal.status,
       statusSource: "origin",
       extraction: /json/i.test(terminal.contentType) ? "json" : "text",
+      ...(terminal.finalUrl ? { finalUrl: terminal.finalUrl } : {}),
+      ...(terminal.encoding ? { encoding: terminal.encoding } : {}),
     }
     terminal = undefined
   }
 
   let rep: ReadRepresentation | ReaderFailureResult
   if (produced) {
-    rep = await finishContent(produced, resolved, deps, signal, question, originFailure?.status)
+    rep = await finishContent(
+      produced,
+      resolved,
+      deps,
+      signal,
+      question,
+      originFailure?.status,
+      scopeChanged,
+      scopeChangedResult
+    )
   } else if (terminal || originFailure?.http) {
     rep = finishTerminal((terminal ?? originFailure!.http)!, resolved, policy.distillation)
   } else {
     rep = failureToResult(lastFailure, plan)
   }
+  if (scopeChanged()) return scopeChangedResult()
   if (signal.aborted) return cancelledResult()
   if ("code" in rep) return rep
 
-  // Final authority check before publishing or caching.
-  if (scopeChanged()) return scopeChangedResult()
+  // Compute deterministic snapshot identity for the final representation.
+  const repContent = typeof rep.text === "string" ? rep.text : rep.body
+  if (repContent !== undefined && !rep.snapshotId) {
+    rep.snapshotId = computeSnapshotId(rep.url, repContent)
+  }
+
+  // Same-version paging check: if the caller asked for a specific snapshotId
+  // OR resumed with offset > 0 after cache TTL expiry and the content changed,
+  // refuse to splice a different document version at the stale offset.
+  const expectedSnapshot =
+    request.snapshotId ?? (isPagedContinuation ? expiredSnapshotId : undefined)
+  if (expectedSnapshot && rep.snapshotId && rep.snapshotId !== expectedSnapshot) {
+    return fail(
+      "execution-failed",
+      "snapshot-changed",
+      "The page content changed since the previous read; re-read from offset 0 without snapshotId to view the updated page."
+    )
+  }
+
+  // Never cache a temporarily degraded distillation (best-effort failure) under
+  // the distilled cache key — once the utility model recovers, the next read
+  // must retry distillation instead of serving stale undistilled text.
+  const degradedDistillation = question !== undefined && rep.distilled === false
   let cacheBypass: string | undefined
-  if (cacheable && rep.ok && !rep.binary) {
+  if (cacheable && rep.ok && !rep.binary && !degradedDistillation) {
     const stored = deps.cache!.set(cacheKey, rep, representationSize(rep))
-    if (stored === false)
+    if (stored === false) {
       cacheBypass = "cache-bypass: document too large to keep; paging refetches it"
+    }
+  }
+  const extraWarnings: string[] = []
+  if (isPagedContinuation && cacheable && !expectedSnapshot) {
+    extraWarnings.push(
+      "snapshot-unverified: cache missed while paging with offset; pass snapshotId or re-read from offset 0 to verify continuity"
+    )
   }
   if (deps.transportCancels === false) {
-    rep.warnings = [
-      ...(rep.warnings ?? []),
-      "transport-cancellation: this host cannot recall an in-flight request",
-    ]
+    extraWarnings.push("transport-cancellation: this host cannot recall an in-flight request")
   }
-  return shapeWindow(rep, request, { cacheBypass, attempts: attempted })
+  return shapeWindow(rep, request, {
+    cacheBypass,
+    extraWarnings,
+    attempts: attempted,
+  })
 }
 
 async function runStage(
@@ -760,100 +979,205 @@ async function runStage(
   const attemptBudget = deps.attemptBudgetMs ?? READ_ATTEMPT_BUDGET_MS
   const attempt = createAttemptSignal(signal, attemptBudget)
   const fetchImpl = deps.fetchImpl ?? fetch
-  try {
+  const byteCeiling = deps.byteCeiling ?? RESPONSE_BYTE_CEILING
+  const runAdapter = async (): Promise<StageOutcome> => {
+    let outcome: StageOutcome
     switch (reader) {
       case "direct":
-        return await readDirect(resolved, deps, fetchImpl, attempt.signal)
+        outcome = await readDirect(resolved, deps, fetchImpl, attempt.signal)
+        break
       case "platform":
       case "fxtwitter": {
         // Each origin reader serves only its own sites: `platform` must never
         // reach FxTwitter for an X link (a third party the user may have
         // disabled), and neither applies to an ordinary page.
         if (platformReaderFor(resolved.url) !== reader) {
-          return {
+          outcome = {
             kind: "failure",
             reader,
             failure: "unavailable",
             detail: `the ${reader} reader does not handle this site`,
           }
+          break
         }
-        const scraped = await scrapePlatform(resolved.url, fetchImpl, attempt.signal)
-        if (!scraped || !scraped.markdown.trim()) {
-          return {
+        const scraped = await readPlatform(resolved.url, fetchImpl, attempt.signal, byteCeiling)
+        if (!scraped.ok) {
+          let failure: ReadFailureClass
+          if (scraped.reason === "too-large") {
+            failure = "too-large"
+          } else if (scraped.reason === "timeout") {
+            failure = "attempt-timeout"
+          } else if (scraped.reason === "network") {
+            failure = "network"
+          } else if (scraped.reason === "empty-content") {
+            failure = "thin"
+          } else if (scraped.reason === "http-error") {
+            failure =
+              reader === "platform"
+                ? (classifyOriginStatus(scraped.status ?? 0, scraped.bodySnippet ?? "") ??
+                  "network")
+                : classifyVendorStatus(scraped.status)
+          } else {
+            failure = "unavailable"
+          }
+          outcome = {
+            kind: "failure",
+            reader,
+            failure,
+            detail: boundedDetail(scraped.error),
+            ...(scraped.status !== undefined
+              ? {
+                  status: scraped.status,
+                  statusSource:
+                    scraped.statusSource ?? (reader === "platform" ? "origin" : "reader-service"),
+                }
+              : {}),
+          }
+          break
+        }
+        if (!scraped.result.markdown.trim()) {
+          outcome = {
             kind: "failure",
             reader,
             failure: "thin",
-            detail: "platform reader returned nothing",
+            detail: "platform reader returned empty content",
+            status: scraped.status,
+            statusSource: scraped.statusSource,
           }
+          break
         }
-        return {
+        outcome = {
           kind: "content",
           reader,
-          source: scraped.source,
-          text: scraped.markdown,
-          ...(scraped.title ? { title: scraped.title } : {}),
+          source: scraped.result.source,
+          text: scraped.result.markdown,
+          ...(scraped.result.title ? { title: scraped.result.title } : {}),
           contentType: "text/markdown",
-          status: 200,
-          statusSource: reader === "platform" ? "origin" : "reader-service",
+          status: scraped.status,
+          statusSource: scraped.statusSource,
           extraction: "markdown",
+          ...(scraped.finalUrl ? { finalUrl: scraped.finalUrl } : {}),
         }
+        break
       }
       case "jina": {
-        const outcome = await readViaJina(
-          resolved.url,
-          fetchImpl,
-          attempt.signal,
-          deps.byteCeiling ?? RESPONSE_BYTE_CEILING
-        )
-        if (!outcome.ok) {
-          return {
+        const jina = await readViaJina(resolved.url, fetchImpl, attempt.signal, byteCeiling)
+        if (!jina.ok) {
+          outcome = {
             kind: "failure",
             reader,
             failure:
-              outcome.error === "too_large"
+              jina.error === "too_large"
                 ? "too-large"
-                : outcome.status === 429
-                  ? "vendor-rate-limit"
-                  : outcome.error === "empty_content"
-                    ? "thin"
-                    : "vendor-error",
-            detail: boundedDetail(outcome.error),
-            ...(outcome.status !== undefined
-              ? { status: outcome.status, statusSource: "reader-service" as const }
+                : jina.error === "timeout"
+                  ? "attempt-timeout"
+                  : jina.status === 429
+                    ? "vendor-rate-limit"
+                    : jina.error === "empty_content"
+                      ? "thin"
+                      : "vendor-error",
+            detail: boundedDetail(jina.error),
+            ...(jina.status !== undefined
+              ? { status: jina.status, statusSource: "reader-service" as const }
               : {}),
           }
+          break
         }
-        return {
+        if (!jina.result.markdown.trim()) {
+          outcome = {
+            kind: "failure",
+            reader,
+            failure: "thin",
+            detail: "Jina returned empty content",
+            status: jina.status,
+            statusSource: "reader-service",
+          }
+          break
+        }
+        outcome = {
           kind: "content",
           reader,
           source: "jina",
-          text: outcome.result.markdown,
-          ...(outcome.result.title ? { title: outcome.result.title } : {}),
+          text: jina.result.markdown,
+          ...(jina.result.title ? { title: jina.result.title } : {}),
           contentType: "text/markdown",
-          status: outcome.status,
+          status: jina.status,
           statusSource: "reader-service",
           extraction: "markdown",
         }
+        break
       }
       default: {
         const key = deps.credentialFor?.(reader as CredentialedWebReaderId)
         if (!key) {
-          return { kind: "failure", reader, failure: "unavailable", detail: "no stored credential" }
+          outcome = {
+            kind: "failure",
+            reader,
+            failure: "unavailable",
+            detail: "no stored credential",
+          }
+          break
         }
-        return await readWithVendor(reader as CredentialedWebReaderId, resolved.url, key, {
+        outcome = await readWithVendor(reader as CredentialedWebReaderId, resolved.url, key, {
           signal: attempt.signal,
           attemptBudgetMs: attemptBudget,
         })
+        break
       }
     }
-  } catch (error) {
-    // The attempt's own deadline (not the operation's) ⇒ eligible to fall back.
-    if (attempt.signal.aborted && !signal.aborted) {
+
+    return outcome
+  }
+  try {
+    const stagePromise = runAdapter()
+    // Suppress unhandled rejections if the attempt budget expires before a hung adapter settles.
+    stagePromise.catch(() => {})
+    let onAttemptAbort: (() => void) | undefined
+    const attemptAborted = new Promise<never>((_resolve, reject) => {
+      onAttemptAbort = () =>
+        reject(attempt.signal.reason ?? new DOMException("Aborted", "AbortError"))
+      if (attempt.signal.aborted) onAttemptAbort()
+      else attempt.signal.addEventListener("abort", onAttemptAbort, { once: true })
+    })
+    let outcome: StageOutcome
+    try {
+      outcome = await Promise.race([stagePromise, attemptAborted])
+    } finally {
+      if (onAttemptAbort) attempt.signal.removeEventListener("abort", onAttemptAbort)
+    }
+
+    // Do not accept a late adapter result after the attempt budget or operation
+    // deadline / caller cancellation already fired.
+    if (signal.aborted) {
+      throw signal.reason ?? new DOMException("Aborted", "AbortError")
+    }
+    if (attempt.timedOut()) {
       return {
         kind: "failure",
         reader,
         failure: "attempt-timeout",
-        detail: "reader attempt timed out",
+        detail: "reader attempt exceeded its time budget",
+      }
+    }
+    return outcome
+  } catch (error) {
+    if (signal.aborted) throw error
+    // Either the attempt's own deadline or a transport timeout ⇒ eligible to fall back,
+    // never misclassified as caller cancellation.
+    if (attempt.timedOut() || isTimeoutLike(error)) {
+      return {
+        kind: "failure",
+        reader,
+        failure: "attempt-timeout",
+        detail: boundedDetail(error) || "reader attempt timed out",
+      }
+    }
+    if (isResponseTooLarge(error)) {
+      return {
+        kind: "failure",
+        reader,
+        failure: "too-large",
+        detail: error.message,
       }
     }
     throw error
@@ -862,7 +1186,9 @@ async function runStage(
   }
 }
 
-function isStageOutcome(value: Response | StageOutcome): value is StageOutcome {
+function isStageOutcome(
+  value: { response: Response; finalUrl: string } | StageOutcome
+): value is StageOutcome {
   return typeof (value as { kind?: unknown }).kind === "string"
 }
 
@@ -878,10 +1204,11 @@ function redirectAllowed(url: string, deps: ReaderHostDeps): boolean {
 /**
  * Issue the direct request, following redirects one hop at a time so every
  * hop passes the same target guard as the first (a public URL must not
- * bounce the request onto a private or metadata address). Transports that
- * cannot expose a redirect (a browser's opaque redirect) are retried with
- * automatic following, and their final URL is checked before the body is
- * used; a transport that follows on its own is checked the same way.
+ * bounce the request onto a private or metadata address).
+ *
+ * Opaque browser redirects are refused rather than replayed with
+ * `redirect: "follow"` — replaying would both duplicate non-idempotent POST
+ * submissions and skip hop-by-hop target checks.
  */
 async function fetchDirectGuarded(
   resolved: ResolvedRequest,
@@ -889,7 +1216,7 @@ async function fetchDirectGuarded(
   deps: ReaderHostDeps,
   fetchImpl: typeof fetch,
   signal: AbortSignal
-): Promise<Response | StageOutcome> {
+): Promise<{ response: Response; finalUrl: string } | StageOutcome> {
   let url = resolved.url
   let method = resolved.method
   let body = resolved.body
@@ -903,28 +1230,29 @@ async function fetchDirectGuarded(
       redirect: "manual",
     })
     if (res.type === "opaqueredirect") {
-      const followed = await fetchImpl(url, {
-        method,
-        headers: hopHeaders,
-        ...(body !== undefined ? { body } : {}),
-        signal,
-        redirect: "follow",
-      })
-      if (followed.url && !redirectAllowed(followed.url, deps)) {
-        await followed.body?.cancel().catch(() => {})
-        return blockedRedirect(`redirected to a blocked target: ${followed.url}`)
-      }
-      return followed
+      await res.body?.cancel?.().catch(() => {})
+      return blockedRedirect(
+        "redirect target cannot be verified on this transport (opaque redirect); request was not replayed"
+      )
     }
     const location = res.status >= 300 && res.status < 400 ? res.headers?.get?.("location") : null
     if (!location) {
-      if (res.url && res.url !== url && !redirectAllowed(res.url, deps)) {
-        await res.body?.cancel().catch(() => {})
-        return blockedRedirect(`redirected to a blocked target: ${res.url}`)
+      if (res.url && res.url !== url) {
+        if (deps.transportManualRedirects === false && deps.allowPrivateHosts !== true) {
+          await res.body?.cancel?.().catch(() => {})
+          return blockedRedirect(
+            `transport followed redirect to ${res.url} without hop-by-hop verification`
+          )
+        }
+        if (!redirectAllowed(res.url, deps)) {
+          await res.body?.cancel?.().catch(() => {})
+          return blockedRedirect(`redirected to a blocked target: ${res.url}`)
+        }
+        return { response: res, finalUrl: res.url }
       }
-      return res
+      return { response: res, finalUrl: url }
     }
-    await res.body?.cancel().catch(() => {})
+    await res.body?.cancel?.().catch(() => {})
     if (hop >= MAX_DIRECT_REDIRECTS) return blockedRedirect("too many redirects")
     let next: URL
     try {
@@ -943,10 +1271,21 @@ async function fetchDirectGuarded(
         )
       )
     }
-    // 303, and 301/302 after a non-GET, continue as a bodyless GET.
-    if (res.status === 303 || ((res.status === 301 || res.status === 302) && method !== "GET")) {
+    // Fetch Standard §4.4 (HTTP-redirect fetch):
+    // - 301 / 302 rewrite POST → GET (HEAD and other methods stay as-is)
+    // - 303 rewrites any method other than GET / HEAD → GET
+    // - 307 / 308 preserve both method and body
+    if (
+      ((res.status === 301 || res.status === 302) && method === "POST") ||
+      (res.status === 303 && method !== "GET" && method !== "HEAD")
+    ) {
       method = "GET"
       body = undefined
+      hopHeaders = Object.fromEntries(
+        Object.entries(hopHeaders).filter(
+          ([name]) => !/^(content-length|content-type)$/i.test(name)
+        )
+      )
     }
     url = next.toString()
   }
@@ -961,22 +1300,62 @@ async function readDirect(
   const headers = { ...resolved.headers }
   if (deps.userAgent && !headers["User-Agent"]) headers["User-Agent"] = deps.userAgent
   let res: Response
+  let finalUrl: string
   try {
     const fetched = await fetchDirectGuarded(resolved, headers, deps, fetchImpl, signal)
     if (isStageOutcome(fetched)) return fetched
-    res = fetched
+    res = fetched.response
+    finalUrl = fetched.finalUrl
   } catch (error) {
-    if (signal.aborted || isAbortLike(error)) throw error
+    if (signal.aborted) throw error
+    if (isTimeoutLike(error)) {
+      return {
+        kind: "failure",
+        reader: "direct",
+        failure: "attempt-timeout",
+        detail: boundedDetail(error) || "direct request timed out",
+      }
+    }
+    if (isAbortLike(error)) throw error
+    if (isResponseTooLarge(error)) {
+      return {
+        kind: "failure",
+        reader: "direct",
+        failure: "too-large",
+        detail: error.message,
+      }
+    }
     if (error instanceof FetchTargetBlockedError) {
       return { kind: "failure", reader: "direct", failure: "blocked", detail: boundedDetail(error) }
     }
     return { kind: "failure", reader: "direct", failure: "network", detail: boundedDetail(error) }
   }
+  if (signal.aborted) {
+    await res.body?.cancel?.().catch(() => {})
+    throw signal.reason ?? new DOMException("Aborted", "AbortError")
+  }
   const contentType = res.headers?.get?.("content-type") ?? ""
   const mayExtract = resolved.format !== "raw"
 
+  // RFC 9110: HEAD and null-body statuses (204, 304, …) carry no body even when
+  // Content-Length describes the full representation size. Return metadata as-is.
+  if (isBodylessResponse(res, resolved.method)) {
+    await res.body?.cancel?.().catch(() => {})
+    const failure = !res.ok ? classifyOriginStatus(res.status, "") : undefined
+    return {
+      kind: "http",
+      reader: "direct",
+      ok: res.ok,
+      status: res.status,
+      contentType,
+      body: "",
+      finalUrl,
+      ...(failure ? { failure } : {}),
+    }
+  }
+
   if (mayExtract && !isTextualContentType(contentType)) {
-    await res.body?.cancel().catch(() => {})
+    await res.body?.cancel?.().catch(() => {})
     // Origin status first: an auth wall or a missing file served as a PDF is
     // terminal, never a document to hand to a converting reader.
     if (!res.ok) {
@@ -988,6 +1367,7 @@ async function readDirect(
         status: res.status,
         contentType,
         body: "",
+        finalUrl,
         ...(failure ? { failure } : {}),
       }
     }
@@ -997,19 +1377,145 @@ async function readDirect(
       ok: res.ok,
       status: res.status,
       contentType,
-      isPdf: looksLikePdf(contentType, resolved.url),
+      isPdf: looksLikePdf(contentType, finalUrl),
+      finalUrl,
     }
   }
 
-  let raw: string
+  const ceiling = deps.byteCeiling ?? RESPONSE_BYTE_CEILING
+  let bytes: Uint8Array
   try {
-    raw = await readBodyBounded(res, deps.byteCeiling ?? RESPONSE_BYTE_CEILING)
+    bytes = await readBytesBounded(res, ceiling, { method: resolved.method })
   } catch (error) {
     if (error instanceof ResponseTooLargeError) {
       return {
         kind: "failure",
         reader: "direct",
         failure: "too-large",
+        detail: error.message,
+        status: res.status,
+        statusSource: "origin",
+      }
+    }
+    if (!signal.aborted && isTimeoutLike(error)) {
+      return {
+        kind: "failure",
+        reader: "direct",
+        failure: "attempt-timeout",
+        detail: boundedDetail(error) || "response body read timed out",
+        status: res.status,
+        statusSource: "origin",
+      }
+    }
+    throw error
+  }
+
+  if (signal.aborted) {
+    throw signal.reason ?? new DOMException("Aborted", "AbortError")
+  }
+
+  // Raw mode preserves bytes losslessly: binary payloads (or invalid-UTF-8
+  // payloads without a declared charset) are base64-encoded with `encoding: "base64"`
+  // instead of silently inserting U+FFFD replacement characters.
+  if (resolved.format === "raw") {
+    if (!isTextualContentType(contentType)) {
+      return {
+        kind: "http",
+        reader: "direct",
+        ok: res.ok,
+        status: res.status,
+        contentType,
+        body: encodeBytesBase64(bytes),
+        encoding: "base64",
+        binary: true,
+        finalUrl,
+      }
+    }
+    const declaredCharset = parseContentTypeCharset(contentType)
+    try {
+      const decoded = decodeResponseBytes(bytes, contentType, {
+        fatal: true,
+        sniffHtmlMeta: false,
+      })
+      // Empty Content-Type containing NUL bytes is binary data, not UTF-8 text.
+      if (!contentType.trim() && bytes.includes(0)) {
+        return {
+          kind: "http",
+          reader: "direct",
+          ok: res.ok,
+          status: res.status,
+          contentType,
+          body: encodeBytesBase64(bytes),
+          encoding: "base64",
+          binary: true,
+          warnings: ["binary-body-base64-encoded"],
+          finalUrl,
+        }
+      }
+      return {
+        kind: "http",
+        reader: "direct",
+        ok: res.ok,
+        status: res.status,
+        contentType,
+        body: decoded.text,
+        encoding: decoded.encoding,
+        finalUrl,
+      }
+    } catch (error) {
+      if (isUnsupportedCharset(error)) {
+        return {
+          kind: "failure",
+          reader: "direct",
+          failure: "unsupported-content",
+          detail: error.message,
+          status: res.status,
+          statusSource: "origin",
+        }
+      }
+      if (isInvalidEncodedBytes(error)) {
+        if (declaredCharset) {
+          return {
+            kind: "failure",
+            reader: "direct",
+            failure: "unsupported-content",
+            detail: error.message,
+            status: res.status,
+            statusSource: "origin",
+          }
+        }
+        return {
+          kind: "http",
+          reader: "direct",
+          ok: res.ok,
+          status: res.status,
+          contentType,
+          body: encodeBytesBase64(bytes),
+          encoding: "base64",
+          binary: true,
+          warnings: ["binary-body-base64-encoded"],
+          finalUrl,
+        }
+      }
+      throw error
+    }
+  }
+
+  let raw: string
+  let encoding: string | undefined
+  try {
+    const decoded = decodeResponseBytes(bytes, contentType, {
+      fatal: false,
+      sniffHtmlMeta: true,
+    })
+    raw = decoded.text
+    encoding = decoded.declared ? decoded.encoding : undefined
+  } catch (error) {
+    if (isUnsupportedCharset(error)) {
+      return {
+        kind: "failure",
+        reader: "direct",
+        failure: "unsupported-content",
         detail: error.message,
         status: res.status,
         statusSource: "origin",
@@ -1026,21 +1532,23 @@ async function readDirect(
       status: res.status,
       contentType,
       body: raw,
+      finalUrl,
+      ...(encoding ? { encoding } : {}),
       ...(classifyOriginStatus(res.status, raw)
         ? { failure: classifyOriginStatus(res.status, raw) }
         : {}),
     }
   }
 
-  const wantsExtract = mayExtract && (resolved.format === "text" || /html/i.test(contentType))
-  if (wantsExtract && raw) {
+  const html = isHtmlResponse(contentType, raw)
+  if (mayExtract && html && raw) {
     try {
       const parsed = await parseHTML(raw, { includeLinks: false, includeImages: false })
       const text = parsed.text?.trim() ?? ""
-      // A short page that is only a sign-in / subscription wall is an auth
+      // A short page that is genuinely a sign-in / subscription wall is an auth
       // failure even with a 200: it is terminal, and its URL is never handed
       // to an external reader as merely "thin".
-      if (text.length < MIN_LOCAL_EXTRACT && LOGIN_MARKERS.test(text || raw)) {
+      if (isAuthWallPage(text, raw)) {
         return {
           kind: "failure",
           reader: "direct",
@@ -1060,24 +1568,58 @@ async function readDirect(
           status: res.status,
           statusSource: "origin",
           extraction: "html",
+          finalUrl,
+          ...(encoding ? { encoding } : {}),
         }
       }
     } catch {
       // Malformed HTML — fall through to the raw body below.
     }
-    if (/html/i.test(contentType) && mayExtract) {
-      return {
-        kind: "http",
-        reader: "direct",
-        ok: true,
-        status: res.status,
-        contentType,
-        body: raw,
-        failure: "thin",
-      }
+    return {
+      kind: "http",
+      reader: "direct",
+      ok: true,
+      status: res.status,
+      contentType,
+      body: raw,
+      failure: "thin",
+      finalUrl,
+      ...(encoding ? { encoding } : {}),
     }
   }
-  return { kind: "http", reader: "direct", ok: true, status: res.status, contentType, body: raw }
+
+  // `format: "text"` on non-HTML textual responses (JSON, plain text, source
+  // code, Markdown) preserves the text verbatim instead of feeding it through
+  // the HTML parser.
+  if (resolved.format === "text" && raw) {
+    const extraction = /json/i.test(contentType)
+      ? "json"
+      : /markdown/i.test(contentType)
+        ? "markdown"
+        : "text"
+    return {
+      kind: "content",
+      reader: "direct",
+      text: raw,
+      contentType,
+      status: res.status,
+      statusSource: "origin",
+      extraction,
+      finalUrl,
+      ...(encoding ? { encoding } : {}),
+    }
+  }
+
+  return {
+    kind: "http",
+    reader: "direct",
+    ok: true,
+    status: res.status,
+    contentType,
+    body: raw,
+    finalUrl,
+    ...(encoding ? { encoding } : {}),
+  }
 }
 
 /** Shape a content outcome: distillation per policy, status semantics. */
@@ -1087,9 +1629,12 @@ async function finishContent(
   deps: ReaderHostDeps,
   signal: AbortSignal,
   question: string | undefined,
-  originStatus: number | undefined
+  originStatus: number | undefined,
+  scopeChanged: () => boolean,
+  scopeChangedResult: () => ReaderFailureResult
 ): Promise<ReadRepresentation | ReaderFailureResult> {
   const mode = deps.policy.distillation
+  const effectiveUrl = content.finalUrl ?? resolved.url
   const base: ReadRepresentation = {
     ok: true,
     status: content.status,
@@ -1098,8 +1643,11 @@ async function finishContent(
     ...(content.statusSource === "reader-service" && originStatus !== undefined
       ? { originStatus }
       : {}),
-    url: resolved.url,
+    url: effectiveUrl,
+    requestedUrl: resolved.url,
+    ...(effectiveUrl !== resolved.url ? { finalUrl: effectiveUrl } : {}),
     contentType: content.contentType,
+    ...(content.encoding ? { encoding: content.encoding } : {}),
     reader: content.reader,
     ...(content.source ? { source: content.source } : {}),
     ...(content.title ? { title: content.title } : {}),
@@ -1107,7 +1655,7 @@ async function finishContent(
   }
   const text = content.text.trim()
   if (!question) return { ...base, text, ...(mode === "off" ? {} : { distilled: false }) }
-  return distill(base, text, question, mode, deps, signal)
+  return distill(base, text, question, mode, deps, signal, scopeChanged, scopeChangedResult)
 }
 
 async function distill(
@@ -1116,10 +1664,13 @@ async function distill(
   question: string,
   mode: WebReaderDistillation,
   deps: ReaderHostDeps,
-  signal: AbortSignal
+  signal: AbortSignal,
+  scopeChanged: () => boolean,
+  scopeChangedResult: () => ReaderFailureResult
 ): Promise<ReadRepresentation | ReaderFailureResult> {
   const required = mode === "required"
   if (!text) return { ...base, text, distilled: false }
+  if (scopeChanged()) return scopeChangedResult()
   if (!deps.summarize) {
     if (required) {
       return fail(
@@ -1136,17 +1687,28 @@ async function distill(
     }
   }
   try {
-    const focused = (await deps.summarize(text, question, signal))?.trim()
+    let focused: string
+    let coverage: DistillationCoverage | undefined
+    if (deps.summarize.distillWithCoverage) {
+      const result = await deps.summarize.distillWithCoverage(text, question, signal)
+      focused = (result.text ?? "").trim()
+      coverage = result.coverage
+    } else {
+      focused = ((await deps.summarize(text, question, signal)) ?? "").trim()
+    }
+    if (scopeChanged()) return scopeChangedResult()
     if (signal.aborted) {
       return fail("execution-failed", "cancelled", "web_fetch was cancelled")
     }
-    if (focused)
+    if (focused) {
       return {
         ...base,
         text: focused,
         distilled: true,
         extraction: `${base.extraction ?? "text"}+distilled`,
+        ...(coverage ? { distillationCoverage: coverage } : {}),
       }
+    }
     if (required)
       return fail(
         "execution-failed",
@@ -1155,6 +1717,7 @@ async function distill(
       )
     return { ...base, text, distilled: false, warnings: ["distillation-failed: empty extraction"] }
   } catch (error) {
+    if (scopeChanged()) return scopeChangedResult()
     if (signal.aborted) return fail("execution-failed", "cancelled", "web_fetch was cancelled")
     if (required) {
       return fail(
@@ -1181,6 +1744,12 @@ function finishTerminal(
   if (outcome.kind === "failure") {
     return failureToResult(outcome, [outcome.reader])
   }
+  const effectiveUrl = outcome.finalUrl ?? resolved.url
+  const urlFields = {
+    url: effectiveUrl,
+    requestedUrl: resolved.url,
+    ...(effectiveUrl !== resolved.url ? { finalUrl: effectiveUrl } : {}),
+  }
   if (outcome.kind === "binary") {
     if (mode === "required") {
       return fail(
@@ -1193,13 +1762,13 @@ function finishTerminal(
       ok: outcome.ok,
       status: outcome.status,
       statusSource: "origin",
-      url: resolved.url,
+      ...urlFields,
       contentType: outcome.contentType,
       reader: "direct",
       binary: true,
       note: outcome.isPdf
-        ? "PDF content was not extracted to text. Enable an external reader (Jina or a vendor reader) in Settings → Search & Reading, or fetch with format:'raw'."
-        : "Non-text (binary) content was not extracted. Use format:'raw' to get the raw bytes as a string.",
+        ? "PDF content was not extracted to text. Enable an external reader (Jina or a vendor reader) in Settings → Search & Reading, or fetch with format:'raw' for base64 bytes."
+        : "Non-text (binary) content was not extracted. Use format:'raw' to retrieve the raw bytes encoded as base64.",
     }
   }
   if (outcome.kind === "content") {
@@ -1207,8 +1776,9 @@ function finishTerminal(
       ok: true,
       status: outcome.status,
       statusSource: outcome.statusSource,
-      url: resolved.url,
+      ...urlFields,
       contentType: outcome.contentType,
+      ...(outcome.encoding ? { encoding: outcome.encoding } : {}),
       reader: outcome.reader,
       text: outcome.text,
     }
@@ -1220,22 +1790,28 @@ function finishTerminal(
       ok: outcome.ok,
       status: outcome.status,
       statusSource: "origin",
-      url: resolved.url,
+      ...urlFields,
       contentType: outcome.contentType,
       reader: "direct",
       distilled: false,
       warnings: ["body-withheld: required distillation does not return raw response bodies"],
     }
   }
+  const warnings = [
+    ...(outcome.warnings ?? []),
+    ...(outcome.failure ? [`origin-${outcome.failure}`] : []),
+  ]
   return {
     ok: outcome.ok,
     status: outcome.status,
     statusSource: "origin",
-    url: resolved.url,
+    ...urlFields,
     contentType: outcome.contentType,
+    ...(outcome.encoding ? { encoding: outcome.encoding } : {}),
+    ...(outcome.binary ? { binary: true as const } : {}),
     reader: "direct",
     body: outcome.body,
-    ...(outcome.failure ? { warnings: [`origin-${outcome.failure}`] } : {}),
+    ...(warnings.length ? { warnings } : {}),
   }
 }
 
@@ -1267,6 +1843,14 @@ function failureToResult(
         "execution-failed",
         "auth-required",
         `The page requires a login or subscription; readers do not use browser sessions (${tail})`
+      )
+    case "attempt-timeout":
+      return fail("execution-failed", "timeout", `The read timed out (${tail})`)
+    case "unsupported-content":
+      return fail(
+        "execution-failed",
+        "unsupported-content",
+        `Unsupported response content or encoding (${tail})`
       )
     case "invalid":
       return fail("invalid-arguments", "invalid-url", tail)

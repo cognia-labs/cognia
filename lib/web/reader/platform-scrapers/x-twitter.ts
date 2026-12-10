@@ -7,7 +7,13 @@
  * public tweet id (already in the URL the model chose to fetch) is sent.
  */
 
-import type { ReaderFetch, ReaderResult } from "../types"
+import { RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
+import {
+  readBoundedPlatformText,
+  type PlatformReadOutcome,
+  type ReaderFetch,
+  type ReaderResult,
+} from "../types"
 
 /** Pull the numeric status id from an x.com / twitter.com status URL. */
 export function extractTweetId(url: string): string | null {
@@ -59,36 +65,88 @@ function renderTweet(tweet: FxTweet, depth = 0): string {
   return lines.join("\n\n")
 }
 
-export async function scrapeX(
+export async function readX(
   url: string,
   fetchImpl: ReaderFetch,
-  signal?: AbortSignal
-): Promise<ReaderResult | null> {
+  signal?: AbortSignal,
+  byteCeiling: number = RESPONSE_BYTE_CEILING
+): Promise<PlatformReadOutcome> {
   const id = extractTweetId(url)
-  if (!id) return null
+  if (!id) {
+    return {
+      ok: false,
+      reason: "unsupported-site",
+      statusSource: "reader-service",
+      error: "URL does not contain an X/Twitter status id",
+    }
+  }
+  const page = await readBoundedPlatformText(`https://api.fxtwitter.com/status/${id}`, fetchImpl, {
+    headers: { Accept: "application/json" },
+    signal,
+    byteCeiling,
+    statusSource: "reader-service",
+    label: "FxTwitter",
+  })
+  if (!page.ok) return page
+
   let data: FxResponse
   try {
-    const res = await fetchImpl(`https://api.fxtwitter.com/status/${id}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      ...(signal ? { signal } : {}),
-    })
-    if (!res.ok) return null
-    data = (await res.json()) as FxResponse
+    data = JSON.parse(page.text) as FxResponse
   } catch {
-    return null
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: page.status,
+      statusSource: "reader-service",
+      error: "FxTwitter returned invalid JSON",
+    }
   }
 
   const tweet = data?.tweet
-  if (!tweet?.text) return null
+  if (!tweet?.text) {
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: page.status,
+      statusSource: "reader-service",
+      error: "FxTwitter response contained no tweet text",
+    }
+  }
 
   const markdown = renderTweet(tweet).trim()
-  if (!markdown) return null
+  if (!markdown) {
+    return {
+      ok: false,
+      reason: "empty-content",
+      status: page.status,
+      statusSource: "reader-service",
+      error: "FxTwitter tweet produced empty markdown",
+    }
+  }
 
   const author = tweet.author
   const title = author?.name
     ? `Tweet by ${author.name}${author.screen_name ? ` (@${author.screen_name})` : ""}`
     : "Tweet"
 
-  return { markdown, title, source: "x", url }
+  return {
+    ok: true,
+    status: page.status,
+    statusSource: "reader-service",
+    result: { markdown, title, source: "x", url },
+  }
+}
+
+export async function scrapeX(
+  url: string,
+  fetchImpl: ReaderFetch,
+  signal?: AbortSignal,
+  byteCeiling: number = RESPONSE_BYTE_CEILING
+): Promise<ReaderResult | null> {
+  try {
+    const outcome = await readX(url, fetchImpl, signal, byteCeiling)
+    return outcome.ok ? outcome.result : null
+  } catch {
+    return null
+  }
 }

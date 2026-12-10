@@ -619,6 +619,7 @@ function LocalPreviewBody({
               sessionId={sessionId ?? undefined}
               currentUrl={ready ? (activePage?.url ?? null) : null}
               onReload={async () => {
+                setAutofillNavKey((n) => n + 1)
                 await engine?.reload()
               }}
             />

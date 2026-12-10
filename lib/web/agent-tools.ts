@@ -73,7 +73,7 @@ const WEB_FETCH_SCHEMA = {
     maxBytes: {
       type: "number",
       description:
-        "Cap on returned CHARACTERS for this read window (default 40,000 extracted / 64,000 raw).",
+        "Cap on returned CHARACTERS for this read window (default and maximum 40,960 extracted / 65,536 raw).",
     },
     format: {
       type: "string",
@@ -89,7 +89,12 @@ const WEB_FETCH_SCHEMA = {
     offset: {
       type: "number",
       description:
-        "Optional read-window start (character offset) for paging through a long page. When a result is `truncated`, it returns a `nextOffset` — pass it back here to read the next segment instead of re-fetching.",
+        "Optional read-window start (character offset) for paging through a long page. When a result is `truncated`, it returns a `nextOffset` and `snapshotId` — pass both back here to read the next segment of the same page version.",
+    },
+    snapshotId: {
+      type: "string",
+      description:
+        "Optional snapshot identifier returned by the previous read when paging with `offset`, so a version change after cache expiry is detected instead of mixing pages.",
     },
     reader: {
       type: "string",
@@ -163,7 +168,7 @@ function describeFetch(host: WebFetchHostDisclosure | undefined): string {
   const base =
     "Fetch a URL. For HTML pages it returns clean extracted `text` (+ `title`), not the raw markup."
   if (!host) {
-    return `${base} Pass \`prompt\` to get back only the content relevant to your question instead of the whole page.`
+    return `${base} Pass \`prompt\` to narrow the page when a utility model is configured on this host.`
   }
   const parts = [base]
   if (host.distillation === "required") {

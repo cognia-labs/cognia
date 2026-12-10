@@ -104,6 +104,7 @@ describe("web-builtin-tools", () => {
       "tinyfish",
     ])
     expect(props.allowFallback).toBeTruthy()
+    expect(props.snapshotId).toBeTruthy()
   })
 
   it("can build only the tool the turn routes through Cognia", () => {
@@ -118,6 +119,11 @@ describe("web-builtin-tools", () => {
   describe("web_fetch host disclosure (R08)", () => {
     const describeWith = (host: Parameters<typeof buildWebBuiltinManifestEntries>[1]) =>
       buildWebBuiltinManifestEntries({ search: false }, host)[0].description
+
+    it("does not unconditionally promise prompt extraction when host disclosure is omitted", () => {
+      const text = buildWebBuiltinManifestEntries({ search: false })[0].description
+      expect(text).toMatch(/when a utility model is configured/)
+    })
 
     it("does not promise prompt extraction without a utility model", () => {
       const text = describeWith({ summarizer: false, distillation: "off", readers: ["direct"] })

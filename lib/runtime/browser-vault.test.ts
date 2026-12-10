@@ -13,6 +13,7 @@ import {
   changeBrowserVaultPassword,
   clearPendingVaultRecoveryKey,
   deleteBrowserVault,
+  deleteBrowserVaultSecretsByPrefix,
   getActiveBrowserVault,
   lockBrowserVault,
   provisionBrowserVault,
@@ -494,4 +495,44 @@ it("persists unacknowledged pending recovery keys across reload and rotates reco
   await expect(
     resetBrowserVaultPasswordWithRecoveryKey(ACCOUNT_ID, replacementRecovery, "after-new-key")
   ).resolves.toBeUndefined()
+})
+
+it("deletes secrets by prefix for the active account without touching other keys (F5)", async () => {
+  await provisionBrowserVault(ACCOUNT_ID, "correct horse")
+  const session = getActiveBrowserVault()!
+  await session.storeSecret("keyring:mcp-credentials/v1:mcp-account:a:1", "secret-1")
+  await session.storeSecret("keyring:mcp-credentials/v1:mcp-account:a:2", "secret-2")
+  await session.storeSecret("provider-secrets:cognia-db", "keep-me")
+
+  await expect(
+    session.deleteSecretsByPrefix("keyring:mcp-credentials/v1:mcp-account:a:")
+  ).resolves.toBe(2)
+  await expect(session.loadSecret("keyring:mcp-credentials/v1:mcp-account:a:1")).resolves.toBeNull()
+  await expect(session.loadSecret("keyring:mcp-credentials/v1:mcp-account:a:2")).resolves.toBeNull()
+  await expect(session.loadSecret("provider-secrets:cognia-db")).resolves.toBe("keep-me")
+})
+
+it("deletes Browser Vault secrets by prefix even while the vault is locked (F5)", async () => {
+  await provisionBrowserVault(ACCOUNT_ID, "correct horse")
+  const session = getActiveBrowserVault()!
+  await session.storeSecret("keyring:mcp-credentials/v1:mcp-account:a:1", "secret-1")
+  await session.storeSecret("keyring:mcp-credentials/v1:mcp-account:a:2", "secret-2")
+  await session.storeSecret("provider-secrets:cognia-db", "keep-me")
+
+  lockBrowserVault()
+  expect(getActiveBrowserVault()).toBeNull()
+
+  await expect(
+    deleteBrowserVaultSecretsByPrefix(ACCOUNT_ID, "keyring:mcp-credentials/v1:mcp-account:a:")
+  ).resolves.toBe(2)
+
+  await unlockBrowserVault(ACCOUNT_ID, "correct horse")
+  const unlocked = getActiveBrowserVault()!
+  await expect(
+    unlocked.loadSecret("keyring:mcp-credentials/v1:mcp-account:a:1")
+  ).resolves.toBeNull()
+  await expect(
+    unlocked.loadSecret("keyring:mcp-credentials/v1:mcp-account:a:2")
+  ).resolves.toBeNull()
+  await expect(unlocked.loadSecret("provider-secrets:cognia-db")).resolves.toBe("keep-me")
 })

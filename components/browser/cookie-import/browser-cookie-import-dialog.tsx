@@ -310,6 +310,12 @@ function ImportForm({
         if (result.skippedAppBound > 0) {
           toast.info(t("result.appBound", { count: result.skippedAppBound }))
         }
+        if ((result.skippedPartitioned ?? 0) > 0) {
+          toast.info(t("result.partitioned", { count: result.skippedPartitioned ?? 0 }))
+        }
+        if ((result.skippedSink ?? 0) > 0) {
+          toast.info(t("result.skippedSink", { count: result.skippedSink ?? 0 }))
+        }
         onDone()
       } else {
         setFailure({ message: text, fullDiskAccess: result.kind === FULL_DISK_ACCESS })

@@ -2,6 +2,7 @@ import {
   createAttemptSignal,
   createOperationDeadline,
   isAbortLike,
+  isTimeoutLike,
   MAX_OPERATION_ATTEMPTS,
   OperationAdmission,
   OperationAdmissionError,
@@ -72,6 +73,7 @@ describe("createOperationDeadline", () => {
     const attempt = createAttemptSignal(parent.signal, 100)
     jest.advanceTimersByTime(100)
     expect(attempt.signal.aborted).toBe(true)
+    expect(attempt.timedOut()).toBe(true)
     expect(parent.signal.aborted).toBe(false)
     attempt.dispose()
   })
@@ -84,6 +86,15 @@ describe("abort helpers", () => {
     expect(isAbortLike(new Error("The operation was aborted"))).toBe(true)
     expect(isAbortLike(new Error("HTTP 500"))).toBe(false)
     expect(isAbortLike(null)).toBe(false)
+  })
+
+  it("distinguishes timeout errors from ordinary caller aborts", () => {
+    expect(isTimeoutLike(new OperationTimeoutError())).toBe(true)
+    expect(isTimeoutLike(new DOMException("Timed out", "TimeoutError"))).toBe(true)
+    expect(isTimeoutLike(new Error("request timed out"))).toBe(true)
+    expect(isTimeoutLike(new DOMException("Aborted", "AbortError"))).toBe(false)
+    expect(isTimeoutLike(new Error("The operation was aborted"))).toBe(false)
+    expect(isTimeoutLike(null)).toBe(false)
   })
 
   it("throws the signal's reason", () => {

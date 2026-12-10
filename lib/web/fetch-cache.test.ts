@@ -83,6 +83,29 @@ describe("FetchCache", () => {
     expect(cache.get(fetchCacheKey({ url: "u", scope: "b" }))).toBe("2")
   })
 
+  it("remembers the snapshotId of a TTL-expired entry until overwritten or scope-cleared", () => {
+    let now = 0
+    const cache = new FetchCache({ ttl: 100, now: () => now })
+    const key = fetchCacheKey({ url: "https://site.example/doc", scope: "a" })
+    cache.set(key, { text: "v1", snapshotId: "snap:v1" })
+    now = 200
+    expect(cache.get(key)).toBeNull()
+    expect(cache.getExpiredSnapshot(key)).toBe("snap:v1")
+    cache.clearScope("a")
+    expect(cache.getExpiredSnapshot(key)).toBeUndefined()
+
+    // Also remembers snapshotId across oversized bypass and LRU eviction.
+    const small = new FetchCache({ maxSize: 1, maxEntryChars: 50, maxTotalChars: 50 })
+    const bigKey = fetchCacheKey({ url: "https://site.example/big", scope: "a" })
+    expect(small.set(bigKey, { text: "x".repeat(60), snapshotId: "snap:big" })).toBe(false)
+    expect(small.getExpiredSnapshot(bigKey)).toBe("snap:big")
+    const k1 = fetchCacheKey({ url: "https://site.example/1", scope: "a" })
+    const k2 = fetchCacheKey({ url: "https://site.example/2", scope: "a" })
+    small.set(k1, { text: "one", snapshotId: "snap:1" })
+    small.set(k2, { text: "two", snapshotId: "snap:2" })
+    expect(small.getExpiredSnapshot(k1)).toBe("snap:1")
+  })
+
   it("keeps the character tally consistent when overwriting a key", () => {
     const cache = new FetchCache()
     cache.set("k", "abc")

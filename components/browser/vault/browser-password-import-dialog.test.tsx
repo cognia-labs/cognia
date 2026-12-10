@@ -10,13 +10,21 @@ jest.mock("@/lib/browser/passwords", () => ({
   listPasswordSources: jest.fn(),
   importPasswordsFromBrowser: jest.fn(),
   importPasswordsFromCsv: jest.fn(),
+  previewPasswordsFromBrowser: jest.fn(),
+  previewPasswordsFromCsv: jest.fn(),
+  commitPasswordImport: jest.fn(),
+  undoPasswordImport: jest.fn(),
 }))
 
 import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import {
+  commitPasswordImport,
   importPasswordsFromBrowser,
   importPasswordsFromCsv,
   listPasswordSources,
+  previewPasswordsFromBrowser,
+  previewPasswordsFromCsv,
+  undoPasswordImport,
   type PasswordSource,
 } from "@/lib/browser/passwords"
 
@@ -204,4 +212,434 @@ it("shows conflict-kept, write-failed counts and CSV plaintext cleanup guidance 
   expect(result).toHaveTextContent(/1 existing password.*kept unchanged/i)
   expect(result).toHaveTextContent(/2 passwords could not be written/i)
   expect(screen.getByText(/delete the plain-text csv/i)).toBeInTheDocument()
+})
+
+it("supports previewing conflicts, toggling per-item overwrite, committing, and undoing newly imported entries (F6)", async () => {
+  const user = userEvent.setup()
+  ;(previewPasswordsFromBrowser as jest.Mock).mockResolvedValueOnce({
+    previewId: "pv-99",
+    entries: [
+      {
+        index: 0,
+        origin: "https://keep.example",
+        realm: null,
+        username: "alice",
+        status: "conflict",
+      },
+      {
+        index: 1,
+        origin: "https://over.example",
+        realm: null,
+        username: "bob",
+        status: "conflict",
+      },
+      { index: 2, origin: "https://new.example", realm: null, username: "carol", status: "new" },
+    ],
+    skipped: 0,
+    skippedAppBound: 0,
+    errors: [],
+  })
+  ;(commitPasswordImport as jest.Mock).mockResolvedValueOnce({
+    imported: 1,
+    updated: 1,
+    skipped: 1,
+    conflictsSkipped: 1,
+    failed: 0,
+    skippedAppBound: 0,
+    batchId: "batch-42",
+    errors: [],
+  })
+  ;(undoPasswordImport as jest.Mock).mockResolvedValueOnce({ removed: 1 })
+
+  const { onImported } = renderDialog()
+  await user.click(await screen.findByTestId("password-import-preview-browser"))
+  expect(await screen.findByTestId("password-import-preview")).toBeInTheDocument()
+  await user.click(screen.getByTestId("password-preview-overwrite-1"))
+  await user.click(screen.getByTestId("password-import-commit"))
+
+  await waitFor(() =>
+    expect(commitPasswordImport).toHaveBeenCalledWith({
+      previewId: "pv-99",
+      conflictPolicy: "keep_existing",
+      overwriteIndices: [1],
+    })
+  )
+  expect(onImported).toHaveBeenCalledTimes(1)
+
+  await user.click(await screen.findByTestId("password-import-undo"))
+  await waitFor(() => expect(undoPasswordImport).toHaveBeenCalledWith("batch-42"))
+  expect(await screen.findByTestId("password-import-undone")).toBeInTheDocument()
+  expect(onImported).toHaveBeenCalledTimes(2)
+})
+
+it("supports CSV preview, per-item conflict toggle, commit, and undo with plaintext cleanup hint (F6)", async () => {
+  const user = userEvent.setup()
+  ;(openDialog as jest.Mock).mockResolvedValueOnce("/tmp/preview.csv")
+  ;(previewPasswordsFromCsv as jest.Mock).mockResolvedValueOnce({
+    previewId: "csv-pv-1",
+    entries: [
+      {
+        index: 0,
+        origin: "https://csv.example",
+        realm: null,
+        username: "alice",
+        status: "conflict",
+      },
+      { index: 1, origin: "https://new.example", realm: null, username: "bob", status: "new" },
+    ],
+    skipped: 0,
+    skippedAppBound: 0,
+    errors: [],
+  })
+  ;(commitPasswordImport as jest.Mock).mockResolvedValueOnce({
+    imported: 1,
+    updated: 1,
+    skipped: 0,
+    conflictsSkipped: 0,
+    failed: 0,
+    skippedAppBound: 0,
+    batchId: "csv-batch-7",
+    errors: [],
+  })
+  ;(undoPasswordImport as jest.Mock).mockResolvedValueOnce({ removed: 1 })
+
+  const { onImported } = renderDialog()
+  await user.click(screen.getByRole("tab", { name: copy.csvTab }))
+  await user.click(await screen.findByTestId("password-import-preview-csv"))
+  expect(previewPasswordsFromCsv).toHaveBeenCalledWith("/tmp/preview.csv", undefined)
+  expect(await screen.findByTestId("password-import-preview")).toBeInTheDocument()
+  await user.click(screen.getByTestId("password-preview-overwrite-0"))
+  await user.click(screen.getByTestId("password-import-commit"))
+
+  await waitFor(() =>
+    expect(commitPasswordImport).toHaveBeenCalledWith({
+      previewId: "csv-pv-1",
+      conflictPolicy: "keep_existing",
+      overwriteIndices: [0],
+    })
+  )
+  expect(screen.getByText(/delete the plain-text csv/i)).toBeInTheDocument()
+  await user.click(await screen.findByTestId("password-import-undo"))
+  await waitFor(() => expect(undoPasswordImport).toHaveBeenCalledWith("csv-batch-7"))
+  expect(onImported).toHaveBeenCalledTimes(2)
+})
+
+it("surfaces OS user-presence errors on CSV import and preview instead of generic failure (F7)", async () => {
+  const user = userEvent.setup()
+  ;(openDialog as jest.Mock)
+    .mockResolvedValueOnce("/tmp/one.csv")
+    .mockResolvedValueOnce("/tmp/two.csv")
+  ;(importPasswordsFromCsv as jest.Mock).mockRejectedValueOnce(new Error("user_presence_cancelled"))
+  ;(previewPasswordsFromCsv as jest.Mock).mockRejectedValueOnce(new Error("user_presence_denied"))
+
+  renderDialog()
+  await user.click(screen.getByRole("tab", { name: copy.csvTab }))
+  await user.click(await screen.findByRole("button", { name: copy.chooseFile }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(en.browserVault.presence.cancelled)
+
+  await user.click(screen.getByTestId("password-import-preview-csv"))
+  expect(await screen.findByRole("alert")).toHaveTextContent(en.browserVault.presence.denied)
+})
+
+it("resets Undo state across consecutive import batches in the same dialog (F6)", async () => {
+  const user = userEvent.setup()
+  ;(importPasswordsFromBrowser as jest.Mock)
+    .mockResolvedValueOnce({
+      imported: 2,
+      updated: 0,
+      skipped: 0,
+      skippedAppBound: 0,
+      batchId: "batch-1",
+      errors: [],
+    })
+    .mockResolvedValueOnce({
+      imported: 1,
+      updated: 0,
+      skipped: 0,
+      skippedAppBound: 0,
+      batchId: "batch-2",
+      errors: [],
+    })
+  ;(undoPasswordImport as jest.Mock)
+    .mockResolvedValueOnce({ removed: 2 })
+    .mockResolvedValueOnce({ removed: 1 })
+
+  renderDialog()
+  await user.click(await screen.findByRole("button", { name: copy.run }))
+  await user.click(await screen.findByTestId("password-import-undo"))
+  expect(await screen.findByTestId("password-import-undone")).toBeInTheDocument()
+
+  // Running a second import batch must show a fresh Undo button bound to batch-2.
+  await user.click(screen.getByRole("button", { name: copy.run }))
+  const secondUndo = await screen.findByTestId("password-import-undo")
+  expect(screen.queryByTestId("password-import-undone")).not.toBeInTheDocument()
+  await user.click(secondUndo)
+  await waitFor(() => expect(undoPasswordImport).toHaveBeenLastCalledWith("batch-2"))
+})
+
+it("clears browser import preview and error when switching profile or browser", async () => {
+  const user = userEvent.setup()
+  ;(previewPasswordsFromBrowser as jest.Mock)
+    .mockResolvedValueOnce({
+      previewId: "pv-chrome-default",
+      entries: [
+        {
+          index: 0,
+          origin: "https://a.example",
+          realm: null,
+          username: "alice",
+          status: "conflict",
+        },
+      ],
+      skipped: 0,
+      skippedAppBound: 0,
+      errors: [],
+    })
+    .mockResolvedValueOnce({
+      previewId: "pv-chrome-profile-1",
+      entries: [
+        {
+          index: 0,
+          origin: "https://b.example",
+          realm: null,
+          username: "bob",
+          status: "conflict",
+        },
+      ],
+      skipped: 0,
+      skippedAppBound: 0,
+      errors: [],
+    })
+  ;(commitPasswordImport as jest.Mock).mockRejectedValueOnce(new Error("commit_failed"))
+
+  renderDialog()
+  await user.click(await screen.findByTestId("password-import-preview-browser"))
+  expect(await screen.findByTestId("password-import-preview")).toBeInTheDocument()
+
+  // Trigger a commit error while the preview is open to verify error state clears too.
+  await user.click(screen.getByTestId("password-import-commit"))
+  expect(await screen.findByRole("alert")).toHaveTextContent(copy.failed)
+
+  // Switching profile must clear the stale preview and error so pv-chrome-default cannot be committed.
+  await selectOption(screen.getByRole("combobox", { name: copy.profile }), "Profile 1")
+  expect(screen.queryByTestId("password-import-preview")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("password-import-commit")).not.toBeInTheDocument()
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+
+  // Open a new preview on Profile 1, then switch browser; stale preview must also clear.
+  await user.click(screen.getByTestId("password-import-preview-browser"))
+  expect(await screen.findByTestId("password-import-preview")).toBeInTheDocument()
+  await selectOption(screen.getByRole("combobox", { name: copy.source }), "firefox")
+  expect(screen.queryByTestId("password-import-preview")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("password-import-commit")).not.toBeInTheDocument()
+  expect(commitPasswordImport).toHaveBeenCalledTimes(1)
+})
+
+it("resyncs browser preview conflict checkboxes and commit overwriteIndices when conflictPolicy changes", async () => {
+  const user = userEvent.setup()
+  const previewEntries = [
+    {
+      index: 0,
+      origin: "https://one.example",
+      realm: null,
+      username: "alice",
+      status: "conflict",
+    },
+    {
+      index: 1,
+      origin: "https://two.example",
+      realm: null,
+      username: "bob",
+      status: "conflict",
+    },
+    { index: 2, origin: "https://three.example", realm: null, username: "carol", status: "new" },
+  ]
+  ;(previewPasswordsFromBrowser as jest.Mock)
+    .mockResolvedValueOnce({
+      previewId: "pv-policy-over",
+      entries: previewEntries,
+      skipped: 0,
+      skippedAppBound: 0,
+      errors: [],
+    })
+    .mockResolvedValueOnce({
+      previewId: "pv-policy-keep",
+      entries: previewEntries,
+      skipped: 0,
+      skippedAppBound: 0,
+      errors: [],
+    })
+  ;(commitPasswordImport as jest.Mock)
+    .mockResolvedValueOnce({
+      imported: 1,
+      updated: 2,
+      skipped: 0,
+      conflictsSkipped: 0,
+      failed: 0,
+      skippedAppBound: 0,
+      batchId: "batch-policy-over",
+      errors: [],
+    })
+    .mockResolvedValueOnce({
+      imported: 1,
+      updated: 0,
+      skipped: 2,
+      conflictsSkipped: 2,
+      failed: 0,
+      skippedAppBound: 0,
+      batchId: "batch-policy-keep",
+      errors: [],
+    })
+
+  renderDialog()
+  await user.click(await screen.findByTestId("password-import-preview-browser"))
+  expect(await screen.findByTestId("password-import-preview")).toBeInTheDocument()
+
+  const policySelect = screen.getByRole("combobox", { name: copy.conflictPolicy })
+  expect(screen.getByTestId("password-preview-overwrite-0")).not.toBeChecked()
+  expect(screen.getByTestId("password-preview-overwrite-1")).not.toBeChecked()
+
+  // Switching keep_existing -> overwrite while previewing checks all conflicts and commits them.
+  await selectOption(policySelect, "overwrite")
+  expect(screen.getByTestId("password-preview-overwrite-0")).toBeChecked()
+  expect(screen.getByTestId("password-preview-overwrite-1")).toBeChecked()
+
+  await user.click(screen.getByTestId("password-import-commit"))
+  await waitFor(() =>
+    expect(commitPasswordImport).toHaveBeenNthCalledWith(1, {
+      previewId: "pv-policy-over",
+      conflictPolicy: "keep_existing",
+      overwriteIndices: [0, 1],
+    })
+  )
+
+  // Switching overwrite -> keep_existing while previewing unchecks all conflicts and commits [].
+  await user.click(screen.getByTestId("password-import-preview-browser"))
+  expect(await screen.findByTestId("password-import-preview")).toBeInTheDocument()
+  expect(screen.getByTestId("password-preview-overwrite-0")).toBeChecked()
+  expect(screen.getByTestId("password-preview-overwrite-1")).toBeChecked()
+
+  await selectOption(policySelect, "keep_existing")
+  expect(screen.getByTestId("password-preview-overwrite-0")).not.toBeChecked()
+  expect(screen.getByTestId("password-preview-overwrite-1")).not.toBeChecked()
+
+  await user.click(screen.getByTestId("password-import-commit"))
+  await waitFor(() =>
+    expect(commitPasswordImport).toHaveBeenNthCalledWith(2, {
+      previewId: "pv-policy-keep",
+      conflictPolicy: "keep_existing",
+      overwriteIndices: [],
+    })
+  )
+})
+
+it("clears CSV preview when format changes and resyncs conflict checkboxes when conflictPolicy changes", async () => {
+  const user = userEvent.setup()
+  ;(openDialog as jest.Mock)
+    .mockResolvedValueOnce("/tmp/first.csv")
+    .mockResolvedValueOnce("/tmp/second.csv")
+  ;(previewPasswordsFromCsv as jest.Mock)
+    .mockResolvedValueOnce({
+      previewId: "csv-pv-auto",
+      entries: [
+        {
+          index: 0,
+          origin: "https://csv-a.example",
+          realm: null,
+          username: "alice",
+          status: "conflict",
+        },
+      ],
+      skipped: 0,
+      skippedAppBound: 0,
+      errors: [],
+    })
+    .mockResolvedValueOnce({
+      previewId: "csv-pv-bw",
+      entries: [
+        {
+          index: 0,
+          origin: "https://csv-1.example",
+          realm: null,
+          username: "alice",
+          status: "conflict",
+        },
+        { index: 1, origin: "https://csv-2.example", realm: null, username: "bob", status: "new" },
+        {
+          index: 2,
+          origin: "https://csv-3.example",
+          realm: null,
+          username: "carol",
+          status: "conflict",
+        },
+      ],
+      skipped: 0,
+      skippedAppBound: 0,
+      errors: [],
+    })
+  ;(commitPasswordImport as jest.Mock)
+    .mockRejectedValueOnce(new Error("csv_commit_failed"))
+    .mockResolvedValueOnce({
+      imported: 1,
+      updated: 2,
+      skipped: 0,
+      conflictsSkipped: 0,
+      failed: 0,
+      skippedAppBound: 0,
+      batchId: "csv-batch-policy",
+      errors: [],
+    })
+
+  renderDialog()
+  await user.click(screen.getByRole("tab", { name: copy.csvTab }))
+  await user.click(await screen.findByTestId("password-import-preview-csv"))
+  expect(await screen.findByTestId("password-import-preview")).toBeInTheDocument()
+
+  // Trigger a commit error while the CSV preview is open, then change format.
+  await user.click(screen.getByTestId("password-import-commit"))
+  expect(await screen.findByRole("alert")).toHaveTextContent(copy.failed)
+
+  const formatSelect = screen.getByRole("combobox", { name: copy.format })
+  await selectOption(formatSelect, "bitwarden")
+  expect(screen.queryByTestId("password-import-preview")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("password-import-commit")).not.toBeInTheDocument()
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+
+  // Preview again under bitwarden format and toggle conflictPolicy while preview is open.
+  await user.click(screen.getByTestId("password-import-preview-csv"))
+  expect(previewPasswordsFromCsv).toHaveBeenLastCalledWith("/tmp/second.csv", "bitwarden")
+  expect(await screen.findByTestId("password-import-preview")).toBeInTheDocument()
+
+  const box0 = screen.getByTestId("password-preview-overwrite-0")
+  const box2 = screen.getByTestId("password-preview-overwrite-2")
+  const policySelect = screen.getByRole("combobox", { name: copy.conflictPolicy })
+
+  expect(box0).not.toBeChecked()
+  expect(box2).not.toBeChecked()
+
+  await selectOption(policySelect, "overwrite")
+  expect(box0).toBeChecked()
+  expect(box2).toBeChecked()
+
+  await selectOption(policySelect, "keep_existing")
+  expect(box0).not.toBeChecked()
+  expect(box2).not.toBeChecked()
+
+  await selectOption(policySelect, "overwrite")
+  expect(box0).toBeChecked()
+  expect(box2).toBeChecked()
+
+  await user.click(screen.getByTestId("password-import-commit"))
+  await waitFor(() =>
+    expect(commitPasswordImport).toHaveBeenLastCalledWith({
+      previewId: "csv-pv-bw",
+      conflictPolicy: "keep_existing",
+      overwriteIndices: [0, 2],
+    })
+  )
+  expect(await screen.findByTestId("password-import-result")).toBeInTheDocument()
+
+  // Changing format also clears a previous import result.
+  await selectOption(formatSelect, "chrome")
+  expect(screen.queryByTestId("password-import-result")).not.toBeInTheDocument()
 })

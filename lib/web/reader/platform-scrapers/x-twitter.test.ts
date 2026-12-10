@@ -1,4 +1,4 @@
-import { extractTweetId, scrapeX } from "./x-twitter"
+import { extractTweetId, readX, scrapeX } from "./x-twitter"
 
 function jsonRes(obj: unknown, opts: { ok?: boolean; status?: number } = {}): Response {
   return {
@@ -57,6 +57,28 @@ describe("scrapeX", () => {
     expect(
       await scrapeX("https://x.com/j/status/1", fetchImpl as unknown as typeof fetch)
     ).toBeNull()
+  })
+
+  it("enforces byteCeiling and preserves HTTP status in readX", async () => {
+    const oversized = jest.fn(async () => jsonRes(tweet))
+    expect(
+      await readX(
+        "https://x.com/jane/status/123",
+        oversized as unknown as typeof fetch,
+        undefined,
+        16
+      )
+    ).toMatchObject({ ok: false, reason: "too-large" })
+
+    const limited = jest.fn(async () => jsonRes({}, { ok: false, status: 429 }))
+    expect(
+      await readX("https://x.com/jane/status/123", limited as unknown as typeof fetch)
+    ).toMatchObject({
+      ok: false,
+      reason: "http-error",
+      status: 429,
+      statusSource: "reader-service",
+    })
   })
 
   it("returns null on a non-ok response", async () => {

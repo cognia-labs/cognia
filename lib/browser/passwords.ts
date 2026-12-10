@@ -6,7 +6,7 @@
  * Every other call carries or returns metadata only: saving sends a password
  * once, into Rust; filling asks Rust to put a stored password into the page.
  */
-import { transport } from "@/lib/tauri"
+import { localTransport, transport } from "@/lib/tauri"
 import type { CredentialFillReason } from "@cognia/plugin-contract/lib/browser/passwords"
 export type { CredentialFillReason } from "@cognia/plugin-contract/lib/browser/passwords"
 
@@ -23,6 +23,24 @@ export type PasswordSource = {
 
 export type PasswordImportConflictPolicy = "keep_existing" | "overwrite"
 
+export type PasswordImportPreviewStatus = "new" | "identical" | "conflict" | "invalid"
+
+export type PasswordImportPreviewEntry = {
+  index: number
+  origin: string
+  realm: string | null
+  username: string
+  status: PasswordImportPreviewStatus
+}
+
+export type PasswordImportPreview = {
+  previewId: string | null
+  entries: PasswordImportPreviewEntry[]
+  skipped: number
+  skippedAppBound: number
+  errors: string[]
+}
+
 export type PasswordImportResult = {
   imported: number
   updated: number
@@ -30,6 +48,7 @@ export type PasswordImportResult = {
   conflictsSkipped?: number
   failed?: number
   skippedAppBound: number
+  batchId?: string
   /** Machine-readable codes, e.g. `primary_password_set`. */
   errors: string[]
 }
@@ -103,7 +122,8 @@ export type UserPresenceErrorCode = (typeof USER_PRESENCE_ERROR_CODES)[number]
 /** Tauri rejects with the command's error string; always surface an `Error`. */
 async function call<T>(command: string, args: Record<string, unknown>): Promise<T> {
   try {
-    return await transport.call<T>(command, args)
+    // Password vault is always device-local even while driving a remote Host.
+    return await (localTransport ?? transport).call<T>(command, args)
   } catch (error) {
     if (error instanceof Error) throw error
     throw new Error(typeof error === "string" ? error : JSON.stringify(error))
@@ -118,6 +138,41 @@ export function userPresenceErrorCode(error: unknown): UserPresenceErrorCode | n
 
 export function listPasswordSources(): Promise<PasswordSource[]> {
   return call<PasswordSource[]>("browser_password_sources", {})
+}
+
+export function previewPasswordsFromBrowser(
+  browser: string,
+  profile: string
+): Promise<PasswordImportPreview> {
+  return call<PasswordImportPreview>("browser_password_preview_browser", { browser, profile })
+}
+
+export function previewPasswordsFromCsv(
+  path: string,
+  format?: PasswordCsvFormat
+): Promise<PasswordImportPreview> {
+  return call<PasswordImportPreview>("browser_password_preview_csv", {
+    path,
+    format: format ?? null,
+  })
+}
+
+export function commitPasswordImport(input: {
+  previewId: string
+  conflictPolicy?: PasswordImportConflictPolicy
+  overwriteIndices?: number[]
+  skipIndices?: number[]
+}): Promise<PasswordImportResult> {
+  return call<PasswordImportResult>("browser_password_import_commit", {
+    previewId: input.previewId,
+    ...(input.conflictPolicy ? { conflictPolicy: input.conflictPolicy } : {}),
+    ...(input.overwriteIndices ? { overwriteIndices: input.overwriteIndices } : {}),
+    ...(input.skipIndices ? { skipIndices: input.skipIndices } : {}),
+  })
+}
+
+export function undoPasswordImport(batchId: string): Promise<{ removed: number }> {
+  return call<{ removed: number }>("browser_password_import_undo", { batchId })
 }
 
 export function importPasswordsFromBrowser(
@@ -186,6 +241,15 @@ export function updateCredential(input: {
 
 export function deleteCredential(id: string): Promise<void> {
   return call<void>("browser_password_delete", { id })
+}
+
+/**
+ * Atomically remove every saved password, metadata entry, never-save rule, and
+ * import batch record from the desktop browser password vault after OS user
+ * presence verification (F5).
+ */
+export function clearAllCredentials(): Promise<{ removed: number }> {
+  return call<{ removed: number }>("browser_password_clear_all", {})
 }
 
 /** Requires OS user presence; rejects with a `user_presence_*` code otherwise. */

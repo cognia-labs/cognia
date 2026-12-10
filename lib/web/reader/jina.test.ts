@@ -85,6 +85,17 @@ describe("readViaJina", () => {
     await expect(readViaJina("u", fetchImpl as unknown as typeof fetch, c.signal)).rejects.toThrow()
   })
 
+  it("treats metadata-only Jina responses as empty_content instead of success", async () => {
+    const metadataOnly = "Title: Empty Page\nURL Source: https://x.test/a\nMarkdown Content:\n   "
+    const fetchImpl = jest.fn(async () => res(metadataOnly))
+    expect(await readViaJina("https://x.test/a", fetchImpl as unknown as typeof fetch)).toEqual({
+      ok: false,
+      status: 200,
+      error: "empty_content",
+    })
+    expect(await fetchViaJina("https://x.test/a", fetchImpl as unknown as typeof fetch)).toBeNull()
+  })
+
   it("reports a network failure without a status", async () => {
     const fetchImpl = jest.fn(async () => {
       throw new Error("net down")
