@@ -835,6 +835,17 @@ describe("StagedAttachmentsProvider — videos", () => {
     await waitFor(() => expect(preprocessMock).toHaveBeenCalledTimes(3))
     await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("ready"))
     expect(captured.store.byId.get(id)?.extracted?.extractedContent?.segments).toEqual([segment])
+
+    // A02: changing the trim range invalidates cached derived text from the prior range.
+    await act(async () =>
+      captured.store.applyVideoSettings(id, {
+        ...DEFAULT_VIDEO_SETTINGS,
+        range: { startSec: 2, endSec: 5 },
+      })
+    )
+    await waitFor(() => expect(preprocessMock).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("ready"))
+    expect(captured.store.byId.get(id)?.extracted?.extractedContent?.segments).toEqual([])
   })
 
   it("ignores applied settings for an unknown id", async () => {

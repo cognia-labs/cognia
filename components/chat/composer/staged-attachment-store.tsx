@@ -873,8 +873,22 @@ export function StagedAttachmentsProvider({
       applyVideoSettings: (id, settings) => {
         const file = files.find((f) => f.id === id)
         if (!file) return
-        const content = results.get(id)?.extracted?.extractedContent
-        if (content) restoredContentRef.current.set(id, content)
+        const current = results.get(id)
+        const content = current?.extracted?.extractedContent
+        const previousRange = current?.extracted?.video?.sampled.info.range ?? null
+        const nextRange = settings.range ?? null
+        const sameRange =
+          previousRange === null && nextRange === null
+            ? true
+            : previousRange !== null &&
+              nextRange !== null &&
+              previousRange.startSec === nextRange.startSec &&
+              previousRange.endSec === nextRange.endSec
+        if (content && sameRange) {
+          restoredContentRef.current.set(id, content)
+        } else {
+          restoredContentRef.current.delete(id)
+        }
         runMotion(file, settings, () => {
           // A still GIF never reaches the panel's controls; nothing to re-run.
         })

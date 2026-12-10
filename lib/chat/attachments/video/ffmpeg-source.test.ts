@@ -296,4 +296,36 @@ describe("openFfmpegVideoSource", () => {
     await source.close()
     expect(remove).toHaveBeenCalledTimes(1)
   })
+
+  it("extracts trimmed audio-only wav clips and rejects videos without an audio track", async () => {
+    const { deps } = makeDeps()
+    const source = await openFfmpegVideoSource(blob(), "video/mp4", "a.mp4", deps)
+    const audio = await source.readAudio!({ startSec: 1.5, endSec: 5 })
+    expect(audio).toEqual({ bytes: expect.any(Uint8Array), mediaType: "audio/wav" })
+    const exportCall = (deps.callBinary as jest.Mock).mock.calls.find(
+      (call) => call[0] === "plugin_media_export_video"
+    )!
+    expect(exportCall[1]).toEqual({
+      clips: [
+        {
+          sourceToken: "token-1",
+          startTime: 1.5,
+          endTime: 5,
+          volume: 1,
+          playbackSpeed: 1,
+          effects: [],
+          transitionOut: null,
+        },
+      ],
+      options: { format: "wav", resolution: "480p", fps: 1, quality: "low" },
+    })
+
+    const silent = makeDeps({
+      call: jest.fn(async () => ({ ...info, hasAudio: false })) as FfmpegSourceDeps["call"],
+    })
+    const silentSource = await openFfmpegVideoSource(blob(), "video/mp4", "silent.mp4", silent.deps)
+    await expect(silentSource.readAudio!({ startSec: 0, endSec: 2 })).rejects.toThrow(
+      "attachment_video_no_audio"
+    )
+  })
 })

@@ -3,8 +3,98 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-11-18
-- Updated: 2026-12-02
+- Updated: 2026-12-10
 - Related: ADR-0011、ADR-0017、ADR-0061、ADR-0081、ADR-0136、ADR-0239、ADR-0250、ADR-0254
+
+## 2026-12-10 工作流埋点复查
+
+本轮按 Standard 审查本地 `dev` 的 `fb987c5115`。用户问的是工作流区域从用户与产品视角还差什么，以及业内做法。用户侧检查建图、试跑、正式运行、等待、故障定位、恢复与运营。产品侧检查首次价值、正式运行质量、复用和失败归因。决策依据为源码、可重跑的合成反例和官方文档。生产事件量、实际漏报率与用户行为分布待现场核对。
+
+### 现状
+
+- **运行诊断**已有版本和来源、排队回执、状态与步骤时间线、分支图、输入输出、重试和用量。运行详情支持用原版、当前部署或从失败步骤重跑。本机支持将历史数据带入隔离编辑器复现，并能显示日志截断、清理与离线快照状态。上轮的等待重试误报已在当前实现分支处理，等待等状态会跳转至新运行。见 [运行详情](../../components/workflow/runs/run-detail.tsx#L316)、[来源和血缘](../../components/workflow/runs/run-detail.tsx#L474)、[复现入口](../../components/workflow/runs/run-repro-dialog.tsx#L45)。
+- **已有运营入口**包括库的近七日概览、单流程 Runs、审批待办、Scheduler 的注册健康与 missed-run、终态通知和死信。下一步适合把入口接起来并让异常能下钻。见 [Library 统计](../../lib/db/workflow-stats.ts#L44)、[Runs](../../components/workflow/runs/run-list.tsx#L110)、[审批视图](../../components/workflow/approvals/approvals-ops-view.tsx)、[调度来源](../../lib/scheduler/sources/workflow-source.ts#L249)、[跨端终态事件](../../lib/workflow/runtime/companion-run-events.ts#L78)。
+- **产品事件**的 Workflow 分类目前只有四种。开始有 `runId` 和触发类型，成功有 `runId` 和耗时，失败可带错误码，取消生产调用只带 `runId`。通用 `app.screen.viewed` 可识别工作流路由，编辑器也会上报 `app.view.ready` 的打开耗时和就绪结果。两者都没有实例、模板或建图行动结果。行为遥测默认关闭，出口受授权和目的地配置控制。PostHog 以匿名 installation ID 发事件，适合在合格上报样本内按安装实例分析。见 [catalog](../../lib/telemetry/events/catalog.ts#L172)、[路由上报](../../lib/telemetry/app-session.ts#L57)、[编辑器就绪](../../app/(app)/workflows/editor/page.tsx#L59)、[授权](../../lib/telemetry/events/settings.ts#L35)、[上报身份](../../lib/telemetry/posthog-product.ts#L303)。
+
+### 已复现的口径问题
+
+| ID | 优先级 | 当前行为和影响 | 验收条件 |
+| --- | --- | --- | --- |
+| WT-01 | P1 | 有效异地 lease 只写 `cancelRequestedAt`，但两次请求就能为同一仍为 `running` 的 run 发两次 `cancelled`。已持久的 pending 调度失败可以没有对应的产品失败事件。见 [取消](../../lib/workflow/runtime/cancel-run.ts#L38)、[未启动终止](../../lib/workflow/runtime/run-queue.ts#L143)。 | 取消请求和取消终态各有语义。可重复请求、竞争终态、超时、未派发、恢复和 lease 转移均按权威状态对账。每个逻辑 run 只计一个终态。 |
+| WT-02 | P1 | 等待后恢复的同一 run 在合成案例发两次 `started`。持久的运行跨越 60 秒，成功事件耗时为 0 毫秒，因为重新创建 logger 后从本次执行计时。编辑器草稿预览还能发送同形的成功事件。校验和准入异常也可能发 `started` 后紧接 `failed`。见 [编排开始](../../lib/workflow/runtime/orchestrator.ts#L618)、[准入异常](../../lib/workflow/runtime/orchestrator.ts#L439)、[logger](../../lib/workflow/runtime/event-log.ts#L272)。 | 逻辑 run 与执行 attempt 可区分。按已发布生产、草稿、子流程、重试等范围分析。端到端、排队、执行、等待分别计算，恢复后保留原始起点。 |
+| WT-03 | P1 | 同一 run 可以独立采掉开始、保留成功。运行事件的 IndexedDB 事务失败时，产品事件可以已发给内存目的地。当前数值会受采样、授权和投递影响。产品事件携带 `runId` 仅支持做关联，现有实现没有按业务状态边缘去重。见 [采样](../../lib/telemetry/events/track-event.ts#L310)、[写入顺序](../../lib/workflow/runtime/event-log.ts#L277)。 | 按要分析的 run 或 cohort 采用一致采样与明确授权覆盖。用稳定事件身份做幂等。在受控环境对账持久状态与到达的事件，覆盖 DB 拒绝、进程重启和重复投递。 |
+| WT-04 | P1 | 一次成功加一次等待，Runs 就显示 50% 成功率并显示零失败。库的七日成功率同样把非终态放入分母。Runs 无筛选时总计覆盖全历史，平均耗时和触发类型候选却取可见页。只改 limit 可使同一批数据的平均从 100 变成 500 毫秒，并让较旧的 Cron 类型出现。库还把未发布草稿计入「活跃工作流」，昨天开始且今天失败的 run 不计入「今日失败」。见 [Runs 查询](../../lib/db/workflows.ts#L778)、[七日统计](../../lib/db/workflow-stats.ts#L44)。 | 给成功、失败、取消、进行中各自计数，明示分母、窗口与生产范围。同一范围的统计和筛选候选不随翻页改变。按完成时间核对单列的「今日失败」，或明确标为「今日开始且已失败」。按已发布且启用定义「活跃」，或将现有统计标为「工作流总数」。 |
+
+### 用户与产品缺口
+
+| ID | 视角 | 缺口和优先交付 |
+| --- | --- | --- |
+| WT-05 | 用户，P1 | **没有 run 时也得查得到。** 现在单流程历史能查已有运行，Scheduler 可查部分定时问题。需要在工作流入口从最近一次触发看到已接收、去重、被拒、派发失败、排队、Host 不可用或已执行，并显示下一次计划与最近成功。先接已有 Cron 记录和 Webhook 准入回执，加入关联 ID。首验「Webhook 被拒或 Cron 未派发」也有原因可查，再验正常路径能下钻到 run。见 [Webhook 回执](../../lib/workflow/runtime/webhook-admission.ts#L78)、[准入状态](../../lib/workflow/runtime/execution-authority.ts#L374)、[Runs 路由](../../app/(app)/workflows/runs/route-body.tsx)。 |
+| WT-06 | 用户，P2 | **找得到单条运行，还需要跨流程排障。** 现有列表按 workflowId、状态、时间和触发过滤，文本匹配 run ID 和触发类型。建议增加跨流程异常视图，按环境或运行位置、发布版本、失败阶段与原因筛选，下钻到步骤、关联运行、审批或重试，并显示分段耗时的 p50/p95。详情已有审批和成本相关数据，可复用。配对端详情当前禁用正式重跑，应在有完整权限和安全预检的 Host 入口完成恢复。见 [筛选契约](../../lib/workflow/runs/run-list-filter.ts#L12)、[配对端限制](../../components/workflow/runs/run-detail.tsx#L254)。 |
+| WT-07 | 用户，P2 | **安全共享诊断。** 复现对话框可先脱敏，详情和列表 JSON 下载仍直接序列化行和事件，CSV 直接读错误消息。给予默认脱敏的支持包，保留原因码、版本、状态和日志完整性，显式标识含内容的导出。用合成账号、输入、输出、快照节点参数与错误文本检查产物。此处确认的是序列化边界，下载属于显式本地动作，生产包中具体内容需单独测试。见 [JSON/CSV 生成](../../lib/workflow/runs/run-export.ts#L31)、[详情下载](../../lib/workflow/runs/run-export.ts#L93)、[复现默认设置](../../components/workflow/runs/run-repro-dialog.tsx#L62)。 |
+| WT-08 | 产品，P1 | **首个价值与复用漏斗缺失。** 当前数据能看到访问和少量运行边缘，难量化从进入、模板采用或自建、校验/保存、首次有效试跑、发布、首次正式产出到复用的流失。手动工作流与计划自动化应分别选择激活候选，例如「首个保存流程产出可用结果」与「首次真实触发并成功产出」。先采这些结果和失败分类，再验证激活与后续复用的关系。建议按入口、模板或自建、运行面做分组。连接同一创建旅程可考虑经审核的短期匿名 ID。见 [现有 catalog](../../lib/telemetry/events/catalog.ts#L172)。 |
+| WT-09 | 产品与工程，P2 | **质量与成本缺少归因。** 本地 run 有触发、版本、`traceId` 和血缘，现有产品事件没有携带 admit/start/step/wait/resume/retry 的关联语义。需要按可枚举的入口、错误阶段、错误类别和节点族聚合，衡量生产终态成功率、触发受理率、P95 排队/执行/等待、恢复成功率、每个成功产出的费用。工程上以 sample trace 串联触发→准入→执行 Host→关键步骤，重试和异步交接保留关联。ID 用于事件/trace 查询，指标标签只用有限枚举。见 [durable run 字段](../../packages/plugin-contract/src/types/workflow/visual.ts#L1197)、[编排 trace ID](../../lib/workflow/runtime/orchestrator.ts#L282)、[OTLP LogRecord 构造](../../lib/telemetry/events/track-event.ts#L267)。 |
+
+### 业内对照与建议口径
+
+- **n8n** 的 Insights 单列生产执行和失败率，生产总执行排除手动与子流程，另有按流程可下钻的指标，平均运行时间明示包含等待。其执行诊断可把数据带回编辑器，失败时可按历史或当前版本重跑。Cognia 已有复现和版本重跑，优先补生产范围、等待分段和跨流程下钻。 [Insights](https://docs.n8n.io/administer/observe-and-log/track-usage-with-insights/) · [全部执行](https://docs.n8n.io/workflows/executions/all-executions/) · [在编辑器复现](https://docs.n8n.io/workflows/executions/debug/)
+- **Zapier** 的 Classic Zap History 支持跨 Zap 按时间、名称、应用、目录、所有者及状态筛选，也能追查版本和 replay，并区分错误、等待干预、有意停止和自动重试。Cognia 可优先提供按版本、触发阶段和原因定位的异常视图。 [Zap History](https://help.zapier.com/hc/en-us/articles/8496291148685-View-and-manage-your-Zap-history) · [错误状态与排障](https://help.zapier.com/hc/en-us/articles/8496037690637-How-to-troubleshoot-errors-in-Zaps)
+- **Temporal / OpenTelemetry** 使用可检索的状态、时间等字段找到执行，再借助上下文追踪跨组件因果。OpenTelemetry 建议用稳定 `error.type` 统一 span 与耗时指标的失败归因，并优先减少数据采集。Cognia 可复用现有 run ID 与 trace ID，用户内容留在受控诊断场景，产品事件保留枚举和数值即可。 [Temporal Visibility](https://docs.temporal.io/develop/typescript/platform/observability) · [上下文传播](https://opentelemetry.io/docs/concepts/context-propagation/) · [错误约定](https://opentelemetry.io/docs/specs/semconv/general/recording-errors/) · [敏感数据处理](https://opentelemetry.io/docs/security/handling-sensitive-data/)
+- **Amplitude** 建议用可验证的首个价值结果定义激活，再测转化时间与留存关联。建议 Cognia 分开报告作者首次价值与自动化首次价值。首版可看首次价值中位耗时、七日首次价值率和激活后七日再次成功率。后台计划重复触发的复用量单列，参与上报的匿名安装实例是当前可用分母。 [激活定义和验证](https://amplitude.com/docs/data%2Fdata-assistant-user-solutions%2Factivation-event-audit) · [漏斗时间口径](https://amplitude.com/docs/analytics/charts/funnel-analysis/funnel-analysis-interpret)
+
+优先恢复数据可信度，再接工作流触发诊断和首个价值漏斗，之后扩展运营总览和跨端 trace。首批可同时建立三个口径。执行成功率用生产成功数除以成功加执行失败，单列取消与未完结；触发受理率用已受理的唯一 occurrence 除以可观测唯一 occurrence，明确去重、主动跳过和拒绝；首次价值率按合格的新安装 cohort 计算，避免把测试预览、重复恢复、子流程完成直接当作激活。
+
+### 验证边界
+
+- 12 个既有 Jest 套件 161 项通过，覆盖运行列表/详情/复现/导出、事件日志、取消、队列、lease、采样和出口。8 个额外 Jest 探针均复现表中的当前行为。使用真实编排、统计查询、行为遥测入口和 fake-indexeddb，出口为内存，无远程上报。探针保留在本地 `.cache/evidence/workflow-telemetry-2026-12-10/workflow-telemetry.audit.test.ts`。重跑时临时复制到 `lib/workflow/runtime/`，通过 `pnpm test --runInBand --runTestsByPath` 运行。探针断言的是现状，修复时换成目标行为断言。
+- 待补的自动化合同包括 Library 和 Runs 页分母与分页一致性、真实触发失败从事件入口下钻、Browser 与配对 Host 对账。已有 Browser 用例验证历史到详情和时间线重载，两者均未断言遥测。Chromium 定向运行退出 1，两例均在 `beforeEach` 的 `page.goto("/")` 超时 60 秒，开发服务器停在 `Compiling / ...`，没有进入工作流断言。随后改用 eager 启动配置预热首页，HTTP 请求 100 秒内仍无响应，预热命令退出 28。保留了两例的 trace、video 和两次服务日志。E2E 治理检查退出 0，12 项已登记债务。实际采集覆盖、真实 Tauri/Capacitor/Headless 配对、Scheduler/Webhook 生产投递、线上漏斗和数据偏差留作现场验证。
+
+## 2026-12-10 工作流埋点对抗性审查
+
+复查基线 `fb987c5115`。审查合同是同一逻辑运行的触发、准入、执行尝试、终态和产品事件能对账，用户可识别历史完整性，事件遵守目的地授权。三个独立审查分别检查执行链、用户与产品表面、采集出口。主会话重读命中的生产分支，用合成夹具复测反例。用户选择本轮独立审查，无额外跨模型复核。
+
+### 新增发现
+
+| ID | 优先级 | 反例和影响 | 修复验收 |
+| --- | --- | --- | --- |
+| WTA-01 | P1 · 合成出口复现 | **合格 PostHog 配置可在发送前丢整批。** 19、20、47 字符的合成公开 `phc_` token 都通过验证。19 字符触发一次模拟传输，20 和 47 字符均在本机报 `PostHog payload rejected by privacy gate`，传输回调为零。请求封套的 `api_key` 命中通用凭据规则。Renderer 与 Brain 共用 sender。见 [公开令牌契约](../../docs/content/docs/en/adr/0074-otel-native-telemetry.md#L68)、[sender](../../lib/telemetry/posthog-product.ts#L385)、[凭据规则](../../packages/redact/src/index.ts#L204)。 | 用当前真实扫描器测试与正式配置同形的合成 token。仅把严格验证的公开协议凭证与待扫描事件 body 分开，继续拒绝事件属性里的敏感字段、异常文本和私有凭证。 |
+| WTA-02 | P1 · 合成出口复现 | **关闭 Workflow 分类时，退避中的旧批次仍会重试。** 模拟首次 POST 返回 503 后关闭 Workflow，第二次传输回调仍收到同一 UUID，新事件已被挡住。总开关与 Brain 远程授权撤回两组对照都阻止了重试。见 [策略订阅](../../lib/telemetry/events/track-event.ts#L105)、[重试](../../lib/telemetry/posthog-product.ts#L410)。 | 关分类后，尚未发出的 Workflow 事件在排队、重试、分包各阶段失效。混合批中仍授权的类别继续交付。覆盖 managed、BYO、Brain 和在途取消。 |
+| WTA-03 | P2 · 合成出口复现 | **Brain 的 host/token 可来自不同配置对。** 只配置 Brain host、只给默认公开配置 token，启用远程授权后，两项交叉拼接进入同一次模拟传输。ADR 记的是成对回退。关闭远程授权时传输回调为零。见 [目的地解析](../../lib/headless/runtimes/behavior-telemetry.ts#L128)、[ADR 配置说明](../../docs/content/docs/en/adr/0074-otel-native-telemetry.md#L75)。 | 用完整的 Brain 配置对，或明确选用完整的默认配置对。部分配置应显示具体错误。用双方只填一个字段的夹具验证出口、授权、状态和日志。 |
+| WTA-04 | P1 · 编排与 DB 复现 | **草稿排队回执与持久状态冲突。** 草稿入口返回 `pending`，但写入 `running + queuedAt`。队列只查 `pending`，原活动槽释放后，该行仍不进队列，也没有开始事件，并会占用活动容量。见 [草稿排队分支](../../lib/workflow/runtime/orchestrator.ts#L423)、[队列发现和提升](../../lib/workflow/runtime/run-queue.ts#L80)。 | 并发限额为 1 时从正常草稿入口发起 A、B。B 在 A 结束前呈现已排队且无节点执行，A 结束后 B 自动开始一次。对账 UI、DB、事件和槽位。 |
+| WTA-05 | P1 · 编排与 DB 复现 | **正式运行的幂等重投可提前解除排队。** A 占满槽位，B 正常排队。以同一 key 重投 B，仍复用同一个 run ID，却把 B 当作启动前崩溃进行恢复。B 在 A 仍为 `running` 时已执行成功并写开始和完成事件。见 [正式排队](../../lib/workflow/runtime/execution-authority.ts#L548)、[重投恢复](../../lib/workflow/runtime/execution-authority.ts#L827)、[有既存行时的容量检查](../../lib/workflow/runtime/orchestrator.ts#L423)。 | 同 key 重投应返回同一排队状态，保留 FIFO，B 在容量释放前零节点执行。另验已受理但未进队列的真崩溃恢复。 |
+| WTA-06 | P1 · 组件、DB 与导出复现 | **运行日志明明缺失，详情和导出会当成完整。** 本机同一条 Dexie collection 先调用 `limit(2000)` 再 `count()`，2,001 条的真实总数被算成 2,000。无缺失提示或加载按钮，首段只显示 1.5K token、估算 $0.020，遗漏第 2,001 条中的 $0.080。配对模拟 Host 返回已清理 47 条的终态行和零条事件，详情无提示，实际 JSON 标 `completeness: complete`。预算还可把已清理事件的空输入汇总为 $0。见 [本机读取](../../components/workflow/runs/run-detail.tsx#L84)、[完整性分支](../../components/workflow/runs/run-detail.tsx#L170)、[费用汇总](../../components/workflow/runs/run-detail.tsx#L281)、[预算汇总](../../lib/workflow/runs/budget-summary.ts#L49)。 | 2,001 条事件显示截断且能取齐。已清理和离线状态保留到 UI 和导出。单次总费用用已保存的完整汇总，部分或不可用时明确标记。 |
+| WTA-07 | P1 · 调度映射和汇总复现 | **Scheduler 14 天看板的样本范围受来源与数量影响。** 一次 Cron 成功加一次草稿失败可得 50%。200 条较新的成功可遮掉窗口内较早的失败，低频计划详情也可找不到记录。看板聚合还直接读取未按当前项目范围过滤的 recent runs。见 [Workflow 来源](../../lib/scheduler/sources/workflow-source.ts#L278)、[读取上限](../../hooks/scheduler/use-unified-recent-runs.ts#L26)、[看板聚合](../../app/(app)/scheduler/route-body.tsx#L239)。 | 用明确的阶段、当前作用域和时间窗口先筛选再聚合，显示是否只看最新样本。200 条以上的窗口、跨工作区草稿和低频计划都有对照。 |
+| WTA-08 | P2 · Scheduler 归属复现 | **计划详情漏掉自己的 Run now。** 该动作写 `trigger.manual` 且把 trigger ID 放进 payload。映射只把顶层 ID 存在的 Cron 归给计划，计划详情按计划 ID 过滤。探针得到 Cron 的 `workflow:wf:cron` 和手动运行的 `workflow:wf`。见 [Run now](../../lib/scheduler/sources/workflow-source.ts#L263)、[归属映射](../../lib/scheduler/sources/run-mappers.ts#L52)、[详情筛选](../../app/(app)/scheduler/route-body.tsx#L323)。 | 同一计划的 Run now 和到点触发均可被该计划查到，使用独立来源维度区分两者。 |
+| WTA-09 | P2 · DB 复现，刷新为源码确认 | **Library 缓存可串到另一个 Host 数据目标。** 同一进程从 Host A 切到空的 Host B，一秒后仍读出 A 的 1 次运行，超过 TTL 并重新查询才读到 0。Library 组件只在挂载查询一次，30 秒 TTL 不会自动刷新界面。Runs 的最近时间窗也绑定页面挂载时刻。见 [全局缓存](../../lib/db/workflow-stats.ts#L29)、[库挂载读取](../../components/workflow/library/library-stat-bar.tsx#L21)、[Runs 时间锚点](../../components/workflow/runs/run-list.tsx#L147)。 | 缓存按数据库与激活 epoch 隔离。保持页面打开时，新终态和跨时间窗口边界能更新对应数字。 |
+| WTA-10 | P2 · 行为出口与身份解析复现 | **首次可观测用户有系统性缺口。** 首次启动关闭遥测仍会消耗 `firstLaunch`，后来首次获准发送时是 `false`。Settings 和旧 ADR 还写产品与 AI 遥测共享 ID，运行时代码实际刻意分别生成。浏览器阻止持久化时产品 ID 可轮换。见 [首启标识](../../lib/telemetry/app-session.ts#L27)、[授权](../../lib/telemetry/events/track-event.ts#L304)、[身份解析](../../lib/logging/observability-runtime.ts#L66)、[设置提示](../../i18n/messages/en/logging.json#L745)。 | 采用「首次满足授权条件并观察到的工作流访问」作为可描述的 cohort，早于观测的历史保留未知。设置与 ADR 如实说明 ID 的隔离和覆盖条件。 |
+| WTA-11 | P2 · 源码与本地合成导出 | **表面名称需要说明覆盖边界。** Settings → Workflows → Audit 只查询工具名以 workflow 开头的 MCP 审计记录，空状态描述的是将来的运行、步骤、凭据和触发审计。当前默认 JSON 下载保留触发载荷、节点参数和步骤输出，CSV 保留原错误文本，探针只创建本地 Blob。另一个可观察边界是 PostHog 设置页的测试事件在采样率为零时仍会发给已启用本地和通用 OTLP 目的地。见 [Workflow Audit](../../components/settings/workflows/tabs/audit-tab.tsx#L25)、[下载](../../lib/workflow/runs/run-export.ts#L63)、[投递探针及通用 fan-out](../../lib/telemetry/events/track-event.ts#L310)。 | 明示审计实际来源、完整性与导出内容范围。支持包使用脱敏默认值。若投递测试意在验证 PostHog，明确限制目的地或让界面显示实际触达的全部目的地。 |
+| WTA-12 | P1 · 受控 lease 竞争复现 | **旧执行者可在新 owner 已成功后重复记账，并向调用方返回旧输出。** 在旧 executor heartbeat 前注入接管方已提交的成功行与事件，再放行旧 executor。DB 保留接管方结果，旧 executor 返回自己的 `{}`，追加第二个 `run_completed`。终态分支先于 lease fence 返回，成功路径只看状态。正式流程的 fan-out 位于同一成功路径，跨 Host 实际双发待验。见 [终态与 fence 顺序](../../lib/workflow/runtime/orchestrator.ts#L538)、[成功收尾](../../lib/workflow/runtime/orchestrator.ts#L1580)。 | 状态提交需要区分本次赢得写入、已被另一 owner 终止、旧 lease 被拦截。只允许赢得状态切换的执行者发终态与 downstream，重读返回权威输出。 |
+| WTA-13 | P1 · 正式准入与配额复现 | **已取消的 App 排队 run 继续占用 App 并发额度。** 本机正式排队的 App run 被取消后，`workflowRuns` 为 `cancelled`、任务容量为 0/0，但其 `workflowInvocations` 仍为 `admitted`。配额为 1 时，新 key 被拒绝 `concurrency_exhausted`。见 [正式排队无 driver](../../lib/workflow/runtime/execution-authority.ts#L593)、[取消只改运行行](../../lib/workflow/runtime/cancel-run.ts#L38)、[App 配额](../../lib/workflow/apps/quota-service.ts#L49)。 | 在正式端到端路径中取消未开始的 run，原 invocation 与 run 同步终结并释放配额。覆盖用户取消、未派发失败、重复请求和重启。 |
+
+### 对上轮结论的裁定
+
+- **WT-01 / WT-02 成立，状态不对称比原报告更严重。** 异地取消请求能重复发「已取消」。直接传入已 abort 的 caller signal 可持久终止为 `cancelled`，只发开始事件。无效新草稿则会发 `started` 与 `failed`，但没有任何 `workflowRuns` 行。已有 admission receipt、主运行行、日志与插件生命周期的语义分别保留。当前四个产品事件不宜直接当作生产执行结果。见 [校验早退](../../lib/workflow/runtime/orchestrator.ts#L236)、[终态收尾](../../lib/workflow/runtime/orchestrator.ts#L523)。
+- **WT-03 成立，验收需更细。** 已复现采样切断 start/completed。当前通用 sampler 给 key 加事件名且用进程随机 salt，直接传同一个 run ID 仍不能保证跨事件、跨进程同一采样决定。事件日志事务失败时可已投递到模拟目的地，与主运行行是否先提交是不同问题。若要按错误分类扩展产品字段，应验收枚举及默认未知桶。合成任意 `errorCode` 文本能通过当前泛型字符串校验和字段名规则，尚未定位到真实 producer 传这一类原文。见 [sampler](../../lib/telemetry/events/track-event.ts#L68)、[采样 key](../../lib/telemetry/events/track-event.ts#L313)、[属性筛选](../../lib/telemetry/posthog-product.ts#L82)。
+- **WT-05 / WT-06 收窄。** 已有 Settings → Workflows → Runs 跨流程最近 50 条、`/agent-runs` 类型、状态和来源过滤、Job Center 执行监视。需要在现有入口补发布版本、运行位置、错误阶段和可验证的触发归属。已知 Workflow 的签名/准入拒绝与未知路由的匿名平台统计应各用适当归属，防止把未知路由生造为某个用户工作流的失败。见 [跨流程 Runs](../../components/settings/workflows/tabs/runs-tab.tsx#L32)、[Agent Runs](../../app/(app)/agent-runs/page.tsx#L38)、[Webhook 入口](../../crates/cognia-scheduling/src/workflow/triggers/webhook_router.rs#L745)。
+- **WT-08 / WT-09 调整目标和复用点。** 落地首个可观测 cohort 后才谈激活率。Settings → Subscription → Usage 已能按 Workflow 来源聚合，分支决策也已有治理条目。可复用数据来做单次、按版本及阶段的归因。运行状态 `succeeded` 只可作为首次价值的候选代理，审查未验证用户是否消费了产物。见 [Usage 来源](../../components/settings/subscription/tabs/usage-tab.tsx#L846)、[分支治理记录](../../lib/governance/producers/workflow.ts#L75)。
+
+优先批次一处理已接受配置的可达性、撤权与目的地隔离。批次二修队列与权威状态，保证同一 occurrence 和 run 能对账。批次三修 Scheduler 范围、历史完整性和费用显示，再接首个价值漏斗。当前只做审查，修复与真实验收另行执行。
+
+### 验证
+
+- 主会话定向 Jest 7 个套件、103 项通过，含 5 个反例断言。独立现有套件用于回归交叉，编排与统计用 fake-indexeddb，配对历史用模拟 Host，导出读实际 Blob。
+- 额外的 queue 套件 6 项通过，覆盖两条排队异常、两种取消计数、lease 竞争、App 配额。4 组 Scheduler/产品探针，两份真实源码与内存/模拟传输的 Node 探针。未使用真实 token 或账号。探针与命令在本地 `.cache/evidence/workflow-telemetry-2026-12-10/adversarial/`。调度与产品探针用 `pnpm exec tsx <目录>/product/product-probes.ts`，两份出口探针分别用 `node <目录>/data/behavior-probe.cjs` 和 `node <目录>/data/workflow-probe.cjs`。队列用 `pnpm test -- --config <目录>/queue/jest.config.mjs --runInBand`。仓库内新建 Jest 缓存曾报 `ENOSPC`，复用独立审查的原缓存重跑退出 0。主会话两个临时 Jest 文件重跑方法同上轮，分别放到 `components/workflow/runs/` 和 `lib/workflow/runtime/`。
+- 正式 PostHog、三端壳、配对真实流程、生产流量与故障发生频率待验证。两次 Chromium 启动失败仍见上轮 V21。只读审查没有重跑全仓类型或构建。
+
+## 2026-12-10 工作流状态机复查
+
+基线为 `fb987c5115`。三个有限 TLA+ 模型分别覆盖排队与执行归属、产品事件采集投递、日志与 Scheduler 读取模型。TLC 对现状探索 74 个状态和 103 条迁移。26 条业务不变量中 22 条有最短反例、4 条成立。同一缺陷可破坏多条规则。守卫对照探索 70 个状态和 99 条迁移，26 条均成立。正式代码未变。模型为有限回放，终止状态存在自环，普通死锁检查不覆盖生产队列的前进性。
+
+**WTA-14 · P1 · App 人工等待的并发口径随执行位置变化。** 首次本机请求的工作流 run 进入 `waiting`，逻辑容量仍占一个 active，`driveInvocation` 已把调用账本写为 `completed`。工作流并发设为 2，App 并发设为 1，换幂等键的第二个请求可被受理并成功，原 run 仍在等待。跨 Host 对照中，模拟 Host 返回 `waiting`，来源 Host 留下账本 `running`，第二个请求被拒绝 `concurrency_exhausted`。这与 WTA-13 的已取消仍占额度形成两种独立的账本漂移。建议确认等待计入 App 配额的契约，并令本机及跨 Host 使用同一规则，再按终态释放额度。见 [本机账本](../../lib/workflow/runtime/execution-authority.ts#L763)、[跨 Host 账本](../../lib/workflow/apps/app-run-placement.ts#L602)、[配额计数](../../lib/workflow/apps/quota-service.ts#L49)。
+
+其他反例归并到原编号。执行模型复核 WT-01/02、WTA-04/05/12/13。投递模型复核 WT-02/03、WTA-01/02/03/10。读取模型复核 WT-04、WTA-06/07/08/09。草稿与正式成功无法用现有事件形状分组，模型计算的是假如直接将该事件汇总为生产成功会产生的误计。首次授权后首个可观察访问和已完成执行成功率用的是候选产品口径。UI 能力建设、成本真实数据、生产投递和真实双进程竞争留在各自的验收中。
+
+执行 7 项隔离 Jest 探针、跨 Host 等待 1 项定向探针、历史和遥测 13 项重放检查通过。两种授权和采样方向及 Scheduler 四组产品探针也完成重跑。实验在浏览器组件夹具、合成数据库、受控租约及模拟传输执行。模型、Mermaid、每条规则的编号最短路径、重生成命令和日志保存于本次 Codex 可视化目录下的 `workflow-statecharts/`。
 
 ## 2026-12-02 工作流功能、UI/UX 与性能复查
 
@@ -308,6 +398,21 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | O13 | 补跑游标和版本删除可丢已计划/被引用资源                                               | Verified    | 2026-12-02，ADV-03/04 Dexie 与真实 App 发布                              | O7         |
 | O14 | 编辑、确认、导入和 Last Run 在边界上失配                                              | Verified    | 2026-12-02，ADV-06 至 ADV-11 的组件/存储/事件反例                        | O7         |
 | O15 | 取消后的底层写入、移动详情读放大及草稿恢复覆盖                                        | Observed    | 2026-12-02，ADV-05/12 移动端/13 源码路径                                 | O7         |
+| G2 | 给出工作流埋点在用户诊断与产品决策上的缺口、反例、优先级和业内参照 | Agreed | 用户请求，2026-12-10 | - |
+| O16 | Workflow 产品 catalog 仍为四类生命周期事件，编辑器打开另有通用就绪事件 | Observed | 2026-12-10，源码调用和出口，V20 | - |
+| O17 | 取消请求、恢复、草稿、采样和持久化可让事件计数或耗时与持久状态失配 | Verified | 2026-12-10，内存目的地和 fake-indexeddb，V19 | O16 |
+| O18 | Runs 的分母包含等待，未筛选统计受分页影响，库的活跃与今日失败标签也有反例 | Verified | 2026-12-10，实际 IndexedDB 查询和固定夹具，V19 | - |
+| O19 | 首次价值缺业务结果事件，跨流程诊断与触发异常下钻范围有限 | Observed | 2026-12-10，catalog、Workflow Runs、Scheduler 和准入源码，V20 | O16 |
+| Q1 | 参与上报的安装覆盖率与生产数据偏差有多大 | Open | 2026-12-10，需有授权的遥测目的地与生产对账，V22 | O16 |
+| G3 | 独立证伪上轮结论，给出遗漏、过度判断和修复顺序 | Agreed | 用户请求，2026-12-10 | G2 |
+| O20 | PostHog 配置通过后令牌可被请求体扫描拦截，分类关闭后旧批还可重试，Brain 两项配置能交叉 | Verified | 2026-12-10，原始 sender 与扫描器，模拟出口，V24 | O16 |
+| O21 | 草稿排队、正式重投、竞争终态及 App 额度存在可复现的持久状态和调用结果分歧 | Verified | 2026-12-10，编排、真实准入和 DB，V23/V24 | O17 |
+| O22 | 本机长日志及配对清理日志都可能被显示为完整，部分日志可低报费用 | Verified | 2026-12-10，组件、真实 Dexie API、模拟 Host 和 Blob，V23 | - |
+| O23 | Scheduler 时间窗和归属有反例，库缓存跨 Host 数据目标，干净首启标记与首次可上报时机分离 | Verified | 2026-12-10，统计查询及纯产品映射，V23/V24 | O18 |
+| O24 | Settings、Agent Runs、Job Center 已有跨流程入口，Usage 和治理已有部分可复用信号 | Observed | 2026-12-10，挂载入口和消费链，V25 | - |
+| G4 | 用状态机复查可疑迁移并回放最短反例 | Agreed | 用户请求，2026-12-10 | G3 |
+| O25 | 本机 App 的 waiting 提前释放 invocation 配额，跨 Host 的 waiting 继续占额 | Verified | 2026-12-10，本机正式 runner 配额探针与模拟跨 Host 回报，V28 | O21 |
+| O26 | 22 条规则有有限反例，覆盖执行归属、投递和展示，守卫对照满足同一组规则 | Verified | 2026-12-10，三套 TLA+ / TLC 状态图与报告，V27 | O20,O21,O22,O23 |
 
 ## Problem frame
 
@@ -326,6 +431,8 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | verification | high   | Jest 可验证特定语义，双 Host、真机和真实外部投递需独立环境        |
 | risk         | high   | 可能错版、漏跑、重复动作、审批状态错乱和成功误报                  |
 
+2026-12-10 埋点复查为 Standard。审查规模中，覆盖产品事件、编排与 UI 统计。技术复杂度中，逻辑 run、attempt 和不同阶段已有部分本地数据。耦合高，同一口径跨浏览器、Tauri、Capacitor、Headless 与 Scheduler。需求清楚，激活指标作为候选待产品实证。运行语义可本地验证，跨端归因和采集代表性要求实机与数据访问。错报影响运营决策，新增字段涉及同意和内容边界。
+
 ## Risks
 
 | ID  | Risk (impact)                             | Severity | Source                                        | Claim                                    | Refuted by                               |
@@ -341,6 +448,13 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | R9  | 租约转移后终态、审批或外部动作失真        | high     | ADV-01/02/05，ADR-0061                        | 恢复 owner、审批和运行终态一致           | 转移后原 owner 写终态或作废审批          |
 | R10 | 调度、版本治理丢失活跃引用或事件          | high     | ADV-03/04，ADR-0081                           | 每个应补时隙有受理记录，运行依赖均可解析 | 暂态失败跨过时隙，线上 release 锁悬空    |
 | R11 | 破坏性操作跨目标，草稿或诊断数据被替换    | high     | ADV-06 至 ADV-13                              | 确认、版本和来源绑定实际对象             | 确认 A 删 B 或 B 带 A 的错误             |
+| R12 | 运行边缘与查询出现重复、缺失或分母漂移 | high | WT-01 至 WT-04 | 同一 run 可还原唯一终态，统计随业务范围变化 | 重复取消、恢复双开始、跨页改变总体值 |
+| R13 | 用户查不到未生成 run 的触发故障，产品难量化首个价值 | medium | WT-05、WT-06、WT-08、WT-09 | 从触发回执能定位结果，漏斗阶段有可关联的业务事件 | 有接收却查不到 outcome，或以预览作为正式产出 |
+| R14 | 支持资料和后续遥测带出用户内容 | medium | WT-07、PostHog 与 OTLP 出口 | 支持包默认脱敏，遥测按目的地和授权走最小字段 | 合成输入、图参数、错误原文或提示词出现在默认分享产物 |
+| R15 | PostHog 发送失败、授权撤回后重试或发送至非预期配置对 | high | WTA-01 至 WTA-03 | 公开 token 可发送，已关类别不可再重试，目的地配置成对 | 本机误拦、关闭分类后触发回调、混合配置送到其他 origin |
+| R16 | 并发与配额、终态及发布后效果失真 | high | WTA-04、WTA-05、WTA-12、WTA-13 | 排队保 FIFO，唯一 owner 提交终态，取消释放配额 | 幂等重投提前执行、重复成功、终态仍占额度 |
+| R17 | 不完整历史和样本被当作全量，或 Host/队列归属错误 | high | WTA-06 至 WTA-11 | 展示标注完整性，统计用真实范围并按授权定义 cohort | 第 2001 条不可达、清理日志被标完整、其他 Host 数字被复用 |
+| R18 | 本机或跨 Host 的等待配额策略不一致 | high | WTA-14 | 相同 App 配额在两种执行位置对同一非终态给出一致结果 | 本机 waiting 释放名额，跨 Host waiting 保留名额 |
 
 ## Verification obligations
 
@@ -364,6 +478,16 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | V16 | R9,R11         | 取消与草稿恢复路径源码复核               | self           | ADV-05/13 命中实现分支                                                                                | 源码，保留实测边界                                    | passed  |
 | V17 | R7,R9,R10,R11  | 真环境、正式 Browser E2E 和新性能基准    | real-env       | 本轮未执行双进程/配对/正式 E2E，画布 p95 未测                                                         | 原生、真实 Cron、设备和外部动作                       | blocked |
 | V18 | R7             | 画布 Last Run 查询数量测量               | tool           | 12 次运行，13 次 toArray，ADV-12                                                                      | Jest、Dexie 查询计数，未测耗时                        | passed  |
+| V19 | R12 | 重跑现有 Jest 与合成反例 | tool | 12 套件 161 项通过，另 8 个隔离探针均复现当前行为 | 真实 TS 编排与 Dexie API，fake-indexeddb，内存目的地，受控时钟和故障 | passed |
+| V20 | R12,R13,R14 | 追踪入口、事件、出口与 UI，核对官方实践 | self | WT-01 至 WT-09 各有源码与验收，复核 n8n、Zapier、Temporal、OpenTelemetry、Amplitude 官方资料 | 本地 dev 快照和 2026-12-10 公开文档，确认实现边界和功能差距 | passed |
+| V21 | R13 | 在 Chromium 验证历史到详情与重载 | tool | 列出两例，定向执行退出 1，两例均在首次导航超时，eager 预热首页 100 秒无响应，治理检查通过 | Chromium dev 与合成夹具，应用路径断言未到达 | blocked |
+| V22 | R12,R13,R14 | 真实端到端事件对账与分享包检查 | real-env | 需要受控上传目标与配对租约场景，未测正式三端及生产事件 | 真机、真实 Headless、触发投递与合格上报样本 | planned |
+| V23 | R12,R16,R17 | 主会话 Jest 运行与组件反例 | tool | 7 套件 103 项通过，含 5 条新反例。验证真实编排、加密目标切换、页面和 Blob | fake-indexeddb、模拟 Host 与遥测出口 | passed |
+| V24 | R15,R16,R17 | 独立审查的队列、产品和投递探针及主会话重跑 | tool | 队列 6 项通过，4 组产品探针和 2 份 Node 脚本退出 0 | 受控 lease、队列和额度，合成配置和统计，无实际外部发送 | passed |
+| V25 | R13,R15,R17 | 三路新上下文审查与主会话反向追踪 | fresh-reviewer | 结论写入 WTA-01 至 WTA-13，旧范围裁定含已有入口和真实失败边界 | 当前可见源、ADR 与设置文本 | passed |
+| V26 | R15,R16,R17 | 真实采集目的地、设备、投递、授权切换和现场频率 | real-env | 本轮使用受控数据和模拟出口，真实效果待验 | 实际 PostHog、配对 Host、三端、生产 Scheduler 及 Webhook | planned |
+| V27 | R12,R15,R16,R17,R18 | 三个现状 TLA+ 模型及同规则候选守卫对照 | tool | 现状 74 状态、103 迁移、22 条规则有反例，候选 70 状态、99 迁移、26 条明确业务规则均通过 | 有限迁移和确定的合成输入，终止自环 | passed |
+| V28 | R12,R15,R16,R17,R18 | 用代码重放最短反例并验证等待额度分歧 | tool | 执行 7 项、跨 Host 控制 1 项、历史和遥测 13 项；Node 出口与 Scheduler 探针亦通过 | fake-indexeddb、模拟 transport、受控并发与 Blob，无真实账号或出口 | passed |
 
 ## Decisions
 
@@ -380,6 +504,9 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | D9  | 2026-12-02 | 用已有 Eval 与 pin 连接工作流发布和历史复现                                            | diagnose  | O7,O11      | 生产环境晋升或审计需求明确                   |
 | D10 | 2026-12-02 | 先修复 lease fence、Cron 受理记账、引用保护和确认目标                                  | diagnose  | O12,O13,O14 | 真实故障证据改变排期                         |
 | D11 | 2026-12-02 | 保留三个源码候选的实测义务                                                             | diagnose  | O15         | 取消时序、负载或 UI 流程反证                 |
+| D12 | 2026-12-10 | 优先修逻辑运行、准入与终态的记账和展示口径，再交付触发诊断与首次价值漏斗 | diagnose | O17,O18,O19 | 若真实路径已由另一个权威出口提供完整可对账数据，则调整接入来源 |
+| D13 | 2026-12-10 | 先处理遥测出口与撤权，再保证准入、终态、队列和配额能对账，最后上线产品统计 | diagnose | O20,O21,O22,O23,O24 | 实机及生产数据的影响规模或正式授权规则会调整优先顺序 |
+| D14 | 2026-12-10 | 保留当前规则的状态机验收，实施前明确等待是否占用 App 配额并统一本机和跨 Host 投影 | diagnose | O25,O26 | 若产品明确按执行位置采用不同等待策略，则保留差异并修正文案与报表 |
 
 ## Residual risks
 
@@ -398,6 +525,9 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | X11 | 真实强杀、配对、审批与真实负载未验                                                                          | V12  | 隔离环境没有待验真实运行条件                                                                                                                             | 以惰性动作验证原生恢复、双 Host 和设备                     | open   |
 | X12 | 11 项隔离复现或测量仍待修复                                                                                 | V15  | 当前行为复现                                                                                                                                             | 以 ADV 预期写回归并修复                                    | open   |
 | X13 | 真进程、配对、取消后的写入和编辑器历史性能待实测                                                            | V17  | 上轮 E2E 阻塞，且探针在隔离环境                                                                                                                          | 用双 owner、真实设备和 bounded 样本验证                    | open   |
+| X14 | 浏览器运行尚无历史导航证据 | V21 | 开发服务器首次编译未在两个用例的 60 秒窗口内完成 | 准备新鲜静态 E2E 产物并复跑两例 | open |
+| X15 | 真实运行、产品上传代表性及默认脱敏包未核验 | V22 | 当前样本是本地惰性运行与内存遥测出口 | 在受控采集目的地按 run 和 occurrence 对账三端与 Headless，并检验默认导出 | open |
+| X16 | 真实目的地、设备与并发下的频率及影响未知 | V26 | 目前验证了路径和反例，使用测试数据及模拟出口 | 用隔离账户和合成工作流从三端与 Host 对账，核对生产采集规模 | open |
 
 ## Outcome
 
@@ -409,3 +539,7 @@ P1 表示可能执行错误分支或版本、漏跑、误触发生产、错误�
 | M4  | 真实设备生命周期与性能趋势得到验证       | 原生恢复、配对与真实图 p95                       | 待测，见 V11/V12                                              | pending |
 | M5  | 找到并证实新增工作流反例                 | 与上轮去重并用隔离场景复核                       | 13 项新增，其中 11 项可复现或测量                             | met     |
 | M6  | 真实环境重现并验收关键运行契约           | 双进程、原生 Cron 和配对重连                     | 待测，见 V17                                                  | pending |
+| M7 | 埋点差距可被复测与排期 | 核对用户任务、产品指标、证据和参照 | 九项发现，含四组可复现口径问题和五项功能缺口 | met |
+| M8 | 真实运行与看板口径对账，激活候选可验证 | 上线后在合格样本验证首个价值与复用，按实际终态/受理记录查漏重 | 尚待实施和采集 | pending |
+| M9 | 经独立反证后明确边界、优先级和旧结论的取舍 | 三路审查与可重复探针复核 | 记录 13 组新增发现与四项旧结论裁定 | met |
+| M10 | 状态机能复查原有逻辑并发现可重放的新分歧 | 三个模型的 TLC 输出与调用方、DB、配额回放 | 确认 WTA-14 本机与跨 Host 的等待额度语义不同 | met |

@@ -53,8 +53,115 @@ export class WorkbenchPiiGateBlocked extends Error {
   }
 }
 
-function redactValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
-  if (typeof value === "string") return redactText(value).redacted
+/** Strict base64 `data:` URL (entire string, matching `@cognia/redact`). */
+const BASE64_DATA_URL_RE =
+  /^data:([\w.+-]+\/[\w.+-]+)((?:;[\w.+-]+=[^;,]*)*);base64,([A-Za-z0-9+/]*={0,2})$/i
+const BARE_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/
+
+function isTextLikeMediaType(mediaType: string): boolean {
+  const mime = mediaType.toLowerCase()
+  return (
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    mime === "application/xml" ||
+    mime === "application/javascript" ||
+    mime === "application/yaml" ||
+    mime === "image/svg+xml" ||
+    mime.endsWith("+json") ||
+    mime.endsWith("+xml")
+  )
+}
+
+function isStrictBase64(value: string): boolean {
+  return value.length > 0 && value.length % 4 === 0 && BARE_BASE64_RE.test(value)
+}
+
+function decodeBase64Utf8(payload: string): string | undefined {
+  try {
+    if (typeof Buffer !== "undefined") return Buffer.from(payload, "base64").toString("utf-8")
+    const binary = atob(payload)
+    return new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)))
+  } catch {
+    return undefined
+  }
+}
+
+function encodeBase64Utf8(text: string): string {
+  if (typeof Buffer !== "undefined") return Buffer.from(text, "utf-8").toString("base64")
+  const bytes = new TextEncoder().encode(text)
+  let binary = ""
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]!)
+  return btoa(binary)
+}
+
+function redactStringLeaf(value: string): string {
+  if (value.startsWith("data:")) {
+    const match = BASE64_DATA_URL_RE.exec(value)
+    if (match) {
+      const [, mediaType = "", params = "", payload = ""] = match
+      const safeParams = params ? redactText(params).redacted : ""
+      if (!isTextLikeMediaType(mediaType)) {
+        return `data:${mediaType}${safeParams};base64,${payload}`
+      }
+      const decoded = decodeBase64Utf8(payload)
+      if (decoded !== undefined) {
+        const redacted = redactText(decoded).redacted
+        const encoded = redacted === decoded ? payload : encodeBase64Utf8(redacted)
+        return `data:${mediaType}${safeParams};base64,${encoded}`
+      }
+    }
+  }
+  return redactText(value).redacted
+}
+
+function isBase64MediaSource(
+  record: Record<string, unknown>
+): record is Record<string, unknown> & { type: "base64"; media_type: string; data: string } {
+  return (
+    record.type === "base64" &&
+    typeof record.media_type === "string" &&
+    typeof record.data === "string" &&
+    isStrictBase64(record.data)
+  )
+}
+
+function isBinaryInlineBlock(record: Record<string, unknown>): record is Record<string, unknown> & {
+  type: "image" | "audio"
+  data: string
+  mimeType?: string
+} {
+  return (
+    (record.type === "image" || record.type === "audio") &&
+    typeof record.data === "string" &&
+    isStrictBase64(record.data) &&
+    !isTextLikeMediaType(
+      typeof record.mimeType === "string" ? record.mimeType : "application/octet-stream"
+    )
+  )
+}
+
+function isBinaryResourcePayload(
+  record: Record<string, unknown>
+): record is Record<string, unknown> & { blob: string; mimeType?: string } {
+  return (
+    typeof record.blob === "string" &&
+    isStrictBase64(record.blob) &&
+    !isTextLikeMediaType(
+      typeof record.mimeType === "string" ? record.mimeType : "application/octet-stream"
+    )
+  )
+}
+
+function redactBase64PayloadForMime(data: string, mediaType: string): string {
+  if (!isTextLikeMediaType(mediaType)) return data
+  const decoded = decodeBase64Utf8(data)
+  if (decoded === undefined) return redactText(data).redacted
+  const redacted = redactText(decoded).redacted
+  return redacted === decoded ? data : encodeBase64Utf8(redacted)
+}
+
+function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck = false): unknown {
+  if (typeof value === "string") return forPiiCheck ? value : redactStringLeaf(value)
   if (value === null || typeof value !== "object") return value
   if (seen.has(value)) return seen.get(value)
   if (value instanceof Date) return new Date(value)
@@ -63,14 +170,100 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
   if (Array.isArray(value)) {
     const output: unknown[] = []
     seen.set(value, output)
-    value.forEach((item) => output.push(redactValue(item, seen)))
+    value.forEach((item) => output.push(redactValue(item, seen, forPiiCheck)))
     return output
   }
 
+  const record = value as Record<string, unknown>
   const output: Record<string, unknown> = {}
   seen.set(value, output)
-  Object.entries(value).forEach(([key, nested]) => {
-    output[key] = redactValue(nested, seen)
+
+  // Anthropic / SendContentBlock `{ type: "image" | "document", source: { type: "base64", media_type, data } }`.
+  if (
+    (record.type === "image" || record.type === "document") &&
+    record.source &&
+    typeof record.source === "object" &&
+    !Array.isArray(record.source) &&
+    isBase64MediaSource(record.source as Record<string, unknown>)
+  ) {
+    const source = record.source as Record<string, unknown> & {
+      type: "base64"
+      media_type: string
+      data: string
+    }
+    const binary = !isTextLikeMediaType(source.media_type)
+    Object.entries(record).forEach(([key, nested]) => {
+      if (key === "source") {
+        const nextSource: Record<string, unknown> = {}
+        Object.entries(source).forEach(([sKey, sVal]) => {
+          if (sKey === "data") {
+            nextSource[sKey] = forPiiCheck
+              ? binary
+                ? ""
+                : (decodeBase64Utf8(source.data) ?? source.data)
+              : redactBase64PayloadForMime(source.data, source.media_type)
+          } else if (sKey === "media_type" || sKey === "type") {
+            nextSource[sKey] = sVal
+          } else {
+            nextSource[sKey] = redactValue(sVal, seen, forPiiCheck)
+          }
+        })
+        output[key] = nextSource
+      } else {
+        output[key] = redactValue(nested, seen, forPiiCheck)
+      }
+    })
+    return output
+  }
+
+  // Inline MCP / ACP binary media block `{ type: "image" | "audio", data, mimeType }`.
+  if (isBinaryInlineBlock(record)) {
+    Object.entries(record).forEach(([key, nested]) => {
+      if (key === "data") {
+        output[key] = forPiiCheck ? "" : record.data
+      } else if (key === "mimeType" || key === "type") {
+        output[key] = nested
+      } else {
+        output[key] = redactValue(nested, seen, forPiiCheck)
+      }
+    })
+    return output
+  }
+
+  // Embedded resource `{ type: "resource", resource: { blob, mimeType, uri, ... } }`.
+  if (
+    record.type === "resource" &&
+    record.resource &&
+    typeof record.resource === "object" &&
+    !Array.isArray(record.resource) &&
+    isBinaryResourcePayload(record.resource as Record<string, unknown>)
+  ) {
+    const resource = record.resource as Record<string, unknown> & {
+      blob: string
+      mimeType?: string
+    }
+    Object.entries(record).forEach(([key, nested]) => {
+      if (key === "resource") {
+        const nextResource: Record<string, unknown> = {}
+        Object.entries(resource).forEach(([rKey, rVal]) => {
+          if (rKey === "blob") {
+            nextResource[rKey] = forPiiCheck ? "" : resource.blob
+          } else if (rKey === "mimeType") {
+            nextResource[rKey] = rVal
+          } else {
+            nextResource[rKey] = redactValue(rVal, seen, forPiiCheck)
+          }
+        })
+        output[key] = nextResource
+      } else {
+        output[key] = redactValue(nested, seen, forPiiCheck)
+      }
+    })
+    return output
+  }
+
+  Object.entries(record).forEach(([key, nested]) => {
+    output[key] = redactValue(nested, seen, forPiiCheck)
   })
   return output
 }
@@ -115,8 +308,8 @@ export function gateWorkbenchProviderPayload<TMessage>(
       : {}),
   }
   const providerVisibleText = {
-    content,
-    messages,
+    content: redactValue(content, new WeakMap(), true),
+    messages: redactValue(messages, new WeakMap(), true),
     systemPrompt: sendOptions.systemPrompt,
     appendSystemPrompt: sendOptions.appendSystemPrompt,
   }

@@ -3,7 +3,7 @@ jest.mock("@cognia/redact", () => {
   return { ...actual, hasNoLeakingPiiDeep: jest.fn(actual.hasNoLeakingPiiDeep) }
 })
 
-import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { hasNoLeakingPiiDeep, redactText } from "@cognia/redact"
 import { WorkbenchPiiGateBlocked, gateWorkbenchProviderPayload } from "./provider-payload"
 
 it("checks a new bot prompt before dispatch even when it did not enter through the IM bus", () => {
@@ -149,4 +149,105 @@ it("gates session reference headers and leaves persisted source messages unchang
   expect(result.content).not.toContain("[Current resource context]")
   expect(source.content).toBe("question")
   expect(source.messages).toEqual([{ content: "visible" }])
+})
+
+describe("A01 binary media fidelity under workbench redaction", () => {
+  // Valid base64 payload (52 chars, multiple of 4) containing a `/AIzaSy.../`
+  // sequence that `redactText` rewrites when treated as plain text, corrupting the image.
+  const pngWithKeyShapedB64 = "iVBORw0K/AIzaSyD4u8d9K2mN5pQ7rS0tU1vW2xY3zA4bC5d/+A="
+  const audioB64 = "SUQzBAAA/AIzaSyD4u8d9K2mN5pQ7rS0tU1vW2xY3zA4bC5d/+A="
+
+  it("preserves image block base64 and history data URLs byte-for-byte while redacting text and filenames", () => {
+    expect(pngWithKeyShapedB64.length % 4).toBe(0)
+    expect(audioB64.length % 4).toBe(0)
+    // Pin the bug precondition: plain text redaction WOULD corrupt these payloads.
+    expect(redactText(pngWithKeyShapedB64).redacted).not.toBe(pngWithKeyShapedB64)
+    expect(redactText(audioB64).redacted).not.toBe(audioB64)
+    const gated = gateWorkbenchProviderPayload({
+      content: [
+        {
+          type: "image",
+          source: { type: "base64", media_type: "image/png", data: pngWithKeyShapedB64 },
+        },
+        { type: "text", text: "Email jane@example.com about this screenshot" },
+      ],
+      messages: [
+        {
+          role: "user",
+          parts: [
+            {
+              type: "file",
+              filename: "jane@example.com-shot.png",
+              mediaType: "image/png",
+              url: `data:image/png;base64,${pngWithKeyShapedB64}`,
+            },
+            {
+              type: "file",
+              filename: "voice-note.mp3",
+              mediaType: "audio/mpeg",
+              url: `data:audio/mpeg;base64,${audioB64}`,
+            },
+          ],
+        },
+        {
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-mcp__demo__shot",
+              mcpContent: [{ type: "image", mimeType: "image/png", data: pngWithKeyShapedB64 }],
+            },
+          ],
+        },
+      ],
+      sendOptions: {},
+    })
+
+    const blocks = gated.content as Array<Record<string, unknown>>
+    const imgBlock = blocks[0] as { source: { data: string } }
+    expect(imgBlock.source.data).toBe(pngWithKeyShapedB64)
+    expect(() => atob(imgBlock.source.data)).not.toThrow()
+    expect((blocks[1] as { text: string }).text).not.toContain("jane@example.com")
+
+    const userParts = (gated.messages[0] as { parts: Array<Record<string, unknown>> }).parts
+    expect(userParts[0].url).toBe(`data:image/png;base64,${pngWithKeyShapedB64}`)
+    expect(userParts[0].filename).not.toContain("jane@example.com")
+    expect(userParts[1].url).toBe(`data:audio/mpeg;base64,${audioB64}`)
+
+    const mcpPart = (gated.messages[1] as { parts: Array<{ mcpContent: Array<{ data: string }> }> })
+      .parts[0]
+    expect(mcpPart.mcpContent[0].data).toBe(pngWithKeyShapedB64)
+  })
+
+  it("still redacts PII inside text-like base64 documents and data URLs", () => {
+    const secretText = Buffer.from("Reach jane@example.com for details", "utf-8").toString("base64")
+    const gated = gateWorkbenchProviderPayload({
+      content: [
+        {
+          type: "document",
+          source: { type: "base64", media_type: "text/plain", data: secretText },
+        },
+      ],
+      messages: [
+        {
+          role: "user",
+          parts: [
+            {
+              type: "file",
+              mediaType: "text/plain",
+              url: `data:text/plain;base64,${secretText}`,
+            },
+          ],
+        },
+      ],
+      sendOptions: {},
+    })
+
+    const docBlock = (gated.content as Array<{ source: { data: string } }>)[0]
+    expect(Buffer.from(docBlock.source.data, "base64").toString("utf-8")).not.toContain(
+      "jane@example.com"
+    )
+    const msgUrl = (gated.messages[0] as { parts: Array<{ url: string }> }).parts[0].url
+    const decoded = Buffer.from(msgUrl.split(",")[1]!, "base64").toString("utf-8")
+    expect(decoded).not.toContain("jane@example.com")
+  })
 })

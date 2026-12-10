@@ -253,6 +253,55 @@ export async function openFfmpegVideoSource(
       }
       return { bytes, mediaType: "video/mp4" }
     },
+    async readAudio(range: VideoRange | null, signal?: AbortSignal) {
+      throwIfAborted(signal)
+      if (!info.hasAudio) {
+        throw new Error("attachment_video_no_audio")
+      }
+      const startTime = range ? Math.max(0, range.startSec) : 0
+      const endTime = range ? Math.min(durationSec, range.endSec) : durationSec
+      if (!(endTime > startTime)) {
+        throw new Error("attachment_invalid_trim_range")
+      }
+      let bytes: Uint8Array
+      try {
+        bytes = await deps.callBinary(
+          "plugin_media_export_video",
+          {
+            clips: [
+              {
+                sourceToken: info.sourceToken,
+                startTime,
+                endTime,
+                volume: 1,
+                playbackSpeed: 1,
+                effects: [],
+                transitionOut: null,
+              },
+            ],
+            options: {
+              format: "wav",
+              resolution: "480p",
+              fps: 1,
+              quality: "low",
+            },
+          },
+          signal
+        )
+      } catch (error) {
+        throw new NativeVideoPrepareError(
+          isMissingFfmpegError(error) ? "ffmpeg-missing" : "failed",
+          `ffmpeg could not extract audio: ${errorText(error)}`
+        )
+      }
+      if (bytes.byteLength > NATIVE_VIDEO_MAX_BYTES) {
+        throw new NativeVideoPrepareError(
+          "too-large",
+          "the extracted audio chunk is over the attachment size limit"
+        )
+      }
+      return { bytes, mediaType: "audio/wav" }
+    },
     async close() {
       await staged.remove()
     },

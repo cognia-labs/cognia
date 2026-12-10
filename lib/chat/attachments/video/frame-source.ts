@@ -94,6 +94,11 @@ export interface MotionFrameSource {
     range: VideoRange | null,
     signal?: AbortSignal
   ): Promise<{ bytes: Uint8Array; mediaType: string }>
+  /** Extract an audio-only track, trimmed to `range` when one is given. */
+  readAudio?(
+    range: VideoRange | null,
+    signal?: AbortSignal
+  ): Promise<{ bytes: Uint8Array; mediaType: string }>
   close(): Promise<void>
 }
 

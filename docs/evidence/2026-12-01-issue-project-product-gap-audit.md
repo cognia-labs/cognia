@@ -3,10 +3,10 @@
 - Status: verifying
 - Lane: standard
 - Created: 2026-12-01
-- Updated: 2026-12-02
+- Updated: 2026-12-11
 - Related: [Issue Tracker ADR](../content/docs/en/adr/0132-issue-tracker.md), [Agentic Delivery ADR](../content/docs/en/adr/0264-a-delivery-plugin-drives-the-stages-and-the-host-keeps-acceptance.md), [Issue、Project、Workspace 执行链路审计](2026-11-09-issue-project-workbench-linkage-audit.md)
 
-最新进展见 [2026-12-02 复查](#2026-12-02-复查)。下方 2026-12-01 的发现保留当时基线和证据。
+最新进展见 [2026-12-11 项目执行对抗性审查](#2026-12-11-项目执行对抗性审查)。此前的 [项目管理与 Agent 复查](#2026-12-11-项目管理与-agent-复查) 保留原基线和证据。
 
 ## Original request
 
@@ -40,6 +40,20 @@
 | O14 | 3 个修复提交落地。20 项中 16 项原复现路径通过回归，4 项在并发或移动入口仍有反例                                      | Verified | 2026-12-02，HEAD `e0fb39115514`，V11、V12 及下方复查表                                                                                                                                                                                                                                                                              | G3         |
 | O15 | 暂停在派发检查后发生仍能启动。窄屏已挂载面板忽略更新的 URL props                                                     | Verified | V12，Fake IndexedDB 与 jsdom                                                                                                                                                                                                                                                                                                        | G3         |
 | O16 | 决定通过后到结算结束前仍可换 head 或 Stop。结算也可接受另一张已存在的收据                                            | Verified | V12，真实插件状态机与可控 Host fixture                                                                                                                                                                                                                                                                                              | G3         |
+| G4 | 复查项目管理能力、各种 Agent 的项目内支持与行业实践 | Agreed | 2026-12-11 用户请求 | G1 |
+| O17 | 外部 Agent 注册表与 Issue 派发注册表是不同入口。内置 Character 可直接派发，外部实例目前主要经配置好的 Squad 进入 Issue 交付链 | Verified | [外部适配器注册](../../lib/ai/agent/external/integrations/register.ts#L30)、[IssueRun 注册](../../lib/issues/run/install.ts#L90)、[Squad 外部实例选择](../../lib/squads/teammate/resolve-external-backing.ts#L85) | - |
+| O18 | 普通单 Agent 派发保存了 AgentTask 的 Workspace，但创建 Scheduler 定义时丢失 Workspace ID | Verified | V15 | - |
+| O19 | 在适配器启动期间新增未完成的 blocker，可在挂接后看到同一 Issue 同时被阻塞且正在运行 | Verified | V15 | - |
+| O20 | 当前源码修复了受检结算竞态，但默认使用的 `v0.2.3` release 对应源码仍复现三例 | Verified | V16，插件 pin 的 revision 为 `0d4e24c316d8835b63bedf1c3c55b46a50895832` | - |
+| O21 | Agentic Delivery 使用 Workspace 主根，Project 资源里的其他根未传给 worktree 获取接口。Cycle 与 milestone 仍共用归属字段 | Verified | [获取 worktree](../../lib/plugin/api/execution-roots-api.ts#L253)、[Issue 计划字段](../../packages/plugin-contract/src/types/issues/index.ts#L520) | O1 |
+| Q2 | 安装版、常驻 Host 与手机能否完整跑通内置 Agent、外部 Agent Squad 及远端审批 | Open | V18 | G4 |
+| G5 | 对抗性核查现有项目、内置 Agent、Squad 和交付链路 | Agreed | 2026-12-11 用户跟进要求，使用本地源码和确定性探针 | G4 |
+| O22 | PR head 在写入 Issue Done 时变化，当前源码仍可以旧验收完成 | Verified | V20，插件状态机 + 可控 Host，写入开始时注入新 head | - |
+| O23 | Issue 标题、需求和同类执行者被改后，旧计划批准仍能发起一次执行 | Verified | V20，插件状态机。普通 AgentTask 和 Squad 适配器从派发时的 Issue 生成任务 | - |
+| O24 | 临时释放 completion hold 失败后，交付仍终结。watch 与手动 advance 均不重试清理 | Verified | V20，插件状态机、两种重试入口 | - |
+| O25 | 状态连续读取失败且取消未确认，原 IssueRun 仍被结算为 failed，并允许第二次派发 | Verified | V21，真实 IssueRun registry、Fake IndexedDB 与可控适配器 | - |
+| O26 | 同一 AgentTask 两次并发启动创建两个 Scheduler schedule，取消仅能到达最后一次绑定的 schedule | Verified | V21，真实任务仓储和生命周期，测试替身捕获 Scheduler 两个启动请求 | - |
+| O27 | Issue 内实时指导和 check-in 依赖适配器提供 live session。Squad 支持取消但未实现该会话接口 | Verified | [Squad 适配器](../../lib/issues/run/agent-team-adapter.ts#L514)、[Issue 会话查找](../../lib/issues/run/registry.ts#L799) | - |
 
 ## Complexity profile
 
@@ -64,6 +78,11 @@
 | R6  | 外部编辑或解绑未生效但反馈成功                                   | high     | GitHub 同步、Lark 资源、冲突处理的实际控制路径 | 同步反馈和重试与实际远端操作和本地写入一致                        | 复用旧成功 job、终态写入被标 queued、拒绝状态变更后冲突消失、解绑不移除        |
 | R7  | Project 写覆盖、关系断裂和 Issue UI 数据丢失                     | high     | DB 生命周期、评论编辑器、看板构造、批处理 UI   | 并发编辑保留各字段，删除清理关系，UI 只处理明确目标并保留失败数据 | 暂停被覆盖，邻接关系失效，草稿跨 Issue，批删确认数量与执行不符                 |
 | R8  | 同步检查与实际提交间隙，或不同客户端入口，仍可能产生错误结果     | high     | 当前修复源码与定向反例                         | 关键前置条件在生效时成立，不同入口能处理同一 URL 状态             | V12 的五个当前反例                                                             |
+| R9 | 任务未按所属 Workspace 的范围解析资源或信任策略 | high | Scheduler 的 Workspace 解析和仓库 ADR-0132 | Issue、AgentTask、Scheduler 和执行选项的 Workspace 一致 | V15 发现 Scheduler 入参没有 Workspace ID 或可恢复它的上下文 |
+| R10 | 依赖变更后已发出的运行继续推进状态 | high | IssueRun 准入条件和持久化边界 | blocker 在挂接成功前生效时，不能把受阻 Issue 切入运行中 | V15 在 `adapter.start` 时添加 blocker |
+| R11 | 发布制品保留源码已修复的错误验收 | high | ADR-0264 和默认插件制品 pin | 发布制品通过当前受检的换 head、Stop 和不同收据回归 | V16 对 pin 对应源码运行同一回归 |
+| R12 | 旧验收、新需求或临时清理失败留下不可信的交付终态 | high | ADR-0264 的版本绑定、完成锁和 Host 结算 | 只有当前验收版本可完成，审批绑定到执行输入，终态清理可恢复 | V20 在最后写入时换 head、批准前换需求，以及清理时短暂失败 |
+| R13 | 任务换代时仍有未确认停止的上一运行，或丢失重复 schedule 的取消句柄 | high | IssueRun 准入和 AgentTask Scheduler 的持久化边界 | 重试和取消始终能够定位原任务且状态可确认 | V21 对取消失败和并发 schedule 创建注入故障 |
 
 ## Verification obligations
 
@@ -82,6 +101,15 @@
 | V11 | R1, R2, R3, R5, R6, R7, R8 | 运行当前已有回归套件，并核对拥有者与调用点                  | tool           | 37 suites、1151 tests，加跑 6 suites、183 tests，两次均 exit 0                                   | 双层 Issues/Project 测试、派发、同步、交付、桥接及 Host API 的仓库夹具                                            | passed  |
 | V12 | R1, R3, R5, R8             | 在实际派发、组件和交付状态机入口注入状态变化                | tool           | 3 suites、5 个观察断言通过，exit 0                                                               | Fake IndexedDB、React jsdom 和可控 Host；不包含真正网络或实机                                                     | passed  |
 | V13 | R4, R8                     | 检查当前 Host authoring kit 的构建前置                      | tool           | `readHostAuthoringIdentity` 仍因 ABI 与 pin 不一致退出，exit 1                                   | 当前不能将既有静态文件或 Jest 结果计为 Chromium、实机或真实 provider 验收                                         | blocked |
+| V14 | R1, R3, R5, R8 | 重新运行 Project、IssueRun、移动端深链、同步、Coordinator 和交付状态机的既有 Jest 测试 | tool | 12 suites、447 tests，exit 0 | Fake IndexedDB、jsdom 和 fake Host 等现有 fixture | passed |
+| V15 | R9, R10 | 用生产 registry、仓储及适配器捕获 Scheduler 入参，并在启动期间写入 blocker | tool | 1 suite、2 个复现断言通过，exit 0 | Fake IndexedDB 和可控 Scheduler/Agent 边界。受影响的运行从未提交给真实 Agent | passed |
+| V16 | R5, R11 | 对当前源码与 pin 对应的源码运行相同结算场景 | tool | 当前三例均在 V14 通过。pin 对应源码三例断言失败，exit 1 | 同样的回归断言，版本各自的 fake Host。未安装打包插件 | passed |
+| V17 | R4 | 对照 Linear、GitHub、Codex 和 Claude Code 的产品文档及本地所有者 | self | 对照表在本轮记录中 | 官方文档、仓库源码和注册路径 | passed |
+| V18 | R4, R11 | 桌面安装制品、常驻 Host、真实 Agent/GitHub 和配对设备验收 | real-env | 本轮只有隔离验证 | 安装版、真实账户及设备待测 | blocked |
+| V19 | R3, R4 | 运行 Chromium `tests/e2e/issues/issue-state-flow.spec.ts` | tool | 开发服务写入 `.next/dev` 时出现 `ENOSPC: no space left on device`，随后 Playwright 等待 webServer 超时，exit 1 | 用例未启动，当前静态导出日期为 2026-11-08 | blocked |
+| V20 | R5, R8, R12 | 对当前插件阶段及终结路径注入新的竞争和失败 | tool | 3 个对抗探针均观察到反例 | 当前源码、可控 Host。真实 Host 写状态和结算 API 的参数另行复核 | passed |
+| V21 | R10, R13 | 推迟状态读取并让 Stop 失败，两次并发为同一 AgentTask 创建 schedule | tool | 2 个对抗探针均观察到反例。加 V20 及三个已有套件，共 5 suites、196 tests，exit 0 | 真实 registry 和仓储，Fake IndexedDB、可控时钟、适配器与 Scheduler 测试替身 | passed |
+| V22 | R12, R13 | 真实 Host 上验证版本切换、取消回执和恢复 | real-env | 本轮有隔离结果和 Host 实现校验 | 真实 GitHub 修改、真实引擎、设备间控制待验证 | blocked |
 
 ## Decisions
 
@@ -91,6 +119,8 @@
 | D2  | 2026-12-01 | 以 Project 概览、项目更新和可共享视图作为下一阶段产品能力候选                                      | diagnose | O6, O7                 | 用户任务与数据表明团队更常从其他入口完成这些工作                           |
 | D3  | 2026-12-01 | 优先安排新版验收、终态结算、同步结果、解绑与评论目标的修复。现有测试覆盖保留，补每个反例的行为回归 | diagnose | O9, O10, O11, O12, O13 | 真环境推翻反例，或出现范围更大的数据一致性问题需先修                       |
 | D4  | 2026-12-02 | 保留四项部分修复。以本轮的真实入口和时序反例作为下一次验收前提                                     | diagnose | O14, O15, O16          | 当前代码的修复使对应反例不再成立，且活动状态、提交结果与回执一致           |
+| D5 | 2026-12-11 | 优先复核发布制品与任务准入，随后接通可直接委派的外部 Agent，并统一 Project 对执行结果的呈现 | diagnose | O17, O18, O19, O20, O21 | 新的发布制品通过相同回归，或串接真实执行闭环证实当前缺口已有等价入口 |
+| D6 | 2026-12-11 | 先补 Host 交付结算与运行停止确认。重新打包前把当前运行竞态纳入回归 | diagnose | O22, O23, O24, O25, O26 | 当前源码及默认制品在同一故障时序保持版本、运行互斥和清理一致 |
 
 ## Residual risks
 
@@ -100,6 +130,9 @@
 | X2  | 打包插件、常驻 Host、配对手机和真实 GitHub 的体验未验收            | V6   | 需要真实部署、设备或授权 provider                         | 使用相同 Issue 追踪触发、等待、恢复、PR、验收与客户端回显                | open   |
 | X3  | 本轮尚无 Chromium、配对设备或者真实 provider 结果                  | V10  | 各反例均在隔离环境中核对，Host authoring kit ABI 仍不匹配 | 先验证修复的边界，再在真实 UI 和授权 provider 走一次成功、拒绝和恢复路径 | open   |
 | X4  | 当前开发服务仍需要匹配的 authoring kit。部署和真实 provider 未验收 | V13  | 启动前 ABI 检查仍失败                                     | 在依赖和制品对齐的 checkout 验证浏览器及对应实机流                       | open   |
+| X5 | 实际发布包的交付、外部 Agent 重启恢复、配对审批和 GitHub 写回缺少实机结果 | V18 | 涉及本机插件、常驻 Host、真实凭据、远端仓库及配对设备 | 将同一 Issue 的计划、执行、产物、审批、最终状态和当前 head 串联验证 | open |
+| X6 | 当前 Chromium 未验证 | V19 | 磁盘空间不足，开发服务写入失败 | 在有足够磁盘空间的 checkout 重跑同一浏览器 spec | open |
+| X7 | 真实 Host 的远端变更、Stop 和清理恢复效果未验证 | V22 | 对抗探针以可控 Host 与假执行后端固定故障时序 | 用可控测试仓库和 Host 实际执行器复测最晚换 head、停止失败后重跑、单次清理失败 | open |
 
 ## Outcome
 
@@ -109,6 +142,9 @@
 | M2  | 通过真实浏览器和跨端交付验收                       | 对应 V5、V6                                 | 待环境验证                                         | pending |
 | M3  | 对抗性审查发现首轮之外的行为问题并给出验证范围     | 2026-12-01 三路独立审查、源码复核与隔离验证 | 新增 16 项，均有隔离反例和源码证据                 | met     |
 | M4  | 能逐项交代原 20 项在当前版本的状态，并复现剩余边界 | 2026-12-02 源码对照和两批测试               | 16 项原路径通过回归，4 项部分修复，有 5 个本地反例 | met     |
+| M5 | 给出能从产品入口复查的 Agent 支持矩阵与改进顺序 | 2026-12-11，源码追踪、回归、隔离探针和官方资料 | 五类运行路径的能力边界、两个新复现、三个 pin 回归差异 | met |
+| M6 | 安装版在真实 Host、手机及 provider 上重现支持矩阵 | V18 | 待验证 | pending |
+| M7 | 对上一轮已通过的行为构造新的反例或收窄结论 | 2026-12-11，源码与独立于 UI 的确定性探针 | 5 个复现，1 个经源码确认的能力差异 | met |
 
 ## 当前能力
 
@@ -215,3 +251,70 @@
 - 既有测试共 43 suites、1334 tests 通过。涵盖路由、桌面与窄屏组件、仓储、同步、交付阶段、watch、Host API 和 Coordinator 发送桥。
 - 用当前生产入口和现有 fixture 运行 5 个额外反例探针，全部观察到上述剩余情形。派发用 Fake IndexedDB，窄屏用 jsdom，交付通过内存 Host 注入状态变化。探针副本保存在 `.cache/issue-project-recheck-2026-12-02/probes/`，源码树的临时测试已清理。
 - 当前 `readHostAuthoringIdentity` 仍返回 `Host authoring kit ABI mismatch`，Chromium 和真实设备、provider 验收仍待完成。产品源码与仓库现有测试无本轮修改。
+
+## 2026-12-11 项目管理与 Agent 复查
+
+这轮从 `d52b6a688f` 开始，复核至 `f2687d4ce6`。两者之间的提交没有改动本轮检查的 Issue、AgentTask、Coordinator、插件及制品 pin 路径。范围覆盖 Workspace 内的 Project、Issue、Cycle，及从派发到人工验收的流程。现有 GitHub、飞书和共享看板能力也纳入对照。复杂度集中在执行归属、两个注册表、跨端权限和插件发布边界，可靠性需要在真实 Host 上另行验收。
+
+### 当前 Agent 支持
+
+| 类型 | 从 Issue 怎么启动 | 能做到哪里 |
+| --- | --- | --- |
+| Cognia 内置 Character | 作为 Issue assignee，直接通过 `agent-task`；Agentic Delivery 可使用同一路径 | 经 Scheduler 启动内置运行时，有尝试记录、会话、取消。普通派发会丢 Workspace ID，使用 Delivery 显式传入 bundle 的路径另有上下文。 [单 Agent 适配器](../../lib/issues/run/agent-task-adapter.ts#L120) · [Scheduler 执行](../../lib/scheduler/executors/index.ts#L1350) |
+| Squad 与混合 Agent 团队 | 作为 Issue assignee，通过 `agent-team`；可加入 Delivery 的 run tree | 团队成员可用内置运行时或绑定外部预设和实例。可收集团队运行和产物。外部成员的取消、暂停与恢复取决于底层会话能力。 [Squad 启动](../../lib/issues/run/agent-team-adapter.ts#L251) · [实例解析](../../lib/squads/teammate/resolve-external-backing.ts) · [成员控制](../../lib/squads/teammate/child-controls.ts) |
+| 外部编码 Agent | Codex、外部 Claude Code、OpenCode、Pi、Oh My Pi、DeepSeek Harness 等可走外部 Agent 入口。Issue assignee 字段和运行适配器缺外部实例类型，可通过具备相应配置的 Squad 间接派发 | 外部 Scheduler 入口已存在。Issue 缺直接选择外部实例、能力预检及直接派发的执行回写契约。 [Actor 契约](../../packages/plugin-contract/src/types/issues/index.ts#L111) · [外部适配器](../../lib/ai/agent/external/integrations/register.ts#L30) · [外部 Scheduler](../../lib/scheduler/executors/index.ts#L1581) |
+| 远端与自定义 Agent | ACP、A2A 和插件预设有各自接入点。Issue 层与其他外部实例共用同一限制 | 当前阶段按底层能力判断执行位置、会话控制与回写，真实外部服务逐家待验。 [能力契约](../../protocol/agent-capabilities.json) · [适配器注册](../../lib/ai/agent/external/integrations/register.ts#L30) |
+| GitHub 交付与 Workspace Coordinator | `github-loop` 由已绑定 GitHub Issue、仓库与可用账号驱动。Coordinator 从 Workspace 内创建线程 | 前者运行 GitHub 插件 action，能记录 PR 和堆叠分支。后者提供项目工作线程与 brief，创建协议未包含 Issue ID，缺从 Issue 直达对应线程的结构化关联。 [GitHub Loop](../../lib/issues/run/github-loop-adapter.ts#L200) · [线程创建契约](../../lib/project-coordinator/thread-session.ts#L29) |
+
+普通 Issue、Coordinator 和 Agentic Delivery 分别保留运行记录。普通 IssueRun 的成功和失败均可把 Issue 推到 `in_review`。运行详情会显示失败，Project 汇总仍以本地 Issue 列的数量为主，缺少正在运行、执行失败、等人处理、等 CI、待合并及已交付等独立信号。Agentic Delivery 已提供计划审批、隔离 worktree、检查、PR、验收和合并配置，可直接利用。移动端 Project 是只读视图，配对 Issue 已有队列化写操作。 [状态结算](../../lib/issues/run/registry.ts#L613) · [Project 汇总](../../components/issues/projects/project-console.tsx#L111) · [移动端 Project](../../components/mobile/issues/projects-mobile-body.tsx#L4) · [Delivery 流程](../../plugins/agentic-delivery/README.md)
+
+### 问题和优先级
+
+| 优先级 | 缺口 | 可验收结果 |
+| --- | --- | --- |
+| P1 | **默认交付制品缺少当前源码的三条结算修复。** 对固定 release 的对应源码使用同一组断言，观察到新 head 到达后仍完成、Stop 后 Issue 变 Done、另一收据先完成时本交付仍变 Completed | 默认制品的 digest 指向包含修复的 release。通过同样三例，并在桌面安装该制品复测。 [默认 pin](../../integrations/cognia-plugins.json) · [结算测试](../../plugins/agentic-delivery/src/advance.test.ts#L705) |
+| P1 | **普通单 Agent 的 Workspace 归属在 Scheduler 边界丢失。** IssueRun 和 AgentTask 都记录所属 Workspace。创建 Schedule 时缺 `projectId`、来源会话和显式 execution context。Executor 创建新会话时用该 Schedule 的 Workspace 决定技能、MCP 和信任范围 | 从 A 的 Issue 派发时切到 B，Scheduler 的归属、运行使用的根和能力范围仍为 A。缺失或不可用的 A 应明确拒绝。本轮观察到 ID 丢失，实际工具执行后果待实机。 [派发持久化](../../lib/issues/run/agent-task-adapter.ts#L167) · [Schedule 创建](../../lib/agent-tasks/runtime.ts#L61) · [作用域解析](../../lib/scheduler/executors/index.ts#L753) |
+| P1 | **新增 blocker 仍能让派发进入运行中。** 派发在 claim 之前重新检查 blocker，适配器启动后挂接会再检查暂停、分诊和 Issue 终态，未重检 blocker | 在可控适配器启停和真实 Host 上分别验证，派发期间新增未完成依赖时，Issue 不进入运行中，未挂接的执行可被明确取消。 [两个准入阶段](../../lib/issues/run/registry.ts#L370) · [挂接写入](../../lib/issues/run/registry.ts#L546) |
+| P1 | **多仓交付缺明确的目标根。** Project 可绑定仓库和目录，Delivery 申请 worktree 时只传 Workspace ID，Host 使用 Workspace 主根 | 运行前显示并确认 repo、root、base 和 Host。用主根 A、项目绑定 B 的样例核对 worktree、diff 和 PR 都指向 B。 [Project 资源](../../packages/plugin-contract/src/types/issues/index.ts#L183) · [Delivery 请求](../../plugins/agentic-delivery/src/stages.ts#L232) · [根目录选择](../../lib/plugin/api/execution-roots-api.ts#L282) |
+| P2 | **责任人与执行者共用 assignee；执行进展分布在多个页面。** 给外部 Agent 执行要从 Squad 绕入，Project 缺一个能看到介入点和产物的入口 | 人类 owner 保持原值，单独记录执行者与能力。Issue 上从同一条活动进入计划、运行、权限问题、重试与产物，Project 上聚合待办、失败、阻塞与交付状态。 |
+| P2 | **计划和汇报能力仍薄。** 同一 Issue 不能同时有 Cycle 和 milestone，Project 缺更新历史、健康度、跨项目依赖和可共享的命名视图 | 用一个 Issue 同时展示本周 Sprint 与发布节点。负责人能共享按风险、待人工验收和里程碑过滤的视图，历史更新保留当时信息。 [Issue 字段](../../packages/plugin-contract/src/types/issues/index.ts#L520) · [Project 模型](../../packages/plugin-contract/src/types/issues/index.ts#L227) |
+| P2 | **外部 Tracker 和移动端操作分布不均。** 内置同步为 GitHub、飞书任务和多维表格，另有插件 provider 扩展点。本轮检查的内置注册没有 Linear/Jira。手机 Project 面板仍偏浏览 | 先验证已用 Tracker 的状态回写、重复事件、冲突和明确的同步归属。配对端优先能读到等待原因、回答审批和查看 Host 确认。 [同步注册](../../lib/issues/boot.ts#L69) · [移动端操作](../../components/mobile/issues/issue-mobile-actions.tsx#L48) |
+
+### 行业对照
+
+| 实践 | 对 Cognia 的启发 |
+| --- | --- |
+| Linear 保留人类 assignee，另设 Agent delegate。Issue 活动里用 Agent Session 呈现执行、等人输入、错误和完成 | 保留人的责任及通知归属。让 Issue 成为反馈入口，Agent 类型、配置和尝试都可溯源。 [委派规则](https://linear.app/docs/assigning-issues) · [Agent 活动契约](https://linear.app/developers/agent-interaction) |
+| Linear 用项目健康度、定期更新、里程碑和项目依赖回答交付风险 | 在现有计数上补充阻塞、风险、负责人更新和计划偏移。Cycle 和交付里程碑各自表达时间维度。 [项目更新](https://linear.app/docs/initiative-and-project-updates) · [时间线](https://linear.app/docs/timeline) |
+| GitHub Projects 在同一组 Issue/PR 上提供不同视图。Copilot 的 Issue、草稿 PR、活动、会话日志和工作流授权可互相定位 | 复用已有 IssueRun、会话、changeset 和审批记录。审批关联具体版本，项目页和 Issue 都能看见同一证据。 [Projects 实践](https://docs.github.com/en/issues/planning-and-tracking-with-projects/learning-about-projects/best-practices-for-projects) · [Copilot 执行反馈](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/troubleshoot-cloud-agent) |
+| Codex 的 Linear 集成从 Issue 委派或评论启动，并把进度、结果和会话链接回写到 Issue | 接入外部 Agent 时同时做回写与续跑，开始前显示目标仓库、环境和不可用原因。 [Codex in Linear](https://learn.chatgpt.com/docs/third-party/linear) |
+| Claude Code Agent Teams 具备共享任务列表、依赖、领取和计划审批 | Squad 已有团队执行能力，下一步应把团队子任务、等待依赖与人接管的状态呈现到 Project 与 Issue。 [Claude Code Agent Teams](https://code.claude.com/docs/en/agent-teams) |
+
+### 复查结论与验证
+
+本次受检的旧暂停派发、移动深链以及当前插件源码中的换 head、Stop 和竞争收据回归均通过。现有测试里的暂停场景涵盖拒绝挂接和取消适配器已返回的运行，真实引擎是否在取消前产生效果需要另验。默认插件制品继续使用 `v0.2.3`。其源码快照和当前同名插件内容存在变化，三个受检的旧问题在该快照中重新出现。
+
+- **V14** 运行 `pnpm test --runInBand --runTestsByPath`，包含 `lib/db/issue-projects.test.ts`、四个 `lib/issues/run/` 套件、`lib/issues/sync/engine.test.ts`、`lib/project-coordinator/thread-runtime.test.ts`、Run 对话框、Project 控制台、移动 Issue 及 Delivery 的 advance/readiness。12 suites、447 tests 通过。
+- **V15** 用 `createDbTestFixture` 创建带 Workspace ID 的 Issue，调用生产 `startIssueRun` 和 `createAgentTaskRunAdapter`，在 `startTaskNow` 内运行 `ensureAgentTaskSchedule` 并捕获 `createTask` 入参。第二例在 adapter 的 `start` 中调用生产 `addIssueBlocker`，分别验证晚到 blocker 时 Issue 为 `in_progress`、已存在 blocker 时拒绝。两个复现观察通过，临时测试已清理。
+- **V16** 将 `0d4e24c316d8` 的 Agentic Delivery 源码与 `plugin.json` 放入临时目录，用当前 `advance.test.ts` 运行三个用例。pin 对应源码报告 3 failed，当前源码在 V14 通过。临时目录已清理。
+- **V19** 用独立端口运行 `pnpm test:e2e --project=chromium --workers=1 tests/e2e/issues/issue-state-flow.spec.ts`。开发服务报 `ENOSPC: no space left on device`，用例未启动。本轮独立开发进程已结束。现存静态导出为 2026-11-08，重跑需要足够的磁盘空间以启动当前开发服务或生成新的导出。
+- **顺序** 先恢复执行和发布可信度，再把人类负责人、外部执行者、运行状态、PR 与人工验收接回 Project 和 Issue。之后补 Cycle 和 milestone、项目更新、共享视图，以及其它 Tracker 和配对端的操作覆盖。
+
+## 2026-12-11 项目执行对抗性审查
+
+基线 `f2687d4ce6`。按用户要求，由主会话使用源码和本地探针独立复查。验收边界取自 ADR-0264 和 IssueRun 的运行锁。重点是已批准的输入和输出、正在执行的任务归属，以及人员操作后的可恢复性。
+
+| 项 | 优先级 | 反例和影响 | 修复验收 |
+| --- | --- | --- | --- |
+| B01 | P1 | **最新源码仍有旧验收结算窗口。** 把换 head 从 `acceptCompletion` 内移到最后一次读 head 之后，在写 Issue Done 时发布 `head-2`。Issue 变 Done，交付为 Completed，根执行的收据还是 `head-1` 的决定。真实 Host 的状态写入只检查 hold 是否已接受，根结算只比较运行 revision，均不校验用于实际结算的 head。 [插件的最后检查与写入](../../plugins/agentic-delivery/src/stages.ts#L922) · [Issue 写入条件](../../lib/db/issues.ts#L369) · [根结算](../../lib/execution/delegation-bridge.ts#L208) | 由 Host 以预期 changeset/head、当前决定和根 revision 做带条件的结算，保留远端观察时间及证据。旧决定不能结算新版。 |
+| B02 | P1 | **Stop 无确认仍释放 Issue 的运行锁。** 3 次状态读取失败且跨度超过 5 分钟后，适配器取消也失败。IssueRun 变 Failed，Issue 转 In Review，第二次 Run 被接受，测试替身中两个运行目标都还活跃。未断言真实进程一定仍运行。 [失联结算](../../lib/issues/run/registry.ts#L680) | 将失联与已停止分开。停止获确认后方可正常重试，明确的人为接管则应携带可追溯决定。 |
+| B03 | P1 | **旧计划可以授权改过的需求和执行者。** 等审批时把上传重试需求换为归档工具并换一个 Character，再批准原计划。插件没有重拟计划，直接执行，仍发送旧方案。生产派发会用最新 Issue 的标题、描述和 assignee 生成任务，组合出新任务说明和旧计划。 [审批只绑定计划稿](../../plugins/agentic-delivery/src/stages.ts#L177) · [派发参数](../../plugins/agentic-delivery/src/stages.ts#L321) · [单 Agent 任务](../../lib/issues/run/agent-task-adapter.ts#L151) · [Squad 任务](../../lib/issues/run/agent-team-adapter.ts#L459) | 审批绑定影响执行的输入和目标。实质变更时重新计划或要求确认，普通评论和无关编辑可保留既有批准。 |
+| B04 | P1 | **交付已停止，临时释放失败仍留下 completion hold。** 停止后令首次释放失败一次。交付写 Stopped 并记录 `unreleased`。watch 和手动 advance 均跳过这条终态，第二次可成功的释放始终未调用。后续交付可遇到 `hold-exists`，普通自动完成仍受旧 hold 限制。 [终态清理](../../plugins/agentic-delivery/src/ops.ts#L126) · [手动 advance](../../plugins/agentic-delivery/src/advance.ts#L40) · [watch](../../plugins/agentic-delivery/src/watch.ts#L131) | 在完成锁和 worktree 释放成功前保留可恢复的清理记录，能重试并核对所属 root。重复清理不影响新交付的 hold。 |
+| B05 | P2 | **同一 AgentTask 并发启动创建两个 Scheduler 定义。** 两次都读到空绑定并各自创建、启动。任务最终仅记最后的 schedule，取消只操作这一个。真实 attempt 仓储另有活跃 attempt 守卫，本轮证据指向重复 schedule 和遗漏取消。 [创建与绑定](../../lib/agent-tasks/runtime.ts#L59) · [取消](../../lib/agent-tasks/runtime.ts#L215) · [attempt 守卫](../../lib/db/agent-tasks.ts#L216) | 并发启动产生同一个可追踪 schedule。中间失败后重试能找回既有绑定，取消覆盖已确认的任务。 |
+| B06 | P2 | **Squad 的 Issue 内控制存在能力差异。** Issue 的指导与实时 check-in 需要适配器返回运行会话。单 Agent 有该接口，Squad 适配器只提供启动、轮询、取消等控制。 [Issue 会话查找](../../lib/issues/run/registry.ts#L799) · [Squad 停止](../../lib/issues/run/agent-team-adapter.ts#L514) | 从 Issue 提供明确的 Squad 接管入口，或关联到支持澄清与指导的会话。 |
+
+上一轮三个在当前源码通过的结算回归仍通过。本轮 B01 使用更晚的注入点，结论收窄为早期竞争窗口有回归保护。默认 `v0.2.3` 的发布差异仍成立，重新打包也需要覆盖 B01。Project Paused 的现行契约是阻止自动派发，保留人明确发起的 Run，并未承诺停止已启动的工作。此项按契约处理。 [项目暂停语义](../../lib/db/issue-projects.ts#L42)
+
+在仓库 Jest 配置上只选 Node project、保留模块映射和测试 setup，用 `--runInBand --no-cache` 执行临时探针和 `advance.test.ts`、`registry.test.ts`、AgentTask `runtime.test.ts`。5 个套件和 196 个断言通过，含 5 个断言当前故障可重现的探针。探针位于 `.cache/issue-project-adversarial-2026-12-11/`。工作区产品代码未改动。本轮没有真实 Host、GitHub、桌面或浏览器验收。
+
+补跑 Squad 适配器、Host Issue API 和 Project 仓储的既有回归。3 个套件、115 个测试通过。Jest 报告既有的 `@cognia/office-file-runtime` 与 CLI 本地提取缓存同名提示，退出码为 0。

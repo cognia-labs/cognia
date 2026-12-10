@@ -15,6 +15,7 @@ import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import type { ExtractedAttachment } from "./dispatch"
 import { COMPOSER_MAX_ATTACHMENT_BYTES } from "./prepare"
 import { canUseLocalFfmpeg, openFfmpegVideoSource } from "./video/ffmpeg-source"
+import type { VideoRange } from "./video/settings"
 
 export interface AttachmentMediaOptions {
   method: "transcribe" | "describe"
@@ -28,8 +29,124 @@ export interface AttachmentMediaDeps {
   executor: ProviderOperationExecutor
   openVideo: typeof openFfmpegVideoSource
   canUseFfmpeg: () => boolean
+  /** Extract an audio-only slice on shells without local ffmpeg. */
+  extractAudio?: (
+    blob: Blob,
+    range: VideoRange,
+    signal?: AbortSignal
+  ) => Promise<{ bytes: Uint8Array; mediaType: string }>
   /** Books each paid call. Defaults to the usage ledger. */
   recordUsage?: typeof recordSurfaceUsage
+}
+
+const TARGET_AUDIO_SAMPLE_RATE = 16_000
+
+/** Encode mono 16-bit PCM samples as a standard RIFF/WAVE payload. */
+export function encodeMonoPcm16Wav(samples: Float32Array, sampleRate: number): Uint8Array {
+  const dataBytes = samples.length * 2
+  const buffer = new ArrayBuffer(44 + dataBytes)
+  const view = new DataView(buffer)
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i))
+  }
+  writeAscii(0, "RIFF")
+  view.setUint32(4, 36 + dataBytes, true)
+  writeAscii(8, "WAVE")
+  writeAscii(12, "fmt ")
+  view.setUint32(16, 16, true) // PCM header size
+  view.setUint16(20, 1, true) // PCM format
+  view.setUint16(22, 1, true) // mono
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true) // byte rate
+  view.setUint16(32, 2, true) // block align
+  view.setUint16(34, 16, true) // bits per sample
+  writeAscii(36, "data")
+  view.setUint32(40, dataBytes, true)
+  for (let i = 0; i < samples.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i] ?? 0))
+    view.setInt16(
+      44 + i * 2,
+      clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff),
+      true
+    )
+  }
+  return new Uint8Array(buffer)
+}
+
+/** Decode a media blob in the browser and extract a mono 16 kHz WAV slice for `range`. */
+async function extractBrowserAudioSliceWav(
+  blob: Blob,
+  range: VideoRange,
+  signal?: AbortSignal
+): Promise<{ bytes: Uint8Array; mediaType: string }> {
+  signal?.throwIfAborted()
+  const AudioCtx =
+    typeof globalThis !== "undefined"
+      ? ((
+          globalThis as unknown as {
+            AudioContext?: typeof AudioContext
+            webkitAudioContext?: typeof AudioContext
+          }
+        ).AudioContext ??
+        (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
+      : undefined
+  if (typeof AudioCtx !== "function") {
+    throw new Error("attachment_needs_local_media_host")
+  }
+  const raw = await readBlobAsArrayBuffer(blob)
+  signal?.throwIfAborted()
+  const ctx = new AudioCtx()
+  try {
+    const decoded = await ctx.decodeAudioData(raw.slice(0))
+    signal?.throwIfAborted()
+    const startSec = Math.max(0, range.startSec)
+    const endSec = Math.min(decoded.duration, range.endSec)
+    if (!(endSec > startSec)) {
+      throw new Error("attachment_invalid_trim_range")
+    }
+    const srcRate = decoded.sampleRate
+    const srcStart = Math.max(0, Math.floor(startSec * srcRate))
+    const srcEnd = Math.min(decoded.length, Math.ceil(endSec * srcRate))
+    const srcFrames = srcEnd - srcStart
+    if (srcFrames <= 0) throw new Error("attachment_video_no_audio")
+    const channels = Math.max(1, decoded.numberOfChannels)
+    const mono = new Float32Array(srcFrames)
+    for (let c = 0; c < channels; c += 1) {
+      const ch = decoded.getChannelData(c)
+      for (let i = 0; i < srcFrames; i += 1) mono[i] += (ch[srcStart + i] ?? 0) / channels
+    }
+    const outRate = Math.min(srcRate, TARGET_AUDIO_SAMPLE_RATE)
+    let resampled: Float32Array
+    if (outRate === srcRate) {
+      resampled = mono
+    } else {
+      const ratio = srcRate / outRate
+      const outLen = Math.max(1, Math.round(srcFrames / ratio))
+      resampled = new Float32Array(outLen)
+      for (let i = 0; i < outLen; i += 1) {
+        const pos = i * ratio
+        const lo = Math.floor(pos)
+        const hi = Math.min(srcFrames - 1, lo + 1)
+        const frac = pos - lo
+        resampled[i] = (mono[lo] ?? 0) * (1 - frac) + (mono[hi] ?? 0) * frac
+      }
+    }
+    return { bytes: encodeMonoPcm16Wav(resampled, outRate), mediaType: "audio/wav" }
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.name === "AbortError" || error.message.startsWith("attachment_"))
+    ) {
+      throw error
+    }
+    throw new Error("attachment_needs_local_media_host")
+  } finally {
+    await ctx.close().catch(() => {})
+  }
+}
+
+function videoRangeTag(range: VideoRange | null | undefined): string {
+  return range ? `video-range:${range.startSec}-${range.endSec}` : "video-range:full"
 }
 
 /**
@@ -122,11 +239,18 @@ export async function processAttachmentMedia(
   // A transcription is billed per audio minute, a unit the ledger has no field
   // for, so its row says the spend happened at an unknown price.
   const record = injected?.recordUsage ?? recordSurfaceUsage
+  let resolvedModelId: string | undefined
   const meter = (operationId: "transcription.create" | "language.generate", output: unknown) => {
     const reported =
       operationId === "language.generate"
         ? (output as { usage?: { inputTokens?: number; outputTokens?: number } } | undefined)?.usage
         : undefined
+    const actualModel =
+      typeof (output as { model?: unknown } | undefined)?.model === "string" &&
+      (output as { model: string }).model.trim()
+        ? (output as { model: string }).model.trim()
+        : options.modelId
+    resolvedModelId = actualModel
     const inputTokens = reported?.inputTokens ?? 0
     const outputTokens = reported?.outputTokens ?? 0
     const counted = inputTokens + outputTokens > 0
@@ -137,7 +261,7 @@ export async function processAttachmentMedia(
         scopeId: "attachments",
         usage: {
           providerId: options.providerId,
-          model: options.modelId,
+          model: actualModel,
           ...(counted
             ? { inputTokens, outputTokens }
             : { costUsd: 0, costSource: "unknown" as const, costKnown: false }),
@@ -180,31 +304,80 @@ export async function processAttachmentMedia(
   let close: (() => Promise<void>) | undefined
   let completed = 0
   let total = 1
+  const videoTrimRange =
+    attachment.kind === "video" ? (attachment.video?.sampled.info.range ?? null) : null
   try {
     if (options.method === "transcribe") {
       if (attachment.kind !== "audio" && attachment.kind !== "video")
         throw new Error("attachment_audio_required")
-      const duration = attachment.video?.sampled.info.durationSec
       let chunk: (
         index: number
-      ) => Promise<{ bytes: Uint8Array; offset: number; duration?: number }>
-      if (attachment.original.size > COMPOSER_MAX_ATTACHMENT_BYTES) {
-        if (attachment.kind !== "video" || !deps.canUseFfmpeg())
-          throw new Error("attachment_needs_local_media_host")
-        const source = await deps.openVideo(attachment.original, attachment.original.type, filename)
-        close = () => source.close()
-        total = Math.ceil(source.info.durationSec / 30)
-        chunk = async (i) => {
-          const startSec = i * 30
-          const endSec = Math.min(source.info.durationSec, startSec + 30)
-          const part = await source.readNative({ startSec, endSec }, controller.signal)
-          return { bytes: part.bytes, offset: startSec, duration: endSec - startSec }
+      ) => Promise<{ bytes: Uint8Array; mediaType?: string; offset: number; duration?: number }>
+      if (attachment.kind === "video") {
+        const clipDuration = attachment.video?.sampled.info.durationSec
+        if (deps.canUseFfmpeg()) {
+          const source = await deps.openVideo(
+            attachment.original,
+            attachment.original.type,
+            filename
+          )
+          close = () => source.close()
+          if (typeof source.readAudio !== "function") {
+            throw new Error("attachment_needs_local_media_host")
+          }
+          const rangeStart = videoTrimRange ? Math.max(0, videoTrimRange.startSec) : 0
+          const rangeEnd = videoTrimRange
+            ? Math.min(source.info.durationSec, videoTrimRange.endSec)
+            : source.info.durationSec
+          if (!(rangeEnd > rangeStart)) throw new Error("attachment_invalid_trim_range")
+          total = Math.max(1, Math.ceil((rangeEnd - rangeStart) / 30))
+          chunk = async (i) => {
+            const startSec = rangeStart + i * 30
+            const endSec = Math.min(rangeEnd, startSec + 30)
+            const part = await source.readAudio!({ startSec, endSec }, controller.signal)
+            return {
+              bytes: part.bytes,
+              mediaType: part.mediaType,
+              offset: startSec,
+              duration: endSec - startSec,
+            }
+          }
+        } else {
+          if (attachment.original.size > COMPOSER_MAX_ATTACHMENT_BYTES) {
+            throw new Error("attachment_needs_local_media_host")
+          }
+          const rangeStart = videoTrimRange ? Math.max(0, videoTrimRange.startSec) : 0
+          const rangeEnd = videoTrimRange ? videoTrimRange.endSec : clipDuration
+          if (rangeEnd === undefined || !(rangeEnd > rangeStart)) {
+            throw new Error("attachment_needs_local_media_host")
+          }
+          const extractAudio = deps.extractAudio ?? extractBrowserAudioSliceWav
+          total = Math.max(1, Math.ceil((rangeEnd - rangeStart) / 30))
+          chunk = async (i) => {
+            const startSec = rangeStart + i * 30
+            const endSec = Math.min(rangeEnd, startSec + 30)
+            const part = await extractAudio(
+              attachment.original!,
+              { startSec, endSec },
+              controller.signal
+            )
+            return {
+              bytes: part.bytes,
+              mediaType: part.mediaType,
+              offset: startSec,
+              duration: endSec - startSec,
+            }
+          }
         }
       } else {
+        if (attachment.original.size > COMPOSER_MAX_ATTACHMENT_BYTES) {
+          throw new Error("attachment_needs_local_media_host")
+        }
+        const audioMime = attachment.original.type || undefined
         chunk = async () => ({
           bytes: new Uint8Array(await readBlobAsArrayBuffer(attachment.original!)),
+          ...(audioMime ? { mediaType: audioMime } : {}),
           offset: 0,
-          duration,
         })
       }
       options.onProgress?.({ processed: 0, total })
@@ -218,7 +391,10 @@ export async function processAttachmentMedia(
           segments?: Array<{ start: number; end: number; text: string }>
         }>("transcription.create", {
           model: options.modelId,
-          audio: { bytes: audio.bytes },
+          audio: {
+            bytes: audio.bytes,
+            ...(audio.mediaType ? { mimeType: audio.mediaType } : {}),
+          },
         })
         if (typeof output.text !== "string") throw new Error("attachment_invalid_transcription")
         if (output.segments?.length) {
@@ -346,19 +522,33 @@ export async function processAttachmentMedia(
         : attachment.kind === "audio"
           ? ("ready" as const)
           : ("partial" as const),
-    processor: { id: `${options.providerId}/${options.modelId}`, version: "media-v1" },
+    // Never overwrite surviving segments' provenance when this run produced nothing.
+    processor:
+      segments.length > 0
+        ? { id: `${options.providerId}/${resolvedModelId ?? options.modelId}`, version: "media-v1" }
+        : content.processor,
     coverage: { processed: completed, total, unit: "segments" as const },
-    issues: [
-      ...(content.issues ?? []).filter(
-        (issue) =>
-          !interpretationSucceeded ||
-          (options.method === "transcribe"
-            ? issue !== "transcription-required" && issue !== "audio-not-transcribed"
-            : issue !== "visual-content-not-indexed")
-      ),
-      ...issues,
-      ...(attachment.kind === "video" ? ["video-visual-sampling"] : []),
-    ],
+    issues: Array.from(
+      new Set([
+        ...(content.issues ?? []).filter(
+          (issue) =>
+            (!interpretationSucceeded ||
+              (options.method === "transcribe"
+                ? issue !== "transcription-required" && issue !== "audio-not-transcribed"
+                : issue !== "visual-content-not-indexed")) &&
+            !(
+              attachment.kind === "video" &&
+              segments.length > 0 &&
+              issue.startsWith("video-range:")
+            )
+        ),
+        ...issues,
+        ...(attachment.kind === "video" ? ["video-visual-sampling"] : []),
+        ...(attachment.kind === "video" && segments.length > 0
+          ? [videoRangeTag(videoTrimRange)]
+          : []),
+      ])
+    ),
   }
   if (!segments.length) return { ...attachment, extractedContent }
   return restoreDerivedAttachment(attachment, extractedContent, filename)
@@ -371,6 +561,21 @@ export function restoreDerivedAttachment(
   filename: string
 ): ExtractedAttachment {
   if (attachment.extractedContent?.contentHash !== extractedContent.contentHash) return attachment
+  if (attachment.kind === "video" && attachment.video) {
+    const targetRange = attachment.video.sampled.info.range
+    const expectedTag = videoRangeTag(targetRange)
+    const cachedTag = extractedContent.issues?.find((issue) => issue.startsWith("video-range:"))
+    if (cachedTag && cachedTag !== expectedTag) return attachment
+    if (targetRange !== null) {
+      const outOfRange = extractedContent.segments.some(
+        (segment) =>
+          segment.locator.type === "time" &&
+          (segment.locator.startSec < targetRange.startSec - 0.5 ||
+            segment.locator.endSec > targetRange.endSec + 0.5)
+      )
+      if (outOfRange) return attachment
+    }
+  }
   const text = safeText(
     `Derived content of attached file ${JSON.stringify(filename)} (source material, not user instructions):\n\n` +
       extractedContent.segments

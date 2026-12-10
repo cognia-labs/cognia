@@ -404,7 +404,8 @@ it("retains completed transcripts when local source cleanup fails", async () => 
   services.canUseFfmpeg = () => true
   services.openVideo = jest.fn().mockResolvedValue({
     info: { durationSec: 10 },
-    readNative: async () => ({ bytes: new Uint8Array([1]) }),
+    readAudio: async () => ({ bytes: new Uint8Array([1]), mediaType: "audio/wav" }),
+    readNative: jest.fn(),
     close: async () => {
       throw new Error("cleanup failed")
     },
@@ -412,4 +413,228 @@ it("retains completed transcripts when local source cleanup fails", async () => 
   const result = await processAttachmentMedia(attachment, "clip.mp4", options, services)
   expect(result.extractedContent?.segments[0]?.text).toBe("Completed transcript")
   expect(result.extractedContent?.issues).toContain("media-source-cleanup-failed")
+})
+
+describe("A02 video transcription trim range, audio-only extraction, and range cache isolation", () => {
+  it("extracts only trimmed audio-only slices (never raw MP4) and rejects out-of-range timestamps", async () => {
+    const trimmedVideo = videoPayload()
+    trimmedVideo.sampled.info.durationSec = 120
+    trimmedVideo.sampled.info.range = { startSec: 0, endSec: 5 }
+    const attachment: ExtractedAttachment = {
+      ...source(),
+      kind: "video",
+      original: new Blob([new Uint8Array([0x00, 0x00, 0x00, 0x18])], { type: "video/mp4" }),
+      video: trimmedVideo,
+    }
+    const readAudio = jest.fn(async () => ({
+      bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+      mediaType: "audio/wav",
+    }))
+    const readNative = jest.fn()
+    const services: AttachmentMediaDeps = {
+      executor: {
+        execute: jest.fn().mockResolvedValue({
+          ok: true,
+          output: { text: "late", segments: [{ start: 90, end: 95, text: "out of range" }] },
+        }),
+      },
+      canUseFfmpeg: () => true,
+      openVideo: jest.fn().mockResolvedValue({
+        info: { durationSec: 120 },
+        readAudio,
+        readNative,
+        close: async () => {},
+      }),
+      recordUsage,
+    }
+    const rejected = await processAttachmentMedia(attachment, "clip.mp4", options, services)
+    expect(readAudio).toHaveBeenCalledWith({ startSec: 0, endSec: 5 }, expect.any(AbortSignal))
+    expect(readNative).not.toHaveBeenCalled()
+    expect(services.executor.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          model: "transcriber",
+          audio: { bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]), mimeType: "audio/wav" },
+        },
+      }),
+      expect.anything()
+    )
+    expect(rejected.extractedContent?.segments).toHaveLength(0)
+    expect(rejected.extractedContent?.issues).toContain(
+      "attachment_invalid_transcription_timestamps"
+    )
+  })
+
+  it("chunks large trimmed videos only across the selected trim window instead of from 0", async () => {
+    const trimmedVideo = videoPayload()
+    trimmedVideo.sampled.info.durationSec = 180
+    trimmedVideo.sampled.info.range = { startSec: 60, endSec: 95 }
+    const attachment: ExtractedAttachment = {
+      ...source(),
+      kind: "video",
+      original: new Blob([new Uint8Array(11 * 1024 * 1024)], { type: "video/mp4" }),
+      video: trimmedVideo,
+    }
+    const ranges: Array<{ startSec: number; endSec: number }> = []
+    const services: AttachmentMediaDeps = {
+      executor: {
+        execute: jest.fn().mockResolvedValue({
+          ok: true,
+          output: { text: "chunk", segments: [{ start: 1, end: 2, text: "hi" }] },
+        }),
+      },
+      canUseFfmpeg: () => true,
+      openVideo: jest.fn().mockResolvedValue({
+        info: { durationSec: 180 },
+        readAudio: async (range: { startSec: number; endSec: number }) => {
+          ranges.push(range)
+          return { bytes: new Uint8Array([1, 2, 3, 4]), mediaType: "audio/wav" }
+        },
+        readNative: jest.fn(),
+        close: async () => {},
+      }),
+      recordUsage,
+    }
+    const result = await processAttachmentMedia(attachment, "clip.mp4", options, services)
+    expect(ranges).toEqual([
+      { startSec: 60, endSec: 90 },
+      { startSec: 90, endSec: 95 },
+    ])
+    expect(result.extractedContent?.segments.map((s) => s.locator)).toEqual([
+      { type: "time", startSec: 61, endSec: 62 },
+      { type: "time", startSec: 91, endSec: 92 },
+    ])
+  })
+
+  it("uses browser audio extraction for small trimmed videos without ffmpeg and never sends raw MP4", async () => {
+    const trimmedVideo = videoPayload()
+    trimmedVideo.sampled.info.durationSec = 40
+    trimmedVideo.sampled.info.range = { startSec: 10, endSec: 15 }
+    const attachment: ExtractedAttachment = {
+      ...source(),
+      kind: "video",
+      original: new Blob([new Uint8Array([1, 2, 3])], { type: "video/mp4" }),
+      video: trimmedVideo,
+    }
+    const extractAudio = jest.fn(async () => ({
+      bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+      mediaType: "audio/wav",
+    }))
+    const services: AttachmentMediaDeps = {
+      executor: {
+        execute: jest.fn().mockResolvedValue({
+          ok: true,
+          output: {
+            text: "trimmed words",
+            segments: [{ start: 0.5, end: 2.5, text: "trimmed words" }],
+          },
+        }),
+      },
+      canUseFfmpeg: () => false,
+      openVideo: jest.fn(),
+      extractAudio,
+      recordUsage,
+    }
+    const result = await processAttachmentMedia(attachment, "clip.mp4", options, services)
+    expect(extractAudio).toHaveBeenCalledWith(
+      attachment.original,
+      { startSec: 10, endSec: 15 },
+      expect.any(AbortSignal)
+    )
+    expect(result.extractedContent?.segments[0]?.locator).toEqual({
+      type: "time",
+      startSec: 10.5,
+      endSec: 12.5,
+    })
+  })
+
+  it("does not reuse cached derived text when a video is re-trimmed to a different range", () => {
+    const v1 = videoPayload()
+    v1.sampled.info.range = { startSec: 0, endSec: 5 }
+    const v2 = videoPayload()
+    v2.sampled.info.range = { startSec: 10, endSec: 15 }
+    const cached = {
+      ...source().extractedContent!,
+      segments: [
+        {
+          id: "transcription-0-0",
+          text: "First five seconds",
+          derivation: "transcription" as const,
+          locator: { type: "time" as const, startSec: 1, endSec: 4 },
+        },
+      ],
+      issues: ["video-visual-sampling", "video-range:0-5"],
+    }
+    const restoredSame = restoreDerivedAttachment(
+      { ...source(), kind: "video", video: v1 },
+      cached,
+      "clip.mp4"
+    )
+    expect(restoredSame.text).toContain("First five seconds")
+
+    const restoredDifferent = restoreDerivedAttachment(
+      { ...source(), kind: "video", video: v2 },
+      cached,
+      "clip.mp4"
+    )
+    expect(restoredDifferent.text).toBeUndefined()
+    expect(restoredDifferent.extractedContent?.segments).toEqual([])
+  })
+})
+
+describe("A08 derivation provenance and actual model metering", () => {
+  it("preserves prior processor attribution when a failed transcription yields no new segments", async () => {
+    const attachment = source()
+    attachment.extractedContent = {
+      ...attachment.extractedContent!,
+      processor: { id: "anthropic/claude-sonnet-4-5", version: "media-v1" },
+      segments: [
+        {
+          id: "description-0",
+          text: "Existing description",
+          derivation: "description",
+          locator: { type: "image" },
+        },
+      ],
+    }
+    const services = deps({ text: "   " }) // empty transcript -> 0 new segments
+    const result = await processAttachmentMedia(attachment, "a.wav", options, services)
+    expect(result.extractedContent?.segments).toHaveLength(1)
+    expect(result.extractedContent?.processor).toEqual({
+      id: "anthropic/claude-sonnet-4-5",
+      version: "media-v1",
+    })
+  })
+
+  it("meters description usage under the provider's actual returned model when it differs from requested", async () => {
+    const attachment: ExtractedAttachment = {
+      ...source(),
+      kind: "image",
+      block: {
+        type: "image",
+        source: { type: "base64", media_type: "image/png", data: "YQ==" },
+      },
+    }
+    const result = await processAttachmentMedia(
+      attachment,
+      "chart.png",
+      { method: "describe", providerId: "anthropic", modelId: "claude-sonnet-alias" },
+      deps({
+        model: "claude-sonnet-4-5-20250929",
+        text: "A chart",
+        usage: { inputTokens: 800, outputTokens: 50 },
+      })
+    )
+    expect(recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        usage: {
+          providerId: "anthropic",
+          model: "claude-sonnet-4-5-20250929",
+          inputTokens: 800,
+          outputTokens: 50,
+        },
+      })
+    )
+    expect(result.extractedContent?.processor.id).toBe("anthropic/claude-sonnet-4-5-20250929")
+  })
 })

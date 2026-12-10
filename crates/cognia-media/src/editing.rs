@@ -223,8 +223,11 @@ fn validate_render_request(
     if !(1..=120).contains(&options.fps) {
         return Err(invalid("render fps must be between 1 and 120"));
     }
-    if !matches!(options.format.as_str(), "mp4" | "webm" | "gif") {
-        return Err(invalid("render format must be mp4, webm, or gif"));
+    if !matches!(options.format.as_str(), "mp4" | "webm" | "gif" | "wav") {
+        return Err(invalid("render format must be mp4, webm, gif, or wav"));
+    }
+    if options.format == "wav" && !clips.iter().any(|clip| clip.has_audio) {
+        return Err(invalid("video has no audio track"));
     }
     if !matches!(
         options.quality.as_str(),
@@ -239,6 +242,7 @@ fn validate_render_request(
             "mp4" => matches!(codec, "libx264" | "h264_videotoolbox" | "mpeg4"),
             "webm" => matches!(codec, "libvpx-vp9" | "libvpx"),
             "gif" => codec == "gif",
+            "wav" => codec == "pcm_s16le",
             _ => false,
         };
         if !allowed {
@@ -315,39 +319,44 @@ fn build_filter_graph(
     options: &VideoExportOptions,
     durations: &[f64],
 ) -> Result<(String, String, String), VideoError> {
+    let audio_only = options.format == "wav";
+    let audio_rate = if audio_only { 16000 } else { 48000 };
+    let audio_layout = if audio_only { "mono" } else { "stereo" };
     let mut filters = Vec::new();
     for (index, clip) in clips.iter().enumerate() {
-        let mut video_filters = vec![
-            format!(
-                "scale={}:{}:force_original_aspect_ratio=decrease",
-                options.width, options.height
-            ),
-            format!(
-                "pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black",
-                options.width, options.height
-            ),
-            "setsar=1".to_string(),
-            format!("fps={}", options.fps),
-        ];
-        for effect in &clip.effects {
-            video_filters.push(effect_filter(effect)?);
+        if !audio_only {
+            let mut video_filters = vec![
+                format!(
+                    "scale={}:{}:force_original_aspect_ratio=decrease",
+                    options.width, options.height
+                ),
+                format!(
+                    "pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black",
+                    options.width, options.height
+                ),
+                "setsar=1".to_string(),
+                format!("fps={}", options.fps),
+            ];
+            for effect in &clip.effects {
+                video_filters.push(effect_filter(effect)?);
+            }
+            video_filters.push(format!("setpts=(PTS-STARTPTS)/{:.6}", clip.playback_speed));
+            filters.push(format!(
+                "[{index}:v:0]{}[v{index}]",
+                video_filters.join(",")
+            ));
         }
-        video_filters.push(format!("setpts=(PTS-STARTPTS)/{:.6}", clip.playback_speed));
-        filters.push(format!(
-            "[{index}:v:0]{}[v{index}]",
-            video_filters.join(",")
-        ));
 
         if options.format != "gif" {
             if clip.has_audio {
                 filters.push(format!(
-                    "[{index}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,volume={:.4},{},asetpts=PTS-STARTPTS[a{index}]",
+                    "[{index}:a:0]aformat=sample_rates={audio_rate}:channel_layouts={audio_layout},volume={:.4},{},asetpts=PTS-STARTPTS[a{index}]",
                     clip.volume,
                     atempo_chain(clip.playback_speed)
                 ));
             } else {
                 filters.push(format!(
-                    "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={:.6},asetpts=PTS-STARTPTS[a{index}]",
+                    "anullsrc=channel_layout={audio_layout}:sample_rate={audio_rate},atrim=duration={:.6},asetpts=PTS-STARTPTS[a{index}]",
                     durations[index]
                 ));
             }
@@ -364,11 +373,13 @@ fn build_filter_graph(
         let output_audio = format!("timeline_a{index}");
         if let Some(transition) = &clips[index - 1].transition_out {
             let offset = (accumulated_duration - transition.duration).max(0.0);
-            filters.push(format!(
-                "[{video_label}][{next_video}]xfade=transition={}:duration={:.6}:offset={offset:.6}[{output_video}]",
-                transition_filter_name(&transition.kind),
-                transition.duration
-            ));
+            if !audio_only {
+                filters.push(format!(
+                    "[{video_label}][{next_video}]xfade=transition={}:duration={:.6}:offset={offset:.6}[{output_video}]",
+                    transition_filter_name(&transition.kind),
+                    transition.duration
+                ));
+            }
             if options.format != "gif" {
                 filters.push(format!(
                     "[{audio_label}][{next_audio}]acrossfade=d={:.6}:c1=tri:c2=tri[{output_audio}]",
@@ -377,9 +388,11 @@ fn build_filter_graph(
             }
             accumulated_duration += durations[index] - transition.duration;
         } else {
-            filters.push(format!(
-                "[{video_label}][{next_video}]concat=n=2:v=1:a=0[{output_video}]"
-            ));
+            if !audio_only {
+                filters.push(format!(
+                    "[{video_label}][{next_video}]concat=n=2:v=1:a=0[{output_video}]"
+                ));
+            }
             if options.format != "gif" {
                 filters.push(format!(
                     "[{audio_label}][{next_audio}]concat=n=2:v=0:a=1[{output_audio}]"
@@ -387,7 +400,9 @@ fn build_filter_graph(
             }
             accumulated_duration += durations[index];
         }
-        video_label = output_video;
+        if !audio_only {
+            video_label = output_video;
+        }
         if options.format != "gif" {
             audio_label = output_audio;
         }
@@ -447,15 +462,30 @@ fn output_args(options: &VideoExportOptions, output_path: &Path) -> Vec<OsString
                 OsString::from("gif"),
             ]);
         }
+        "wav" => {
+            args.extend([
+                OsString::from("-vn"),
+                OsString::from("-ac"),
+                OsString::from("1"),
+                OsString::from("-ar"),
+                OsString::from("16000"),
+                OsString::from("-c:a"),
+                OsString::from("pcm_s16le"),
+                OsString::from("-f"),
+                OsString::from("wav"),
+            ]);
+        }
         _ => unreachable!("format validated before building output args"),
     }
-    if let Some(bitrate) = options.video_bitrate {
-        args.extend([
-            OsString::from("-b:v"),
-            OsString::from(format!("{bitrate}k")),
-        ]);
+    if options.format != "wav" {
+        if let Some(bitrate) = options.video_bitrate {
+            args.extend([
+                OsString::from("-b:v"),
+                OsString::from(format!("{bitrate}k")),
+            ]);
+        }
     }
-    if options.format != "gif" {
+    if options.format != "gif" && options.format != "wav" {
         if let Some(bitrate) = options.audio_bitrate {
             args.extend([
                 OsString::from("-b:a"),
@@ -501,9 +531,13 @@ pub(crate) async fn render_timeline(
     args.extend([
         OsString::from("-filter_complex"),
         OsString::from(filter_graph),
-        OsString::from("-map"),
-        OsString::from(format!("[{video_label}]")),
     ]);
+    if options.format != "wav" {
+        args.extend([
+            OsString::from("-map"),
+            OsString::from(format!("[{video_label}]")),
+        ]);
+    }
     if options.format != "gif" {
         args.extend([
             OsString::from("-map"),
@@ -687,5 +721,65 @@ mod tests {
                 .len()
                 > 0
         );
+
+        let wav_output = directory.path().join("export.wav");
+        let wav_options = VideoExportOptions {
+            format: "wav".to_string(),
+            width: 160,
+            height: 90,
+            fps: 1,
+            quality: "low".to_string(),
+            codec: None,
+            audio_bitrate: None,
+            video_bitrate: None,
+        };
+        let trimmed_clip = vec![VideoRenderClip {
+            start_time: 0.2,
+            end_time: 0.7,
+            transition_out: None,
+            ..clips[0].clone()
+        }];
+        render_timeline(&trimmed_clip, &wav_options, &wav_output)
+            .await
+            .expect("render audio-only wav clip");
+        let wav_bytes = std::fs::read(&wav_output).expect("read wav bytes");
+        assert!(wav_bytes.starts_with(b"RIFF"), "wav header must start with RIFF");
+        assert_eq!(&wav_bytes[8..12], b"WAVE");
+    }
+
+    #[test]
+    fn wav_export_requires_audio_track_and_skips_video_filters() {
+        let silent = VideoRenderClip {
+            path: Path::new("silent.mp4").to_path_buf(),
+            start_time: 0.0,
+            end_time: 2.0,
+            volume: 1.0,
+            playback_speed: 1.0,
+            has_audio: false,
+            effects: Vec::new(),
+            transition_out: None,
+        };
+        let options = VideoExportOptions {
+            format: "wav".to_string(),
+            width: 320,
+            height: 180,
+            fps: 1,
+            quality: "low".to_string(),
+            codec: None,
+            audio_bitrate: None,
+            video_bitrate: None,
+        };
+        assert!(validate_render_request(&[silent.clone()], &options).is_err());
+
+        let with_audio = VideoRenderClip {
+            has_audio: true,
+            ..silent
+        };
+        let durations = validate_render_request(&[with_audio.clone()], &options)
+            .expect("audio clip accepted for wav export");
+        let (graph, _, audio_label) =
+            super::build_filter_graph(&[with_audio], &options, &durations).expect("audio graph");
+        assert!(!graph.contains("scale="), "wav export must not build video filters");
+        assert_eq!(audio_label, "a0");
     }
 }
