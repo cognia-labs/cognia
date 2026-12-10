@@ -252,6 +252,58 @@ describe("mapA2aResult", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", success: false })
   })
 
+  it("does not mark incomplete buffered artifacts complete when a task is canceled or fails (A07)", () => {
+    const ctx: { contextId: string } = { contextId: "c" }
+    const chunk = mapA2aResult(
+      {
+        kind: "artifact-update",
+        taskId: "t1",
+        lastChunk: false,
+        artifact: { artifactId: "partial", parts: [{ kind: "text", text: "halfway" }] },
+      },
+      ctx
+    )
+    expect(chunk.events[0]).toMatchObject({
+      type: "artifact_update",
+      artifactId: "t1:partial",
+      complete: false,
+    })
+
+    const canceled = mapA2aResult(
+      { kind: "status-update", taskId: "t1", status: { state: "canceled" } },
+      ctx
+    )
+    expect(canceled.events.some((e) => e.type === "artifact_update")).toBe(false)
+    expect(canceled.events.at(-1)).toMatchObject({
+      type: "done",
+      success: false,
+      stopReason: "cancelled",
+    })
+
+    // Contrast: a `completed` task still finalizes an artifact that lacked lastChunk=true.
+    const ctxDone: { contextId: string } = { contextId: "c" }
+    mapA2aResult(
+      {
+        kind: "artifact-update",
+        taskId: "t2",
+        lastChunk: false,
+        artifact: { artifactId: "doc", parts: [{ kind: "text", text: "final" }] },
+      },
+      ctxDone
+    )
+    const completed = mapA2aResult(
+      { kind: "status-update", taskId: "t2", status: { state: "completed" } },
+      ctxDone
+    )
+    expect(completed.events).toContainEqual(
+      expect.objectContaining({
+        type: "artifact_update",
+        artifactId: "t2:doc",
+        complete: true,
+      })
+    )
+  })
+
   it("treats input-required as an end-of-turn done with taskPause metadata (F10)", () => {
     const { events, done } = mapA2aResult(
       { kind: "status-update", taskId: "t", status: { state: "input-required" } },
@@ -1663,5 +1715,116 @@ describe("A2aClientAdapter — sessions across processes", () => {
     await a.closeSession(session.id)
     expect(rows.get(session.id)).toMatchObject({ contextId: "ctx-1" })
     expect(await a.canResumeSession(session.id)).toBe(true)
+  })
+
+  it("surfaces offline-completed artifacts on resumeSession and once on the next turn without targeting the terminal task (ADV06)", async () => {
+    const { store, rows } = memoryStore()
+    const sessionId = await firstProcess(store)
+    const completed = taskResult("completed")
+    const { fetchImpl, sent } = agent({
+      "tasks/get": [
+        json({
+          result: {
+            ...completed.result,
+            artifacts: [
+              {
+                artifactId: "finished-offline",
+                parts: [{ kind: "text", text: "OFFLINE_RESULT_FIXTURE" }],
+              },
+            ],
+          },
+        }),
+      ],
+      "message/send": [
+        json(taskResult("completed", "task-2")),
+        json(taskResult("completed", "task-3")),
+      ],
+    })
+    const next = await adapter(fetchImpl, store)
+    const resumed = await next.resumeSession(sessionId)
+    expect(resumed.metadata?.recoveredTask).toMatchObject({
+      taskId: "task-1",
+      state: "completed",
+      artifacts: [
+        {
+          artifactId: "task-1:finished-offline",
+          blocks: [{ type: "text", text: "OFFLINE_RESULT_FIXTURE" }],
+        },
+      ],
+    })
+    expect(rows.get(sessionId)?.taskId).toBeUndefined()
+
+    const firstTurnEvents = await collect(next.prompt(sessionId, userMessage("Follow up")))
+    expect(firstTurnEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "artifact_update",
+          artifactId: "task-1:finished-offline",
+          blocks: [{ type: "text", text: "OFFLINE_RESULT_FIXTURE" }],
+        }),
+      ])
+    )
+    expect(sentMessage(sent, 1).taskId).toBeUndefined()
+    expect(sentMessage(sent, 1).contextId).toBe("ctx-1")
+
+    // Recovered events are drained once and not duplicated on subsequent turns.
+    const secondTurnEvents = await collect(next.prompt(sessionId, userMessage("Another turn")))
+    expect(
+      secondTurnEvents.some(
+        (ev) => ev.type === "artifact_update" && ev.artifactId === "task-1:finished-offline"
+      )
+    ).toBe(false)
+  })
+
+  it("ignores late protocol frames for a confirmed-cancelled task so they never restore ctx.taskId (L2)", async () => {
+    const { store, rows } = memoryStore()
+    const ctx: { contextId?: string; taskId?: string } = { contextId: "ctx-1", taskId: "task-1" }
+    // Pure mapper check: confirm cancel retires task-1; late working/artifact frames cannot restore it.
+    const canceled = mapA2aResult(
+      { kind: "task", id: "task-1", contextId: "ctx-1", status: { state: "canceled" } },
+      ctx
+    )
+    expect(canceled.done).toBe(true)
+    expect(ctx.taskId).toBeUndefined()
+
+    const lateStatus = mapA2aResult(
+      {
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working" },
+      },
+      ctx
+    )
+    expect(lateStatus).toEqual({ events: [], done: true })
+    expect(ctx.taskId).toBeUndefined()
+
+    const lateArtifact = mapA2aResult(
+      {
+        kind: "artifact-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        artifact: { artifactId: "stale", parts: [{ kind: "text", text: "late" }] },
+      },
+      ctx
+    )
+    expect(lateArtifact).toEqual({ events: [], done: true })
+    expect(ctx.taskId).toBeUndefined()
+
+    // End-to-end adapter check: after cancel confirms, persisted taskId stays cleared.
+    const { fetchImpl, sent } = agent({
+      "message/send": [json(taskResult("input-required")), json(taskResult("completed", "task-2"))],
+      "tasks/cancel": [json(taskResult("canceled"))],
+    })
+    const a = await adapter(fetchImpl, store)
+    const session = await a.createSession()
+    await collect(a.prompt(session.id, userMessage("start")))
+    expect(rows.get(session.id)?.taskId).toBe("task-1")
+
+    await a.cancel(session.id)
+    expect(rows.get(session.id)?.taskId).toBeUndefined()
+
+    await collect(a.prompt(session.id, userMessage("fresh turn")))
+    expect(sentMessage(sent, 2).taskId).toBeUndefined()
   })
 })

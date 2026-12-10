@@ -40,6 +40,9 @@ export const THUMBNAIL_MIN_SOURCE_BYTES = 64 * 1024
 /** Hard boundary for untrusted inline image payloads entering chat storage. */
 export const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024
 
+/** Hard boundary for untrusted inline audio/video media payloads entering chat storage (F05). */
+export const MAX_BINARY_MEDIA_INPUT_BYTES = 25 * 1024 * 1024
+
 export interface IngestedMedia {
   /** `cognia-media:<hash>` — what the message part carries. */
   ref: string
@@ -159,6 +162,53 @@ export async function ingestImageDataUrl(
   const decoded = decodeDataUrl(dataUrl)
   if (!decoded) return null
   return ingestImage({ bytes: decoded.bytes, mediaType: decoded.mimeType, ...options })
+}
+
+/**
+ * Store inline non-image binary media (e.g. A2A/ACP `audio/*` or `video/*`
+ * artifacts) in the content-addressed store without image canvas processing,
+ * so persistence and Thread Handoff treat audio/video identically to images (F05).
+ */
+export async function ingestBinaryMediaDataUrl(
+  dataUrl: string,
+  options: { now?: () => number } = {}
+): Promise<IngestedMedia | null> {
+  const decoded = decodeDataUrl(dataUrl)
+  if (!decoded) return null
+  const { bytes, mimeType } = decoded
+  const databaseName = getDb().name
+  const assertScope = () => {
+    if (getDb().name !== databaseName) throw new Error("media_ingest_scope_changed")
+  }
+  if (bytes.byteLength > MAX_BINARY_MEDIA_INPUT_BYTES) {
+    throw new Error("Chat media exceeds the 25 MiB persistence limit")
+  }
+  const hash = await sha256Hex(bytes)
+  assertScope()
+  if (await hasMessageMedia(hash)) {
+    const known = await describeStored(hash, assertScope)
+    if (known) return known
+  }
+  const stamp = (options.now ?? Date.now)()
+  assertScope()
+  await putMessageMedia({
+    hash,
+    mediaType: mimeType,
+    width: 0,
+    height: 0,
+    blob: new Blob([bytes as BlobPart], { type: mimeType }),
+    byteSize: bytes.byteLength,
+    canonicalAvailable: true,
+    createdAt: stamp,
+    lastUsedAt: stamp,
+  })
+  return {
+    ref: mediaRef(hash),
+    mediaType: mimeType,
+    width: 0,
+    height: 0,
+    byteSize: bytes.byteLength,
+  }
 }
 
 /** Hex SHA-256 of `bytes` via WebCrypto. */

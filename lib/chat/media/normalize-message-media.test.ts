@@ -119,6 +119,57 @@ describe("normalizeMessageMedia", () => {
     expect(await getDb().messageMedia.count()).toBe(0)
   })
 
+  it("ingests inline audio and video data URLs so external media survives persistence and handoff (F05)", async () => {
+    const { conversationToCanonical } = await import("@/lib/session-import/codec-types")
+    const { buildThreadHandoffAttachments } = await import("@/lib/thread-handoff/attachments")
+    const source: UIMessage = {
+      id: "m-audio",
+      role: "assistant",
+      parts: [
+        {
+          type: "file",
+          url: "data:audio/mpeg;base64,SUQzBAAA",
+          mediaType: "audio/mpeg",
+          filename: "reply.mp3",
+        },
+        {
+          type: "file",
+          url: "data:video/mp4;base64,AAAAIGZ0eXA=",
+          mediaType: "video/mp4",
+          filename: "clip.mp4",
+        },
+      ] as UIMessage["parts"],
+    }
+
+    const normalized = await normalizeMessageMedia(source)
+    const audioPart = normalized.parts[0] as { url: string; mediaType: string; byteSize: number }
+    const videoPart = normalized.parts[1] as { url: string; mediaType: string; byteSize: number }
+    expect(isMediaRef(audioPart.url)).toBe(true)
+    expect(audioPart.mediaType).toBe("audio/mpeg")
+    expect(isMediaRef(videoPart.url)).toBe(true)
+    expect(videoPart.mediaType).toBe("video/mp4")
+
+    // Materialize round-trips original bytes cleanly.
+    const materialized = await materializeMessageMedia(normalized)
+    expect(materialized.parts[0]).toMatchObject({
+      url: "data:audio/mpeg;base64,SUQzBAAA",
+      mediaType: "audio/mpeg",
+    })
+
+    // Canonical conversion succeeds with zero losses and Thread Handoff builds a verified manifest.
+    const conversion = conversationToCanonical(
+      {
+        session: { id: "s-audio", title: "Audio", createdAt: 1, updatedAt: 1 } as never,
+        messages: [{ ...normalized, sessionId: "s-audio", createdAt: 1 } as never],
+      },
+      { sourceRuntime: "cognia", importFidelity: "structured" }
+    )
+    expect(conversion.loss.losses).toEqual([])
+    const manifest = await buildThreadHandoffAttachments(conversion.session.turns, "s-audio")
+    expect(manifest).toHaveLength(2)
+    expect(manifest.map((entry) => entry.mediaType)).toEqual(["audio/mpeg", "video/mp4"])
+  })
+
   it("normalizes stored rows without dropping database-only columns", async () => {
     const stored: StoredMessage = {
       id: "stored-1",

@@ -247,12 +247,48 @@ interface AgentCard {
   }>
 }
 
+/** Summary of a remote task reconciled during `resumeSession` (ADV06). */
+export interface A2aRecoveredTaskSummary {
+  taskId: string
+  state: string
+  artifacts: Array<{ artifactId: string; blocks: AcpContentBlock[] }>
+  text?: string
+  error?: string
+}
+
+const MAX_RETIRED_TASK_IDS = 64
+const retiredTaskIdsByCtx = new WeakMap<A2aSessionCtx, Set<string>>()
+
+function isTaskIdRetired(ctx: A2aSessionCtx, taskId: string | undefined): boolean {
+  return Boolean(taskId && retiredTaskIdsByCtx.get(ctx)?.has(taskId))
+}
+
+function retireTaskId(ctx: A2aSessionCtx, taskId: string | undefined): void {
+  if (!taskId) return
+  if (ctx.taskId === taskId) delete ctx.taskId
+  let retired = retiredTaskIdsByCtx.get(ctx)
+  if (!retired) {
+    retired = new Set()
+    retiredTaskIdsByCtx.set(ctx, retired)
+  }
+  if (retired.has(taskId)) return
+  if (retired.size >= MAX_RETIRED_TASK_IDS) {
+    const oldest = retired.values().next().value
+    if (oldest !== undefined) retired.delete(oldest)
+  }
+  retired.add(taskId)
+}
+
 /** Per-session A2A context (the contextId threads a multi-turn conversation). */
 interface A2aSessionCtx {
   contextId?: string
   taskId?: string
+  /** Offline-completed task summary recovered during `resumeSession` (ADV06). */
+  recoveredTask?: A2aRecoveredTaskSummary
+  /** Substantive events from an offline-completed task, drained on next turn (ADV06). */
+  pendingRecoveryEvents?: ExternalAgentEvent[]
   options?: SessionCreateOptions
-  artifacts?: Map<string, AcpContentBlock[]>
+  artifacts?: Map<string, { blocks: AcpContentBlock[]; complete: boolean }>
   /**
    * The status message last rendered for the task. A re-subscription opens
    * with the whole Task and every poll returns it again, so the same status
@@ -379,12 +415,25 @@ export function mapA2aResult(
   ) => {
     const artifacts = (ctx.artifacts ??= new Map())
     const previous = artifacts.get(id)
-    const blocks = [...(append ? (previous ?? []) : []), ...blocksOfParts(artifact.parts)]
-    artifacts.set(id, blocks)
+    const blocks = [...(append ? (previous?.blocks ?? []) : []), ...blocksOfParts(artifact.parts)]
+    const isComplete = Boolean(complete)
+    artifacts.set(id, { blocks, complete: isComplete })
     // A Task snapshot (re-subscription, poll) repeats artifacts already shown;
-    // the terminal state re-emits every artifact as complete regardless.
-    if (snapshot && previous && JSON.stringify(previous) === JSON.stringify(blocks)) return
-    events.push({ type: "artifact_update", artifactId: id, blocks, complete, timestamp: now })
+    // the completed terminal state finalizes incomplete artifacts below.
+    if (
+      snapshot &&
+      previous &&
+      previous.complete === isComplete &&
+      JSON.stringify(previous.blocks) === JSON.stringify(blocks)
+    )
+      return
+    events.push({
+      type: "artifact_update",
+      artifactId: id,
+      blocks,
+      complete: isComplete,
+      timestamp: now,
+    })
   }
   const kind =
     result.kind ??
@@ -395,6 +444,20 @@ export function mapA2aResult(
           ? "task"
           : "status-update"
         : "message")
+
+  // L2: Ignore late frames belonging to an already-cancelled or terminal task
+  // so stale SSE/poll responses never restore a retired `ctx.taskId`.
+  const frameTaskId =
+    kind === "message"
+      ? (result as A2aMessage).taskId
+      : kind === "artifact-update"
+        ? (result as A2aArtifactUpdate).taskId
+        : "id" in result
+          ? (result as A2aTask).id
+          : (result as A2aStatusUpdate).taskId
+  if (isTaskIdRetired(ctx, frameTaskId)) {
+    return { events: [], done: true }
+  }
 
   if (kind === "message") {
     const msg = result as A2aMessage
@@ -443,13 +506,27 @@ export function mapA2aResult(
   const state = normalizeTaskState(status?.state)
   if (TERMINAL_TASK_STATES.has(state)) {
     // A conversation outlives its tasks. Interrupted tasks remain addressable;
-    // terminal tasks must never be targeted by the next user message.
-    delete ctx.taskId
-    for (const [artifactId, blocks] of ctx.artifacts ?? []) {
-      if (
-        !events.some((event) => event.type === "artifact_update" && event.artifactId === artifactId)
-      )
-        events.push({ type: "artifact_update", artifactId, blocks, complete: true, timestamp: now })
+    // terminal tasks must never be targeted by the next user message or
+    // resurrected by late in-flight frames (L2).
+    // Only a `completed` task may finalize buffered artifacts as `complete: true`;
+    // a canceled/failed/rejected task must never falsely mark partial chunks complete (A07).
+    retireTaskId(ctx, taskId ?? ctx.taskId)
+    if (state === "completed") {
+      for (const [artifactId, entry] of ctx.artifacts ?? []) {
+        if (
+          !events.some(
+            (event) => event.type === "artifact_update" && event.artifactId === artifactId
+          )
+        ) {
+          events.push({
+            type: "artifact_update",
+            artifactId,
+            blocks: entry.blocks,
+            complete: true,
+            timestamp: now,
+          })
+        }
+      }
     }
     delete ctx.artifacts
     delete ctx.lastStatusMessage
@@ -684,7 +761,8 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       sessionId,
       options,
       new Date(record.createdAt),
-      new Date(record.updatedAt)
+      new Date(record.updatedAt),
+      ctx.recoveredTask ? { recoveredTask: ctx.recoveredTask } : undefined
     )
     this.sessionCtx.set(sessionId, ctx)
     return session
@@ -700,7 +778,8 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     id: string,
     options: SessionCreateOptions | undefined,
     createdAt: Date,
-    lastActivityAt: Date
+    lastActivityAt: Date,
+    metadata?: Record<string, unknown>
   ): ExternalAgentSession {
     const session: ExternalAgentSession = {
       id,
@@ -708,6 +787,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       status: "active",
       ...(options?.permissionMode ? { permissionMode: options.permissionMode } : {}),
       ...(this._capabilities ? { capabilities: this._capabilities } : {}),
+      ...(metadata ? { metadata } : {}),
       createdAt,
       lastActivityAt,
     }
@@ -754,8 +834,10 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
 
   /**
    * Read a resumed session's task once. An ended or forgotten one leaves the
-   * session; one still running or waiting for input stays its target. An
-   * agent that cannot be reached now keeps it too: the next turn meets it.
+   * session; one still running or waiting for input stays its target. When an
+   * offline task finished with artifacts or a final message, preserve them on
+   * both `session.metadata.recoveredTask` and `pendingRecoveryEvents` (ADV06).
+   * An agent that cannot be reached now keeps it too: the next turn meets it.
    */
   private async reconcileTask(ctx: A2aSessionCtx): Promise<void> {
     const taskId = ctx.taskId
@@ -766,9 +848,50 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       const state = normalizeTaskState(
         task && "status" in task ? (task as A2aTask).status?.state : undefined
       )
-      if (TERMINAL_TASK_STATES.has(state)) delete ctx.taskId
+      if (polled && TERMINAL_TASK_STATES.has(state)) {
+        const { events } = mapA2aResult(polled, ctx)
+        retireTaskId(ctx, taskId)
+        const recoveryEvents = events.filter((ev) => ev.type !== "done")
+        const artifacts = recoveryEvents
+          .filter(
+            (ev): ev is Extract<ExternalAgentEvent, { type: "artifact_update" }> =>
+              ev.type === "artifact_update"
+          )
+          .map((ev) => ({ artifactId: ev.artifactId, blocks: ev.blocks }))
+        const text = recoveryEvents
+          .filter(
+            (ev): ev is Extract<ExternalAgentEvent, { type: "message_delta" }> =>
+              ev.type === "message_delta" && ev.delta.type === "text"
+          )
+          .map((ev) => (ev.delta.type === "text" ? ev.delta.text : ""))
+          .join("")
+        const errorEvent = recoveryEvents.find(
+          (ev): ev is Extract<ExternalAgentEvent, { type: "error" }> => ev.type === "error"
+        )
+        ctx.recoveredTask = {
+          taskId,
+          state,
+          artifacts,
+          ...(text ? { text } : {}),
+          ...(errorEvent ? { error: errorEvent.error } : {}),
+        }
+        if (recoveryEvents.length > 0) {
+          ctx.pendingRecoveryEvents = recoveryEvents
+        }
+      } else if (state === "input-required" || state === "auth-required") {
+        const pauseMessage =
+          task && "status" in task && (task as A2aTask).status?.message
+            ? textOfParts((task as A2aTask).status!.message!.parts)
+            : ""
+        ctx.recoveredTask = {
+          taskId,
+          state,
+          artifacts: [],
+          ...(pauseMessage ? { text: pauseMessage } : {}),
+        }
+      }
     } catch (error) {
-      if (error instanceof A2aRpcError && error.code === -32001) delete ctx.taskId
+      if (error instanceof A2aRpcError && error.code === -32001) retireTaskId(ctx, taskId)
     }
     this.remember(ctx)
     await ctx.persist?.writing
@@ -785,6 +908,11 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     this.sessionCtx.set(sessionId, ctx)
 
     try {
+      if (ctx.pendingRecoveryEvents?.length) {
+        const recovered = ctx.pendingRecoveryEvents
+        delete ctx.pendingRecoveryEvents
+        for (const ev of recovered) yield ev
+      }
       if (!promptInputPassesGate(message, this.outboundGate, { sessionId })) {
         throw new Error("A2A outbound payload blocked by the PII gate")
       }

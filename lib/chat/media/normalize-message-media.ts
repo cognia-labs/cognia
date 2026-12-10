@@ -3,7 +3,7 @@ import type { StoredMessage } from "@cognia/agent-config-types"
 import { isMediaRef, parseMediaRef, getMessageMedia } from "@/lib/db/message-media"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 import { bytesToBase64 } from "@/lib/utils/image-bytes"
-import { ingestImageDataUrl } from "./ingest-media"
+import { ingestBinaryMediaDataUrl, ingestImageDataUrl } from "./ingest-media"
 
 interface FileLikePart {
   type?: unknown
@@ -43,34 +43,60 @@ function isImageDataUrl(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("data:image/")
 }
 
+function isBinaryMediaDataUrl(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    (value.startsWith("data:audio/") || value.startsWith("data:video/"))
+  )
+}
+
 /**
- * Move inline image bytes out of a message before it reaches IndexedDB.
+ * Move inline media bytes (images, audio, video) out of a message before it
+ * reaches IndexedDB or Thread Handoff canonicalization (F05).
  *
- * The adapter, composer and import paths all project visible images to AI SDK
+ * The adapter, composer and import paths all project visible media to AI SDK
  * `file` parts. Keeping the normalization at the persistence boundary makes
  * those producers safe even when they are called outside the main composer.
- * Unknown/remote/blob URLs and existing content-addressed references retain
- * their original object identity.
+ * Text data URLs, remote/blob URLs and existing content-addressed references
+ * retain their original object identity.
  */
 export async function normalizeMessageMedia(message: UIMessage): Promise<UIMessage> {
   let changed = false
   const parts = await Promise.all(
     message.parts.map(async (part) => {
       const file = part as FileLikePart
-      if (file.type !== "file" || !isImageDataUrl(file.url)) return part
-      if (isMediaRef(file.url)) return part
+      if (file.type !== "file") return part
+      if (typeof file.url !== "string" || isMediaRef(file.url)) return part
 
-      const ingested = await ingestImageDataUrl(file.url, { keepOriginal: message.role === "user" })
-      if (!ingested) return part
-      changed = true
-      return {
-        ...part,
-        url: ingested.ref,
-        mediaType: ingested.mediaType,
-        width: ingested.width,
-        height: ingested.height,
-        byteSize: ingested.byteSize,
-      } as unknown as typeof part
+      if (isImageDataUrl(file.url)) {
+        const ingested = await ingestImageDataUrl(file.url, {
+          keepOriginal: message.role === "user",
+        })
+        if (!ingested) return part
+        changed = true
+        return {
+          ...part,
+          url: ingested.ref,
+          mediaType: ingested.mediaType,
+          width: ingested.width,
+          height: ingested.height,
+          byteSize: ingested.byteSize,
+        } as unknown as typeof part
+      }
+
+      if (isBinaryMediaDataUrl(file.url)) {
+        const ingested = await ingestBinaryMediaDataUrl(file.url)
+        if (!ingested) return part
+        changed = true
+        return {
+          ...part,
+          url: ingested.ref,
+          mediaType: ingested.mediaType,
+          byteSize: ingested.byteSize,
+        } as unknown as typeof part
+      }
+
+      return part
     })
   )
 
