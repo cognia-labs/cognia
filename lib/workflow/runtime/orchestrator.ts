@@ -877,8 +877,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       completedAt: Date.now(),
       error: { message },
     })
-    if (committed.fenced) return finishLeaseLost()
+    if (committed.outcome === "fenced") return finishLeaseLost()
+    if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
     runRow = committed.row
+    if (runRow.status === "cancelled") {
+      await logger.runCancelled("Workflow run cancelled")
+      return finishExistingTerminal(runRow)
+    }
     if (runRow.status !== "failed") return finishExistingTerminal(runRow)
     await logger.runFailed({ message })
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
@@ -985,8 +990,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         completedAt: Date.now(),
         error: { message },
       })
-      if (committed.fenced) return finishLeaseLost()
+      if (committed.outcome === "fenced") return finishLeaseLost()
+      if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
       runRow = committed.row
+      if (runRow.status === "cancelled") {
+        await logger.runCancelled("Workflow run cancelled")
+        return finishExistingTerminal(runRow)
+      }
       if (runRow.status !== "failed") return finishExistingTerminal(runRow)
       await logger.runFailed({ message })
       await persistMirror({ runId, workflowId: workflow.id, status: "failed" })

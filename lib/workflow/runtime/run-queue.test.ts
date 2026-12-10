@@ -255,7 +255,6 @@ describe("workflow overflow queue & run receipts (Gap 3)", () => {
     await getDb().workflowInvocations.put({
       id: "inv_fail",
       accountId: "acc_1",
-      workflowId: wf.id,
       versionId: "ver_1",
       deploymentId: "dep_1",
       deploymentRevision: 1,

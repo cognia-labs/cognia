@@ -107,7 +107,6 @@ describe("cancelWorkflowRun", () => {
     await getDb().workflowInvocations.put({
       id: "inv_c",
       accountId: "acc_1",
-      workflowId: "wf_c",
       versionId: "ver_c",
       deploymentId: "dep_c",
       deploymentRevision: 1,

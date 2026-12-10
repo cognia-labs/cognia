@@ -22,8 +22,8 @@ export function LibraryStatBar() {
   const t = useTranslations("workflows.library.statBar")
   const fmt = useFormatter()
   const dbScope = useSyncExternalStore(subscribeActiveDb, getActiveDbScope, getActiveDbScope)
-  const stats = useLiveQuery<LibraryStats | null>(
-    async () => {
+  const stats = useLiveQuery(
+    async (): Promise<LibraryStats | null> => {
       try {
         return await getLibraryStats(Date.now(), { bypassCache: true })
       } catch {
