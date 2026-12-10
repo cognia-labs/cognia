@@ -918,7 +918,17 @@
       "denied": "已拒绝请求",
       "resolved": "已标记会话为已解决",
       "radarAccepted": "已从雷达建议创建目标任务",
-      "dismissed": "已忽略该事项"
+      "dismissed": "已忽略该事项",
+      "gone": "该审批请求已处理或已过期",
+      "refused": "宿主未能应用该决策，正在刷新列表。"
+    },
+    "hostRequiredAction": "请在运行雷达或连接器的宿主设备上执行此操作",
+    "detailTruncated": "提案内容过长，无法在此预览；请在宿主设备上查看详情。",
+    "hostUnavailable": "连接宿主设备后才可审批请求或更新会话状态。",
+    "risk": {
+      "high": "高风险",
+      "low": "低风险",
+      "medium": "中风险"
     }
   },
   "sla": {

@@ -458,6 +458,8 @@
     "turnServersLabel": "TURN servers (optional)",
     "turnServersPlaceholder": "turn:turn.example.com:3478|username|credential",
     "turnTestButton": "Test provider",
+    "turnExpiredWarning": "Provisioned TURN relay credentials expired after renewal failed. Remote relay fallback is paused until credentials are renewed.",
+    "turnRenewButton": "Renew now",
     "turnTestFailed": "TURN provider test failed ({reason}).",
     "turnTestSuccess": "TURN provider OK — {count} ICE servers, valid until {expiresAt}."
   },

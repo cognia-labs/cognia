@@ -311,7 +311,10 @@
     "confirmArchive": "归档",
     "cancelArchive": "取消",
     "sentToHost": "已发送到主机。主机完成更改后会在这里显示。",
-    "hostNotOffered": "此设备配对的主机暂不支持从这里更改工作区。请更新主机，或直接在主机上更改。"
+    "hostNotOffered": "此设备配对的主机暂不支持从这里更改工作区。请更新主机，或直接在主机上更改。",
+    "createOnHostOnly": "请在与此设备配对的主机上新建工作区。",
+    "editOnHostOnly": "此工作区由主机托管。请连接支持工作区编辑的主机，或直接在主机上修改。",
+    "hostManagedSection": "由主机托管。请直接在主机上编辑工作区知识库与协作设置。"
   },
   "switcher": {
     "active": "当前工作区：{name}",
@@ -381,7 +384,9 @@
       "failed": "无法更改此工作区的 Cogset",
       "mirrored": "请在桌面端为工作区选择 Cogset。",
       "noWorkspace": "打开一个工作区后才能为它选择 Cogset。"
-    }
+    },
+    "managedOnHost": "工作区能力覆盖在主机上管理，当前为只读视图。",
+    "saveFailed": "无法保存工作区能力设置，请重试。"
   },
   "adopt": {
     "title": "正在使用的目录",
@@ -588,7 +593,13 @@
         "sessionBreakGlassRevoked": "结束了紧急访问",
         "workspaceMemberLeft": "退出了工作区",
         "workspaceMemberExpiry": "更改了席位到期时间",
-        "workspaceMemberExpired": "席位已到期"
+        "workspaceMemberExpired": "席位已到期",
+        "workspaceCreated": "创建了共享工作区",
+        "workspaceRenamed": "重命名了共享工作区",
+        "workspaceArchived": "归档了共享工作区",
+        "workspaceRestored": "恢复了共享工作区",
+        "workspaceRetired": "停用了共享工作区",
+        "workspacePurged": "清除了已停用工作区"
       },
       "whereOrg": "组织",
       "whereThisWorkspace": "本工作区",
@@ -778,6 +789,18 @@
       "not-signed-in": "登录后可查看权限。",
       "hidden": "该工作区未与你共享。",
       "error": "无法检查权限：{message}"
+    },
+    "effectiveLimitsHeading": "当前生效的限制",
+    "verdict": {
+      "full": "完整访问",
+      "limited": "受部分限制",
+      "blocked": "受限"
+    },
+    "effectiveLimits": {
+      "workspace_archived": "此工作区已归档：在恢复前，不会启动新的定时任务、Bot、自动回复和后台工作流。",
+      "workspace_retired": "此共享工作区已停用，在内容清除前处于只读状态。组织所有者或管理员可在此之前恢复它。",
+      "folder_untrusted": "受限模式：此工作区至少有一个目录未获主机信任，项目代码、钩子、LSP 与写磁盘工具已受限，请在工作区信任设置中授权。",
+      "paired_client_host_managed": "当前为配对客户端：新建工作区与修改能力覆盖需在主机上操作。"
     }
   },
   "shared": {

@@ -366,7 +366,7 @@
     "summaryMirror": "{active} active · {pinned} pinned · {conflicts} in conflict · synced from host",
     "deleteConfirm": {
       "title": "{count, plural, =1 {Delete this memory?} other {Delete # memories?}}",
-      "description": "{count, plural, =1 {This permanently removes the memory, its history and evidence. This can't be undone.} other {This permanently removes # memories, their history and evidence. This can't be undone.}}",
+      "description": "{count, plural, =1 {This permanently removes the memory, its history, evidence, and saved citation excerpts. Previously generated reply text, exported backups, and offline devices keep existing copies until synced or replaced. This can't be undone.} other {This permanently removes # memories, their history, evidence, and saved citation excerpts. Previously generated reply text, exported backups, and offline devices keep existing copies until synced or replaced. This can't be undone.}}",
       "confirm": "Delete",
       "cancel": "Cancel"
     }

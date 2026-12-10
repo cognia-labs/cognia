@@ -400,7 +400,10 @@
       "failedTitle": "邀请未能接受",
       "failedBody": "你仍登录在当前组织中。可以再次尝试接受邀请，或继续使用当前组织。",
       "retry": "重试",
-      "continueCurrent": "继续使用当前组织"
+      "continueCurrent": "继续使用当前组织",
+      "needsDeploymentTitle": "请先连接发出邀请的部署",
+      "needsDeploymentBody": "此邀请属于自托管组织部署。请先在「设置 → 云账号」中连接对应部署，然后再重新打开该邀请链接。",
+      "dismiss": "暂不接受并继续"
     },
     "claim": {
       "title": "认领此部署",

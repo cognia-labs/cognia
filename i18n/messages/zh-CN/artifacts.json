@@ -200,6 +200,57 @@
   "words": "字",
   "workspace": {
     "allWorkspace": "全部工作区",
+    "changes": {
+      "title": "对话改动",
+      "applied": "已应用对 {count} 个文件的改动",
+      "appliedPath": "已应用 {path}",
+      "applyChange": "应用改动",
+      "changeset": "更改集（{state}）：{title}",
+      "conflicted": "{count} 个文件存在冲突",
+      "deletedNoSource": "此文件已被删除，没有可用的源码预览。",
+      "empty": {
+        "description": "本对话中 Agent 运行产生的文件改动将显示在这里。",
+        "title": "暂无对话改动"
+      },
+      "netNote": "本次对话中所有已应用运行的净改动（与当前磁盘内容对比）。选择某一轮或某次运行以应用或撤销。",
+      "openChangeset": "在源代码管理中打开",
+      "operationFailed": "操作失败：{error}",
+      "resolved": "冲突已解决",
+      "retryMerge": "重试合并",
+      "source": {
+        "aRun": "某次运行",
+        "conversation": "本次对话",
+        "earlierTurns": "选择轮次",
+        "label": "改动来源：{source}",
+        "latestTurn": "最近一轮",
+        "noTurns": "暂无",
+        "otherRuns": "其他运行",
+        "run": "{agent} · {time}",
+        "turn": "第 {ordinal} 轮",
+        "turnStats": "{files} 个文件",
+        "turnWithPrompt": "第 {ordinal} 轮 · {prompt}"
+      },
+      "state": {
+        "applied": "已应用",
+        "conflict": "有冲突",
+        "ready": "待应用",
+        "reverted": "已撤销",
+        "unknown": "未知"
+      },
+      "undoConfirmAction": "撤销改动",
+      "undoConfirmDescription": "这会撤销下方列出的 {count} 个文件已应用的改动。之后对相同行的编辑会保留；如有冲突，不会覆盖任何内容。",
+      "undoConfirmTitle": "撤销本次运行的改动？",
+      "undoRun": "撤销",
+      "undoUnattributedFiles": "其中包含 {count} 个修改来源未知的文件。",
+      "undoUserFiles": "其中包含 {count} 个含用户编辑的文件。",
+      "undone": "已撤销对 {count} 个文件的改动",
+      "view": {
+        "activity": "活动",
+        "changes": "改动",
+        "files": "文件"
+      },
+      "viewLabel": "对话改动视图"
+    },
     "close": "关闭工作区",
     "currentTask": "当前任务",
     "filePreview": {
@@ -353,7 +404,9 @@
         "missing-run": "这一轮没有可显示的已记录改动。",
         "missing-commit": "请选择要审阅的提交。",
         "missing-refs": "请选择要对比的分支。",
-        "missing-patch": "执行 Host 上已无法读取这一轮保存的改动。"
+        "missing-patch": "执行 Host 上已无法读取这一轮保存的改动。",
+        "missing-session": "请选择一个对话以查看其改动。",
+        "missing-root": "此工作区目录在磁盘上已不存在，无法对比其改动。"
       },
       "loading": "正在加载改动…",
       "diffUnavailable": {

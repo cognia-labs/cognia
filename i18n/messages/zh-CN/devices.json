@@ -997,6 +997,12 @@
     "autoUpdateHint": "没有任务运行时，主机会自行安装新版本；新版本未能正常启动时会退回旧版本。",
     "checkNow": "立即检查",
     "updateNow": "立即更新",
+    "legacyInstallDialog": {
+      "title": "确认以兼容模式更新旧版主机？",
+      "description": "这台主机运行的旧版本不支持在安装前校验目标版本 {version}。是否继续使用旧版安装命令，以便先升级到支持版本校验的新版本？",
+      "cancel": "取消",
+      "confirm": "继续兼容更新"
+    },
     "phase": {
       "idle": "已是最新版本。",
       "checking": "正在检查更新…",

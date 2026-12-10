@@ -10,7 +10,11 @@
     "description": "本地数据仍保留在本机。可以在这里打开日志和崩溃报告；备份、导出和设置需要在应用启动后打开。",
     "logsFolder": "打开日志文件夹",
     "openFailed": "无法打开该文件夹。",
-    "title": "诊断模式下仍可使用"
+    "title": "诊断模式下仍可使用",
+    "toolsLabel": "本地诊断工具",
+    "copiedSummary": "已复制摘要",
+    "copyFailed": "无法复制诊断摘要。",
+    "copySummary": "复制摘要"
   },
   "banner": {
     "actions": {
@@ -45,7 +49,16 @@
     "description": "每项检查均为只读。某项失败会中断其后的检查，因为它们依赖于它。",
     "empty": "尚未执行任何健康检查。",
     "running": "正在执行健康检查",
-    "title": "子系统健康检查"
+    "title": "子系统健康检查",
+    "blockedDownstream": "后续 {count} 项因依赖「{subsystem}」而暂停检查。",
+    "details": "详情",
+    "diagnosticCode": "诊断码",
+    "hideDetails": "收起",
+    "passedCount": "{passed} / {total} 通过",
+    "actionGuideDatabase": "「重试」会重新执行只读数据库检查；本地数据库是必需组件，无法跳过。",
+    "actionGuideHeld": "「重试」会立即复检该子系统；「保持关闭」会在后续启动中也持续关闭它直到手动重新开启（左侧「跳过用户插件并启动」仅对本次生效）。",
+    "actionGuideSkipCheck": "「重试」会重新执行检查；「跳过此项检查」仅跳过本次只读检查以继续启动，不会关闭该子系统。",
+    "checking": "正在检查…"
   },
   "description": "应用连续两次启动失败，因此插件、连接器和后台任务将暂停，直到各子系统通过健康检查。",
   "secretStore": {
@@ -89,7 +102,10 @@
         "tray": "托盘菜单"
       },
       "entryBy": "{entry} · {actor}",
-      "title": "最近的更改"
+      "title": "最近的更改",
+      "count": "{count} 条",
+      "toggleHide": "收起更改记录",
+      "toggleShow": "展开更改记录"
     },
     "description": "选择下次启动加载哪些内容。每项更改都会记录在下方。",
     "error": "更改未生效：{error}",
@@ -108,7 +124,8 @@
     "title": "如何启动",
     "unavailable": "无法读取启动策略，因此无法在这里跳过插件。请运行 cognia recovery skip --all，或以 --disable-plugins 启动 Cognia。",
     "unknownCause": "未能定位到原因所在的子系统或插件，因此 Cognia 在等待你的选择。按原方式启动可能再次失败，跳过用户插件更稳妥。",
-    "untrusted": "启动策略文件不可信，因此每次启动都会跳过非内置插件。将它移开即可从新的策略开始，旧文件会保留在旁边。"
+    "untrusted": "启动策略文件不可信，因此每次启动都会跳过非内置插件。将它移开即可从新的策略开始，旧文件会保留在旁边。",
+    "skipHint": "仅本次跳过第三方插件，立即进入主界面以访问对话、设置与备份。"
   },
   "status": {
     "checkSkipped": "已跳过检查",
@@ -131,5 +148,81 @@
     "title": "疑似原因",
     "unknownSubsystem": "未能定位到具体子系统。"
   },
-  "title": "Cognia 已进入诊断模式"
+  "title": "Cognia 已进入诊断模式",
+  "windowLabel": "Cognia · 诊断模式",
+  "statusPill": {
+    "awaitingChoice": "等待选择启动方式",
+    "probing": "正在执行健康检查",
+    "ready": "健康检查已通过",
+    "safeMode": "诊断模式",
+    "unhealthy": "连续 {count} 次启动异常"
+  },
+  "reasons": {
+    "blockedBy": "等待「{subsystem}」通过",
+    "connectorsAdapterMissing": {
+      "hint": "已配置的连接器引用了当前版本未内置的适配器。可重试或跳过此项检查，进入应用后在连接器页清理。",
+      "title": "缺少对应的连接器适配器"
+    },
+    "connectorsProbeThrew": {
+      "hint": "读取已保存的连接器配置时发生未捕获异常。可重试或跳过此项检查继续启动。",
+      "title": "连接器检查抛出异常"
+    },
+    "databaseProbeThrew": {
+      "hint": "探查本地存储时发生未捕获异常。请先关闭占用数据库的其他窗口后重试。",
+      "title": "本地数据库检查抛出异常"
+    },
+    "databaseUnreadable": {
+      "hint": "无法正常读取本地数据库。请确认没有其他窗口占用，并查看日志后重试。",
+      "title": "本地数据库无法读取"
+    },
+    "externalAgentProbeThrew": {
+      "hint": "读取外部 Agent 注册信息时发生未捕获异常。可重试或跳过此项检查继续。",
+      "title": "外部 Agent 检查抛出异常"
+    },
+    "externalAgentRegistryUnreadable": {
+      "hint": "至少一条外部 Agent 配置记录格式损坏。可先跳过此项检查，进入设置页修复。",
+      "title": "外部 Agent 注册表无法读取"
+    },
+    "pluginsManifestInvalid": {
+      "hint": "至少一个已安装插件的清单（manifest）未通过校验。隔离嫌疑插件或跳过用户插件即可安全进入 Cognia。",
+      "title": "存在损坏的插件清单"
+    },
+    "pluginsProbeThrew": {
+      "hint": "读取或校验已安装插件清单时发生未捕获错误，已暂停加载非内置插件。建议先跳过用户插件启动，再在插件页逐个排查。",
+      "title": "插件清单探针抛出异常"
+    },
+    "proxyApplyFailed": {
+      "hint": "无法向桌面运行时应用已保存的网络代理配置。请重试，或跳过用户插件进入应用检查网络设置。",
+      "title": "应用网络代理配置失败"
+    },
+    "proxyCredentialUnavailable": {
+      "hint": "系统钥匙串当前已锁定，无法读取已保存的代理凭据。请先在上方解锁安全存储后再重试。",
+      "title": "无法读取代理凭据"
+    },
+    "rendererReloadBudgetExhausted": {
+      "hint": "界面在短时间内连续崩溃或重载达到上限。建议跳过用户插件启动，并打开崩溃报告排查原因。",
+      "title": "界面异常重载达到上限"
+    },
+    "sidecarNotReady": {
+      "hint": "本地 Agent 运行时未在限定时间内就绪。请检查网络代理或钥匙串状态后重试。",
+      "title": "Agent Sidecar 未能就绪"
+    },
+    "sidecarProbeThrew": {
+      "hint": "查询本地 Agent 运行时状态时发生未捕获异常。可重试，或暂时保持关闭以查看日志。",
+      "title": "Agent Sidecar 检查抛出异常"
+    },
+    "sidecarStartFailed": {
+      "hint": "本地 Agent 运行时启动失败。可打开日志文件夹查看详细输出，或暂时保持关闭后进入应用。",
+      "title": "Agent Sidecar 启动失败"
+    },
+    "workflowDefinitionUnreadable": {
+      "hint": "本地保存的工作流记录缺少必需标识。可先跳过此项检查，进入工作流页面排查。",
+      "title": "工作流定义无法读取"
+    },
+    "workflowProbeThrew": {
+      "hint": "读取已保存的工作流列表时发生未捕获异常。可重试或跳过此项检查继续。",
+      "title": "工作流检查抛出异常"
+    }
+  },
+  "railRegion": "诊断概览与启动方式"
 }

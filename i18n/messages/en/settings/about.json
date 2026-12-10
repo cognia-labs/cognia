@@ -28,7 +28,9 @@
     "iosStepShare": "Tap the Share button in Safari.",
     "title": "Install the app",
     "unavailable": "This browser cannot be prompted in-app — use its “Install app” / “Add to Home Screen” menu entry if present.",
-    "updateReady": "A new version was applied in the background and takes effect on the next launch."
+    "updateReady": "A new version was applied in the background and takes effect on the next launch.",
+    "updateWaiting": "A new version is ready. Reload when convenient to switch without interrupting active work.",
+    "reloadNow": "Reload now"
   },
   "legal": {
     "acknowledgements": "Built with open source",
@@ -95,6 +97,8 @@
     "checking": "Checking…",
     "desktopOnly": "Updates are delivered through the desktop app.",
     "download": "Download",
+    "catalogDegraded": "The signed update catalog was unreachable; this offer came from the fallback release feed (signature still verified on download).",
+    "catalogMismatch": "The signed catalog offered this release, while the fallback release feed reported a different version. Installing verifies both match.",
     "downloadedReady": "The signed update package is downloaded and ready to install.",
     "downloading": "Downloading…",
     "downloadingBackground": "Downloading version {version}…",

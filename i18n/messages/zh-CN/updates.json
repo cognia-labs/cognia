@@ -108,6 +108,17 @@
     "unsupported": "此设备无法安装该更新。",
     "unknown": "更新失败。"
   },
+  "errorCode": {
+    "candidate_changed": "远端可用版本或制品已发生变化，请重新检查并确认新的候选后再安装。",
+    "skill_content_changed": "该 Skill 在检查后上游内容已变化，请重新检查后再安装。",
+    "skill_check_required": "请先重新检查更新，以便在安装前校验确切快照。",
+    "active_work_in_progress": "仍有正在进行的工作，请等待完成后或再次确认以继续安装。",
+    "host_update_version_check_unsupported": "该旧版主机不支持在安装前校验已确认版本号。",
+    "host_unreachable": "无法连接此配对主机，请检查连接后重试。",
+    "persist_attempt_failed": "无法在执行前保存更新记录，已中止安装以避免状态丢失。"
+  },
+  "recheckAction": "重新检查",
+  "legacyHostInstallAction": "升级旧版主机…",
   "recovery": {
     "retry": "重试",
     "retryLater": "稍后重试",
@@ -140,5 +151,21 @@
     "notifyCriticalDescription": "即使关闭自动检查，关键更新也会在启动时提示，并且不会阻断应用使用。",
     "saveFailed": "保存更新设置失败：{error}"
   },
-  "aboutLink": "打开更新中心"
+  "aboutLink": "打开更新中心",
+  "activeWorkDialog": {
+    "title": "仍有正在进行的工作",
+    "description": "现在安装或重启可能会中断当前任务：{details}。你可以等待完成后再更新，或确认立即继续。",
+    "activeChats": "{count} 个运行中的对话",
+    "runningTerminals": "{count} 个运行中的终端",
+    "runningWorkflows": "{count} 个运行中的工作流",
+    "unsavedDrafts": "{count} 份未保存草稿",
+    "wait": "等待完成",
+    "proceed": "仍然继续"
+  },
+  "legacyHostDialog": {
+    "title": "确认以兼容模式更新旧版主机？",
+    "description": "{host} 当前运行的旧版本不支持在安装前校验目标版本 {version}。继续将调用旧版安装命令，以便将该主机升级到支持版本校验的新版本。",
+    "cancel": "取消",
+    "confirm": "继续兼容更新"
+  }
 }

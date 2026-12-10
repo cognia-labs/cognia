@@ -28,7 +28,9 @@
     "iosStepShare": "在 Safari 中轻点“分享”按钮。",
     "title": "安装应用",
     "unavailable": "当前浏览器不支持应用内安装——如浏览器菜单中有“安装应用”或“添加到主屏幕”，请从那里操作。",
-    "updateReady": "新版本已在后台应用，将在下次启动时生效。"
+    "updateReady": "新版本已在后台应用，将在下次启动时生效。",
+    "updateWaiting": "新版本已就绪。可在当前工作完成后点击刷新以平滑切换。",
+    "reloadNow": "立即刷新"
   },
   "legal": {
     "acknowledgements": "基于开源构建",
@@ -95,6 +97,8 @@
     "checking": "检查中…",
     "desktopOnly": "更新通过桌面版应用推送。",
     "download": "下载",
+    "catalogDegraded": "签名更新目录暂时不可达，当前候选来自备用发布源（下载时仍会校验签名）。",
+    "catalogMismatch": "签名目录提供的候选与备用发布源版本不一致，安装前会核对制品身份。",
     "downloadedReady": "已下载并验证更新包，可以安装。",
     "downloading": "正在下载…",
     "downloadingBackground": "正在下载 {version} 版本…",

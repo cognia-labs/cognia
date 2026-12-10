@@ -64,6 +64,8 @@
     "title": "Managed workspace maintenance"
   },
   "backup": {
+    "apiKeysRequireEncryption": "Backups that include API keys must be encrypted. Choose automatic device encryption or a passphrase.",
+    "credentialPortabilityNote": "Encrypted backups include model and search API keys. OAuth sessions, Host-sealed keys, project secrets, and browser passwords stay on each device and must be re-signed-in or re-bound after restore.",
     "desktopHotBackup": {
       "badge": "Desktop disaster recovery (.cgdh)",
       "createButton": "Create hot backup…",
@@ -150,6 +152,8 @@
       "folderPlaceholder": "Pick a folder to write backups to.",
       "folderSet": "Folder updated.",
       "intervalLabel": "Interval (days, 1–30)",
+      "maxTotalMbLabel": "Max folder size (MB, 0 = unlimited)",
+      "maxTotalMbPlaceholder": "Unlimited",
       "pickFolder": "Choose folder…",
       "reminderHint": "If your last successful backup is older than this, the overview tab shows a soft reminder banner.",
       "reminderLabel": "Reminder cadence (days, 0 disables)",
@@ -280,11 +284,66 @@
     "title": "Storage cleanup",
     "willBeFreed": "will be freed"
   },
+  "credentialInventory": {
+    "categories": {
+      "browser": "Browser password vault",
+      "host": "Remote Host secrets",
+      "mcp": "MCP server credentials",
+      "project": "Project environment secrets",
+      "provider": "Model provider keys",
+      "search": "Search provider keys",
+      "skills": "Skills marketplace token",
+      "turn": "WebRTC TURN relay"
+    },
+    "count": "{count, plural, one {# item} other {# items}}",
+    "description": "Read-only summary of where credentials are held, which target uses them, and where to rotate or revoke them. Secret values are never displayed here.",
+    "empty": "No stored credentials detected on this account or connected Hosts.",
+    "expiredAt": "Expired: {time}",
+    "expiresAt": "Expires: {time}",
+    "holders": {
+      "device-password-vault": "Device password vault",
+      "host": "Host ({label})",
+      "host-project-secrets": "Host project secrets",
+      "local-keyring": "Local OS keyring",
+      "local-secret-store": "Local secret store"
+    },
+    "labels": {
+      "browserVault": "Saved website logins",
+      "legacyDefault": "Default API key",
+      "staticTurn": "{count, plural, one {# static relay} other {# static relays}}"
+    },
+    "manage": "Manage",
+    "meta": "Holder: {holder} · Scope: {scope} · {label}",
+    "refresh": "Refresh credential inventory",
+    "scopes": {
+      "active-account": "Active account",
+      "device-shared": "Shared on this device",
+      "mcp-servers": "MCP servers",
+      "project-workspaces": "Project workspaces",
+      "remote-host": "Remote Host",
+      "webrtc-companion": "WebRTC companion"
+    },
+    "status": {
+      "attention": "Needs binding",
+      "configured": "Active",
+      "expired": "Expired"
+    },
+    "title": "Credentials overview",
+    "updatedAt": "Updated: {time}"
+  },
   "clearAllSuccess": "All data cleared. Reloading…",
   "clearAllPartial": "Database reset; {items} could not be removed. Reloading…",
   "clearAllBrowserPreview": "browser cookies and preferences",
   "clearAllAppData": "AppData and generated files",
+  "clearAllMcpSecrets": "Web MCP credentials",
+  "clearAllPasswordVault": "local browser password vault",
+  "clearAllPasswordVaultLabel": "Also clear local browser password vault",
+  "clearAllPasswordVaultHint": "Device-level vault shared across accounts on this machine. Leave unchecked to keep saved website passwords.",
   "clearAllProviderSecrets": "stored provider and search API keys",
+  "clearAllReloadNow": "Reload now",
+  "clearAllRetryButton": "Retry failed cleanup",
+  "clearAllRetryResolved": "Remaining items cleared. Reloading…",
+  "clearAllScopeNote": "Clears this account database, stored provider/search/MCP keys, and embedded + local Chromium sessions.",
   "clearButton": "Clear…",
   "clearConfirmAction": "Permanently delete",
   "clearConfirmBody": "This cannot be undone. To confirm, type DELETE below.",

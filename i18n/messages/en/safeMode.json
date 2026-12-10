@@ -10,7 +10,11 @@
     "description": "Your local data stays on this device. Logs and crash reports open from here; backup, export and settings open once the app has started.",
     "logsFolder": "Open the log folder",
     "openFailed": "The folder could not be opened.",
-    "title": "Available while in diagnostics mode"
+    "title": "Available while in diagnostics mode",
+    "toolsLabel": "Local diagnostic tools",
+    "copiedSummary": "Summary copied",
+    "copyFailed": "Could not copy the diagnostic summary.",
+    "copySummary": "Copy summary"
   },
   "banner": {
     "actions": {
@@ -45,7 +49,16 @@
     "description": "Each check is read-only. A failure stops the ones after it, because they depend on it.",
     "empty": "No health checks have run yet.",
     "running": "Running health checks",
-    "title": "Subsystem health checks"
+    "title": "Subsystem health checks",
+    "blockedDownstream": "{count, plural, one {# downstream check is paused until {subsystem} passes.} other {# downstream checks are paused until {subsystem} passes.}}",
+    "details": "Details",
+    "diagnosticCode": "Code",
+    "hideDetails": "Hide",
+    "passedCount": "{passed} / {total} passed",
+    "actionGuideDatabase": "Retry re-runs the read-only storage check. Cognia cannot start without the local database.",
+    "actionGuideHeld": "Retry re-checks this subsystem. Keep off holds it disabled across future starts until you re-enable it; skipping user plugins on the left only affects this launch.",
+    "actionGuideSkipCheck": "Retry re-runs this check. Skip this check bypasses the check so startup can proceed, without turning the subsystem off.",
+    "checking": "Checking…"
   },
   "description": "The app failed to start twice in a row, so plugins, connectors and background work are held back until each subsystem passes its health check.",
   "secretStore": {
@@ -89,7 +102,10 @@
         "tray": "Tray menu"
       },
       "entryBy": "{entry} · {actor}",
-      "title": "Recent changes"
+      "title": "Recent changes",
+      "count": "{count, plural, one {# change} other {# changes}}",
+      "toggleHide": "Collapse recent changes",
+      "toggleShow": "Expand recent changes"
     },
     "description": "Choose what the next start loads. Every change is recorded below.",
     "error": "The change was not applied: {error}",
@@ -108,7 +124,8 @@
     "title": "How to start",
     "unavailable": "The startup policy could not be read, so plugins cannot be skipped from here. Run cognia recovery skip --all, or start Cognia with --disable-plugins.",
     "unknownCause": "No subsystem or plugin was found to be the cause, so Cognia waits for you. Starting the same way may fail again; skipping user plugins is the safer choice.",
-    "untrusted": "The startup policy file cannot be trusted, so every start skips plugins that are not built in. Move it aside to start from a fresh policy; the old file is kept beside it."
+    "untrusted": "The startup policy file cannot be trusted, so every start skips plugins that are not built in. Move it aside to start from a fresh policy; the old file is kept beside it.",
+    "skipHint": "Skips third-party plugins for this launch only so you can reach chat, settings and backup right away."
   },
   "status": {
     "checkSkipped": "Check skipped",
@@ -131,5 +148,81 @@
     "title": "Suspected cause",
     "unknownSubsystem": "No single subsystem was identified."
   },
-  "title": "Cognia started in diagnostics mode"
+  "title": "Cognia started in diagnostics mode",
+  "windowLabel": "Cognia · Diagnostics",
+  "statusPill": {
+    "awaitingChoice": "Choose how to start",
+    "probing": "Checking subsystems",
+    "ready": "Checks passed",
+    "safeMode": "Diagnostics mode",
+    "unhealthy": "{count, plural, one {# failed start} other {# failed starts in a row}}"
+  },
+  "reasons": {
+    "blockedBy": "Waiting for {subsystem} to pass",
+    "connectorsAdapterMissing": {
+      "hint": "A saved connector references an adapter that this build no longer includes. Retry or skip this check to inspect connectors after startup.",
+      "title": "Configured connector adapter is missing"
+    },
+    "connectorsProbeThrew": {
+      "hint": "An unexpected error occurred while reading saved connector records. You can retry or skip this check to continue.",
+      "title": "Connector check threw an error"
+    },
+    "databaseProbeThrew": {
+      "hint": "An unexpected error occurred while probing local storage. Close any other Cognia window holding the database and retry.",
+      "title": "Database check threw an error"
+    },
+    "databaseUnreadable": {
+      "hint": "Local storage could not be read cleanly. Close other windows, inspect the logs folder, or retry.",
+      "title": "Local database is unreadable"
+    },
+    "externalAgentProbeThrew": {
+      "hint": "An unexpected error occurred while reading registered external agents. Retry or skip this check to continue.",
+      "title": "External agent check threw an error"
+    },
+    "externalAgentRegistryUnreadable": {
+      "hint": "One or more registered external agent entries are malformed. Skip this check to enter the app and clean them up in Settings.",
+      "title": "External agent registry is unreadable"
+    },
+    "pluginsManifestInvalid": {
+      "hint": "At least one installed plugin has an invalid manifest. Quarantine the suspected plugin or skip user plugins to enter Cognia safely.",
+      "title": "Invalid plugin manifest detected"
+    },
+    "pluginsProbeThrew": {
+      "hint": "An unexpected error occurred while reading or validating plugin manifests. Non-built-in plugins are held back; skip user plugins to start, then inspect plugins from the Plugins page.",
+      "title": "Plugin health check threw an error"
+    },
+    "proxyApplyFailed": {
+      "hint": "Your saved network proxy settings could not be applied to the desktop runtime. Retry, or skip user plugins and inspect Network settings.",
+      "title": "Failed to apply network proxy"
+    },
+    "proxyCredentialUnavailable": {
+      "hint": "The system keychain is locked, so saved proxy credentials cannot be read. Unlock secure storage above, then retry.",
+      "title": "Proxy credentials are unavailable"
+    },
+    "rendererReloadBudgetExhausted": {
+      "hint": "The interface crashed or reloaded repeatedly in a short window. Skip user plugins to start cleanly and check recent crash reports.",
+      "title": "Renderer reload limit reached"
+    },
+    "sidecarNotReady": {
+      "hint": "The local agent runtime did not report ready in time. Check proxy or keychain status, then retry.",
+      "title": "Agent sidecar is not ready"
+    },
+    "sidecarProbeThrew": {
+      "hint": "An unexpected error occurred while querying the local agent runtime status. Retry, or keep it off to inspect logs.",
+      "title": "Agent sidecar check threw an error"
+    },
+    "sidecarStartFailed": {
+      "hint": "The local agent runtime failed to start. Open the log folder to inspect sidecar output, or keep it off temporarily.",
+      "title": "Agent sidecar failed to start"
+    },
+    "workflowDefinitionUnreadable": {
+      "hint": "A stored workflow record is missing required identifiers. Skip this check to enter Cognia and review workflows.",
+      "title": "Workflow definition is unreadable"
+    },
+    "workflowProbeThrew": {
+      "hint": "An unexpected error occurred while reading saved workflows. Retry or skip this check to continue.",
+      "title": "Workflow check threw an error"
+    }
+  },
+  "railRegion": "Recovery overview and startup options"
 }

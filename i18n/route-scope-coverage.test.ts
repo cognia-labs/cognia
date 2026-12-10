@@ -132,7 +132,11 @@ describe("public document message scopes", () => {
     expect(scope).not.toBeNull()
     if (scope === null) return
 
-    const usages = closureOf([...AROUND_EVERY_PAGE, page]).flatMap((file) =>
+    // Lazy components that still render inside a scoped public document (not a
+    // full-catalog gate) must stay covered by that route's scope check.
+    const extraScopedEntries =
+      scope === "publicStatus" ? ["components/status/latency-panel.tsx"] : []
+    const usages = closureOf([...AROUND_EVERY_PAGE, page, ...extraScopedEntries]).flatMap((file) =>
       translationUsages(file, readFileSync(path.join(REPO, file), "utf8"))
     )
     expect(usages.length).toBeGreaterThan(0)
@@ -146,6 +150,26 @@ describe("public document message scopes", () => {
       for (const usage of usages) {
         if ("namespace" in usage && !hasNamespace(messages, usage.namespace)) {
           failures.push(`${usage.file}: "${usage.namespace}" is not in ${scope} (${locale})`)
+        }
+      }
+    }
+    expect([...new Set(failures)]).toEqual([])
+  })
+
+  it("app/not-found.tsx holds every namespace its static imports ask for under publicDocument", async () => {
+    const usages = closureOf(["app/layout.tsx", "app/not-found.tsx"]).flatMap((file) =>
+      translationUsages(file, readFileSync(path.join(REPO, file), "utf8"))
+    )
+    expect(usages.length).toBeGreaterThan(0)
+    const failures: string[] = []
+    for (const usage of usages) {
+      if ("problem" in usage) failures.push(`${usage.file}: ${usage.problem}`)
+    }
+    for (const locale of locales) {
+      const messages = await loadRouteMessages("publicDocument", locale)
+      for (const usage of usages) {
+        if ("namespace" in usage && !hasNamespace(messages, usage.namespace)) {
+          failures.push(`${usage.file}: "${usage.namespace}" is not in publicDocument (${locale})`)
         }
       }
     }

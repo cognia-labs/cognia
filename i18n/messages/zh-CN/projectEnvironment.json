@@ -579,6 +579,8 @@
     "createValueLabel": "密钥值（仅存放在目标 Host）",
     "createValuePlaceholder": "粘贴密钥值…",
     "created": "密钥已保存到目标 Host 并授权给当前工作区。",
+    "deleteHostSecret": "删除 Host 密钥“{name}”",
+    "deleted": "已从目标 Host 删除密钥“{name}”。",
     "dotEnvApply": "导入 {count} 项",
     "dotEnvButton": "导入 .env",
     "dotEnvCancel": "取消",

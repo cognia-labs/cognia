@@ -563,14 +563,6 @@
     "title": "Workflow Copilot",
     "description": "The Workflow Copilot's role in the workflow editor chat: read first, propose changes, never edit directly."
   },
-  "developer__workflow__ensemble__synthesizer": {
-    "title": "Ensemble node synthesizer",
-    "description": "Merges the attempts of an ensemble workflow node into one best answer."
-  },
-  "developer__workflow__ensemble__synthesizer__request": {
-    "title": "Ensemble node request",
-    "description": "The request carrying every attempt to the ensemble node's synthesizer."
-  },
   "developer__workflow__extract__system": {
     "title": "Extract node",
     "description": "Has an extract workflow node return the requested fields as a JSON object."
@@ -694,10 +686,6 @@
   "generation__canvas__translate": {
     "title": "Canvas: translate",
     "description": "Translates the Canvas content into the chosen language, keeping its formatting."
-  },
-  "generation__council__synthesis": {
-    "title": "Council synthesis",
-    "description": "Merges the council members' answers into one response and rates how far they agreed."
   },
   "generation__image-edit__remove-background": {
     "title": "Remove image background",

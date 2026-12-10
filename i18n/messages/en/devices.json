@@ -997,6 +997,12 @@
     "autoUpdateHint": "When nothing is running, the host installs new releases itself and goes back to the old version if the new one does not come up healthy.",
     "checkNow": "Check now",
     "updateNow": "Update now",
+    "legacyInstallDialog": {
+      "title": "Update older host without version check?",
+      "description": "This host predates version-checked updates and cannot confirm version {version} before installing. Continue with the legacy install command so it can upgrade to a release that supports verification?",
+      "cancel": "Cancel",
+      "confirm": "Continue legacy update"
+    },
     "phase": {
       "idle": "Up to date.",
       "checking": "Checking for updates…",

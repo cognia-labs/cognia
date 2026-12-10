@@ -64,6 +64,8 @@
     "title": "受管工作区维护"
   },
   "backup": {
+    "apiKeysRequireEncryption": "包含 API 密钥的备份必须加密。请选择设备自动加密或口令加密。",
+    "credentialPortabilityNote": "加密备份包含模型与搜索 API 密钥；OAuth 登录态、Host 密封密钥、项目密钥与浏览器密码库保留在各设备本地，恢复后需重新登录或重新绑定。",
     "desktopHotBackup": {
       "badge": "桌面整机灾备（.cgdh）",
       "createButton": "创建整机热备…",
@@ -150,6 +152,8 @@
       "folderPlaceholder": "选择写入备份的文件夹。",
       "folderSet": "文件夹已更新。",
       "intervalLabel": "间隔（天，1–30）",
+      "maxTotalMbLabel": "目录总大小上限（MB，0 = 不限）",
+      "maxTotalMbPlaceholder": "不限",
       "pickFolder": "选择文件夹…",
       "reminderHint": "若距上次成功备份超过该天数，概览页将显示轻量提醒条。",
       "reminderLabel": "提醒周期（天，0 表示关闭）",
@@ -280,11 +284,66 @@
     "title": "存储清理",
     "willBeFreed": "将被释放"
   },
+  "credentialInventory": {
+    "categories": {
+      "browser": "浏览器密码库",
+      "host": "远端 Host 密封凭据",
+      "mcp": "MCP 服务凭据",
+      "project": "项目环境 Secret",
+      "provider": "模型 Provider 密钥",
+      "search": "搜索 Provider 密钥",
+      "skills": "技能市场 Token",
+      "turn": "WebRTC TURN 中继"
+    },
+    "count": "{count} 项",
+    "description": "跨凭据类型的只读总览：展示凭据保管位置、生效目标与当前状态，并提供轮换/撤销管理入口，绝不展示明文密钥值。",
+    "empty": "当前账号及已连接 Host 未检测到已保存的凭据。",
+    "expiredAt": "已过期：{time}",
+    "expiresAt": "过期时间：{time}",
+    "holders": {
+      "device-password-vault": "本机密码库",
+      "host": "Host（{label}）",
+      "host-project-secrets": "Host 项目密钥库",
+      "local-keyring": "本机系统钥匙串",
+      "local-secret-store": "本机安全存储"
+    },
+    "labels": {
+      "browserVault": "已保存的网站登录",
+      "legacyDefault": "默认 API 密钥",
+      "staticTurn": "{count} 个静态中继"
+    },
+    "manage": "去管理",
+    "meta": "持有者：{holder} · 作用范围：{scope} · {label}",
+    "refresh": "刷新凭据总览",
+    "scopes": {
+      "active-account": "当前账号",
+      "device-shared": "本设备共享",
+      "mcp-servers": "MCP 服务",
+      "project-workspaces": "项目工作区",
+      "remote-host": "远端 Host",
+      "webrtc-companion": "WebRTC 配对中继"
+    },
+    "status": {
+      "attention": "待授权绑定",
+      "configured": "正常",
+      "expired": "已过期"
+    },
+    "title": "凭据总览",
+    "updatedAt": "更新时间：{time}"
+  },
   "clearAllSuccess": "已清空全部数据。正在重新载入…",
   "clearAllPartial": "数据库已重置；未能移除：{items}。正在重新载入…",
   "clearAllBrowserPreview": "浏览器 Cookie 和偏好设置",
   "clearAllAppData": "AppData 和生成文件",
+  "clearAllMcpSecrets": "Web MCP 凭据",
+  "clearAllPasswordVault": "本机浏览器密码库",
+  "clearAllPasswordVaultLabel": "同时清空本机浏览器密码库",
+  "clearAllPasswordVaultHint": "本机密码库为设备级共享存储，默认不勾选以保留已保存的网站密码。",
   "clearAllProviderSecrets": "已存储的模型和搜索 API 密钥",
+  "clearAllReloadNow": "立即刷新",
+  "clearAllRetryButton": "重试失败项",
+  "clearAllRetryResolved": "剩余失败项已清理。正在重新载入…",
+  "clearAllScopeNote": "将清除当前账号数据库、模型/搜索/MCP 密钥，以及嵌入浏览器与本地 Chromium 会话。",
   "clearButton": "清空…",
   "clearConfirmAction": "永久删除",
   "clearConfirmBody": "此操作不可撤销。请在下方输入 DELETE 进行确认。",

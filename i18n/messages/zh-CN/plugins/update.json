@@ -17,5 +17,17 @@
     "review": "去查看",
     "title": "{count, plural, other {有 # 个插件可更新}}",
     "descriptionPinned": "{count, plural, other {其中 # 个的版本被当前 Cogset 锁定，未安装。}}"
+  },
+  "scopeReview": {
+    "title": "新版本请求扩大权限范围",
+    "description": "此版本扩展了插件可访问的资源范围，请核对并确认后再继续安装。",
+    "approveAndInstall": "批准并安装",
+    "cancel": "取消",
+    "permissions": "新增权限：{items}",
+    "networkAccess": "网络访问范围扩大",
+    "shellCommands": "新增 Shell 命令：{items}",
+    "readPaths": "新增读取目录：{items}",
+    "writePaths": "新增写入目录：{items}",
+    "wasmPreopens": "新增 WASM 预打开目录：{items}"
   }
 }

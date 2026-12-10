@@ -93,7 +93,21 @@
         "unsupported_os": "Not supported on this system"
       },
       "result": "Imported {imported}, updated {updated}, skipped {skipped}.",
+      "preview": {
+        "button": "Preview changes",
+        "cancel": "Cancel preview",
+        "commit": "Confirm import",
+        "conflictToggle": "Overwrite existing",
+        "conflictsHeading": "Conflicts ({count}) — choose items to overwrite:",
+        "summary": "Preview: {newCount} new, {conflictCount} conflicts, {identicalCount} unchanged, {invalidCount} invalid."
+      },
       "run": "Import passwords",
+      "undo": {
+        "button": "Undo newly imported ({count})",
+        "done": "Removed {count, plural, one {# newly imported password} other {# newly imported passwords}}.",
+        "failed": "Could not undo this import batch.",
+        "undoing": "Undoing…"
+      },
       "source": "Browser",
       "sourceWithReason": "{label} ({reason})",
       "title": "Import passwords",
@@ -261,6 +275,8 @@
       "noMatchingCookies": "The selected profile has no cookies for that scope.",
       "noProfile": "The selected browser profile is no longer available.",
       "ok": "Imported {count, plural, one {# cookie} other {# cookies}}.",
+      "partitioned": "{count, plural, one {# partitioned or container cookie was} other {# partitioned or container cookies were}} skipped. Sign in directly on the site if needed.",
+      "skippedSink": "{count, plural, one {# cookie was} other {# cookies were}} rejected by the target browser and skipped.",
       "permissionDenied": "Access to the browser's saved keys was denied. No cookies were imported.",
       "unsupported": "Cookie import is unavailable for this browser on this system."
     },

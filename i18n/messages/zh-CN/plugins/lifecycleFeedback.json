@@ -16,5 +16,7 @@
   "uninstallFailed": "无法卸载 {name}",
   "uninstalled": "已卸载 {name}",
   "viewContributions": "查看贡献内容",
-  "viewDetails": "查看详情"
+  "viewDetails": "查看详情",
+  "waitingForService": "{name} 已开启——正在等待所需服务",
+  "waitingForServiceHint": "插件已开启，但其所需的服务提供方尚未启动。"
 }

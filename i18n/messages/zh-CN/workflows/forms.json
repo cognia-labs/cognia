@@ -279,47 +279,6 @@
       "placeholder": "openrouter"
     }
   },
-  "aiCouncil": {
-    "councillorsJson": {
-      "hint": "'{' name, modelAlias, systemPrompt? '}' 对象数组。modelAlias 使用「设置 -> 路由」中的别名。",
-      "label": "议会成员 JSON",
-      "placeholder": "[\n  '{' \"name\": \"Reviewer\", \"modelAlias\": \"smart\" '}',\n  '{' \"name\": \"Fast pass\", \"modelAlias\": \"fast\" '}'\n]"
-    },
-    "executionMode": {
-      "label": "执行模式",
-      "options": {
-        "parallel": "并行",
-        "serial": "串行"
-      }
-    },
-    "maxConcurrency": {
-      "hint": "并行模式下同时运行的议会成员调用数上限。",
-      "label": "最大并发"
-    },
-    "piiGate": {
-      "block": "拦截（让步骤失败）",
-      "hint": "在提示词外发到每个议会成员和综合器前运行。",
-      "label": "PII 闸",
-      "off": "关闭",
-      "redact": "脱敏"
-    },
-    "prompt": {
-      "label": "提示词"
-    },
-    "synthesisInstructions": {
-      "hint": "终审综合步骤的可选指导。",
-      "label": "综合指导"
-    },
-    "synthesizerAlias": {
-      "hint": "用于合并各模型回答的路由模型别名。",
-      "label": "综合器别名",
-      "placeholder": "quality"
-    },
-    "timeoutMs": {
-      "hint": "单个议会成员的超时时间。有效范围：1000-600000 毫秒。",
-      "label": "超时（毫秒）"
-    }
-  },
   "aiEmbed": {
     "apiKey": {
       "hint": "托管嵌入提供方需要。留空则使用本地 / 哈希回退。",
@@ -1225,78 +1184,6 @@
         "label": "对比标题",
         "placeholder": "建议的修复"
       }
-    }
-  },
-  "ensemble": {
-    "aggField": {
-      "hint": "用于投票/计数的对象字段。留空表示整个结果。",
-      "label": "字段"
-    },
-    "aggregation": {
-      "hint": "如何把 N 个样本归约为单个结果。",
-      "label": "聚合",
-      "options": {
-        "bestOf": "最优（按分数）",
-        "majority": "按字段多数投票",
-        "synthesize": "综合（终审 agent）",
-        "threshold": "阈值计数"
-      }
-    },
-    "iterationConcurrency": {
-      "hint": "同时运行的最大样本数。",
-      "label": "并发"
-    },
-    "lens": {
-      "hint": "每行一个引导提示，按样本循环（例如对抗校验）。",
-      "label": "视角（可选）",
-      "placeholder": "支持该论点\n反驳该论点"
-    },
-    "n": {
-      "hint": "目标运行的次数。",
-      "label": "样本数 (N)"
-    },
-    "outputSchema": {
-      "hint": "类型化输出可启用按字段投票。",
-      "label": "样本输出结构"
-    },
-    "piiGate": {
-      "block": "拦截（让步骤失败）",
-      "hint": "在提示词外发到每个样本前运行。",
-      "label": "PII 闸",
-      "off": "关闭",
-      "redact": "脱敏"
-    },
-    "prompt": {
-      "label": "提示词"
-    },
-    "scoreField": {
-      "hint": "要最大化的数值字段。",
-      "label": "分数字段"
-    },
-    "synthesizerAlias": {
-      "hint": "终审合并模型的路由别名。",
-      "label": "综合器别名",
-      "placeholder": "例如 quality"
-    },
-    "targetKind": {
-      "hint": "要运行 N 次的对象。",
-      "label": "目标",
-      "options": {
-        "agentTurn": "Agent 轮次（内联）",
-        "subworkflow": "子工作流"
-      }
-    },
-    "targetModel": {
-      "hint": "每个 agent 样本使用的模型。",
-      "label": "模型（可选）"
-    },
-    "threshold": {
-      "hint": "通过所需的最少匹配样本数。",
-      "label": "阈值"
-    },
-    "workflowId": {
-      "hint": "每个样本运行的工作流。",
-      "label": "子工作流"
     }
   },
   "eval": {

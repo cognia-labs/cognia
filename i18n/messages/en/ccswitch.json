@@ -12,7 +12,7 @@
     "providers": "Providers",
     "skills": "Skills"
   },
-  "description": "Read providers, MCP servers, prompts and installed skills from CC Switch v4.0.18 (schema 21). Anthropic providers can update Cognia’s bundled SDK; other app protocols and managed logins remain browse-only.",
+  "description": "Read providers, MCP servers, prompts and installed skills from CC Switch v4.0.51 (schema 31). Anthropic providers can update Cognia’s bundled SDK; other app protocols and managed logins remain browse-only.",
   "dialog": {
     "agentsSection": "Also write to",
     "apiKey": "API key",

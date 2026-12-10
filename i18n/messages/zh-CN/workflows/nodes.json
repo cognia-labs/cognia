@@ -1587,24 +1587,16 @@
       "description": "基于 LLM 把输入分到 N 个标签之一。",
       "label": "分类"
     },
-    "council": {
-      "description": "把同一 prompt 并行发给多个模型，再合成出共识答案。",
-      "label": "合议"
-    },
     "embed": {
       "description": "为语义相似度计算生成嵌入向量。",
       "label": "生成嵌入向量"
-    },
-    "ensemble": {
-      "description": "运行目标 N 次，然后对样本投票 / 阈值 / 取最优 / 综合。",
-      "label": "集成"
     },
     "extract": {
       "description": "按 JSON Schema 从自由文本抽取结构化数据。",
       "label": "结构化抽取"
     },
     "prompt": {
-      "description": "直接调用 LLM，使用已配置的提供方路由。",
+      "description": "一次 LLM 调用，或多个模型组成的级联或评审团（在“动作”中选择）。使用已配置的提供方路由。",
       "label": "AI 提示"
     }
   },

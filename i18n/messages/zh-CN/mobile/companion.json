@@ -458,6 +458,8 @@
     "turnServersLabel": "TURN 服务器（可选）",
     "turnServersPlaceholder": "turn:turn.example.com:3478|username|credential",
     "turnTestButton": "测试供应商",
+    "turnExpiredWarning": "自动签发的 TURN 中继凭据在续签失败后已过期，已停止下发过期中继，请重新续签。",
+    "turnRenewButton": "立即续签",
     "turnTestFailed": "TURN 供应商测试失败（{reason}）。",
     "turnTestSuccess": "TURN 供应商正常——{count} 个 ICE 服务器，有效期至 {expiresAt}。"
   },

@@ -3352,6 +3352,7 @@
     "saving": "保存中…",
     "title": "信任此工作区？",
     "trust": "信任工作区",
+    "saveFailed": "无法在主机上保存工作区信任，请重试。",
     "workspaceLabel": "工作区"
   },
   "scheduleTools": {

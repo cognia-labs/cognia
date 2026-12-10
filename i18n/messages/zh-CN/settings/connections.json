@@ -120,6 +120,7 @@
         "auth_failed": "认证失败 —— 平台拒绝了凭据，请更新或重新连接",
         "credentials_missing": "缺少凭据 —— 请填写 App ID / App Secret",
         "credentials_unavailable": "凭据不可用 —— 密钥串访问被拒绝",
+        "heartbeat_stale": "心跳已过期 —— 运行时长时间未上报状态",
         "no_data": "无入站数据 —— 连接空闲或已关闭",
         "transport_error": "传输错误 —— 正在重连"
       },
@@ -639,7 +640,8 @@
       "hitlOff": "写入无需确认：{count}"
     },
     "toggleArchive": "切换归档",
-    "togglePin": "切换置顶"
+    "togglePin": "切换置顶",
+    "computerUseDynamicRoutingNote": "该机器人启用了动态路由规则，单条消息可能路由到不同的角色或执行目标。"
   },
   "credentialField": {
     "awaitingConsent": "正在等待宿主端的批准。",
@@ -1643,18 +1645,22 @@
   "personalSources": {
     "allowQueriesLabel": "允许助理查询此数据源",
     "argsLabel": "启动参数",
+    "clearSecretAction": "清除已保存令牌",
     "commandLabel": "命令",
+    "configEnvLabel": "OAuth 凭据文件路径（{envKey}）",
+    "configEnvPlaceholder": "/path/to/gcp-oauth.keys.json（若放在默认目录可留空）",
     "detectedVersion": "已检测到 CLI v{version}",
     "docsLink": "配置指南",
     "hostRequiredNotice": "个人数据源配置及 CLI / MCP 连通性探测需要桌面端或已配对的常驻宿主。",
     "includeInRadarLabel": "纳入注意力雷达摘要",
-    "larkSetupHint": "飞书日历与任务复用内置 lark-cli 工具链。请在宿主终端完成登录后点击「探测验证」：",
+    "larkSetupHint": "飞书日历与任务复用内置 lark-cli 与 Cognia 飞书连接器的用户 OAuth 授权。请先在「适配器」中完成飞书账号授权，再点击「探测验证」。",
+    "mcpAuthHint": "请在宿主终端完成交互式登录后再点击「探测验证」：",
     "openOutboundPolicy": "查看外发授权策略",
-    "outboundGovernanceHint": "对外写入工具（send_email、send_mail、reply_email、forward_email、send_calendar_invite）统一受「出站收件人授权」策略约束。",
+    "outboundGovernanceHint": "对外写入工具（send_email、send-mail、reply-mail-message、create-event、create-calendar-event、lark_calendar_create_event、lark_task_assign）统一受「出站收件人授权」策略约束。",
     "probeAll": "全部验证",
     "saveAndConnect": "保存并启用",
     "secretLabel": "系统钥匙串凭据（{envKey}）",
-    "secretPlaceholder": "加密保存在系统钥匙串（若使用浏览器自动授权可留空）",
+    "secretPlaceholder": "可选访问令牌，加密保存在系统钥匙串（也可直接通过下方终端命令登录）",
     "sources": {
       "gmail": {
         "description": "通过标准 stdio MCP 检索邮件线程、读取正文并在授权策略下发送邮件。",
@@ -1686,7 +1692,10 @@
     "title": "个人数据源",
     "toasts": {
       "saveFailed": "保存个人数据源配置失败。",
-      "saved": "已保存并启用 {name}"
+      "saved": "已保存并启用 {name}",
+      "invalidPathMultiline": "OAuth 凭据路径必须是单行文件路径，不能粘贴文件内容。",
+      "invalidPathPii": "OAuth 凭据路径疑似包含密钥或个人敏感信息，请检查后重试。",
+      "invalidPathSecret": "请填写 gcp-oauth.keys.json 的本地文件路径，而非原始 JSON 或密钥令牌。"
     },
     "verifiedToolsCount": "已验证 {count} 项只读工具",
     "verifyAction": "探测验证"

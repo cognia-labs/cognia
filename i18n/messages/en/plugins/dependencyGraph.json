@@ -21,5 +21,20 @@
   },
   "title": "Dependency graph",
   "unresolved": "Unresolved",
-  "warningsTitle": "{count} warnings"
+  "warningsTitle": "{count} warnings",
+  "optionalTitle": "Optional dependencies",
+  "optionalBadge": "optional",
+  "providesServicesTitle": "Provided services",
+  "requiresServicesTitle": "Required services",
+  "optionalServicesTitle": "Optional services",
+  "serviceAvailable": "Active",
+  "serviceUnavailable": "Waiting",
+  "libraryExportsTitle": "Library exports",
+  "libraryRpcKind": "RPC",
+  "libraryModuleKind": "Module",
+  "librarySharedScope": "shared",
+  "reverseDependentsTitle": "Used by installed plugins",
+  "reverseRequiredTag": "required",
+  "reverseOptionalTag": "optional",
+  "reverseServiceTag": "service"
 }

@@ -22,6 +22,10 @@
     "unavailable": "来源已删除、归档或不可用。",
     "viewSource": "显示当前来源"
   },
+  "notify": {
+    "briefingBody": "打开「待我处理」查看最新建议与来源详情。",
+    "briefingTitle": "个人助理简报：{count} 项待处理建议"
+  },
   "panel": {
     "empty": "还没有报告。运行雷达以分析你近期的信息饮食。",
     "forceRun": "强制重算",

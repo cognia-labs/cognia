@@ -40,7 +40,8 @@
         "requested-cadence-mismatch": "两个捕获的采样间隔不同。",
         "discontinuous-incarnation": "某个捕获跨越了重启或重新加载。",
         "environment-missing": "某个捕获缺少环境指纹。",
-        "environment-mismatch": "两个捕获录制于不同环境。"
+        "environment-mismatch": "两个捕获录制于不同环境。",
+        "unsupported-metric": "至少一份录制的来源未声明测量此指标所需的能力，无法作为可比证据。"
       },
       "statistic": "统计量",
       "validIntervals": "有效 / 预期区间",
@@ -332,7 +333,32 @@
     "chatFirstVisibleTextP95": "对话首段可见正文（p95）",
     "chatResponseStreamP95": "对话流式输出（p95）",
     "chatPersistenceP95": "对话最终保存（p95）",
-    "chatTurnP95": "对话整轮（p95）"
+    "chatTurnP95": "对话整轮（p95）",
+    "operationDropped": "跳过详细计时的操作数",
+    "operationNetworkDurationP95": "网络操作耗时（p95）",
+    "operationTransportDurationP95": "主机调用耗时（p95）",
+    "operationStorageDurationP95": "存储操作耗时（p95）",
+    "operationStartupDurationP95": "启动操作耗时（p95）",
+    "operationSuccessDurationP95": "成功操作耗时（p95）",
+    "operationErrorDurationP95": "失败操作耗时（p95）",
+    "eventPresentationDelayP95": "呈现延迟（p95）",
+    "interactionDurationP95": "归并交互耗时（p95）",
+    "loafCount": "长动画帧数（LoAF）",
+    "loafBlockingMs": "LoAF 阻塞时长",
+    "chatSwitchFirstOpenP95": "首次切换会话耗时（p95）",
+    "chatSwitchReopenP95": "重开会话切换耗时（p95）",
+    "operationSuccess": "成功操作数",
+    "operationDroppedActiveCap": "掉样操作耗时（并发上限）",
+    "operationTimingOmitted": "无耗时样本的操作数",
+    "operationNetworkCount": "网络操作数",
+    "operationTransportCount": "主机调用操作数",
+    "operationStorageCount": "存储操作数",
+    "operationStartupCount": "启动操作数",
+    "operationCancelledDurationP95": "取消操作耗时（p95）",
+    "hostTurnDropped": "丢弃的主机轮次上报数",
+    "hostTurnDroppedReport": "丢弃的轮次终态上报数",
+    "hostTurnDroppedInFlight": "丢弃的在途轮次快照数",
+    "hostTurnDroppedDispatch": "丢弃的早期派发上报数"
   },
   "overview": {
     "selectMetric": "选择指标",
@@ -557,7 +583,32 @@
     "chatFirstVisibleTextP95": "从发送消息到第一帧能显示回复正文的时间，第 95 百分位。正文到达时窗口处于隐藏状态的轮次不计入。",
     "chatResponseStreamP95": "从第一段助手正文到流结束的时间，不含最终保存，第 95 百分位。",
     "chatPersistenceP95": "已结束轮次的最终持久化保存耗时，第 95 百分位。",
-    "chatTurnP95": "从发送消息到该轮结束（含保存）的时间，第 95 百分位。"
+    "chatTurnP95": "从发送消息到该轮结束（含保存）的时间，第 95 百分位。",
+    "operationDropped": "此区间内因达到 256 个在途计时上限而跳过详细耗时采样的操作数；完成、错误与取消次数仍会轻量计入。",
+    "operationNetworkDurationP95": "此区间内网络分组操作耗时的第 95 百分位。",
+    "operationTransportDurationP95": "此区间内主机调用分组操作耗时的第 95 百分位。",
+    "operationStorageDurationP95": "此区间内存储分组操作耗时的第 95 百分位。",
+    "operationStartupDurationP95": "此区间内启动分组操作耗时的第 95 百分位。",
+    "operationSuccessDurationP95": "此区间内成功操作耗时的第 95 百分位。",
+    "operationErrorDurationP95": "此区间内失败操作耗时的第 95 百分位。",
+    "eventPresentationDelayP95": "事件处理结束到下一帧绘制完成的呈现延迟，第 95 百分位。",
+    "interactionDurationP95": "按浏览器 interactionId 归并后的单次交互最慢耗时，第 95 百分位。",
+    "loafCount": "支持 LoAF 的浏览器引擎在该区间内观测到的长动画帧（>50 ms）数量。",
+    "loafBlockingMs": "该区间内长动画帧超过 50 ms 的阻塞总时长。",
+    "chatSwitchFirstOpenP95": "点击未加载会话到完整历史绘制可见的耗时，第 95 百分位。",
+    "chatSwitchReopenP95": "切换到已缓存会话到内容绘制可见的耗时，第 95 百分位。",
+    "operationSuccess": "此区间内成功的已埋点操作数。",
+    "operationDroppedActiveCap": "此区间内因达到 256 个在途计时上限而跳过详细耗时采样的操作数；完成、错误与取消次数仍会轻量计入。",
+    "operationTimingOmitted": "此区间内未附带耗时样本的已完成操作数（并发上限溢出、未读流被 GC 回收或时钟不可用），用于对齐操作总数与直方图样本数。",
+    "operationNetworkCount": "此区间内完成的网络分组操作数。",
+    "operationTransportCount": "此区间内完成的主机调用分组操作数。",
+    "operationStorageCount": "此区间内完成的存储分组操作数。",
+    "operationStartupCount": "此区间内完成的启动分组操作数。",
+    "operationCancelledDurationP95": "此区间内被取消操作耗时的第 95 百分位。",
+    "hostTurnDropped": "此区间内未能送达主机的 host_turn_observe 遥测总数（含终态上报、在途快照与早期派发上报）。",
+    "hostTurnDroppedReport": "此区间内未能送达主机的轮次终态 host_turn_observe 上报数。",
+    "hostTurnDroppedInFlight": "此区间内未能送达主机的在途轮次快照 host_turn_observe 上报数。",
+    "hostTurnDroppedDispatch": "此区间内未能送达主机的早期派发 host_turn_observe 上报数。"
   },
   "hostUnavailable": {
     "title": {
@@ -666,7 +717,8 @@
       "minimum-samples": "至少需要 10 个样本，此捕获只有 {samples} 个。没有事件的区间计入覆盖率，但不产生样本。",
       "discontinuous-incarnation": "捕获跨越了重启或重新加载。",
       "metadata-mismatch": "捕获的指标、数据源、schema 或采样间隔与预算不符。",
-      "environment-mismatch": "捕获录制时的运行环境或构建不在预算适用范围内。"
+      "environment-mismatch": "捕获录制时的运行环境或构建不在预算适用范围内。",
+      "unsupported-metric": "当前录制的来源未声明测量此指标所需的能力，无法评估预算。"
     },
     "created": "已创建预算“{name}”。",
     "form": {
@@ -740,7 +792,8 @@
       "poor": "较差"
     },
     "pageLoad": {
-      "title": "页面加载"
+      "title": "页面加载",
+      "bfcacheTitle": "缓存恢复页面（BFCache）"
     },
     "softNavigations": {
       "title": "应用内导航",
@@ -771,6 +824,17 @@
         "label": "TTFB",
         "description": "首字节时间 · 页面文档响应"
       }
+    },
+    "bfcacheRestore": "BFCache 恢复",
+    "delivery": {
+      "pending": "发送中",
+      "delivered": "已送达",
+      "failed": "发送失败",
+      "sampled-out": "已被采样跳过",
+      "disabled": "遥测未开启",
+      "no-destinations": "无可用目的地",
+      "partial-failure": "远端发送失败",
+      "local-only": "仅保存在本地"
     }
   },
   "browserDiagnostics": {
@@ -847,13 +911,13 @@
       },
       "network": {
         "label": "网络",
-        "description": "经应用平台请求层发起的请求。浏览器耗时截止响应头到达；原生端包含响应数据缓冲。HTTP 失败计入错误。"
+        "description": "平台请求、流式请求与模型供应商请求。跨端分别记录响应头到达和响应体读完；2xx 与 3xx（含 304）记为成功，4xx/5xx 与响应体读取失败记为错误。"
       }
     },
     "persistenceError": "选择已立即生效，但无法保存到下次访问。关闭采集仍会立即生效。",
     "lifecycleHint": "开关适用于当前设备或浏览器。关闭分组会清空该分组数据并立即停止记录；切换账号或主机会清空统计。仅记录固定操作名称、耗时与结果，不采集内容、标识符、URL 或参数。",
-    "statisticsHint": "完成、错误和取消次数自清空后累计。耗时统计使用每种操作最近 120 次有效完成记录，包含失败和取消。图表次数按采样区间统计，区间超过 500 个有效样本时不提供 p95。嵌套操作可能重叠，耗时不可相加。",
-    "dropped": "由于达到 256 个并发操作的上限，{count} 次操作未被记录。",
+    "statisticsHint": "完成、错误和取消次数自清空后累计，达到 256 个并发计时上限时仍保留轻量计数。总耗时、成功耗时与失败耗时分位数各自使用最近 120 次有效样本。区间捕获会同时导出按分组和按结果的分布及掉样数。",
+    "dropped": "{count} 次操作跳过了详细耗时采样（在途上限：{activeCap}）；完成、错误与取消次数仍已轻量计入。",
     "empty": "尚未记录所选操作。使用应用后可返回查看。",
     "off": "采集已关闭。",
     "unavailable": "不可用",
@@ -867,7 +931,9 @@
       "lastMs": "最近",
       "p50Ms": "p50",
       "p95Ms": "p95",
-      "maxMs": "最大"
+      "maxMs": "最大",
+      "successP95Ms": "成功 p95",
+      "errorP95Ms": "错误 p95"
     },
     "names": {
       "startup": {
@@ -887,18 +953,36 @@
           "call": "本地主机调用"
         },
         "remote": {
-          "call": "远程主机调用"
+          "call": "远程主机调用",
+          "rtc-attempt": "远程主机 RTC 尝试",
+          "http-attempt": "远程主机 HTTP 尝试",
+          "retry-wait": "远程主机重试等待",
+          "fallback": {
+            "rtc-to-http": "远程主机传输降级（RTC → HTTP）",
+            "http-to-relay": "远程主机传输降级（HTTP → 中继）"
+          }
         }
       },
       "network": {
         "browser": {
-          "fetch": "浏览器 HTTP 请求"
+          "headers": "浏览器 HTTP 响应头",
+          "fetch": "浏览器 HTTP 响应体完成"
         },
         "tauri": {
-          "fetch": "桌面 HTTP 请求"
+          "headers": "桌面 HTTP 响应头",
+          "fetch": "桌面 HTTP 响应体完成"
         },
         "capacitor": {
-          "fetch": "移动端 HTTP 请求"
+          "headers": "移动端 HTTP 响应头",
+          "fetch": "移动端 HTTP 响应体完成"
+        },
+        "stream": {
+          "open": "流式 HTTP 响应头",
+          "body": "流式 HTTP 响应体完成"
+        },
+        "provider": {
+          "headers": "供应商 HTTP 响应头",
+          "fetch": "供应商 HTTP 响应体完成"
         }
       }
     }

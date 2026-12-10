@@ -211,6 +211,8 @@
       "discard": "暂不",
       "estimate": "{sessions} 段对话，约 {calls} 次模型调用，输入约 {tokens, number} 个 token。",
       "estimateCaveat": "这是一个双向的估算：部分窗口在到达模型前就会被跳过，而工具输出较长的对话会高于平均值。",
+      "failedDescription": "上次历史回填未完整成功（已检查 {scanned, number} / {total, number} 段对话，学到 {claims} 条事实）。请检查模型配置后重试。",
+      "retry": "重新估算",
       "noWorkspace": "打开一个工作区后才能回填其历史。",
       "pause": "暂停",
       "pauseFailed": "未能暂停回填",

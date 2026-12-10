@@ -12,5 +12,6 @@
   "uninstallSkipped": "{count, plural, =1 {1 plugin can't be uninstalled here and was skipped.} other {# plugins can't be uninstalled here and were skipped.}}",
   "updateAll": "Update {count}",
   "updateResult": "{ok} updated, {failed} failed",
-  "updating": "Updating…"
+  "updating": "Updating…",
+  "updateNeedsReview": "{count, plural, =1 {1 plugin needs permission review in Updates before installing: {plugins}} other {# plugins need permission review in Updates before installing: {plugins}}}"
 }

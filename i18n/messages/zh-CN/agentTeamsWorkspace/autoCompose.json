@@ -24,7 +24,7 @@
   "compose": "组建",
   "composing": "组建中…",
   "confidence": "置信度 {pct}%",
-  "consensusOption": "共识（模型议会）",
+  "panelOption": "评审团（两个模型分别作答，裁判写出一个答案）",
   "created": "团队已组建。",
   "dependenciesLabel": "依赖",
   "dependsOn": "依赖 {deps}",
@@ -33,8 +33,7 @@
   "executorLabel": "执行器：{executor}",
   "executors": {
     "background-handoff": "后台移交",
-    "council": "议会",
-    "ensemble": "集成",
+    "panel": "评审团",
     "external-handoff": "外部移交",
     "single-send": "单一智能体",
     "team-flat": "智能体团队",
@@ -80,6 +79,5 @@
   "teamNamePlaceholder": "为团队命名",
   "title": "自动组建团队",
   "twinLabel": "数字员工",
-  "ultracode": "Ultracode 编排",
-  "verifyOption": "验证（采样集成）"
+  "ultracode": "Ultracode 编排"
 }

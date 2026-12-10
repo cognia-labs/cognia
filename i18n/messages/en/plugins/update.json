@@ -17,5 +17,17 @@
     "review": "Review",
     "title": "{count, plural, =1 {1 plugin update available} other {# plugin updates available}}",
     "descriptionPinned": "{count, plural, =1 {1 of them is pinned by the active cogset, so it was not installed.} other {# of them are pinned by the active cogset, so they were not installed.}}"
+  },
+  "scopeReview": {
+    "title": "Additional permissions requested",
+    "description": "This version expands the plugin's access scope. Review and approve before installing.",
+    "approveAndInstall": "Approve & install",
+    "cancel": "Cancel",
+    "permissions": "New permissions: {items}",
+    "networkAccess": "Expanded network access",
+    "shellCommands": "New shell commands: {items}",
+    "readPaths": "New read paths: {items}",
+    "writePaths": "New write paths: {items}",
+    "wasmPreopens": "New WASM directories: {items}"
   }
 }

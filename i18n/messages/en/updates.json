@@ -108,6 +108,17 @@
     "unsupported": "This device cannot install this update.",
     "unknown": "The update failed."
   },
+  "errorCode": {
+    "candidate_changed": "A different version or build is now available. Check again to review and confirm the new update.",
+    "skill_content_changed": "This skill changed upstream after it was reviewed. Check again before installing.",
+    "skill_check_required": "Check for updates again so the exact skill snapshot can be verified before installing.",
+    "active_work_in_progress": "Active work is still running. Finish it or confirm again to continue installing.",
+    "host_update_version_check_unsupported": "This older host predates version-checked updates and cannot verify the selected version before installing.",
+    "host_unreachable": "Could not reach this paired host. Check its connection and try again.",
+    "persist_attempt_failed": "Could not record the update attempt before starting, so nothing was changed."
+  },
+  "recheckAction": "Check again",
+  "legacyHostInstallAction": "Update older host…",
   "recovery": {
     "retry": "Try again",
     "retryLater": "Try again later",
@@ -140,5 +151,21 @@
     "notifyCriticalDescription": "A critical update is announced on launch even when automatic checks are off. It never blocks the app.",
     "saveFailed": "Could not save the update settings: {error}"
   },
-  "aboutLink": "Open Update Center"
+  "aboutLink": "Open Update Center",
+  "activeWorkDialog": {
+    "title": "Active work is still running",
+    "description": "Installing or restarting now may interrupt ongoing work: {details}. You can wait until it finishes, or continue anyway.",
+    "activeChats": "{count, plural, one {# active chat} other {# active chats}}",
+    "runningTerminals": "{count, plural, one {# running terminal} other {# running terminals}}",
+    "runningWorkflows": "{count, plural, one {# running workflow} other {# running workflows}}",
+    "unsavedDrafts": "{count, plural, one {# unsaved draft} other {# unsaved drafts}}",
+    "wait": "Wait until finished",
+    "proceed": "Continue anyway"
+  },
+  "legacyHostDialog": {
+    "title": "Update older host without version check?",
+    "description": "{host} is running an older release that does not support confirming version {version} before installing. Continuing uses the legacy install command so the host can upgrade to a version with verification.",
+    "cancel": "Cancel",
+    "confirm": "Continue legacy update"
+  }
 }

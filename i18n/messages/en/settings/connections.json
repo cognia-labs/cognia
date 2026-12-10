@@ -120,6 +120,7 @@
         "auth_failed": "Authentication failed — the platform rejected the credential; update or reconnect it",
         "credentials_missing": "Credentials missing — set App ID / App Secret",
         "credentials_unavailable": "Credentials unavailable — keyring access denied",
+        "heartbeat_stale": "Heartbeat stale — no recent signal from the runtime",
         "no_data": "No inbound data — connection idle or closed",
         "transport_error": "Transport error — reconnecting"
       },
@@ -639,7 +640,8 @@
       "hitlOff": "Writes without confirmation: {count}"
     },
     "toggleArchive": "Toggle archive",
-    "togglePin": "Toggle pin"
+    "togglePin": "Toggle pin",
+    "computerUseDynamicRoutingNote": "Active routing rules on this bot may choose a different character or target per message."
   },
   "credentialField": {
     "awaitingConsent": "Waiting for approval on the host.",
@@ -1643,18 +1645,22 @@
   "personalSources": {
     "allowQueriesLabel": "Allow assistant queries",
     "argsLabel": "Arguments",
+    "clearSecretAction": "Clear saved token",
     "commandLabel": "Command",
+    "configEnvLabel": "OAuth credentials file path ({envKey})",
+    "configEnvPlaceholder": "/path/to/gcp-oauth.keys.json (optional if in default folder)",
     "detectedVersion": "Detected CLI v{version}",
     "docsLink": "Setup guide",
     "hostRequiredNotice": "Personal data source setup and CLI/MCP verification require the desktop app or a paired runtime host.",
     "includeInRadarLabel": "Include in Attention Radar summaries",
-    "larkSetupHint": "Lark Calendar and Tasks use the built-in lark-cli integration. Sign in on the host terminal, then click Verify:",
+    "larkSetupHint": "Lark Calendar and Tasks reuse the built-in lark-cli binary together with your Cognia Feishu Connector user OAuth token. Connect your Lark adapter under Adapters, then click Verify.",
+    "mcpAuthHint": "Sign in on the host terminal before verifying:",
     "openOutboundPolicy": "Outbound policy",
-    "outboundGovernanceHint": "External sends (send_email, send_mail, reply_email, forward_email, send_calendar_invite) are governed by Outbound Recipient Authorization.",
+    "outboundGovernanceHint": "External writes (send_email, send-mail, reply-mail-message, create-event, create-calendar-event, lark_calendar_create_event, lark_task_assign) are governed by Outbound Recipient Authorization.",
     "probeAll": "Verify all",
     "saveAndConnect": "Save & enable",
     "secretLabel": "Keyring secret ({envKey})",
-    "secretPlaceholder": "Stored encrypted in OS keyring (optional if using browser auto-auth)",
+    "secretPlaceholder": "Optional bearer token stored encrypted in OS keyring (or sign in via CLI below)",
     "sources": {
       "gmail": {
         "description": "Search threads, inspect messages, and draft or send mail via stdio MCP.",
@@ -1686,7 +1692,10 @@
     "title": "Personal data sources",
     "toasts": {
       "saveFailed": "Could not save personal source configuration.",
-      "saved": "{name} saved and enabled"
+      "saved": "{name} saved and enabled",
+      "invalidPathMultiline": "OAuth credentials path must be a single-line file path, not file contents.",
+      "invalidPathPii": "OAuth credentials path appears to contain a secret or personal identifier.",
+      "invalidPathSecret": "Enter the local file path to gcp-oauth.keys.json, not raw JSON or secret tokens."
     },
     "verifiedToolsCount": "{count} read-only tools verified",
     "verifyAction": "Verify"

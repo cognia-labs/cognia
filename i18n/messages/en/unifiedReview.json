@@ -60,7 +60,9 @@
     "missing-run": "{root} has no agent run to review — only the repository the last turn wrote in does.",
     "missing-commit": "{root} needs its own commit SHA.",
     "missing-refs": "{root} needs its own base and target references.",
-    "missing-patch": "{root} no longer has this turn’s retained patch."
+    "missing-patch": "{root} no longer has this turn’s retained patch.",
+    "missing-session": "{root} needs a conversation to look up its net changes.",
+    "missing-root": "{root} no longer exists on disk, so its changes could not be compared."
   },
   "scopePicker": {
     "label": "Diff scope: {scope}",

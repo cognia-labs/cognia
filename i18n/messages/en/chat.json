@@ -3352,6 +3352,7 @@
     "saving": "Saving…",
     "title": "Trust this workspace?",
     "trust": "Trust workspace",
+    "saveFailed": "Could not save workspace trust on the Host. Try again.",
     "workspaceLabel": "Workspace"
   },
   "scheduleTools": {

@@ -12,7 +12,7 @@
     "providers": "服务商",
     "skills": "技能"
   },
-  "description": "读取 CC Switch v4.0.18（schema 21）的供应商、MCP 服务器、提示词及已安装技能。Anthropic 供应商可更新 Cognia 内置 SDK；其他应用协议及托管登录仅供浏览。",
+  "description": "读取 CC Switch v4.0.51（schema 31）的供应商、MCP 服务器、提示词及已安装技能。Anthropic 供应商可更新 Cognia 内置 SDK；其他应用协议及托管登录仅供浏览。",
   "dialog": {
     "agentsSection": "同时写入",
     "apiKey": "API 密钥",

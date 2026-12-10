@@ -355,6 +355,8 @@
     }
   },
   "joinInvitationRow": "Join with an invitation",
+  "organizationPeopleRow": "Organization people",
+  "organizationWorkspacesRow": "Shared workspaces",
   "joinInvitation": {
     "description": "Paste the invitation link or code someone sent you to join their organization or workspace.",
     "label": "Invitation link or code",

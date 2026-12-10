@@ -1575,9 +1575,12 @@
       },
       "invitation": {
         "continueCurrent": "Continue to my current organization",
+        "dismiss": "Continue without accepting",
         "failedBody": "You are still signed in to your current organization. Try the invitation again, or continue where you were.",
         "failedTitle": "The invitation was not accepted",
         "invalid": "That does not look like an invitation token.",
+        "needsDeploymentBody": "This invitation belongs to a self-hosted organization deployment. Connect to that deployment in Settings → Cloud account, then open the invitation link again.",
+        "needsDeploymentTitle": "Connect to the inviting deployment first",
         "retry": "Try again",
         "submit": "Join",
         "title": "I have an invitation",
@@ -3546,7 +3549,6 @@
       "compose": "Compose",
       "composing": "Composing…",
       "confidence": "{pct}% confidence",
-      "consensusOption": "Consensus (council of models)",
       "created": "Team composed.",
       "dependenciesLabel": "Depends on",
       "dependsOn": "after {deps}",
@@ -3555,9 +3557,8 @@
       "executorLabel": "Executor: {executor}",
       "executors": {
         "background-handoff": "Background handoff",
-        "council": "Council",
-        "ensemble": "Ensemble",
         "external-handoff": "External handoff",
+        "panel": "Panel",
         "single-send": "Single agent",
         "team-flat": "Agent team",
         "team-ultracode": "Ultracode team"
@@ -3573,6 +3574,7 @@
       "objectivePlaceholder": "e.g. Audit the authentication layer for security issues and write a remediation report",
       "objectiveRequired": "Enter an objective first.",
       "openButton": "Auto-compose",
+      "panelOption": "Panel (two models answer, a judge writes one answer)",
       "patternAuto": "Auto (recommended)",
       "patternLabel": "Execution pattern",
       "patterns": {
@@ -3602,8 +3604,7 @@
       "teamNamePlaceholder": "Name this team",
       "title": "Auto-compose a team",
       "twinLabel": "Digital employee",
-      "ultracode": "Ultracode orchestration",
-      "verifyOption": "Verify (sampling ensemble)"
+      "ultracode": "Ultracode orchestration"
     },
     "builtInBadge": "Built-in",
     "cancel": "Cancel",
@@ -5379,6 +5380,57 @@
     "words": "words",
     "workspace": {
       "allWorkspace": "All workspace",
+      "changes": {
+        "applied": "Applied changes to {count, plural, one {# file} other {# files}}",
+        "appliedPath": "Applied {path}",
+        "applyChange": "Apply change",
+        "changeset": "Changeset ({state}): {title}",
+        "conflicted": "{count, plural, one {# file has a conflict} other {# files have conflicts}}",
+        "deletedNoSource": "This file was deleted, so no source preview is available.",
+        "empty": {
+          "description": "File changes made by agent runs in this conversation will appear here.",
+          "title": "No conversation changes yet"
+        },
+        "netNote": "Net change across every applied run in this conversation, compared with what is on disk now. Pick a turn or run to apply or undo it.",
+        "openChangeset": "Open in Source Control",
+        "operationFailed": "Operation failed: {error}",
+        "resolved": "Conflict resolved",
+        "retryMerge": "Retry merge",
+        "source": {
+          "aRun": "A run",
+          "conversation": "This conversation",
+          "earlierTurns": "Pick a turn",
+          "label": "Changes source: {source}",
+          "latestTurn": "Latest turn",
+          "noTurns": "None yet",
+          "otherRuns": "Other runs",
+          "run": "{agent} · {time}",
+          "turn": "Turn {ordinal}",
+          "turnStats": "{files, plural, one {# file} other {# files}}",
+          "turnWithPrompt": "Turn {ordinal} · {prompt}"
+        },
+        "state": {
+          "applied": "Applied",
+          "conflict": "Conflict",
+          "ready": "Ready to apply",
+          "reverted": "Undone",
+          "unknown": "Unknown"
+        },
+        "title": "Conversation changes",
+        "undoConfirmAction": "Undo changes",
+        "undoConfirmDescription": "This reverts the applied changes to the {count, plural, one {# file} other {# files}} listed below. Later edits to the same lines are kept; if they conflict, nothing is overwritten.",
+        "undoConfirmTitle": "Undo this run's changes?",
+        "undoRun": "Undo",
+        "undoUnattributedFiles": "This includes {count, plural, one {# file with an unknown contributor} other {# files with unknown contributors}}.",
+        "undoUserFiles": "This includes {count, plural, one {# file with user edits} other {# files with user edits}}.",
+        "undone": "Undid changes to {count, plural, one {# file} other {# files}}",
+        "view": {
+          "activity": "Activity",
+          "changes": "Changes",
+          "files": "Files"
+        },
+        "viewLabel": "Conversation changes view"
+      },
       "close": "Close workspace",
       "currentTask": "Current task",
       "filePreview": {
@@ -5443,7 +5495,9 @@
           "missing-commit": "Pick a commit to review.",
           "missing-patch": "This turn’s retained changes are unavailable on its execution Host.",
           "missing-refs": "Pick a branch to compare against.",
-          "missing-run": "This turn has no recorded changes to show."
+          "missing-root": "This workspace folder no longer exists on disk, so its changes could not be compared.",
+          "missing-run": "This turn has no recorded changes to show.",
+          "missing-session": "Select a conversation to view its changes."
         }
       },
       "surfaceLabel": "Workspace view",
@@ -7401,7 +7455,9 @@
         "noMatchingCookies": "The selected profile has no cookies for that scope.",
         "noProfile": "The selected browser profile is no longer available.",
         "ok": "Imported {count, plural, one {# cookie} other {# cookies}}.",
+        "partitioned": "{count, plural, one {# partitioned or container cookie was} other {# partitioned or container cookies were}} skipped. Sign in directly on the site if needed.",
         "permissionDenied": "Access to the browser's saved keys was denied. No cookies were imported.",
+        "skippedSink": "{count, plural, one {# cookie was} other {# cookies were}} rejected by the target browser and skipped.",
         "unsupported": "Cookie import is unavailable for this browser on this system."
       },
       "scope": "What to import",
@@ -7594,6 +7650,14 @@
         },
         "importing": "Importing…",
         "noSources": "No browser with saved passwords was found on this device.",
+        "preview": {
+          "button": "Preview changes",
+          "cancel": "Cancel preview",
+          "commit": "Confirm import",
+          "conflictToggle": "Overwrite existing",
+          "conflictsHeading": "Conflicts ({count}) — choose items to overwrite:",
+          "summary": "Preview: {newCount} new, {conflictCount} conflicts, {identicalCount} unchanged, {invalidCount} invalid."
+        },
         "primaryPasswordSet": "This Firefox profile is protected by a Primary Password, which Cognia cannot unlock. Export the passwords from Firefox as CSV and import that file instead.",
         "profile": "Profile",
         "reason": {
@@ -7605,6 +7669,12 @@
         "source": "Browser",
         "sourceWithReason": "{label} ({reason})",
         "title": "Import passwords",
+        "undo": {
+          "button": "Undo newly imported ({count})",
+          "done": "Removed {count, plural, one {# newly imported password} other {# newly imported passwords}}.",
+          "failed": "Could not undo this import batch.",
+          "undoing": "Undoing…"
+        },
         "writeFailed": "{count, plural, one {# password could not be written to the secure store.} other {# passwords could not be written to the secure store.}}"
       },
       "lastUsed": "Last used {date}",
@@ -8091,7 +8161,7 @@
       "providers": "Providers",
       "skills": "Skills"
     },
-    "description": "Read providers, MCP servers, prompts and installed skills from CC Switch v4.0.18 (schema 21). Anthropic providers can update Cognia’s bundled SDK; other app protocols and managed logins remain browse-only.",
+    "description": "Read providers, MCP servers, prompts and installed skills from CC Switch v4.0.51 (schema 31). Anthropic providers can update Cognia’s bundled SDK; other app protocols and managed logins remain browse-only.",
     "dialog": {
       "agentsSection": "Also write to",
       "apiKey": "API key",
@@ -11769,6 +11839,7 @@
       "description": "This project ships configuration that can run commands on your machine. Trust it only if you wrote it or recognise the source.",
       "dontRun": "Don't run",
       "revokeHint": "You can revoke this trust later from Settings → Workspace Trust. The CLI and every agent on this Host follow the same trust.",
+      "saveFailed": "Could not save workspace trust on the Host. Try again.",
       "saving": "Saving…",
       "title": "Trust this workspace?",
       "trust": "Trust workspace",
@@ -12493,7 +12564,7 @@
       "context": "inspect context usage, cache, loaded items and configuration",
       "continue": "resume the most recent session directly",
       "copy": "copy a reply, code block, tool result, or your last message",
-      "council": "ask several models the same question and synthesize a consensus",
+      "council": "ask a Panel: two models answer, a judge writes one answer",
       "cwd": "browse or change the working directory",
       "detach": "detach from the Host and keep standalone JSONL unchanged",
       "diff": "review changed files, or compare this branch against a git ref",
@@ -12524,7 +12595,7 @@
       "models": "list this provider's models (catalog + live inventory) and switch",
       "mouse": "switch the fullscreen mouse model (select / scroll)",
       "open": "open a file in your editor (defaults to the last file referenced)",
-      "orchestrate": "analyze a task and run the best multi-model shape (council / ensemble / team)",
+      "orchestrate": "analyze a task and run the best shape (single agent / Panel / team)",
       "output-style": "switch the agent's response mode (concise / explanatory / learning)",
       "permissions": "view or clear remembered tool approvals",
       "plan": "review the last plan, or browse saved plans",
@@ -17187,6 +17258,12 @@
       "installRequested": "The host will update as soon as it can.",
       "lastChecked": "Last checked {when}",
       "lastError": "The last check failed: {error}",
+      "legacyInstallDialog": {
+        "cancel": "Cancel",
+        "confirm": "Continue legacy update",
+        "description": "This host predates version-checked updates and cannot confirm version {version} before installing. Continue with the legacy install command so it can upgrade to a release that supports verification?",
+        "title": "Update older host without version check?"
+      },
       "loading": "Reading the host's update state…",
       "outcome": {
         "installed": "Updated from {from} to {to} {when}.",
@@ -17915,6 +17992,10 @@
       "notFound": {
         "hint": "The resource or endpoint doesn't exist — check the URL or id.",
         "label": "Not found"
+      },
+      "officialQuotaProtection": {
+        "hint": "Official subscription quota protection paused this turn before exhaustion — wait for the window reset, switch providers, or adjust thresholds in Settings → Subscription.",
+        "label": "Quota protection active"
       },
       "offline": {
         "hint": "You appear to be offline — Cognia will retry once you're back online.",
@@ -25371,6 +25452,7 @@
         "openTask": "Open task",
         "replyNow": "Reply"
       },
+      "detailTruncated": "Proposal is too large to preview inline; open on host to inspect.",
       "emptyDescription": "Nothing is currently waiting on your decision or follow-up.",
       "emptyTitle": "All caught up",
       "filterAria": "Filter responsibility items",
@@ -25382,6 +25464,8 @@
         "radar_suggestion": "Radar",
         "sla_overdue": "Overdue SLA"
       },
+      "hostRequiredAction": "Available on the host running Radar / connectors",
+      "hostUnavailable": "Connect to a host to approve requests or update conversation status.",
       "kinds": {
         "blocked_commitment": "Blocked",
         "hitl_approval": "Approval",
@@ -25390,6 +25474,11 @@
         "sla_overdue": "Overdue SLA"
       },
       "loading": "Loading items waiting on you…",
+      "risk": {
+        "high": "High risk",
+        "low": "Low risk",
+        "medium": "Medium risk"
+      },
       "slaOverdueDetail": "Response SLA overdue by {minutes} min",
       "subtitle": "Pending approvals, drafts, overdue SLAs, blocked commitments, and Radar suggestions.",
       "title": "Needs my attention",
@@ -25397,7 +25486,9 @@
         "approved": "Approval granted",
         "denied": "Request denied",
         "dismissed": "Item dismissed",
+        "gone": "Request already resolved or expired",
         "radarAccepted": "Goal scheduled from Radar suggestion",
+        "refused": "The host could not apply this decision. Refreshing the list.",
         "resolved": "Conversation marked resolved"
       }
     },
@@ -29335,8 +29426,11 @@
     },
     "importLabel": "Import",
     "list": {
+      "cancelConnectivityCheck": "Cancel connectivity check",
+      "checkConnectivity": "Check enabled servers connectivity",
       "clearFilters": "Clear filters",
       "clearSelection": "Clear selection",
+      "connectivitySummary": "Connectivity check complete: {passed} reachable, {failed} failed.",
       "empty": "No MCP servers yet. Add one to expose external tools to Claude.",
       "emptyBrowsePresets": "Browse presets",
       "noMatch": "No servers match these filters.",
@@ -29380,6 +29474,10 @@
       "logs": "View {name} logs",
       "logsTooltip": "View logs",
       "moreActions": "More actions for {name}",
+      "probeChecking": "Checking connectivity…",
+      "probeDiscoveryFailed": "Discovery failed",
+      "probeError": "Connection failed: {error}",
+      "probeOk": "Reachable ({count, plural, one {# tool} other {# tools}})",
       "test": "Test {name}",
       "testDesktopOnly": "Desktop only",
       "testTooltip": "Test connection (10s timeout)",
@@ -29900,7 +29998,7 @@
       "deleteConfirm": {
         "cancel": "Cancel",
         "confirm": "Delete",
-        "description": "{count, plural, =1 {This permanently removes the memory, its history and evidence. This can't be undone.} other {This permanently removes # memories, their history and evidence. This can't be undone.}}",
+        "description": "{count, plural, =1 {This permanently removes the memory, its history, evidence, and saved citation excerpts. Previously generated reply text, exported backups, and offline devices keep existing copies until synced or replaced. This can't be undone.} other {This permanently removes # memories, their history, evidence, and saved citation excerpts. Previously generated reply text, exported backups, and offline devices keep existing copies until synced or replaced. This can't be undone.}}",
         "title": "{count, plural, =1 {Delete this memory?} other {Delete # memories?}}"
       },
       "deleteForever": "Delete permanently",
@@ -30823,6 +30921,7 @@
         "signalingUrlPlaceholder": "wss://signaling.cognia.cn/signaling",
         "stunInTurnField": "Skipping {value}: STUN entries go in the STUN servers field.",
         "title": "WebRTC remote access",
+        "turnExpiredWarning": "Provisioned TURN relay credentials expired after renewal failed. Remote relay fallback is paused until credentials are renewed.",
         "turnInIceField": "Skipping {value}: TURN entries go in the TURN servers field, which keeps their credentials in the OS keyring.",
         "turnProviderAuthTokenLabel": "Twilio Auth Token",
         "turnProviderCloudflare": "Cloudflare Calls",
@@ -30835,6 +30934,7 @@
         "turnProviderTokenStored": "Token stored — enter a new one to replace",
         "turnProviderTtlLabel": "Credential TTL (seconds, optional)",
         "turnProviderTwilio": "Twilio",
+        "turnRenewButton": "Renew now",
         "turnServersHelp": "Required only for symmetric NAT. Format: one `turn:host:port|username|credential` per line. Credentials are stored in the OS keyring — bring your own (Twilio, Cloudflare, coturn), or use the automatic provider below.",
         "turnServersLabel": "TURN servers (optional)",
         "turnServersPlaceholder": "turn:turn.example.com:3478|username|credential",
@@ -31572,6 +31672,8 @@
       "networkRow": "Network",
       "notificationsRow": "Notifications",
       "ocrRow": "OCR providers",
+      "organizationPeopleRow": "Organization people",
+      "organizationWorkspacesRow": "Shared workspaces",
       "pairing": "Pairing status",
       "pairingPaired": "Paired with desktop ({deviceId})",
       "pairingUnpaired": "Not paired with desktop yet",
@@ -34762,7 +34864,8 @@
         "minimum-samples": "At least 10 samples are needed; this capture has {samples}. Quiet intervals count toward coverage but add no sample.",
         "minimum-valid-intervals": "At least 10 valid intervals are needed.",
         "mutable-budget": "The budget is not immutable.",
-        "unknown-metric": "This budget's metric is no longer in the catalog."
+        "unknown-metric": "This budget's metric is no longer in the catalog.",
+        "unsupported-metric": "This capture's source does not advertise the capability required to measure this metric."
       },
       "runtimeKind": {
         "browser": "Browser",
@@ -34838,7 +34941,8 @@
           "minimum-valid-intervals": "At least 10 valid intervals are needed in each capture.",
           "requested-cadence-mismatch": "The captures were recorded at different cadences.",
           "source-kind-mismatch": "The captures come from different source kinds.",
-          "unit-mismatch": "The units differ."
+          "unit-mismatch": "The units differ.",
+          "unsupported-metric": "One or both captures came from a runtime that does not advertise the capability required to measure this metric."
         },
         "running": "Comparing…",
         "sourceMismatch": "These captures come from different sources; their metrics are not comparable.",
@@ -35116,18 +35220,28 @@
       "chatFirstVisibleTextP95": "Time from sending a message to the first frame that can show the reply's text, 95th percentile. Turns whose text arrived while the window was hidden are not counted.",
       "chatPersistenceP95": "Time the final durable save of a finished turn took, 95th percentile.",
       "chatResponseStreamP95": "Time from the first assistant text to the end of the stream, without the final save, 95th percentile.",
+      "chatSwitchFirstOpenP95": "Time from focusing a cold conversation to painting its full history, 95th percentile.",
+      "chatSwitchReopenP95": "Time from focusing an already-loaded conversation to painting it, 95th percentile.",
       "chatTurnP95": "Time from sending a message to the turn settling, save included, 95th percentile.",
       "cpu": "CPU used by the host's main process, normalized across all cores.",
       "diskIo": "Combined disk read and write throughput across the app's process tree.",
       "eventCount": "Event Timing entries lasting at least 16 ms observed this interval. Not every interaction produces an entry.",
       "eventLoopDelay": "How late timers fired — the 95th percentile event-loop delay.",
       "eventLoopUtilization": "Share of time the Node event loop was busy rather than idle.",
+      "eventPresentationDelayP95": "Time from event handler completion to the next painted frame, 95th percentile.",
       "eventProcessingP95": "95th percentile of processing duration among sampled Event Timing entries (at least 16 ms).",
       "fps": "Frames this window painted per second. Unmeasured while the window is hidden.",
       "frameGapP95": "95th percentile of visible animation-frame gaps in this interval. Hidden-window time is excluded.",
       "heapUtilization": "Used JavaScript heap divided by the browser-reported heap limit. Available only in supporting runtimes.",
+      "hostTurnDropped": "Total host_turn_observe telemetry deliveries that failed in this interval across settled reports, in-flight snapshots, and early dispatch reports.",
+      "hostTurnDroppedDispatch": "Early host_turn_observe dispatch reports that failed to reach the Host in this interval.",
+      "hostTurnDroppedInFlight": "In-flight host_turn_observe snapshots that failed to reach the Host in this interval.",
+      "hostTurnDroppedReport": "Settled host_turn_observe turn reports that failed to reach the Host in this interval.",
       "inputDelayP95": "95th percentile of input delay among sampled Event Timing entries (at least 16 ms). This is not INP.",
+      "interactionDurationP95": "Worst per-interaction duration grouped by browser interactionId, 95th percentile.",
       "jsHeap": "JavaScript heap in use by this window.",
+      "loafBlockingMs": "Total Long Animation Frame blocking time above 50 ms in this interval.",
+      "loafCount": "Long Animation Frames (>50 ms) observed in this interval on engines supporting LoAF.",
       "longTaskBlocking": "Sum of each observed long task’s duration beyond 50 ms in this interval. This is not Lighthouse Total Blocking Time.",
       "longTaskMax": "Longest main-thread task observed in this sampling interval.",
       "longTasks": "Main-thread tasks longer than 50 ms in each interval.",
@@ -35135,10 +35249,25 @@
       "memory": "Resident memory of the host's main process.",
       "nodeHeap": "JavaScript heap in use by the Node host.",
       "operationCancelled": "Instrumented operations rejected with AbortError in this interval.",
+      "operationCancelledDurationP95": "95th percentile of cancelled operation durations in this interval.",
       "operationCount": "Instrumented operations completed in this interval, including failures and cancellations. Nested operations are counted separately.",
+      "operationDropped": "Operations in this interval whose detailed timing was skipped because the 256 in-flight timing cap was full. Completion and error counts are still recorded.",
+      "operationDroppedActiveCap": "Operations in this interval whose detailed duration tracking was skipped because the 256 in-flight cap was reached; lightweight completion/error/cancellation counts were still recorded.",
       "operationDurationP95": "95th percentile of completed operation durations in this interval. Groups may overlap and have different timing boundaries; use Diagnose for per-operation details.",
+      "operationErrorDurationP95": "95th percentile of failed operation durations in this interval.",
       "operationErrors": "Instrumented operations that failed in this interval, including non-successful HTTP responses.",
       "operationInFlight": "Instrumented operations still in progress when this frame was sampled.",
+      "operationNetworkCount": "Network group operations completed in this interval.",
+      "operationNetworkDurationP95": "95th percentile of network operation durations in this interval.",
+      "operationStartupCount": "Startup group operations completed in this interval.",
+      "operationStartupDurationP95": "95th percentile of startup operation durations in this interval.",
+      "operationStorageCount": "Storage group operations completed in this interval.",
+      "operationStorageDurationP95": "95th percentile of storage operation durations in this interval.",
+      "operationSuccess": "Instrumented operations that succeeded in this interval.",
+      "operationSuccessDurationP95": "95th percentile of successful operation durations in this interval.",
+      "operationTimingOmitted": "Completed operations in this interval recorded without a duration sample (active-cap overflow, GC-cleaned unread streams, or unavailable clock), reconciling count with histogram count.",
+      "operationTransportCount": "Host call (transport) group operations completed in this interval.",
+      "operationTransportDurationP95": "95th percentile of host call operation durations in this interval.",
       "resourceCount": "Number of resource timing entries observed in this interval; not a count of all network requests.",
       "resourceDurationP95": "95th percentile of durations of resource timing entries observed in this interval.",
       "resourceTransfer": "Sum of browser-visible resource transfer bytes this interval. Cross-origin sizes may be hidden; this is not total network usage.",
@@ -35153,18 +35282,28 @@
       "chatFirstVisibleTextP95": "Chat time to first visible text (p95)",
       "chatPersistenceP95": "Chat final save (p95)",
       "chatResponseStreamP95": "Chat response stream (p95)",
+      "chatSwitchFirstOpenP95": "Thread switch first-open (p95)",
+      "chatSwitchReopenP95": "Thread switch reopen (p95)",
       "chatTurnP95": "Chat turn (p95)",
       "cpu": "App CPU",
       "diskIo": "Disk I/O",
       "eventCount": "Sampled event count",
       "eventLoopDelay": "Event loop delay (p95)",
       "eventLoopUtilization": "Event loop utilization",
+      "eventPresentationDelayP95": "Presentation delay (p95)",
       "eventProcessingP95": "Event processing p95",
       "fps": "Frame rate",
       "frameGapP95": "Frame gap p95",
       "heapUtilization": "Heap utilization",
+      "hostTurnDropped": "Dropped host turn reports",
+      "hostTurnDroppedDispatch": "Dropped early dispatch reports",
+      "hostTurnDroppedInFlight": "Dropped in-flight turn snapshots",
+      "hostTurnDroppedReport": "Dropped settled turn reports",
       "inputDelayP95": "Sampled input delay p95",
+      "interactionDurationP95": "Grouped interaction latency (p95)",
       "jsHeap": "JS heap",
+      "loafBlockingMs": "LoAF blocking time",
+      "loafCount": "Long animation frames",
       "longTaskBlocking": "Long-task blocking time",
       "longTaskMax": "Longest task",
       "longTasks": "Long tasks",
@@ -35172,10 +35311,25 @@
       "memory": "App memory",
       "nodeHeap": "Heap used",
       "operationCancelled": "Cancelled operations",
+      "operationCancelledDurationP95": "Cancelled operation duration (p95)",
       "operationCount": "Completed operations",
+      "operationDropped": "Dropped operation timings",
+      "operationDroppedActiveCap": "Dropped operation timings (in-flight cap)",
       "operationDurationP95": "Operation duration (p95)",
+      "operationErrorDurationP95": "Failed operation duration (p95)",
       "operationErrors": "Operation errors",
       "operationInFlight": "Operations in progress",
+      "operationNetworkCount": "Network operations",
+      "operationNetworkDurationP95": "Network operation duration (p95)",
+      "operationStartupCount": "Startup operations",
+      "operationStartupDurationP95": "Startup operation duration (p95)",
+      "operationStorageCount": "Storage operations",
+      "operationStorageDurationP95": "Storage operation duration (p95)",
+      "operationSuccess": "Successful operations",
+      "operationSuccessDurationP95": "Successful operation duration (p95)",
+      "operationTimingOmitted": "Operations without duration sample",
+      "operationTransportCount": "Host call operations",
+      "operationTransportDurationP95": "Host call duration (p95)",
       "resourceCount": "Resource count",
       "resourceDurationP95": "Resource duration p95",
       "resourceTransfer": "Visible resource transfer",
@@ -35192,6 +35346,7 @@
       "columns": {
         "cancelled": "Cancelled",
         "count": "Completed",
+        "errorP95Ms": "Err p95",
         "errors": "Errors",
         "inFlight": "In progress",
         "lastMs": "Last",
@@ -35199,14 +35354,15 @@
         "name": "Operation",
         "p50Ms": "p50",
         "p95Ms": "p95",
-        "samples": "Samples"
+        "samples": "Samples",
+        "successP95Ms": "OK p95"
       },
       "description": "Find slow startup, storage, host calls and HTTP requests. These fixed operation summaries stay in this window’s memory.",
-      "dropped": "{count} operations were not recorded because the 256 concurrent-operation limit was reached.",
+      "dropped": "{count} operations skipped detailed latency tracking (in-flight cap: {activeCap}); completion, error and cancellation counts were still recorded.",
       "empty": "No selected operations recorded yet. Use the app, then return to this panel.",
       "groups": {
         "network": {
-          "description": "Requests through the app’s platform fetch. Browser duration ends when headers arrive; native duration includes buffered response data. HTTP failures count as errors.",
+          "description": "Platform fetch, streaming fetch and provider requests. Headers arrival and full body completion are tracked separately across shells; 2xx and 3xx (including 304) succeed, while 4xx/5xx and mid-body read failures count as errors.",
           "label": "Network"
         },
         "startup": {
@@ -35226,13 +35382,24 @@
       "names": {
         "network": {
           "browser": {
-            "fetch": "Browser HTTP request"
+            "fetch": "Browser HTTP body complete",
+            "headers": "Browser HTTP headers"
           },
           "capacitor": {
-            "fetch": "Mobile HTTP request"
+            "fetch": "Mobile HTTP body complete",
+            "headers": "Mobile HTTP headers"
+          },
+          "provider": {
+            "fetch": "Provider HTTP body complete",
+            "headers": "Provider HTTP headers"
+          },
+          "stream": {
+            "body": "Streaming HTTP body complete",
+            "open": "Streaming HTTP headers"
           },
           "tauri": {
-            "fetch": "Desktop HTTP request"
+            "fetch": "Desktop HTTP body complete",
+            "headers": "Desktop HTTP headers"
           }
         },
         "startup": {
@@ -35252,13 +35419,20 @@
             "call": "Local host call"
           },
           "remote": {
-            "call": "Remote host call"
+            "call": "Remote host call",
+            "fallback": {
+              "http-to-relay": "Remote host fallback (HTTP → Relay)",
+              "rtc-to-http": "Remote host fallback (RTC → HTTP)"
+            },
+            "http-attempt": "Remote host HTTP attempt",
+            "retry-wait": "Remote host retry wait",
+            "rtc-attempt": "Remote host RTC attempt"
           }
         }
       },
       "off": "Collection is off.",
       "persistenceError": "Your choices apply now but could not be saved for your next visit. Turning collection off still takes effect immediately.",
-      "statisticsHint": "Completed, error and cancellation counts are cumulative since clear. Duration statistics use the latest 120 valid completions per operation, including failures and cancellations. Chart counts cover each sampling interval; interval p95 is unavailable above 500 valid samples. Nested operations may overlap, so durations must not be added.",
+      "statisticsHint": "Completed, error and cancellation counts are cumulative since clear, including lightweight counts when the 256 in-flight timing cap is reached. Overall, success and error duration percentiles each use their latest 120 valid samples. Interval captures export per-group, per-outcome distributions and dropped counts.",
       "title": "Application operations",
       "unavailable": "Unavailable"
     },
@@ -35473,10 +35647,21 @@
       }
     },
     "webVitals": {
+      "bfcacheRestore": "BFCache restore",
       "clear": "Clear Web Vitals",
       "collection": {
         "description": "Save the latest selected measurements locally in this window. Collection and reporting are off by default.",
         "label": "Collect Web Vitals"
+      },
+      "delivery": {
+        "delivered": "Delivered",
+        "disabled": "Telemetry off",
+        "failed": "Delivery failed",
+        "local-only": "Saved locally only",
+        "no-destinations": "No destination",
+        "partial-failure": "Remote delivery failed",
+        "pending": "Sending",
+        "sampled-out": "Sampled out"
       },
       "description": "Page loading, responsiveness and visual stability for this window. These are document-level measurements, not per-second samples or model response times. Values stay in memory for the current session.",
       "lifecycleHint": "Choices apply to this device or browser. Page-load metrics cover the document's first route; in-app navigations are measured separately where the browser reports them. Metrics may arrive after interaction or when hidden. Turning collection off stops recording and reporting immediately; Next.js observers remain until reload. Reload to begin a fresh measurement session after changing switches or clearing values.",
@@ -35506,6 +35691,7 @@
       },
       "milliseconds": "{value} ms",
       "pageLoad": {
+        "bfcacheTitle": "Restored page (BFCache)",
         "title": "Page load"
       },
       "persistenceError": "Your choices apply to this page but could not be saved for your next visit. Turning collection off still takes effect immediately.",
@@ -37290,6 +37476,7 @@
       "uninstall": "Uninstall",
       "uninstallSkipped": "{count, plural, =1 {1 plugin can't be uninstalled here and was skipped.} other {# plugins can't be uninstalled here and were skipped.}}",
       "updateAll": "Update {count}",
+      "updateNeedsReview": "{count, plural, =1 {1 plugin needs permission review in Updates before installing: {plugins}} other {# plugins need permission review in Updates before installing: {plugins}}}",
       "updateResult": "{ok} updated, {failed} failed",
       "updating": "Updating…"
     },
@@ -37321,7 +37508,8 @@
         "error": "Error",
         "loading": "Loading…",
         "onDemand": "On demand",
-        "suspended": "Suspended"
+        "suspended": "Suspended",
+        "waiting": "Waiting for service"
       },
       "uninstall": "Uninstall",
       "updateBadge": "Update available"
@@ -38005,7 +38193,10 @@
       "confirm": "Uninstall",
       "confirming": "Uninstalling…",
       "consumerAccess": "Its access grants are removed, while shared sign-in connections stay available to other plugins.",
+      "libraryExportsWarning": "Exports {count, plural, =1 {1 shared library contract} other {# shared library contracts}}.",
       "providerAccess": "Revocation of its sign-in connections is attempted where supported, and the connections are removed locally. Plugins using them lose access. If the provider is unavailable or revocation fails, vendor revocation cannot be confirmed.",
+      "requiredDependentsWarning": "Required by: {dependents}. Uninstall will be blocked until those plugins are removed first.",
+      "serviceConsumersWarning": "Service consumers affected: {consumers}. They will enter waiting state until another provider is active.",
       "title": "Uninstall plugin?"
     },
     "dependencies": {
@@ -38030,11 +38221,26 @@
       "cyclesTitle": "{count} dependency cycles",
       "graphLabel": "Dependency graph, ranked by install order",
       "hideGraph": "Hide dependency graph",
+      "libraryExportsTitle": "Library exports",
+      "libraryModuleKind": "Module",
+      "libraryRpcKind": "RPC",
+      "librarySharedScope": "shared",
       "loading": "Resolving dependencies…",
       "missing": "missing",
       "missingCount": "{count} missing",
       "noDependencies": "This plugin declares no dependencies.",
+      "optionalBadge": "optional",
+      "optionalServicesTitle": "Optional services",
+      "optionalTitle": "Optional dependencies",
+      "providesServicesTitle": "Provided services",
+      "requiresServicesTitle": "Required services",
+      "reverseDependentsTitle": "Used by installed plugins",
+      "reverseOptionalTag": "optional",
+      "reverseRequiredTag": "required",
+      "reverseServiceTag": "service",
       "root": "root",
+      "serviceAvailable": "Active",
+      "serviceUnavailable": "Waiting",
       "showAll": "Show all {count}",
       "showGraph": "Show dependency graph",
       "showLess": "Show fewer",
@@ -38763,7 +38969,9 @@
       "uninstallFailed": "Couldn't uninstall {name}",
       "uninstalled": "{name} uninstalled",
       "viewContributions": "View contributions",
-      "viewDetails": "View details"
+      "viewDetails": "View details",
+      "waitingForService": "{name} enabled — waiting for required service",
+      "waitingForServiceHint": "This plugin is enabled, but a required service provider is not active yet."
     },
     "loadUnpacked": {
       "cancel": "Cancel",
@@ -39623,6 +39831,18 @@
       "install": "Install",
       "installAll": "Install all",
       "recheck": "Re-check",
+      "scopeReview": {
+        "approveAndInstall": "Approve & install",
+        "cancel": "Cancel",
+        "description": "This version expands the plugin's access scope. Review and approve before installing.",
+        "networkAccess": "Expanded network access",
+        "permissions": "New permissions: {items}",
+        "readPaths": "New read paths: {items}",
+        "shellCommands": "New shell commands: {items}",
+        "title": "Additional permissions requested",
+        "wasmPreopens": "New WASM directories: {items}",
+        "writePaths": "New write paths: {items}"
+      },
       "title": "Plugin updates",
       "titleSingle": "Update {name}",
       "upToDate": "All plugins are up to date.",
@@ -41401,6 +41621,8 @@
       "createValueLabel": "Secret value (stored on Host only)",
       "createValuePlaceholder": "Paste secret value…",
       "created": "Secret saved on Host and authorized for this workspace.",
+      "deleteHostSecret": "Delete Host secret “{name}”",
+      "deleted": "Deleted “{name}” from Host.",
       "dotEnvApply": "Import {count} entries",
       "dotEnvButton": "Import .env",
       "dotEnvCancel": "Cancel",
@@ -43732,6 +43954,10 @@
       "unavailable": "Source was deleted, archived, or is unavailable.",
       "viewSource": "Show current source"
     },
+    "notify": {
+      "briefingBody": "Open Needs Me to review pending suggestions and source details.",
+      "briefingTitle": "Assistant briefing: {count, plural, one {# new suggestion} other {# new suggestions}}"
+    },
     "panel": {
       "empty": "No report yet. Run the radar to analyze your recent info diet.",
       "forceRun": "Force regenerate",
@@ -45217,11 +45443,15 @@
     },
     "available": {
       "afterStart": "To reach backup and settings safely, skip user plugins and start.",
+      "copiedSummary": "Summary copied",
+      "copyFailed": "Could not copy the diagnostic summary.",
+      "copySummary": "Copy summary",
       "crashFolder": "Open the crash reports folder",
       "description": "Your local data stays on this device. Logs and crash reports open from here; backup, export and settings open once the app has started.",
       "logsFolder": "Open the log folder",
       "openFailed": "The folder could not be opened.",
-      "title": "Available while in diagnostics mode"
+      "title": "Available while in diagnostics mode",
+      "toolsLabel": "Local diagnostic tools"
     },
     "banner": {
       "actions": {
@@ -45253,12 +45483,89 @@
     },
     "buildFooter": "Build {buildId}",
     "checkpoints": {
+      "actionGuideDatabase": "Retry re-runs the read-only storage check. Cognia cannot start without the local database.",
+      "actionGuideHeld": "Retry re-checks this subsystem. Keep off holds it disabled across future starts until you re-enable it; skipping user plugins on the left only affects this launch.",
+      "actionGuideSkipCheck": "Retry re-runs this check. Skip this check bypasses the check so startup can proceed, without turning the subsystem off.",
+      "blockedDownstream": "{count, plural, one {# downstream check is paused until {subsystem} passes.} other {# downstream checks are paused until {subsystem} passes.}}",
+      "checking": "Checking…",
       "description": "Each check is read-only. A failure stops the ones after it, because they depend on it.",
+      "details": "Details",
+      "diagnosticCode": "Code",
       "empty": "No health checks have run yet.",
+      "hideDetails": "Hide",
+      "passedCount": "{passed} / {total} passed",
       "running": "Running health checks",
       "title": "Subsystem health checks"
     },
     "description": "The app failed to start twice in a row, so plugins, connectors and background work are held back until each subsystem passes its health check.",
+    "railRegion": "Recovery overview and startup options",
+    "reasons": {
+      "blockedBy": "Waiting for {subsystem} to pass",
+      "connectorsAdapterMissing": {
+        "hint": "A saved connector references an adapter that this build no longer includes. Retry or skip this check to inspect connectors after startup.",
+        "title": "Configured connector adapter is missing"
+      },
+      "connectorsProbeThrew": {
+        "hint": "An unexpected error occurred while reading saved connector records. You can retry or skip this check to continue.",
+        "title": "Connector check threw an error"
+      },
+      "databaseProbeThrew": {
+        "hint": "An unexpected error occurred while probing local storage. Close any other Cognia window holding the database and retry.",
+        "title": "Database check threw an error"
+      },
+      "databaseUnreadable": {
+        "hint": "Local storage could not be read cleanly. Close other windows, inspect the logs folder, or retry.",
+        "title": "Local database is unreadable"
+      },
+      "externalAgentProbeThrew": {
+        "hint": "An unexpected error occurred while reading registered external agents. Retry or skip this check to continue.",
+        "title": "External agent check threw an error"
+      },
+      "externalAgentRegistryUnreadable": {
+        "hint": "One or more registered external agent entries are malformed. Skip this check to enter the app and clean them up in Settings.",
+        "title": "External agent registry is unreadable"
+      },
+      "pluginsManifestInvalid": {
+        "hint": "At least one installed plugin has an invalid manifest. Quarantine the suspected plugin or skip user plugins to enter Cognia safely.",
+        "title": "Invalid plugin manifest detected"
+      },
+      "pluginsProbeThrew": {
+        "hint": "An unexpected error occurred while reading or validating plugin manifests. Non-built-in plugins are held back; skip user plugins to start, then inspect plugins from the Plugins page.",
+        "title": "Plugin health check threw an error"
+      },
+      "proxyApplyFailed": {
+        "hint": "Your saved network proxy settings could not be applied to the desktop runtime. Retry, or skip user plugins and inspect Network settings.",
+        "title": "Failed to apply network proxy"
+      },
+      "proxyCredentialUnavailable": {
+        "hint": "The system keychain is locked, so saved proxy credentials cannot be read. Unlock secure storage above, then retry.",
+        "title": "Proxy credentials are unavailable"
+      },
+      "rendererReloadBudgetExhausted": {
+        "hint": "The interface crashed or reloaded repeatedly in a short window. Skip user plugins to start cleanly and check recent crash reports.",
+        "title": "Renderer reload limit reached"
+      },
+      "sidecarNotReady": {
+        "hint": "The local agent runtime did not report ready in time. Check proxy or keychain status, then retry.",
+        "title": "Agent sidecar is not ready"
+      },
+      "sidecarProbeThrew": {
+        "hint": "An unexpected error occurred while querying the local agent runtime status. Retry, or keep it off to inspect logs.",
+        "title": "Agent sidecar check threw an error"
+      },
+      "sidecarStartFailed": {
+        "hint": "The local agent runtime failed to start. Open the log folder to inspect sidecar output, or keep it off temporarily.",
+        "title": "Agent sidecar failed to start"
+      },
+      "workflowDefinitionUnreadable": {
+        "hint": "A stored workflow record is missing required identifiers. Skip this check to enter Cognia and review workflows.",
+        "title": "Workflow definition is unreadable"
+      },
+      "workflowProbeThrew": {
+        "hint": "An unexpected error occurred while reading saved workflows. Retry or skip this check to continue.",
+        "title": "Workflow check threw an error"
+      }
+    },
     "secretStore": {
       "description": "Cognia could not open its encrypted credential store because the system keychain did not allow access. Saved API keys, subscriptions, proxy passwords and plugin secrets stay unavailable until you unlock it.",
       "failed": "Unlock did not succeed. Allow access in the system keychain dialog, then try again.",
@@ -45289,6 +45596,7 @@
           "skipUserPluginsOnce": "Skip user plugins on the next start",
           "suspectRecorded": "{plugin} was starting when Cognia failed"
         },
+        "count": "{count, plural, one {# change} other {# changes}}",
         "empty": "No changes yet.",
         "entry": {
           "automatic": "Automatic",
@@ -45300,7 +45608,9 @@
           "tray": "Tray menu"
         },
         "entryBy": "{entry} · {actor}",
-        "title": "Recent changes"
+        "title": "Recent changes",
+        "toggleHide": "Collapse recent changes",
+        "toggleShow": "Expand recent changes"
       },
       "description": "Choose what the next start loads. Every change is recorded below.",
       "error": "The change was not applied: {error}",
@@ -45311,6 +45621,7 @@
       },
       "replaysHeld": "Interrupted automatic tasks are paused until you resume them.",
       "safeBoot": "Safe boot is on: plugins that are not built in stay off on every start until you leave it.",
+      "skipHint": "Skips third-party plugins for this launch only so you can reach chat, settings and backup right away.",
       "suspects": {
         "history": "Named by {count, plural, one {# failed start} other {# failed starts}}",
         "note": "A quarantined plugin stays off until you release it on the plugins page.",
@@ -45329,6 +45640,13 @@
       "pending": "Not checked yet",
       "skipped": "Skipped"
     },
+    "statusPill": {
+      "awaitingChoice": "Choose how to start",
+      "probing": "Checking subsystems",
+      "ready": "Checks passed",
+      "safeMode": "Diagnostics mode",
+      "unhealthy": "{count, plural, one {# failed start} other {# failed starts in a row}}"
+    },
     "subsystem": {
       "connectors": "Platform connectors",
       "database": "Local database",
@@ -45342,7 +45660,8 @@
       "title": "Suspected cause",
       "unknownSubsystem": "No single subsystem was identified."
     },
-    "title": "Cognia started in diagnostics mode"
+    "title": "Cognia started in diagnostics mode",
+    "windowLabel": "Cognia · Diagnostics"
   },
   "sandboxManagement": {
     "cancel": "Cancel",
@@ -48137,9 +48456,11 @@
         "installed": "Installed — Cognia opens in its own window.",
         "iosStepAdd": "Tap “Add to Home Screen”.",
         "iosStepShare": "Tap the Share button in Safari.",
+        "reloadNow": "Reload now",
         "title": "Install the app",
         "unavailable": "This browser cannot be prompted in-app — use its “Install app” / “Add to Home Screen” menu entry if present.",
-        "updateReady": "A new version was applied in the background and takes effect on the next launch."
+        "updateReady": "A new version was applied in the background and takes effect on the next launch.",
+        "updateWaiting": "A new version is ready. Reload when convenient to switch without interrupting active work."
       },
       "legal": {
         "acknowledgements": "Built with open source",
@@ -48200,6 +48521,8 @@
         "autoCheckLabel": "Check for updates automatically",
         "autoDownloadDescription": "Download the signed package in the background. Installation still requires confirmation.",
         "autoDownloadLabel": "Download updates automatically",
+        "catalogDegraded": "The signed update catalog was unreachable; this offer came from the fallback release feed (signature still verified on download).",
+        "catalogMismatch": "The signed catalog offered this release, while the fallback release feed reported a different version. Installing verifies both match.",
         "checkIntervalDescription": "How often a running desktop app contacts the update endpoint.",
         "checkIntervalLabel": "Check frequency",
         "checkUpdates": "Check for updates",
@@ -51273,6 +51596,7 @@
             "auth_failed": "Authentication failed — the platform rejected the credential; update or reconnect it",
             "credentials_missing": "Credentials missing — set App ID / App Secret",
             "credentials_unavailable": "Credentials unavailable — keyring access denied",
+            "heartbeat_stale": "Heartbeat stale — no recent signal from the runtime",
             "no_data": "No inbound data — connection idle or closed",
             "transport_error": "Transport error — reconnecting"
           },
@@ -51769,6 +52093,7 @@
         "archivedBadge": "archived",
         "characterPrefix": "char:{id}",
         "computerUseBadge": "CU",
+        "computerUseDynamicRoutingNote": "Active routing rules on this bot may choose a different character or target per message.",
         "computerUseLabel": "Computer Use",
         "computerUseLimitedBadge": "CU held back",
         "computerUseLimitedBy": {
@@ -52796,18 +53121,22 @@
       "personalSources": {
         "allowQueriesLabel": "Allow assistant queries",
         "argsLabel": "Arguments",
+        "clearSecretAction": "Clear saved token",
         "commandLabel": "Command",
+        "configEnvLabel": "OAuth credentials file path ({envKey})",
+        "configEnvPlaceholder": "/path/to/gcp-oauth.keys.json (optional if in default folder)",
         "detectedVersion": "Detected CLI v{version}",
         "docsLink": "Setup guide",
         "hostRequiredNotice": "Personal data source setup and CLI/MCP verification require the desktop app or a paired runtime host.",
         "includeInRadarLabel": "Include in Attention Radar summaries",
-        "larkSetupHint": "Lark Calendar and Tasks use the built-in lark-cli integration. Sign in on the host terminal, then click Verify:",
+        "larkSetupHint": "Lark Calendar and Tasks reuse the built-in lark-cli binary together with your Cognia Feishu Connector user OAuth token. Connect your Lark adapter under Adapters, then click Verify.",
+        "mcpAuthHint": "Sign in on the host terminal before verifying:",
         "openOutboundPolicy": "Outbound policy",
-        "outboundGovernanceHint": "External sends (send_email, send_mail, reply_email, forward_email, send_calendar_invite) are governed by Outbound Recipient Authorization.",
+        "outboundGovernanceHint": "External writes (send_email, send-mail, reply-mail-message, create-event, create-calendar-event, lark_calendar_create_event, lark_task_assign) are governed by Outbound Recipient Authorization.",
         "probeAll": "Verify all",
         "saveAndConnect": "Save & enable",
         "secretLabel": "Keyring secret ({envKey})",
-        "secretPlaceholder": "Stored encrypted in OS keyring (optional if using browser auto-auth)",
+        "secretPlaceholder": "Optional bearer token stored encrypted in OS keyring (or sign in via CLI below)",
         "sources": {
           "gmail": {
             "description": "Search threads, inspect messages, and draft or send mail via stdio MCP.",
@@ -52838,6 +53167,9 @@
         "subtitle": "Connect calendar, mail, and task sources for your personal assistant and Attention Radar.",
         "title": "Personal data sources",
         "toasts": {
+          "invalidPathMultiline": "OAuth credentials path must be a single-line file path, not file contents.",
+          "invalidPathPii": "OAuth credentials path appears to contain a secret or personal identifier.",
+          "invalidPathSecret": "Enter the local file path to gcp-oauth.keys.json, not raw JSON or secret tokens.",
           "saveFailed": "Could not save personal source configuration.",
           "saved": "{name} saved and enabled"
         },
@@ -54275,6 +54607,8 @@
         "title": "Local persistence runtime"
       },
       "backup": {
+        "apiKeysRequireEncryption": "Backups that include API keys must be encrypted. Choose automatic device encryption or a passphrase.",
+        "credentialPortabilityNote": "Encrypted backups include model and search API keys. OAuth sessions, Host-sealed keys, project secrets, and browser passwords stay on each device and must be re-signed-in or re-bound after restore.",
         "desktopHotBackup": {
           "badge": "Desktop disaster recovery (.cgdh)",
           "createButton": "Create hot backup…",
@@ -54361,6 +54695,8 @@
           "folderPlaceholder": "Pick a folder to write backups to.",
           "folderSet": "Folder updated.",
           "intervalLabel": "Interval (days, 1–30)",
+          "maxTotalMbLabel": "Max folder size (MB, 0 = unlimited)",
+          "maxTotalMbPlaceholder": "Unlimited",
           "pickFolder": "Choose folder…",
           "reminderHint": "If your last successful backup is older than this, the overview tab shows a soft reminder banner.",
           "reminderLabel": "Reminder cadence (days, 0 disables)",
@@ -54493,8 +54829,16 @@
       },
       "clearAllAppData": "AppData and generated files",
       "clearAllBrowserPreview": "browser cookies and preferences",
+      "clearAllMcpSecrets": "Web MCP credentials",
       "clearAllPartial": "Database reset; {items} could not be removed. Reloading…",
+      "clearAllPasswordVault": "local browser password vault",
+      "clearAllPasswordVaultHint": "Device-level vault shared across accounts on this machine. Leave unchecked to keep saved website passwords.",
+      "clearAllPasswordVaultLabel": "Also clear local browser password vault",
       "clearAllProviderSecrets": "stored provider and search API keys",
+      "clearAllReloadNow": "Reload now",
+      "clearAllRetryButton": "Retry failed cleanup",
+      "clearAllRetryResolved": "Remaining items cleared. Reloading…",
+      "clearAllScopeNote": "Clears this account database, stored provider/search/MCP keys, and embedded + local Chromium sessions.",
       "clearAllSuccess": "All data cleared. Reloading…",
       "clearButton": "Clear…",
       "clearConfirmAction": "Permanently delete",
@@ -54505,6 +54849,53 @@
       "clearTargetLabel": "Target",
       "clearTitle": "Clear data",
       "clearing": "Clearing…",
+      "credentialInventory": {
+        "categories": {
+          "browser": "Browser password vault",
+          "host": "Remote Host secrets",
+          "mcp": "MCP server credentials",
+          "project": "Project environment secrets",
+          "provider": "Model provider keys",
+          "search": "Search provider keys",
+          "skills": "Skills marketplace token",
+          "turn": "WebRTC TURN relay"
+        },
+        "count": "{count, plural, one {# item} other {# items}}",
+        "description": "Read-only summary of where credentials are held, which target uses them, and where to rotate or revoke them. Secret values are never displayed here.",
+        "empty": "No stored credentials detected on this account or connected Hosts.",
+        "expiredAt": "Expired: {time}",
+        "expiresAt": "Expires: {time}",
+        "holders": {
+          "device-password-vault": "Device password vault",
+          "host": "Host ({label})",
+          "host-project-secrets": "Host project secrets",
+          "local-keyring": "Local OS keyring",
+          "local-secret-store": "Local secret store"
+        },
+        "labels": {
+          "browserVault": "Saved website logins",
+          "legacyDefault": "Default API key",
+          "staticTurn": "{count, plural, one {# static relay} other {# static relays}}"
+        },
+        "manage": "Manage",
+        "meta": "Holder: {holder} · Scope: {scope} · {label}",
+        "refresh": "Refresh credential inventory",
+        "scopes": {
+          "active-account": "Active account",
+          "device-shared": "Shared on this device",
+          "mcp-servers": "MCP servers",
+          "project-workspaces": "Project workspaces",
+          "remote-host": "Remote Host",
+          "webrtc-companion": "WebRTC companion"
+        },
+        "status": {
+          "attention": "Needs binding",
+          "configured": "Active",
+          "expired": "Expired"
+        },
+        "title": "Credentials overview",
+        "updatedAt": "Updated: {time}"
+      },
       "description": "Export, import, or wipe your local data. Your conversations and settings live in your browser/IndexedDB; nothing leaves the device unless you opt in.",
       "domain": {
         "a2ui": {
@@ -56261,6 +56652,7 @@
       "colSession": "Session",
       "colStatus": "Status",
       "colStream": "Streaming",
+      "colStreamOutcome": "Stream outcome",
       "colTime": "Time",
       "colTokens": "Tokens",
       "concurrencyHeading": "Concurrency limits",
@@ -56386,6 +56778,7 @@
       "lanAllowlistLoopbackOnly": "The listener binds to your network, but the allowlist only admits this machine. Add a range such as 192.168.1.0/24 for other devices to connect.",
       "lanWarning": "LAN binding exposes the gateway to your local network. Keep the IP allowlist tight and every key scoped — only allow-listed IPs with a valid key get through.",
       "latencyMs": "{ms}ms",
+      "latencyUnknown": "—",
       "legacyKeysHeading": "Replace keys from an earlier version",
       "legacyKeysHelp": "{count, plural, one {One older key is} other {# older keys are}} not bound to a local account and can no longer access this gateway. Create a new key below for the current account, then update the external tools that use it. Your provider credentials are unchanged.",
       "listenerHeading": "Listener",
@@ -56608,6 +57001,9 @@
       "streamIdleTimeout": "Stream idle timeout (s)",
       "streamIdleTimeoutHelp": "Abandon a streaming response after this long with no bytes from the upstream. 0 waits forever, which leaks a concurrency slot if the upstream never closes.",
       "streamNo": "No",
+      "streamOutcomeCancelled": "Cancelled",
+      "streamOutcomeComplete": "Complete",
+      "streamOutcomeError": "Error",
       "streamYes": "Yes",
       "strippedFields": "Stripped request fields",
       "strippedFieldsHelp": "Client fields removed from every upstream request (billing / privacy / behaviour toggles). Dotted paths reach nested leaves.",
@@ -56617,11 +57013,13 @@
       "subscriptionRotationProvider": "{providerId} · {count, plural, one {# available account} other {# available accounts}}",
       "summaryAvgLatency": "Avg latency",
       "summaryCost": "Est. cost",
+      "summaryErrorsAndCancelledHint": "{errors, plural, one {# error} other {# errors}} · {rate} · {cancelled, plural, one {# cancelled} other {# cancelled}}",
       "summaryErrorsHint": "{errors, plural, one {# error} other {# errors}} · {rate}",
       "summaryRequests": "Requests",
       "summaryScope": "Totals for the {count, plural, one {# request} other {# requests}} listed below.",
       "summaryScopeFiltered": "Totals for the {count, plural, one {# request} other {# requests}} that match the filters.",
       "summaryTokens": "Tokens (in/out)",
+      "summaryUnknownLatencyHint": "{count, plural, one {# unmeasured} other {# unmeasured}}",
       "tickets": {
         "activeHeading": "Active tickets",
         "activeHelp": "Metadata only — ticket secrets are never stored or shown.",
@@ -57805,6 +58203,7 @@
           "discard": "Not now",
           "estimate": "{sessions, plural, one {# conversation} other {# conversations}}, about {calls, plural, one {# model call} other {# model calls}} over roughly {tokens, number} input tokens.",
           "estimateCaveat": "An estimate in both directions: some windows are skipped before they reach a model, and conversations with long tool output cost more than the average.",
+          "failedDescription": "The last sweep did not finish cleanly ({scanned, number} of {total, number} conversations checked, {claims, plural, one {# fact learned} other {# facts learned}}). Check your model settings and try again.",
           "noWorkspace": "Open a workspace to sweep its history.",
           "pause": "Pause",
           "pauseFailed": "Couldn't pause the sweep",
@@ -57813,6 +58212,7 @@
           "proposeFailed": "Couldn't estimate the sweep",
           "resume": "Resume",
           "resumeFailed": "Couldn't resume the sweep",
+          "retry": "Estimate again",
           "title": "Backfill this workspace's history"
         },
         "budget": {
@@ -59709,14 +60109,6 @@
         "description": "The Workflow Copilot's role in the workflow editor chat: read first, propose changes, never edit directly.",
         "title": "Workflow Copilot"
       },
-      "developer__workflow__ensemble__synthesizer": {
-        "description": "Merges the attempts of an ensemble workflow node into one best answer.",
-        "title": "Ensemble node synthesizer"
-      },
-      "developer__workflow__ensemble__synthesizer__request": {
-        "description": "The request carrying every attempt to the ensemble node's synthesizer.",
-        "title": "Ensemble node request"
-      },
       "developer__workflow__extract__system": {
         "description": "Has an extract workflow node return the requested fields as a JSON object.",
         "title": "Extract node"
@@ -59844,10 +60236,6 @@
       "generation__canvas__translate": {
         "description": "Translates the Canvas content into the chosen language, keeping its formatting.",
         "title": "Canvas: translate"
-      },
-      "generation__council__synthesis": {
-        "description": "Merges the council members' answers into one response and rates how far they agreed.",
-        "title": "Council synthesis"
       },
       "generation__image-edit__remove-background": {
         "description": "Asks the image model to remove the background, in the chat image workbench and the plugin media tools.",
@@ -66057,6 +66445,12 @@
           "warnHelp": "Highlight a window once usage reaches this percentage.",
           "warnLabel": "Warning threshold (%)"
         },
+        "quotaProtection": {
+          "description": "Pause official ChatGPT/Codex requests before the 5-hour or 7-day window runs out so Codex does not drop into Reserve mode. Free codex-auto-review stays exempt.",
+          "fiveHourLabel": "5-hour pause threshold (%)",
+          "sevenDayLabel": "7-day pause threshold (%)",
+          "title": "Official quota protection"
+        },
         "save": "Apply settings",
         "saveFailed": "Couldn't save settings: {error}",
         "saved": "Settings saved.",
@@ -66634,6 +67028,14 @@
         "visibleHelp": "Floor 60 seconds.",
         "visibleLabel": "Cadence when this page is visible (seconds)"
       },
+      "quotaProtection": {
+        "description": "Pause official subscription requests before the 5-hour or 7-day window runs out so your account does not fall into throttled reserve mode.",
+        "enableHelp": "Off by default. Retains the last known reading if a refresh fails and lifts automatically once the window resets. Free official models (such as codex-auto-review) stay exempt.",
+        "enableLabel": "Pause official requests near quota cap",
+        "fiveHourLabel": "5-hour pause threshold (%)",
+        "sevenDayLabel": "7-day pause threshold (%)",
+        "title": "Official quota protection"
+      },
       "threshold": {
         "description": "Highlights the Overview tab when utilization crosses this percentage.",
         "help": "0–100. Default 90.",
@@ -66689,9 +67091,16 @@
         "description": "Estimated daily spend across the selected range.",
         "empty": "No usage in this range yet.",
         "heatmap": {
+          "applyFilter": "Apply to filter",
           "cell": "{date}: {cost} · {requests, plural, =0 {no requests} one {# request} other {# requests}}",
+          "clearSelection": "Clear",
+          "drilldownHint": "Click a day to inspect hourly spend; Shift+click another day for a date span.",
+          "hourTick": "{hour}h",
+          "hourlyTitle": "Hourly breakdown ({date})",
           "less": "Less",
           "more": "More",
+          "pinnedFilter": "Filtered: {span}",
+          "rangeTitle": "Daily breakdown ({start} – {end})",
           "total": "{cost} over the last {days, plural, one {# day} other {# days}} · {requests, plural, one {# request} other {# requests}}"
         },
         "stackBy": {
@@ -66707,6 +67116,18 @@
           "label": "Chart view",
           "stacked": "Stacked by series"
         }
+      },
+      "currency": {
+        "autoFallback": "Auto rate (offline fallback: {rate})",
+        "autoRate": "Auto exchange rate",
+        "free": "Free",
+        "label": "Display currency",
+        "manualRate": "Fixed rate ({rate})",
+        "options": {
+          "cny": "CNY (¥)",
+          "usd": "USD ($)"
+        },
+        "rateSource": "Rate: 1 USD = {rate} CNY ({source})"
       },
       "display": {
         "aria": "Usage display mode",
@@ -66747,6 +67168,7 @@
       "models": {
         "cacheHitRate": "Cache hit rate",
         "colCache": "Cache read",
+        "colCacheHit": "Cache hit",
         "colCacheWrite": "Cache write",
         "colCost": "Cost",
         "colInput": "Input",
@@ -67725,7 +68147,8 @@
       "spawnDenied": "Terminal blocked by a plugin",
       "spawnError": "Couldn't open terminal: {message}",
       "splitRight": "Split terminal right (Ctrl+\\)",
-      "sshConnecting": "Connecting to {name}…"
+      "sshConnecting": "Connecting to {name}…",
+      "terminateError": "Couldn't terminate terminal: {message}"
     },
     "emptyState": {
       "cloud": {
@@ -69365,7 +69788,9 @@
       "missing-commit": "{root} needs its own commit SHA.",
       "missing-patch": "{root} no longer has this turn’s retained patch.",
       "missing-refs": "{root} needs its own base and target references.",
-      "missing-run": "{root} has no agent run to review — only the repository the last turn wrote in does."
+      "missing-root": "{root} no longer exists on disk, so its changes could not be compared.",
+      "missing-run": "{root} has no agent run to review — only the repository the last turn wrote in does.",
+      "missing-session": "{root} needs a conversation to look up its net changes."
     }
   },
   "updates": {
@@ -69379,6 +69804,16 @@
       "review-permissions": "Review and install",
       "run-package-manager": "Show command",
       "update-host": "Update the host"
+    },
+    "activeWorkDialog": {
+      "activeChats": "{count, plural, one {# active chat} other {# active chats}}",
+      "description": "Installing or restarting now may interrupt ongoing work: {details}. You can wait until it finishes, or continue anyway.",
+      "proceed": "Continue anyway",
+      "runningTerminals": "{count, plural, one {# running terminal} other {# running terminals}}",
+      "runningWorkflows": "{count, plural, one {# running workflow} other {# running workflows}}",
+      "title": "Active work is still running",
+      "unsavedDrafts": "{count, plural, one {# unsaved draft} other {# unsaved drafts}}",
+      "wait": "Wait until finished"
     },
     "allCurrent": "Everything is up to date.",
     "ambiguousSource": "Cognia could not tell which package manager installed the CLI. Pick the one you used.",
@@ -69415,6 +69850,15 @@
       "timeout": "The update service did not answer in time.",
       "unknown": "The update failed.",
       "unsupported": "This device cannot install this update."
+    },
+    "errorCode": {
+      "active_work_in_progress": "Active work is still running. Finish it or confirm again to continue installing.",
+      "candidate_changed": "A different version or build is now available. Check again to review and confirm the new update.",
+      "host_unreachable": "Could not reach this paired host. Check its connection and try again.",
+      "host_update_version_check_unsupported": "This older host predates version-checked updates and cannot verify the selected version before installing.",
+      "persist_attempt_failed": "Could not record the update attempt before starting, so nothing was changed.",
+      "skill_check_required": "Check for updates again so the exact skill snapshot can be verified before installing.",
+      "skill_content_changed": "This skill changed upstream after it was reviewed. Check again before installing."
     },
     "groupHint": {
       "apps-and-runtimes": "The Cognia app on this device, plus the command-line agent.",
@@ -69453,12 +69897,20 @@
       "skill": "Skill"
     },
     "lastChecked": "Last checked {when}",
+    "legacyHostDialog": {
+      "cancel": "Cancel",
+      "confirm": "Continue legacy update",
+      "description": "{host} is running an older release that does not support confirming version {version} before installing. Continuing uses the legacy install command so the host can upgrade to a version with verification.",
+      "title": "Update older host without version check?"
+    },
+    "legacyHostInstallAction": "Update older host…",
     "neverChecked": "Not checked yet",
     "newVersion": "Version {version}",
     "notInstalledLocally": "Not connected. The store lists version {version}.",
     "nothingHere": "Nothing here can be updated on this device.",
     "permissionsExpanded": "This version asks for more access than the one you have.",
     "progressPercent": "{percent}% downloaded",
+    "recheckAction": "Check again",
     "recovery": {
       "contactSupport": "Report a problem",
       "freeSpace": "Free up space",
@@ -70349,7 +70801,7 @@
       "graphCycle": "Part of a cycle ({nodes}). Back-edges never re-execute — move the nodes that should repeat inside a Loop container instead.",
       "joinPolicyInLoop": "Join policy \"{policy}\" is ignored inside a loop body — loop subgraphs always wait for ALL branches. Move the join to the top level for any/race semantics.",
       "kindReplaced": "This node ({kind}) was removed in {removedIn} and can no longer run. Re-author this step with {replacedBy}.",
-      "kindRetired": "This node ({kind}) was removed in {removedIn} and can no longer run. Re-author this step, or install the compatibility plugin that provides it.",
+      "kindRetired": "This node ({kind}) was removed in {removedIn} and can no longer run. {hasCompatPlugin, select, yes {Re-author this step, or install the compatibility plugin that provides it.} other {Re-author this step.}}",
       "missingParent": "Belongs to a container ({parentId}) that no longer exists.",
       "missingTrigger": "No trigger node — this workflow can only be started manually.",
       "orphanNode": "Not reachable from any trigger; it will never run.",
@@ -70890,47 +71342,6 @@
           "hint": "Provider id, including OpenAI-compatible ids like openrouter, deepseek, groq, codex, or azure.",
           "label": "Provider",
           "placeholder": "openrouter"
-        }
-      },
-      "aiCouncil": {
-        "councillorsJson": {
-          "hint": "Array of '{' name, modelAlias, systemPrompt? '}' objects. modelAlias uses Settings -> Routing aliases.",
-          "label": "Councillors JSON",
-          "placeholder": "[\n  '{' \"name\": \"Reviewer\", \"modelAlias\": \"smart\" '}',\n  '{' \"name\": \"Fast pass\", \"modelAlias\": \"fast\" '}'\n]"
-        },
-        "executionMode": {
-          "label": "Execution mode",
-          "options": {
-            "parallel": "Parallel",
-            "serial": "Serial"
-          }
-        },
-        "maxConcurrency": {
-          "hint": "Maximum councillor calls running at once in parallel mode.",
-          "label": "Max concurrency"
-        },
-        "piiGate": {
-          "block": "Block (fail the step)",
-          "hint": "Runs before the prompt egresses to every councillor and the synthesizer.",
-          "label": "PII gate",
-          "off": "Off",
-          "redact": "Redact"
-        },
-        "prompt": {
-          "label": "Prompt"
-        },
-        "synthesisInstructions": {
-          "hint": "Optional guidance for the final synthesis pass.",
-          "label": "Synthesis instructions"
-        },
-        "synthesizerAlias": {
-          "hint": "Routing alias for the model that merges councillor responses.",
-          "label": "Synthesizer alias",
-          "placeholder": "quality"
-        },
-        "timeoutMs": {
-          "hint": "Per-councillor timeout. Valid range: 1000-600000 ms.",
-          "label": "Timeout (ms)"
         }
       },
       "aiEmbed": {
@@ -71838,78 +72249,6 @@
             "label": "Diff title",
             "placeholder": "Proposed fix"
           }
-        }
-      },
-      "ensemble": {
-        "aggField": {
-          "hint": "Object field to vote / count on. Empty = the whole result.",
-          "label": "Field"
-        },
-        "aggregation": {
-          "hint": "How to reduce the N samples into one result.",
-          "label": "Aggregation",
-          "options": {
-            "bestOf": "Best of (by score)",
-            "majority": "Majority vote on a field",
-            "synthesize": "Synthesize (final agent)",
-            "threshold": "Threshold count"
-          }
-        },
-        "iterationConcurrency": {
-          "hint": "Max samples running at once.",
-          "label": "Concurrency"
-        },
-        "lens": {
-          "hint": "One steering prompt per line; cycled across samples (e.g. adversarial verify).",
-          "label": "Lenses (optional)",
-          "placeholder": "Argue FOR the claim\nArgue AGAINST the claim"
-        },
-        "n": {
-          "hint": "How many times to run the target.",
-          "label": "Samples (N)"
-        },
-        "outputSchema": {
-          "hint": "Typed output enables field-based voting.",
-          "label": "Sample output schema"
-        },
-        "piiGate": {
-          "block": "Block (fail the step)",
-          "hint": "Runs before the prompt egresses to every sample.",
-          "label": "PII gate",
-          "off": "Off",
-          "redact": "Redact"
-        },
-        "prompt": {
-          "label": "Prompt"
-        },
-        "scoreField": {
-          "hint": "Numeric field to maximize.",
-          "label": "Score field"
-        },
-        "synthesizerAlias": {
-          "hint": "Routing alias for the final merge model.",
-          "label": "Synthesizer alias",
-          "placeholder": "e.g. quality"
-        },
-        "targetKind": {
-          "hint": "What to run N times.",
-          "label": "Target",
-          "options": {
-            "agentTurn": "Agent turn (inline)",
-            "subworkflow": "Sub-workflow"
-          }
-        },
-        "targetModel": {
-          "hint": "Model for each agent sample.",
-          "label": "Model (optional)"
-        },
-        "threshold": {
-          "hint": "Minimum matching samples to pass.",
-          "label": "Threshold"
-        },
-        "workflowId": {
-          "hint": "The workflow to run for each sample.",
-          "label": "Sub-workflow"
         }
       },
       "eval": {
@@ -74568,7 +74907,6 @@
         "conditions": "Conditions",
         "content": "Content",
         "conversationKey": "Conversation",
-        "councillors": "Council members",
         "cron": "Schedule",
         "dataJson": "Import JSON",
         "datasetId": "Dataset",
@@ -74631,7 +74969,6 @@
         "start": "Start",
         "stepId": "Step",
         "subgoalId": "Subgoal",
-        "synthesizerAlias": "Synthesizer",
         "systemPrompt": "System prompt",
         "tabId": "Terminal tab",
         "targetConversationKey": "Target conversation",
@@ -76243,24 +76580,16 @@
           "description": "LLM-based classification into one of N labels.",
           "label": "Classify"
         },
-        "council": {
-          "description": "Fan the prompt out to several models, then synthesize a consensus answer.",
-          "label": "Council"
-        },
         "embed": {
           "description": "Generate an embedding vector for semantic similarity.",
           "label": "Embed text"
-        },
-        "ensemble": {
-          "description": "Run a target N times, then vote / threshold / best-of / synthesize the samples.",
-          "label": "Ensemble"
         },
         "extract": {
           "description": "Structured extraction (JSON schema) from free-form text.",
           "label": "Extract data"
         },
         "prompt": {
-          "description": "Direct LLM call. Uses the configured provider routing.",
+          "description": "One LLM call, or a Cascade or Panel of models (its action). Uses the configured provider routing.",
           "label": "AI prompt"
         }
       },
@@ -77312,6 +77641,13 @@
     "access": {
       "actionsHeading": "What you can do",
       "confirmed": "Last confirmed",
+      "effectiveLimits": {
+        "folder_untrusted": "Restricted Mode: at least one folder in this workspace is not trusted by the Host, so project code, hooks, LSP servers and disk-mutating tools are limited until you trust it.",
+        "paired_client_host_managed": "Connected as a paired client: creating workspaces and editing capability overrides are managed on the Host.",
+        "workspace_archived": "This workspace is archived: new scheduled tasks, bots, auto-replies and background workflows will not start until you restore it.",
+        "workspace_retired": "This shared workspace is retired and read-only until its content is purged. An organization owner or admin can restore it before then."
+      },
+      "effectiveLimitsHeading": "Active limits",
       "featuresHeading": "Shared features",
       "guest": "Guest",
       "loading": "Checking your access…",
@@ -77325,6 +77661,11 @@
         "error": "Access could not be checked: {message}",
         "hidden": "This workspace is not shared with you.",
         "not-signed-in": "Sign in to see your access."
+      },
+      "verdict": {
+        "blocked": "Restricted",
+        "full": "Full access",
+        "limited": "Limited"
       },
       "viaOrgAdmin": "through organization admin",
       "workspaceRole": "Workspace role"
@@ -77437,12 +77778,14 @@
       "globallyOff": "off for every workspace",
       "globallyOn": "on for every workspace",
       "loading": "Loading capabilities",
+      "managedOnHost": "Workspace capability overrides are managed on the Host.",
       "mcpServers": "MCP servers",
       "noMcpServers": "No MCP servers are configured yet. Add them in <link>Settings → MCP</link>.",
       "noSkills": "No skills are defined yet. Add them in <link>Settings → Skills</link>.",
       "noTemplates": "No shared templates yet.",
       "overrideCount": "{count, plural, =0 {no overrides} one {# override} other {# overrides}}",
       "pluginsAreGlobal": "Plugins are not switched one by one per workspace: their enabled flag records what is actually running. A workspace chooses a whole cogset instead (above). Manage plugins in <link>Settings → Plugins</link>.",
+      "saveFailed": "Couldn't save workspace capabilities. Try again.",
       "skills": "Skills",
       "state": {
         "inherit": "Inherit",
@@ -77623,6 +77966,7 @@
       "confirmDetach": "Remove, keep conversations",
       "create": "Create workspace",
       "createFailed": "Couldn't create the workspace. Try again.",
+      "createOnHostOnly": "Create new workspaces on the Host this device is paired with.",
       "created": "Workspace created",
       "defaultAgentHint": "New conversations you start in this workspace begin as this agent. Pick a variant to give this workspace its own configuration.",
       "defaultAgentLabel": "Default agent",
@@ -77649,7 +77993,9 @@
       "discardConfirm": "Discard and switch",
       "discardDescription": "Your edits to this workspace have not been saved. Switching now throws them away.",
       "discardTitle": "Discard unsaved changes?",
+      "editOnHostOnly": "This workspace is managed on its Host. Connect to a Host that accepts workspace edits, or make the change on the Host.",
       "empty": "No workspaces yet",
+      "hostManagedSection": "Managed on the Host. Edit workspace knowledge and coordination settings directly on the Host.",
       "hostNotOffered": "The Host this device is paired with can't change workspaces from here yet. Update it, or make the change on the Host.",
       "instructionsCount": "{count}/{max}",
       "instructionsHint": "Sent with every conversation in this workspace, after the repository's own CLAUDE.md or AGENTS.md.",
@@ -77807,11 +78153,17 @@
           "sessionOwnershipReclaimed": "Conversation ownership taken over",
           "sessionOwnershipSucceeded": "Conversation ownership passed on",
           "sessionOwnershipVacated": "Conversation left without an owner",
+          "workspaceArchived": "Shared workspace archived",
+          "workspaceCreated": "Shared workspace created",
           "workspaceMemberChanged": "Workspace role set",
           "workspaceMemberExpired": "Seat expired",
           "workspaceMemberExpiry": "Seat end changed",
           "workspaceMemberLeft": "Left workspace",
-          "workspaceMemberRemoved": "Removed from workspace"
+          "workspaceMemberRemoved": "Removed from workspace",
+          "workspacePurged": "Retired workspace purged",
+          "workspaceRenamed": "Shared workspace renamed",
+          "workspaceRestored": "Shared workspace restored",
+          "workspaceRetired": "Shared workspace retired"
         },
         "actor": "by {who}",
         "categoryAll": "Everything",

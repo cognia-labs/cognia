@@ -7,5 +7,8 @@
   "confirming": "正在卸载…",
   "title": "卸载插件？",
   "consumerAccess": "此插件的访问授权将被移除，共享登录连接仍可供其他插件使用。",
-  "providerAccess": "此插件提供的登录连接将在支持时尝试撤销，并从本地移除。使用这些连接的插件将失去访问权限。如果提供方不可用或撤销失败，则无法确认服务端撤销。"
+  "providerAccess": "此插件提供的登录连接将在支持时尝试撤销，并从本地移除。使用这些连接的插件将失去访问权限。如果提供方不可用或撤销失败，则无法确认服务端撤销。",
+  "requiredDependentsWarning": "以下插件强依赖它：{dependents}。需先卸载这些插件，否则本次卸载将被阻止。",
+  "serviceConsumersWarning": "受影响的服务消费方：{consumers}。卸载后它们将进入等待服务状态，直至有其他提供方可用。",
+  "libraryExportsWarning": "此插件导出了 {count} 项共享库契约。"
 }

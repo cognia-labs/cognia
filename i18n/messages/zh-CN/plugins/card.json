@@ -26,7 +26,8 @@
     "error": "异常",
     "loading": "加载中…",
     "onDemand": "按需运行",
-    "suspended": "已休眠"
+    "suspended": "已休眠",
+    "waiting": "等待服务"
   },
   "uninstall": "卸载",
   "updateBadge": "有更新"

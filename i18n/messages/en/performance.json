@@ -40,7 +40,8 @@
         "requested-cadence-mismatch": "The captures were recorded at different cadences.",
         "discontinuous-incarnation": "A capture spans a restart or reload.",
         "environment-missing": "A capture has no environment fingerprint.",
-        "environment-mismatch": "The captures were recorded in different environments."
+        "environment-mismatch": "The captures were recorded in different environments.",
+        "unsupported-metric": "One or both captures came from a runtime that does not advertise the capability required to measure this metric."
       },
       "statistic": "Statistic",
       "validIntervals": "Valid / expected intervals",
@@ -332,7 +333,32 @@
     "chatFirstVisibleTextP95": "Chat time to first visible text (p95)",
     "chatResponseStreamP95": "Chat response stream (p95)",
     "chatPersistenceP95": "Chat final save (p95)",
-    "chatTurnP95": "Chat turn (p95)"
+    "chatTurnP95": "Chat turn (p95)",
+    "operationDropped": "Dropped operation timings",
+    "operationNetworkDurationP95": "Network operation duration (p95)",
+    "operationTransportDurationP95": "Host call duration (p95)",
+    "operationStorageDurationP95": "Storage operation duration (p95)",
+    "operationStartupDurationP95": "Startup operation duration (p95)",
+    "operationSuccessDurationP95": "Successful operation duration (p95)",
+    "operationErrorDurationP95": "Failed operation duration (p95)",
+    "eventPresentationDelayP95": "Presentation delay (p95)",
+    "interactionDurationP95": "Grouped interaction latency (p95)",
+    "loafCount": "Long animation frames",
+    "loafBlockingMs": "LoAF blocking time",
+    "chatSwitchFirstOpenP95": "Thread switch first-open (p95)",
+    "chatSwitchReopenP95": "Thread switch reopen (p95)",
+    "operationSuccess": "Successful operations",
+    "operationDroppedActiveCap": "Dropped operation timings (in-flight cap)",
+    "operationTimingOmitted": "Operations without duration sample",
+    "operationNetworkCount": "Network operations",
+    "operationTransportCount": "Host call operations",
+    "operationStorageCount": "Storage operations",
+    "operationStartupCount": "Startup operations",
+    "operationCancelledDurationP95": "Cancelled operation duration (p95)",
+    "hostTurnDropped": "Dropped host turn reports",
+    "hostTurnDroppedReport": "Dropped settled turn reports",
+    "hostTurnDroppedInFlight": "Dropped in-flight turn snapshots",
+    "hostTurnDroppedDispatch": "Dropped early dispatch reports"
   },
   "overview": {
     "selectMetric": "Select a metric",
@@ -557,7 +583,32 @@
     "chatFirstVisibleTextP95": "Time from sending a message to the first frame that can show the reply's text, 95th percentile. Turns whose text arrived while the window was hidden are not counted.",
     "chatResponseStreamP95": "Time from the first assistant text to the end of the stream, without the final save, 95th percentile.",
     "chatPersistenceP95": "Time the final durable save of a finished turn took, 95th percentile.",
-    "chatTurnP95": "Time from sending a message to the turn settling, save included, 95th percentile."
+    "chatTurnP95": "Time from sending a message to the turn settling, save included, 95th percentile.",
+    "operationDropped": "Operations in this interval whose detailed timing was skipped because the 256 in-flight timing cap was full. Completion and error counts are still recorded.",
+    "operationNetworkDurationP95": "95th percentile of network operation durations in this interval.",
+    "operationTransportDurationP95": "95th percentile of host call operation durations in this interval.",
+    "operationStorageDurationP95": "95th percentile of storage operation durations in this interval.",
+    "operationStartupDurationP95": "95th percentile of startup operation durations in this interval.",
+    "operationSuccessDurationP95": "95th percentile of successful operation durations in this interval.",
+    "operationErrorDurationP95": "95th percentile of failed operation durations in this interval.",
+    "eventPresentationDelayP95": "Time from event handler completion to the next painted frame, 95th percentile.",
+    "interactionDurationP95": "Worst per-interaction duration grouped by browser interactionId, 95th percentile.",
+    "loafCount": "Long Animation Frames (>50 ms) observed in this interval on engines supporting LoAF.",
+    "loafBlockingMs": "Total Long Animation Frame blocking time above 50 ms in this interval.",
+    "chatSwitchFirstOpenP95": "Time from focusing a cold conversation to painting its full history, 95th percentile.",
+    "chatSwitchReopenP95": "Time from focusing an already-loaded conversation to painting it, 95th percentile.",
+    "operationSuccess": "Instrumented operations that succeeded in this interval.",
+    "operationDroppedActiveCap": "Operations in this interval whose detailed duration tracking was skipped because the 256 in-flight cap was reached; lightweight completion/error/cancellation counts were still recorded.",
+    "operationTimingOmitted": "Completed operations in this interval recorded without a duration sample (active-cap overflow, GC-cleaned unread streams, or unavailable clock), reconciling count with histogram count.",
+    "operationNetworkCount": "Network group operations completed in this interval.",
+    "operationTransportCount": "Host call (transport) group operations completed in this interval.",
+    "operationStorageCount": "Storage group operations completed in this interval.",
+    "operationStartupCount": "Startup group operations completed in this interval.",
+    "operationCancelledDurationP95": "95th percentile of cancelled operation durations in this interval.",
+    "hostTurnDropped": "Total host_turn_observe telemetry deliveries that failed in this interval across settled reports, in-flight snapshots, and early dispatch reports.",
+    "hostTurnDroppedReport": "Settled host_turn_observe turn reports that failed to reach the Host in this interval.",
+    "hostTurnDroppedInFlight": "In-flight host_turn_observe snapshots that failed to reach the Host in this interval.",
+    "hostTurnDroppedDispatch": "Early host_turn_observe dispatch reports that failed to reach the Host in this interval."
   },
   "hostUnavailable": {
     "title": {
@@ -666,7 +717,8 @@
       "minimum-samples": "At least 10 samples are needed; this capture has {samples}. Quiet intervals count toward coverage but add no sample.",
       "discontinuous-incarnation": "The capture spans a restart or reload.",
       "metadata-mismatch": "The capture's metric, source, schema or cadence does not match the budget.",
-      "environment-mismatch": "The capture was recorded on a runtime or build the budget does not apply to."
+      "environment-mismatch": "The capture was recorded on a runtime or build the budget does not apply to.",
+      "unsupported-metric": "This capture's source does not advertise the capability required to measure this metric."
     },
     "created": "Budget “{name}” created.",
     "form": {
@@ -740,7 +792,8 @@
       "poor": "Poor"
     },
     "pageLoad": {
-      "title": "Page load"
+      "title": "Page load",
+      "bfcacheTitle": "Restored page (BFCache)"
     },
     "softNavigations": {
       "title": "In-app navigations",
@@ -771,6 +824,17 @@
         "label": "TTFB",
         "description": "Time to First Byte · document response"
       }
+    },
+    "bfcacheRestore": "BFCache restore",
+    "delivery": {
+      "pending": "Sending",
+      "delivered": "Delivered",
+      "failed": "Delivery failed",
+      "sampled-out": "Sampled out",
+      "disabled": "Telemetry off",
+      "no-destinations": "No destination",
+      "partial-failure": "Remote delivery failed",
+      "local-only": "Saved locally only"
     }
   },
   "browserDiagnostics": {
@@ -847,13 +911,13 @@
       },
       "network": {
         "label": "Network",
-        "description": "Requests through the app’s platform fetch. Browser duration ends when headers arrive; native duration includes buffered response data. HTTP failures count as errors."
+        "description": "Platform fetch, streaming fetch and provider requests. Headers arrival and full body completion are tracked separately across shells; 2xx and 3xx (including 304) succeed, while 4xx/5xx and mid-body read failures count as errors."
       }
     },
     "persistenceError": "Your choices apply now but could not be saved for your next visit. Turning collection off still takes effect immediately.",
     "lifecycleHint": "Switches apply to this device or browser. Turning a group off clears its data and stops recording immediately. Account or host changes clear statistics. Only fixed operation names, durations and outcomes are recorded; no content, identifiers, URLs or arguments.",
-    "statisticsHint": "Completed, error and cancellation counts are cumulative since clear. Duration statistics use the latest 120 valid completions per operation, including failures and cancellations. Chart counts cover each sampling interval; interval p95 is unavailable above 500 valid samples. Nested operations may overlap, so durations must not be added.",
-    "dropped": "{count} operations were not recorded because the 256 concurrent-operation limit was reached.",
+    "statisticsHint": "Completed, error and cancellation counts are cumulative since clear, including lightweight counts when the 256 in-flight timing cap is reached. Overall, success and error duration percentiles each use their latest 120 valid samples. Interval captures export per-group, per-outcome distributions and dropped counts.",
+    "dropped": "{count} operations skipped detailed latency tracking (in-flight cap: {activeCap}); completion, error and cancellation counts were still recorded.",
     "empty": "No selected operations recorded yet. Use the app, then return to this panel.",
     "off": "Collection is off.",
     "unavailable": "Unavailable",
@@ -867,7 +931,9 @@
       "lastMs": "Last",
       "p50Ms": "p50",
       "p95Ms": "p95",
-      "maxMs": "Max"
+      "maxMs": "Max",
+      "successP95Ms": "OK p95",
+      "errorP95Ms": "Err p95"
     },
     "names": {
       "startup": {
@@ -887,18 +953,36 @@
           "call": "Local host call"
         },
         "remote": {
-          "call": "Remote host call"
+          "call": "Remote host call",
+          "rtc-attempt": "Remote host RTC attempt",
+          "http-attempt": "Remote host HTTP attempt",
+          "retry-wait": "Remote host retry wait",
+          "fallback": {
+            "rtc-to-http": "Remote host fallback (RTC → HTTP)",
+            "http-to-relay": "Remote host fallback (HTTP → Relay)"
+          }
         }
       },
       "network": {
         "browser": {
-          "fetch": "Browser HTTP request"
+          "headers": "Browser HTTP headers",
+          "fetch": "Browser HTTP body complete"
         },
         "tauri": {
-          "fetch": "Desktop HTTP request"
+          "headers": "Desktop HTTP headers",
+          "fetch": "Desktop HTTP body complete"
         },
         "capacitor": {
-          "fetch": "Mobile HTTP request"
+          "headers": "Mobile HTTP headers",
+          "fetch": "Mobile HTTP body complete"
+        },
+        "stream": {
+          "open": "Streaming HTTP headers",
+          "body": "Streaming HTTP body complete"
+        },
+        "provider": {
+          "headers": "Provider HTTP headers",
+          "fetch": "Provider HTTP body complete"
         }
       }
     }

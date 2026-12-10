@@ -24,7 +24,7 @@
   "compose": "Compose",
   "composing": "Composing…",
   "confidence": "{pct}% confidence",
-  "consensusOption": "Consensus (council of models)",
+  "panelOption": "Panel (two models answer, a judge writes one answer)",
   "created": "Team composed.",
   "dependenciesLabel": "Depends on",
   "dependsOn": "after {deps}",
@@ -33,8 +33,7 @@
   "executorLabel": "Executor: {executor}",
   "executors": {
     "background-handoff": "Background handoff",
-    "council": "Council",
-    "ensemble": "Ensemble",
+    "panel": "Panel",
     "external-handoff": "External handoff",
     "single-send": "Single agent",
     "team-flat": "Agent team",
@@ -80,6 +79,5 @@
   "teamNamePlaceholder": "Name this team",
   "title": "Auto-compose a team",
   "twinLabel": "Digital employee",
-  "ultracode": "Ultracode orchestration",
-  "verifyOption": "Verify (sampling ensemble)"
+  "ultracode": "Ultracode orchestration"
 }

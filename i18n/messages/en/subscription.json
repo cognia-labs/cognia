@@ -200,7 +200,13 @@
       "save": "Apply settings",
       "saveFailed": "Couldn't save settings: {error}",
       "saved": "Settings saved.",
-      "saving": "Saving…"
+      "saving": "Saving…",
+      "quotaProtection": {
+        "description": "Pause official ChatGPT/Codex requests before the 5-hour or 7-day window runs out so Codex does not drop into Reserve mode. Free codex-auto-review stays exempt.",
+        "fiveHourLabel": "5-hour pause threshold (%)",
+        "sevenDayLabel": "7-day pause threshold (%)",
+        "title": "Official quota protection"
+      }
     },
     "title": "Codex (OpenAI)",
     "webModeBanner": "Codex credentials are stored in your OS keychain — only available in the desktop app."
@@ -676,6 +682,14 @@
       "help": "0–100. Default 90.",
       "label": "Warn at (%)",
       "title": "Warning threshold"
+    },
+    "quotaProtection": {
+      "description": "Pause official subscription requests before the 5-hour or 7-day window runs out so your account does not fall into throttled reserve mode.",
+      "enableHelp": "Off by default. Retains the last known reading if a refresh fails and lifts automatically once the window resets. Free official models (such as codex-auto-review) stay exempt.",
+      "enableLabel": "Pause official requests near quota cap",
+      "fiveHourLabel": "5-hour pause threshold (%)",
+      "sevenDayLabel": "7-day pause threshold (%)",
+      "title": "Official quota protection"
     }
   },
   "tabs": {
@@ -698,9 +712,16 @@
       "description": "Estimated daily spend across the selected range.",
       "empty": "No usage in this range yet.",
       "heatmap": {
+        "applyFilter": "Apply to filter",
         "cell": "{date}: {cost} · {requests, plural, =0 {no requests} one {# request} other {# requests}}",
+        "clearSelection": "Clear",
+        "drilldownHint": "Click a day to inspect hourly spend; Shift+click another day for a date span.",
+        "hourTick": "{hour}h",
+        "hourlyTitle": "Hourly breakdown ({date})",
         "less": "Less",
         "more": "More",
+        "pinnedFilter": "Filtered: {span}",
+        "rangeTitle": "Daily breakdown ({start} – {end})",
         "total": "{cost} over the last {days, plural, one {# day} other {# days}} · {requests, plural, one {# request} other {# requests}}"
       },
       "title": "Cost over time",
@@ -769,7 +790,8 @@
       "totalTokens": "Total tokens",
       "totalTurns": "Total turns",
       "colReasoning": "Reasoning",
-      "unpricedNote": "{turns, plural, =1 {1 turn} other {# turns}} could not be priced, so the totals above are a lower bound."
+      "unpricedNote": "{turns, plural, =1 {1 turn} other {# turns}} could not be priced, so the totals above are a lower bound.",
+      "colCacheHit": "Cache hit"
     },
     "range": {
       "30d": "Last 30 days",
@@ -895,6 +917,18 @@
     "activity": {
       "title": "Activity pattern",
       "description": "When in the week your turns ran. Unattended runs at odd hours show up here."
+    },
+    "currency": {
+      "autoFallback": "Auto rate (offline fallback: {rate})",
+      "autoRate": "Auto exchange rate",
+      "free": "Free",
+      "label": "Display currency",
+      "manualRate": "Fixed rate ({rate})",
+      "options": {
+        "cny": "CNY (¥)",
+        "usd": "USD ($)"
+      },
+      "rateSource": "Rate: 1 USD = {rate} CNY ({source})"
     }
   },
   "webModeBanner": "Subscription credentials are stored in your OS keychain — only available in the desktop app.",

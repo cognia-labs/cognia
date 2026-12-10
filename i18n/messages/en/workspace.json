@@ -311,7 +311,10 @@
     "confirmArchive": "Archive",
     "cancelArchive": "Cancel",
     "sentToHost": "Sent to the Host. It shows here once the Host has made the change.",
-    "hostNotOffered": "The Host this device is paired with can't change workspaces from here yet. Update it, or make the change on the Host."
+    "hostNotOffered": "The Host this device is paired with can't change workspaces from here yet. Update it, or make the change on the Host.",
+    "createOnHostOnly": "Create new workspaces on the Host this device is paired with.",
+    "editOnHostOnly": "This workspace is managed on its Host. Connect to a Host that accepts workspace edits, or make the change on the Host.",
+    "hostManagedSection": "Managed on the Host. Edit workspace knowledge and coordination settings directly on the Host."
   },
   "switcher": {
     "active": "Active workspace: {name}",
@@ -381,7 +384,9 @@
       "failed": "Could not change this workspace's cogset",
       "mirrored": "Choose the workspace's cogset on your desktop.",
       "noWorkspace": "Open a workspace to choose its cogset."
-    }
+    },
+    "managedOnHost": "Workspace capability overrides are managed on the Host.",
+    "saveFailed": "Couldn't save workspace capabilities. Try again."
   },
   "adopt": {
     "title": "Folders in use",
@@ -588,7 +593,13 @@
         "sessionBreakGlassRevoked": "Emergency access ended",
         "workspaceMemberLeft": "Left workspace",
         "workspaceMemberExpiry": "Seat end changed",
-        "workspaceMemberExpired": "Seat expired"
+        "workspaceMemberExpired": "Seat expired",
+        "workspaceCreated": "Shared workspace created",
+        "workspaceRenamed": "Shared workspace renamed",
+        "workspaceArchived": "Shared workspace archived",
+        "workspaceRestored": "Shared workspace restored",
+        "workspaceRetired": "Shared workspace retired",
+        "workspacePurged": "Retired workspace purged"
       },
       "whereOrg": "Organization",
       "whereThisWorkspace": "This workspace",
@@ -778,6 +789,18 @@
       "not-signed-in": "Sign in to see your access.",
       "hidden": "This workspace is not shared with you.",
       "error": "Access could not be checked: {message}"
+    },
+    "effectiveLimitsHeading": "Active limits",
+    "verdict": {
+      "full": "Full access",
+      "limited": "Limited",
+      "blocked": "Restricted"
+    },
+    "effectiveLimits": {
+      "workspace_archived": "This workspace is archived: new scheduled tasks, bots, auto-replies and background workflows will not start until you restore it.",
+      "workspace_retired": "This shared workspace is retired and read-only until its content is purged. An organization owner or admin can restore it before then.",
+      "folder_untrusted": "Restricted Mode: at least one folder in this workspace is not trusted by the Host, so project code, hooks, LSP servers and disk-mutating tools are limited until you trust it.",
+      "paired_client_host_managed": "Connected as a paired client: creating workspaces and editing capability overrides are managed on the Host."
     }
   },
   "shared": {

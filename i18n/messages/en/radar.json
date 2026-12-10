@@ -22,6 +22,10 @@
     "unavailable": "Source was deleted, archived, or is unavailable.",
     "viewSource": "Show current source"
   },
+  "notify": {
+    "briefingBody": "Open Needs Me to review pending suggestions and source details.",
+    "briefingTitle": "Assistant briefing: {count, plural, one {# new suggestion} other {# new suggestions}}"
+  },
   "panel": {
     "empty": "No report yet. Run the radar to analyze your recent info diet.",
     "forceRun": "Force regenerate",

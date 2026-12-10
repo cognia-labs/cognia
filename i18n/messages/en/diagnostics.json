@@ -41,6 +41,14 @@
       "hint": "The external agent this session points at no longer exists — pick another one.",
       "label": "Agent not found"
     },
+    "agentProcessBusy": {
+      "label": "Agent already running",
+      "hint": "This conversation's agent is still running in another process, so a second copy was not started. Wait for that run to finish, then retry."
+    },
+    "agentRuntimeUnavailable": {
+      "label": "Agent's runtime unavailable",
+      "hint": "This agent is set to run on a runtime that isn't available on this device, so the conversation started on the default runtime. Pick another runtime in the agent's settings, or re-enable the external agent."
+    },
     "agentUnavailable": {
       "hint": "The external agent isn't responding — reconnect, or fall back to the built-in agent.",
       "label": "Agent unavailable"
@@ -76,6 +84,10 @@
     "contextWindowExceeded": {
       "hint": "The conversation is longer than this model can read — compact it, shorten the input, or pick a model with a bigger context window.",
       "label": "Context window exceeded"
+    },
+    "credentialDeliveryRefused": {
+      "label": "Run needs Host-managed credentials",
+      "hint": "On a shared Host, agents reach the organization's models only through the Host. This run was started with other credentials, so it was refused."
     },
     "dbUnavailable": {
       "hint": "Cognia couldn't open its local database — reload; if it keeps failing, export a crash log.",
@@ -137,13 +149,13 @@
       "hint": "The external agent failed while running this turn — retry, or run it on the built-in agent.",
       "label": "Agent run failed"
     },
+    "executionUnavailable": {
+      "label": "Running work is unavailable on this Host",
+      "hint": "This Host can't run this here: it is in control-plane-only mode, has no sandbox isolation, or the work would run inside the Host itself, which a shared Host never allows. Ask the Host's administrator if you expected it to work."
+    },
     "extensionHandshakeFailed": {
       "hint": "The Cognia extension that enforces permissions inside this agent never reported ready, so the session was refused instead of running ungated.",
       "label": "Agent extension didn't start"
-    },
-    "piPackageUnavailable": {
-      "hint": "A plugin Pi package this agent loads couldn't be loaded, so the session didn't start. Prepare the package or enable its plugin, or remove it from the agent's settings.",
-      "label": "Pi package unavailable"
     },
     "extensionUnknown": {
       "hint": "Cognia hasn't determined whether this agent supports that operation yet — reconnect to probe it.",
@@ -153,13 +165,13 @@
       "hint": "This agent doesn't implement that operation — start a new session instead of resuming.",
       "label": "Not supported by this agent"
     },
-    "externalAgentNotSelected": {
-      "hint": "No external agent is selected for this session — pick one, or switch back to the built-in agent.",
-      "label": "No agent selected"
-    },
     "externalAgentNotReady": {
       "hint": "The agent for this session could not be started — open its settings to see why, or switch runtime.",
       "label": "Agent could not start"
+    },
+    "externalAgentNotSelected": {
+      "hint": "No external agent is selected for this session — pick one, or switch back to the built-in agent.",
+      "label": "No agent selected"
     },
     "externalAgentWorkspaceRestricted": {
       "hint": "This workspace is not trusted, so the agent was not allowed to change files or run commands here. Trust the folder to let it.",
@@ -168,10 +180,6 @@
     "externalReplyIncomplete": {
       "hint": "The agent finished on the paired Host, but part of its reply never reached this device. What arrived is shown; open the conversation on the Host to see the rest.",
       "label": "Reply incomplete"
-    },
-    "hostUpdateRequired": {
-      "hint": "The paired Host is too old for this turn. Update the Host, then send it again.",
-      "label": "Host update required"
     },
     "fallbackToBuiltin": {
       "hint": "The external agent couldn't take this turn, so it ran on the built-in agent instead.",
@@ -189,6 +197,10 @@
       "hint": "This session is pinned to a fixed set of models and the requested one isn't among them.",
       "label": "Model not allowed here"
     },
+    "handoffChainCapped": {
+      "hint": "The members were still handing the conversation to each other when this team ran out of follow-up rounds. Raise the limit in the team's settings to let them finish.",
+      "label": "The room stopped short"
+    },
     "healthCheckFailed": {
       "hint": "The agent started but failed its health check — check its logs, then reconnect.",
       "label": "Health check failed"
@@ -197,9 +209,33 @@
       "hint": "Cognia couldn't reach the paired device — check that both are on the same network.",
       "label": "Device unreachable"
     },
+    "hostDataUnavailable": {
+      "label": "Not available on this shared Host",
+      "hint": "This Host is shared by an organization, and it doesn't keep chats, files and other personal data separate per member yet. Use your own device or the shared workspace for this until that ships."
+    },
+    "hostRestarted": {
+      "label": "Stopped because the Host restarted",
+      "hint": "The Host restarted while this was running, so the turn ended. What was already written is kept. Send the message again to run it now; anything the first attempt already did outside the Host was not undone."
+    },
+    "hostSessionRefused": {
+      "label": "Conversation not created on the host",
+      "hint": "The paired host refused this new chat — usually this device doesn't have Agent Control on that host. Ask the host's owner to grant it, then start the chat again."
+    },
+    "hostStateChannelUnavailable": {
+      "label": "Couldn't reach your organization's Host",
+      "hint": "The connection to the Host wasn't ready in time, so the message wasn't sent. Your text is back in the composer; send it again once the Host is connected."
+    },
+    "hostStateIntentRefused": {
+      "label": "Change not applied on the host",
+      "hint": "The paired host refused this change, so nothing changed there. The reason is below; trying again gets the same answer until it changes."
+    },
     "hostUnavailable": {
       "hint": "The remote host that should run this turn isn't reachable — retry, or check its configuration.",
       "label": "Remote host unavailable"
+    },
+    "hostUpdateRequired": {
+      "hint": "The paired Host is too old for this turn. Update the Host, then send it again.",
+      "label": "Host update required"
     },
     "initializationFailed": {
       "hint": "The agent process started but never completed its handshake — check its command and arguments.",
@@ -212,6 +248,34 @@
     "invalidRequest": {
       "hint": "The request was malformed — check the parameters and model name.",
       "label": "Invalid request"
+    },
+    "managedHookUnenforceable": {
+      "hint": "This machine's managed settings set a hook guard this agent cannot enforce, so it was not started. Use an agent that can enforce it, or ask your administrator.",
+      "label": "Managed hook can't be enforced"
+    },
+    "managedPolicyRefused": {
+      "hint": "The managed policy disallows this sandbox or approval mode. Choose an allowed mode or contact your administrator.",
+      "label": "Managed policy refused"
+    },
+    "memberAttachmentUnsupported": {
+      "label": "Your organization's Host can't take this attachment",
+      "hint": "Members can attach images and documents the Host accepts, within its size and count limits. Videos, and files of a type or size the Host refuses, can't be sent to it. Your message and attachments are back in the composer."
+    },
+    "memberAttachmentUploadFailed": {
+      "label": "An attachment didn't reach your organization's Host",
+      "hint": "Uploading a file to the Host failed, so the message wasn't sent. Your message and attachments are back in the composer; send it again."
+    },
+    "memberSendUnsupported": {
+      "label": "Your organization's Host can't take this message",
+      "hint": "Members send messages, with their images and documents, to the Host. This one carries something it can't take yet, such as a context resource, an @-addressed runtime or a re-run of an earlier turn. Your text is back in the composer."
+    },
+    "memberUsageCapReached": {
+      "label": "Monthly allowance used up",
+      "hint": "You've used this month's model allowance from your organization. It resets at the start of next month; an org owner or admin can raise it."
+    },
+    "modelAccessUnavailable": {
+      "label": "No model access on this shared Host",
+      "hint": "Your data on a shared Host has no AI model configured, so this can't generate a reply here yet. It will work once the organization's model access is available to members."
     },
     "modelOverloaded": {
       "hint": "The provider is overloaded — retry in a moment.",
@@ -233,25 +297,85 @@
       "hint": "The resource or endpoint doesn't exist — check the URL or id.",
       "label": "Not found"
     },
+    "officialQuotaProtection": {
+      "hint": "Official subscription quota protection paused this turn before exhaustion — wait for the window reset, switch providers, or adjust thresholds in Settings → Subscription.",
+      "label": "Quota protection active"
+    },
     "offline": {
       "hint": "You appear to be offline — Cognia will retry once you're back online.",
       "label": "Offline"
+    },
+    "orgAgentNotAllowed": {
+      "label": "Agent not allowed by your organization",
+      "hint": "Your organization's admins choose which agents members can run on this Host. Pick one of the allowed agents, or ask an admin to allow this one."
+    },
+    "orgScopeUnavailable": {
+      "label": "Needs an organization Host",
+      "hint": "Organization settings such as shared model keys and allowed agents only exist on a Host that serves an organization. This Host serves one person, so there is nothing to configure here."
+    },
+    "orgSuspended": {
+      "label": "This organization is suspended",
+      "hint": "The Host's operator has suspended this organization. Your data is kept, but nothing runs until the organization is resumed."
+    },
+    "partitionWorkspaceUnavailable": {
+      "label": "No workspaces in your personal space",
+      "hint": "On a shared Host, your conversations live in your own personal space, which isn't linked to the Host's workspaces, so this one can't be moved into a workspace here."
     },
     "payloadTooLarge": {
       "hint": "The request exceeds the size limit — shorten the input.",
       "label": "Request too large"
     },
-    "managedHookUnenforceable": {
-      "hint": "This machine's managed settings set a hook guard this agent cannot enforce, so it was not started. Use an agent that can enforce it, or ask your administrator.",
-      "label": "Managed hook can't be enforced"
-    },
-    "managedPolicyRefused": {
-      "hint": "The managed policy disallows this sandbox or approval mode. Choose an allowed mode or contact your administrator.",
-      "label": "Managed policy refused"
-    },
     "permissionDenied": {
       "hint": "The agent refused an action it wasn't allowed to take — adjust its permission mode.",
       "label": "Permission denied"
+    },
+    "personAgentAttachmentUnsupported": {
+      "label": "The agent can't read this attachment",
+      "hint": "Agents on a shared Host read text, images and the text of documents, but not videos. Remove the video, or describe what you need from it as text."
+    },
+    "personAgentExited": {
+      "label": "Your agent stopped unexpectedly",
+      "hint": "The agent's sandbox ended before it finished the turn. Send the message again to start a fresh agent. If this keeps happening, ask your organization's admin to check the Host."
+    },
+    "personBrainBusy": {
+      "label": "A reply is still running",
+      "hint": "This can't happen while one of your replies is running on the Host. Wait for it to finish, or stop it, then try again."
+    },
+    "personBrainStarting": {
+      "label": "Your workspace on the Host is still starting",
+      "hint": "The Host didn't get your workspace ready in time. Try again in a moment."
+    },
+    "personBrainStopping": {
+      "label": "Your workspace on the Host is stopping",
+      "hint": "The Host is stopping your workspace or shutting down. Try again in a moment."
+    },
+    "personNotMember": {
+      "label": "You're not a member of this organization",
+      "hint": "Your organization's Host no longer lists you as a member, so it won't run anything for you. If this is a mistake, ask an org owner or admin to add you back."
+    },
+    "personPurging": {
+      "label": "Your data on this Host is being removed",
+      "hint": "Your organization's Host is deleting your data there. Nothing can run for you until that finishes."
+    },
+    "personStorageFailed": {
+      "label": "The Host couldn't access your data",
+      "hint": "Your organization's Host failed to read or write your data. Ask the Host's operator to check its disk and logs."
+    },
+    "personWorkspaceQuotaExceeded": {
+      "label": "Your personal workspace is full",
+      "hint": "Runs on a shared Host keep their files in your personal workspace, which has a size limit. Delete files you no longer need, then start the run again."
+    },
+    "personWorkspaceUnavailable": {
+      "label": "Personal workspace unavailable",
+      "hint": "The Host couldn't safely open or measure your personal workspace, so nothing was started. If this keeps happening, contact the Host's administrator."
+    },
+    "piPackageUnavailable": {
+      "hint": "A plugin Pi package this agent loads couldn't be loaded, so the session didn't start. Prepare the package or enable its plugin, or remove it from the agent's settings.",
+      "label": "Pi package unavailable"
+    },
+    "placementClientSupplied": {
+      "label": "Sandbox placement is chosen by the Host",
+      "hint": "On a shared Host, the Host picks where a member's agent runs: its image, size and network. A run that tries to choose these itself is refused. Start the run again from the app."
     },
     "pluginToolMissing": {
       "hint": "The requested tool isn't available — enable the plugin that provides it.",
@@ -260,6 +384,10 @@
     "prerequisiteMissing": {
       "hint": "The command this agent needs isn't installed or isn't on your PATH — install it, or point Cognia at an existing copy.",
       "label": "Missing prerequisite"
+    },
+    "projectPaused": {
+      "hint": "This project is paused, so its coordinator and threads don't run. Resume the project to continue.",
+      "label": "Project paused"
     },
     "promptBlockedByPlugin": {
       "hint": "A plugin stopped this message before it was sent — check the plugin's settings.",
@@ -297,9 +425,13 @@
       "hint": "This host is already running the maximum number of agent processes — finish or close one, then try again.",
       "label": "Too many agent sessions"
     },
-    "stateIsolationUnsupported": {
-      "hint": "This agent is set to keep its own runtime state, but its runtime has no setting for where that state lives. Switch the agent to share the runtime's own state.",
-      "label": "Runtime can't keep separate state"
+    "revokedDuringRun": {
+      "label": "Stopped because your access changed",
+      "hint": "Your membership or role in this organization changed while this was running, so the Host stopped it. What was already written is kept. Anything it had already done outside the Host was not undone."
+    },
+    "roomRunsOnServer": {
+      "hint": "This team conversation is shared, so its collaboration server runs the members. Send it from the shared conversation instead of a local room.",
+      "label": "Shared room runs on the server"
     },
     "routerFusionBypassed": {
       "hint": "Router + Fusion could not reserve a background model call, so it ran on the original path and its cost is not in the ledger. Repeated failures pause the surface; check Settings → AI connections → Routing.",
@@ -336,6 +468,10 @@
     "serviceUnavailable": {
       "hint": "The service is temporarily unavailable — retry shortly.",
       "label": "Service unavailable"
+    },
+    "sessionPartitionMismatch": {
+      "label": "This conversation isn't yours on this Host",
+      "hint": "The conversation belongs to another member or to the Host's operator, so your device can't read or change it."
     },
     "sessionResolutionFailed": {
       "hint": "The agent couldn't resume this conversation — start a new session.",
@@ -377,6 +513,10 @@
       "hint": "This Squad is missing a repository, an environment, or a teammate it needs to run. Configure it in Settings, then try again.",
       "label": "Squad is not ready"
     },
+    "stateIsolationUnsupported": {
+      "hint": "This agent is set to keep its own runtime state, but its runtime has no setting for where that state lives. Switch the agent to share the runtime's own state.",
+      "label": "Runtime can't keep separate state"
+    },
     "strictFailure": {
       "hint": "The external agent failed and this session is set to strict mode, so nothing was retried elsewhere.",
       "label": "Agent failed (strict mode)"
@@ -389,6 +529,14 @@
       "hint": "The configured supervisor isn't a member of this team any more — pick another one.",
       "label": "Supervisor not on the team"
     },
+    "teamFileInputsFailed": {
+      "label": "Couldn't fetch team files",
+      "hint": "The turn did not start because a team file could not be put in its working folder. The message says which file and why."
+    },
+    "teamFileInputsUnsupported": {
+      "label": "Team files can't join this message",
+      "hint": "This message can't carry team files. Send them with a new message in a direct conversation turn."
+    },
     "teamMissing": {
       "hint": "The team this conversation belongs to has been deleted — pick another team, or start a new conversation.",
       "label": "Team no longer exists"
@@ -396,10 +544,6 @@
     "teamSessionMissing": {
       "hint": "This team conversation couldn't be found — it may have been deleted.",
       "label": "Team conversation not found"
-    },
-    "roomRunsOnServer": {
-      "hint": "This team conversation is shared, so its collaboration server runs the members. Send it from the shared conversation instead of a local room.",
-      "label": "Shared room runs on the server"
     },
     "timeout": {
       "hint": "The request took too long — retry, or raise the timeout.",
@@ -441,153 +585,13 @@
       "label": "Folder held by an unfinished run",
       "hint": "An earlier run in this folder was never confirmed stopped, so its agent may still be writing here. Confirm it stopped on the device that ran it, then retry."
     },
-    "teamFileInputsUnsupported": {
-      "label": "Team files can't join this message",
-      "hint": "This message can't carry team files. Send them with a new message in a direct conversation turn."
-    },
-    "teamFileInputsFailed": {
-      "label": "Couldn't fetch team files",
-      "hint": "The turn did not start because a team file could not be put in its working folder. The message says which file and why."
-    },
-    "agentProcessBusy": {
-      "label": "Agent already running",
-      "hint": "This conversation's agent is still running in another process, so a second copy was not started. Wait for that run to finish, then retry."
-    },
-    "agentRuntimeUnavailable": {
-      "label": "Agent's runtime unavailable",
-      "hint": "This agent is set to run on a runtime that isn't available on this device, so the conversation started on the default runtime. Pick another runtime in the agent's settings, or re-enable the external agent."
-    },
-    "hostSessionRefused": {
-      "label": "Conversation not created on the host",
-      "hint": "The paired host refused this new chat — usually this device doesn't have Agent Control on that host. Ask the host's owner to grant it, then start the chat again."
-    },
-    "hostStateIntentRefused": {
-      "label": "Change not applied on the host",
-      "hint": "The paired host refused this change, so nothing changed there. The reason is below; trying again gets the same answer until it changes."
-    },
     "workspaceUnavailable": {
       "label": "Workspace unavailable",
       "hint": "This conversation's workspace can't be resolved on this device — retry, or bind it to a folder from the session's workspace panel."
     },
-    "handoffChainCapped": {
-      "hint": "The members were still handing the conversation to each other when this team ran out of follow-up rounds. Raise the limit in the team's settings to let them finish.",
-      "label": "The room stopped short"
-    },
-    "projectPaused": {
-      "hint": "This project is paused, so its coordinator and threads don't run. Resume the project to continue.",
-      "label": "Project paused"
-    },
-    "hostDataUnavailable": {
-      "label": "Not available on this shared Host",
-      "hint": "This Host is shared by an organization, and it doesn't keep chats, files and other personal data separate per member yet. Use your own device or the shared workspace for this until that ships."
-    },
-    "executionUnavailable": {
-      "label": "Running work is unavailable on this Host",
-      "hint": "This Host can't run this here: it is in control-plane-only mode, has no sandbox isolation, or the work would run inside the Host itself, which a shared Host never allows. Ask the Host's administrator if you expected it to work."
-    },
     "workspaceUnresolved": {
       "label": "No workspace for this request",
       "hint": "A shared Host only runs work inside a workspace it can verify. Start it from a workspace you belong to; work that wasn't started that way can't be continued here."
-    },
-    "modelAccessUnavailable": {
-      "label": "No model access on this shared Host",
-      "hint": "Your data on a shared Host has no AI model configured, so this can't generate a reply here yet. It will work once the organization's model access is available to members."
-    },
-    "orgAgentNotAllowed": {
-      "label": "Agent not allowed by your organization",
-      "hint": "Your organization's admins choose which agents members can run on this Host. Pick one of the allowed agents, or ask an admin to allow this one."
-    },
-    "personWorkspaceQuotaExceeded": {
-      "label": "Your personal workspace is full",
-      "hint": "Runs on a shared Host keep their files in your personal workspace, which has a size limit. Delete files you no longer need, then start the run again."
-    },
-    "personWorkspaceUnavailable": {
-      "label": "Personal workspace unavailable",
-      "hint": "The Host couldn't safely open or measure your personal workspace, so nothing was started. If this keeps happening, contact the Host's administrator."
-    },
-    "credentialDeliveryRefused": {
-      "label": "Run needs Host-managed credentials",
-      "hint": "On a shared Host, agents reach the organization's models only through the Host. This run was started with other credentials, so it was refused."
-    },
-    "partitionWorkspaceUnavailable": {
-      "label": "No workspaces in your personal space",
-      "hint": "On a shared Host, your conversations live in your own personal space, which isn't linked to the Host's workspaces, so this one can't be moved into a workspace here."
-    },
-    "orgScopeUnavailable": {
-      "label": "Needs an organization Host",
-      "hint": "Organization settings such as shared model keys and allowed agents only exist on a Host that serves an organization. This Host serves one person, so there is nothing to configure here."
-    },
-    "memberUsageCapReached": {
-      "label": "Monthly allowance used up",
-      "hint": "You've used this month's model allowance from your organization. It resets at the start of next month; an org owner or admin can raise it."
-    },
-    "placementClientSupplied": {
-      "label": "Sandbox placement is chosen by the Host",
-      "hint": "On a shared Host, the Host picks where a member's agent runs: its image, size and network. A run that tries to choose these itself is refused. Start the run again from the app."
-    },
-    "personAgentExited": {
-      "label": "Your agent stopped unexpectedly",
-      "hint": "The agent's sandbox ended before it finished the turn. Send the message again to start a fresh agent. If this keeps happening, ask your organization's admin to check the Host."
-    },
-    "personAgentAttachmentUnsupported": {
-      "label": "The agent can't read this attachment",
-      "hint": "Agents on a shared Host read text, images and the text of documents, but not videos. Remove the video, or describe what you need from it as text."
-    },
-    "hostRestarted": {
-      "label": "Stopped because the Host restarted",
-      "hint": "The Host restarted while this was running, so the turn ended. What was already written is kept. Send the message again to run it now; anything the first attempt already did outside the Host was not undone."
-    },
-    "revokedDuringRun": {
-      "label": "Stopped because your access changed",
-      "hint": "Your membership or role in this organization changed while this was running, so the Host stopped it. What was already written is kept. Anything it had already done outside the Host was not undone."
-    },
-    "personNotMember": {
-      "label": "You're not a member of this organization",
-      "hint": "Your organization's Host no longer lists you as a member, so it won't run anything for you. If this is a mistake, ask an org owner or admin to add you back."
-    },
-    "orgSuspended": {
-      "label": "This organization is suspended",
-      "hint": "The Host's operator has suspended this organization. Your data is kept, but nothing runs until the organization is resumed."
-    },
-    "sessionPartitionMismatch": {
-      "label": "This conversation isn't yours on this Host",
-      "hint": "The conversation belongs to another member or to the Host's operator, so your device can't read or change it."
-    },
-    "personPurging": {
-      "label": "Your data on this Host is being removed",
-      "hint": "Your organization's Host is deleting your data there. Nothing can run for you until that finishes."
-    },
-    "personBrainStarting": {
-      "label": "Your workspace on the Host is still starting",
-      "hint": "The Host didn't get your workspace ready in time. Try again in a moment."
-    },
-    "personBrainStopping": {
-      "label": "Your workspace on the Host is stopping",
-      "hint": "The Host is stopping your workspace or shutting down. Try again in a moment."
-    },
-    "personBrainBusy": {
-      "label": "A reply is still running",
-      "hint": "This can't happen while one of your replies is running on the Host. Wait for it to finish, or stop it, then try again."
-    },
-    "personStorageFailed": {
-      "label": "The Host couldn't access your data",
-      "hint": "Your organization's Host failed to read or write your data. Ask the Host's operator to check its disk and logs."
-    },
-    "memberSendUnsupported": {
-      "label": "Your organization's Host can't take this message",
-      "hint": "Members send messages, with their images and documents, to the Host. This one carries something it can't take yet, such as a context resource, an @-addressed runtime or a re-run of an earlier turn. Your text is back in the composer."
-    },
-    "memberAttachmentUnsupported": {
-      "label": "Your organization's Host can't take this attachment",
-      "hint": "Members can attach images and documents the Host accepts, within its size and count limits. Videos, and files of a type or size the Host refuses, can't be sent to it. Your message and attachments are back in the composer."
-    },
-    "memberAttachmentUploadFailed": {
-      "label": "An attachment didn't reach your organization's Host",
-      "hint": "Uploading a file to the Host failed, so the message wasn't sent. Your message and attachments are back in the composer; send it again."
-    },
-    "hostStateChannelUnavailable": {
-      "label": "Couldn't reach your organization's Host",
-      "hint": "The connection to the Host wasn't ready in time, so the message wasn't sent. Your text is back in the composer; send it again once the Host is connected."
     }
   },
   "detail": {

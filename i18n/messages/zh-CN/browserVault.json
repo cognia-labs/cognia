@@ -93,7 +93,21 @@
         "unsupported_os": "当前系统不支持"
       },
       "result": "已导入 {imported} 个，更新 {updated} 个，跳过 {skipped} 个。",
+      "preview": {
+        "button": "先预览变更",
+        "cancel": "取消预览",
+        "commit": "确认导入",
+        "conflictToggle": "覆盖已有",
+        "conflictsHeading": "存在冲突（{count} 条）— 勾选需要覆盖的条目：",
+        "summary": "预览结果：新增 {newCount} 条，冲突 {conflictCount} 条，重复 {identicalCount} 条，无效 {invalidCount} 条。"
+      },
       "run": "导入密码",
+      "undo": {
+        "button": "撤销本次新增（{count}）",
+        "done": "已撤销本次新增的 {count} 条密码。",
+        "failed": "无法撤销本次导入批次。",
+        "undoing": "正在撤销…"
+      },
       "source": "浏览器",
       "sourceWithReason": "{label}（{reason}）",
       "title": "导入密码",
@@ -261,6 +275,8 @@
       "noMatchingCookies": "所选配置文件在该范围内没有 Cookie。",
       "noProfile": "所选浏览器配置文件已不可用。",
       "ok": "已导入 {count, plural, other {# 个 Cookie}}。",
+      "partitioned": "已跳过 {count, plural, other {# 个}}分区（CHIPS）或容器 Cookie；如站点仍未登录，请在浏览器内直接登录。",
+      "skippedSink": "目标浏览器拒绝并跳过了 {count, plural, other {# 个}}不兼容的 Cookie。",
       "permissionDenied": "读取浏览器已保存密钥的权限被拒绝，未导入任何 Cookie。",
       "unsupported": "当前系统不支持从该浏览器导入 Cookie。"
     },

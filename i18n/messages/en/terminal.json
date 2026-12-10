@@ -93,6 +93,7 @@
     "closePane": "Close pane",
     "closePanel": "Close panel",
     "detachError": "Couldn't detach terminal: {message}",
+    "terminateError": "Couldn't terminate terminal: {message}",
     "dragToMove": "Drag to move the terminal dock",
     "dropZoneBottom": "Drop here to dock the terminal at the bottom",
     "dropZoneRight": "Drop here to dock the terminal on the right",

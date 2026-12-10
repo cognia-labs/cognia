@@ -7,5 +7,8 @@
   "confirming": "Uninstalling…",
   "title": "Uninstall plugin?",
   "consumerAccess": "Its access grants are removed, while shared sign-in connections stay available to other plugins.",
-  "providerAccess": "Revocation of its sign-in connections is attempted where supported, and the connections are removed locally. Plugins using them lose access. If the provider is unavailable or revocation fails, vendor revocation cannot be confirmed."
+  "providerAccess": "Revocation of its sign-in connections is attempted where supported, and the connections are removed locally. Plugins using them lose access. If the provider is unavailable or revocation fails, vendor revocation cannot be confirmed.",
+  "requiredDependentsWarning": "Required by: {dependents}. Uninstall will be blocked until those plugins are removed first.",
+  "serviceConsumersWarning": "Service consumers affected: {consumers}. They will enter waiting state until another provider is active.",
+  "libraryExportsWarning": "Exports {count, plural, =1 {1 shared library contract} other {# shared library contracts}}."
 }

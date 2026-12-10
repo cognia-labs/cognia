@@ -200,7 +200,13 @@
       "save": "应用设置",
       "saveFailed": "保存设置失败：{error}",
       "saved": "设置已保存。",
-      "saving": "正在保存…"
+      "saving": "正在保存…",
+      "quotaProtection": {
+        "description": "在 5 小时或 7 天额度耗尽前暂停官方 ChatGPT/Codex 请求，防止掉入 Reserve 模式；免费的 codex-auto-review 始终放行。",
+        "fiveHourLabel": "5 小时暂停阈值（%）",
+        "sevenDayLabel": "7 天暂停阈值（%）",
+        "title": "官方额度保护"
+      }
     },
     "title": "Codex（OpenAI）",
     "webModeBanner": "Codex 凭证存放在 OS 钥匙串中——仅在桌面版可用。"
@@ -676,6 +682,14 @@
       "help": "0–100，默认 90。",
       "label": "警告阈值（%）",
       "title": "警告阈值"
+    },
+    "quotaProtection": {
+      "description": "在 5 小时或 7 天官方额度即将耗尽前暂停官方请求，避免账号掉入限流/储备模式。",
+      "enableHelp": "默认关闭。查询失败时会保留上次读数并在窗口重置后自动恢复；免费官方模型（如 codex-auto-review）始终放行。",
+      "enableLabel": "接近额度上限时暂停官方请求",
+      "fiveHourLabel": "5 小时暂停阈值（%）",
+      "sevenDayLabel": "7 天暂停阈值（%）",
+      "title": "官方额度保护"
     }
   },
   "tabs": {
@@ -698,9 +712,16 @@
       "description": "所选范围内每日估算花费。",
       "empty": "该范围内还没有用量。",
       "heatmap": {
+        "applyFilter": "应用到主筛选",
         "cell": "{date}：{cost}，{requests} 次请求",
+        "clearSelection": "清除",
+        "drilldownHint": "点击某一天可原地查看按小时明细；按住 Shift 点击另一天可选中连续日期区间。",
+        "hourTick": "{hour}时",
+        "hourlyTitle": "按小时明细（{date}）",
         "less": "少",
         "more": "多",
+        "pinnedFilter": "已筛选：{span}",
+        "rangeTitle": "按天明细（{start} – {end}）",
         "total": "最近 {days} 天共 {cost} · {requests} 次请求"
       },
       "title": "成本随时间",
@@ -769,7 +790,8 @@
       "totalTokens": "总 Token",
       "totalTurns": "总轮次",
       "colReasoning": "推理",
-      "unpricedNote": "有 {turns} 轮无法定价，因此上方合计为下限值。"
+      "unpricedNote": "有 {turns} 轮无法定价，因此上方合计为下限值。",
+      "colCacheHit": "缓存命中率"
     },
     "range": {
       "30d": "最近 30 天",
@@ -895,6 +917,18 @@
     "activity": {
       "title": "活跃规律",
       "description": "一周内各时段的轮次分布。非常规时段的无人值守运行会在这里显现。"
+    },
+    "currency": {
+      "autoFallback": "自动汇率（离线回退：{rate}）",
+      "autoRate": "自动更新汇率",
+      "free": "免费",
+      "label": "展示币种",
+      "manualRate": "固定汇率（{rate}）",
+      "options": {
+        "cny": "人民币 (¥)",
+        "usd": "美元 ($)"
+      },
+      "rateSource": "汇率：1 USD = {rate} CNY（{source}）"
     }
   },
   "webModeBanner": "订阅凭据保存在系统钥匙串中——仅桌面应用支持。",

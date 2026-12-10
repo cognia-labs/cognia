@@ -1587,24 +1587,16 @@
       "description": "LLM-based classification into one of N labels.",
       "label": "Classify"
     },
-    "council": {
-      "description": "Fan the prompt out to several models, then synthesize a consensus answer.",
-      "label": "Council"
-    },
     "embed": {
       "description": "Generate an embedding vector for semantic similarity.",
       "label": "Embed text"
-    },
-    "ensemble": {
-      "description": "Run a target N times, then vote / threshold / best-of / synthesize the samples.",
-      "label": "Ensemble"
     },
     "extract": {
       "description": "Structured extraction (JSON schema) from free-form text.",
       "label": "Extract data"
     },
     "prompt": {
-      "description": "Direct LLM call. Uses the configured provider routing.",
+      "description": "One LLM call, or a Cascade or Panel of models (its action). Uses the configured provider routing.",
       "label": "AI prompt"
     }
   },

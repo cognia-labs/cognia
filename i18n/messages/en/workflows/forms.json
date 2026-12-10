@@ -279,47 +279,6 @@
       "placeholder": "openrouter"
     }
   },
-  "aiCouncil": {
-    "councillorsJson": {
-      "hint": "Array of '{' name, modelAlias, systemPrompt? '}' objects. modelAlias uses Settings -> Routing aliases.",
-      "label": "Councillors JSON",
-      "placeholder": "[\n  '{' \"name\": \"Reviewer\", \"modelAlias\": \"smart\" '}',\n  '{' \"name\": \"Fast pass\", \"modelAlias\": \"fast\" '}'\n]"
-    },
-    "executionMode": {
-      "label": "Execution mode",
-      "options": {
-        "parallel": "Parallel",
-        "serial": "Serial"
-      }
-    },
-    "maxConcurrency": {
-      "hint": "Maximum councillor calls running at once in parallel mode.",
-      "label": "Max concurrency"
-    },
-    "piiGate": {
-      "block": "Block (fail the step)",
-      "hint": "Runs before the prompt egresses to every councillor and the synthesizer.",
-      "label": "PII gate",
-      "off": "Off",
-      "redact": "Redact"
-    },
-    "prompt": {
-      "label": "Prompt"
-    },
-    "synthesisInstructions": {
-      "hint": "Optional guidance for the final synthesis pass.",
-      "label": "Synthesis instructions"
-    },
-    "synthesizerAlias": {
-      "hint": "Routing alias for the model that merges councillor responses.",
-      "label": "Synthesizer alias",
-      "placeholder": "quality"
-    },
-    "timeoutMs": {
-      "hint": "Per-councillor timeout. Valid range: 1000-600000 ms.",
-      "label": "Timeout (ms)"
-    }
-  },
   "aiEmbed": {
     "apiKey": {
       "hint": "Needed for hosted embedding providers. Leave empty for the local / hash fallback.",
@@ -1225,78 +1184,6 @@
         "label": "Diff title",
         "placeholder": "Proposed fix"
       }
-    }
-  },
-  "ensemble": {
-    "aggField": {
-      "hint": "Object field to vote / count on. Empty = the whole result.",
-      "label": "Field"
-    },
-    "aggregation": {
-      "hint": "How to reduce the N samples into one result.",
-      "label": "Aggregation",
-      "options": {
-        "bestOf": "Best of (by score)",
-        "majority": "Majority vote on a field",
-        "synthesize": "Synthesize (final agent)",
-        "threshold": "Threshold count"
-      }
-    },
-    "iterationConcurrency": {
-      "hint": "Max samples running at once.",
-      "label": "Concurrency"
-    },
-    "lens": {
-      "hint": "One steering prompt per line; cycled across samples (e.g. adversarial verify).",
-      "label": "Lenses (optional)",
-      "placeholder": "Argue FOR the claim\nArgue AGAINST the claim"
-    },
-    "n": {
-      "hint": "How many times to run the target.",
-      "label": "Samples (N)"
-    },
-    "outputSchema": {
-      "hint": "Typed output enables field-based voting.",
-      "label": "Sample output schema"
-    },
-    "piiGate": {
-      "block": "Block (fail the step)",
-      "hint": "Runs before the prompt egresses to every sample.",
-      "label": "PII gate",
-      "off": "Off",
-      "redact": "Redact"
-    },
-    "prompt": {
-      "label": "Prompt"
-    },
-    "scoreField": {
-      "hint": "Numeric field to maximize.",
-      "label": "Score field"
-    },
-    "synthesizerAlias": {
-      "hint": "Routing alias for the final merge model.",
-      "label": "Synthesizer alias",
-      "placeholder": "e.g. quality"
-    },
-    "targetKind": {
-      "hint": "What to run N times.",
-      "label": "Target",
-      "options": {
-        "agentTurn": "Agent turn (inline)",
-        "subworkflow": "Sub-workflow"
-      }
-    },
-    "targetModel": {
-      "hint": "Model for each agent sample.",
-      "label": "Model (optional)"
-    },
-    "threshold": {
-      "hint": "Minimum matching samples to pass.",
-      "label": "Threshold"
-    },
-    "workflowId": {
-      "hint": "The workflow to run for each sample.",
-      "label": "Sub-workflow"
     }
   },
   "eval": {

@@ -125,25 +125,38 @@ describe("loadRouteMessages", () => {
 
   // The public group's error boundary renders `ErrorPage` inside the route's
   // scope; without these it would print message keys.
-  it.each(["publicStatus", "logtoCallback", "pluginAuthCallback", "publicShare"] as const)(
-    "gives %s the error and not-found pages in both locales",
-    async (scope) => {
-      for (const [locale, full] of [
-        ["en", en],
-        ["zh-CN", zh],
-      ] as const) {
-        const messages = await loadRouteMessages(scope, locale)
-        expect(messages.errorPage).toEqual(full.errorPage)
-        expect(messages.notFound).toEqual(full.notFound)
-      }
+  it.each([
+    "publicDocument",
+    "publicStatus",
+    "logtoCallback",
+    "pluginAuthCallback",
+    "publicShare",
+  ] as const)("gives %s the error and not-found pages in both locales", async (scope) => {
+    for (const [locale, full] of [
+      ["en", en],
+      ["zh-CN", zh],
+    ] as const) {
+      const messages = await loadRouteMessages(scope, locale)
+      expect(messages.errorPage).toEqual(full.errorPage)
+      expect(messages.notFound).toEqual(full.notFound)
+    }
+  })
+
+  it.each(["en", "zh-CN"] as const)(
+    "loads only startup, errorPage and notFound for publicDocument (%s)",
+    async (locale) => {
+      const messages = await loadRouteMessages("publicDocument", locale)
+      expect(Object.keys(messages).sort()).toEqual(
+        [...Object.keys(startupMessages[locale]), ...DOCUMENT_BASE].sort()
+      )
     }
   )
 
   it.each(["en", "zh-CN"] as const)(
     "loads %s overlayRegionPicker with only regionPicker plus document base",
     async (locale) => {
-      const full = locale === "en" ? en : zh
       const messages = await loadRouteMessages("overlayRegionPicker", locale)
+      const full = locale === "en" ? en : zh
       expect(messages.regionPicker).toEqual(full.regionPicker)
       expect(Object.keys(messages).sort()).toEqual(
         [...Object.keys(startupMessages[locale]), ...DOCUMENT_BASE, "regionPicker"].sort()

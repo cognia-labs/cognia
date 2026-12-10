@@ -918,7 +918,17 @@
       "denied": "Request denied",
       "resolved": "Conversation marked resolved",
       "radarAccepted": "Goal scheduled from Radar suggestion",
-      "dismissed": "Item dismissed"
+      "dismissed": "Item dismissed",
+      "gone": "Request already resolved or expired",
+      "refused": "The host could not apply this decision. Refreshing the list."
+    },
+    "hostRequiredAction": "Available on the host running Radar / connectors",
+    "detailTruncated": "Proposal is too large to preview inline; open on host to inspect.",
+    "hostUnavailable": "Connect to a host to approve requests or update conversation status.",
+    "risk": {
+      "high": "High risk",
+      "low": "Low risk",
+      "medium": "Medium risk"
     }
   },
   "sla": {

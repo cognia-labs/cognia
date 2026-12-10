@@ -31,6 +31,7 @@ import { startupMessages } from "./messages"
  */
 
 export type RouteMessageScope =
+  | "publicDocument"
   | "publicStatus"
   | "logtoCallback"
   | "pluginAuthCallback"
@@ -72,6 +73,11 @@ const DOCUMENT_BASE: Record<Locale, Loader> = {
 
 /** Each scope's own namespaces, merged over {@link DOCUMENT_BASE}. */
 const SCOPE_LOADERS: Record<RouteMessageScope, Record<Locale, Loader>> = {
+  // Base public document (e.g. web root 404): only DOCUMENT_BASE (startup + errorPage + notFound).
+  publicDocument: {
+    en: () => Promise.resolve({}),
+    "zh-CN": () => Promise.resolve({}),
+  },
   publicStatus: {
     en: () => import("./messages/en/publicStatus.json").then((m) => ({ publicStatus: m.default })),
     "zh-CN": () =>

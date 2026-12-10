@@ -400,7 +400,10 @@
       "failedTitle": "The invitation was not accepted",
       "failedBody": "You are still signed in to your current organization. Try the invitation again, or continue where you were.",
       "retry": "Try again",
-      "continueCurrent": "Continue to my current organization"
+      "continueCurrent": "Continue to my current organization",
+      "needsDeploymentTitle": "Connect to the inviting deployment first",
+      "needsDeploymentBody": "This invitation belongs to a self-hosted organization deployment. Connect to that deployment in Settings → Cloud account, then open the invitation link again.",
+      "dismiss": "Continue without accepting"
     },
     "claim": {
       "title": "Claim this deployment",

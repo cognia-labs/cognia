@@ -563,14 +563,6 @@
     "title": "工作流 Copilot",
     "description": "工作流编辑器聊天中 Copilot 的角色：先读懂，再提建议，从不直接修改。"
   },
-  "developer__workflow__ensemble__synthesizer": {
-    "title": "集成节点综合",
-    "description": "把集成工作流节点的多次尝试合并成一个最佳答案。"
-  },
-  "developer__workflow__ensemble__synthesizer__request": {
-    "title": "集成节点请求",
-    "description": "把每次尝试结果交给集成节点综合模型的请求。"
-  },
   "developer__workflow__extract__system": {
     "title": "提取节点",
     "description": "让工作流提取节点以 JSON 对象返回所需字段。"
@@ -694,10 +686,6 @@
   "generation__canvas__translate": {
     "title": "Canvas：翻译",
     "description": "把 Canvas 内容译成所选语言，保留原有格式。"
-  },
-  "generation__council__synthesis": {
-    "title": "议会综合",
-    "description": "把议会各成员的回答合并成一份回复，并评估他们的一致程度。"
   },
   "generation__image-edit__remove-background": {
     "title": "移除图片背景",

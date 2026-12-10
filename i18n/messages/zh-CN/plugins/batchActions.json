@@ -12,5 +12,6 @@
   "uninstallSkipped": "{count} 个插件无法在此卸载，已跳过。",
   "updateAll": "更新 {count} 个",
   "updateResult": "成功 {ok} 个，失败 {failed} 个",
-  "updating": "更新中…"
+  "updating": "更新中…",
+  "updateNeedsReview": "{count} 个插件扩大了权限范围，请在更新对话框中核对并批准后再安装：{plugins}"
 }

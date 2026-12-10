@@ -93,6 +93,7 @@
     "closePane": "关闭分屏",
     "closePanel": "关闭面板",
     "detachError": "无法断开终端：{message}",
+    "terminateError": "无法终止终端：{message}",
     "dragToMove": "拖动以移动终端 dock",
     "dropZoneBottom": "拖放到此处可将终端停靠在底部",
     "dropZoneRight": "拖放到此处可将终端停靠在右侧",

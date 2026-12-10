@@ -26,7 +26,8 @@
     "error": "Error",
     "loading": "Loading…",
     "onDemand": "On demand",
-    "suspended": "Suspended"
+    "suspended": "Suspended",
+    "waiting": "Waiting for service"
   },
   "uninstall": "Uninstall",
   "updateBadge": "Update available"

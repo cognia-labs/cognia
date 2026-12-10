@@ -16,5 +16,7 @@
   "uninstallFailed": "Couldn't uninstall {name}",
   "uninstalled": "{name} uninstalled",
   "viewContributions": "View contributions",
-  "viewDetails": "View details"
+  "viewDetails": "View details",
+  "waitingForService": "{name} enabled — waiting for required service",
+  "waitingForServiceHint": "This plugin is enabled, but a required service provider is not active yet."
 }

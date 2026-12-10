@@ -200,6 +200,57 @@
   "words": "words",
   "workspace": {
     "allWorkspace": "All workspace",
+    "changes": {
+      "title": "Conversation changes",
+      "applied": "Applied changes to {count, plural, one {# file} other {# files}}",
+      "appliedPath": "Applied {path}",
+      "applyChange": "Apply change",
+      "changeset": "Changeset ({state}): {title}",
+      "conflicted": "{count, plural, one {# file has a conflict} other {# files have conflicts}}",
+      "deletedNoSource": "This file was deleted, so no source preview is available.",
+      "empty": {
+        "description": "File changes made by agent runs in this conversation will appear here.",
+        "title": "No conversation changes yet"
+      },
+      "netNote": "Net change across every applied run in this conversation, compared with what is on disk now. Pick a turn or run to apply or undo it.",
+      "openChangeset": "Open in Source Control",
+      "operationFailed": "Operation failed: {error}",
+      "resolved": "Conflict resolved",
+      "retryMerge": "Retry merge",
+      "source": {
+        "aRun": "A run",
+        "conversation": "This conversation",
+        "earlierTurns": "Pick a turn",
+        "label": "Changes source: {source}",
+        "latestTurn": "Latest turn",
+        "noTurns": "None yet",
+        "otherRuns": "Other runs",
+        "run": "{agent} · {time}",
+        "turn": "Turn {ordinal}",
+        "turnStats": "{files, plural, one {# file} other {# files}}",
+        "turnWithPrompt": "Turn {ordinal} · {prompt}"
+      },
+      "state": {
+        "applied": "Applied",
+        "conflict": "Conflict",
+        "ready": "Ready to apply",
+        "reverted": "Undone",
+        "unknown": "Unknown"
+      },
+      "undoConfirmAction": "Undo changes",
+      "undoConfirmDescription": "This reverts the applied changes to the {count, plural, one {# file} other {# files}} listed below. Later edits to the same lines are kept; if they conflict, nothing is overwritten.",
+      "undoConfirmTitle": "Undo this run's changes?",
+      "undoRun": "Undo",
+      "undoUnattributedFiles": "This includes {count, plural, one {# file with an unknown contributor} other {# files with unknown contributors}}.",
+      "undoUserFiles": "This includes {count, plural, one {# file with user edits} other {# files with user edits}}.",
+      "undone": "Undid changes to {count, plural, one {# file} other {# files}}",
+      "view": {
+        "activity": "Activity",
+        "changes": "Changes",
+        "files": "Files"
+      },
+      "viewLabel": "Conversation changes view"
+    },
     "close": "Close workspace",
     "currentTask": "Current task",
     "filePreview": {
@@ -353,7 +404,9 @@
         "missing-run": "This turn has no recorded changes to show.",
         "missing-commit": "Pick a commit to review.",
         "missing-refs": "Pick a branch to compare against.",
-        "missing-patch": "This turn’s retained changes are unavailable on its execution Host."
+        "missing-patch": "This turn’s retained changes are unavailable on its execution Host.",
+        "missing-session": "Select a conversation to view its changes.",
+        "missing-root": "This workspace folder no longer exists on disk, so its changes could not be compared."
       },
       "loading": "Loading changes…",
       "diffUnavailable": {

@@ -355,6 +355,8 @@
     }
   },
   "joinInvitationRow": "使用邀请加入",
+  "organizationPeopleRow": "组织人员",
+  "organizationWorkspacesRow": "共享工作区",
   "joinInvitation": {
     "description": "粘贴别人发给你的邀请链接或邀请码，即可加入对方的组织或工作区。",
     "label": "邀请链接或邀请码",
