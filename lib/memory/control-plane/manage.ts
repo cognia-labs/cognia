@@ -6,6 +6,7 @@ import {
   getMemory,
   hardDeleteMemory,
   invalidateMemory,
+  markMemoryTombstonesSourcesScrubbed,
   listMemories,
   moveMemoryToNamespace,
   recordRetrievalFeedback,
@@ -16,6 +17,7 @@ import {
   type ListMemoriesQuery,
   type MemoryNamespaceTarget,
 } from "@/lib/db/memories"
+import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
 import type { RetrievalFeedbackVerdict } from "@cognia/memory/lifecycle/retrieval-feedback"
 import { appendMemoryAuditEvent, createMemoryEvidence } from "@/lib/db/memory-governance"
 import { noteMemoryVectorFailure } from "@/lib/memory/lifecycle/enqueue-reconcile"
@@ -54,7 +56,16 @@ export type ManageMemoryCommand =
   | {
       kind: "update"
       id: string
-      patch: { text?: string; tags?: string[]; importance?: number; key?: string }
+      patch: {
+        text?: string
+        tags?: string[]
+        importance?: number
+        key?: string
+        /** Conservative-only governance overrides (e.g. portability overwrite). Member callers always strip these. */
+        reviewStatus?: "unreviewed" | "pending_instruction"
+        trustState?: "quarantined" | "untrusted"
+        sensitivity?: MemorySensitivity
+      }
     }
   | { kind: "pin"; id: string; pinned: boolean }
   | { kind: "review"; id: string; status: "verified" | "conflict" }
@@ -182,6 +193,10 @@ export async function manageMemory(
     }
   }
   if (command.kind === "create") {
+    const isPairedMember = context.caller?.pairedReader === "member"
+    if (isPairedMember && command.type === "procedural") {
+      return { ok: false, reason: "policy_denied" }
+    }
     let committedOutcome: ManageMemoryResult | undefined
     const result = await storeMemoryCore({
       text: command.text,
@@ -195,10 +210,10 @@ export async function manageMemory(
       agentId: command.agentId,
       branch: command.branch,
       pathPattern: command.pathPattern,
-      ...(command.reviewStatus ? { reviewStatus: command.reviewStatus } : {}),
-      ...(command.trustState ? { trustState: command.trustState } : {}),
-      ...(command.sensitivity ? { sensitivity: command.sensitivity } : {}),
-      provenance: "explicit",
+      ...(!isPairedMember && command.reviewStatus ? { reviewStatus: command.reviewStatus } : {}),
+      ...(!isPairedMember && command.trustState ? { trustState: command.trustState } : {}),
+      ...(!isPairedMember && command.sensitivity ? { sensitivity: command.sensitivity } : {}),
+      provenance: isPairedMember ? "external" : "explicit",
       piiGate: "redact",
       databaseScope: scope,
       ...(context.caller ? { caller: context.caller } : {}),
@@ -294,7 +309,11 @@ export async function manageMemory(
       }
       if (ownerIds.length > 0 && scope.isActive()) {
         const { scrubDeletedMemorySourcesFromMessages } = await import("@/lib/db/messages")
-        await scrubDeletedMemorySourcesFromMessages(ownerIds).catch(() => undefined)
+        await scrubDeletedMemorySourcesFromMessages(ownerIds)
+          .then(() =>
+            scope.isActive() ? markMemoryTombstonesSourcesScrubbed(ownerIds) : undefined
+          )
+          .catch(() => undefined)
       }
       return outcome
     }
@@ -333,7 +352,11 @@ export async function manageMemory(
     }
     if (deletedOwnerIds.length > 0 && scope.isActive()) {
       const { scrubDeletedMemorySourcesFromMessages } = await import("@/lib/db/messages")
-      await scrubDeletedMemorySourcesFromMessages(deletedOwnerIds).catch(() => undefined)
+      await scrubDeletedMemorySourcesFromMessages(deletedOwnerIds)
+        .then(() =>
+          scope.isActive() ? markMemoryTombstonesSourcesScrubbed(deletedOwnerIds) : undefined
+        )
+        .catch(() => undefined)
     }
     if (failedIds.length > 0) {
       return { ok: false, reason: "partial_failure", clearedCount, failedIds }
@@ -350,7 +373,10 @@ export async function manageMemory(
     }
     if (
       context.caller?.pairedReader === "member" &&
-      (keep.type === "procedural" || drop.type === "procedural")
+      (keep.type === "procedural" ||
+        drop.type === "procedural" ||
+        keep.trustState === "quarantined" ||
+        drop.trustState === "quarantined")
     ) {
       return { ok: false, reason: "policy_denied" }
     }
@@ -370,6 +396,14 @@ export async function manageMemory(
 
     let resolutionEvidence: { id: string; sourceId: string; createdAt: number } | undefined
     let result = keep
+    const isPairedMember = context.caller?.pairedReader === "member"
+    const memberMergeTopic =
+      isPairedMember && command.mode === "merge" && redactedMergeText !== undefined
+        ? classifySensitiveMemoryTopic(redactedMergeText)
+        : undefined
+    const memberMergeQuarantine = Boolean(
+      memberMergeTopic?.sensitive && !config.allowSensitiveTopics
+    )
     const outcome = await commit(async () => {
       const [liveKeep, liveDrop] = await Promise.all([
         getMemory(command.keepId),
@@ -383,23 +417,34 @@ export async function manageMemory(
       ) {
         return { ok: false, reason: "not_found" }
       }
+      if (
+        isPairedMember &&
+        (liveKeep.type === "procedural" ||
+          liveDrop.type === "procedural" ||
+          liveKeep.trustState === "quarantined" ||
+          liveDrop.trustState === "quarantined")
+      ) {
+        return { ok: false, reason: "policy_denied" }
+      }
       if (command.mode === "merge" && redactedMergeText !== undefined) {
         await updateMemory(command.keepId, {
           text: redactedMergeText,
           bumpVersion: true,
           revisionReason: "conflict-merge",
-          reviewStatus: "verified",
+          reviewStatus: isPairedMember ? "unreviewed" : "verified",
+          ...(memberMergeTopic?.sensitive ? { sensitivity: "sensitive" as const } : {}),
+          ...(memberMergeQuarantine ? { trustState: "quarantined" as const } : {}),
           conflictWithIds: (liveKeep.conflictWithIds ?? []).filter((id) => id !== command.dropId),
           evidenceState: "supported",
-          contaminationState: "clean",
+          contaminationState: isPairedMember ? "external-context" : "clean",
         })
         scope.assertActive()
         resolutionEvidence = await createMemoryEvidence({
           memoryId: command.keepId,
-          kind: "manual",
+          kind: isPairedMember ? "external" : "manual",
           sourceId: `conflict-merge:${command.keepId}:${command.dropId}`,
-          contaminationState: "clean",
-          reviewed: true,
+          contaminationState: isPairedMember ? "external-context" : "clean",
+          reviewed: !isPairedMember,
         })
         scope.assertActive()
         await appendMemoryAuditEvent({
@@ -415,12 +460,12 @@ export async function manageMemory(
       } else {
         result = liveKeep
         await updateMemory(command.keepId, {
-          reviewStatus: "verified",
+          ...(!isPairedMember ? { reviewStatus: "verified" as const } : {}),
           conflictWithIds: (liveKeep.conflictWithIds ?? []).filter((id) => id !== command.dropId),
         })
         scope.assertActive()
         await appendMemoryAuditEvent({
-          action: "promoted",
+          action: isPairedMember ? "revised" : "promoted",
           memoryId: command.keepId,
           reason: "conflict_resolved",
           ...opMeta(),
@@ -430,12 +475,12 @@ export async function manageMemory(
       scope.assertActive()
       if (command.mode === "keep-both") {
         await updateMemory(command.dropId, {
-          reviewStatus: "verified",
+          ...(!isPairedMember ? { reviewStatus: "verified" as const } : {}),
           conflictWithIds: (liveDrop.conflictWithIds ?? []).filter((id) => id !== command.keepId),
         })
         scope.assertActive()
         await appendMemoryAuditEvent({
-          action: "promoted",
+          action: isPairedMember ? "revised" : "promoted",
           memoryId: command.dropId,
           reason: "conflict_resolved",
         })
@@ -542,8 +587,8 @@ export async function manageMemory(
   if (command.kind === "review") {
     if (
       context.caller?.pairedReader === "member" &&
-      existing.type === "procedural" &&
-      command.status === "verified"
+      command.status === "verified" &&
+      (existing.type === "procedural" || existing.trustState === "quarantined")
     ) {
       return { ok: false, reason: "policy_denied" }
     }
@@ -625,12 +670,23 @@ export async function manageMemory(
     })
     if (outcome.ok && scope.isActive()) {
       const { scrubDeletedMemorySourcesFromMessages } = await import("@/lib/db/messages")
-      await scrubDeletedMemorySourcesFromMessages([command.id]).catch(() => undefined)
+      await scrubDeletedMemorySourcesFromMessages([command.id])
+        .then(() =>
+          scope.isActive() ? markMemoryTombstonesSourcesScrubbed([command.id]) : undefined
+        )
+        .catch(() => undefined)
     }
     return outcome
   }
 
   if (command.kind === "restore-revision") {
+    const isPairedMember = context.caller?.pairedReader === "member"
+    if (
+      isPairedMember &&
+      (existing.type === "procedural" || existing.trustState === "quarantined")
+    ) {
+      return { ok: false, reason: "policy_denied" }
+    }
     if (config.temporary) return { ok: false, reason: "temporary" }
     let restored: Awaited<ReturnType<typeof restoreMemoryRevision>> | undefined
     const outcome = await commit(async () => {
@@ -638,12 +694,24 @@ export async function manageMemory(
       if (!restored.ok && restored.reason !== "unchanged") return { ok: false, reason: "not_found" }
       if (restored.ok) {
         scope.assertActive()
+        if (isPairedMember) {
+          const restoredTopic = classifySensitiveMemoryTopic(restored.memory.text)
+          const quarantineRestored = restoredTopic.sensitive && !config.allowSensitiveTopics
+          if (restoredTopic.sensitive || quarantineRestored) {
+            await updateMemory(command.id, {
+              sensitivity: "sensitive",
+              ...(quarantineRestored ? { trustState: "quarantined" as const } : {}),
+              contaminationState: "external-context",
+            })
+            scope.assertActive()
+          }
+        }
         await createMemoryEvidence({
           memoryId: command.id,
-          kind: "manual",
+          kind: isPairedMember ? "external" : "manual",
           sourceId: `restore:${command.id}:${command.revisionId}`,
-          contaminationState: "clean",
-          reviewed: true,
+          contaminationState: isPairedMember ? "external-context" : "clean",
+          reviewed: !isPairedMember,
         })
         scope.assertActive()
         await appendMemoryAuditEvent({
@@ -684,6 +752,12 @@ export async function manageMemory(
   }
 
   if (command.kind === "restore") {
+    if (
+      context.caller?.pairedReader === "member" &&
+      (existing.type === "procedural" || existing.trustState === "quarantined")
+    ) {
+      return { ok: false, reason: "policy_denied" }
+    }
     if (config.temporary) return { ok: false, reason: "temporary" }
     let restored: Awaited<ReturnType<typeof restoreArchivedMemory>> | undefined
     const outcome = await commit(async () => {
@@ -722,6 +796,12 @@ export async function manageMemory(
   }
 
   if (command.kind === "relocate") {
+    if (
+      context.caller?.pairedReader === "member" &&
+      (existing.type === "procedural" || existing.trustState === "quarantined")
+    ) {
+      return { ok: false, reason: "policy_denied" }
+    }
     const target = command.target
     const namespaceId =
       target.scope === "workspace"
@@ -776,29 +856,61 @@ export async function manageMemory(
   const redactedText = rawText ? redactText(rawText).redacted : undefined
   if (redactedText && !hasNoLeakingPii(redactedText)) return { ok: false, reason: "pii_blocked" }
 
+  const isPairedMember = context.caller?.pairedReader === "member"
   const nonOwnerProceduralEdit =
-    context.caller?.pairedReader === "member" &&
+    isPairedMember &&
     existing.type === "procedural" &&
     ((redactedText !== undefined && redactedText !== existing.text) ||
       (command.patch.key !== undefined && command.patch.key !== existing.key))
+  const memberSensitiveTopic =
+    isPairedMember && redactedText !== undefined
+      ? classifySensitiveMemoryTopic(redactedText)
+      : undefined
+  const memberQuarantineSensitive = Boolean(
+    memberSensitiveTopic?.sensitive && !config.allowSensitiveTopics
+  )
+  const {
+    reviewStatus: requestedReviewStatus,
+    trustState: requestedTrustState,
+    sensitivity: requestedSensitivity,
+    ...basePatch
+  } = command.patch
+  // For paired members, only write downgrade transitions (`pending_instruction` /
+  // `quarantined`) and OMIT unchanged governance fields so a pre-transaction read
+  // of `existing` can never clobber a concurrent downgrade or quarantine (TOCTOU).
+  const nextReviewStatus: MemoryReviewStatus | undefined = isPairedMember
+    ? nonOwnerProceduralEdit
+      ? "pending_instruction"
+      : undefined
+    : (requestedReviewStatus ?? "verified")
+  const nextTrustState: MemoryTrustState | undefined = isPairedMember
+    ? memberQuarantineSensitive
+      ? "quarantined"
+      : undefined
+    : (requestedTrustState ?? (existing.trustState === "quarantined" ? "trusted" : undefined))
+  const nextSensitivity: MemorySensitivity | undefined = isPairedMember
+    ? memberSensitiveTopic?.sensitive
+      ? "sensitive"
+      : undefined
+    : requestedSensitivity
+  const nextContaminationState = isPairedMember ? "external-context" : "clean"
   const outcome = await commit(async () => {
     await updateMemory(command.id, {
-      ...command.patch,
+      ...basePatch,
       ...(redactedText !== undefined ? { text: redactedText, bumpVersion: true } : {}),
       evidenceState: "supported",
-      reviewStatus: nonOwnerProceduralEdit ? "pending_instruction" : "verified",
-      ...(!nonOwnerProceduralEdit && existing.trustState === "quarantined"
-        ? { trustState: "trusted" }
-        : {}),
-      contaminationState: "clean",
+      ...(nextReviewStatus !== undefined ? { reviewStatus: nextReviewStatus } : {}),
+      ...(nextTrustState !== undefined ? { trustState: nextTrustState } : {}),
+      ...(nextSensitivity !== undefined ? { sensitivity: nextSensitivity } : {}),
+      contaminationState: nextContaminationState,
     })
     scope.assertActive()
     await createMemoryEvidence({
       memoryId: command.id,
-      kind: "manual",
+      kind: isPairedMember ? "external" : "manual",
       sourceId: `manual:${command.id}:v${existing.version + 1}`,
-      contaminationState: "clean",
-      reviewed: !nonOwnerProceduralEdit,
+      contaminationState: nextContaminationState,
+      reviewed: !isPairedMember && nextReviewStatus === "verified",
     })
     scope.assertActive()
     await appendMemoryAuditEvent({

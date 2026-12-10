@@ -136,14 +136,20 @@ export async function manageMemoryForCaller(
     }
   }
   if (caller.pairedReader === "member") {
+    const isProceduralOrQuarantined = (row: Memory | undefined) =>
+      row?.type === "procedural" || row?.trustState === "quarantined"
     if (
       (command.kind === "create" && command.type === "procedural") ||
       (command.kind === "review" &&
         command.status === "verified" &&
-        touched.get(command.id)?.type === "procedural") ||
+        isProceduralOrQuarantined(touched.get(command.id))) ||
       (command.kind === "resolve-conflict" &&
-        (touched.get(command.keepId)?.type === "procedural" ||
-          touched.get(command.dropId)?.type === "procedural"))
+        (isProceduralOrQuarantined(touched.get(command.keepId)) ||
+          isProceduralOrQuarantined(touched.get(command.dropId)))) ||
+      ((command.kind === "restore-revision" ||
+        command.kind === "restore" ||
+        command.kind === "relocate") &&
+        isProceduralOrQuarantined(touched.get(command.id)))
     ) {
       return { ok: false, reason: "policy_denied" }
     }
@@ -304,7 +310,9 @@ export async function manageMemoryForCaller(
         if (!scope.isActive()) break
       }
     }
-    ledger.stageAppliedMemoryOperation(buildReceipt(result))
+    if (scope.isActive()) {
+      ledger.stageAppliedMemoryOperation(buildReceipt(result))
+    }
     throw new MemoryReceiptCommitError(receiptError)
   }
   ledger.clearStagedMemoryOperation(operationKey)
@@ -406,7 +414,11 @@ export async function manageMemoryForCaller(
       }
       if (ownerIds.length > 0 && scope.isActive()) {
         const { scrubDeletedMemorySourcesFromMessages } = await import("@/lib/db/messages")
-        await scrubDeletedMemorySourcesFromMessages(ownerIds).catch(() => undefined)
+        await scrubDeletedMemorySourcesFromMessages(ownerIds)
+          .then(() =>
+            scope.isActive() ? memDb.markMemoryTombstonesSourcesScrubbed(ownerIds) : undefined
+          )
+          .catch(() => undefined)
       }
       return outcome
     }

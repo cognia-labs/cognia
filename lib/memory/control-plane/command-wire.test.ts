@@ -83,4 +83,69 @@ describe("parseManageMemoryCommand", () => {
       })
     ).toBeNull()
   })
+
+  it("parses conservative governance overrides and rejects trust/review escalation over RPC (A5)", () => {
+    expect(
+      parseManageMemoryCommand({
+        kind: "create",
+        text: "Imported instruction",
+        type: "procedural",
+        importance: 7,
+        tags: [],
+        key: "ci.rule",
+        reviewStatus: "pending_instruction",
+        trustState: "quarantined",
+        sensitivity: "sensitive",
+      })
+    ).toEqual({
+      kind: "create",
+      text: "Imported instruction",
+      type: "procedural",
+      importance: 7,
+      tags: [],
+      key: "ci.rule",
+      reviewStatus: "pending_instruction",
+      trustState: "quarantined",
+      sensitivity: "sensitive",
+    })
+    expect(
+      parseManageMemoryCommand({
+        kind: "update",
+        id: "m1",
+        patch: {
+          text: "Imported fact",
+          reviewStatus: "unreviewed",
+          trustState: "untrusted",
+          sensitivity: "normal",
+        },
+      })
+    ).toEqual({
+      kind: "update",
+      id: "m1",
+      patch: {
+        text: "Imported fact",
+        reviewStatus: "unreviewed",
+        trustState: "untrusted",
+        sensitivity: "normal",
+      },
+    })
+    // Escalating values must never cross the wire.
+    expect(
+      parseManageMemoryCommand({
+        kind: "create",
+        text: "x",
+        type: "semantic",
+        importance: 5,
+        tags: [],
+        reviewStatus: "verified",
+      })
+    ).toBeNull()
+    expect(
+      parseManageMemoryCommand({
+        kind: "update",
+        id: "m1",
+        patch: { text: "x", trustState: "trusted" },
+      })
+    ).toBeNull()
+  })
 })

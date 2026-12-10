@@ -6,7 +6,9 @@ import {
   cancelWorkspaceBackfill,
   confirmWorkspaceBackfill,
   estimateWorkspaceBackfill,
+  pauseWorkspaceBackfill,
   proposeWorkspaceBackfill,
+  resumeWorkspaceBackfill,
   tickActiveWorkspaceBackfills,
   tickWorkspaceBackfill,
 } from "./backfill-service"
@@ -416,5 +418,66 @@ describe("prefix isolation, draining, and autonomous idle execution (N8, N15, N1
     } finally {
       stop()
     }
+  })
+
+  it("preserves queued jobs across pause/resume and fails the run when any job permanently fails (A3)", async () => {
+    const db = getDb()
+    await db.sessions.put({
+      id: "s-pause",
+      title: "Pause session",
+      projectId: "p-pause",
+      createdAt: 100,
+      updatedAt: 100,
+    } as never)
+    await db.messages.bulkPut([
+      {
+        id: "mp1",
+        sessionId: "s-pause",
+        projectId: "p-pause",
+        role: "user",
+        createdAt: 100,
+        parts: [{ type: "text", text: "why does pnpm build fail in packages/memory/src/index.ts" }],
+      },
+      {
+        id: "mp2",
+        sessionId: "s-pause",
+        projectId: "p-pause",
+        role: "assistant",
+        createdAt: 101,
+        parts: [
+          {
+            type: "text",
+            text: "it must be in SERVER_ONLY_PACKAGES, because the static export breaks otherwise",
+          },
+        ],
+      },
+    ] as never)
+
+    const run = await proposeWorkspaceBackfill("p-pause")
+    await confirmWorkspaceBackfill(run.id)
+    const stepped = await tickWorkspaceBackfill("p-pause")
+    expect(stepped).toEqual({ kind: "advanced", sessionsScanned: 1, jobsEnqueued: 1 })
+
+    // Pause while the job is queued -> worker must NOT claim or skip it.
+    await pauseWorkspaceBackfill(run.id)
+    expect(await claimNextMemoryJob("worker-pause")).toBeUndefined()
+    const jobsWhilePaused = await db.memoryJobs
+      .where("dedupeKey")
+      .startsWith(`project-mining:${run.id}:`)
+      .toArray()
+    expect(jobsWhilePaused.map((j) => j.status)).toEqual(["queued"])
+
+    // Resume -> the preserved job is claimed, and if it permanently fails, the run settles as failed.
+    await resumeWorkspaceBackfill(run.id)
+    const claimed = await claimNextMemoryJob("worker-pause")
+    expect(claimed?.id).toBe(jobsWhilePaused[0]!.id)
+    await db.memoryJobs.update(claimed!.id, { status: "failed", errorCode: "provider_error" })
+
+    const settled = await tickWorkspaceBackfill("p-pause")
+    expect(settled).toEqual({ kind: "failed", failed: 1 })
+    expect(await getProjectMiningRun(run.id)).toMatchObject({
+      status: "failed",
+      errorCode: "mining_jobs_failed",
+    })
   })
 })

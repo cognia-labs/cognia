@@ -95,6 +95,7 @@ export const port: RetrievalDomainPortBase<"memory"> = {
       ...workflowCaller(scope.workflowRunId),
       ...(scope.sessionId ? { sessionId: scope.sessionId } : {}),
       ...(scope.policyCharacterId ? { policyCharacterId: scope.policyCharacterId } : {}),
+      ...(scope.projectId ? { policyProjectId: scope.projectId } : {}),
     })
     if (!authorized.ok) throw new RetrievalDomainUnavailableError(DENIED[authorized.reason]!)
     const { read } = authorized

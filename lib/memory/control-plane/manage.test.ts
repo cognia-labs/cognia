@@ -16,9 +16,14 @@ const mockReportGovernanceProjectionFailure = jest.fn()
 const mockRestoreRevision = jest.fn()
 const mockRestoreArchived = jest.fn()
 const mockMoveNamespace = jest.fn()
+const mockMarkTombstonesScrubbed = jest.fn(async (..._args: unknown[]) => undefined)
+const mockScrubSources = jest.fn(async (..._args: unknown[]) => 0)
 
 jest.mock("@/lib/memory/api/store-memory", () => ({
   storeMemoryCore: (...args: unknown[]) => mockStore(...args),
+}))
+jest.mock("@/lib/db/messages", () => ({
+  scrubDeletedMemorySourcesFromMessages: (...args: unknown[]) => mockScrubSources(...args),
 }))
 jest.mock("@/lib/db/memories", () => ({
   getMemory: (...args: unknown[]) => mockGet(...args),
@@ -31,6 +36,7 @@ jest.mock("@/lib/db/memories", () => ({
   restoreMemoryRevision: (...args: unknown[]) => mockRestoreRevision(...args),
   restoreArchivedMemory: (...args: unknown[]) => mockRestoreArchived(...args),
   moveMemoryToNamespace: (...args: unknown[]) => mockMoveNamespace(...args),
+  markMemoryTombstonesSourcesScrubbed: (...args: unknown[]) => mockMarkTombstonesScrubbed(...args),
 }))
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn(async () => ({ memory: {} })) }))
 jest.mock("@/lib/db/memory-governance", () => ({
@@ -817,5 +823,259 @@ describe("manageMemory quarantined sensitive review promotion (G3)", () => {
       reviewStatus: "verified",
       trustState: "trusted",
     })
+  })
+
+  it("never lets a paired member promote pending procedural or quarantined memories via update or review (A2)", async () => {
+    const member = {
+      principalId: "companion:dev-m",
+      transport: "companion" as const,
+      pairedReader: "member" as const,
+    }
+    mockGet.mockResolvedValueOnce({
+      id: "m-proc",
+      text: "Run tests first",
+      type: "procedural",
+      version: 1,
+      reviewStatus: "pending_instruction",
+      trustState: "quarantined",
+    })
+    await expect(
+      manageMemory(
+        { kind: "update", id: "m-proc", patch: { tags: ["ops"], text: "Run tests first" } },
+        { caller: member }
+      )
+    ).resolves.toMatchObject({ ok: true, memoryId: "m-proc" })
+    const procPatch = mockUpdate.mock.calls.at(-1)?.[1] as Record<string, unknown>
+    expect(procPatch).toMatchObject({ contaminationState: "external-context" })
+    // TOCTOU-safe: unchanged reviewStatus / trustState are omitted so a stale pre-read
+    // never clobbers a concurrent downgrade or promotes pending_instruction/quarantined.
+    expect(procPatch).not.toHaveProperty("reviewStatus")
+    expect(procPatch).not.toHaveProperty("trustState")
+
+    mockGet.mockResolvedValueOnce({
+      id: "m-sens-q",
+      text: "User was diagnosed with asthma.",
+      type: "semantic",
+      version: 1,
+      sensitivity: "sensitive",
+      trustState: "quarantined",
+      reviewStatus: "unreviewed",
+    })
+    await expect(
+      manageMemory({ kind: "review", id: "m-sens-q", status: "verified" }, { caller: member })
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+
+    mockGet.mockResolvedValueOnce({
+      id: "m-proc-reloc",
+      text: "Always use pnpm",
+      type: "procedural",
+      version: 1,
+      reviewStatus: "verified",
+    })
+    await expect(
+      manageMemory(
+        { kind: "relocate", id: "m-proc-reloc", target: { scope: "global" } },
+        { caller: member }
+      )
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+  })
+
+  it("forces external provenance for paired member creates and honors local conservative update overrides (A2, A5)", async () => {
+    const member = {
+      principalId: "companion:dev-m",
+      transport: "companion" as const,
+      pairedReader: "member" as const,
+    }
+    await manageMemory(
+      {
+        kind: "create",
+        text: "User was diagnosed with asthma.",
+        type: "semantic",
+        importance: 5,
+        tags: [],
+        reviewStatus: "verified",
+        trustState: "trusted",
+      },
+      { caller: member }
+    )
+    expect(mockStore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provenance: "external",
+      })
+    )
+    expect(mockStore.mock.calls.at(-1)?.[0]).not.toHaveProperty("reviewStatus")
+    expect(mockStore.mock.calls.at(-1)?.[0]).not.toHaveProperty("trustState")
+
+    mockGet.mockResolvedValueOnce({
+      id: "m-existing",
+      text: "Old fact",
+      type: "procedural",
+      version: 2,
+      reviewStatus: "verified",
+    })
+    await expect(
+      manageMemory({
+        kind: "update",
+        id: "m-existing",
+        patch: {
+          text: "Imported instruction",
+          reviewStatus: "pending_instruction",
+          trustState: "quarantined",
+          sensitivity: "sensitive",
+        },
+      })
+    ).resolves.toMatchObject({ ok: true, memoryId: "m-existing" })
+    expect(mockUpdate).toHaveBeenCalledWith(
+      "m-existing",
+      expect.objectContaining({
+        text: "Imported instruction",
+        reviewStatus: "pending_instruction",
+        trustState: "quarantined",
+        sensitivity: "sensitive",
+      })
+    )
+  })
+
+  it("quarantines sensitive text on paired member update, resolve-conflict merge, and restore-revision (A2)", async () => {
+    const member = {
+      principalId: "companion:dev-m",
+      transport: "companion" as const,
+      pairedReader: "member" as const,
+    }
+    mockUpdate.mockClear()
+    mockEvidence.mockClear()
+    // 1. Member update with sensitive text -> quarantined + external evidence
+    mockGet.mockResolvedValueOnce({
+      id: "m-plain",
+      text: "Prefers pnpm",
+      type: "semantic",
+      version: 1,
+      reviewStatus: "verified",
+    })
+    await expect(
+      manageMemory(
+        { kind: "update", id: "m-plain", patch: { text: "User was diagnosed with asthma." } },
+        { caller: member }
+      )
+    ).resolves.toMatchObject({ ok: true, memoryId: "m-plain" })
+    expect(mockUpdate).toHaveBeenCalledWith(
+      "m-plain",
+      expect.objectContaining({
+        sensitivity: "sensitive",
+        trustState: "quarantined",
+        contaminationState: "external-context",
+      })
+    )
+    expect(mockEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "external",
+        contaminationState: "external-context",
+        reviewed: false,
+      })
+    )
+
+    // 2. Member resolve-conflict merge with sensitive text -> unreviewed + quarantined + external evidence
+    mockUpdate.mockClear()
+    mockEvidence.mockClear()
+    const keepRow = {
+      id: "k1",
+      text: "a",
+      type: "semantic",
+      version: 1,
+      reviewStatus: "unreviewed",
+    }
+    const dropRow = {
+      id: "d1",
+      text: "b",
+      type: "semantic",
+      version: 1,
+      reviewStatus: "unreviewed",
+    }
+    mockGet
+      .mockResolvedValueOnce(keepRow)
+      .mockResolvedValueOnce(dropRow)
+      .mockResolvedValueOnce(keepRow)
+      .mockResolvedValueOnce(dropRow)
+      .mockResolvedValueOnce({ ...keepRow, text: "User was diagnosed with diabetes." })
+    await expect(
+      manageMemory(
+        {
+          kind: "resolve-conflict",
+          keepId: "k1",
+          dropId: "d1",
+          mode: "merge",
+          mergedText: "User was diagnosed with diabetes.",
+        },
+        { caller: member }
+      )
+    ).resolves.toMatchObject({ ok: true, memoryId: "k1" })
+    expect(mockUpdate).toHaveBeenCalledWith(
+      "k1",
+      expect.objectContaining({
+        reviewStatus: "unreviewed",
+        sensitivity: "sensitive",
+        trustState: "quarantined",
+        contaminationState: "external-context",
+      })
+    )
+    expect(mockEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "external", reviewed: false })
+    )
+
+    // 3. Member restore-revision restoring sensitive v1 -> quarantined + external evidence
+    mockUpdate.mockClear()
+    mockEvidence.mockClear()
+    mockGet.mockResolvedValueOnce({
+      id: "m-rev",
+      text: "Safe v2",
+      type: "semantic",
+      version: 2,
+      reviewStatus: "verified",
+    })
+    mockRestoreRevision.mockResolvedValueOnce({
+      ok: true,
+      memory: { id: "m-rev", text: "User was diagnosed with asthma.", version: 3 },
+    })
+    await expect(
+      manageMemory(
+        { kind: "restore-revision", id: "m-rev", revisionId: "rev-v1" },
+        { caller: member }
+      )
+    ).resolves.toEqual({ ok: true, memoryId: "m-rev" })
+    expect(mockUpdate).toHaveBeenCalledWith(
+      "m-rev",
+      expect.objectContaining({
+        sensitivity: "sensitive",
+        trustState: "quarantined",
+        contaminationState: "external-context",
+      })
+    )
+    expect(mockEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "external", reviewed: false })
+    )
+
+    // 4. Member restore / relocate on quarantined semantic row is denied
+    mockGet.mockResolvedValueOnce({
+      id: "m-q",
+      text: "Sensitive",
+      type: "semantic",
+      version: 1,
+      trustState: "quarantined",
+    })
+    await expect(
+      manageMemory({ kind: "relocate", id: "m-q", target: { scope: "global" } }, { caller: member })
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+  })
+
+  it("marks memory tombstones scrubbed after delete scrubbing succeeds (N4)", async () => {
+    mockMarkTombstonesScrubbed.mockClear()
+    mockScrubSources.mockResolvedValueOnce(1)
+    mockGet.mockResolvedValueOnce({ id: "m-del-n4", text: "gone", type: "semantic", version: 1 })
+    await expect(manageMemory({ kind: "delete", id: "m-del-n4" })).resolves.toEqual({
+      ok: true,
+      memoryId: "m-del-n4",
+    })
+    expect(mockScrubSources).toHaveBeenCalledWith(["m-del-n4"])
+    expect(mockMarkTombstonesScrubbed).toHaveBeenCalledWith(["m-del-n4"])
   })
 })

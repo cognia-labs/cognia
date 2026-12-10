@@ -193,6 +193,23 @@ describe("rankByKeepWorthiness", () => {
     expect(byId.get("over")).toBe(byId.get("top"))
     expect(byId.get("under")).toBe(byId.get("bottom"))
   })
+
+  it("captures a single wall-clock timestamp so a 1ms tick never inverts importance ranking", async () => {
+    let tick = NOW + 1_000 * DAY
+    const nowSpy = jest.spyOn(Date, "now").mockImplementation(() => {
+      tick += 1
+      return tick
+    })
+    try {
+      const low = mem({ id: "low", importance: 1, createdAt: NOW, lastAccessedAt: 1 })
+      const high = mem({ id: "high", importance: 9, createdAt: NOW, lastAccessedAt: NOW })
+      const d = deps([low, high])
+      const res = await evictOverflow({ scope: "global", maxActivePerScope: 1 }, d)
+      expect(res.evicted).toEqual(["low"])
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
 })
 
 describe("expireStale", () => {

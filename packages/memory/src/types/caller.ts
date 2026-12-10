@@ -56,6 +56,11 @@ export interface TrustedMemoryCaller {
   /** Host-bound session, when the caller is bound to one. */
   sessionId?: string
   /**
+   * Host-bound project governing workspace isolation (`ProjectMemoryPolicy`,
+   * e.g. workflow runs scoped to a `project-only` workspace without a session).
+   */
+  policyProjectId?: string
+  /**
    * The namespace set this principal may touch. `undefined` = account-scope
    * default (unconstrained); an empty array = that namespace class is closed
    * to this caller entirely.

@@ -57,8 +57,10 @@ export type ProjectMiningStepOutcome =
   /** Every historical session was scanned; waiting for queued mining jobs to finish. */
   | { kind: "draining"; pending: number }
   | { kind: "advanced"; sessionsScanned: number; jobsEnqueued: number }
-  /** No sessions left before the cursor and all mining jobs finished. */
+  /** No sessions left before the cursor and all mining jobs finished without permanent failures. */
   | { kind: "finished" }
+  /** No sessions left and no jobs pending, but one or more mining jobs failed permanently. */
+  | { kind: "failed"; failed: number }
 
 export interface ProjectMiningBackfillDeps {
   /** One page of sessions, newest first, strictly older than the cursor. */
@@ -78,6 +80,8 @@ export interface ProjectMiningBackfillDeps {
   }) => Promise<number>
   /** Non-terminal `project-mining` rows still attributable to this run. */
   countPendingJobs: (runId: string) => Promise<number>
+  /** Permanently failed `project-mining` rows attributable to this run. */
+  countFailedJobs?: (runId: string) => Promise<number>
   claimRun: (runId: string, workerId: string) => Promise<ProjectMiningRun | undefined>
   advanceRun: (
     runId: string,
@@ -89,6 +93,7 @@ export interface ProjectMiningBackfillDeps {
     }
   ) => Promise<ProjectMiningRun | undefined>
   finishRun: (runId: string) => Promise<unknown>
+  failRun?: (runId: string, errorCode: string) => Promise<unknown>
   workerId: string
 }
 
@@ -141,7 +146,29 @@ export async function stepProjectMiningBackfill(
         .catch(() => undefined)
       return { kind: "draining", pending }
     }
-    await deps.finishRun(runId).catch(() => undefined)
+    let failed = 0
+    if (deps.countFailedJobs) {
+      try {
+        failed = await deps.countFailedJobs(runId)
+      } catch {
+        return { kind: "idle" }
+      }
+    }
+    if (failed > 0 && deps.failRun) {
+      try {
+        const transitioned = await deps.failRun(runId, "mining_jobs_failed")
+        if (transitioned === null) return { kind: "idle" }
+      } catch {
+        return { kind: "idle" }
+      }
+      return { kind: "failed", failed }
+    }
+    try {
+      const transitioned = await deps.finishRun(runId)
+      if (transitioned === null) return { kind: "idle" }
+    } catch {
+      return { kind: "idle" }
+    }
     return { kind: "finished" }
   }
 

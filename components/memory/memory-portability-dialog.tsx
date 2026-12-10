@@ -185,6 +185,15 @@ export function MemoryPortabilityDialog({
               tags: candidate.tags,
               importance: candidate.importance,
               ...(candidate.key ? { key: candidate.key } : {}),
+              ...(item.effectiveReviewStatus === "pending_instruction" ||
+              item.effectiveReviewStatus === "unreviewed"
+                ? { reviewStatus: item.effectiveReviewStatus }
+                : {}),
+              ...(item.effectiveTrustState === "quarantined" ||
+              item.effectiveTrustState === "untrusted"
+                ? { trustState: item.effectiveTrustState }
+                : {}),
+              ...(item.effectiveSensitivity ? { sensitivity: item.effectiveSensitivity } : {}),
             },
           })
           if (ok) succeeded += 1

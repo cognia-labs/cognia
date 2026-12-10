@@ -85,6 +85,7 @@ describe("searchRows", () => {
       transport: "workflow",
       sessionId: "s-1",
       policyCharacterId: "c-policy",
+      policyProjectId: "p-1",
     })
     expect(narrowReaderToCaller).toHaveBeenCalledWith(
       { characterId: "c-1", projectId: "p-1" },
@@ -152,6 +153,23 @@ describe("searchRows", () => {
     const result = await port.searchRows(scope, undefined, { ...request, query: "  " })
     expect(result).toMatchObject({ rows: [], ranked: true })
     expect(authorizeMemoryRead).not.toHaveBeenCalled()
+  })
+
+  it("forwards policyProjectId even for a sessionless workflow bound to an isolated workspace (A4)", async () => {
+    await port.searchRows(
+      {
+        workflowRunId: "run-isolated",
+        executionRunId: "execution:workflow:run-isolated",
+        projectId: "proj-isolated",
+      },
+      undefined,
+      request
+    )
+    expect(authorizeMemoryRead).toHaveBeenCalledWith({
+      principalId: "workflow:run-isolated",
+      transport: "workflow",
+      policyProjectId: "proj-isolated",
+    })
   })
 })
 

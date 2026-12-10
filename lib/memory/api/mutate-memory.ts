@@ -16,6 +16,7 @@
  * resolution, vector upsert) stays outside that transaction by construction.
  */
 
+import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
 import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
 import { memoryRowWithinNamespaces } from "@cognia/memory/types/caller"
 import { captureDatabaseScope } from "@/lib/db/schema"
@@ -112,10 +113,14 @@ export async function updateExternalMemory(
     config,
     characterId: caller?.policyCharacterId ?? existing.agentId ?? existing.characterId,
     sessionId: caller?.sessionId,
+    projectId: caller?.policyProjectId,
   })
   scope.assertActive()
   if (!policy.canUpdate) return { ok: false, reason: "policy_denied" }
   if (!scopeAllowedByAgentMemoryPolicy(policy, "update", existing.scope)) {
+    return { ok: false, reason: "scope_denied" }
+  }
+  if (policy.isolatedProjectId && existing.projectId !== policy.isolatedProjectId) {
     return { ok: false, reason: "scope_denied" }
   }
 
@@ -173,10 +178,19 @@ export async function updateExternalMemory(
       if (patch.pinned !== undefined && patch.pinned !== row.pinned) {
         audits.push({ action: patch.pinned ? "pinned" : "unpinned", reason: "external_update" })
       }
+      const isPairedMember = caller.pairedReader === "member"
+      const memberSensitiveTopic =
+        isPairedMember && text !== undefined ? classifySensitiveMemoryTopic(text) : undefined
+      const memberQuarantineSensitive = Boolean(
+        memberSensitiveTopic?.sensitive && !config.allowSensitiveTopics
+      )
       return {
         ...(reviewRequired ? { reviewRequired: true } : {}),
         patch: {
           ...(reviewRequired ? { reviewStatus: "pending_instruction" as const } : {}),
+          ...(memberSensitiveTopic?.sensitive ? { sensitivity: "sensitive" as const } : {}),
+          ...(memberQuarantineSensitive ? { trustState: "quarantined" as const } : {}),
+          ...(isPairedMember ? { contaminationState: "external-context" as const } : {}),
           ...(text !== undefined ? { text } : {}),
           ...(patch.importance !== undefined
             ? { importance: clampImportance(patch.importance) }
@@ -270,10 +284,14 @@ export async function forgetExternalMemory(
     config,
     characterId: caller?.policyCharacterId ?? existing.agentId ?? existing.characterId,
     sessionId: caller?.sessionId,
+    projectId: caller?.policyProjectId,
   })
   scope.assertActive()
   if (!policy.canForget) return { ok: false, reason: "policy_denied" }
   if (!scopeAllowedByAgentMemoryPolicy(policy, "forget", existing.scope)) {
+    return { ok: false, reason: "scope_denied" }
+  }
+  if (policy.isolatedProjectId && existing.projectId !== policy.isolatedProjectId) {
     return { ok: false, reason: "scope_denied" }
   }
 

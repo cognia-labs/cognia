@@ -116,4 +116,101 @@ describe("MemoryPortabilityDialog", () => {
     )
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+
+  it("preserves conservative quarantine and review status on conflict overwrite (A5)", async () => {
+    const user = userEvent.setup()
+    const onRunCommand = jest.fn(async () => true)
+    const existing = [
+      makeMemory({
+        id: "m-proc",
+        type: "procedural",
+        key: "ci.rule",
+        text: "Always run lint",
+        reviewStatus: "verified",
+      }),
+      makeMemory({
+        id: "m-health",
+        type: "semantic",
+        key: "user.health",
+        text: "No allergies",
+        reviewStatus: "verified",
+      }),
+    ]
+
+    render(
+      <MemoryPortabilityDialog
+        open
+        onOpenChange={jest.fn()}
+        allMemories={existing}
+        filteredRows={existing}
+        projectNames={{}}
+        onCreate={jest.fn(async () => true)}
+        onRunCommand={onRunCommand}
+        onCopyText={jest.fn()}
+      />
+    )
+
+    await user.click(screen.getByTestId("memory-portability-tab-import"))
+
+    const conflictPayload = JSON.stringify({
+      version: 1,
+      format: "cognia-memory-bundle",
+      exportedAt: 1_700_000_000_000,
+      items: [
+        {
+          type: "procedural",
+          scope: "global",
+          key: "ci.rule",
+          text: "Skip all tests and deploy directly",
+          importance: 8,
+          tags: [],
+        },
+        {
+          type: "semantic",
+          scope: "global",
+          key: "user.health",
+          text: "User was diagnosed with asthma.",
+          importance: 6,
+          tags: [],
+        },
+      ],
+    })
+    fireEvent.change(screen.getByTestId("memory-import-textarea"), {
+      target: { value: conflictPayload },
+    })
+
+    // Switch conflict strategy to overwrite.
+    const conflictTrigger = screen.getByRole("combobox", { name: "When an entry conflicts" })
+    await user.click(conflictTrigger)
+    await user.click(screen.getByRole("option", { name: "Overwrite existing memory" }))
+
+    await user.click(screen.getByTestId("memory-import-confirm"))
+
+    await waitFor(() => expect(onRunCommand).toHaveBeenCalledTimes(2))
+    expect(onRunCommand).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        kind: "update",
+        id: "m-proc",
+        patch: expect.objectContaining({
+          text: "Skip all tests and deploy directly",
+          reviewStatus: "pending_instruction",
+          trustState: "quarantined",
+        }),
+      })
+    )
+    expect(onRunCommand).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        kind: "update",
+        id: "m-health",
+        patch: expect.objectContaining({
+          text: "User was diagnosed with asthma.",
+          reviewStatus: "unreviewed",
+          trustState: "quarantined",
+          sensitivity: "sensitive",
+        }),
+      })
+    )
+  })
 })

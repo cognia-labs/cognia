@@ -145,3 +145,24 @@ it("says so when an action fails instead of leaving a dead button", async () => 
   await user.click(await screen.findByTestId("memory-backfill-confirm"))
   await waitFor(() => expect(mockToastError).toHaveBeenCalled())
 })
+
+it("surfaces failed runs with a retry action instead of silently disappearing (A3)", async () => {
+  const user = userEvent.setup()
+  const propose = jest.fn(async () => run({ id: "r2", status: "preconsent" }))
+  setup({
+    service: service({
+      load: async () =>
+        run({
+          status: "failed",
+          sessionsScanned: 5,
+          claimsProduced: 2,
+          errorCode: "mining_jobs_failed",
+        }),
+      propose,
+    }),
+  })
+  await waitFor(() => expect(screen.getByTestId("memory-backfill-failed")).toBeTruthy())
+  expect(screen.getByTestId("memory-backfill-failed").textContent).toMatch(/did not finish cleanly/)
+  await user.click(screen.getByTestId("memory-backfill-retry"))
+  expect(propose).toHaveBeenCalledWith("p1")
+})

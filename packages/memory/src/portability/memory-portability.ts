@@ -494,7 +494,8 @@ export function previewMemoryImport(
 
     const sensitivity = classifySensitiveMemoryTopic(candidate.text)
     const quarantineSensitive = sensitivity.sensitive && !options.allowSensitiveTopics
-    const isProcedural = candidate.type === "procedural"
+    const match = findMatchingMemory(candidate, existing)
+    const isProcedural = candidate.type === "procedural" || match?.memory.type === "procedural"
     const trustPosture: MemoryImportTrustPosture = quarantineSensitive
       ? "quarantined_sensitive"
       : isProcedural
@@ -521,8 +522,6 @@ export function previewMemoryImport(
       })
       return
     }
-
-    const match = findMatchingMemory(candidate, existing)
     const disposition: MemoryImportDisposition = match ? match.kind : "add"
     if (disposition === "add") counts.add += 1
     else if (disposition === "duplicate") counts.duplicate += 1

@@ -66,8 +66,11 @@ export async function applyMirroredMemoryCommand(
           // No local revision: the host keeps it and syncs it down.
           skipRevision: true,
           evidenceState: "supported",
-          reviewStatus: "verified",
-          contaminationState: "clean",
+          reviewStatus: command.patch.reviewStatus ?? "verified",
+          ...(command.patch.trustState ? { trustState: command.patch.trustState } : {}),
+          ...(command.patch.sensitivity ? { sensitivity: command.patch.sensitivity } : {}),
+          contaminationState:
+            command.patch.trustState === "quarantined" ? "external-context" : "clean",
         })
         if (scope.isActive()) await auditMirror(command.id, "revised")
         return { ok: true }

@@ -22,6 +22,9 @@ import type { ListMemoriesQuery, MemoryNamespaceTarget } from "@/lib/db/memories
 import type { ManageMemoryCommand } from "./manage"
 
 const SCOPES: readonly MemoryScope[] = ["global", "workspace", "character", "agent"]
+const CONSERVATIVE_REVIEW_STATUSES = ["unreviewed", "pending_instruction"] as const
+const CONSERVATIVE_TRUST_STATES = ["quarantined", "untrusted"] as const
+const SENSITIVITIES = ["normal", "sensitive"] as const
 const MAX_TEXT = 20_000
 const MAX_TAGS = 64
 const MAX_ID = 512
@@ -128,10 +131,44 @@ export function parseManageMemoryCommand(value: unknown): ManageMemoryCommand | 
         if (!parsed) return null
         command.scope = parsed
       }
-      for (const key of ["characterId", "projectId", "agentId", "branch", "pathPattern"] as const) {
-        const parsed = optionalId(value[key])
+      for (const field of [
+        "key",
+        "characterId",
+        "projectId",
+        "agentId",
+        "branch",
+        "pathPattern",
+      ] as const) {
+        const parsed = optionalId(value[field])
         if (parsed === null) return null
-        if (parsed !== undefined) command[key] = parsed
+        if (parsed !== undefined) command[field] = parsed
+      }
+      if (value.reviewStatus !== undefined) {
+        if (
+          typeof value.reviewStatus !== "string" ||
+          !(CONSERVATIVE_REVIEW_STATUSES as readonly string[]).includes(value.reviewStatus)
+        ) {
+          return null
+        }
+        command.reviewStatus = value.reviewStatus as (typeof CONSERVATIVE_REVIEW_STATUSES)[number]
+      }
+      if (value.trustState !== undefined) {
+        if (
+          typeof value.trustState !== "string" ||
+          !(CONSERVATIVE_TRUST_STATES as readonly string[]).includes(value.trustState)
+        ) {
+          return null
+        }
+        command.trustState = value.trustState as (typeof CONSERVATIVE_TRUST_STATES)[number]
+      }
+      if (value.sensitivity !== undefined) {
+        if (
+          typeof value.sensitivity !== "string" ||
+          !(SENSITIVITIES as readonly string[]).includes(value.sensitivity)
+        ) {
+          return null
+        }
+        command.sensitivity = value.sensitivity as (typeof SENSITIVITIES)[number]
       }
       return command
     }
@@ -158,6 +195,34 @@ export function parseManageMemoryCommand(value: unknown): ManageMemoryCommand | 
         const key = id(value.patch.key)
         if (!key) return null
         patch.key = key
+      }
+      if (value.patch.reviewStatus !== undefined) {
+        if (
+          typeof value.patch.reviewStatus !== "string" ||
+          !(CONSERVATIVE_REVIEW_STATUSES as readonly string[]).includes(value.patch.reviewStatus)
+        ) {
+          return null
+        }
+        patch.reviewStatus = value.patch
+          .reviewStatus as (typeof CONSERVATIVE_REVIEW_STATUSES)[number]
+      }
+      if (value.patch.trustState !== undefined) {
+        if (
+          typeof value.patch.trustState !== "string" ||
+          !(CONSERVATIVE_TRUST_STATES as readonly string[]).includes(value.patch.trustState)
+        ) {
+          return null
+        }
+        patch.trustState = value.patch.trustState as (typeof CONSERVATIVE_TRUST_STATES)[number]
+      }
+      if (value.patch.sensitivity !== undefined) {
+        if (
+          typeof value.patch.sensitivity !== "string" ||
+          !(SENSITIVITIES as readonly string[]).includes(value.patch.sensitivity)
+        ) {
+          return null
+        }
+        patch.sensitivity = value.patch.sensitivity as (typeof SENSITIVITIES)[number]
       }
       return Object.keys(patch).length > 0 ? { kind: "update", id: target, patch } : null
     }

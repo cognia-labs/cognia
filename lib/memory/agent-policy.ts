@@ -50,6 +50,8 @@ export interface ResolvedAgentMemoryPolicy {
   canLearnSession: boolean
   readableScopes: MemoryScope[]
   writableScopes: MemoryScope[]
+  /** When project-only isolation applies, the sole workspace projectId authorized. */
+  isolatedProjectId?: string
   recallReason: string
   learnReason: string
 }
@@ -58,6 +60,8 @@ export function resolveAgentMemoryPolicy(input: {
   config: Partial<MemoryConfig>
   agentPolicy?: AgentMemoryPolicy
   projectPolicy?: ProjectMemoryPolicy
+  /** Workspace id bound to `projectPolicy`; populated as `isolatedProjectId` when project-only. */
+  projectId?: string
   session?: MemorySessionPolicy
   externalContext?: readonly MemoryExternalContextSource[]
 }): ResolvedAgentMemoryPolicy {
@@ -103,6 +107,7 @@ export function resolveAgentMemoryPolicy(input: {
     canLearnSession,
     readableScopes,
     writableScopes,
+    ...(projectOnly && input.projectId ? { isolatedProjectId: input.projectId } : {}),
     recallReason: canRecall
       ? "allowed"
       : turn.recallReason === "temporary" || turn.recallReason === "disabled"
@@ -157,24 +162,60 @@ export async function resolvePersistedAgentMemoryPolicy(input: {
         .catch(() => undefined)
     : undefined
   const characterId = input.characterId ?? session?.characterId
-  const projectId = input.projectId ?? session?.projectId
-  const [character, project] = await Promise.all([
+  const candidateProjectIds = [
+    ...new Set([input.projectId, session?.projectId].filter(Boolean) as string[]),
+  ]
+  const [character, projects] = await Promise.all([
     characterId
       ? import("@/lib/db/characters")
           .then(({ resolveCharacterById }) => resolveCharacterById(characterId))
           .catch(() => undefined)
       : Promise.resolve(undefined),
-    projectId
+    candidateProjectIds.length > 0
       ? import("@/lib/db/schema")
-          .then(({ getDb }) => getDb().projects.get(projectId))
-          .catch(() => undefined)
-      : Promise.resolve(undefined),
+          .then(({ getDb }) =>
+            Promise.all(candidateProjectIds.map((id) => getDb().projects.get(id)))
+          )
+          .catch(() => [] as Array<undefined>)
+      : Promise.resolve([]),
   ])
+  // Intersection: an `inherit` workflow project must never weaken a triggering
+  // session's `project-only` workspace isolation. If two distinct `project-only`
+  // workspaces conflict, fail closed with empty scopes.
+  const isolatedIds = candidateProjectIds.filter(
+    (_id, index) => readProjectMemoryPolicy(projects[index]).isolationMode === "project-only"
+  )
+  if (isolatedIds.length > 1) {
+    const base = resolveAgentMemoryPolicy({
+      config: input.config,
+      session,
+      agentPolicy: character?.memoryPolicy,
+      projectPolicy: { isolationMode: "project-only" },
+      externalContext: input.externalContext,
+    })
+    return {
+      ...base,
+      canRecall: false,
+      canCreate: false,
+      canUpdate: false,
+      canForget: false,
+      canAutoLearn: false,
+      canLearnSession: false,
+      readableScopes: [],
+      writableScopes: [],
+      recallReason: "project_policy",
+      learnReason: "project_policy",
+    }
+  }
+  const isolatedProjectId = isolatedIds[0]
   return resolveAgentMemoryPolicy({
     config: input.config,
     session,
     agentPolicy: character?.memoryPolicy,
-    projectPolicy: readProjectMemoryPolicy(project),
+    projectPolicy: isolatedProjectId
+      ? { isolationMode: "project-only" }
+      : { isolationMode: "inherit" },
+    projectId: isolatedProjectId ?? candidateProjectIds[0],
     externalContext: input.externalContext,
   })
 }

@@ -181,3 +181,64 @@ it("preserves operation and target-scope ceilings in consolidation permissions",
   expect(allowed.scopeAllowed("update", "agent")).toBe(true)
   expect(allowed.scopeAllowed("forget", "global")).toBe(false)
 })
+
+describe("resolvePersistedAgentMemoryPolicy project-only isolation (A4, G1)", () => {
+  it("pins isolatedProjectId and never lets an inherit workflow project weaken a project-only session", async () => {
+    const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+    const { getDb } = await import("@/lib/db/schema")
+    const { resolvePersistedAgentMemoryPolicy } = await import("./agent-policy")
+    const fixture = createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    try {
+      const db = getDb()
+      await db.projects.bulkPut([
+        {
+          id: "p-isolated",
+          name: "Isolated",
+          metadata: mergeProjectMemoryPolicyMetadata({}, { isolationMode: "project-only" }),
+        },
+        { id: "p-inherit", name: "Inherit", metadata: {} },
+        {
+          id: "p-isolated-2",
+          name: "Isolated 2",
+          metadata: mergeProjectMemoryPolicyMetadata({}, { isolationMode: "project-only" }),
+        },
+      ] as never)
+      await db.sessions.put({
+        id: "s-isolated",
+        title: "Isolated chat",
+        projectId: "p-isolated",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      const workflowOnly = await resolvePersistedAgentMemoryPolicy({
+        config: DEFAULT_MEMORY_CONFIG,
+        projectId: "p-isolated",
+      })
+      expect(workflowOnly.readableScopes).toEqual(["workspace"])
+      expect(workflowOnly.writableScopes).toEqual(["workspace"])
+      expect(workflowOnly.isolatedProjectId).toBe("p-isolated")
+
+      const intersected = await resolvePersistedAgentMemoryPolicy({
+        config: DEFAULT_MEMORY_CONFIG,
+        sessionId: "s-isolated",
+        projectId: "p-inherit",
+      })
+      expect(intersected.readableScopes).toEqual(["workspace"])
+      expect(intersected.isolatedProjectId).toBe("p-isolated")
+
+      const conflict = await resolvePersistedAgentMemoryPolicy({
+        config: DEFAULT_MEMORY_CONFIG,
+        sessionId: "s-isolated",
+        projectId: "p-isolated-2",
+      })
+      expect(conflict.canRecall).toBe(false)
+      expect(conflict.canCreate).toBe(false)
+      expect(conflict.readableScopes).toEqual([])
+      expect(conflict.writableScopes).toEqual([])
+    } finally {
+      await fixture.dispose()
+    }
+  })
+})

@@ -11,6 +11,7 @@ import {
   createMemoryEvidence,
   failMemoryJob,
   isMemoryJobClaimActive,
+  requeuePausedMemoryJob,
   withMemoryJobWrite,
   MemoryJobWriteError,
   type MemoryJobWriteGuardOptions,
@@ -55,6 +56,8 @@ export interface MemoryJobWorkerDeps {
     fencingEpoch?: number
   ) => Promise<unknown>
   fail: (id: string, code: string, workerId: string, fencingEpoch?: number) => Promise<unknown>
+  /** Restore a running job to `queued` without consuming an attempt (e.g. paused backfill). */
+  requeue?: (id: string, workerId: string, fencingEpoch?: number) => Promise<unknown>
   process: (job: MemoryJob) => Promise<MemoryJobProcessOutcome>
   /** Keeps the lease alive while `process` runs. Returns its own stopper. */
   heartbeat?: (
@@ -101,6 +104,14 @@ export async function drainMemoryJobs(
       if (!lost) await deps.finish(job.id, outcome, workerId, job.fencingEpoch)
     } catch (error) {
       const terminal = error instanceof MemoryExtractionError ? error.cause : error
+      if (terminal instanceof MemoryJobWriteError && terminal.code === "run_paused") {
+        // `requeuePausedMemoryJob` atomically verifies `(workerId, fencingEpoch)`
+        // and returns `"lost"` if another worker reclaimed the row, so invoke it
+        // even when heartbeat reported lease expiry during a paused sleep window.
+        await deps.requeue?.(job.id, workerId, job.fencingEpoch)
+        processed += 1
+        continue
+      }
       if (terminal instanceof MemoryJobTerminalError || terminal instanceof MemoryJobWriteError) {
         if (!lost)
           await deps.finish(
@@ -111,6 +122,20 @@ export async function drainMemoryJobs(
           )
         processed += 1
         continue
+      }
+      if (job.kind === "project-mining" && deps.requeue) {
+        const pausedRunId = projectMiningRunIdOf(job.dedupeKey, job.runId, job.sessionId)
+        if (pausedRunId) {
+          const isPaused = await import("@/lib/db/schema")
+            .then(({ getDb }) => getDb().projectMiningRuns?.get(pausedRunId))
+            .then((run) => run?.status === "paused")
+            .catch(() => false)
+          if (isPaused) {
+            await deps.requeue(job.id, workerId, job.fencingEpoch)
+            processed += 1
+            continue
+          }
+        }
       }
       const code =
         error instanceof MemoryJobProcessingError || error instanceof MemoryExtractionError
@@ -187,17 +212,25 @@ export interface StartMemoryJobWorkerOptions extends DrainMemoryJobsOptions {
   driveBackfills?: boolean
   /** Injected backfill driver; defaults to `tickActiveWorkspaceBackfills`. */
   tickBackfills?: () => Promise<number>
+  /** Injected N4 crash-recovery scrub pass; defaults to `scrubPendingDeletedMemorySources`. */
+  scrubDeletedSources?: () => Promise<unknown>
 }
 
 export function startMemoryJobWorker(options: StartMemoryJobWorkerOptions = {}): () => void {
   const deps = options.deps ?? defaultWorkerDeps
   const shouldDriveBackfills =
     options.driveBackfills ?? (options.tickBackfills !== undefined || options.deps === undefined)
+  const shouldScrubDeletedSources =
+    options.scrubDeletedSources !== undefined || options.deps === undefined
   const controller = new AbortController()
   const tick = () => {
     if (controller.signal.aborted || options.signal?.aborted) return
     void withDrainLock(async () => {
       let processed = await drainMemoryJobs({ ...options, signal: controller.signal }, deps)
+      if (shouldScrubDeletedSources && !controller.signal.aborted && !options.signal?.aborted) {
+        const runScrub = options.scrubDeletedSources ?? defaultScrubDeletedMemorySources
+        await runScrub().catch(() => undefined)
+      }
       if (!shouldDriveBackfills || controller.signal.aborted || options.signal?.aborted) {
         return processed
       }
@@ -684,12 +717,26 @@ function normalizeSourceRole(role: string | undefined): MemoryEvidence["sourceRo
  * told apart by field count, not by pattern-matching the id, so a session id
  * that happens to look like a run id cannot be misread.
  */
-export function projectMiningRunIdOf(dedupeKey: string | undefined, runId?: string): string | null {
+export function projectMiningRunIdOf(
+  dedupeKey: string | undefined,
+  runId?: string,
+  sessionId?: string
+): string | null {
   if (runId) return runId
-  if (!dedupeKey) return null
-  const tagged = /^project-mining:(pmr_[^:]+):/.exec(dedupeKey)
-  if (tagged) return tagged[1]!
-  const parts = dedupeKey.split(":")
+  if (!dedupeKey || !dedupeKey.startsWith("project-mining:")) return null
+  if (sessionId) {
+    // Live-mined key: `project-mining:<sessionId>:<first>:<last>:<count>`
+    if (dedupeKey.startsWith(`project-mining:${sessionId}:`)) return null
+    // Legacy backfill key: `project-mining:<runId>:<sessionId>:<first>:<last>:<count>`
+    const marker = `:${sessionId}:`
+    const rest = dedupeKey.slice("project-mining:".length)
+    const idx = rest.indexOf(marker)
+    if (idx > 0) return rest.slice(0, idx)
+  }
+  // Message ids such as `session-peer:<id>` contain a colon; collapse that
+  // known prefix before counting the 6-field backfill key format.
+  const normalized = dedupeKey.replaceAll(":session-peer:", ":session-peer_")
+  const parts = normalized.split(":")
   if (parts[0] !== "project-mining") return null
   return parts.length === 6 ? parts[1]! : null
 }
@@ -700,7 +747,7 @@ async function processProjectMining(job: MemoryJob): Promise<MemoryJobProcessOut
   // A claim with no workspace has nowhere to be recalled from; retrying cannot
   // produce one, so this is terminal rather than a burned retry budget.
   if (!projectId) throw new MemoryJobTerminalError("project_missing")
-  const runId = projectMiningRunIdOf(job.dedupeKey, job.runId)
+  const runId = projectMiningRunIdOf(job.dedupeKey, job.runId, job.sessionId)
 
   const [{ getDb }, { allRootPaths }] = await Promise.all([
     import("@/lib/db/schema"),
@@ -709,6 +756,9 @@ async function processProjectMining(job: MemoryJob): Promise<MemoryJobProcessOut
   const db = getDb()
   if (runId && db.projectMiningRuns) {
     const run = await db.projectMiningRuns.get(runId).catch(() => undefined)
+    if (run?.status === "paused") {
+      throw new MemoryJobWriteError("run_paused")
+    }
     if (run && run.status !== "running" && run.status !== "queued") {
       throw new MemoryJobTerminalError("job_claim_lost")
     }
@@ -832,6 +882,7 @@ async function processProjectMining(job: MemoryJob): Promise<MemoryJobProcessOut
             job,
             operation,
             contaminationState: context.contaminationState,
+            allowSensitiveTopics: context.config.allowSensitiveTopics,
             transcriptRevision: context.session.transcriptRevision,
             roleByMessageId,
             excerpts: result.redactedExcerpts,
@@ -853,6 +904,16 @@ async function processProjectMining(job: MemoryJob): Promise<MemoryJobProcessOut
 
   if (!(await isMemoryJobClaimActive(job))) {
     throw new MemoryJobWriteError("job_claim_lost")
+  }
+
+  if (runId && db.projectMiningRuns) {
+    const liveRun = await db.projectMiningRuns.get(runId).catch(() => undefined)
+    if (liveRun?.status === "paused") {
+      throw new MemoryJobWriteError("run_paused")
+    }
+    if (liveRun && liveRun.status !== "running" && liveRun.status !== "queued") {
+      throw new MemoryJobWriteError("job_claim_lost")
+    }
   }
 
   if (runId) {
@@ -1326,6 +1387,11 @@ async function defaultTickBackfills(): Promise<number> {
   return tickActiveWorkspaceBackfills()
 }
 
+async function defaultScrubDeletedMemorySources(): Promise<number> {
+  const { scrubPendingDeletedMemorySources } = await import("@/lib/db/memories")
+  return scrubPendingDeletedMemorySources()
+}
+
 const defaultWorkerDeps: MemoryJobWorkerDeps = {
   claimNext: claimNextMemoryJob,
   finish: (id, outcome, workerId, fencingEpoch) =>
@@ -1335,6 +1401,7 @@ const defaultWorkerDeps: MemoryJobWorkerDeps = {
     }),
   fail: (id, code, workerId, fencingEpoch) =>
     failMemoryJob(id, code, Date.now(), { workerId, fencingEpoch }),
+  requeue: (id, workerId, fencingEpoch) => requeuePausedMemoryJob(id, { workerId, fencingEpoch }),
   process: processMemoryJob,
   heartbeat: (jobId, workerId, fencingEpoch, onLeaseLost) =>
     startMemoryJobHeartbeat(jobId, workerId, { fencingEpoch, onLeaseLost }),

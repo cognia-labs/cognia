@@ -1705,4 +1705,26 @@ describe("memory-lifecycle-sweep job", () => {
     await expect(deps.audit(event)).resolves.toBeUndefined()
     expect(mockAppendAudit).toHaveBeenCalledWith(event)
   })
+
+  it("runs scrubDeletedSources during worker ticks so post-delete crashes still scrub replies (N4)", async () => {
+    const scrubDeletedSources = jest.fn(async () => 1)
+    const stop = startMemoryJobWorker({
+      intervalMs: 60_000,
+      repairNamespaces: false,
+      driveBackfills: false,
+      scrubDeletedSources,
+      deps: {
+        claimNext: jest.fn(async () => undefined),
+        finish: jest.fn(async () => "finished"),
+        fail: jest.fn(async () => "failed"),
+        process: jest.fn(async () => ({ status: "no_output" as const, resultCode: "none" })),
+      },
+    })
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(scrubDeletedSources).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+    }
+  })
 })

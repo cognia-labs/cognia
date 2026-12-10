@@ -265,12 +265,21 @@ export async function readMemoriesDelta(
   for (const row of changed) {
     if (!visibleIds.has(row.id)) withheldIds.add(row.id)
   }
-  // If `principalGrants` narrows this device's namespaces, also purge any older
-  // row whose namespace was revoked without bumping `row.updatedAt`.
-  if (authorized.caller.namespaces !== undefined) {
+  // If `principalGrants` narrows this device's namespaces OR this caller is a
+  // paired member, also purge older rows that became unauthorized or privately
+  // marked without bumping `row.updatedAt` (e.g. owner -> member demotion or
+  // late personal marking of a source message).
+  if (authorized.caller.namespaces !== undefined || pairedReader === "member") {
     const allRows = await getDb().memories.toArray()
+    const namespaceAllowedAll = allRows.filter((row) => authorized.read.isAuthorized(row))
+    const visibleAllIds =
+      namespaceAllowedAll.length > 0
+        ? new Set(
+            (await filterPairedMemories(namespaceAllowedAll, pairedReader)).map((row) => row.id)
+          )
+        : new Set<string>()
     for (const row of allRows) {
-      if (!authorized.read.isAuthorized(row) && !visibleIds.has(row.id)) {
+      if (!visibleAllIds.has(row.id) && !visibleIds.has(row.id)) {
         withheldIds.add(row.id)
       }
     }

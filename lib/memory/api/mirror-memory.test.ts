@@ -189,4 +189,25 @@ describe("applyMirroredMemoryCommand", () => {
     ).resolves.toEqual({ ok: false, reason: "failed" })
     spy.mockRestore()
   })
+
+  it("preserves conservative governance fields on mirrored portability overwrite (A5)", async () => {
+    await createMemory(row({ id: "m-over", reviewStatus: "verified", trustState: "trusted" }))
+    await applyMirroredMemoryCommand({
+      kind: "update",
+      id: "m-over",
+      patch: {
+        text: "Imported sensitive fact",
+        reviewStatus: "pending_instruction",
+        trustState: "quarantined",
+        sensitivity: "sensitive",
+      },
+    })
+    expect(await getMemory("m-over")).toMatchObject({
+      text: "Imported sensitive fact",
+      reviewStatus: "pending_instruction",
+      trustState: "quarantined",
+      sensitivity: "sensitive",
+      contaminationState: "external-context",
+    })
+  })
 })

@@ -19,7 +19,11 @@ import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { listMessages } from "@/lib/db/messages"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
-import { cancelMemoryJobsForRun, countPendingMemoryJobsForRun } from "@/lib/db/memory-governance"
+import {
+  cancelMemoryJobsForRun,
+  countFailedMemoryJobsForRun,
+  countPendingMemoryJobsForRun,
+} from "@/lib/db/memory-governance"
 import {
   advanceProjectMiningRun,
   claimProjectMiningRun,
@@ -146,9 +150,11 @@ function backfillDeps(): ProjectMiningBackfillDeps {
       })
     },
     countPendingJobs: countPendingMemoryJobsForRun,
+    countFailedJobs: countFailedMemoryJobsForRun,
     claimRun: (runId, worker) => claimProjectMiningRun(runId, worker),
     advanceRun: advanceProjectMiningRun,
     finishRun: (runId) => transitionProjectMiningRun(runId, "succeeded"),
+    failRun: (runId, errorCode) => transitionProjectMiningRun(runId, "failed", { errorCode }),
     workerId: owner,
   }
 }

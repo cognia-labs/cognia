@@ -431,4 +431,82 @@ describe("forgetExternalMemory", () => {
     })
     expect(mockRunMutation).not.toHaveBeenCalled()
   })
+
+  it("quarantines sensitive text written via memory_update by a paired member and enforces isolatedProjectId (A2, A4)", async () => {
+    mockFilterPairedMemories.mockImplementation(async (rows: unknown[]) => rows)
+    mockGetMemory.mockResolvedValue({
+      id: "m-shared",
+      scope: "workspace",
+      projectId: "p1",
+      type: "semantic",
+      text: "Uses pnpm",
+      tags: [],
+      importance: 5,
+      version: 1,
+      status: "active",
+      pinned: false,
+      provenance: "external",
+    })
+    mockRunMutation.mockImplementation(
+      async (req: { apply: (row: unknown) => { patch: Record<string, unknown> } }) => {
+        const applied = req.apply({
+          id: "m-shared",
+          type: "semantic",
+          text: "Uses pnpm",
+          pinned: false,
+        })
+        expect(applied.patch).toMatchObject({
+          text: "User was diagnosed with asthma.",
+          sensitivity: "sensitive",
+          trustState: "quarantined",
+          contaminationState: "external-context",
+        })
+        return { ok: true, version: 2 }
+      }
+    )
+
+    const memberRes = await updateExternalMemory(
+      "m-shared",
+      { text: "User was diagnosed with asthma." },
+      {
+        caller: {
+          principalId: "companion:dev-m",
+          transport: "companion",
+          pairedReader: "member",
+        },
+      }
+    )
+    expect(memberRes).toEqual({ ok: true, version: 2 })
+
+    mockRunMutation.mockClear()
+    mockResolvePolicy.mockResolvedValue({
+      canUpdate: true,
+      canForget: true,
+      writableScopes: ["workspace"],
+      isolatedProjectId: "p-isolated",
+    })
+    await expect(
+      updateExternalMemory(
+        "m-shared",
+        { text: "cross-project edit" },
+        {
+          caller: {
+            principalId: "workflow:run-1",
+            transport: "workflow",
+            policyProjectId: "p-isolated",
+          },
+        }
+      )
+    ).resolves.toEqual({ ok: false, reason: "scope_denied" })
+    await expect(
+      forgetExternalMemory("m-shared", {
+        caller: {
+          principalId: "workflow:run-1",
+          transport: "workflow",
+          policyProjectId: "p-isolated",
+        },
+      })
+    ).resolves.toEqual({ ok: false, reason: "scope_denied" })
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
 })

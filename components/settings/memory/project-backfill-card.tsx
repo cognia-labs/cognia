@@ -43,8 +43,13 @@ const DEFAULT_POLL_MS = 15_000
 
 function defaultService(): ProjectBackfillService {
   const load = async (projectId: string) => {
-    const { getActiveProjectMiningRun } = await import("@/lib/db/project-mining-runs")
-    return getActiveProjectMiningRun(projectId)
+    const [{ getActiveProjectMiningRun, listProjectMiningRuns }] = await Promise.all([
+      import("@/lib/db/project-mining-runs"),
+    ])
+    const active = await getActiveProjectMiningRun(projectId)
+    if (active) return active
+    const latest = (await listProjectMiningRuns(projectId))[0]
+    return latest?.status === "failed" ? latest : undefined
   }
   return {
     load,
@@ -136,7 +141,12 @@ export function ProjectBackfillCard({
     <div className="rounded-md border p-3" data-testid="memory-backfill-card" data-status={status}>
       <p className="text-xs font-medium">{t("title")}</p>
 
-      {!run ? (
+      {!run ||
+      (status !== "preconsent" &&
+        status !== "queued" &&
+        status !== "running" &&
+        status !== "paused" &&
+        status !== "failed") ? (
         <>
           <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
             {t("description")}
@@ -150,6 +160,31 @@ export function ProjectBackfillCard({
             onClick={() => void act(() => api.propose(projectId), "proposeFailed")}
           >
             {t("propose")}
+          </Button>
+        </>
+      ) : null}
+
+      {run && status === "failed" ? (
+        <>
+          <p
+            className="mt-1 text-[11px] leading-relaxed text-destructive"
+            data-testid="memory-backfill-failed"
+          >
+            {t("failedDescription", {
+              scanned: run.sessionsScanned,
+              total: run.estimate.sessions,
+              claims: run.claimsProduced,
+            })}
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            className="mt-2 h-7 px-2 text-xs"
+            disabled={busy}
+            data-testid="memory-backfill-retry"
+            onClick={() => void act(() => api.propose(projectId), "proposeFailed")}
+          >
+            {t("retry")}
           </Button>
         </>
       ) : null}

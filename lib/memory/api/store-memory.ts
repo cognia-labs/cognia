@@ -228,9 +228,13 @@ async function applyStoreMemory(
         : input.caller
           ? (input.caller.sessionId ?? undefined)
           : (input.policySessionId ?? input.source?.sessionId),
+    projectId: input.caller?.policyProjectId,
   })
   if (!policy.canCreate) return { ok: false, reason: "policy_denied" }
   if (!scopeAllowedByAgentMemoryPolicy(policy, "create", scope)) {
+    return { ok: false, reason: "scope_denied" }
+  }
+  if (policy.isolatedProjectId && input.projectId !== policy.isolatedProjectId) {
     return { ok: false, reason: "scope_denied" }
   }
 

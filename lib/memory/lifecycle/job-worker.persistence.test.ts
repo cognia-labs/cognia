@@ -914,4 +914,250 @@ describe("project-mining governance fence", () => {
     })
     expect(afterM1?.compactedAt).toBeUndefined()
   })
+
+  it("requeues an in-flight project-mining job without writing or burning attempts when its backfill is paused mid-flight (A3)", async () => {
+    const actualMining = jest.requireActual(
+      "@/lib/memory/write/run-project-mining"
+    ) as typeof import("@/lib/memory/write/run-project-mining")
+    mockBuildProjectMiningDeps.mockImplementation((...args: unknown[]) =>
+      (actualMining.buildProjectMiningDeps as (...a: unknown[]) => unknown)(...args)
+    )
+    mockRunProjectMining.mockImplementation((...args: unknown[]) =>
+      (actualMining.runProjectMining as (...a: unknown[]) => unknown)(...args)
+    )
+    const { claimNextMemoryJob, failMemoryJob, finishMemoryJob, requeuePausedMemoryJob } =
+      await import("@/lib/db/memory-governance")
+    const { createProjectMiningRun, transitionProjectMiningRun } =
+      await import("@/lib/db/project-mining-runs")
+    const db = getDb()
+
+    mockGetSettings.mockResolvedValue({
+      memory: { enabled: true, learnFromChats: true, mineProjectContext: true },
+    })
+    await db.projects.put({ id: "p-midpause", name: "Proj" } as never)
+    await db.sessions.put({
+      id: "s-midpause",
+      title: "Midpause",
+      projectId: "p-midpause",
+      transcriptRevision: 1,
+      createdAt: 100,
+      updatedAt: 100,
+    } as never)
+    await db.messages.bulkPut([
+      {
+        id: "mm1",
+        sessionId: "s-midpause",
+        projectId: "p-midpause",
+        role: "user",
+        createdAt: 100,
+        parts: [{ type: "text", text: "why does pnpm build fail in packages/memory/src/index.ts" }],
+      },
+      {
+        id: "mm2",
+        sessionId: "s-midpause",
+        projectId: "p-midpause",
+        role: "assistant",
+        createdAt: 101,
+        parts: [
+          {
+            type: "text",
+            text: "it must be in SERVER_ONLY_PACKAGES, because the static export breaks otherwise",
+          },
+        ],
+      },
+    ] as never)
+
+    const run = await createProjectMiningRun({
+      id: "pmr_midpause",
+      projectId: "p-midpause",
+      estimate: { sessions: 1, messages: 2, windows: 1, estimatedInputTokens: 100 },
+    })
+    await transitionProjectMiningRun(run.id, "queued")
+    await transitionProjectMiningRun(run.id, "running")
+
+    const job = await enqueueMemoryJob({
+      dedupeKey: `project-mining:${run.id}:s-midpause:mm1:mm2:2`,
+      kind: "project-mining",
+      runId: run.id,
+      checkpoint: {
+        firstMessageId: "mm1",
+        lastMessageId: "mm2",
+        messageCount: 2,
+        transcriptRevision: 1,
+      },
+      sessionId: "s-midpause",
+      projectId: "p-midpause",
+      scope: "workspace",
+      provenance: "system",
+      evidenceIds: [],
+    })
+
+    mockComplete.mockImplementationOnce(async () => {
+      // User pauses the backfill while the provider call is in flight.
+      await transitionProjectMiningRun(run.id, "paused")
+      return JSON.stringify({
+        claims: [
+          {
+            kind: "constraint",
+            text: "Keep packages/memory in SERVER_ONLY_PACKAGES so static export succeeds",
+            importance: 7,
+            confidence: 0.9,
+            observedAtMessageId: "mm1",
+            supportRole: "user",
+            evidence: [
+              { kind: "message", sourceId: "mm1" },
+              { kind: "message", sourceId: "mm2" },
+            ],
+          },
+        ],
+      })
+    })
+
+    await drainMemoryJobs(
+      { workerId: "w-midpause", maxJobs: 1 },
+      {
+        claimNext: (w) => claimNextMemoryJob(w),
+        finish: (id, outcome, w, epoch) =>
+          finishMemoryJob(id, outcome.status, outcome.resultCode, Date.now(), {
+            workerId: w,
+            fencingEpoch: epoch,
+          }),
+        fail: (id, code, w, epoch) =>
+          failMemoryJob(id, code, Date.now(), { workerId: w, fencingEpoch: epoch }),
+        requeue: (id, w, epoch) => requeuePausedMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
+        process: processMemoryJob,
+      }
+    )
+
+    expect(await db.memories.toArray()).toHaveLength(0)
+    const updatedJob = await db.memoryJobs.get(job.id)
+    expect(updatedJob?.status).toBe("queued")
+    expect(updatedJob?.attempt).toBe(0)
+
+    // Resume the run and drain again -> the requeued job now mines and persists the claim.
+    await transitionProjectMiningRun(run.id, "queued")
+    await transitionProjectMiningRun(run.id, "running")
+    mockComplete.mockImplementationOnce(async () =>
+      JSON.stringify({
+        claims: [
+          {
+            kind: "constraint",
+            text: "Keep packages/memory in SERVER_ONLY_PACKAGES so static export succeeds",
+            importance: 7,
+            confidence: 0.9,
+            observedAtMessageId: "mm1",
+            supportRole: "user",
+            evidence: [
+              { kind: "message", sourceId: "mm1" },
+              { kind: "message", sourceId: "mm2" },
+            ],
+          },
+        ],
+      })
+    )
+    await drainMemoryJobs(
+      { workerId: "w-midpause", maxJobs: 1 },
+      {
+        claimNext: (w) => claimNextMemoryJob(w),
+        finish: (id, outcome, w, epoch) =>
+          finishMemoryJob(id, outcome.status, outcome.resultCode, Date.now(), {
+            workerId: w,
+            fencingEpoch: epoch,
+          }),
+        fail: (id, code, w, epoch) =>
+          failMemoryJob(id, code, Date.now(), { workerId: w, fencingEpoch: epoch }),
+        requeue: (id, w, epoch) => requeuePausedMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
+        process: processMemoryJob,
+      }
+    )
+    expect(await db.memories.toArray()).toHaveLength(1)
+    expect((await db.memoryJobs.get(job.id))?.status).toBe("succeeded")
+  })
+
+  it("requeues before calling the LLM when processProjectMining sees an already-paused run (A3)", async () => {
+    const { failMemoryJob, finishMemoryJob, requeuePausedMemoryJob } =
+      await import("@/lib/db/memory-governance")
+    const { createProjectMiningRun, transitionProjectMiningRun } =
+      await import("@/lib/db/project-mining-runs")
+    const db = getDb()
+    mockComplete.mockClear()
+    mockGetSettings.mockResolvedValue({
+      memory: { enabled: true, learnFromChats: true, mineProjectContext: true },
+    })
+    await db.projects.put({ id: "p-prepause", name: "Proj" } as never)
+    await db.sessions.put({
+      id: "s-prepause",
+      title: "Prepause",
+      projectId: "p-prepause",
+      transcriptRevision: 1,
+      createdAt: 100,
+      updatedAt: 100,
+    } as never)
+    await db.messages.bulkPut([
+      {
+        id: "pp1",
+        sessionId: "s-prepause",
+        projectId: "p-prepause",
+        role: "user",
+        createdAt: 100,
+        parts: [{ type: "text", text: "why does pnpm build fail in packages/memory/src/index.ts" }],
+      },
+      {
+        id: "pp2",
+        sessionId: "s-prepause",
+        projectId: "p-prepause",
+        role: "assistant",
+        createdAt: 101,
+        parts: [{ type: "text", text: "it must be in SERVER_ONLY_PACKAGES" }],
+      },
+    ] as never)
+
+    const run = await createProjectMiningRun({
+      id: "pmr_prepause",
+      projectId: "p-prepause",
+      estimate: { sessions: 1, messages: 2, windows: 1, estimatedInputTokens: 100 },
+    })
+    await transitionProjectMiningRun(run.id, "queued")
+    await transitionProjectMiningRun(run.id, "running")
+    const job = await enqueueMemoryJob({
+      dedupeKey: `project-mining:${run.id}:s-prepause:pp1:pp2:2`,
+      kind: "project-mining",
+      runId: run.id,
+      checkpoint: {
+        firstMessageId: "pp1",
+        lastMessageId: "pp2",
+        messageCount: 2,
+        transcriptRevision: 1,
+      },
+      sessionId: "s-prepause",
+      projectId: "p-prepause",
+      scope: "workspace",
+      provenance: "system",
+      evidenceIds: [],
+    })
+    const claimed = await claimMemoryJob(job.id, "w-prepause")
+    await transitionProjectMiningRun(run.id, "paused")
+    let served = false
+    await drainMemoryJobs(
+      { workerId: "w-prepause", maxJobs: 1 },
+      {
+        claimNext: async () => {
+          if (served) return undefined
+          served = true
+          return claimed
+        },
+        finish: (id, outcome, w, epoch) =>
+          finishMemoryJob(id, outcome.status, outcome.resultCode, Date.now(), {
+            workerId: w,
+            fencingEpoch: epoch,
+          }),
+        fail: (id, code, w, epoch) =>
+          failMemoryJob(id, code, Date.now(), { workerId: w, fencingEpoch: epoch }),
+        requeue: (id, w, epoch) => requeuePausedMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
+        process: processMemoryJob,
+      }
+    )
+    expect(mockComplete).not.toHaveBeenCalled()
+    expect(await db.memoryJobs.get(job.id)).toMatchObject({ status: "queued", attempt: 0 })
+  })
 })

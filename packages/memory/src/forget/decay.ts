@@ -58,8 +58,9 @@ export function rankByKeepWorthiness<T extends Memory>(
   memories: readonly T[],
   options: { now?: number; retention?: Partial<RetentionParams> } = {}
 ): { memory: T; retention: number; score: number }[] {
+  const now = options.now ?? Date.now()
   const retention = memories.map((memory) =>
-    retentionScore(memory, { now: options.now, params: options.retention })
+    retentionScore(memory, { now, params: options.retention })
   )
   const importance = memories.map((memory) => Math.min(10, Math.max(1, memory.importance)) / 10)
   const normRetention = minMaxNormalize(retention)
@@ -70,7 +71,13 @@ export function rankByKeepWorthiness<T extends Memory>(
       retention: retention[index],
       score: normRetention[index] + normImportance[index],
     }))
-    .sort((a, b) => b.score - a.score)
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.memory.importance - a.memory.importance ||
+        b.memory.createdAt - a.memory.createdAt ||
+        a.memory.id.localeCompare(b.memory.id)
+    )
 }
 
 export async function evictOverflow(

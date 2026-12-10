@@ -66,8 +66,23 @@ export async function authorizeMemoryRead(
     config,
     characterId: caller.policyCharacterId,
     sessionId: caller.sessionId,
+    projectId: caller.policyProjectId,
   })
   if (!policy.canRecall) return { ok: false, reason: "policy_denied" }
+
+  if (policy.isolatedProjectId) {
+    const narrowedProjects =
+      caller.namespaces?.projects !== undefined
+        ? caller.namespaces.projects.filter((id) => id === policy.isolatedProjectId)
+        : [policy.isolatedProjectId]
+    caller = {
+      ...caller,
+      namespaces: {
+        ...caller.namespaces,
+        projects: narrowedProjects,
+      },
+    }
+  }
 
   const readableScopes = new Set(policy.readableScopes)
   return {
@@ -77,7 +92,9 @@ export async function authorizeMemoryRead(
     read: {
       policy,
       isAuthorized: (memory) =>
-        readableScopes.has(memory.scope) && memoryRowWithinNamespaces(memory, caller.namespaces),
+        readableScopes.has(memory.scope) &&
+        memoryRowWithinNamespaces(memory, caller.namespaces) &&
+        (!policy.isolatedProjectId || memory.projectId === policy.isolatedProjectId),
     },
   }
 }

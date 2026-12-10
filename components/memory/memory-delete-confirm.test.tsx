@@ -36,4 +36,11 @@ describe("MemoryDeleteConfirm", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
     expect(onCancel).toHaveBeenCalled()
   })
+
+  it("explains that reply citation excerpts are scrubbed while prose, backups, and offline copies remain", () => {
+    render(<MemoryDeleteConfirm ids={["a"]} onCancel={jest.fn()} onConfirm={jest.fn()} />)
+    const dialog = screen.getByRole("alertdialog")
+    expect(dialog).toHaveTextContent("saved citation excerpts")
+    expect(dialog).toHaveTextContent("offline devices")
+  })
 })

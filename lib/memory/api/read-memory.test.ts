@@ -301,4 +301,37 @@ describe("countMemoriesExternal", () => {
     await expect(getMemoryExternal("owner-personal", ownerCaller)).resolves.toEqual(personal)
     await expect(countMemoriesExternal("global", ownerCaller)).resolves.toBe(2)
   })
+
+  it("forwards caller.policyProjectId and pins isolatedProjectId so cross-project workspace reads are blocked (A4)", async () => {
+    mockResolvePolicy.mockResolvedValue({
+      canRecall: true,
+      readableScopes: ["workspace"],
+      isolatedProjectId: "proj-only",
+    })
+    const globalRow = row({ id: "g1", scope: "global" })
+    const workspaceRow = row({ id: "w1", scope: "workspace", projectId: "proj-only" })
+    const otherWorkspaceRow = row({ id: "w2", scope: "workspace", projectId: "proj-other" })
+    mockListMemories.mockResolvedValue([globalRow, workspaceRow, otherWorkspaceRow])
+    mockGetMemory.mockImplementation(async (id: string) =>
+      id === "w2" ? otherWorkspaceRow : id === "w1" ? workspaceRow : undefined
+    )
+
+    const caller: TrustedMemoryCaller = {
+      principalId: "workflow:run-1",
+      transport: "workflow",
+      policyProjectId: "proj-only",
+    }
+    const result = await listMemoriesExternal({ projectId: "proj-only" }, caller)
+    expect(mockResolvePolicy).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "proj-only" })
+    )
+    expect(result).toEqual({ ok: true, memories: [workspaceRow] })
+    // Cross-project workspace listing and get are both blocked by isolatedProjectId.
+    await expect(listMemoriesExternal({ projectId: "proj-other" }, caller)).resolves.toEqual({
+      ok: true,
+      memories: [],
+    })
+    await expect(getMemoryExternal("w2", caller)).resolves.toBeUndefined()
+    await expect(getMemoryExternal("w1", caller)).resolves.toEqual(workspaceRow)
+  })
 })

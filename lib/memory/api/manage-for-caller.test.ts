@@ -168,6 +168,131 @@ describe("manageMemoryForCaller", () => {
         { caller: ownerDevice }
       )
     ).resolves.toMatchObject({ ok: true })
+
+    // Additional A2 / N3 hardening: restore-revision, restore, relocate on procedural,
+    // and review(verified) / resolve-conflict on quarantined rows are all denied for member.
+    await createMemory(
+      row({
+        id: "proc-verified",
+        scope: "workspace",
+        projectId: "p1",
+        type: "procedural",
+        reviewStatus: "verified",
+        provenance: "external",
+      })
+    )
+    await createMemory(
+      row({
+        id: "sens-quarantined",
+        scope: "workspace",
+        projectId: "p1",
+        type: "semantic",
+        sensitivity: "sensitive",
+        trustState: "quarantined",
+        reviewStatus: "unreviewed",
+        provenance: "external",
+      })
+    )
+    await expect(
+      manageMemoryForCaller(
+        { kind: "restore-revision", id: "proc-verified", revisionId: "rev-1" },
+        { caller: memberDevice }
+      )
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+    await expect(
+      manageMemoryForCaller({ kind: "restore", id: "proc-verified" }, { caller: memberDevice })
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+    await expect(
+      manageMemoryForCaller(
+        { kind: "relocate", id: "proc-verified", target: { scope: "global" } },
+        { caller: memberDevice }
+      )
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+    await expect(
+      manageMemoryForCaller(
+        { kind: "review", id: "sens-quarantined", status: "verified" },
+        { caller: memberDevice }
+      )
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+    await createMemory(
+      row({
+        id: "plain-shared",
+        scope: "workspace",
+        projectId: "p1",
+        type: "semantic",
+        provenance: "external",
+      })
+    )
+    await expect(
+      manageMemoryForCaller(
+        {
+          kind: "resolve-conflict",
+          keepId: "sens-quarantined",
+          dropId: "plain-shared",
+          mode: "keep",
+        },
+        { caller: memberDevice }
+      )
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+    await expect(
+      manageMemoryForCaller(
+        {
+          kind: "resolve-conflict",
+          keepId: "plain-shared",
+          dropId: "sens-quarantined",
+          mode: "keep",
+        },
+        { caller: memberDevice }
+      )
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+    await expect(
+      manageMemoryForCaller(
+        { kind: "restore-revision", id: "sens-quarantined", revisionId: "rev-1" },
+        { caller: memberDevice }
+      )
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+    await expect(
+      manageMemoryForCaller(
+        { kind: "relocate", id: "sens-quarantined", target: { scope: "global" } },
+        { caller: memberDevice }
+      )
+    ).resolves.toEqual({ ok: false, reason: "policy_denied" })
+
+    // End-to-end against real manageMemory: tag-only or same-text update by member
+    // must never promote pending_instruction procedural or quarantined rows.
+    mockManage.mockImplementation(
+      jest.requireActual("@/lib/memory/control-plane/manage").manageMemory
+    )
+    await getDb().messages.put({
+      id: "msg-shared-proc",
+      sessionId: "sess-shared",
+      role: "user",
+      createdAt: 1,
+      parts: [{ type: "text", text: "shared proc" }],
+      metadata: { personalMarkVersion: 1 },
+    } as never)
+    await createMemory(
+      row({
+        id: "proc-pending-shared",
+        scope: "workspace",
+        projectId: "p1",
+        type: "procedural",
+        text: "Always lint first",
+        reviewStatus: "pending_instruction",
+        trustState: "quarantined",
+        provenance: "external",
+        sourceMessageId: "msg-shared-proc",
+      })
+    )
+    const tagResult = await manageMemoryForCaller(
+      { kind: "update", id: "proc-pending-shared", patch: { tags: ["ci"] } },
+      { caller: memberDevice }
+    )
+    expect(tagResult).toMatchObject({ ok: true, memoryId: "proc-pending-shared" })
+    const afterTagEdit = await getMemory("proc-pending-shared")
+    expect(afterTagEdit?.tags).toEqual(["ci"])
+    expect(afterTagEdit?.reviewStatus).toBe("pending_instruction")
+    expect(afterTagEdit?.trustState).toBe("quarantined")
   })
 
   it("refuses to create or move a row into a namespace the device cannot reach", async () => {

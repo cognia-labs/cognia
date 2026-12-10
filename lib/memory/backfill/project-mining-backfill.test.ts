@@ -215,6 +215,62 @@ describe("one backfill step", () => {
       )
     ).resolves.toEqual({ kind: "idle" })
   })
+
+  it("marks the run failed when scanning and draining finish with permanently failed mining jobs (A3)", async () => {
+    const finishRun = jest.fn(async () => undefined)
+    const failRun = jest.fn(async () => undefined)
+    const outcome = await stepProjectMiningBackfill(
+      "r1",
+      makeDeps({
+        pageSessions: async () => [],
+        countPendingJobs: async () => 0,
+        countFailedJobs: async () => 2,
+        finishRun,
+        failRun,
+      })
+    )
+    expect(outcome).toEqual({ kind: "failed", failed: 2 })
+    expect(failRun).toHaveBeenCalledWith("r1", "mining_jobs_failed")
+    expect(finishRun).not.toHaveBeenCalled()
+  })
+
+  it("fails closed to idle when countFailedJobs throws instead of falsely marking succeeded (A3)", async () => {
+    const finishRun = jest.fn(async () => undefined)
+    const failRun = jest.fn(async () => undefined)
+    const outcome = await stepProjectMiningBackfill(
+      "r1",
+      makeDeps({
+        pageSessions: async () => [],
+        countPendingJobs: async () => 0,
+        countFailedJobs: async () => {
+          throw new Error("dexie read failed")
+        },
+        finishRun,
+        failRun,
+      })
+    )
+    expect(outcome).toEqual({ kind: "idle" })
+    expect(finishRun).not.toHaveBeenCalled()
+    expect(failRun).not.toHaveBeenCalled()
+  })
+
+  it("stays draining while pending jobs remain even if earlier jobs already failed (A3)", async () => {
+    const finishRun = jest.fn(async () => undefined)
+    const failRun = jest.fn(async () => undefined)
+    const outcome = await stepProjectMiningBackfill(
+      "r1",
+      makeDeps({
+        pageSessions: async () => [],
+        countPendingJobs: async () => 2,
+        countFailedJobs: async () => 1,
+        finishRun,
+        failRun,
+      })
+    )
+    expect(outcome).toEqual({ kind: "draining", pending: 2 })
+    expect(finishRun).not.toHaveBeenCalled()
+    expect(failRun).not.toHaveBeenCalled()
+  })
 })
 
 describe("the preconsent count", () => {

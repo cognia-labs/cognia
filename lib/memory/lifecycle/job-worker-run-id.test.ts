@@ -20,4 +20,18 @@ describe("recovering the backfill run from a mining job's dedupe key", () => {
     expect(projectMiningRunIdOf(undefined)).toBeNull()
     expect(projectMiningRunIdOf("")).toBeNull()
   })
+
+  it("handles colon-containing session-peer:<id> message ids without misclassifying live or legacy backfill keys (N14)", () => {
+    expect(projectMiningRunIdOf("project-mining:s1:session-peer:m1:m9:9")).toBeNull()
+    expect(
+      projectMiningRunIdOf("project-mining:s1:session-peer:m1:m9:9", undefined, "s1")
+    ).toBeNull()
+    expect(projectMiningRunIdOf("project-mining:pmr_1:s1:session-peer:m1:m9:9")).toBe("pmr_1")
+    expect(
+      projectMiningRunIdOf("project-mining:pmr_1:s1:session-peer:m1:m9:9", undefined, "s1")
+    ).toBe("pmr_1")
+    expect(projectMiningRunIdOf("project-mining:s1:m1:m9:9", "explicit_run_1", "s1")).toBe(
+      "explicit_run_1"
+    )
+  })
 })
