@@ -209,7 +209,25 @@ async function startFrameOf(
     if (!ref) return fail("no_image", "There is no image in this conversation to animate.")
     return { kind: "media", ref }
   }
-  if (image.startsWith(MEDIA_REF_PREFIX)) return { kind: "media", ref: image }
+  const { authorizeSessionMediaRead } = await import("@/lib/execution/session-media-visibility")
+  const messages = await deps.listMessages(sessionId)
+  if (image.startsWith(MEDIA_REF_PREFIX)) {
+    const allowed = await authorizeSessionMediaRead(
+      sessionId,
+      messages,
+      { kind: "media", ref: image },
+      { executionRunId }
+    )
+    if (!allowed) return fail("no_image", "That image is not visible to this run.")
+    return { kind: "media", ref: image }
+  }
+  const allowed = await authorizeSessionMediaRead(
+    sessionId,
+    messages,
+    { kind: "session-asset", assetId: image },
+    { executionRunId }
+  )
+  if (!allowed) return fail("no_image", "That image is not visible to this run.")
   return { kind: "session-asset", assetId: image }
 }
 
@@ -309,6 +327,17 @@ export async function runMediaBuiltinTool(
         const row = await deps.getJob(jobId)
         // A job from another conversation is not this agent's to read.
         if (!row || row.sessionId !== context.sessionId) {
+          return fail("not_found", `No video job "${jobId}" in this conversation.`)
+        }
+        const { authorizeSessionMediaRead } =
+          await import("@/lib/execution/session-media-visibility")
+        const allowed = await authorizeSessionMediaRead(
+          context.sessionId,
+          await deps.listMessages(context.sessionId),
+          { kind: "video-job", jobId },
+          { executionRunId: context.executionRunId }
+        )
+        if (!allowed) {
           return fail("not_found", `No video job "${jobId}" in this conversation.`)
         }
         return describeJob(row)

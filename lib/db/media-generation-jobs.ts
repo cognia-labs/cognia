@@ -7,31 +7,59 @@
  * and the retention prune.
  */
 
-import type { MediaJobStore } from "@/lib/ai/media/video-jobs/store"
+import type {
+  MediaJobStore,
+  MediaJobTransitionOptions,
+  MediaJobWriteScope,
+} from "@/lib/ai/media/video-jobs/store"
 import {
   isSettledVideoJob,
   type MediaGenerationJobRow,
   type VideoJobStatus,
 } from "@/lib/ai/media/video-jobs/types"
 import type { LibraryItemGeneratedVideo } from "./files-library-types"
-import { getDb } from "./schema"
+import { activeDatabaseEpoch, activeDatabaseName, getDb } from "./schema"
+
+type StoredMediaGenerationJobRow = MediaGenerationJobRow & { downloadClaimToken?: string }
 
 /** Settled statuses the retention sweep prunes whatever the job made. */
 const PRUNABLE_VIDEO_JOB_STATUSES: readonly VideoJobStatus[] = ["failed", "cancelled", "timed_out"]
+
+function scopeMatches(scope: MediaJobWriteScope | undefined): boolean {
+  if (!scope) return true
+  return (
+    activeDatabaseName() === scope.databaseName && activeDatabaseEpoch() === scope.databaseEpoch
+  )
+}
 
 async function guarded(
   id: string,
   from: VideoJobStatus,
   to: VideoJobStatus,
-  patch: Partial<MediaGenerationJobRow>
+  patch: Partial<MediaGenerationJobRow>,
+  options?: MediaJobTransitionOptions
 ): Promise<MediaGenerationJobRow | undefined> {
+  if (!scopeMatches(options?.scope)) return undefined
   const db = getDb()
+  if (options?.scope && db.name !== options.scope.databaseName) return undefined
   return db.transaction("rw", db.mediaGenerationJobs, async () => {
-    const row = await db.mediaGenerationJobs.get(id)
+    if (!scopeMatches(options?.scope)) return undefined
+    const row = (await db.mediaGenerationJobs.get(id)) as StoredMediaGenerationJobRow | undefined
     if (!row || row.status !== from) return undefined
-    const updated: MediaGenerationJobRow = { ...row, ...patch, id: row.id, status: to }
+    if (
+      options?.expectedClaimToken !== undefined &&
+      row.downloadClaimToken !== options.expectedClaimToken
+    ) {
+      return undefined
+    }
+    const updated: StoredMediaGenerationJobRow = { ...row, ...patch, id: row.id, status: to }
+    if (options?.claimToken !== undefined) {
+      updated.downloadClaimToken = options.claimToken
+    } else if (to !== "downloading") {
+      delete updated.downloadClaimToken
+    }
     // `put`, not `update`: a patch value of `undefined` must clear the field.
-    for (const key of Object.keys(updated) as (keyof MediaGenerationJobRow)[]) {
+    for (const key of Object.keys(updated) as (keyof StoredMediaGenerationJobRow)[]) {
       if (updated[key] === undefined) delete updated[key]
     }
     await db.mediaGenerationJobs.put(updated)
@@ -41,17 +69,30 @@ async function guarded(
 
 export function createDexieMediaJobStore(): MediaJobStore {
   return {
+    captureScope(): MediaJobWriteScope {
+      return { databaseName: activeDatabaseName(), databaseEpoch: activeDatabaseEpoch() }
+    },
+    isScopeActive(scope) {
+      return scopeMatches(scope)
+    },
+    async hasActiveClaim(id, claimToken, scope) {
+      if (!scopeMatches(scope)) return false
+      const db = getDb()
+      if (scope && db.name !== scope.databaseName) return false
+      const row = (await db.mediaGenerationJobs.get(id)) as StoredMediaGenerationJobRow | undefined
+      return row?.status === "downloading" && row.downloadClaimToken === claimToken
+    },
     async insert(row) {
       await getDb().mediaGenerationJobs.add(row)
     },
     async get(id) {
       return getDb().mediaGenerationJobs.get(id)
     },
-    transition(id, from, to, patch = {}) {
-      return guarded(id, from, to, patch)
+    transition(id, from, to, patch = {}, options) {
+      return guarded(id, from, to, patch, options)
     },
-    update(id, status, patch) {
-      return guarded(id, status, status, patch)
+    update(id, status, patch, options) {
+      return guarded(id, status, status, patch, options)
     },
     async listDue(status, now) {
       return getDb()

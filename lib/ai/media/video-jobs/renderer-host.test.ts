@@ -16,6 +16,7 @@ import type { MediaGenerationJobRow } from "./types"
 
 const platformKind = jest.fn(() => "tauri")
 jest.mock("@/lib/network/platform-fetch", () => ({
+  ...jest.requireActual("@/lib/network/platform-fetch"),
   createPlatformFetch: () => jest.fn(),
   platformFetchKind: () => platformKind(),
   reachesNonCorsHosts: () => true,
@@ -156,6 +157,67 @@ describe("renderer video job host", () => {
     expect(createRendererVideoJobHost().maxResultBytes).toBe(DESKTOP_BRIDGE_MAX_BYTES)
     platformKind.mockReturnValue("capacitor")
     expect(createRendererVideoJobHost().maxResultBytes).toBeGreaterThan(DESKTOP_BRIDGE_MAX_BYTES)
+  })
+
+  it("refuses to materialize bytes when account/DB scope changed or claim lease was superseded (A05)", async () => {
+    const { activeDatabaseName, activeDatabaseEpoch } = await import("@/lib/db/schema")
+    const host = createRendererVideoJobHost({ describe: async () => ({}) })
+    const row = job("vjob_race", { surface: "chat-tool", sessionId: "s1" })
+    await host.store.insert({ ...row, status: "generating" })
+    const claimed = await host.store.transition(
+      row.id,
+      "generating",
+      "downloading",
+      { updatedAt: 2 },
+      { claimToken: "claim-1" }
+    )
+    expect(claimed).toBeDefined()
+
+    // Account switch (different database name or epoch) must refuse before writing.
+    await expect(
+      host.materialize(claimed!, video(), {
+        scope: {
+          databaseName: `${activeDatabaseName()}-other`,
+          databaseEpoch: activeDatabaseEpoch(),
+        },
+        claimToken: "claim-1",
+      })
+    ).rejects.toThrow(/lease|account/)
+    await expect(
+      host.materialize(claimed!, video(), {
+        scope: { databaseName: activeDatabaseName(), databaseEpoch: activeDatabaseEpoch() + 1 },
+        claimToken: "claim-1",
+      })
+    ).rejects.toThrow(/lease|account/)
+    expect(await getSessionAssetMetadata("s1", "video-vjob_race")).toBeUndefined()
+
+    // Reconciler recovery + new claimant invalidates claim-1.
+    await host.store.transition(row.id, "downloading", "generating", { updatedAt: 3 })
+    await host.store.transition(
+      row.id,
+      "generating",
+      "downloading",
+      { updatedAt: 4 },
+      { claimToken: "claim-2" }
+    )
+    await expect(
+      host.materialize(claimed!, video(), {
+        scope: host.store.captureScope!(),
+        claimToken: "claim-1",
+      })
+    ).rejects.toThrow(/lease|account/)
+    expect(await getSessionAssetMetadata("s1", "video-vjob_race")).toBeUndefined()
+
+    // Current claimant succeeds cleanly.
+    const result = await host.materialize(claimed!, video(), {
+      scope: host.store.captureScope!(),
+      claimToken: "claim-2",
+    })
+    expect(result.content).toEqual({
+      kind: "session-asset",
+      sessionId: "s1",
+      assetId: "video-vjob_race",
+    })
   })
 
   it("reads provider settings from the settings store", () => {

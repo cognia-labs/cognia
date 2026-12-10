@@ -54,9 +54,16 @@ import {
 import { useSettingsStore } from "@/stores/settings"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 
+import { activeDatabaseEpoch, activeDatabaseName } from "@/lib/db/schema"
 import type { VideoProviderId } from "../video-generation-sdk"
 import { listConfiguredVideoProviders } from "./defaults"
-import type { ResolvedStartFrame, VideoJobStartFrameInput } from "./engine"
+import {
+  VideoJobLeaseLostError,
+  type ResolvedStartFrame,
+  type VideoJobMaterializeContext,
+  type VideoJobStartFrameInput,
+} from "./engine"
+import type { MediaJobStore } from "./store"
 import { installVideoJobHost, type VideoJobHost } from "./host"
 import type {
   MediaGenerationJobRow,
@@ -197,7 +204,34 @@ export async function resolveRendererStartFrame(
   }
 }
 
-async function storeVideo(row: MediaGenerationJobRow, video: Blob): Promise<VideoJobContent> {
+async function assertWriteLease(
+  store: MediaJobStore,
+  row: MediaGenerationJobRow,
+  context?: VideoJobMaterializeContext
+): Promise<void> {
+  const scope = context?.scope
+  if (
+    scope &&
+    (activeDatabaseName() !== scope.databaseName || activeDatabaseEpoch() !== scope.databaseEpoch)
+  ) {
+    throw new VideoJobLeaseLostError()
+  }
+  if (
+    context?.claimToken &&
+    store.hasActiveClaim &&
+    !(await store.hasActiveClaim(row.id, context.claimToken, scope))
+  ) {
+    throw new VideoJobLeaseLostError()
+  }
+}
+
+async function storeVideo(
+  store: MediaJobStore,
+  row: MediaGenerationJobRow,
+  video: Blob,
+  context?: VideoJobMaterializeContext
+): Promise<VideoJobContent> {
+  await assertWriteLease(store, row, context)
   const assetId = videoAssetId(row.id)
   const mediaType = video.type || "video/mp4"
   if (row.origin.surface === "workflow") {
@@ -207,7 +241,9 @@ async function storeVideo(row: MediaGenerationJobRow, video: Blob): Promise<Vide
     // It sits in the directory of the database holding the row, which clearing
     // that database or deleting its account removes (`account-app-data`).
     const relativePath = `${activeDatabaseAppDataDir(GENERATED_VIDEO_APP_DATA_DIR)}/${row.id}.${extensionOf(mediaType)}`
-    const path = (await appDataFileExists(relativePath))
+    const exists = await appDataFileExists(relativePath)
+    await assertWriteLease(store, row, context)
+    const path = exists
       ? await appDataPath(relativePath)
       : await writeBlobToAppData(relativePath, video)
     return { kind: "file", relativePath, path }
@@ -215,12 +251,16 @@ async function storeVideo(row: MediaGenerationJobRow, video: Blob): Promise<Vide
   const filename = generatedVideoFilename(row.request.prompt, row.id, mediaType)
   const sessionId = sessionOf(row.origin)
   if (sessionId) {
-    if (!(await getSessionAssetMetadata(sessionId, assetId))) {
+    const existing = await getSessionAssetMetadata(sessionId, assetId)
+    await assertWriteLease(store, row, context)
+    if (!existing) {
       await putSessionAsset({ sessionId, assetId, blob: video, filename, mediaType })
     }
     return { kind: "session-asset", sessionId, assetId }
   }
-  if (!(await getLibraryAsset(assetId))) {
+  const existing = await getLibraryAsset(assetId)
+  await assertWriteLease(store, row, context)
+  if (!existing) {
     await putLibraryAsset({
       assetId,
       blob: video,
@@ -260,15 +300,16 @@ export async function readRendererVideo(content: VideoJobContent): Promise<Blob>
 
 export function createRendererVideoJobHost(deps: RendererVideoJobHostDeps = {}): VideoJobHost {
   const describe = deps.describe ?? describeVideo
+  const store = createDexieMediaJobStore()
   return {
-    store: createDexieMediaJobStore(),
+    store,
     now: deps.now ?? (() => Date.now()),
     getSnapshot: currentProviderSnapshot,
     fetch: createPlatformFetch(),
     reachesNonCorsHosts,
     resolveStartFrame: resolveRendererStartFrame,
-    async materialize(row, video) {
-      const content = await storeVideo(row, video)
+    async materialize(row, video, context) {
+      const content = await storeVideo(store, row, video, context)
       return {
         content,
         mediaType: video.type || "video/mp4",

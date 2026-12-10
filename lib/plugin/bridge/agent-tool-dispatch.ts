@@ -560,11 +560,20 @@ async function runPluginToolExec(
       return { ...baseResponse, result: assertSafePluginToolResult(result) }
     }
     if (isAttachmentBuiltinTool(request.name)) {
+      const { toolCallExecutionRunId } = await import("@/lib/execution/acting-authority")
       const result = await runAttachmentBuiltinTool(
         request.name,
         request.args,
         await (hostDeps.resolveAttachmentToolDeps ?? resolveAttachmentToolDeps)(),
-        { sessionId: request.sessionId, abortSignal: request.abortSignal }
+        {
+          sessionId: request.sessionId,
+          abortSignal: request.abortSignal,
+          executionRunId: toolCallExecutionRunId(
+            request.sessionId,
+            request.turnId,
+            request.attemptId
+          ),
+        }
       )
       return { ...baseResponse, result: assertSafePluginToolResult(result) }
     }

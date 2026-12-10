@@ -1,0 +1,140 @@
+/**
+ * Unified run-level authorization for explicit session media and attachment reads (A06).
+ *
+ * Kept separate from `personal-visibility.ts` so existing suites that partially
+ * mock `preparePersonalHistory` keep working while every explicit media lookup
+ * (`video_generate`, `video_status`, `attachment_list/search/read`) shares one
+ * visibility gate built on `preparePersonalHistory`.
+ */
+
+import type { UIMessage } from "ai"
+import { parseMediaRef } from "@/lib/db/message-media"
+import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
+import { preparePersonalHistory } from "./personal-visibility"
+
+export type SessionMediaReadTarget =
+  | { kind: "media"; ref: string }
+  | { kind: "session-asset"; assetId: string }
+  | { kind: "video-job"; jobId: string }
+
+/** Collect every session-asset / video-job id owned or referenced by a message's parts. */
+export function collectMessageAssetIds(parts: unknown): Set<string> {
+  const ids = new Set<string>()
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object") return
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item)
+      return
+    }
+    const record = value as Record<string, unknown>
+    const extracted = record.extractedContent as { attachmentId?: unknown } | undefined
+    if (typeof extracted?.attachmentId === "string" && extracted.attachmentId) {
+      ids.add(extracted.attachmentId)
+    }
+    const videoAtt = record.videoAttachment as { groupId?: unknown } | undefined
+    if (typeof videoAtt?.groupId === "string" && videoAtt.groupId) {
+      ids.add(videoAtt.groupId)
+    }
+    if (typeof record.assetId === "string" && record.assetId) {
+      ids.add(record.assetId)
+    }
+    if (
+      typeof record.type === "string" &&
+      record.type.startsWith("tool-") &&
+      record.output &&
+      typeof record.output === "object"
+    ) {
+      const jobId = (record.output as { jobId?: unknown }).jobId
+      if (typeof jobId === "string" && jobId) {
+        ids.add(`video-${jobId}`)
+      }
+    }
+    for (const child of Object.values(record)) visit(child)
+  }
+  visit(parts)
+  return ids
+}
+
+function messageReferencesTarget(message: UIMessage, target: SessionMediaReadTarget): boolean {
+  const parts = message.parts
+  if (!Array.isArray(parts) || parts.length === 0) return false
+  if (target.kind === "media") {
+    const hash = parseMediaRef(target.ref) ?? target.ref
+    return collectMessageMediaHashes(parts).includes(hash)
+  }
+  const assetIds = collectMessageAssetIds(parts)
+  if (target.kind === "session-asset") {
+    return assetIds.has(target.assetId)
+  }
+  return assetIds.has(`video-${target.jobId}`)
+}
+
+/**
+ * Authorize an explicit read of a session media reference, attachment asset, or
+ * video job against `executionRunId`'s personal visibility.
+ *
+ * - If no message in `messages` references the target (e.g. session-level asset
+ *   not tied to a transcript message), returns `true` so existing session-scope
+ *   ownership checks remain authoritative.
+ * - If at least one message references the target, requires at least one
+ *   referencing message to survive `preparePersonalHistory`. When `commitMarks`
+ *   is true (the default), personal marks from that visible message are
+ *   committed onto the consuming run.
+ */
+export async function authorizeSessionMediaRead(
+  sessionId: string,
+  messages: readonly UIMessage[],
+  target: SessionMediaReadTarget,
+  options: { executionRunId?: string; commitMarks?: boolean } = {}
+): Promise<boolean> {
+  const referencing = messages.filter((message) => messageReferencesTarget(message, target))
+  if (referencing.length === 0) return true
+  const check = await preparePersonalHistory(sessionId, referencing, {
+    executionRunId: options.executionRunId,
+    commitMarks: false,
+  })
+  const withheld = new Set(check.withheldMessageIds)
+  const visible = referencing.find((message) => !withheld.has(message.id))
+  if (!visible) return false
+  if (options.commitMarks !== false) {
+    await preparePersonalHistory(sessionId, [visible], {
+      executionRunId: options.executionRunId,
+      commitMarks: true,
+    })
+  }
+  return true
+}
+
+/**
+ * Return the set of session asset ids whose referencing messages in `messages`
+ * are ALL withheld from `executionRunId`.
+ */
+export async function withheldSessionAssetIds(
+  sessionId: string,
+  messages: readonly UIMessage[],
+  options: { executionRunId?: string } = {}
+): Promise<Set<string>> {
+  if (messages.length === 0) return new Set()
+  const ownersByAsset = new Map<string, UIMessage[]>()
+  for (const message of messages) {
+    for (const assetId of collectMessageAssetIds(message.parts)) {
+      const list = ownersByAsset.get(assetId)
+      if (list) list.push(message)
+      else ownersByAsset.set(assetId, [message])
+    }
+  }
+  if (ownersByAsset.size === 0) return new Set()
+  const referencedMessages = Array.from(new Set([...ownersByAsset.values()].flat()))
+  const check = await preparePersonalHistory(sessionId, referencedMessages, {
+    executionRunId: options.executionRunId,
+    commitMarks: false,
+  })
+  const withheldIds = new Set(check.withheldMessageIds)
+  const hiddenAssets = new Set<string>()
+  for (const [assetId, owners] of ownersByAsset) {
+    if (owners.every((owner) => withheldIds.has(owner.id))) {
+      hiddenAssets.add(assetId)
+    }
+  }
+  return hiddenAssets
+}

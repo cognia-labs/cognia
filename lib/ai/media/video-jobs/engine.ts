@@ -35,7 +35,7 @@ import {
 } from "../video-generation-sdk"
 import { buildRemoteVideoCancel } from "./cancel"
 import { checkVideoJobParams } from "./params"
-import type { MediaJobStore } from "./store"
+import type { MediaJobStore, MediaJobTransitionOptions, MediaJobWriteScope } from "./store"
 import {
   canRecheckVideoJob,
   isSettledVideoJob,
@@ -76,6 +76,19 @@ export interface ResolvedStartFrame {
   mediaType: string
 }
 
+export interface VideoJobMaterializeContext {
+  scope?: MediaJobWriteScope
+  claimToken?: string
+}
+
+/** Thrown by a host's `materialize` when account/DB scope or download lease moved mid-write. */
+export class VideoJobLeaseLostError extends Error {
+  constructor(message = "video job write lease was superseded or account scope changed") {
+    super(message)
+    this.name = "VideoJobLeaseLostError"
+  }
+}
+
 export interface VideoJobEngineDeps {
   store: MediaJobStore
   now(): number
@@ -91,7 +104,11 @@ export interface VideoJobEngineDeps {
     origin: VideoJobOrigin
   ): Promise<ResolvedStartFrame>
   /** Store the finished video where the job's origin expects it. */
-  materialize(row: MediaGenerationJobRow, video: Blob): Promise<VideoJobResult>
+  materialize(
+    row: MediaGenerationJobRow,
+    video: Blob,
+    context?: VideoJobMaterializeContext
+  ): Promise<VideoJobResult>
   /** Largest video this shell can download and store. */
   maxResultBytes: number
   startVideo?: typeof experimental_startVideo
@@ -353,10 +370,23 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
   async function settleFailed(
     row: MediaGenerationJobRow,
     from: MediaGenerationJobRow["status"],
-    error: VideoJobError
+    error: VideoJobError,
+    options?: MediaJobTransitionOptions
   ): Promise<MediaGenerationJobRow | undefined> {
     const now = deps.now()
-    return deps.store.transition(row.id, from, "failed", { error, updatedAt: now, settledAt: now })
+    return deps.store.transition(
+      row.id,
+      from,
+      "failed",
+      { error, updatedAt: now, settledAt: now },
+      options
+    )
+  }
+
+  function newClaimToken(): string {
+    return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `claim_${deps.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
   }
 
   async function download(
@@ -367,16 +397,58 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
       | { type: "binary"; data: Uint8Array; mediaType: string }
   ): Promise<{ ok: true; blob: Blob } | { ok: false; error: VideoJobError }> {
     if (video.type === "binary") {
+      if (video.data.byteLength > deps.maxResultBytes) {
+        return {
+          ok: false,
+          error: failure(
+            "result_too_large",
+            `The video is ${video.data.byteLength} bytes; the limit is ${deps.maxResultBytes}.`
+          ),
+        }
+      }
       return {
         ok: true,
-        blob: new Blob([video.data as Uint8Array<ArrayBuffer>], { type: video.mediaType }),
+        blob: new Blob([video.data as Uint8Array<ArrayBuffer>], {
+          type: video.mediaType || "video/mp4",
+        }),
       }
     }
     if (video.type === "base64") {
-      const binary = atob(video.data)
+      const cleaned = video.data.replace(/\s+/g, "")
+      const estimatedBytes = Math.floor((cleaned.length * 3) / 4)
+      if (estimatedBytes > deps.maxResultBytes) {
+        return {
+          ok: false,
+          error: failure(
+            "result_too_large",
+            `The video is ${estimatedBytes} bytes; the limit is ${deps.maxResultBytes}.`
+          ),
+        }
+      }
+      let binary: string
+      try {
+        binary = atob(cleaned)
+      } catch (error) {
+        return {
+          ok: false,
+          error: failure("download_failed", `Invalid base64 video payload: ${messageOf(error)}`),
+        }
+      }
+      if (binary.length > deps.maxResultBytes) {
+        return {
+          ok: false,
+          error: failure(
+            "result_too_large",
+            `The video is ${binary.length} bytes; the limit is ${deps.maxResultBytes}.`
+          ),
+        }
+      }
       const bytes = new Uint8Array(new ArrayBuffer(binary.length))
       for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-      return { ok: true, blob: new Blob([bytes], { type: video.mediaType }) }
+      return {
+        ok: true,
+        blob: new Blob([bytes], { type: video.mediaType || "video/mp4" }),
+      }
     }
     let response: Response
     try {
@@ -420,7 +492,16 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
         ),
       }
     }
-    const blob = await response.blob()
+    let blob: Blob
+    try {
+      blob = await response.blob()
+    } catch (error) {
+      const message = messageOf(error)
+      if (message.includes(PROXY_BODY_LIMIT_MESSAGE)) {
+        return { ok: false, error: failure("result_too_large", message) }
+      }
+      return { ok: false, error: failure("download_failed", message, true) }
+    }
     if (blob.size > deps.maxResultBytes) {
       return {
         ok: false,
@@ -443,18 +524,25 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
     jobId: string,
     options: { snapshot?: ProviderSettingsSnapshot; force?: boolean } = {}
   ): Promise<MediaGenerationJobRow | undefined> {
+    const scope = deps.store.captureScope?.()
     const row = await deps.store.get(jobId)
     if (!row || row.status !== "generating") return row
     const now = deps.now()
     if (!options.force && now >= row.deadlineAt) {
-      return deps.store.transition(row.id, "generating", "timed_out", {
-        error: failure("timed_out", "The provider did not finish within 30 minutes.", true),
-        updatedAt: now,
-        settledAt: now,
-      })
+      return deps.store.transition(
+        row.id,
+        "generating",
+        "timed_out",
+        {
+          error: failure("timed_out", "The provider did not finish within 30 minutes.", true),
+          updatedAt: now,
+          settledAt: now,
+        },
+        { scope }
+      )
     }
     const connection = reconnect(row, options.snapshot)
-    if (!connection.ok) return settleFailed(row, "generating", connection.error)
+    if (!connection.ok) return settleFailed(row, "generating", connection.error, { scope })
 
     let status: Awaited<ReturnType<typeof experimental_getVideoStatus>>
     try {
@@ -464,61 +552,120 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
       )
     } catch (error) {
       // Transient: keep the job and back off; the deadline bounds retries.
-      return deps.store.update(row.id, "generating", {
-        pollCount: row.pollCount + 1,
-        nextPollAt: now + backoff(row.pollCount),
-        lastPollError: messageOf(error),
-        updatedAt: now,
-      })
+      return deps.store.update(
+        row.id,
+        "generating",
+        {
+          pollCount: row.pollCount + 1,
+          nextPollAt: now + backoff(row.pollCount),
+          lastPollError: messageOf(error),
+          updatedAt: now,
+        },
+        { scope }
+      )
     }
 
     if (status.status === "pending") {
-      return deps.store.update(row.id, "generating", {
-        pollCount: row.pollCount + 1,
-        nextPollAt: now + backoff(row.pollCount),
-        lastPollError: undefined,
-        updatedAt: now,
-      })
+      return deps.store.update(
+        row.id,
+        "generating",
+        {
+          pollCount: row.pollCount + 1,
+          nextPollAt: now + backoff(row.pollCount),
+          lastPollError: undefined,
+          updatedAt: now,
+        },
+        { scope }
+      )
     }
     if (status.status === "error") {
-      return settleFailed(row, "generating", failure("generation_failed", status.error))
+      return settleFailed(row, "generating", failure("generation_failed", status.error), { scope })
     }
 
-    const claimed = await deps.store.transition(row.id, "generating", "downloading", {
-      pollCount: row.pollCount + 1,
-      lastPollError: undefined,
-      updatedAt: now,
-    })
-    if (!claimed) return deps.store.get(row.id)
+    const claimToken = newClaimToken()
+    const claimed = await deps.store.transition(
+      row.id,
+      "generating",
+      "downloading",
+      {
+        pollCount: row.pollCount + 1,
+        lastPollError: undefined,
+        updatedAt: now,
+      },
+      { scope, claimToken }
+    )
+    if (!claimed) {
+      if (scope && deps.store.isScopeActive && !deps.store.isScopeActive(scope)) return undefined
+      return deps.store.get(row.id)
+    }
     const video = status.videos[0]
     if (!video || video.type === "uploaded") {
       return settleFailed(
         claimed,
         "downloading",
-        failure("generation_failed", "The provider returned no downloadable video.")
+        failure("generation_failed", "The provider returned no downloadable video."),
+        { scope, expectedClaimToken: claimToken }
       )
     }
-    return finish(claimed, video)
+    return finish(claimed, video, { scope, claimToken })
   }
 
   async function finish(
     row: MediaGenerationJobRow,
-    video: Parameters<typeof download>[1]
+    video: Parameters<typeof download>[1],
+    lease: { scope?: MediaJobWriteScope; claimToken: string }
   ): Promise<MediaGenerationJobRow | undefined> {
-    const downloaded = await download(row, video)
-    if (!downloaded.ok) return settleFailed(row, "downloading", downloaded.error)
+    const transitionOpts: MediaJobTransitionOptions = {
+      scope: lease.scope,
+      expectedClaimToken: lease.claimToken,
+    }
+    let downloaded: Awaited<ReturnType<typeof download>>
+    try {
+      downloaded = await download(row, video)
+    } catch (error) {
+      return settleFailed(
+        row,
+        "downloading",
+        failure("download_failed", messageOf(error), true),
+        transitionOpts
+      )
+    }
+    if (!downloaded.ok) return settleFailed(row, "downloading", downloaded.error, transitionOpts)
+    // Verify the database scope and download lease are still ours before writing
+    // any bytes to session assets, Files, or AppData (A05).
+    if (lease.scope && deps.store.isScopeActive && !deps.store.isScopeActive(lease.scope)) {
+      return undefined
+    }
+    if (
+      deps.store.hasActiveClaim &&
+      !(await deps.store.hasActiveClaim(row.id, lease.claimToken, lease.scope))
+    ) {
+      return undefined
+    }
     let result: VideoJobResult
     try {
-      result = await deps.materialize(row, downloaded.blob)
+      result = await deps.materialize(row, downloaded.blob, lease)
     } catch (error) {
-      return settleFailed(row, "downloading", failure("store_failed", messageOf(error), true))
+      if (error instanceof VideoJobLeaseLostError) return undefined
+      return settleFailed(
+        row,
+        "downloading",
+        failure("store_failed", messageOf(error), true),
+        transitionOpts
+      )
     }
     const now = deps.now()
-    return deps.store.transition(row.id, "downloading", "succeeded", {
-      result,
-      updatedAt: now,
-      settledAt: now,
-    })
+    return deps.store.transition(
+      row.id,
+      "downloading",
+      "succeeded",
+      {
+        result,
+        updatedAt: now,
+        settledAt: now,
+      },
+      transitionOpts
+    )
   }
 
   /**

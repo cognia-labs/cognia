@@ -1,5 +1,6 @@
 /** Session-scoped attachment reads over the existing host tool relay. */
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import type { UIMessage } from "ai"
 import type { PluginToolExecRequest } from "@/lib/plugin/bridge/agent-tool-types"
 import type {
   getSessionAssetMetadata,
@@ -22,13 +23,18 @@ export interface AttachmentToolDeps {
   list: typeof listSessionAssets
   getMetadata: typeof getSessionAssetMetadata
   search: typeof searchSessionAssets
+  listMessages?: (sessionId: string) => Promise<UIMessage[]>
 }
 export async function resolveAttachmentToolDeps(): Promise<AttachmentToolDeps> {
-  const storage = await import("@/lib/db/session-assets")
+  const [storage, messages] = await Promise.all([
+    import("@/lib/db/session-assets"),
+    import("@/lib/db/messages"),
+  ])
   return {
     list: storage.listSessionAssets,
     getMetadata: storage.getSessionAssetMetadata,
     search: storage.searchSessionAssets,
+    listMessages: messages.listMessages,
   }
 }
 export function isAttachmentBuiltinTool(name: string): boolean {
@@ -115,7 +121,9 @@ function integer(value: unknown, fallback: number, maximum: number, minimum = 0)
     : null
 }
 
-type ToolContext = Pick<PluginToolExecRequest, "sessionId" | "abortSignal">
+type ToolContext = Pick<PluginToolExecRequest, "sessionId" | "abortSignal"> & {
+  executionRunId?: string
+}
 
 export async function runAttachmentBuiltinTool(
   name: string,
@@ -134,8 +142,19 @@ export async function runAttachmentBuiltinTool(
       const offset = integer(args.offset, 0, 5000)
       const limit = integer(args.limit, 25, 50, 1)
       if (offset === null || limit === null) return failure("invalid_arguments")
-      const assets = await deps.list(context.sessionId)
+      const allAssets = await deps.list(context.sessionId)
       context.abortSignal?.throwIfAborted()
+      let assets = allAssets
+      if (deps.listMessages && allAssets.length > 0) {
+        const { withheldSessionAssetIds } = await import("@/lib/execution/session-media-visibility")
+        const hidden = await withheldSessionAssetIds(
+          context.sessionId,
+          await deps.listMessages(context.sessionId),
+          { executionRunId: context.executionRunId }
+        )
+        context.abortSignal?.throwIfAborted()
+        if (hidden.size > 0) assets = allAssets.filter((entry) => !hidden.has(entry.assetId))
+      }
       return {
         ok: true,
         contentPolicy: DATA_POLICY,
@@ -157,14 +176,33 @@ export async function runAttachmentBuiltinTool(
         return failure("invalid_arguments")
       const result = await deps.search(context.sessionId, args.query, { topK, tokenBudget })
       context.abortSignal?.throwIfAborted()
+      let visibleHits = result.hits
+      if (deps.listMessages && visibleHits.length > 0) {
+        const { authorizeSessionMediaRead } =
+          await import("@/lib/execution/session-media-visibility")
+        const messages = await deps.listMessages(context.sessionId)
+        context.abortSignal?.throwIfAborted()
+        const allowedIds = new Set<string>()
+        for (const candidateId of new Set(visibleHits.map((hit) => hit.assetId))) {
+          const allowed = await authorizeSessionMediaRead(
+            context.sessionId,
+            messages,
+            { kind: "session-asset", assetId: candidateId },
+            { executionRunId: context.executionRunId }
+          )
+          if (allowed) allowedIds.add(candidateId)
+        }
+        context.abortSignal?.throwIfAborted()
+        visibleHits = visibleHits.filter((hit) => allowedIds.has(hit.assetId))
+      }
       // Check whole selected source segments before returning bounded excerpts:
       // slicing first can split an identifier and evade the sink PII detector.
       const assets = await Promise.all(
-        [...new Set(result.hits.map((hit) => hit.assetId))].map((assetId) =>
+        [...new Set(visibleHits.map((hit) => hit.assetId))].map((assetId) =>
           deps.getMetadata(context.sessionId, assetId)
         )
       )
-      const selected = result.hits.map((hit) => {
+      const selected = visibleHits.map((hit) => {
         const asset = assets.find(
           (entry) => entry?.assetId === hit.assetId && entry.contentHash === hit.contentHash
         )
@@ -178,7 +216,7 @@ export async function runAttachmentBuiltinTool(
       context.abortSignal?.throwIfAborted()
       if (selected.some((segment) => !segment)) return failure("revision_changed")
       if (!hasNoLeakingPiiDeep(selected)) return failure("attachment_content_blocked_by_pii_gate")
-      return { ok: true, contentPolicy: DATA_POLICY, ...result }
+      return { ok: true, contentPolicy: DATA_POLICY, ...result, hits: visibleHits }
     }
     const assetId =
       typeof args.assetId === "string" && args.assetId.trim() && args.assetId.length <= 512
@@ -208,6 +246,17 @@ export async function runAttachmentBuiltinTool(
     const asset = await deps.getMetadata(context.sessionId, assetId)
     context.abortSignal?.throwIfAborted()
     if (!asset) return failure("attachment_not_found")
+    if (deps.listMessages) {
+      const { authorizeSessionMediaRead } = await import("@/lib/execution/session-media-visibility")
+      const allowed = await authorizeSessionMediaRead(
+        context.sessionId,
+        await deps.listMessages(context.sessionId),
+        { kind: "session-asset", assetId },
+        { executionRunId: context.executionRunId }
+      )
+      context.abortSignal?.throwIfAborted()
+      if (!allowed) return failure("attachment_not_found")
+    }
     if (revision && revision !== asset.revision)
       return { ...failure("revision_changed"), revision: asset.revision }
     const extraction = asset.extractedContent

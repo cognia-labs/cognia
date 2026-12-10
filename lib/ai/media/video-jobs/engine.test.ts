@@ -550,3 +550,132 @@ it("retains a retired Google pin but refuses starting a new job with it", async 
   expect(settings.providers.google.defaultModel).toBe("veo-2.0-generate-001")
   expect(t.startVideo).not.toHaveBeenCalled()
 })
+
+describe("A04 download failures and size caps across all video carriers", () => {
+  it("settles failed instead of staying stuck in downloading when base64 decoding throws", async () => {
+    const t = setup()
+    await started(t)
+    t.getVideoStatus.mockResolvedValueOnce({
+      status: "completed",
+      videos: [{ type: "base64", data: "!!!not-valid-base64!!!", mediaType: "video/mp4" }],
+      warnings: [],
+      response: {},
+    })
+    const settled = await t.engine.poll("vjob_1")
+    expect(settled).toMatchObject({
+      status: "failed",
+      error: { code: "download_failed" },
+    })
+    expect((await t.store.get("vjob_1"))?.status).toBe("failed")
+  })
+
+  it("settles failed (recheckable) when response.blob() throws mid-stream", async () => {
+    const t = setup()
+    await started(t)
+    t.getVideoStatus.mockResolvedValueOnce({
+      status: "completed",
+      videos: [{ type: "url", url: "https://cdn.test/broken.mp4", mediaType: "video/mp4" }],
+      warnings: [],
+      response: {},
+    })
+    t.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      blob: () => Promise.reject(new Error("socket closed mid-body")),
+    } as unknown as Response)
+    const settled = await t.engine.poll("vjob_1")
+    expect(settled).toMatchObject({
+      status: "failed",
+      error: { code: "download_failed", recheckable: true },
+    })
+    expect((await t.store.get("vjob_1"))?.status).toBe("failed")
+  })
+
+  it("enforces maxResultBytes on binary and base64 carriers before materializing", async () => {
+    const t = setup({ maxResultBytes: 4 })
+    await started(t)
+    t.getVideoStatus.mockResolvedValueOnce({
+      status: "completed",
+      videos: [{ type: "binary", data: new Uint8Array([1, 2, 3, 4, 5]), mediaType: "video/mp4" }],
+      warnings: [],
+      response: {},
+    })
+    const oversizedBinary = await t.engine.poll("vjob_1")
+    expect(oversizedBinary).toMatchObject({
+      status: "failed",
+      error: { code: "result_too_large" },
+    })
+    expect(t.materialize).not.toHaveBeenCalled()
+
+    const t2 = setup({ maxResultBytes: 4 })
+    await started(t2)
+    t2.getVideoStatus.mockResolvedValueOnce({
+      status: "completed",
+      videos: [
+        {
+          type: "base64",
+          data: Buffer.from([1, 2, 3, 4, 5, 6]).toString("base64"),
+          mediaType: "video/mp4",
+        },
+      ],
+      warnings: [],
+      response: {},
+    })
+    const oversizedB64 = await t2.engine.poll("vjob_1")
+    expect(oversizedB64).toMatchObject({
+      status: "failed",
+      error: { code: "result_too_large" },
+    })
+    expect(t2.materialize).not.toHaveBeenCalled()
+  })
+})
+
+describe("A05 download claim lease and scope isolation", () => {
+  it("prevents a late first claimant from materializing or overwriting a job taken over by a second claimant", async () => {
+    const t = setup()
+    await started(t)
+    let resolveSlowDownload!: (response: Response) => void
+    t.getVideoStatus
+      .mockResolvedValueOnce({
+        status: "completed",
+        videos: [{ type: "url", url: "https://cdn.test/slow.mp4", mediaType: "video/mp4" }],
+        warnings: [],
+        response: {},
+      })
+      .mockResolvedValueOnce({
+        status: "completed",
+        videos: [{ type: "binary", data: new Uint8Array([9, 9]), mediaType: "video/mp4" }],
+        warnings: [],
+        response: {},
+      })
+    t.fetch.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveSlowDownload = resolve
+        })
+    )
+
+    // Claimant 1 starts downloading and hangs on network fetch.
+    const slowPoll = t.engine.poll("vjob_1")
+    await Promise.resolve()
+    await Promise.resolve()
+    expect((await t.store.get("vjob_1"))?.status).toBe("downloading")
+
+    // Reconciler recovers the interrupted job and claimant 2 claims & finishes it.
+    await t.store.transition("vjob_1", "downloading", "generating", {
+      nextPollAt: 0,
+      updatedAt: 10,
+    })
+    const fastSettled = await t.engine.poll("vjob_1")
+    expect(fastSettled?.status).toBe("succeeded")
+    expect(t.materialize).toHaveBeenCalledTimes(1)
+
+    // Claimant 1 finally finishes downloading: must NOT materialize or overwrite.
+    resolveSlowDownload(new Response(new Uint8Array([1, 2, 3]), { status: 200 }))
+    const lateResult = await slowPoll
+    expect(lateResult).toBeUndefined()
+    expect(t.materialize).toHaveBeenCalledTimes(1)
+    expect((await t.store.get("vjob_1"))?.status).toBe("succeeded")
+  })
+})

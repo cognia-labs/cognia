@@ -4,6 +4,12 @@ import {
   type AttachmentToolDeps,
 } from "./agent-tools"
 import type { SessionAsset } from "@/lib/db/session-assets"
+import type { UIMessage } from "ai"
+
+const mockPreparePersonalHistory = jest.fn()
+jest.mock("@/lib/execution/personal-visibility", () => ({
+  preparePersonalHistory: (...args: unknown[]) => mockPreparePersonalHistory(...args),
+}))
 
 function asset(overrides: Partial<SessionAsset> = {}) {
   return {
@@ -241,5 +247,98 @@ describe("session attachment tools", () => {
     await expect(
       runAttachmentBuiltinTool("attachment_list", {}, storage, context)
     ).resolves.toEqual({ ok: false, code: "attachment_storage_unavailable" })
+  })
+
+  it("enforces run-level personal visibility across list, search, and read (A06)", async () => {
+    const privateRow = asset({ assetId: "att-private", filename: "secret.txt" })
+    const publicRow = asset({ assetId: "att-public", filename: "public.txt" })
+    const messages = [
+      {
+        id: "m-private",
+        role: "user",
+        parts: [{ type: "file", extractedContent: { attachmentId: "att-private" } }],
+      },
+      {
+        id: "m-public",
+        role: "user",
+        parts: [{ type: "file", extractedContent: { attachmentId: "att-public" } }],
+      },
+    ] as unknown as UIMessage[]
+    mockPreparePersonalHistory.mockImplementation(
+      async (_sessionId: string, list: Array<{ id: string }>) => ({
+        messages: list,
+        visibilityDigest: "d",
+        withheldMessageIds: list.filter((m) => m.id === "m-private").map((m) => m.id),
+        readers: [],
+      })
+    )
+    const storage: AttachmentToolDeps = {
+      ...deps([privateRow, publicRow]),
+      listMessages: jest.fn(async () => messages),
+      search: jest.fn(async () => ({
+        strategy: "bm25" as const,
+        hits: [
+          {
+            assetId: "att-private",
+            filename: "secret.txt",
+            contentHash: privateRow.contentHash,
+            segment: { ...privateRow.extractedContent!.segments[0], text: "abc" },
+            score: 10,
+            sourceStart: 0,
+            sourceEnd: 3,
+            fullTextLength: 6,
+          },
+          {
+            assetId: "att-public",
+            filename: "public.txt",
+            contentHash: publicRow.contentHash,
+            segment: { ...publicRow.extractedContent!.segments[0], text: "abc" },
+            score: 9,
+            sourceStart: 0,
+            sourceEnd: 3,
+            fullTextLength: 6,
+          },
+        ],
+        budget: { limit: 100, used: 10, truncated: false },
+      })),
+    }
+
+    const listed = await runAttachmentBuiltinTool("attachment_list", {}, storage, {
+      sessionId: "trusted",
+      executionRunId: "run-other",
+    })
+    expect(listed).toMatchObject({
+      ok: true,
+      total: 1,
+      assets: [{ assetId: "att-public" }],
+    })
+
+    const searched = await runAttachmentBuiltinTool(
+      "attachment_search",
+      { query: "abc" },
+      storage,
+      {
+        sessionId: "trusted",
+        executionRunId: "run-other",
+      }
+    )
+    expect(searched).toMatchObject({
+      ok: true,
+      hits: [expect.objectContaining({ assetId: "att-public" })],
+    })
+
+    await expect(
+      runAttachmentBuiltinTool("attachment_read", { assetId: "att-private" }, storage, {
+        sessionId: "trusted",
+        executionRunId: "run-other",
+      })
+    ).resolves.toMatchObject({ ok: false, code: "attachment_not_found" })
+
+    await expect(
+      runAttachmentBuiltinTool("attachment_read", { assetId: "att-public" }, storage, {
+        sessionId: "trusted",
+        executionRunId: "run-other",
+      })
+    ).resolves.toMatchObject({ ok: true, asset: { assetId: "att-public" } })
   })
 })

@@ -346,6 +346,60 @@ describe("video_status", () => {
     expect(result.warnings[0]).not.toContain("alice@example.com")
   })
 
+  it("refuses explicit media ref, attachment id, and video_status owned by a withheld message (A06)", async () => {
+    const privateMsg = {
+      id: "m-private",
+      role: "user",
+      parts: [
+        {
+          type: "file",
+          mediaType: "image/png",
+          url: "cognia-media:secret",
+          extractedContent: { attachmentId: "att_secret" },
+        },
+        {
+          type: "tool-video_generate",
+          output: { jobId: "vjob_1" },
+        },
+      ],
+    } as unknown as UIMessage
+    jest.mocked(preparePersonalHistory).mockImplementation(async (_session, messages) => ({
+      messages: messages.map((m) => ({
+        ...m,
+        parts: [{ type: "text", text: "[Withheld]" }],
+      })) as never,
+      visibilityDigest: "changed",
+      withheldMessageIds: messages.map((m) => m.id),
+      readers: [],
+    }))
+    const t = deps({
+      listMessages: jest.fn(async () => [privateMsg]),
+      getJob: jest.fn(async () => job({ id: "vjob_1" })),
+    })
+    await expect(
+      runMediaBuiltinTool(
+        "video_generate",
+        { prompt: "Move", image: "cognia-media:secret" },
+        t.deps,
+        { sessionId: "s1", executionRunId: "other-run" }
+      )
+    ).resolves.toMatchObject({ ok: false, code: "no_image" })
+    await expect(
+      runMediaBuiltinTool("video_generate", { prompt: "Move", image: "att_secret" }, t.deps, {
+        sessionId: "s1",
+        executionRunId: "other-run",
+      })
+    ).resolves.toMatchObject({ ok: false, code: "no_image" })
+    expect(t.start).not.toHaveBeenCalled()
+
+    await expect(
+      runMediaBuiltinTool("video_status", { jobId: "vjob_1" }, t.deps, {
+        sessionId: "s1",
+        executionRunId: "other-run",
+      })
+    ).resolves.toMatchObject({ ok: false, code: "not_found" })
+  })
+
   it("does not read another conversation's job", async () => {
     const t = deps({ getJob: jest.fn(async () => job({ sessionId: "other" })) })
     await expect(
