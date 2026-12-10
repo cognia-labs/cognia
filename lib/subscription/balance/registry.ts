@@ -10,6 +10,7 @@ import type { BalanceAdapter } from "@/types/subscription"
 import { listBalanceAdapterEntries } from "@/lib/plugin/registries/balance-adapter-registry"
 import { deepinfraBalanceAdapter } from "./adapters/deepinfra"
 import { deepseekBalanceAdapter } from "./adapters/deepseek"
+import { mimoBalanceAdapter } from "./adapters/mimo"
 import { moonshotBalanceAdapter } from "./adapters/moonshot"
 import { novitaBalanceAdapter } from "./adapters/novita"
 import { openrouterBalanceAdapter } from "./adapters/openrouter"
@@ -30,6 +31,7 @@ export const BALANCE_ADAPTERS: readonly BalanceAdapter[] = [
   openrouterBalanceAdapter,
   siliconflowBalanceAdapter,
   stepfunBalanceAdapter,
+  mimoBalanceAdapter,
   moonshotBalanceAdapter,
   novitaBalanceAdapter,
   deepinfraBalanceAdapter,

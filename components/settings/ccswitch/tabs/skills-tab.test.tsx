@@ -67,11 +67,21 @@ describe("CcswitchSkillsTab", () => {
     expect(await screen.findByText("unsupported CC Switch schema 22")).toBeInTheDocument()
   })
 
-  it("renders both rows but flags external-file rows", () => {
+  it("renders both rows, flags external-file rows, and displays repoHost badges when present", () => {
+    useSkillsMock.mockReturnValue({
+      data: [
+        { id: "s1", name: "review", content: "# review\ndo it", repoHost: "gitlab.com" },
+        { id: "s2", name: "external", content: "", sourcePath: "/tmp/x.md" },
+      ],
+      loading: false,
+      error: undefined,
+      refresh: jest.fn(),
+    })
     render(<CcswitchSkillsTab />)
     expect(screen.getByText("review")).toBeInTheDocument()
     expect(screen.getByText("external")).toBeInTheDocument()
     expect(screen.getByText("skills.externalBadge")).toBeInTheDocument()
+    expect(screen.getByText("gitlab.com")).toBeInTheDocument()
   })
 
   it("import only sends inline-content rows", async () => {

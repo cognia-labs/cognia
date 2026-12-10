@@ -257,3 +257,39 @@ describe("engine parity with a live balance adapter", () => {
     expect(descMeter.status).toBe(liveMeter.status)
   })
 })
+
+describe("mimo-token-plan descriptor", () => {
+  it("resolves MiMo Token Plan credits and normalizes space-separated UTC period end", async () => {
+    const mimo = CATALOG_SOURCES.find((s) => s.key === "mimo-token-plan")!
+    expect(mimo).toBeDefined()
+    expect(mimo.matches({ baseUrl: "https://token-plan-cn.xiaomimimo.com/anthropic" })).toBe(true)
+    expect(mimo.matches({ baseUrl: "https://api.xiaomimimo.com/v1" })).toBe(false)
+
+    let seenUrl = ""
+    const snap = await mimo.fetch(
+      ctx({
+        providerKey: "mimo-token-plan",
+        baseUrl: "https://token-plan-cn.xiaomimimo.com/anthropic",
+        token: "tp-secret",
+        authedGet: async (url) => {
+          seenUrl = url
+          return JSON.stringify({
+            object: "token_plan",
+            plan_code: "pro",
+            period: { start_at: "2026-09-21 23:59:59", end_at: "2027-09-21 23:59:59" },
+            quota: {
+              total_credits: 10_000_000,
+              used_credits: 1_500_000,
+              remaining_credits: 8_500_000,
+            },
+          })
+        },
+      })
+    )
+    expect(seenUrl).toBe("https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan")
+    expect(snap?.meters).toHaveLength(1)
+    expect(snap?.meters[0].id).toBe("credit")
+    expect(snap?.meters[0].usedPct).toBe(15)
+    expect(snap?.meters[0].resetAt).toBe(Date.parse("2027-09-21T23:59:59Z"))
+  })
+})

@@ -25,6 +25,7 @@
  */
 
 import type { SessionUsageRow } from "@/lib/db/session-usage"
+import { tokensPerSecond } from "@/types/system/usage"
 import { DEFAULT_CACHE_READ_MULT, resolveModelPricingUsd } from "@/lib/usage/pricing"
 import {
   DAY_MS,
@@ -67,7 +68,7 @@ function relativeChange(current: number, previous: number): number | null {
 }
 
 function outputSpeed(t: UsageSpendTotals): number {
-  return t.durationMs > 0 && t.outputTokens > 0 ? t.outputTokens / (t.durationMs / 1000) : 0
+  return tokensPerSecond(t.outputTokens, t.durationMs) ?? 0
 }
 
 function totalTokens(t: UsageSpendTotals): number {
@@ -464,7 +465,8 @@ export function summarizeTurnDistribution(
     if (cost.known) costs.push(cost.cost)
     if (row.durationMs > 0) {
       latencies.push(row.durationMs)
-      if (row.outputTokens > 0) speeds.push(row.outputTokens / (row.durationMs / 1000))
+      const rate = tokensPerSecond(row.outputTokens, row.durationMs)
+      if (rate !== null) speeds.push(rate)
     }
   }
   return {

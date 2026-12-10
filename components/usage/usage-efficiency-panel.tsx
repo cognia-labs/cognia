@@ -32,6 +32,7 @@ export interface UsageEfficiencyPanelProps {
   savings: CacheSavings
   distribution: TurnDistribution
   testid?: string
+  formatCostUsd?: (usd: number) => string
 }
 
 type Formatter = (value: number) => string
@@ -40,6 +41,7 @@ export function UsageEfficiencyPanel({
   savings,
   distribution,
   testid = "usage-efficiency",
+  formatCostUsd = formatCost,
 }: UsageEfficiencyPanelProps) {
   const t = useTranslations("usageInsights.efficiency")
   const speed: Formatter = (v) => t("tokPerSec", { value: formatTokensPerSec(v) })
@@ -49,7 +51,7 @@ export function UsageEfficiencyPanel({
       id: "cost",
       label: t("costPerTurn"),
       stats: distribution.costPerTurn,
-      fmt: formatCost,
+      fmt: formatCostUsd,
     })
   }
   if (distribution.latencyMs) {
@@ -88,7 +90,7 @@ export function UsageEfficiencyPanel({
                 className="font-mono text-lg font-semibold tabular-nums text-emerald-600 dark:text-emerald-400"
                 data-testid={`${testid}-cache-value`}
               >
-                {t("cacheSavedValue", { cost: formatCost(savings.savedUsd) })}
+                {t("cacheSavedValue", { cost: formatCostUsd(savings.savedUsd) })}
               </p>
               {savings.savingsRate != null ? (
                 <p className="text-xs text-muted-foreground">

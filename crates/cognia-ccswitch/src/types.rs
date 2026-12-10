@@ -19,7 +19,10 @@ pub struct CcswitchCounts {
 pub struct CcswitchProvider {
     pub id: String,
     pub name: String,
-    /// "claude" | "codex" | "gemini" | "opencode" | "openclaw" | other
+    /// Upstream CC Switch app_type ("claude" | "claude-desktop" | "codex" |
+    /// "gemini" | "grokbuild" | "opencode" | "openclaw" | "hermes" | "pi" |
+    /// "mcode" | "kimi" | "dsh" | "agy" | "omp" | "copilot" | "workbuddy" |
+    /// "codebuddy" | "zcode" | "qoder").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(rename = "apiKey", skip_serializing_if = "Option::is_none")]
@@ -105,6 +108,9 @@ pub struct CcswitchSkill {
     pub content: String,
     #[serde(rename = "sourcePath", skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    /// Optional git host from CC Switch schema 27+ (e.g. "github.com", "gitlab.com").
+    #[serde(rename = "repoHost", skip_serializing_if = "Option::is_none")]
+    pub repo_host: Option<String>,
     pub resources: Vec<cognia_skills::types::NativeSkillResource>,
     #[serde(rename = "openaiYaml", skip_serializing_if = "Option::is_none")]
     pub openai_yaml: Option<String>,
@@ -122,15 +128,19 @@ mod tests {
             description: None,
             content: "# Workflow".into(),
             source_path: Some("/skills/example/SKILL.md".into()),
+            repo_host: Some("codeberg.org".into()),
             resources: vec![],
             openai_yaml: Some("policy: {}".into()),
         };
         let wire = serde_json::to_value(&skill).unwrap();
         assert_eq!(wire["sourcePath"], "/skills/example/SKILL.md");
+        assert_eq!(wire["repoHost"], "codeberg.org");
         assert_eq!(wire["openaiYaml"], "policy: {}");
         assert!(wire.get("source_path").is_none());
+        assert!(wire.get("repo_host").is_none());
         assert!(wire["resources"].as_array().unwrap().is_empty());
         let restored: CcswitchSkill = serde_json::from_value(wire).unwrap();
         assert_eq!(restored.content, "# Workflow");
+        assert_eq!(restored.repo_host.as_deref(), Some("codeberg.org"));
     }
 }

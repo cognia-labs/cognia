@@ -457,6 +457,92 @@ export function startOfLocalDay(now: number, daysBack = 0): number {
  * Only days that actually carry usage are emitted — see {@link fillDailyRange}
  * for the gap-filled variant the calendar heatmap needs.
  */
+/**
+ * Prompt-cache hit rate over all cache-eligible prompt tokens:
+ * `cacheRead / (input + cacheRead + cacheCreation)`, matching `lib/usage/usage-report.ts`.
+ * Returns `null` when a bucket has no prompt tokens at all.
+ */
+export function promptCacheHitRate(bucket: {
+  inputTokens: number
+  cacheReadTokens: number
+  cacheCreationTokens: number
+}): number | null {
+  const denom = bucket.inputTokens + bucket.cacheReadTokens + bucket.cacheCreationTokens
+  if (denom <= 0) return null
+  return bucket.cacheReadTokens / denom
+}
+
+/** One local clock-hour bucket (0–23) for single-day heatmap drilldown. */
+export interface HourlyUsageBucket {
+  hour: number
+  turns: number
+  tokens: number
+  costUsd: number
+  unpricedTurns: number
+}
+
+/** Filter rows to an inclusive local-day span `[startDate, endDate]` (`YYYY-MM-DD`). */
+export function filterByDateSpan(
+  rows: readonly SessionUsageRow[],
+  startDate: string,
+  endDate: string
+): SessionUsageRow[] {
+  const start = startDate <= endDate ? startDate : endDate
+  const end = startDate <= endDate ? endDate : startDate
+  return rows.filter((row) => {
+    const day = localDay(row.at)
+    return day >= start && day <= end
+  })
+}
+
+/**
+ * Filter rows to the equal-length local-calendar span immediately preceding
+ * `[startDate, endDate]`, inclusive on both ends. Used so headline deltas stay
+ * apples-to-apples when the user pins a custom heatmap date span.
+ */
+export function filterPreviousDateSpan(
+  rows: readonly SessionUsageRow[],
+  startDate: string,
+  endDate: string
+): SessionUsageRow[] {
+  const start = startDate <= endDate ? startDate : endDate
+  const end = startDate <= endDate ? endDate : startDate
+  const [sy, sm, sd] = start.split("-").map(Number)
+  const [ey, em, ed] = end.split("-").map(Number)
+  if (!sy || !sm || !sd || !ey || !em || !ed) return []
+  const diffDays = Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86_400_000)
+  const spanDays = Math.max(1, diffDays + 1)
+  const prevEnd = new Date(sy, sm - 1, sd - 1)
+  const prevStart = new Date(sy, sm - 1, sd - spanDays)
+  return filterByDateSpan(rows, localDay(prevStart.getTime()), localDay(prevEnd.getTime()))
+}
+
+/** Bucket rows into all 24 local clock hours (0..23) for a day drilldown chart. */
+export function aggregateByHour(
+  rows: readonly SessionUsageRow[],
+  resolve: PricingResolver = resolveModelPricingUsd
+): HourlyUsageBucket[] {
+  const buckets: HourlyUsageBucket[] = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    turns: 0,
+    tokens: 0,
+    costUsd: 0,
+    unpricedTurns: 0,
+  }))
+  for (const row of rows) {
+    const hour = new Date(row.at).getHours()
+    const slot = buckets[hour]
+    if (!slot) continue
+    const cost = effectiveCostUsdDetailed(row, resolve)
+    slot.turns += 1
+    slot.tokens +=
+      row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheCreationTokens
+    slot.costUsd += cost.cost
+    if (!cost.known) slot.unpricedTurns += 1
+  }
+  return buckets
+}
+
 export function aggregateByDay(
   rows: readonly SessionUsageRow[],
   resolve: PricingResolver = resolveModelPricingUsd

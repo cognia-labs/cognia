@@ -161,8 +161,49 @@ const kimiCoding: SourceDescriptor = {
   },
 }
 
+// Xiaomi MiMo Token Plan — `GET https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan`
+// with Bearer `tp-...` key (docs: mimo.mi.com/docs/zh-CN/api/asset/credits-get).
+// Pay-as-you-go keys (`sk-...` on `api.xiaomimimo.com`) use `mimoBalanceAdapter`.
+const mimoTokenPlan: SourceDescriptor = {
+  id: "mimo-token-plan",
+  match: {
+    providerKey: [
+      "mimo-token-plan",
+      "xiaomi-token-plan-cn",
+      "xiaomi-token-plan-ams",
+      "xiaomi-token-plan-sgp",
+    ],
+    baseUrlIncludes: [
+      "token-plan-cn.xiaomimimo.com",
+      "token-plan-ams.xiaomimimo.com",
+      "token-plan-sgp.xiaomimimo.com",
+    ],
+  },
+  request: { useBaseUrlOrigin: true, path: "/v1/platform/token_plan" },
+  extract: {
+    kind: "window",
+    windows: [
+      {
+        id: "credit",
+        labelKey: "subscription.limits.meter.credit",
+        usedPath: "quota.used_credits",
+        remainingPath: "quota.remaining_credits",
+        totalPath: "quota.total_credits",
+        resetAtPath: "period.end_at",
+        resetUnit: "iso",
+      },
+    ],
+  },
+}
+
 /** All built-in descriptors. */
-export const BUILTIN_DESCRIPTORS: readonly SourceDescriptor[] = [stepfun, glm, minimax, kimiCoding]
+export const BUILTIN_DESCRIPTORS: readonly SourceDescriptor[] = [
+  stepfun,
+  glm,
+  minimax,
+  kimiCoding,
+  mimoTokenPlan,
+]
 
 /** Built-in descriptors projected into runnable sources (catalog tier). */
 export const CATALOG_SOURCES: readonly LimitsSource[] = BUILTIN_DESCRIPTORS.map(descriptorToSource)

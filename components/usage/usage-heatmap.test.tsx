@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 
 import type { DailyUsage } from "@/types/system/usage"
 import {
@@ -203,5 +203,116 @@ describe("strip layout", () => {
     expect(screen.getByTestId("strip-total")).toHaveTextContent("30 days")
     expect(screen.getByText("Less")).toBeInTheDocument()
     expect(screen.getByText("More")).toBeInTheDocument()
+  })
+})
+
+describe("interactive day and Shift-range selection", () => {
+  it("selects a single day on click, extends a contiguous span on Shift+click, and toggles off", () => {
+    const onSelectRange = jest.fn()
+    const d1 = dayKey(NOW - 3 * DAY_MS)
+    const d2 = dayKey(NOW - DAY_MS)
+    const { rerender } = render(
+      <UsageHeatmap
+        daily={daily([
+          { date: d1, cost: 1, requests: 1 },
+          { date: d2, cost: 2, requests: 2 },
+        ])}
+        rangeDays={7}
+        now={NOW}
+        selectedRange={null}
+        onSelectRange={onSelectRange}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId(`usage-cost-heatmap-cell-${d1}`))
+    expect(onSelectRange).toHaveBeenLastCalledWith({ start: d1, end: d1 })
+
+    rerender(
+      <UsageHeatmap
+        daily={daily([
+          { date: d1, cost: 1, requests: 1 },
+          { date: d2, cost: 2, requests: 2 },
+        ])}
+        rangeDays={7}
+        now={NOW}
+        selectedRange={{ start: d1, end: d1 }}
+        onSelectRange={onSelectRange}
+      />
+    )
+    expect(screen.getByTestId(`usage-cost-heatmap-cell-${d1}`)).toHaveAttribute(
+      "data-selected",
+      "true"
+    )
+
+    fireEvent.click(screen.getByTestId(`usage-cost-heatmap-cell-${d2}`), { shiftKey: true })
+    expect(onSelectRange).toHaveBeenLastCalledWith({ start: d1, end: d2 })
+
+    // Clicking the same single selected day clears the selection.
+    fireEvent.click(screen.getByTestId(`usage-cost-heatmap-cell-${d1}`))
+    expect(onSelectRange).toHaveBeenLastCalledWith(null)
+  })
+
+  it("supports Enter/Space keyboard activation, strip layout selection, and resets anchor when cleared externally", () => {
+    const onSelectRange = jest.fn()
+    const d1 = dayKey(NOW - 3 * DAY_MS)
+    const d2 = dayKey(NOW - DAY_MS)
+    const rows = daily([
+      { date: d1, cost: 1, requests: 1 },
+      { date: d2, cost: 2, requests: 2 },
+    ])
+    const { rerender } = render(
+      <UsageHeatmap
+        daily={rows}
+        rangeDays={7}
+        layout="strip"
+        now={NOW}
+        selectedRange={null}
+        onSelectRange={onSelectRange}
+      />
+    )
+
+    fireEvent.keyDown(screen.getByTestId(`usage-cost-heatmap-cell-${d1}`), { key: "Enter" })
+    expect(onSelectRange).toHaveBeenLastCalledWith({ start: d1, end: d1 })
+
+    rerender(
+      <UsageHeatmap
+        daily={rows}
+        rangeDays={7}
+        layout="strip"
+        now={NOW}
+        selectedRange={{ start: d1, end: d1 }}
+        onSelectRange={onSelectRange}
+      />
+    )
+
+    fireEvent.keyDown(screen.getByTestId(`usage-cost-heatmap-cell-${d2}`), {
+      key: " ",
+      shiftKey: true,
+    })
+    expect(onSelectRange).toHaveBeenLastCalledWith({ start: d1, end: d2 })
+
+    // External clear (selectedRange -> null) must also clear anchorDate so Shift+click selects a single day.
+    rerender(
+      <UsageHeatmap
+        daily={rows}
+        rangeDays={7}
+        layout="strip"
+        now={NOW}
+        selectedRange={{ start: d1, end: d2 }}
+        onSelectRange={onSelectRange}
+      />
+    )
+    rerender(
+      <UsageHeatmap
+        daily={rows}
+        rangeDays={7}
+        layout="strip"
+        now={NOW}
+        selectedRange={null}
+        onSelectRange={onSelectRange}
+      />
+    )
+    fireEvent.click(screen.getByTestId(`usage-cost-heatmap-cell-${d2}`), { shiftKey: true })
+    expect(onSelectRange).toHaveBeenLastCalledWith({ start: d2, end: d2 })
   })
 })

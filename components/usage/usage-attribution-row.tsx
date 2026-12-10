@@ -43,6 +43,8 @@ export interface UsageAttributionRowProps {
   /** Bar tint. Defaults to the neutral "ok" fill. Callers may flag hot rows. */
   status?: LimitsMeterStatus
   testidPrefix?: string
+  /** Optional display-currency bucket formatter; defaults to USD `formatBucketCost`. */
+  formatCostBucket?: (costUsd: number, unpricedTurns: number, turns: number) => string
 }
 
 export function UsageAttributionRow({
@@ -56,6 +58,7 @@ export function UsageAttributionRow({
   reduce = false,
   status = "ok",
   testidPrefix = "usage-attribution",
+  formatCostBucket: formatCostBucketProp,
 }: UsageAttributionRowProps) {
   const animated = Math.round(useCountUp(pct ?? 0, { disabled: reduce, durationMs: 400 }))
 
@@ -66,7 +69,7 @@ export function UsageAttributionRow({
         <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
           {pct == null ? UNKNOWN_COST : `${animated}%`}
           {" · "}
-          {formatBucketCost(costUsd, unpricedTurns, turns)}
+          {(formatCostBucketProp ?? formatBucketCost)(costUsd, unpricedTurns, turns)}
         </span>
       </div>
       <QuotaBar pct={pct} status={status} label={label} className="h-1.5" />

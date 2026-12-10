@@ -33,11 +33,27 @@ function statusFor(ratio: number): LimitsMeterStatus {
   return "ok"
 }
 
-export function UsageForecastPanel() {
+export interface UsageForecastPanelProps {
+  formatCostUsd?: (usd: number) => string
+  formatCostBucket?: (costUsd: number, unpricedTurns: number, turns: number) => string
+}
+
+export function UsageForecastPanel({
+  formatCostUsd,
+  formatCostBucket,
+}: UsageForecastPanelProps = {}) {
   const { forecast, now } = useMonthForecast()
   const monthlyLimit = useSettingsStore((s) => s.settings?.costBudget?.monthlyUsd)
   if (!forecast) return null
-  return <UsageForecastView forecast={forecast} now={now} monthlyLimitUsd={monthlyLimit} />
+  return (
+    <UsageForecastView
+      forecast={forecast}
+      now={now}
+      monthlyLimitUsd={monthlyLimit}
+      formatCostUsd={formatCostUsd}
+      formatCostBucket={formatCostBucket}
+    />
+  )
 }
 
 export interface UsageForecastViewProps {
@@ -45,15 +61,23 @@ export interface UsageForecastViewProps {
   now: number
   /** Global monthly ceiling, when one is configured. */
   monthlyLimitUsd?: number
+  formatCostUsd?: (usd: number) => string
+  formatCostBucket?: (costUsd: number, unpricedTurns: number, turns: number) => string
 }
 
 /** Presentational half, exported for tests and stories. */
-export function UsageForecastView({ forecast, now, monthlyLimitUsd }: UsageForecastViewProps) {
+export function UsageForecastView({
+  forecast,
+  now,
+  monthlyLimitUsd,
+  formatCostUsd = formatCost,
+  formatCostBucket = formatBucketCost,
+}: UsageForecastViewProps) {
   const t = useTranslations("usageInsights.forecast")
   const format = useFormatter()
   const floor = forecast.unpricedTurns > 0
   // A projection built on a lower bound is itself a lower bound.
-  const money = (usd: number) => (floor ? `≥ ${formatCost(usd)}` : formatCost(usd))
+  const money = (usd: number) => (floor ? `≥ ${formatCostUsd(usd)}` : formatCostUsd(usd))
   const limit = monthlyLimitUsd && monthlyLimitUsd > 0 ? monthlyLimitUsd : null
   const projected = forecast.projectedMonthUsd
   const crossing = limit ? projectedLimitCrossing(forecast, limit, now) : null
@@ -67,7 +91,7 @@ export function UsageForecastView({ forecast, now, monthlyLimitUsd }: UsageForec
 
   let limitLine: string | null = null
   if (limit) {
-    const limitLabel = formatCost(limit)
+    const limitLabel = formatCostUsd(limit)
     if (forecast.monthToDateUsd >= limit) {
       limitLine = t("limit.exceeded", { limit: limitLabel })
     } else if (crossing != null) {
@@ -92,7 +116,7 @@ export function UsageForecastView({ forecast, now, monthlyLimitUsd }: UsageForec
             {t("monthToDate")}
           </dt>
           <dd className="truncate font-mono text-sm tabular-nums" data-testid="usage-forecast-mtd">
-            {formatBucketCost(forecast.monthToDateUsd, forecast.unpricedTurns, forecast.turns)}
+            {formatCostBucket(forecast.monthToDateUsd, forecast.unpricedTurns, forecast.turns)}
           </dd>
         </div>
         <div className="min-w-0">
@@ -123,7 +147,7 @@ export function UsageForecastView({ forecast, now, monthlyLimitUsd }: UsageForec
           <QuotaBar
             pct={Math.min(100, Math.round(ratio * 100))}
             status={statusFor(ratio)}
-            label={t("limit.label", { limit: formatCost(limit) })}
+            label={t("limit.label", { limit: formatCostUsd(limit) })}
             className="h-1.5"
           />
         </div>

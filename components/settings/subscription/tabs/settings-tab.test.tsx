@@ -69,6 +69,9 @@ it("clamps edited cadence and threshold values before saving", async () => {
   expect(saveMock).toHaveBeenCalledWith({
     subscriptionSettings: {
       autoFailoverEnabled: false,
+      quotaProtectionEnabled: false,
+      quotaProtection5hPct: 95,
+      quotaProtection7dPct: 98,
       probeEnabled: true,
       visibleIntervalMs: 60_000,
       idleIntervalMs: 120_000,
@@ -134,4 +137,41 @@ it("persists the account-failover opt-in, which is off until the user asks for i
       subscriptionSettings: expect.objectContaining({ autoFailoverEnabled: true }),
     })
   )
+})
+
+it("persists official quota protection toggle and clamps 5h/7d thresholds", () => {
+  render(<SubscriptionSettingsTab />)
+  fireEvent.click(screen.getByRole("switch", { name: "Pause official requests near quota cap" }))
+  fireEvent.change(screen.getByLabelText("5-hour pause threshold (%)"), { target: { value: "92" } })
+  fireEvent.change(screen.getByLabelText("7-day pause threshold (%)"), { target: { value: "120" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  expect(saveMock).toHaveBeenCalledWith(
+    expect.objectContaining({
+      subscriptionSettings: expect.objectContaining({
+        quotaProtectionEnabled: true,
+        quotaProtection5hPct: 92,
+        quotaProtection7dPct: 100,
+      }),
+    })
+  )
+})
+
+it("prevents concurrent double-save and handles persistence rejection cleanly", async () => {
+  let rejectSave!: (err: Error) => void
+  saveMock.mockImplementationOnce(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectSave = reject
+      })
+  )
+  render(<SubscriptionSettingsTab />)
+  fireEvent.click(screen.getByRole("switch", { name: "Pause official requests near quota cap" }))
+  const btn = screen.getByRole("button", { name: "Save" })
+  fireEvent.click(btn)
+  fireEvent.click(btn)
+  expect(saveMock).toHaveBeenCalledTimes(1)
+  expect(btn).toBeDisabled()
+  rejectSave(new Error("dexie offline"))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(btn).toBeEnabled()
 })

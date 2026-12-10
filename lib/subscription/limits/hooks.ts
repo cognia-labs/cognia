@@ -6,7 +6,7 @@
 // per-provider card. `useAllConfiguredLimits` aggregates across every account
 // for a multi-provider overview. Both degrade gracefully outside Tauri.
 
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 
 import { loggers } from "@cognia/logging"
@@ -54,8 +54,20 @@ export function useProviderLimits(
   const enabledAccounts = useSettingsStore((state) => state.settings?.limitsQueryEnabledAccounts)
   const saveSettings = useSettingsStore((state) => state.save)
   const queryEnabled = isLimitsQueryEnabled(enabledAccounts, provider, accountId)
-  const [refreshing, setRefreshing] = useState(false)
-  const [unavailable, setUnavailable] = useState(false)
+  const scopeKey = `${provider}:${accountId}`
+  const [refreshingFor, setRefreshingFor] = useState<string | null>(null)
+  const [unavailableFor, setUnavailableFor] = useState<string | null>(null)
+  const activeSeqRef = useRef(0)
+
+  useEffect(() => {
+    activeSeqRef.current += 1
+    return () => {
+      activeSeqRef.current += 1
+    }
+  }, [scopeKey])
+
+  const refreshing = refreshingFor === scopeKey
+  const unavailable = unavailableFor === scopeKey
 
   const snapshot =
     useLiveQuery(async () => {
@@ -70,22 +82,25 @@ export function useProviderLimits(
   const refresh = useCallback(
     async (options?: { force?: boolean }) => {
       if (!isTauri() || !queryEnabled) return
-      setRefreshing(true)
+      const seq = ++activeSeqRef.current
+      setRefreshingFor(scopeKey)
       try {
         const result = await queryAccountLimitsCoalesced(provider, accountId, {
           force: options?.force,
         })
         if (result === null) {
-          setUnavailable(true)
+          if (activeSeqRef.current === seq) setUnavailableFor(scopeKey)
           return
         }
-        setUnavailable(false)
+        if (activeSeqRef.current === seq) {
+          setUnavailableFor((cur) => (cur === scopeKey ? null : cur))
+        }
         await recordLimitsSnapshot(result)
       } finally {
-        setRefreshing(false)
+        setRefreshingFor((cur) => (cur === scopeKey ? null : cur))
       }
     },
-    [provider, accountId, queryEnabled]
+    [provider, accountId, queryEnabled, scopeKey]
   )
 
   const setQueryEnabledForAccount = useCallback(

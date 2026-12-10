@@ -190,3 +190,53 @@ describe("useAllConfiguredLimits", () => {
     expect(queryAccountLimitsCoalescedMock).toHaveBeenCalledWith("codex", "acc-2")
   })
 })
+
+describe("useProviderLimits cross-account isolation (TLC Model 7)", () => {
+  it("scopes unavailable and refreshing per account so switching A -> B never leaks A's state", async () => {
+    enabledAccounts = ["codex:acc-a", "codex:acc-b"]
+    let resolveA!: (v: ProviderLimits | null) => void
+    queryAccountLimitsCoalescedMock.mockImplementation((_provider: string, accountId: string) => {
+      if (accountId === "acc-a") {
+        return new Promise<ProviderLimits | null>((resolve) => {
+          resolveA = resolve
+        })
+      }
+      return Promise.resolve(snap({ provider: "codex", accountId: "acc-b" }))
+    })
+
+    const { result, rerender } = renderHook(
+      ({ accountId }) => useProviderLimits("codex", accountId),
+      { initialProps: { accountId: "acc-a" } }
+    )
+
+    // Start refresh for Account A (stays in-flight).
+    let pendingA!: Promise<void>
+    act(() => {
+      pendingA = result.current.refresh({ force: true })
+    })
+    expect(result.current.refreshing).toBe(true)
+
+    // Switch active account to B while A is still in flight: B starts clean.
+    rerender({ accountId: "acc-b" })
+    expect(result.current.refreshing).toBe(false)
+    expect(result.current.unavailable).toBe(false)
+
+    // Account A's stale refresh finishes with null -> must NOT mark Account B unavailable.
+    await act(async () => {
+      resolveA(null)
+      await pendingA
+    })
+    expect(result.current.unavailable).toBe(false)
+
+    // Even if Account A already finished as unavailable before switching, switching to B clears it.
+    rerender({ accountId: "acc-a" })
+    queryAccountLimitsCoalescedMock.mockResolvedValueOnce(null)
+    await act(async () => {
+      await result.current.refresh({ force: true })
+    })
+    expect(result.current.unavailable).toBe(true)
+
+    rerender({ accountId: "acc-b" })
+    expect(result.current.unavailable).toBe(false)
+  })
+})

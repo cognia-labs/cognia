@@ -30,6 +30,8 @@ export interface CcswitchSkill {
   content: string
   /** Filesystem path when the skill is stored outside the DB. */
   sourcePath?: string
+  /** Git host from CC Switch v4.0.34+ (e.g. "github.com", "gitlab.com"). */
+  repoHost?: string
   resources?: NativeSkillResource[]
   openaiYaml?: string
 }

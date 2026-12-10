@@ -64,9 +64,16 @@ export interface UsageBudgetMetersProps {
   /** Only this workspace's own ceilings (the workspace usage tab, ADR-0204). */
   projectId?: string
   className?: string
+  /** Optional display-currency formatter (defaults to USD "$0.00"). */
+  formatCostAmount?: (usd: number) => string
 }
 
-export function UsageBudgetMeters({ emptyHint, projectId, className }: UsageBudgetMetersProps) {
+export function UsageBudgetMeters({
+  emptyHint,
+  projectId,
+  className,
+  formatCostAmount = formatUsd,
+}: UsageBudgetMetersProps) {
   const t = useTranslations("usageBudget")
   const { verdicts, loading, configured } = useCostBudgetStatus(projectId ? { projectId } : {})
 
@@ -89,13 +96,23 @@ export function UsageBudgetMeters({ emptyHint, projectId, className }: UsageBudg
   return (
     <ul className={cn("space-y-2.5", className)} data-testid="usage-budget-meters">
       {verdicts.map((verdict) => (
-        <BudgetMeterRow key={verdict.scopeKey} verdict={verdict} />
+        <BudgetMeterRow
+          key={verdict.scopeKey}
+          verdict={verdict}
+          formatCostAmount={formatCostAmount}
+        />
       ))}
     </ul>
   )
 }
 
-function BudgetMeterRow({ verdict }: { verdict: CostBudgetVerdict }) {
+function BudgetMeterRow({
+  verdict,
+  formatCostAmount,
+}: {
+  verdict: CostBudgetVerdict
+  formatCostAmount: (usd: number) => string
+}) {
   const t = useTranslations("usageBudget")
   const projectId = projectIdOfBudgetTarget(verdict.target)
   const workspaceName = useProjectStore((state) =>
@@ -121,7 +138,7 @@ function BudgetMeterRow({ verdict }: { verdict: CostBudgetVerdict }) {
         <span className={cn("shrink-0 font-mono tabular-nums", LEVEL_TEXT[verdict.level])}>
           {/* Money counted toward a limit: nothing counted yet is "$0.00", never
               "Free" (ADR-0253 §10). */}
-          {formatUsd(verdict.usedUsd)} / {formatUsd(verdict.limitUsd)}
+          {formatCostAmount(verdict.usedUsd)} / {formatCostAmount(verdict.limitUsd)}
           {" · "}
           {formatBudgetRatio(verdict.ratio)}
         </span>

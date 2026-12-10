@@ -1,5 +1,9 @@
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import {
+  aggregateByHour,
+  filterByDateSpan,
+  filterPreviousDateSpan,
+  promptCacheHitRate,
   CACHE_READ_MULT,
   CACHE_WRITE_MULT,
   aggregateByDay,
@@ -775,5 +779,101 @@ describe("filterPreviousRange", () => {
     // The two windows partition the rows they cover — nothing is counted twice.
     const current = filterByRange(rows, 7, now).map((r) => r.messageId)
     expect(current).toEqual(["today", "current-edge"])
+  })
+})
+
+describe("promptCacheHitRate, filterByDateSpan and aggregateByHour", () => {
+  it("computes cache hit rate over cacheable prompt tokens and returns null when empty", () => {
+    expect(
+      promptCacheHitRate({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 })
+    ).toBeNull()
+    expect(
+      promptCacheHitRate({ inputTokens: 200, cacheReadTokens: 600, cacheCreationTokens: 200 })
+    ).toBeCloseTo(0.6)
+  })
+
+  it("filters rows to an inclusive local-day span and buckets into 24 local hours", () => {
+    const d1h9 = new Date(2026, 11, 5, 9, 15, 0).getTime()
+    const d1h14 = new Date(2026, 11, 5, 14, 30, 0).getTime()
+    const d3h10 = new Date(2026, 11, 7, 10, 0, 0).getTime()
+    const rows = [
+      {
+        messageId: "m1",
+        sessionId: "s1",
+        at: d1h9,
+        model: "claude-sonnet-4-6",
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        costUsd: 0.1,
+        durationMs: 1000,
+      },
+      {
+        messageId: "m2",
+        sessionId: "s1",
+        at: d1h14,
+        model: "claude-sonnet-4-6",
+        inputTokens: 200,
+        outputTokens: 100,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        costUsd: 0.2,
+        durationMs: 1000,
+      },
+      {
+        messageId: "m3",
+        sessionId: "s2",
+        at: d3h10,
+        model: "claude-sonnet-4-6",
+        inputTokens: 300,
+        outputTokens: 100,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        costUsd: 0.3,
+        durationMs: 1000,
+      },
+    ]
+
+    expect(filterByDateSpan(rows, "2026-12-05", "2026-12-05")).toHaveLength(2)
+    expect(filterByDateSpan(rows, "2026-12-07", "2026-12-05")).toHaveLength(3)
+
+    const hourly = aggregateByHour(filterByDateSpan(rows, "2026-12-05", "2026-12-05"))
+    expect(hourly).toHaveLength(24)
+    expect(hourly[9].turns).toBe(1)
+    expect(hourly[9].costUsd).toBeCloseTo(0.1)
+    expect(hourly[14].turns).toBe(1)
+    expect(hourly[14].costUsd).toBeCloseTo(0.2)
+    expect(hourly[0].turns).toBe(0)
+  })
+
+  it("filterPreviousDateSpan selects the equal-length calendar window immediately before a span", () => {
+    const mk = (id: string, y: number, m: number, d: number) => ({
+      messageId: id,
+      sessionId: "s1",
+      at: new Date(y, m - 1, d, 12, 0, 0).getTime(),
+      model: "claude-sonnet-4-6",
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      costUsd: 0.1,
+      durationMs: 500,
+    })
+    const rows = [
+      mk("nov28", 2026, 11, 28),
+      mk("nov29", 2026, 11, 29),
+      mk("nov30", 2026, 11, 30),
+      mk("dec01", 2026, 12, 1),
+      mk("dec02", 2026, 12, 2),
+    ]
+    // 1-day span Dec 01 -> prior day Nov 30
+    expect(
+      filterPreviousDateSpan(rows, "2026-12-01", "2026-12-01").map((r) => r.messageId)
+    ).toEqual(["nov30"])
+    // 2-day span Dec 01..Dec 02 (or reversed) -> Nov 29..Nov 30 across month boundary
+    expect(
+      filterPreviousDateSpan(rows, "2026-12-02", "2026-12-01").map((r) => r.messageId)
+    ).toEqual(["nov29", "nov30"])
   })
 })

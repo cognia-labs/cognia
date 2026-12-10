@@ -904,3 +904,132 @@ describe("SubscriptionUsageTab — second-order insights", () => {
     expect(screen.queryByTestId("usage-insights-empty")).toBeNull()
   })
 })
+
+describe("model sorting, per-model cache hit rate, heatmap drilldown, and currency switch", () => {
+  it("shows per-model cache hit rate and sorts rows by header", async () => {
+    const user = userEvent.setup()
+    setup({
+      sessionRows: [
+        usageRow({
+          model: "claude-opus-4-6",
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: 900,
+          cacheCreationTokens: 0,
+          costUsd: 1.0,
+          durationMs: 1000,
+        }),
+        usageRow({
+          model: "claude-sonnet-4-6",
+          inputTokens: 900,
+          outputTokens: 50,
+          cacheReadTokens: 100,
+          cacheCreationTokens: 0,
+          costUsd: 2.0,
+          durationMs: 1000,
+        }),
+      ],
+    })
+    render(<SubscriptionUsageTab />)
+    expect(screen.getByTestId("usage-model-cache-hit-claude-opus-4-6")).toHaveTextContent("90%")
+    expect(screen.getByTestId("usage-model-cache-hit-claude-sonnet-4-6")).toHaveTextContent("10%")
+
+    // Default sort is cost descending (sonnet $2 before opus $1).
+    const rowsBefore = screen.getAllByTestId(/^usage-model-row-/)
+    expect(rowsBefore[0]).toHaveAttribute("data-testid", "usage-model-row-claude-sonnet-4-6")
+
+    // Clicking Cache hit sorts descending (opus 90% before sonnet 10%).
+    await user.click(screen.getByTestId("usage-model-sort-cacheHit"))
+    const rowsAfter = screen.getAllByTestId(/^usage-model-row-/)
+    expect(rowsAfter[0]).toHaveAttribute("data-testid", "usage-model-row-claude-opus-4-6")
+
+    // Clicking again flips to ascending (sonnet 10% before opus 90%).
+    await user.click(screen.getByTestId("usage-model-sort-cacheHit"))
+    const rowsAsc = screen.getAllByTestId(/^usage-model-row-/)
+    expect(rowsAsc[0]).toHaveAttribute("data-testid", "usage-model-row-claude-sonnet-4-6")
+  })
+
+  it("opens an inline drilldown panel when clicking a heatmap day and applies it to the main filter", async () => {
+    const user = userEvent.setup()
+    const today = new Date(NOW)
+    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`
+    setup({
+      sessionRows: [
+        usageRow({
+          at: NOW - 1000,
+          model: "claude-sonnet-4-6",
+          inputTokens: 100,
+          outputTokens: 50,
+          costUsd: 1.5,
+        }),
+      ],
+    })
+    render(<SubscriptionUsageTab />)
+    expect(screen.queryByTestId("usage-heatmap-drilldown")).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId(`usage-cost-heatmap-cell-${todayKey}`))
+    expect(screen.getByTestId("usage-heatmap-drilldown")).toBeInTheDocument()
+
+    await user.click(screen.getByTestId("usage-heatmap-apply-filter"))
+    expect(screen.getByTestId("usage-pinned-date-span")).toHaveTextContent(todayKey)
+
+    await user.click(screen.getByTestId("usage-pinned-date-span"))
+    expect(screen.queryByTestId("usage-pinned-date-span")).not.toBeInTheDocument()
+    // Clearing the toolbar pinned span also resets the inline heatmap drilldown.
+    expect(screen.queryByTestId("usage-heatmap-drilldown")).not.toBeInTheDocument()
+  })
+
+  it("propagates CNY display currency across headline tiles, model table, breakdown, and top sessions, and resets drilldown on range switch", async () => {
+    window.localStorage.clear()
+    const user = userEvent.setup()
+    const today = new Date(NOW)
+    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`
+    const prev = new Date(NOW - 2 * 86_400_000)
+    const prevKey = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, "0")}-${String(prev.getDate()).padStart(2, "0")}`
+
+    setup({
+      sessionRows: [
+        usageRow({
+          messageId: "m-prev",
+          sessionId: "sess-cny",
+          at: NOW - 2 * 86_400_000,
+          model: "claude-sonnet-4-6",
+          inputTokens: 100,
+          outputTokens: 50,
+          costUsd: 1.0,
+        }),
+        usageRow({
+          messageId: "m-today",
+          sessionId: "sess-cny",
+          at: NOW - 1000,
+          model: "claude-sonnet-4-6",
+          inputTokens: 100,
+          outputTokens: 50,
+          costUsd: 1.0,
+        }),
+      ],
+    })
+    render(<SubscriptionUsageTab />)
+
+    // Switch currency from USD to CNY via toolbar dropdown.
+    await user.click(screen.getByTestId("usage-currency-trigger"))
+    await user.click(screen.getByTestId("usage-currency-cny"))
+
+    expect(screen.getByTestId("usage-model-stat-cost")).toHaveTextContent("¥")
+    expect(screen.getByTestId("usage-model-row-claude-sonnet-4-6")).toHaveTextContent("¥")
+    expect(screen.getByTestId("usage-surface-row-chat")).toHaveTextContent("¥")
+    expect(screen.getByTestId("top-session-sess-cny")).toHaveTextContent("¥")
+
+    // Shift+click selects a multi-day span in the heatmap drilldown, then switching range resets it.
+    await user.click(screen.getByTestId(`usage-cost-heatmap-cell-${prevKey}`))
+    await user.keyboard("{Shift>}")
+    await user.click(screen.getByTestId(`usage-cost-heatmap-cell-${todayKey}`))
+    await user.keyboard("{/Shift}")
+    expect(screen.getByTestId("usage-heatmap-drilldown")).toHaveTextContent(prevKey)
+    expect(screen.getByTestId("usage-heatmap-drilldown")).toHaveTextContent(todayKey)
+
+    await user.click(screen.getByTestId("usage-range-30d"))
+    expect(screen.queryByTestId("usage-heatmap-drilldown")).not.toBeInTheDocument()
+    window.localStorage.clear()
+  })
+})

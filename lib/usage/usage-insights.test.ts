@@ -294,6 +294,16 @@ describe("summarizeTurnDistribution", () => {
     expect(d.outputTokensPerSec?.max).toBe(200)
   })
 
+  it("filters implausible >10,000 tok/s sub-millisecond burst outliers", () => {
+    const rows = [
+      row({ costUsd: 1, durationMs: 1000, outputTokens: 100 }), // 100 tok/s
+      row({ costUsd: 1, durationMs: 1, outputTokens: 500 }), // 500,000 tok/s -> dropped
+    ]
+    const d = summarizeTurnDistribution(rows)
+    expect(d.outputTokensPerSec?.count).toBe(1)
+    expect(d.outputTokensPerSec?.max).toBe(100)
+  })
+
   it("returns null distributions for empty input", () => {
     expect(summarizeTurnDistribution([])).toEqual({
       costPerTurn: null,

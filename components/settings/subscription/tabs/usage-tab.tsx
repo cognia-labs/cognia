@@ -35,7 +35,7 @@
  * same pieces over their own rows.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useSubscriptionNow } from "@/lib/subscription/core/now-ticker"
 import { rowInScope, type UsageGlanceScope } from "@/lib/usage/usage-glance"
 import { useFormatter, useTranslations } from "next-intl"
@@ -56,9 +56,13 @@ import {
 } from "recharts"
 import {
   ActivityIcon,
+  ArrowDownIcon,
+  ArrowUpDownIcon,
+  ArrowUpIcon,
   BarChart3Icon,
   CalendarRangeIcon,
   ChartColumnStackedIcon,
+  CheckIcon,
   ChevronDownIcon,
   CoinsIcon,
   DatabaseZapIcon,
@@ -77,6 +81,7 @@ import {
   Share2Icon,
   UnfoldVerticalIcon,
   WalletIcon,
+  XIcon,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -100,7 +105,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { SettingsAlert, SettingsEmptyState } from "@/components/settings/common/settings-section"
 import { StatCard } from "@/components/scheduler/stat-card"
-import { UsageHeatmap } from "@/components/usage/usage-heatmap"
+import { UsageHeatmap, type HeatmapDateRange } from "@/components/usage/usage-heatmap"
 import { UsageAttributionRow } from "@/components/usage/usage-attribution-row"
 import { UsageBudgetMeters } from "@/components/usage/usage-budget-meters"
 import { UsageDelta } from "@/components/usage/usage-delta"
@@ -120,13 +125,22 @@ import { getDb } from "@/lib/db/schema"
 import { listSessions } from "@/lib/db/sessions"
 import { downloadBlob } from "@/lib/files/download"
 import {
-  formatCost,
-  formatCostInCurrency,
+  formatPercent,
   formatTokens,
   formatTokensPerSec,
   tokensPerSecond,
+  type CurrencyCode,
   type DailyUsage,
 } from "@/types/system/usage"
+import {
+  fetchLiveCnyRate,
+  formatBucketInDisplayCurrency,
+  formatUsdInDisplayCurrency,
+  isExchangeRateStale,
+  loadExchangeRateState,
+  saveExchangeRateState,
+  type ExchangeRateState,
+} from "@/lib/usage/exchange-rate"
 import { useAnthropicUsage } from "@/lib/subscription/anthropic/hooks"
 import { useAccounts } from "@/lib/subscription/core/hooks"
 import { ProviderQuotaPanel } from "@/components/settings/subscription/provider-quota-panel"
@@ -149,6 +163,7 @@ import {
   NO_PROJECT_KEY,
   UNKNOWN_PROVIDER_KEY,
   aggregateByDay,
+  aggregateByHour,
   aggregateByModel,
   aggregateByProject,
   aggregateByProvider,
@@ -156,13 +171,15 @@ import {
   aggregateBySurface,
   analyzeUsageContributors,
   buildUsageFilename,
+  filterByDateSpan,
   filterByRange,
+  filterPreviousDateSpan,
   filterPreviousRange,
-  formatBucketCost,
-  formatDayCost,
   parseLocalDay,
+  promptCacheHitRate,
   toUsageCsv,
   toUsageJson,
+  type HourlyUsageBucket,
   type ModelUsageRow,
   type UsageContributors,
 } from "@/lib/usage/session-analytics"
@@ -303,7 +320,97 @@ export function SubscriptionUsageTab() {
   )
 
   const [range, setRange] = useState<RangeKey>("7d")
+  const [pinnedDateSpan, setPinnedDateSpan] = useState<HeatmapDateRange | null>(null)
+  const [selectedHeatmapRange, setSelectedHeatmapRange] = useState<HeatmapDateRange | null>(null)
+  const [exchangeRate, setExchangeRate] = useState<ExchangeRateState>(() => loadExchangeRateState())
+  const autoRateAttemptedRef = useRef(false)
   const rangeDays = useMemo(() => RANGES.find((r) => r.key === range)?.days ?? 7, [range])
+
+  const handleRangeChange = (next: RangeKey) => {
+    setRange(next)
+    setPinnedDateSpan(null)
+    setSelectedHeatmapRange(null)
+  }
+
+  const handleClearDateSpan = () => {
+    setPinnedDateSpan(null)
+    setSelectedHeatmapRange(null)
+  }
+
+  const updateExchangeRate = (patch: Partial<ExchangeRateState>) => {
+    setExchangeRate((prev) => {
+      const next = { ...prev, ...patch }
+      saveExchangeRateState(next)
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (exchangeRate.mode !== "auto") {
+      autoRateAttemptedRef.current = false
+      return
+    }
+    if (autoRateAttemptedRef.current) return
+    if (
+      !isExchangeRateStale({
+        mode: exchangeRate.mode,
+        fetchedAt: exchangeRate.fetchedAt,
+      })
+    ) {
+      return
+    }
+    autoRateAttemptedRef.current = true
+    const controller = new AbortController()
+    void fetchLiveCnyRate(undefined, undefined, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return
+        setExchangeRate((prev) => {
+          const next: ExchangeRateState = {
+            ...prev,
+            cnyPerUsd: res.cnyPerUsd,
+            provider: res.provider,
+            fetchedAt: res.fetchedAt,
+          }
+          saveExchangeRateState(next)
+          return next
+        })
+      })
+      .catch(() => {
+        // Keep last cached or manual rate on network failure.
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [exchangeRate.mode, exchangeRate.fetchedAt])
+
+  const freeLabel = t("usage.currency.free")
+  const formatMoney = useCallback(
+    (usd: number) =>
+      formatUsdInDisplayCurrency(usd, exchangeRate.currency, exchangeRate.cnyPerUsd, freeLabel),
+    [exchangeRate.currency, exchangeRate.cnyPerUsd, freeLabel]
+  )
+  const formatMoneyAmount = useCallback(
+    (usd: number) =>
+      formatUsdInDisplayCurrency(
+        usd,
+        exchangeRate.currency,
+        exchangeRate.cnyPerUsd,
+        exchangeRate.currency === "CNY" ? "¥0.00" : "$0.00"
+      ),
+    [exchangeRate.currency, exchangeRate.cnyPerUsd]
+  )
+  const formatMoneyBucket = useCallback(
+    (costUsd: number, unpricedTurns: number, turns: number) =>
+      formatBucketInDisplayCurrency(
+        costUsd,
+        unpricedTurns,
+        turns,
+        exchangeRate.currency,
+        exchangeRate.cnyPerUsd,
+        freeLabel
+      ),
+    [exchangeRate.currency, exchangeRate.cnyPerUsd, freeLabel]
+  )
   const [surface, setSurface] = useState<SurfaceFilter>("all")
 
   // Per-section fold overrides, scoped to the active mode: switching mode resets
@@ -355,9 +462,16 @@ export function SubscriptionUsageTab() {
   const effectiveSurface: SurfaceFilter =
     surface !== "all" && !availableSurfaces.includes(surface) ? "all" : surface
 
-  const filteredSessionRows = useMemo(
+  const surfaceFilteredRows = useMemo(
     () => filterBySurface(rangeRows, effectiveSurface),
     [rangeRows, effectiveSurface]
+  )
+  const filteredSessionRows = useMemo(
+    () =>
+      pinnedDateSpan
+        ? filterByDateSpan(surfaceFilteredRows, pinnedDateSpan.start, pinnedDateSpan.end)
+        : surfaceFilteredRows,
+    [surfaceFilteredRows, pinnedDateSpan]
   )
   const models = useMemo(() => aggregateByModel(filteredSessionRows), [filteredSessionRows])
   const surfaces = useMemo(() => aggregateBySurface(filteredSessionRows), [filteredSessionRows])
@@ -373,15 +487,16 @@ export function SubscriptionUsageTab() {
   // surface filter, so each headline tile can say whether it moved. A 90-day
   // range has nothing before it (`sessionUsage` is pruned at 90 days) and its
   // tiles honestly render "no baseline".
-  const change = useMemo<SpendChange>(
+  const previousRows = useMemo(
     () =>
-      compareSpend(
-        totals,
-        summarizeSpend(
-          filterBySurface(filterPreviousRange(sessionRows, rangeDays, now), effectiveSurface)
-        )
-      ),
-    [totals, sessionRows, rangeDays, now, effectiveSurface]
+      pinnedDateSpan
+        ? filterPreviousDateSpan(sessionRows, pinnedDateSpan.start, pinnedDateSpan.end)
+        : filterPreviousRange(sessionRows, rangeDays, now),
+    [sessionRows, pinnedDateSpan, rangeDays, now]
+  )
+  const change = useMemo<SpendChange>(
+    () => compareSpend(totals, summarizeSpend(filterBySurface(previousRows, effectiveSurface))),
+    [totals, previousRows, effectiveSurface]
   )
 
   if (!tabReady) {
@@ -411,7 +526,18 @@ export function SubscriptionUsageTab() {
       <div className="sticky top-0 z-10 -mx-1 bg-background/85 px-1 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/70">
         <UsageToolbar
           range={range}
-          onRange={setRange}
+          onRange={handleRangeChange}
+          pinnedDateSpan={pinnedDateSpan}
+          onClearDateSpan={handleClearDateSpan}
+          exchangeRate={exchangeRate}
+          onChangeCurrency={(currency) => updateExchangeRate({ currency })}
+          onToggleAutoRate={(auto) => {
+            if (auto) autoRateAttemptedRef.current = false
+            updateExchangeRate({
+              mode: auto ? "auto" : "manual",
+              ...(auto ? {} : { provider: "static" }),
+            })
+          }}
           surface={effectiveSurface}
           onSurface={setSurface}
           availableSurfaces={availableSurfaces}
@@ -429,11 +555,17 @@ export function SubscriptionUsageTab() {
       </MotionReveal>
       {totals.turns > 0 && (
         <MotionReveal index={1}>
-          <UsageStatGrid totals={totals} change={change} />
+          <UsageStatGrid totals={totals} change={change} formatMoneyBucket={formatMoneyBucket} />
         </MotionReveal>
       )}
       <MotionReveal index={2}>
-        <BudgetCard open={isOpen("budget")} onToggle={() => toggleSection("budget")} />
+        <BudgetCard
+          open={isOpen("budget")}
+          onToggle={() => toggleSection("budget")}
+          formatMoney={formatMoney}
+          formatMoneyBucket={formatMoneyBucket}
+          formatMoneyAmount={formatMoneyAmount}
+        />
       </MotionReveal>
       <MotionReveal index={3}>
         <CurrentWindowCard
@@ -456,6 +588,8 @@ export function SubscriptionUsageTab() {
         <ModelBreakdownCard
           models={models}
           mode={mode}
+          formatMoney={formatMoney}
+          formatMoneyBucket={formatMoneyBucket}
           open={isOpen("models")}
           onToggle={() => toggleSection("models")}
         />
@@ -469,6 +603,7 @@ export function SubscriptionUsageTab() {
             surfaces={surfaces}
             totals={totals}
             mode={mode}
+            formatMoneyBucket={formatMoneyBucket}
             open={isOpen("surfaces")}
             onToggle={() => toggleSection("surfaces")}
           />
@@ -477,6 +612,8 @@ export function SubscriptionUsageTab() {
           <InsightsCard
             contributors={contributors}
             rows={filteredSessionRows}
+            formatMoney={formatMoney}
+            formatMoneyBucket={formatMoneyBucket}
             open={isOpen("insights")}
             onToggle={() => toggleSection("insights")}
           />
@@ -484,9 +621,14 @@ export function SubscriptionUsageTab() {
       </div>
       <MotionReveal index={8}>
         <CostOverTimeCard
-          rows={filteredSessionRows}
+          rows={surfaceFilteredRows}
           rangeDays={rangeDays}
           now={now}
+          formatMoney={formatMoney}
+          formatMoneyBucket={formatMoneyBucket}
+          selectedRange={selectedHeatmapRange}
+          onSelectRange={setSelectedHeatmapRange}
+          onApplyDateSpan={setPinnedDateSpan}
           open={isOpen("cost")}
           onToggle={() => toggleSection("cost")}
         />
@@ -497,6 +639,7 @@ export function SubscriptionUsageTab() {
         <MotionReveal index={9}>
           <EfficiencyCard
             rows={filteredSessionRows}
+            formatMoney={formatMoney}
             open={isOpen("efficiency")}
             onToggle={() => toggleSection("efficiency")}
           />
@@ -504,6 +647,7 @@ export function SubscriptionUsageTab() {
         <MotionReveal index={10}>
           <ActivityCard
             rows={filteredSessionRows}
+            formatMoneyBucket={formatMoneyBucket}
             open={isOpen("activity")}
             onToggle={() => toggleSection("activity")}
           />
@@ -513,6 +657,7 @@ export function SubscriptionUsageTab() {
         <TopSessionsCard
           rows={filteredSessionRows}
           mode={mode}
+          formatMoneyBucket={formatMoneyBucket}
           open={isOpen("sessions")}
           onToggle={() => toggleSection("sessions")}
         />
@@ -606,6 +751,11 @@ function UsageSection({
 function UsageToolbar({
   range,
   onRange,
+  pinnedDateSpan,
+  onClearDateSpan,
+  exchangeRate,
+  onChangeCurrency,
+  onToggleAutoRate,
   surface,
   onSurface,
   availableSurfaces,
@@ -617,6 +767,11 @@ function UsageToolbar({
 }: {
   range: RangeKey
   onRange: (key: RangeKey) => void
+  pinnedDateSpan: HeatmapDateRange | null
+  onClearDateSpan: () => void
+  exchangeRate: ExchangeRateState
+  onChangeCurrency: (currency: CurrencyCode) => void
+  onToggleAutoRate: (auto: boolean) => void
   surface: SurfaceFilter
   onSurface: (key: SurfaceFilter) => void
   availableSurfaces: readonly UsageSurface[]
@@ -657,6 +812,25 @@ function UsageToolbar({
             </Button>
           ))}
         </div>
+        {pinnedDateSpan && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onClearDateSpan}
+            data-testid="usage-pinned-date-span"
+            className="h-7 gap-1 px-2 text-xs"
+          >
+            <span>
+              {t("costOverTime.heatmap.pinnedFilter", {
+                span:
+                  pinnedDateSpan.start === pinnedDateSpan.end
+                    ? pinnedDateSpan.start
+                    : `${pinnedDateSpan.start} – ${pinnedDateSpan.end}`,
+              })}
+            </span>
+            <XIcon className="size-3" aria-hidden />
+          </Button>
+        )}
         {includeExternal !== undefined && (
           <Button
             variant={includeExternal ? "default" : "outline"}
@@ -714,10 +888,90 @@ function UsageToolbar({
             <FoldVerticalIcon className="size-3.5" />
           </Button>
         </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="usage-currency-trigger"
+              aria-label={t("currency.label")}
+            >
+              {exchangeRate.currency}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onClick={() => onChangeCurrency("USD")}
+              data-testid="usage-currency-usd"
+            >
+              <CheckIcon
+                className={cn(
+                  "size-3.5 shrink-0",
+                  exchangeRate.currency === "USD" ? "opacity-100" : "opacity-0"
+                )}
+                aria-hidden
+              />
+              {t("currency.options.usd")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => onChangeCurrency("CNY")}
+              data-testid="usage-currency-cny"
+            >
+              <CheckIcon
+                className={cn(
+                  "size-3.5 shrink-0",
+                  exchangeRate.currency === "CNY" ? "opacity-100" : "opacity-0"
+                )}
+                aria-hidden
+              />
+              {t("currency.options.cny")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => onToggleAutoRate(exchangeRate.mode !== "auto")}
+              data-testid="usage-currency-auto-toggle"
+              className="gap-2"
+            >
+              <CheckIcon
+                className={cn(
+                  "size-3.5 shrink-0",
+                  exchangeRate.mode === "auto" ? "opacity-100" : "opacity-0"
+                )}
+                aria-hidden
+              />
+              {exchangeRate.mode === "auto" ? (
+                exchangeRate.provider === "static" ? (
+                  t("currency.autoFallback", {
+                    rate: exchangeRate.cnyPerUsd.toFixed(2),
+                  })
+                ) : (
+                  t("currency.rateSource", {
+                    rate: exchangeRate.cnyPerUsd.toFixed(2),
+                    source: exchangeRate.provider,
+                  })
+                )
+              ) : (
+                <span className="flex flex-1 items-center justify-between gap-2">
+                  <span>{t("currency.autoRate")}</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {t("currency.manualRate", {
+                      rate: exchangeRate.cnyPerUsd.toFixed(2),
+                    })}
+                  </span>
+                </span>
+              )}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <UsageDisplayToggle />
         <UsageShareDialog
           rows={exportRows}
-          rangeLabel={t(`range.${range}`)}
+          rangeLabel={
+            pinnedDateSpan
+              ? pinnedDateSpan.start === pinnedDateSpan.end
+                ? pinnedDateSpan.start
+                : `${pinnedDateSpan.start} – ${pinnedDateSpan.end}`
+              : t(`range.${range}`)
+          }
           trigger={
             <Button
               variant="outline"
@@ -825,7 +1079,15 @@ function UsageStatCard({
  * chip's colour follows what "better" means for that figure (cheaper, more
  * cache hits, faster) and stays neutral for volume, which is neither.
  */
-function UsageStatGrid({ totals, change }: { totals: UsageSpendTotals; change: SpendChange }) {
+function UsageStatGrid({
+  totals,
+  change,
+  formatMoneyBucket,
+}: {
+  totals: UsageSpendTotals
+  change: SpendChange
+  formatMoneyBucket: (costUsd: number, unpricedTurns: number, turns: number) => string
+}) {
   const t = useTranslations("subscription.usage.models")
   const tokens =
     totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheCreationTokens
@@ -855,7 +1117,7 @@ function UsageStatGrid({ totals, change }: { totals: UsageSpendTotals; change: S
           value={totals.costUsd}
           // Through the shared bucket formatter, so a range containing turns no
           // pricing layer knew renders as a lower bound rather than as a total.
-          format={(n) => formatBucketCost(n, totals.unpricedTurns, totals.turns)}
+          format={(n) => formatMoneyBucket(n, totals.unpricedTurns, totals.turns)}
           icon={<CoinsIcon className="h-5 w-5 text-violet-500" aria-hidden />}
           valueClassName="text-violet-500"
           accentGradient="from-violet-500 to-purple-400"
@@ -935,7 +1197,19 @@ function UsageStatGrid({ totals, change }: { totals: UsageSpendTotals; change: S
  * The month-end forecast leads the card: a meter says how close the ceiling is
  * now, the forecast says where the month lands at the current pace.
  */
-function BudgetCard({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+function BudgetCard({
+  open,
+  onToggle,
+  formatMoney,
+  formatMoneyBucket,
+  formatMoneyAmount,
+}: {
+  open: boolean
+  onToggle: () => void
+  formatMoney: (usd: number) => string
+  formatMoneyBucket: (costUsd: number, unpricedTurns: number, turns: number) => string
+  formatMoneyAmount: (usd: number) => string
+}) {
   const t = useTranslations("subscription.usage.budget")
   const { configured, worst } = useCostBudgetStatus()
 
@@ -958,9 +1232,9 @@ function BudgetCard({ open, onToggle }: { open: boolean; onToggle: () => void })
         ) : null
       }
     >
-      <UsageForecastPanel />
+      <UsageForecastPanel formatCostUsd={formatMoney} formatCostBucket={formatMoneyBucket} />
       <div className="border-t pt-4">
-        <UsageBudgetMeters emptyHint={t("empty")} />
+        <UsageBudgetMeters emptyHint={t("empty")} formatCostAmount={formatMoneyAmount} />
       </div>
     </UsageSection>
   )
@@ -1203,14 +1477,30 @@ function UtilizationTrendCard({
 
 /* ── Per-model breakdown ───────────────────────────────────────────────── */
 
+type ModelSortKey =
+  | "model"
+  | "turns"
+  | "input"
+  | "output"
+  | "cacheRead"
+  | "cacheHit"
+  | "cacheWrite"
+  | "reasoning"
+  | "speed"
+  | "cost"
+
 function ModelBreakdownCard({
   models,
   mode,
+  formatMoney,
+  formatMoneyBucket,
   open,
   onToggle,
 }: {
   models: ModelUsageRow[]
   mode: UsageDisplayMode
+  formatMoney: (usd: number) => string
+  formatMoneyBucket: (costUsd: number, unpricedTurns: number, turns: number) => string
   open: boolean
   onToggle: () => void
 }) {
@@ -1218,6 +1508,97 @@ function ModelBreakdownCard({
   const colors = useThemeColors()
   const { reduce } = useFlowMotion()
   const showCacheWrite = mode === "detailed"
+  const [sortKey, setSortKey] = useState<ModelSortKey>("cost")
+  const [sortDir, setSortDir] = useState<"desc" | "asc">("desc")
+  const effectiveSortKey: ModelSortKey =
+    !showCacheWrite && (sortKey === "cacheWrite" || sortKey === "reasoning") ? "cost" : sortKey
+
+  const toggleSort = (key: ModelSortKey) => {
+    if (effectiveSortKey === key) {
+      setSortDir((prev) => (prev === "desc" ? "asc" : "desc"))
+    } else {
+      setSortKey(key)
+      setSortDir(key === "model" ? "asc" : "desc")
+    }
+  }
+
+  const sortedModels = useMemo(() => {
+    const dir = sortDir === "asc" ? 1 : -1
+    const numericVal = (m: ModelUsageRow, key: Exclude<ModelSortKey, "model">): number | null => {
+      switch (key) {
+        case "turns":
+          return m.turns
+        case "input":
+          return m.inputTokens
+        case "output":
+          return m.outputTokens
+        case "cacheRead":
+          return m.cacheReadTokens
+        case "cacheHit":
+          return promptCacheHitRate(m)
+        case "cacheWrite":
+          return m.cacheCreationTokens
+        case "reasoning":
+          return m.reasoningTokens > 0 ? m.reasoningTokens : null
+        case "speed":
+          return tokensPerSecond(m.outputTokens, m.durationMs)
+        case "cost":
+          return m.turns > 0 && m.unpricedTurns >= m.turns ? null : m.costUsd
+      }
+    }
+    const tieBreak = (a: ModelUsageRow, b: ModelUsageRow) =>
+      b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens) ||
+      a.model.localeCompare(b.model)
+    return [...models].sort((a, b) => {
+      if (effectiveSortKey === "model") return a.model.localeCompare(b.model) * dir
+      const va = numericVal(a, effectiveSortKey)
+      const vb = numericVal(b, effectiveSortKey)
+      if (va === null && vb === null) return tieBreak(a, b)
+      if (va === null) return 1
+      if (vb === null) return -1
+      if (va !== vb) return (va - vb) * dir
+      return tieBreak(a, b)
+    })
+  }, [models, effectiveSortKey, sortDir])
+
+  const renderSortIcon = (key: ModelSortKey) => {
+    if (effectiveSortKey !== key)
+      return <ArrowUpDownIcon className="size-3 opacity-40" aria-hidden />
+    return sortDir === "asc" ? (
+      <ArrowUpIcon className="size-3" aria-hidden />
+    ) : (
+      <ArrowDownIcon className="size-3" aria-hidden />
+    )
+  }
+
+  const sortableHead = (
+    key: ModelSortKey,
+    label: string,
+    opts: { align?: "left" | "right"; className?: string } = {}
+  ) => {
+    const align = opts.align ?? "right"
+    const ariaSort =
+      effectiveSortKey === key ? (sortDir === "asc" ? "ascending" : "descending") : "none"
+    return (
+      <TableHead
+        aria-sort={ariaSort}
+        className={cn(align === "right" && "text-right", opts.className)}
+      >
+        <button
+          type="button"
+          onClick={() => toggleSort(key)}
+          data-testid={`usage-model-sort-${key}`}
+          className={cn(
+            "inline-flex items-center gap-1 font-medium hover:text-foreground",
+            align === "right" && "ml-auto justify-end"
+          )}
+        >
+          <span>{label}</span>
+          {renderSortIcon(key)}
+        </button>
+      </TableHead>
+    )
+  }
   const totals = useMemo(
     () =>
       models.reduce(
@@ -1292,7 +1673,7 @@ function ModelBreakdownCard({
                   contentStyle={TOOLTIP_STYLE.contentStyle}
                   labelStyle={TOOLTIP_STYLE.labelStyle}
                   itemStyle={TOOLTIP_STYLE.itemStyle}
-                  formatter={(value) => formatCostInCurrency(Number(value), "USD")}
+                  formatter={(value) => formatMoney(Number(value))}
                 />
               </PieChart>
             </ResponsiveContainer>
@@ -1302,7 +1683,7 @@ function ModelBreakdownCard({
                 {t("donutCenter")}
               </span>
               <span className="text-lg font-bold tabular-nums">
-                {formatBucketCost(totals.costUsd, totals.unpricedTurns, totals.turns)}
+                {formatMoneyBucket(totals.costUsd, totals.unpricedTurns, totals.turns)}
               </span>
             </div>
           </div>
@@ -1312,62 +1693,70 @@ function ModelBreakdownCard({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>{t("colModel")}</TableHead>
-                <TableHead className="text-right">{t("colTurns")}</TableHead>
-                <TableHead className="text-right">{t("colInput")}</TableHead>
-                <TableHead className="text-right">{t("colOutput")}</TableHead>
-                <TableHead className="hidden text-right sm:table-cell">{t("colCache")}</TableHead>
-                {showCacheWrite && (
-                  <TableHead className="hidden text-right sm:table-cell">
-                    {t("colCacheWrite")}
-                  </TableHead>
-                )}
-                {showCacheWrite && (
-                  <TableHead className="hidden text-right sm:table-cell">
-                    {t("colReasoning")}
-                  </TableHead>
-                )}
-                <TableHead className="hidden text-right sm:table-cell">{t("colSpeed")}</TableHead>
-                <TableHead className="text-right">{t("colCost")}</TableHead>
+                {sortableHead("model", t("colModel"), { align: "left" })}
+                {sortableHead("turns", t("colTurns"))}
+                {sortableHead("input", t("colInput"))}
+                {sortableHead("output", t("colOutput"))}
+                {sortableHead("cacheRead", t("colCache"), { className: "hidden sm:table-cell" })}
+                {sortableHead("cacheHit", t("colCacheHit"), { className: "hidden sm:table-cell" })}
+                {showCacheWrite &&
+                  sortableHead("cacheWrite", t("colCacheWrite"), {
+                    className: "hidden sm:table-cell",
+                  })}
+                {showCacheWrite &&
+                  sortableHead("reasoning", t("colReasoning"), {
+                    className: "hidden sm:table-cell",
+                  })}
+                {sortableHead("speed", t("colSpeed"), { className: "hidden sm:table-cell" })}
+                {sortableHead("cost", t("colCost"))}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {models.map((m) => (
-                <TableRow key={m.model} data-testid={`usage-model-row-${m.model}`}>
-                  <TableCell className="max-w-[12rem] truncate font-mono text-xs">
-                    {m.model}
-                  </TableCell>
-                  <TableCell className="text-right text-xs tabular-nums">{m.turns}</TableCell>
-                  <TableCell className="text-right text-xs tabular-nums">
-                    {formatTokens(m.inputTokens)}
-                  </TableCell>
-                  <TableCell className="text-right text-xs tabular-nums">
-                    {formatTokens(m.outputTokens)}
-                  </TableCell>
-                  <TableCell className="hidden text-right text-xs tabular-nums sm:table-cell">
-                    {formatTokens(m.cacheReadTokens)}
-                  </TableCell>
-                  {showCacheWrite && (
-                    <TableCell className="hidden text-right text-xs tabular-nums sm:table-cell">
-                      {formatTokens(m.cacheCreationTokens)}
+              {sortedModels.map((m) => {
+                const hitRate = promptCacheHitRate(m)
+                const speedVal = tokensPerSecond(m.outputTokens, m.durationMs)
+                return (
+                  <TableRow key={m.model} data-testid={`usage-model-row-${m.model}`}>
+                    <TableCell className="max-w-[12rem] truncate font-mono text-xs">
+                      {m.model}
                     </TableCell>
-                  )}
-                  {showCacheWrite && (
-                    <TableCell className="hidden text-right text-xs tabular-nums sm:table-cell">
-                      {m.reasoningTokens > 0 ? formatTokens(m.reasoningTokens) : "—"}
+                    <TableCell className="text-right text-xs tabular-nums">{m.turns}</TableCell>
+                    <TableCell className="text-right text-xs tabular-nums">
+                      {formatTokens(m.inputTokens)}
                     </TableCell>
-                  )}
-                  <TableCell className="hidden text-right text-xs tabular-nums sm:table-cell">
-                    {(() => {
-                      const s = tokensPerSecond(m.outputTokens, m.durationMs)
-                      return s == null ? "—" : t("speedUnit", { value: formatTokensPerSec(s) })
-                    })()}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs">
-                    {formatBucketCost(m.costUsd, m.unpricedTurns, m.turns)}
-                  </TableCell>
-                </TableRow>
-              ))}
+                    <TableCell className="text-right text-xs tabular-nums">
+                      {formatTokens(m.outputTokens)}
+                    </TableCell>
+                    <TableCell className="hidden text-right text-xs tabular-nums sm:table-cell">
+                      {formatTokens(m.cacheReadTokens)}
+                    </TableCell>
+                    <TableCell
+                      className="hidden text-right text-xs tabular-nums sm:table-cell"
+                      data-testid={`usage-model-cache-hit-${m.model}`}
+                    >
+                      {hitRate == null ? "—" : formatPercent(hitRate)}
+                    </TableCell>
+                    {showCacheWrite && (
+                      <TableCell className="hidden text-right text-xs tabular-nums sm:table-cell">
+                        {formatTokens(m.cacheCreationTokens)}
+                      </TableCell>
+                    )}
+                    {showCacheWrite && (
+                      <TableCell className="hidden text-right text-xs tabular-nums sm:table-cell">
+                        {m.reasoningTokens > 0 ? formatTokens(m.reasoningTokens) : "—"}
+                      </TableCell>
+                    )}
+                    <TableCell className="hidden text-right text-xs tabular-nums sm:table-cell">
+                      {speedVal == null
+                        ? "—"
+                        : t("speedUnit", { value: formatTokensPerSec(speedVal) })}
+                    </TableCell>
+                    <TableCell className="text-right font-mono text-xs">
+                      {formatMoneyBucket(m.costUsd, m.unpricedTurns, m.turns)}
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
             </TableBody>
           </Table>
         </div>
@@ -1395,6 +1784,7 @@ function BreakdownCard({
   surfaces,
   totals,
   mode,
+  formatMoneyBucket,
   open,
   onToggle,
 }: {
@@ -1403,6 +1793,7 @@ function BreakdownCard({
   surfaces: ReturnType<typeof aggregateBySurface>
   totals: UsageSpendTotals
   mode: UsageDisplayMode
+  formatMoneyBucket: (costUsd: number, unpricedTurns: number, turns: number) => string
   open: boolean
   onToggle: () => void
 }) {
@@ -1488,6 +1879,7 @@ function BreakdownCard({
                 costUsd={bucket.costUsd}
                 unpricedTurns={bucket.unpricedTurns}
                 turns={bucket.turns}
+                formatCostBucket={formatMoneyBucket}
                 reduce={reduce}
                 detail={
                   mode === "simplified"
@@ -1527,11 +1919,15 @@ function BreakdownCard({
 function InsightsCard({
   contributors,
   rows,
+  formatMoney,
+  formatMoneyBucket,
   open,
   onToggle,
 }: {
   contributors: UsageContributors
   rows: SessionUsageRow[]
+  formatMoney: (usd: number) => string
+  formatMoneyBucket: (costUsd: number, unpricedTurns: number, turns: number) => string
   open: boolean
   onToggle: () => void
 }) {
@@ -1587,16 +1983,16 @@ function InsightsCard({
                       day: "numeric",
                       weekday: "short",
                     }),
-                    cost: formatDayCost({
-                      cost: spike.costUsd,
-                      requests: spike.requests,
-                      unpricedRequests: spike.unpricedRequests,
-                    }),
+                    cost: formatMoneyBucket(
+                      spike.costUsd,
+                      spike.unpricedRequests ?? 0,
+                      spike.requests
+                    ),
                     ratio: spike.ratio >= 10 ? Math.round(spike.ratio) : spike.ratio.toFixed(1),
                   })}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {t("spike.advice", { median: formatCost(spike.medianUsd) })}
+                  {t("spike.advice", { median: formatMoney(spike.medianUsd) })}
                 </p>
               </div>
             </li>
@@ -1613,25 +2009,52 @@ function CostOverTimeCard({
   rows,
   rangeDays,
   now,
+  formatMoney,
+  formatMoneyBucket,
+  selectedRange,
+  onSelectRange,
+  onApplyDateSpan,
   open,
   onToggle,
 }: {
   rows: SessionUsageRow[]
   rangeDays: number
   now: number
+  formatMoney: (usd: number) => string
+  formatMoneyBucket: (costUsd: number, unpricedTurns: number, turns: number) => string
+  selectedRange: HeatmapDateRange | null
+  onSelectRange: (span: HeatmapDateRange | null) => void
+  onApplyDateSpan: (span: HeatmapDateRange) => void
   open: boolean
   onToggle: () => void
 }) {
   const t = useTranslations("subscription.usage.costOverTime")
+  const tModels = useTranslations("subscription.usage.models")
   const tSurface = useTranslations("subscription.usage.surface")
   const tStack = useTranslations("usageInsights.stack")
   const colors = useThemeColors()
   const { reduce } = useFlowMotion()
   const daily = useMemo(() => aggregateByDay(rows), [rows])
-  // View choice is page-local on purpose: it is a way of looking at the same
-  // numbers, not a preference worth persisting into settings.
   const [view, setView] = useState<CostView>("heatmap")
   const [stackAxis, setStackAxis] = useState<StackAxis>("model")
+
+  const drilldownRows = useMemo(
+    () => (selectedRange ? filterByDateSpan(rows, selectedRange.start, selectedRange.end) : []),
+    [rows, selectedRange]
+  )
+  const drilldownTotals = useMemo(
+    () => (selectedRange ? summarizeSpend(drilldownRows) : null),
+    [selectedRange, drilldownRows]
+  )
+  const isSingleDay = selectedRange !== null && selectedRange.start === selectedRange.end
+  const drilldownHourly = useMemo(
+    () => (isSingleDay ? aggregateByHour(drilldownRows) : []),
+    [isSingleDay, drilldownRows]
+  )
+  const drilldownDaily = useMemo(
+    () => (selectedRange && !isSingleDay ? aggregateByDay(drilldownRows) : []),
+    [selectedRange, isSingleDay, drilldownRows]
+  )
   const stack = useMemo(
     () =>
       view === "stacked"
@@ -1710,12 +2133,169 @@ function CostOverTimeCard({
           {t("empty")}
         </p>
       ) : view === "heatmap" ? (
-        <UsageHeatmap daily={daily} rangeDays={rangeDays} now={now} />
+        <div className="space-y-3">
+          <UsageHeatmap
+            daily={daily}
+            rangeDays={rangeDays}
+            now={now}
+            selectedRange={selectedRange}
+            onSelectRange={onSelectRange}
+            formatCostBucket={formatMoneyBucket}
+          />
+          {selectedRange && drilldownTotals ? (
+            <div
+              className="space-y-2 rounded-lg border bg-muted/30 p-3"
+              data-testid="usage-heatmap-drilldown"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium">
+                  {isSingleDay
+                    ? t("heatmap.hourlyTitle", { date: selectedRange.start })
+                    : t("heatmap.rangeTitle", {
+                        start: selectedRange.start,
+                        end: selectedRange.end,
+                      })}
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs"
+                    data-testid="usage-heatmap-apply-filter"
+                    onClick={() => onApplyDateSpan(selectedRange)}
+                  >
+                    {t("heatmap.applyFilter")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    data-testid="usage-heatmap-clear-selection"
+                    onClick={() => onSelectRange(null)}
+                  >
+                    {t("heatmap.clearSelection")}
+                  </Button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">{tModels("totalTurns")}</span>
+                  <span className="font-mono font-medium tabular-nums">
+                    {drilldownTotals.turns}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">{tModels("totalTokens")}</span>
+                  <span className="font-mono font-medium tabular-nums">
+                    {formatTokens(
+                      drilldownTotals.inputTokens +
+                        drilldownTotals.outputTokens +
+                        drilldownTotals.cacheReadTokens +
+                        drilldownTotals.cacheCreationTokens
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">{tModels("totalCost")}</span>
+                  <span className="font-mono font-medium tabular-nums">
+                    {formatMoneyBucket(
+                      drilldownTotals.costUsd,
+                      drilldownTotals.unpricedTurns,
+                      drilldownTotals.turns
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">{tModels("cacheHitRate")}</span>
+                  <span className="font-mono font-medium tabular-nums">
+                    {drilldownTotals.cacheHitRate == null
+                      ? "—"
+                      : formatPercent(drilldownTotals.cacheHitRate)}
+                  </span>
+                </div>
+              </div>
+              <div className="h-32" data-testid="usage-heatmap-drilldown-chart">
+                <ResponsiveContainer
+                  width="100%"
+                  height="100%"
+                  minWidth={1}
+                  minHeight={1}
+                  initialDimension={{ width: 320, height: 128 }}
+                >
+                  {isSingleDay ? (
+                    <BarChart data={drilldownHourly} margin={CHART_MARGINS.compact}>
+                      <XAxis
+                        dataKey="hour"
+                        tickFormatter={(h) => t("heatmap.hourTick", { hour: Number(h) })}
+                        tick={{ fontSize: 10 }}
+                      />
+                      <YAxis
+                        width={56}
+                        tick={{ fontSize: 10 }}
+                        tickFormatter={(v) => (Number(v) === 0 ? "0" : formatMoney(Number(v)))}
+                      />
+                      <Tooltip
+                        contentStyle={TOOLTIP_STYLE.contentStyle}
+                        labelFormatter={(h) => `${String(h).padStart(2, "0")}:00`}
+                        formatter={(value, _name, item) => {
+                          const payload = item?.payload as HourlyUsageBucket | undefined
+                          return formatMoneyBucket(
+                            Number(value),
+                            payload?.unpricedTurns ?? 0,
+                            payload?.turns ?? 0
+                          )
+                        }}
+                      />
+                      <Bar
+                        dataKey="costUsd"
+                        fill={paletteColor(colors, 3)}
+                        radius={[3, 3, 0, 0]}
+                        isAnimationActive={!reduce}
+                      />
+                    </BarChart>
+                  ) : (
+                    <BarChart data={drilldownDaily} margin={CHART_MARGINS.compact}>
+                      <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+                      <YAxis
+                        width={56}
+                        tick={{ fontSize: 10 }}
+                        tickFormatter={(v) => (Number(v) === 0 ? "0" : formatMoney(Number(v)))}
+                      />
+                      <Tooltip
+                        contentStyle={TOOLTIP_STYLE.contentStyle}
+                        formatter={(value, _name, item) => {
+                          const payload = item?.payload as DailyUsage | undefined
+                          return formatMoneyBucket(
+                            Number(value),
+                            payload?.unpricedRequests ?? 0,
+                            payload?.requests ?? 0
+                          )
+                        }}
+                      />
+                      <Bar
+                        dataKey="cost"
+                        fill={paletteColor(colors, 3)}
+                        radius={[3, 3, 0, 0]}
+                        isAnimationActive={!reduce}
+                      />
+                    </BarChart>
+                  )}
+                </ResponsiveContainer>
+              </div>
+            </div>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">{t("heatmap.drilldownHint")}</p>
+          )}
+        </div>
       ) : view === "stacked" && stack ? (
         <UsageStackedCostChart
           stack={stack}
           labelFor={stackLabel}
           reduce={reduce}
+          formatCostUsd={formatMoney}
+          formatCostBucket={formatMoneyBucket}
           testid="usage-cost-stacked"
         />
       ) : (
@@ -1732,22 +2312,21 @@ function CostOverTimeCard({
               <YAxis
                 width={48}
                 tick={{ fontSize: 11 }}
-                tickFormatter={(v) =>
-                  Number(v) === 0 ? "0" : formatCostInCurrency(Number(v), "USD")
-                }
+                tickFormatter={(v) => (Number(v) === 0 ? "0" : formatMoney(Number(v)))}
               />
               <Tooltip
                 contentStyle={TOOLTIP_STYLE.contentStyle}
                 labelStyle={TOOLTIP_STYLE.labelStyle}
                 itemStyle={TOOLTIP_STYLE.itemStyle}
                 // A day without a known price reads "—", never "Free" (ADR-0253 §10).
-                formatter={(value, _name, item) =>
-                  formatDayCost({
-                    requests: 0,
-                    ...(item?.payload as DailyUsage | undefined),
-                    cost: Number(value),
-                  })
-                }
+                formatter={(value, _name, item) => {
+                  const payload = item?.payload as DailyUsage | undefined
+                  return formatMoneyBucket(
+                    Number(value),
+                    payload?.unpricedRequests ?? 0,
+                    payload?.requests ?? 0
+                  )
+                }}
               />
               <Bar
                 dataKey="cost"
@@ -1779,10 +2358,12 @@ function stackKeyOf(row: SessionUsageRow, axis: StackAxis): string {
  */
 function EfficiencyCard({
   rows,
+  formatMoney,
   open,
   onToggle,
 }: {
   rows: SessionUsageRow[]
+  formatMoney: (usd: number) => string
   open: boolean
   onToggle: () => void
 }) {
@@ -1798,7 +2379,11 @@ function EfficiencyCard({
       testid="usage-efficiency-section"
       icon={<PiggyBankIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
     >
-      <UsageEfficiencyPanel savings={savings} distribution={distribution} />
+      <UsageEfficiencyPanel
+        savings={savings}
+        distribution={distribution}
+        formatCostUsd={formatMoney}
+      />
     </UsageSection>
   )
 }
@@ -1807,10 +2392,12 @@ function EfficiencyCard({
 
 function ActivityCard({
   rows,
+  formatMoneyBucket,
   open,
   onToggle,
 }: {
   rows: SessionUsageRow[]
+  formatMoneyBucket: (costUsd: number, unpricedTurns: number, turns: number) => string
   open: boolean
   onToggle: () => void
 }) {
@@ -1825,7 +2412,7 @@ function ActivityCard({
       testid="usage-activity-section"
       icon={<ActivityIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
     >
-      <UsageActivityMatrix matrix={matrix} />
+      <UsageActivityMatrix matrix={matrix} formatCostBucket={formatMoneyBucket} />
     </UsageSection>
   )
 }
@@ -1835,11 +2422,13 @@ function ActivityCard({
 function TopSessionsCard({
   rows,
   mode,
+  formatMoneyBucket,
   open,
   onToggle,
 }: {
   rows: SessionUsageRow[]
   mode: UsageDisplayMode
+  formatMoneyBucket: (costUsd: number, unpricedTurns: number, turns: number) => string
   open: boolean
   onToggle: () => void
 }) {
@@ -1930,7 +2519,7 @@ function TopSessionsCard({
                   )}
                   <TableCell className="text-right text-xs">{formatTokens(s.tokens)}</TableCell>
                   <TableCell className="text-right font-mono text-xs">
-                    {formatBucketCost(s.costUsd, s.unpricedTurns, s.turns)}
+                    {formatMoneyBucket(s.costUsd, s.unpricedTurns, s.turns)}
                   </TableCell>
                   <TableCell className="text-right">
                     <Button

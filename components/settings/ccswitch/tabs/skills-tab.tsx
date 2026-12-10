@@ -166,6 +166,11 @@ function SkillRow({
                 {t("skills.externalBadge")}
               </Badge>
             )}
+            {skill.repoHost && (
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                {skill.repoHost}
+              </Badge>
+            )}
           </div>
           {skill.description && (
             <div className="text-xs text-muted-foreground">{skill.description}</div>

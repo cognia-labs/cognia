@@ -1,12 +1,13 @@
-// Read-only CC Switch v4.0.18 interop (SQLite schema 21).
+// Read-only CC Switch v4.0.51 interop (SQLite schema 31).
 // Exact upstream tables/columns; obsolete schemas fail explicitly.
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Row};
 use thiserror::Error;
 
-use crate::provider_config::{enrich_from_settings_config, json_pick};
+use crate::provider_config::{enrich_from_settings_config, extract_model_ids, json_pick};
 use crate::skill_files::read_installed_skill;
 pub use crate::types::{
     CcswitchCounts, CcswitchMcpServer, CcswitchPrompt, CcswitchProvider, CcswitchSkill,
@@ -16,7 +17,7 @@ pub use crate::types::{
 pub enum CcswitchError {
     #[error("database not found at {0}")]
     NotFound(String),
-    #[error("unsupported CC Switch schema {0}; Cognia requires CC Switch v4.0.18 (schema 21). Upgrade CC Switch before importing.")]
+    #[error("unsupported CC Switch schema {0}; Cognia requires CC Switch v4.0.51 (schema 31). Upgrade CC Switch before importing.")]
     UnsupportedSchema(i64),
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
@@ -24,16 +25,19 @@ pub enum CcswitchError {
 
 /// Open the CCSwitch database in read-only mode. Returns `NotFound` if the
 /// file does not exist yet (CCSwitch hasn't been launched, or the user
-/// hasn't installed it).
+/// hasn't installed it). Sets a busy timeout so WAL checkpoints and writes
+/// from a running CC Switch process don't fail immediately with `SQLITE_BUSY`.
 pub fn open_readonly(path: &Path) -> Result<Connection, CcswitchError> {
     if !path.exists() {
         return Err(CcswitchError::NotFound(path.to_string_lossy().into_owned()));
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    Ok(Connection::open_with_flags(path, flags)?)
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(Duration::from_millis(500))?;
+    Ok(conn)
 }
 
-pub const SUPPORTED_SCHEMA_VERSION: i64 = 21;
+pub const SUPPORTED_SCHEMA_VERSION: i64 = 31;
 
 fn validate_schema(conn: &Connection) -> Result<(), CcswitchError> {
     let version = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
@@ -91,16 +95,10 @@ pub fn list_providers(conn: &Connection) -> Result<Vec<CcswitchProvider>, Ccswit
         };
         enrich_from_settings_config(&mut provider, &config);
         if provider.models.is_empty() {
-            provider.models = config
-                .get("models")
-                .and_then(|models| models.as_array())
-                .map(|models| {
-                    models
-                        .iter()
-                        .filter_map(|model| json_pick(model, &["id"]))
-                        .collect()
-                })
-                .unwrap_or_default();
+            provider.models = extract_model_ids(&config);
+        }
+        if provider.model.is_none() {
+            provider.model = provider.models.first().cloned();
         }
         Ok(provider)
     })?;
@@ -154,15 +152,21 @@ fn list_skills_at_root(
     conn: &Connection,
     root: Option<&Path>,
 ) -> Result<Vec<CcswitchSkill>, CcswitchError> {
-    let mut stmt =
-        conn.prepare("SELECT id, name, description, directory FROM skills ORDER BY name, id")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, name, description, directory, repo_host FROM skills ORDER BY name, id",
+    )?;
     let rows = stmt.query_map([], |row| {
+        let repo_host = row
+            .get::<_, Option<String>>("repo_host")?
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty());
         let mut skill = CcswitchSkill {
             id: row.get("id")?,
             name: row.get("name")?,
             description: row.get("description")?,
             content: String::new(),
             source_path: None,
+            repo_host,
             resources: Vec::new(),
             openai_yaml: None,
         };
@@ -185,12 +189,16 @@ mod tests {
 
     fn current_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(include_str!("schema-v21.sql")).unwrap();
+        conn.execute_batch(include_str!("schema-v31.sql")).unwrap();
         conn
     }
 
     fn provider(conn: &Connection, kind: &str, config: serde_json::Value) {
-        conn.execute("INSERT INTO providers (id, app_type, name, settings_config) VALUES ('same', ?1, ?1, ?2)", rusqlite::params![kind, config.to_string()]).unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES ('same', ?1, ?1, ?2)",
+            rusqlite::params![kind, config.to_string()],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -207,9 +215,9 @@ mod tests {
     }
 
     #[test]
-    fn current_schema_preserves_composite_provider_and_prompt_ids() {
+    fn current_schema_preserves_composite_provider_and_prompt_ids_across_all_19_apps() {
         let conn = current_db();
-        for kind in [
+        let all_apps = [
             "claude",
             "claude-desktop",
             "codex",
@@ -220,8 +228,17 @@ mod tests {
             "hermes",
             "pi",
             "mcode",
+            "kimi",
+            "dsh",
             "agy",
-        ] {
+            "omp",
+            "copilot",
+            "workbuddy",
+            "codebuddy",
+            "zcode",
+            "qoder",
+        ];
+        for kind in all_apps {
             provider(&conn, kind, serde_json::json!({}));
             conn.execute(
                 "INSERT INTO prompts (id, app_type, name, content) VALUES ('same', ?1, ?1, 'body')",
@@ -229,16 +246,32 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(list_providers(&conn).unwrap().len(), 11);
-        assert_eq!(list_prompts(&conn).unwrap().len(), 11);
-        assert_eq!(counts(&conn).unwrap().providers, 11);
+        assert_eq!(list_providers(&conn).unwrap().len(), 19);
+        assert_eq!(list_prompts(&conn).unwrap().len(), 19);
+        assert_eq!(counts(&conn).unwrap().providers, 19);
+    }
+
+    #[test]
+    fn current_schema_reads_skill_repo_host() {
+        let conn = current_db();
+        conn.execute(
+            "INSERT INTO skills (id, name, directory, repo_host) VALUES ('s1', 'Review', 'review', 'gitlab.example.com')",
+            [],
+        )
+        .unwrap();
+        let rows = list_skills(&conn).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].repo_host.as_deref(), Some("gitlab.example.com"));
     }
 
     #[test]
     fn rejects_obsolete_schema_instead_of_silent_empty_success() {
         let conn = current_db();
-        conn.pragma_update(None, "user_version", 20).unwrap();
-        assert!(counts(&conn).is_err());
+        conn.pragma_update(None, "user_version", 30).unwrap();
+        assert!(matches!(
+            counts(&conn),
+            Err(CcswitchError::UnsupportedSchema(30))
+        ));
         assert!(list_providers(&conn).is_err());
     }
 
@@ -254,35 +287,44 @@ mod tests {
     }
 
     #[test]
-    fn readonly_connection_never_changes_upstream() {
+    fn readonly_connection_reads_wal_database_without_mutating_upstream() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cc-switch.db");
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(include_str!("schema-v21.sql"))
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .pragma_update(None, "journal_mode", "WAL")
             .unwrap();
-        let before = std::fs::read(&path).unwrap();
+        writer
+            .execute_batch(include_str!("schema-v31.sql"))
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO providers (id, app_type, name, settings_config) VALUES ('p1', 'claude', 'Relay', '{}')",
+                [],
+            )
+            .unwrap();
+
         let conn = open_readonly(&path).unwrap();
-        assert_eq!(counts(&conn).unwrap().providers, 0);
+        assert_eq!(counts(&conn).unwrap().providers, 1);
         assert!(conn.execute("DELETE FROM providers", []).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(counts(&conn).unwrap().providers, 1);
     }
 
     #[test]
     fn future_schema_and_missing_tables_are_errors() {
         let conn = current_db();
-        conn.pragma_update(None, "user_version", 22).unwrap();
+        conn.pragma_update(None, "user_version", 32).unwrap();
         assert!(matches!(
             counts(&conn),
-            Err(CcswitchError::UnsupportedSchema(22))
+            Err(CcswitchError::UnsupportedSchema(32))
         ));
-        conn.pragma_update(None, "user_version", 21).unwrap();
+        conn.pragma_update(None, "user_version", 31).unwrap();
         conn.execute("DROP TABLE skills", []).unwrap();
         assert!(counts(&conn).is_err());
     }
 
     #[test]
-    #[ignore = "explicit read-only local acceptance; COGNIA_CCSWITCH_AUDIT_DB must name a schema21 snapshot"]
+    #[ignore = "explicit read-only local acceptance; COGNIA_CCSWITCH_AUDIT_DB must name a schema31 snapshot"]
     fn local_snapshot_acceptance() {
         let path = std::env::var("COGNIA_CCSWITCH_AUDIT_DB").expect("explicit fixture path");
         let conn = open_readonly(Path::new(&path)).unwrap();

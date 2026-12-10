@@ -22,6 +22,7 @@ describe("balance registry", () => {
       "302ai",
       "deepinfra",
       "deepseek",
+      "mimo",
       "moonshot",
       "novita",
       "openrouter",
@@ -37,6 +38,7 @@ describe("balance registry", () => {
     expect(findBalanceAdapter({ providerKey: "moonshot" })?.key).toBe("moonshot")
     expect(findBalanceAdapter({ providerKey: "siliconflow" })?.key).toBe("siliconflow")
     expect(findBalanceAdapter({ providerKey: "stepfun" })?.key).toBe("stepfun")
+    expect(findBalanceAdapter({ providerKey: "xiaomi-mimo-anthropic" })?.key).toBe("mimo")
   })
 
   it("falls back to baseUrl host when providerKey doesn't match", () => {

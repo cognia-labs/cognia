@@ -519,3 +519,34 @@ describe("runDescriptor — useBaseUrlOrigin", () => {
     expect(seenUrl).toBe("not-a-valid-url/api/monitor/quota")
   })
 })
+
+describe("reset timestamp parsing", () => {
+  it("treats space-separated YYYY-MM-DD HH:mm:ss timestamps as UTC", async () => {
+    const desc: SourceDescriptor = {
+      id: "space-utc",
+      match: { providerKey: "mimo" },
+      request: { path: "/limits" },
+      extract: {
+        kind: "window",
+        windows: [
+          {
+            id: "session",
+            labelKey: "subscription.limits.meter.session",
+            usedPctPath: "used_pct",
+            resetAtPath: "reset_at",
+            resetUnit: "iso",
+          },
+        ],
+      },
+    }
+    const res = await runDescriptor(
+      desc,
+      ctx({
+        baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
+        authedGet: async () => JSON.stringify({ used_pct: 42, reset_at: "2026-12-09 18:30:00" }),
+      })
+    )
+    expect(res).not.toBeNull()
+    expect(res?.meters[0]?.resetAt).toBe(Date.UTC(2026, 11, 9, 18, 30, 0))
+  })
+})

@@ -70,6 +70,12 @@ describe("tokensPerSecond", () => {
     expect(tokensPerSecond(500, -1)).toBeNull()
     expect(tokensPerSecond(Number.NaN, 5000)).toBeNull()
   })
+
+  it("drops implausible relay-buffered bursts above 10,000 tok/s", () => {
+    expect(tokensPerSecond(10_000, 1000)).toBe(10_000)
+    expect(tokensPerSecond(10_001, 1000)).toBeNull()
+    expect(tokensPerSecond(500, 10)).toBeNull() // 50,000 tok/s buffered burst
+  })
 })
 
 describe("formatTokens", () => {

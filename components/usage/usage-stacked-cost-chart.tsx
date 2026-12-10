@@ -29,6 +29,8 @@ export interface UsageStackedCostChartProps {
   /** Disable bar animation (reduced motion). */
   reduce?: boolean
   testid?: string
+  formatCostUsd?: (usd: number) => string
+  formatCostBucket?: (costUsd: number, unpricedTurns: number, turns: number) => string
 }
 
 /**
@@ -48,11 +50,19 @@ function seriesField(index: number): string {
 export function formatSeriesCost(
   value: number,
   dataKey: unknown,
-  point: Record<string, unknown> | undefined
+  point: Record<string, unknown> | undefined,
+  formatCostUsd?: (usd: number) => string,
+  formatCostBucket?: (costUsd: number, unpricedTurns: number, turns: number) => string
 ): string {
   const index = typeof dataKey === "string" ? /^s(\d+)$/.exec(dataKey)?.[1] : undefined
-  if (index === undefined || !point) return formatCostInCurrency(value, "USD")
-  return formatBucketCost(value, Number(point[`u${index}`] ?? 0), Number(point[`t${index}`] ?? 0))
+  if (index === undefined || !point) {
+    return formatCostUsd ? formatCostUsd(value) : formatCostInCurrency(value, "USD")
+  }
+  return (formatCostBucket ?? formatBucketCost)(
+    value,
+    Number(point[`u${index}`] ?? 0),
+    Number(point[`t${index}`] ?? 0)
+  )
 }
 
 export function UsageStackedCostChart({
@@ -60,6 +70,8 @@ export function UsageStackedCostChart({
   labelFor,
   reduce = false,
   testid = "usage-stacked-chart",
+  formatCostUsd,
+  formatCostBucket,
 }: UsageStackedCostChartProps) {
   const t = useTranslations("usageInsights.stack")
   const colors = useThemeColors()
@@ -95,7 +107,11 @@ export function UsageStackedCostChart({
               width={48}
               tick={{ fontSize: 11 }}
               tickFormatter={(v) =>
-                Number(v) === 0 ? "0" : formatCostInCurrency(Number(v), "USD")
+                Number(v) === 0
+                  ? "0"
+                  : formatCostUsd
+                    ? formatCostUsd(Number(v))
+                    : formatCostInCurrency(Number(v), "USD")
               }
             />
             <Tooltip
@@ -106,7 +122,9 @@ export function UsageStackedCostChart({
                 formatSeriesCost(
                   Number(value),
                   item?.dataKey,
-                  item?.payload as Record<string, unknown> | undefined
+                  item?.payload as Record<string, unknown> | undefined,
+                  formatCostUsd,
+                  formatCostBucket
                 ),
                 name,
               ]}

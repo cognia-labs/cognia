@@ -21,7 +21,7 @@
  */
 
 import type * as React from "react"
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 
 import {
@@ -42,12 +42,7 @@ import { cn } from "@/lib/utils"
 
 import { useThemeColors } from "@/hooks/logging/use-theme-colors"
 import { paletteColor } from "@/lib/observability/chart-palette"
-import {
-  fillDailyRange,
-  formatBucketCost,
-  formatDayCost,
-  parseLocalDay,
-} from "@/lib/usage/session-analytics"
+import { fillDailyRange, formatBucketCost, parseLocalDay } from "@/lib/usage/session-analytics"
 import type { DailyUsage } from "@/types/system/usage"
 
 /**
@@ -96,6 +91,11 @@ export function stripColumns(days: number): number {
 
 export type UsageHeatmapLayout = "calendar" | "strip"
 
+export interface HeatmapDateRange {
+  start: string
+  end: string
+}
+
 export interface UsageHeatmapProps {
   /** Sparse daily aggregates — `fillDailyRange` pads them to the full window. */
   daily: DailyUsage[]
@@ -107,6 +107,12 @@ export interface UsageHeatmapProps {
   testIdPrefix?: string
   /** `calendar` (default): week columns × weekday rows. `strip`: full-width day row(s). */
   layout?: UsageHeatmapLayout
+  /** Currently selected day or contiguous date span (controlled). */
+  selectedRange?: HeatmapDateRange | null
+  /** Called on cell click (single day) or Shift+click (contiguous range). */
+  onSelectRange?: (range: HeatmapDateRange | null) => void
+  /** Optional display-currency bucket formatter; defaults to USD `formatBucketCost`. */
+  formatCostBucket?: (costUsd: number, unpricedTurns: number, turns: number) => string
   className?: string
 }
 
@@ -116,8 +122,14 @@ export function UsageHeatmap({
   now,
   testIdPrefix = "usage-cost-heatmap",
   layout = "calendar",
+  selectedRange = null,
+  onSelectRange,
+  formatCostBucket: formatCostBucketProp,
   className,
 }: UsageHeatmapProps) {
+  const [anchorDate, setAnchorDate] = useState<string | null>(null)
+  const interactive = typeof onSelectRange === "function"
+  const formatBucket = formatCostBucketProp ?? formatBucketCost
   const t = useTranslations("subscription.usage.costOverTime")
   const locale = useLocale()
   const colors = useThemeColors()
@@ -149,6 +161,37 @@ export function UsageHeatmap({
   )
   const byDate = useMemo(() => new Map(cells.map((c) => [c.date, c])), [cells])
 
+  const effectiveAnchor =
+    selectedRange && anchorDate && byDate.has(anchorDate)
+      ? anchorDate
+      : selectedRange && byDate.has(selectedRange.start)
+        ? selectedRange.start
+        : null
+
+  const isDateSelected = (date: string): boolean => {
+    if (!selectedRange) return false
+    const start = selectedRange.start <= selectedRange.end ? selectedRange.start : selectedRange.end
+    const end = selectedRange.start <= selectedRange.end ? selectedRange.end : selectedRange.start
+    return date >= start && date <= end
+  }
+
+  const handleCellSelect = (date: string, shiftKey: boolean) => {
+    if (!onSelectRange) return
+    if (shiftKey && effectiveAnchor) {
+      const start = effectiveAnchor <= date ? effectiveAnchor : date
+      const end = effectiveAnchor <= date ? date : effectiveAnchor
+      onSelectRange({ start, end })
+      return
+    }
+    if (selectedRange && selectedRange.start === date && selectedRange.end === date) {
+      setAnchorDate(null)
+      onSelectRange(null)
+      return
+    }
+    setAnchorDate(date)
+    onSelectRange({ start: date, end: date })
+  }
+
   // Month axis labels come from the active locale rather than a translation key
   // per month — `Intl` already knows every calendar we ship.
   const monthLabels = useMemo(() => {
@@ -169,13 +212,13 @@ export function UsageHeatmap({
     const cell = byDate.get(date) ?? { cost: 0, requests: 0, unpricedRequests: 0 }
     return t("heatmap.cell", {
       date: dayFormat.format(parseLocalDay(date)),
-      cost: formatDayCost(cell),
+      cost: formatBucket(cell.cost, cell.unpricedRequests ?? 0, cell.requests),
       requests: cell.requests,
     })
   }
 
   const totalLabel = t("heatmap.total", {
-    cost: formatBucketCost(totals.cost, totals.unpriced, totals.requests),
+    cost: formatBucket(totals.cost, totals.unpriced, totals.requests),
     days: cells.length,
     requests: totals.requests,
   })
@@ -199,13 +242,34 @@ export function UsageHeatmap({
               <UiTooltip key={activity.date}>
                 <TooltipTrigger asChild>
                   <div
-                    className="h-6 rounded-[4px] bg-muted outline-none ring-inset ring-border/70 focus-visible:ring-2 focus-visible:ring-ring data-[level='0']:ring-1"
+                    className={cn(
+                      "h-6 rounded-[4px] bg-muted outline-none ring-inset ring-border/70 focus-visible:ring-2 focus-visible:ring-ring data-[level='0']:ring-1",
+                      interactive && "cursor-pointer",
+                      isDateSelected(activity.date) && "ring-2 ring-primary"
+                    )}
                     style={stripLevelStyle(activity.level, accent)}
                     data-level={activity.level}
-                    role="img"
+                    data-selected={isDateSelected(activity.date) ? "true" : undefined}
+                    role={interactive ? "button" : "img"}
+                    aria-pressed={interactive ? isDateSelected(activity.date) : undefined}
                     tabIndex={0}
                     aria-label={cellLabel(activity.date)}
                     data-testid={`${testIdPrefix}-cell-${activity.date}`}
+                    onClick={
+                      interactive
+                        ? (event) => handleCellSelect(activity.date, event.shiftKey)
+                        : undefined
+                    }
+                    onKeyDown={
+                      interactive
+                        ? (event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault()
+                              handleCellSelect(activity.date, event.shiftKey)
+                            }
+                          }
+                        : undefined
+                    }
                   />
                 </TooltipTrigger>
                 <TooltipContent>{cellLabel(activity.date)}</TooltipContent>
@@ -266,12 +330,33 @@ export function UsageHeatmap({
                   activity={activity}
                   dayIndex={dayIndex}
                   weekIndex={weekIndex}
-                  className="stroke-[1px] stroke-border outline-none focus-visible:stroke-ring focus-visible:stroke-2"
+                  className={cn(
+                    "stroke-[1px] stroke-border outline-none focus-visible:stroke-ring focus-visible:stroke-2",
+                    interactive && "cursor-pointer",
+                    isDateSelected(activity.date) && "stroke-primary stroke-2"
+                  )}
                   style={levelStyle(activity.level, accent)}
-                  role="img"
+                  data-selected={isDateSelected(activity.date) ? "true" : undefined}
+                  role={interactive ? "button" : "img"}
+                  aria-pressed={interactive ? isDateSelected(activity.date) : undefined}
                   tabIndex={0}
                   aria-label={cellLabel(activity.date)}
                   data-testid={`${testIdPrefix}-cell-${activity.date}`}
+                  onClick={
+                    interactive
+                      ? (event) => handleCellSelect(activity.date, event.shiftKey)
+                      : undefined
+                  }
+                  onKeyDown={
+                    interactive
+                      ? (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault()
+                            handleCellSelect(activity.date, event.shiftKey)
+                          }
+                        }
+                      : undefined
+                  }
                 />
               </TooltipTrigger>
               <TooltipContent>{cellLabel(activity.date)}</TooltipContent>

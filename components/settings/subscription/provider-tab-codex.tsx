@@ -16,6 +16,11 @@ import {
 } from "@/components/settings/common/settings-section"
 
 import { PROBE_CADENCE_FLOOR_MS } from "@/lib/subscription/anthropic/scheduler"
+import {
+  DEFAULT_QUOTA_PROTECTION_5H_PCT,
+  DEFAULT_QUOTA_PROTECTION_7D_PCT,
+  normalizeQuotaProtectionPct,
+} from "@/lib/subscription/limits/quota-protection"
 import { useAccounts } from "@/lib/subscription/core/hooks"
 import { isTauri } from "@/lib/tauri"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -74,6 +79,14 @@ export function ProviderTabCodex() {
         codexSubscriptionSettings: {
           ...draft,
           warnThresholdPct: Math.round(draft.warnThresholdPct),
+          quotaProtection5hPct: normalizeQuotaProtectionPct(
+            draft.quotaProtection5hPct,
+            DEFAULT_QUOTA_PROTECTION_5H_PCT
+          ),
+          quotaProtection7dPct: normalizeQuotaProtectionPct(
+            draft.quotaProtection7dPct,
+            DEFAULT_QUOTA_PROTECTION_7D_PCT
+          ),
         },
       })
       setSaveState("saved")
@@ -137,6 +150,47 @@ export function ProviderTabCodex() {
           checked={draft.autoFailoverEnabled ?? false}
           onCheckedChange={(value) => updateDraft({ autoFailoverEnabled: value })}
         />
+        <SettingsToggle
+          id="codex-quota-protection"
+          label={tSettings("quotaProtection.title")}
+          description={tSettings("quotaProtection.description")}
+          checked={draft.quotaProtectionEnabled ?? false}
+          onCheckedChange={(value) => updateDraft({ quotaProtectionEnabled: value })}
+        />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor="codex-quota-protection-5h">
+              {tSettings("quotaProtection.fiveHourLabel")}
+            </Label>
+            <Input
+              id="codex-quota-protection-5h"
+              type="number"
+              min={1}
+              max={100}
+              value={draft.quotaProtection5hPct ?? 95}
+              disabled={!(draft.quotaProtectionEnabled ?? false)}
+              onChange={(event) =>
+                updateDraft({ quotaProtection5hPct: Number(event.target.value) })
+              }
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="codex-quota-protection-7d">
+              {tSettings("quotaProtection.sevenDayLabel")}
+            </Label>
+            <Input
+              id="codex-quota-protection-7d"
+              type="number"
+              min={1}
+              max={100}
+              value={draft.quotaProtection7dPct ?? 98}
+              disabled={!(draft.quotaProtectionEnabled ?? false)}
+              onChange={(event) =>
+                updateDraft({ quotaProtection7dPct: Number(event.target.value) })
+              }
+            />
+          </div>
+        </div>
         <DraftActions
           dirty={draftDirty}
           error={draftError}
@@ -267,6 +321,20 @@ function validateDraft(
   ) {
     return "invalidThreshold"
   }
+  if (settings.quotaProtectionEnabled) {
+    const pct5h = settings.quotaProtection5hPct ?? 95
+    const pct7d = settings.quotaProtection7dPct ?? 98
+    if (
+      !Number.isFinite(pct5h) ||
+      pct5h < 1 ||
+      pct5h > 100 ||
+      !Number.isFinite(pct7d) ||
+      pct7d < 1 ||
+      pct7d > 100
+    ) {
+      return "invalidThreshold"
+    }
+  }
   return null
 }
 
@@ -282,6 +350,9 @@ function codexSettingsEqual(
     left.warnThresholdPct === right.warnThresholdPct &&
     // Absent and `false` are the same answer, so a settings row written before
     // the field existed must not read as dirty the moment the tab opens.
-    (left.autoFailoverEnabled ?? false) === (right.autoFailoverEnabled ?? false)
+    (left.autoFailoverEnabled ?? false) === (right.autoFailoverEnabled ?? false) &&
+    (left.quotaProtectionEnabled ?? false) === (right.quotaProtectionEnabled ?? false) &&
+    (left.quotaProtection5hPct ?? 95) === (right.quotaProtection5hPct ?? 95) &&
+    (left.quotaProtection7dPct ?? 98) === (right.quotaProtection7dPct ?? 98)
   )
 }

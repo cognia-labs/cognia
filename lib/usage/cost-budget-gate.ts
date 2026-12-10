@@ -35,9 +35,19 @@
  * routing still steers, this still stops.
  */
 
-import type { AppSettings } from "@cognia/agent-config-types"
+import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
+import { providerIdForPreset } from "@/lib/ai/agent/external/config/preset-provider"
+import { externalAgentIdFromProviderId } from "@/lib/ai/agent/external/session/session-models"
 
 import { useSettingsStore } from "@/stores/settings"
+import {
+  evaluateOfficialQuotaProtection,
+  recordQuotaWindows,
+  windowsFromAnthropicSnapshot,
+  windowsFromProviderLimits,
+  type NormalizedQuotaWindow,
+  type QuotaProtectionDecision,
+} from "@/lib/subscription/limits/quota-protection"
 
 import {
   evaluateCostBudget,
@@ -66,6 +76,14 @@ import {
 export interface EnforceCostBudgetInput {
   /** Provider about to be charged. Scopes the per-provider ceilings. */
   providerId?: string
+  /** Optional external agent preset/id (e.g. "codex", "codex-app-server", "claude-code"). */
+  externalAgentPreset?: string
+  /** Model being called (used for per-model quota limits & free-model exemptions). */
+  modelId?: string
+  /** Active subscription account id, if known. */
+  accountId?: string
+  /** True when the turn explicitly authenticates with a pay-as-you-go API key instead of an OAuth subscription. */
+  usesApiKeyAuth?: boolean
   /** Workspace the send belongs to. Scopes the per-project ceilings (ADR-0204). */
   projectId?: string
   /**
@@ -87,6 +105,8 @@ export interface CostBudgetGateResult {
   verdict: CostBudgetVerdict | null
   /** Scopes that blocked, when `allowed` is false. */
   blockedBy: CostBudgetVerdict[]
+  /** Present when an official subscription pre-exhaustion soft-brake paused the turn. */
+  quotaProtection?: QuotaProtectionDecision
 }
 
 const ALLOW_UNCONFIGURED: CostBudgetGateResult = { allowed: true, verdict: null, blockedBy: [] }
@@ -118,13 +138,262 @@ function hydratedPolicy(): CostBudgetPolicy {
  * there is no limit to check. Reads the hydrated settings store, not Dexie, for
  * the same reason.
  */
+function hasQuotaProtectionConfigured(settings: AppSettings | null | undefined): boolean {
+  return (
+    settings?.subscriptionSettings?.quotaProtectionEnabled === true ||
+    settings?.codexSubscriptionSettings?.quotaProtectionEnabled === true
+  )
+}
+
 export function isCostBudgetConfigured(): boolean {
   try {
     const settings = useSettingsStore.getState().settings
-    return hasAnyCostCeiling(settings?.costBudget ?? {})
+    return hasAnyCostCeiling(settings?.costBudget ?? {}) || hasQuotaProtectionConfigured(settings)
   } catch {
     return false
   }
+}
+
+/** Shared rejection code for send/dispatch callers so quota soft-brake is never misreported as USD overrun. */
+export function budgetRejectionCode(
+  decision: Pick<CostBudgetGateResult, "quotaProtection">
+): "official_quota_protection" | "cost_budget_exceeded" {
+  return decision.quotaProtection?.blocked ? "official_quota_protection" : "cost_budget_exceeded"
+}
+
+/** Shared scalar diagnostic extras for send/dispatch callers. */
+export function budgetRejectionMeta(
+  decision: Pick<CostBudgetGateResult, "blockedBy" | "quotaProtection">
+): Record<string, string | number | boolean> {
+  const qp = decision.quotaProtection
+  if (qp?.blocked) {
+    return {
+      quotaWindow: qp.windowId ?? "unknown",
+      utilizationPct: qp.utilizationPct ?? 0,
+      thresholdPct: qp.thresholdPct ?? 0,
+      ...(qp.modelScope ? { modelScope: qp.modelScope } : {}),
+      ...(qp.resetAt != null ? { resetAt: qp.resetAt } : {}),
+    }
+  }
+  return { blockedBy: decision.blockedBy.map((v) => v.scopeKey).join(",") }
+}
+
+/**
+ * Resolve which official subscription provider (`"anthropic"` | `"codex"`) a
+ * turn consumes, including external agent lanes encoded as
+ * `cognia:external-agent:<agentId>` or passed via `externalAgentPreset`.
+ */
+export function resolveQuotaProtectionProvider(
+  providerId?: string,
+  externalAgentPreset?: string
+): "anthropic" | "codex" | null {
+  if (providerId === "anthropic" || providerId === "codex") return providerId
+  const candidates = [externalAgentPreset, externalAgentIdFromProviderId(providerId)]
+  for (const candidate of candidates) {
+    const mapped = providerIdForPreset(candidate)
+    if (mapped === "anthropic") return "anthropic"
+    if (mapped === "codex") return "codex"
+  }
+  return null
+}
+
+/**
+ * True when an Anthropic send explicitly authenticates with a pay-as-you-go API
+ * key (or relay key) rather than a Claude OAuth subscription bearer.
+ */
+export function isAnthropicApiKeyAuth(
+  options?: Pick<SendOptions, "env" | "providerCredentials"> | null
+): boolean {
+  if (!options) return false
+  const hasOAuth = Boolean(options.env?.CLAUDE_CODE_OAUTH_TOKEN?.trim())
+  if (hasOAuth) return false
+  return Boolean(
+    options.env?.ANTHROPIC_API_KEY?.trim() || options.providerCredentials?.apiKey?.trim()
+  )
+}
+
+async function resolveActiveSubscriptionAccountId(
+  provider: "anthropic" | "codex",
+  explicitAccountId: string | undefined
+): Promise<string | null> {
+  if (explicitAccountId && explicitAccountId.trim()) return explicitAccountId.trim()
+  try {
+    const { isTauri } = await import("@/lib/tauri")
+    if (!isTauri()) return null
+    const { getActiveAccount } = await import("@/lib/subscription/core/transport")
+    const res = await getActiveAccount(provider)
+    return res.activeAccountId ?? null
+  } catch {
+    return null
+  }
+}
+
+async function readStoredQuotaWindows(
+  provider: "anthropic" | "codex",
+  accountId: string | null
+): Promise<{
+  accountId: string
+  windows: NormalizedQuotaWindow[]
+  priorGoodWindows: NormalizedQuotaWindow[]
+  lookupFailed: boolean
+}> {
+  try {
+    const { getDb } = await import("@/lib/db/schema")
+    const db = getDb()
+    const limitRows = await db.providerLimits.where("provider").equals(provider).toArray()
+    const filteredLimits = accountId
+      ? limitRows.filter((row) => row.accountId === accountId)
+      : limitRows
+    const sorted = [...filteredLimits].sort((a, b) => b.fetchedAt - a.fetchedAt)
+    const latestLimits = sorted[0] ?? null
+    const latestSnap =
+      provider === "anthropic" ? await db.subscriptionUsage.orderBy("fetchedAt").last() : undefined
+    const effectiveAccountId = accountId ?? latestLimits?.accountId ?? `${provider}-default`
+
+    // For Anthropic, `providerLimits` (OAuth endpoint poll) and `subscriptionUsage`
+    // (live chat response headers) both carry 5h/7d windows. Honour newest-wins
+    // by `fetchedAt`, matching `resolveUsageWindows`, while keeping any per-model
+    // meters (weekly_opus / weekly_sonnet) from the freshest non-error poll.
+    if (latestSnap && (!latestLimits || latestSnap.fetchedAt > latestLimits.fetchedAt)) {
+      const snapWindows = windowsFromAnthropicSnapshot(latestSnap)
+      if (snapWindows.length > 0) {
+        const lastGood = sorted.find((row) => row.accountId === effectiveAccountId && !row.error)
+        const perModelWindows = lastGood
+          ? windowsFromProviderLimits(lastGood).filter((w) => Boolean(w.modelScope))
+          : []
+        return {
+          accountId: effectiveAccountId,
+          windows: [...snapWindows, ...perModelWindows],
+          priorGoodWindows: [],
+          lookupFailed: false,
+        }
+      }
+    }
+
+    if (latestLimits) {
+      const scoped = sorted.filter((row) => row.accountId === effectiveAccountId)
+      if (latestLimits.error) {
+        const lastGood = scoped.find((row) => !row.error)
+        const lastGoodWindows = lastGood ? windowsFromProviderLimits(lastGood) : []
+        const snapWindows = latestSnap ? windowsFromAnthropicSnapshot(latestSnap) : []
+        const preferSnap =
+          latestSnap != null &&
+          snapWindows.length > 0 &&
+          (!lastGood || latestSnap.fetchedAt > lastGood.fetchedAt)
+        const perModelFromGood = lastGoodWindows.filter((w) => Boolean(w.modelScope))
+        return {
+          accountId: effectiveAccountId,
+          windows: [],
+          priorGoodWindows: preferSnap ? [...snapWindows, ...perModelFromGood] : lastGoodWindows,
+          lookupFailed: true,
+        }
+      }
+      const windows = windowsFromProviderLimits(latestLimits)
+      if (windows.length > 0) {
+        return {
+          accountId: effectiveAccountId,
+          windows,
+          priorGoodWindows: [],
+          lookupFailed: false,
+        }
+      }
+    }
+
+    if (latestSnap) {
+      return {
+        accountId: effectiveAccountId,
+        windows: windowsFromAnthropicSnapshot(latestSnap),
+        priorGoodWindows: [],
+        lookupFailed: false,
+      }
+    }
+    return {
+      accountId: effectiveAccountId,
+      windows: [],
+      priorGoodWindows: [],
+      lookupFailed: false,
+    }
+  } catch {
+    return {
+      accountId: accountId ?? `${provider}-default`,
+      windows: [],
+      priorGoodWindows: [],
+      lookupFailed: true,
+    }
+  }
+}
+
+async function checkOfficialQuotaSoftBrake(
+  settings: AppSettings | null | undefined,
+  input: Pick<
+    EnforceCostBudgetInput,
+    "providerId" | "externalAgentPreset" | "modelId" | "accountId" | "usesApiKeyAuth" | "now"
+  >
+): Promise<QuotaProtectionDecision | null> {
+  const provider = resolveQuotaProtectionProvider(input.providerId, input.externalAgentPreset)
+  if (!provider) return null
+  if (provider === "anthropic" && input.usesApiKeyAuth) return null
+  const cfg =
+    provider === "anthropic" ? settings?.subscriptionSettings : settings?.codexSubscriptionSettings
+  if (!cfg?.quotaProtectionEnabled) return null
+  const resolvedAccountId = await resolveActiveSubscriptionAccountId(provider, input.accountId)
+  const stored = await readStoredQuotaWindows(provider, resolvedAccountId)
+  const now = input.now ?? Date.now()
+  if (stored.lookupFailed && stored.priorGoodWindows.length > 0) {
+    recordQuotaWindows(provider, stored.accountId, stored.priorGoodWindows, now)
+  }
+  const decision = evaluateOfficialQuotaProtection({
+    provider,
+    accountId: stored.accountId,
+    modelId: input.modelId,
+    config: {
+      enabled: true,
+      fiveHourPct: cfg.quotaProtection5hPct,
+      sevenDayPct: cfg.quotaProtection7dPct,
+    },
+    windows: stored.windows,
+    lookupFailed: stored.lookupFailed,
+    now,
+  })
+  return decision.blocked ? decision : null
+}
+
+/**
+ * Evaluate ONLY the official subscription pre-exhaustion soft-brake (without
+ * evaluating USD cost ceilings). Used on Router + Fusion paths where USD
+ * budgets are governed by the fusion run while official subscription windows
+ * must still be protected.
+ */
+export async function enforceOfficialQuotaProtection(
+  input: Pick<
+    EnforceCostBudgetInput,
+    | "providerId"
+    | "externalAgentPreset"
+    | "modelId"
+    | "accountId"
+    | "usesApiKeyAuth"
+    | "loadSettings"
+    | "now"
+  > = {}
+): Promise<CostBudgetGateResult> {
+  if (!resolveQuotaProtectionProvider(input.providerId, input.externalAgentPreset)) {
+    return ALLOW_UNCONFIGURED
+  }
+  let settings: AppSettings | undefined
+  try {
+    settings = await (input.loadSettings ?? defaultLoadSettings)()
+  } catch {
+    try {
+      settings = useSettingsStore.getState().settings ?? undefined
+    } catch {
+      settings = undefined
+    }
+  }
+  const brake = await checkOfficialQuotaSoftBrake(settings, input)
+  if (brake) {
+    return { allowed: false, verdict: null, blockedBy: [], quotaProtection: brake }
+  }
+  return ALLOW_UNCONFIGURED
 }
 
 async function defaultLoadSettings(): Promise<AppSettings | undefined> {
@@ -143,14 +412,32 @@ async function defaultLoadSettings(): Promise<AppSettings | undefined> {
 export async function enforceCostBudget(
   input: EnforceCostBudgetInput = {}
 ): Promise<CostBudgetGateResult> {
+  let settings: AppSettings | undefined
   let policy: CostBudgetPolicy
   try {
-    const settings = await (input.loadSettings ?? defaultLoadSettings)()
+    settings = await (input.loadSettings ?? defaultLoadSettings)()
     policy = settings?.costBudget ?? {}
   } catch {
+    const hydrated = (() => {
+      try {
+        return useSettingsStore.getState().settings
+      } catch {
+        return undefined
+      }
+    })()
+    const hydratedBrake = await checkOfficialQuotaSoftBrake(hydrated, input)
+    if (hydratedBrake) {
+      return { allowed: false, verdict: null, blockedBy: [], quotaProtection: hydratedBrake }
+    }
     if (!hasAnyCostCeiling(hydratedPolicy())) return ALLOW_UNCONFIGURED
     return allowUnchecked(input)
   }
+
+  const quotaBrake = await checkOfficialQuotaSoftBrake(settings, input)
+  if (quotaBrake) {
+    return { allowed: false, verdict: null, blockedBy: [], quotaProtection: quotaBrake }
+  }
+
   if (!hasAnyCostCeiling(policy)) return ALLOW_UNCONFIGURED
 
   for (;;) {
@@ -225,29 +512,71 @@ async function allowUnchecked(input: EnforceCostBudgetInput): Promise<CostBudget
  * configured ceiling that cannot be read counts as exhausted, the same answer
  * {@link enforceCostBudget} gets from a person who is not there.
  */
-export async function isCostBudgetExhausted(
-  input: Pick<EnforceCostBudgetInput, "providerId" | "projectId" | "loadSettings" | "now"> = {}
-): Promise<boolean> {
+/**
+ * Non-interactive exhaustion check returning the specific refusal code
+ * (`"official_quota_protection"` vs `"cost_budget_exceeded"`) or `null` when
+ * admitted. Shared by background/paired callers so official quota pauses are
+ * not misreported as USD spending overruns.
+ */
+export async function checkCostBudgetExhaustedReason(
+  input: Pick<
+    EnforceCostBudgetInput,
+    | "providerId"
+    | "externalAgentPreset"
+    | "modelId"
+    | "accountId"
+    | "usesApiKeyAuth"
+    | "projectId"
+    | "loadSettings"
+    | "now"
+  > = {}
+): Promise<"official_quota_protection" | "cost_budget_exceeded" | null> {
+  let settings: AppSettings | undefined
   let policy: CostBudgetPolicy
   try {
-    const settings = await (input.loadSettings ?? defaultLoadSettings)()
+    settings = await (input.loadSettings ?? defaultLoadSettings)()
     policy = settings?.costBudget ?? {}
   } catch {
-    return hasAnyCostCeiling(hydratedPolicy())
+    const hydrated = (() => {
+      try {
+        return useSettingsStore.getState().settings
+      } catch {
+        return undefined
+      }
+    })()
+    if (await checkOfficialQuotaSoftBrake(hydrated, input)) return "official_quota_protection"
+    return hasAnyCostCeiling(hydratedPolicy()) ? "cost_budget_exceeded" : null
   }
-  if (!hasAnyCostCeiling(policy)) return false
+  if (await checkOfficialQuotaSoftBrake(settings, input)) return "official_quota_protection"
+  if (!hasAnyCostCeiling(policy)) return null
   try {
     const spend = await readCostBudgetSpend(
       input.now,
       input.projectId && projectHasCostCeiling(policy, input.projectId) ? [input.projectId] : []
     )
-    return (
-      exceededScopes(evaluateCostBudget(policy, spend, input.providerId, input.projectId)).length >
-      0
-    )
+    return exceededScopes(evaluateCostBudget(policy, spend, input.providerId, input.projectId))
+      .length > 0
+      ? "cost_budget_exceeded"
+      : null
   } catch {
-    return true
+    return "cost_budget_exceeded"
   }
+}
+
+export async function isCostBudgetExhausted(
+  input: Pick<
+    EnforceCostBudgetInput,
+    | "providerId"
+    | "externalAgentPreset"
+    | "modelId"
+    | "accountId"
+    | "usesApiKeyAuth"
+    | "projectId"
+    | "loadSettings"
+    | "now"
+  > = {}
+): Promise<boolean> {
+  return (await checkCostBudgetExhaustedReason(input)) !== null
 }
 
 /** Notify once per scope per level; re-arm when a scope falls back to ok. */

@@ -38,6 +38,9 @@ type MockCodexSettings = {
   visibleIntervalMs: number
   idleIntervalMs: number
   warnThresholdPct: number
+  quotaProtectionEnabled?: boolean
+  quotaProtection5hPct?: number
+  quotaProtection7dPct?: number
 }
 const defaultMockCodexSettings: MockCodexSettings = {
   autoRefreshNearExpiry: true,
@@ -45,6 +48,8 @@ const defaultMockCodexSettings: MockCodexSettings = {
   visibleIntervalMs: 5 * 60_000,
   idleIntervalMs: 30 * 60_000,
   warnThresholdPct: 90,
+  quotaProtection5hPct: 95,
+  quotaProtection7dPct: 98,
 }
 const mockSettingsState: { codexSubscriptionSettings: MockCodexSettings } = {
   codexSubscriptionSettings: { ...defaultMockCodexSettings },
@@ -193,6 +198,67 @@ describe("ProviderTabCodex", () => {
     expect(await screen.findByText("saveFailed")).toBeInTheDocument()
     expect(saveMock).toHaveBeenCalledTimes(1)
     expect(document.getElementById("codex-auto-refresh")).not.toBeChecked()
+  })
+
+  it("allows saving when quota protection is disabled even if stored thresholds are out of range, and validates once enabled", async () => {
+    mockSettingsState.codexSubscriptionSettings = {
+      ...defaultMockCodexSettings,
+      quotaProtectionEnabled: false,
+      quotaProtection5hPct: 0,
+      quotaProtection7dPct: 0,
+    }
+    render(<ProviderTabCodex />)
+    fireEvent.click(screen.getByText("cardTitle"))
+
+    // Editing another field while quota protection is disabled must NOT deadlock Save.
+    fireEvent.click(document.getElementById("codex-auto-refresh")!)
+    expect(screen.getByRole("button", { name: "save" })).toBeEnabled()
+
+    // Turning quota protection ON validates the thresholds (0 is invalid -> disables Save).
+    fireEvent.click(document.getElementById("codex-quota-protection")!)
+    expect(screen.getByRole("button", { name: "save" })).toBeDisabled()
+
+    // Fixing both thresholds enables Save and persists the quota protection settings.
+    fireEvent.change(document.getElementById("codex-quota-protection-5h")!, {
+      target: { value: "90" },
+    })
+    fireEvent.change(document.getElementById("codex-quota-protection-7d")!, {
+      target: { value: "96" },
+    })
+    const saveBtn = screen.getByRole("button", { name: "save" })
+    expect(saveBtn).toBeEnabled()
+    fireEvent.click(saveBtn)
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
+    expect(saveMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        codexSubscriptionSettings: expect.objectContaining({
+          quotaProtectionEnabled: true,
+          quotaProtection5hPct: 90,
+          quotaProtection7dPct: 96,
+        }),
+      })
+    )
+  })
+
+  it("falls back to 95/98 instead of 1% if user clears a threshold then toggles quota protection off before saving (TLC Model 5)", async () => {
+    render(<ProviderTabCodex />)
+    fireEvent.click(screen.getByText("cardTitle"))
+    fireEvent.click(document.getElementById("codex-quota-protection")!)
+    fireEvent.change(document.getElementById("codex-quota-protection-5h")!, {
+      target: { value: "" },
+    })
+    fireEvent.click(document.getElementById("codex-quota-protection")!)
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
+    expect(saveMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        codexSubscriptionSettings: expect.objectContaining({
+          quotaProtectionEnabled: false,
+          quotaProtection5hPct: 95,
+          quotaProtection7dPct: 98,
+        }),
+      })
+    )
   })
 })
 

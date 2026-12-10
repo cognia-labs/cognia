@@ -404,10 +404,18 @@ function oneDecimal(value: number): string {
  * output — so callers can render a "—" placeholder instead of a bogus
  * `Infinity`/`0`.
  */
+/**
+ * Ceiling above which a measured tok/s figure is treated as a relay-buffered
+ * burst artifact rather than genuine streaming generation speed.
+ */
+export const MAX_PLAUSIBLE_TOKENS_PER_SEC = 10_000
+
 export function tokensPerSecond(outputTokens: number, durationMs: number): number | null {
   if (!Number.isFinite(outputTokens) || !Number.isFinite(durationMs)) return null
   if (outputTokens <= 0 || durationMs <= 0) return null
-  return outputTokens / (durationMs / 1000)
+  const rate = outputTokens / (durationMs / 1000)
+  if (!Number.isFinite(rate) || rate > MAX_PLAUSIBLE_TOKENS_PER_SEC) return null
+  return rate
 }
 
 /**

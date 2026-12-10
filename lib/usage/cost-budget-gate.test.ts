@@ -1,3 +1,7 @@
+import {
+  __resetQuotaProtectionLedgerForTesting,
+  recordQuotaWindows,
+} from "@/lib/subscription/limits/quota-protection"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { CostBudgetSpend, CostBudgetVerdict } from "./cost-budget"
 
@@ -11,7 +15,39 @@ const requestOverrideMock = jest.fn<
   [CostBudgetVerdict, unknown]
 >()
 const requestUncheckedMock = jest.fn<Promise<{ approved: boolean; scopeKey: string }>, [unknown]>()
-const mockHydratedSettings: { costBudget?: AppSettings["costBudget"] } = {}
+const mockHydratedSettings: Partial<AppSettings> = {}
+let mockProviderLimitRows: Array<{
+  provider: string
+  accountId: string
+  fetchedAt: number
+  error?: string
+  meters: Array<{
+    id: string
+    label: string
+    kind: "window"
+    usedPct: number
+    resetAt: number | null
+    status: "ok" | "warn" | "crit"
+  }>
+}> = []
+let mockLatestAnthropicSnap: Record<string, unknown> | undefined = undefined
+
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({
+    providerLimits: {
+      where: () => ({
+        equals: (provider: string) => ({
+          toArray: async () => mockProviderLimitRows.filter((r) => r.provider === provider),
+        }),
+      }),
+    },
+    subscriptionUsage: {
+      orderBy: () => ({
+        last: async () => mockLatestAnthropicSnap,
+      }),
+    },
+  }),
+}))
 
 jest.mock("./cost-budget-runtime", () => ({
   readCostBudgetSpend: (now?: number, projectIds?: readonly string[]) =>
@@ -28,8 +64,14 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 import {
+  budgetRejectionCode,
+  budgetRejectionMeta,
+  checkCostBudgetExhaustedReason,
   enforceCostBudget,
+  enforceOfficialQuotaProtection,
+  isAnthropicApiKeyAuth,
   isCostBudgetExhausted,
+  resolveQuotaProtectionProvider,
   __resetCostBudgetGateForTesting,
 } from "./cost-budget-gate"
 import { COST_BUDGET_HOLD_TTL_MS, releaseCostBudgetHolds } from "./cost-budget-holds"
@@ -45,6 +87,10 @@ beforeEach(() => {
   requestOverrideMock.mockReset().mockResolvedValue({ approved: false, scopeKey: "day:*" })
   requestUncheckedMock.mockReset().mockResolvedValue({ approved: false, scopeKey: "unchecked" })
   delete mockHydratedSettings.costBudget
+  delete mockHydratedSettings.codexSubscriptionSettings
+  delete mockHydratedSettings.subscriptionSettings
+  mockProviderLimitRows = []
+  mockLatestAnthropicSnap = undefined
 })
 
 /** Let pending promise chains run without advancing time. */
@@ -336,5 +382,377 @@ describe("isCostBudgetExhausted", () => {
     await expect(isCostBudgetExhausted({ loadSettings: broken })).resolves.toBe(false)
     mockHydratedSettings.costBudget = { dailyUsd: 10 }
     await expect(isCostBudgetExhausted({ loadSettings: broken })).resolves.toBe(true)
+  })
+})
+
+describe("official quota soft-brake in enforceCostBudget", () => {
+  beforeEach(() => {
+    __resetQuotaProtectionLedgerForTesting()
+  })
+
+  it("pauses official Codex sends at threshold while exempting free codex-auto-review", async () => {
+    const now = 1_765_000_000_000
+    recordQuotaWindows(
+      "codex",
+      "acc-1",
+      [{ windowId: "five_hour", utilizationPct: 97, resetAt: now + 3_600_000 }],
+      now
+    )
+    const load = async () =>
+      ({
+        codexSubscriptionSettings: {
+          autoRefreshNearExpiry: true,
+          probeEnabled: false,
+          visibleIntervalMs: 300_000,
+          idleIntervalMs: 1_800_000,
+          warnThresholdPct: 90,
+          quotaProtectionEnabled: true,
+          quotaProtection5hPct: 95,
+          quotaProtection7dPct: 98,
+        },
+      }) as AppSettings
+
+    const blocked = await enforceCostBudget({
+      providerId: "codex",
+      accountId: "acc-1",
+      modelId: "gpt-6.2-sol",
+      loadSettings: load,
+      now,
+    })
+    expect(blocked.allowed).toBe(false)
+    expect(blocked.quotaProtection?.code).toBe("official_quota_protection")
+
+    const exempt = await enforceCostBudget({
+      providerId: "codex",
+      accountId: "acc-1",
+      modelId: "codex-auto-review",
+      loadSettings: load,
+      now,
+    })
+    expect(exempt.allowed).toBe(true)
+    expect(budgetRejectionCode(blocked)).toBe("official_quota_protection")
+    expect(budgetRejectionMeta(blocked)).toMatchObject({
+      quotaWindow: "five_hour",
+      utilizationPct: 97,
+      thresholdPct: 95,
+    })
+    expect(budgetRejectionCode({ quotaProtection: undefined })).toBe("cost_budget_exceeded")
+  })
+
+  it("hydrates prior good Dexie providerLimits after restart + failed poll and reflects in isCostBudgetExhausted", async () => {
+    const now = 1_765_000_000_000
+    const resetAt = now + 3_600_000
+    mockProviderLimitRows = [
+      {
+        provider: "codex",
+        accountId: "real-vault-acc",
+        fetchedAt: now - 120_000,
+        meters: [
+          { id: "session", label: "5h", kind: "window", usedPct: 98, resetAt, status: "crit" },
+        ],
+      },
+      {
+        provider: "codex",
+        accountId: "real-vault-acc",
+        fetchedAt: now - 10_000,
+        error: "network error",
+        meters: [],
+      },
+    ]
+    const load = async () =>
+      ({
+        codexSubscriptionSettings: {
+          autoRefreshNearExpiry: true,
+          probeEnabled: false,
+          visibleIntervalMs: 300_000,
+          idleIntervalMs: 1_800_000,
+          warnThresholdPct: 90,
+          quotaProtectionEnabled: true,
+          quotaProtection5hPct: 95,
+          quotaProtection7dPct: 98,
+        },
+      }) as AppSettings
+
+    // Without explicit accountId, still resolves real-vault-acc from Dexie (never literal "default").
+    await expect(
+      isCostBudgetExhausted({
+        providerId: "codex",
+        modelId: "gpt-6.2-sol",
+        loadSettings: load,
+        now,
+      })
+    ).resolves.toBe(true)
+
+    // And when loadSettings fails, hydrated settings still enforce quota protection.
+    mockHydratedSettings.codexSubscriptionSettings = (await load()).codexSubscriptionSettings
+    const brokenLoad = async () => {
+      throw new Error("dexie settings offline")
+    }
+    const fallbackDecision = await enforceCostBudget({
+      providerId: "codex",
+      modelId: "gpt-6.2-sol",
+      loadSettings: brokenLoad,
+      now,
+    })
+    expect(fallbackDecision.allowed).toBe(false)
+    expect(fallbackDecision.quotaProtection?.code).toBe("official_quota_protection")
+  })
+
+  it("enforces Anthropic quota protection from persisted subscriptionUsage snapshot", async () => {
+    const now = 1_765_000_000_000
+    mockLatestAnthropicSnap = {
+      fetchedAt: now - 5_000,
+      source: "probe",
+      status: "allowed_warning",
+      representativeClaim: "seven_day",
+      fiveHour: { utilization: 0.4, resetAt: now + 3_600_000, status: "ok" },
+      sevenDay: { utilization: 0.99, resetAt: now + 86_400_000, status: "crit" },
+      fallbackPercentage: null,
+      overageDisabledReason: null,
+      rawHeaders: {},
+    }
+    const load = async () =>
+      ({
+        subscriptionSettings: {
+          quotaProtectionEnabled: true,
+          quotaProtection5hPct: 95,
+          quotaProtection7dPct: 98,
+        },
+      }) as unknown as AppSettings
+
+    const decision = await enforceCostBudget({
+      providerId: "anthropic",
+      modelId: "claude-sonnet-5-5",
+      loadSettings: load,
+      now,
+    })
+    expect(decision.allowed).toBe(false)
+    expect(decision.quotaProtection).toMatchObject({
+      code: "official_quota_protection",
+      windowId: "seven_day",
+      utilizationPct: 99,
+      thresholdPct: 98,
+    })
+  })
+
+  it("R01: maps external Codex/Claude-Code agent presets and respects per-session accountId", async () => {
+    expect(resolveQuotaProtectionProvider("cognia:external-agent:codex")).toBe("codex")
+    expect(resolveQuotaProtectionProvider("cognia:external-agent:codex-app-server")).toBe("codex")
+    expect(resolveQuotaProtectionProvider("cognia:external-agent:claude-code")).toBe("anthropic")
+    expect(resolveQuotaProtectionProvider("cognia:external-agent", "codex-acp")).toBe("codex")
+    expect(resolveQuotaProtectionProvider("openai")).toBeNull()
+
+    const now = 1_765_000_000_000
+    const resetAt = now + 3_600_000
+    mockProviderLimitRows = [
+      {
+        provider: "codex",
+        accountId: "acc-a",
+        fetchedAt: now - 10_000,
+        meters: [
+          { id: "session", label: "5h", kind: "window", usedPct: 99, resetAt, status: "crit" },
+        ],
+      },
+      {
+        provider: "codex",
+        accountId: "acc-b",
+        fetchedAt: now - 10_000,
+        meters: [
+          { id: "session", label: "5h", kind: "window", usedPct: 20, resetAt, status: "ok" },
+        ],
+      },
+    ]
+    const load = async () =>
+      ({
+        codexSubscriptionSettings: {
+          autoRefreshNearExpiry: true,
+          probeEnabled: false,
+          visibleIntervalMs: 300_000,
+          idleIntervalMs: 1_800_000,
+          warnThresholdPct: 90,
+          quotaProtectionEnabled: true,
+          quotaProtection5hPct: 95,
+          quotaProtection7dPct: 98,
+        },
+      }) as AppSettings
+
+    // External codex-app-server turn bound to acc-a is paused.
+    const blocked = await enforceCostBudget({
+      providerId: "cognia:external-agent:codex-app-server",
+      accountId: "acc-a",
+      modelId: "gpt-6.2-sol",
+      loadSettings: load,
+      now,
+    })
+    expect(blocked.allowed).toBe(false)
+    expect(blocked.quotaProtection?.code).toBe("official_quota_protection")
+
+    // External codex turn bound to secondary acc-b (at 20%) is allowed.
+    const allowed = await enforceCostBudget({
+      providerId: "cognia:external-agent",
+      externalAgentPreset: "codex",
+      accountId: "acc-b",
+      modelId: "gpt-6.2-sol",
+      loadSettings: load,
+      now,
+    })
+    expect(allowed.allowed).toBe(true)
+  })
+
+  it("R02: enforceOfficialQuotaProtection enforces soft-brake on Router+Fusion turns without touching USD ceilings", async () => {
+    const now = 1_765_000_000_000
+    readSpendMock.mockResolvedValue({ dayUsd: 999, monthUsd: 999 })
+    recordQuotaWindows(
+      "codex",
+      "acc-rf",
+      [{ windowId: "five_hour", utilizationPct: 96, resetAt: now + 3_600_000 }],
+      now
+    )
+    const load = async () =>
+      ({
+        costBudget: { dailyUsd: 1 },
+        codexSubscriptionSettings: {
+          autoRefreshNearExpiry: true,
+          probeEnabled: false,
+          visibleIntervalMs: 300_000,
+          idleIntervalMs: 1_800_000,
+          warnThresholdPct: 90,
+          quotaProtectionEnabled: true,
+          quotaProtection5hPct: 95,
+          quotaProtection7dPct: 98,
+        },
+      }) as AppSettings
+
+    // Non-official provider skips immediately without reading USD spend.
+    await expect(
+      enforceOfficialQuotaProtection({ providerId: "openai", loadSettings: load, now })
+    ).resolves.toMatchObject({ allowed: true })
+    expect(readSpendMock).not.toHaveBeenCalled()
+
+    // Official Codex turn is paused even under Router+Fusion.
+    const paused = await enforceOfficialQuotaProtection({
+      providerId: "codex",
+      accountId: "acc-rf",
+      modelId: "gpt-6.2-sol",
+      loadSettings: load,
+      now,
+    })
+    expect(paused.allowed).toBe(false)
+    expect(paused.quotaProtection?.code).toBe("official_quota_protection")
+    expect(readSpendMock).not.toHaveBeenCalled()
+  })
+
+  it("R03: Anthropic prefers newer subscriptionUsage headers over stale providerLimits while keeping per-model meters", async () => {
+    const now = 1_765_000_000_000
+    const reset5h = now + 3_600_000
+    const reset7d = now + 86_400_000
+    // Stale endpoint poll (1h ago) reports 40% session and 99% weekly_opus.
+    mockProviderLimitRows = [
+      {
+        provider: "anthropic",
+        accountId: "acc-anth",
+        fetchedAt: now - 3_600_000,
+        meters: [
+          {
+            id: "session",
+            label: "5h",
+            kind: "window",
+            usedPct: 40,
+            resetAt: reset5h,
+            status: "ok",
+          },
+          {
+            id: "weekly_opus",
+            label: "Opus",
+            kind: "window",
+            usedPct: 99,
+            resetAt: reset7d,
+            status: "crit",
+          },
+        ],
+      },
+    ]
+    // Live response header (5s ago) reports 97% 5h session!
+    mockLatestAnthropicSnap = {
+      fetchedAt: now - 5_000,
+      source: "headers",
+      status: "allowed_warning",
+      representativeClaim: "five_hour",
+      fiveHour: { utilization: 0.97, resetAt: reset5h, status: "crit" },
+      sevenDay: { utilization: 0.5, resetAt: reset7d, status: "ok" },
+      fallbackPercentage: null,
+      overageDisabledReason: null,
+      rawHeaders: {},
+    }
+    const load = async () =>
+      ({
+        subscriptionSettings: {
+          quotaProtectionEnabled: true,
+          quotaProtection5hPct: 95,
+          quotaProtection7dPct: 98,
+        },
+      }) as unknown as AppSettings
+
+    const sonnet = await enforceCostBudget({
+      providerId: "anthropic",
+      accountId: "acc-anth",
+      modelId: "claude-sonnet-5-5",
+      loadSettings: load,
+      now,
+    })
+    expect(sonnet.allowed).toBe(false)
+    expect(sonnet.quotaProtection).toMatchObject({
+      windowId: "five_hour",
+      utilizationPct: 97,
+    })
+  })
+
+  it("R06: detects pay-as-you-go Anthropic API-key auth and skips OAuth subscription soft-brake", async () => {
+    expect(isAnthropicApiKeyAuth({ env: { ANTHROPIC_API_KEY: "sk-ant-api03-test" } })).toBe(true)
+    expect(
+      isAnthropicApiKeyAuth({
+        env: { ANTHROPIC_API_KEY: "sk-ant-api03-test", CLAUDE_CODE_OAUTH_TOKEN: "oauth-tok" },
+      })
+    ).toBe(false)
+    expect(
+      isAnthropicApiKeyAuth({
+        providerCredentials: { apiKey: "sk-ant-api03-test", protocol: "anthropic" } as never,
+      })
+    ).toBe(true)
+
+    const now = 1_765_000_000_000
+    recordQuotaWindows(
+      "anthropic",
+      "acc-anth",
+      [{ windowId: "five_hour", utilizationPct: 99, resetAt: now + 3_600_000 }],
+      now
+    )
+    const load = async () =>
+      ({
+        subscriptionSettings: {
+          quotaProtectionEnabled: true,
+          quotaProtection5hPct: 95,
+          quotaProtection7dPct: 98,
+        },
+      }) as unknown as AppSettings
+
+    const apiKeyTurn = await enforceCostBudget({
+      providerId: "anthropic",
+      accountId: "acc-anth",
+      modelId: "claude-sonnet-5-5",
+      usesApiKeyAuth: true,
+      loadSettings: load,
+      now,
+    })
+    expect(apiKeyTurn.allowed).toBe(true)
+    expect(
+      await checkCostBudgetExhaustedReason({
+        providerId: "anthropic",
+        accountId: "acc-anth",
+        modelId: "claude-sonnet-5-5",
+        loadSettings: load,
+        now,
+      })
+    ).toBe("official_quota_protection")
   })
 })

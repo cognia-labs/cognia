@@ -49,11 +49,13 @@ function weekdayNames(locale: string): string[] {
 export interface UsageActivityMatrixProps {
   matrix: ActivityMatrix
   testid?: string
+  formatCostBucket?: (costUsd: number, unpricedTurns: number, turns: number) => string
 }
 
 export function UsageActivityMatrix({
   matrix,
   testid = "usage-activity-matrix",
+  formatCostBucket: formatCostBucketProp,
 }: UsageActivityMatrixProps) {
   const t = useTranslations("usageInsights.activity")
   const locale = useLocale()
@@ -88,7 +90,7 @@ export function UsageActivityMatrix({
                   weekday: names[weekday],
                   hour,
                   turns,
-                  cost: formatBucketCost(
+                  cost: (formatCostBucketProp ?? formatBucketCost)(
                     matrix.costUsd[weekday][hour],
                     matrix.unpricedTurns[weekday][hour],
                     turns

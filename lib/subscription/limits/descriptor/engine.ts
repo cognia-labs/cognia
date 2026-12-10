@@ -55,7 +55,13 @@ export function resolveReset(
   const raw = getAtPath(root, path)
   if (unit === "iso") {
     if (typeof raw !== "string") return null
-    const ms = Date.parse(raw)
+    const trimmed = raw.trim()
+    // Normalize space-separated UTC timestamps ("YYYY-MM-DD HH:mm:ss", used by
+    // Xiaomi MiMo Token Plan) to strict RFC 3339 so WebKit parses them reliably.
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed
+    const ms = Date.parse(normalized)
     return Number.isFinite(ms) ? ms : null
   }
   const num = coerceNum(raw)
