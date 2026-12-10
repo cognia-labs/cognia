@@ -44,14 +44,34 @@ use serde::{Deserialize, Serialize};
 
 use frame::FrozenFrame;
 use geometry::{
-    CssPoint, CssRect, DesktopPoint, DisplayGeometry, ElementRectVerdict, TARGET_MOVE_TOLERANCE,
-    judge_element_rect, rects_within, window_at,
+    judge_element_rect, rects_within, window_at, CssPoint, CssRect, DesktopPoint, DisplayGeometry,
+    ElementRectVerdict, TARGET_MOVE_TOLERANCE,
 };
 use probe::{HoverAnswer, ProbeWorker};
 use session::{CancelOutcome, FrozenState, PickStore, ResultMeta, Ticket};
 
 pub use frame::EncodedImage;
+pub use geometry::WindowSnapshot;
 pub use reference::DesktopElementReference;
+
+/// Enumerate currently visible on-screen windows intersecting `desktop_bounds`
+/// in front-to-back z-order.
+///
+/// Reused by the selection toolbar's OCR fallback so a screen-rect capture can
+/// prove unoccluded single-window ownership before attributing text to an app.
+pub fn list_visible_windows_in(
+    desktop_bounds: crate::automation::types::Rect,
+    own_pid: u32,
+) -> Vec<WindowSnapshot> {
+    let display = DisplayGeometry {
+        id: String::new(),
+        desktop_bounds,
+        css_per_desktop_unit: 1.0,
+        pixel_width: desktop_bounds.width.max(0) as u32,
+        pixel_height: desktop_bounds.height.max(0) as u32,
+    };
+    platform::list_windows(&display, own_pid)
+}
 
 /// Where the picker was opened from. Decides what the shell hides before the
 /// freeze and what it restores afterwards.
@@ -423,7 +443,9 @@ impl RegionPicker {
         }
         let (display, frame) = platform::freeze_display_at(cursor)?;
         if !display.is_valid() {
-            return Err(PickError::capture_failed("the frozen display has no usable geometry"));
+            return Err(PickError::capture_failed(
+                "the frozen display has no usable geometry",
+            ));
         }
         let windows = platform::list_windows(&display, self.own_pid);
         let element_snap = self.capabilities().element_snap;
@@ -677,7 +699,11 @@ impl RegionPicker {
         self.store.cancel_any()
     }
 
-    pub fn result_meta(&self, result_id: &str, account_epoch: u64) -> Result<ResultMeta, PickError> {
+    pub fn result_meta(
+        &self,
+        result_id: &str,
+        account_epoch: u64,
+    ) -> Result<ResultMeta, PickError> {
         self.store
             .result_meta(result_id, account_epoch, Instant::now())
     }
@@ -686,7 +712,11 @@ impl RegionPicker {
         self.store.pending_results(account_epoch, Instant::now())
     }
 
-    pub fn take_image(&self, result_id: &str, account_epoch: u64) -> Result<EncodedImage, PickError> {
+    pub fn take_image(
+        &self,
+        result_id: &str,
+        account_epoch: u64,
+    ) -> Result<EncodedImage, PickError> {
         self.store
             .take_image(result_id, account_epoch, Instant::now())
     }

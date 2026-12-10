@@ -459,9 +459,12 @@ export async function revealSelectionToolbar(candidateId: string): Promise<void>
   await invoke(OVERLAY_COMMANDS.reveal, { candidateId })
 }
 
-export async function setSelectionToolbarInteractive(interactive: boolean): Promise<void> {
+export async function setSelectionToolbarInteractive(
+  candidateId: string,
+  interactive: boolean
+): Promise<void> {
   if (!isTauri()) return
-  await invoke(OVERLAY_COMMANDS.setInteractive, { interactive })
+  await invoke(OVERLAY_COMMANDS.setInteractive, { candidateId, interactive })
 }
 
 /**
@@ -490,9 +493,12 @@ export async function resizeSelectionToolbar(
 }
 
 /** Freeze (or resume) the idle countdown — pointer hover, pending, speaking. */
-export async function setSelectionToolbarKeepAlive(keepAlive: boolean): Promise<void> {
+export async function setSelectionToolbarKeepAlive(
+  candidateId: string,
+  keepAlive: boolean
+): Promise<void> {
   if (!isTauri()) return
-  await invoke(OVERLAY_COMMANDS.setKeepAlive, { keepAlive })
+  await invoke(OVERLAY_COMMANDS.setKeepAlive, { candidateId, keepAlive })
 }
 
 /** Report that a remember/speak action has settled, releasing the toolbar. */

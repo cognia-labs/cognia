@@ -20,9 +20,14 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::automation::backend::SelectionPreflight;
 use crate::automation::commands::AutomationState;
-use crate::automation::input_monitor::{InputButton, InputEvent, InputSubscription};
+use crate::automation::input_monitor::{
+    InputButton, InputEvent, InputModifiers, InputSubscription,
+};
 use crate::automation::platform::shared::credential_window;
 use crate::automation::platform::shared::desktop_space::{self, DesktopMonitor};
+use crate::automation::region_pick::{
+    geometry::intersect as intersect_rect, list_visible_windows_in, WindowSnapshot,
+};
 use crate::automation::selection::{build_text_selection, TextSelectionSnapshot};
 use crate::automation::selection_events::{self, SelectionSubscription};
 use crate::automation::types::{EventFilter, EventKind, Point, Rect, SubscriptionId};
@@ -203,6 +208,30 @@ fn resolve_trigger(intent: ClickIntent, settle_armed: bool) -> Option<SelectionT
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct SettleState {
     deadline_ms: Option<i64>,
+    /// Capture generation active when the timer was armed. Any dismissal
+    /// (Escape, scroll, click-away) or manual capture bumps `capture_generation`,
+    /// automatically disarming stale observer timers (#20).
+    armed_generation: Option<u64>,
+}
+
+impl SettleState {
+    fn arm(&mut self, deadline_ms: i64, capture_generation: u64) {
+        self.deadline_ms = Some(deadline_ms);
+        self.armed_generation = Some(capture_generation);
+    }
+
+    fn clear(&mut self) {
+        self.deadline_ms = None;
+        self.armed_generation = None;
+    }
+
+    fn is_armed(&self) -> bool {
+        self.deadline_ms.is_some()
+    }
+
+    fn matches_generation(&self, capture_generation: u64) -> bool {
+        self.armed_generation == Some(capture_generation)
+    }
 }
 
 /// What a selection signal should do to the settle timer.
@@ -655,11 +684,10 @@ struct SelectionToolbarInner {
     /// Kept apart from `candidate.anchor_rect`, which stays the selection's own
     /// bounds: that is what replacement compares against a live re-read.
     placement_anchor: Mutex<Option<Rect>>,
-    /// Set while the desktop region picker holds the screen
-    /// (`capture::region_picker`). No candidate is shown meanwhile: the user
-    /// is drawing on a frozen image, and a toolbar popping up over it would
-    /// both cover the selection and steal the keyboard from the overlay.
-    region_pick_active: AtomicBool,
+    /// Owner session id while the desktop region picker holds the screen
+    /// (`capture::region_picker`). Scoped by session id so a retiring session's
+    /// cleanup can never unpause a newer region-pick session (#23).
+    region_pick_owner: Mutex<Option<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -674,24 +702,32 @@ impl SelectionToolbarState {
 
     /// Stand down for a region pick: hide whatever is showing, at once (the
     /// next thing on screen is the freeze, which must not contain the
-    /// toolbar), and show no new candidate until [`Self::resume_after_region_pick`].
-    pub fn pause_for_region_pick<R: Runtime>(&self, app: &AppHandle<R>) {
-        hold_candidates_for_region_pick(&self.inner, true);
+    /// toolbar), and show no new candidate until [`Self::resume_after_region_pick`]
+    /// is called for this same session id.
+    pub fn pause_for_region_pick<R: Runtime>(&self, app: &AppHandle<R>, session_id: &str) {
+        pause_candidates_for_region_pick(&self.inner, session_id);
         dismiss(app, &self.inner, DismissReason::Interrupted);
     }
 
-    pub fn resume_after_region_pick(&self) {
-        hold_candidates_for_region_pick(&self.inner, false);
+    pub fn resume_after_region_pick(&self, session_id: &str) {
+        resume_candidates_for_region_pick(&self.inner, session_id);
     }
 }
 
-fn hold_candidates_for_region_pick(inner: &SelectionToolbarInner, held: bool) {
-    inner.region_pick_active.store(held, Ordering::SeqCst);
+fn pause_candidates_for_region_pick(inner: &SelectionToolbarInner, session_id: &str) {
+    *inner.region_pick_owner.lock() = Some(session_id.to_string());
+}
+
+fn resume_candidates_for_region_pick(inner: &SelectionToolbarInner, session_id: &str) {
+    let mut owner = inner.region_pick_owner.lock();
+    if owner.as_deref() == Some(session_id) {
+        *owner = None;
+    }
 }
 
 /// Refuse to show a candidate while the region picker holds the screen.
 fn require_no_region_pick(inner: &SelectionToolbarInner) -> Result<(), String> {
-    if inner.region_pick_active.load(Ordering::SeqCst) {
+    if inner.region_pick_owner.lock().is_some() {
         return Err("selection candidates are paused while a region is being picked".into());
     }
     Ok(())
@@ -791,6 +827,10 @@ pub async fn selection_toolbar_start(
                                 press = Some(PressRecord { x, y, ts_ms });
                             }
                             if !point_inside_toolbar(&app_handle, &coordinator, x, y) {
+                                settle.clear();
+                                if let Some(handle) = pending_read.take() {
+                                    handle.abort();
+                                }
                                 dismiss(&app_handle, &coordinator, DismissReason::Interrupted);
                             }
                         }
@@ -808,25 +848,30 @@ pub async fn selection_toolbar_start(
                             previous_release = Some(release);
                             click_count = count;
 
-                            match resolve_trigger(intent, settle.deadline_ms.is_some()) {
+                            if *coordinator.mode.lock() != SelectionToolbarMode::Automatic {
+                                settle.clear();
+                                continue;
+                            }
+
+                            match resolve_trigger(intent, settle.is_armed()) {
                                 // The observer already saw this gesture; its
                                 // settle timer fires next tick now that the
                                 // mid-drag interlock is released. Reading here
                                 // too would duplicate the work.
                                 Some(SelectionTrigger::AxObserver) => {}
                                 Some(SelectionTrigger::Click) => {
-                                    settle.deadline_ms = None;
+                                    settle.clear();
                                     if let Some(handle) = pending_read.take() {
                                         handle.abort();
                                     }
-                                    pending_read = Some(spawn_publish(
+                                    pending_read = spawn_publish(
                                         &app_handle,
                                         &coordinator,
                                         &automation_handle,
                                         SelectionTrigger::Click,
                                         intent,
                                         selection_release,
-                                    ));
+                                    );
                                 }
                                 // A plain click on an app that posts nothing.
                                 // This is the common case, and it now costs
@@ -834,18 +879,38 @@ pub async fn selection_toolbar_start(
                                 None => {}
                             }
                         }
-                        InputEvent::Scroll { .. } => {
-                            dismiss(&app_handle, &coordinator, DismissReason::Interrupted)
+                        InputEvent::Scroll { x, y, .. } => {
+                            // Scrolling inside the More menu, language list, or
+                            // result sheet stays within the toolbar's own hit
+                            // rects and must not dismiss it (#21).
+                            if !point_inside_toolbar(&app_handle, &coordinator, x, y) {
+                                settle.clear();
+                                if let Some(handle) = pending_read.take() {
+                                    handle.abort();
+                                }
+                                dismiss(&app_handle, &coordinator, DismissReason::Interrupted);
+                            }
                         }
-                        InputEvent::KeyDown { vk, ts_ms, .. } => {
+                        InputEvent::KeyDown {
+                            vk,
+                            modifiers,
+                            ts_ms,
+                            ..
+                        } => {
                             selection_release = None;
-                            handle_key_down(
+                            if handle_key_down(
                                 &app_handle,
                                 &coordinator,
                                 vk,
+                                modifiers,
                                 ts_ms,
-                                settle.deadline_ms.is_some(),
-                            );
+                                settle.is_armed(),
+                            ) {
+                                settle.clear();
+                                if let Some(handle) = pending_read.take() {
+                                    handle.abort();
+                                }
+                            }
                         }
                         _ => {}
                     }
@@ -858,13 +923,20 @@ pub async fn selection_toolbar_start(
                     {
                         continue;
                     }
+                    let automatic = *coordinator.mode.lock() == SelectionToolbarMode::Automatic;
                     match settle_decision(signal.selected_len, signal.at_ms) {
                         SettleAction::DismissNow => {
-                            settle.deadline_ms = None;
+                            settle.clear();
+                            if let Some(read) = pending_read.take() {
+                                read.abort();
+                            }
                             dismiss(&app_handle, &coordinator, DismissReason::Interrupted);
                         }
                         SettleAction::Ignore => {
-                            settle.deadline_ms = None;
+                            settle.clear();
+                            if let Some(read) = pending_read.take() {
+                                read.abort();
+                            }
                             // A long live selection must also retire any older
                             // candidate. Otherwise the next action chord would
                             // dispatch against stale short text instead of
@@ -873,36 +945,51 @@ pub async fn selection_toolbar_start(
                         }
                         // Re-arming pushes the deadline out, so a burst of
                         // keystrokes collapses into a single publish once the
-                        // user stops moving the caret.
+                        // user stops moving the caret. In Manual mode we never
+                        // arm auto-detection timers, so explicit shortcuts
+                        // cannot be superseded (#20).
                         SettleAction::Arm { deadline_ms } => {
                             if let Some(read) = pending_read.take() {
                                 read.abort();
                             }
                             dismiss(&app_handle, &coordinator, DismissReason::Interrupted);
-                            settle.deadline_ms = Some(deadline_ms);
+                            if automatic {
+                                let gen = coordinator.capture_generation.load(Ordering::SeqCst);
+                                settle.arm(deadline_ms, gen);
+                            } else {
+                                settle.clear();
+                            }
                         }
                     }
                 }
 
                 _ = settle_sleep(settle.deadline_ms) => {
-                    settle.deadline_ms = None;
+                    let armed = settle;
+                    settle.clear();
                     // Mid-drag the selection is still changing under the
                     // cursor; the mouse-up will publish it. Firing here would
                     // pop the capsule out from under the moving pointer.
                     if left_button_down {
                         continue;
                     }
+                    if *coordinator.mode.lock() != SelectionToolbarMode::Automatic
+                        || !armed.matches_generation(
+                            coordinator.capture_generation.load(Ordering::SeqCst),
+                        )
+                    {
+                        continue;
+                    }
                     if let Some(handle) = pending_read.take() {
                         handle.abort();
                     }
-                    pending_read = Some(spawn_publish(
+                    pending_read = spawn_publish(
                         &app_handle,
                         &coordinator,
                         &automation_handle,
                         SelectionTrigger::AxObserver,
                         ClickIntent::Ignore,
                         selection_release,
-                    ));
+                    );
                 }
             }
         }
@@ -945,12 +1032,18 @@ fn spawn_publish<R: Runtime>(
     trigger: SelectionTrigger,
     intent: ClickIntent,
     selection_release: Option<(i32, i32)>,
-) -> tauri::async_runtime::JoinHandle<()> {
+) -> Option<tauri::async_runtime::JoinHandle<()>> {
+    // Check mode BEFORE `begin_capture` so a dormant observer or mouse-up in
+    // Manual mode can never increment `capture_generation` and cancel a live
+    // manual shortcut capture (#20).
+    if *inner.mode.lock() != SelectionToolbarMode::Automatic {
+        return None;
+    }
     let app = app.clone();
     let inner = inner.clone();
     let automation = automation.clone();
     let generation = begin_capture(&inner);
-    tauri::async_runtime::spawn(async move {
+    Some(tauri::async_runtime::spawn(async move {
         if *inner.mode.lock() != SelectionToolbarMode::Automatic {
             return;
         }
@@ -1052,7 +1145,7 @@ fn spawn_publish<R: Runtime>(
                     preflight.pid,
                 );
         let _ = show_candidate(&app, &inner, candidate, selection_release, generation, None);
-    })
+    }))
 }
 
 /// Reduce a page URL to `scheme://host/path`.
@@ -1153,6 +1246,53 @@ fn pad_rect(rect: Rect, pad: i32) -> Rect {
     }
 }
 
+/// True when `inner` lies completely within `outer`.
+fn rect_contained_in(inner: Rect, outer: Rect) -> bool {
+    inner.width > 0
+        && inner.height > 0
+        && inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.x.saturating_add(inner.width) <= outer.x.saturating_add(outer.width)
+        && inner.y.saturating_add(inner.height) <= outer.y.saturating_add(outer.height)
+}
+
+/// Prove that a drag `bounds` lies completely inside a single unoccluded
+/// on-screen window owned by `expected_pid`, and clip `OCR_REGION_PAD` to that
+/// window so OCR can never read pixels from another app or floating overlay
+/// and misattribute them to the foreground app (#07).
+fn resolve_unoccluded_ocr_region(
+    bounds: Rect,
+    pad: i32,
+    expected_pid: u32,
+    windows: &[WindowSnapshot],
+) -> Option<(Rect, WindowSnapshot)> {
+    let mut matched_index = None;
+    for (index, window) in windows.iter().enumerate() {
+        if intersect_rect(bounds, window.bounds).is_none() {
+            continue;
+        }
+        // The front-most window intersecting the drag must belong to the
+        // preflighted app AND contain the entire drag rectangle.
+        if window.pid != expected_pid || !rect_contained_in(bounds, window.bounds) {
+            return None;
+        }
+        matched_index = Some(index);
+        break;
+    }
+    let index = matched_index?;
+    let target = &windows[index];
+    let clipped = intersect_rect(pad_rect(bounds, pad), target.bounds)?;
+    // Reject if any higher z-order window (even from another app or Cognia's
+    // own overlay) overlaps the padded capture rectangle.
+    if windows[..index]
+        .iter()
+        .any(|above| intersect_rect(clipped, above.bounds).is_some())
+    {
+        return None;
+    }
+    Some((clipped, target.clone()))
+}
+
 /// Read the selected text off the screen when the accessibility API has none.
 ///
 /// Returns `None` — silently — whenever any gate fails. In particular, a
@@ -1169,6 +1309,7 @@ async fn ocr_fallback<R: Runtime>(
     generation: u64,
 ) -> Option<ExternalSelectionCandidate> {
     let source_app = preflight.process_name.as_deref()?;
+    let expected_pid = preflight.pid?;
     let registry = app.state::<cognia_ocr::NativeOcrRegistry>();
     let available = registry.available_ids().await;
     let backend = available
@@ -1195,25 +1336,34 @@ async fn ocr_fallback<R: Runtime>(
     {
         return None;
     }
-    let region = pad_rect(bounds, OCR_REGION_PAD);
+    let query_bounds = pad_rect(bounds, OCR_REGION_PAD);
     let capture_owner = inner.clone();
-    let shot = tokio::task::spawn_blocking(move || {
+    let (shot, matched_window) = tokio::task::spawn_blocking(move || {
         if !capture_is_current(&capture_owner, generation)
             || cfg!(target_os = "windows") && credential_window::is_credential_window_focused()
         {
             return None;
         }
-        Some(
-            crate::automation::platform::shared::screenshot::capture_global_region(
-                region,
-                crate::automation::types::ImageFormat::Png,
-            ),
+        let own_pid = std::process::id();
+        let windows_before = list_visible_windows_in(query_bounds, own_pid);
+        let (region, matched_before) =
+            resolve_unoccluded_ocr_region(bounds, OCR_REGION_PAD, expected_pid, &windows_before)?;
+        let shot = crate::automation::platform::shared::screenshot::capture_global_region(
+            region,
+            crate::automation::types::ImageFormat::Png,
         )
+        .map_err(|error| log::debug!("selection toolbar: OCR capture failed: {error}"))
+        .ok()?;
+        let windows_after = list_visible_windows_in(query_bounds, own_pid);
+        let (_, matched_after) =
+            resolve_unoccluded_ocr_region(bounds, OCR_REGION_PAD, expected_pid, &windows_after)?;
+        if matched_before.id != matched_after.id {
+            return None;
+        }
+        Some((shot, matched_after))
     })
     .await
-    .ok()??
-    .map_err(|error| log::debug!("selection toolbar: OCR capture failed: {error}"))
-    .ok()?;
+    .ok()??;
 
     if !capture_is_current(inner, generation)
         || allowed_preflight(inner, automation).await.as_ref() != Some(preflight)
@@ -1244,32 +1394,54 @@ async fn ocr_fallback<R: Runtime>(
     {
         return None;
     }
-    let snapshot = build_text_selection(
-        &result.text,
-        source_app,
-        preflight.window_title.as_deref(),
-        Some(bounds),
-    )?;
+    let attributed_app = matched_window.app_name.as_deref().unwrap_or(source_app);
+    if app_is_disabled(inner, attributed_app)
+        || credential_window::selection_context_is_sensitive(
+            Some(attributed_app),
+            matched_window
+                .title
+                .as_deref()
+                .or(preflight.window_title.as_deref()),
+            preflight.secure_field,
+        )
+    {
+        return None;
+    }
+    let window_title = matched_window
+        .title
+        .as_deref()
+        .or(preflight.window_title.as_deref());
+    // Attach the focused browser URL only when the captured window title
+    // agrees with the preflighted focused window; another window of the same
+    // browser PID can show an unrelated page.
+    let source_url = if matched_window.title.is_some()
+        && preflight.window_title.is_some()
+        && matched_window.title != preflight.window_title
+    {
+        None
+    } else {
+        trim_source_url(preflight.source_url.as_deref())
+    };
+    let snapshot = build_text_selection(&result.text, attributed_app, window_title, Some(bounds))?;
     Some(
         ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Ocr)
-            .with_source_element(
-                None,
-                trim_source_url(preflight.source_url.as_deref()),
-                None,
-                false,
-                preflight.pid,
-            ),
+            .with_source_element(None, source_url, None, false, Some(matched_window.pid)),
     )
 }
 
 /// Key handling, extracted so the monitor loop stays readable.
+///
+/// Returns `true` when any pending observer settle timer and in-flight read
+/// should be cleared synchronously by the monitor loop (e.g. Escape or a bare
+/// navigation key outside the toolbar).
 fn handle_key_down<R: Runtime>(
     app: &AppHandle<R>,
     inner: &Arc<SelectionToolbarInner>,
     vk: u32,
+    modifiers: InputModifiers,
     ts_ms: i64,
     settle_armed: bool,
-) {
+) -> bool {
     let window = app.get_webview_window(SELECTION_TOOLBAR_LABEL);
     let toolbar_focused = toolbar_is_focused(app);
     if is_escape_key(vk) {
@@ -1285,30 +1457,38 @@ fn handle_key_down<R: Runtime>(
                     (),
                 );
             }
-        } else {
-            dismiss(app, inner, DismissReason::Interrupted);
+            return false;
         }
-        return;
+        dismiss(app, inner, DismissReason::Interrupted);
+        return true;
     }
     if is_modifier_key(vk) {
         // Holding ⌥⇧ is the start of an action chord, never a sign the user
         // has moved on.
-        return;
-    }
-    if is_selection_navigation_key(vk, settle_armed) {
-        // These keys are how a keyboard user *builds* the selection we are
-        // waiting to show. Treating them as "moved on" made the keyboard path
-        // cancel itself on the very keystroke that armed it.
-        return;
+        return false;
     }
     if toolbar_focused {
-        return;
+        // Let arrows / Home / End / type-ahead work inside an open More or
+        // language panel without dismissing the toolbar.
+        return false;
+    }
+    if is_selection_navigation_key(vk, modifiers, settle_armed) {
+        // Shift+arrow (while building a selection) or Cmd/Ctrl+A while the
+        // observer settle is armed: do not cancel the selection being built.
+        return false;
+    }
+    // A bare navigation key (arrow / Home / End / PgUp / PgDn with no Shift
+    // and no shortcut modifier) collapses the selection in apps that do not
+    // post AX/UIA selection-change notifications — retire any cached candidate
+    // immediately so an action chord cannot reuse stale text (#22).
+    if is_bare_navigation_key(vk, modifiers) {
+        dismiss(app, inner, DismissReason::Interrupted);
+        return true;
     }
     // Typing anywhere else means the user has moved on — but only once the
-    // action chords have had their say. See `shortcut_claim_ms`: the tap cannot
-    // see modifiers, so dismissing here on sight nulled the candidate before
-    // `dispatch_shortcut` could read it, and every ⌥⇧1–⌥⇧6 press cancelled
-    // itself.
+    // action chords have had their say. See `shortcut_claim_ms`: dismissing
+    // here on sight could null the candidate before `dispatch_shortcut` reads
+    // it if the global shortcut hook fires slightly after the input tap.
     let generation = inner.capture_generation.load(Ordering::SeqCst);
     let inner = inner.clone();
     let app = app.clone();
@@ -1325,6 +1505,7 @@ fn handle_key_down<R: Runtime>(
             None,
         );
     });
+    false
 }
 
 fn toolbar_is_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
@@ -1752,6 +1933,7 @@ pub async fn selection_toolbar_execute(
     state: State<'_, SelectionToolbarState>,
     candidate_id: String,
     action: SelectionToolbarAction,
+    request_id: Option<String>,
 ) -> Result<(), String> {
     let candidate = state
         .inner
@@ -1801,7 +1983,14 @@ pub async fn selection_toolbar_execute(
             if app.get_webview_window("main").is_none() {
                 return Err("main window is unavailable".into());
             }
-            let payload = serde_json::json!({ "candidateId": candidate.id, "action": action });
+            let payload = match request_id {
+                Some(request_id) => serde_json::json!({
+                    "candidateId": candidate.id,
+                    "action": action,
+                    "requestId": request_id,
+                }),
+                None => serde_json::json!({ "candidateId": candidate.id, "action": action }),
+            };
             queue_selection_control(&app, &state.inner, "native", SELECTION_STAGE_EVENT, payload)?;
         }
     }
@@ -1954,16 +2143,21 @@ pub async fn selection_toolbar_finish(
 }
 
 /// Freeze or resume the idle countdown. Driven by pointer enter/leave on the
-/// capsule and by the renderer's pending / speaking states.
+/// capsule and by the renderer's pending / speaking states. Scoped to
+/// `candidate_id` so a stale update from an expired candidate cannot clear or
+/// freeze the next candidate's countdown (#19).
 #[tauri::command]
 pub async fn selection_toolbar_set_keep_alive(
     state: State<'_, SelectionToolbarState>,
     window: WebviewWindow,
+    candidate_id: String,
     keep_alive: bool,
 ) -> Result<(), String> {
     if window.label() != SELECTION_TOOLBAR_LABEL {
         return Err("selection toolbar keep-alive called from wrong window".into());
     }
+    let current = state.inner.candidate.lock();
+    require_current_candidate(current.as_ref(), &candidate_id)?;
     state.inner.keep_alive.store(keep_alive, Ordering::SeqCst);
     if !keep_alive {
         *state.inner.idle_deadline.lock() =
@@ -2067,18 +2261,37 @@ fn reveal_toolbar_window<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), St
 pub async fn selection_toolbar_set_interactive(
     state: State<'_, SelectionToolbarState>,
     window: WebviewWindow,
+    candidate_id: String,
     interactive: bool,
 ) -> Result<(), String> {
     if window.label() != SELECTION_TOOLBAR_LABEL {
         return Err("selection toolbar focus called from wrong window".into());
     }
-    state.inner.interactive.store(interactive, Ordering::SeqCst);
+    let (capture_generation, panel_generation) = {
+        let current = state.inner.candidate.lock();
+        require_current_candidate(current.as_ref(), &candidate_id)?;
+        let role = crate::pet_window::OverlayPanelRole::SelectionToolbar;
+        let panel_generation = crate::pet_window::current_overlay_panel_generation(role);
+        if interactive
+            && !crate::pet_window::overlay_panel_generation_is_current(role, panel_generation)
+        {
+            return Err("selection toolbar panel lifecycle is no longer open".into());
+        }
+        state.inner.interactive.store(interactive, Ordering::SeqCst);
+        (
+            state.inner.capture_generation.load(Ordering::SeqCst),
+            panel_generation,
+        )
+    };
     #[cfg(target_os = "windows")]
     {
         // Clearing `WS_EX_NOACTIVATE` is what lets the window accept the
         // keyboard at all, so the `set_focus` below is still required here.
+        if interactive && !capture_is_current(&state.inner, capture_generation) {
+            return Ok(());
+        }
         set_windows_interactive(&window, interactive)?;
-        if interactive {
+        if interactive && capture_is_current(&state.inner, capture_generation) {
             window.set_focus().map_err(|error| error.to_string())?;
         }
     }
@@ -2090,12 +2303,24 @@ pub async fn selection_toolbar_set_interactive(
     //
     // Resigning on the false edge matters just as much: a toolbar that stays
     // key after the language list closes keeps swallowing arrow keys that
-    // belong to the user's app.
+    // belong to the user's app. Passing the captured `(role, panel_generation)`
+    // ensures a late `interactive = true` queued on AppKit can never resurrect
+    // an already-dismissed panel (#19).
     #[cfg(target_os = "macos")]
-    crate::pet_window::set_overlay_panel_key(&window, interactive)?;
+    {
+        let _ = capture_generation;
+        let expected = interactive.then_some((
+            crate::pet_window::OverlayPanelRole::SelectionToolbar,
+            panel_generation,
+        ));
+        crate::pet_window::set_overlay_panel_key(&window, interactive, expected)?;
+    }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    if interactive {
-        window.set_focus().map_err(|error| error.to_string())?;
+    {
+        let _ = panel_generation;
+        if interactive && capture_is_current(&state.inner, capture_generation) {
+            window.set_focus().map_err(|error| error.to_string())?;
+        }
     }
     Ok(())
 }
@@ -2336,7 +2561,7 @@ fn is_modifier_key(vk: u32) -> bool {
 /// would dismiss itself the instant it was armed. `A` is included while a
 /// settle is pending because ⌘A / ^A is select-all; outside that window it is
 /// an ordinary letter and must still dismiss.
-fn is_selection_navigation_key(vk: u32, settle_armed: bool) -> bool {
+fn is_navigation_vk(vk: u32) -> bool {
     const VK_PRIOR: u32 = 0x21; // Page Up
     const VK_NEXT: u32 = 0x22; // Page Down
     const VK_END: u32 = 0x23;
@@ -2345,11 +2570,25 @@ fn is_selection_navigation_key(vk: u32, settle_armed: bool) -> bool {
     const VK_UP: u32 = 0x26;
     const VK_RIGHT: u32 = 0x27;
     const VK_DOWN: u32 = 0x28;
-    const VK_A: u32 = 0x41;
     matches!(
         vk,
         VK_PRIOR | VK_NEXT | VK_END | VK_HOME | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN
-    ) || (settle_armed && vk == VK_A)
+    )
+}
+
+/// Bare navigation keys (no Shift and no shortcut modifier) move the caret and
+/// collapse the active selection (#22).
+fn is_bare_navigation_key(vk: u32, modifiers: InputModifiers) -> bool {
+    is_navigation_vk(vk) && !modifiers.shift && !modifiers.ctrl && !modifiers.alt && !modifiers.meta
+}
+
+/// Keys that extend an active keyboard selection while the observer settle timer
+/// is armed. Bare navigation keys (without Shift) never build a selection and
+/// must invalidate any cached candidate (#22).
+fn is_selection_navigation_key(vk: u32, modifiers: InputModifiers, settle_armed: bool) -> bool {
+    const VK_A: u32 = 0x41;
+    (settle_armed && modifiers.shift && is_navigation_vk(vk))
+        || (settle_armed && vk == VK_A && (modifiers.meta || modifiers.ctrl))
 }
 
 /// Whether a freshly-read snapshot is the selection already on screen.
@@ -2849,7 +3088,7 @@ fn dismiss_matching_capture<R: Runtime>(
     // language list is open would otherwise leave a hidden panel holding the
     // keyboard.
     #[cfg(target_os = "macos")]
-    let _ = crate::pet_window::set_overlay_panel_key(&window, false);
+    let _ = crate::pet_window::set_overlay_panel_key(&window, false, None);
     let _ = window.emit_to(
         EventTarget::webview_window(SELECTION_TOOLBAR_LABEL),
         SELECTION_DISMISS_EVENT,
@@ -3391,25 +3630,46 @@ mod tests {
         }
     }
 
-    /// The keyboard path is broken without this: ⇧→ and ⇧↓ are the keystrokes
-    /// that *create* the selection, and they arrive as ordinary `KeyDown`
-    /// events. Left alone they land in the "user has moved on" branch and
-    /// dismiss the toolbar on the very keystroke that armed it.
+    /// Shifted navigation keys extend an active selection while the settle timer
+    /// is armed, whereas bare navigation keys collapse the selection and must
+    /// invalidate any cached candidate (#22).
     #[test]
-    fn selection_navigation_keys_do_not_count_as_moving_on() {
+    fn selection_navigation_keys_require_shift_and_bare_navigation_keys_dismiss() {
+        let bare = InputModifiers::default();
+        let shift = InputModifiers {
+            shift: true,
+            ..InputModifiers::default()
+        };
+        let cmd = InputModifiers {
+            meta: true,
+            ..InputModifiers::default()
+        };
         for vk in [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28] {
             assert!(
-                is_selection_navigation_key(vk, false),
-                "vk {vk:#04x} builds a selection and must not dismiss"
+                is_selection_navigation_key(vk, shift, true),
+                "Shift+vk {vk:#04x} while settle is armed builds a selection"
             );
+            assert!(
+                !is_selection_navigation_key(vk, bare, false),
+                "bare vk {vk:#04x} collapses selection and must dismiss"
+            );
+            assert!(
+                !is_selection_navigation_key(vk, bare, true),
+                "bare vk {vk:#04x} does not build a selection even if settle is armed"
+            );
+            assert!(
+                is_bare_navigation_key(vk, bare),
+                "bare vk {vk:#04x} must trigger immediate stale-candidate invalidation"
+            );
+            assert!(!is_bare_navigation_key(vk, shift));
         }
-        // ⌘A / ^A only counts while a settle is pending. Outside that window
-        // `A` is just a letter and must dismiss like any other typing.
-        assert!(is_selection_navigation_key(0x41, true));
-        assert!(!is_selection_navigation_key(0x41, false));
+        // ⌘A / ^A only counts while a settle is pending with Cmd or Ctrl.
+        assert!(is_selection_navigation_key(0x41, cmd, true));
+        assert!(!is_selection_navigation_key(0x41, bare, true));
+        assert!(!is_selection_navigation_key(0x41, cmd, false));
         // Ordinary typing still dismisses.
-        assert!(!is_selection_navigation_key(0x42, true));
-        assert!(!is_selection_navigation_key(0x31, true));
+        assert!(!is_selection_navigation_key(0x42, shift, true));
+        assert!(!is_selection_navigation_key(0x31, bare, true));
     }
 
     fn press(x: i32, y: i32, ts_ms: i64) -> PressRecord {
@@ -3855,14 +4115,84 @@ mod tests {
     }
 
     #[test]
-    fn a_region_pick_holds_back_new_candidates_until_it_ends() {
+    fn a_region_pick_holds_back_new_candidates_until_its_own_session_ends() {
         let inner = SelectionToolbarInner::default();
         assert!(require_no_region_pick(&inner).is_ok());
-        hold_candidates_for_region_pick(&inner, true);
+        pause_candidates_for_region_pick(&inner, "session-1");
         let refused = require_no_region_pick(&inner).unwrap_err();
         assert!(refused.contains("region"), "{refused}");
-        hold_candidates_for_region_pick(&inner, false);
+
+        // Session 2 replaces session 1; session 1's late resume cannot unpause
+        // session 2 (#23).
+        pause_candidates_for_region_pick(&inner, "session-2");
+        resume_candidates_for_region_pick(&inner, "session-1");
+        assert!(require_no_region_pick(&inner).is_err());
+
+        resume_candidates_for_region_pick(&inner, "session-2");
         assert!(require_no_region_pick(&inner).is_ok());
+    }
+
+    #[test]
+    fn ocr_region_requires_single_unoccluded_window_owned_by_preflight_pid() {
+        let target = WindowSnapshot {
+            id: 10,
+            pid: 42,
+            app_name: Some("Notes".into()),
+            bundle_id: None,
+            title: Some("Draft".into()),
+            bounds: rect(100, 100, 400, 300),
+            selectable: true,
+        };
+        let occluder = WindowSnapshot {
+            id: 20,
+            pid: 99,
+            app_name: Some("1Password".into()),
+            bundle_id: None,
+            title: Some("Vault".into()),
+            bounds: rect(150, 150, 200, 120),
+            selectable: true,
+        };
+
+        // Unoccluded drag inside target succeeds and clips pad to target bounds.
+        let (clipped, matched) =
+            resolve_unoccluded_ocr_region(rect(102, 102, 80, 20), 6, 42, &[target.clone()])
+                .expect("unoccluded drag inside target window");
+        assert_eq!(matched.id, 10);
+        assert_eq!(clipped, rect(100, 100, 88, 28));
+
+        // Drag overlapped by a higher z-order window fails closed (#07).
+        assert!(resolve_unoccluded_ocr_region(
+            rect(160, 160, 80, 20),
+            6,
+            42,
+            &[occluder.clone(), target.clone()]
+        )
+        .is_none());
+
+        // Drag spanning outside target window bounds fails closed (#07).
+        assert!(
+            resolve_unoccluded_ocr_region(rect(450, 150, 100, 20), 6, 42, &[target.clone()])
+                .is_none()
+        );
+
+        // Drag over a window owned by a different PID fails closed (#07).
+        assert!(
+            resolve_unoccluded_ocr_region(rect(160, 160, 80, 20), 6, 42, &[occluder]).is_none()
+        );
+    }
+
+    #[test]
+    fn settle_state_disarms_when_capture_generation_advances_from_escape_or_shortcut() {
+        let mut settle = SettleState::default();
+        settle.arm(1_500, 7);
+        assert!(settle.is_armed());
+        assert!(settle.matches_generation(7));
+        // Any dismissal (Escape) or manual capture increments capture_generation
+        // from 7 → 8, invalidating the armed settle timer (#20).
+        assert!(!settle.matches_generation(8));
+        settle.clear();
+        assert!(!settle.is_armed());
+        assert!(!settle.matches_generation(7));
     }
 
     #[test]

@@ -169,8 +169,12 @@ pub struct RegionPickerState {
     picker: Arc<RegionPicker>,
     live: Mutex<Option<LiveSession>>,
     release: Mutex<Option<PendingRelease>>,
-    /// Serialises starts: a second start waits for the first to have taken
-    /// (or failed to take) the slot before it is refused as busy.
+    /// Serialises synchronous shell teardown against session start so a
+    /// retiring session finishes invalidating its panel/toolbar/release state
+    /// before the next session can observe a freed `PickStore` slot (#23).
+    lifecycle_lock: Mutex<()>,
+    /// Serialises starts and confirm teardown: a second start waits for the
+    /// first to have taken (or finished confirming and tearing down) the slot.
     start_lock: tokio::sync::Mutex<()>,
 }
 
@@ -180,6 +184,7 @@ impl Default for RegionPickerState {
             picker: Arc::new(RegionPicker::new()),
             live: Mutex::new(None),
             release: Mutex::new(None),
+            lifecycle_lock: Mutex::new(()),
             start_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -387,18 +392,20 @@ fn note_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) {
         }
     };
     if let Some(session_id) = ending {
-        if matches!(state.picker.cancel(&session_id), CancelOutcome::Cancelled(_)) {
-            end_session(app, &session_id, EndReason::FocusLost, None);
-        }
+        cancel_and_end_session(app, &session_id, EndReason::FocusLost, None, false);
     }
 }
 
 /// Hide the overlay and hand back what the session put away. Runs once per
 /// ended session: when the overlay says the pointer is released, or after
-/// [`RELEASE_GRACE`].
+/// [`RELEASE_GRACE`]. Never runs while a newer session is active in `live` (#23).
 fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
     let state = app.state::<RegionPickerState>();
     let pending = {
+        let _lifecycle = state.lifecycle_lock.lock();
+        if state.live.lock().is_some() {
+            return;
+        }
         let mut release = state.release.lock();
         match (release.as_ref(), session_id) {
             (Some(pending), Some(id)) if pending.session_id != id => return,
@@ -411,7 +418,7 @@ fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
     };
     if let Some(window) = app.get_webview_window(REGION_PICKER_LABEL) {
         // Surrender the keyboard before hiding, or a hidden key panel keeps it.
-        let _ = crate::pet_window::set_overlay_panel_key(&window, false);
+        let _ = crate::pet_window::set_overlay_panel_key(&window, false, None);
         let _ = window.hide();
     }
     if pending.restore.hid_main {
@@ -421,16 +428,69 @@ fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
     }
 }
 
-/// End the live session `session_id` (already cancelled or finished in the
-/// picker): tell the overlay and `main`, resume the toolbar, and hide the
-/// overlay once it lets go of the pointer.
-fn end_session<R: Runtime>(
+/// Atomically cancel a session in the picker and commit its shell teardown
+/// under `lifecycle_lock` so no concurrent `region_picker_start` can claim the
+/// freed slot ahead of panel/toolbar/release cleanup (#23).
+fn cancel_and_end_session<R: Runtime>(
     app: &AppHandle<R>,
     session_id: &str,
     reason: EndReason,
     error: Option<PickError>,
-) {
+    revoke_results: bool,
+) -> bool {
     let state = app.state::<RegionPickerState>();
+    let live = {
+        let _lifecycle = state.lifecycle_lock.lock();
+        let cancelled = matches!(state.picker.cancel(session_id), CancelOutcome::Cancelled(_));
+        if cancelled && revoke_results {
+            state.picker.revoke_results();
+        }
+        let taken = take_live_and_teardown_shell(app, &state, session_id);
+        if !cancelled && taken.is_none() {
+            return false;
+        }
+        taken
+    };
+    if let Some(live) = live {
+        finalize_ended_session(app, session_id, live, reason, error);
+    }
+    true
+}
+
+/// Cancel whatever session is currently open (kill switch / disabled switch)
+/// and tear down its shell state atomically under `lifecycle_lock` (#23).
+fn cancel_any_and_end_session<R: Runtime>(
+    app: &AppHandle<R>,
+    reason: EndReason,
+    revoke_results: bool,
+) -> usize {
+    let state = app.state::<RegionPickerState>();
+    let (ended, revoked) = {
+        let _lifecycle = state.lifecycle_lock.lock();
+        let cancelled = state.picker.cancel_any();
+        let revoked = if revoke_results {
+            state.picker.revoke_results()
+        } else {
+            0
+        };
+        let ended = cancelled.and_then(|ticket| {
+            let live = take_live_and_teardown_shell(app, &state, &ticket.session_id)?;
+            Some((ticket.session_id, live))
+        });
+        (ended, revoked)
+    };
+    if let Some((session_id, live)) = ended {
+        finalize_ended_session(app, &session_id, live, reason, None);
+    }
+    revoked
+}
+
+/// Synchronous shell teardown step — caller MUST hold `state.lifecycle_lock`.
+fn take_live_and_teardown_shell<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &RegionPickerState,
+    session_id: &str,
+) -> Option<LiveSession> {
     let live = {
         let mut live = state.live.lock();
         if live
@@ -441,13 +501,26 @@ fn end_session<R: Runtime>(
         } else {
             None
         }
-    };
-    let Some(live) = live else {
-        return;
-    };
-    crate::pet_window::cancel_overlay_panel_reveal(PANEL_ROLE);
+    }?;
+    // Cancel ONLY this session's panel generation and resume ONLY this
+    // session's selection-toolbar pause (#23).
+    crate::pet_window::cancel_overlay_panel_reveal_if_generation(PANEL_ROLE, live.panel_generation);
     app.state::<SelectionToolbarState>()
-        .resume_after_region_pick();
+        .resume_after_region_pick(session_id);
+    *state.release.lock() = Some(PendingRelease {
+        session_id: session_id.to_string(),
+        restore: live.restore.clone(),
+    });
+    Some(live)
+}
+
+fn finalize_ended_session<R: Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+    live: LiveSession,
+    reason: EndReason,
+    error: Option<PickError>,
+) {
     let notice = EndedNotice {
         session_id: Some(session_id.to_string()),
         source: live.ticket.source,
@@ -475,10 +548,6 @@ fn end_session<R: Runtime>(
         live.metrics.summary(),
     );
 
-    *state.release.lock() = Some(PendingRelease {
-        session_id: session_id.to_string(),
-        restore: live.restore,
-    });
     let visible = app
         .get_webview_window(REGION_PICKER_LABEL)
         .and_then(|window| window.is_visible().ok())
@@ -495,11 +564,36 @@ fn end_session<R: Runtime>(
     });
 }
 
+/// End the live session `session_id` (already finished in `region_picker_confirm`
+/// while holding `start_lock`): commit shell teardown under `lifecycle_lock`,
+/// notify the overlay and `main`, and schedule release.
+fn end_session<R: Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+    reason: EndReason,
+    error: Option<PickError>,
+) {
+    let state = app.state::<RegionPickerState>();
+    let live = {
+        let _lifecycle = state.lifecycle_lock.lock();
+        take_live_and_teardown_shell(app, &state, session_id)
+    };
+    let Some(live) = live else {
+        return;
+    };
+    finalize_ended_session(app, session_id, live, reason, error);
+}
+
 /// The error's wire `code`, for log lines that must carry nothing else.
 fn error_code(error: &PickError) -> String {
     serde_json::to_value(error)
         .ok()
-        .and_then(|value| value.get("code").and_then(|code| code.as_str()).map(str::to_string))
+        .and_then(|value| {
+            value
+                .get("code")
+                .and_then(|code| code.as_str())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "unknown".into())
 }
 
@@ -551,7 +645,16 @@ fn spawn_watchdog<R: Runtime>(app: &AppHandle<R>, session_id: String) {
                 }
             }
             let now = Instant::now();
-            let (ticket, view_generation, revealed_generation, view_since, revealed_at, seen, monitors, started_at) = {
+            let (
+                ticket,
+                view_generation,
+                revealed_generation,
+                view_since,
+                revealed_at,
+                seen,
+                monitors,
+                started_at,
+            ) = {
                 let live = state.live.lock();
                 let Some(session) = live.as_ref().filter(|s| s.ticket.session_id == session_id)
                 else {
@@ -598,12 +701,13 @@ fn spawn_watchdog<R: Runtime>(app: &AppHandle<R>, session_id: String) {
                 }
             };
             if let Some((reason, error)) = ending {
-                if matches!(state.picker.cancel(&session_id), CancelOutcome::Cancelled(_)) {
-                    if reason == EndReason::AccountChanged {
-                        state.picker.revoke_results();
-                    }
-                    end_session(&app, &session_id, reason, error);
-                }
+                cancel_and_end_session(
+                    &app,
+                    &session_id,
+                    reason,
+                    error,
+                    reason == EndReason::AccountChanged,
+                );
                 return;
             }
         }
@@ -616,12 +720,7 @@ fn spawn_watchdog<R: Runtime>(app: &AppHandle<R>, session_id: String) {
 pub fn install<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     app.listen_any(KILL_SWITCH_EVENT, move |_| {
-        let state = handle.state::<RegionPickerState>();
-        let cancelled = state.picker.cancel_any();
-        let revoked = state.picker.revoke_results();
-        if let Some(ticket) = cancelled {
-            end_session(&handle, &ticket.session_id, EndReason::KillSwitch, None);
-        }
+        let revoked = cancel_any_and_end_session(&handle, EndReason::KillSwitch, true);
         if revoked > 0 {
             log::info!("region picker: kill switch revoked {revoked} untaken result(s)");
         }
@@ -669,8 +768,8 @@ pub async fn region_picker_set_preferences(
         // Off this command's reply path: building the webview takes a while.
         let handle = app.clone();
         tauri::async_runtime::spawn(async move { prewarm(&handle) });
-    } else if let Some(ticket) = state.picker.cancel_any() {
-        end_session(&app, &ticket.session_id, EndReason::Disabled, None);
+    } else {
+        let _ = cancel_any_and_end_session(&app, EndReason::Disabled, false);
     }
     for label in CAPABILITIES_AUDIENCE {
         let _ = app.emit_to(
@@ -704,54 +803,56 @@ pub async fn region_picker_start(
     // go now, or the new session's reveal would race its hide.
     release_overlay(&app, None);
     let epoch = cognia_companion_security::host_identity::account_binding_epoch();
-    let ticket = match state.picker.begin(source, epoch) {
-        Ok(ticket) => ticket,
-        Err(error) => {
-            notify_refused(&app, source, &error);
-            return Err(error);
-        }
-    };
-    log::info!(
-        "region picker: session start platform={} source={source:?}",
-        std::env::consts::OS,
-    );
+    let ticket = {
+        let _lifecycle = state.lifecycle_lock.lock();
+        let ticket = match state.picker.begin(source, epoch) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                notify_refused(&app, source, &error);
+                return Err(error);
+            }
+        };
+        log::info!(
+            "region picker: session start platform={} source={source:?}",
+            std::env::consts::OS,
+        );
 
-    // Put away what must not be in the frozen image.
-    toolbar.pause_for_region_pick(&app);
-    let mut restore = Restore {
-        previous_foreground: foreground_window(),
-        ..Restore::default()
-    };
-    if source == PickSource::Composer {
-        if let Some(main) = app.get_webview_window(MAIN_LABEL) {
-            if main.is_visible().unwrap_or(false) {
-                restore.hid_main = main.hide().is_ok();
+        // Put away what must not be in the frozen image, atomically with
+        // installing `live` so a retiring session cannot interleave (#23).
+        toolbar.pause_for_region_pick(&app, &ticket.session_id);
+        let mut restore = Restore {
+            previous_foreground: foreground_window(),
+            ..Restore::default()
+        };
+        if source == PickSource::Composer {
+            if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+                if main.is_visible().unwrap_or(false) {
+                    restore.hid_main = main.hide().is_ok();
+                }
             }
         }
-    }
-    // The windows above were just put away; the settle wait for them starts
-    // now, and the baseline memory sample is taken inside it, so it does not
-    // add to the time until the frozen display shows.
+        let mut metrics = SessionMetrics::default();
+        // Before the frozen frame is allocated.
+        if let Some(bytes) = HostMemorySampler::new().sample() {
+            metrics.host_memory(bytes);
+        }
+        *state.live.lock() = Some(LiveSession {
+            ticket: ticket.clone(),
+            view: None,
+            view_since: Instant::now(),
+            revealed_generation: None,
+            revealed_at: None,
+            seen_focused: false,
+            panel_generation: crate::pet_window::begin_overlay_panel_open(PANEL_ROLE),
+            restore,
+            monitors: monitor_signature(&app),
+            started_at: requested_at,
+            follow_requested_at: None,
+            metrics,
+        });
+        ticket
+    };
     let settle_from = Instant::now();
-    let mut metrics = SessionMetrics::default();
-    // Before the frozen frame is allocated.
-    if let Some(bytes) = HostMemorySampler::new().sample() {
-        metrics.host_memory(bytes);
-    }
-    *state.live.lock() = Some(LiveSession {
-        ticket: ticket.clone(),
-        view: None,
-        view_since: Instant::now(),
-        revealed_generation: None,
-        revealed_at: None,
-        seen_focused: false,
-        panel_generation: crate::pet_window::begin_overlay_panel_open(PANEL_ROLE),
-        restore,
-        monitors: monitor_signature(&app),
-        started_at: requested_at,
-        follow_requested_at: None,
-        metrics,
-    });
     tokio::time::sleep(HIDE_SETTLE.saturating_sub(settle_from.elapsed())).await;
 
     let picker = Arc::clone(&state.picker);
@@ -765,8 +866,13 @@ pub async fn region_picker_start(
     let view = match frozen {
         Ok(view) => view,
         Err(error) => {
-            state.picker.cancel(&ticket.session_id);
-            end_session(&app, &ticket.session_id, EndReason::Failed, Some(error.clone()));
+            cancel_and_end_session(
+                &app,
+                &ticket.session_id,
+                EndReason::Failed,
+                Some(error.clone()),
+                false,
+            );
             return Err(error);
         }
     };
@@ -778,8 +884,13 @@ pub async fn region_picker_start(
     })();
     if let Err(message) = prepared {
         let error = PickError::capture_failed(message);
-        state.picker.cancel(&ticket.session_id);
-        end_session(&app, &ticket.session_id, EndReason::Failed, Some(error.clone()));
+        cancel_and_end_session(
+            &app,
+            &ticket.session_id,
+            EndReason::Failed,
+            Some(error.clone()),
+            false,
+        );
         return Err(error);
     }
     {
@@ -981,6 +1092,7 @@ pub async fn region_picker_confirm(
     request: ConfirmRequest,
 ) -> Result<(), PickError> {
     require_label(window.label(), REGION_PICKER_LABEL)?;
+    let _transition = state.start_lock.lock().await;
     let session_id = request.session_id.clone();
     let epoch = cognia_companion_security::host_identity::account_binding_epoch();
     let asked = Instant::now();
@@ -1019,16 +1131,14 @@ pub async fn region_picker_confirm(
 pub fn region_picker_cancel(
     app: AppHandle,
     window: WebviewWindow,
-    state: State<'_, RegionPickerState>,
     session_id: String,
 ) -> Result<(), PickError> {
     if !cancel_allowed(window.label()) {
         return Err(PickError::Forbidden);
     }
     // Whether or not the picker still had it, the shell lets go of the id:
-    // `end_session` is a no-op for an id that is not the live one.
-    let _ = state.picker.cancel(&session_id);
-    end_session(&app, &session_id, EndReason::Cancelled, None);
+    // `cancel_and_end_session` is a no-op for an id that is not the live one.
+    let _ = cancel_and_end_session(&app, &session_id, EndReason::Cancelled, None, false);
     Ok(())
 }
 
@@ -1086,11 +1196,17 @@ mod tests {
 
     #[test]
     fn each_entry_point_starts_only_from_its_own_window() {
-        assert!(start_allowed(SELECTION_TOOLBAR_LABEL, PickSource::SelectionToolbar));
+        assert!(start_allowed(
+            SELECTION_TOOLBAR_LABEL,
+            PickSource::SelectionToolbar
+        ));
         assert!(start_allowed(MAIN_LABEL, PickSource::Composer));
         assert!(start_allowed(MAIN_LABEL, PickSource::Shortcut));
         assert!(!start_allowed(MAIN_LABEL, PickSource::SelectionToolbar));
-        assert!(!start_allowed(SELECTION_TOOLBAR_LABEL, PickSource::Composer));
+        assert!(!start_allowed(
+            SELECTION_TOOLBAR_LABEL,
+            PickSource::Composer
+        ));
         assert!(!start_allowed(REGION_PICKER_LABEL, PickSource::Shortcut));
         assert!(!start_allowed("pet", PickSource::Shortcut));
     }
@@ -1118,7 +1234,9 @@ mod tests {
             .find(&format!("export const {name} = {{"))
             .unwrap_or_else(|| panic!("{name} moved or was renamed in lib/tauri/region-picker.ts"));
         let body = &BRIDGE_TS[start..];
-        let end = body.find("} as const").expect("command table is not `as const`");
+        let end = body
+            .find("} as const")
+            .expect("command table is not `as const`");
         let mut commands: Vec<String> = body[..end]
             .lines()
             .filter_map(|line| {
@@ -1145,7 +1263,10 @@ mod tests {
             })
             .collect();
         commands.sort();
-        assert!(!commands.is_empty(), "parsed no commands out of the permission file");
+        assert!(
+            !commands.is_empty(),
+            "parsed no commands out of the permission file"
+        );
         commands
     }
 
@@ -1208,7 +1329,10 @@ mod tests {
 
     #[test]
     fn overlay_and_result_commands_check_the_exact_label() {
-        assert_eq!(require_label(REGION_PICKER_LABEL, REGION_PICKER_LABEL), Ok(()));
+        assert_eq!(
+            require_label(REGION_PICKER_LABEL, REGION_PICKER_LABEL),
+            Ok(())
+        );
         assert_eq!(
             require_label(MAIN_LABEL, REGION_PICKER_LABEL),
             Err(PickError::Forbidden)
@@ -1244,7 +1368,12 @@ mod tests {
         assert!(ready_overdue(Some(2), Some(1), since, late));
         assert!(!ready_overdue(Some(1), Some(1), since, late));
         assert!(!ready_overdue(None, None, since, late));
-        assert!(!ready_overdue(Some(1), None, since, since + READY_TIMEOUT / 2));
+        assert!(!ready_overdue(
+            Some(1),
+            None,
+            since,
+            since + READY_TIMEOUT / 2
+        ));
     }
 
     #[test]

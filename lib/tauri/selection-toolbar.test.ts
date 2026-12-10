@@ -70,7 +70,7 @@ it("maps candidate and action calls without changing the captured text", async (
     targetLocale: "zh-CN",
   })
   await revealSelectionToolbar("candidate-1")
-  await setSelectionToolbarInteractive(true)
+  await setSelectionToolbarInteractive("candidate-1", true)
 
   expect(invokeMock).toHaveBeenNthCalledWith(1, "selection_toolbar_current_candidate")
   expect(invokeMock).toHaveBeenNthCalledWith(2, "selection_toolbar_capture_clipboard")
@@ -83,6 +83,7 @@ it("maps candidate and action calls without changing the captured text", async (
     candidateId: "candidate-1",
   })
   expect(invokeMock).toHaveBeenNthCalledWith(6, "selection_toolbar_set_interactive", {
+    candidateId: "candidate-1",
     interactive: true,
   })
 })
@@ -141,10 +142,11 @@ it("sends the measured window box and every opaque content rect", async () => {
 it("maps keep-alive and finish to their native commands", async () => {
   invokeMock.mockResolvedValue(undefined)
 
-  await setSelectionToolbarKeepAlive(true)
+  await setSelectionToolbarKeepAlive("candidate-1", true)
   await finishSelectionToolbar("candidate-1")
 
   expect(invokeMock).toHaveBeenNthCalledWith(1, "selection_toolbar_set_keep_alive", {
+    candidateId: "candidate-1",
     keepAlive: true,
   })
   expect(invokeMock).toHaveBeenNthCalledWith(2, "selection_toolbar_finish", {
@@ -265,8 +267,8 @@ describe("off Tauri", () => {
 
     await bridge.executeSelectionToolbarAction("c1", { kind: "copy" })
     await bridge.revealSelectionToolbar("candidate-1")
-    await bridge.setSelectionToolbarInteractive(true)
-    await bridge.setSelectionToolbarKeepAlive(true)
+    await bridge.setSelectionToolbarInteractive("candidate-1", true)
+    await bridge.setSelectionToolbarKeepAlive("candidate-1", true)
     await bridge.finishSelectionToolbar("c1")
     await expect(bridge.getRegionPickerCapabilitiesFromToolbar()).resolves.toMatchObject({
       supported: false,

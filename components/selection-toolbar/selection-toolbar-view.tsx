@@ -501,18 +501,22 @@ export function SelectionToolbarView() {
   }, [candidate, listenersId, measured, preferencesId])
 
   // Freeze the idle countdown whenever the user is engaged with the toolbar or
-  // something is still in flight.
+  // something is still in flight. Scoped to `candidate.id` (#19).
   const busy = phase.kind !== "idle" || execution !== null
   useEffect(() => {
     if (!candidate) return
-    void setSelectionToolbarKeepAlive(hovered !== null || localeOpen || moreOpen || busy).catch(
-      () => {}
-    )
+    void setSelectionToolbarKeepAlive(
+      candidate.id,
+      hovered !== null || localeOpen || moreOpen || busy
+    ).catch(() => {})
   }, [candidate, hovered, localeOpen, moreOpen, busy])
 
   useEffect(() => {
     if (!candidate) return
-    void setSelectionToolbarInteractive(localeOpen || moreOpen || consent !== null).catch(() => {})
+    void setSelectionToolbarInteractive(
+      candidate.id,
+      localeOpen || moreOpen || consent !== null
+    ).catch(() => {})
   }, [candidate, consent, localeOpen, moreOpen])
 
   const candidateKey = candidate?.id ?? null

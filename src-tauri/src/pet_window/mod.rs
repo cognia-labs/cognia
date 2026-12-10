@@ -57,6 +57,7 @@ pub(crate) use surfaces::enumerate_scaled_candidates;
 pub(crate) use macos_panel::{
     begin_panel_open as begin_overlay_panel_open,
     cancel_panel_reveal as cancel_overlay_panel_reveal,
+    cancel_panel_reveal_if_generation as cancel_overlay_panel_reveal_if_generation,
     // The AWAITED conversion. `apply_overlay_panel_behavior` only enqueues, and
     // `run_on_appkit_thread`'s docblock spells out why a caller has to wait:
     // a reveal can otherwise overtake the conversion and briefly show an

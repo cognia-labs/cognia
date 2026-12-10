@@ -463,7 +463,7 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     keepAliveMock.mockClear()
     fireEvent.pointerEnter(within(capsule()).getByRole("button", { name: "copy" }).parentElement!)
-    await waitFor(() => expect(keepAliveMock).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(keepAliveMock).toHaveBeenCalledWith("candidate-1", true))
   })
 
   it("persists the chosen translation target and translates with it", async () => {
@@ -581,7 +581,7 @@ describe("SelectionToolbarView", () => {
     await act(async () => {})
     interactiveMock.mockClear()
     fireEvent.click(within(capsule()).getByRole("button", { name: "chooseLanguage" }))
-    await waitFor(() => expect(interactiveMock).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(interactiveMock).toHaveBeenCalledWith("candidate-1", true))
   })
 
   it("ignores a chord that maps to no action", async () => {
@@ -619,7 +619,7 @@ describe("SelectionToolbarView", () => {
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
     // Still on screen: a second Escape reaches Rust, which dismisses.
     expect(capsule()).toBeInTheDocument()
-    await waitFor(() => expect(interactiveMock).toHaveBeenLastCalledWith(false))
+    await waitFor(() => expect(interactiveMock).toHaveBeenLastCalledWith("candidate-1", false))
   })
 
   it("disposes listeners that resolve after unmount, instead of leaking them", async () => {

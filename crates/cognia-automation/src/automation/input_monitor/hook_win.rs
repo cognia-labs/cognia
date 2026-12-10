@@ -20,7 +20,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardState, ToUnicodeEx,
+    GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_CONTROL, VK_LWIN,
+    VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
@@ -39,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// just with the dead-key caveat.
 const TO_UNICODE_NO_STATE_CHANGE: u32 = 1 << 2;
 
-use super::{InputButton, InputEvent};
+use super::{InputButton, InputEvent, InputModifiers};
 
 thread_local! {
     /// The active sender for the pump thread. Set before the hooks are
@@ -169,9 +170,17 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 if info.flags.contains(LLKHF_INJECTED) {
                     return CallNextHookEx(None, code, wparam, lparam);
                 }
+                let modifiers = InputModifiers {
+                    shift: GetAsyncKeyState(VK_SHIFT.0 as i32) < 0,
+                    ctrl: GetAsyncKeyState(VK_CONTROL.0 as i32) < 0,
+                    alt: GetAsyncKeyState(VK_MENU.0 as i32) < 0,
+                    meta: GetAsyncKeyState(VK_LWIN.0 as i32) < 0
+                        || GetAsyncKeyState(VK_RWIN.0 as i32) < 0,
+                };
                 send(InputEvent::KeyDown {
                     vk: info.vkCode,
                     text: decode_unicode(info),
+                    modifiers,
                     ts_ms: now_ms(),
                 });
             }

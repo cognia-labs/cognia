@@ -1010,7 +1010,9 @@ fn raw_signal_from_input(event: InputEvent, probe: &dyn SecureFieldProbe) -> Opt
         // has no business there. The drain loop dequeues within milliseconds,
         // and `classify_run` unions the samples across the run, so a focus
         // change mid-run is still resolved conservatively.
-        InputEvent::KeyDown { vk, text, ts_ms } => Some(RawSignal::Key {
+        InputEvent::KeyDown {
+            vk, text, ts_ms, ..
+        } => Some(RawSignal::Key {
             vk,
             text,
             secure: probe.probe(),
@@ -1129,6 +1131,7 @@ mod tests {
                 self.inject(InputEvent::KeyDown {
                     vk: ch.to_ascii_uppercase() as u32,
                     text: Some(ch),
+                    modifiers: crate::automation::input_monitor::InputModifiers::default(),
                     ts_ms: base_ts + i as i64 * 10,
                 });
             }
@@ -1332,6 +1335,7 @@ mod tests {
         h.inject(InputEvent::KeyDown {
             vk: 0x0D,
             text: None,
+            modifiers: crate::automation::input_monitor::InputModifiers::default(),
             ts_ms: 50,
         }); // Enter commits the run
         h.settle().await;
@@ -1530,6 +1534,7 @@ mod tests {
             monitor.inject_for_test(InputEvent::KeyDown {
                 vk: ch.to_ascii_uppercase() as u32,
                 text: Some(ch),
+                modifiers: crate::automation::input_monitor::InputModifiers::default(),
                 ts_ms: i as i64 * 10,
             });
         }
@@ -1606,6 +1611,7 @@ mod tests {
             InputEvent::KeyDown {
                 vk: 0x41,
                 text: Some('a'),
+                modifiers: crate::automation::input_monitor::InputModifiers::default(),
                 ts_ms: 7,
             },
             &probe,

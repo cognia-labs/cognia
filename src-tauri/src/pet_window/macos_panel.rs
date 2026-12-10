@@ -253,14 +253,36 @@ pub(crate) fn try_begin_panel_build(role: PetPanelRole) -> Option<PanelBuildGuar
 
 /// Start a new open lifecycle and invalidate work from every older lifecycle.
 pub(crate) fn begin_panel_open(role: PetPanelRole) -> u64 {
+    let _guard = panel_lifecycle(role)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     panel_open_intent(role).store(true, Ordering::SeqCst);
     panel_generation(role).fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// Cancel every queued reveal and mark the panel as intentionally hidden.
 pub(crate) fn cancel_panel_reveal(role: PetPanelRole) -> u64 {
+    let _guard = panel_lifecycle(role)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     panel_open_intent(role).store(false, Ordering::SeqCst);
     panel_generation(role).fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Cancel a queued reveal ONLY if `expected` is still the active generation.
+///
+/// Prevents a retiring session's teardown from cancelling the open lifecycle of
+/// a newer session that has already claimed the same overlay role.
+pub(crate) fn cancel_panel_reveal_if_generation(role: PetPanelRole, expected: u64) -> bool {
+    let _guard = panel_lifecycle(role)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if panel_generation(role).load(Ordering::SeqCst) != expected {
+        return false;
+    }
+    panel_open_intent(role).store(false, Ordering::SeqCst);
+    panel_generation(role).fetch_add(1, Ordering::SeqCst);
+    true
 }
 
 /// Mark a label as closing before `WebviewWindow::close` queues its native
@@ -268,11 +290,12 @@ pub(crate) fn cancel_panel_reveal(role: PetPanelRole) -> u64 {
 /// manager; otherwise they can reveal the doomed window and have it disappear
 /// when the queued close event finally runs.
 pub(crate) fn begin_panel_destroy(role: PetPanelRole) {
-    panel_lifecycle(role)
+    let mut lifecycle = panel_lifecycle(role)
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .destroying = true;
-    cancel_panel_reveal(role);
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    lifecycle.destroying = true;
+    panel_open_intent(role).store(false, Ordering::SeqCst);
+    panel_generation(role).fetch_add(1, Ordering::SeqCst);
 }
 
 pub(crate) fn finish_panel_destroy(role: PetPanelRole) -> bool {
@@ -650,6 +673,14 @@ pub(crate) fn reveal_pet_panel<R: Runtime>(
     })
 }
 
+/// Whether a queued `set_panel_key(..., true)` request is still authorized to
+/// make the panel key and visible. Making a panel key requires an explicit,
+/// still-current `(role, generation)` so a late focus toggle from a dismissed
+/// candidate can never resurrect a hidden panel.
+pub(crate) fn should_make_panel_key(expected: Option<(PetPanelRole, u64)>) -> bool {
+    expected.is_some_and(|(role, generation)| panel_generation_is_current(role, generation))
+}
+
 /// Take or surrender key-window status WITHOUT activating the application.
 ///
 /// This is the whole reason the selection toolbar exists as a panel. Tauri's
@@ -666,12 +697,19 @@ pub(crate) fn reveal_pet_panel<R: Runtime>(
 pub(crate) fn set_panel_key<R: Runtime>(
     window: &WebviewWindow<R>,
     key: bool,
+    expected: Option<(PetPanelRole, u64)>,
 ) -> Result<(), String> {
     use tauri_nspanel::ManagerExt;
 
+    if key && !should_make_panel_key(expected) {
+        return Ok(());
+    }
     let app = window.app_handle().clone();
     let label = window.label().to_string();
     run_on_appkit_thread(window, "panel key toggle", move || {
+        if key && !should_make_panel_key(expected) {
+            return Ok(());
+        }
         let panel = app
             .get_webview_panel(&label)
             .map_err(|error| format!("panel key toggle: native panel missing: {error:?}"))?;
@@ -690,6 +728,7 @@ pub(crate) fn set_panel_key<R: Runtime>(
 pub(crate) fn set_panel_key<R: Runtime>(
     _window: &WebviewWindow<R>,
     _key: bool,
+    _expected: Option<(PetPanelRole, u64)>,
 ) -> Result<(), String> {
     Ok(())
 }
@@ -1025,5 +1064,50 @@ mod tests {
             reopened_generation
         ));
         cancel_panel_reveal(PetPanelRole::Popup);
+    }
+
+    #[test]
+    fn late_key_focus_requires_a_live_matching_panel_generation() {
+        let _serial = lock_panel_state_for_test();
+        let gen = begin_panel_open(PetPanelRole::SelectionToolbar);
+        assert!(should_make_panel_key(Some((
+            PetPanelRole::SelectionToolbar,
+            gen
+        ))));
+        assert!(!should_make_panel_key(None));
+
+        cancel_panel_reveal(PetPanelRole::SelectionToolbar);
+        // A late `set_panel_key(..., true)` from the dismissed candidate must
+        // refuse to show or focus the hidden panel (#19).
+        assert!(!should_make_panel_key(Some((
+            PetPanelRole::SelectionToolbar,
+            gen
+        ))));
+    }
+
+    #[test]
+    fn generation_checked_cancel_never_invalidates_a_newer_session() {
+        let _serial = lock_panel_state_for_test();
+        let first = begin_panel_open(PetPanelRole::RegionPicker);
+        let second = begin_panel_open(PetPanelRole::RegionPicker);
+
+        // Retiring session 1's teardown cannot cancel session 2's reveal (#23).
+        assert!(!cancel_panel_reveal_if_generation(
+            PetPanelRole::RegionPicker,
+            first
+        ));
+        assert!(panel_generation_is_current(
+            PetPanelRole::RegionPicker,
+            second
+        ));
+
+        assert!(cancel_panel_reveal_if_generation(
+            PetPanelRole::RegionPicker,
+            second
+        ));
+        assert!(!panel_generation_is_current(
+            PetPanelRole::RegionPicker,
+            second
+        ));
     }
 }

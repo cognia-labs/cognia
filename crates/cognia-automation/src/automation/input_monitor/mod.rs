@@ -31,6 +31,14 @@ pub enum InputButton {
     Middle,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputModifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
     MouseMoved {
@@ -69,6 +77,8 @@ pub enum InputEvent {
         /// downstream reads as "describe this key structurally", never as a
         /// guess.
         text: Option<char>,
+        /// Modifier keys held at the moment of the press.
+        modifiers: InputModifiers,
         ts_ms: i64,
     },
 }
@@ -306,11 +316,13 @@ mod tests {
         let first = InputEvent::KeyDown {
             vk: 1,
             text: None,
+            modifiers: InputModifiers::default(),
             ts_ms: 1,
         };
         let second = InputEvent::KeyDown {
             vk: 2,
             text: None,
+            modifiers: InputModifiers::default(),
             ts_ms: 2,
         };
 
@@ -330,6 +342,7 @@ mod tests {
             hub.publish(InputEvent::KeyDown {
                 vk,
                 text: None,
+                modifiers: InputModifiers::default(),
                 ts_ms: 1,
             });
         }
@@ -339,6 +352,7 @@ mod tests {
                 Some(InputEvent::KeyDown {
                     vk,
                     text: None,
+                    modifiers: InputModifiers::default(),
                     ts_ms: 1
                 })
             );
