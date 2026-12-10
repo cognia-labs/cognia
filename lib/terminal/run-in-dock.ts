@@ -44,7 +44,12 @@ export interface RunInDockInput {
   /** Existing tab to run in. Mutually exclusive with `newTab`. */
   tabId?: string
   /** When true, spawn a new tab first, then run. */
-  newTab?: { req: Pick<SpawnRequest, "shell" | "cwd" | "env" | "projectId" | "rows" | "cols"> }
+  newTab?: {
+    req: Pick<
+      SpawnRequest,
+      "shell" | "cwd" | "env" | "projectId" | "rows" | "cols" | "forceUtf8" | "sandboxed"
+    >
+  }
   command: string
   /** Max wait time for command_end in ms. Default 60_000. */
   timeoutMs?: number
@@ -100,6 +105,8 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
   // 1. Spawn if requested.
   if (!sessionId) {
     if (!input.newTab) return { kind: "error", message: "no tabId and no newTab spec" }
+    const terminalSettings = useSettingsStore.getState().settings?.terminal as
+      { sandboxed?: boolean; forceUtf8?: boolean } | undefined
     const outcome = await spawnFromDock({
       req: {
         rows: input.newTab.req.rows ?? 24,
@@ -109,6 +116,9 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
         env: input.newTab.req.env,
         projectId: input.newTab.req.projectId,
         enableShellIntegration: true,
+        // C02: honor the global sandbox & UTF-8 settings for programmatic dock tabs.
+        forceUtf8: input.newTab.req.forceUtf8 ?? terminalSettings?.forceUtf8 ?? true,
+        sandboxed: input.newTab.req.sandboxed ?? terminalSettings?.sandboxed ?? false,
       },
       store: useTerminalStore.getState(),
       agentSpawner: input.chatSessionId,
@@ -154,33 +164,74 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
   if (input.requireCommandEnd === false) {
     const unsupported = unsupportedOutcome(session.info)
     if (unsupported) {
-      try {
-        await session.write(input.command + "\r")
-      } catch (error) {
-        return { kind: "error", message: error instanceof Error ? error.message : String(error) }
-      }
-      return { kind: "sent", sessionId, reason: unsupported.reason }
+      return withSessionRunLock(sessionId, async () => {
+        try {
+          if (typeof session.writeConfirmed === "function") {
+            await session.writeConfirmed(input.command + "\r")
+          } else {
+            await session.write(input.command + "\r")
+          }
+        } catch (error) {
+          return { kind: "error", message: error instanceof Error ? error.message : String(error) }
+        }
+        return { kind: "sent", sessionId, reason: unsupported.reason }
+      })
     }
   }
 
-  const ended = await awaitCommandEnd(session, {
-    timeoutMs: resolveTimeoutMs(input.timeoutMs),
-    // 4. Trailing CR triggers shell submit (and OSC 633 C, then D).
-    start: () => void session.write(input.command + "\r"),
+  // A10: serialize programmatic command runs per session so two concurrent
+  // callers never interleave writes or claim the same `command_end`.
+  return withSessionRunLock(sessionId, async () => {
+    const liveRow = useTerminalStore.getState().sessions[sessionId]
+    const ended = await awaitCommandEnd(session, {
+      timeoutMs: resolveTimeoutMs(input.timeoutMs),
+      // A10: when another command is already running in this tab, wait for a
+      // fresh `command_start` before accepting `command_end`.
+      requireCommandStart: liveRow?.status === "running",
+      // 4. Trailing CR triggers shell submit (and OSC 633 C, then D).
+      // A10 + B04: await confirmed write so host rejection / disconnect aborts
+      // immediately instead of misreporting a stale result.
+      start: () =>
+        typeof session.writeConfirmed === "function"
+          ? session.writeConfirmed(input.command + "\r")
+          : session.write(input.command + "\r"),
+    })
+    if (ended.kind === "timeout") return { kind: "timeout", sessionId }
+    if (ended.kind === "write_failed") return { kind: "error", message: ended.message }
+    if (ended.kind === "unsupported") {
+      return { kind: ended.started ? "sent" : "unsupported", sessionId, reason: ended.reason }
+    }
+    if (ended.kind === "exited") {
+      return { kind: "error", message: `session ${sessionId} exited before the command finished` }
+    }
+    return {
+      kind: "ok",
+      sessionId,
+      exitCode: ended.exitCode,
+      output: ended.output,
+      outputTruncated: ended.truncated,
+    }
   })
-  if (ended.kind === "timeout") return { kind: "timeout", sessionId }
-  if (ended.kind === "unsupported") {
-    return { kind: ended.started ? "sent" : "unsupported", sessionId, reason: ended.reason }
-  }
-  if (ended.kind === "exited") {
-    return { kind: "error", message: `session ${sessionId} exited before the command finished` }
-  }
-  return {
-    kind: "ok",
-    sessionId,
-    exitCode: ended.exitCode,
-    output: ended.output,
-    outputTruncated: ended.truncated,
+}
+
+const sessionRunChains = new Map<string, Promise<unknown>>()
+
+async function withSessionRunLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+  const previous = sessionRunChains.get(sessionId) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = previous.then(() => gate)
+  sessionRunChains.set(sessionId, tail)
+  await previous
+  try {
+    return await task()
+  } finally {
+    release()
+    if (sessionRunChains.get(sessionId) === tail) {
+      sessionRunChains.delete(sessionId)
+    }
   }
 }
 

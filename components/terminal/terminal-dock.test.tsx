@@ -641,7 +641,9 @@ describe("TerminalDock", () => {
     })
     expect(screen.getByTestId("terminal-dock-close-confirm")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("terminal-dock-close-terminate"))
-    expect(mockKillFromDock).toHaveBeenCalledWith("s-1", expect.any(Object))
+    expect(mockKillFromDock).toHaveBeenCalledWith("s-1", expect.any(Object), undefined, {
+      strict: true,
+    })
     expect(mockDetachFromDock).not.toHaveBeenCalled()
   })
 
@@ -664,7 +666,9 @@ describe("TerminalDock", () => {
         fireEvent.click(closeBtn)
       })
       expect(screen.queryByTestId("terminal-dock-close-confirm")).not.toBeInTheDocument()
-      expect(mockKillFromDock).toHaveBeenCalledWith("s-1", expect.any(Object))
+      expect(mockKillFromDock).toHaveBeenCalledWith("s-1", expect.any(Object), undefined, {
+        strict: true,
+      })
       expect(mockDetachFromDock).not.toHaveBeenCalled()
     } finally {
       delete live.reattachable
@@ -1028,7 +1032,9 @@ describe("TerminalDock", () => {
         expect.objectContaining({ profile: expect.objectContaining({ id: "ssh-1" }) })
       )
       expect(mockSpawnFromDock).not.toHaveBeenCalled()
-      expect(mockKillFromDock).toHaveBeenCalledWith("ssh-tab", expect.anything())
+      expect(mockKillFromDock).toHaveBeenCalledWith("ssh-tab", expect.anything(), undefined, {
+        strict: true,
+      })
     })
 
     it("refuses to reconnect an SSH tab that never recorded its profile", async () => {
@@ -1088,6 +1094,54 @@ describe("TerminalDock", () => {
       seedProjectAndSession()
       render(<TerminalDock />)
       expect(screen.queryByTestId("dock-ssh-ssh-1")).toBeNull()
+    })
+
+    it("A06: restarting a cold-rehydrated remote SSH tab without sshLaunchSnapshot stays pinned to row.remoteHost", async () => {
+      seedSshHost()
+      seedProjectAndSession({ sessionId: "ssh-remote-cold" })
+      useTerminalStore.setState((s) => ({
+        sessions: {
+          ...s.sessions,
+          "ssh-remote-cold": {
+            ...s.sessions["ssh-remote-cold"]!,
+            kind: "ssh",
+            origin: "remote",
+            profileId: "ssh-1",
+            remoteHost: { id: "remote-host-b", label: "Host B" },
+            sshLaunchSnapshot: undefined,
+          },
+        },
+      }))
+      render(<TerminalDock />)
+      fireEvent.contextMenu(screen.getAllByTestId("terminal-tab")[0]!)
+      fireEvent.click(await screen.findByTestId("terminal-tab-menu-restart"))
+      expect(mockConnectSsh).toHaveBeenCalledWith(
+        expect.objectContaining({
+          profile: expect.objectContaining({
+            id: "ssh-1",
+            hostScope: "remote-host-b",
+          }),
+        })
+      )
+    })
+
+    it("A15: Close others detaches live host-owned tabs instead of force-killing them", async () => {
+      const project = seedProjectAndSession({ sessionId: "s-keep" })
+      useTerminalStore.getState().registerSession({
+        id: "s-other",
+        projectId: project.id,
+        extensionId: null,
+        origin: "local",
+        shell: "/bin/bash",
+        alive: true,
+      })
+      mockKillFromDock.mockClear()
+      mockDetachFromDock.mockClear()
+      render(<TerminalDock />)
+      fireEvent.contextMenu(screen.getAllByTestId("terminal-tab")[0]!)
+      fireEvent.click(await screen.findByTestId("terminal-tab-menu-close-others"))
+      expect(mockDetachFromDock).toHaveBeenCalledWith("s-other", expect.any(Object))
+      expect(mockKillFromDock).not.toHaveBeenCalled()
     })
   })
 })

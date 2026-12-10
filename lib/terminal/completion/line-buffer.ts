@@ -55,6 +55,71 @@ const HOME = new Set(["\x1b[H", "\x1bOH", "\x1b[1~"])
 const END = new Set(["\x1b[F", "\x1bOF", "\x1b[4~"])
 const FORWARD_DELETE = "\x1b[3~"
 
+const graphemeSegmenter: Intl.Segmenter | null =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null
+
+function fallbackPrevCodePointIndex(text: string, index: number): number {
+  if (index <= 0) return 0
+  const prev = index - 1
+  const code = text.charCodeAt(prev)
+  if (code >= 0xdc00 && code <= 0xdfff && prev > 0) {
+    const lead = text.charCodeAt(prev - 1)
+    if (lead >= 0xd800 && lead <= 0xdbff) return prev - 1
+  }
+  return prev
+}
+
+function fallbackNextCodePointIndex(text: string, index: number): number {
+  if (index >= text.length) return text.length
+  const code = text.charCodeAt(index)
+  if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+    const trail = text.charCodeAt(index + 1)
+    if (trail >= 0xdc00 && trail <= 0xdfff) return index + 2
+  }
+  return index + 1
+}
+
+/** Step back one grapheme cluster in a UTF-16 string (B06). */
+function prevCodePointIndex(text: string, index: number): number {
+  if (index <= 0) return 0
+  if (!graphemeSegmenter) return fallbackPrevCodePointIndex(text, index)
+  let prev = 0
+  for (const seg of graphemeSegmenter.segment(text)) {
+    if (seg.index >= index) break
+    prev = seg.index
+  }
+  return prev
+}
+
+/** Step forward one grapheme cluster in a UTF-16 string (B06). */
+function nextCodePointIndex(text: string, index: number): number {
+  if (index >= text.length) return text.length
+  if (!graphemeSegmenter) return fallbackNextCodePointIndex(text, index)
+  for (const seg of graphemeSegmenter.segment(text)) {
+    const end = seg.index + seg.segment.length
+    if (end > index) return end
+  }
+  return text.length
+}
+
+/** Count user-perceived grapheme clusters in `text` (combining marks, FE0F, ZWJ emojis — B06). */
+export function countCodePoints(text: string): number {
+  if (!graphemeSegmenter) {
+    let count = 0
+    for (let i = 0; i < text.length; i = fallbackNextCodePointIndex(text, i)) {
+      count += 1
+    }
+    return count
+  }
+  let count = 0
+  for (const _seg of graphemeSegmenter.segment(text)) {
+    count += 1
+  }
+  return count
+}
+
 function isPrintableRun(chunk: string): boolean {
   for (const ch of chunk) {
     const code = ch.codePointAt(0) ?? 0
@@ -90,16 +155,18 @@ export function feedInput(state: LineState, chunk: string): LineState {
 
   const { text, cursor, tracked } = state
 
-  // Backspace.
+  // Backspace (B06: step by full Unicode code point, not UTF-16 code unit).
   if (chunk === DEL || chunk === BS) {
     if (cursor === 0) return state
-    return { text: text.slice(0, cursor - 1) + text.slice(cursor), cursor: cursor - 1, tracked }
+    const prev = prevCodePointIndex(text, cursor)
+    return { text: text.slice(0, prev) + text.slice(cursor), cursor: prev, tracked }
   }
 
-  // Forward delete.
+  // Forward delete (B06: step by full Unicode code point).
   if (chunk === FORWARD_DELETE) {
     if (cursor >= text.length) return state
-    return { text: text.slice(0, cursor) + text.slice(cursor + 1), cursor, tracked }
+    const next = nextCodePointIndex(text, cursor)
+    return { text: text.slice(0, cursor) + text.slice(next), cursor, tracked }
   }
 
   // Kill to start / end of line.
@@ -110,8 +177,8 @@ export function feedInput(state: LineState, chunk: string): LineState {
   // Cursor movement.
   if (chunk === CTRL_A || HOME.has(chunk)) return { text, cursor: 0, tracked }
   if (chunk === CTRL_E || END.has(chunk)) return { text, cursor: text.length, tracked }
-  if (ARROW_LEFT.has(chunk)) return { text, cursor: Math.max(0, cursor - 1), tracked }
-  if (ARROW_RIGHT.has(chunk)) return { text, cursor: Math.min(text.length, cursor + 1), tracked }
+  if (ARROW_LEFT.has(chunk)) return { text, cursor: prevCodePointIndex(text, cursor), tracked }
+  if (ARROW_RIGHT.has(chunk)) return { text, cursor: nextCodePointIndex(text, cursor), tracked }
 
   // Unmodellable: tab-completion, history recall (up/down), reverse-search,
   // bracketed paste, or any other control / escape input. Keep our text

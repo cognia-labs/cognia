@@ -151,3 +151,22 @@ describe("openMachineShell", () => {
     ).resolves.toMatchObject({ kind: "error" })
   })
 })
+
+describe("A18 regression", () => {
+  it("pins spawnFromDock with local: true so a Host switch after inspect cannot misroute docker exec", async () => {
+    const spawn = jest.fn(async () => ({
+      kind: "spawned" as const,
+      sessionId: "s-doc",
+      shell: "docker",
+    }))
+    await openMachineShell({
+      connectionId: "conn-1",
+      name: "box",
+      store: {} as never,
+      transport: () => "tauri-channel",
+      inspect: async () => ({ containerId: "cid-1", running: true, paused: false }) as never,
+      spawn: spawn as never,
+    })
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ local: true }))
+  })
+})

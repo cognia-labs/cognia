@@ -79,6 +79,7 @@ jest.mock("@/lib/db/terminal-audit", () => ({
   appendUnattendedExecAudit: jest.fn(async () => undefined),
 }))
 
+jest.mock("./agent-trust", () => ({ requestAgentTrust: jest.fn(async () => true) }))
 jest.mock("./dock-tool-handler", () => ({
   runTerminalDockAction: jest.fn(async () => ({
     ok: true,
@@ -651,3 +652,38 @@ it.each([false, true])(
     }
   }
 )
+
+describe("C02 regression: persistent headless session consent preserves original session", () => {
+  it("requests trust and runs in the existing headless sessionId instead of spawning a new dock tab", async () => {
+    __mockClassifyState.verdict = "ask"
+    const outcome = await runHeadlessExec({
+      command: "rm -f tmp.log",
+      sessionId: "headless-42",
+      chatSessionId: "run-1",
+      onAskVerdict: "consent",
+    })
+    expect(outcome).toMatchObject({ ok: true, viaConsent: true })
+    expect(mockDock).not.toHaveBeenCalled()
+    expect(mockInvoke).toHaveBeenCalledWith(
+      "terminal_headless_run",
+      expect.objectContaining({ sessionId: "headless-42", command: "rm -f tmp.log" })
+    )
+  })
+
+  it("returns denied and never falls back to a new dock tab when user denies persistent consent", async () => {
+    const { requestAgentTrust } = jest.requireMock("./agent-trust") as {
+      requestAgentTrust: jest.Mock
+    }
+    requestAgentTrust.mockResolvedValueOnce(false)
+    __mockClassifyState.verdict = "ask"
+    const outcome = await runHeadlessExec({
+      command: "rm -f tmp.log",
+      sessionId: "headless-42",
+      chatSessionId: "run-1",
+      onAskVerdict: "consent",
+    })
+    expect(outcome).toMatchObject({ ok: false, reason: expect.stringMatching(/denied/i) })
+    expect(mockDock).not.toHaveBeenCalled()
+    expect(mockInvoke).not.toHaveBeenCalledWith("terminal_headless_run", expect.anything())
+  })
+})

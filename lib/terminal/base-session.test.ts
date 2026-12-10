@@ -490,3 +490,38 @@ it("F5 transport closure does not confirm process exit, but a later Host exit do
   session.pushExit(null)
   expect(session.processExitConfirmed).toBe(true)
 })
+
+describe("B02 / B03 / A17 regressions", () => {
+  it("B02: replays previously shown history plus background output on remount", () => {
+    const session = makeSession()
+    const first: number[][] = []
+    const off = session.onData((b) => first.push(Array.from(b)))
+    session.pushData(new Uint8Array([1, 2]))
+    off()
+    session.pushData(new Uint8Array([3, 4]))
+
+    const second: number[][] = []
+    session.onData((b) => second.push(Array.from(b)))
+    expect(second).toEqual([
+      [1, 2],
+      [3, 4],
+    ])
+  })
+
+  it("B03: buffers a pre-mount replay gap and delivers it to the first subscriber", () => {
+    const session = makeSession()
+    session.pushReplayGap()
+    const seen: number[] = []
+    session.onReplayGap((gap) => seen.push(gap.firstAvailable))
+    expect(seen).toEqual([4])
+  })
+
+  it("A17: preserves client remoteHost when an unsolicited Host snapshot omits it", () => {
+    const session = new TestableTerminalSession({
+      ...info,
+      remoteHost: { id: "host-a", label: "Host A" },
+    })
+    session.pushSnapshot({ ...info, attachedClients: 2 })
+    expect(session.info.remoteHost).toEqual({ id: "host-a", label: "Host A" })
+  })
+})

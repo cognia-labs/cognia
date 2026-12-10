@@ -182,7 +182,12 @@ pub fn build_openssh_args(
     args.push(req.port.to_string());
 
     if req.auth_method == SshAuthMethod::PrivateKey {
-        if let Some(key_path) = req.private_key_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(key_path) = req
+            .private_key_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             args.push("-i".into());
             args.push(key_path.to_string());
         }
@@ -198,7 +203,12 @@ pub fn build_openssh_args(
         args.push(hops.join(","));
     }
 
-    if let Some(proxy_cmd) = req.proxy_command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(proxy_cmd) = req
+        .proxy_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         if proxy_cmd.contains('\n') || proxy_cmd.contains('\r') {
             return Err("OpenSSH ProxyCommand must not contain newlines".into());
         }
@@ -246,8 +256,9 @@ pub async fn exec_via_openssh(
     wait: Duration,
     max_output_bytes: usize,
 ) -> Result<SshExecOutput, SshExecError> {
-    let binary = locate_ssh_binary(std::env::var_os("PATH").as_deref())
-        .ok_or_else(|| SshExecError::NotSent("system OpenSSH (`ssh`) was not found in PATH".into()))?;
+    let binary = locate_ssh_binary(std::env::var_os("PATH").as_deref()).ok_or_else(|| {
+        SshExecError::NotSent("system OpenSSH (`ssh`) was not found in PATH".into())
+    })?;
     let control_dir = control_socket_dir().map_err(SshExecError::NotSent)?;
     let mut args = build_openssh_args(req, &control_dir, known_hosts_path, false, false)
         .map_err(SshExecError::NotSent)?;
@@ -477,7 +488,10 @@ mod tests {
         assert!(args.contains(&"127.0.0.1:9000:localhost:3000".to_string()));
         assert!(args.contains(&"127.0.0.1:1080".to_string()));
         assert!(args.contains(&"ProxyCommand=cloudflared access ssh --hostname %h".to_string()));
-        assert_eq!(args.last().map(String::as_str), Some("deploy@prod.example.com"));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("deploy@prod.example.com")
+        );
 
         let mut bad = req.clone();
         bad.host = "-oProxyCommand=evil".into();

@@ -45,9 +45,15 @@ end
 # a wrapper. We don't want to clobber the user's fish_prompt function,
 # so we instead emit A as part of the prerender hook and skip B; the
 # renderer's osc633 parser tolerates a missing B (the next D resets).
+set -g __cognia_term_first_prompt 1
+
 function __cognia_term_render_prompt --on-event fish_prompt
     set -l last_status $status
-    __cognia_term_emit_with D $last_status
+    if test "$__cognia_term_first_prompt" = "1"
+        set -g __cognia_term_first_prompt 0
+    else
+        __cognia_term_emit_with D $last_status
+    end
     __cognia_term_emit_with P "Cwd=$PWD"
     __cognia_term_emit A
 end

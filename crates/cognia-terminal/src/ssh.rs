@@ -22,12 +22,12 @@ use russh::keys::{check_known_hosts_path, load_secret_key, ssh_key};
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 
 use crate::host::HostedTerminalProcess;
 use crate::integration::ShellKind;
-use crate::osc633::Osc633Parser;
+use crate::osc633::{partition_chunk_events, ChunkSegment, Osc633Parser};
 use crate::replay::ReplayBuffer;
 use crate::session::{EventSink, TerminalEvent};
 use crate::ssh_forward::{
@@ -88,7 +88,9 @@ fn atomic_write_file(path: &Path, contents: &str) -> Result<(), String> {
     })();
     if let Err(error) = write_res {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("known_hosts could not be written atomically: {error}"));
+        return Err(format!(
+            "known_hosts could not be written atomically: {error}"
+        ));
     }
     Ok(())
 }
@@ -1232,8 +1234,8 @@ async fn authenticate_keyboard_interactive(
                         instructions,
                         prompts: missing_prompts,
                     };
-                    let payload = serde_json::to_string(&challenge)
-                        .unwrap_or_else(|_| "{}".to_string());
+                    let payload =
+                        serde_json::to_string(&challenge).unwrap_or_else(|_| "{}".to_string());
                     return Err(format!("{KEYBOARD_INTERACTIVE_CODE}:{payload}"));
                 }
                 response = handle
@@ -1627,8 +1629,9 @@ fn ssh_integration_command(kind: ShellKind, nonce: &str) -> Option<String> {
             r#"__cognia_term_emit() {{ printf '\033]633;%s;{nonce}\a' "$1"; }}
 __cognia_term_emit_with() {{ printf '\033]633;%s;{nonce};%s\a' "$1" "$2"; }}
 __cognia_term_in_prompt=0
+__cognia_term_first_prompt=1
 __cognia_term_preexec() {{ [ "$__cognia_term_in_prompt" = 1 ] || __cognia_term_emit C; }}
-__cognia_term_precmd() {{ local e=$?; __cognia_term_in_prompt=1; __cognia_term_emit_with D "$e"; __cognia_term_emit_with P "Cwd=$PWD"; __cognia_term_in_prompt=0; }}
+__cognia_term_precmd() {{ local e=$?; __cognia_term_in_prompt=1; if [ "$__cognia_term_first_prompt" = 1 ]; then __cognia_term_first_prompt=0; else __cognia_term_emit_with D "$e"; fi; __cognia_term_emit_with P "Cwd=$PWD"; __cognia_term_in_prompt=0; }}
 trap '__cognia_term_preexec' DEBUG
 if [ -n "$PROMPT_COMMAND" ]; then PROMPT_COMMAND="__cognia_term_precmd; $PROMPT_COMMAND"; else PROMPT_COMMAND=__cognia_term_precmd; fi
 PS1="\[\e]633;A;{nonce}\a\]${{PS1}}\[\e]633;B;{nonce}\a\]""#
@@ -1637,7 +1640,8 @@ PS1="\[\e]633;A;{nonce}\a\]${{PS1}}\[\e]633;B;{nonce}\a\]""#
             r#"__cognia_term_emit() {{ printf '\033]633;%s;{nonce}\a' "$1"; }}
 __cognia_term_emit_with() {{ printf '\033]633;%s;{nonce};%s\a' "$1" "$2"; }}
 __cognia_term_preexec() {{ __cognia_term_emit C; }}
-__cognia_term_precmd() {{ local e=$?; __cognia_term_emit_with D "$e"; __cognia_term_emit_with P "Cwd=$PWD"; }}
+__cognia_term_first_prompt=1
+__cognia_term_precmd() {{ local e=$?; if (( __cognia_term_first_prompt )); then __cognia_term_first_prompt=0; else __cognia_term_emit_with D "$e"; fi; __cognia_term_emit_with P "Cwd=$PWD"; }}
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd __cognia_term_precmd
 add-zsh-hook preexec __cognia_term_preexec
@@ -1653,9 +1657,10 @@ end
 function __cognia_term_preexec --on-event fish_preexec
   __cognia_term_emit C
 end
+set -g __cognia_term_first_prompt 1
 function __cognia_term_render_prompt --on-event fish_prompt
   set -l e $status
-  __cognia_term_emit_with D $e
+  if test "$__cognia_term_first_prompt" = 1; set -g __cognia_term_first_prompt 0; else; __cognia_term_emit_with D $e; end
   __cognia_term_emit_with P "Cwd=$PWD"
   __cognia_term_emit A
 end"#
@@ -2186,6 +2191,10 @@ enum SshSessionTransport {
         /// Flow-control pause, deliberately NOT routed through `command_tx`.
         flow_tx: watch::Sender<bool>,
         alive: Arc<AtomicBool>,
+        /// Out-of-band kill signal so kill succeeds immediately even while the
+        /// reconnect loop is mid-dial or `command_tx` is full (C09).
+        kill_flag: Arc<AtomicBool>,
+        kill_notify: Arc<Notify>,
         replay: Arc<ReplayBuffer>,
     },
     OpenSsh {
@@ -2234,14 +2243,19 @@ impl SshTerminalSession {
     fn kill_terminal(&self) -> Result<(), String> {
         match &self.transport {
             SshSessionTransport::Russh {
-                alive, command_tx, ..
+                alive,
+                command_tx,
+                kill_flag,
+                kill_notify,
+                ..
             } => {
                 if !alive.load(Ordering::Acquire) {
                     return Ok(());
                 }
-                command_tx
-                    .try_send(SessionCommand::Kill)
-                    .map_err(|error| format!("SSH command queue unavailable: {error}"))
+                kill_flag.store(true, Ordering::SeqCst);
+                kill_notify.notify_waiters();
+                let _ = command_tx.try_send(SessionCommand::Kill);
+                Ok(())
             }
             SshSessionTransport::OpenSsh { pty } => pty.kill().map_err(|error| error.to_string()),
         }
@@ -2259,6 +2273,22 @@ impl HostedTerminalProcess for SshTerminalSession {
 
     fn kill(&self) -> Result<(), String> {
         self.kill_terminal()
+    }
+
+    fn wait_for_exit(&self, timeout: Duration) -> bool {
+        match &self.transport {
+            SshSessionTransport::OpenSsh { pty } => pty.wait_for_exit(timeout),
+            SshSessionTransport::Russh { alive, .. } => {
+                let started = std::time::Instant::now();
+                while alive.load(Ordering::Acquire) {
+                    if started.elapsed() >= timeout {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                true
+            }
+        }
     }
 
     fn is_alive(&self) -> bool {
@@ -2326,6 +2356,16 @@ enum ConnectionEnd {
     Lost,
 }
 
+async fn wait_for_kill(flag: &AtomicBool, notify: &Notify) {
+    let notified = notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if flag.load(Ordering::SeqCst) {
+        return;
+    }
+    notified.await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive_connection(
     connection: &mut RemoteConnection,
@@ -2336,10 +2376,16 @@ async fn drive_connection(
     sink: &EventSink,
     parser: &mut Option<Osc633Parser>,
     flow_rx: &mut watch::Receiver<bool>,
+    kill_flag: &AtomicBool,
+    kill_notify: &Notify,
 ) -> ConnectionEnd {
     let mut exit_code = None;
     let mut exited_by_signal = false;
     loop {
+        if kill_flag.load(Ordering::SeqCst) {
+            let _ = handle_session_command(SessionCommand::Kill, connection, request).await;
+            return ConnectionEnd::Killed;
+        }
         if let Some(command) = pending.pop_front() {
             if handle_session_command(command, connection, request).await {
                 return ConnectionEnd::Killed;
@@ -2350,6 +2396,11 @@ async fn drive_connection(
         // `select!` below would keep the channel's lock over an await point.
         let paused = *flow_rx.borrow();
         tokio::select! {
+            biased;
+            _ = wait_for_kill(kill_flag, kill_notify) => {
+                let _ = handle_session_command(SessionCommand::Kill, connection, request).await;
+                return ConnectionEnd::Killed;
+            }
             _ = flow_rx.changed() => {
                 continue;
             }
@@ -2358,11 +2409,19 @@ async fn drive_connection(
                     Some(ChannelMsg::Data { data })
                     | Some(ChannelMsg::ExtendedData { data, .. }) => {
                         if let Some(parser) = parser.as_mut() {
-                            for event in parser.feed(&data) {
-                                emit_event(replay, sink, TerminalEvent::Integration { event });
+                            for segment in partition_chunk_events(&data, parser) {
+                                match segment {
+                                    ChunkSegment::Data(bytes) => {
+                                        emit_event(replay, sink, TerminalEvent::Data { bytes: bytes.to_vec() });
+                                    }
+                                    ChunkSegment::Integration(event) => {
+                                        emit_event(replay, sink, TerminalEvent::Integration { event });
+                                    }
+                                }
                             }
+                        } else {
+                            emit_event(replay, sink, TerminalEvent::Data { bytes: data.to_vec() });
                         }
-                        emit_event(replay, sink, TerminalEvent::Data { bytes: data.to_vec() });
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
                         exit_code = Some(exit_status);
@@ -2457,12 +2516,19 @@ async fn wait_before_reconnect(
     delay: Duration,
     commands: &mut mpsc::Receiver<SessionCommand>,
     pending: &mut VecDeque<SessionCommand>,
+    kill_flag: &AtomicBool,
+    kill_notify: &Notify,
 ) -> (bool, bool) {
+    if kill_flag.load(Ordering::SeqCst) {
+        return (true, false);
+    }
     let sleep = tokio::time::sleep(delay);
     tokio::pin!(sleep);
     let mut dropped_writes = false;
     loop {
         tokio::select! {
+            biased;
+            _ = wait_for_kill(kill_flag, kill_notify) => return (true, dropped_writes),
             _ = &mut sleep => return (false, dropped_writes),
             command = commands.recv() => {
                 match command {
@@ -2491,7 +2557,7 @@ async fn run_ssh_session(
     mut commands: mpsc::Receiver<SessionCommand>,
     mut flow_rx: watch::Receiver<bool>,
     output: SshSessionOutput,
-    integration_nonce: String,
+    mut integration_nonce: String,
     integration_enabled: bool,
     forwards: Arc<ForwardRegistry>,
     connection_tx: watch::Sender<Option<Arc<client::Handle<ClientHandler>>>>,
@@ -2508,6 +2574,8 @@ async fn run_ssh_session(
             &output.sink,
             &mut parser,
             &mut flow_rx,
+            &output.kill_flag,
+            &output.kill_notify,
         )
         .await
         {
@@ -2516,7 +2584,7 @@ async fn run_ssh_session(
             ConnectionEnd::Lost => {
                 let (killed_immediately, mut dropped_writes) =
                     discard_queued_writes(&mut commands, &mut pending);
-                if killed_immediately {
+                if killed_immediately || output.kill_flag.load(Ordering::SeqCst) {
                     break None;
                 }
                 emit_notice(
@@ -2531,43 +2599,49 @@ async fn run_ssh_session(
                 forwards.connection_lost();
                 let mut reconnected = None;
                 for (attempt, delay) in RECONNECT_DELAYS.into_iter().enumerate() {
-                    let (killed, dropped_during_wait) =
-                        wait_before_reconnect(delay, &mut commands, &mut pending).await;
+                    let (killed, dropped_during_wait) = wait_before_reconnect(
+                        delay,
+                        &mut commands,
+                        &mut pending,
+                        &output.kill_flag,
+                        &output.kill_notify,
+                    )
+                    .await;
                     dropped_writes |= dropped_during_wait;
                     if killed {
-                        output.alive.store(false, Ordering::Release);
-                        emit_event(
-                            &output.replay,
-                            &output.sink,
-                            TerminalEvent::Exit { code: None },
-                        );
-                        return;
+                        break;
                     }
-                    match connect_remote(
-                        &request,
-                        &credentials,
-                        &known_hosts_path,
-                        &integration_nonce,
-                        Some(Arc::clone(&forwards)),
-                    )
-                    .await
-                    {
+                    // A28: mint a fresh nonce for the replacement remote shell
+                    // so stale sequences or waiters from the previous shell
+                    // cannot be conflated with the new shell.
+                    integration_nonce = uuid::Uuid::new_v4().simple().to_string();
+                    // C09: race `connect_remote` against out-of-band kill so
+                    // closing/restarting a reconnecting SSH session exits immediately.
+                    let connect_result = tokio::select! {
+                        biased;
+                        _ = wait_for_kill(&output.kill_flag, &output.kill_notify) => None,
+                        result = connect_remote(
+                            &request,
+                            &credentials,
+                            &known_hosts_path,
+                            &integration_nonce,
+                            Some(Arc::clone(&forwards)),
+                        ) => Some(result),
+                    };
+                    let Some(connect_result) = connect_result else {
+                        break;
+                    };
+                    match connect_result {
                         Ok((next, _, integration)) => {
                             let (killed_after_connect, dropped_after_connect) =
                                 discard_queued_writes(&mut commands, &mut pending);
                             dropped_writes |= dropped_after_connect;
-                            if killed_after_connect {
+                            if killed_after_connect || output.kill_flag.load(Ordering::SeqCst) {
                                 let _ = next
                                     .handle
                                     .disconnect(Disconnect::ByApplication, "closed by user", "en")
                                     .await;
-                                output.alive.store(false, Ordering::Release);
-                                emit_event(
-                                    &output.replay,
-                                    &output.sink,
-                                    TerminalEvent::Exit { code: None },
-                                );
-                                return;
+                                break;
                             }
                             parser = integration
                                 .enabled
@@ -2592,7 +2666,9 @@ async fn run_ssh_session(
                             emit_notice(
                                 &output.replay,
                                 &output.sink,
-                                &format!("[SSH reconnect aborted for security/auth failure: {error}]"),
+                                &format!(
+                                    "[SSH reconnect aborted for security/auth failure: {error}]"
+                                ),
                             );
                             break;
                         }
@@ -2638,6 +2714,8 @@ struct SshSessionOutput {
     sink: EventSink,
     replay: Arc<ReplayBuffer>,
     alive: Arc<AtomicBool>,
+    kill_flag: Arc<AtomicBool>,
+    kill_notify: Arc<Notify>,
     on_capabilities_changed: Option<SshCapabilitiesCallback>,
 }
 
@@ -2701,11 +2779,15 @@ pub async fn spawn_hosted_ssh_with_updates(
     let (flow_tx, flow_rx) = watch::channel(false);
     let (connection_tx, connection_rx) = watch::channel(Some(Arc::clone(&connection.handle)));
     let alive = Arc::new(AtomicBool::new(true));
+    let kill_flag = Arc::new(AtomicBool::new(false));
+    let kill_notify = Arc::new(Notify::new());
     let process = SshTerminalSession {
         transport: SshSessionTransport::Russh {
             command_tx,
             flow_tx,
             alive: alive.clone(),
+            kill_flag: Arc::clone(&kill_flag),
+            kill_notify: Arc::clone(&kill_notify),
             replay: Arc::clone(&replay),
         },
         forwards: Arc::clone(&forwards),
@@ -2730,6 +2812,8 @@ pub async fn spawn_hosted_ssh_with_updates(
             sink,
             replay,
             alive,
+            kill_flag,
+            kill_notify,
             on_capabilities_changed,
         },
         integration_nonce,
@@ -3463,10 +3547,10 @@ mod tests {
         classify_remote_shell, discard_queued_writes, forget_host_key, learn_known_hosts_path,
         load_stored_credential, mpsc, open_hosted_exec, parse_stored_credential, spawn_hosted_ssh,
         ssh_integration_command, verify_or_learn_host_key, wait_before_reconnect, Arc,
-        ForwardStatus, HostKeyChange, HostKeyStatus, HostKeyVerdict, HostedSshExec, HostedSshSpawn,
-        HostedTerminalProcess, HostKeyTrustPolicy, LocalForward, PathBuf, SessionCommand,
-        ShellKind, SshAuthMethod, SshExecError, SshJumpHop, SshSpawnRequest, SshTerminalSession,
-        SshTransportKind, VecDeque, HOST_KEY_CHANGED_CODE, MAX_JUMP_DEPTH,
+        ForwardStatus, HostKeyChange, HostKeyStatus, HostKeyTrustPolicy, HostKeyVerdict,
+        HostedSshExec, HostedSshSpawn, HostedTerminalProcess, LocalForward, PathBuf,
+        SessionCommand, ShellKind, SshAuthMethod, SshExecError, SshJumpHop, SshSpawnRequest,
+        SshTerminalSession, SshTransportKind, VecDeque, HOST_KEY_CHANGED_CODE, MAX_JUMP_DEPTH,
     };
 
     const KEY_A: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
@@ -3757,10 +3841,16 @@ mod tests {
         assert!(super::is_non_retryable_ssh_error(
             "SSH authentication was rejected by the server"
         ));
-        assert!(!super::is_non_retryable_ssh_error("connection reset by peer"));
+        assert!(!super::is_non_retryable_ssh_error(
+            "connection reset by peer"
+        ));
         assert_eq!(
-            super::expand_proxy_command("nc -X connect -x 127.0.0.1:7890 %h %p %%", "prod.example", 2222)
-                .unwrap(),
+            super::expand_proxy_command(
+                "nc -X connect -x 127.0.0.1:7890 %h %p %%",
+                "prod.example",
+                2222
+            )
+            .unwrap(),
             "nc -X connect -x 127.0.0.1:7890 prod.example 2222 %"
         );
         assert!(super::expand_proxy_command("nc %h %p", "evil;rm -rf /", 22).is_err());
@@ -4662,8 +4752,16 @@ mod tests {
                 .await;
         });
 
-        let (killed_in_wait, dropped_in_wait) =
-            wait_before_reconnect(StdDuration::from_millis(40), &mut rx, &mut pending).await;
+        let kill_flag = super::AtomicBool::new(false);
+        let kill_notify = super::Notify::new();
+        let (killed_in_wait, dropped_in_wait) = wait_before_reconnect(
+            StdDuration::from_millis(40),
+            &mut rx,
+            &mut pending,
+            &kill_flag,
+            &kill_notify,
+        )
+        .await;
         assert!(!killed_in_wait);
         assert!(
             dropped_in_wait,
@@ -4677,5 +4775,55 @@ mod tests {
                 cols: 160
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn out_of_band_kill_interrupts_reconnect_immediately_even_when_command_queue_is_full() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        // Fill the command queue so `command_tx.try_send(Kill)` fails with Full.
+        tx.try_send(SessionCommand::Write(b"blocked".to_vec()))
+            .unwrap();
+        let (flow_tx, _flow_rx) = tokio::sync::watch::channel(false);
+        let alive = Arc::new(super::AtomicBool::new(true));
+        let kill_flag = Arc::new(super::AtomicBool::new(false));
+        let kill_notify = Arc::new(super::Notify::new());
+        let session = SshTerminalSession {
+            transport: super::SshSessionTransport::Russh {
+                command_tx: tx,
+                flow_tx,
+                alive: Arc::clone(&alive),
+                kill_flag: Arc::clone(&kill_flag),
+                kill_notify: Arc::clone(&kill_notify),
+                replay: Arc::new(ReplayBuffer::new()),
+            },
+            forwards: Arc::new(super::ForwardRegistry::new(&[], &[])),
+        };
+
+        let mut pending = VecDeque::new();
+        let flag_for_wait = Arc::clone(&kill_flag);
+        let notify_for_wait = Arc::clone(&kill_notify);
+        let started = std::time::Instant::now();
+        let waiter = tokio::spawn(async move {
+            wait_before_reconnect(
+                StdDuration::from_secs(30),
+                &mut rx,
+                &mut pending,
+                &flag_for_wait,
+                &notify_for_wait,
+            )
+            .await
+        });
+
+        tokio::time::sleep(StdDuration::from_millis(15)).await;
+        session
+            .kill()
+            .expect("kill must succeed even when command_tx is full");
+
+        let (killed, _) = tokio::time::timeout(StdDuration::from_millis(250), waiter)
+            .await
+            .expect("kill must wake reconnect wait immediately")
+            .unwrap();
+        assert!(killed);
+        assert!(started.elapsed() < StdDuration::from_secs(1));
     }
 }

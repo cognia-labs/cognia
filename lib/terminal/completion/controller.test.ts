@@ -347,3 +347,14 @@ describe("AutocompleteController", () => {
     })
   })
 })
+
+describe("B06 Unicode code-point backspaces regression", () => {
+  it("counts surrogate-pair characters as 1 backspace instead of 2 UTF-16 code units", async () => {
+    const query = jest.fn(async () => [replaceSug("cd 🚀-app/", 3, "🚀-app/")])
+    const { controller, flush } = setup(query)
+    controller.feed("cd 🚀")
+    await flush()
+    controller.openList()
+    expect(controller.acceptSelected()).toEqual({ backspaces: 1, write: "🚀-app/" })
+  })
+})

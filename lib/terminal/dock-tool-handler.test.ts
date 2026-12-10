@@ -596,3 +596,33 @@ describe("runTerminalDockAction — unknown action", () => {
     expect(result).toEqual({ ok: false, reason: "unknown action: nope" })
   })
 })
+
+describe("C02 / C13 regressions", () => {
+  it("C13 + C02: bare spawn resolves default shell (never empty string) and forwards global sandboxed", async () => {
+    mockedSettings.getState.mockReturnValue({
+      settings: {
+        terminal: {
+          exposeDockToAgents: true,
+          runInDockTimeoutSec: 60,
+          defaultShell: "/bin/zsh",
+          sandboxed: true,
+        },
+      },
+    } as never)
+    mockedSpawn.mockResolvedValueOnce({ kind: "spawned", sessionId: "s-c13", shell: "/bin/zsh" })
+    const res = await runTerminalDockAction({
+      chatSessionId: "chat-c13",
+      action: "spawn",
+      args: {},
+    })
+    expect(res).toEqual({ ok: true, sessionId: "s-c13" })
+    expect(mockedSpawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        req: expect.objectContaining({
+          shell: "/bin/zsh",
+          sandboxed: true,
+        }),
+      })
+    )
+  })
+})

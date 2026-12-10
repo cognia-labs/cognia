@@ -65,6 +65,8 @@ export abstract class BaseTerminalSession {
   protected readonly infoListeners = new Set<InfoListener>()
   protected exited = false
   private confirmedProcessExit = false
+  private seenPromptStart = false
+  private inCommand = false
   protected exitCode: number | null = null
   protected controlState: TerminalControlState = {
     role: "controller",
@@ -82,8 +84,11 @@ export abstract class BaseTerminalSession {
   // a fresh xterm only renders the latest screen anyway.
   private pendingData: Uint8Array[] = []
   private pendingBytes = 0
+  private replayData: Uint8Array[] = []
+  private replayBytes = 0
   private recentData: Uint8Array[] = []
   private recentBytes = 0
+  private pendingReplayGap: TerminalReplayGap | null = null
   private static readonly MAX_PENDING_BYTES = 1024 * 1024
   private static readonly MAX_RECENT_BYTES = 256 * 1024
 
@@ -113,6 +118,16 @@ export abstract class BaseTerminalSession {
     return this.exited
   }
 
+  /** True once the shell has emitted at least one OSC 633 `prompt_start` (A21). */
+  get hasSeenPromptStart(): boolean {
+    return this.seenPromptStart
+  }
+
+  /** True when the shell is currently idle at a prompt (after `prompt_start`, not mid-command). */
+  get isAtPrompt(): boolean {
+    return this.seenPromptStart && !this.inCommand
+  }
+
   /** Exit code, or `null` if the process was killed by signal / not yet exited. */
   get lastExitCode(): number | null {
     return this.exitCode
@@ -133,14 +148,18 @@ export abstract class BaseTerminalSession {
   // ── Subscriber API ────────────────────────────────────────────────
 
   onData(listener: DataListener): () => void {
+    const wasEmpty = this.dataListeners.size === 0
     this.dataListeners.add(listener)
-    // Replay anything buffered while no one was listening, in arrival order,
-    // so the new subscriber (a freshly-mounted xterm) repaints the screen.
-    if (this.pendingData.length > 0) {
-      const pending = this.pendingData
+    // B02: when mounting the first renderer (initial mount or remount after a
+    // tab switch), replay the bounded screen history so switching tabs never
+    // wipes already-displayed output or background chunks. A second concurrent
+    // subscriber while a renderer is already attached gets live chunks only.
+    if (wasEmpty) {
+      const toReplay =
+        this.replayData.length > 0 ? this.replayData.slice() : this.pendingData.slice()
       this.pendingData = []
       this.pendingBytes = 0
-      for (const chunk of pending) {
+      for (const chunk of toReplay) {
         try {
           listener(chunk)
         } catch (err) {
@@ -202,6 +221,16 @@ export abstract class BaseTerminalSession {
 
   onReplayGap(listener: ReplayGapListener): () => void {
     this.replayGapListeners.add(listener)
+    // B03: deliver a replay gap that arrived before the terminal mounted.
+    if (this.pendingReplayGap) {
+      const gap = this.pendingReplayGap
+      this.pendingReplayGap = null
+      try {
+        listener(gap)
+      } catch (err) {
+        console.warn(`terminal-session(${this.info.id}): replay-gap listener threw on replay:`, err)
+      }
+    }
     return () => {
       this.replayGapListeners.delete(listener)
     }
@@ -227,6 +256,15 @@ export abstract class BaseTerminalSession {
 
   // ── Transport surface ────────────────────────────────────────────
   abstract write(data: Uint8Array | string): Promise<void>
+
+  /**
+   * Write input and await host-level acceptance when the transport supports
+   * explicit ACKs (B04 / A10). Local IPC already awaits the host; remote
+   * transports override this to wait for per-chunk Host Ack/Error frames.
+   */
+  writeConfirmed(data: Uint8Array | string): Promise<void> {
+    return this.write(data)
+  }
   abstract resize(rows: number, cols: number): Promise<void>
   /** Stop viewing this session without terminating its process. */
   abstract detach(): Promise<void>
@@ -260,6 +298,7 @@ export abstract class BaseTerminalSession {
   // ── Fan-out helpers for subclasses ───────────────────────────────
 
   protected dispatchData(bytes: Uint8Array): void {
+    this.bufferReplayData(bytes)
     this.bufferRecentData(bytes)
     for (const tap of this.dataTaps) {
       try {
@@ -278,6 +317,17 @@ export abstract class BaseTerminalSession {
       } catch (err) {
         console.warn(`terminal-session(${this.info.id}): data listener threw:`, err)
       }
+    }
+  }
+
+  private bufferReplayData(bytes: Uint8Array): void {
+    if (bytes.length === 0) return
+    const retained = bytes.slice()
+    this.replayData.push(retained)
+    this.replayBytes += retained.length
+    while (this.replayBytes > BaseTerminalSession.MAX_PENDING_BYTES && this.replayData.length > 1) {
+      const dropped = this.replayData.shift()
+      if (dropped) this.replayBytes -= dropped.length
     }
   }
 
@@ -307,6 +357,14 @@ export abstract class BaseTerminalSession {
   }
 
   protected dispatchIntegration(event: IntegrationEvent): void {
+    if (event.kind === "prompt_start") {
+      this.seenPromptStart = true
+      this.inCommand = false
+    } else if (event.kind === "command_start") {
+      this.inCommand = true
+    } else if (event.kind === "command_end") {
+      this.inCommand = false
+    }
     for (const listener of this.integrationListeners) {
       try {
         listener(event)
@@ -338,13 +396,25 @@ export abstract class BaseTerminalSession {
    * dropping it. Snapshots for another session id are ignored — a transport
    * that multiplexes sessions must route before calling this.
    */
+  /**
+   * Allow subclasses (e.g. `RemoteTerminalSession`) to preserve client-side
+   * metadata (`remoteHost`, logical `profileId`) that Host snapshots omit (A17).
+   */
+  protected mergeSessionSnapshot(next: SessionInfo): SessionInfo {
+    if (next.remoteHost === undefined && this.info.remoteHost !== undefined) {
+      return { ...next, remoteHost: this.info.remoteHost }
+    }
+    return next
+  }
+
   protected applySessionSnapshot(next: SessionInfo): void {
     if (!next || next.id !== this.info.id) return
+    const merged = this.mergeSessionSnapshot(next)
     const target = this.info as unknown as Record<string, unknown>
     for (const key of Object.keys(target)) {
-      if (!(key in next)) delete target[key]
+      if (!(key in merged)) delete target[key]
     }
-    Object.assign(target, next)
+    Object.assign(target, merged)
     for (const listener of this.infoListeners) {
       try {
         listener(this.info)
@@ -355,6 +425,10 @@ export abstract class BaseTerminalSession {
   }
 
   protected dispatchReplayGap(gap: TerminalReplayGap): void {
+    if (this.replayGapListeners.size === 0) {
+      this.pendingReplayGap = gap
+      return
+    }
     for (const listener of this.replayGapListeners) {
       try {
         listener(gap)

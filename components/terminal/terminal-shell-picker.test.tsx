@@ -4,6 +4,11 @@
 
 import type { ReactNode } from "react"
 import { act, render, screen, fireEvent, cleanup } from "@testing-library/react"
+import {
+  __resetRoutingForTests,
+  setActiveRemoteEndpoint,
+  setActiveRemoteTransport,
+} from "@/lib/tauri/transport-routing"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -600,5 +605,64 @@ describe("against a remote host", () => {
       <TerminalShellPicker onNew={jest.fn()} platform="macos" detectShells={noDetect} />
     )
     expect(screen.queryByTestId("terminal-shell-picker-open-recording")).toBeNull()
+  })
+
+  it("A18: clears stale tmux sessions reactively when active remote endpoint switches without parent re-render", async () => {
+    setActiveRemoteTransport({
+      call: jest.fn(),
+      subscribe: jest.fn(() => () => undefined),
+    } as never)
+    setActiveRemoteEndpoint({
+      baseUrl: "http://host-a.local:7777",
+      deviceId: "dev-a",
+      remoteHost: { id: "host-a", label: "Host A" },
+    } as never)
+    let resolveSecond!: (sessions: readonly { name: string; windowCount: number }[]) => void
+    const listTmuxSessions = jest
+      .fn()
+      .mockResolvedValueOnce([{ name: "host-a-session", windowCount: 2 }])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          })
+      )
+    try {
+      await renderPicker(
+        <TerminalShellPicker
+          onNew={jest.fn()}
+          detectShells={noDetect}
+          onAttachTmuxSession={jest.fn()}
+          listTmuxSessions={listTmuxSessions}
+        />
+      )
+      expect(
+        await screen.findByTestId("terminal-shell-picker-tmux-host-a-session")
+      ).toBeInTheDocument()
+
+      // Switch active remote endpoint WITHOUT re-rendering the parent component.
+      await act(async () => {
+        setActiveRemoteTransport({
+          call: jest.fn(),
+          subscribe: jest.fn(() => () => undefined),
+        } as never)
+        setActiveRemoteEndpoint({
+          baseUrl: "http://host-b.local:7777",
+          deviceId: "dev-b",
+          remoteHost: { id: "host-b", label: "Host B" },
+        } as never)
+      })
+      // Host A's tmux entry must vanish IMMEDIATELY even while Host B's list is in flight!
+      expect(screen.queryByTestId("terminal-shell-picker-tmux-host-a-session")).toBeNull()
+
+      await act(async () => {
+        resolveSecond([{ name: "host-b-session", windowCount: 1 }])
+      })
+      expect(
+        await screen.findByTestId("terminal-shell-picker-tmux-host-b-session")
+      ).toBeInTheDocument()
+    } finally {
+      __resetRoutingForTests()
+    }
   })
 })

@@ -57,6 +57,7 @@ __cognia_term_emit_with() {
 # commands inside PROMPT_COMMAND. Without the flag we'd emit a stray
 # `C` for each function call the precmd runs.
 __cognia_term_in_prompt=0
+__cognia_term_first_prompt=1
 
 __cognia_term_preexec() {
   if [ "$__cognia_term_in_prompt" = "1" ]; then return; fi
@@ -66,7 +67,11 @@ __cognia_term_preexec() {
 __cognia_term_precmd() {
   local last_exit=$?
   __cognia_term_in_prompt=1
-  __cognia_term_emit_with D "$last_exit"
+  if [ "$__cognia_term_first_prompt" = "1" ]; then
+    __cognia_term_first_prompt=0
+  else
+    __cognia_term_emit_with D "$last_exit"
+  fi
   __cognia_term_emit_with P "Cwd=$PWD"
   __cognia_term_in_prompt=0
 }

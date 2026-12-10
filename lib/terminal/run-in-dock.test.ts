@@ -536,3 +536,124 @@ it("F5 runInDock binds the live session before command timeout and retains it un
     await fixture.dispose()
   }
 })
+
+describe("A10 + C02 regressions in runInDockTab", () => {
+  it("A10: serializes concurrent runs on one session, uses writeConfirmed, and requires command_start when busy", async () => {
+    const fake = makeFakeSession("a10-serial") as ReturnType<typeof makeFakeSession> & {
+      writeConfirmed: jest.Mock<Promise<void>, [string]>
+    }
+    const order: string[] = []
+    fake.writeConfirmed = jest.fn(async (data: string) => {
+      order.push(`write:${data.trim()}`)
+    })
+    registerLiveSession(fake as never)
+    useTerminalStore.getState().registerSession(fake.info)
+    useTerminalStore.getState().setSessionStatus(fake.id, "running")
+    await grantTrust("a10-chat", fake.id)
+
+    const p1 = runInDockTab({
+      chatSessionId: "a10-chat",
+      tabId: fake.id,
+      command: "cmd-one",
+      timeoutMs: 5_000,
+    })
+    const p2 = runInDockTab({
+      chatSessionId: "a10-chat",
+      tabId: fake.id,
+      command: "cmd-two",
+      timeoutMs: 5_000,
+    })
+
+    // Wait for run 1 to acquire lock and write cmd-one; run 2 must still be queued.
+    await new Promise((r) => setTimeout(r, 10))
+    expect(order).toEqual(["write:cmd-one"])
+
+    // Stale command_end from previous foreground command BEFORE fresh command_start must be ignored!
+    fake._fireIntegration({ kind: "command_end", exit_code: 99 })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(order).toEqual(["write:cmd-one"])
+
+    // Fresh command_start + output + command_end finishes run 1, unlocking run 2.
+    fake._fireIntegration({ kind: "command_start" })
+    fake._emit("\x1b]633;C;n\x07out-one\x1b]633;D;n;0\x07")
+    fake._fireIntegration({ kind: "command_end", exit_code: 0 })
+    const r1 = await p1
+    expect(r1).toMatchObject({ kind: "ok", exitCode: 0, output: "out-one" })
+
+    await new Promise((r) => setTimeout(r, 10))
+    expect(order).toEqual(["write:cmd-one", "write:cmd-two"])
+    fake._fireIntegration({ kind: "command_start" })
+    fake._emit("\x1b]633;C;n\x07out-two\x1b]633;D;n;0\x07")
+    fake._fireIntegration({ kind: "command_end", exit_code: 0 })
+    const r2 = await p2
+    expect(r2).toMatchObject({ kind: "ok", exitCode: 0, output: "out-two" })
+  })
+
+  it("A10: uses writeConfirmed in the requireCommandEnd=false fallback branch too", async () => {
+    const fake = makeFakeSession("a10-noend") as ReturnType<typeof makeFakeSession> & {
+      writeConfirmed: jest.Mock<Promise<void>, [string]>
+    }
+    fake.info = {
+      ...fake.info,
+      integrationCapabilities: {
+        osc633: false,
+        commandStatus: false,
+        cwdTracking: false,
+        degradedReason: "shell_integration_unsupported:cmd",
+      },
+    }
+    fake.writeConfirmed = jest.fn(async (_data: string): Promise<void> => {
+      throw new Error("host rejected stdin")
+    })
+    registerLiveSession(fake as never)
+    useTerminalStore.getState().registerSession(fake.info)
+    await grantTrust("a10-chat-2", fake.id)
+
+    const outcome = await runInDockTab({
+      chatSessionId: "a10-chat-2",
+      tabId: fake.id,
+      command: "dir",
+      requireCommandEnd: false,
+    })
+    expect(fake.writeConfirmed).toHaveBeenCalledWith("dir\r")
+    expect(outcome).toEqual({ kind: "error", message: "host rejected stdin" })
+  })
+
+  it("C02: forwards global sandboxed setting when spawning a new dock tab via runInDockTab", async () => {
+    const { useSettingsStore } = await import("@/stores/settings")
+    const prev = useSettingsStore.getState().settings
+    useSettingsStore.setState({
+      settings: { ...(prev ?? {}), terminal: { sandboxed: true, forceUtf8: false } },
+    } as never)
+    const mockedSpawn = jest.mocked(spawnFromDock)
+    mockedSpawn.mockClear()
+    const fake = makeFakeSession("spawned-c02")
+    mockedSpawn.mockResolvedValueOnce({
+      kind: "spawned",
+      sessionId: fake.id,
+      shell: "/bin/bash",
+    })
+    registerLiveSession(fake as never)
+    useTerminalStore.getState().registerSession(fake.info)
+    await grantTrust("c02-chat", fake.id)
+    try {
+      const pending = runInDockTab({
+        chatSessionId: "c02-chat",
+        newTab: { req: { shell: "/bin/bash", rows: 24, cols: 80 } },
+        command: "echo ok",
+        timeoutMs: 2_000,
+      })
+      await new Promise((r) => setTimeout(r, 15))
+      fake._fireIntegration({ kind: "command_start" })
+      fake._fireIntegration({ kind: "command_end", exit_code: 0 })
+      await pending
+      expect(mockedSpawn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          req: expect.objectContaining({ sandboxed: true }),
+        })
+      )
+    } finally {
+      useSettingsStore.setState({ settings: prev } as never)
+    }
+  })
+})

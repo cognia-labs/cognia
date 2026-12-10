@@ -158,11 +158,6 @@ enum Phase {
     Capturing {
         start: usize,
     },
-    /// OSC 633 D seen — close the window after the next data chunk lands.
-    Draining {
-        start: usize,
-        exit_code: Option<i32>,
-    },
 }
 
 struct CaptureState {
@@ -515,15 +510,6 @@ fn build_capture_sink(
                 } else {
                     state.truncated = true;
                 }
-                if let Phase::Draining { start, exit_code } = state.phase {
-                    let output = finalize_output(&state.raw[start.min(state.raw.len())..]);
-                    state.phase = Phase::Idle;
-                    let _ = tx.send(RunSignal::Done {
-                        start,
-                        exit_code,
-                        output,
-                    });
-                }
             }
             TerminalEvent::Integration { event } => match event {
                 IntegrationEvent::CommandStart => {
@@ -543,7 +529,13 @@ fn build_capture_sink(
                         _ => state.pending_anchor.unwrap_or(0),
                     };
                     state.pending_anchor = None;
-                    state.phase = Phase::Draining { start, exit_code };
+                    let output = finalize_output(&state.raw[start.min(state.raw.len())..]);
+                    state.phase = Phase::Idle;
+                    let _ = tx.send(RunSignal::Done {
+                        start,
+                        exit_code,
+                        output,
+                    });
                 }
                 IntegrationEvent::PromptEnd => {
                     // First interactive prompt — the session is ready for
@@ -787,7 +779,7 @@ impl HeadlessSession {
     fn raw_tail(&self) -> String {
         let state = self.capture.lock().unwrap_or_else(|p| p.into_inner());
         let start = match state.phase {
-            Phase::Capturing { start } | Phase::Draining { start, .. } => start,
+            Phase::Capturing { start } => start,
             Phase::Idle => 0,
         };
         strip_escapes(&state.raw[start.min(state.raw.len())..])

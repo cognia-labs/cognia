@@ -3,7 +3,9 @@
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { isTauri } from "@/lib/platform/detect"
 
+import { captureSessionRemoteTarget } from "./host-target"
 import { selectTerminalTransportChain } from "./pick-transport"
+import { getConfiguredCompanionEndpointResolver } from "./transport-ws"
 import { registerLiveSession } from "./session-registry"
 import { spawnFromDock, wireSessionToStore, type TerminalStoreLike } from "./spawn-orchestrator"
 import { buildForwardedConnectRequest, resolveJumpChain } from "./ssh-forwarding"
@@ -223,7 +225,16 @@ export async function connectSshFromDock(input: {
 
   const hooks = getPluginEventHooks()
   registerLiveSession(session)
-  input.store.registerSession(session.info, { title: input.profile.name.trim() })
+  // A06: lock the resolved SSH profile and jump-chain set onto the session row
+  // so SSH Restart reconnects to the original target instead of re-resolving a
+  // mutable profile id from settings.
+  input.store.registerSession(session.info, {
+    title: input.profile.name.trim(),
+    sshLaunchSnapshot: {
+      profile: { ...input.profile },
+      allProfiles: input.allProfiles.map((p) => ({ ...p })),
+    },
+  })
   wireSessionToStore(session, input.store, hooks)
   hooks.dispatchTerminalLifecycle({
     kind: "spawned",
@@ -256,23 +267,71 @@ export async function connectSshFromDock(input: {
  */
 async function connectThroughHost(input: {
   profile: SshHostProfile
+  allProfiles?: readonly SshHostProfile[]
   rows: number
   cols: number
   projectId?: string
   store: TerminalStoreLike
   spawn?: typeof spawnFromDock
+  dialsLocally?: () => boolean
 }): Promise<SshConnectOutcome> {
-  const outcome = await (input.spawn ?? spawnFromDock)({
-    req: {
-      profileId: input.profile.id,
-      shell: "",
-      rows: input.rows,
-      cols: input.cols,
-      ...(input.projectId ? { projectId: input.projectId } : {}),
-    },
-    store: input.store,
-    title: input.profile.name.trim(),
-  })
+  // A06: when the profile explicitly names a remote Cognia Host scope, bind to
+  // that exact Host; on desktop, fail closed if the Host is missing from the
+  // registry rather than silently falling back to the local desktop Host.
+  const explicitRemoteScope = !isLocalSshHostScope(input.profile.hostScope)
+    ? input.profile.hostScope!.trim()
+    : null
+  let boundRemoteTarget: Awaited<ReturnType<typeof captureSessionRemoteTarget>> | undefined
+  if (explicitRemoteScope && !input.spawn) {
+    const [{ getActiveRemoteEndpoint }, { useRemoteHostStore }] = await Promise.all([
+      import("@/lib/tauri/transport-routing"),
+      import("@/stores/remote-host/remote-host-store"),
+    ])
+    const activeRemoteId = getActiveRemoteEndpoint()?.remoteHost?.id ?? null
+    const knownInRegistry = useRemoteHostStore
+      .getState()
+      .hosts.some((host) => host.id === explicitRemoteScope)
+    if (knownInRegistry || (activeRemoteId !== null && activeRemoteId !== explicitRemoteScope)) {
+      try {
+        boundRemoteTarget = await captureSessionRemoteTarget(
+          { id: explicitRemoteScope, label: explicitRemoteScope },
+          { endpointResolver: getConfiguredCompanionEndpointResolver() }
+        )
+      } catch (error) {
+        return {
+          kind: "error",
+          message: error instanceof Error ? error.message : String(error),
+        }
+      }
+    } else if ((input.dialsLocally ?? isTauri)() && activeRemoteId !== explicitRemoteScope) {
+      return {
+        kind: "error",
+        message: `remote terminal host "${explicitRemoteScope}" is not configured or unavailable`,
+      }
+    }
+  }
+  const sshLaunchSnapshot = {
+    profile: { ...input.profile },
+    allProfiles: (input.allProfiles ?? [input.profile]).map((p) => ({ ...p })),
+  }
+  let outcome: Awaited<ReturnType<typeof spawnFromDock>>
+  try {
+    outcome = await (input.spawn ?? spawnFromDock)({
+      req: {
+        profileId: input.profile.id,
+        shell: "",
+        rows: input.rows,
+        cols: input.cols,
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+      },
+      store: input.store,
+      title: input.profile.name.trim(),
+      sshLaunchSnapshot,
+      ...(boundRemoteTarget ? { boundRemoteTarget } : {}),
+    })
+  } finally {
+    boundRemoteTarget?.release()
+  }
 
   if (outcome.kind === "denied") {
     return { kind: "error", message: "the spawn was denied by a plugin hook" }

@@ -14,7 +14,7 @@
  * logic is unit-testable with an injected scheduler + query.
  */
 
-import { feedInput, isSuggestible, resetLine, type LineState } from "./line-buffer"
+import { countCodePoints, feedInput, isSuggestible, resetLine, type LineState } from "./line-buffer"
 import { resolveSuggestionEdit } from "./prompt"
 import { getCompletions } from "./registry"
 import type { AcceptEdit, TerminalCompletionContext, TerminalCompletionSuggestion } from "./types"
@@ -221,7 +221,8 @@ export class AutocompleteController {
     if (!suggestion || !isSuggestible(this.line)) return null
     const edit = resolveSuggestionEdit(this.line.text, suggestion)
     if (!edit) return null
-    const backspaces = this.line.text.length - edit.from
+    // B06: count Unicode code points so surrogate-pair chars emit one DEL, not two.
+    const backspaces = countCodePoints(this.line.text.slice(edit.from))
     this.line = { text: edit.result, cursor: edit.result.length, tracked: true }
     this.clearCandidates()
     this.listOpen = false

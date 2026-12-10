@@ -143,3 +143,40 @@ describe("TerminalCompletionPopup", () => {
     expect(screen.getByText("popup.hint")).toBeInTheDocument()
   })
 })
+
+describe("B08 aria-activedescendant regression", () => {
+  it("links listbox aria-activedescendant to the instance-scoped highlighted option id without collisions", () => {
+    const candidates = [
+      { text: "git status", source: "history" as const, providerId: "history", score: 1 },
+      { text: "git stash", source: "history" as const, providerId: "history", score: 0.9 },
+    ]
+    const { getAllByRole, getAllByTestId } = render(
+      <>
+        <TerminalCompletionPopup
+          candidates={candidates}
+          selectedIndex={1}
+          left={10}
+          top={100}
+          fontFamily="monospace"
+          fontSize={12}
+        />
+        <TerminalCompletionPopup
+          candidates={candidates}
+          selectedIndex={0}
+          left={20}
+          top={100}
+          fontFamily="monospace"
+          fontSize={12}
+        />
+      </>
+    )
+    const listboxes = getAllByRole("listbox")
+    const optionsFirst = getAllByTestId("terminal-completion-candidate-1")
+    const optionsSecond = getAllByTestId("terminal-completion-candidate-0")
+    expect(optionsFirst[0]!.id).toMatch(/-option-1$/)
+    expect(listboxes[0]).toHaveAttribute("aria-activedescendant", optionsFirst[0]!.id)
+    expect(listboxes[1]).toHaveAttribute("aria-activedescendant", optionsSecond[1]!.id)
+    // Two mounted popups must produce distinct DOM option IDs.
+    expect(optionsFirst[0]!.id).not.toBe(optionsFirst[1]!.id)
+  })
+})

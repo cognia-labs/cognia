@@ -172,3 +172,55 @@ describe("TerminalBackpressure", () => {
     expect(bp.inFlightBytes).toBe(0)
   })
 })
+
+describe("A26 flushAndThen regression", () => {
+  it("flushes pending bytes and invokes callback only after xterm acks the write", () => {
+    let ackCb: (() => void) | undefined
+    const writes: Uint8Array[] = []
+    const bp = new TerminalBackpressure({
+      term: {
+        write: (data, cb) => {
+          writes.push(data)
+          ackCb = cb
+        },
+      },
+      scheduler: () => 0,
+    })
+    const onDone = jest.fn()
+    bp.push(new Uint8Array([1, 2, 3]))
+    bp.flushAndThen(onDone)
+    expect(writes).toHaveLength(1)
+    expect(onDone).not.toHaveBeenCalled()
+    ackCb?.()
+    expect(onDone).toHaveBeenCalledTimes(1)
+  })
+
+  it("fires flushAndThen at its own write ack barrier even when later chunks arrive immediately", () => {
+    const term = fakeTerm()
+    const { schedule, drain } = deferredScheduler()
+    const bp = new TerminalBackpressure({ term, scheduler: schedule })
+    const onDone = jest.fn()
+
+    // Command 1 output followed by CommandEnd flushAndThen
+    bp.push(new Uint8Array([1, 2]))
+    bp.flushAndThen(onDone)
+    // Command 2 output arrives BEFORE Command 1's write acks!
+    bp.push(new Uint8Array([3, 4]))
+    drain()
+    expect(term.writes).toHaveLength(2)
+    expect(onDone).not.toHaveBeenCalled()
+
+    // Ack ONLY the first write (Command 1) — onDone MUST fire immediately
+    // even though Command 2's bytes are still unacked!
+    term.acks.shift()?.()
+    expect(onDone).toHaveBeenCalledTimes(1)
+
+    // Also verify zero-byte barrier when pending is empty but an earlier write is unacked.
+    const onSecondDone = jest.fn()
+    bp.flushAndThen(onSecondDone)
+    expect(onSecondDone).not.toHaveBeenCalled()
+    term.acks.shift()?.() // ack Command 2 write
+    term.acks.shift()?.() // ack zero-byte barrier
+    expect(onSecondDone).toHaveBeenCalledTimes(1)
+  })
+})

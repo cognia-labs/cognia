@@ -54,6 +54,7 @@ function registerReattachedSession(
     kind: info.kind,
     profileId: info.profileId,
     hostId: info.hostId,
+    sandboxed: session.info.sandboxed ?? info.sandboxed,
     remoteHost: session.info.remoteHost !== undefined ? session.info.remoteHost : info.remoteHost,
   })
   wireSessionToStore(session, store)

@@ -102,6 +102,7 @@ export function TerminalPaneGroup({
         data-panes="1"
       >
         <PaneBox
+          key={anchorId}
           sessionId={anchorId}
           focused
           single
@@ -180,7 +181,11 @@ function PaneBox({
       onContextMenuCapture={onFocus}
       onFocusCapture={onFocus}
     >
-      <TerminalInstance ref={(h) => setHandle(sessionId, h)} sessionId={sessionId} />
+      <TerminalInstance
+        key={sessionId}
+        ref={(h) => setHandle(sessionId, h)}
+        sessionId={sessionId}
+      />
       {!single ? (
         <Button
           size="icon"

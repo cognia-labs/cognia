@@ -602,7 +602,7 @@ describe("SshHosts", () => {
         fireEvent.click(screen.getByTestId("ssh-host-key-trust"))
       })
 
-      expect(mockForgetHostKey).toHaveBeenCalledWith("prod.example.com", 22)
+      expect(mockForgetHostKey).toHaveBeenCalledWith("prod.example.com", 22, "SHA256:old")
       expect(toastSuccess).toHaveBeenCalledWith("toasts.hostKeyForgotten")
       expect(screen.queryByTestId("ssh-host-key-dialog")).toBeNull()
     })
@@ -976,5 +976,166 @@ describe("removing, duplicating and credentials", () => {
     })
     expect(connect).not.toHaveBeenCalled()
     expect(toastError).toHaveBeenCalledWith("credentialRequiredBastion", expect.anything())
+  })
+})
+
+describe("A08 regression: manual endpoint edit drops saved credentialRef", () => {
+  it("clears credentialRef when the user edits the host address", async () => {
+    settings = {
+      terminal: {
+        sshHosts: [
+          {
+            id: "ssh-1",
+            name: "Prod",
+            host: "prod.example.com",
+            port: 22,
+            username: "deploy",
+            authMethod: "password",
+            credentialRef: "ssh-1",
+          },
+        ],
+      },
+    }
+    render(<SshHosts />)
+    fireEvent.click(screen.getByTestId("ssh-host-toggle-ssh-1"))
+    const hostInput = screen.getByDisplayValue("prod.example.com")
+    fireEvent.change(hostInput, { target: { value: "other.example.com" } })
+    expect(saveSettings).toHaveBeenCalled()
+    const savedHosts = (
+      saveSettings.mock.calls.at(-1)?.[0] as {
+        terminal?: { sshHosts?: Array<{ host: string; credentialRef?: string }> }
+      }
+    )?.terminal?.sshHosts
+    expect(savedHosts?.[0]?.host).toBe("other.example.com")
+    expect(savedHosts?.[0]?.credentialRef).toBeUndefined()
+    expect(clearCredential).toHaveBeenCalledWith("ssh-1")
+  })
+
+  it("A08: clears credentialRef and keyring entry on proxyCommand edit and preserves clear across rapid edits", async () => {
+    clearCredential.mockClear()
+    saveSettings.mockClear()
+    settings = {
+      terminal: {
+        sshHosts: [
+          {
+            id: "ssh-1",
+            name: "Prod",
+            host: "prod.example.com",
+            port: 22,
+            username: "deploy",
+            authMethod: "password",
+            credentialRef: "ssh-1",
+            proxyCommand: "ssh -W %h:%p bastion-a",
+          },
+        ],
+      },
+    }
+    render(<SshHosts />)
+    fireEvent.click(screen.getByTestId("ssh-host-toggle-ssh-1"))
+    // Rapidly edit proxyCommand AND display name in the same tick before React re-renders.
+    const proxyInput = screen.getByDisplayValue("ssh -W %h:%p bastion-a")
+    const nameInput = screen.getByDisplayValue("Prod")
+    fireEvent.change(proxyInput, { target: { value: "ssh -W %h:%p bastion-b" } })
+    fireEvent.change(nameInput, { target: { value: "Prod Renamed" } })
+
+    expect(clearCredential).toHaveBeenCalledWith("ssh-1")
+    const savedHosts = (
+      saveSettings.mock.calls.at(-1)?.[0] as {
+        terminal?: {
+          sshHosts?: Array<{ name: string; proxyCommand?: string; credentialRef?: string }>
+        }
+      }
+    )?.terminal?.sshHosts
+    expect(savedHosts?.[0]?.name).toBe("Prod Renamed")
+    expect(savedHosts?.[0]?.proxyCommand).toBe("ssh -W %h:%p bastion-b")
+    // Rapid second edit must NOT restore the cleared credentialRef from a stale closure!
+    expect(savedHosts?.[0]?.credentialRef).toBeUndefined()
+  })
+
+  it("A08: clearing proxyCommand to empty string still drops credentialRef and clears keyring entry", async () => {
+    clearCredential.mockClear()
+    saveSettings.mockClear()
+    settings = {
+      terminal: {
+        sshHosts: [
+          {
+            id: "ssh-1",
+            name: "Prod",
+            host: "prod.example.com",
+            port: 22,
+            username: "deploy",
+            authMethod: "password",
+            credentialRef: "ssh-1",
+            proxyCommand: "ssh -W %h:%p bastion-a",
+          },
+        ],
+      },
+    }
+    render(<SshHosts />)
+    fireEvent.click(screen.getByTestId("ssh-host-toggle-ssh-1"))
+    const proxyInput = screen.getByDisplayValue("ssh -W %h:%p bastion-a")
+    fireEvent.change(proxyInput, { target: { value: "" } })
+    expect(clearCredential).toHaveBeenCalledWith("ssh-1")
+    const savedHosts = (
+      saveSettings.mock.calls.at(-1)?.[0] as {
+        terminal?: { sshHosts?: Array<{ proxyCommand?: string; credentialRef?: string }> }
+      }
+    )?.terminal?.sshHosts
+    expect(savedHosts?.[0]?.proxyCommand).toBeUndefined()
+    expect(savedHosts?.[0]?.credentialRef).toBeUndefined()
+  })
+
+  it("A08: editing host while saveSshCredential is in flight aborts connect and clears secret instead of resurrecting stale endpoint", async () => {
+    clearCredential.mockClear()
+    saveSettings.mockClear()
+    connect.mockClear()
+    let resolveKeyring!: () => void
+    saveCredential.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveKeyring = () => resolve(undefined)
+        })
+    )
+    settings = {
+      terminal: {
+        sshHosts: [
+          {
+            id: "ssh-1",
+            name: "Prod",
+            host: "prod-a.example.com",
+            port: 22,
+            username: "deploy",
+            authMethod: "password",
+          },
+        ],
+      },
+    }
+    render(<SshHosts />)
+    fireEvent.click(screen.getByTestId("ssh-host-toggle-ssh-1"))
+    // Type a password and click Connect -> pauses inside saveSshCredential.
+    const secretInput = screen.getByTestId("ssh-host-secret-ssh-1")
+    fireEvent.change(secretInput, { target: { value: "s3cr3t" } })
+    fireEvent.click(screen.getByTestId("ssh-host-connect-ssh-1"))
+
+    // While keyring IPC is still pending, edit host to a different server.
+    const hostInput = screen.getByDisplayValue("prod-a.example.com")
+    fireEvent.change(hostInput, { target: { value: "prod-b.example.com" } })
+
+    await act(async () => {
+      resolveKeyring()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Must clear the just-saved credential and abort without resurrecting prod-a or connecting!
+    expect(clearCredential).toHaveBeenCalledWith("ssh-1")
+    expect(connect).not.toHaveBeenCalled()
+    const savedHosts = (
+      saveSettings.mock.calls.at(-1)?.[0] as {
+        terminal?: { sshHosts?: Array<{ host: string; credentialRef?: string }> }
+      }
+    )?.terminal?.sshHosts
+    expect(savedHosts?.[0]?.host).toBe("prod-b.example.com")
+    expect(savedHosts?.[0]?.credentialRef).toBeUndefined()
   })
 })

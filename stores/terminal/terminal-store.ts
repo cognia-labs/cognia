@@ -29,6 +29,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 
+import type { SshHostProfile } from "@/lib/terminal/ssh-profiles"
 import type { SessionInfo, SpawnRequest } from "@/lib/terminal/types"
 import { runTerminalDockGesture } from "@/lib/terminal/dock-gesture"
 import type { TerminalHostState } from "@/lib/terminal/host-state"
@@ -96,9 +97,16 @@ export interface TerminalSessionRow {
    * per-launch configuration (T04).
    */
   launchSpec?: SpawnRequest
+  /** Locked SSH target profile & jump chain captured at connect time (A06; persisted secret-free across reload). */
+  sshLaunchSnapshot?: {
+    profile: SshHostProfile
+    allProfiles: readonly SshHostProfile[]
+  }
   origin: "local" | "remote"
   status: TerminalTabStatus
   exitCode: number | null
+  /** False when status became exited due to transport disconnect rather than confirmed process exit (A09). */
+  exitConfirmed?: boolean
   cwd: string | null
   createdAt: number
   /** Per-(chat, tab) trust grant cache key surface. UI only; the authoritative grant lives in `PluginConsentBroker`. */
@@ -152,6 +160,16 @@ export interface TerminalReloadLayout {
    * persisting it directly would accumulate garbage forever.
    */
   tabOrder: Record<string, string[]>
+  /** Non-secret launch context (shell/args/cwd/sandboxed/flags) kept across webview reload (A01). */
+  launchSpecsBySession?: Record<string, SpawnRequest>
+  /** Non-secret SSH target snapshots kept across webview reload so Restart keeps the original target (A06). */
+  sshLaunchSnapshotsBySession?: Record<
+    string,
+    {
+      profile: SshHostProfile
+      allProfiles: SshHostProfile[]
+    }
+  >
 }
 
 interface TerminalPersistedState {
@@ -351,6 +369,7 @@ export interface TerminalStoreState {
       agentSpawner?: string
       agentSpawnerMessageId?: string
       launchSpec?: SpawnRequest
+      sshLaunchSnapshot?: TerminalSessionRow["sshLaunchSnapshot"]
     }
   ) => void
   /**
@@ -366,6 +385,7 @@ export interface TerminalStoreState {
       agentSpawner?: string
       agentSpawnerMessageId?: string
       launchSpec?: SpawnRequest
+      sshLaunchSnapshot?: TerminalSessionRow["sshLaunchSnapshot"]
     }
   ) => void
   /**
@@ -375,7 +395,7 @@ export interface TerminalStoreState {
   adoptReplacedSessionMeta: (oldId: string, newId: string) => void
   removeSession: (id: string) => void
   setSessionStatus: (id: string, status: TerminalTabStatus) => void
-  setSessionExit: (id: string, exitCode: number | null) => void
+  setSessionExit: (id: string, exitCode: number | null, confirmed?: boolean) => void
   setSessionCwd: (id: string, cwd: string) => void
   setSessionTitle: (id: string, title: string) => void
 
@@ -479,9 +499,25 @@ function captureReloadLayout(
 ): TerminalReloadLayout {
   const customTitles: Record<string, string> = {}
   const controllerBySession: Record<string, string> = {}
+  const launchSpecsBySession: Record<string, SpawnRequest> = {}
+  const sshLaunchSnapshotsBySession: Record<
+    string,
+    { profile: SshHostProfile; allProfiles: SshHostProfile[] }
+  > = {}
   for (const row of Object.values(state.sessions)) {
     if (row.customTitle) customTitles[row.id] = row.customTitle
     if (row.controllerId) controllerBySession[row.id] = row.controllerId
+    if (row.launchSpec) {
+      // Omit `env` so process environment secrets never persist to localStorage.
+      const { env: _omittedEnv, ...safeSpec } = row.launchSpec
+      launchSpecsBySession[row.id] = safeSpec
+    }
+    if (row.sshLaunchSnapshot) {
+      sshLaunchSnapshotsBySession[row.id] = {
+        profile: { ...row.sshLaunchSnapshot.profile },
+        allProfiles: row.sshLaunchSnapshot.allProfiles.map((p) => ({ ...p })),
+      }
+    }
   }
   return {
     splitPanes: Object.fromEntries(
@@ -498,6 +534,8 @@ function captureReloadLayout(
     tabOrder: Object.fromEntries(
       Object.entries(state.tabOrder).map(([projectKey, ids]) => [projectKey, [...ids]])
     ),
+    ...(Object.keys(launchSpecsBySession).length > 0 ? { launchSpecsBySession } : {}),
+    ...(Object.keys(sshLaunchSnapshotsBySession).length > 0 ? { sshLaunchSnapshotsBySession } : {}),
   }
 }
 
@@ -520,6 +558,77 @@ function normalizeStringMap(value: unknown): Record<string, string> {
     if (typeof entry === "string") result[key] = entry
   }
   return result
+}
+
+function normalizePersistedSshProfile(value: unknown): SshHostProfile | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const e = value as Record<string, unknown>
+  if (
+    typeof e.id !== "string" ||
+    typeof e.name !== "string" ||
+    typeof e.host !== "string" ||
+    typeof e.port !== "number" ||
+    typeof e.username !== "string" ||
+    (e.authMethod !== "password" && e.authMethod !== "privateKey" && e.authMethod !== "agent")
+  ) {
+    return null
+  }
+  const localForwards = Array.isArray(e.localForwards)
+    ? e.localForwards.filter(
+        (rule): rule is NonNullable<SshHostProfile["localForwards"]>[number] =>
+          !!rule &&
+          typeof rule === "object" &&
+          !Array.isArray(rule) &&
+          typeof (rule as Record<string, unknown>).id === "string" &&
+          typeof (rule as Record<string, unknown>).localPort === "number" &&
+          typeof (rule as Record<string, unknown>).remoteHost === "string" &&
+          typeof (rule as Record<string, unknown>).remotePort === "number" &&
+          typeof (rule as Record<string, unknown>).enabled === "boolean"
+      )
+    : undefined
+  const remoteForwards = Array.isArray(e.remoteForwards)
+    ? e.remoteForwards.filter(
+        (rule): rule is NonNullable<SshHostProfile["remoteForwards"]>[number] =>
+          !!rule &&
+          typeof rule === "object" &&
+          !Array.isArray(rule) &&
+          typeof (rule as Record<string, unknown>).id === "string" &&
+          typeof (rule as Record<string, unknown>).remotePort === "number" &&
+          typeof (rule as Record<string, unknown>).localHost === "string" &&
+          typeof (rule as Record<string, unknown>).localPort === "number" &&
+          typeof (rule as Record<string, unknown>).enabled === "boolean"
+      )
+    : undefined
+  const dynamicForwards = Array.isArray(e.dynamicForwards)
+    ? e.dynamicForwards.filter(
+        (rule): rule is NonNullable<SshHostProfile["dynamicForwards"]>[number] =>
+          !!rule &&
+          typeof rule === "object" &&
+          !Array.isArray(rule) &&
+          typeof (rule as Record<string, unknown>).id === "string" &&
+          typeof (rule as Record<string, unknown>).localPort === "number" &&
+          typeof (rule as Record<string, unknown>).enabled === "boolean"
+      )
+    : undefined
+  return {
+    id: e.id,
+    name: e.name,
+    host: e.host,
+    port: e.port,
+    username: e.username,
+    authMethod: e.authMethod,
+    ...(typeof e.privateKeyPath === "string" ? { privateKeyPath: e.privateKeyPath } : {}),
+    ...(typeof e.credentialRef === "string" ? { credentialRef: e.credentialRef } : {}),
+    ...(typeof e.hostScope === "string" ? { hostScope: e.hostScope } : {}),
+    ...(typeof e.jumpHostId === "string" || e.jumpHostId === null
+      ? { jumpHostId: e.jumpHostId }
+      : {}),
+    ...(typeof e.proxyCommand === "string" ? { proxyCommand: e.proxyCommand } : {}),
+    ...(e.transport === "russh" || e.transport === "openssh" ? { transport: e.transport } : {}),
+    ...(localForwards ? { localForwards } : {}),
+    ...(remoteForwards ? { remoteForwards } : {}),
+    ...(dynamicForwards ? { dynamicForwards } : {}),
+  }
 }
 
 /** Treat localStorage as an untrusted boundary: malformed entries degrade to an empty snapshot. */
@@ -555,6 +664,77 @@ function normalizeReloadLayout(value: unknown): TerminalReloadLayout | null {
       : [],
     controllerBySession: normalizeStringMap(raw.controllerBySession),
     tabOrder: normalizeStringArrayMap(raw.tabOrder),
+    ...(raw.launchSpecsBySession &&
+    typeof raw.launchSpecsBySession === "object" &&
+    !Array.isArray(raw.launchSpecsBySession)
+      ? {
+          launchSpecsBySession: Object.fromEntries(
+            Object.entries(raw.launchSpecsBySession as Record<string, unknown>)
+              .filter(
+                ([, entry]) =>
+                  entry &&
+                  typeof entry === "object" &&
+                  !Array.isArray(entry) &&
+                  typeof (entry as Record<string, unknown>).shell === "string"
+              )
+              .map(([id, entry]) => {
+                const e = entry as Record<string, unknown>
+                const spec: SpawnRequest = {
+                  shell: e.shell as string,
+                  rows: typeof e.rows === "number" ? e.rows : 24,
+                  cols: typeof e.cols === "number" ? e.cols : 80,
+                  ...(Array.isArray(e.args)
+                    ? { args: e.args.filter((a): a is string => typeof a === "string") }
+                    : {}),
+                  ...(typeof e.cwd === "string" ? { cwd: e.cwd } : {}),
+                  ...(typeof e.profileId === "string" ? { profileId: e.profileId } : {}),
+                  ...(typeof e.projectId === "string" ? { projectId: e.projectId } : {}),
+                  ...(typeof e.enableShellIntegration === "boolean"
+                    ? { enableShellIntegration: e.enableShellIntegration }
+                    : {}),
+                  ...(typeof e.forceUtf8 === "boolean" ? { forceUtf8: e.forceUtf8 } : {}),
+                  ...(typeof e.sandboxed === "boolean" ? { sandboxed: e.sandboxed } : {}),
+                  ...(typeof e.sandboxNetwork === "boolean"
+                    ? { sandboxNetwork: e.sandboxNetwork }
+                    : {}),
+                }
+                return [id, spec] as const
+              })
+          ),
+        }
+      : {}),
+    ...(raw.sshLaunchSnapshotsBySession &&
+    typeof raw.sshLaunchSnapshotsBySession === "object" &&
+    !Array.isArray(raw.sshLaunchSnapshotsBySession)
+      ? {
+          sshLaunchSnapshotsBySession: Object.fromEntries(
+            Object.entries(raw.sshLaunchSnapshotsBySession as Record<string, unknown>)
+              .map(([id, entry]) => {
+                if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null
+                const e = entry as Record<string, unknown>
+                const profile = normalizePersistedSshProfile(e.profile)
+                if (!profile) return null
+                const allProfiles = Array.isArray(e.allProfiles)
+                  ? e.allProfiles
+                      .map(normalizePersistedSshProfile)
+                      .filter((p): p is SshHostProfile => p !== null)
+                  : [profile]
+                return [
+                  id,
+                  { profile, allProfiles: allProfiles.length > 0 ? allProfiles : [profile] },
+                ] as const
+              })
+              .filter(
+                (
+                  item
+                ): item is readonly [
+                  string,
+                  { profile: SshHostProfile; allProfiles: SshHostProfile[] },
+                ] => item !== null
+              )
+          ),
+        }
+      : {}),
   }
 }
 
@@ -730,6 +910,7 @@ export const useTerminalStore = create<TerminalStoreState>()(
           profileId: info.profileId,
           sandboxed: info.sandboxed ?? launchSpec?.sandboxed,
           launchSpec,
+          ...(opts.sshLaunchSnapshot ? { sshLaunchSnapshot: opts.sshLaunchSnapshot } : {}),
           origin: info.origin,
           status: "idle",
           exitCode: null,
@@ -777,6 +958,9 @@ export const useTerminalStore = create<TerminalStoreState>()(
             profileId: info.profileId ?? oldRow.profileId,
             sandboxed: info.sandboxed ?? launchSpec?.sandboxed ?? oldRow.sandboxed,
             launchSpec,
+            ...((opts.sshLaunchSnapshot ?? oldRow.sshLaunchSnapshot)
+              ? { sshLaunchSnapshot: opts.sshLaunchSnapshot ?? oldRow.sshLaunchSnapshot }
+              : {}),
             origin: info.origin,
             status: "idle",
             exitCode: null,
@@ -864,6 +1048,9 @@ export const useTerminalStore = create<TerminalStoreState>()(
               agentTrusted: oldRow.agentTrusted,
               createdAt: oldRow.createdAt,
               historyOpen: oldRow.historyOpen,
+              ...((newRow.sshLaunchSnapshot ?? oldRow.sshLaunchSnapshot)
+                ? { sshLaunchSnapshot: newRow.sshLaunchSnapshot ?? oldRow.sshLaunchSnapshot }
+                : {}),
             },
           }
 
@@ -1006,14 +1193,14 @@ export const useTerminalStore = create<TerminalStoreState>()(
         })
       },
 
-      setSessionExit: (id, exitCode) => {
+      setSessionExit: (id, exitCode, confirmed = true) => {
         set((s) => {
           const row = s.sessions[id]
           if (!row) return s
           return {
             sessions: {
               ...s.sessions,
-              [id]: { ...row, status: "exited", exitCode },
+              [id]: { ...row, status: "exited", exitCode, exitConfirmed: confirmed },
             },
           }
         })
@@ -1239,9 +1426,23 @@ export const useTerminalStore = create<TerminalStoreState>()(
           for (const [id, row] of Object.entries(sessions)) {
             const title = saved.customTitles[id]?.trim()
             const savedController = saved.controllerBySession[id]
+            const savedLaunchSpec = saved.launchSpecsBySession?.[id]
+            const restoredLaunchSpec =
+              row.launchSpec ??
+              (savedLaunchSpec
+                ? {
+                    ...savedLaunchSpec,
+                    ...(row.sandboxed !== undefined ? { sandboxed: row.sandboxed } : {}),
+                  }
+                : undefined)
+            const restoredSshSnapshot =
+              row.sshLaunchSnapshot ?? saved.sshLaunchSnapshotsBySession?.[id]
             sessions[id] = {
               ...row,
               customTitle: title ? title : null,
+              ...(restoredLaunchSpec ? { launchSpec: restoredLaunchSpec } : {}),
+              ...(restoredSshSnapshot ? { sshLaunchSnapshot: restoredSshSnapshot } : {}),
+              sandboxed: row.sandboxed ?? restoredLaunchSpec?.sandboxed,
               controllerId:
                 row.controllerId ??
                 (row.hostId && saved.stableHostSessionIds.includes(id)

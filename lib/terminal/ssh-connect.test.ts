@@ -22,6 +22,8 @@ import {
 } from "./ssh-connect"
 import type { SshHostProfile } from "./ssh-profiles"
 import { SshTerminalSession } from "./ssh-session"
+import { __resetRoutingForTests, setActiveRemoteEndpoint } from "@/lib/tauri/transport-routing"
+import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 
 const profile: SshHostProfile = {
   id: "ssh-1",
@@ -94,9 +96,15 @@ describe("connectSshFromDock", () => {
       hostKeyFingerprint: "SHA256:abc",
     })
     expect(registerLiveSession).toHaveBeenCalledWith(session)
-    expect(terminalStore.registerSession).toHaveBeenCalledWith(session.info, {
-      title: "Production",
-    })
+    expect(terminalStore.registerSession).toHaveBeenCalledWith(
+      session.info,
+      expect.objectContaining({
+        title: "Production",
+        sshLaunchSnapshot: expect.objectContaining({
+          profile: expect.objectContaining({ id: profile.id, host: profile.host }),
+        }),
+      })
+    )
     expect(wireSessionToStore).toHaveBeenCalledWith(
       session,
       terminalStore,
@@ -343,25 +351,58 @@ describe("connectSshFromDock, through the host", () => {
     expect(spawnFromDock).not.toHaveBeenCalled()
   })
 
-  it("routes explicitly remote-scoped SSH profiles through the remote Host even on desktop", async () => {
-    spawnFromDock.mockResolvedValue({ kind: "ok", sessionId: "remote-12" })
-    const remoteScoped: SshHostProfile = { ...profile, hostScope: "host-remote-1" }
-    await expect(
-      connectSshFromDock({
-        profile: remoteScoped,
-        allProfiles: [remoteScoped],
-        rows: 24,
-        cols: 80,
-        store: store(),
-        dialsLocally: () => true,
-        transportChain: REMOTE,
-      })
-    ).resolves.toMatchObject({ kind: "connected", sessionId: "remote-12" })
-    expect(spawnFromDock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        req: expect.objectContaining({ profileId: remoteScoped.id }),
-      })
-    )
+  it("routes explicitly remote-scoped SSH profiles through the remote Host even on desktop and forwards sshLaunchSnapshot", async () => {
+    setActiveRemoteEndpoint({
+      baseUrl: "http://10.0.0.5:7777",
+      deviceId: "dev-1",
+      remoteHost: { id: "host-remote-1", label: "Remote 1" },
+    } as never)
+    try {
+      spawnFromDock.mockResolvedValue({ kind: "spawned", sessionId: "remote-12", shell: "" })
+      const remoteScoped: SshHostProfile = { ...profile, hostScope: "host-remote-1" }
+      await expect(
+        connectSshFromDock({
+          profile: remoteScoped,
+          allProfiles: [remoteScoped],
+          rows: 24,
+          cols: 80,
+          store: store(),
+          dialsLocally: () => true,
+          transportChain: REMOTE,
+        })
+      ).resolves.toMatchObject({ kind: "connected", sessionId: "remote-12" })
+      expect(spawnFromDock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          req: expect.objectContaining({ profileId: remoteScoped.id }),
+          sshLaunchSnapshot: {
+            profile: expect.objectContaining({ id: remoteScoped.id, hostScope: "host-remote-1" }),
+            allProfiles: [expect.objectContaining({ id: remoteScoped.id })],
+          },
+        })
+      )
+    } finally {
+      __resetRoutingForTests()
+    }
+  })
+
+  it("A06: fails closed on desktop when explicit remote hostScope is missing from registry", async () => {
+    __resetRoutingForTests()
+    useRemoteHostStore.setState({ hosts: [] } as never)
+    const remoteScoped: SshHostProfile = { ...profile, hostScope: "host-missing" }
+    const outcome = await connectSshFromDock({
+      profile: remoteScoped,
+      allProfiles: [remoteScoped],
+      rows: 24,
+      cols: 80,
+      store: store(),
+      dialsLocally: () => true,
+      transportChain: LOCAL,
+    })
+    expect(outcome).toEqual({
+      kind: "error",
+      message: 'remote terminal host "host-missing" is not configured or unavailable',
+    })
+    expect(spawnFromDock).not.toHaveBeenCalled()
   })
 })
 

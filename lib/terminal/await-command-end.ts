@@ -43,6 +43,7 @@ export type CommandEndOutcome =
     }
   | { kind: "timeout" }
   | { kind: "exited" }
+  | { kind: "write_failed"; message: string }
   | { kind: "unsupported"; reason: string | null; started: boolean }
 
 export function unsupportedOutcome(
@@ -63,9 +64,16 @@ export interface AwaitCommandEndOptions {
   timeoutMs: number
   /**
    * Runs after every listener is attached, so a write it performs cannot
-   * produce output or a `command_end` the wait misses.
+   * produce output or a `command_end` the wait misses. Returning a rejected
+   * promise settles the wait immediately with `{ kind: "write_failed" }` (A10).
    */
-  start?: () => void
+  start?: () => void | Promise<void>
+  /**
+   * When true (for example a command submitted while another command is already
+   * running in the same tab), ignore any `command_end` until a fresh
+   * `command_start` arrives for this invocation (A10).
+   */
+  requireCommandStart?: boolean
 }
 
 export function awaitCommandEnd(
@@ -82,6 +90,8 @@ export function awaitCommandEnd(
     let graceTimer: ReturnType<typeof setTimeout> | undefined
     let settled = false
     let started = false
+    let awaitingCommandStart = options.requireCommandStart === true
+    const initialShellGeneration = session.info.shellGeneration
 
     const cleanups: Array<() => void> = []
     const finish = (outcome: CommandEndOutcome) => {
@@ -113,12 +123,24 @@ export function awaitCommandEnd(
 
     cleanups.push(
       session.onInfo((info) => {
+        // A28: if SSH reconnect swapped the underlying shell process, this
+        // waiter belongs to the dead shell and must never adopt events from the
+        // replacement shell.
+        if (
+          initialShellGeneration !== undefined &&
+          info.shellGeneration !== undefined &&
+          info.shellGeneration !== initialShellGeneration
+        ) {
+          finish({ kind: "exited" })
+          return
+        }
         const unsupported = unsupportedOutcome(info)
         if (unsupported) finish({ ...unsupported, started })
       })
     )
     cleanups.push(
       session.tapData((bytes) => {
+        if (awaitingCommandStart) return
         raw += decoder.decode(bytes, { stream: true })
         if (raw.length > MAX_CAPTURED_CHARS) {
           raw = raw.slice(raw.length - MAX_CAPTURED_CHARS)
@@ -129,7 +151,13 @@ export function awaitCommandEnd(
     )
     cleanups.push(
       session.onIntegration((event) => {
-        if (event.kind !== "command_end" || ended) return
+        if (event.kind === "command_start" && awaitingCommandStart) {
+          awaitingCommandStart = false
+          raw = ""
+          truncated = false
+          return
+        }
+        if (event.kind !== "command_end" || ended || awaitingCommandStart) return
         ended = { exitCode: event.exit_code ?? null }
         if (hasCommandEndMarker(raw)) {
           finishEnded()
@@ -150,7 +178,22 @@ export function awaitCommandEnd(
     if (options.start) {
       // A synchronous snapshot from inside start must also be reported as sent.
       started = true
-      options.start()
+      try {
+        const result = options.start()
+        if (result && typeof (result as PromiseLike<void>).then === "function") {
+          void Promise.resolve(result).catch((error) => {
+            finish({
+              kind: "write_failed",
+              message: error instanceof Error ? error.message : String(error),
+            })
+          })
+        }
+      } catch (error) {
+        finish({
+          kind: "write_failed",
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
     }
   })
 }

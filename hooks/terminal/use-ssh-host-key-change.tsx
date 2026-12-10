@@ -35,15 +35,12 @@ import {
   type SshHostKeyUnknown,
 } from "@/lib/terminal/ssh-host-key"
 
-export interface UseSshHostKeyChangeResult {
+export interface UseSshHostKeyChangeResult<TContext = unknown> {
   /**
-   * Offer a failed connection's message to the guard.
-   *
-   * Returns `true` when it was a host-key change or a pre-auth unknown-key
-   * refusal and the dialog has taken it, so the caller skips its own error
-   * path. Returns `false` for every other failure, which the caller still owns.
+   * Offer a failed connection's message to the guard, optionally binding the
+   * originating request `context` so retry stays pinned to that exact attempt (C06).
    */
-  capture: (message: unknown) => boolean
+  capture: (message: unknown, context?: TContext) => boolean
   /** Mount this. It renders nothing until something is captured. */
   dialog: React.ReactNode
   /** The pending mismatch, for a caller that wants to suppress other UI. */
@@ -52,20 +49,34 @@ export interface UseSshHostKeyChangeResult {
   unknown: SshHostKeyUnknown | null
 }
 
-export interface UseSshHostKeyChangeOptions {
+export interface UseSshHostKeyChangeOptions<TContext = unknown> {
   /** Run after the old key is forgotten, typically to retry the connection. */
-  onForgotten?: (change: SshHostKeyChange) => void
+  onForgotten?: (change: SshHostKeyChange, context?: TContext) => void
   /** Run after the user approves a first-connection host key, to retry with that fingerprint. */
-  onAcceptedUnknown?: (unknown: SshHostKeyUnknown) => void
+  onAcceptedUnknown?: (unknown: SshHostKeyUnknown, context?: TContext) => void
+  /** Run when the user dismisses the active host-key dialog without retrying (C06). */
+  onDismiss?: (entry: SshHostKeyChange | SshHostKeyUnknown, context?: TContext) => void
 }
 
-export function useSshHostKeyChange(
-  options: UseSshHostKeyChangeOptions = {}
-): UseSshHostKeyChangeResult {
+type HostKeyQueueEntry<TContext> =
+  | { kind: "change"; value: SshHostKeyChange; context?: TContext }
+  | { kind: "unknown"; value: SshHostKeyUnknown; context?: TContext }
+
+function hostKeyEntryKey<TContext>(entry: HostKeyQueueEntry<TContext>): string {
+  return `${entry.kind}:${entry.value.host}:${entry.value.port}:${entry.value.presentedFingerprint}`
+}
+
+export function useSshHostKeyChange<TContext = unknown>(
+  options: UseSshHostKeyChangeOptions<TContext> = {}
+): UseSshHostKeyChangeResult<TContext> {
   const t = useTranslations("settings.terminal.ssh")
-  const [change, setChange] = useState<SshHostKeyChange | null>(null)
-  const [unknown, setUnknown] = useState<SshHostKeyUnknown | null>(null)
-  const { onForgotten, onAcceptedUnknown } = options
+  // C06: queue concurrent host-key prompts rather than letting a second
+  // connection overwrite the active dialog and drop the first prompt's context.
+  const [queue, setQueue] = useState<Array<HostKeyQueueEntry<TContext>>>([])
+  const active = queue[0] ?? null
+  const change = active?.kind === "change" ? active.value : null
+  const unknown = active?.kind === "unknown" ? active.value : null
+  const { onForgotten, onAcceptedUnknown, onDismiss } = options
 
   /**
    * `isTauri()` is the right question here, and one of the few places it is.
@@ -78,17 +89,33 @@ export function useSshHostKeyChange(
    */
   const canTrust = isTauri()
 
-  const capture = useCallback((message: unknown) => {
+  const capture = useCallback((message: unknown, context?: TContext) => {
     const parsedChange = parseHostKeyChange(message)
     if (parsedChange) {
-      setUnknown(null)
-      setChange(parsedChange)
+      const nextEntry: HostKeyQueueEntry<TContext> = {
+        kind: "change",
+        value: parsedChange,
+        context,
+      }
+      setQueue((prev) => {
+        const key = hostKeyEntryKey(nextEntry)
+        if (prev.some((item) => hostKeyEntryKey(item) === key)) return prev
+        return [...prev, nextEntry]
+      })
       return true
     }
     const parsedUnknown = parseHostKeyUnknown(message)
     if (parsedUnknown) {
-      setChange(null)
-      setUnknown(parsedUnknown)
+      const nextEntry: HostKeyQueueEntry<TContext> = {
+        kind: "unknown",
+        value: parsedUnknown,
+        context,
+      }
+      setQueue((prev) => {
+        const key = hostKeyEntryKey(nextEntry)
+        if (prev.some((item) => hostKeyEntryKey(item) === key)) return prev
+        return [...prev, nextEntry]
+      })
       return true
     }
     return false
@@ -102,15 +129,26 @@ export function useSshHostKeyChange(
         canTrust={canTrust}
         unavailableReason={canTrust ? undefined : t("hostKeyChanged.desktopOnly")}
         onDismiss={() => {
-          setChange(null)
-          setUnknown(null)
+          if (active) {
+            if (active.context !== undefined) onDismiss?.(active.value, active.context)
+            else onDismiss?.(active.value)
+          }
+          setQueue((prev) => prev.slice(1))
         }}
         onTrust={async (pending) => {
+          const boundContext = active?.kind === "change" ? active.context : undefined
           try {
-            await forgetSshHostKey(pending.host, pending.port)
-            setChange(null)
+            // C06: bind key removal to the specific mismatched fingerprint
+            // shown in the dialog rather than wiping every key on host:port.
+            await forgetSshHostKey(
+              pending.host,
+              pending.port,
+              pending.knownFingerprint ?? undefined
+            )
+            setQueue((prev) => prev.slice(1))
             toast.success(t("toasts.hostKeyForgotten"))
-            onForgotten?.(pending)
+            if (boundContext !== undefined) onForgotten?.(pending, boundContext)
+            else onForgotten?.(pending)
           } catch (error) {
             toast.error(t("toasts.hostKeyForgetFailed"), {
               description: error instanceof Error ? error.message : String(error),
@@ -120,14 +158,16 @@ export function useSshHostKeyChange(
         onAcceptUnknown={
           onAcceptedUnknown
             ? (pending) => {
-                setUnknown(null)
-                onAcceptedUnknown(pending)
+                const boundContext = active?.kind === "unknown" ? active.context : undefined
+                setQueue((prev) => prev.slice(1))
+                if (boundContext !== undefined) onAcceptedUnknown(pending, boundContext)
+                else onAcceptedUnknown(pending)
               }
             : undefined
         }
       />
     ),
-    [canTrust, change, onAcceptedUnknown, onForgotten, t, unknown]
+    [active, canTrust, change, onAcceptedUnknown, onDismiss, onForgotten, t, unknown]
   )
 
   return { capture, dialog, change, unknown }

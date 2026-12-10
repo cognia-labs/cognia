@@ -35,15 +35,22 @@ def __cognia-emit-with [cmd: string, arg: string] {
     print -n $"(char esc)]633;($cmd);($__nonce);($arg)(char bel)"
 }
 
+$env.COGNIA_TERM_FIRST_PROMPT = "1"
+
 # Merge our hooks into the user's existing $env.config.hooks. nushell's
 # `upsert` deep-merges so any user-defined hooks survive.
 $env.config = ($env.config | default {} | upsert hooks {
     let existing = ($in.hooks? | default {})
     $existing
     | upsert pre_prompt (($existing.pre_prompt? | default []) | append {
-        # Best-effort exit code. Empty string when unset → emit 0.
-        let code = ($env.LAST_EXIT_CODE? | default 0)
-        __cognia-emit-with D ($code | into string)
+        # Suppress only the very first prompt's bogus D while still emitting D
+        # after Nushell built-in/intrinsic commands where $env.LAST_EXIT_CODE is unset (A10).
+        if ($env.COGNIA_TERM_FIRST_PROMPT? == "1") {
+            $env.COGNIA_TERM_FIRST_PROMPT = "0"
+        } else {
+            let code = ($env.LAST_EXIT_CODE? | default 0)
+            __cognia-emit-with D ($code | into string)
+        }
         __cognia-emit-with P $"Cwd=($env.PWD)"
         __cognia-emit A
     })

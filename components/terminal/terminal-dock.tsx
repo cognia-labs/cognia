@@ -70,6 +70,7 @@ import {
   RESTART_NOT_LOCAL_PTY,
   type SpawnOutcome,
 } from "@/lib/terminal/spawn-orchestrator"
+import { isRemoteTerminalSessionRow } from "@/lib/terminal/host-target"
 import { getLiveSession } from "@/lib/terminal/session-registry"
 import { isTauri } from "@/lib/tauri"
 import { useEdgeResize } from "@/hooks/ui/use-edge-resize"
@@ -438,13 +439,23 @@ export function TerminalDock({
     [t]
   )
 
-  // Close a whole tab — kills every pane in the group.
-  const doCloseTab = useCallback((anchorId: string) => {
-    const state = useTerminalStore.getState()
-    for (const paneId of state.panesForGroup(anchorId)) {
-      void killFromDock(paneId, state)
-    }
-  }, [])
+  // Close a whole tab — kills every pane in the group strictly so a refused
+  // Kill keeps the live handle and tab retryable (A15).
+  const doCloseTab = useCallback(
+    (anchorId: string) => {
+      const state = useTerminalStore.getState()
+      for (const paneId of state.panesForGroup(anchorId)) {
+        void killFromDock(paneId, state, undefined, { strict: true }).catch((error) => {
+          toast.error(
+            t("terminateError", {
+              message: error instanceof Error ? error.message : String(error),
+            })
+          )
+        })
+      }
+    },
+    [t]
+  )
 
   const doDetachTab = useCallback(
     (anchorId: string) => {
@@ -517,8 +528,30 @@ export function TerminalDock({
           toast.error(t("restartSshUnknownProfile"))
           return
         }
+        // A06: a cold-rehydrated remote SSH tab without `sshLaunchSnapshot`
+        // must stay pinned to its owning `row.remoteHost` (or fail closed) and
+        // NEVER fall back to resolving a local desktop profile with the same id.
+        let lockedProfile = row.sshLaunchSnapshot?.profile
+        let profiles = row.sshLaunchSnapshot?.allProfiles
+        if (!lockedProfile && isRemoteTerminalSessionRow(row)) {
+          if (!row.remoteHost?.id) {
+            toast.error(t("restartSshUnknownProfile"))
+            return
+          }
+          lockedProfile = {
+            id: row.profileId,
+            name: row.customTitle ?? row.title,
+            host: row.remoteHost.label || row.profileId,
+            port: 22,
+            username: "",
+            authMethod: "agent",
+            hostScope: row.remoteHost.id,
+          }
+          profiles = [lockedProfile]
+        }
         void connectSsh({
           hostId: row.profileId,
+          ...(lockedProfile ? { lockedProfile, profiles } : {}),
           projectId: row.projectId ?? undefined,
           rows: dims.rows,
           cols: dims.cols,
@@ -559,17 +592,21 @@ export function TerminalDock({
     [handleClosePane, requestCloseTab]
   )
 
+  // A15: respect detach-by-default for live host-owned tabs when closing other
+  // tabs instead of silently force-killing running processes without confirmation.
   const handleCloseOthers = useCallback(
     (anchorId: string) => {
       const state = useTerminalStore.getState()
       const others = state.tabsForProject(activeProjectId).filter((row) => row.id !== anchorId)
       for (const row of others) {
-        for (const paneId of state.panesForGroup(row.id)) {
-          void killFromDock(paneId, state)
+        if (groupHasLiveProcess(row.id)) {
+          doDetachTab(row.id)
+        } else {
+          doCloseTab(row.id)
         }
       }
     },
-    [activeProjectId]
+    [activeProjectId, doCloseTab, doDetachTab, groupHasLiveProcess]
   )
 
   // Split the active tab: spawn a fresh session and attach it to the

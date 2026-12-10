@@ -373,6 +373,26 @@ impl TerminalHostBridgeState {
             .await
     }
 
+    /// Evict a specific wedged/half-open `BridgeClient` (even if `is_open()` is
+    /// still true after a request timeout) and establish a fresh connection (A16).
+    async fn reconnect_replacing<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        stale: &Arc<BridgeClient>,
+    ) -> Result<Arc<BridgeClient>, String> {
+        {
+            let mut slot = self.client.lock().await;
+            if slot
+                .as_ref()
+                .is_some_and(|cached| Arc::ptr_eq(cached, stale))
+            {
+                stale.fail("terminal host connection replaced after cleanup failure".to_string());
+                *slot = None;
+            }
+        }
+        self.client(app).await
+    }
+
     async fn client_with_start_mode<R: Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -479,6 +499,194 @@ fn parse_session(frame: TerminalFrame) -> Result<HostSessionInfo, String> {
         .map_err(|error| format!("terminal session response is invalid: {error}"))
 }
 
+async fn cleanup_orphan_spawn_with<F, Fut>(
+    client: &BridgeClient,
+    session_id: Option<&str>,
+    uuid: Uuid,
+    force_reconnect: bool,
+    reconnect: F,
+) where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Arc<BridgeClient>, String>>,
+{
+    if let Some(id) = session_id {
+        client.remove_channel(id);
+    }
+    if uuid.is_nil() {
+        return;
+    }
+    let needs_reconnect = force_reconnect
+        || !client.is_open()
+        || client
+            .request(FrameKind::Kill, uuid, Vec::new())
+            .await
+            .is_err();
+    if needs_reconnect {
+        if let Ok(fresh) = reconnect().await {
+            // A16: a reconnected client gets a new connection_id, so acquire
+            // attachment + controller lease before Kill so `require_controller`
+            // on the host does not refuse cleanup with `NotController`.
+            let _ = fresh
+                .request_json(
+                    FrameKind::Attach,
+                    uuid,
+                    &serde_json::json!({ "resumeAfter": 0 }),
+                )
+                .await;
+            let _ = fresh
+                .request(FrameKind::TakeControl, uuid, Vec::new())
+                .await;
+            let _ = fresh.request(FrameKind::Kill, uuid, Vec::new()).await;
+            let _ = fresh.request(FrameKind::Detach, uuid, Vec::new()).await;
+        }
+    }
+}
+
+async fn finish_spawn_attach_with<F, Fut>(
+    client: &BridgeClient,
+    response: TerminalFrame,
+    on_event: Channel<HostSeqEvent>,
+    reconnect: F,
+) -> Result<HostSessionInfo, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Arc<BridgeClient>, String>>,
+{
+    let response_uuid = response.session_id;
+    let session = match parse_session(response) {
+        Ok(session) => session,
+        Err(error) => {
+            cleanup_orphan_spawn_with(client, None, response_uuid, false, reconnect).await;
+            return Err(error);
+        }
+    };
+    let session_uuid = match parse_session_id(&session.id) {
+        Ok(uuid) => uuid,
+        Err(error) => {
+            cleanup_orphan_spawn_with(client, Some(&session.id), response_uuid, false, reconnect)
+                .await;
+            return Err(error);
+        }
+    };
+    client.register_channel(&session.id, on_event);
+    if let Err(error) = client
+        .request_json(
+            FrameKind::Attach,
+            session_uuid,
+            &serde_json::json!({ "resumeAfter": 0 }),
+        )
+        .await
+    {
+        // A16: never leave an unregistered live PTY on the host when step-2 attach fails.
+        let timed_out = error.contains("timed out");
+        cleanup_orphan_spawn_with(
+            client,
+            Some(&session.id),
+            session_uuid,
+            timed_out,
+            reconnect,
+        )
+        .await;
+        return Err(error);
+    }
+    Ok(session)
+}
+
+async fn finish_ssh_spawn_attach_with<F, Fut>(
+    client: &BridgeClient,
+    response: TerminalFrame,
+    on_event: Channel<HostSeqEvent>,
+    reconnect: F,
+) -> Result<SshSpawnResult, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Arc<BridgeClient>, String>>,
+{
+    let response_uuid = response.session_id;
+    let session = match parse_session(response) {
+        Ok(session) => session,
+        Err(error) => {
+            cleanup_orphan_spawn_with(client, None, response_uuid, false, reconnect).await;
+            return Err(error);
+        }
+    };
+    let session_uuid = match parse_session_id(&session.id) {
+        Ok(uuid) => uuid,
+        Err(error) => {
+            cleanup_orphan_spawn_with(client, Some(&session.id), response_uuid, false, reconnect)
+                .await;
+            return Err(error);
+        }
+    };
+    let Some(host_key_status) = session.ssh_host_key_status.clone() else {
+        cleanup_orphan_spawn_with(client, Some(&session.id), session_uuid, false, reconnect).await;
+        return Err("terminal host omitted the SSH host-key status".to_string());
+    };
+    let Some(host_key_fingerprint) = session.ssh_host_key_fingerprint.clone() else {
+        cleanup_orphan_spawn_with(client, Some(&session.id), session_uuid, false, reconnect).await;
+        return Err("terminal host omitted the SSH host-key fingerprint".to_string());
+    };
+    client.register_channel(&session.id, on_event);
+    if let Err(error) = client
+        .request_json(
+            FrameKind::Attach,
+            session_uuid,
+            &serde_json::json!({ "resumeAfter": 0 }),
+        )
+        .await
+    {
+        let timed_out = error.contains("timed out");
+        cleanup_orphan_spawn_with(
+            client,
+            Some(&session.id),
+            session_uuid,
+            timed_out,
+            reconnect,
+        )
+        .await;
+        return Err(error);
+    }
+    Ok(SshSpawnResult {
+        session,
+        host_key_status,
+        host_key_fingerprint,
+    })
+}
+
+async fn reattach_with_client(
+    client: &BridgeClient,
+    id: &str,
+    on_event: Channel<HostSeqEvent>,
+    resume_from: u64,
+) -> Result<HostSessionInfo, String> {
+    let session_uuid = parse_session_id(id)?;
+    client.register_channel(id, on_event);
+    let response = match client
+        .request_json(
+            FrameKind::Attach,
+            session_uuid,
+            &serde_json::json!({ "resumeAfter": resume_from }),
+        )
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            client.remove_channel(id);
+            return Err(error);
+        }
+    };
+    match parse_session(response) {
+        Ok(session) => Ok(session),
+        Err(error) => {
+            client.remove_channel(id);
+            let _ = client
+                .request(FrameKind::Detach, session_uuid, Vec::new())
+                .await;
+            Err(error)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn terminal_spawn<R: Runtime>(
     app: AppHandle<R>,
@@ -500,15 +708,10 @@ pub async fn terminal_spawn<R: Runtime>(
     let response = client
         .request_json(FrameKind::Spawn, Uuid::nil(), &payload)
         .await?;
-    let session = parse_session(response)?;
-    client.register_channel(&session.id, on_event);
-    client
-        .request_json(
-            FrameKind::Attach,
-            parse_session_id(&session.id)?,
-            &serde_json::json!({ "resumeAfter": 0 }),
-        )
-        .await?;
+    let session = finish_spawn_attach_with(&client, response, on_event, || {
+        state.reconnect_replacing(&app, &client)
+    })
+    .await?;
     Ok(SpawnResult { session })
 }
 
@@ -530,28 +733,10 @@ pub async fn ssh_terminal_spawn<R: Runtime>(
             }),
         )
         .await?;
-    let session = parse_session(response)?;
-    let host_key_status = session
-        .ssh_host_key_status
-        .clone()
-        .ok_or_else(|| "terminal host omitted the SSH host-key status".to_string())?;
-    let host_key_fingerprint = session
-        .ssh_host_key_fingerprint
-        .clone()
-        .ok_or_else(|| "terminal host omitted the SSH host-key fingerprint".to_string())?;
-    client.register_channel(&session.id, on_event);
-    client
-        .request_json(
-            FrameKind::Attach,
-            parse_session_id(&session.id)?,
-            &serde_json::json!({ "resumeAfter": 0 }),
-        )
-        .await?;
-    Ok(SshSpawnResult {
-        session,
-        host_key_status,
-        host_key_fingerprint,
+    finish_ssh_spawn_attach_with(&client, response, on_event, || {
+        state.reconnect_replacing(&app, &client)
     })
+    .await
 }
 
 #[tauri::command]
@@ -563,15 +748,7 @@ pub async fn terminal_reattach<R: Runtime>(
     resume_from: u64,
 ) -> Result<HostSessionInfo, String> {
     let client = state.client(&app).await?;
-    client.register_channel(&id, on_event);
-    let response = client
-        .request_json(
-            FrameKind::Attach,
-            parse_session_id(&id)?,
-            &serde_json::json!({ "resumeAfter": resume_from }),
-        )
-        .await?;
-    parse_session(response)
+    reattach_with_client(&client, &id, on_event, resume_from).await
 }
 
 #[tauri::command]
@@ -1340,7 +1517,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cognia-ssh-cfg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join(".ssh")).unwrap();
 
-        let expected = dir.join(".ssh").join("config").to_string_lossy().to_string();
+        let expected = dir
+            .join(".ssh")
+            .join("config")
+            .to_string_lossy()
+            .to_string();
         assert_eq!(
             read_local_ssh_config_in(Some(&dir)).unwrap(),
             SshLocalConfigSource::Absent {
@@ -1358,11 +1539,286 @@ mod tests {
             }
         );
 
-        std::fs::write(&config_path, vec![b'a'; (MAX_SSH_CONFIG_BYTES + 1) as usize]).unwrap();
+        std::fs::write(
+            &config_path,
+            vec![b'a'; (MAX_SSH_CONFIG_BYTES + 1) as usize],
+        )
+        .unwrap();
         assert!(read_local_ssh_config_in(Some(&dir))
             .unwrap_err()
             .contains("import limit"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_test_bridge_client() -> (Arc<BridgeClient>, mpsc::Receiver<TerminalFrame>) {
+        let (writer, rx) = mpsc::channel(16);
+        let client = Arc::new(BridgeClient {
+            writer,
+            pending: Mutex::new(HashMap::new()),
+            channels: Mutex::new(HashMap::new()),
+            next_sequence: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
+            features: Mutex::new(Vec::new()),
+        });
+        (client, rx)
+    }
+
+    fn sample_session_frame(session_id: Uuid) -> TerminalFrame {
+        let info = serde_json::json!({
+            "id": session_id.to_string(),
+            "hostId": "host-1",
+            "kind": "localPty",
+            "profileId": "default",
+            "projectId": null,
+            "extensionId": null,
+            "origin": "local",
+            "shell": "/bin/zsh",
+            "createdAt": 1,
+            "lastActivityAt": 2,
+            "currentController": "desktop",
+            "attachedClients": 1,
+            "participants": [],
+            "alive": true,
+            "sandboxed": false,
+            "integrationCapabilities": {
+                "osc633": true, "commandStatus": true, "cwdTracking": true, "degradedReason": null
+            },
+            "replay": { "firstSequence": 0, "lastSequence": 0, "retainedBytes": 0, "truncated": false }
+        });
+        TerminalFrame::command(
+            FrameKind::SessionSnapshot,
+            session_id,
+            1,
+            serde_json::to_vec(&info).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a16_attach_and_parse_failures_kill_orphan_and_clean_channels() {
+        // Case 1: Attach fails -> channel removed + Kill sent for session_uuid.
+        let (client, mut rx) = make_test_bridge_client();
+        let session_id = Uuid::new_v4();
+        let responder_client = Arc::clone(&client);
+        let responder = tokio::spawn(async move {
+            let attach = rx.recv().await.unwrap();
+            assert_eq!(attach.kind, FrameKind::Attach);
+            assert_eq!(attach.session_id, session_id);
+            let tx = responder_client
+                .pending
+                .lock()
+                .remove(&attach.sequence)
+                .unwrap();
+            let _ = tx.send(Err("attach rejected".into()));
+
+            let kill = rx.recv().await.unwrap();
+            assert_eq!(kill.kind, FrameKind::Kill);
+            assert_eq!(kill.session_id, session_id);
+            let tx = responder_client
+                .pending
+                .lock()
+                .remove(&kill.sequence)
+                .unwrap();
+            let _ = tx.send(Ok(TerminalFrame::command(
+                FrameKind::Ack,
+                session_id,
+                kill.sequence,
+                Vec::new(),
+            )));
+        });
+
+        let err = finish_spawn_attach_with(
+            &client,
+            sample_session_frame(session_id),
+            Channel::new(|_| Ok(())),
+            || async { Err("unexpected reconnect".to_string()) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("attach rejected"));
+        assert!(!client.channels.lock().contains_key(&session_id.to_string()));
+        responder.await.unwrap();
+
+        // Case 2: Malformed spawn response -> uses response.session_id and
+        // falls back to reconnected client when primary client is closed.
+        let (dead_client, dead_rx) = make_test_bridge_client();
+        drop(dead_rx);
+        let (fresh_client, mut fresh_rx) = make_test_bridge_client();
+        let bad_session_id = Uuid::new_v4();
+        let fresh_responder_client = Arc::clone(&fresh_client);
+        let fresh_responder = tokio::spawn(async move {
+            for expected_kind in [
+                FrameKind::Attach,
+                FrameKind::TakeControl,
+                FrameKind::Kill,
+                FrameKind::Detach,
+            ] {
+                let frame = fresh_rx.recv().await.unwrap();
+                assert_eq!(frame.kind, expected_kind);
+                assert_eq!(frame.session_id, bad_session_id);
+                let tx = fresh_responder_client
+                    .pending
+                    .lock()
+                    .remove(&frame.sequence)
+                    .unwrap();
+                let _ = tx.send(Ok(TerminalFrame::command(
+                    FrameKind::Ack,
+                    bad_session_id,
+                    frame.sequence,
+                    Vec::new(),
+                )));
+            }
+        });
+        let malformed = TerminalFrame::command(
+            FrameKind::SessionSnapshot,
+            bad_session_id,
+            1,
+            b"{not-json".to_vec(),
+        );
+        let fresh_for_closure = Arc::clone(&fresh_client);
+        let err = finish_spawn_attach_with(
+            &dead_client,
+            malformed,
+            Channel::new(|_| Ok(())),
+            move || async move { Ok(fresh_for_closure) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("invalid"));
+        fresh_responder.await.unwrap();
+
+        // Case 3: Reattach failure removes registered channel.
+        let (reattach_client, mut reattach_rx) = make_test_bridge_client();
+        let reattach_id = Uuid::new_v4();
+        let rc = Arc::clone(&reattach_client);
+        let reattach_responder = tokio::spawn(async move {
+            let attach = reattach_rx.recv().await.unwrap();
+            let tx = rc.pending.lock().remove(&attach.sequence).unwrap();
+            let _ = tx.send(Err("session_not_found".into()));
+        });
+        let err = reattach_with_client(
+            &reattach_client,
+            &reattach_id.to_string(),
+            Channel::new(|_| Ok(())),
+            0,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("session_not_found"));
+        assert!(!reattach_client
+            .channels
+            .lock()
+            .contains_key(&reattach_id.to_string()));
+        reattach_responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a16_reconnected_cleanup_kills_orphan_session_on_real_terminal_host() {
+        let host =
+            crate::host::TerminalHost::new("host-a16", crate::host::TerminalHostConfig::default())
+                .unwrap();
+        let conn1 = host
+            .connect(crate::host::ClientIdentity::local("desktop"))
+            .unwrap();
+        let req = crate::session::SpawnRequest {
+            shell: crate::session::default_platform_shell(),
+            args: Vec::new(),
+            cwd: None,
+            env: HashMap::new(),
+            rows: 24,
+            cols: 80,
+            project_id: None,
+            extension_id: None,
+            enable_shell_integration: false,
+            force_utf8: true,
+            origin: crate::session::SessionOrigin::Local,
+            skip_user_profile: true,
+            sandboxed: false,
+            sandbox_network: None,
+        };
+        let spawned = host
+            .spawn_local(
+                &conn1.connection_id,
+                "default".into(),
+                req,
+                std::path::Path::new("."),
+            )
+            .unwrap();
+        let session_uuid = Uuid::parse_str(&spawned.id).unwrap();
+
+        // Keep conn1 ALIVE (simulating a half-open / timed-out socket where
+        // the host still holds conn1's active controller lease) so Attach alone
+        // cannot reclaim control — TakeControl MUST steal control before Kill!
+        let _keep_conn1_alive = conn1;
+
+        // Wire a fresh BridgeClient to a real `serve_host_stream` on the same TerminalHost.
+        let (mut client_side, server_side) = tokio::io::duplex(64 * 1024);
+        let serve = tokio::spawn(crate::host_wire::serve_host_stream(
+            server_side,
+            host.clone(),
+            crate::host::ClientIdentity::local("desktop"),
+            PathBuf::from("."),
+            PathBuf::from("known_hosts"),
+        ));
+        let (fresh_client, mut fresh_rx) = make_test_bridge_client();
+        let pump_client = Arc::clone(&fresh_client);
+        let pump = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    outgoing = fresh_rx.recv() => {
+                        let Some(frame) = outgoing else { break };
+                        if crate::host_wire::write_frame(&mut client_side, &frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    incoming = crate::host_wire::read_frame(&mut client_side) => {
+                        let Ok(Some(frame)) = incoming else { break };
+                        if frame.sequence != 0 {
+                            if let Some(tx) = pump_client.pending.lock().remove(&frame.sequence) {
+                                let res = if frame.kind == FrameKind::Error {
+                                    Err(String::from_utf8_lossy(&frame.payload).into_owned())
+                                } else {
+                                    Ok(frame)
+                                };
+                                let _ = tx.send(res);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // Wedged (still-open, never replying) primary client with `force_reconnect = true`
+        // skips waiting 15s on the wedged client and immediately cleans up via `fresh_client`!
+        let (wedged_client, _wedged_rx) = make_test_bridge_client();
+        assert!(wedged_client.is_open());
+        let fresh_clone = Arc::clone(&fresh_client);
+        cleanup_orphan_spawn_with(
+            &wedged_client,
+            Some(&spawned.id),
+            session_uuid,
+            true,
+            move || async move { Ok(fresh_clone) },
+        )
+        .await;
+
+        let inspector = host
+            .connect(crate::host::ClientIdentity::local("inspector"))
+            .unwrap();
+        drop(_keep_conn1_alive);
+        let sessions = host.list(&inspector.connection_id).unwrap();
+        assert!(
+            sessions.iter().all(|s| s.id != spawned.id || !s.alive),
+            "reconnected cleanup must terminate orphan PTY on real TerminalHost: {sessions:?}"
+        );
+        // Detach must also remove the shared fresh client from session.attachments.
+        for s in &sessions {
+            if s.id == spawned.id {
+                assert_eq!(s.attached_clients, 0, "fresh client must detach after Kill");
+            }
+        }
+
+        pump.abort();
+        serve.abort();
     }
 }

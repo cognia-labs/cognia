@@ -1,4 +1,5 @@
 import {
+  attachProfileStartupCommands,
   runStartupCommands,
   STARTUP_COMMAND_DELAY_MS,
   STARTUP_COMMAND_TIMEOUT_MS,
@@ -16,7 +17,9 @@ function makeSession(opts: { hasIntegration?: boolean } = {}): StartupCommandSes
   return {
     written,
     promptCbs,
-    write: (data) => written.push(data),
+    write: (data) => {
+      written.push(data)
+    },
     onNextPrompt:
       opts.hasIntegration !== false
         ? (cb) => {
@@ -148,5 +151,118 @@ describe("startup-commands", () => {
     expect(session.written).toEqual(["clear\r", "echo ready\r", "clear\r"])
     // Final duplicate command is the last element, so it must not register another wait.
     expect(session.promptCbs).toHaveLength(0)
+  })
+})
+
+describe("A21 attachProfileStartupCommands regressions", () => {
+  it("waits for initial prompt_start before writing command 0 and aborts on timeout", async () => {
+    jest.useFakeTimers()
+    const listeners = new Set<(ev: { kind: string }) => void>()
+    const written: string[] = []
+    const fakeSession = {
+      info: {
+        id: "s-a21",
+        integrationCapabilities: {
+          osc633: true,
+          commandStatus: true,
+          cwdTracking: true,
+          degradedReason: null,
+        },
+      },
+      write: jest.fn(async (data: string) => {
+        written.push(data)
+      }),
+      onIntegration: (cb: (ev: { kind: string }) => void) => {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      },
+      onExit: () => () => undefined,
+    }
+    attachProfileStartupCommands(fakeSession as never, ["cmd1", "cmd2"])
+    await Promise.resolve()
+    // Must not write cmd1 before the initial prompt_start arrives.
+    expect(written).toEqual([])
+    for (const cb of [...listeners]) cb({ kind: "prompt_start" })
+    await Promise.resolve()
+    expect(written).toEqual(["cmd1\r"])
+    // If cmd1 stays running past timeout, must abort instead of typing cmd2 into it.
+    jest.advanceTimersByTime(STARTUP_COMMAND_TIMEOUT_MS + 50)
+    await Promise.resolve()
+    expect(written).toEqual(["cmd1\r"])
+    jest.useRealTimers()
+  })
+
+  it("A21: aborts remaining startup commands when an async write rejects", async () => {
+    jest.useFakeTimers()
+    const written: string[] = []
+    const session = {
+      write: jest.fn(async (data: string) => {
+        written.push(data)
+        if (written.length === 1) throw new Error("not controller")
+      }),
+    }
+    runStartupCommands(session, ["cmd1", "cmd2"])
+    await Promise.resolve()
+    await Promise.resolve()
+    jest.advanceTimersByTime(STARTUP_COMMAND_DELAY_MS * 3)
+    await Promise.resolve()
+    expect(written).toEqual(["cmd1\r"])
+
+    // Also verify through attachProfileStartupCommands (not swallowing session.write rejection).
+    const listeners2 = new Set<(ev: { kind: string }) => void>()
+    const written2: string[] = []
+    const failingSession = {
+      info: {
+        id: "s-a21-fail",
+        integrationCapabilities: {
+          osc633: true,
+          commandStatus: true,
+          cwdTracking: true,
+          degradedReason: null,
+        },
+      },
+      write: jest.fn(async (data: string) => {
+        written2.push(data)
+        throw new Error("write denied")
+      }),
+      onIntegration: (cb: (ev: { kind: string }) => void) => {
+        listeners2.add(cb)
+        return () => listeners2.delete(cb)
+      },
+      onExit: () => () => undefined,
+    }
+    attachProfileStartupCommands(failingSession as never, ["first", "second"])
+    for (const cb of [...listeners2]) cb({ kind: "prompt_start" })
+    await Promise.resolve()
+    await Promise.resolve()
+    for (const cb of [...listeners2]) cb({ kind: "prompt_start" })
+    await Promise.resolve()
+    expect(written2).toEqual(["first\r"])
+
+    // A21: if the shell already emitted initial prompt_start before subscription
+    // (isAtPrompt === true), commands[0] runs immediately without a 5s timeout drop.
+    const written3: string[] = []
+    const fastShellSession = {
+      info: {
+        id: "s-a21-fast",
+        integrationCapabilities: {
+          osc633: true,
+          commandStatus: true,
+          cwdTracking: true,
+          degradedReason: null,
+        },
+      },
+      hasSeenPromptStart: true,
+      isAtPrompt: true,
+      write: jest.fn(async (data: string) => {
+        written3.push(data)
+      }),
+      onIntegration: () => () => undefined,
+      onExit: () => () => undefined,
+    }
+    attachProfileStartupCommands(fastShellSession as never, ["echo fast"])
+    await Promise.resolve()
+    expect(written3).toEqual(["echo fast\r"])
+    jest.useRealTimers()
   })
 })

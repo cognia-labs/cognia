@@ -110,12 +110,72 @@ it("declines a malformed payload rather than rendering empty fingerprints", asyn
   expect(screen.getByTestId("taken")).toHaveTextContent("false")
 })
 
+it("C06: queues concurrent host-key failures without overwriting and preserves per-entry context", async () => {
+  const onForgotten = jest.fn()
+  const onAcceptedUnknown = jest.fn()
+  const onDismiss = jest.fn()
+  const CHANGED_B = `ssh_host_key_changed:${JSON.stringify({
+    host: "10.0.4.99",
+    port: 2222,
+    knownFingerprint: "SHA256:old-b",
+    presentedFingerprint: "SHA256:new-b",
+  })}`
+
+  function QueueHarness() {
+    const guard = useSshHostKeyChange<{ reqId: string }>({
+      onForgotten,
+      onAcceptedUnknown,
+      onDismiss,
+    })
+    return (
+      <>
+        <button
+          data-testid="offer-both"
+          onClick={() => {
+            guard.capture(CHANGED, { reqId: "req-a" })
+            guard.capture(CHANGED_B, { reqId: "req-b" })
+            guard.capture(UNKNOWN, { reqId: "req-c" })
+          }}
+        />
+        {guard.dialog}
+      </>
+    )
+  }
+
+  render(<QueueHarness />)
+  await userEvent.click(screen.getByTestId("offer-both"))
+
+  // First dialog is Host A (NOT overwritten by Host B or C!).
+  expect(screen.getByTestId("ssh-host-key-presented")).toHaveTextContent("SHA256:new")
+  await userEvent.click(screen.getByTestId("ssh-host-key-trust"))
+  expect(onForgotten).toHaveBeenCalledWith(
+    expect.objectContaining({ host: "10.0.4.21", presentedFingerprint: "SHA256:new" }),
+    { reqId: "req-a" }
+  )
+
+  // Next queued dialog surfaces Host B; dismissing invokes onDismiss with Host B's context.
+  expect(screen.getByTestId("ssh-host-key-presented")).toHaveTextContent("SHA256:new-b")
+  await userEvent.click(screen.getByTestId("ssh-host-key-cancel"))
+  expect(onDismiss).toHaveBeenCalledWith(
+    expect.objectContaining({ host: "10.0.4.99", port: 2222 }),
+    { reqId: "req-b" }
+  )
+
+  // Third queued dialog surfaces Host C (unknown).
+  expect(screen.getByTestId("ssh-host-key-unknown-fingerprint")).toHaveTextContent("SHA256:first")
+  await userEvent.click(screen.getByTestId("ssh-host-key-accept-unknown"))
+  expect(onAcceptedUnknown).toHaveBeenCalledWith(
+    expect.objectContaining({ host: "10.0.4.22", presentedFingerprint: "SHA256:first" }),
+    { reqId: "req-c" }
+  )
+})
+
 it("forgets the old key only on the explicit re-trust", async () => {
   render(<Harness message={CHANGED} />)
   await userEvent.click(screen.getByTestId("offer"))
   expect(forgetHostKey).not.toHaveBeenCalled()
   await userEvent.click(screen.getByTestId("ssh-host-key-trust"))
-  expect(forgetHostKey).toHaveBeenCalledWith("10.0.4.21", 22)
+  expect(forgetHostKey).toHaveBeenCalledWith("10.0.4.21", 22, "SHA256:old")
   expect(toastSuccess).toHaveBeenCalled()
 })
 

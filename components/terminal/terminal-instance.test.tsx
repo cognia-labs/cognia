@@ -14,6 +14,7 @@ const mockTermInstance: {
   write: jest.Mock
   writeln: jest.Mock
   onData: jest.Mock
+  onBinary?: jest.Mock
   onSelectionChange: jest.Mock
   onBell?: jest.Mock
   attachCustomKeyEventHandler: jest.Mock
@@ -59,6 +60,7 @@ const mockTermInstance: {
   write: jest.fn(),
   writeln: jest.fn(),
   onData: jest.fn(() => ({ dispose: jest.fn() })),
+  onBinary: jest.fn(() => ({ dispose: jest.fn() })),
   onSelectionChange: jest.fn(() => ({ dispose: jest.fn() })),
   attachCustomKeyEventHandler: jest.fn(),
   getSelection: jest.fn(() => ""),
@@ -260,6 +262,7 @@ beforeEach(() => {
   mockTermInstance.write = jest.fn()
   mockTermInstance.writeln = jest.fn()
   mockTermInstance.onData = jest.fn(() => ({ dispose: jest.fn() }))
+  mockTermInstance.onBinary = jest.fn(() => ({ dispose: jest.fn() }))
   mockTermInstance.onSelectionChange = jest.fn(() => ({ dispose: jest.fn() }))
   mockTermInstance.onBell = jest.fn(() => ({ dispose: jest.fn() }))
   mockTermInstance.attachCustomKeyEventHandler = jest.fn()
@@ -1414,5 +1417,369 @@ describe("TerminalInstance Auto theme OKLCH & same-mode retheming (A17)", () => 
     document.documentElement.classList.remove("dark")
     document.documentElement.style.removeProperty("--background")
     document.documentElement.style.removeProperty("--foreground")
+  })
+})
+
+describe("B06 / B07 / B08 regressions", () => {
+  it("B07: forwards legacy binary mouse reports from term.onBinary to session.write", async () => {
+    let binaryCb: ((data: string) => void) | undefined
+    mockTermInstance.onBinary = jest.fn((cb: (data: string) => void) => {
+      binaryCb = cb
+      return { dispose: jest.fn() }
+    })
+    render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+    expect(binaryCb).toBeDefined()
+    binaryCb!("\x1b[M !!")
+    expect(sessionRegistry.current!.write).toHaveBeenCalledWith(
+      new Uint8Array([0x1b, 0x5b, 0x4d, 0x20, 0x21, 0x21])
+    )
+  })
+
+  it("B06: does not intercept autocomplete keys during IME composition", async () => {
+    mockAutocomplete.enabled = true
+    mockAutocomplete.ghostSuggestion = { source: "ai" }
+    mockAutocomplete.accept.mockReturnValue({ backspaces: 0, write: "status" })
+    let keyHandler: ((e: KeyboardEvent) => boolean) | undefined
+    mockTermInstance.attachCustomKeyEventHandler = jest.fn((cb: (e: KeyboardEvent) => boolean) => {
+      keyHandler = cb
+    })
+    render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+    const allowed = keyHandler!({
+      type: "keydown",
+      key: "Tab",
+      code: "Tab",
+      isComposing: true,
+      keyCode: 229,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+    } as unknown as KeyboardEvent)
+    expect(allowed).toBe(true)
+    expect(mockAutocomplete.accept).not.toHaveBeenCalled()
+  })
+
+  it("A26: CommandEnd defers endMarker registration until pending xterm write acknowledges", async () => {
+    let dataCb: ((bytes: Uint8Array) => void) | undefined
+    let integrationCb: ((ev: { kind: string; exit_code?: number | null }) => void) | undefined
+    let writeAck: (() => void) | undefined
+    mockTermInstance.write = jest.fn((_data: Uint8Array, cb?: () => void) => {
+      writeAck = cb
+    })
+    sessionRegistry.current = {
+      ...makeFakeSession(),
+      onData: jest.fn((cb: (bytes: Uint8Array) => void) => {
+        dataCb = cb
+        return () => undefined
+      }),
+      onIntegration: jest.fn((cb: (ev: { kind: string; exit_code?: number | null }) => void) => {
+        integrationCb = cb
+        return () => undefined
+      }),
+    }
+    render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+
+    mockTermInstance.registerMarker!.mockClear()
+    integrationCb!({ kind: "command_start" })
+    expect(mockTermInstance.registerMarker).toHaveBeenCalledTimes(1)
+    dataCb!(new TextEncoder().encode("trailing error output\n"))
+    integrationCb!({ kind: "command_end", exit_code: 1 })
+    // endMarker must NOT be registered before xterm acknowledges the flushed write!
+    expect(mockTermInstance.registerMarker).toHaveBeenCalledTimes(1)
+    expect(writeAck).toBeDefined()
+    act(() => {
+      writeAck!()
+    })
+    expect(mockTermInstance.registerMarker).toHaveBeenCalledTimes(2)
+  })
+
+  it("B05: does not latch flowSent when setFlowControl returns false so subsequent pause retries", async () => {
+    let dataCb: ((bytes: Uint8Array) => void) | undefined
+    const setFlowControl = jest
+      .fn<Promise<boolean>, [boolean]>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+    sessionRegistry.current = {
+      ...makeFakeSession(),
+      onData: jest.fn((cb: (bytes: Uint8Array) => void) => {
+        dataCb = cb
+        return () => undefined
+      }),
+      setFlowControl,
+    }
+    const writeAcks: Array<() => void> = []
+    mockTermInstance.write = jest.fn((_data: Uint8Array, cb?: () => void) => {
+      if (cb) writeAcks.push(cb)
+    })
+    render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+
+    // Push >5 MiB to trigger onPause -> setFlowControl(true) returns false (not latched).
+    act(() => {
+      dataCb!(new Uint8Array(6 * 1024 * 1024))
+    })
+    await flushAsync()
+    expect(setFlowControl).toHaveBeenCalledTimes(1)
+    expect(setFlowControl).toHaveBeenLastCalledWith(true)
+
+    // Drain below low watermark so bp resets paused=false, then spike again:
+    // if flowSent had falsely latched to true, setFlowControl(true) would NOT be retried!
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+      for (const ack of writeAcks.splice(0)) ack()
+    })
+    act(() => {
+      dataCb!(new Uint8Array(6 * 1024 * 1024))
+    })
+    await flushAsync()
+    expect(setFlowControl).toHaveBeenCalledWith(true)
+    expect(setFlowControl.mock.calls.filter(([p]) => p === true).length).toBeGreaterThanOrEqual(2)
+  })
+
+  it("B08: mirrors popup active option id onto xterm's focused .xterm-helper-textarea and clears when closed", async () => {
+    mockTermInstance.open = jest.fn((container: HTMLElement) => {
+      const ta = document.createElement("textarea")
+      ta.className = "xterm-helper-textarea"
+      container.appendChild(ta)
+    })
+    mockAutocomplete.enabled = true
+    mockAutocomplete.listOpen = true
+    mockAutocomplete.selectedIndex = 1
+    mockAutocomplete.candidates = [
+      { text: "git status", source: "history", providerId: "history", score: 1 },
+      { text: "git stash", source: "history", providerId: "history", score: 0.9 },
+    ]
+    const { container, rerender } = render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+
+    const option1 = screen.getByTestId("terminal-completion-candidate-1")
+    const textarea = container.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")
+    expect(textarea).not.toBeNull()
+    expect(textarea!.getAttribute("aria-activedescendant")).toBe(option1.id)
+
+    mockAutocomplete.listOpen = false
+    rerender(<TerminalInstance sessionId="s-1" />)
+    expect(textarea!.getAttribute("aria-activedescendant")).toBeNull()
+  })
+
+  it("A25: resolves historical file links against the command marker's captured cwd even after a later cd", async () => {
+    let integrationCb: ((ev: { kind: string; cwd?: string }) => void) | undefined
+    let registeredProvider:
+      | {
+          provideLinks: (
+            line: number,
+            cb: (links?: Array<{ activate: () => void }>) => void
+          ) => void
+        }
+      | undefined
+    mockTermInstance.registerLinkProvider = jest.fn((provider) => {
+      registeredProvider = provider
+      return { dispose: jest.fn() }
+    })
+    mockTermInstance.registerMarker = jest.fn(() => ({ line: 2, dispose: jest.fn() }))
+    mockTermInstance.buffer = {
+      active: {
+        viewportY: 0,
+        getLine: (row: number) =>
+          row === 3
+            ? { translateToString: () => "src/app.ts:12:4 error" }
+            : { translateToString: () => "" },
+      },
+    }
+    const { useTerminalStore } = jest.requireMock("@/stores/terminal/terminal-store") as {
+      useTerminalStore: { getState: () => { sessions: Record<string, Record<string, unknown>> } }
+    }
+    useTerminalStore.getState().sessions["s-1"] = {
+      promptBoundaries: [],
+      cwd: "/repo/dir-a",
+      kind: "localPty",
+      origin: "local",
+      remoteHost: null,
+    }
+    sessionRegistry.current = {
+      ...makeFakeSession(),
+      onIntegration: jest.fn((cb: (ev: { kind: string; cwd?: string }) => void) => {
+        integrationCb = cb
+        return () => undefined
+      }),
+    }
+    useProjectStore.setState({
+      projects: [
+        { id: "p-a25", name: "Repo", roots: [{ id: "r-a25", path: "/repo", isPrimary: true }] },
+      ],
+      activeProjectId: "p-a25",
+    } as never)
+    const openSpy = jest.spyOn(useFileViewerStore.getState(), "openRequest")
+    render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+
+    // Command ran in /repo/dir-a (marker at row 2), then later shell cd'd to /repo/dir-b.
+    integrationCb!({ kind: "command_start" })
+    useTerminalStore.getState().sessions["s-1"]!.cwd = "/repo/dir-b"
+
+    let links: Array<{ activate: () => void }> | undefined
+    registeredProvider!.provideLinks(4, (found) => {
+      links = found
+    })
+    expect(links).toHaveLength(1)
+    links![0]!.activate()
+    expect(openSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        root: "/repo",
+        relPath: "dir-a/src/app.ts",
+        line: 12,
+        column: 4,
+      })
+    )
+    openSpy.mockRestore()
+  })
+
+  it("C12: rapidly switching sessionId cancels the stale async mount so old xterm never opens into the new tab container", async () => {
+    const openedContainers: HTMLElement[] = []
+    mockTermInstance.open = jest.fn((el: HTMLElement) => {
+      openedContainers.push(el)
+    })
+    const { rerender } = render(<TerminalInstance sessionId="s-1" />)
+    // Switch sessionId immediately BEFORE the first effect's dynamic imports settle.
+    rerender(<TerminalInstance sessionId="s-2" />)
+    await flushAsync()
+    // Only the second effect's xterm instance may open (never both).
+    expect(openedContainers).toHaveLength(1)
+  })
+
+  it("B06: skips autocomplete feed and hides ghost text when a foreground command is running or in alternate buffer", async () => {
+    let onDataCb: ((text: string) => void) | undefined
+    mockTermInstance.onData = jest.fn((cb: (text: string) => void) => {
+      onDataCb = cb
+      return { dispose: jest.fn() }
+    })
+    mockAutocomplete.enabled = true
+    mockAutocomplete.ghost = "password-completion"
+    mockAutocomplete.feed.mockClear()
+
+    const { useTerminalStore } = jest.requireMock("@/stores/terminal/terminal-store") as {
+      useTerminalStore: { getState: () => { sessions: Record<string, Record<string, unknown>> } }
+    }
+    useTerminalStore.getState().sessions["s-1"] = {
+      promptBoundaries: [],
+      cwd: "/proj",
+      status: "running",
+    }
+    render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+
+    // While running (e.g. sudo password), keystrokes must NOT feed autocomplete and ghost text must stay hidden.
+    onDataCb!("mypassword")
+    expect(mockAutocomplete.feed).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("terminal-ghost-text")).toBeNull()
+
+    // Switch back to idle but enter alternate buffer (vim/less) -> still blocked.
+    useTerminalStore.getState().sessions["s-1"]!.status = "idle"
+    mockTermInstance.buffer = { active: { viewportY: 0, type: "alternate" } as never }
+    onDataCb!(":wq")
+    expect(mockAutocomplete.feed).not.toHaveBeenCalled()
+  })
+
+  it("A25: ignores disposed markers (line === -1) when resolving historical file link cwd", async () => {
+    let integrationCb: ((ev: { kind: string }) => void) | undefined
+    let registeredProvider:
+      | {
+          provideLinks: (
+            line: number,
+            cb: (links?: Array<{ activate: () => void }>) => void
+          ) => void
+        }
+      | undefined
+    mockTermInstance.registerLinkProvider = jest.fn((provider) => {
+      registeredProvider = provider
+      return { dispose: jest.fn() }
+    })
+    // Marker was disposed by Ctrl+L / trim: xterm reports line = -1 without throwing.
+    mockTermInstance.registerMarker = jest.fn(() => ({ line: -1, dispose: jest.fn() }))
+    mockTermInstance.buffer = {
+      active: {
+        viewportY: 0,
+        getLine: (row: number) =>
+          row === 1
+            ? { translateToString: () => "src/new.ts:5:1 error" }
+            : { translateToString: () => "" },
+      },
+    }
+    const { useTerminalStore } = jest.requireMock("@/stores/terminal/terminal-store") as {
+      useTerminalStore: { getState: () => { sessions: Record<string, Record<string, unknown>> } }
+    }
+    useTerminalStore.getState().sessions["s-1"] = {
+      promptBoundaries: [],
+      cwd: "/repo/old-dir",
+      kind: "localPty",
+      origin: "local",
+      remoteHost: null,
+    }
+    useProjectStore.setState({
+      projects: [
+        { id: "p-a25-2", name: "Repo", roots: [{ id: "r-a25-2", path: "/repo", isPrimary: true }] },
+      ],
+      activeProjectId: "p-a25-2",
+    } as never)
+    sessionRegistry.current = {
+      ...makeFakeSession(),
+      onIntegration: jest.fn((cb: (ev: { kind: string }) => void) => {
+        integrationCb = cb
+        return () => undefined
+      }),
+    }
+    const openSpy = jest.spyOn(useFileViewerStore.getState(), "openRequest")
+    render(<TerminalInstance sessionId="s-1" />)
+    await flushAsync()
+
+    // Old command ran in /repo/old-dir (marker now line === -1), then shell cd'd to /repo/new-dir.
+    integrationCb!({ kind: "command_start" })
+    useTerminalStore.getState().sessions["s-1"]!.cwd = "/repo/new-dir"
+
+    let links: Array<{ activate: () => void }> | undefined
+    registeredProvider!.provideLinks(2, (found) => {
+      links = found
+    })
+    links![0]!.activate()
+    // Disposed marker (-1) must NOT win over current cwd (/repo/new-dir)!
+    expect(openSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        root: "/repo",
+        relPath: "new-dir/src/new.ts",
+        line: 5,
+        column: 1,
+      })
+    )
+    openSpy.mockRestore()
+  })
+
+  it("C08: notifies onAltModifierChange(false) when soft keyboard input consumes armed Alt", async () => {
+    let onDataCb: ((text: string) => void) | undefined
+    mockTermInstance.onData = jest.fn((cb: (text: string) => void) => {
+      onDataCb = cb
+      return { dispose: jest.fn() }
+    })
+    const onAltChange = jest.fn()
+    const ref = createRef<import("./terminal-instance").TerminalInstanceHandle>()
+    render(<TerminalInstance ref={ref} sessionId="s-1" onAltModifierChange={onAltChange} />)
+    await flushAsync()
+
+    ref.current!.setAltModifier!(true)
+    onDataCb!("f")
+    expect(sessionRegistry.current!.write).toHaveBeenCalledWith("\u001bf")
+    expect(onAltChange).toHaveBeenCalledWith(false)
+  })
+
+  it("C12: fontLigatures enabled does not open or leak Terminal when unmounted during initial imports", async () => {
+    mockTerminalSettings = { fontLigatures: true }
+    const opened: HTMLElement[] = []
+    mockTermInstance.open = jest.fn((el: HTMLElement) => opened.push(el))
+    const { unmount } = render(<TerminalInstance sessionId="s-1" />)
+    unmount()
+    await flushAsync()
+    expect(opened).toHaveLength(0)
   })
 })

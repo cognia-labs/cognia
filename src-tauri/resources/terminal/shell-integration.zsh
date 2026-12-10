@@ -23,9 +23,15 @@ __cognia_term_preexec() {
   __cognia_term_emit C
 }
 
+__cognia_term_first_prompt=1
+
 __cognia_term_precmd() {
   local last_exit=$?
-  __cognia_term_emit_with D "$last_exit"
+  if (( __cognia_term_first_prompt )); then
+    __cognia_term_first_prompt=0
+  else
+    __cognia_term_emit_with D "$last_exit"
+  fi
   __cognia_term_emit_with P "Cwd=$PWD"
 }
 

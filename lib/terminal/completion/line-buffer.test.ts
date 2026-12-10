@@ -1,4 +1,4 @@
-import { EMPTY_LINE, feedInput, isSuggestible, resetLine } from "./line-buffer"
+import { countCodePoints, EMPTY_LINE, feedInput, isSuggestible, resetLine } from "./line-buffer"
 
 /** Feed a sequence of chunks starting from a fresh line. */
 function feedAll(chunks: string[]) {
@@ -173,5 +173,27 @@ describe("isSuggestible", () => {
   it("is false for blank input", () => {
     expect(isSuggestible({ text: "   ", cursor: 3, tracked: true })).toBe(false)
     expect(isSuggestible(resetLine())).toBe(false)
+  })
+})
+
+describe("B06 Unicode grapheme-cluster regression", () => {
+  it("deletes a surrogate-pair emoji with a single backspace", () => {
+    const s = feedAll(["e", "c", "h", "o", " ", "😀", "\x7f"])
+    expect(s.text).toBe("echo ")
+    expect(s.cursor).toBe(5)
+  })
+
+  it("counts and deletes combining marks, variation selectors, skin tones, and ZWJ emojis as one grapheme", () => {
+    const cases = ["e\u0301", "❤️", "👍🏽", "👨‍👩‍👧‍👦"]
+    for (const cluster of cases) {
+      expect(countCodePoints(cluster)).toBe(1)
+      const afterBs = feedAll(["x", cluster, "\x7f"])
+      expect(afterBs.text).toBe("x")
+      expect(afterBs.cursor).toBe(1)
+
+      const afterLeftAndDel = feedAll(["x", cluster, "\x1b[D", "\x1b[3~"])
+      expect(afterLeftAndDel.text).toBe("x")
+      expect(afterLeftAndDel.cursor).toBe(1)
+    }
   })
 })

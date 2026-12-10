@@ -22,6 +22,8 @@
 import { requestAgentTrust } from "./agent-trust"
 import { awaitCommandEnd } from "./await-command-end"
 import { runInDockTab } from "./run-in-dock"
+import { ensureHostCapabilities } from "./host-capabilities"
+import { resolveDefaultShell } from "./shell-detect"
 import { spawnFromDock } from "./spawn-orchestrator"
 import { useSettingsStore } from "@/stores/settings"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
@@ -131,8 +133,27 @@ async function runSpawn(input: RunTerminalDockActionInput): Promise<DockActionRe
   const { args, chatSessionId } = input
   const command = typeof args.command === "string" ? args.command : null
   const cwd = typeof args.cwd === "string" ? args.cwd : undefined
-  const shell = typeof args.shell === "string" && args.shell.length > 0 ? args.shell : ""
   const projectId = typeof args.projectId === "string" ? args.projectId : undefined
+  const terminalSettings = useSettingsStore.getState().settings?.terminal as
+    | {
+        defaultShell?: string
+        enableShellIntegration?: boolean
+        forceUtf8?: boolean
+        sandboxed?: boolean
+      }
+    | undefined
+  // C13: inherit the resolved default shell whenever `args.shell` is empty or
+  // omitted rather than forwarding `""` as an explicit executable path.
+  const explicitShell = typeof args.shell === "string" ? args.shell.trim() : ""
+  const shell =
+    explicitShell.length > 0
+      ? explicitShell
+      : resolveDefaultShell({
+          settingShell: terminalSettings?.defaultShell,
+          hostDefaultShell: (await ensureHostCapabilities().catch(() => null))?.defaultShell,
+        })
+  const sandboxed = terminalSettings?.sandboxed ?? false
+  const forceUtf8 = terminalSettings?.forceUtf8 ?? true
 
   if (command) {
     // Spawn + run + wait — all handled by the existing helper.
@@ -146,6 +167,8 @@ async function runSpawn(input: RunTerminalDockActionInput): Promise<DockActionRe
           shell,
           cwd,
           projectId,
+          forceUtf8,
+          sandboxed,
         },
       },
       command,
@@ -158,11 +181,7 @@ async function runSpawn(input: RunTerminalDockActionInput): Promise<DockActionRe
   // being written. The session is registered to the agent via the
   // `agentSpawner` field so the dock's agent-only filter picks it up.
   const store = useTerminalStore.getState()
-  const enableShellIntegration =
-    (
-      useSettingsStore.getState().settings?.terminal as
-        { enableShellIntegration?: boolean } | undefined
-    )?.enableShellIntegration ?? true
+  const enableShellIntegration = terminalSettings?.enableShellIntegration ?? true
   const result = await spawnFromDock({
     req: {
       rows: DEFAULT_SPAWN_ROWS,
@@ -171,6 +190,8 @@ async function runSpawn(input: RunTerminalDockActionInput): Promise<DockActionRe
       cwd,
       projectId,
       enableShellIntegration,
+      forceUtf8,
+      sandboxed,
     },
     store,
     agentSpawner: chatSessionId,
@@ -265,6 +286,7 @@ async function runWaitForExit(input: RunTerminalDockActionInput): Promise<DockAc
   // here on — the stream cannot be read backwards.
   const ended = await awaitCommandEnd(session, { timeoutMs: pickTimeoutMs(args) })
   if (ended.kind === "timeout") return { ok: false, reason: "timeout" }
+  if (ended.kind === "write_failed") return { ok: false, reason: ended.message }
   if (ended.kind === "unsupported") return unsupportedResult(tabId, ended.reason)
   if (ended.kind === "exited") {
     return { ok: false, reason: `session ${tabId} exited before the command finished` }

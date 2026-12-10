@@ -90,6 +90,20 @@ impl Osc633Parser {
         events
     }
 
+    /// Push a chunk of PTY output and return each recognised event paired with
+    /// the byte index immediately after its OSC 633 terminator (A26).
+    pub fn feed_with_offsets(&mut self, chunk: &[u8]) -> Vec<(usize, IntegrationEvent)> {
+        let mut out = Vec::new();
+        let mut scratch = Vec::new();
+        for (idx, &byte) in chunk.iter().enumerate() {
+            self.step(byte, &mut scratch);
+            for event in scratch.drain(..) {
+                out.push((idx + 1, event));
+            }
+        }
+        out
+    }
+
     fn step(&mut self, byte: u8, events: &mut Vec<IntegrationEvent>) {
         // Take the state by replacing with Normal — every branch decides
         // explicitly what to put back.
@@ -193,6 +207,46 @@ impl Osc633Parser {
             _ => {}
         }
     }
+}
+
+/// One ordered segment produced by partitioning a raw output chunk along OSC
+/// 633 boundaries (A26).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChunkSegment<'a> {
+    Data(&'a [u8]),
+    Integration(IntegrationEvent),
+}
+
+/// Partition `chunk` at each recognised OSC 633 terminator so every
+/// `IntegrationEvent` lands immediately after the bytes that preceded it.
+///
+/// When multiple commands complete within one PTY read, each `CommandStart`,
+/// command output slice, and `CommandEnd` stays cleanly separated.
+pub fn partition_chunk_events<'a>(
+    chunk: &'a [u8],
+    parser: &mut Osc633Parser,
+) -> Vec<ChunkSegment<'a>> {
+    let events = parser.feed_with_offsets(chunk);
+    if events.is_empty() {
+        return if chunk.is_empty() {
+            Vec::new()
+        } else {
+            vec![ChunkSegment::Data(chunk)]
+        };
+    }
+    let mut segments = Vec::with_capacity(events.len() * 2 + 1);
+    let mut cursor = 0;
+    for (end_offset, event) in events {
+        if end_offset > cursor {
+            segments.push(ChunkSegment::Data(&chunk[cursor..end_offset]));
+            cursor = end_offset;
+        }
+        segments.push(ChunkSegment::Integration(event));
+    }
+    if cursor < chunk.len() {
+        segments.push(ChunkSegment::Data(&chunk[cursor..]));
+    }
+    segments
 }
 
 #[cfg(test)]
@@ -357,5 +411,53 @@ mod tests {
         let mut p = Osc633Parser::new("k");
         let buf = nonce_seq("Z", "k");
         assert!(p.feed(&buf).is_empty());
+    }
+
+    #[test]
+    fn partition_chunk_events_separates_multiple_commands_in_single_chunk() {
+        let mut p = Osc633Parser::new("n1");
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&nonce_seq("C", "n1"));
+        chunk.extend_from_slice(b"out1\n");
+        chunk.extend_from_slice(&nonce_seq("D", "n1"));
+        chunk.extend_from_slice(&nonce_seq("C", "n1"));
+        chunk.extend_from_slice(b"out2\n");
+        chunk.extend_from_slice(&nonce_seq("D", "n1"));
+        chunk.extend_from_slice(b"prompt>");
+
+        let segments = partition_chunk_events(&chunk, &mut p);
+        let mut labels = Vec::new();
+        for seg in &segments {
+            match seg {
+                ChunkSegment::Data(b) => {
+                    if b.windows(5).any(|w| w == b"out1\n") {
+                        labels.push("data:out1");
+                    } else if b.windows(5).any(|w| w == b"out2\n") {
+                        labels.push("data:out2");
+                    } else if *b == b"prompt>" {
+                        labels.push("data:prompt");
+                    } else {
+                        labels.push("data:osc");
+                    }
+                }
+                ChunkSegment::Integration(IntegrationEvent::CommandStart) => labels.push("C"),
+                ChunkSegment::Integration(IntegrationEvent::CommandEnd { .. }) => labels.push("D"),
+                ChunkSegment::Integration(_) => labels.push("other"),
+            }
+        }
+        assert_eq!(
+            labels,
+            vec![
+                "data:osc",
+                "C",
+                "data:out1",
+                "D",
+                "data:osc",
+                "C",
+                "data:out2",
+                "D",
+                "data:prompt",
+            ]
+        );
     }
 }

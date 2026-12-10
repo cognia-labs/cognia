@@ -30,6 +30,9 @@ import { TerminalSession } from "./session"
 import { getLiveSession, registerLiveSession, unregisterLiveSession } from "./session-registry"
 import { getConfiguredCompanionEndpointResolver, RemoteTerminalSession } from "./transport-ws"
 import type { SpawnRequest } from "./types"
+import type { SshHostProfile } from "./ssh-profiles"
+import { findProfile, type TerminalProfile } from "./profiles"
+import { attachProfileStartupCommands } from "./startup-commands"
 import { classifyTerminalHostError, type TerminalHostState } from "./host-state"
 import {
   captureActiveTerminalRemoteTarget,
@@ -58,6 +61,7 @@ export interface TerminalStoreLike {
       agentSpawner?: string
       agentSpawnerMessageId?: string
       launchSpec?: SpawnRequest
+      sshLaunchSnapshot?: unknown
     }
   ): void
   replaceSession?(
@@ -68,11 +72,12 @@ export interface TerminalStoreLike {
       agentSpawner?: string
       agentSpawnerMessageId?: string
       launchSpec?: SpawnRequest
+      sshLaunchSnapshot?: unknown
     }
   ): void
   removeSession(id: string): void
   setSessionStatus(id: string, status: "idle" | "running" | "exited"): void
-  setSessionExit(id: string, exitCode: number | null): void
+  setSessionExit(id: string, exitCode: number | null, confirmed?: boolean): void
   setSessionCwd(id: string, cwd: string): void
   pushPrompt(id: string, startMs: number): void
   closePrompt(id: string, endMs: number): void
@@ -98,6 +103,7 @@ export interface TerminalStoreLike {
       profileId?: string
       sandboxed?: boolean
       launchSpec?: SpawnRequest
+      exitConfirmed?: boolean
     }
   >
 }
@@ -155,6 +161,8 @@ export interface SpawnFromDockInput {
   replacesSessionId?: string
   /** Skip `dispatchTerminalWillSpawn` when caller already ran the veto gate. */
   skipWillSpawnHook?: boolean
+  /** Locked SSH target snapshot captured when spawning an SSH session (A06). */
+  sshLaunchSnapshot?: { profile: SshHostProfile; allProfiles: readonly SshHostProfile[] }
 }
 
 /** This machine's PTY, and nothing else — for {@link SpawnFromDockInput.local}. */
@@ -291,14 +299,37 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
   // cross-host session restart says nothing about a different selected Host.
   const reportsHostState = (!input.local || !isRemoteHostActive()) && !input.boundRemoteTarget
 
+  // A02: capture the active remote target BEFORE awaiting async plugin veto
+  // hooks so switching Hosts during hook execution cannot redirect the spawn.
+  let preCapturedTarget: BoundTerminalRemoteTarget | undefined = input.boundRemoteTarget
+  let ownsPreCapturedTarget = false
+  if (usesBoundRemoteChain && !preCapturedTarget) {
+    try {
+      preCapturedTarget = await captureActiveTerminalRemoteTarget({
+        endpointResolver: getConfiguredCompanionEndpointResolver(),
+      })
+      ownsPreCapturedTarget = true
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (reportsHostState) input.store.setHostState?.(classifyTerminalHostError(err), message)
+      return { kind: "error", message }
+    }
+  }
+
   // 1. Veto / mutate gate.
   let req = input.req
-  if (!input.skipWillSpawnHook) {
-    const veto = await hooks.dispatchTerminalWillSpawn(input.req)
-    if (veto.decision === "deny") {
-      return { kind: "denied" }
+  try {
+    if (!input.skipWillSpawnHook) {
+      const veto = await hooks.dispatchTerminalWillSpawn(input.req)
+      if (veto.decision === "deny") {
+        if (ownsPreCapturedTarget) preCapturedTarget?.release()
+        return { kind: "denied" }
+      }
+      req = veto.req as SpawnRequest
     }
-    req = veto.req as SpawnRequest
+  } catch (err) {
+    if (ownsPreCapturedTarget) preCapturedTarget?.release()
+    throw err
   }
 
   // 2. Spawn. Bounded by a timeout so a wedged backend surfaces as an
@@ -306,6 +337,9 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
   let session: BaseTerminalSession | null = null
   let lastError: unknown = new Error("terminal transport unavailable")
   let releaseRemoteResources: (() => void) | null = null
+  const lateSessions: BaseTerminalSession[] = []
+  let settledSessionId: string | null = null
+  let spawnFinished = false
   try {
     let spawnChain = staticSpawnChain
     let effectiveReq = req as SpawnRequest
@@ -318,13 +352,14 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
       const prepared = await prepareBoundRemoteSpawnChain(
         effectiveReq,
         remoteLegs,
-        input.boundRemoteTarget
+        preCapturedTarget
       )
       spawnChain = prepared.chain
       effectiveReq = prepared.effectiveReq
       releaseRemoteResources = prepared.release
     }
 
+    const sharesRequestId = usesBoundRemoteChain && spawnChain.length > 1
     const attemptTimeout = Math.max(1, Math.floor(SPAWN_TIMEOUT_MS / spawnChain.length))
     for (const spawn of spawnChain) {
       try {
@@ -333,23 +368,52 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
           attemptTimeout,
           "terminal spawn",
           (lateSession) => {
+            // A05: when LAN and WAN share one `requestId`, keep late sessions
+            // open until the fallback chain finishes — never detach prematurely
+            // (which would prevent killing an orphan if every fallback fails),
+            // and detach rather than killing if the winning leg adopted the same PTY.
+            if (sharesRequestId) {
+              if (!spawnFinished) {
+                lateSessions.push(lateSession)
+                return
+              }
+              if (settledSessionId && lateSession.info.id === settledSessionId) {
+                void lateSession.detach().catch(() => undefined)
+                return
+              }
+            }
             void lateSession.kill().catch((error) => {
               console.warn("terminal spawn cleanup failed:", error)
             })
           }
         )
+        settledSessionId = session.info.id
         break
       } catch (error) {
         lastError = error
       }
     }
     if (!session) throw lastError
+    const pendingLate = lateSessions.splice(0)
+    for (const late of pendingLate) {
+      if (late.info.id === settledSessionId) {
+        void late.detach().catch(() => undefined)
+      } else {
+        void late.kill().catch(() => undefined)
+      }
+    }
   } catch (err) {
+    const orphans = lateSessions.splice(0)
+    for (const orphan of orphans) {
+      void orphan.kill().catch(() => undefined)
+    }
     const message = err instanceof Error ? err.message : String(err)
     if (reportsHostState) input.store.setHostState?.(classifyTerminalHostError(err), message)
     return { kind: "error", message }
   } finally {
+    spawnFinished = true
     releaseRemoteResources?.()
+    if (ownsPreCapturedTarget) preCapturedTarget?.release()
   }
 
   // 3. Register (or replace in-place when restarting).
@@ -359,6 +423,7 @@ export async function spawnFromDock(input: SpawnFromDockInput): Promise<SpawnOut
     ...(input.title ? { title: input.title } : {}),
     ...(input.agentSpawner ? { agentSpawner: input.agentSpawner } : {}),
     ...(input.agentSpawnerMessageId ? { agentSpawnerMessageId: input.agentSpawnerMessageId } : {}),
+    ...(input.sshLaunchSnapshot ? { sshLaunchSnapshot: input.sshLaunchSnapshot } : {}),
     launchSpec: req as SpawnRequest,
   }
   if (input.replacesSessionId) {
@@ -404,7 +469,13 @@ export function wireSessionToStore(
   // Activity badge — mark the tab when data arrives while it's not the active
   // tab. The guard uses a lightweight subscription that does not buffer; it only
   // flips a boolean, so it's cheap even on high-throughput PTY output.
-  session.onData(() => {
+  // B02: use `tapData` (never `onData`) so observing background activity never
+  // drains the early-data buffer before mount or prevents remount replay.
+  const subscribeActivity =
+    typeof session.tapData === "function"
+      ? session.tapData.bind(session)
+      : session.onData.bind(session)
+  subscribeActivity(() => {
     store.markTabActivity?.(session.info.id)
   })
 
@@ -446,7 +517,7 @@ export function wireSessionToStore(
   })
 
   session.onExit((code) => {
-    store.setSessionExit(session.info.id, code)
+    store.setSessionExit(session.info.id, code, session.processExitConfirmed)
     // Best-effort cleanup so the registry doesn't leak handles for exited
     // shells. The store row stays so the user sees the "exited" badge until
     // they explicitly close the tab.
@@ -628,10 +699,33 @@ export const RESTART_NOT_LOCAL_PTY = "restart_not_local_pty"
  * a command that does not exist. Neither carries enough to rebuild itself
  * here; an SSH tab is reconnected from its saved profile by the caller.
  */
+const inFlightRestarts = new Map<string, Promise<SpawnOutcome>>()
+
 export async function restartFromDock(input: {
   sessionId: string
   store: TerminalStoreLike
   /** Rows + cols come from the active xterm instance. */
+  rows: number
+  cols: number
+  spawn?: typeof TerminalSession.spawn
+  hooks?: ReturnType<typeof getPluginEventHooks>
+}): Promise<SpawnOutcome> {
+  // C01: serialize/deduplicate concurrent Restart requests for the same tab so
+  // two parallel restarts never spawn two replacement tabs.
+  const existing = inFlightRestarts.get(input.sessionId)
+  if (existing) return existing
+  const promise = restartFromDockImpl(input).finally(() => {
+    if (inFlightRestarts.get(input.sessionId) === promise) {
+      inFlightRestarts.delete(input.sessionId)
+    }
+  })
+  inFlightRestarts.set(input.sessionId, promise)
+  return promise
+}
+
+async function restartFromDockImpl(input: {
+  sessionId: string
+  store: TerminalStoreLike
   rows: number
   cols: number
   spawn?: typeof TerminalSession.spawn
@@ -697,6 +791,15 @@ export async function restartFromDock(input: {
     // If termination is refused (e.g. `not_controller` or `host_offline`), keep
     // both the live handle and the tab intact.
     const live = getLiveSession(input.sessionId)
+    // A09: when a remote tab was only marked exited because transport reconnect
+    // timed out (exitConfirmed === false), refuse silently spawning a duplicate
+    // process while the original Host PTY may still be alive.
+    if (!live && previous.exitConfirmed === false) {
+      return {
+        kind: "error",
+        message: "previous process exit was not confirmed after transport disconnect",
+      }
+    }
     if (live) {
       if (!live.isExited && live.info.alive !== false) {
         try {
@@ -719,7 +822,7 @@ export async function restartFromDock(input: {
     // 4. Spawn replacement on the pinned target and swap the store row in-place.
     // If replacement fails, the old row remains visible as exited (with its
     // scrollback and launchSpec intact) so the user can retry.
-    return await spawnFromDock({
+    const outcome = await spawnFromDock({
       req: respawnReq,
       store: input.store,
       spawn: input.spawn,
@@ -731,6 +834,24 @@ export async function restartFromDock(input: {
       replacesSessionId: input.sessionId,
       skipWillSpawnHook: true,
     })
+    // A21: re-run the profile's startupCommands on Restart just like initial launch.
+    if (outcome.kind === "spawned" && respawnReq.profileId) {
+      try {
+        const { useSettingsStore } = await import("@/stores/settings")
+        const profiles = (
+          useSettingsStore.getState().settings?.terminal as
+            { profiles?: TerminalProfile[] } | undefined
+        )?.profiles
+        const profile = findProfile(profiles, respawnReq.profileId)
+        const nextLive = getLiveSession(outcome.sessionId)
+        if (nextLive && profile?.startupCommands?.length) {
+          attachProfileStartupCommands(nextLive, profile.startupCommands)
+        }
+      } catch {
+        /* best effort when settings store is unavailable in isolated unit tests */
+      }
+    }
+    return outcome
   } finally {
     boundRemoteTarget?.release()
   }
@@ -747,39 +868,47 @@ function installCommandCapture(session: BaseTerminalSession): {
   takeCapturedCommand: () => string
 } {
   let pendingLine = ""
-  let lastCompletedLine = ""
+  let nextWriteToken = 0
+  let lastPendingToken: number | null = null
+  const completedQueue: Array<{ token: number; line: string }> = []
+  let activeCommand = ""
+  let activeToken: number | null = null
   let armed = false
+  let reentrant = false
 
-  const originalWrite = session.write.bind(session)
-  ;(session as unknown as { write: BaseTerminalSession["write"] }).write = async (data) => {
+  const applyCapturedBytes = (data: Uint8Array | string, token: number): boolean => {
     const str = typeof data === "string" ? data : new TextDecoder().decode(data)
+    let touchedPending = false
     for (let i = 0; i < str.length; i++) {
       const c = str.charCodeAt(i)
       if (c === 0x0d || c === 0x0a) {
-        // Newline → freeze pendingLine as the candidate command.
-        lastCompletedLine = pendingLine
+        // C07: enqueue submitted line rather than overwriting an active command.
+        completedQueue.push({ token, line: pendingLine })
+        if (completedQueue.length > 16) completedQueue.shift()
         pendingLine = ""
+        touchedPending = true
+        lastPendingToken = token
         continue
       }
       if (c === 0x7f || c === 0x08) {
-        // BS / DEL — drop last char if any.
         if (pendingLine.length > 0) {
           pendingLine = pendingLine.slice(0, -1)
+          touchedPending = true
+          lastPendingToken = token
         }
         continue
       }
       if (c === 0x03) {
-        // Ctrl+C — abort whatever was buffered.
         pendingLine = ""
-        lastCompletedLine = ""
+        completedQueue.length = 0
+        touchedPending = true
+        lastPendingToken = token
         continue
       }
       if (c === 0x1b) {
-        // ESC — skip the ANSI sequence (`[<params><letter>` or `O<letter>`).
         if (i + 1 < str.length) {
           const next = str.charCodeAt(i + 1)
           if (next === 0x5b || next === 0x4f) {
-            // CSI / SS3 — consume until a letter (0x40-0x7e).
             let j = i + 2
             while (j < str.length) {
               const cj = str.charCodeAt(j)
@@ -792,32 +921,92 @@ function installCommandCapture(session: BaseTerminalSession): {
             i = j - 1
             continue
           }
-          // Single-char ESC sequence (e.g. ESC + char) — skip one.
           i++
           continue
         }
         continue
       }
-      if (c < 0x20) {
-        // Other control chars — ignore.
-        continue
-      }
+      if (c < 0x20) continue
       pendingLine += str[i]
+      touchedPending = true
+      lastPendingToken = token
     }
-    return originalWrite(data)
+    return touchedPending
+  }
+
+  const rollbackCapture = (token: number, prevPendingLine: string, touchedPending: boolean) => {
+    for (let i = completedQueue.length - 1; i >= 0; i--) {
+      if (completedQueue[i]!.token === token) completedQueue.splice(i, 1)
+    }
+    if (activeToken === token) {
+      activeCommand = ""
+      activeToken = null
+      armed = false
+    }
+    if (touchedPending && lastPendingToken === token) {
+      pendingLine = prevPendingLine
+      lastPendingToken = null
+    }
+  }
+
+  // C07: record tentatively BEFORE awaiting the transport so an OSC 633 `C`
+  // arriving before the write ACK still locks the submitted command label, and
+  // roll back if the write rejects. Guard re-entrancy so `writeConfirmed`
+  // delegating synchronously to `write` never double-captures.
+  const wrapWriteMethod = (
+    original: (data: Uint8Array | string) => Promise<void>
+  ): ((data: Uint8Array | string) => Promise<void>) => {
+    return async (data) => {
+      if (reentrant) {
+        return original(data)
+      }
+      const token = ++nextWriteToken
+      const prevPendingLine = pendingLine
+      const touchedPending = applyCapturedBytes(data, token)
+      reentrant = true
+      let pendingPromise: Promise<void>
+      try {
+        pendingPromise = original(data)
+      } catch (error) {
+        reentrant = false
+        rollbackCapture(token, prevPendingLine, touchedPending)
+        throw error
+      }
+      reentrant = false
+      try {
+        await pendingPromise
+      } catch (error) {
+        rollbackCapture(token, prevPendingLine, touchedPending)
+        throw error
+      }
+    }
+  }
+
+  const originalWrite = session.write.bind(session)
+  ;(session as unknown as { write: BaseTerminalSession["write"] }).write =
+    wrapWriteMethod(originalWrite)
+  if (typeof session.writeConfirmed === "function") {
+    const originalWriteConfirmed = session.writeConfirmed.bind(session)
+    ;(
+      session as unknown as { writeConfirmed: BaseTerminalSession["writeConfirmed"] }
+    ).writeConfirmed = wrapWriteMethod(originalWriteConfirmed)
   }
 
   return {
     markCommandStart: () => {
-      // OSC 633 C arrives after Enter; the line we captured up to here
-      // is the command. Lock it in and arm the take-on-command-end.
+      // C07: lock the submitted line at OSC 633 C so later Enters typed while
+      // the command runs cannot corrupt its history or Quick Fix command label.
+      const next = completedQueue.shift()
+      activeCommand = next?.line ?? ""
+      activeToken = next?.token ?? null
       armed = true
     },
     takeCapturedCommand: () => {
       if (!armed) return ""
       armed = false
-      const out = lastCompletedLine
-      lastCompletedLine = ""
+      const out = activeCommand
+      activeCommand = ""
+      activeToken = null
       return out
     },
   }

@@ -613,3 +613,148 @@ describe("readSshConfigFile", () => {
     })
   })
 })
+
+describe("A22 / A23 regressions", () => {
+  it("A22: expands OpenSSH %h/%n/%p/%r/%% tokens in HostName and IdentityFile", () => {
+    const { entries } = plan(`
+Host web
+  HostName %n.internal.example
+  User ops
+  Port 2222
+  IdentityFile ~/.ssh/%r-%h-%p-%%.key
+`)
+    const web = entries.find((entry) => entry.name === "web")
+    expect(web?.host).toBe("web.internal.example")
+    expect(web?.privateKeyPath).toBe("~/.ssh/ops-web.internal.example-2222-%.key")
+  })
+
+  it("A23: multi-hop ProxyJump sharing a bastion alias does not mutate the alias for other hosts", () => {
+    const { entries } = plan(`
+Host outer
+  HostName outer.example
+  User u1
+Host shared
+  HostName shared.example
+  User u2
+Host direct-via-shared
+  HostName a.internal
+  ProxyJump shared
+Host chained-via-shared
+  HostName b.internal
+  ProxyJump outer,shared
+`)
+    const shared = entries.find((entry) => entry.name === "shared")
+    const direct = entries.find((entry) => entry.name === "direct-via-shared")
+    const chained = entries.find((entry) => entry.name === "chained-via-shared")
+    expect(shared?.jumpKey).toBeUndefined()
+    expect(direct?.jumpKey).toBe(shared?.key)
+    const chainedHop = entries.find((entry) => entry.key === chained?.jumpKey)
+    expect(chainedHop?.host).toBe("shared.example")
+    expect(chainedHop?.jumpKey).toBe("alias:outer")
+  })
+
+  it("A22: preserves negated Host patterns, strips unquoted trailing # comments, and follows OpenSSH HostName/IdentityFile token rules", () => {
+    const { entries } = plan(`
+Host prod prod-alias # inline comment
+  HostName %n.corp.example # trailing comment
+  Port 2200 # ssh port
+  IdentityFile ~/.ssh/id_%r_%h_%p_%%
+
+Host * !prod
+  User fallback-user
+`)
+    const prod = entries.find((entry) => entry.name === "prod")
+    expect(prod?.host).toBe("prod.corp.example")
+    expect(prod?.port).toBe(2200)
+    // Negated `!prod` MUST exclude `prod` even though `prod-alias` didn't match `!prod`.
+    expect(prod?.username).toBe("")
+    // Without User, `%r` stays literal in IdentityFile instead of collapsing to empty.
+    expect(prod?.privateKeyPath).toBe("~/.ssh/id_%r_prod.corp.example_2200_%")
+
+    // HostName must NOT expand %p or %r (only %h, %n, %%).
+    const { entries: entries2 } = plan(`
+Host app
+  HostName %h-%p-%r.example
+  User deploy
+  Port 2222
+`)
+    expect(entries2[0]?.host).toBe("app-%p-%r.example")
+
+    // Quoted `#` inside a value is preserved while unquoted trailing `# comment` is stripped.
+    const { entries: entries3 } = plan(`
+Host quoted
+  HostName 10.0.0.9 # inline comment
+  ProxyCommand "ssh -W %h:%p user#1@bastion" # trailing comment
+`)
+    expect(entries3[0]?.host).toBe("10.0.0.9")
+    expect(entries3[0]?.proxyCommand).toBe("ssh -W %h:%p user#1@bastion")
+  })
+
+  it("A23: resolves forward-declared ProxyJump without duplicating nodes and preserves proxyCommand on synthesized hops", () => {
+    const { entries } = plan(`
+Host app
+  HostName 10.0.0.3
+  ProxyJump jump1,jump2
+
+Host jump2
+  HostName 10.0.0.2
+  ProxyJump jump1
+
+Host jump1
+  HostName 10.0.0.1
+  ProxyCommand ssh -W %h:%p edge
+`)
+    const jump2 = entries.find((e) => e.name === "jump2")
+    const app = entries.find((e) => e.name === "app")
+    expect(jump2?.jumpKey).toBe("alias:jump1")
+    // Because jump2's own ProxyJump was resolved first, app reuses jump2 directly.
+    expect(app?.jumpKey).toBe(jump2?.key)
+    expect(entries.filter((e) => e.synthesized)).toHaveLength(0)
+
+    // Synthesized jump hop copies proxyCommand from its referenced alias.
+    const { entries: entries2 } = plan(`
+Host outer
+  HostName 10.0.0.1
+Host mid
+  HostName 10.0.0.2
+  ProxyCommand nc -X 5 %h %p
+Host leaf
+  HostName 10.0.0.3
+  ProxyJump outer,mid
+`)
+    const leaf = entries2.find((e) => e.name === "leaf")
+    const synth = entries2.find((e) => e.key === leaf?.jumpKey)
+    expect(synth?.synthesized).toBe(true)
+    expect(synth?.proxyCommand).toBe("nc -X 5 %h %p")
+  })
+
+  it("A08: drops saved credentialRef when import overwrite changes jumpHostId or proxyCommand", () => {
+    const existing = [
+      {
+        id: "ssh-1",
+        name: "app",
+        host: "10.0.0.3",
+        port: 22,
+        username: "ops",
+        authMethod: "password" as const,
+        credentialRef: "ssh-1",
+        jumpHostId: null,
+        proxyCommand: "ssh -W %h:%p old-bastion",
+      },
+    ]
+    const parsed = parseSshConfig(`
+Host app
+  HostName 10.0.0.3
+  User ops
+  ProxyCommand ssh -W %h:%p new-bastion
+`)
+    const planned = planSshConfigImport(parsed, existing)
+    const applied = applySshConfigImport(
+      existing,
+      planned,
+      Object.fromEntries(planned.entries.map((e) => [e.key, "overwrite" as const]))
+    )
+    expect(applied.profiles[0]?.proxyCommand).toBe("ssh -W %h:%p new-bastion")
+    expect(applied.profiles[0]?.credentialRef).toBeUndefined()
+  })
+})

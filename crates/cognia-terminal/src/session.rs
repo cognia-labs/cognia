@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use super::host::IntegrationCapabilities;
 use super::integration::{self, ShellKind};
-use super::osc633::{IntegrationEvent, Osc633Parser};
+use super::osc633::{partition_chunk_events, ChunkSegment, IntegrationEvent, Osc633Parser};
 use super::replay::ReplayBuffer;
 use cognia_exec_sandbox::launcher::LaunchScope;
 
@@ -223,7 +223,38 @@ fn default_true() -> bool {
 ///   machines only ship Windows PowerShell.
 /// * Anything else is returned unchanged so the spawn surfaces a clear
 ///   "binary not found" error rather than guessing.
+pub(crate) fn default_platform_shell() -> String {
+    #[cfg(windows)]
+    {
+        if find_on_path("pwsh.exe").is_some() || find_on_path("pwsh").is_some() {
+            return "pwsh.exe".to_string();
+        }
+        if find_on_path("powershell.exe").is_some() || find_on_path("powershell").is_some() {
+            return "powershell.exe".to_string();
+        }
+        std::env::var("COMSPEC")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "powershell.exe".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("SHELL")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/bin/sh".to_string())
+    }
+}
+
 fn resolve_shell_binary(requested: &str) -> String {
+    // C13 defense-in-depth: an empty/whitespace shell inherits the platform
+    // default shell rather than failing execve with `CommandBuilder::new("")`.
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return default_platform_shell();
+    }
     if requested.contains('/') || requested.contains('\\') {
         return requested.to_string();
     }
@@ -740,11 +771,22 @@ pub(crate) fn spawn_session_with_resolved_identity(
         &req.args,
         req.enable_shell_integration && !setup.extra_args.is_empty(),
     );
-    for arg in &normalized_args {
-        cmd.arg(arg);
-    }
-    for arg in &setup.extra_args {
-        cmd.arg(arg);
+    // A20: GNU bash requires long options (`--rcfile <script>`) BEFORE short
+    // invocation flags (`-i`), otherwise `bash -i --rcfile ...` exits with 2.
+    if shell_kind == ShellKind::Bash {
+        for arg in &setup.extra_args {
+            cmd.arg(arg);
+        }
+        for arg in &normalized_args {
+            cmd.arg(arg);
+        }
+    } else {
+        for arg in &normalized_args {
+            cmd.arg(arg);
+        }
+        for arg in &setup.extra_args {
+            cmd.arg(arg);
+        }
     }
     if let Some(cwd) = req.cwd.as_deref().filter(|s| !s.is_empty()) {
         cmd.cwd(cwd);
@@ -808,6 +850,8 @@ pub(crate) fn spawn_session_with_resolved_identity(
     let reader_id = id.clone();
     let flow = FlowGate::new();
     let reader_flow = Arc::clone(&flow);
+    let reader_done = Arc::new((StdMutex::new(false), Condvar::new()));
+    let waiter_reader_done = Arc::clone(&reader_done);
     thread::Builder::new()
         .name(format!("pty-reader-{reader_id}"))
         .spawn(move || {
@@ -817,6 +861,7 @@ pub(crate) fn spawn_session_with_resolved_identity(
                 reader_replay,
                 nonce_for_reader,
                 reader_flow,
+                reader_done,
             )
         })
         .map_err(|e| format!("reader thread spawn: {e}"))?;
@@ -837,6 +882,7 @@ pub(crate) fn spawn_session_with_resolved_identity(
                 waiter_replay,
                 waiter_alive,
                 waiter_failed,
+                waiter_reader_done,
             )
         })
         .map_err(|e| format!("waiter thread spawn: {e}"))?;
@@ -981,13 +1027,27 @@ impl FlowGate {
     }
 }
 
+struct ReaderDoneGuard(Arc<(StdMutex<bool>, Condvar)>);
+
+impl Drop for ReaderDoneGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+        }
+        cvar.notify_all();
+    }
+}
+
 fn pty_reader_loop(
     mut reader: Box<dyn Read + Send>,
     sink: EventSink,
     replay: Arc<ReplayBuffer>,
     nonce: String,
     flow: Arc<FlowGate>,
+    reader_done: Arc<(StdMutex<bool>, Condvar)>,
 ) {
+    let _done_guard = ReaderDoneGuard(reader_done);
     let mut parser = Osc633Parser::new(nonce);
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -999,17 +1059,42 @@ fn pty_reader_loop(
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                let chunk = &buf[..n];
-                for event in parser.feed(chunk) {
-                    let integration = TerminalEvent::Integration { event };
-                    let seq = replay.push(integration.clone());
-                    sink(seq, integration);
+                // A26: slice at every OSC 633 boundary so each integration
+                // marker lands at its exact byte position, even when multiple
+                // commands finish inside one read chunk.
+                for segment in partition_chunk_events(&buf[..n], &mut parser) {
+                    let event = match segment {
+                        ChunkSegment::Data(bytes) => TerminalEvent::Data {
+                            bytes: bytes.to_vec(),
+                        },
+                        ChunkSegment::Integration(event) => TerminalEvent::Integration { event },
+                    };
+                    let seq = replay.push(event.clone());
+                    sink(seq, event);
                 }
-                let data = TerminalEvent::Data {
-                    bytes: chunk.to_vec(),
-                };
-                let seq = replay.push(data.clone());
-                sink(seq, data);
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn wait_for_reader_eof(reader_done: &(StdMutex<bool>, Condvar), timeout: std::time::Duration) {
+    let (lock, cvar) = reader_done;
+    let deadline = std::time::Instant::now() + timeout;
+    let Ok(mut done) = lock.lock() else {
+        return;
+    };
+    while !*done {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match cvar.wait_timeout(done, remaining) {
+            Ok((next, result)) => {
+                done = next;
+                if result.timed_out() {
+                    break;
+                }
             }
             Err(_) => break,
         }
@@ -1022,6 +1107,7 @@ fn pty_waiter_loop(
     replay: Arc<ReplayBuffer>,
     alive: Arc<AtomicBool>,
     wait_failed: Arc<AtomicBool>,
+    reader_done: Arc<(StdMutex<bool>, Condvar)>,
 ) {
     let code = match child.wait() {
         Ok(status) => Some(status.exit_code()),
@@ -1037,6 +1123,9 @@ fn pty_waiter_loop(
     // (managed-process registry, kill path) never observes a reaped child as
     // running — the PID is free for reuse from here on.
     alive.store(false, Ordering::SeqCst);
+    // C03: give the PTY reader thread a short bounded window to drain final
+    // output to EOF before assigning Exit's sequence number.
+    wait_for_reader_eof(&reader_done, std::time::Duration::from_millis(200));
     let exit = TerminalEvent::Exit { code };
     let seq = replay.push(exit.clone());
     sink(seq, exit);
@@ -1727,12 +1816,14 @@ mod tests {
             captured.lock().unwrap().push(event);
         });
         let failed = Arc::new(AtomicBool::new(false));
+        let reader_done = Arc::new((StdMutex::new(true), Condvar::new()));
         pty_waiter_loop(
             Box::new(FailedWaitChild),
             sink,
             Arc::new(ReplayBuffer::new()),
             alive.clone(),
             failed.clone(),
+            reader_done,
         );
         assert!(failed.load(Ordering::SeqCst));
         assert!(!alive.load(Ordering::SeqCst));
@@ -2042,5 +2133,135 @@ mod tests {
             second.lock().unwrap().is_empty(),
             "nothing should replay past the last delivered seq"
         );
+    }
+
+    #[test]
+    fn resolve_shell_binary_falls_back_on_empty_string() {
+        // C13: empty shell inherits platform default instead of passing "".
+        let resolved = resolve_shell_binary("   ");
+        assert!(!resolved.trim().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_with_explicit_interactive_flag_and_integration_does_not_exit_2() {
+        // A20: `--rcfile <script>` must precede `-i` for GNU bash.
+        if find_on_path("bash").is_none() {
+            return;
+        }
+        let script_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("src-tauri/resources/terminal");
+        if !script_dir.join("shell-integration.bash").exists() {
+            return;
+        }
+        let (channel, captured) = capture_channel();
+        let req = SpawnRequest {
+            shell: "bash".to_string(),
+            args: vec![
+                "-i".to_string(),
+                "-c".to_string(),
+                "echo A20_OK".to_string(),
+            ],
+            cwd: None,
+            env: HashMap::new(),
+            rows: 24,
+            cols: 80,
+            project_id: None,
+            extension_id: None,
+            enable_shell_integration: true,
+            force_utf8: true,
+            origin: SessionOrigin::Local,
+            skip_user_profile: false,
+            sandboxed: false,
+            sandbox_network: None,
+        };
+        let session = spawn_session(req, &script_dir, &PathInjection::default(), channel)
+            .expect("bash -i spawn");
+        wait_for_exit(&session);
+        let events = captured.lock().unwrap();
+        let exit_code = events.iter().find_map(|ev| match ev {
+            TerminalEvent::Exit { code } => Some(*code),
+            _ => None,
+        });
+        let output: String = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TerminalEvent::Data { bytes } => Some(String::from_utf8_lossy(bytes).into_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(exit_code, Some(Some(0)), "bash -i output: {output:?}");
+        assert!(output.contains("A20_OK"), "bash -i output: {output:?}");
+    }
+
+    #[test]
+    fn pty_reader_loop_splits_multi_command_chunk_at_osc_boundaries() {
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(b"\x1b]633;C;n9\x07cmd1_out\x1b]633;D;n9;0\x07");
+        chunk.extend_from_slice(b"\x1b]633;C;n9\x07cmd2_out\x1b]633;D;n9;7\x07");
+        let cursor = std::io::Cursor::new(chunk);
+        let captured = Arc::new(StdMutex::new(Vec::<TerminalEvent>::new()));
+        let sink_captured = Arc::clone(&captured);
+        let sink: EventSink = Arc::new(move |_seq, ev| {
+            sink_captured.lock().unwrap().push(ev);
+        });
+        let replay = Arc::new(ReplayBuffer::new());
+        let flow = FlowGate::new();
+        let reader_done = Arc::new((StdMutex::new(false), Condvar::new()));
+        pty_reader_loop(
+            Box::new(cursor),
+            sink,
+            replay,
+            "n9".to_string(),
+            flow,
+            Arc::clone(&reader_done),
+        );
+        assert!(*reader_done.0.lock().unwrap());
+
+        let events = captured.lock().unwrap();
+        let mut c1_start = None;
+        let mut c1_data = None;
+        let mut c1_end = None;
+        let mut c2_start = None;
+        let mut c2_data = None;
+        let mut c2_end = None;
+        for (idx, ev) in events.iter().enumerate() {
+            match ev {
+                TerminalEvent::Integration {
+                    event: IntegrationEvent::CommandStart,
+                } => {
+                    if c1_start.is_none() {
+                        c1_start = Some(idx);
+                    } else {
+                        c2_start = Some(idx);
+                    }
+                }
+                TerminalEvent::Data { bytes } => {
+                    let s = String::from_utf8_lossy(bytes);
+                    if s.contains("cmd1_out") {
+                        c1_data = Some(idx);
+                        assert!(
+                            !s.contains("cmd2_out"),
+                            "cmd1 chunk must not contain cmd2 output"
+                        );
+                    }
+                    if s.contains("cmd2_out") {
+                        c2_data = Some(idx);
+                    }
+                }
+                TerminalEvent::Integration {
+                    event: IntegrationEvent::CommandEnd { exit_code: Some(0) },
+                } => c1_end = Some(idx),
+                TerminalEvent::Integration {
+                    event: IntegrationEvent::CommandEnd { exit_code: Some(7) },
+                } => c2_end = Some(idx),
+                _ => {}
+            }
+        }
+        assert!(c1_start < c1_data && c1_data < c1_end);
+        assert!(c1_end < c2_start && c2_start < c2_data && c2_data < c2_end);
     }
 }

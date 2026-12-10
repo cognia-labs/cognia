@@ -6,12 +6,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
-use crate::host::{ClientIdentity, HostError, HostEvent, TerminalHost, TerminalHostConfig};
+use crate::host::{
+    ClientIdentity, HostError, HostEvent, HostSessionInfo, TerminalHost, TerminalHostConfig,
+};
 use crate::host_capabilities::{host_capabilities, TerminalHostCapabilities};
 use crate::protocol::{FrameKind, TerminalFrame, HEADER_LEN, MAX_FRAME_PAYLOAD};
 use crate::session::{PathInjection, SpawnRequest};
@@ -357,6 +360,107 @@ where
     }
 }
 
+const IN_FLIGHT_SPAWN_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn await_in_flight_spawn(
+    host: &TerminalHost,
+    connection_id: &str,
+    mut rx: tokio::sync::watch::Receiver<Option<Result<String, HostError>>>,
+) -> Result<HostSessionInfo, HostError> {
+    let waited =
+        tokio::time::timeout(IN_FLIGHT_SPAWN_WAIT_TIMEOUT, rx.wait_for(|v| v.is_some())).await;
+    match waited {
+        Ok(Ok(guard)) => match guard.as_ref() {
+            Some(Ok(session_id)) => host.claim_spawned_session(connection_id, session_id),
+            Some(Err(error)) => Err(error.clone()),
+            None => Err(HostError::Process("spawn failed".into())),
+        },
+        Ok(Err(_)) => Err(HostError::Process(
+            "concurrent terminal spawn was cancelled".into(),
+        )),
+        Err(_) => Err(HostError::Process(
+            "timed out waiting for concurrent terminal spawn".into(),
+        )),
+    }
+}
+
+async fn execute_spawn_payload(
+    host: &TerminalHost,
+    connection_id: &str,
+    payload: SpawnPayload,
+    script_dir: &Path,
+    known_hosts_path: &Path,
+) -> Result<HostSessionInfo, HostError> {
+    match (payload.request, payload.ssh_request) {
+        (Some(request), None) => {
+            let host = host.clone();
+            let connection_id = connection_id.to_owned();
+            let script_dir = script_dir.to_owned();
+            tokio::task::spawn_blocking(move || {
+                host.spawn_local_with_workspace_env(
+                    &connection_id,
+                    payload.profile_id,
+                    request,
+                    &script_dir,
+                    payload.workspace_env,
+                )
+            })
+            .await
+            .unwrap_or_else(|error| {
+                Err(HostError::Process(format!(
+                    "terminal spawn task failed: {error}"
+                )))
+            })
+        }
+        (None, Some(request)) => {
+            match host.sync_ssh_profile(connection_id, payload.profile_id.clone(), request) {
+                Ok(()) => {
+                    host.spawn_synchronized_profile(
+                        connection_id,
+                        payload.profile_id,
+                        script_dir,
+                        known_hosts_path,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            }
+        }
+        (None, None) if payload.workspace_env.is_some() => Err(HostError::PermissionDenied),
+        (None, None) => {
+            host.spawn_synchronized_profile(
+                connection_id,
+                payload.profile_id,
+                script_dir,
+                known_hosts_path,
+            )
+            .await
+        }
+        (Some(_), Some(_)) => Err(HostError::InvalidRequest(
+            "spawn accepts either a local PTY request or an SSH request".into(),
+        )),
+    }
+}
+
+fn settle_spawn_guard(
+    host: &TerminalHost,
+    connection_id: &str,
+    request_id: Option<&str>,
+    guard: Option<crate::host::InFlightSpawnGuard>,
+    result: &Result<HostSessionInfo, HostError>,
+) {
+    match (result, guard) {
+        (Ok(session), Some(guard)) => guard.complete_ok(&session.id),
+        (Err(error), Some(guard)) => guard.complete_err(error.clone()),
+        (Ok(session), None) => {
+            if let Some(req_id) = request_id {
+                let _ = host.record_spawn_request(connection_id, req_id, &session.id);
+            }
+        }
+        (Err(_), None) => {}
+    }
+}
+
 /// Resolve a pinned profile through the owning native app immediately before
 /// spawn. The socket identity negotiated this exchange before any renderer
 /// frames arrive; only the native proxy ever sees these two internal kinds.
@@ -372,90 +476,109 @@ async fn dispatch_workspace_spawn<S: AsyncRead + AsyncWrite + Unpin>(
     let session_id = frame.session_id;
     let failure = |error| (sequence, session_id, error);
     let payload = parse_json::<SpawnPayload>(&frame.payload).map_err(failure)?;
-    if let Some(request_id) = payload.request_id.as_deref() {
-        if let Some(existing) = host
-            .claim_existing_spawn_request(connection_id, request_id)
-            .map_err(failure)?
-        {
-            let response = json_frame(
-                FrameKind::SessionSnapshot,
-                Uuid::parse_str(&existing.id).unwrap_or(Uuid::nil()),
-                sequence,
-                &existing,
-            )
-            .map_err(|reason| failure(HostError::InvalidRequest(reason)))?;
-            return Ok(vec![response]);
-        }
-    }
-    if payload.request.is_some() || payload.ssh_request.is_some() || payload.workspace_env.is_some()
-    {
-        return dispatch_command(host, connection_id, frame, script_dir, known_hosts_path).await;
-    }
-    let Some(mut request) = host
-        .workspace_spawn_request(connection_id, &payload.profile_id)
-        .map_err(failure)?
-    else {
-        return dispatch_command(host, connection_id, frame, script_dir, known_hosts_path).await;
-    };
-    let correlation = Uuid::new_v4();
-    let query = json_frame(
-        FrameKind::WorkspaceEnvQuery,
-        correlation,
-        sequence,
-        &request,
-    )
-    .map_err(|error| failure(HostError::InvalidRequest(error)))?;
-    write_frame(stream, &query)
-        .await
-        .map_err(|error| failure(HostError::Process(error)))?;
-    let reply = tokio::time::timeout(crate::host_client::REQUEST_TIMEOUT, read_frame(stream))
-        .await
-        .map_err(|_| {
-            failure(HostError::Process(
-                "workspace environment bridge timed out".into(),
-            ))
-        })?
-        .map_err(|error| failure(HostError::Process(error)))?
-        .ok_or_else(|| {
-            failure(HostError::Process(
-                "workspace environment bridge disconnected".into(),
-            ))
-        })?;
-    if reply.kind != FrameKind::WorkspaceEnvResult
-        || reply.sequence != sequence
-        || reply.session_id != correlation
-    {
-        return Err(failure(HostError::PermissionDenied));
-    }
-    let resolved =
-        parse_json::<Result<crate::session::WorkspaceEnvResolution, String>>(&reply.payload)
-            .map_err(failure)?
-            .map_err(|reason| failure(HostError::Process(reason)))?;
-    resolved
-        .apply(&mut request)
-        .map_err(|reason| failure(HostError::Process(reason)))?;
-    let spawn_host = host.clone();
-    let spawn_connection = connection_id.to_owned();
-    let spawn_scripts = script_dir.to_owned();
     let request_id = payload.request_id.clone();
-    let session = tokio::task::spawn_blocking(move || {
-        spawn_host.spawn_resolved_remote_profile(
-            &spawn_connection,
-            payload.profile_id,
-            request,
-            &spawn_scripts,
-        )
-    })
-    .await
-    .map_err(|error| {
-        failure(HostError::Process(format!(
-            "terminal spawn task failed: {error}"
-        )))
-    })?
-    .map_err(failure)?;
-    if let Some(request_id) = request_id.as_deref() {
-        let _ = host.record_spawn_request(connection_id, request_id, &session.id);
-    }
+    // A04: reserve atomically on the workspace-env bridge path too so concurrent
+    // remote streams sharing `request_id` join one PTY instead of spawning two.
+    let reservation = match request_id.as_deref() {
+        Some(req_id) => host
+            .reserve_spawn_request(connection_id, req_id)
+            .map_err(failure)?,
+        None => None,
+    };
+    let session = match reservation {
+        Some(crate::host::SpawnReservation::Existing(existing)) => existing,
+        Some(crate::host::SpawnReservation::Waiter(rx)) => {
+            await_in_flight_spawn(host, connection_id, rx)
+                .await
+                .map_err(failure)?
+        }
+        leader_opt => {
+            let guard = match leader_opt {
+                Some(crate::host::SpawnReservation::Leader(guard)) => Some(guard),
+                _ => None,
+            };
+            let spawned: Result<HostSessionInfo, HostError> = if payload.request.is_some()
+                || payload.ssh_request.is_some()
+                || payload.workspace_env.is_some()
+            {
+                execute_spawn_payload(host, connection_id, payload, script_dir, known_hosts_path)
+                    .await
+            } else {
+                match host.workspace_spawn_request(connection_id, &payload.profile_id) {
+                    Ok(None) => {
+                        execute_spawn_payload(
+                            host,
+                            connection_id,
+                            payload,
+                            script_dir,
+                            known_hosts_path,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                    Ok(Some(mut request)) => {
+                        let correlation = Uuid::new_v4();
+                        let bridge_result: Result<HostSessionInfo, HostError> = async {
+                            let query = json_frame(
+                                FrameKind::WorkspaceEnvQuery,
+                                correlation,
+                                sequence,
+                                &request,
+                            )
+                            .map_err(HostError::InvalidRequest)?;
+                            write_frame(stream, &query)
+                                .await
+                                .map_err(HostError::Process)?;
+                            let reply = tokio::time::timeout(
+                                crate::host_client::REQUEST_TIMEOUT,
+                                read_frame(stream),
+                            )
+                            .await
+                            .map_err(|_| {
+                                HostError::Process("workspace environment bridge timed out".into())
+                            })?
+                            .map_err(HostError::Process)?
+                            .ok_or_else(|| {
+                                HostError::Process(
+                                    "workspace environment bridge disconnected".into(),
+                                )
+                            })?;
+                            if reply.kind != FrameKind::WorkspaceEnvResult
+                                || reply.sequence != sequence
+                                || reply.session_id != correlation
+                            {
+                                return Err(HostError::PermissionDenied);
+                            }
+                            let resolved = parse_json::<
+                                Result<crate::session::WorkspaceEnvResolution, String>,
+                            >(&reply.payload)?
+                            .map_err(HostError::Process)?;
+                            resolved.apply(&mut request).map_err(HostError::Process)?;
+                            let spawn_host = host.clone();
+                            let spawn_connection = connection_id.to_owned();
+                            let spawn_scripts = script_dir.to_owned();
+                            tokio::task::spawn_blocking(move || {
+                                spawn_host.spawn_resolved_remote_profile(
+                                    &spawn_connection,
+                                    payload.profile_id,
+                                    request,
+                                    &spawn_scripts,
+                                )
+                            })
+                            .await
+                            .map_err(|error| {
+                                HostError::Process(format!("terminal spawn task failed: {error}"))
+                            })?
+                        }
+                        .await;
+                        bridge_result
+                    }
+                }
+            };
+            settle_spawn_guard(host, connection_id, request_id.as_deref(), guard, &spawned);
+            spawned.map_err(failure)?
+        }
+    };
     let response = json_frame(
         FrameKind::SessionSnapshot,
         Uuid::parse_str(&session.id).unwrap_or(Uuid::nil()),
@@ -558,75 +681,43 @@ async fn dispatch_command(
         FrameKind::Spawn => match parse_json::<SpawnPayload>(&frame.payload) {
             Ok(payload) => {
                 let request_id = payload.request_id.clone();
-                let existing = match request_id.as_deref() {
-                    Some(req_id) => host.claim_existing_spawn_request(connection_id, req_id),
+                // A04: atomically reserve the `request_id` slot before spawning
+                // so concurrent streams with the same id join one PTY instead
+                // of spawning duplicates.
+                let reservation = match request_id.as_deref() {
+                    Some(req_id) => host.reserve_spawn_request(connection_id, req_id),
                     None => Ok(None),
                 };
-                match existing {
-                    Ok(Some(session)) => Ok(session),
+                let outcome = match reservation {
                     Err(error) => Err(error),
-                    Ok(None) => match (payload.request, payload.ssh_request) {
-                        (Some(request), None) => {
-                            let host = host.clone();
-                            let connection_id = connection_id.to_owned();
-                            let script_dir = script_dir.to_owned();
-                            tokio::task::spawn_blocking(move || {
-                                host.spawn_local_with_workspace_env(
-                                    &connection_id,
-                                    payload.profile_id,
-                                    request,
-                                    &script_dir,
-                                    payload.workspace_env,
-                                )
-                            })
-                            .await
-                            .unwrap_or_else(|error| {
-                                Err(HostError::Process(format!(
-                                    "terminal spawn task failed: {error}"
-                                )))
-                            })
-                        }
-                        (None, Some(request)) => {
-                            match host.sync_ssh_profile(
-                                connection_id,
-                                payload.profile_id.clone(),
-                                request,
-                            ) {
-                                Ok(()) => {
-                                    host.spawn_synchronized_profile(
-                                        connection_id,
-                                        payload.profile_id,
-                                        script_dir,
-                                        known_hosts_path,
-                                    )
-                                    .await
-                                }
-                                Err(error) => Err(error),
-                            }
-                        }
-                        (None, None) if payload.workspace_env.is_some() => {
-                            Err(HostError::PermissionDenied)
-                        }
-                        (None, None) => {
-                            host.spawn_synchronized_profile(
-                                connection_id,
-                                payload.profile_id,
-                                script_dir,
-                                known_hosts_path,
-                            )
-                            .await
-                        }
-                        (Some(_), Some(_)) => Err(HostError::InvalidRequest(
-                            "spawn accepts either a local PTY request or an SSH request".into(),
-                        )),
+                    Ok(Some(crate::host::SpawnReservation::Existing(session))) => Ok(session),
+                    Ok(Some(crate::host::SpawnReservation::Waiter(rx))) => {
+                        await_in_flight_spawn(host, connection_id, rx).await
                     }
-                    .inspect(|session| {
-                        if let Some(req_id) = request_id.as_deref() {
-                            let _ = host.record_spawn_request(connection_id, req_id, &session.id);
-                        }
-                    }),
-                }
-                .and_then(|session| {
+                    Ok(leader_opt) => {
+                        let guard = match leader_opt {
+                            Some(crate::host::SpawnReservation::Leader(guard)) => Some(guard),
+                            _ => None,
+                        };
+                        let spawned = execute_spawn_payload(
+                            host,
+                            connection_id,
+                            payload,
+                            script_dir,
+                            known_hosts_path,
+                        )
+                        .await;
+                        settle_spawn_guard(
+                            host,
+                            connection_id,
+                            request_id.as_deref(),
+                            guard,
+                            &spawned,
+                        );
+                        spawned
+                    }
+                };
+                outcome.and_then(|session| {
                     json_frame(
                         FrameKind::SessionSnapshot,
                         Uuid::parse_str(&session.id).unwrap_or(Uuid::nil()),
@@ -663,9 +754,27 @@ async fn dispatch_command(
             )
             .and_then(|()| ack_frame(host, session_id, sequence))
         }),
-        FrameKind::Kill => host
-            .kill(connection_id, &session_id.to_string())
-            .and_then(|()| ack_frame(host, session_id, sequence)),
+        FrameKind::Kill => {
+            match host.kill_and_get_process(connection_id, &session_id.to_string()) {
+                Ok(process) => {
+                    // C09: wait for the child to actually exit (bounded) before
+                    // ACKing Kill so Restart does not overlap old and new processes.
+                    let exited = tokio::task::spawn_blocking(move || {
+                        process.wait_for_exit(Duration::from_secs(3))
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if exited {
+                        ack_frame(host, session_id, sequence)
+                    } else {
+                        Err(HostError::Process(
+                            "terminal process did not exit within kill timeout".into(),
+                        ))
+                    }
+                }
+                Err(error) => Err(error),
+            }
+        }
         FrameKind::Stdin => host
             .write(connection_id, &session_id.to_string(), &frame.payload)
             .and_then(|()| ack_frame(host, session_id, sequence)),
@@ -1748,5 +1857,178 @@ mod tests {
         let _ = read_frame(&mut client_wan).await;
         drop(client_wan);
         let _ = serve_wan.await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_workspace_env_bridge_spawns_share_one_pty_and_preserve_error() {
+        let host = TerminalHost::new("host-test", test_config()).unwrap();
+        let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let mut profiles = HashMap::new();
+        profiles.insert(
+            "default".to_string(),
+            SpawnRequest {
+                shell: crate::session::default_platform_shell(),
+                args: Vec::new(),
+                cwd: None,
+                env: HashMap::new(),
+                rows: 24,
+                cols: 80,
+                project_id: None,
+                extension_id: None,
+                enable_shell_integration: false,
+                force_utf8: true,
+                origin: crate::session::SessionOrigin::Local,
+                skip_user_profile: true,
+                sandboxed: false,
+                sandbox_network: None,
+            },
+        );
+        host.replace_synchronized_profiles(&owner.connection_id, profiles, HashMap::new())
+            .unwrap();
+
+        let make_remote_identity = |client_id: &str| {
+            let mut id = ClientIdentity::remote(client_id, "phone-1", true);
+            id.workspace_env_bridge = true;
+            id
+        };
+
+        // Two concurrent remote streams with workspace_env_bridge = true and
+        // identical requestId must deduplicate into one PTY (A04).
+        let (mut client_a, server_a) = tokio::io::duplex(32 * 1024);
+        let (mut client_b, server_b) = tokio::io::duplex(32 * 1024);
+        let serve_a = tokio::spawn(serve_host_stream(
+            server_a,
+            host.clone(),
+            make_remote_identity("phone-lan"),
+            PathBuf::from("."),
+            PathBuf::from("known_hosts"),
+        ));
+        let serve_b = tokio::spawn(serve_host_stream(
+            server_b,
+            host.clone(),
+            make_remote_identity("phone-wan"),
+            PathBuf::from("."),
+            PathBuf::from("known_hosts"),
+        ));
+
+        let spawn_payload = serde_json::to_vec(&serde_json::json!({
+            "profileId": "default",
+            "requestId": "req-bridge-dedup-1",
+        }))
+        .unwrap();
+        // Stream A starts and blocks waiting for WorkspaceEnvResult.
+        write_frame(
+            &mut client_a,
+            &TerminalFrame::command(FrameKind::Spawn, Uuid::nil(), 1, spawn_payload.clone()),
+        )
+        .await
+        .unwrap();
+        let query = read_frame(&mut client_a).await.unwrap().unwrap();
+        assert_eq!(query.kind, FrameKind::WorkspaceEnvQuery);
+
+        // Stream B sends the SAME requestId while stream A is still in flight.
+        write_frame(
+            &mut client_b,
+            &TerminalFrame::command(FrameKind::Spawn, Uuid::nil(), 1, spawn_payload),
+        )
+        .await
+        .unwrap();
+        tokio::task::yield_now().await;
+
+        // Reply to stream A's WorkspaceEnvQuery so stream A spawns once.
+        let resolved_payload = serde_json::to_vec(&Result::<
+            crate::session::WorkspaceEnvResolution,
+            String,
+        >::Ok(
+            crate::session::WorkspaceEnvResolution {
+                cwd: None,
+                env: None,
+            },
+        ))
+        .unwrap();
+        write_frame(
+            &mut client_a,
+            &TerminalFrame::command(
+                FrameKind::WorkspaceEnvResult,
+                query.session_id,
+                query.sequence,
+                resolved_payload,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let mut resp_a = read_frame(&mut client_a).await.unwrap().unwrap();
+        while resp_a.kind != FrameKind::SessionSnapshot {
+            resp_a = read_frame(&mut client_a).await.unwrap().unwrap();
+        }
+        let mut resp_b = read_frame(&mut client_b).await.unwrap().unwrap();
+        while resp_b.kind != FrameKind::SessionSnapshot {
+            resp_b = read_frame(&mut client_b).await.unwrap().unwrap();
+        }
+        let snap_a: HostSessionInfo = serde_json::from_slice(&resp_a.payload).unwrap();
+        let snap_b: HostSessionInfo = serde_json::from_slice(&resp_b.payload).unwrap();
+        assert_eq!(snap_a.id, snap_b.id);
+        assert_eq!(host.list(&owner.connection_id).unwrap().len(), 1);
+
+        // Clean up the single spawned PTY.
+        let _ = host.kill(&owner.connection_id, &snap_a.id);
+
+        // Also verify leader HostError variant (PermissionDenied) is preserved
+        // to waiters rather than flattened to InvalidRequest.
+        let bad_payload = serde_json::to_vec(&serde_json::json!({
+            "profileId": "default",
+            "requestId": "req-bridge-err-1",
+        }))
+        .unwrap();
+        write_frame(
+            &mut client_a,
+            &TerminalFrame::command(FrameKind::Spawn, Uuid::nil(), 2, bad_payload.clone()),
+        )
+        .await
+        .unwrap();
+        let mut query2 = read_frame(&mut client_a).await.unwrap().unwrap();
+        while query2.kind != FrameKind::WorkspaceEnvQuery {
+            query2 = read_frame(&mut client_a).await.unwrap().unwrap();
+        }
+
+        write_frame(
+            &mut client_b,
+            &TerminalFrame::command(FrameKind::Spawn, Uuid::nil(), 2, bad_payload),
+        )
+        .await
+        .unwrap();
+        tokio::task::yield_now().await;
+
+        // Send a mismatched correlation id so stream A fails with PermissionDenied.
+        write_frame(
+            &mut client_a,
+            &TerminalFrame::command(
+                FrameKind::WorkspaceEnvResult,
+                Uuid::new_v4(),
+                query2.sequence,
+                Vec::new(),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let mut err_a = read_frame(&mut client_a).await.unwrap().unwrap();
+        while err_a.kind != FrameKind::Error {
+            err_a = read_frame(&mut client_a).await.unwrap().unwrap();
+        }
+        let mut err_b = read_frame(&mut client_b).await.unwrap().unwrap();
+        while err_b.kind != FrameKind::Error {
+            err_b = read_frame(&mut client_b).await.unwrap().unwrap();
+        }
+        let json_a: serde_json::Value = serde_json::from_slice(&err_a.payload).unwrap();
+        let json_b: serde_json::Value = serde_json::from_slice(&err_b.payload).unwrap();
+        assert_eq!(json_a["code"], "permission_denied");
+        assert_eq!(json_b["code"], "permission_denied");
+
+        drop(client_a);
+        drop(client_b);
+        let _ = serve_a.await;
+        let _ = serve_b.await;
     }
 }

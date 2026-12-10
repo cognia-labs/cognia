@@ -212,6 +212,22 @@ pub fn normalize_shell_args(
     if kind != ShellKind::Bash || !integration_active {
         return (args.to_vec(), false);
     }
+    // Non-interactive `bash -c ...` ignores `--rcfile`, so stripping `-l` /
+    // `--login` would drop login profile sourcing without the integration
+    // script ever running to restore it (A20).
+    let has_command_flag = args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| {
+            arg == "-c"
+                || (arg.starts_with('-')
+                    && !arg.starts_with("--")
+                    && arg.len() > 2
+                    && arg[1..].contains('c'))
+        });
+    if has_command_flag {
+        return (args.to_vec(), false);
+    }
     let mut out = Vec::with_capacity(args.len());
     let mut login = false;
     let mut passthrough = false;
@@ -927,5 +943,28 @@ mod tests {
         assert!(setup.extra_args.is_empty());
         assert!(setup.env_overrides.is_empty());
         assert!(setup.tempdir.is_none());
+    }
+
+    #[test]
+    fn normalize_shell_args_preserves_login_when_command_flag_present() {
+        let cases = [
+            vec!["-l".to_string(), "-c".to_string(), "echo hi".to_string()],
+            vec![
+                "--login".to_string(),
+                "-c".to_string(),
+                "echo hi".to_string(),
+            ],
+            vec!["-lc".to_string(), "echo hi".to_string()],
+        ];
+        for args in cases {
+            let (out, login) = normalize_shell_args(ShellKind::Bash, &args, true);
+            assert_eq!(out, args, "must not strip login flag when -c is present");
+            assert!(!login);
+        }
+        // Interactive login bash without -c still strips -l and sets login=true.
+        let interactive = vec!["-l".to_string(), "-i".to_string()];
+        let (out, login) = normalize_shell_args(ShellKind::Bash, &interactive, true);
+        assert_eq!(out, vec!["-i".to_string()]);
+        assert!(login);
     }
 }

@@ -51,8 +51,15 @@ jest.mock("@/stores/terminal/terminal-store", () => ({
 
 // eslint-disable-next-line no-var -- same hoisting rule.
 var hostKeyOptions: {
-  onForgotten?: (change: { presentedFingerprint?: string }) => void
-  onAcceptedUnknown?: (unknown: { presentedFingerprint: string }) => void
+  onForgotten?: (
+    change: { host?: string; port?: number; presentedFingerprint?: string },
+    context?: unknown
+  ) => void
+  onAcceptedUnknown?: (
+    unknown: { host?: string; port?: number; presentedFingerprint: string },
+    context?: unknown
+  ) => void
+  onDismiss?: (entry: { host: string; port: number }, context?: unknown) => void
 } = {}
 // eslint-disable-next-line no-var -- same hoisting rule.
 var capture = jest.fn(
@@ -264,7 +271,9 @@ it("closes the replaced tab only after the new connection exists", async () => {
   await act(async () => {
     await result.current.connect({ hostId: "ssh-1", replacesSessionId: "old-tab" })
   })
-  expect(killSession).toHaveBeenCalledWith("old-tab", expect.anything())
+  expect(killSession).toHaveBeenCalledWith("old-tab", expect.anything(), undefined, {
+    strict: true,
+  })
 
   killSession.mockClear()
   connectSsh.mockResolvedValue({ kind: "error", message: "connection refused" })
@@ -302,4 +311,135 @@ it("reports which host is connecting while the dial is in flight", async () => {
     await pending
   })
   expect(result.current.pendingHostId).toBeNull()
+})
+
+describe("A06 / C06 regressions", () => {
+  it("A06: lockedProfile bypasses mutated saved settings on reconnect", async () => {
+    const locked = {
+      id: "ssh-1",
+      name: "Original Prod",
+      host: "original.example.com",
+      port: 22,
+      username: "ops",
+      authMethod: "agent" as const,
+    }
+    const { result } = renderHook(() => useSshConnect())
+    await act(async () => {
+      await result.current.connect({
+        hostId: "ssh-1",
+        lockedProfile: locked,
+        profiles: [locked],
+      })
+    })
+    expect(connectSsh).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({ host: "original.example.com", name: "Original Prod" }),
+      })
+    )
+  })
+
+  it("A06: lockedProfile overrides an edited profile with the same id in input.profiles", async () => {
+    const locked: SshHostProfile = {
+      id: "ssh-1",
+      name: "Original Prod",
+      host: "original.example.com",
+      port: 22,
+      username: "ops",
+      authMethod: "agent",
+    }
+    const mutated: SshHostProfile = {
+      ...locked,
+      name: "Hijacked Prod",
+      host: "mutated.example.com",
+    }
+    const { result } = renderHook(() => useSshConnect())
+    await act(async () => {
+      await result.current.connect({
+        hostId: "ssh-1",
+        lockedProfile: locked,
+        profiles: [mutated],
+      })
+    })
+    expect(connectSsh).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({ host: "original.example.com", name: "Original Prod" }),
+      })
+    )
+  })
+
+  it("C06: dismissing a host-key dialog clears cached pending input for that endpoint", async () => {
+    const hostA: SshHostProfile = {
+      id: "ssh-a",
+      name: "Host A",
+      host: "a.example.com",
+      port: 22,
+      username: "ops",
+      authMethod: "agent",
+    }
+    connectSsh.mockResolvedValueOnce({
+      kind: "error",
+      message: `ssh_host_key_changed:${JSON.stringify({
+        host: "a.example.com",
+        port: 22,
+        knownFingerprint: "SHA256:old",
+        presentedFingerprint: "SHA256:new",
+      })}`,
+    })
+    const { result } = renderHook(() => useSshConnect())
+    const inputA = { hostId: "ssh-a", profiles: [hostA] }
+    await act(async () => {
+      await result.current.connect(inputA)
+    })
+    connectSsh.mockClear()
+    // Dismissing clears endpoint + latest ref so an unbound fallback callback does not retry Host A.
+    act(() => {
+      hostKeyOptions.onDismiss?.({ host: "a.example.com", port: 22 }, inputA)
+    })
+    act(() => {
+      hostKeyOptions.onForgotten?.({
+        host: "a.example.com",
+        port: 22,
+        presentedFingerprint: "SHA256:new",
+      })
+    })
+    expect(connectSsh).not.toHaveBeenCalled()
+  })
+
+  it("C06: keys bastion host-key failures under the bastion host:port so dismissal clears cache", async () => {
+    const target: SshHostProfile = {
+      id: "ssh-target",
+      name: "Target",
+      host: "target.internal",
+      port: 22,
+      username: "ops",
+      authMethod: "agent",
+    }
+    // Bastion (jump.example:2222) fails host-key verification while connecting to target.internal:22.
+    connectSsh.mockResolvedValueOnce({
+      kind: "error",
+      message: `ssh_host_key_changed:${JSON.stringify({
+        host: "jump.example",
+        port: 2222,
+        knownFingerprint: "SHA256:old-jump",
+        presentedFingerprint: "SHA256:new-jump",
+      })}`,
+    })
+    const { result } = renderHook(() => useSshConnect())
+    const input = { hostId: "ssh-target", profiles: [target] }
+    await act(async () => {
+      await result.current.connect(input)
+    })
+    connectSsh.mockClear()
+    act(() => {
+      hostKeyOptions.onDismiss?.({ host: "jump.example", port: 2222 })
+    })
+    act(() => {
+      hostKeyOptions.onForgotten?.({
+        host: "jump.example",
+        port: 2222,
+        presentedFingerprint: "SHA256:new-jump",
+      })
+    })
+    expect(connectSsh).not.toHaveBeenCalled()
+  })
 })

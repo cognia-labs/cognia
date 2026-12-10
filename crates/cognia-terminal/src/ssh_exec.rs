@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::sftp::{pool_fingerprint, IDLE_TTL};
-use crate::ssh::{open_hosted_exec, HostedSshExec, SshExecError, SshSpawnRequest, SshTransportKind};
+use crate::ssh::{
+    open_hosted_exec, HostedSshExec, SshExecError, SshSpawnRequest, SshTransportKind,
+};
 use crate::ssh_openssh::exec_via_openssh;
 
 pub const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 60;

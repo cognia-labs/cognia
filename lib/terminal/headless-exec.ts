@@ -191,6 +191,36 @@ async function runViaDockConsent(
       verdict: "ask",
     }
   }
+  // C02: when running inside an existing persistent headless session, request
+  // consent via the trust broker and execute IN THAT SAME SESSION so its cwd,
+  // env, shell, and sandbox isolation are preserved instead of spawning an
+  // unrelated fresh dock tab.
+  if (input.sessionId) {
+    const { requestAgentTrust } = await import("./agent-trust")
+    const approved = await requestAgentTrust({
+      chatSessionId: input.chatSessionId,
+      tabId: input.sessionId,
+      tabTitle: `headless:${input.sessionId}`,
+      commandPreview: command,
+    })
+    if (!approved) {
+      audit({
+        command,
+        verdict: "ask",
+        reason: `${reason} (consent denied for persistent headless session)`,
+        blocked: true,
+        source,
+        runId: input.runId,
+      })
+      return {
+        ok: false,
+        reason: "user denied command execution in persistent terminal session",
+        verdict: "ask",
+      }
+    }
+    const outcome = await execHeadless(input, command, "ask", source)
+    return outcome.ok ? { ...outcome, viaConsent: true } : outcome
+  }
   const { runTerminalDockAction } = await import("./dock-tool-handler")
   const result = await runTerminalDockAction({
     chatSessionId: input.chatSessionId,

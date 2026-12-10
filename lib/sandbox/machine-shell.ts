@@ -106,6 +106,7 @@ export async function openMachineShell(input: OpenMachineShellInput): Promise<Ma
     },
     store: input.store,
     title: input.name,
+    local: true,
   })
 
   if (outcome.kind === "denied") {

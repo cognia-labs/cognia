@@ -140,9 +140,23 @@ function unquote(value: string): string {
   return trimmed
 }
 
+/** Strip an unquoted trailing `# comment` token while preserving quoted `#` values (A22). */
+function stripInlineComment(raw: string): string {
+  let inQuotes = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (ch === '"') {
+      inQuotes = !inQuotes
+    } else if (ch === "#" && !inQuotes && (i === 0 || /\s/.test(raw[i - 1]!))) {
+      return raw.slice(0, i).trimEnd()
+    }
+  }
+  return raw.trimEnd()
+}
+
 /** Split a config line into its keyword and the rest, honouring `key = value` and `key=value`. */
 function splitDirective(line: string): { keyword: string; value: string } | null {
-  const trimmed = line.trim()
+  const trimmed = stripInlineComment(line.trim())
   if (!trimmed || trimmed.startsWith("#")) return null
   const match = /^([^\s=]+)(?:\s*=\s*|\s+)(.*)$/.exec(trimmed)
   if (!match) return { keyword: trimmed.toLowerCase(), value: "" }
@@ -438,6 +452,8 @@ export function parseSshConfig(text: string): SshConfigDocument {
     const primary = entry.aliases[0]!
     const identityFiles: string[] = []
     for (const block of blocks) {
+      // A22: match OpenSSH's primary alias evaluation so negated patterns
+      // (`Host * !prod`) still exclude `prod` instead of matching a sibling alias.
       if (!matchesHostPatterns(primary, block.patterns)) continue
       if (block.hostName !== undefined) entry.hostName ??= block.hostName
       if (block.user !== undefined) entry.user ??= block.user
@@ -459,9 +475,40 @@ export function parseSshConfig(text: string): SshConfigDocument {
         }
       }
     }
-    entry.identityFiles = identityFiles
-    if (identityFiles.length > 0) {
-      entry.identityFile = identityFiles[0]
+    // A22: OpenSSH expands only %h, %n, %% in HostName, and %h, %n, %p, %r, %%
+    // in IdentityFile (keeping literal %r when User is not configured).
+    const expandHostNameTokens = (raw: string): string =>
+      raw.replace(/%([%hn])/g, (_match, token: string) => {
+        if (token === "%") return "%"
+        return primary
+      })
+    const expandIdentityTokens = (raw: string, resolvedHost: string): string =>
+      raw.replace(/%([%hnpr])/g, (_match, token: string) => {
+        switch (token) {
+          case "%":
+            return "%"
+          case "n":
+            return primary
+          case "h":
+            return resolvedHost
+          case "p":
+            return String(entry.port ?? 22)
+          case "r":
+            return entry.user && entry.user.trim().length > 0 ? entry.user : "%r"
+          default:
+            return `%${token}`
+        }
+      })
+    if (entry.hostName) {
+      entry.hostName = expandHostNameTokens(entry.hostName)
+    }
+    const effectiveHost = entry.hostName ?? primary
+    const expandedIdentityFiles = identityFiles.map((keyPath) =>
+      expandIdentityTokens(keyPath, effectiveHost)
+    )
+    entry.identityFiles = expandedIdentityFiles
+    if (expandedIdentityFiles.length > 0) {
+      entry.identityFile = expandedIdentityFiles[0]
     }
     // `Host foo` with no `HostName` means "connect to literally `foo`", which
     // only works if `foo` resolves. It usually does — that is the point of the
@@ -642,10 +689,26 @@ export function planSshConfigImport(
   }
 
   // Second pass: `ProxyJump` can name an alias defined further down the file,
-  // so the chain is only resolvable once every block has been seen.
-  for (const [index, parsed] of document.entries.entries()) {
+  // so resolve each referenced alias's own `ProxyJump` first (cycle-guarded)
+  // before inspecting its `jumpKey` — ensuring declaration order never creates
+  // duplicate synthesized nodes (A23).
+  const indexByKey = new Map<string, number>()
+  for (let i = 0; i < document.entries.length; i++) {
+    indexByKey.set(entries[i]!.key, i)
+  }
+  const resolvedIndices = new Set<number>()
+  const visitingIndices = new Set<number>()
+
+  const resolveProxyJumpForIndex = (index: number): void => {
+    if (resolvedIndices.has(index) || visitingIndices.has(index)) return
+    visitingIndices.add(index)
+    const parsed = document.entries[index]!
     const jump = parsed.proxyJump?.trim()
-    if (!jump || jump.toLowerCase() === "none") continue
+    if (!jump || jump.toLowerCase() === "none") {
+      visitingIndices.delete(index)
+      resolvedIndices.add(index)
+      return
+    }
     const hops = jump
       .split(",")
       .map((hop) => hop.trim())
@@ -657,12 +720,43 @@ export function planSshConfigImport(
     for (const hop of hops) {
       const known = byAlias.get(hop)
       if (known) {
-        // An alias that already carries its own `ProxyJump` keeps it; the file
-        // has said the same thing twice and the block's own line wins.
-        if (!known.jumpKey && previousKey && previousKey !== known.key) {
-          known.jumpKey = previousKey
+        const knownIndex = indexByKey.get(known.key)
+        if (knownIndex !== undefined) resolveProxyJumpForIndex(knownIndex)
+        // A23: never mutate a shared alias's own `jumpKey` in place — doing so
+        // would silently force direct connections or other ProxyJump chains
+        // that share this bastion through an unrelated predecessor hop.
+        if (!previousKey || known.jumpKey === previousKey || previousKey === known.key) {
+          previousKey = known.key
+          continue
         }
-        previousKey = known.key
+        // Synthesize a chain-scoped intermediate hop referencing `previousKey`.
+        const chainKey = `jump:${previousKey}->${hop}`
+        let chained = entries.find((candidate) => candidate.key === chainKey)
+        if (!chained) {
+          const chainedName = `${known.name} (via ${entries.find((e) => e.key === previousKey)?.name ?? previousKey})`
+          const match = findExisting(chainedName)
+          chained = {
+            key: chainKey,
+            name: chainedName,
+            host: known.host,
+            username: known.username,
+            port: known.port,
+            ...(known.privateKeyPath ? { privateKeyPath: known.privateKeyPath } : {}),
+            ...(known.proxyCommand ? { proxyCommand: known.proxyCommand } : {}),
+            localForwards: [],
+            remoteForwards: [],
+            dynamicForwards: [],
+            jumpKey: previousKey,
+            ...(match ? { existingId: match.id } : {}),
+            synthesized: true,
+            adjustments: looksLikeRsaKeyPath(known.privateKeyPath)
+              ? ["rsaKeyMayRequireAgentOrOpenSsh"]
+              : [],
+            defaultResolution: match ? "skip" : "create",
+          }
+          entries.push(chained)
+        }
+        previousKey = chained.key
         continue
       }
       const spec = parseJumpSpec(hop)
@@ -673,22 +767,32 @@ export function planSshConfigImport(
       }
       // `ProxyJump user@alias:port` references a Host alias with overridden
       // user/port: reuse the alias when nothing is overridden, or inherit its
-      // resolved HostName/key/chain instead of connecting to the literal alias.
+      // resolved HostName/key/chain/proxyCommand instead of the literal alias.
       const aliased = byAlias.get(spec.host)
-      if (aliased && spec.user === undefined && spec.port === undefined) {
-        if (!aliased.jumpKey && previousKey && previousKey !== aliased.key) {
-          aliased.jumpKey = previousKey
-        }
-        previousKey = aliased.key
-        continue
+      if (aliased) {
+        const aliasedIndex = indexByKey.get(aliased.key)
+        if (aliasedIndex !== undefined) resolveProxyJumpForIndex(aliasedIndex)
       }
-      const key = `jump:${hop}`
+      if (aliased && spec.user === undefined && spec.port === undefined) {
+        if (!previousKey || aliased.jumpKey === previousKey || previousKey === aliased.key) {
+          previousKey = aliased.key
+          continue
+        }
+      }
+      // A23: include `previousKey` in the synthesized key so two different
+      // jump chains sharing the same hop never collide on one synthesized node.
+      const key = previousKey ? `jump:${previousKey}->${hop}` : `jump:${hop}`
       let synthesized = entries.find((candidate) => candidate.key === key)
       if (!synthesized) {
         const resolvedHost = aliased?.host ?? spec.host
-        const resolvedName = aliased
+        const baseName = aliased
           ? `${spec.user ? `${spec.user}@` : ""}${aliased.name}${spec.port ? `:${spec.port}` : ""}`
           : spec.host
+        const nameTaken = entries.some((candidate) => candidate.name === baseName)
+        const resolvedName =
+          previousKey && nameTaken
+            ? `${baseName} (via ${entries.find((e) => e.key === previousKey)?.name ?? previousKey})`
+            : baseName
         const match = findExisting(resolvedName)
         synthesized = {
           key,
@@ -697,6 +801,7 @@ export function planSshConfigImport(
           username: spec.user ?? aliased?.username ?? "",
           port: spec.port ?? aliased?.port ?? 22,
           ...(aliased?.privateKeyPath ? { privateKeyPath: aliased.privateKeyPath } : {}),
+          ...(aliased?.proxyCommand ? { proxyCommand: aliased.proxyCommand } : {}),
           localForwards: [],
           remoteForwards: [],
           dynamicForwards: [],
@@ -707,13 +812,19 @@ export function planSshConfigImport(
             : [],
           defaultResolution: match ? "skip" : "create",
         }
-        if (aliased?.jumpKey) synthesized.jumpKey = aliased.jumpKey
-        else if (previousKey) synthesized.jumpKey = previousKey
+        if (previousKey) synthesized.jumpKey = previousKey
+        else if (aliased?.jumpKey) synthesized.jumpKey = aliased.jumpKey
         entries.push(synthesized)
       }
       previousKey = synthesized.key
     }
-    if (previousKey) entries[index].jumpKey = previousKey
+    if (previousKey) entries[index]!.jumpKey = previousKey
+    visitingIndices.delete(index)
+    resolvedIndices.add(index)
+  }
+
+  for (let index = 0; index < document.entries.length; index++) {
+    resolveProxyJumpForIndex(index)
   }
 
   return { entries, notices }
@@ -789,11 +900,15 @@ export function applySshConfigImport(
     }
 
     const previous = next.get(id)
+    // A08: route changes (`jumpHostId` / `proxyCommand`) also change the
+    // endpoint reached, so never carry an existing keyring reference across them.
     const sameEndpoint =
       previous !== undefined &&
       previous.host === entry.host &&
       previous.port === entry.port &&
-      previous.username === entry.username
+      previous.username === entry.username &&
+      (previous.jumpHostId ?? null) === jumpHostId &&
+      (previous.proxyCommand ?? undefined) === (entry.proxyCommand ?? undefined)
     const nextAuthMethod = entry.privateKeyPath
       ? "privateKey"
       : sameEndpoint && previous?.authMethod

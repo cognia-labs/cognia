@@ -16,7 +16,7 @@
  * line. (`deny` candidates are filtered out upstream by the hook.)
  */
 
-import { useEffect, useMemo, useRef } from "react"
+import { useEffect, useId, useMemo, useRef } from "react"
 import {
   AlertTriangle,
   FileTerminal,
@@ -57,6 +57,8 @@ export interface TerminalCompletionPopupProps {
   fontSize: number
   /** Accept a candidate row by click (routes to acceptSelected). */
   onPick?: (index: number) => void
+  /** Instance-scoped option id prefix so split panes never duplicate DOM ids (B08). */
+  optionIdPrefix?: string
   className?: string
 }
 
@@ -68,9 +70,12 @@ export function TerminalCompletionPopup({
   fontFamily,
   fontSize,
   onPick,
+  optionIdPrefix,
   className,
 }: TerminalCompletionPopupProps) {
   const t = useTranslations("terminal")
+  const fallbackId = useId()
+  const idPrefix = optionIdPrefix ?? `terminal-completion-${fallbackId}`
   const selectedRef = useRef<HTMLDivElement | null>(null)
 
   // Keep the highlighted row visible as the selection moves.
@@ -97,6 +102,11 @@ export function TerminalCompletionPopup({
       data-testid="terminal-completion-popup"
       role="listbox"
       aria-label={t("popup.label")}
+      aria-activedescendant={
+        selectedIndex >= 0 && selectedIndex < candidates.length
+          ? `${idPrefix}-option-${selectedIndex}`
+          : undefined
+      }
       className={cn(
         "absolute z-20 max-w-[90%] -translate-y-full overflow-hidden rounded-md border",
         TERMINAL_LAYOUT.completionPopupWidth,
@@ -113,6 +123,7 @@ export function TerminalCompletionPopup({
           return (
             <div
               key={`${c.providerId}:${c.text}:${i}`}
+              id={`${idPrefix}-option-${i}`}
               ref={selected ? selectedRef : undefined}
               role="option"
               aria-selected={selected}

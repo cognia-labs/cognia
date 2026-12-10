@@ -51,7 +51,9 @@
 
 import {
   forwardRef,
+  useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useRef,
   useState,
@@ -61,6 +63,8 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { converter, parse as parseCulori } from "culori"
 
+import { isCapacitor, isTauri } from "@/lib/platform/detect"
+import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import { getActiveRemoteEndpoint, isRemoteHostActive } from "@/lib/tauri/transport-routing"
 
@@ -124,6 +128,8 @@ export interface TerminalInstanceProps {
    * Defaults to false; the user toggles via settings.
    */
   copyOnSelect?: boolean
+  /** Notified when one-shot mobile Alt modifier is consumed or cleared (C08). */
+  onAltModifierChange?: (armed: boolean) => void
 }
 
 /** Imperative actions the dock / overlay can drive on the active instance. */
@@ -147,6 +153,10 @@ export interface TerminalInstanceHandle {
   jumpToNextCommand: () => void
   /** Send a key sequence from touch/mobile accessory controls. */
   sendInput: (text: string) => Promise<void>
+  /** Send a terminal arrow key respecting DECCKM application cursor mode and autocomplete state (C08). */
+  sendArrow?: (direction: "up" | "down" | "left" | "right") => Promise<void>
+  /** Arm/disarm one-shot Alt/Meta modifier for the next keystroke from mobile touch controls (C08). */
+  setAltModifier?: (armed: boolean) => void
   /** Explicitly summon the software keyboard. */
   focusKeyboard: () => void
   /** Explicitly dismiss the software keyboard. */
@@ -163,6 +173,8 @@ interface CommandMarkerEntry {
   endMarker: IMarker | undefined
   /** Authoritative command line (keystroke capture via the store's ring). */
   commandLine: string
+  /** Session cwd captured when this command ran, for historical file-link resolution (A25). */
+  cwd: string | null
   /** ms-since-epoch when the command started / ended (for the duration header). */
   startedAt: number
   endedAt: number | null
@@ -424,11 +436,13 @@ function TerminalInstanceImpl(
     fontSize: fontSizeProp,
     scrollback: scrollbackProp,
     copyOnSelect: copyOnSelectProp,
+    onAltModifierChange,
   }: TerminalInstanceProps,
   ref: ForwardedRef<TerminalInstanceHandle>
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const disposedRef = useRef(false)
+  const altModifierRef = useRef(false)
   // The active xterm + its addons live in a ref so the live-settings
   // effect can mutate options without re-running the setup effect.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -577,6 +591,52 @@ function TerminalInstanceImpl(
   // latest API without re-running setup.
   const autocomplete = useTerminalAutocomplete(sessionId)
   const acRef = useRef(autocomplete)
+  const onAltModifierChangeRef = useRef(onAltModifierChange)
+  useEffect(() => {
+    onAltModifierChangeRef.current = onAltModifierChange
+  }, [onAltModifierChange])
+  const sessionStatus = useTerminalStore((s) => s.sessions[sessionId]?.status)
+  const [inAlternateBuffer, setInAlternateBuffer] = useState(false)
+  const isAutocompleteBlocked = useCallback(() => {
+    const activeType = (termRef.current as { buffer?: { active?: { type?: string } } } | null)
+      ?.buffer?.active?.type
+    if (activeType === "alternate") return true
+    const status = useTerminalStore.getState().sessions[sessionId]?.status
+    return status === "running" || status === "exited"
+  }, [sessionId])
+  const [termMountedTick, setTermMountedTick] = useState(0)
+  const completionInstanceId = useId()
+  const completionOptionPrefix = `terminal-completion-${completionInstanceId}`
+
+  // B08: mirror the popup's active option id onto xterm's focused input
+  // textarea so screen readers announce candidate navigation while typing.
+  useEffect(() => {
+    const textarea =
+      containerRef.current?.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")
+    if (!textarea) return
+    const activeOptionId =
+      autocomplete.enabled &&
+      autocomplete.listOpen &&
+      autocomplete.selectedIndex >= 0 &&
+      autocomplete.selectedIndex < autocomplete.candidates.length
+        ? `${completionOptionPrefix}-option-${autocomplete.selectedIndex}`
+        : null
+    if (activeOptionId) {
+      textarea.setAttribute("aria-activedescendant", activeOptionId)
+    } else {
+      textarea.removeAttribute("aria-activedescendant")
+    }
+    return () => {
+      textarea.removeAttribute("aria-activedescendant")
+    }
+  }, [
+    autocomplete.candidates.length,
+    autocomplete.enabled,
+    autocomplete.listOpen,
+    autocomplete.selectedIndex,
+    completionOptionPrefix,
+    termMountedTick,
+  ])
   useEffect(() => {
     acRef.current = autocomplete
   })
@@ -768,15 +828,45 @@ function TerminalInstanceImpl(
       jumpToNextCommand: () => jumpToCommand(termRef.current, markersRef.current, "next"),
       sendInput: async (text) => {
         const session = getLiveSession(sessionId)
-        if (session) await session.write(text)
+        if (!session) return
+        const wasArmed = altModifierRef.current
+        const payload = wasArmed ? `\u001b${text}` : text
+        altModifierRef.current = false
+        if (wasArmed) onAltModifierChangeRef.current?.(false)
+        await session.write(payload)
+        if (!isAutocompleteBlocked()) acRef.current.feed(payload)
+      },
+      sendArrow: async (direction) => {
+        const session = getLiveSession(sessionId)
+        if (!session) return
+        const codeMap = { up: "A", down: "B", right: "C", left: "D" } as const
+        const letter = codeMap[direction]
+        const appCursor = Boolean(
+          (termRef.current as { modes?: { applicationCursorKeysMode?: boolean } } | null)?.modes
+            ?.applicationCursorKeysMode
+        )
+        const baseSeq = appCursor ? `\u001bO${letter}` : `\u001b[${letter}`
+        const wasArmed = altModifierRef.current
+        const payload = wasArmed ? `\u001b${baseSeq}` : baseSeq
+        altModifierRef.current = false
+        if (wasArmed) onAltModifierChangeRef.current?.(false)
+        await session.write(payload)
+        if (!isAutocompleteBlocked()) acRef.current.feed(payload)
+      },
+      setAltModifier: (armed) => {
+        altModifierRef.current = armed
       },
       focusKeyboard: () => termRef.current?.focus?.(),
       hideKeyboard: () => termRef.current?.blur?.(),
     }),
-    [sessionId]
+    [isAutocompleteBlocked, sessionId]
   )
 
   useEffect(() => {
+    // C12: per-effect cancellation token prevents an older effect awaiting
+    // dynamic imports from initializing into a new tab's container when
+    // `sessionId` changes rapidly.
+    let cancelled = false
     disposedRef.current = false
     const container = containerRef.current
     if (!container) return
@@ -812,8 +902,18 @@ function TerminalInstanceImpl(
       } catch {
         // ignore — DOM renderer is always available as the last fallback
       }
+      // C12: hoist optional ligatures import before `if (cancelled) return` and
+      // `term.open()` so no `await` sits between resource creation and cleanup assignment.
+      let ligaturesCtor: (new () => { dispose: () => void }) | null = null
+      if (fontLigatures) {
+        try {
+          ligaturesCtor = (await import("@xterm/addon-ligatures")).LigaturesAddon
+        } catch {
+          ligaturesCtor = null
+        }
+      }
 
-      if (disposedRef.current) return
+      if (cancelled) return
 
       colorSchemeRef.current = colorScheme
       const term = new Terminal({
@@ -835,6 +935,8 @@ function TerminalInstanceImpl(
         customGlyphs,
         rescaleOverlappingGlyphs,
         drawBoldTextInBrightColors,
+        // B08: enable xterm.js screen-reader DOM mirror for assistive technology.
+        screenReaderMode: true,
         allowProposedApi: true,
         theme: makeTheme(isHtmlDark(), colorScheme),
       })
@@ -891,8 +993,14 @@ function TerminalInstanceImpl(
         // dismisses. Accept is a no-op (falls through) when there is no
         // active suggestion, so Tab still reaches the shell for its own
         // completion and → still moves the cursor.
+        // B06: never intercept keys during IME composition, inside alternate-
+        // screen TUIs (vim/less/htop), or while a foreground command is running.
+        const isImeComposing = e.isComposing || e.keyCode === 229
+        const inAlternateBuffer =
+          (term.buffer?.active as { type?: string } | undefined)?.type === "alternate"
+        const commandRunning = useTerminalStore.getState().sessions[sessionId]?.status === "running"
         const ac = acRef.current
-        if (ac.enabled) {
+        if (ac.enabled && !isImeComposing && !inAlternateBuffer && !commandRunning) {
           const applyEdit = (edit: { backspaces: number; write: string } | null): boolean => {
             if (!edit) return false
             void session.write(`${DEL_BYTE.repeat(edit.backspaces)}${edit.write}`)
@@ -1025,6 +1133,7 @@ function TerminalInstanceImpl(
       })
 
       term.open(container)
+      if (!cancelled) setTermMountedTick((n) => n + 1)
 
       // Renderer selection. "auto" tries WebGL → Canvas → DOM (the robust
       // default). "webgl"/"canvas" force that renderer but still fall back if
@@ -1038,7 +1147,7 @@ function TerminalInstanceImpl(
       const tryWebgl = renderer === "auto" || renderer === "webgl"
       const tryCanvas = renderer === "auto" || renderer === "webgl" || renderer === "canvas"
       const loadCanvasFallback = () => {
-        if (disposedRef.current || canvasAddon || !tryCanvas || !canvasCtor) return
+        if (cancelled || canvasAddon || !tryCanvas || !canvasCtor) return
         try {
           canvasAddon = new canvasCtor()
           term.loadAddon(canvasAddon as unknown as Parameters<typeof term.loadAddon>[0])
@@ -1054,7 +1163,7 @@ function TerminalInstanceImpl(
           webglAddon = candidate
           term.loadAddon(candidate as unknown as Parameters<typeof term.loadAddon>[0])
           webglContextLossDisposable = candidate.onContextLoss(() => {
-            if (disposedRef.current || webglAddon !== candidate) return
+            if (cancelled || webglAddon !== candidate) return
             try {
               webglContextLossDisposable?.dispose()
             } catch {
@@ -1082,13 +1191,10 @@ function TerminalInstanceImpl(
       // (the setup effect depends on `fontLigatures`), so we only need to
       // load — never unload — here.
       let ligaturesAddon: { dispose: () => void } | null = null
-      if (fontLigatures) {
+      if (ligaturesCtor) {
         try {
-          const { LigaturesAddon } = await import("@xterm/addon-ligatures")
-          if (!disposedRef.current) {
-            ligaturesAddon = new LigaturesAddon()
-            term.loadAddon(ligaturesAddon as unknown as Parameters<typeof term.loadAddon>[0])
-          }
+          ligaturesAddon = new ligaturesCtor()
+          term.loadAddon(ligaturesAddon as unknown as Parameters<typeof term.loadAddon>[0])
         } catch {
           ligaturesAddon = null
         }
@@ -1130,7 +1236,7 @@ function TerminalInstanceImpl(
       // and re-fit so the cell metrics match the real font — this is what
       // clears the "characters spaced one cell too wide" artifact.
       rebuildAtlasWhenFontReady(fontFamily, fontSize, () => {
-        if (disposedRef.current) return
+        if (cancelled) return
         try {
           term.clearTextureAtlas?.()
         } catch {
@@ -1156,7 +1262,10 @@ function TerminalInstanceImpl(
         try {
           while (flowDesired !== flowSent) {
             const want = flowDesired
-            await session.setFlowControl(want)
+            // B05: only advance `flowSent` when the transport applied the request
+            // so a failed/offline pause retries on the next transition.
+            const applied = await session.setFlowControl(want)
+            if (!applied) break
             flowSent = want
           }
         } finally {
@@ -1180,12 +1289,38 @@ function TerminalInstanceImpl(
         setReplayGap(gap)
         term.writeln(`\r\n${t("sessionState.replayGapMarker")}\r\n`)
       })
+      const offBufferChange = (
+        term.buffer as unknown as {
+          onBufferChange?: (cb: (buf: { type?: string }) => void) => { dispose: () => void }
+        }
+      )?.onBufferChange?.((buf) => {
+        const isAlt = buf?.type === "alternate"
+        setInAlternateBuffer(isAlt)
+        if (isAlt) acRef.current.reset()
+      })
       const offInput = term.onData((text: string) => {
-        void session.write(text)
-        // Mirror the keystroke into the autocomplete line model (no-op when
-        // the feature is off). Accepted suffixes go through session.write
-        // directly, not onData, so there's no double-feed.
-        acRef.current.feed(text)
+        const wasArmed = altModifierRef.current
+        const payload = wasArmed ? `\u001b${text}` : text
+        altModifierRef.current = false
+        if (wasArmed) onAltModifierChangeRef.current?.(false)
+        void session.write(payload)
+        // B06: never feed foreground-program or alternate-screen keystrokes
+        // (e.g. sudo passwords, vim) into the autocomplete model or AI provider.
+        if (!isAutocompleteBlocked()) {
+          acRef.current.feed(payload)
+        }
+      })
+      // B07: forward legacy X10/UTF-8 mouse and binary reports emitted via xterm's onBinary.
+      const offBinary = (
+        term as unknown as {
+          onBinary?: (cb: (data: string) => void) => { dispose: () => void }
+        }
+      ).onBinary?.((data: string) => {
+        const bytes = new Uint8Array(data.length)
+        for (let i = 0; i < data.length; i++) {
+          bytes[i] = data.charCodeAt(i) & 0xff
+        }
+        void session.write(bytes)
       })
 
       // Absolute-buffer-line text reader for output extraction + sticky scroll.
@@ -1332,6 +1467,7 @@ function TerminalInstanceImpl(
             exitCode: null,
             endMarker: undefined,
             commandLine: "",
+            cwd: useTerminalStore.getState().sessions[sessionId]?.cwd ?? null,
             startedAt: Date.now(),
             endedAt: null,
             quickFixes: [],
@@ -1341,39 +1477,37 @@ function TerminalInstanceImpl(
         } else if (ev.kind === "command_end") {
           for (let i = markersRef.current.length - 1; i >= 0; i--) {
             const entry = markersRef.current[i]
-            // `endedAt` (not exitCode) marks the running command — a shell may
-            // legitimately report a null exit code without re-matching it.
             if (entry.endedAt !== null) continue
             entry.exitCode = ev.exit_code
             entry.endedAt = Date.now()
-            // Bound the command's output for copy / quick-fix extraction.
-            entry.endMarker = term.registerMarker?.() ?? undefined
-            // Authoritative command line: spawn-orchestrator's wiring listener
-            // is registered before this one (at spawn / rehydrate, ahead of
-            // mount), so the freshly-pushed ring record is this command.
             const ring = useTerminalStore.getState().sessions[sessionId]?.lastCommands
             entry.commandLine = ring && ring.length > 0 ? ring[ring.length - 1].cmd : ""
-            // Recolour the tick (xterm has no recolour API → recreate).
             entry.decoration?.dispose()
             decorate(entry)
-            // Quick fixes (VS Code parity) — only when an exit code is known.
-            if (quickFixesRef.current && ev.exit_code !== null) {
-              const output = captureOutput(entry)
-              const outputLines = output.length > 0 ? output.split("\n") : []
-              const actions = evaluateQuickFixes({
-                commandLine: entry.commandLine,
-                outputLines,
-                exitCode: ev.exit_code,
-              })
-              entry.quickFixes = actions
-              if (actions.length > 0) {
-                const pos = cursorPixelPosition(term) ?? { left: 8, top: 8 }
-                setQuickFix({ actions, left: pos.left, top: pos.top })
-                setQuickFixOpen(false)
-              } else {
-                setQuickFix(null)
+            // A26: flush rAF-buffered bytes and wait for xterm to finish
+            // rendering them before placing `endMarker` and extracting output
+            // for Copy Output / Quick Fix so trailing lines are never truncated.
+            bp.flushAndThen(() => {
+              if (cancelled) return
+              entry.endMarker = term.registerMarker?.() ?? undefined
+              if (quickFixesRef.current && ev.exit_code !== null) {
+                const output = captureOutput(entry)
+                const outputLines = output.length > 0 ? output.split("\n") : []
+                const actions = evaluateQuickFixes({
+                  commandLine: entry.commandLine,
+                  outputLines,
+                  exitCode: ev.exit_code,
+                })
+                entry.quickFixes = actions
+                if (actions.length > 0) {
+                  const pos = cursorPixelPosition(term) ?? { left: 8, top: 8 }
+                  setQuickFix({ actions, left: pos.left, top: pos.top })
+                  setQuickFixOpen(false)
+                } else {
+                  setQuickFix(null)
+                }
               }
-            }
+            })
             break
           }
         }
@@ -1411,10 +1545,14 @@ function TerminalInstanceImpl(
                 toast.info(t("fileViewer.unsupportedSession"))
                 return
               }
+              // A03 + A25: explicit `remoteHost === null` is local; basic paired
+              // Web/Mobile clients are connected to their paired remote Host.
               const sessionIsRemote =
-                session?.origin === "remote" ||
-                (session?.remoteHost !== undefined && session.remoteHost !== null)
-              const activeRemote = isRemoteHostActive()
+                session?.remoteHost === null
+                  ? false
+                  : session?.remoteHost !== undefined || session?.origin === "remote"
+              const activeRemote =
+                isRemoteHostActive() || (!isTauri() && (isCapacitor() || hasWebCompanionTarget()))
               const activeRemoteId = getActiveRemoteEndpoint()?.remoteHost?.id ?? null
               const sessionRemoteId = session?.remoteHost?.id ?? null
               if (
@@ -1436,7 +1574,24 @@ function TerminalInstanceImpl(
               // confinement boundary: the shell rewrites it on every `cd`, so a
               // root derived from it would widen to `/` the moment the user
               // typed one and narrow enough to break sibling links the next.
-              const abs = resolveLinkPath(session?.cwd ?? null, mm.path)
+              // A25: resolve relative links using the cwd active when that
+              // command produced the clicked line, falling back to current cwd.
+              const clickedRow = bufferLineNumber - 1
+              let historicalCwd: string | null = null
+              for (let i = markersRef.current.length - 1; i >= 0; i--) {
+                const entry = markersRef.current[i]!
+                try {
+                  const markerLine = entry.marker.line
+                  // xterm sets `marker.line = -1` when disposed/trimmed (never throws).
+                  if (markerLine >= 0 && markerLine <= clickedRow) {
+                    historicalCwd = entry.cwd
+                    break
+                  }
+                } catch {
+                  /* disposed marker */
+                }
+              }
+              const abs = resolveLinkPath(historicalCwd ?? session?.cwd ?? null, mm.path)
               // Prefer a live project editor rooted at this path (editable +
               // LSP); fall back to the read-only viewer when none is open.
               if (!openInProjectEditor(abs, mm.line ?? undefined, mm.column ?? undefined)) {
@@ -1459,11 +1614,11 @@ function TerminalInstanceImpl(
       // plus `<head>` for plugin theme `<style>` swaps, coalescing burst writes (A17).
       let themeRefreshQueued = false
       const scheduleThemeRefresh = () => {
-        if (themeRefreshQueued || disposedRef.current) return
+        if (themeRefreshQueued || cancelled) return
         themeRefreshQueued = true
         queueMicrotask(() => {
           themeRefreshQueued = false
-          if (disposedRef.current) return
+          if (cancelled) return
           try {
             term.options.theme = makeTheme(isHtmlDark(), colorSchemeRef.current)
           } catch {
@@ -1497,8 +1652,19 @@ function TerminalInstanceImpl(
       ro.observe(container)
 
       cleanup = () => {
+        setInAlternateBuffer(false)
+        try {
+          offBufferChange?.dispose()
+        } catch {
+          /* noop */
+        }
         try {
           offInput.dispose()
+        } catch {
+          /* noop */
+        }
+        try {
+          offBinary?.dispose()
         } catch {
           /* noop */
         }
@@ -1555,6 +1721,7 @@ function TerminalInstanceImpl(
         setQuickFix(null)
         setQuickFixOpen(false)
         setSticky(null)
+        setReplayGap(null)
         ro.disconnect()
         themeObserver.disconnect()
         // A remount tears down only the renderer; the host-owned PTY survives.
@@ -1603,7 +1770,9 @@ function TerminalInstanceImpl(
     })
 
     return () => {
+      cancelled = true
       disposedRef.current = true
+      setReplayGap(null)
       cleanup()
     }
     // copyOnSelect is read inside the selection handler each time, so we
@@ -1755,7 +1924,11 @@ function TerminalInstanceImpl(
         throttled={throttled}
         flowControlSupported={getLiveSession(sessionId)?.supportsFlowControl ?? false}
       />
-      {autocomplete.enabled && autocomplete.ghost ? (
+      {autocomplete.enabled &&
+      autocomplete.ghost &&
+      !inAlternateBuffer &&
+      sessionStatus !== "running" &&
+      sessionStatus !== "exited" ? (
         <TerminalGhostText
           ghost={autocomplete.ghost}
           left={ghostPos.left}
@@ -1766,8 +1939,13 @@ function TerminalInstanceImpl(
           acceptHint={t("ghost.acceptHint")}
         />
       ) : null}
-      {autocomplete.enabled && autocomplete.listOpen ? (
+      {autocomplete.enabled &&
+      autocomplete.listOpen &&
+      !inAlternateBuffer &&
+      sessionStatus !== "running" &&
+      sessionStatus !== "exited" ? (
         <TerminalCompletionPopup
+          optionIdPrefix={completionOptionPrefix}
           candidates={autocomplete.candidates}
           selectedIndex={autocomplete.selectedIndex}
           left={ghostPos.left}

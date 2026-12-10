@@ -6,7 +6,7 @@
 //! threads never wait for a viewer: a full attachment queue is disconnected
 //! and can resume from the bounded replay ring later.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::osc633::IntegrationEvent;
@@ -258,6 +258,14 @@ pub struct HostSessionInfo {
     pub alive: bool,
     pub sandboxed: bool,
     pub integration_capabilities: IntegrationCapabilities,
+    /// True once at least one nonce-valid OSC 633 integration event has been
+    /// observed on the current shell generation (A28).
+    #[serde(default)]
+    pub integration_ready: bool,
+    /// Incremented whenever the backing shell process is replaced in place
+    /// (for example on SSH reconnect — A28).
+    #[serde(default)]
+    pub shell_generation: u64,
     pub replay: HostReplayBounds,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ssh_host_key_status: Option<String>,
@@ -418,6 +426,17 @@ pub trait HostedTerminalProcess: Send + Sync {
     fn write(&self, bytes: &[u8]) -> Result<(), String>;
     fn resize(&self, rows: u16, cols: u16) -> Result<(), String>;
     fn kill(&self) -> Result<(), String>;
+    /// Wait up to `timeout` for the process to actually exit after kill (C09).
+    fn wait_for_exit(&self, timeout: Duration) -> bool {
+        let started = Instant::now();
+        while self.is_alive() {
+            if started.elapsed() >= timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
     fn is_alive(&self) -> bool;
     fn replay(&self) -> Arc<ReplayBuffer>;
     /// Park or resume the producer. Implementations that cannot actually stop
@@ -458,6 +477,10 @@ impl HostedTerminalProcess for PtySession {
 
     fn kill(&self) -> Result<(), String> {
         self.kill().map_err(|error| error.to_string())
+    }
+
+    fn wait_for_exit(&self, timeout: Duration) -> bool {
+        PtySession::wait_for_exit(self, timeout)
     }
 
     fn set_flow_paused(&self, paused: bool) -> Result<(), String> {
@@ -502,9 +525,17 @@ struct HostedSession {
     sandboxed: bool,
     capabilities: IntegrationCapabilities,
     integration_readiness: Option<IntegrationReadiness>,
+    /// True once at least one nonce-valid OSC 633 event has been observed on
+    /// the current shell generation (A28). Never flips to true merely because
+    /// `integration_readiness` is cleared on exit.
+    integration_observed: bool,
+    shell_generation: u64,
     ssh_host_key_status: Option<String>,
     ssh_host_key_fingerprint: Option<String>,
-    attachments: HashSet<Uuid>,
+    /// Attached connections mapped to the static `replayed_up_to` watermark
+    /// established by `attach()` (C03: strict replay-to-live fence without
+    /// dropping out-of-order live events such as `Data` vs `Exit`).
+    attachments: HashMap<Uuid, u64>,
     controller: Option<ControllerLease>,
     recent_commands: VecDeque<String>,
     capture: CommandCapture,
@@ -591,13 +622,94 @@ struct HostState {
     /// profiles into it would erase the desktop user's on every sync. Per
     /// device, replace stays the right verb and cannot reach anyone else.
     device_profiles: HashMap<String, HashMap<String, SpawnRequest>>,
+    /// Ephemeral per-launch slots (`__launch:*` / `__adhoc:*`) preserved across
+    /// concurrent persistent profile syncs for the same device (A11).
+    device_launch_profiles: HashMap<String, HashMap<String, (SpawnRequest, Instant)>>,
     /// Cross-transport idempotency map for `Spawn` retries (T15): when a LAN
     /// WebSocket creates a PTY and drops before its `SessionSnapshot` reply
     /// reaches the client, the WebRTC fallback carrying the same `request_id`
     /// reattaches to that session instead of spawning a duplicate process.
     spawn_requests: HashMap<SpawnRequestKey, String>,
     spawn_request_order: VecDeque<SpawnRequestKey>,
+    /// In-flight `Spawn` reservations keyed by `(local, device_id, request_id)`
+    /// so concurrent streams carrying the same `request_id` never spawn two
+    /// PTYs (A04).
+    in_flight_spawns: HashMap<SpawnRequestKey, watch::Receiver<Option<Result<String, HostError>>>>,
     audit: VecDeque<HostAuditEvent>,
+}
+
+const EPHEMERAL_LAUNCH_PROFILE_TTL: Duration = Duration::from_secs(5 * 60);
+const MAX_EPHEMERAL_LAUNCH_PROFILES_PER_DEVICE: usize = 128;
+
+fn is_ephemeral_launch_profile_id(profile_id: &str) -> bool {
+    profile_id == "__adhoc"
+        || profile_id.starts_with("__launch:")
+        || profile_id.starts_with("__adhoc:")
+}
+
+pub enum SpawnReservation {
+    Existing(HostSessionInfo),
+    Waiter(watch::Receiver<Option<Result<String, HostError>>>),
+    Leader(InFlightSpawnGuard),
+}
+
+pub struct InFlightSpawnGuard {
+    inner: Arc<TerminalHostInner>,
+    key: SpawnRequestKey,
+    sender: Option<watch::Sender<Option<Result<String, HostError>>>>,
+    settled: bool,
+}
+
+impl InFlightSpawnGuard {
+    pub fn complete_ok(mut self, session_id: &str) {
+        self.settled = true;
+        {
+            let mut state = self.inner.state.lock();
+            if !state.spawn_requests.contains_key(&self.key) {
+                while state.spawn_request_order.len() >= MAX_RECENT_SPAWN_REQUESTS {
+                    if let Some(evicted) = state.spawn_request_order.pop_front() {
+                        state.spawn_requests.remove(&evicted);
+                    }
+                }
+                state.spawn_request_order.push_back(self.key.clone());
+            }
+            state
+                .spawn_requests
+                .insert(self.key.clone(), session_id.to_owned());
+            state.in_flight_spawns.remove(&self.key);
+        }
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(Some(Ok(session_id.to_owned())));
+        }
+    }
+
+    pub fn complete_err(mut self, error: HostError) {
+        self.settled = true;
+        {
+            let mut state = self.inner.state.lock();
+            state.in_flight_spawns.remove(&self.key);
+        }
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(Some(Err(error)));
+        }
+    }
+}
+
+impl Drop for InFlightSpawnGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        {
+            let mut state = self.inner.state.lock();
+            state.in_flight_spawns.remove(&self.key);
+        }
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(Some(Err(HostError::Process(
+                "spawn cancelled before completion".into(),
+            ))));
+        }
+    }
 }
 
 struct TerminalHostInner {
@@ -685,8 +797,10 @@ impl TerminalHost {
                     profiles: HashMap::new(),
                     ssh_profiles: HashMap::new(),
                     device_profiles: HashMap::new(),
+                    device_launch_profiles: HashMap::new(),
                     spawn_requests: HashMap::new(),
                     spawn_request_order: VecDeque::new(),
+                    in_flight_spawns: HashMap::new(),
                     audit: VecDeque::new(),
                 }),
                 sftp: SftpRegistry::new(),
@@ -696,6 +810,122 @@ impl TerminalHost {
 
     pub fn host_id(&self) -> &str {
         &self.inner.host_id
+    }
+
+    /// Atomically reserve an in-flight `Spawn` slot for `request_id`, or join
+    /// an existing completed / in-flight spawn for the same caller device (A04).
+    pub fn reserve_spawn_request(
+        &self,
+        connection_id: &str,
+        request_id: &str,
+    ) -> Result<Option<SpawnReservation>, HostError> {
+        let trimmed = request_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let connection = parse_connection_id(connection_id)?;
+        let identity = self.identity(connection)?;
+        let key = SpawnRequestKey {
+            local: identity.local,
+            device_id: identity.device_id.clone(),
+            request_id: trimmed.to_owned(),
+        };
+        loop {
+            let existing_id = {
+                let mut state = self.inner.state.lock();
+                if let Some(session_id) = state.spawn_requests.get(&key).cloned() {
+                    if let Some(session) = state.sessions.get_mut(&session_id) {
+                        let should_claim_controller = match session.controller.as_ref() {
+                            None => true,
+                            Some(controller) => {
+                                controller.client_id == identity.client_id
+                                    || controller.disconnected_at.is_some()
+                            }
+                        };
+                        if should_claim_controller {
+                            session.controller = Some(ControllerLease {
+                                connection_id: connection,
+                                client_id: identity.client_id.clone(),
+                                disconnected_at: None,
+                            });
+                        }
+                        Some(session_id)
+                    } else {
+                        state.spawn_requests.remove(&key);
+                        state
+                            .spawn_request_order
+                            .retain(|existing| existing != &key);
+                        None
+                    }
+                } else {
+                    if let Some(rx) = state.in_flight_spawns.get(&key).cloned() {
+                        return Ok(Some(SpawnReservation::Waiter(rx)));
+                    }
+                    let (tx, rx) = watch::channel(None);
+                    state.in_flight_spawns.insert(key.clone(), rx);
+                    return Ok(Some(SpawnReservation::Leader(InFlightSpawnGuard {
+                        inner: Arc::clone(&self.inner),
+                        key,
+                        sender: Some(tx),
+                        settled: false,
+                    })));
+                }
+            };
+            let Some(session_id) = existing_id else {
+                // Expired spawn_requests entry was pruned; loop to re-check both
+                // `spawn_requests` and `in_flight_spawns` under one lock.
+                continue;
+            };
+            match self.attach(connection_id, &session_id, 0) {
+                Ok(info) => return Ok(Some(SpawnReservation::Existing(info))),
+                Err(HostError::SessionNotFound) => {
+                    let mut state = self.inner.state.lock();
+                    if state.spawn_requests.get(&key).map(String::as_str)
+                        == Some(session_id.as_str())
+                    {
+                        state.spawn_requests.remove(&key);
+                        state
+                            .spawn_request_order
+                            .retain(|existing| existing != &key);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Attach a waiter directly to the session id returned by an in-flight
+    /// leader without relying on the bounded `spawn_requests` LRU (A04).
+    pub fn claim_spawned_session(
+        &self,
+        connection_id: &str,
+        session_id: &str,
+    ) -> Result<HostSessionInfo, HostError> {
+        let connection = parse_connection_id(connection_id)?;
+        let identity = self.identity(connection)?;
+        {
+            let mut state = self.inner.state.lock();
+            let session = state
+                .sessions
+                .get_mut(session_id)
+                .ok_or(HostError::SessionNotFound)?;
+            let should_claim_controller = match session.controller.as_ref() {
+                None => true,
+                Some(controller) => {
+                    controller.client_id == identity.client_id
+                        || controller.disconnected_at.is_some()
+                }
+            };
+            if should_claim_controller {
+                session.controller = Some(ControllerLease {
+                    connection_id: connection,
+                    client_id: identity.client_id.clone(),
+                    disconnected_at: None,
+                });
+            }
+        }
+        self.attach(connection_id, session_id, 0)
     }
 
     /// Reattach to an already-spawned session if this caller previously sent a
@@ -1046,13 +1276,50 @@ impl TerminalHost {
         {
             return Err(HostError::InvalidRequest("profileId is required".into()));
         }
+        let mut persistent = HashMap::new();
+        let mut ephemeral = Vec::new();
+        for (profile_id, request) in profiles {
+            if is_ephemeral_launch_profile_id(&profile_id) {
+                ephemeral.push((profile_id, request));
+            } else {
+                persistent.insert(profile_id, request);
+            }
+        }
+        let now = Instant::now();
         let mut state = self.inner.state.lock();
-        if profiles.is_empty() {
+        if persistent.is_empty() {
             state.device_profiles.remove(device_id);
         } else {
             state
                 .device_profiles
-                .insert(device_id.to_string(), profiles);
+                .insert(device_id.to_string(), persistent);
+        }
+        // A11: merge ephemeral `__launch:*` / `__adhoc:*` entries instead of
+        // replacing them wholesale so concurrent full-table syncs from another
+        // tab/window on the same device never erase an in-flight launch slot.
+        let launch_map = state
+            .device_launch_profiles
+            .entry(device_id.to_string())
+            .or_default();
+        launch_map.retain(|_, (_, created_at)| {
+            now.saturating_duration_since(*created_at) < EPHEMERAL_LAUNCH_PROFILE_TTL
+        });
+        for (profile_id, request) in ephemeral {
+            launch_map.insert(profile_id, (request, now));
+        }
+        while launch_map.len() > MAX_EPHEMERAL_LAUNCH_PROFILES_PER_DEVICE {
+            if let Some(oldest_key) = launch_map
+                .iter()
+                .min_by_key(|(_, (_, created_at))| *created_at)
+                .map(|(k, _)| k.clone())
+            {
+                launch_map.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+        if launch_map.is_empty() {
+            state.device_launch_profiles.remove(device_id);
         }
         Ok(())
     }
@@ -1060,12 +1327,21 @@ impl TerminalHost {
     /// How many profiles a device currently owns. Used by the RPC to report
     /// what a sync actually installed.
     pub fn device_profile_count(&self, device_id: &str) -> usize {
-        self.inner
-            .state
-            .lock()
-            .device_profiles
+        let now = Instant::now();
+        let state = self.inner.state.lock();
+        let persistent = state.device_profiles.get(device_id).map_or(0, HashMap::len);
+        let ephemeral = state
+            .device_launch_profiles
             .get(device_id)
-            .map_or(0, HashMap::len)
+            .map_or(0, |launches| {
+                launches
+                    .values()
+                    .filter(|(_, created_at)| {
+                        now.saturating_duration_since(*created_at) < EPHEMERAL_LAUNCH_PROFILE_TTL
+                    })
+                    .count()
+            });
+        persistent + ephemeral
     }
 
     /// The profile a connection means by `profile_id`.
@@ -1076,8 +1352,18 @@ impl TerminalHost {
     /// keeps the bootstrap `"default"` working for a client that has never
     /// synced.
     fn resolve_profile(&self, identity: &ClientIdentity, profile_id: &str) -> Option<SpawnRequest> {
+        let now = Instant::now();
         let state = self.inner.state.lock();
         if let Some(device_id) = identity.device_id.as_deref() {
+            if let Some((request, created_at)) = state
+                .device_launch_profiles
+                .get(device_id)
+                .and_then(|launches| launches.get(profile_id))
+            {
+                if now.saturating_duration_since(*created_at) < EPHEMERAL_LAUNCH_PROFILE_TTL {
+                    return Some(request.clone());
+                }
+            }
             if let Some(request) = state
                 .device_profiles
                 .get(device_id)
@@ -1187,6 +1473,8 @@ impl TerminalHost {
                     {
                         let mut state = inner.state.lock();
                         if let Some(session) = state.sessions.get_mut(&caps_session_id) {
+                            session.shell_generation = session.shell_generation.saturating_add(1);
+                            session.integration_observed = false;
                             session.capabilities = IntegrationCapabilities {
                                 osc633: enabled,
                                 command_status: enabled,
@@ -1294,7 +1582,6 @@ impl TerminalHost {
         });
         let project_id = request.project_id.clone();
         let extension_id = request.extension_id.clone();
-        let shell = request.shell.clone();
         let sandboxed = request.sandboxed;
         let spawn = if workspace_resolved {
             super::session::spawn_session_with_resolved_identity
@@ -1311,6 +1598,9 @@ impl TerminalHost {
             detached_desk_channel(),
         )
         .map_err(HostError::Process)?;
+        // C13: record the resolved shell binary after spawn (so empty shell
+        // requests report the inherited platform default instead of "").
+        let shell = process.shell.clone();
         let capabilities = process.integration_capabilities.clone();
         let readiness = capabilities
             .command_status
@@ -1356,8 +1646,8 @@ impl TerminalHost {
             .get(&connection_id)
             .ok_or(HostError::ConnectionNotFound)?;
         let identity = client.identity.clone();
-        let mut attachments = HashSet::new();
-        attachments.insert(connection_id);
+        let mut attachments = HashMap::new();
+        attachments.insert(connection_id, 0);
         state.sessions.insert(
             session_id.clone(),
             HostedSession {
@@ -1372,7 +1662,11 @@ impl TerminalHost {
                 created_by_device: identity.device_id.clone(),
                 sandboxed,
                 capabilities,
+                integration_observed: integration_readiness
+                    .as_ref()
+                    .is_some_and(|r| r.first_event.get().is_some()),
                 integration_readiness,
+                shell_generation: 0,
                 ssh_host_key_status,
                 ssh_host_key_fingerprint,
                 attachments,
@@ -1454,7 +1748,7 @@ impl TerminalHost {
         resume_after: u64,
     ) -> Result<HostSessionInfo, HostError> {
         let connection = parse_connection_id(connection_id)?;
-        let (sender, replay, identity, info) = {
+        let info = {
             let mut state = self.inner.state.lock();
             let client = state
                 .clients
@@ -1462,11 +1756,84 @@ impl TerminalHost {
                 .ok_or(HostError::ConnectionNotFound)?;
             let sender = client.sender.clone();
             let identity = client.identity.clone();
+            let replay = state
+                .sessions
+                .get(session_id)
+                .ok_or(HostError::SessionNotFound)?
+                .process
+                .replay();
+
+            // A07 + C03: atomically snapshot and enqueue the coalesced replay
+            // BEFORE registering `connection` in `session.attachments` (all
+            // while holding the state lock with non-blocking `try_send`), so
+            // live events can never interleave ahead of replay and large
+            // retained outputs coalesce while preserving live queue headroom.
+            let (raw_events, bounds, mut gap) = replay.snapshot_since_checked(resume_after);
+            let mut coalesced = coalesce_replay_events(raw_events);
+            let mut delivered_up_to = resume_after;
+
+            // Reserve slots for ReplayGap + SessionSnapshot + live headroom
+            // based on currently free capacity (`sender.capacity()`). Small
+            // test queues (< 4) still exercise explicit overflow behavior.
+            if self.inner.attachment_queue >= 4 {
+                let live_headroom = if self.inner.attachment_queue >= 16 {
+                    8
+                } else {
+                    2
+                };
+                let max_replay_events = sender.capacity().saturating_sub(2 + live_headroom);
+                if coalesced.len() > max_replay_events {
+                    let drop_count = coalesced.len() - max_replay_events;
+                    let dropped_last_seq = coalesced
+                        .drain(..drop_count)
+                        .last()
+                        .map(|(_, last_seq, _)| last_seq)
+                        .unwrap_or(bounds.last_seq);
+                    delivered_up_to = delivered_up_to.max(dropped_last_seq);
+                    let (first_available, last_available) =
+                        match (coalesced.first(), coalesced.last()) {
+                            (Some((first_seq, _, _)), Some((_, last_seq, _))) => {
+                                (*first_seq, *last_seq)
+                            }
+                            _ => (bounds.last_seq.saturating_add(1), bounds.last_seq),
+                        };
+                    gap = Some(ReplayGap {
+                        requested_after: resume_after,
+                        first_available,
+                        last_available,
+                    });
+                }
+            }
+
+            if let Some(gap) = gap {
+                if sender.try_send(replay_gap_event(session_id, gap)).is_err() {
+                    drop(state);
+                    self.drop_overflowing_attachment(connection, session_id, &identity);
+                    return Err(HostError::ResourceLimit(
+                        "attachment event queue overflow".into(),
+                    ));
+                }
+            }
+
+            for (_first_seq, sequence, event) in coalesced {
+                if sender
+                    .try_send(host_event(session_id, sequence, event))
+                    .is_err()
+                {
+                    drop(state);
+                    self.drop_overflowing_attachment(connection, session_id, &identity);
+                    return Err(HostError::ResourceLimit(
+                        "attachment event queue overflow".into(),
+                    ));
+                }
+                delivered_up_to = delivered_up_to.max(sequence);
+            }
+
             let session = state
                 .sessions
                 .get_mut(session_id)
                 .ok_or(HostError::SessionNotFound)?;
-            session.attachments.insert(connection);
+            session.attachments.insert(connection, delivered_up_to);
             if let Some(controller) = session.controller.as_mut() {
                 if controller.client_id == identity.client_id
                     && controller.disconnected_at.is_some()
@@ -1475,7 +1842,6 @@ impl TerminalHost {
                     controller.disconnected_at = None;
                 }
             }
-            let replay = session.process.replay();
             push_audit(
                 &mut state,
                 session_id,
@@ -1483,37 +1849,11 @@ impl TerminalHost {
                 AuditKind::SessionAttached,
             );
             let info = session_info(&self.inner, &state, session_id)?;
-            (sender, replay, identity, info)
+            let _ = sender.try_send(HostEvent::SessionSnapshot {
+                session: Box::new(info.clone()),
+            });
+            info
         };
-
-        if let Err(gap) = replay.since_checked(resume_after) {
-            let event = replay_gap_event(session_id, gap);
-            if sender.try_send(event).is_err() {
-                self.drop_overflowing_attachment(connection, session_id, &identity);
-                return Err(HostError::ResourceLimit(
-                    "attachment event queue overflow".into(),
-                ));
-            }
-        }
-        let replay_from = replay
-            .bounds()
-            .first_seq
-            .saturating_sub(1)
-            .max(resume_after);
-        for (sequence, event) in replay.since(replay_from) {
-            if sender
-                .try_send(host_event(session_id, sequence, event))
-                .is_err()
-            {
-                self.drop_overflowing_attachment(connection, session_id, &identity);
-                return Err(HostError::ResourceLimit(
-                    "attachment event queue overflow".into(),
-                ));
-            }
-        }
-        let _ = sender.try_send(HostEvent::SessionSnapshot {
-            session: Box::new(info.clone()),
-        });
         // Every attachment (the new one included) learns the roster changed.
         broadcast_participants(&self.inner, session_id);
         Ok(info)
@@ -1580,7 +1920,7 @@ impl TerminalHost {
             .sessions
             .get_mut(session_id)
             .ok_or(HostError::SessionNotFound)?;
-        if !session.attachments.contains(&connection) {
+        if !session.attachments.contains_key(&connection) {
             return Err(HostError::PermissionDenied);
         }
         let previous = session
@@ -1635,12 +1975,12 @@ impl TerminalHost {
         bytes: &[u8],
     ) -> Result<(), HostError> {
         self.require_controller(connection_id, session_id)?;
-        let process = {
-            let mut state = self.inner.state.lock();
-            let session = state
-                .sessions
-                .get_mut(session_id)
-                .ok_or(HostError::SessionNotFound)?;
+        let process = self.process(session_id)?;
+        // C07: record typed commands only AFTER the backing process accepts the
+        // bytes so failed writes never pollute recent_commands.
+        process.write(bytes).map_err(HostError::Process)?;
+        let mut state = self.inner.state.lock();
+        if let Some(session) = state.sessions.get_mut(session_id) {
             for command in session.capture.feed(bytes) {
                 session.recent_commands.push_back(command);
                 while session.recent_commands.len() > RECENT_COMMAND_LIMIT {
@@ -1648,9 +1988,8 @@ impl TerminalHost {
                 }
             }
             session.last_activity_at = unix_millis();
-            Arc::clone(&session.process)
-        };
-        process.write(bytes).map_err(HostError::Process)
+        }
+        Ok(())
     }
 
     pub fn resize(
@@ -1668,6 +2007,17 @@ impl TerminalHost {
     }
 
     pub fn kill(&self, connection_id: &str, session_id: &str) -> Result<(), HostError> {
+        let _ = self.kill_and_get_process(connection_id, session_id)?;
+        Ok(())
+    }
+
+    /// Signal the session process to exit and return its handle so async
+    /// adapters (`host_wire`) can wait for actual exit before ACKing (C09).
+    pub fn kill_and_get_process(
+        &self,
+        connection_id: &str,
+        session_id: &str,
+    ) -> Result<Arc<dyn HostedTerminalProcess>, HostError> {
         self.require_controller(connection_id, session_id)?;
         let connection = parse_connection_id(connection_id)?;
         let (process, identity) = {
@@ -1704,7 +2054,7 @@ impl TerminalHost {
             Some(&identity),
             AuditKind::SessionTerminated,
         );
-        Ok(())
+        Ok(process)
     }
 
     pub fn recent_commands(
@@ -1740,6 +2090,7 @@ impl TerminalHost {
             disconnect_inner(&self.inner, connection, Instant::now());
         }
         let mut state = self.inner.state.lock();
+        state.device_launch_profiles.remove(device_id);
         let session_ids = state.sessions.keys().cloned().collect::<Vec<_>>();
         for session_id in session_ids {
             push_audit(&mut state, &session_id, None, AuditKind::DeviceRevoked);
@@ -1781,10 +2132,14 @@ impl TerminalHost {
             if !session.process.is_alive() {
                 session.integration_readiness = None;
             } else if readiness.first_event.get().is_some() {
+                let became_ready = !session.integration_observed;
+                session.integration_observed = true;
                 if session.capabilities.degraded_reason.as_deref()
                     == Some("shell_integration_ready_timeout")
                 {
                     session.capabilities = IntegrationCapabilities::local_pty(true);
+                    changed.push(id.clone());
+                } else if became_ready && session.capabilities.command_status {
                     changed.push(id.clone());
                 }
                 session.integration_readiness = None;
@@ -1831,7 +2186,7 @@ impl TerminalHost {
             .sessions
             .get(session_id)
             .ok_or(HostError::SessionNotFound)?;
-        if !session.attachments.contains(&connection) {
+        if !session.attachments.contains_key(&connection) {
             return Err(HostError::PermissionDenied);
         }
         Ok(session.process.forward_status())
@@ -1860,7 +2215,7 @@ impl TerminalHost {
             .sessions
             .get(session_id)
             .ok_or(HostError::SessionNotFound)?;
-        if !session.attachments.contains(&connection) {
+        if !session.attachments.contains_key(&connection) {
             return Err(HostError::PermissionDenied);
         }
         session
@@ -1883,7 +2238,7 @@ impl TerminalHost {
             .sessions
             .get_mut(session_id)
             .ok_or(HostError::SessionNotFound)?;
-        if !session.attachments.contains(&connection) {
+        if !session.attachments.contains_key(&connection) {
             return Err(HostError::PermissionDenied);
         }
         let was_paused = !session.flow_paused_by.is_empty();
@@ -2526,10 +2881,39 @@ fn session_info(
         alive: session.process.is_alive(),
         sandboxed: session.sandboxed,
         integration_capabilities: session.capabilities.clone(),
+        integration_ready: session.capabilities.command_status
+            && session.capabilities.degraded_reason.is_none()
+            && session.integration_observed,
+        shell_generation: session.shell_generation,
         replay: session.process.replay().bounds().into(),
         ssh_host_key_status: session.ssh_host_key_status.clone(),
         ssh_host_key_fingerprint: session.ssh_host_key_fingerprint.clone(),
     })
+}
+
+const MAX_COALESCED_REPLAY_CHUNK: usize = 64 * 1024;
+
+/// Merge consecutive `TerminalEvent::Data` replay items up to 64 KiB each,
+/// preserving exact sequence ordering and tracking both `(first_seq, last_seq)`
+/// of every merged span so `ReplayGap.first_available` stays exact (A07).
+fn coalesce_replay_events(events: Vec<(u64, TerminalEvent)>) -> Vec<(u64, u64, TerminalEvent)> {
+    let mut out: Vec<(u64, u64, TerminalEvent)> = Vec::with_capacity(events.len().min(64));
+    for (seq, event) in events {
+        match event {
+            TerminalEvent::Data { bytes } => {
+                if let Some((_, last_seq, TerminalEvent::Data { bytes: prev })) = out.last_mut() {
+                    if prev.len() + bytes.len() <= MAX_COALESCED_REPLAY_CHUNK {
+                        prev.extend_from_slice(&bytes);
+                        *last_seq = seq;
+                        continue;
+                    }
+                }
+                out.push((seq, seq, TerminalEvent::Data { bytes }));
+            }
+            other => out.push((seq, seq, other)),
+        }
+    }
+    out
 }
 
 fn host_event(session_id: &str, sequence: u64, event: TerminalEvent) -> HostEvent {
@@ -2567,46 +2951,65 @@ fn publish_terminal_event(
     sequence: u64,
     event: TerminalEvent,
 ) {
-    let (recipients, identities) = {
+    let is_integration = matches!(event, TerminalEvent::Integration { .. });
+    let is_exit = matches!(event, TerminalEvent::Exit { .. });
+    let host_event = host_event(session_id, sequence, event);
+    let (overflowed, became_integration_ready) = {
         let mut state = inner.state.lock();
         let Some(session) = state.sessions.get_mut(session_id) else {
             return;
         };
         session.last_activity_at = unix_millis();
-        let attachment_ids = session.attachments.iter().copied().collect::<Vec<_>>();
-        if matches!(event, TerminalEvent::Exit { .. }) {
+        // A28: flip `integration_observed` on the first nonce-valid OSC 633
+        // event of the current shell generation and broadcast one snapshot so
+        // attached clients observe `integrationReady: true`.
+        let mut became_ready = false;
+        if is_integration && !session.integration_observed {
+            session.integration_observed = true;
+            if session.capabilities.degraded_reason.as_deref()
+                == Some("shell_integration_ready_timeout")
+            {
+                session.capabilities = IntegrationCapabilities::local_pty(true);
+            }
+            session.integration_readiness = None;
+            became_ready = session.capabilities.command_status
+                && session.capabilities.degraded_reason.is_none();
+        }
+        // C03: compare against each attachment's static `replayed_up_to`
+        // watermark (never bumped by live publishes, so an `Exit` arriving
+        // slightly ahead of final `Data` never drops that `Data`), and enqueue
+        // via non-blocking `try_send` while holding `state.lock()` so replay
+        // and live delivery are strictly serialized.
+        let attachment_ids: Vec<Uuid> = session
+            .attachments
+            .iter()
+            .filter_map(|(id, &replayed_up_to)| {
+                (sequence == 0 || sequence > replayed_up_to).then_some(*id)
+            })
+            .collect();
+        if is_exit {
             push_audit(&mut state, session_id, None, AuditKind::SessionExited);
         }
-        let recipients = attachment_ids
-            .iter()
-            .filter_map(|id| {
-                state
-                    .clients
-                    .get(id)
-                    .map(|client| (*id, client.sender.clone()))
-            })
-            .collect::<Vec<_>>();
-        let identities = attachment_ids
-            .iter()
-            .filter_map(|id| {
-                state
-                    .clients
-                    .get(id)
-                    .map(|client| (*id, client.identity.clone()))
-            })
-            .collect::<HashMap<_, _>>();
-        (recipients, identities)
-    };
-    let host_event = host_event(session_id, sequence, event);
-    for (connection, sender) in recipients {
-        if sender.try_send(host_event.clone()).is_err() {
-            let host = TerminalHost {
-                inner: Arc::clone(inner),
-            };
-            if let Some(identity) = identities.get(&connection) {
-                host.drop_overflowing_attachment(connection, session_id, identity);
+        let mut overflowed = Vec::new();
+        for connection in attachment_ids {
+            if let Some(client) = state.clients.get(&connection) {
+                if client.sender.try_send(host_event.clone()).is_err() {
+                    overflowed.push((connection, client.identity.clone()));
+                }
             }
         }
+        (overflowed, became_ready)
+    };
+    if !overflowed.is_empty() {
+        let host = TerminalHost {
+            inner: Arc::clone(inner),
+        };
+        for (connection, identity) in overflowed {
+            host.drop_overflowing_attachment(connection, session_id, &identity);
+        }
+    }
+    if became_integration_ready {
+        broadcast_participants(inner, session_id);
     }
     enforce_global_replay_budget(inner);
 }
@@ -2656,7 +3059,7 @@ fn broadcast_transport_state(
             .map(|session| {
                 session
                     .attachments
-                    .iter()
+                    .keys()
                     .filter_map(|id| state.clients.get(id).map(|client| client.sender.clone()))
                     .collect::<Vec<_>>()
             })
@@ -2682,7 +3085,7 @@ fn session_participants(state: &HostState, session: &HostedSession) -> Vec<Sessi
         .map(|controller| controller.client_id.clone());
     let mut participants = session
         .attachments
-        .iter()
+        .keys()
         .filter_map(|id| state.clients.get(id))
         .map(|client| SessionParticipant {
             client_id: client.identity.client_id.clone(),
@@ -2718,7 +3121,7 @@ fn broadcast_participants(inner: &TerminalHostInner, session_id: &str) {
         };
         let recipients = session
             .attachments
-            .iter()
+            .keys()
             .filter_map(|id| state.clients.get(id).map(|client| client.sender.clone()))
             .collect::<Vec<_>>();
         (recipients, info)
@@ -2739,7 +3142,7 @@ fn broadcast_controller(inner: &TerminalHostInner, session_id: &str, controller:
             .map(|session| {
                 session
                     .attachments
-                    .iter()
+                    .keys()
                     .filter_map(|id| state.clients.get(id).map(|client| client.sender.clone()))
                     .collect::<Vec<_>>()
             })
@@ -2761,7 +3164,7 @@ fn disconnect_inner(inner: &Arc<TerminalHostInner>, connection_id: Uuid, now: In
     let mut resumed = Vec::new();
     let mut touched = Vec::new();
     for (session_id, session) in &mut state.sessions {
-        if session.attachments.remove(&connection_id) {
+        if session.attachments.remove(&connection_id).is_some() {
             touched.push(session_id.clone());
         }
         if let Some(process) = release_flow_for(session, connection_id) {
@@ -4090,5 +4493,628 @@ mod tests {
             .unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].id, "lfwd-1");
+    }
+
+    #[test]
+    fn concurrent_spawn_reservations_deduplicate_in_flight_request_id() {
+        // A04: second concurrent caller with the same request_id receives a
+        // Waiter rather than spawning a duplicate PTY, and wakes with the
+        // leader's session once completed.
+        let host = TerminalHost::new("host-a04", test_config()).unwrap();
+        let c1 = host
+            .connect(ClientIdentity::remote("companion:dev-1", "dev-1", true))
+            .unwrap();
+        let c2 = host
+            .connect(ClientIdentity::remote("companion:dev-1", "dev-1", true))
+            .unwrap();
+
+        let first = host
+            .reserve_spawn_request(&c1.connection_id, "req-1")
+            .unwrap();
+        let guard = match first {
+            Some(SpawnReservation::Leader(guard)) => guard,
+            _ => panic!("first caller must be Leader"),
+        };
+        let second = host
+            .reserve_spawn_request(&c2.connection_id, "req-1")
+            .unwrap();
+        let rx = match second {
+            Some(SpawnReservation::Waiter(rx)) => rx,
+            _ => panic!("concurrent second caller must be Waiter"),
+        };
+        assert!(rx.borrow().is_none());
+
+        let process = FakeProcess::new(64 * 1024);
+        let session = host
+            .register_process(
+                parse_connection_id(&c1.connection_id).unwrap(),
+                Uuid::new_v4().to_string(),
+                SessionKind::LocalPty,
+                "default".into(),
+                None,
+                None,
+                "/bin/sh".into(),
+                false,
+                IntegrationCapabilities::local_pty(false),
+                None,
+                None,
+                None,
+                process,
+            )
+            .unwrap();
+        guard.complete_ok(&session.id);
+
+        assert_eq!(rx.borrow().as_ref(), Some(&Ok(session.id.clone())));
+        let claimed = host
+            .claim_existing_spawn_request(&c2.connection_id, "req-1")
+            .unwrap()
+            .expect("waiter must claim existing session");
+        assert_eq!(claimed.id, session.id);
+    }
+
+    #[test]
+    fn attach_from_zero_coalesces_thousands_of_output_events_without_overflow() {
+        // A07: >DEFAULT_ATTACHMENT_QUEUE small stdout events coalesce into a
+        // few chunks so Attach(0) succeeds instead of failing queue overflow.
+        let host = TerminalHost::new("host-a07", test_config()).unwrap();
+        let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let process = FakeProcess::new(64 * 1024);
+        let replay = process.replay();
+        for idx in 0..600u32 {
+            replay.push(TerminalEvent::Data {
+                bytes: format!("line-{idx}\n").into_bytes(),
+            });
+        }
+        let session = host
+            .register_process(
+                parse_connection_id(&owner.connection_id).unwrap(),
+                Uuid::new_v4().to_string(),
+                SessionKind::LocalPty,
+                "default".into(),
+                None,
+                None,
+                "/bin/sh".into(),
+                false,
+                IntegrationCapabilities::local_pty(false),
+                None,
+                None,
+                None,
+                process,
+            )
+            .unwrap();
+
+        let mut viewer = host
+            .connect(ClientIdentity::remote("companion:dev-1", "dev-1", true))
+            .unwrap();
+        host.attach(&viewer.connection_id, &session.id, 0)
+            .expect("Attach(0) must succeed via replay coalescing");
+
+        let mut replayed = String::new();
+        while let Ok(ev) = viewer.events.try_recv() {
+            if let HostEvent::Output { bytes, .. } = ev {
+                replayed.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        assert!(replayed.contains("line-0\n"));
+        assert!(replayed.contains("line-599\n"));
+    }
+
+    #[test]
+    fn publish_skips_sequences_already_delivered_by_attach_replay() {
+        // C03: monotonic sequence fence prevents duplicate / out-of-order live
+        // delivery for sequences already covered by attach replay.
+        let host = TerminalHost::new("host-c03", test_config()).unwrap();
+        let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let process = FakeProcess::new(64 * 1024);
+        let replay = process.replay();
+        let seq1 = replay.push(TerminalEvent::Data {
+            bytes: b"one".to_vec(),
+        });
+        let seq2 = replay.push(TerminalEvent::Data {
+            bytes: b"two".to_vec(),
+        });
+        let session = host
+            .register_process(
+                parse_connection_id(&owner.connection_id).unwrap(),
+                Uuid::new_v4().to_string(),
+                SessionKind::LocalPty,
+                "default".into(),
+                None,
+                None,
+                "/bin/sh".into(),
+                false,
+                IntegrationCapabilities::local_pty(false),
+                None,
+                None,
+                None,
+                process,
+            )
+            .unwrap();
+
+        let mut viewer = host
+            .connect(ClientIdentity::remote("companion:dev-1", "dev-1", true))
+            .unwrap();
+        host.attach(&viewer.connection_id, &session.id, 0).unwrap();
+
+        // Simulate a late live publish for seq1 and seq2 (already replayed), plus seq3.
+        publish_terminal_event(
+            &host.inner,
+            &session.id,
+            seq1,
+            TerminalEvent::Data {
+                bytes: b"one".to_vec(),
+            },
+        );
+        publish_terminal_event(
+            &host.inner,
+            &session.id,
+            seq2,
+            TerminalEvent::Data {
+                bytes: b"two".to_vec(),
+            },
+        );
+        let seq3 = replay.push(TerminalEvent::Data {
+            bytes: b"three".to_vec(),
+        });
+        publish_terminal_event(
+            &host.inner,
+            &session.id,
+            seq3,
+            TerminalEvent::Data {
+                bytes: b"three".to_vec(),
+            },
+        );
+
+        let mut outputs = Vec::new();
+        while let Ok(ev) = viewer.events.try_recv() {
+            if let HostEvent::Output {
+                sequence, bytes, ..
+            } = ev
+            {
+                outputs.push((sequence, String::from_utf8_lossy(&bytes).into_owned()));
+            }
+        }
+        assert_eq!(
+            outputs,
+            vec![(seq2, "onetwo".to_string()), (seq3, "three".to_string())]
+        );
+    }
+
+    #[test]
+    fn replace_device_profiles_preserves_in_flight_launch_slots() {
+        // A11: a second full-table persistent profile sync for the same device
+        // must not wipe another tab's ephemeral `__launch:*` slot.
+        let host = TerminalHost::new("host-a11", test_config()).unwrap();
+        let local = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let remote = host
+            .connect(ClientIdentity::remote("companion:dev-1", "dev-1", true))
+            .unwrap();
+
+        let mut first = HashMap::new();
+        first.insert(
+            "__launch:p1:u1".into(),
+            SpawnRequest {
+                shell: "/bin/zsh".into(),
+                args: vec![],
+                cwd: Some("/work/a".into()),
+                env: HashMap::new(),
+                rows: 24,
+                cols: 80,
+                project_id: None,
+                extension_id: None,
+                enable_shell_integration: true,
+                force_utf8: true,
+                origin: SessionOrigin::Remote,
+                skip_user_profile: false,
+                sandboxed: true,
+                sandbox_network: None,
+            },
+        );
+        host.replace_device_profiles(&local.connection_id, "dev-1", first)
+            .unwrap();
+
+        // Concurrent persistent-only sync for the same device omits `__launch:p1:u1`.
+        let mut second = HashMap::new();
+        second.insert(
+            "default".into(),
+            SpawnRequest {
+                shell: "/bin/bash".into(),
+                args: vec![],
+                cwd: None,
+                env: HashMap::new(),
+                rows: 24,
+                cols: 80,
+                project_id: None,
+                extension_id: None,
+                enable_shell_integration: true,
+                force_utf8: true,
+                origin: SessionOrigin::Remote,
+                skip_user_profile: false,
+                sandboxed: false,
+                sandbox_network: None,
+            },
+        );
+        host.replace_device_profiles(&local.connection_id, "dev-1", second)
+            .unwrap();
+
+        let identity = host
+            .identity(parse_connection_id(&remote.connection_id).unwrap())
+            .unwrap();
+        let resolved = host
+            .resolve_profile(&identity, "__launch:p1:u1")
+            .expect("ephemeral launch slot must survive persistent sync");
+        assert_eq!(resolved.cwd.as_deref(), Some("/work/a"));
+        assert!(resolved.sandboxed);
+    }
+
+    #[test]
+    fn write_does_not_record_recent_command_when_process_write_fails() {
+        // C07: failed process.write must not pollute recent_commands.
+        struct FailingWriteProcess {
+            replay: Arc<ReplayBuffer>,
+        }
+        impl HostedTerminalProcess for FailingWriteProcess {
+            fn write(&self, _bytes: &[u8]) -> Result<(), String> {
+                Err("broken pipe".into())
+            }
+            fn resize(&self, _rows: u16, _cols: u16) -> Result<(), String> {
+                Ok(())
+            }
+            fn kill(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn is_alive(&self) -> bool {
+                true
+            }
+            fn replay(&self) -> Arc<ReplayBuffer> {
+                Arc::clone(&self.replay)
+            }
+            fn set_flow_paused(&self, _paused: bool) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let host = TerminalHost::new("host-c07", test_config()).unwrap();
+        let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let process: Arc<dyn HostedTerminalProcess> = Arc::new(FailingWriteProcess {
+            replay: Arc::new(ReplayBuffer::durable(4096)),
+        });
+        let session = host
+            .register_process(
+                parse_connection_id(&owner.connection_id).unwrap(),
+                Uuid::new_v4().to_string(),
+                SessionKind::LocalPty,
+                "default".into(),
+                None,
+                None,
+                "/bin/sh".into(),
+                false,
+                IntegrationCapabilities::local_pty(false),
+                None,
+                None,
+                None,
+                process,
+            )
+            .unwrap();
+
+        assert!(host
+            .write(&owner.connection_id, &session.id, b"rm -rf /tmp/x\r")
+            .is_err());
+        assert!(host
+            .recent_commands(&owner.connection_id, &session.id)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn c03_exit_published_before_final_data_never_drops_data_while_deduping_replay() {
+        let host = TerminalHost::new("host-c03", test_config()).unwrap();
+        let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let mut viewer = host.connect(ClientIdentity::local("viewer")).unwrap();
+        let fake = FakeProcess::new(64 * 1024);
+        for i in 1..=5 {
+            let _ = fake.replay.push(TerminalEvent::Data {
+                bytes: format!("line-{i}\n").into_bytes(),
+            });
+        }
+        let process: Arc<dyn HostedTerminalProcess> = fake;
+        let session = host
+            .register_process(
+                parse_connection_id(&owner.connection_id).unwrap(),
+                Uuid::new_v4().to_string(),
+                SessionKind::LocalPty,
+                "default".into(),
+                None,
+                None,
+                "/bin/sh".into(),
+                false,
+                IntegrationCapabilities::local_pty(false),
+                None,
+                None,
+                None,
+                process,
+            )
+            .unwrap();
+
+        host.attach(&viewer.connection_id, &session.id, 0).unwrap();
+        // Drain replay + snapshot events.
+        while viewer.events.try_recv().is_ok() {}
+
+        // A stale live duplicate at seq=5 (<= replayed_up_to) is filtered out.
+        publish_terminal_event(
+            &host.inner,
+            &session.id,
+            5,
+            TerminalEvent::Data {
+                bytes: b"dup".to_vec(),
+            },
+        );
+        assert!(viewer.events.try_recv().is_err());
+
+        // Publish Exit(seq=11) BEFORE Data(seq=10) — static replayed_up_to
+        // watermark must NOT drop Data(10)!
+        publish_terminal_event(
+            &host.inner,
+            &session.id,
+            11,
+            TerminalEvent::Exit { code: Some(0) },
+        );
+        publish_terminal_event(
+            &host.inner,
+            &session.id,
+            10,
+            TerminalEvent::Data {
+                bytes: b"final-tail".to_vec(),
+            },
+        );
+
+        let ev1 = viewer.events.try_recv().expect("Exit(11) delivered");
+        let ev2 = viewer
+            .events
+            .try_recv()
+            .expect("Data(10) must not be dropped");
+        assert!(matches!(ev1, HostEvent::Exit { sequence: 11, .. }));
+        assert!(matches!(
+            ev2,
+            HostEvent::Output {
+                sequence: 10,
+                ref bytes,
+                ..
+            } if bytes == b"final-tail"
+        ));
+    }
+
+    #[test]
+    fn a07_attach_preserves_live_headroom_and_reports_exact_first_available_seq() {
+        let host = TerminalHost::with_attachment_queue(
+            "host-a07",
+            test_config(),
+            PathInjection::default(),
+            32,
+        );
+        let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let mut viewer = host.connect(ClientIdentity::local("viewer")).unwrap();
+        let fake = FakeProcess::new(8 * 1024 * 1024);
+        // Push 40 alternating triples (Data + Data + Integration) so there are
+        // 80 distinct coalesced entries — far exceeding queue=32 — and each Data
+        // pair merges two seqs so `first_available` is strictly checked.
+        for _ in 0..40 {
+            let _ = fake.replay.push(TerminalEvent::Data {
+                bytes: b"a".to_vec(),
+            });
+            let _ = fake.replay.push(TerminalEvent::Data {
+                bytes: b"b".to_vec(),
+            });
+            let _ = fake.replay.push(TerminalEvent::Integration {
+                event: IntegrationEvent::PromptStart,
+            });
+        }
+        let last_seq = fake.replay.last_seq();
+        let process: Arc<dyn HostedTerminalProcess> = fake;
+        let session = host
+            .register_process(
+                parse_connection_id(&owner.connection_id).unwrap(),
+                Uuid::new_v4().to_string(),
+                SessionKind::LocalPty,
+                "default".into(),
+                None,
+                None,
+                "/bin/sh".into(),
+                false,
+                IntegrationCapabilities::local_pty(false),
+                None,
+                None,
+                None,
+                process,
+            )
+            .unwrap();
+
+        host.attach(&viewer.connection_id, &session.id, 0)
+            .expect("attach must succeed with trimmed replay");
+
+        // Live headroom: publishing several live events before viewer drains
+        // must NOT overflow and drop the attachment!
+        for i in 1..=4 {
+            publish_terminal_event(
+                &host.inner,
+                &session.id,
+                last_seq + i,
+                TerminalEvent::Data {
+                    bytes: format!("live-{i}").into_bytes(),
+                },
+            );
+        }
+        let info = host.list(&viewer.connection_id).unwrap();
+        assert_eq!(info[0].attached_clients, 2);
+
+        // Verify the first event is ReplayGap whose first_available matches the
+        // true first_seq of the first kept event (<= its emitted last_seq).
+        let first = viewer.events.try_recv().unwrap();
+        let second = viewer.events.try_recv().unwrap();
+        match (first, second) {
+            (
+                HostEvent::ReplayGap {
+                    requested_after: 0,
+                    first_available,
+                    ..
+                },
+                HostEvent::Output { sequence, .. },
+            ) => {
+                // Coalesced Data event merges two seqs (n, n+1), so first_available
+                // must be n = sequence - 1, not sequence.
+                assert_eq!(first_available, sequence - 1);
+            }
+            (
+                HostEvent::ReplayGap {
+                    requested_after: 0,
+                    first_available,
+                    ..
+                },
+                HostEvent::Integration { sequence, .. },
+            ) => {
+                assert_eq!(first_available, sequence);
+            }
+            other => panic!("unexpected replay prefix: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a28_integration_ready_stays_false_on_dead_session_and_flips_on_first_osc() {
+        let host = TerminalHost::new("host-a28", test_config()).unwrap();
+        let mut owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+
+        // 1. Dead session before any OSC event must stay integration_ready = false
+        //    even after reap_integration_readiness clears integration_readiness.
+        let dead_proc = FakeProcess::new(4096);
+        dead_proc.kill().unwrap();
+        let dead_session = host
+            .register_process(
+                parse_connection_id(&owner.connection_id).unwrap(),
+                Uuid::new_v4().to_string(),
+                SessionKind::LocalPty,
+                "default".into(),
+                None,
+                None,
+                "/bin/sh".into(),
+                false,
+                IntegrationCapabilities::local_pty(true),
+                Some(IntegrationReadiness::new(Arc::new(OnceLock::new()))),
+                None,
+                None,
+                dead_proc,
+            )
+            .unwrap();
+        assert!(!dead_session.integration_ready);
+        host.reap_integration_readiness(Instant::now() + Duration::from_secs(60));
+        let listed = host.list(&owner.connection_id).unwrap();
+        let dead_after = listed.iter().find(|s| s.id == dead_session.id).unwrap();
+        assert!(
+            !dead_after.integration_ready,
+            "dead session with zero OSC events must never report integration_ready = true"
+        );
+
+        // 2. Live session starts false, flips to true on first OSC event, and
+        //    broadcasts a SessionSnapshot with integration_ready = true.
+        let live_proc = FakeProcess::new(4096);
+        let live_session = host
+            .register_process(
+                parse_connection_id(&owner.connection_id).unwrap(),
+                Uuid::new_v4().to_string(),
+                SessionKind::LocalPty,
+                "default".into(),
+                None,
+                None,
+                "/bin/sh".into(),
+                false,
+                IntegrationCapabilities::local_pty(true),
+                Some(IntegrationReadiness::new(Arc::new(OnceLock::new()))),
+                None,
+                None,
+                live_proc,
+            )
+            .unwrap();
+        assert!(!live_session.integration_ready);
+        while owner.events.try_recv().is_ok() {}
+
+        publish_terminal_event(
+            &host.inner,
+            &live_session.id,
+            1,
+            TerminalEvent::Integration {
+                event: IntegrationEvent::PromptStart,
+            },
+        );
+        let mut saw_ready_snapshot = false;
+        while let Ok(ev) = owner.events.try_recv() {
+            if let HostEvent::SessionSnapshot { session } = ev {
+                if session.id == live_session.id && session.integration_ready {
+                    saw_ready_snapshot = true;
+                }
+            }
+        }
+        assert!(
+            saw_ready_snapshot,
+            "first OSC event must broadcast integrationReady: true"
+        );
+    }
+
+    #[test]
+    fn a11_adhoc_profile_preserved_and_cleared_on_revoke_and_ttl_count() {
+        let host = TerminalHost::new("host-a11", test_config()).unwrap();
+        let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let mut first = HashMap::new();
+        first.insert("__adhoc".to_string(), profile_request());
+        first.insert("persistent".to_string(), profile_request());
+        host.replace_device_profiles(&owner.connection_id, "dev-1", first)
+            .unwrap();
+        assert_eq!(host.device_profile_count("dev-1"), 2);
+
+        // Subsequent persistent-only sync preserves `__adhoc`.
+        let mut second = HashMap::new();
+        second.insert("persistent".to_string(), profile_request());
+        host.replace_device_profiles(&owner.connection_id, "dev-1", second)
+            .unwrap();
+        assert_eq!(host.device_profile_count("dev-1"), 2);
+
+        // Expire the ephemeral entry and verify device_profile_count excludes it.
+        {
+            let mut state = host.inner.state.lock();
+            if let Some(entry) = state
+                .device_launch_profiles
+                .get_mut("dev-1")
+                .and_then(|m| m.get_mut("__adhoc"))
+            {
+                entry.1 = Instant::now() - EPHEMERAL_LAUNCH_PROFILE_TTL - Duration::from_secs(1);
+            }
+        }
+        assert_eq!(host.device_profile_count("dev-1"), 1);
+
+        // Re-insert ephemeral slot and verify revoke_device clears device_launch_profiles.
+        let mut third = HashMap::new();
+        third.insert("__adhoc".to_string(), profile_request());
+        host.replace_device_profiles(&owner.connection_id, "dev-1", third)
+            .unwrap();
+        assert_eq!(host.device_profile_count("dev-1"), 1);
+        host.revoke_device("dev-1");
+        assert!(host
+            .inner
+            .state
+            .lock()
+            .device_launch_profiles
+            .get("dev-1")
+            .is_none());
+    }
+
+    #[test]
+    fn c13_empty_shell_records_resolved_platform_shell_on_host_session_info() {
+        let host = TerminalHost::new("host-c13", test_config()).unwrap();
+        let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
+        let mut req = profile_request();
+        req.shell = String::new();
+        let session = host
+            .spawn_local(&owner.connection_id, "default".into(), req, Path::new("."))
+            .expect("empty shell must inherit platform default");
+        assert!(!session.shell.trim().is_empty());
+        assert_eq!(session.shell, crate::session::default_platform_shell());
+        let _ = host.kill(&owner.connection_id, &session.id);
     }
 }

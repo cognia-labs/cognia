@@ -389,3 +389,54 @@ describe("rehydrateTerminals", () => {
     expect(store.restorePersistedLayout).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("A01 regression: rehydrate preserves sandboxed flag", () => {
+  it("forwards HostSessionInfo.sandboxed to store.registerSession", async () => {
+    const registered: Array<{ sandboxed?: boolean }> = []
+    const fakeStore = {
+      sessions: {},
+      registerSession: jest.fn((info: { sandboxed?: boolean }) => {
+        registered.push({ sandboxed: info.sandboxed })
+      }),
+      removeSession: jest.fn(),
+      setSessionStatus: jest.fn(),
+      setSessionExit: jest.fn(),
+      setSessionCwd: jest.fn(),
+      pushPrompt: jest.fn(),
+      closePrompt: jest.fn(),
+      pushCommand: jest.fn(),
+    }
+    const info = {
+      id: "rehy-sbx-1",
+      projectId: null,
+      extensionId: null,
+      origin: "local" as const,
+      shell: "/bin/zsh",
+      alive: true,
+      sandboxed: true,
+    }
+    const fakeSession = {
+      info: { ...info },
+      isExited: false,
+      write: jest.fn(async () => undefined),
+      resize: jest.fn(async () => undefined),
+      detach: jest.fn(async () => undefined),
+      takeControl: jest.fn(async () => undefined),
+      releaseControl: jest.fn(async () => undefined),
+      kill: jest.fn(async () => undefined),
+      onData: jest.fn(() => () => undefined),
+      tapData: jest.fn(() => () => undefined),
+      onIntegration: jest.fn(() => () => undefined),
+      onExit: jest.fn(() => () => undefined),
+      onControlState: jest.fn(() => () => undefined),
+      onReplayGap: jest.fn(() => () => undefined),
+      onInfo: jest.fn(() => () => undefined),
+    }
+    await rehydrateTerminals({
+      store: fakeStore as never,
+      list: async () => [info],
+      reattach: async () => fakeSession as never,
+    })
+    expect(registered).toEqual([{ sandboxed: true }])
+  })
+})

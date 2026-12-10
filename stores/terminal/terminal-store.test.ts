@@ -1103,4 +1103,155 @@ describe("replaceSession and adoptReplacedSessionMeta (T04)", () => {
     ).toEqual(["ssh-new", "other"])
     expect(state().getActiveSession("proj-a")).toBe("ssh-new")
   })
+
+  it("A01 + A06 + A09: persists launchSpecsBySession (without env) and sshLaunchSnapshotsBySession across reload and records exitConfirmed", () => {
+    const state = () => useTerminalStore.getState()
+    const sshProfile = {
+      id: "ssh-1",
+      name: "Prod",
+      host: "10.0.0.10",
+      port: 2222,
+      username: "deploy",
+      authMethod: "privateKey" as const,
+      privateKeyPath: "~/.ssh/id_ed25519",
+      credentialRef: "ssh-1",
+      hostScope: "remote-1",
+      jumpHostId: null,
+      proxyCommand: "ssh -W %h:%p bastion",
+      transport: "russh" as const,
+      localForwards: [
+        { id: "lf-1", localPort: 8080, remoteHost: "127.0.0.1", remotePort: 80, enabled: true },
+      ],
+      remoteForwards: [
+        { id: "rf-1", remotePort: 9000, localHost: "127.0.0.1", localPort: 3000, enabled: false },
+      ],
+      dynamicForwards: [{ id: "df-1", localPort: 1080, enabled: true }],
+    }
+    state().registerSession(baseInfo({ id: "loc-1", hostId: "h1", sandboxed: true }), {
+      launchSpec: {
+        shell: "/bin/zsh",
+        args: ["-l"],
+        cwd: "/workspace/app",
+        env: { SECRET_TOKEN: "must-not-persist" },
+        rows: 30,
+        cols: 120,
+        profileId: "prof-dev",
+        projectId: "proj-a",
+        enableShellIntegration: true,
+        forceUtf8: true,
+        sandboxed: true,
+        sandboxNetwork: false,
+      },
+    })
+    state().registerSession(
+      baseInfo({ id: "ssh-old", hostId: "h1", kind: "ssh", profileId: "ssh-1" }),
+      {
+        sshLaunchSnapshot: {
+          profile: sshProfile,
+          allProfiles: [sshProfile],
+        },
+      }
+    )
+
+    // A09: exitConfirmed defaults to true, and false distinguishes transport loss.
+    state().setSessionExit("loc-1", null, false)
+    expect(state().sessions["loc-1"]?.exitConfirmed).toBe(false)
+    state().setSessionExit("loc-1", 0)
+    expect(state().sessions["loc-1"]?.exitConfirmed).toBe(true)
+
+    // A06: adoptReplacedSessionMeta preserves sshLaunchSnapshot when newRow lacks one.
+    state().registerSession(
+      baseInfo({ id: "ssh-new", hostId: "h1", kind: "ssh", profileId: "ssh-1" })
+    )
+    state().adoptReplacedSessionMeta("ssh-old", "ssh-new")
+    state().removeSession("ssh-old")
+    expect(state().sessions["ssh-new"]?.sshLaunchSnapshot?.profile).toMatchObject({
+      id: "ssh-1",
+      host: "10.0.0.10",
+      port: 2222,
+    })
+
+    // Trigger persist partialize & inspect persisted snapshot.
+    const partialize = useTerminalStore.persist.getOptions().partialize!
+    const persisted = partialize(state()) as unknown as {
+      pendingReloadLayout: {
+        launchSpecsBySession?: Record<string, { shell: string; env?: unknown; sandboxed?: boolean }>
+        sshLaunchSnapshotsBySession?: Record<
+          string,
+          { profile: typeof sshProfile; allProfiles: Array<typeof sshProfile> }
+        >
+      } | null
+    }
+    expect(persisted.pendingReloadLayout?.launchSpecsBySession?.["loc-1"]).toMatchObject({
+      shell: "/bin/zsh",
+      args: ["-l"],
+      cwd: "/workspace/app",
+      sandboxed: true,
+    })
+    // Env secrets must be stripped before localStorage persistence.
+    expect(persisted.pendingReloadLayout?.launchSpecsBySession?.["loc-1"]?.env).toBeUndefined()
+    expect(
+      persisted.pendingReloadLayout?.sshLaunchSnapshotsBySession?.["ssh-new"]?.profile
+    ).toMatchObject({
+      host: "10.0.0.10",
+      proxyCommand: "ssh -W %h:%p bastion",
+    })
+
+    // Simulate reload with malformed storage entries mixed alongside valid ones.
+    state().reset()
+    useTerminalStore.setState({
+      pendingReloadLayout: {
+        ...((persisted.pendingReloadLayout ?? {}) as Record<string, unknown>),
+        launchSpecsBySession: {
+          ...(persisted.pendingReloadLayout?.launchSpecsBySession ?? {}),
+          bad1: null,
+          bad2: { rows: 24 }, // missing shell
+        },
+        sshLaunchSnapshotsBySession: {
+          ...(persisted.pendingReloadLayout?.sshLaunchSnapshotsBySession ?? {}),
+          badSsh1: "invalid",
+          badSsh2: { profile: { id: "x" } }, // missing required fields
+          badSsh3: { profile: sshProfile, allProfiles: "not-array" },
+        },
+      } as never,
+    })
+    state().registerSession(baseInfo({ id: "loc-1", hostId: "h1" }))
+    state().registerSession(
+      baseInfo({ id: "ssh-new", hostId: "h1", kind: "ssh", profileId: "ssh-1" })
+    )
+    state().registerSession(
+      baseInfo({ id: "badSsh3", hostId: "h1", kind: "ssh", profileId: "ssh-1" })
+    )
+    state().restorePersistedLayout()
+
+    expect(state().sessions["loc-1"]?.launchSpec).toMatchObject({
+      shell: "/bin/zsh",
+      cwd: "/workspace/app",
+      sandboxed: true,
+      sandboxNetwork: false,
+    })
+    expect(state().sessions["loc-1"]?.sandboxed).toBe(true)
+    expect(state().sessions["ssh-new"]?.sshLaunchSnapshot?.profile).toMatchObject({
+      id: "ssh-1",
+      host: "10.0.0.10",
+      transport: "russh",
+      localForwards: [
+        { id: "lf-1", localPort: 8080, remoteHost: "127.0.0.1", remotePort: 80, enabled: true },
+      ],
+      remoteForwards: [
+        { id: "rf-1", remotePort: 9000, localHost: "127.0.0.1", localPort: 3000, enabled: false },
+      ],
+      dynamicForwards: [{ id: "df-1", localPort: 1080, enabled: true }],
+    })
+    // badSsh3 had non-array allProfiles, so normalization falls back to [profile].
+    expect(state().sessions["badSsh3"]?.sshLaunchSnapshot?.allProfiles).toHaveLength(1)
+    // replaceSession preserves sshLaunchSnapshot in-place too.
+    state().replaceSession(
+      "ssh-new",
+      baseInfo({ id: "ssh-replaced", hostId: "h1", kind: "ssh", profileId: "ssh-1" })
+    )
+    expect(state().sessions["ssh-replaced"]?.sshLaunchSnapshot?.profile.localForwards).toHaveLength(
+      1
+    )
+  })
 })

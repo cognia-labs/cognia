@@ -108,6 +108,9 @@ export function useTerminalAutocomplete(sessionId: string): UseTerminalAutocompl
         const row = useTerminalStore.getState().sessions[sessionId]
         if (!row) return null
         if (row.kind === "serial" || row.kind === "extension" || row.extensionId) return null
+        // B06 (security): never send foreground program input (e.g. sudo password,
+        // vim/less TUI) to autocomplete providers or external AI models.
+        if (row.status === "running" || row.status === "exited") return null
         const isRemote =
           row.origin === "remote" || (row.remoteHost !== undefined && row.remoteHost !== null)
         const hostPlatform = isRemote ? getHostCapabilities()?.platform : undefined

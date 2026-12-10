@@ -189,18 +189,57 @@ impl ReplayBuffer {
             .collect()
     }
 
-    /// Replay after `after_seq`, returning an explicit gap when capacity
-    /// eviction removed bytes the caller expected to resume from.
-    pub fn since_checked(&self, after_seq: u64) -> Result<Vec<(u64, TerminalEvent)>, ReplayGap> {
-        let bounds = self.bounds();
-        if bounds.truncated && after_seq.saturating_add(1) < bounds.first_seq {
-            return Err(ReplayGap {
+    /// Atomically snapshot retained events after `after_seq`, the buffer
+    /// bounds, and any eviction gap under a single lock acquisition (A07).
+    pub fn snapshot_since_checked(
+        &self,
+        after_seq: u64,
+    ) -> (Vec<(u64, TerminalEvent)>, ReplayBounds, Option<ReplayGap>) {
+        let ring = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let last_seq = ring
+            .events
+            .back()
+            .map(|event| event.seq)
+            .unwrap_or_else(|| self.last_seq());
+        let bounds = ReplayBounds {
+            first_seq: ring
+                .events
+                .front()
+                .map(|event| event.seq)
+                .unwrap_or(last_seq),
+            last_seq,
+            retained_bytes: ring.total_bytes,
+            truncated: ring.truncated,
+        };
+        let gap = if bounds.truncated && after_seq.saturating_add(1) < bounds.first_seq {
+            Some(ReplayGap {
                 requested_after: after_seq,
                 first_available: bounds.first_seq,
                 last_available: bounds.last_seq,
-            });
+            })
+        } else {
+            None
+        };
+        let events = ring
+            .events
+            .iter()
+            .filter(|e| e.seq > after_seq)
+            .map(|e| (e.seq, e.event.clone()))
+            .collect();
+        (events, bounds, gap)
+    }
+
+    /// Replay after `after_seq`, returning an explicit gap when capacity
+    /// eviction removed bytes the caller expected to resume from.
+    pub fn since_checked(&self, after_seq: u64) -> Result<Vec<(u64, TerminalEvent)>, ReplayGap> {
+        let (events, _bounds, gap) = self.snapshot_since_checked(after_seq);
+        if let Some(gap) = gap {
+            return Err(gap);
         }
-        Ok(self.since(after_seq))
+        Ok(events)
     }
 
     /// Most-recently-assigned seq. `0` when no events have been pushed

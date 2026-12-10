@@ -243,3 +243,48 @@ describe("awaitCommandEnd", () => {
     await expect(pending).resolves.toMatchObject({ exitCode: 0, output: "first" })
   })
 })
+
+describe("A10 / A28 regressions", () => {
+  it("A10: requireCommandStart ignores prior command_end until a fresh command_start arrives", async () => {
+    const session = fakeSession()
+    const pending = awaitCommandEnd(session, {
+      timeoutMs: 1000,
+      requireCommandStart: true,
+    })
+    session.emit("old output\r\n")
+    session.end(7)
+    // Prior command ended — waiter must still be pending for our own command.
+    session.emit(`${C}new output\r\n${D(0)}`)
+    for (const cb of [...session.onIntegration.mock.calls.map((c) => c[0])]) {
+      cb({ kind: "command_start" })
+    }
+    session.emit(`${C}new output\r\n${D(0)}`)
+    session.end(0)
+    await expect(pending).resolves.toMatchObject({
+      kind: "ended",
+      exitCode: 0,
+      output: "new output",
+    })
+  })
+
+  it("A10: surfaces rejected async start() write as write_failed immediately", async () => {
+    const session = fakeSession()
+    const pending = awaitCommandEnd(session, {
+      timeoutMs: 1000,
+      start: () => Promise.reject(new Error("host rejected stdin")),
+    })
+    await expect(pending).resolves.toEqual({
+      kind: "write_failed",
+      message: "host rejected stdin",
+    })
+  })
+
+  it("A28: settles stale waiter as exited when shellGeneration changes after SSH reconnect", async () => {
+    const session = fakeSession()
+    session.info.shellGeneration = 0
+    const pending = awaitCommandEnd(session, { timeoutMs: 5000 })
+    session.info.shellGeneration = 1
+    session.snapshot({ osc633: true, commandStatus: true, cwdTracking: true, degradedReason: null })
+    await expect(pending).resolves.toEqual({ kind: "exited" })
+  })
+})

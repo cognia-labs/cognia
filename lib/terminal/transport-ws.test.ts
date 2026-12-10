@@ -67,7 +67,12 @@ interface MockSocket {
   removeEventListener: jest.Mock
   fireOpen(): void
   fireFrame(kind: TerminalFrameKind, payload?: unknown, sequence?: bigint): void
-  fireBytes(kind: TerminalFrameKind, payload: Uint8Array, sequence?: bigint): void
+  fireBytes(
+    kind: TerminalFrameKind,
+    payload: Uint8Array,
+    sequence?: bigint,
+    sessionId?: string
+  ): void
   fireClose(): void
   fireError(): void
 }
@@ -218,10 +223,13 @@ beforeAll(() => {
       const bytes = new TextEncoder().encode(JSON.stringify(payload))
       this.fireBytes(kind, bytes, sequence)
     }
-    fireBytes(kind: TerminalFrameKind, payload: Uint8Array, sequence = BigInt(0)): void {
-      const encoded = encodeTerminalFrame(
-        makeTerminalFrame(kind, { sessionId: SESSION_ID, sequence, payload })
-      )
+    fireBytes(
+      kind: TerminalFrameKind,
+      payload: Uint8Array,
+      sequence = BigInt(0),
+      sessionId = SESSION_ID
+    ): void {
+      const encoded = encodeTerminalFrame(makeTerminalFrame(kind, { sessionId, sequence, payload }))
       this.fire("message", new MessageEvent("message", { data: encoded.slice().buffer }))
     }
     fireClose(): void {
@@ -837,5 +845,584 @@ describe("learning what the host is", () => {
     expect(session.isExited).toBe(false)
     expect(exits).toEqual([])
     expect(latestSocket().close).not.toHaveBeenCalled()
+  })
+
+  it("C11: sshForwardControl resolves on SshForwardSnapshot instead of timing out", async () => {
+    const session = await completeSpawn()
+    const pending = session.sshForwardControl({ kind: "status" })
+    await flush()
+    const req = decodeTerminalFrame(latestSocket().sent.at(-1)!)
+    expect(req.kind).toBe(TerminalFrameKind.SshForwardControl)
+    latestSocket().fireFrame(
+      TerminalFrameKind.SshForwardSnapshot,
+      { forwards: [{ id: "lfwd-1", state: "active" }] },
+      req.sequence
+    )
+    await expect(pending).resolves.toEqual([{ id: "lfwd-1", state: "active" }])
+  })
+
+  it("B04: multi-chunk writes use distinct sequences, offline >256 throws, and writeConfirmed awaits ACK", async () => {
+    const session = await completeSpawn()
+    const big = new Uint8Array(65_537).fill(65)
+    await session.write(big)
+    const sent = latestSocket()
+      .sent.slice(-2)
+      .map((buf) => decodeTerminalFrame(buf))
+    expect(sent).toHaveLength(2)
+    expect(sent[0]!.sequence).not.toBe(sent[1]!.sequence)
+
+    const confirmed = session.writeConfirmed("ping\n")
+    await flush()
+    const frame = decodeTerminalFrame(latestSocket().sent.at(-1)!)
+    latestSocket().fireFrame(
+      TerminalFrameKind.Error,
+      { code: "not_controller", message: "read only" },
+      frame.sequence
+    )
+    await expect(confirmed).rejects.toThrow("read only")
+
+    latestSocket().fireClose()
+    for (let i = 0; i < 256; i += 1) {
+      await session.write("x")
+    }
+    await expect(session.write("overflow")).rejects.toThrow(/queue is full/i)
+  })
+
+  it("B05: setFlowControl sends FlowControl frame over the remote wire", async () => {
+    const session = await completeSpawn()
+    expect(session.supportsFlowControl).toBe(true)
+    const pending = session.setFlowControl(true)
+    await flush()
+    const req = decodeTerminalFrame(latestSocket().sent.at(-1)!)
+    expect(req.kind).toBe(TerminalFrameKind.FlowControl)
+    expect(decodeTerminalJson(req)).toEqual({ paused: true })
+    latestSocket().fireFrame(TerminalFrameKind.Ack, { ok: true }, req.sequence)
+    await expect(pending).resolves.toBe(true)
+  })
+
+  it("C10: failed detach keeps listeners live so a retry actually sends Detach", async () => {
+    const session = await completeSpawn()
+    const first = session.detach()
+    await flush()
+    const req1 = decodeTerminalFrame(latestSocket().sent.at(-1)!)
+    latestSocket().fireFrame(
+      TerminalFrameKind.Error,
+      { code: "host_offline", message: "transient" },
+      req1.sequence
+    )
+    await expect(first).rejects.toThrow("transient")
+
+    const retry = session.detach()
+    await flush()
+    const req2 = decodeTerminalFrame(latestSocket().sent.at(-1)!)
+    expect(req2.kind).toBe(TerminalFrameKind.Detach)
+    expect(req2.sequence).not.toBe(req1.sequence)
+    latestSocket().fireFrame(TerminalFrameKind.Ack, { ok: true }, req2.sequence)
+    await expect(retry).resolves.toBeUndefined()
+  })
+
+  it("B01 + C03: ignores other session sequences on shared connections and drops duplicate stream sequences", async () => {
+    const session = await completeSpawn()
+    const received: string[] = []
+    session.onData((bytes) => received.push(new TextDecoder().decode(bytes)))
+    // Frame from another session with sequence 40 must not advance this session's cursor.
+    latestSocket().fireBytes(
+      TerminalFrameKind.Stdout,
+      new TextEncoder().encode("other"),
+      BigInt(40),
+      "00000000-0000-4000-8000-000000000099"
+    )
+    latestSocket().fireBytes(TerminalFrameKind.Stdout, new TextEncoder().encode("a1"), BigInt(2))
+    // Duplicate/older sequence 2 & 1 must be dropped (C03).
+    latestSocket().fireBytes(TerminalFrameKind.Stdout, new TextEncoder().encode("dup"), BigInt(2))
+    latestSocket().fireBytes(TerminalFrameKind.Stdout, new TextEncoder().encode("old"), BigInt(1))
+    latestSocket().fireBytes(TerminalFrameKind.Stdout, new TextEncoder().encode("a2"), BigInt(3))
+    expect(received).toEqual(["a1", "a2"])
+  })
+
+  it("A17: unsolicited SessionSnapshot preserves remoteHost and logicalProfileId", async () => {
+    const pending = RemoteTerminalSession.spawn(
+      { shell: "/bin/zsh", rows: 24, cols: 80, profileId: "__launch:build:uuid" },
+      { logicalProfileId: "build" }
+    )
+    for (let i = 0; i < 10 && sockets.length === 0; i += 1) await flush()
+    const socket = latestSocket()
+    socket.fireOpen()
+    await flush()
+    const spawnFrame = decodeTerminalFrame(socket.sent[0]!)
+    socket.fireFrame(
+      TerminalFrameKind.SessionSnapshot,
+      { ...sessionInfo(), profileId: "__launch:build:uuid" },
+      spawnFrame.sequence
+    )
+    const session = await pending
+    const savedHost = session.info.remoteHost
+    socket.fireFrame(
+      TerminalFrameKind.SessionSnapshot,
+      { ...sessionInfo(), profileId: "__launch:build:uuid", attachedClients: 2 },
+      BigInt(0)
+    )
+    await flush()
+    expect(session.info.profileId).toBe("build")
+    expect(session.info.remoteHost).toEqual(savedHost)
+  })
+
+  it("A13: spawnWan retains active remote transport until session disposes and releases on failure", async () => {
+    const closeTransport = jest.fn(async () => undefined)
+    const channel = new MockTerminalDataChannel()
+    channel.open()
+    const fakeRemoteTransport = {
+      call: jest.fn(),
+      subscribe: jest.fn(() => () => undefined),
+      dispose: closeTransport,
+      getTerminalDataChannel: () => channel as unknown as RTCDataChannel,
+      getTerminalClientId: () => "wan-client-1",
+    }
+    setActiveRemoteTransport(fakeRemoteTransport as never)
+    setActiveRemoteEndpoint({
+      ...COMPANION_ENDPOINT,
+      remoteHost: { id: "h-wan", label: "WAN Host" },
+    } as never)
+    __setTerminalDataChannelResolverForTesting()
+    try {
+      const pending = RemoteTerminalSession.spawnWan({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 10 && channel.sent.length === 0; i += 1) await flush()
+      const spawnFrame = decodeTerminalFrame(channel.sent[0]!)
+      channel.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), spawnFrame.sequence)
+      const session = await pending
+
+      // Switching away from the remote host while the WAN session is alive must NOT close it!
+      setActiveRemoteTransport(null)
+      expect(closeTransport).not.toHaveBeenCalled()
+
+      // Detaching the session releases the retention lease and closes the superseded transport.
+      const detachPromise = session.detach()
+      await flush()
+      const detachFrame = decodeTerminalFrame(channel.sent.at(-1)!)
+      channel.fireFrame(TerminalFrameKind.Ack, {}, detachFrame.sequence)
+      await detachPromise
+      expect(closeTransport).toHaveBeenCalledTimes(1)
+
+      // A13: listWan must release its retention lease in finally so switching hosts disposes the transport.
+      const listDispose = jest.fn()
+      const listChannel = new MockTerminalDataChannel()
+      listChannel.open()
+      setActiveRemoteTransport({
+        call: jest.fn(),
+        subscribe: jest.fn(() => () => undefined),
+        dispose: listDispose,
+        getTerminalDataChannel: () => listChannel as unknown as RTCDataChannel,
+        getTerminalClientId: () => "wan-list-client",
+      } as never)
+      const listPromise = RemoteTerminalSession.listWan()
+      for (let i = 0; i < 20 && listChannel.sent.length === 0; i += 1) await flush()
+      const listFrame = decodeTerminalFrame(listChannel.sent[0]!)
+      listChannel.fireFrame(TerminalFrameKind.HostSnapshot, { sessions: [] }, listFrame.sequence)
+      await listPromise
+      setActiveRemoteTransport(null)
+      expect(listDispose).toHaveBeenCalledTimes(1)
+
+      // A13: spawnWan failure releases its retention lease immediately.
+      const failDispose = jest.fn()
+      const failChannel = new MockTerminalDataChannel()
+      failChannel.open()
+      setActiveRemoteTransport({
+        call: jest.fn(),
+        subscribe: jest.fn(() => () => undefined),
+        dispose: failDispose,
+        getTerminalDataChannel: () => failChannel as unknown as RTCDataChannel,
+        getTerminalClientId: () => "wan-fail-client",
+      } as never)
+      const failSpawn = RemoteTerminalSession.spawnWan({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 20 && failChannel.sent.length === 0; i += 1) await flush()
+      const failFrame = decodeTerminalFrame(failChannel.sent[0]!)
+      failChannel.fireFrame(
+        TerminalFrameKind.Error,
+        { code: "permission_denied", message: "denied" },
+        failFrame.sequence
+      )
+      await expect(failSpawn).rejects.toThrow("denied")
+      setActiveRemoteTransport(null)
+      expect(failDispose).toHaveBeenCalledTimes(1)
+    } finally {
+      setActiveRemoteTransport(null)
+      setActiveRemoteEndpoint(null)
+    }
+  })
+
+  it("A14: detach during an in-flight reconnect aborts reconnect without sending Attach or queued writes", async () => {
+    jest.useFakeTimers()
+    try {
+      const pending = RemoteTerminalSession.spawn({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 10 && sockets.length === 0; i += 1) await flush()
+      const sock1 = latestSocket()
+      sock1.fireOpen()
+      await flush()
+      const spawnFrame = decodeTerminalFrame(sock1.sent[0]!)
+      sock1.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), spawnFrame.sequence)
+      const session = await pending
+
+      // Drop connection -> queues reconnect + offline write.
+      sock1.fireClose()
+      await session.write("queued-while-down")
+      // Start reconnect (opens sock2) and call detach() BEFORE sock2 opens.
+      jest.advanceTimersByTime(1_000)
+      for (let i = 0; i < 10 && sockets.length < 2; i += 1) await flush()
+      const sock2 = latestSocket()
+      await session.detach()
+      sock2.fireOpen()
+      await flush()
+
+      // sock2 must NEVER send Attach or Stdin after detach!
+      const kinds = sock2.sent.map((buf) => decodeTerminalFrame(buf).kind)
+      expect(kinds).not.toContain(TerminalFrameKind.Attach)
+      expect(kinds).not.toContain(TerminalFrameKind.Stdin)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("B01: two WAN sessions sharing one channel keep independent resumeAfter cursors on reconnect", async () => {
+    jest.useFakeTimers()
+    const channel1 = new MockTerminalDataChannel()
+    channel1.open()
+    let activeChannel = channel1
+    setActiveRemoteTransport({
+      call: jest.fn(),
+      subscribe: jest.fn(() => () => undefined),
+      dispose: jest.fn(),
+      getTerminalDataChannel: () => activeChannel as unknown as RTCDataChannel,
+      getTerminalClientId: () => "wan-shared-client",
+    } as never)
+    setActiveRemoteEndpoint({
+      ...COMPANION_ENDPOINT,
+      remoteHost: { id: "h-shared", label: "Shared WAN" },
+    } as never)
+    __setTerminalDataChannelResolverForTesting()
+
+    const idA = "11111111-1111-4111-8111-11111111111a"
+    const idB = "22222222-2222-4222-8222-22222222222b"
+    const fireChannelFrame = (
+      ch: MockTerminalDataChannel,
+      kind: TerminalFrameKind,
+      sessionId: string,
+      payload: Uint8Array,
+      sequence: bigint
+    ) => {
+      const bytes = encodeTerminalFrame(makeTerminalFrame(kind, { sessionId, sequence, payload }))
+      ch.dispatchEvent(new MessageEvent("message", { data: bytes.slice().buffer }))
+    }
+
+    try {
+      const pA = RemoteTerminalSession.spawnWan({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 20 && channel1.sent.length < 1; i += 1) await flush()
+      const fA = decodeTerminalFrame(channel1.sent[0]!)
+      fireChannelFrame(
+        channel1,
+        TerminalFrameKind.SessionSnapshot,
+        idA,
+        new TextEncoder().encode(JSON.stringify({ ...sessionInfo(), id: idA })),
+        fA.sequence
+      )
+      const sessionA = await pA
+
+      const pB = RemoteTerminalSession.spawnWan({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 20 && channel1.sent.length < 2; i += 1) await flush()
+      const fB = decodeTerminalFrame(channel1.sent[1]!)
+      fireChannelFrame(
+        channel1,
+        TerminalFrameKind.SessionSnapshot,
+        idB,
+        new TextEncoder().encode(JSON.stringify({ ...sessionInfo(), id: idB })),
+        fB.sequence
+      )
+      const sessionB = await pB
+
+      // Session A receives up to seq 3, Session B receives up to seq 40 on the SAME channel.
+      fireChannelFrame(
+        channel1,
+        TerminalFrameKind.Stdout,
+        idA,
+        new TextEncoder().encode("A3"),
+        BigInt(3)
+      )
+      fireChannelFrame(
+        channel1,
+        TerminalFrameKind.Stdout,
+        idB,
+        new TextEncoder().encode("B40"),
+        BigInt(40)
+      )
+      await flush()
+
+      // Drop channel1 and supply a fresh channel2 on reconnect.
+      const channel2 = new MockTerminalDataChannel()
+      activeChannel = channel2
+      channel1.close()
+      jest.advanceTimersByTime(1_000)
+      await flush()
+      channel2.open()
+      await flush()
+
+      const attaches = channel2.sent
+        .map((buf) => decodeTerminalFrame(buf))
+        .filter((f) => f.kind === TerminalFrameKind.Attach)
+      const attachA = attaches.find((f) => f.sessionId === idA)
+      const attachB = attaches.find((f) => f.sessionId === idB)
+      expect(attachA).toBeDefined()
+      expect(attachB).toBeDefined()
+      expect(decodeTerminalJson<{ resumeAfter: number }>(attachA!)).toEqual({ resumeAfter: 3 })
+      expect(decodeTerminalJson<{ resumeAfter: number }>(attachB!)).toEqual({ resumeAfter: 40 })
+      void sessionA
+      void sessionB
+    } finally {
+      setActiveRemoteTransport(null)
+      setActiveRemoteEndpoint(null)
+      jest.useRealTimers()
+    }
+  })
+
+  it("C05: writeConfirmed awaits in-flight flushPendingWrites before sending its own frame", async () => {
+    jest.useFakeTimers()
+    try {
+      const pending = RemoteTerminalSession.spawn({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 10 && sockets.length === 0; i += 1) await flush()
+      const sock1 = latestSocket()
+      sock1.fireOpen()
+      await flush()
+      const spawnFrame = decodeTerminalFrame(sock1.sent[0]!)
+      sock1.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), spawnFrame.sequence)
+      const session = await pending
+
+      // Disconnect and queue an offline write.
+      sock1.fireClose()
+      await session.write("queued-first")
+
+      // Reconnect sock2, intercept send so flush stays in flight across microtasks.
+      jest.advanceTimersByTime(1_000)
+      for (let i = 0; i < 10 && sockets.length < 2; i += 1) await flush()
+      const sock2 = latestSocket()
+      const originalSend = sock2.send
+      let releaseFlushSend!: () => void
+      let firstStdinPaused = false
+      const sentPayloads: string[] = []
+      sock2.send = jest.fn((buf: Uint8Array) => {
+        const frame = decodeTerminalFrame(buf)
+        if (frame.kind === TerminalFrameKind.Stdin) {
+          sentPayloads.push(new TextDecoder().decode(frame.payload))
+        }
+        return originalSend(buf)
+      })
+
+      sock2.fireOpen()
+      await flush()
+      const attachFrame = decodeTerminalFrame(sock2.sent[0]!)
+      // Hold back the flush step by overriding sendStdinBytes indirectly:
+      // replace sock2.fireFrame delivery so Attach resolves and starts flushPendingWrites.
+      const origSendStdin = (
+        session as unknown as {
+          sendStdinBytes: (bytes: Uint8Array, awaitAck: boolean) => Promise<void>
+        }
+      ).sendStdinBytes.bind(session)
+      ;(
+        session as unknown as {
+          sendStdinBytes: (bytes: Uint8Array, awaitAck: boolean) => Promise<void>
+        }
+      ).sendStdinBytes = async (bytes, awaitAck) => {
+        if (!firstStdinPaused && !awaitAck) {
+          firstStdinPaused = true
+          await new Promise<void>((r) => {
+            releaseFlushSend = r
+          })
+        }
+        return origSendStdin(bytes, awaitAck)
+      }
+
+      sock2.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), attachFrame.sequence)
+      for (let i = 0; i < 10 && !firstStdinPaused; i += 1) await flush()
+      expect(firstStdinPaused).toBe(true)
+
+      // Call writeConfirmed while flushPendingWrites is paused mid-flight!
+      const confirmedPromise = session.writeConfirmed("confirmed-second")
+      await flush()
+      // Must NOT have leapfrogged ahead of queued-first!
+      expect(sentPayloads).toEqual([])
+
+      // Release flush -> queued-first sends, then confirmed-second sends strictly AFTER it.
+      releaseFlushSend()
+      await flush()
+      await flush()
+      const lastFrame = decodeTerminalFrame(sock2.sent.at(-1)!)
+      sock2.fireFrame(TerminalFrameKind.Ack, {}, lastFrame.sequence)
+      await confirmedPromise
+      expect(sentPayloads).toEqual(["queued-first", "confirmed-second"])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("A14: detach during Attach RTT stops reconnect without emitting connected or rescheduling", async () => {
+    jest.useFakeTimers()
+    try {
+      const pending = RemoteTerminalSession.spawn({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 10 && sockets.length === 0; i += 1) await flush()
+      const sock1 = latestSocket()
+      sock1.fireOpen()
+      await flush()
+      const spawnFrame = decodeTerminalFrame(sock1.sent[0]!)
+      sock1.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), spawnFrame.sequence)
+      const session = await pending
+      const states: string[] = []
+      session.onTransportState((s) => states.push(s))
+
+      sock1.fireClose()
+      jest.advanceTimersByTime(1_000)
+      for (let i = 0; i < 10 && sockets.length < 2; i += 1) await flush()
+      const sock2 = latestSocket()
+      sock2.fireOpen()
+      await flush()
+      // Attach is now in flight on sock2 (connection is open, reconnectStartedAt !== null).
+      const attachFrame = decodeTerminalFrame(sock2.sent[0]!)
+      expect(attachFrame.kind).toBe(TerminalFrameKind.Attach)
+
+      // Detach mid-Attach RTT must succeed cleanly without racing or rescheduling!
+      await session.detach()
+      sock2.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), attachFrame.sequence)
+      await flush()
+      expect(states).not.toContain("connected")
+      // Advancing timers must not open a third socket.
+      jest.advanceTimersByTime(10_000)
+      await flush()
+      expect(sockets).toHaveLength(2)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("C10: socket closing mid-Detach rejects and resumes reconnect instead of getting stuck closed", async () => {
+    jest.useFakeTimers()
+    try {
+      const pending = RemoteTerminalSession.spawn({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 10 && sockets.length === 0; i += 1) await flush()
+      const sock1 = latestSocket()
+      sock1.fireOpen()
+      await flush()
+      const spawnFrame = decodeTerminalFrame(sock1.sent[0]!)
+      sock1.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), spawnFrame.sequence)
+      const session = await pending
+
+      const detachPromise = session.detach()
+      await flush()
+      // Connection drops while Detach is in flight!
+      sock1.fireClose()
+      await expect(detachPromise).rejects.toThrow()
+
+      // Must schedule reconnect (not short-circuited by `this.detaching === true`)!
+      jest.advanceTimersByTime(1_000)
+      for (let i = 0; i < 10 && sockets.length < 2; i += 1) await flush()
+      expect(sockets).toHaveLength(2)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("A14: WAN detach during Attach RTT keeps listener so compensating Detach runs and releases transport", async () => {
+    jest.useFakeTimers()
+    const disposeTransport = jest.fn()
+    const ch1 = new MockTerminalDataChannel()
+    ch1.open()
+    let activeCh = ch1
+    setActiveRemoteTransport({
+      call: jest.fn(),
+      subscribe: jest.fn(() => () => undefined),
+      dispose: disposeTransport,
+      getTerminalDataChannel: () => activeCh as unknown as RTCDataChannel,
+      getTerminalClientId: () => "wan-a14",
+    } as never)
+    setActiveRemoteEndpoint({
+      ...COMPANION_ENDPOINT,
+      remoteHost: { id: "h-a14", label: "WAN A14" },
+    } as never)
+    __setTerminalDataChannelResolverForTesting()
+    try {
+      const p = RemoteTerminalSession.spawnWan({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 20 && ch1.sent.length === 0; i += 1) await flush()
+      const fSpawn = decodeTerminalFrame(ch1.sent[0]!)
+      ch1.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), fSpawn.sequence)
+      const session = await p
+
+      // Switch host away (retained until session disposes), drop ch1, open ch2 -> Attach is in flight.
+      setActiveRemoteTransport(null)
+      const ch2 = new MockTerminalDataChannel()
+      activeCh = ch2
+      ch1.close()
+      jest.advanceTimersByTime(1_000)
+      await flush()
+      ch2.open()
+      for (let i = 0; i < 10 && ch2.sent.length === 0; i += 1) await flush()
+      const attachFrame = decodeTerminalFrame(ch2.sent[0]!)
+      expect(attachFrame.kind).toBe(TerminalFrameKind.Attach)
+
+      // Detach mid-Attach RTT on shared WAN!
+      await session.detach()
+      // Server finishes Attach -> compensating Detach MUST be sent on ch2!
+      ch2.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), attachFrame.sequence)
+      for (let i = 0; i < 10 && ch2.sent.length < 2; i += 1) await flush()
+      const compDetach = decodeTerminalFrame(ch2.sent[1]!)
+      expect(compDetach.kind).toBe(TerminalFrameKind.Detach)
+      ch2.fireFrame(TerminalFrameKind.Ack, {}, compDetach.sequence)
+      await flush()
+      await flush()
+      expect(disposeTransport).toHaveBeenCalledTimes(1)
+    } finally {
+      setActiveRemoteTransport(null)
+      setActiveRemoteEndpoint(null)
+      jest.useRealTimers()
+    }
+  })
+
+  it("C05: write queues behind pendingWrites and writeConfirmed rejects during reconnect Attach RTT", async () => {
+    jest.useFakeTimers()
+    try {
+      const pending = RemoteTerminalSession.spawn({ shell: "/bin/zsh", rows: 24, cols: 80 })
+      for (let i = 0; i < 10 && sockets.length === 0; i += 1) await flush()
+      const sock1 = latestSocket()
+      sock1.fireOpen()
+      await flush()
+      const spawnFrame = decodeTerminalFrame(sock1.sent[0]!)
+      sock1.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), spawnFrame.sequence)
+      const session = await pending
+
+      sock1.fireClose()
+      await session.write("offline-1")
+      jest.advanceTimersByTime(1_000)
+      for (let i = 0; i < 10 && sockets.length < 2; i += 1) await flush()
+      const sock2 = latestSocket()
+      sock2.fireOpen()
+      await flush()
+      const attachFrame = decodeTerminalFrame(sock2.sent[0]!)
+      expect(attachFrame.kind).toBe(TerminalFrameKind.Attach)
+
+      // During Attach RTT: write() MUST enqueue behind offline-1 (not send early / leapfrog!),
+      // and writeConfirmed() MUST reject with host_offline!
+      await session.write("during-attach-2")
+      await expect(session.writeConfirmed("confirmed-early")).rejects.toThrow(/not open/)
+      const stdinBeforeAttach = sock2.sent
+        .map((buf) => decodeTerminalFrame(buf))
+        .filter((f) => f.kind === TerminalFrameKind.Stdin)
+      expect(stdinBeforeAttach).toHaveLength(0)
+
+      // Once Attach succeeds, queued writes flush in strict FIFO order.
+      sock2.fireFrame(TerminalFrameKind.SessionSnapshot, sessionInfo(), attachFrame.sequence)
+      await flush()
+      await flush()
+      const stdinAfterAttach = sock2.sent
+        .map((buf) => decodeTerminalFrame(buf))
+        .filter((f) => f.kind === TerminalFrameKind.Stdin)
+        .map((f) => new TextDecoder().decode(f.payload))
+      expect(stdinAfterAttach).toEqual(["offline-1", "during-attach-2"])
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

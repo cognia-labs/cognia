@@ -60,31 +60,39 @@ interface TerminalDataChannelBinding {
   remoteHost?: SessionInfo["remoteHost"]
   /** Reads a replacement channel from the same captured transport, never the active host. */
   getChannel?: () => RTCDataChannel | null
+  /** Releases the retained remote transport when the session disposes (A13). */
+  release?: () => void
 }
 
 type TerminalDataChannelResolver = () => Promise<TerminalDataChannelBinding | null>
 
 const defaultTerminalDataChannelResolver: TerminalDataChannelResolver = async () => {
-  const [{ getActiveRemoteTransport, getActiveRemoteEndpoint }, transportModule] =
-    await Promise.all([
-      import("@/lib/tauri/transport-routing"),
-      import("@/lib/tauri/transport-instance"),
-    ])
-  const candidate = getActiveRemoteTransport() ?? transportModule.transport
+  const [
+    { getActiveRemoteTransport, getActiveRemoteEndpoint, retainRemoteTransport },
+    transportModule,
+  ] = await Promise.all([
+    import("@/lib/tauri/transport-routing"),
+    import("@/lib/tauri/transport-instance"),
+  ])
+  const activeRemote = getActiveRemoteTransport()
+  const candidate = activeRemote ?? transportModule.transport
   const endpoint = getActiveRemoteEndpoint()
   const capable = candidate as {
     getTerminalDataChannel?: () => RTCDataChannel | null
     getTerminalClientId?: () => string | null
   }
   const channel = capable.getTerminalDataChannel?.() ?? null
-  return channel
-    ? {
-        channel,
-        clientId: capable.getTerminalClientId?.() ?? undefined,
-        remoteHost: endpoint ? endpointHost(endpoint) : undefined,
-        getChannel: () => capable.getTerminalDataChannel?.() ?? null,
-      }
-    : null
+  if (!channel) return null
+  // A13: retain the active remote transport for the session lifetime so
+  // switching hosts or disconnecting does not tear down this WAN channel early.
+  const release = activeRemote ? retainRemoteTransport(activeRemote) : undefined
+  return {
+    channel,
+    clientId: capable.getTerminalClientId?.() ?? undefined,
+    remoteHost: endpoint ? endpointHost(endpoint) : undefined,
+    getChannel: () => capable.getTerminalDataChannel?.() ?? null,
+    release,
+  }
 }
 
 let terminalDataChannelResolver = defaultTerminalDataChannelResolver
@@ -178,23 +186,33 @@ export class RemoteTerminalSession extends BaseTerminalSession {
   private readonly pending = new Map<bigint, PendingRequest>()
   private readonly transportStateListeners = new Set<TransportStateListener>()
   private pendingWrites: Uint8Array[] = []
+  private flushingPending = false
+  private flushPromise: Promise<void> | null = null
   private intentionalClose = false
+  private detaching = false
+  private attachInFlight = false
   private reconnectStartedAt: number | null = null
   private backoffIndex = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private ownedControllerId: string | null = null
   private takingControl = false
+  private flowControlUnsupported = false
+  private logicalProfileId?: string
+  private onSessionDispose?: () => void
   private connectionUnsubscribers: Array<() => void> = []
 
   private constructor(
     req: SpawnRequest,
     connection: TerminalHostConnection,
-    connectionFactory: RemoteConnectionFactory
+    connectionFactory: RemoteConnectionFactory,
+    options?: { logicalProfileId?: string; onSessionDispose?: () => void }
   ) {
     super()
     this.req = req
     this.connection = connection
     this.connectionFactory = connectionFactory
+    this.logicalProfileId = options?.logicalProfileId
+    this.onSessionDispose = options?.onSessionDispose
     this.info = {
       id: EMPTY_SESSION_ID,
       projectId: req.projectId ?? null,
@@ -246,17 +264,25 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     options?: { requestId?: string; logicalProfileId?: string }
   ): Promise<RemoteTerminalSession> {
     const target = await captureWanTarget()
-    const session = await RemoteTerminalSession.spawnWithConnection(
-      req,
-      target.connectionFactory,
-      options
-    )
-    session.info = {
-      ...session.info,
-      remoteHost: target.remoteHost,
-      ...(options?.logicalProfileId ? { profileId: options.logicalProfileId } : {}),
+    try {
+      const session = await RemoteTerminalSession.spawnWithConnection(
+        req,
+        target.connectionFactory,
+        {
+          ...options,
+          ...(target.release ? { onSessionDispose: target.release } : {}),
+        }
+      )
+      session.info = {
+        ...session.info,
+        remoteHost: target.remoteHost,
+        ...(options?.logicalProfileId ? { profileId: options.logicalProfileId } : {}),
+      }
+      return session
+    } catch (error) {
+      target.release?.()
+      throw error
     }
-    return session
   }
 
   static async spawnWanBound(
@@ -265,13 +291,22 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     options?: { requestId?: string; logicalProfileId?: string }
   ): Promise<RemoteTerminalSession> {
     await target.assertCurrent()
-    const initialChannel = target.getWanChannel()
+    // A13: claim a session-scoped WAN binding that stays valid after
+    // `spawnFromDock` releases the spawn target, and release it when this
+    // session closes/detaches/exits.
+    const claimed = target.claimWanReconnect?.() ?? null
+    const initialChannel = claimed ? claimed.getChannel() : target.getWanChannel()
     if (!initialChannel) {
+      claimed?.release()
       throw new TerminalSessionError("host_offline", "terminal WebRTC channel is unavailable")
     }
     let first = true
     const connectionFactory: RemoteConnectionFactory = () => {
-      const channel = first ? initialChannel : target.getWanChannel()
+      const channel = first
+        ? initialChannel
+        : claimed
+          ? claimed.getChannel()
+          : target.getWanChannel()
       first = false
       if (!channel) {
         return Promise.reject(
@@ -280,17 +315,25 @@ export class RemoteTerminalSession extends BaseTerminalSession {
       }
       return openBoundWanConnection({
         channel,
-        clientId: target.getWanClientId(),
+        clientId: claimed ? claimed.getClientId() : target.getWanClientId(),
         remoteHost: target.remoteHost,
       })
     }
-    const session = await RemoteTerminalSession.spawnWithConnection(req, connectionFactory, options)
-    session.info = {
-      ...session.info,
-      remoteHost: target.remoteHost,
-      ...(options?.logicalProfileId ? { profileId: options.logicalProfileId } : {}),
+    try {
+      const session = await RemoteTerminalSession.spawnWithConnection(req, connectionFactory, {
+        ...options,
+        onSessionDispose: claimed ? () => claimed.release() : undefined,
+      })
+      session.info = {
+        ...session.info,
+        remoteHost: target.remoteHost,
+        ...(options?.logicalProfileId ? { profileId: options.logicalProfileId } : {}),
+      }
+      return session
+    } catch (error) {
+      claimed?.release()
+      throw error
     }
-    return session
   }
 
   static async listLan(): Promise<SessionInfo[]> {
@@ -308,8 +351,15 @@ export class RemoteTerminalSession extends BaseTerminalSession {
   static async listWan(): Promise<SessionInfo[]> {
     const hostKey = currentTerminalHostKey()
     const target = await captureWanTarget()
-    const infos = await RemoteTerminalSession.listWithConnection(target.connectionFactory, hostKey)
-    return infos.map((info) => ({ ...info, remoteHost: target.remoteHost }))
+    try {
+      const infos = await RemoteTerminalSession.listWithConnection(
+        target.connectionFactory,
+        hostKey
+      )
+      return infos.map((info) => ({ ...info, remoteHost: target.remoteHost }))
+    } finally {
+      target.release?.()
+    }
   }
 
   static async reattachLan(sessionId: string, resumeAfter = 0): Promise<RemoteTerminalSession> {
@@ -325,22 +375,28 @@ export class RemoteTerminalSession extends BaseTerminalSession {
 
   static async reattachWan(sessionId: string, resumeAfter = 0): Promise<RemoteTerminalSession> {
     const target = await captureWanTarget()
-    const session = await RemoteTerminalSession.reattachWithConnection(
-      sessionId,
-      resumeAfter,
-      target.connectionFactory
-    )
-    session.info = { ...session.info, remoteHost: target.remoteHost }
-    return session
+    try {
+      const session = await RemoteTerminalSession.reattachWithConnection(
+        sessionId,
+        resumeAfter,
+        target.connectionFactory,
+        target.release ? { onSessionDispose: target.release } : undefined
+      )
+      session.info = { ...session.info, remoteHost: target.remoteHost }
+      return session
+    } catch (error) {
+      target.release?.()
+      throw error
+    }
   }
 
   private static async spawnWithConnection(
     req: SpawnRequest,
     connectionFactory: RemoteConnectionFactory,
-    options?: { requestId?: string; logicalProfileId?: string }
+    options?: { requestId?: string; logicalProfileId?: string; onSessionDispose?: () => void }
   ): Promise<RemoteTerminalSession> {
     const connection = await connectionFactory()
-    const session = new RemoteTerminalSession(req, connection, connectionFactory)
+    const session = new RemoteTerminalSession(req, connection, connectionFactory, options)
     try {
       const response = await session.sendCommand(TerminalFrameKind.Spawn, EMPTY_SESSION_ID, {
         profileId: req.profileId ?? "default",
@@ -464,13 +520,15 @@ export class RemoteTerminalSession extends BaseTerminalSession {
   private static async reattachWithConnection(
     sessionId: string,
     resumeAfter: number,
-    connectionFactory: RemoteConnectionFactory
+    connectionFactory: RemoteConnectionFactory,
+    options?: { onSessionDispose?: () => void }
   ): Promise<RemoteTerminalSession> {
     const connection = await connectionFactory()
     const session = new RemoteTerminalSession(
       { shell: "", rows: 1, cols: 1 },
       connection,
-      connectionFactory
+      connectionFactory,
+      options
     )
     try {
       const response = await session.sendCommand(TerminalFrameKind.Attach, sessionId, {
@@ -499,19 +557,107 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     return () => this.transportStateListeners.delete(listener)
   }
 
+  override get supportsFlowControl(): boolean {
+    return !this.flowControlUnsupported
+  }
+
+  /**
+   * B05: forward renderer backpressure watermarks over the terminal wire
+   * (`FrameKind::FlowControl`), latching off if an older host refuses it.
+   */
+  override async setFlowControl(paused: boolean): Promise<boolean> {
+    if (this.flowControlUnsupported || this.isExited || this.connection.state !== "connected") {
+      return false
+    }
+    try {
+      await this.sendCommand(TerminalFrameKind.FlowControl, this.info.id, { paused })
+      return true
+    } catch (error) {
+      if (
+        error instanceof TerminalSessionError &&
+        (error.code === "invalid_request" || error.code === "permission_denied")
+      ) {
+        this.flowControlUnsupported = true
+      }
+      return false
+    }
+  }
+
   async write(data: Uint8Array | string): Promise<void> {
     const bytes = typeof data === "string" ? encoder.encode(data) : data
-    if (this.connection.state !== "connected") {
-      if (!this.isExited && this.pendingWrites.length < 256) this.pendingWrites.push(bytes)
+    // C05: during reconnect (including the Attach RTT) or while queued offline
+    // writes exist, enqueue strictly behind `pendingWrites` to preserve FIFO.
+    if (
+      this.connection.state !== "connected" ||
+      this.reconnectStartedAt !== null ||
+      this.attachInFlight ||
+      this.flushingPending ||
+      this.pendingWrites.length > 0
+    ) {
+      if (this.isExited) {
+        throw new TerminalSessionError("session_not_found", "terminal session has exited")
+      }
+      if (this.pendingWrites.length >= 256) {
+        // B04: surface queue exhaustion instead of silently dropping writes.
+        throw new TerminalSessionError("resource_limit", "offline terminal input queue is full")
+      }
+      this.pendingWrites.push(bytes)
+      if (
+        this.connection.state === "connected" &&
+        this.reconnectStartedAt === null &&
+        !this.attachInFlight &&
+        !this.flushingPending
+      ) {
+        void this.flushPendingWrites()
+      }
       return
     }
-    for (const frame of splitTerminalStreamFrames(
+    await this.sendStdinBytes(bytes, false)
+  }
+
+  /**
+   * B04 / A10: await Host Ack for every chunk so programmatic callers detect
+   * rejected or partial writes instead of assuming delivery.
+   */
+  override async writeConfirmed(data: Uint8Array | string): Promise<void> {
+    const bytes = typeof data === "string" ? encoder.encode(data) : data
+    if (this.isExited) {
+      throw new TerminalSessionError("session_not_found", "terminal session has exited")
+    }
+    // C05: never flush or send confirmed stdin while reconnect / Attach RTT is still in flight.
+    if (
+      this.connection.state !== "connected" ||
+      this.reconnectStartedAt !== null ||
+      this.attachInFlight
+    ) {
+      throw new TerminalSessionError("host_offline", "terminal connection is not open")
+    }
+    if (this.flushingPending || this.pendingWrites.length > 0) {
+      await this.flushPendingWrites()
+      if (this.pendingWrites.length > 0) {
+        throw new TerminalSessionError("host_offline", "pending terminal writes failed to flush")
+      }
+    }
+    await this.sendStdinBytes(bytes, true)
+  }
+
+  private async sendStdinBytes(bytes: Uint8Array, awaitAck: boolean): Promise<void> {
+    // B04: split into <=64 KiB chunks with a DISTINCT sequence per frame so
+    // Host Ack/Error unambiguously identifies each chunk.
+    const chunks = splitTerminalStreamFrames(
       TerminalFrameKind.Stdin,
       this.info.id,
-      this.nextSequence(),
+      BigInt(0),
       bytes
-    )) {
-      await this.connection.send(frame)
+    )
+    for (const chunk of chunks) {
+      const sequence = this.nextSequence()
+      const frame: TerminalFrame = { ...chunk, sequence }
+      if (awaitAck) {
+        await this.sendRawCommand(frame)
+      } else {
+        await this.connection.send(frame)
+      }
     }
   }
 
@@ -524,13 +670,51 @@ export class RemoteTerminalSession extends BaseTerminalSession {
 
   async detach(): Promise<void> {
     if (this.intentionalClose) return
-    this.intentionalClose = true
+    // A14: if disconnected or mid-reconnect (including Attach RTT / flush),
+    // stop reconnect cleanly and drop offline queued writes so an in-flight
+    // reconnect can never re-attach or race with Detach.
+    if (
+      this.connection.state !== "connected" ||
+      this.reconnectStartedAt !== null ||
+      this.attachInFlight
+    ) {
+      // On shared WAN during an in-flight Attach RTT, keep listeners until
+      // `attemptReconnect` receives SessionSnapshot and sends a compensating
+      // Detach (or fails/times out), avoiding a host-side orphan attachment.
+      const deferWanCleanup = this.attachInFlight && this.connection.transport === "wan"
+      this.intentionalClose = true
+      this.cancelReconnect()
+      this.pendingWrites = []
+      if (!deferWanCleanup) {
+        this.rejectPending(new TerminalSessionError("host_offline", "terminal session detached"))
+        this.disposeConnectionListeners()
+        await this.closeOwnedConnection().catch(() => undefined)
+        this.disposeSessionBinding()
+      }
+      return
+    }
+    // C10: pause reconnect while detaching, but only commit intentionalClose
+    // and dispose listeners AFTER Detach succeeds — if Detach fails, the UI
+    // tab remains live and a retry actually sends Detach again.
+    this.detaching = true
     this.cancelReconnect()
     try {
       await this.sendCommand(TerminalFrameKind.Detach, this.info.id)
-    } finally {
+      this.intentionalClose = true
+      this.pendingWrites = []
       this.disposeConnectionListeners()
       await this.closeOwnedConnection()
+      this.disposeSessionBinding()
+    } catch (error) {
+      // C10: clear `this.detaching` BEFORE scheduling reconnect when the socket
+      // dropped mid-Detach so `scheduleReconnect` is not short-circuited.
+      this.detaching = false
+      if (this.isConnectionClosed() && !this.isExited) {
+        this.scheduleReconnect()
+      }
+      throw error
+    } finally {
+      this.detaching = false
     }
   }
 
@@ -582,6 +766,7 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     this.cancelReconnect()
     this.disposeConnectionListeners()
     await this.closeOwnedConnection()
+    this.disposeSessionBinding()
     this.handleExit(null, false)
   }
 
@@ -597,10 +782,19 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     )
   }
 
-  private onFrame(frame: TerminalFrame): void {
-    if (frame.sequence > this.lastOutputSequence && isStreamEvent(frame.kind)) {
-      this.lastOutputSequence = frame.sequence
+  protected override mergeSessionSnapshot(next: SessionInfo): SessionInfo {
+    // A17: preserve client-side endpoint attribution and logical profile id
+    // when unsolicited Host snapshots omit or rewrite them.
+    return {
+      ...next,
+      ...(next.remoteHost === undefined && this.info.remoteHost !== undefined
+        ? { remoteHost: this.info.remoteHost }
+        : {}),
+      ...(this.logicalProfileId ? { profileId: this.logicalProfileId } : {}),
     }
+  }
+
+  private onFrame(frame: TerminalFrame): void {
     const pending = this.pending.get(frame.sequence)
     if (pending && isResponse(frame.kind)) {
       this.pending.delete(frame.sequence)
@@ -613,7 +807,21 @@ export class RemoteTerminalSession extends BaseTerminalSession {
       }
       return
     }
+    // B01: filter by sessionId BEFORE advancing `lastOutputSequence` so
+    // sibling tabs sharing one multiplexed WAN connection cannot cross-pollute
+    // each other's replay cursor.
     if (frame.sessionId !== this.info.id) return
+
+    if (isStreamEvent(frame.kind)) {
+      // C03: drop duplicate or out-of-order stream frames whose sequence has
+      // already been processed on this session.
+      if (frame.sequence > BigInt(0) && frame.sequence <= this.lastOutputSequence) {
+        return
+      }
+      if (frame.sequence > this.lastOutputSequence) {
+        this.lastOutputSequence = frame.sequence
+      }
+    }
 
     switch (frame.kind) {
       case TerminalFrameKind.Stdout:
@@ -629,6 +837,7 @@ export class RemoteTerminalSession extends BaseTerminalSession {
         this.handleExit(code)
         this.disposeConnectionListeners()
         void this.closeOwnedConnection()
+        this.disposeSessionBinding()
         break
       }
       case TerminalFrameKind.ControllerChanged: {
@@ -673,14 +882,19 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     sessionId: string,
     value?: unknown
   ): Promise<TerminalFrame> {
-    if (this.connection.state !== "connected") {
-      throw new TerminalSessionError("host_offline", "terminal connection is not open")
-    }
     const sequence = this.nextSequence()
     const frame =
       value === undefined
         ? makeTerminalFrame(kind, { sessionId, sequence })
         : makeTerminalJsonFrame(kind, value, { sessionId, sequence })
+    return this.sendRawCommand(frame)
+  }
+
+  private async sendRawCommand(frame: TerminalFrame): Promise<TerminalFrame> {
+    if (this.connection.state !== "connected") {
+      throw new TerminalSessionError("host_offline", "terminal connection is not open")
+    }
+    const { sequence } = frame
     const response = new Promise<TerminalFrame>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(sequence)
@@ -717,7 +931,7 @@ export class RemoteTerminalSession extends BaseTerminalSession {
   }
 
   private scheduleReconnect(): void {
-    if (this.intentionalClose || this.isExited || this.reconnectTimer) return
+    if (this.intentionalClose || this.detaching || this.isExited || this.reconnectTimer) return
     if (this.reconnectStartedAt === null) {
       this.reconnectStartedAt = Date.now()
       this.backoffIndex = 0
@@ -725,6 +939,7 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     }
     if (Date.now() - this.reconnectStartedAt >= RECONNECT_BUDGET_MS) {
       this.emitTransportState("gone")
+      this.disposeSessionBinding()
       this.handleExit(null, false)
       return
     }
@@ -737,21 +952,67 @@ export class RemoteTerminalSession extends BaseTerminalSession {
   }
 
   private async attemptReconnect(): Promise<void> {
+    // A14: abort if detach/exit happened before reconnect started.
+    if (this.intentionalClose || this.detaching || this.isExited) return
     try {
       const connection = await this.connectionFactory()
+      // A14: re-check after awaiting connectionFactory — a concurrent detach()
+      // or exit must not let a late reconnect attach and flush queued input.
+      if (this.intentionalClose || this.detaching || this.isExited) {
+        if (connection.transport !== "wan") await connection.close().catch(() => undefined)
+        return
+      }
       this.disposeConnectionListeners()
       this.connection = connection
       this.wireConnection(connection)
-      const response = await this.sendCommand(TerminalFrameKind.Attach, this.info.id, {
-        resumeAfter: Number(this.lastOutputSequence),
-      })
-      this.info = { ...decodeTerminalJson<SessionInfo>(response), remoteHost: this.info.remoteHost }
-      this.reconnectStartedAt = null
+      this.attachInFlight = true
+      let response: TerminalFrame
+      try {
+        response = await this.sendCommand(TerminalFrameKind.Attach, this.info.id, {
+          resumeAfter: Number(this.lastOutputSequence),
+        })
+      } finally {
+        this.attachInFlight = false
+      }
+      if (this.intentionalClose || this.detaching || this.isExited) {
+        try {
+          await this.sendCommand(TerminalFrameKind.Detach, this.info.id)
+        } catch {
+          /* best effort */
+        }
+        this.disposeConnectionListeners()
+        await this.closeOwnedConnection().catch(() => undefined)
+        this.disposeSessionBinding()
+        return
+      }
+      // A17: preserve both remoteHost and logicalProfileId across reconnects.
+      this.info = this.mergeSessionSnapshot(decodeTerminalJson<SessionInfo>(response))
       this.backoffIndex = 0
+      // C05 + A14: start draining queued writes BEFORE clearing
+      // `reconnectStartedAt` so `flushingPending` is already true (preserving
+      // FIFO for `write()` and letting `writeConfirmed()` await the flush), and
+      // re-check `intentionalClose`/`detaching` before advertising "connected".
+      const flush = this.flushPendingWrites()
+      this.reconnectStartedAt = null
+      await flush
+      if (this.intentionalClose || this.detaching || this.isExited) {
+        if (this.intentionalClose) {
+          this.disposeConnectionListeners()
+          await this.closeOwnedConnection().catch(() => undefined)
+          this.disposeSessionBinding()
+        }
+        return
+      }
       this.emitTransportState("connected")
-      await this.flushPendingWrites()
     } catch {
-      this.scheduleReconnect()
+      if (this.intentionalClose || this.isExited) {
+        this.disposeConnectionListeners()
+        this.disposeSessionBinding()
+        return
+      }
+      if (!this.detaching) {
+        this.scheduleReconnect()
+      }
     }
   }
 
@@ -762,10 +1023,45 @@ export class RemoteTerminalSession extends BaseTerminalSession {
     this.backoffIndex = 0
   }
 
-  private async flushPendingWrites(): Promise<void> {
-    const writes = this.pendingWrites
-    this.pendingWrites = []
-    for (const bytes of writes) await this.write(bytes)
+  private flushPendingWrites(): Promise<void> {
+    // C05: return the in-flight flush promise so `writeConfirmed` genuinely waits
+    // for queued offline writes to drain instead of returning immediately.
+    if (this.flushPromise) return this.flushPromise
+    this.flushingPending = true
+    const run = (async () => {
+      try {
+        // C05: pop each queued chunk only AFTER sending succeeds so a mid-flush
+        // transport error preserves the remaining tail for the next reconnect.
+        while (this.pendingWrites.length > 0) {
+          if (
+            this.intentionalClose ||
+            this.detaching ||
+            this.isExited ||
+            this.connection.state !== "connected"
+          ) {
+            break
+          }
+          const bytes = this.pendingWrites[0]!
+          await this.sendStdinBytes(bytes, false)
+          this.pendingWrites.shift()
+        }
+      } finally {
+        this.flushingPending = false
+        this.flushPromise = null
+      }
+    })()
+    this.flushPromise = run
+    return run
+  }
+
+  private isConnectionClosed(): boolean {
+    return this.connection.state === "closed"
+  }
+
+  private disposeSessionBinding(): void {
+    const release = this.onSessionDispose
+    this.onSessionDispose = undefined
+    release?.()
   }
 
   private emitTransportState(state: TransportState): void {
@@ -804,6 +1100,7 @@ async function openLanConnection(endpoint: CompanionEndpoint): Promise<TerminalH
 async function captureWanTarget(): Promise<{
   remoteHost: SessionInfo["remoteHost"]
   connectionFactory: RemoteConnectionFactory
+  release?: () => void
 }> {
   const binding = await terminalDataChannelResolver()
   if (!binding) {
@@ -812,6 +1109,7 @@ async function captureWanTarget(): Promise<{
   let first = true
   return {
     remoteHost: binding.remoteHost,
+    release: binding.release,
     connectionFactory: () => {
       const channel = first || !binding.getChannel ? binding.channel : binding.getChannel()
       first = false
@@ -826,7 +1124,12 @@ async function captureWanTarget(): Promise<{
 }
 
 async function openWanConnection(): Promise<TerminalHostConnection> {
-  return (await captureWanTarget()).connectionFactory()
+  const target = await captureWanTarget()
+  try {
+    return await target.connectionFactory()
+  } finally {
+    target.release?.()
+  }
 }
 
 async function openBoundWanConnection(
@@ -846,6 +1149,7 @@ function isResponse(kind: TerminalFrameKind): boolean {
     kind === TerminalFrameKind.Ack ||
     kind === TerminalFrameKind.HostSnapshot ||
     kind === TerminalFrameKind.SessionSnapshot ||
+    kind === TerminalFrameKind.SshForwardSnapshot ||
     kind === TerminalFrameKind.Error
   )
 }

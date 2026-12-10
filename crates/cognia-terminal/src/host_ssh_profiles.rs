@@ -15,7 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ssh::{HostKeyTrustPolicy, SshAuthMethod, SshJumpHop, SshSpawnRequest, SshTransportKind};
+use crate::ssh::{
+    HostKeyTrustPolicy, SshAuthMethod, SshJumpHop, SshSpawnRequest, SshTransportKind,
+};
 
 const FILE_NAME: &str = "host-ssh-profiles.json";
 const MAX_HOST_SSH_PROFILES: usize = 256;
@@ -153,11 +155,17 @@ pub fn load_host_ssh_profiles(data_dir: &Path) -> Result<Vec<HostSshProfileRecor
     Ok(parsed.profiles)
 }
 
-fn save_host_ssh_profiles(data_dir: &Path, profiles: &[HostSshProfileRecord]) -> Result<(), String> {
+fn save_host_ssh_profiles(
+    data_dir: &Path,
+    profiles: &[HostSshProfileRecord],
+) -> Result<(), String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|error| format!("failed to create host SSH profile dir: {error}"))?;
     let path = storage_path(data_dir);
-    let tmp = path.with_file_name(format!(".{FILE_NAME}.tmp.{}", uuid::Uuid::new_v4().simple()));
+    let tmp = path.with_file_name(format!(
+        ".{FILE_NAME}.tmp.{}",
+        uuid::Uuid::new_v4().simple()
+    ));
     let body = serde_json::to_string_pretty(&HostSshProfilesFile {
         version: 1,
         profiles: profiles.to_vec(),
@@ -224,7 +232,9 @@ pub fn delete_host_ssh_profile(data_dir: &Path, id: &str) -> Result<bool, String
     Ok(removed)
 }
 
-pub fn load_host_ssh_spawn_map(data_dir: &Path) -> Result<HashMap<String, SshSpawnRequest>, String> {
+pub fn load_host_ssh_spawn_map(
+    data_dir: &Path,
+) -> Result<HashMap<String, SshSpawnRequest>, String> {
     let profiles = load_host_ssh_profiles(data_dir)?;
     let mut map = HashMap::with_capacity(profiles.len());
     for record in profiles {

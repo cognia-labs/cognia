@@ -216,6 +216,12 @@ export async function callWithTerminalAdminLease<T>(
   }
 }
 
+export interface WanReconnectBinding {
+  getChannel(): RTCDataChannel | null
+  getClientId(): string | undefined
+  release(): void
+}
+
 export interface BoundTerminalRemoteTarget {
   readonly key: string
   readonly endpoint: CompanionEndpoint
@@ -223,6 +229,12 @@ export interface BoundTerminalRemoteTarget {
   readonly transport: Pick<Transport, "call">
   getWanChannel(): RTCDataChannel | null
   getWanClientId(): string | undefined
+  /**
+   * Claim a session-scoped WAN reconnect handle that outlives the spawn
+   * operation's `target.release()` call while staying pinned to the same
+   * remote transport (A13). Caller must call `.release()` when the session ends.
+   */
+  claimWanReconnect?(): WanReconnectBinding
   assertCurrent(): Promise<void>
   release(): void
 }
@@ -302,6 +314,20 @@ export async function captureActiveTerminalRemoteTarget(options?: {
         return capable.getTerminalDataChannel?.() ?? null
       },
       getWanClientId: () => capable.getTerminalClientId?.() ?? undefined,
+      claimWanReconnect: () => {
+        assertSync()
+        const releaseSessionTransport = retainRemoteTransport(initialRemote)
+        let sessionReleased = false
+        return {
+          getChannel: () => (sessionReleased ? null : (capable.getTerminalDataChannel?.() ?? null)),
+          getClientId: () => capable.getTerminalClientId?.() ?? undefined,
+          release: () => {
+            if (sessionReleased) return
+            sessionReleased = true
+            releaseSessionTransport()
+          },
+        }
+      },
       assertCurrent: async () => {
         assertSync()
       },
@@ -352,6 +378,26 @@ export async function captureActiveTerminalRemoteTarget(options?: {
     },
     getWanChannel: () => capable.getTerminalDataChannel?.() ?? null,
     getWanClientId: () => capable.getTerminalClientId?.() ?? undefined,
+    claimWanReconnect: () => {
+      let sessionReleased = false
+      return {
+        getChannel: () => {
+          if (
+            sessionReleased ||
+            getActiveRemoteTransport() !== null ||
+            getCompanionConfigGeneration() !== initialGeneration ||
+            !sameRuntimeScope(initialScope, getActiveRuntimeTargetContext())
+          ) {
+            return null
+          }
+          return capable.getTerminalDataChannel?.() ?? null
+        },
+        getClientId: () => capable.getTerminalClientId?.() ?? undefined,
+        release: () => {
+          sessionReleased = true
+        },
+      }
+    },
     assertCurrent,
     release: () => {
       released = true
@@ -388,8 +434,13 @@ export async function openBoundSessionTarget(
     throw new Error(`terminal operation is unsupported for ${session.kind} sessions`)
   }
 
+  // A03: `remoteHost === null` explicitly identifies a locally owned PTY on
+  // this desktop even when `origin === "remote"` (for example spawned by a
+  // paired phone and reattached on desktop via `tauri-channel`).
   const isRemote =
-    session.origin === "remote" || (session.remoteHost !== undefined && session.remoteHost !== null)
+    session.remoteHost === null
+      ? false
+      : session.remoteHost !== undefined || session.origin === "remote"
   if (!isRemote) {
     if (!(deps.isDesktop ?? isTauri)()) {
       throw new Error("local terminal host is unavailable in this shell")
@@ -421,7 +472,10 @@ export async function openBoundSessionTarget(
   ) {
     throw new Error("paired terminal host is unavailable")
   }
-  const endpoint = await (deps.resolvePairedEndpoint ?? defaultCompanionEndpointResolver)()
+  const resolver = deps.resolvePairedEndpoint ?? defaultCompanionEndpointResolver
+  const initialGeneration = getCompanionConfigGeneration()
+  const initialScope = getActiveRuntimeTargetContext()
+  const endpoint = await resolver()
   if (!endpoint) {
     throw new Error("paired terminal host is unavailable")
   }
@@ -435,11 +489,49 @@ export async function openBoundSessionTarget(
   ) {
     throw new Error("terminal session belongs to another paired host")
   }
+  const snapshot: CompanionEndpoint = {
+    ...endpoint,
+    remoteHost: endpoint.remoteHost ? { ...endpoint.remoteHost } : undefined,
+  }
+  const underlying = deps.pairedTransport ?? appTransport
+  let closed = false
+  const assertPinned = async () => {
+    if (
+      closed ||
+      (!deps.pairedTransport && getActiveRemoteTransport() !== null) ||
+      getCompanionConfigGeneration() !== initialGeneration ||
+      !sameRuntimeScope(initialScope, getActiveRuntimeTargetContext())
+    ) {
+      throw new TerminalSessionError("host_offline", "paired terminal host changed")
+    }
+    const current = await resolver()
+    if (!current || !sameEndpointIdentity(snapshot, current)) {
+      throw new TerminalSessionError("host_offline", "paired terminal host changed")
+    }
+  }
+  // A12: re-validate the pinned paired endpoint around every call so a global
+  // Host switch cannot silently redirect reads through dynamic `appTransport`.
+  const pinnedTransport: Pick<Transport, "call"> = deps.pairedTransport
+    ? underlying
+    : {
+        async call<T>(
+          name: string,
+          args?: Record<string, unknown>,
+          callOpts?: Parameters<Transport["call"]>[2]
+        ) {
+          await assertPinned()
+          const result = await underlying.call<T>(name, args, callOpts)
+          await assertPinned()
+          return result
+        },
+      }
   return {
     kind: "remote",
-    key: endpointTargetKey(endpoint),
-    transport: deps.pairedTransport ?? appTransport,
-    close() {},
+    key: endpointTargetKey(snapshot),
+    transport: pinnedTransport,
+    close() {
+      closed = true
+    },
   }
 }
 
@@ -447,9 +539,8 @@ export function isRemoteTerminalSessionRow(session: {
   origin?: SessionInfo["origin"]
   remoteHost?: SessionInfo["remoteHost"]
 }): boolean {
-  return (
-    session.origin === "remote" || (session.remoteHost !== undefined && session.remoteHost !== null)
-  )
+  if (session.remoteHost === null) return false
+  return session.remoteHost !== undefined || session.origin === "remote"
 }
 
 /**
@@ -498,7 +589,13 @@ export async function captureSessionRemoteTarget(
         getTerminalClientId?: () => string | null
       }
       let released = false
-      let wanClaimed = false
+      let wanClaims = 0
+      let targetClosed = false
+      const closeIfUnused = () => {
+        if (targetClosed || !released || wanClaims > 0) return
+        targetClosed = true
+        target.close()
+      }
       return {
         key,
         endpoint,
@@ -506,11 +603,27 @@ export async function captureSessionRemoteTarget(
         transport: target.transport,
         getWanChannel: () => {
           if (released) return null
-          const channel = capable.getTerminalDataChannel?.() ?? null
-          if (channel) wanClaimed = true
-          return channel
+          return capable.getTerminalDataChannel?.() ?? null
         },
         getWanClientId: () => capable.getTerminalClientId?.() ?? undefined,
+        claimWanReconnect: () => {
+          if (released) {
+            throw new TerminalSessionError("host_offline", "bound terminal host target was closed")
+          }
+          wanClaims += 1
+          let sessionReleased = false
+          return {
+            getChannel: () =>
+              sessionReleased ? null : (capable.getTerminalDataChannel?.() ?? null),
+            getClientId: () => capable.getTerminalClientId?.() ?? undefined,
+            release: () => {
+              if (sessionReleased) return
+              sessionReleased = true
+              wanClaims = Math.max(0, wanClaims - 1)
+              closeIfUnused()
+            },
+          }
+        },
         assertCurrent: async () => {
           if (released) {
             throw new TerminalSessionError("host_offline", "bound terminal host target was closed")
@@ -520,7 +633,7 @@ export async function captureSessionRemoteTarget(
         release: () => {
           if (released) return
           released = true
-          if (!wanClaimed) target.close()
+          closeIfUnused()
         },
       }
     } catch (error) {

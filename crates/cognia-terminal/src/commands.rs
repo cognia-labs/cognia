@@ -141,19 +141,71 @@ pub fn build_cli_path_injection<R: Runtime>(app: &AppHandle<R>) -> PathInjection
 /// listening PID(s) via the platform's standard tool (`netstat` on Windows,
 /// `lsof` elsewhere) and signals them. Returns the PIDs that were signalled,
 /// possibly empty (nothing was listening / the tool was unavailable).
-#[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn terminal_kill_port(port: u16) -> Result<Vec<u32>, String> {
+fn filter_killable_pids(pids: Vec<u32>, self_pid: u32, port: u16) -> Result<Vec<u32>, String> {
+    let saw_self = pids.contains(&self_pid);
+    let external: Vec<u32> = pids.into_iter().filter(|&pid| pid != self_pid).collect();
+    if external.is_empty() && saw_self {
+        return Err(format!(
+            "refusing to terminate current Cognia process (pid {self_pid}) listening on port {port}"
+        ));
+    }
+    Ok(external)
+}
+
+/// Synchronous port cleanup implementation (runs off the async/IPC thread via
+/// `spawn_blocking` — A29).
+pub fn kill_port_blocking(port: u16) -> Result<Vec<u32>, String> {
     if port == 0 {
         return Err("invalid port".into());
     }
-    let pids = listening_pids(port)?;
+    let self_pid = std::process::id();
+    let pids = filter_killable_pids(listening_pids(port)?, self_pid, port)?;
+    if pids.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut killed = Vec::new();
-    for pid in pids {
-        if kill_pid(pid) {
+    // A29: signal gracefully first, verify port release, and escalate to
+    // SIGKILL only for processes that keep holding the port.
+    for &pid in &pids {
+        if kill_pid_graceful(pid) {
             killed.push(pid);
         }
     }
+    if wait_for_port_release(port, std::time::Duration::from_millis(500))? {
+        return Ok(killed);
+    }
+    let remaining = filter_killable_pids(listening_pids(port)?, self_pid, port)?;
+    for pid in remaining {
+        if kill_pid(pid) && !killed.contains(&pid) {
+            killed.push(pid);
+        }
+    }
+    if !wait_for_port_release(port, std::time::Duration::from_millis(500))? {
+        return Err(format!(
+            "port {port} is still occupied after signalling listening processes"
+        ));
+    }
     Ok(killed)
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn terminal_kill_port(port: u16) -> Result<Vec<u32>, String> {
+    tokio::task::spawn_blocking(move || kill_port_blocking(port))
+        .await
+        .map_err(|e| format!("port cleanup task failed: {e}"))?
+}
+
+fn wait_for_port_release(port: u16, timeout: std::time::Duration) -> Result<bool, String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if listening_pids(port)?.is_empty() {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
 }
 
 /// Parse `netstat -ano -p tcp` output for PIDs listening on `port`. Pure (no
@@ -194,16 +246,60 @@ fn parse_lsof_pids(output: &str) -> Vec<u32> {
     pids
 }
 
+#[allow(dead_code)]
+fn parse_netstat_output(
+    success: bool,
+    status_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    port: u16,
+) -> Result<Vec<u32>, String> {
+    if !success {
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("netstat failed with status {status_code:?}")
+        } else {
+            format!("netstat failed (status {status_code:?}): {detail}")
+        });
+    }
+    Ok(parse_netstat_pids(stdout, port))
+}
+
+#[allow(dead_code)]
+fn parse_lsof_output(
+    success: bool,
+    status_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> Result<Vec<u32>, String> {
+    if success {
+        return Ok(parse_lsof_pids(stdout));
+    }
+    // `lsof` exits with status 1 and empty output/stderr when no processes match.
+    if status_code == Some(1) && stdout.trim().is_empty() && stderr.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let detail = stderr.trim();
+    Err(if detail.is_empty() {
+        format!("lsof failed with status {status_code:?}")
+    } else {
+        format!("lsof failed (status {status_code:?}): {detail}")
+    })
+}
+
 #[cfg(windows)]
 fn listening_pids(port: u16) -> Result<Vec<u32>, String> {
     let output = std::process::Command::new("netstat")
         .args(["-ano", "-p", "tcp"])
         .output()
         .map_err(|e| format!("netstat failed: {e}"))?;
-    Ok(parse_netstat_pids(
+    parse_netstat_output(
+        output.status.success(),
+        output.status.code(),
         &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
         port,
-    ))
+    )
 }
 
 #[cfg(not(windows))]
@@ -212,7 +308,30 @@ fn listening_pids(port: u16) -> Result<Vec<u32>, String> {
         .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
         .output()
         .map_err(|e| format!("lsof failed: {e}"))?;
-    Ok(parse_lsof_pids(&String::from_utf8_lossy(&output.stdout)))
+    parse_lsof_output(
+        output.status.success(),
+        output.status.code(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+#[cfg(windows)]
+fn kill_pid_graceful(pid: u32) -> bool {
+    std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string()])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn kill_pid_graceful(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 #[cfg(windows)]
@@ -235,7 +354,10 @@ fn kill_pid(pid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{assemble_path_injection, parse_lsof_pids, parse_netstat_pids};
+    use super::{
+        assemble_path_injection, filter_killable_pids, parse_lsof_output, parse_lsof_pids,
+        parse_netstat_output, parse_netstat_pids,
+    };
     use std::path::{Path, PathBuf};
 
     /// Ordering is the whole contract: an explicitly installed (managed) copy
@@ -306,5 +428,33 @@ mod tests {
         // The path doesn't need to exist for the assertion — we're just
         // confirming the join shape.
         assert!(expected.to_string_lossy().contains("resources"));
+    }
+
+    #[test]
+    fn parse_lsof_and_netstat_outputs_surface_tool_errors_and_skip_self_pid() {
+        // lsof exit 1 with empty stdout+stderr means no listeners.
+        assert_eq!(
+            parse_lsof_output(false, Some(1), "", "").unwrap(),
+            Vec::<u32>::new()
+        );
+        // lsof exit 1 with stderr is a real tool error, never "port released".
+        assert!(parse_lsof_output(false, Some(1), "", "lsof: permission denied").is_err());
+        // lsof exit 2 is an error even with empty stderr.
+        assert!(parse_lsof_output(false, Some(2), "", "").is_err());
+        // lsof exit 0 returns PIDs even if stderr carries a benign warning.
+        assert_eq!(
+            parse_lsof_output(true, Some(0), "101\n202\n", "lsof: WARNING: can't stat()").unwrap(),
+            vec![101, 202]
+        );
+        // netstat non-zero exit returns Err.
+        assert!(parse_netstat_output(false, Some(1), "", "access denied", 3000).is_err());
+
+        // Self PID is filtered out; if only self PID holds the port, refuse explicitly.
+        assert_eq!(
+            filter_killable_pids(vec![100, 200], 100, 3000).unwrap(),
+            vec![200]
+        );
+        assert!(filter_killable_pids(vec![100], 100, 3000).is_err());
+        assert!(filter_killable_pids(vec![], 100, 3000).unwrap().is_empty());
     }
 }

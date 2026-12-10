@@ -58,6 +58,8 @@ import {
   type SshConnectOutcome,
 } from "@/lib/terminal/ssh-connect"
 import {
+  parseHostKeyChange,
+  parseHostKeyUnknown,
   parseKeyboardInteractiveChallenge,
   type SshKeyboardInteractiveChallenge,
 } from "@/lib/terminal/ssh-host-key"
@@ -73,6 +75,12 @@ const INVALID_PROFILE_PREFIX = "invalid SSH host profile: "
 
 export interface SshConnectInput {
   hostId: string
+  /**
+   * Locked SSH profile snapshot captured when the session originally opened
+   * (A06: ensures Restart reconnects to the original target instead of
+   * re-resolving a mutable profile id from local settings).
+   */
+  lockedProfile?: SshHostProfile
   /**
    * The profile set to resolve against. Defaults to the saved settings. The
    * editor passes its in-flight list so a just-typed port or bastion is used
@@ -127,32 +135,79 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
     host: string
     port: number
     challenge: SshKeyboardInteractiveChallenge
+    requestInput: SshConnectInput
   } | null>(null)
   const [otpValue, setOtpValue] = useState("")
-  const lastInput = useRef<SshConnectInput | null>(null)
   const retryRef = useRef<((input: SshConnectInput) => Promise<unknown>) | null>(null)
+  const pendingInputByEndpoint = useRef<Map<string, SshConnectInput>>(new Map())
+  const latestCapturedInput = useRef<SshConnectInput | null>(null)
 
-  const hostKeyGuard = useSshHostKeyChange({
-    onForgotten: (forgotten) => {
-      const input = lastInput.current
+  const clearCachedInput = (
+    boundInput: SshConnectInput | undefined,
+    host?: string,
+    port?: number
+  ): void => {
+    const endpointKey = host && typeof port === "number" ? `${host}:${port}` : null
+    const target =
+      boundInput ?? (endpointKey ? pendingInputByEndpoint.current.get(endpointKey) : undefined)
+    if (endpointKey) {
+      pendingInputByEndpoint.current.delete(endpointKey)
+    }
+    if (target) {
+      for (const [k, v] of pendingInputByEndpoint.current.entries()) {
+        if (v === target) pendingInputByEndpoint.current.delete(k)
+      }
+      if (latestCapturedInput.current === target) {
+        latestCapturedInput.current = null
+      }
+    }
+  }
+
+  const resolveBoundInput = (
+    boundInput: SshConnectInput | undefined,
+    host?: string,
+    port?: number
+  ): SshConnectInput | null => {
+    if (boundInput) {
+      clearCachedInput(boundInput, host, port)
+      return boundInput
+    }
+    if (host && typeof port === "number") {
+      const key = `${host}:${port}`
+      const matched = pendingInputByEndpoint.current.get(key)
+      if (matched) {
+        clearCachedInput(matched, host, port)
+        return matched
+      }
+    }
+    const fallback = latestCapturedInput.current
+    if (fallback) clearCachedInput(fallback, host, port)
+    return fallback
+  }
+
+  const hostKeyGuard = useSshHostKeyChange<SshConnectInput>({
+    onForgotten: (forgotten, boundInput) => {
+      // C06: retry the exact request that triggered this host-key dialog, never
+      // a shared ref that a concurrent connection may have overwritten.
+      const input = resolveBoundInput(boundInput, forgotten.host, forgotten.port)
       if (input && retryRef.current) {
-        // After forgetting the previous key, pass the presented fingerprint so
-        // the strict pre-auth check does not prompt a second time for the key
-        // the user just inspected and chose to trust.
         void retryRef.current({
           ...input,
           acceptHostKeyFingerprint: forgotten.presentedFingerprint,
         })
       }
     },
-    onAcceptedUnknown: (unknown) => {
-      const input = lastInput.current
+    onAcceptedUnknown: (unknown, boundInput) => {
+      const input = resolveBoundInput(boundInput, unknown.host, unknown.port)
       if (input && retryRef.current) {
         void retryRef.current({
           ...input,
           acceptHostKeyFingerprint: unknown.presentedFingerprint,
         })
       }
+    },
+    onDismiss: (dismissed, boundInput) => {
+      clearCachedInput(boundInput, dismissed.host, dismissed.port)
     },
   })
   const { capture } = hostKeyGuard
@@ -178,8 +233,16 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
 
   const connect = useCallback(
     async (input: SshConnectInput): Promise<SshConnectOutcome | null> => {
-      const profiles = input.profiles ?? readSavedSshHosts()
-      const launch = resolveSshHostLaunch(input.hostId, profiles)
+      const baseProfiles = input.profiles ?? readSavedSshHosts()
+      // A06: always override any same-id entry with `lockedProfile` so an edited
+      // settings profile with the same id can never hijack an SSH Restart.
+      const effectiveProfiles = input.lockedProfile
+        ? [input.lockedProfile, ...baseProfiles.filter((p) => p.id !== input.lockedProfile!.id)]
+        : baseProfiles
+      const launch = resolveSshHostLaunch(
+        input.lockedProfile?.id ?? input.hostId,
+        effectiveProfiles
+      )
       if (launch.kind === "unknownHost") {
         fail(t("unknownHost"))
         return null
@@ -203,13 +266,12 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
 
       const profile = launch.profile
       const name = profile.name.trim() || `${profile.username}@${profile.host}`
-      lastInput.current = input
       setPendingHostId(profile.id)
       let outcome: SshConnectOutcome
       try {
         outcome = await connectImpl({
           profile,
-          allProfiles: profiles,
+          allProfiles: effectiveProfiles,
           rows: input.rows ?? DEFAULT_ROWS,
           cols: input.cols ?? DEFAULT_COLS,
           projectId: input.projectId,
@@ -230,11 +292,26 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
       if (outcome.kind === "error") {
         // A changed server key is refused before anything else can happen, and
         // it is the one failure the user must adjudicate rather than retry.
-        if (capture(outcome.message)) return outcome
+        if (capture(outcome.message, input)) {
+          // C06: key by the actual failing endpoint (target OR bastion hop) so
+          // bastion dismissals and fallbacks match and never leak entries.
+          const parsed = parseHostKeyChange(outcome.message) ?? parseHostKeyUnknown(outcome.message)
+          const endpointKey = parsed
+            ? `${parsed.host}:${parsed.port}`
+            : `${profile.host}:${profile.port}`
+          pendingInputByEndpoint.current.set(endpointKey, input)
+          latestCapturedInput.current = input
+          return outcome
+        }
         const challenge = parseKeyboardInteractiveChallenge(outcome.message)
         if (challenge) {
           setOtpValue("")
-          setOtpChallenge({ host: profile.host, port: profile.port, challenge })
+          setOtpChallenge({
+            host: profile.host,
+            port: profile.port,
+            challenge,
+            requestInput: input,
+          })
           return outcome
         }
         if (outcome.message.startsWith(`${SSH_PROFILE_NOT_ON_HOST}:`)) {
@@ -267,9 +344,16 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
       if (input.replacesSessionId) {
         const store = useTerminalStore.getState()
         store.adoptReplacedSessionMeta?.(input.replacesSessionId, outcome.sessionId)
-        await killFromDock(input.replacesSessionId, store).catch((error) => {
-          console.warn("use-ssh-connect: closing the replaced session failed", error)
-        })
+        // A06: use strict kill so a refused/failed stop is surfaced instead of
+        // silently dropping the tab while leaving an orphan SSH session alive.
+        await killFromDock(input.replacesSessionId, store, undefined, { strict: true }).catch(
+          (error) => {
+            console.warn("use-ssh-connect: closing the replaced session failed", error)
+            toast.error(t("failed", { name }), {
+              description: error instanceof Error ? error.message : String(error),
+            })
+          }
+        )
       }
       if (revealDock) useTerminalStore.getState().setPanelOpen(true)
       /**
@@ -296,14 +380,14 @@ export function useSshConnect(options: UseSshConnectOptions = {}): UseSshConnect
   }, [connect])
 
   const submitOtp = useCallback(() => {
-    const input = lastInput.current
+    const input = otpChallenge?.requestInput ?? null
     const code = otpValue
     setOtpChallenge(null)
     setOtpValue("")
     if (input && retryRef.current && code.trim().length > 0) {
       void retryRef.current({ ...input, otpCode: code })
     }
-  }, [otpValue])
+  }, [otpChallenge, otpValue])
 
   const otpDialog = otpChallenge ? (
     <AlertDialog

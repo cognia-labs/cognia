@@ -40,6 +40,27 @@ jest.mock("./host-capabilities", () => ({
   ensureHostCapabilities: () => mockEnsureHostCapabilities(),
 }))
 
+let mockTransportChain: string[] | null = null
+jest.mock("./pick-transport", () => {
+  const actual = jest.requireActual("./pick-transport")
+  return {
+    ...actual,
+    selectTerminalTransportChain: () => mockTransportChain ?? actual.selectTerminalTransportChain(),
+  }
+})
+
+let mockCaptureRemoteError: Error | null = null
+jest.mock("./host-target", () => {
+  const actual = jest.requireActual("./host-target")
+  return {
+    ...actual,
+    captureActiveTerminalRemoteTarget: (...args: unknown[]) =>
+      mockCaptureRemoteError
+        ? Promise.reject(mockCaptureRemoteError)
+        : actual.captureActiveTerminalRemoteTarget(...args),
+  }
+})
+
 const mockedSpawn = spawnFromDock as jest.MockedFunction<typeof spawnFromDock>
 
 function withSettings(terminal: Record<string, unknown>) {
@@ -340,5 +361,29 @@ describe("spawnDefaultTerminal — following the conversation", () => {
     } as never)
     await spawnDefaultTerminal({ sessionExecutionContext: null })
     expect(lastRequest().cwd).toBe("/repos/app/packages")
+  })
+
+  it("A02: skips ensureHostCapabilities when pinned local so remote defaultShell cannot leak", async () => {
+    mockHostCapabilities = { defaultShell: "/remote/fish" }
+    await spawnDefaultTerminal({ local: true, sessionExecutionContext: null })
+    expect(mockEnsureHostCapabilities).not.toHaveBeenCalled()
+    expect(lastRequest().shell).toBe("/platform/default")
+    expect(mockedSpawn.mock.calls.at(-1)?.[0]).toMatchObject({ local: true })
+  })
+
+  it("A02: fails closed instead of falling back to an unbound spawn when remote target capture rejects", async () => {
+    mockTransportChain = ["ws", "webrtc"]
+    mockCaptureRemoteError = new Error("terminal host changed before the launch could bind")
+    try {
+      const outcome = await spawnDefaultTerminal({ sessionExecutionContext: null })
+      expect(outcome).toEqual({
+        kind: "error",
+        message: "terminal host changed before the launch could bind",
+      })
+      expect(mockedSpawn).not.toHaveBeenCalled()
+    } finally {
+      mockTransportChain = null
+      mockCaptureRemoteError = null
+    }
   })
 })

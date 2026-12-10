@@ -39,6 +39,10 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { BAUD_RATES } from "@/lib/terminal/serial"
 import { isTauri } from "@/lib/tauri"
+import {
+  subscribeActiveRemoteEndpoint,
+  subscribeActiveRemoteTransport,
+} from "@/lib/tauri/transport-routing"
 import type { TerminalProfile } from "@/lib/terminal/profiles"
 import type { SshHostProfile } from "@/lib/terminal/ssh-profiles"
 import {
@@ -49,6 +53,7 @@ import {
   type ShellPlatform,
 } from "@/lib/terminal/shell-detect"
 import { useHostCapabilities } from "@/hooks/terminal/use-host-capabilities"
+import { currentTerminalTargetKey } from "@/lib/terminal/host-target"
 
 /**
  * What a serial row opens at when the user clicks it rather than reaching for
@@ -273,9 +278,26 @@ export function TerminalShellPicker({
   const [serialPorts, setSerialPorts] = useState<
     readonly { path: string; product: string | null }[]
   >([])
-  const [tmuxSessions, setTmuxSessions] = useState<
-    readonly { name: string; windowCount: number }[]
-  >([])
+  // A18: subscribe reactively to remote endpoint changes so `activeHostKey`
+  // updates immediately even when the picker stays mounted without a parent re-render.
+  const [activeHostKey, setActiveHostKey] = useState(() => currentTerminalTargetKey())
+  useEffect(() => {
+    const sync = () => setActiveHostKey(currentTerminalTargetKey())
+    sync()
+    const offEndpoint = subscribeActiveRemoteEndpoint(sync)
+    const offTransport = subscribeActiveRemoteTransport(sync)
+    return () => {
+      offEndpoint()
+      offTransport()
+    }
+  }, [host])
+  const [tmuxState, setTmuxState] = useState<{
+    hostKey: string
+    sessions: readonly { name: string; windowCount: number }[]
+  }>(() => ({ hostKey: activeHostKey, sessions: [] }))
+  // A18: derive empty immediately when activeHostKey changes so stale tmux
+  // entries from a previous Host can never render even for a single frame.
+  const tmuxSessions = tmuxState.hostKey === activeHostKey ? tmuxState.sessions : []
   useEffect(() => {
     if (!onNewSerialPort) return
     let alive = true
@@ -293,17 +315,18 @@ export function TerminalShellPicker({
   useEffect(() => {
     if (!onAttachTmuxSession) return
     let alive = true
+    const targetHostKey = activeHostKey
     void listTmuxSessions()
       .then((sessions) => {
-        if (alive) setTmuxSessions(sessions)
+        if (alive) setTmuxState({ hostKey: targetHostKey, sessions })
       })
       .catch(() => {
-        /* tmux not installed, or no server running — show no section */
+        if (alive) setTmuxState({ hostKey: targetHostKey, sessions: [] })
       })
     return () => {
       alive = false
     }
-  }, [listTmuxSessions, onAttachTmuxSession])
+  }, [activeHostKey, host, listTmuxSessions, onAttachTmuxSession])
 
   // The host already filtered to shells that exist on it, so there is nothing
   // left for the PATH scan to narrow — and nothing it *could* narrow, since it

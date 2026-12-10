@@ -129,6 +129,10 @@ export interface SessionInfo {
     cwdTracking: boolean
     degradedReason: string | null
   }
+  /** True once a nonce-valid OSC 633 event has been observed on the active shell (A28). */
+  integrationReady?: boolean
+  /** Bumped whenever the backing shell process is replaced in place (e.g. SSH reconnect — A28). */
+  shellGeneration?: number
   replay?: {
     firstSequence: number
     lastSequence: number

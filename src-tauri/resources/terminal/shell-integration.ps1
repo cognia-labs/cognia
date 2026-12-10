@@ -55,10 +55,16 @@ if (-not (Get-Variable -Name __CogniaOriginalPrompt -Scope Global -ErrorAction S
     }
 }
 
+$Global:__CogniaFirstPrompt = $true
+
 function Global:prompt {
     $exitCode = $LASTEXITCODE
     if ($null -eq $exitCode) { $exitCode = 0 }
-    __Cognia-EmitWith 'D' $exitCode
+    if ($Global:__CogniaFirstPrompt) {
+        $Global:__CogniaFirstPrompt = $false
+    } else {
+        __Cognia-EmitWith 'D' $exitCode
+    }
     __Cognia-EmitWith 'P' ("Cwd=" + (Get-Location).Path)
     __Cognia-Emit 'A'
     $rendered = & $Global:__CogniaOriginalPrompt

@@ -87,6 +87,34 @@ export class TerminalBackpressure {
     this.flush()
   }
 
+  /**
+   * Flush pending bytes immediately and invoke `cb` at the exact xterm write
+   * ack barrier right after this flush (A26) — never starved by subsequent
+   * output from later commands. Runs synchronously when nothing is in flight.
+   */
+  flushAndThen(cb: () => void): void {
+    if (this.disposed) return
+    const runIsolated = () => {
+      if (this.disposed) return
+      try {
+        cb()
+      } catch {
+        /* isolate waiter failures */
+      }
+    }
+    if (this.pending.length > 0) {
+      this.flush(runIsolated)
+      return
+    }
+    if (this.unackedBytes === 0) {
+      runIsolated()
+      return
+    }
+    // Zero-byte barrier rides xterm's strict FIFO write queue and fires as soon
+    // as all writes submitted before this point have been rendered.
+    this.term.write(new Uint8Array(0), runIsolated)
+  }
+
   dispose(): void {
     this.disposed = true
     this.pending = []
@@ -102,14 +130,17 @@ export class TerminalBackpressure {
     return this.paused
   }
 
-  private flush(): void {
+  private flush(afterAck?: () => void): void {
     this.scheduled = false
     if (this.disposed || this.pending.length === 0) return
     const merged = mergeChunks(this.pending, this.pendingBytes)
     this.pending = []
     this.pendingBytes = 0
     this.unackedBytes += merged.length
-    this.term.write(merged, () => this.ack(merged.length))
+    this.term.write(merged, () => {
+      this.ack(merged.length)
+      afterAck?.()
+    })
   }
 
   private ack(bytes: number): void {

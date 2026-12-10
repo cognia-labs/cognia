@@ -101,11 +101,18 @@ export function SshHosts() {
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
   const terminal = useMemo<TerminalSettings>(() => settings?.terminal ?? {}, [settings?.terminal])
   const hosts = useMemo(() => (terminal.sshHosts ?? []) as SshHostProfile[], [terminal.sshHosts])
+  // A08: mirror latest edited hosts synchronously so rapid sequential edits
+  // never overwrite a cleared `credentialRef` from a stale render closure.
+  const hostsRef = useRef<SshHostProfile[]>(hosts)
+  useEffect(() => {
+    hostsRef.current = hosts
+  }, [hosts])
   const [secrets, setSecrets] = useState<Record<string, string>>({})
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [query, setQuery] = useState("")
   const [pendingRemoval, setPendingRemoval] = useState<SshHostProfile | null>(null)
   const [removingId, setRemovingId] = useState<string | null>(null)
+  const [savingCredentialId, setSavingCredentialId] = useState<string | null>(null)
   const sshConnect = useSshConnect()
   const hostSyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** The keyring lives on the desktop; nowhere else can a secret be written. */
@@ -120,6 +127,7 @@ export function SshHosts() {
 
   const persistHosts = useCallback(
     async (next: SshHostProfile[]): Promise<void> => {
+      hostsRef.current = next
       const nextTerminal = { ...terminal, sshHosts: next }
       await save({ terminal: nextTerminal })
       if (!isTauri()) return
@@ -142,7 +150,36 @@ export function SshHosts() {
   )
 
   function updateHost(id: string, patch: Partial<SshHostProfile>): void {
-    void persistHosts(hosts.map((host) => (host.id === id ? { ...host, ...patch } : host)))
+    const currentHosts = hostsRef.current
+    const existing = currentHosts.find((host) => host.id === id)
+    // A08: never retain a saved keyring reference after changing host, port,
+    // username, privateKeyPath, jumpHostId, or proxyCommand — otherwise a secret
+    // bound to one server/route could be presented to another endpoint.
+    const endpointChanged =
+      existing !== undefined &&
+      ((patch.host !== undefined && patch.host !== existing.host) ||
+        (patch.port !== undefined && patch.port !== existing.port) ||
+        (patch.username !== undefined && patch.username !== existing.username) ||
+        ("privateKeyPath" in patch &&
+          (patch.privateKeyPath ?? undefined) !== (existing.privateKeyPath ?? undefined)) ||
+        ("jumpHostId" in patch && (patch.jumpHostId ?? null) !== (existing.jumpHostId ?? null)) ||
+        ("proxyCommand" in patch &&
+          (patch.proxyCommand ?? undefined) !== (existing.proxyCommand ?? undefined)))
+    const shouldClearCredential =
+      endpointChanged && existing?.credentialRef !== undefined && patch.credentialRef === undefined
+    const sanitizedPatch: Partial<SshHostProfile> = shouldClearCredential
+      ? { ...patch, credentialRef: undefined }
+      : patch
+    if (endpointChanged) {
+      setSecrets((current) => (current[id] ? { ...current, [id]: "" } : current))
+    }
+    if (shouldClearCredential && canStoreSecrets && existing?.credentialRef) {
+      void clearSshCredential(existing.credentialRef).catch(() => undefined)
+    }
+    const nextHosts = currentHosts.map((host) =>
+      host.id === id ? { ...host, ...sanitizedPatch } : host
+    )
+    void persistHosts(nextHosts)
   }
 
   const setOpen = useCallback((id: string, open: boolean) => {
@@ -179,15 +216,16 @@ export function SshHosts() {
   )
 
   const addHost = useCallback((): string => {
-    const id = nextSshHostId(hosts)
-    void persistHosts([...hosts, blankHost(id)])
+    const currentHosts = hostsRef.current
+    const id = nextSshHostId(currentHosts)
+    void persistHosts([...currentHosts, blankHost(id)])
     // A new host is a form to fill in, so it opens rather than appearing as a
     // collapsed line with a warning on it.
     setOpen(id, true)
     setQuery("")
     reveal(id)
     return id
-  }, [blankHost, hosts, persistHosts, reveal, setOpen])
+  }, [blankHost, persistHosts, reveal, setOpen])
 
   /**
    * `?sshHost=` opens a host; `?sshHost=new` starts one. Applied once per link,
@@ -219,8 +257,11 @@ export function SshHosts() {
   useEffect(() => {
     if (!linkedNewHostId || persistedLinkedHost.current === linkedNewHostId) return
     persistedLinkedHost.current = linkedNewHostId
-    void persistHosts([...hosts, blankHost(linkedNewHostId)])
-  }, [blankHost, hosts, linkedNewHostId, persistHosts])
+    const currentHosts = hostsRef.current
+    if (!currentHosts.some((host) => host.id === linkedNewHostId)) {
+      void persistHosts([...currentHosts, blankHost(linkedNewHostId)])
+    }
+  }, [blankHost, linkedNewHostId, persistHosts])
 
   useEffect(() => {
     if (!linkedHost) return
@@ -231,21 +272,23 @@ export function SshHosts() {
   }, [linkedHost, linkedNewHostId, reveal, router, searchParams])
 
   function duplicateHost(profile: SshHostProfile): void {
-    const id = nextSshHostId(hosts)
+    const currentHosts = hostsRef.current
+    const latest = currentHosts.find((host) => host.id === profile.id) ?? profile
+    const id = nextSshHostId(currentHosts)
     const copy: SshHostProfile = {
-      ...profile,
+      ...latest,
       id,
-      name: t("copyName", { name: profile.name.trim() || sshAddress(profile) }),
+      name: t("copyName", { name: latest.name.trim() || sshAddress(latest) }),
       // The keyring entry is keyed by the original's id and is not copied: a
       // second profile silently sharing one password is how a rotation on one
       // breaks the other.
       credentialRef: undefined,
-      localForwards: profile.localForwards?.map((rule) => ({ ...rule })),
+      localForwards: latest.localForwards?.map((rule) => ({ ...rule })),
       // A remote forward opens a port on someone else's machine. A copy starts
       // with every one of them off, like a newly added rule (ADR-0082 §9).
-      remoteForwards: profile.remoteForwards?.map((rule) => ({ ...rule, enabled: false })),
+      remoteForwards: latest.remoteForwards?.map((rule) => ({ ...rule, enabled: false })),
     }
-    void persistHosts([...hosts, copy])
+    void persistHosts([...currentHosts, copy])
     setOpen(id, true)
     reveal(id)
   }
@@ -253,8 +296,10 @@ export function SshHosts() {
   async function removeHost(profile: SshHostProfile): Promise<void> {
     setRemovingId(profile.id)
     try {
-      if (profile.credentialRef) await clearSshCredential(profile.credentialRef)
-      await persistHosts(hosts.filter((host) => host.id !== profile.id))
+      const latestBefore = hostsRef.current.find((host) => host.id === profile.id) ?? profile
+      const refToClear = latestBefore.credentialRef ?? profile.credentialRef
+      if (refToClear) await clearSshCredential(refToClear)
+      await persistHosts(hostsRef.current.filter((host) => host.id !== profile.id))
       // `nextSshHostId` reuses `ssh-N`, so without this the next host added
       // inherits the removed one's cached reachability answer in `/devices`
       // for the probe TTL.
@@ -309,28 +354,52 @@ export function SshHosts() {
   }
 
   async function connect(profile: SshHostProfile): Promise<void> {
-    let effective = profile
-    let profiles = hosts
-    const secret = secrets[profile.id]
+    const initialList = hostsRef.current
+    const initialTarget = initialList.find((host) => host.id === profile.id) ?? profile
+    let effective = initialTarget
+    let profiles = initialList
+    const secret = secrets[initialTarget.id]
     // Agent auth never writes a keyring entry: the agent holds the key. A
     // secret can still linger in state from before the method was switched,
     // so gate on the method rather than on the field being empty.
-    if (secret && profile.authMethod !== "agent" && canStoreSecrets) {
+    if (secret && initialTarget.authMethod !== "agent" && canStoreSecrets) {
+      setSavingCredentialId(initialTarget.id)
       try {
         await saveSshCredential(
-          profile.id,
-          profile.authMethod === "password" ? { password: secret } : { passphrase: secret }
+          initialTarget.id,
+          initialTarget.authMethod === "password" ? { password: secret } : { passphrase: secret }
         )
       } catch (error) {
         toast.error(t("toasts.credentialSaveFailed"), {
           description: error instanceof Error ? error.message : String(error),
         })
         return
+      } finally {
+        setSavingCredentialId(null)
       }
-      effective = { ...profile, credentialRef: profile.id }
-      profiles = hosts.map((host) => (host.id === profile.id ? effective : host))
+      // A08: re-read the latest hosts after keyring IPC; if the user edited
+      // this host's endpoint while Keychain was busy, clear the just-written
+      // secret and abort rather than resurrecting or binding it to another host.
+      const latestList = hostsRef.current
+      const latestTarget = latestList.find((host) => host.id === initialTarget.id)
+      const drifted =
+        !latestTarget ||
+        latestTarget.host !== initialTarget.host ||
+        latestTarget.port !== initialTarget.port ||
+        latestTarget.username !== initialTarget.username ||
+        (latestTarget.privateKeyPath ?? undefined) !==
+          (initialTarget.privateKeyPath ?? undefined) ||
+        (latestTarget.jumpHostId ?? null) !== (initialTarget.jumpHostId ?? null) ||
+        (latestTarget.proxyCommand ?? undefined) !== (initialTarget.proxyCommand ?? undefined) ||
+        latestTarget.authMethod !== initialTarget.authMethod
+      if (drifted) {
+        void clearSshCredential(initialTarget.id).catch(() => undefined)
+        return
+      }
+      effective = { ...latestTarget, credentialRef: latestTarget.id }
+      profiles = latestList.map((host) => (host.id === latestTarget.id ? effective : host))
       await persistHosts(profiles)
-      setSecrets((current) => ({ ...current, [profile.id]: "" }))
+      setSecrets((current) => ({ ...current, [latestTarget.id]: "" }))
     }
     // The just-saved credential and any just-typed field are in `profiles`
     // before the settings write has been read back, so the connection uses
@@ -365,6 +434,17 @@ export function SshHosts() {
           <SshConfigImportDialog
             hosts={hosts}
             onImport={async (result) => {
+              // A08: best-effort remove keyring entries stripped by import overwrite.
+              if (canStoreSecrets) {
+                const nextById = new Map(result.profiles.map((profile) => [profile.id, profile]))
+                for (const prev of hostsRef.current) {
+                  if (!prev.credentialRef) continue
+                  const updated = nextById.get(prev.id)
+                  if (updated && updated.credentialRef !== prev.credentialRef) {
+                    void clearSshCredential(prev.credentialRef).catch(() => undefined)
+                  }
+                }
+              }
               await persistHosts(result.profiles)
               // A jump host the user declined to import means the profile
               // connects direct — to a different machine than their config
@@ -458,7 +538,9 @@ export function SshHosts() {
                 setSecrets((current) => ({ ...current, [profile.id]: value }))
               }
               canStoreSecrets={canStoreSecrets}
-              connecting={sshConnect.pendingHostId === profile.id}
+              connecting={
+                sshConnect.pendingHostId === profile.id || savingCredentialId === profile.id
+              }
               removing={removingId === profile.id}
               onUpdate={(patch) => updateHost(profile.id, patch)}
               onAuthMethodChange={(method) => void changeAuthMethod(profile, method)}

@@ -25,7 +25,7 @@ export interface StartupCommandRunner {
 
 export interface StartupCommandSession {
   /** Write data (command + \r) to the PTY. */
-  write: (data: string) => void
+  write: (data: string) => void | Promise<void>
   /**
    * Register a one-time listener for the next prompt (OSC 633 A).
    * Returns an unsubscribe function. Returns `null` if shell integration
@@ -38,34 +38,54 @@ export interface StartupCommandSession {
  * Execute startup commands sequentially. Returns a handle with a `cancel`
  * method so the session can abort on close/disconnect.
  */
+export interface StartupCommandOptions {
+  /** Wait for an initial prompt_start before writing commands[0] (A21). */
+  waitForInitialPrompt?: boolean
+  /** Abort remaining commands when a wait times out instead of typing into a foreground program (A21). */
+  abortOnTimeout?: boolean
+  /** Abort if the shell is currently running a foreground command (A21). */
+  isShellBusy?: () => boolean
+}
+
 export function runStartupCommands(
   session: StartupCommandSession,
-  commands: readonly string[]
+  commands: readonly string[],
+  options: StartupCommandOptions = {}
 ): StartupCommandRunner {
   let cancelled = false
   let currentTimeout: ReturnType<typeof setTimeout> | null = null
   let currentUnsub: (() => void) | null = null
 
   async function execute() {
+    if (options.waitForInitialPrompt && session.onNextPrompt && commands.length > 0) {
+      const initialReady = await waitForReady(!options.abortOnTimeout)
+      if (!initialReady || cancelled) return
+    }
     for (let i = 0; i < commands.length; i++) {
-      if (cancelled) break
-      session.write(commands[i]! + "\r")
+      if (cancelled || options.isShellBusy?.()) break
+      try {
+        const result = session.write(commands[i]! + "\r")
+        if (result && typeof (result as PromiseLike<void>).then === "function") {
+          await result
+        }
+      } catch {
+        break
+      }
 
       if (i < commands.length - 1) {
-        // Wait for prompt or timeout before the next command.
-        await waitForReady()
+        const ready = await waitForReady(!options.abortOnTimeout)
+        if (!ready) break
       }
     }
   }
 
-  function waitForReady(): Promise<void> {
+  function waitForReady(proceedOnTimeout: boolean): Promise<boolean> {
     return new Promise((resolve) => {
       if (cancelled) {
-        resolve()
+        resolve(false)
         return
       }
 
-      // Try shell integration first.
       if (session.onNextPrompt) {
         const unsub = session.onNextPrompt(() => {
           if (currentTimeout) {
@@ -73,28 +93,26 @@ export function runStartupCommands(
             currentTimeout = null
           }
           currentUnsub = null
-          resolve()
+          resolve(true)
         })
 
         if (unsub) {
           currentUnsub = unsub
-          // Timeout fallback in case prompt never fires.
           currentTimeout = setTimeout(() => {
             currentTimeout = null
             if (currentUnsub) {
               currentUnsub()
               currentUnsub = null
             }
-            resolve()
+            resolve(proceedOnTimeout)
           }, STARTUP_COMMAND_TIMEOUT_MS)
           return
         }
       }
 
-      // Fallback: simple delay.
       currentTimeout = setTimeout(() => {
         currentTimeout = null
-        resolve()
+        resolve(true)
       }, STARTUP_COMMAND_DELAY_MS)
     })
   }
@@ -130,11 +148,20 @@ export function attachProfileStartupCommands(
   const hasOsc633 = session.info.integrationCapabilities
     ? session.info.integrationCapabilities.osc633
     : true
+  // A21: if a fast shell already emitted its initial `prompt_start` before
+  // `attachProfileStartupCommands` subscribed, don't wait 5s for another one.
+  const alreadyAtPrompt = Boolean((session as { isAtPrompt?: boolean }).isAtPrompt)
+  let shellBusy = Boolean(
+    (session as { hasSeenPromptStart?: boolean; isAtPrompt?: boolean }).hasSeenPromptStart &&
+    !(session as { isAtPrompt?: boolean }).isAtPrompt
+  )
+  const offBusy = session.onIntegration((event) => {
+    if (event.kind === "command_start") shellBusy = true
+    else if (event.kind === "command_end" || event.kind === "prompt_start") shellBusy = false
+  })
   const runner = runStartupCommands(
     {
-      write: (data) => {
-        void session.write(data)
-      },
+      write: (data) => session.write(data),
       onNextPrompt: hasOsc633
         ? (cb) => {
             const off = session.onIntegration((event) => {
@@ -147,11 +174,18 @@ export function attachProfileStartupCommands(
           }
         : undefined,
     },
-    commands
+    commands,
+    {
+      waitForInitialPrompt: hasOsc633 && !alreadyAtPrompt,
+      abortOnTimeout: hasOsc633,
+      isShellBusy: () => shellBusy,
+    }
   )
-  const offExit = session.onExit(() => {
+  const cleanup = () => {
     runner.cancel()
+    offBusy()
     offExit()
-  })
-  return runner
+  }
+  const offExit = session.onExit(cleanup)
+  return { cancel: cleanup }
 }

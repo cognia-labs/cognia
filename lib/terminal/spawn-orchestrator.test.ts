@@ -7,6 +7,7 @@ import {
   spawnFromDock,
   killFromDock,
   restartFromDock,
+  wireSessionToStore,
   RESTART_NOT_LOCAL_PTY,
 } from "./spawn-orchestrator"
 import { __clearLiveSessionsForTesting, getLiveSession } from "./session-registry"
@@ -1373,6 +1374,259 @@ describe("restartFromDock", () => {
       localSpawn.mockRestore()
       remoteSpawn.mockRestore()
       mockHost.tauri = false
+    }
+  })
+})
+
+describe("A09 / C01 / C07 regressions", () => {
+  it("A09: refuses Restart when prior exit was unconfirmed transport disconnect", async () => {
+    const hooks = makeFakeHooks()
+    const store = makeFakeStore()
+    store.registerSession(
+      { id: "gone-1", projectId: null, extensionId: null, origin: "remote", shell: "/bin/bash" },
+      {}
+    )
+    ;(store.sessions["gone-1"] as { exitConfirmed?: boolean }).exitConfirmed = false
+    const outcome = await restartFromDock({
+      sessionId: "gone-1",
+      store,
+      rows: 24,
+      cols: 80,
+      hooks: hooks as never,
+      spawn: jest.fn() as never,
+    })
+    expect(outcome).toMatchObject({ kind: "error" })
+  })
+
+  it("C01: deduplicates parallel restartFromDock calls on the same sessionId", async () => {
+    const hooks = makeFakeHooks()
+    const store = makeFakeStore()
+    const oldSess = makeFakeSession("dup-old")
+    await spawnFromDock({
+      req: baseReq,
+      store,
+      hooks: hooks as never,
+      spawn: async () => oldSess as never,
+    })
+    let spawnCount = 0
+    const spawn = jest.fn(async () => {
+      spawnCount += 1
+      await new Promise((r) => setTimeout(r, 10))
+      return makeFakeSession(`dup-new-${spawnCount}`) as never
+    })
+    const [r1, r2] = await Promise.all([
+      restartFromDock({
+        sessionId: "dup-old",
+        store,
+        rows: 24,
+        cols: 80,
+        hooks: hooks as never,
+        spawn,
+      }),
+      restartFromDock({
+        sessionId: "dup-old",
+        store,
+        rows: 24,
+        cols: 80,
+        hooks: hooks as never,
+        spawn,
+      }),
+    ])
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(r1).toEqual(r2)
+    expect(Object.keys(store.sessions)).toEqual(["dup-new-1"])
+  })
+
+  it("C07: locks active command on command_start so later Enter does not overwrite its label", async () => {
+    const hooks = makeFakeHooks()
+    const store = makeFakeStore()
+    const fake = makeFakeSession("c07-1")
+    await spawnFromDock({
+      req: baseReq,
+      store,
+      hooks: hooks as never,
+      spawn: async () => fake as never,
+    })
+    const live = getLiveSession("c07-1")!
+    await live.write("first-cmd\r")
+    for (const cb of fake.onIntegrationListeners) cb({ kind: "command_start" })
+    // Typeahead Enter while first-cmd is still running
+    await live.write("second-cmd\r")
+    for (const cb of fake.onIntegrationListeners) cb({ kind: "command_end", exit_code: 0 })
+    expect(store.commands.at(-1)?.cmd).toBe("first-cmd")
+  })
+
+  it("C07: wraps writeConfirmed, captures before write resolves, rolls back on rejection, and never double-captures", async () => {
+    const hooks = makeFakeHooks()
+    const store = makeFakeStore()
+    let resolvePending!: () => void
+    let rejectConfirmed!: (err: Error) => void
+    const fake = makeFakeSession("c07-2") as FakeSession & {
+      writeConfirmed: (data: string | Uint8Array) => Promise<void>
+    }
+    fake.write = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePending = resolve
+        })
+    )
+    fake.writeConfirmed = jest.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectConfirmed = reject
+        })
+    )
+    await spawnFromDock({
+      req: baseReq,
+      store,
+      hooks: hooks as never,
+      spawn: async () => fake as never,
+    })
+    const live = getLiveSession("c07-2")!
+
+    // Early OSC 633 C arriving BEFORE write Promise resolves must still lock the submitted command!
+    const writePromise = live.write("early-osc\r")
+    for (const cb of fake.onIntegrationListeners) cb({ kind: "command_start" })
+    resolvePending()
+    await writePromise
+    for (const cb of fake.onIntegrationListeners) cb({ kind: "command_end", exit_code: 0 })
+    expect(store.commands.at(-1)?.cmd).toBe("early-osc")
+
+    // Rejected writeConfirmed must roll back tentative capture.
+    const rejectedPromise = live.writeConfirmed("bad-cmd\r")
+    rejectConfirmed(new Error("not controller"))
+    await expect(rejectedPromise).rejects.toThrow("not controller")
+    for (const cb of fake.onIntegrationListeners) cb({ kind: "command_start" })
+    for (const cb of fake.onIntegrationListeners) cb({ kind: "command_end", exit_code: 0 })
+    expect(store.commands.at(-1)?.cmd).toBe("")
+
+    // Re-entrancy: writeConfirmed delegating synchronously to session.write must capture ONCE, not twice.
+    const fake2 = makeFakeSession("c07-reentrant") as FakeSession & {
+      writeConfirmed: (data: string | Uint8Array) => Promise<void>
+    }
+    fake2.writeConfirmed = function (data: string | Uint8Array) {
+      return this.write(data)
+    }
+    await spawnFromDock({
+      req: baseReq,
+      store,
+      hooks: hooks as never,
+      spawn: async () => fake2 as never,
+    })
+    const live2 = getLiveSession("c07-reentrant")!
+    await live2.writeConfirmed("once-only\r")
+    for (const cb of fake2.onIntegrationListeners) cb({ kind: "command_start" })
+    for (const cb of fake2.onIntegrationListeners) cb({ kind: "command_end", exit_code: 0 })
+    expect(store.commands.at(-1)?.cmd).toBe("once-only")
+    // Queue must now be empty (no duplicate second "once-only" queued).
+    for (const cb of fake2.onIntegrationListeners) cb({ kind: "command_start" })
+    for (const cb of fake2.onIntegrationListeners) cb({ kind: "command_end", exit_code: 0 })
+    expect(store.commands.at(-1)?.cmd).toBe("")
+  })
+
+  it("B02: wireSessionToStore subscribes with tapData instead of onData so early replay is not consumed", () => {
+    const hooks = makeFakeHooks()
+    const store = makeFakeStore()
+    const markTabActivity = jest.fn()
+    ;(store as unknown as { markTabActivity: jest.Mock }).markTabActivity = markTabActivity
+    const taps: Array<(bytes: Uint8Array) => void> = []
+    const fake = {
+      ...makeFakeSession("b02-tap"),
+      onData: jest.fn(() => () => undefined),
+      tapData: jest.fn((cb: (bytes: Uint8Array) => void) => {
+        taps.push(cb)
+        return () => undefined
+      }),
+    }
+    wireSessionToStore(fake as never, store, hooks as never)
+    expect(fake.tapData).toHaveBeenCalledTimes(1)
+    expect(fake.onData).not.toHaveBeenCalled()
+    taps[0]!(new Uint8Array([65]))
+    expect(markTabActivity).toHaveBeenCalledWith("b02-tap")
+  })
+
+  it("A05: holds late LAN session open until fallback finishes, detaching on shared win and killing on total failure", async () => {
+    jest.useFakeTimers()
+    const { selectTerminalTransportChain } = jest.requireMock("./pick-transport") as {
+      selectTerminalTransportChain: jest.Mock
+    }
+    selectTerminalTransportChain.mockReturnValue(["ws", "webrtc"])
+    const hooks = makeFakeHooks()
+
+    // Case 1: LAN times out, resolves late with SAME session id while WAN is still running,
+    // then WAN wins with that id -> late LAN session must be detached (never killed).
+    let resolveLan1!: (s: FakeSession) => void
+    let resolveWan1!: (s: FakeSession) => void
+    const lateLan1 = makeFakeSession("shared-pty-1")
+    const wanWinner = makeFakeSession("shared-pty-1")
+    const spyLan = jest.spyOn(RemoteTerminalSession, "spawnBound").mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolveLan1 = r
+        }) as never
+    )
+    const spyWan = jest.spyOn(RemoteTerminalSession, "spawnWanBound").mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolveWan1 = r
+        }) as never
+    )
+
+    try {
+      const store1 = makeFakeStore()
+      const p1 = spawnFromDock({ req: baseReq, store: store1, hooks: hooks as never })
+      // Advance past half of SPAWN_TIMEOUT_MS (15_000 / 2 = 7_500ms) so LAN times out
+      await jest.advanceTimersByTimeAsync(7_600)
+      // LAN resolves late while WAN is still in flight: MUST NOT detach or kill yet!
+      resolveLan1(lateLan1)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(lateLan1.detached).toBe(0)
+      expect(lateLan1.killed).toBe(0)
+
+      // WAN wins with the same PTY id -> late LAN handle is detached, NOT killed.
+      resolveWan1(wanWinner)
+      const outcome1 = await p1
+      expect(outcome1.kind).toBe("spawned")
+      expect(lateLan1.detached).toBe(1)
+      expect(lateLan1.killed).toBe(0)
+
+      // Case 2: LAN times out and resolves late while WAN FAILS -> late LAN handle
+      // stayed open and is now KILLED (not detached!).
+      let resolveLan2!: (s: FakeSession) => void
+      let rejectWan2!: (err: Error) => void
+      const lateLan2 = makeFakeSession("orphan-pty-2")
+      spyLan.mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveLan2 = r
+          }) as never
+      )
+      spyWan.mockImplementationOnce(
+        () =>
+          new Promise((_r, rej) => {
+            rejectWan2 = rej
+          }) as never
+      )
+      const store2 = makeFakeStore()
+      const p2 = spawnFromDock({ req: baseReq, store: store2, hooks: hooks as never })
+      await jest.advanceTimersByTimeAsync(7_600)
+      resolveLan2(lateLan2)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(lateLan2.detached).toBe(0)
+      expect(lateLan2.killed).toBe(0)
+
+      rejectWan2(new Error("wan failed"))
+      const outcome2 = await p2
+      expect(outcome2.kind).toBe("error")
+      expect(lateLan2.killed).toBe(1)
+      expect(lateLan2.detached).toBe(0)
+    } finally {
+      spyLan.mockRestore()
+      spyWan.mockRestore()
+      selectTerminalTransportChain.mockReturnValue([])
+      jest.useRealTimers()
     }
   })
 })

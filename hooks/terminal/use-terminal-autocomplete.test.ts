@@ -204,4 +204,24 @@ describe("useTerminalAutocomplete", () => {
     expect(result.current.ghost).toBe("")
     expect(result.current.accept()).toBeNull()
   })
+
+  it("B06: never queries autocomplete while a foreground command is running (e.g. sudo password)", async () => {
+    mockSettingsState.settings.terminal.autocomplete.enabled = true
+    mockTerminalState.sessions["s-running"] = {
+      id: "s-running",
+      shell: "/bin/bash",
+      cwd: "/repo",
+      status: "running",
+      lastCommands: [{ cmd: "secret-password-match", exitCode: 0, endedAt: 1 }],
+    }
+    try {
+      const { result } = renderHook(() => useTerminalAutocomplete("s-running"))
+      act(() => feedAll(result.current.feed, "secret"))
+      await waitForAutocomplete(120)
+      expect(result.current.ghost).toBe("")
+      expect(result.current.candidates).toHaveLength(0)
+    } finally {
+      delete mockTerminalState.sessions["s-running"]
+    }
+  })
 })

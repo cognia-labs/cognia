@@ -1,6 +1,11 @@
 "use client"
 
-import { decodeTerminalFrame, encodeTerminalFrame, type TerminalFrame } from "./protocol"
+import {
+  decodeTerminalFrame,
+  encodeTerminalFrame,
+  TERMINAL_FRAME_HEADER_BYTES,
+  type TerminalFrame,
+} from "./protocol"
 
 export type TerminalHostTransport = "local" | "lan" | "wan" | "memory"
 export type TerminalHostConnectionState = "connecting" | "connected" | "reconnecting" | "closed"
@@ -131,29 +136,60 @@ export class WanTerminalHostConnection extends BaseHostConnection {
     }
   }
 
+  private static readonly OPEN_TIMEOUT_MS = 10_000
+
   async open(): Promise<void> {
     if (this.channel.readyState === "open") {
       this.setState("connected")
       this.wire()
       return
     }
+    // C04: fail immediately when the RTCDataChannel is already closing/closed
+    // instead of waiting forever for an "open" event that will never fire.
+    if (this.channel.readyState === "closing" || this.channel.readyState === "closed") {
+      this.setState("closed")
+      throw new Error("terminal WAN channel is closed")
+    }
     await new Promise<void>((resolve, reject) => {
-      this.channel.addEventListener(
-        "open",
-        () => {
-          this.wire()
-          this.setState("connected")
-          resolve()
-        },
-        { once: true }
-      )
-      this.channel.addEventListener(
-        "error",
-        () => reject(new Error("terminal WAN channel failed")),
-        {
-          once: true,
-        }
-      )
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.channel.removeEventListener("open", onOpen)
+        this.channel.removeEventListener("error", onError)
+        this.channel.removeEventListener("close", onClose)
+      }
+      const onOpen = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        this.wire()
+        this.setState("connected")
+        resolve()
+      }
+      const onError = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        this.setState("closed")
+        reject(new Error("terminal WAN channel failed"))
+      }
+      const onClose = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        this.setState("closed")
+        reject(new Error("terminal WAN channel closed before opening"))
+      }
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
+        this.setState("closed")
+        reject(new Error("terminal WAN channel open timed out"))
+      }, WanTerminalHostConnection.OPEN_TIMEOUT_MS)
+      this.channel.addEventListener("open", onOpen, { once: true })
+      this.channel.addEventListener("error", onError, { once: true })
+      this.channel.addEventListener("close", onClose, { once: true })
     })
   }
 
@@ -173,14 +209,55 @@ export class WanTerminalHostConnection extends BaseHostConnection {
     this.setState("closed")
   }
 
+  private partialBuffer: Uint8Array | null = null
+
+  private handleIncomingChunk(chunk: Uint8Array): void {
+    // Fast path: complete single TerminalFrame in one message (normal LAN/DataChannel & <=16 KiB RelayMux).
+    if (this.partialBuffer === null && chunk.byteLength >= TERMINAL_FRAME_HEADER_BYTES) {
+      const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+      const expectedTotal = TERMINAL_FRAME_HEADER_BYTES + view.getUint32(31, false)
+      if (chunk.byteLength === expectedTotal) {
+        this.emitBytes(chunk)
+        return
+      }
+    }
+    // Streaming reassembly for oversized TerminalFrames (e.g. >16 KiB SessionSnapshot
+    // split across RelayMux chunks).
+    let buf: Uint8Array
+    if (this.partialBuffer === null) {
+      buf = chunk
+    } else {
+      buf = new Uint8Array(this.partialBuffer.byteLength + chunk.byteLength)
+      buf.set(this.partialBuffer, 0)
+      buf.set(chunk, this.partialBuffer.byteLength)
+    }
+    let offset = 0
+    while (buf.byteLength - offset >= TERMINAL_FRAME_HEADER_BYTES) {
+      const view = new DataView(buf.buffer, buf.byteOffset + offset, buf.byteLength - offset)
+      const expectedTotal = TERMINAL_FRAME_HEADER_BYTES + view.getUint32(31, false)
+      if (buf.byteLength - offset < expectedTotal) break
+      const slice = buf.slice(offset, offset + expectedTotal)
+      offset += expectedTotal
+      this.emitBytes(slice)
+    }
+    this.partialBuffer = offset < buf.byteLength ? buf.slice(offset) : null
+  }
+
   private wire(): void {
     if (this.wired) return
     this.wired = true
     this.channel.binaryType = "arraybuffer"
     this.channel.addEventListener("message", (event) => {
-      if (event.data instanceof ArrayBuffer) this.emitBytes(event.data)
+      if (event.data instanceof ArrayBuffer) this.handleIncomingChunk(new Uint8Array(event.data))
     })
-    this.channel.addEventListener("close", () => this.setState("closed"), { once: true })
+    this.channel.addEventListener(
+      "close",
+      () => {
+        this.partialBuffer = null
+        this.setState("closed")
+      },
+      { once: true }
+    )
   }
 }
 

@@ -20,6 +20,7 @@ import {
   captureActiveTerminalRemoteTarget,
   captureSessionRemoteTarget,
   currentTerminalTargetKey,
+  isRemoteTerminalSessionRow,
   openBoundSessionTarget,
 } from "./host-target"
 
@@ -305,5 +306,58 @@ describe("captureSessionRemoteTarget", () => {
         }
       )
     ).rejects.toThrow(/another paired host/i)
+  })
+})
+
+describe("A03 / A12 / A13 regressions", () => {
+  it("A03: treats a desktop-reattached phone PTY (origin remote, remoteHost null) as local", async () => {
+    const local = makeTransport()
+    expect(isRemoteTerminalSessionRow({ origin: "remote", remoteHost: null })).toBe(false)
+    const bound = await openBoundSessionTarget(
+      { kind: "localPty", origin: "remote", remoteHost: null },
+      { isDesktop: () => true, local }
+    )
+    expect(bound.kind).toBe("local")
+    expect(bound.transport).toBe(local)
+    bound.close()
+  })
+
+  it("A12: pinned basic-paired target refuses calls if the paired endpoint changes mid-flight", async () => {
+    let activeEndpoint = { ...ENDPOINT_A, remoteHost: undefined }
+    const bound = await openBoundSessionTarget(
+      { kind: "localPty", origin: "remote", remoteHost: { id: null, label: ENDPOINT_A.baseUrl } },
+      {
+        isDesktop: () => false,
+        resolvePairedEndpoint: async () => activeEndpoint,
+      }
+    )
+    activeEndpoint = { ...ENDPOINT_B, remoteHost: undefined }
+    await expect(bound.transport.call("terminal_complete_paths", {})).rejects.toThrow(
+      /paired terminal host changed/i
+    )
+    bound.close()
+  })
+
+  it("A13: claimed WAN reconnect handle stays usable after spawn target.release()", async () => {
+    const fakeChannel = {
+      label: "cognia.terminal",
+      readyState: "open",
+    } as unknown as RTCDataChannel
+    const remote = Object.assign(makeTransport(), {
+      getTerminalDataChannel: () => fakeChannel,
+      getTerminalClientId: () => "client-1",
+    })
+    setActiveRemoteTransport(remote)
+    setActiveRemoteEndpoint(ENDPOINT_A)
+    const bound = await captureActiveTerminalRemoteTarget({
+      endpointResolver: async () => ENDPOINT_A,
+    })
+    const claimed = bound.claimWanReconnect!()
+    bound.release()
+    expect(() => bound.getWanChannel()).toThrow(/changed during launch/i)
+    expect(claimed.getChannel()).toBe(fakeChannel)
+    expect(claimed.getClientId()).toBe("client-1")
+    claimed.release()
+    expect(claimed.getChannel()).toBeNull()
   })
 })
