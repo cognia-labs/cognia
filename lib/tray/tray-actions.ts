@@ -17,7 +17,8 @@ import {
 } from "@/lib/support-report/app-facts"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
 import { openExternal, revealInExplorer } from "@/lib/tauri/opener"
-import { checkForUpdate, getUpdateCheckOptions } from "@/lib/tauri/updater"
+import { getUpdateCheckOptions } from "@/lib/tauri/updater"
+import { checkDesktopUpdateCandidate } from "@/lib/updates/desktop-check"
 
 import { toggleTrayAutostart } from "./autostart-control"
 
@@ -34,7 +35,7 @@ export interface TrayActionDeps {
   writeClipboard?: (text: string) => Promise<void>
   gather?: () => Promise<DiagnosticsFacts>
   toggleAutostart?: () => Promise<boolean>
-  check?: typeof checkForUpdate
+  check?: typeof checkDesktopUpdateCandidate
   requestReport?: () => void
 }
 
@@ -92,7 +93,7 @@ export async function reportIssue(deps: TrayActionDeps = {}): Promise<void> {
  */
 export async function checkUpdates(deps: TrayActionDeps = {}): Promise<TrayUpdateOutcome> {
   try {
-    const update = await (deps.check ?? checkForUpdate)({
+    const update = await (deps.check ?? checkDesktopUpdateCandidate)({
       ...getUpdateCheckOptions(),
       manual: true,
     })

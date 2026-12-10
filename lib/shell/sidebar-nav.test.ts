@@ -200,9 +200,10 @@ describe("resolveSidebarLayout", () => {
   const catalog = getSidebarCatalog("tauri")
   const ids = (items: SidebarCatalogItem[]) => items.map((i) => i.id)
 
-  // The de-crowded rail pins three ids and pushes everything else into "More",
-  // rather than pinning the whole `feature` group as it used to.
-  it("applies the default layout: three ids pinned, the rest in overflow", () => {
+  // The de-crowded rail pins four default ids (scheduler, plugins, squads,
+  // inbox) and pushes everything else into "More".
+  it("applies the default layout: four default ids pinned, the rest in overflow", () => {
+    expect(DEFAULT_PINNED_IDS).toEqual(["scheduler", "plugins", "squads", "inbox"])
     const { pinned, overflow, hidden } = resolveSidebarLayout(catalog, DEFAULT_SIDEBAR_LAYOUT)
     expect(ids(pinned)).toEqual([...DEFAULT_PINNED_IDS])
     expect(ids(overflow)).toEqual(

@@ -198,6 +198,23 @@ describe("vscodeThemeToCustomTheme", () => {
     // 3-digit hex was accepted (parseHex handles short form).
     expect(out.theme.colors.primary).toMatch(/^#[0-9a-f]{6}$/i)
   })
+
+  it("lifts dark card and popover surfaces when panel.background collapses onto editor.background", () => {
+    const out = vscodeThemeToCustomTheme({
+      name: "Flat Dark",
+      type: "dark",
+      colors: {
+        "editor.background": "#011627",
+        "panel.background": "#011627",
+        "editorWidget.background": "#021320",
+        "editor.foreground": "#d6deeb",
+      },
+    })
+    expect(out.theme.colors.background).toBe("#011627")
+    expect(out.theme.colors.card).not.toBe("#011627")
+    expect(out.theme.colors.popover).not.toBe("#021320")
+    expect(out.theme.colors.popover).not.toBe("#011627")
+  })
 })
 
 describe("importVscodeThemeJson", () => {

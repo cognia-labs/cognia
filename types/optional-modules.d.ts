@@ -6,3 +6,4 @@
  */
 
 declare module "langfuse"
+declare module "*.css"

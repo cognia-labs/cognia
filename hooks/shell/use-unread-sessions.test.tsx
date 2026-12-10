@@ -55,12 +55,26 @@ describe("useUnreadSessions", () => {
     unmount()
     expect(store.listeners.size).toBe(0)
   })
+
+  it("skips subscribing when disabled", () => {
+    const { result } = renderHook(() => useUnreadSessions(false))
+    expect(result.current).toBeNull()
+    expect(store.subscribes).toBe(0)
+    expect(store.listeners.size).toBe(0)
+  })
 })
 
 describe("useMobileUnread", () => {
   it("is zero until the first read lands", () => {
     const { result } = renderHook(() => useMobileUnread())
     expect(result.current).toEqual({ chat: 0, inbox: 0 })
+  })
+
+  it("does not subscribe and returns zero counts when disabled", () => {
+    emit([badge("a")])
+    const { result } = renderHook(() => useMobileUnread(false))
+    expect(result.current).toEqual({ chat: 0, inbox: 0 })
+    expect(store.subscribes).toBe(0)
   })
 
   it("counts the shared read the mobile way and scopes inbox to platformBinding + active workspace (F09)", () => {

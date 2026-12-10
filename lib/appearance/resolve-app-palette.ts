@@ -28,6 +28,7 @@ import { ensureForegroundContrast } from "@/lib/appearance/ensure-contrast"
 import { highContrastOverride } from "@/lib/appearance/high-contrast-presets"
 import { themeKeyToCssVar } from "@/lib/appearance/css-var"
 import { THEME_COLOR_KEYS, normalizeThemeColors } from "@/lib/appearance/theme-token-catalog"
+import { lighten, luminance, parseHex } from "@/lib/appearance/vscode-theme/color-utils"
 import { resolveActiveThemeColors } from "@/lib/themes"
 import { DEFAULT_A11Y, type A11ySettings } from "@/types/appearance"
 import type {
@@ -132,6 +133,32 @@ export function pluginThemeColors(theme: PluginThemeSnapshot): Partial<ThemeColo
  * (native shell, Pro IDE) have no stylesheet to defer to and need concrete
  * values for every token, always.
  */
+/**
+ * Lift dark-mode `card` and `popover` tokens off `background` when a stored
+ * custom or imported theme paints them identically (e.g. legacy Night Owl
+ * saves where `panel.background === editor.background === #011627`). Dark
+ * mode uses borderless cards with `--card-shadow: none`, so a collapsed
+ * surface makes every Card disappear into the canvas.
+ */
+function ensureDarkSurfaceSeparation(colors: ResolvedThemeColors): ResolvedThemeColors {
+  const bgRgb = parseHex(colors.background)
+  if (!bgRgb) return colors
+  const bgLum = luminance(bgRgb)
+  const collapses = (candidate: string): boolean => {
+    const rgb = parseHex(candidate)
+    if (!rgb) return false
+    return Math.abs(luminance(rgb) - bgLum) < 0.01
+  }
+  const liftCard = collapses(colors.card)
+  const liftPopover = collapses(colors.popover)
+  if (!liftCard && !liftPopover) return colors
+  return {
+    ...colors,
+    ...(liftCard ? { card: lighten(colors.background, 0.045) } : {}),
+    ...(liftPopover ? { popover: lighten(colors.background, 0.06) } : {}),
+  }
+}
+
 export function resolveAppPalette(input: AppPaletteInput): ResolvedAppPalette {
   const variant: "light" | "dark" = input.resolvedTheme === "light" ? "light" : "dark"
   const highContrast = input.a11y?.highContrast ?? "off"
@@ -175,7 +202,11 @@ export function resolveAppPalette(input: AppPaletteInput): ResolvedAppPalette {
   // badge tracking `warning`, the brand wash tracking `brandAction` and
   // `background`) is computed from the palette that actually won — including a
   // high-contrast replacement or a colorblind patch, not the theme underneath.
-  const resolvedColors = normalizeThemeColors(colors, variant)
+  const normalizedColors = normalizeThemeColors(colors, variant)
+  const resolvedColors =
+    variant === "dark" && !hcOverride
+      ? ensureDarkSurfaceSeparation(normalizedColors)
+      : normalizedColors
   const wcagTarget = input.a11y?.wcagTarget ?? DEFAULT_A11Y.wcagTarget
   const enforcement = input.a11y?.enforcement ?? DEFAULT_A11Y.enforcement
   const ratio = targetRatio(wcagTarget)

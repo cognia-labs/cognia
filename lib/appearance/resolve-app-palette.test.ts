@@ -198,6 +198,49 @@ describe("resolveAppPalette", () => {
     })
     expect(aaa.colors.foreground).not.toBe("#767676")
   })
+  it("lifts dark card and popover tokens when a stored custom theme collapses them onto background", () => {
+    const flatNightOwl: CustomTheme = {
+      id: "legacy-night-owl",
+      name: "Night Owl",
+      baseVariant: "dark",
+      tokens: {
+        dark: {
+          background: "#011627",
+          foreground: "#d6deeb",
+          card: "#011627",
+          cardForeground: "#d6deeb",
+          popover: "#021320",
+          popoverForeground: "#d6deeb",
+        },
+        light: {
+          background: "#ffffff",
+          foreground: "#0f172a",
+          card: "#ffffff",
+          cardForeground: "#0f172a",
+        },
+      },
+    } as unknown as CustomTheme
+
+    const dark = resolveAppPalette({
+      colorTheme: "default",
+      resolvedTheme: "dark",
+      activeCustomThemeId: "legacy-night-owl",
+      customThemes: [flatNightOwl],
+    })
+    expect(dark.colors.background).toBe("#011627")
+    expect(dark.colors.card).not.toBe("#011627")
+    expect(dark.colors.popover).not.toBe("#021320")
+    expect(dark.colors.popover).not.toBe("#011627")
+
+    // Light mode keeps white-on-white cards untouched because light cards carry shadows.
+    const light = resolveAppPalette({
+      colorTheme: "default",
+      resolvedTheme: "light",
+      activeCustomThemeId: "legacy-night-owl",
+      customThemes: [flatNightOwl],
+    })
+    expect(light.colors.card).toBe("#ffffff")
+  })
 })
 
 describe("pluginThemeColors", () => {

@@ -136,8 +136,17 @@ export async function checkWebEdgeContract({ baseUrl, route = DEFAULT_ROUTE, fet
   const rsc = await get(`${page}.txt`)
   record(
     `${page}.txt RSC payload revalidates`,
-    rsc.status === 200 && revalidates(rsc.cache),
+    rsc.status === 200 && !rsc.type.includes("text/html") && revalidates(rsc.cache),
     describe(rsc)
+  )
+
+  const rscSegment = await get(`${page}/__next._tree.txt`)
+  record(
+    `${page}/__next._tree.txt RSC segment revalidates`,
+    rscSegment.status === 200 &&
+      !rscSegment.type.includes("text/html") &&
+      revalidates(rscSegment.cache),
+    describe(rscSegment)
   )
 
   const slashed = await get(`${page}/?edge=contract`)

@@ -82,12 +82,15 @@ export function removeStaleServiceWorker(publicDir) {
   return removed
 }
 
-/** The precache entries an emitted (minified) `sw.js` carries. */
+/** The precache entries an emitted (minified) `sw.js` carries, in either key order. */
 export function readPrecacheManifest(source) {
-  const entry = /\{\s*["']?revision["']?\s*:\s*(?:["']([^"']*)["']|null)\s*,\s*["']?url["']?\s*:\s*["']([^"']+)["']\s*\}/g
+  const entry =
+    /\{\s*(?:["']?revision["']?\s*:\s*(?:["']([^"']*)["']|null)\s*,\s*["']?url["']?\s*:\s*["']([^"']+)["']|["']?url["']?\s*:\s*["']([^"']+)["']\s*,\s*["']?revision["']?\s*:\s*(?:["']([^"']*)["']|null))\s*\}/g
   const entries = []
   for (const match of source.matchAll(entry)) {
-    entries.push({ revision: match[1] ?? null, url: match[2] })
+    const url = match[2] ?? match[3]
+    const revision = match[2] !== undefined ? (match[1] ?? null) : (match[4] ?? null)
+    entries.push({ revision, url })
   }
   return entries
 }
@@ -142,6 +145,13 @@ function main(argv) {
     for (const url of result.missing) console.error(`[sw-precache] missing from the export: ${url}`)
     for (const { url, bytes } of result.oversized) {
       console.error(`[sw-precache] over the ${MAX_PRECACHE_ASSET_BYTES}-byte cap: ${url} (${bytes})`)
+    }
+    if (result.entries === 0) {
+      console.error(
+        `[sw-precache] ${target}/sw.js carries 0 precache entries: ` +
+          "the offline shell manifest is missing or its emitted format changed."
+      )
+      return 1
     }
     if (result.missing.length || result.oversized.length) {
       console.error(

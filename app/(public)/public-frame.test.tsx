@@ -20,15 +20,23 @@ jest.mock("@/components/providers/public-document-locale-gate", () => ({
     return <>{children}</>
   },
 }))
+const mockMarkStartupReactReady = jest.fn()
+jest.mock("@/lib/boot/startup-recovery", () => ({
+  markStartupReactReady: () => mockMarkStartupReactReady(),
+}))
+const mockMessageScopes: Array<string | undefined> = []
 jest.mock("@/components/providers/full-messages-gate", () => ({
   FullMessagesGate: ({
     children,
     fallback,
+    scope,
   }: {
     children: React.ReactNode
     fallback?: React.ReactNode
+    scope?: string
   }) => {
     mockOrder.push(`messages:${fallback === null ? "silent" : "visible"}`)
+    mockMessageScopes.push(scope)
     return <>{children}</>
   },
 }))
@@ -38,6 +46,8 @@ import { PublicFrame } from "./public-frame"
 beforeEach(() => {
   mockThemeProps.length = 0
   mockOrder.length = 0
+  mockMessageScopes.length = 0
+  mockMarkStartupReactReady.mockClear()
 })
 
 it("renders the document with the theme, its messages, tooltips and toasts", () => {
@@ -58,6 +68,16 @@ it("renders the document with the theme, its messages, tooltips and toasts", () 
   // The boot locale first, then the route's catalog, with no loader painted
   // over a document whose scoped catalog arrives in one small chunk.
   expect(mockOrder).toEqual(["locale", "messages:silent"])
+  expect(mockMarkStartupReactReady).toHaveBeenCalledTimes(1)
+})
+
+it("forwards an explicit message scope to FullMessagesGate", () => {
+  render(
+    <PublicFrame scope="publicDocument">
+      <main>404</main>
+    </PublicFrame>
+  )
+  expect(mockMessageScopes).toEqual(["publicDocument"])
 })
 
 it("loads neither the application runtime nor an account gate", () => {

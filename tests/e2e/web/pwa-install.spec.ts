@@ -22,7 +22,7 @@ import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers
 
 const SW_READY_TIMEOUT = 60_000
 
-/** Wait until Serwist's worker is installed, activated, and controlling. */
+/** Wait until Serwist's worker is installed and activated. */
 async function waitForServiceWorker(page: import("@playwright/test").Page): Promise<void> {
   await page.waitForFunction(() => navigator.serviceWorker?.ready.then(() => true), undefined, {
     timeout: SW_READY_TIMEOUT,
@@ -78,10 +78,16 @@ test.describe("PWA install surface", () => {
 
   test("@critical registers the service worker and controls the page", async ({ page }) => {
     await page.goto("/")
-    // Serwist's injected registration resolves `ready` once active; with
-    // skipWaiting + clientsClaim the first load is already controlled.
+    // Serwist's registration resolves `ready` once active. When `clientsClaim`
+    // is disabled (deferred-activation update contract), the first load is not
+    // claimed in place; a subsequent navigation/reload is controlled.
     await waitForServiceWorker(page)
-    const controlled = await page.evaluate(() => Boolean(navigator.serviceWorker?.controller))
+    let controlled = await page.evaluate(() => Boolean(navigator.serviceWorker?.controller))
+    if (!controlled) {
+      await page.reload()
+      await waitForServiceWorker(page)
+      controlled = await page.evaluate(() => Boolean(navigator.serviceWorker?.controller))
+    }
     expect(controlled).toBe(true)
   })
 

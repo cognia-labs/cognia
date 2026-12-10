@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @import "shadcn/tailwind.css";
 @import "tw-animate-css";
-@import "katex/dist/katex.min.css";
 /* After Tailwind so its `@layer components` slot exists — see app/typeset.css. */
 @import "./typeset.css";
 

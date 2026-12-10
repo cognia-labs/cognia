@@ -162,7 +162,10 @@ describe("NavBadgeProbes", () => {
 
   it("does not load the scheduler store while its destination is hidden", () => {
     useSchedulerStore.setState({ isInitialized: false })
-    setLayout(DEFAULT_SIDEBAR_LAYOUT.pinned, ["scheduler"])
+    setLayout(
+      DEFAULT_SIDEBAR_LAYOUT.pinned.filter((id) => id !== "scheduler"),
+      ["scheduler"]
+    )
     render(<NavBadgeProbes />)
     expect(refreshAll).not.toHaveBeenCalled()
   })

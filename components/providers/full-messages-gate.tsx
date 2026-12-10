@@ -30,6 +30,7 @@ export function FullMessagesGate({
   additionalMessages,
   ready = true,
   fullCatalog = false,
+  scope: explicitScope,
   fallback = <PageLoading variant="workspace" milestone="interface" allowReload />,
 }: {
   children: React.ReactNode
@@ -37,6 +38,8 @@ export function FullMessagesGate({
   ready?: boolean
   /** Load every namespace even where the route declares a scoped catalog. */
   fullCatalog?: boolean
+  /** Explicit scoped catalog override (e.g. root 404 whose pathname is arbitrary). */
+  scope?: RouteMessageScope
   /** Transparent secondary windows stay empty until their catalog is ready. */
   fallback?: React.ReactNode
 }) {
@@ -45,7 +48,7 @@ export function FullMessagesGate({
   const timeZone = useTimeZone()
   const t = useTranslations("loading")
   const routeScope = routeMessageScope(usePathname())
-  const scope = fullCatalog ? null : routeScope
+  const scope = fullCatalog ? null : (explicitScope ?? routeScope)
   const [bundle, setBundle] = useState<{
     locale: Locale
     scope: RouteMessageScope | null

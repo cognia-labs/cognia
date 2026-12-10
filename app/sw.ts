@@ -70,8 +70,11 @@ const serwist = new Serwist({
   // manually here would throw `add-to-cache-list-conflicting-entries` during
   // script evaluation (same URL, different revision) and kill registration.
   precacheEntries: self.__SW_MANIFEST,
-  skipWaiting: true,
-  clientsClaim: true,
+  // Defer activation so a newly deployed worker never pulls the rug out from
+  // open tabs still running the previous HTML/chunk tree (HU-01). The shell
+  // prompts the user and sends `{ type: "SKIP_WAITING" }` at a safe point.
+  skipWaiting: false,
+  clientsClaim: false,
   navigationPreload: true,
   // A navigation the runtime caches can't answer (offline first visit to a
   // route, or a post-deploy chunk-mismatch on a cached page) gets the static
@@ -149,3 +152,9 @@ const serwist = new Serwist({
 })
 
 serwist.addEventListeners()
+
+self.addEventListener("message", (event) => {
+  if ((event.data as { type?: unknown } | null)?.type === "SKIP_WAITING") {
+    void self.skipWaiting()
+  }
+})

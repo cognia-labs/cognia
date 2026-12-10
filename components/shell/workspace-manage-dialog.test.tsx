@@ -1193,4 +1193,20 @@ describe("WorkspaceManageDialog browse gating", () => {
     // reactivates the moment there is something to add.
     expect(screen.getByTestId("workspace-manage-browse")).not.toBeDisabled()
   })
+
+  it("disables workspace creation on a paired client so no local-only row is created (F13)", async () => {
+    const { setRuntimeSnapshot, __resetRuntimeSnapshotForTesting } =
+      await import("@/lib/runtime/runtime-snapshot-store")
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    try {
+      renderDialog()
+      expect(screen.getByTestId("workspace-new")).toBeDisabled()
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+    }
+  })
 })

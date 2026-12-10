@@ -72,9 +72,12 @@ import {
 } from "@/lib/workspace/workspace-removal"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import {
+  createWorkspace,
+  useIsPairedWorkspaceClient,
   removeWorkspace as removeWorkspaceRow,
   saveWorkspaceChanges,
   setWorkspaceArchived,
+  WorkspaceHostManagedWriteError,
 } from "@/lib/workspace/project-writes"
 import { HostStateActionNotOfferedError } from "@/lib/sync/host-state-offered-actions"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
@@ -202,7 +205,6 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   const t = useTranslations("workspace.manage")
   const projects = useProjectStore((s) => s.projects)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
-  const createProjectDurably = useProjectStore((s) => s.createProjectDurably)
   const setActiveProject = useProjectStore((s) => s.setActiveProject)
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -229,6 +231,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   // path → trusted? Undefined while loading.
   const [trustMap, setTrustMap] = useState<Record<string, boolean>>({})
   const desktop = isTauri()
+  const pairedClient = useIsPairedWorkspaceClient()
   const gate = useWorkspaceCommandGate()
   // Only asked off the desktop, where the native dialog is not an option.
   const browseGate = gate("fs_list_workspace_dir")
@@ -463,7 +466,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     setWriting(true)
     try {
       if (creating) {
-        const created = await createProjectDurably({
+        const created = await createWorkspace({
           name: fields.name,
           description: fields.description,
           systemPrompt: fields.customInstructions,
@@ -484,6 +487,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       log.error("workspace.saveFailed", error)
       if (error instanceof HostStateActionNotOfferedError) {
         toast.error(t("hostNotOffered"))
+        return
+      }
+      if (error instanceof WorkspaceHostManagedWriteError) {
+        toast.error(t(error.operation === "create" ? "createOnHostOnly" : "editOnHostOnly"))
         return
       }
       toast.error(t(creating ? "createFailed" : "saveFailed"))
@@ -526,6 +533,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       log.error("workspace.archiveFailed", error)
       if (error instanceof HostStateActionNotOfferedError) {
         toast.error(t("hostNotOffered"))
+        return
+      }
+      if (error instanceof WorkspaceHostManagedWriteError) {
+        toast.error(t("editOnHostOnly"))
         return
       }
       toast.error(t(editing.isArchived ? "unarchiveFailed" : "archiveFailed"))
@@ -629,6 +640,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       }
       if (err instanceof HostStateActionNotOfferedError) {
         toast.error(t("hostNotOffered"))
+        return
+      }
+      if (err instanceof WorkspaceHostManagedWriteError) {
+        toast.error(t("editOnHostOnly"))
         return
       }
       log.error("workspace.deleteFailed", err)
@@ -749,6 +764,8 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                 variant="secondary"
                 size="sm"
                 onClick={() => requestSelect(NEW_DRAFT)}
+                disabled={pairedClient}
+                title={pairedClient ? t("createOnHostOnly") : undefined}
                 className="w-full justify-start gap-2 shadow-none"
                 data-testid="workspace-new"
                 aria-pressed={creating}
@@ -1169,7 +1186,16 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                       className="border p-4 @2xl/workspace-editor:col-span-2"
                     >
                       {editing ? (
-                        <WorkspaceKnowledgeSection project={editing} />
+                        pairedClient ? (
+                          <p
+                            className="text-xs text-muted-foreground"
+                            data-testid="workspace-knowledge-host-only"
+                          >
+                            {t("hostManagedSection")}
+                          </p>
+                        ) : (
+                          <WorkspaceKnowledgeSection project={editing} />
+                        )
                       ) : (
                         // Knowledge files are written straight to the row,
                         // and a draft has no row yet.
@@ -1185,7 +1211,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                     {/* Written through, like knowledge: coordination, the
                         workspace's spending limit and its notification rule
                         each live outside the Save draft (ADR-0204). */}
-                    {editing ? (
+                    {editing && !pairedClient ? (
                       <Surface
                         radius="panel"
                         elevation={1}

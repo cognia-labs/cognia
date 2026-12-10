@@ -47,6 +47,8 @@ describe("BUILT_IN_VSCODE_THEMES", () => {
       sidebar: "#011627",
       sidebarForeground: "#89a4bb",
     })
+    expect(nightOwl?.tokens?.dark.card).not.toBe("#011627")
+    expect(nightOwl?.tokens?.dark.popover).not.toBe("#011627")
   })
 
   it("carries only the dual-variant shape", () => {

@@ -337,11 +337,6 @@ jest.mock("@/components/shell/sidebar-nav-section", () => {
     SidebarNavSection: () => <nav data-testid="sidebar-nav" />,
   }
 })
-// Its own suite is `sidebar-workspace-shortcuts.test.tsx`; here only where
-// the expanded rail puts it (sidebar audit item 9).
-jest.mock("@/components/shell/sidebar-workspace-shortcuts", () => ({
-  SidebarWorkspaceShortcuts: () => <div data-testid="sidebar-workspace-shortcuts" />,
-}))
 jest.mock("@/components/shell/sidebar-guild-sections", () => {
   const actual = jest.requireActual("@/components/shell/sidebar-guild-sections") as {
     guildSectionRows: unknown
@@ -3655,8 +3650,6 @@ describe("title-bar projection", () => {
     // it rather than folding in.
     expect(screen.getByTestId("start-outlet")).toBeEmptyDOMElement()
     expect(screen.queryByTestId("sidebar-nav")).toBeNull()
-    // The workspace shortcuts belong to the expanded workspace sidebar only.
-    expect(screen.queryByTestId("sidebar-workspace-shortcuts")).toBeNull()
     expect(screen.queryByTestId("sidebar-footer")).toBeNull()
     expect(useShellColumnsStore.getState().sidebarHostsNav).toBe(false)
     // Its own 40px header carries the guild title and the list's actions.
@@ -3790,8 +3783,9 @@ describe("title-bar projection", () => {
     // the field open; the resting trigger state is covered under "search in
     // its resting form".
     const newChat = screen.getByTestId("sidebar-new-conversation")
-    // Pinned and recent workspaces head the scroll, above the nav rows.
-    const workspaces = screen.getByTestId("sidebar-workspace-shortcuts")
+    // Workspace switching lives in the header/composer switcher, not a duplicate
+    // shortcut block inside the rail.
+    expect(screen.queryByTestId("sidebar-workspace-shortcuts")).toBeNull()
     const nav = screen.getByTestId("sidebar-nav")
     const search = screen.getByTestId("channel-list-search")
     const chats = screen.getByTestId("sidebar-scope-chats")
@@ -3800,8 +3794,7 @@ describe("title-bar projection", () => {
     const gamma = screen.getByTestId("sidebar-scope-t-3")
     const footer = screen.getByTestId("sidebar-footer")
     for (const [before, after] of [
-      [newChat, workspaces],
-      [workspaces, nav],
+      [newChat, nav],
       [nav, search],
       [search, chats],
       [chats, alpha],
@@ -3826,16 +3819,22 @@ describe("title-bar projection", () => {
     expect(
       chats.compareDocumentPosition(teamsLabel) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
-    // "Scrolls together" is literal: everything from the nav rows to the
-    // last squad lives inside the one viewport — the search row included,
-    // it heads the list it narrows. The bookends — New chat and the
-    // footer — stay outside.
+    // Only the conversation / team list scrolls inside the ScrollArea
+    // viewport. New chat, navigation rows, search, and the footer all stay
+    // outside it.
+    const pinnedStrip = screen.getByTestId("channel-list-pinned-strip")
+    const pinnedNav = screen.getByTestId("channel-list-pinned-nav")
     const viewport = container.querySelector("[data-slot=scroll-area-viewport]")!
-    for (const inside of [nav, search, chats, gamma]) {
+    for (const inside of [chats, gamma]) {
       expect(viewport).toContainElement(inside)
     }
-    expect(viewport).not.toContainElement(newChat)
-    expect(viewport).not.toContainElement(footer)
+    for (const outside of [newChat, nav, search, footer]) {
+      expect(viewport).not.toContainElement(outside)
+    }
+    for (const pinned of [newChat, nav, search]) {
+      expect(pinnedStrip).toContainElement(pinned)
+    }
+    expect(pinnedNav).toContainElement(nav)
     unmount()
 
     // Picking Chats instead changes nothing structural — there is no
@@ -4068,13 +4067,18 @@ describe("title-bar projection", () => {
       const chats = screen.getByTestId("sidebar-scope-chats")
       const navSnapshot = nav.innerHTML
       act(() => screen.getByLabelText("searchAria").focus())
-      // Nav is untouched by the gesture, and the field sits inside the one
-      // scrolling viewport — nav above it, Chats below it, all in place.
+      // Nav is untouched by the gesture, and both nav and the search row stay
+      // pinned above the list viewport — nav above search, Chats inside the
+      // list viewport below it, all in place.
       expect(nav.innerHTML).toBe(navSnapshot)
       expect(nav.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      const viewport = nav.closest("[data-slot=scroll-area-viewport]")!
+      const pinnedStrip = screen.getByTestId("channel-list-pinned-strip")
+      const viewport = chats.closest("[data-slot=scroll-area-viewport]")!
       const searchRow = screen.getByTestId("channel-list-search-row")
-      expect(viewport).toContainElement(searchRow)
+      expect(pinnedStrip).toContainElement(nav)
+      expect(pinnedStrip).toContainElement(searchRow)
+      expect(viewport).not.toContainElement(nav)
+      expect(viewport).not.toContainElement(searchRow)
       expect(nav.compareDocumentPosition(searchRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(
         searchRow.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -5468,11 +5472,16 @@ describe("sidebar audit: render cost and wiring", () => {
     expect(mockTitleRenders).not.toHaveBeenCalled()
   })
 
-  test("the hairline under the pinned strip follows the viewport's scroll", () => {
+  test("the hairline under the pinned strip follows only the list viewport's scroll", () => {
     // `scroll` does not bubble; the old `onScroll` on the ScrollArea root never
-    // fired, so the hairline never appeared.
+    // fired, so the hairline never appeared. Scrolling the short-window nav
+    // overflow container must not flip the list's hairline either.
     const { container } = renderMergedRail([dmSession])
     const strip = screen.getByTestId("channel-list-pinned-strip")
+    const pinnedNav = screen.getByTestId("channel-list-pinned-nav")
+    expect(strip).not.toHaveAttribute("data-scrolled")
+    Object.defineProperty(pinnedNav, "scrollTop", { configurable: true, value: 24 })
+    fireEvent.scroll(pinnedNav)
     expect(strip).not.toHaveAttribute("data-scrolled")
     const viewport = container.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]")!
     Object.defineProperty(viewport, "scrollTop", { configurable: true, value: 40 })
@@ -5483,17 +5492,22 @@ describe("sidebar audit: render cost and wiring", () => {
     expect(strip).not.toHaveAttribute("data-scrolled")
   })
 
-  test("pins the merged rail's search row and bulk bar to the top of the scroll", () => {
+  test("pins the merged rail's search row, bulk bar and nav above the list scroll", () => {
     renderMergedRail([
       baseSession("s-a", { title: "Alpha", updatedAt: 30 }),
       baseSession("s-b", { title: "Beta", updatedAt: 20 }),
     ])
+    const strip = screen.getByTestId("channel-list-pinned-strip")
+    const pinnedNav = screen.getByTestId("channel-list-pinned-nav")
     const sticky = screen.getByTestId("channel-list-sticky-chrome")
-    expect(sticky.className).toContain("sticky")
-    expect(sticky.className).toContain("top-0")
+    expect(strip).toHaveClass("max-h-[55%]", "shrink-0")
+    expect(pinnedNav).toHaveClass("min-h-0", "overflow-y-auto")
+    expect(strip).toContainElement(pinnedNav)
+    expect(strip).toContainElement(sticky)
     expect(sticky).toContainElement(screen.getByTestId("channel-list-search-row"))
-    // Still inside the one scrolling viewport, below the nav rows.
-    expect(sticky.closest("[data-slot=scroll-area-viewport]")).not.toBeNull()
+    // Outside the list viewport so only the conversation list scrolls.
+    expect(sticky.closest("[data-slot=scroll-area-viewport]")).toBeNull()
+    expect(pinnedNav.closest("[data-slot=scroll-area-viewport]")).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: /Alpha/ }), { ctrlKey: true })
     fireEvent.click(screen.getByRole("button", { name: /Beta/ }), { ctrlKey: true })
     expect(sticky).toContainElement(screen.getByRole("toolbar"))

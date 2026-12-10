@@ -107,7 +107,7 @@ test("a front door that follows the contract passes every check", async () => {
     checks.filter((check) => !check.ok),
     []
   )
-  assert.equal(checks.length, 10)
+  assert.equal(checks.length, 11)
 })
 
 test("the catch-all front door fails exactly the checks the audit reproduced", async () => {
@@ -119,6 +119,7 @@ test("the catch-all front door fails exactly the checks the audit reproduced", a
     "missing public asset is an uncacheable 404",
     "/settings is a revalidating document",
     "/settings.txt RSC payload revalidates",
+    "/settings/__next._tree.txt RSC segment revalidates",
     "/settings/ redirects to the slashless URL with its query",
     "unknown route is an uncacheable 404",
   ])

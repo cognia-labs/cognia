@@ -1,6 +1,7 @@
 "use client"
 
 import { Suspense } from "react"
+import dynamic from "next/dynamic"
 import { ThemeProvider } from "next-themes"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -37,28 +38,19 @@ import { WindowTitleInitializer } from "@/components/providers/initializers/wind
 import { ContextKeysInitializer } from "@/components/providers/initializers/context-keys-initializer"
 import { SessionFocusInitializer } from "@/components/providers/initializers/session-focus-initializer"
 import { DockPagesLifecycleInitializer } from "@/components/providers/initializers/dock-pages-lifecycle-initializer"
-import { BrowserCompanionAgentInitializer } from "@/components/providers/initializers/browser-companion-agent-initializer"
 import { AppShortcutDispatcher } from "@/components/providers/app-shortcut-dispatcher"
-import { DeferredBootInitializers } from "@/components/providers/initializers/deferred-boot-initializers"
 import { BootCapabilityRouteActivator } from "@/components/providers/initializers/boot-capability-route-activator"
 import { BootProfileStartupProbe } from "@/components/providers/initializers/boot-profile-startup-probe"
 import { WindowLivenessInitializers } from "@/components/providers/initializers/window-liveness-initializers"
 import { PwaLifecycleInitializer } from "@/components/providers/initializers/pwa-lifecycle-initializer"
 import { PwaBadgeInitializer } from "@/components/providers/initializers/pwa-badge-initializer"
 import { RendererPerfInitializer } from "@/components/providers/initializers/renderer-perf-initializer"
-import { BackupSchedulerProvider } from "@/components/providers/backup-scheduler-provider"
-import { WebDavStartupPromptProvider } from "@/components/providers/webdav-startup-prompt-provider"
-import { WebDavMobileAutosyncProvider } from "@/components/providers/webdav-mobile-autosync-provider"
-import { CompanionBootProvider } from "@/components/providers/companion-boot-provider"
-import { WebCompanionBootProvider } from "@/components/providers/web-companion-boot-provider"
-import { CompanionEventBridgeProvider } from "@/components/providers/companion-event-bridge-provider"
 import {
   MobileNativeSplashInitializer,
   MobileOnlyInitializers,
 } from "@/components/providers/initializers/mobile-only-initializers"
 import { PlatformDesktopInitializers } from "@/components/runtime/platform-desktop-initializers"
 import { PlatformDesktopSources } from "@/components/runtime/platform-desktop-sources"
-import { CanvasBridgeProvider } from "@/components/providers/canvas-bridge-provider"
 import { AllowedRootsSyncProvider } from "@/components/providers/allowed-roots-sync-provider"
 import { A2UIDispatchProvider } from "@/components/providers/a2ui-dispatch-provider"
 import { A2UIBuiltInActionsProvider } from "@/components/providers/a2ui-built-in-actions-provider"
@@ -75,15 +67,9 @@ import { PluginErrorToaster } from "@/components/plugins/plugin-error-toaster"
 import { SettingsLoadFailedBanner } from "@/components/error/settings-load-failed-banner"
 import { DbUpgradeBlockedDialog } from "@/components/error/db-upgrade-blocked-dialog"
 import { DiagnosticNotifier } from "@/components/error/diagnostic-notifier"
-import { ReportProblemHost } from "@/components/support/report-problem-host"
-import { OutboundAskDialog } from "@/components/outbound/outbound-ask-dialog"
 import { AccountSyncHost } from "@/components/account/sync/account-sync-host"
 import { ComposerReferenceHost } from "@/components/chat/composer-reference-host"
 import { HostConsentPrompt } from "@/components/host-consent/host-consent-prompt"
-import { CodeServerRelayGrantPrompt } from "@/components/editor/project/code-server-relay-grant-prompt"
-import { ThreadHandoffInboundPromptProvider } from "@/components/thread-handoff/thread-handoff-inbound-prompt"
-import { GateModalsHost } from "@/components/agent/team/gate-modals-host"
-import { WorkflowRunToaster } from "@/components/workflow/runs/workflow-run-toaster"
 import { OrchestrationDispatchProvider } from "@/components/providers/orchestration-dispatch-provider"
 import { SubscriptionUsageProvider } from "@/components/providers/subscription-usage-provider"
 import { McpLogProvider } from "@/components/providers/mcp-log-provider"
@@ -98,21 +84,116 @@ import {
   StylePackApplier,
   TypographyApplier,
 } from "@/lib/appearance"
-import { CursorEffectLayer } from "@/components/appearance/cursor-effect-layer"
 import { CustomThemeApplier } from "@/lib/appearance/custom-theme-applier"
 import { PluginThemeApplier } from "@/lib/appearance/plugin-theme-applier"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import { AgentExecutionHandleProvider } from "@/components/providers/agent-execution-handle-provider"
 import { AgentChatRuntimeProvider } from "@/hooks/chat/use-agent-chat"
-import { ProjectCoordinatorHost } from "@/components/project-coordinator/project-coordinator-host"
 import { dexieAdapter } from "@/lib/data-hooks/dexie-adapter"
 import { ExposeTestGlobals } from "@/lib/dev/expose-test-globals"
-import { PerfHudMount } from "@/components/providers/initializers/perf-hud-mount"
 import { ModuleEffectsHost } from "@/components/providers/initializers/module-effects-host"
-import { CaptureMount } from "@/components/capture/capture-mount"
 import { LightweightRouteShell } from "@/components/runtime/lightweight-route-shell"
-import { AskUserDialog } from "@/components/chat/ask-user-dialog"
-import { SkillRecorderRoot } from "@/components/skills/recorder/recorder-root"
+import { PlatformCompanionBoot } from "@/components/runtime/platform-companion-boot"
+
+// Defer heavy post-boot background hosts and idle-null modals out of the root
+// layout chunk so initial shell paint and secondary Tauri overlays stay lean.
+const BrowserCompanionAgentInitializer = dynamic(
+  () =>
+    import("@/components/providers/initializers/browser-companion-agent-initializer").then(
+      (m) => m.BrowserCompanionAgentInitializer
+    ),
+  { ssr: false }
+)
+const DeferredBootInitializers = dynamic(
+  () =>
+    import("@/components/providers/initializers/deferred-boot-initializers").then(
+      (m) => m.DeferredBootInitializers
+    ),
+  { ssr: false }
+)
+const BackupSchedulerProvider = dynamic(
+  () =>
+    import("@/components/providers/backup-scheduler-provider").then(
+      (m) => m.BackupSchedulerProvider
+    ),
+  { ssr: false }
+)
+const WebDavStartupPromptProvider = dynamic(
+  () =>
+    import("@/components/providers/webdav-startup-prompt-provider").then(
+      (m) => m.WebDavStartupPromptProvider
+    ),
+  { ssr: false }
+)
+const CompanionEventBridgeProvider = dynamic(
+  () =>
+    import("@/components/providers/companion-event-bridge-provider").then(
+      (m) => m.CompanionEventBridgeProvider
+    ),
+  { ssr: false }
+)
+const CanvasBridgeProvider = dynamic(
+  () => import("@/components/providers/canvas-bridge-provider").then((m) => m.CanvasBridgeProvider),
+  { ssr: false }
+)
+const ProjectCoordinatorHost = dynamic(
+  () =>
+    import("@/components/project-coordinator/project-coordinator-host").then(
+      (m) => m.ProjectCoordinatorHost
+    ),
+  { ssr: false }
+)
+const ReportProblemHost = dynamic(
+  () => import("@/components/support/report-problem-host").then((m) => m.ReportProblemHost),
+  { ssr: false }
+)
+const OutboundAskDialog = dynamic(
+  () => import("@/components/outbound/outbound-ask-dialog").then((m) => m.OutboundAskDialog),
+  { ssr: false }
+)
+const CodeServerRelayGrantPrompt = dynamic(
+  () =>
+    import("@/components/editor/project/code-server-relay-grant-prompt").then(
+      (m) => m.CodeServerRelayGrantPrompt
+    ),
+  { ssr: false }
+)
+const ThreadHandoffInboundPromptProvider = dynamic(
+  () =>
+    import("@/components/thread-handoff/thread-handoff-inbound-prompt").then(
+      (m) => m.ThreadHandoffInboundPromptProvider
+    ),
+  { ssr: false }
+)
+const GateModalsHost = dynamic(
+  () => import("@/components/agent/team/gate-modals-host").then((m) => m.GateModalsHost),
+  { ssr: false }
+)
+const WorkflowRunToaster = dynamic(
+  () => import("@/components/workflow/runs/workflow-run-toaster").then((m) => m.WorkflowRunToaster),
+  { ssr: false }
+)
+const CursorEffectLayer = dynamic(
+  () => import("@/components/appearance/cursor-effect-layer").then((m) => m.CursorEffectLayer),
+  { ssr: false }
+)
+const PerfHudMount = dynamic(
+  () => import("@/components/providers/initializers/perf-hud-mount").then((m) => m.PerfHudMount),
+  { ssr: false }
+)
+const CaptureMount = dynamic(
+  () => import("@/components/capture/capture-mount").then((m) => m.CaptureMount),
+  { ssr: false }
+)
+const AskUserDialog = dynamic(
+  () => import("@/components/chat/ask-user-dialog").then((m) => m.AskUserDialog),
+  { ssr: false }
+)
+const SkillRecorderRoot = dynamic(
+  () => import("@/components/skills/recorder/recorder-root").then((m) => m.SkillRecorderRoot),
+  { ssr: false }
+)
+
 import { installVectorRuntimeAdapters } from "@/lib/vector/runtime-adapters"
 
 // Vector capabilities are registered when this module loads: every route's
@@ -311,24 +392,24 @@ export function AppRuntime({
                              * store, so it mounts after ContextKeysInitializer. */}
                             <AppShortcutDispatcher />
                             <WindowTitleInitializer />
-                            <BackupSchedulerProvider>
-                              <WebDavStartupPromptProvider>
-                                <WebDavMobileAutosyncProvider>
-                                  <CompanionEventBridgeProvider>
-                                    <CanvasBridgeProvider>
-                                      <AllowedRootsSyncProvider>
-                                        <A2UIDispatchProvider>
-                                          {/* Global, single-instance built-in A2UI action handling
+                            <BackupSchedulerProvider>{null}</BackupSchedulerProvider>
+                            <WebDavStartupPromptProvider>{null}</WebDavStartupPromptProvider>
+                            <CompanionEventBridgeProvider>{null}</CompanionEventBridgeProvider>
+                            <CanvasBridgeProvider>{null}</CanvasBridgeProvider>
+                            <PlatformCompanionBoot />
+                            <AllowedRootsSyncProvider>
+                              <A2UIDispatchProvider>
+                                {/* Global, single-instance built-in A2UI action handling
                                       (calculator/timer/todo/…). Renders null — mounted here
                                       so every route's surfaces are interactive. */}
-                                          <A2UIBuiltInActionsProvider />
-                                          <PluginToolDispatchProvider>
-                                            <DataAdapterProvider adapter={dexieAdapter}>
-                                              {/* Appearance v47 — Typography / density / radius
+                                <A2UIBuiltInActionsProvider />
+                                <PluginToolDispatchProvider>
+                                  <DataAdapterProvider adapter={dexieAdapter}>
+                                    {/* Appearance v47 — Typography / density / radius
                               / motion run before color appliers so the
                               colorblind & high-contrast transforms in
                               CustomThemeApplier see stable base values. */}
-                                              {/* ADR-0148 — the style pack writes the
+                                    {/* ADR-0148 — the style pack writes the
                               shape attributes (border tone, elevation
                               ceiling, micro-labels, pill radius). It runs
                               first because Density/Radius each read the
@@ -336,66 +417,57 @@ export function AppRuntime({
                               does NOT write --radius or data-density
                               itself, so no two appliers race for the same
                               property. */}
-                                              <StylePackApplier />
-                                              <TypographyApplier />
-                                              <DensityApplier />
-                                              <RadiusApplier />
-                                              <MotionApplier />
-                                              {/* Pointer art. After MotionApplier so
+                                    <StylePackApplier />
+                                    <TypographyApplier />
+                                    <DensityApplier />
+                                    <RadiusApplier />
+                                    <MotionApplier />
+                                    {/* Pointer art. After MotionApplier so
                               the reduce-motion class is already settled
                               when the effect layer reads it, and before
                               the color appliers because the "follow the
                               accent" mode resolves the palette from the
                               store rather than from the DOM. */}
-                                              <CursorApplier />
-                                              {/* Keeps body[data-bg-*] + the cognia user-css */}
-                                              {/* style tag in sync with the appearance store. */}
-                                              <BackgroundApplier />
-                                              <ComponentStyleApplier />
-                                              <CustomThemeApplier />
-                                              {/* Applies a directly-activated plugin theme as a
+                                    <CursorApplier />
+                                    {/* Keeps body[data-bg-*] + the cognia user-css */}
+                                    {/* style tag in sync with the appearance store. */}
+                                    <BackgroundApplier />
+                                    <ComponentStyleApplier />
+                                    <CustomThemeApplier />
+                                    {/* Applies a directly-activated plugin theme as a
                               <style data-plugin-theme> block. Mutually
                               exclusive with CustomThemeApplier's inline
                               vars (see plugin-theme-applier.tsx). */}
-                                              <PluginThemeApplier />
-                                              <SubscriptionUsageProvider>
-                                                <McpLogProvider>
-                                                  <SidecarSpanProvider>
-                                                    <CompanionBootProvider>
-                                                      <WebCompanionBootProvider>
-                                                        <PlatformDesktopSources>
-                                                          {/* id="app" is the scope root for user
+                                    <PluginThemeApplier />
+                                    <SubscriptionUsageProvider>
+                                      <McpLogProvider>
+                                        <SidecarSpanProvider>
+                                          <PlatformDesktopSources>
+                                            {/* id="app" is the scope root for user
                                                   custom CSS when `customCssScope` is
                                                   "app" (see lib/appearance/custom-css/apply).
                                                   display:contents keeps it box-less but
                                                   still a valid @scope (#app) root. */}
-                                                          <AgentExecutionHandleProvider>
-                                                            <AgentChatRuntimeProvider>
-                                                              <ProjectCoordinatorHost />
-                                                              <div
-                                                                id="app"
-                                                                data-bg-target="global"
-                                                                className="contents"
-                                                              >
-                                                                {shell}
-                                                              </div>
-                                                            </AgentChatRuntimeProvider>
-                                                          </AgentExecutionHandleProvider>
-                                                        </PlatformDesktopSources>
-                                                      </WebCompanionBootProvider>
-                                                    </CompanionBootProvider>
-                                                  </SidecarSpanProvider>
-                                                </McpLogProvider>
-                                              </SubscriptionUsageProvider>
-                                            </DataAdapterProvider>
-                                          </PluginToolDispatchProvider>
-                                        </A2UIDispatchProvider>
-                                      </AllowedRootsSyncProvider>
-                                    </CanvasBridgeProvider>
-                                  </CompanionEventBridgeProvider>
-                                </WebDavMobileAutosyncProvider>
-                              </WebDavStartupPromptProvider>
-                            </BackupSchedulerProvider>
+                                            <AgentExecutionHandleProvider>
+                                              <AgentChatRuntimeProvider>
+                                                <ProjectCoordinatorHost />
+                                                <div
+                                                  id="app"
+                                                  data-bg-target="global"
+                                                  className="contents"
+                                                >
+                                                  {shell}
+                                                </div>
+                                              </AgentChatRuntimeProvider>
+                                            </AgentExecutionHandleProvider>
+                                          </PlatformDesktopSources>
+                                        </SidecarSpanProvider>
+                                      </McpLogProvider>
+                                    </SubscriptionUsageProvider>
+                                  </DataAdapterProvider>
+                                </PluginToolDispatchProvider>
+                              </A2UIDispatchProvider>
+                            </AllowedRootsSyncProvider>
                             {/* Renders any modal a plugin opens via ctx.modal.openModal(). */}
                             {/* See ADR-0026 §3 §A. */}
                             <PluginModalRoot />

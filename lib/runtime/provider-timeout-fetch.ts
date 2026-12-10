@@ -45,44 +45,81 @@ export interface ProviderTimeoutOptions {
  * replacement stream errors with {@link ProviderTimeoutError}, so a stalled
  * SSE body fails the read loop instead of parking it.
  */
+function abortReasonOf(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+}
+
 function wrapBodyWithIdleTimeout(
   body: ReadableStream<Uint8Array>,
-  timeoutMs: number
+  timeoutMs: number | false,
+  options: { signal?: AbortSignal | null; onDone?: () => void } = {}
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader()
+  const signal = options.signal ?? null
   let timer: ReturnType<typeof setTimeout> | undefined
+  let finished = false
   const clear = () => {
     if (timer !== undefined) {
       clearTimeout(timer)
       timer = undefined
     }
   }
+  const finish = () => {
+    if (finished) return
+    finished = true
+    clear()
+    options.onDone?.()
+  }
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
+      if (signal?.aborted) {
+        const reason = abortReasonOf(signal)
+        finish()
+        reader.cancel(reason).catch(() => undefined)
+        controller.error(reason)
+        return
+      }
       const next = reader.read()
-      // The losing `next` may still settle after a timeout rejects below; give
-      // it a handled rejection branch so a late failure is not unhandled.
+      // The losing `next` may still settle after a timeout/abort rejects below;
+      // give it a handled rejection branch so a late failure is not unhandled.
       next.catch(() => undefined)
+      let onPullAbort: (() => void) | undefined
       try {
-        const result = await Promise.race([
-          next,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new ProviderTimeoutError("idle-chunk", timeoutMs)),
-              timeoutMs
-            )
-            // The timeout must not pin the event loop on its own (Node tests).
-            ;(timer as { unref?: () => void }).unref?.()
-          }),
-        ])
+        const racers: Array<Promise<ReadableStreamReadResult<Uint8Array>>> = [next]
+        if (timeoutMs !== false) {
+          racers.push(
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new ProviderTimeoutError("idle-chunk", timeoutMs)),
+                timeoutMs
+              )
+              // The timeout must not pin the event loop on its own (Node tests).
+              ;(timer as { unref?: () => void }).unref?.()
+            })
+          )
+        }
+        if (signal) {
+          racers.push(
+            new Promise<never>((_, reject) => {
+              onPullAbort = () => reject(abortReasonOf(signal))
+              if (signal.aborted) onPullAbort()
+              else signal.addEventListener("abort", onPullAbort, { once: true })
+            })
+          )
+        }
+        const result = await Promise.race(racers)
         clear()
+        if (onPullAbort) signal?.removeEventListener("abort", onPullAbort)
         if (result.done) {
+          finish()
           controller.close()
           return
         }
         controller.enqueue(result.value)
       } catch (err) {
         clear()
+        if (onPullAbort) signal?.removeEventListener("abort", onPullAbort)
+        finish()
         // Fire-and-forget: a reader stuck in a never-settling read() does not
         // answer cancel() either — awaiting it would hang the error path.
         reader.cancel(err).catch(() => undefined)
@@ -90,7 +127,7 @@ function wrapBodyWithIdleTimeout(
       }
     },
     cancel(reason) {
-      clear()
+      finish()
       return reader.cancel(reason)
     },
   })
@@ -111,6 +148,9 @@ export function withProviderTimeouts(
 
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const callerSignal = init?.signal ?? null
+    if (callerSignal?.aborted) {
+      throw abortReasonOf(callerSignal)
+    }
     const ctrl = new AbortController()
     // Rejects when the caller aborts — a signal-aware fetch would settle on its
     // own, but this guard makes abort work even against a fetch that ignores
@@ -119,20 +159,26 @@ export function withProviderTimeouts(
     const callerAborted = new Promise<never>((_, reject) => {
       rejectOnCallerAbort = reject
     })
+    callerAborted.catch(() => undefined)
     const onAbort = () => {
-      ctrl.abort(callerSignal?.reason)
-      rejectOnCallerAbort?.(callerSignal?.reason)
+      const reason = callerSignal ? abortReasonOf(callerSignal) : undefined
+      ctrl.abort(reason)
+      rejectOnCallerAbort?.(reason)
+    }
+    const detachAbort = () => {
+      callerSignal?.removeEventListener("abort", onAbort)
     }
     if (callerSignal) {
-      if (callerSignal.aborted) onAbort()
-      else callerSignal.addEventListener("abort", onAbort, { once: true })
+      callerSignal.addEventListener("abort", onAbort, { once: true })
     }
 
-    const request = fetchImpl(input, { ...init, signal: ctrl.signal })
-    // Same late-rejection guard as the chunk race: when a timeout or caller
-    // abort wins, the underlying fetch still settles (aborted) later.
-    request.catch(() => undefined)
+    let keepAbortAttached = false
     try {
+      const request = fetchImpl(input, { ...init, signal: ctrl.signal })
+      // Same late-rejection guard as the chunk race: when a timeout or caller
+      // abort wins, the underlying fetch still settles (aborted) later.
+      request.catch(() => undefined)
+
       let response: Response
       let timer: ReturnType<typeof setTimeout> | undefined
       const guards: Array<Promise<never>> = [callerAborted]
@@ -153,14 +199,23 @@ export function withProviderTimeouts(
       } finally {
         clearTimeout(timer)
       }
-      if (chunkMs === false || !response.body) return response
-      return new Response(wrapBodyWithIdleTimeout(response.body, chunkMs), {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      })
+      if (!response.body || (chunkMs === false && !callerSignal)) return response
+      // Keep forwarding `callerSignal` to `ctrl` while the body is read so
+      // `response.text()` / `response.json()` and stalled readers still abort.
+      keepAbortAttached = Boolean(callerSignal)
+      return new Response(
+        wrapBodyWithIdleTimeout(response.body, chunkMs, {
+          signal: callerSignal,
+          onDone: detachAbort,
+        }),
+        {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        }
+      )
     } finally {
-      callerSignal?.removeEventListener("abort", onAbort)
+      if (!keepAbortAttached) detachAbort()
     }
   }) as typeof globalThis.fetch
 }

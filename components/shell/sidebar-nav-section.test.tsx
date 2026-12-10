@@ -299,8 +299,8 @@ describe("SidebarNavSection", () => {
     render(<SidebarNavSection />)
     const inbox = screen.getByTestId("sidebar-nav-feature-inbox")
     expect(inbox).toHaveAttribute("aria-current", "page")
-    fireEvent.click(screen.getByTestId("sidebar-nav-feature-workflows"))
-    expect(routerPush).toHaveBeenCalledWith("/workflows")
+    fireEvent.click(screen.getByTestId("sidebar-nav-feature-scheduler"))
+    expect(routerPush).toHaveBeenCalledWith("/scheduler")
   })
 
   it("lists plugin view containers between Canvas and the features", () => {
@@ -381,10 +381,10 @@ describe("SidebarNavSection", () => {
 
     await user.pointer({
       keys: "[MouseRight]",
-      target: screen.getByTestId("sidebar-nav-feature-workflows"),
+      target: screen.getByTestId("sidebar-nav-feature-scheduler"),
     })
     await user.click(screen.getByText("customize.hideItem"))
-    expect(lastSavedLayout().hidden).toContain("workflows")
+    expect(lastSavedLayout().hidden).toContain("scheduler")
   })
 
   it("follows the stored mode order and leaves hidden modes out", () => {

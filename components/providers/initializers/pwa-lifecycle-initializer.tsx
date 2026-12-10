@@ -31,7 +31,99 @@ export function PwaLifecycleInitializer() {
     const detach = attachInstallListeners()
     // The export is shared with Tauri. Only the browser may install a network
     // worker; a native window must keep loading its packaged local assets.
-    const serwist = (window as Window & { serwist?: { register: () => Promise<unknown> } }).serwist
+    type WaitingWorkerLike = { postMessage?: (message: unknown) => void }
+    type WaitingEventLike = { sw?: WaitingWorkerLike }
+    type SerwistWindow = {
+      register: () => Promise<unknown>
+      addEventListener?: (type: string, listener: (event?: WaitingEventLike) => void) => void
+      removeEventListener?: (type: string, listener: (event?: WaitingEventLike) => void) => void
+      messageSkipWaiting?: () => void
+    }
+    const container = "serviceWorker" in navigator ? navigator.serviceWorker : null
+    let hadController = container?.controller != null
+    const serwist = (window as Window & { serwist?: SerwistWindow }).serwist
+    let disposed = false
+    let reloadRequested = false
+
+    const notifiedWorkers = new WeakSet<object>()
+    let notifiedWithoutRef = false
+    let pendingWaitingWorker: WaitingWorkerLike | undefined
+    const activateWaiting = async () => {
+      // Only arm reloadRequested when a live waiting worker actually accepts
+      // SKIP_WAITING. If another tab already activated the update, reload
+      // directly instead of leaving reloadRequested armed for a later update.
+      if (typeof container?.getRegistration === "function") {
+        try {
+          const registration = await container.getRegistration()
+          if (disposed) return
+          if (registration?.waiting?.postMessage) {
+            pendingWaitingWorker = registration.waiting
+            reloadRequested = true
+            registration.waiting.postMessage({ type: "SKIP_WAITING" })
+            return
+          }
+          if (registration) {
+            // Registration resolved with no waiting worker left (e.g. another tab
+            // already activated it): reload directly rather than arming a stale reloadRequested.
+            pendingWaitingWorker = undefined
+            window.location.reload()
+            return
+          }
+        } catch {
+          // Fall through to cached waiting worker or serwist helper.
+        }
+      }
+      if (disposed) return
+      if (pendingWaitingWorker?.postMessage) {
+        reloadRequested = true
+        pendingWaitingWorker.postMessage({ type: "SKIP_WAITING" })
+        return
+      }
+      if (serwist?.messageSkipWaiting) {
+        reloadRequested = true
+        serwist.messageSkipWaiting()
+        return
+      }
+      window.location.reload()
+    }
+    const notifyWaitingWorker = (
+      worker?: WaitingWorkerLike,
+      options: { fromInitialProbe?: boolean } = {}
+    ) => {
+      if (disposed) return
+      if (worker) {
+        pendingWaitingWorker = worker
+        if (notifiedWorkers.has(worker)) return
+        notifiedWorkers.add(worker)
+        if (options.fromInitialProbe && notifiedWithoutRef) {
+          notifiedWithoutRef = false
+          return
+        }
+        notifiedWithoutRef = false
+      } else {
+        if (pendingWaitingWorker && notifiedWorkers.has(pendingWaitingWorker)) return
+        if (notifiedWithoutRef) return
+        notifiedWithoutRef = true
+      }
+      void getRuntimeTranslator("settings.about.install").then((t) => {
+        if (disposed) return
+        toast.info(t("updateWaiting"), {
+          id: "pwa-update-waiting",
+          duration: Infinity,
+          action: {
+            label: t("reloadNow"),
+            onClick: () => {
+              void activateWaiting()
+            },
+          },
+        })
+      })
+    }
+    const onWaiting = (event?: WaitingEventLike) => {
+      notifyWaitingWorker(event?.sw)
+    }
+    serwist?.addEventListener?.("waiting", onWaiting)
+
     void serwist?.register().catch((error: unknown) => {
       loggers.shell.warn("PWA worker registration failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -41,20 +133,49 @@ export function PwaLifecycleInitializer() {
     const onInstalled = () => void trackEvent("app.pwa.installed", {})
     window.addEventListener("appinstalled", onInstalled)
 
-    const container = "serviceWorker" in navigator ? navigator.serviceWorker : null
-    let hadController = container?.controller != null
+    if (hadController && typeof container?.getRegistration === "function") {
+      void container
+        .getRegistration()
+        .then((registration) => {
+          if (disposed) return
+          if (registration?.waiting) {
+            notifyWaitingWorker(registration.waiting, { fromInitialProbe: true })
+          }
+        })
+        .catch(() => undefined)
+    }
     const onControllerChange = () => {
+      if (disposed) return
+      // Clear previous waiting-cycle state so a subsequent update notifies and activates cleanly.
+      pendingWaitingWorker = undefined
+      notifiedWithoutRef = false
+      if (reloadRequested) {
+        reloadRequested = false
+        window.location.reload()
+        return
+      }
       if (hadController) {
-        void getRuntimeTranslator("settings.about.install").then((t) =>
-          toast.info(t("updateReady"))
-        )
+        void getRuntimeTranslator("settings.about.install").then((t) => {
+          if (disposed) return
+          toast.info(t("updateReady"), {
+            id: "pwa-update-ready",
+            action: {
+              label: t("reloadNow"),
+              onClick: () => {
+                window.location.reload()
+              },
+            },
+          })
+        })
       }
       hadController = true
     }
     container?.addEventListener("controllerchange", onControllerChange)
 
     return () => {
+      disposed = true
       detach()
+      serwist?.removeEventListener?.("waiting", onWaiting)
       window.removeEventListener("appinstalled", onInstalled)
       container?.removeEventListener("controllerchange", onControllerChange)
     }

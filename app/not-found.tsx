@@ -22,7 +22,7 @@ import { PublicFrame } from "./(public)/public-frame"
 
 function PublicNotFound() {
   return (
-    <PublicFrame>
+    <PublicFrame scope="publicDocument">
       <ErrorPage variant="not-found" />
     </PublicFrame>
   )

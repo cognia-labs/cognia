@@ -9,6 +9,26 @@ interface CapturedRoute {
 }
 
 let routes: CapturedRoute[] = []
+let capturedConfig: { skipWaiting?: boolean; clientsClaim?: boolean } = {}
+const swMessageListeners: Array<(event: { data: unknown }) => void> = []
+const skipWaitingMock = jest.fn(async () => {})
+
+Object.defineProperty(globalThis, "skipWaiting", {
+  configurable: true,
+  writable: true,
+  value: skipWaitingMock,
+})
+const origAddEventListener = globalThis.addEventListener?.bind(globalThis)
+Object.defineProperty(globalThis, "addEventListener", {
+  configurable: true,
+  writable: true,
+  value: (type: string, listener: EventListenerOrEventListenerObject) => {
+    if (type === "message" && typeof listener === "function") {
+      swMessageListeners.push(listener as unknown as (event: { data: unknown }) => void)
+    }
+    origAddEventListener?.(type, listener)
+  },
+})
 
 jest.mock("serwist", () => {
   const strategy = (name: string) =>
@@ -25,8 +45,16 @@ jest.mock("serwist", () => {
     StaleWhileRevalidate: strategy("StaleWhileRevalidate"),
     ExpirationPlugin: class {},
     Serwist: class {
-      constructor(config: { runtimeCaching: CapturedRoute[] }) {
+      constructor(config: {
+        runtimeCaching: CapturedRoute[]
+        skipWaiting?: boolean
+        clientsClaim?: boolean
+      }) {
         routes = config.runtimeCaching
+        capturedConfig = {
+          skipWaiting: config.skipWaiting,
+          clientsClaim: config.clientsClaim,
+        }
       }
       addEventListeners() {}
     },
@@ -68,5 +96,20 @@ describe("built-in plugin caching", () => {
       strategy: "NetworkFirst",
       cacheName: "builtin-plugin-resources",
     })
+  })
+})
+
+describe("deferred worker activation (HU-01)", () => {
+  it("does not force skipWaiting or clientsClaim on open tabs", () => {
+    expect(capturedConfig.skipWaiting).toBe(false)
+    expect(capturedConfig.clientsClaim).toBe(false)
+  })
+
+  it("activates only when explicitly sent SKIP_WAITING", () => {
+    skipWaitingMock.mockClear()
+    for (const listener of swMessageListeners) listener({ data: { type: "OTHER" } })
+    expect(skipWaitingMock).not.toHaveBeenCalled()
+    for (const listener of swMessageListeners) listener({ data: { type: "SKIP_WAITING" } })
+    expect(skipWaitingMock).toHaveBeenCalledTimes(1)
   })
 })

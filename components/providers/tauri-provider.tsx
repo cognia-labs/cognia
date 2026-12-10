@@ -27,6 +27,7 @@ import { useSyncShortcutsToRust } from "@/lib/shortcuts/sync"
 import { rasterizeAndRegisterTrayIcons } from "@/lib/tray/icon-builder"
 import { pushCrashContext } from "@/lib/native/crash-context"
 import { installNotificationBridges } from "@/lib/notifications/install"
+import { ensureDesktopReadinessGuard } from "@/lib/updates/desktop-readiness"
 import { isMainAppWindow } from "@/lib/platform/window-role"
 
 const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
@@ -55,6 +56,7 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
   // plugin registration by CompanionBootProvider.
   useEffect(() => {
     installNotificationBridges()
+    ensureDesktopReadinessGuard()
   }, [])
   // System-tray + global-shortcut sync hooks. Each mounts a single
   // subscription and pushes via the debounced IPC bridge once the user's

@@ -391,12 +391,12 @@ test("does not render the account switcher in the rail", () => {
 
 test("renders a pinned rail button for every default-pinned feature", () => {
   render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  // Three pins, not eleven: the rail keeps the destinations work arrives in.
-  for (const key of ["inbox", "workflows", "squads"]) {
+  // Four pins by default: scheduler, plugins, squads, and inbox.
+  for (const key of ["scheduler", "plugins", "squads", "inbox"]) {
     expect(screen.getByLabelText(key)).toBeInTheDocument()
   }
-  // Configure-once features and the auxiliary group both live behind "More".
-  for (const key of ["twin", "discover", "skills", "plugins", "scheduler", "goals", "logs"]) {
+  // Unpinned features and the auxiliary group live behind "More".
+  for (const key of ["issues", "workflows", "twin", "discover", "skills", "goals", "logs"]) {
     expect(screen.queryByLabelText(key)).not.toBeInTheDocument()
   }
   expect(screen.getByTestId("guild-more")).toBeInTheDocument()
@@ -470,12 +470,12 @@ test("opening Customize from the More popover mounts the customizer dialog", asy
 // each button mounts that menu bound to the right item.
 test("right-click context menu can hide a pinned item", () => {
   render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  fireEvent.contextMenu(screen.getByLabelText("workflows"))
+  fireEvent.contextMenu(screen.getByLabelText("scheduler"))
   // Context menu item label keys are returned verbatim by the i18n mock.
   fireEvent.click(screen.getByText("customize.hideItem"))
   const saved = lastSavedLayout()
-  expect(saved.pinned).not.toContain("workflows")
-  expect(saved.hidden).toContain("workflows")
+  expect(saved.pinned).not.toContain("scheduler")
+  expect(saved.hidden).toContain("scheduler")
 })
 
 test("right-click context menu can move a pinned item to More", () => {
@@ -489,7 +489,7 @@ test("right-click context menu can move a pinned item to More", () => {
 
 test("right-click context menu can open the full customizer", () => {
   render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  fireEvent.contextMenu(screen.getByLabelText("workflows"))
+  fireEvent.contextMenu(screen.getByLabelText("scheduler"))
   fireEvent.click(screen.getByText("customize.title"))
   expect(screen.getByTestId("shell-layout-dialog")).toBeInTheDocument()
 })
@@ -504,18 +504,18 @@ test("the More button reflects the active state when on an overflow route", () =
 })
 
 test("only the active rail button carries the selection indicator", () => {
-  pathname = "/workflows"
+  pathname = "/scheduler"
   render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
   expect(
-    screen.getByLabelText("workflows").querySelector(":scope > span[aria-hidden]")
+    screen.getByLabelText("scheduler").querySelector(":scope > span[aria-hidden]")
   ).not.toBeNull()
   expect(screen.getByLabelText("inbox").querySelector(":scope > span[aria-hidden]")).toBeNull()
 })
 
 test("the active rail button also draws the edge bar on the window edge", () => {
-  pathname = "/workflows"
+  pathname = "/scheduler"
   render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  const bar = [...screen.getByLabelText("workflows").querySelectorAll("span[aria-hidden]")].find(
+  const bar = [...screen.getByLabelText("scheduler").querySelectorAll("span[aria-hidden]")].find(
     (el) => el.className.includes("w-[3px]")
   )
   expect(bar).toBeDefined()
@@ -597,20 +597,20 @@ test("clicking a chat guild while on a feature route also pushes back to /", asy
 test("clicking a feature button routes to its top-level path", async () => {
   const user = userEvent.setup()
   render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  await user.click(screen.getByLabelText("workflows"))
-  expect(routerPush).toHaveBeenCalledWith("/workflows")
+  await user.click(screen.getByLabelText("scheduler"))
+  expect(routerPush).toHaveBeenCalledWith("/scheduler")
   expect(logInfo).toHaveBeenCalledWith(
     "guild navigate feature",
-    expect.objectContaining({ route: "/workflows" })
+    expect.objectContaining({ route: "/scheduler" })
   )
   await user.click(screen.getByLabelText("inbox"))
   expect(routerPush).toHaveBeenCalledWith("/inbox")
 })
 
 test("active state highlights the current route", () => {
-  pathname = "/workflows/abc/edit"
+  pathname = "/scheduler/task-1"
   render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  expect(screen.getByLabelText("workflows")).toHaveAttribute("aria-current", "page")
+  expect(screen.getByLabelText("scheduler")).toHaveAttribute("aria-current", "page")
   expect(screen.getByLabelText("inbox")).not.toHaveAttribute("aria-current")
 })
 
@@ -859,7 +859,7 @@ test("the sheet variant still reaches every navigation destination", async () =>
   expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument()
   expect(screen.getByLabelText("directMessages")).toBeInTheDocument()
   expect(screen.getByLabelText("canvas")).toBeInTheDocument()
-  for (const key of ["inbox", "workflows", "squads"]) {
+  for (const key of ["scheduler", "plugins", "squads", "inbox"]) {
     expect(screen.getByLabelText(key)).toBeInTheDocument()
   }
   await user.click(screen.getByTestId("guild-more"))
@@ -993,7 +993,7 @@ describe("feature badges", () => {
       "aria-label",
       "inbox, badgeCount"
     )
-    expect(screen.queryByTestId("guild-feature-workflows-unread")).toBeNull()
+    expect(screen.queryByTestId("guild-feature-scheduler-unread")).toBeNull()
   })
 
   test("a count behind More puts a dot on More and a number on the entry", async () => {

@@ -230,3 +230,19 @@ it("keeps loading the full catalog on every other lightweight route", async () =
   await screen.findByText("overlay")
   expect(load.mock.calls).toEqual([["en"]])
 })
+
+it("honors an explicit scope override even when pathname is unknown (root 404)", async () => {
+  mockPathname = "/does-not-exist"
+  render(
+    <FullMessagesGate fallback={null} scope="publicDocument">
+      <div>not-found</div>
+    </FullMessagesGate>
+  )
+  await screen.findByText("not-found")
+  expect(load).not.toHaveBeenCalled()
+  expect(Object.keys(mockProviders.at(-1)?.messages ?? {}).sort()).toEqual([
+    "errorPage",
+    "loading",
+    "notFound",
+  ])
+})

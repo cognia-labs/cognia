@@ -151,7 +151,12 @@ describe("<PwaLifecycleInitializer />", () => {
     // Above AccountGate the provider holds only startup messages, so the toast
     // must not depend on a `settings` namespace from the React provider.
     expect(runtimeNamespace).toHaveBeenCalledWith("settings.about.install")
-    expect(toastInfo).toHaveBeenCalledWith("settings.about.install.updateReady")
+    expect(toastInfo).toHaveBeenCalledWith(
+      "settings.about.install.updateReady",
+      expect.objectContaining({
+        action: expect.objectContaining({ label: "settings.about.install.reloadNow" }),
+      })
+    )
   })
 
   it("toasts on every later change once the page has a controller", async () => {
@@ -169,5 +174,201 @@ describe("<PwaLifecycleInitializer />", () => {
     sw.fire("controllerchange")
     expect(toastInfo).not.toHaveBeenCalled()
     expect(trackEventMock).not.toHaveBeenCalled()
+  })
+
+  it("prompts on a waiting worker and triggers messageSkipWaiting only when user confirms (HU-01)", async () => {
+    const waitingListeners = new Set<() => void>()
+    const messageSkipWaiting = jest.fn()
+    Object.assign(window, {
+      serwist: {
+        register: registerWorker,
+        addEventListener: (type: string, cb: () => void) => {
+          if (type === "waiting") waitingListeners.add(cb)
+        },
+        removeEventListener: (type: string, cb: () => void) => {
+          if (type === "waiting") waitingListeners.delete(cb)
+        },
+        messageSkipWaiting,
+      },
+    })
+    stubServiceWorker({ old: true })
+    render(<PwaLifecycleInitializer />)
+
+    for (const cb of waitingListeners) cb()
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1))
+    expect(toastInfo).toHaveBeenCalledWith(
+      "settings.about.install.updateWaiting",
+      expect.objectContaining({
+        action: expect.objectContaining({ label: "settings.about.install.reloadNow" }),
+      })
+    )
+    expect(messageSkipWaiting).not.toHaveBeenCalled()
+
+    const opts = toastInfo.mock.calls[0][1] as { action: { onClick: () => void } }
+    opts.action.onClick()
+    expect(messageSkipWaiting).toHaveBeenCalledTimes(1)
+  })
+
+  it("detects an already-waiting service worker on mount and posts SKIP_WAITING on confirm (HU-01)", async () => {
+    const postMessage = jest.fn()
+    Object.assign(window, { serwist: { register: registerWorker } })
+    const sw = stubServiceWorker({ old: true })
+    Object.assign(sw, {
+      getRegistration: jest.fn().mockResolvedValue({ waiting: { postMessage } }),
+    })
+    render(<PwaLifecycleInitializer />)
+
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1))
+    const opts = toastInfo.mock.calls[0][1] as { action: { onClick: () => void } }
+    opts.action.onClick()
+    await waitFor(() => expect(postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" }))
+  })
+
+  it("prefers posting SKIP_WAITING to registration.waiting over serwist.messageSkipWaiting before register settles (HU-01 P1)", async () => {
+    const postMessage = jest.fn()
+    const messageSkipWaiting = jest.fn()
+    Object.assign(window, {
+      serwist: { register: registerWorker, messageSkipWaiting },
+    })
+    const sw = stubServiceWorker({ old: true })
+    Object.assign(sw, {
+      getRegistration: jest.fn().mockResolvedValue({ waiting: { postMessage } }),
+    })
+    render(<PwaLifecycleInitializer />)
+
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1))
+    expect(toastInfo).toHaveBeenCalledWith(
+      "settings.about.install.updateWaiting",
+      expect.objectContaining({ duration: Infinity })
+    )
+    const opts = toastInfo.mock.calls[0][1] as { action: { onClick: () => void } }
+    opts.action.onClick()
+    await waitFor(() => expect(postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" }))
+    expect(messageSkipWaiting).not.toHaveBeenCalled()
+  })
+
+  it("does not duplicate waiting toasts when serwist waiting fires before getRegistration resolves (HU-01)", async () => {
+    const waitingListeners: Array<() => void> = []
+    let resolveReg!: (value: { waiting: { postMessage: jest.Mock } }) => void
+    const postMessage = jest.fn()
+    Object.assign(window, {
+      serwist: {
+        register: registerWorker,
+        addEventListener: (type: string, cb: () => void) => {
+          if (type === "waiting") waitingListeners.push(cb)
+        },
+        removeEventListener: jest.fn(),
+      },
+    })
+    const sw = stubServiceWorker({ old: true })
+    Object.assign(sw, {
+      getRegistration: jest.fn(
+        () =>
+          new Promise<{ waiting: { postMessage: jest.Mock } }>((resolve) => {
+            resolveReg = resolve
+          })
+      ),
+    })
+    render(<PwaLifecycleInitializer />)
+
+    for (const cb of waitingListeners) cb()
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1))
+
+    resolveReg({ waiting: { postMessage } })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(toastInfo).toHaveBeenCalledTimes(1)
+  })
+
+  it("resets waiting state on controllerchange and sends SKIP_WAITING to the fresh worker on a later update (HU-01)", async () => {
+    const waitingListeners: Array<(event?: { sw?: { postMessage: jest.Mock } }) => void> = []
+    const workerV2 = { postMessage: jest.fn() }
+    const workerV3 = { postMessage: jest.fn() }
+    let currentWaiting = workerV2
+    Object.assign(window, {
+      serwist: {
+        register: registerWorker,
+        addEventListener: (
+          type: string,
+          cb: (event?: { sw?: { postMessage: jest.Mock } }) => void
+        ) => {
+          if (type === "waiting") waitingListeners.push(cb)
+        },
+        removeEventListener: jest.fn(),
+      },
+    })
+    const sw = stubServiceWorker({ old: true })
+    Object.assign(sw, {
+      getRegistration: jest.fn(async () => ({ waiting: currentWaiting })),
+    })
+    render(<PwaLifecycleInitializer />)
+
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1))
+    // Another tab activated v2; this tab stays open and sees controllerchange.
+    sw.fire("controllerchange")
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(2))
+
+    // Later v3 arrives waiting; this tab must notify again and message v3, not v2.
+    currentWaiting = workerV3
+    for (const cb of waitingListeners) cb({ sw: workerV3 })
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(3))
+    const v3Opts = toastInfo.mock.calls[2][1] as { action: { onClick: () => void } }
+    v3Opts.action.onClick()
+    await waitFor(() => expect(workerV3.postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" }))
+    expect(workerV2.postMessage).not.toHaveBeenCalled()
+  })
+
+  it("notifies for a replacement waiting worker even if no controllerchange occurred after an untyped waiting event (HU-01)", async () => {
+    const waitingListeners: Array<(event?: { sw?: { postMessage: jest.Mock } }) => void> = []
+    const workerV3 = { postMessage: jest.fn() }
+    Object.assign(window, {
+      serwist: {
+        register: registerWorker,
+        addEventListener: (
+          type: string,
+          cb: (event?: { sw?: { postMessage: jest.Mock } }) => void
+        ) => {
+          if (type === "waiting") waitingListeners.push(cb)
+        },
+        removeEventListener: jest.fn(),
+      },
+    })
+    stubServiceWorker({ old: true })
+    render(<PwaLifecycleInitializer />)
+
+    for (const cb of waitingListeners) cb()
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1))
+
+    // Later v3 replaces v2 without controllerchange; must notify again.
+    for (const cb of waitingListeners) cb({ sw: workerV3 })
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(2))
+  })
+
+  it("does not fall through to serwist.messageSkipWaiting when registration has no waiting worker left (HU-01)", async () => {
+    const waitingListeners: Array<() => void> = []
+    const messageSkipWaiting = jest.fn()
+    Object.assign(window, {
+      serwist: {
+        register: registerWorker,
+        addEventListener: (type: string, cb: () => void) => {
+          if (type === "waiting") waitingListeners.push(cb)
+        },
+        removeEventListener: jest.fn(),
+        messageSkipWaiting,
+      },
+    })
+    const sw = stubServiceWorker({ old: true })
+    Object.assign(sw, {
+      getRegistration: jest.fn(async () => ({ waiting: null })),
+    })
+    render(<PwaLifecycleInitializer />)
+
+    for (const cb of waitingListeners) cb()
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1))
+
+    // Another tab already activated the worker: clicking the old toast must not arm stale reloadRequested via messageSkipWaiting.
+    const opts = toastInfo.mock.calls[0][1] as { action: { onClick: () => void } }
+    opts.action.onClick()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(messageSkipWaiting).not.toHaveBeenCalled()
   })
 })

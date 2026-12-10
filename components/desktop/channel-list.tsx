@@ -110,7 +110,6 @@ import { useSidebarNavHost } from "@/hooks/shell/use-sidebar-nav-host"
 import { useMutedTeamIds } from "@/hooks/shell/use-team-mute"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
 import { SidebarNavSection, SidebarRow } from "@/components/shell/sidebar-nav-section"
-import { SidebarWorkspaceShortcuts } from "@/components/shell/sidebar-workspace-shortcuts"
 import { ConversationCreateMenu } from "@/components/chat/conversation-create-menu"
 import { SidebarRowsScope } from "@/components/shell/sidebar-row-roving"
 import {
@@ -328,16 +327,6 @@ const keepMenuOpen = (event: Event) => event.preventDefault()
 const TEAM_DND_CONTEXT_ID = "sidebar-team-order"
 
 /**
- * CSS custom property holding the height of whatever is pinned to the top of
- * the list's scroll viewport — the merged rail's search row and its chrome
- * (see `useStickyChromeOffset`). Section headers stick *below* it, and the
- * viewport's scroll padding reserves it, so a row scrolled into view by the
- * keyboard never lands underneath. Unset (the compact surfaces, whose chrome
- * sits outside the scroll) it falls back to 0.
- */
-const STICKY_TOP_VAR = "--channel-list-sticky-top"
-
-/**
  * Sticky treatment shared by every section header (date bucket, folder, group).
  *
  * A near-opaque `background-color`: rows scrolling underneath must not bleed
@@ -347,8 +336,7 @@ const STICKY_TOP_VAR = "--channel-list-sticky-top"
  * gradient: the tonality rules only swap colors, so a gradient would paint
  * over the wallpaper the chat pane beside it is showing (globals.css §4d).
  */
-const STICKY_SECTION_HEADER =
-  "sticky top-[var(--channel-list-sticky-top,0px)] z-10 bg-background/95"
+const STICKY_SECTION_HEADER = "sticky top-0 z-10 bg-background/95"
 
 /**
  * Collapsible section trigger (workspace / agent group, folder). The whole
@@ -1121,7 +1109,9 @@ function ChannelListBodyImpl({
   const appearanceDensity = useSettingsStore((s) => s.settings?.density)
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf } = useSessionModelLanes()
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf } =
+    useSessionModelLanes()
   const saveSettings = useSettingsStore((s) => s.save)
   const density: ConversationSidebarDensity = sidebarSettings?.density ?? "comfortable"
   const showPreview = sidebarSettings?.showPreview ?? false
@@ -1686,6 +1676,8 @@ function ChannelListBodyImpl({
               defaultModel,
               defaultProvider,
               agentNameOf,
+              agentDefaultOf,
+              autoRouting,
             })
           ),
       }),
@@ -1699,9 +1691,11 @@ function ChannelListBodyImpl({
       merged,
       defaultModel,
       defaultProvider,
+      autoRouting,
       sessionRuntimeRefs,
       defaultRuntimeRef,
       agentNameOf,
+      agentDefaultOf,
     ]
   )
 
@@ -2267,8 +2261,8 @@ function ChannelListBodyImpl({
     () => projectPendingReorder(cappedSections, pendingReorder),
     [cappedSections, pendingReorder]
   )
-  // Whether the unified scroll region is off the top — drives the hairline
-  // under the pinned New chat row in the merged rail.
+  // Whether the conversation list scroll viewport is off the top — drives
+  // the hairline under the pinned upper chrome in the merged rail.
   const [listScrolled, setListScrolled] = useState(false)
   // Hold the order still while the pointer is in the list — the one moment a
   // moving row costs something. Read from the DOM rather than derived: whether
@@ -2574,9 +2568,6 @@ function ChannelListBodyImpl({
   // Rows are placed at this height before they measure themselves (windowed
   // sections only).
   const rowEstimate = estimateRowHeight(density, showPreview, metadataFields.length > 0)
-  // The merged rail pins its search row (and the chrome under it) to the top
-  // of the scroll viewport; section headers stick below it.
-  const stickyChromeRef = useStickyChromeOffset()
   const handleListScroll = useCallback((event: React.UIEvent<HTMLElement>) => {
     const target = event.target as HTMLElement
     // Only the viewport's own scroll — a nested scroller (a long menu) must
@@ -2908,7 +2899,7 @@ function ChannelListBodyImpl({
         // The container is a tab stop (the arrow keys drive the rows from it),
         // so it has to show when it holds focus; inset, because the rail's
         // edges clip anything drawn outside it.
-        className="flex h-full flex-col bg-background/70 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="flex h-full min-h-0 flex-1 flex-col bg-background/70 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
         data-tonality="translucent"
         // With rows on screen the tab stop is a row (`tabStopId`); the bare
         // container only takes one when there is no row to land on.
@@ -2925,13 +2916,16 @@ function ChannelListBodyImpl({
           {...headerActionProps}
         />
         {merged ? (
-          // The rail's pinned strip — the only thing above the scroll that
-          // never moves besides the footer. New chat heads it; the search row
-          // lives below the nav rows, at the head of the list it narrows.
-          // Once the list is off the top, a hairline marks the divide.
+          // Fixed upper chrome above the conversation list: New chat,
+          // navigation rows, and the search/filter bar stay outside the list
+          // viewport so scrolling moves only the conversation / team list
+          // below. On short windows the nav block caps within this pinned
+          // region and scrolls on demand so the list and footer always keep
+          // usable room. Once the list is off the top, a hairline marks the
+          // divide.
           <div
             className={cn(
-              "shrink-0 transition-shadow duration-150",
+              "relative z-20 flex max-h-[55%] min-h-0 shrink-0 flex-col transition-shadow duration-150",
               // With no header row above (the bar-less web shell) the strip
               // is the rail's top edge, so it keeps a little air from it.
               !headerOutlet && "pt-1.5",
@@ -2941,64 +2935,50 @@ function ChannelListBodyImpl({
             data-scrolled={listScrolled || undefined}
           >
             <SidebarNewConversationButton onNewDirect={handleNewDirect} />
+            <div
+              className="min-h-0 shrink overflow-y-auto overscroll-contain [scrollbar-width:thin]"
+              data-testid="channel-list-pinned-nav"
+            >
+              <SidebarNavSection className="pt-1" />
+            </div>
+            {/* The search row heads the conversation list it narrows; the
+                secondary chrome it can surface (archived chip, filter chips,
+                the bulk bar, status hints) slides open right under it instead
+                of shoving rows down in a single frame. */}
+            <div className="shrink-0" data-testid="channel-list-sticky-chrome">
+              {railSearchRow}
+              <Collapsible open={secondaryChromeVisible}>
+                <CollapsibleContent className="overflow-hidden data-[state=open]:animate-collapsible-down data-[state=closed]:animate-collapsible-up motion-reduce:animate-none">
+                  {secondaryChrome}
+                </CollapsibleContent>
+              </Collapsible>
+            </div>
           </div>
         ) : (
           searchChrome
         )}
         <ScrollArea
-          // One scrolling region holds everything that is not pinned: the
-          // navigation rows, the Chats group, the squads, and "Create team".
-          // Expanding a squad's header or lifting a "Show more" cap therefore
-          // never moves the chrome — the motion stays inside this viewport,
-          // which is the whole reason the scope tree works where the old
-          // accordion did not.
+          // Dedicated scrolling region for the conversation / team list only.
+          // Expanding a team header or lifting a "Show more" cap stays inside
+          // this viewport without moving the fixed upper chrome or footer.
           className={cn(
-            "min-h-[30%] flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block",
+            merged ? "min-h-0" : "min-h-[30%]",
+            "flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block",
             // A thin scrollbar that shows while scrolling or hovering (Radix's
             // default `hover` type) — hidden outright, a long history gave no
             // sign of where in it you were.
             "[&_[data-slot=scroll-area-scrollbar]]:w-1.5",
-            // Keyboard-scrolled rows stop clear of whatever is stuck to the top:
-            // the pinned search block and one section header.
-            "[&_[data-slot=scroll-area-viewport]]:scroll-pt-[calc(var(--channel-list-sticky-top,0px)+1.75rem)]"
+            // Keyboard-scrolled rows stop clear of one stuck section header.
+            "[&_[data-slot=scroll-area-viewport]]:scroll-pt-7"
           )}
           // `scroll` does not bubble, and React delegates it to the element
           // that scrolled — the Radix viewport inside, not this root. The
           // capture phase does reach the root, which is what the hairline
-          // under the pinned strip needs.
+          // under the pinned chrome needs.
           onScrollCapture={handleListScroll}
           onMouseEnter={holdOrder}
           onMouseLeave={releaseOrder}
         >
-          {merged ? (
-            // Workspace shortcuts → nav rows → search row → scope tree, all in
-            // the same scroll.
-            // The search row heads the conversation list it narrows; the
-            // secondary chrome it can surface (archived chip, filter chips,
-            // the bulk bar, status hints) slides open right under it instead
-            // of shoving rows down in a single frame. Both stick to the top of
-            // the viewport once the nav rows have scrolled away, so the field
-            // and a live bulk selection's bar never scroll out of reach.
-            <>
-              {/* Pinned and recent workspaces, one click each, at the top of
-                  the scroll (sidebar audit item 9). Nothing when there is no
-                  other workspace to switch to. */}
-              <SidebarWorkspaceShortcuts className="pt-1.5" />
-              <SidebarNavSection className="pt-1" />
-              <div
-                ref={stickyChromeRef}
-                className="sticky top-0 z-20 bg-background/95"
-                data-testid="channel-list-sticky-chrome"
-              >
-                {railSearchRow}
-                <Collapsible open={secondaryChromeVisible}>
-                  <CollapsibleContent className="overflow-hidden data-[state=open]:animate-collapsible-down data-[state=closed]:animate-collapsible-up motion-reduce:animate-none">
-                    {secondaryChrome}
-                  </CollapsibleContent>
-                </Collapsible>
-              </div>
-            </>
-          ) : null}
           {loading && total === 0 ? (
             <SessionListLoading />
           ) : viewEmpty && (!merged || view === "archived") ? (
@@ -3188,28 +3168,6 @@ function ChannelListBodyImpl({
   // rather than adding a wrapper, which would break the flex column the layout
   // depends on.
   return merged ? <SidebarRowsScope containerRef={containerRef}>{rows}</SidebarRowsScope> : rows
-}
-
-/**
- * Measures the block pinned to the top of the list's scroll viewport and
- * publishes its height as {@link STICKY_TOP_VAR} on the viewport, where the
- * section headers (`top`) and the scroll padding read it. A callback ref with
- * a cleanup (React 19), so it follows the block in and out of the tree — the
- * merged rail mounts it, the compact surfaces never do.
- */
-function useStickyChromeOffset() {
-  return useCallback((chrome: HTMLDivElement | null) => {
-    const viewport = chrome?.closest<HTMLElement>("[data-slot=scroll-area-viewport]")
-    if (!chrome || !viewport) return
-    const apply = () => viewport.style.setProperty(STICKY_TOP_VAR, `${chrome.offsetHeight}px`)
-    apply()
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply)
-    observer?.observe(chrome)
-    return () => {
-      observer?.disconnect()
-      viewport.style.removeProperty(STICKY_TOP_VAR)
-    }
-  }, [])
 }
 
 function ChannelListSearch({

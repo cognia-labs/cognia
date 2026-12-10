@@ -1,10 +1,13 @@
 "use client"
 
+import { useEffect } from "react"
 import { ThemeProvider } from "next-themes"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { FullMessagesGate } from "@/components/providers/full-messages-gate"
 import { PublicDocumentLocaleGate } from "@/components/providers/public-document-locale-gate"
+import type { RouteMessageScope } from "@/i18n/route-messages"
+import { markStartupReactReady } from "@/lib/boot/startup-recovery"
 
 /**
  * What a public document runs in: the theme, the boot locale with the route's
@@ -17,7 +20,20 @@ import { PublicDocumentLocaleGate } from "@/components/providers/public-document
  *
  * Rendered by the `(public)` layout and, on the web, by the root 404.
  */
-export function PublicFrame({ children }: { children: React.ReactNode }) {
+export function PublicFrame({
+  children,
+  scope,
+}: {
+  children: React.ReactNode
+  /** Explicit scoped catalog for pages whose pathname is not in ROUTE_SCOPES (e.g. root 404). */
+  scope?: RouteMessageScope
+}) {
+  // Public routes do not mount AccountStoreInitializer, so cancel the inline
+  // startup-recovery watchdog once React hydrates this frame.
+  useEffect(() => {
+    markStartupReactReady()
+  }, [])
+
   return (
     <ThemeProvider
       attribute="class"
@@ -27,7 +43,7 @@ export function PublicFrame({ children }: { children: React.ReactNode }) {
       scriptProps={{ suppressHydrationWarning: true }}
     >
       <PublicDocumentLocaleGate>
-        <FullMessagesGate fallback={null}>
+        <FullMessagesGate fallback={null} scope={scope}>
           <TooltipProvider>
             {children}
             <Toaster />

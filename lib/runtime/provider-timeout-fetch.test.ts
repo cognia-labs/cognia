@@ -122,4 +122,58 @@ describe("withProviderTimeouts", () => {
     })
     await expect(wrapped("https://api.test/v1", {})).rejects.toBe(boom)
   })
+
+  it("rejects immediately without calling fetchImpl when caller signal is already aborted", async () => {
+    const fetchImpl = jest.fn(() => Promise.resolve(new Response("ok")))
+    const wrapped = withProviderTimeouts(fetchImpl as unknown as typeof fetch, {
+      headersMs: 200,
+      chunkMs: 200,
+    })
+    const ctrl = new AbortController()
+    ctrl.abort(new Error("already cancelled"))
+
+    await expect(wrapped("https://api.test/v1", { signal: ctrl.signal })).rejects.toThrow(
+      "already cancelled"
+    )
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it("keeps forwarding caller abort to the inner fetch and body reader after headers arrive", async () => {
+    let innerSignal: AbortSignal | undefined
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      innerSignal = init?.signal ?? undefined
+      return streamResponse([new TextEncoder().encode("first"), "hang"])
+    }) as typeof fetch
+
+    const wrapped = withProviderTimeouts(fetchImpl, { headersMs: 5_000, chunkMs: 5_000 })
+    const ctrl = new AbortController()
+    const res = await wrapped("https://api.test/v1", { signal: ctrl.signal })
+    const reader = res.body!.getReader()
+    expect((await reader.read()).done).toBe(false)
+
+    const stalledRead = reader.read()
+    ctrl.abort(new Error("stop mid-body"))
+
+    await expect(stalledRead).rejects.toThrow("stop mid-body")
+    expect(innerSignal?.aborted).toBe(true)
+  })
+
+  it("forwards caller abort during response.text() even when chunkMs is false", async () => {
+    let innerSignal: AbortSignal | undefined
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      innerSignal = init?.signal ?? undefined
+      return streamResponse([new TextEncoder().encode('{"partial":'), "hang"])
+    }) as typeof fetch
+
+    const wrapped = withProviderTimeouts(fetchImpl, { headersMs: 5_000, chunkMs: false })
+    const ctrl = new AbortController()
+    const res = await wrapped("https://api.test/v1", { signal: ctrl.signal })
+    const reading = res.text()
+    await new Promise((r) => setTimeout(r, 10))
+
+    ctrl.abort(new Error("stop json body"))
+
+    await expect(reading).rejects.toThrow("stop json body")
+    expect(innerSignal?.aborted).toBe(true)
+  })
 })

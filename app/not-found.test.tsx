@@ -10,8 +10,10 @@ jest.mock("@/components/error/error-page", () => ({
   ErrorPage: ({ variant }: { variant: string }) => <p data-testid="error-page">{variant}</p>,
 }))
 jest.mock("./(public)/public-frame", () => ({
-  PublicFrame: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="public-frame">{children}</div>
+  PublicFrame: ({ children, scope }: { children: React.ReactNode; scope?: string }) => (
+    <div data-testid="public-frame" data-scope={scope ?? ""}>
+      {children}
+    </div>
   ),
 }))
 const mockAppFrameLoads = jest.fn()
@@ -33,6 +35,7 @@ beforeEach(() => {
 it("is a public document on the web, with no application loaded", () => {
   render(<NotFound />)
   expect(screen.getByTestId("public-frame")).toContainElement(screen.getByTestId("error-page"))
+  expect(screen.getByTestId("public-frame")).toHaveAttribute("data-scope", "publicDocument")
   expect(screen.getByTestId("error-page")).toHaveTextContent("not-found")
   expect(screen.queryByTestId("app-frame")).toBeNull()
   expect(mockAppFrameLoads).not.toHaveBeenCalled()

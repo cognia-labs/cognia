@@ -132,15 +132,19 @@ test("removes only the worker files Serwist writes into public/", async () => {
   })
 })
 
-test("reads the manifest Serwist injects, in either quote style", () => {
+test("reads the manifest Serwist injects, in either quote style or key order", () => {
   const source =
     "precacheEntries:[{'revision':'abc','url':'/offline.html'}," +
     '{"revision":null,"url":"/_next/static/chunks/a.js"},' +
-    "{revision:'def',url:'/icons/icon-192.png'}]"
+    "{revision:'def',url:'/icons/icon-192.png'}," +
+    '{"url":"/icons/icon-512.png","revision":"ghi"},' +
+    "{url:'/_next/static/chunks/b.js',revision:null}]"
   assert.deepEqual(readPrecacheManifest(source), [
     { revision: "abc", url: "/offline.html" },
     { revision: null, url: "/_next/static/chunks/a.js" },
     { revision: "def", url: "/icons/icon-192.png" },
+    { revision: "ghi", url: "/icons/icon-512.png" },
+    { revision: null, url: "/_next/static/chunks/b.js" },
   ])
 })
 
@@ -177,6 +181,10 @@ test("the CLI fails a build whose worker names files the export lacks", async ()
     const run = () => spawnSync(process.execPath, [script, "verify", outDir], { encoding: "utf8" })
     assert.equal(run().status, 0)
     await put(outDir, "offline.html", "ok")
+    await put(outDir, "sw.js", "self.addEventListener('fetch', () => {})")
+    const empty = run()
+    assert.equal(empty.status, 1)
+    assert.match(empty.stderr, /0 precache entries/)
     await put(outDir, "sw.js", "precacheEntries:[{'revision':'a','url':'/offline.html'}]")
     assert.equal(run().status, 0)
     await put(

@@ -25,24 +25,27 @@ import {
 } from "@/lib/inbox/unread-count"
 import { useProjectStore } from "@/stores/project/project-store"
 
-/** The window's unread conversations, or `null` before the first read lands. */
-export function useUnreadSessions(): UnreadSessions | null {
+const DISABLED_SUBSCRIBE = () => () => {}
+const DISABLED_SNAPSHOT = () => null
+
+/** The window's unread conversations, or `null` when disabled or before the first read lands. */
+export function useUnreadSessions(enabled = true): UnreadSessions | null {
   return useSyncExternalStore(
-    subscribeUnreadSessions,
-    getUnreadSessionsSnapshot,
+    enabled ? subscribeUnreadSessions : DISABLED_SUBSCRIBE,
+    enabled ? getUnreadSessionsSnapshot : DISABLED_SNAPSHOT,
     getUnreadSessionsServerSnapshot
   )
 }
 
-/** The mobile shell's two unread counts, from the shared read. Zero until it lands. */
-export function useMobileUnread(): MobileUnreadCounts {
-  const unread = useUnreadSessions()
+/** The mobile shell's two unread counts, from the shared read. Zero when disabled or until it lands. */
+export function useMobileUnread(enabled = true): MobileUnreadCounts {
+  const unread = useUnreadSessions(enabled)
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
   return useMemo(
     () =>
-      unread && unread.unreadBySession.size > 0
+      enabled && unread && unread.unreadBySession.size > 0
         ? countMobileUnread(unread.sessions, unread.unreadBySession, { activeProjectId })
         : EMPTY_UNREAD_COUNTS,
-    [unread, activeProjectId]
+    [enabled, unread, activeProjectId]
   )
 }

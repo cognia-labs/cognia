@@ -37,7 +37,7 @@ import {
   getEffectiveSchedulerHostTarget,
   subscribeSchedulerHostTarget,
 } from "@/lib/scheduler/scheduler-host-target"
-import { toUnified } from "@/lib/scheduler/sources/app-source"
+import { toUnified } from "@/lib/scheduler/sources/app-task-mapper"
 import { workspaceScopeForSchedulerHost } from "@/lib/scheduler/task-workspace-binding"
 import { filterUnifiedItems } from "@/lib/scheduler/unified-filter"
 import { setNavBadgeSourceCount, type NavBadgeSource } from "@/lib/shell/nav-badges"

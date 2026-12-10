@@ -383,6 +383,7 @@ const nextConfig: NextConfig = {
     // are set at build time; an unset one stays a runtime read of the empty
     // `process.env` polyfill, and the whole test bridge ships in every build.
     NEXT_PUBLIC_E2E: process.env.NEXT_PUBLIC_E2E ?? "",
+    NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST: process.env.NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST ?? "",
   },
   // Note: This feature is required to use the Next.js Image component in SSG mode.
   // See https://nextjs.org/docs/messages/export-image-api for different workarounds.
@@ -455,20 +456,34 @@ const nextConfig: NextConfig = {
       config.optimization = config.optimization ?? {}
       if (!isServer) {
         config.optimization.splitChunks = {
-          chunks: "async",
+          chunks: "all",
           minChunks: 2,
           minSize: 50_000,
-          maxAsyncRequests: 60,
+          maxInitialRequests: 12,
+          maxAsyncRequests: 30,
           cacheGroups: {
             ideValidator: {
               test: /ide-manifest-validator\.generated\.cjs$/,
               name: "dev-ide-manifest-validator",
+              chunks: "all",
               priority: 30,
               enforce: true,
               reuseExistingChunk: true,
             },
-            defaultVendors: {
+            // Split initial and async node_modules separately so lazy chunks
+            // (recharts, @ai-sdk/*, mermaid, etc.) never merge into the
+            // initial vendor chunk while still deduplicating shared modules
+            // across layout/page/error/not-found entries.
+            initialVendors: {
               test: /[\\/]node_modules[\\/]/,
+              chunks: "initial",
+              minChunks: 2,
+              priority: -5,
+              reuseExistingChunk: true,
+            },
+            asyncVendors: {
+              test: /[\\/]node_modules[\\/]/,
+              chunks: "async",
               minChunks: 2,
               priority: -10,
               reuseExistingChunk: true,

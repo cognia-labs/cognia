@@ -14,7 +14,7 @@
 
 import { tryParseJsonc } from "@/lib/jsonc"
 import type { ThemeColors } from "@/types/plugin/plugin"
-import { darken, lighten, parseHex, readableForeground, stripAlpha } from "./color-utils"
+import { darken, lighten, luminance, parseHex, readableForeground, stripAlpha } from "./color-utils"
 import { DEFAULT_FALLBACKS, THEME_COLOR_KEYS, VSCODE_COLOR_MAP } from "./token-mapping"
 
 export interface VscodeThemeJson {
@@ -118,9 +118,26 @@ export function vscodeThemeToCustomTheme(
   out.foreground ??= fg
 
   // Surface colors: derive from bg with small tints/shades.
+  // Dark themes carry no card drop shadow (`--card-shadow: none`) and use
+  // borderless cards, so a `panel.background` identical to `editor.background`
+  // (e.g. Night Owl #011627) makes every Card invisible. Lift flat dark
+  // raised/overlay surfaces off the canvas so layering stays legible.
+  const darkSurfaceCollapsesOnBg = (candidate: string | undefined): boolean => {
+    if (!candidate) return true
+    if (candidate.toLowerCase() === bg.toLowerCase()) return true
+    const a = parseHex(candidate)
+    const b = parseHex(bg)
+    if (!a || !b) return false
+    return Math.abs(luminance(a) - luminance(b)) < 0.015
+  }
+
   if (!out.muted) out.muted = isDark ? lighten(bg, 0.06) : darken(bg, 0.04)
-  if (!out.card) out.card = isDark ? lighten(bg, 0.04) : bg
-  if (!out.popover) out.popover = isDark ? lighten(bg, 0.05) : bg
+  if (isDark ? darkSurfaceCollapsesOnBg(out.card) : !out.card) {
+    out.card = isDark ? lighten(bg, 0.045) : bg
+  }
+  if (isDark ? darkSurfaceCollapsesOnBg(out.popover) : !out.popover) {
+    out.popover = isDark ? lighten(bg, 0.06) : bg
+  }
   if (!out.input) out.input = isDark ? lighten(bg, 0.07) : darken(bg, 0.05)
   if (!out.sidebar) out.sidebar = isDark ? lighten(bg, 0.02) : darken(bg, 0.02)
 
