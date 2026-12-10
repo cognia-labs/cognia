@@ -328,4 +328,48 @@ describe("IssuesMobileBody", () => {
     render(<IssuesMobileBody />)
     expect(screen.getByTestId("label-chip-l1")).toBeInTheDocument()
   })
+
+  it("follows new deep-link filter and selection props while mounted", async () => {
+    issuesResult = [
+      issue({ issueProjectId: "p1", title: "Alpha issue" }),
+      issue({ issueProjectId: "p2", title: "Beta issue" }),
+    ]
+    const { rerender } = render(<IssuesMobileBody initialSelectedId="i1" initialProjectId="p1" />)
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Alpha issue")
+    expect(screen.getByTestId("issues-mobile-row-i1").className).toContain("bg-accent")
+    expect(screen.queryByTestId("issues-mobile-row-i2")).not.toBeInTheDocument()
+
+    // Switching deep link A → B replaces both the filter and the open detail sheet.
+    rerender(<IssuesMobileBody initialSelectedId="i2" initialProjectId="p2" />)
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Beta issue")
+    expect(screen.queryByTestId("issues-mobile-row-i1")).not.toBeInTheDocument()
+    expect(screen.getByTestId("issues-mobile-row-i2").className).toContain("bg-accent")
+
+    // Clearing link params clears the filter and closes the detail sheet.
+    rerender(<IssuesMobileBody />)
+    expect(screen.getByTestId("issues-mobile-row-i1")).toBeInTheDocument()
+    expect(screen.getByTestId("issues-mobile-row-i2")).toBeInTheDocument()
+    expect(screen.queryByTestId("issues-mobile-detail")).not.toBeInTheDocument()
+  })
+
+  it("updates unavailable-source state when switching between local and non-local deep links", async () => {
+    issuesResult = [issue({ title: "Local one" })]
+    const { rerender } = render(<IssuesMobileBody initialSelectedId="i1" />)
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Local one")
+
+    rerender(<IssuesMobileBody initialSelectedId="o/r#1" initialSelectedSource="github" />)
+    expect(screen.getByTestId("issues-mobile-unavailable")).toBeInTheDocument()
+    expect(screen.queryByTestId("issues-mobile-detail")).not.toBeInTheDocument()
+
+    // Dismissing the banner does not suppress a subsequent link to another remote issue.
+    fireEvent.click(screen.getByTestId("issues-mobile-unavailable-dismiss"))
+    expect(screen.queryByTestId("issues-mobile-unavailable")).not.toBeInTheDocument()
+
+    rerender(<IssuesMobileBody initialSelectedId="o/r#2" initialSelectedSource="github" />)
+    expect(screen.getByTestId("issues-mobile-unavailable")).toBeInTheDocument()
+
+    rerender(<IssuesMobileBody initialSelectedId="i1" initialSelectedSource="local" />)
+    expect(screen.queryByTestId("issues-mobile-unavailable")).not.toBeInTheDocument()
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Local one")
+  })
 })

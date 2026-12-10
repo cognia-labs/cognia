@@ -103,6 +103,10 @@ jest.mock("@/components/mobile/connector/draft-approval-panel", () => ({
 jest.mock("@/components/inbox/needs-me-center", () => ({
   NeedsMeCenter: () => <div data-testid="stub-needs-me-center" />,
 }))
+let mockNeedsMeCount = 0
+jest.mock("@/hooks/inbox/use-personal-responsibilities", () => ({
+  usePersonalResponsibilityCount: () => mockNeedsMeCount,
+}))
 
 jest.mock("@/components/inbox/state/state-card", () => ({
   StateCard: {
@@ -131,6 +135,7 @@ beforeEach(() => {
   mockBreakpoint = "mobile"
   mockPush.mockReset()
   mockDraftCount = 0
+  mockNeedsMeCount = 0
   mockDraftPanelError = null
   logWarn.mockReset()
   ;(listAllPendingDrafts as jest.Mock).mockReset().mockResolvedValue([])
@@ -331,9 +336,11 @@ describe("<MobileInboxBody />", () => {
       )
     })
 
-    it("mounts NeedsMeCenter when opened on or switched to the needs-me tab (F10)", async () => {
+    it("mounts NeedsMeCenter and displays the pending count badge on the needs-me tab (F10, F27)", async () => {
+      mockNeedsMeCount = 7
       render(<MobileInboxBody initialTab="needs-me" />)
       expect(screen.getByTestId("stub-needs-me-center")).toBeInTheDocument()
+      expect(screen.getByTestId("mobile-inbox-tab-needs-me-badge")).toHaveTextContent("7")
     })
   })
 })

@@ -17,10 +17,12 @@ private final class CogniaCrashStore {
     private let fileManager = FileManager.default
     private let queue = DispatchQueue(label: "com.cognia.mobile.crash-store")
     private let maxIncidents = 50
+    private let maxMetricKitSummaries = 14
     private let maxTotalBytes: Int64 = 1024 * 1024 * 1024
     private let maxAge: TimeInterval = 30 * 24 * 60 * 60
     private let reportSuffix = ".json"
     private let reportsURL: URL
+    private let metricKitMetricsURL: URL
     let kscrashURL: URL
 
     private init() {
@@ -30,18 +32,36 @@ private final class CogniaCrashStore {
         )[0]
         let diagnostics = applicationSupport.appendingPathComponent("Diagnostics", isDirectory: true)
         reportsURL = diagnostics.appendingPathComponent("CrashReports", isDirectory: true)
+        metricKitMetricsURL = diagnostics.appendingPathComponent("MetricKitMetrics", isDirectory: true)
         kscrashURL = diagnostics.appendingPathComponent("KSCrash", isDirectory: true)
         try? createProtectedDirectory(diagnostics)
         try? createProtectedDirectory(reportsURL)
+        try? createProtectedDirectory(metricKitMetricsURL)
         try? createProtectedDirectory(kscrashURL)
     }
 
     func persist(source: String, payload: Any) throws -> String {
+        try persist(source: source, payload: payload, in: reportsURL, maxCount: maxIncidents)
+    }
+
+    /// Persist a daily MetricKit performance summary in its own bounded directory
+    /// (`Diagnostics/MetricKitMetrics`, max 14 files) using the shared incident
+    /// envelope so JS can list/read/delete it without evicting real crashes (audit UI09).
+    func persistMetricKitSummary(_ summary: [String: Any]) throws -> String {
+        try persist(
+            source: "ios-metrickit-metrics",
+            payload: summary,
+            in: metricKitMetricsURL,
+            maxCount: maxMetricKitSummaries
+        )
+    }
+
+    private func persist(source: String, payload: Any, in directory: URL, maxCount: Int) throws -> String {
         try queue.sync {
             let redactedPayload = try redactJSONObject(payload)
             let payloadData = try JSONSerialization.data(withJSONObject: redactedPayload, options: [.sortedKeys])
             let incidentID = stableID(source: source, data: payloadData)
-            let target = try reportURL(for: incidentID)
+            let target = try reportURL(for: incidentID, in: directory)
             guard !fileManager.fileExists(atPath: target.path) else { return incidentID }
 
             let envelope: [String: Any] = [
@@ -56,14 +76,22 @@ private final class CogniaCrashStore {
             let data = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])
             try data.write(to: target, options: [.atomic, .completeFileProtectionUnlessOpen])
             try excludeFromBackup(target)
-            pruneLocked()
+            pruneLocked(in: directory, maxCount: maxCount)
             return incidentID
         }
     }
 
     func list() throws -> [[String: Any]] {
         try queue.sync {
-            try sortedReportsLocked().compactMap { url in
+            let crashReports = (try? sortedReportsLocked(in: reportsURL)) ?? []
+            let metricSummaries = (try? sortedReportsLocked(in: metricKitMetricsURL)) ?? []
+            let keys: Set<URLResourceKey> = [.contentModificationDateKey]
+            let combined = (crashReports + metricSummaries).sorted { lhs, rhs in
+                let left = try? lhs.resourceValues(forKeys: keys).contentModificationDate
+                let right = try? rhs.resourceValues(forKeys: keys).contentModificationDate
+                return (left ?? .distantPast) > (right ?? .distantPast)
+            }
+            return combined.compactMap { url in
                 guard let envelope = try? readLocked(url),
                       let values = try? url.resourceValues(forKeys: [.fileSizeKey]) else {
                     return nil
@@ -85,24 +113,25 @@ private final class CogniaCrashStore {
 
     func read(incidentID: String) throws -> [String: Any] {
         try queue.sync {
-            let url = try reportURL(for: incidentID)
-            guard fileManager.fileExists(atPath: url.path) else { throw CogniaCrashError.reportNotFound }
+            guard let url = try existingReportURL(for: incidentID) else {
+                throw CogniaCrashError.reportNotFound
+            }
             return try readLocked(url)
         }
     }
 
     func delete(incidentID: String) throws {
         try queue.sync {
-            let url = try reportURL(for: incidentID)
-            guard fileManager.fileExists(atPath: url.path) else { return }
+            guard let url = try existingReportURL(for: incidentID) else { return }
             try fileManager.removeItem(at: url)
         }
     }
 
     func markReceipt(incidentID: String, receiptCode: String, state: String) throws {
         try queue.sync {
-            let url = try reportURL(for: incidentID)
-            guard fileManager.fileExists(atPath: url.path) else { throw CogniaCrashError.reportNotFound }
+            guard let url = try existingReportURL(for: incidentID) else {
+                throw CogniaCrashError.reportNotFound
+            }
             var envelope = try readLocked(url)
             envelope["receiptCode"] = redact(receiptCode)
             envelope["state"] = state
@@ -132,12 +161,24 @@ private final class CogniaCrashStore {
         return SHA256.hash(data: input).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func reportURL(for incidentID: String) throws -> URL {
+    private func reportURL(for incidentID: String, in directory: URL) throws -> URL {
         let allowed = incidentID.range(of: "^[A-Za-z0-9._-]{1,80}$", options: .regularExpression) != nil
         guard allowed, incidentID != ".", incidentID != ".." else {
             throw CogniaCrashError.invalidIncidentID
         }
-        return reportsURL.appendingPathComponent(incidentID + reportSuffix, isDirectory: false)
+        return directory.appendingPathComponent(incidentID + reportSuffix, isDirectory: false)
+    }
+
+    private func existingReportURL(for incidentID: String) throws -> URL? {
+        let crashURL = try reportURL(for: incidentID, in: reportsURL)
+        if fileManager.fileExists(atPath: crashURL.path) {
+            return crashURL
+        }
+        let metricURL = try reportURL(for: incidentID, in: metricKitMetricsURL)
+        if fileManager.fileExists(atPath: metricURL.path) {
+            return metricURL
+        }
+        return nil
     }
 
     private func readLocked(_ url: URL) throws -> [String: Any] {
@@ -148,10 +189,10 @@ private final class CogniaCrashStore {
         return envelope
     }
 
-    private func sortedReportsLocked() throws -> [URL] {
+    private func sortedReportsLocked(in directory: URL) throws -> [URL] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
         return try fileManager.contentsOfDirectory(
-            at: reportsURL,
+            at: directory,
             includingPropertiesForKeys: Array(keys),
             options: [.skipsHiddenFiles]
         ).filter { url in
@@ -163,8 +204,8 @@ private final class CogniaCrashStore {
         }
     }
 
-    private func pruneLocked() {
-        guard let reports = try? sortedReportsLocked() else { return }
+    private func pruneLocked(in directory: URL, maxCount: Int) {
+        guard let reports = try? sortedReportsLocked(in: directory) else { return }
         let now = Date()
         var retainedCount = 0
         var retainedBytes: Int64 = 0
@@ -176,7 +217,7 @@ private final class CogniaCrashStore {
             let size = Int64(values?.fileSize ?? 0)
             let modified = values?.contentModificationDate ?? .distantPast
             let expired = now.timeIntervalSince(modified) > maxAge
-            let overCount = retainedCount >= maxIncidents
+            let overCount = retainedCount >= maxCount
             let overBytes = retainedBytes + size > maxTotalBytes
             if expired || overCount || overBytes {
                 try? fileManager.removeItem(at: report)
@@ -255,7 +296,36 @@ final class CogniaCrashCollector: NSObject, MXMetricManagerSubscriber {
     }
 
     func didReceive(_ payloads: [MXMetricPayload]) {
-        // Routine MetricKit metrics are handled by structured metric events; this collector retains diagnostics only.
+        // Persist PII-free startup (time-to-first-draw / resume) and animation
+        // hitch summaries alongside diagnostics so iOS cold/warm launch and
+        // native frame jank are queryable (audit UI09).
+        let formatter = ISO8601DateFormatter()
+        for payload in payloads {
+            var summary: [String: Any] = [
+                "begin": formatter.string(from: payload.timeStampBegin),
+                "end": formatter.string(from: payload.timeStampEnd),
+                "includesMultipleApplicationVersions": payload.includesMultipleApplicationVersions,
+            ]
+            if let meta = payload.metaData {
+                summary["osVersion"] = meta.osVersion
+                summary["deviceType"] = meta.deviceType
+                summary["applicationBuildVersion"] = meta.applicationBuildVersion
+            }
+            if let launch = payload.applicationLaunchMetrics {
+                if let rawLaunch = try? JSONSerialization.jsonObject(with: launch.jsonRepresentation()) {
+                    summary["applicationLaunchMetrics"] = rawLaunch
+                }
+            }
+            if let animation = payload.animationMetrics {
+                if let rawAnim = try? JSONSerialization.jsonObject(with: animation.jsonRepresentation()) {
+                    summary["animationMetrics"] = rawAnim
+                }
+            }
+            // Write routine MetricKit summaries through CogniaCrashStore into
+            // its dedicated bounded directory (`MetricKitMetrics`, max 14 files)
+            // so JS can query/delete them without evicting real crashes (audit UI09).
+            _ = try? CogniaCrashStore.shared.persistMetricKitSummary(summary)
+        }
     }
 
     private func migrateKSCrashReports() {

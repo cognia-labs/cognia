@@ -100,6 +100,12 @@ export interface MobileChannelRowSettings {
   defaultRuntimeRef?: AgentRuntimeRef
   /** A locally configured external agent's name. */
   agentNameOf?: (agentId: string) => string | undefined
+  /** A locally configured external agent's default Cognia binding. */
+  agentDefaultOf?: (
+    agentId: string
+  ) => import("@cognia/agent-config-types").ExternalAgentCogniaModelBinding | null | undefined
+  /** Auto-routing settings for built-in Auto model labeling. */
+  autoRouting?: import("@cognia/agent-config-types").AppSettings["autoRouting"]
   /**
    * The axis the rows are currently grouped under, or `null` for a flat list
    * (a search, `groupBy: "none"`, date buckets). A metadata field that repeats
@@ -182,6 +188,8 @@ export function resolveMobileRowMetadata({
   runtimeRef,
   defaultRuntimeRef,
   agentNameOf,
+  agentDefaultOf,
+  autoRouting,
   groupAxis,
   foreignWorkspace = false,
 }: {
@@ -195,6 +203,8 @@ export function resolveMobileRowMetadata({
   runtimeRef?: AgentRuntimeRef
   defaultRuntimeRef?: AgentRuntimeRef
   agentNameOf?: (agentId: string) => string | undefined
+  agentDefaultOf?: MobileChannelRowSettings["agentDefaultOf"]
+  autoRouting?: MobileChannelRowSettings["autoRouting"]
   groupAxis: ConversationGroupAxis | null
   /**
    * The row belongs to another workspace than the one the list browses — it
@@ -211,6 +221,8 @@ export function resolveMobileRowMetadata({
       defaultModel,
       defaultProvider,
       agentNameOf,
+      agentDefaultOf,
+      autoRouting,
     })
   )
   const values: Record<ConversationSidebarMetadata, string | undefined> = {
@@ -342,6 +354,8 @@ function MobileChannelRowImpl({
         runtimeRef,
         defaultRuntimeRef: settings.defaultRuntimeRef,
         agentNameOf: settings.agentNameOf,
+        agentDefaultOf: settings.agentDefaultOf,
+        autoRouting: settings.autoRouting,
         groupAxis: settings.groupAxis,
         foreignWorkspace,
       }),

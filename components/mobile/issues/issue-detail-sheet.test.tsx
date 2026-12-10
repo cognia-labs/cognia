@@ -25,11 +25,20 @@ jest.mock("next/link", () => ({
 }))
 jest.mock("@/lib/db/issue-events", () => ({ listIssueEvents: jest.fn() }))
 jest.mock("@/lib/db/issue-runs", () => ({ listIssueRuns: jest.fn() }))
-jest.mock("./issue-mobile-actions", () => ({
-  IssueMobileActions: ({ item }: { item: { sourceId: string } }) => (
-    <div data-testid="actions-stub">{item.sourceId}</div>
-  ),
-}))
+let actionsMountCount = 0
+jest.mock("./issue-mobile-actions", () => {
+  const React = jest.requireActual<typeof import("react")>("react")
+  return {
+    IssueMobileActions: ({ item }: { item: { sourceId: string } }) => {
+      const [mountId] = React.useState(() => ++actionsMountCount)
+      return (
+        <div data-testid="actions-stub" data-mount-id={mountId}>
+          {item.sourceId}
+        </div>
+      )
+    },
+  }
+})
 
 import { fireEvent, render, screen } from "@testing-library/react"
 import { statusCategoryOf } from "@/types/issues"
@@ -224,5 +233,30 @@ describe("IssueDetailSheet", () => {
       expect(screen.queryByTestId("issues-mobile-detail-activity")).not.toBeInTheDocument()
       expect(screen.queryByTestId("issues-mobile-detail-runs")).not.toBeInTheDocument()
     })
+  })
+
+  it("remounts mobile actions when switching directly to another issue", () => {
+    actionsMountCount = 0
+    const { rerender } = render(
+      <IssueDetailSheet
+        item={item({ unifiedId: "local:i1", sourceId: "i1" })}
+        onOpenChange={() => {}}
+        labelsById={new Map()}
+        projectNamesById={new Map()}
+      />
+    )
+    const firstMount = screen.getByTestId("actions-stub").getAttribute("data-mount-id")
+    expect(firstMount).toBe("1")
+
+    rerender(
+      <IssueDetailSheet
+        item={item({ unifiedId: "local:i2", sourceId: "i2", identifier: "MERC-2" })}
+        onOpenChange={() => {}}
+        labelsById={new Map()}
+        projectNamesById={new Map()}
+      />
+    )
+    expect(screen.getByTestId("actions-stub")).toHaveTextContent("i2")
+    expect(screen.getByTestId("actions-stub").getAttribute("data-mount-id")).toBe("2")
   })
 })

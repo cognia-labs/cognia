@@ -61,20 +61,14 @@ import { TerminalSearchOverlay } from "@/components/terminal/terminal-search-ove
 import { TerminalTabStrip } from "@/components/terminal/terminal-tab-strip"
 import { selectTerminalTransport } from "@/lib/terminal/pick-transport"
 import { useMediaQuery, useResizableLayout } from "@/hooks/ui"
-import {
-  findProfile,
-  profileToSpawnFields,
-  type TerminalProfile,
-} from "@/lib/terminal/profiles"
+import type { TerminalProfile } from "@/lib/terminal/profiles"
 import { getLiveSession } from "@/lib/terminal/session-registry"
-import { detachFromDock, spawnFromDock } from "@/lib/terminal/spawn-orchestrator"
-import { attachProfileStartupCommands } from "@/lib/terminal/startup-commands"
+import { detachFromDock } from "@/lib/terminal/spawn-orchestrator"
+import { spawnDefaultTerminal } from "@/lib/terminal/spawn-default"
 import { TerminalShellPicker } from "@/components/terminal/terminal-shell-picker"
 import { selectSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
 import { useSshConnect } from "@/hooks/terminal/use-ssh-connect"
 import { sshHostSettingsHref, terminalSettingsHref } from "@/lib/terminal/terminal-settings-link"
-import { resolveDefaultShell } from "@/lib/terminal/shell-detect"
-import { ensureHostCapabilities } from "@/lib/terminal/host-capabilities"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useTerminalStore, type TerminalSessionRow } from "@/stores/terminal/terminal-store"
@@ -94,25 +88,8 @@ export function MobileTerminalScreen() {
   const setActiveSession = useTerminalStore((s) => s.setActiveSession)
 
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
-  const project = useProjectStore((s) =>
-    s.activeProjectId ? (s.projects.find((p) => p.id === s.activeProjectId) ?? null) : null
-  )
-  const settingsShell = useSettingsStore(
-    (s) => (s.settings?.terminal as { defaultShell?: string } | undefined)?.defaultShell
-  )
   const settingsProfiles = useSettingsStore(
     (s) => (s.settings?.terminal as { profiles?: TerminalProfile[] } | undefined)?.profiles
-  )
-  const settingsEnableShellIntegration = useSettingsStore(
-    (s) =>
-      (s.settings?.terminal as { enableShellIntegration?: boolean } | undefined)
-        ?.enableShellIntegration ?? true
-  )
-  const settingsForceUtf8 = useSettingsStore(
-    (s) => (s.settings?.terminal as { forceUtf8?: boolean } | undefined)?.forceUtf8 ?? true
-  )
-  const settingsSandboxed = useSettingsStore(
-    (s) => (s.settings?.terminal as { sandboxed?: boolean } | undefined)?.sandboxed ?? false
   )
   const settingsFontSize = useSettingsStore(
     (s) => (s.settings?.terminal as { fontSize?: number } | undefined)?.fontSize
@@ -127,6 +104,7 @@ export function MobileTerminalScreen() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [keyboardVisible, setKeyboardVisible] = useState(false)
+  const [altArmedSessionId, setAltArmedSessionId] = useState<string | null>(null)
   const [viewportHeight, setViewportHeight] = useState<number | null>(null)
   const isTablet = useMediaQuery("(min-width: 768px)")
   const isLandscape = useMediaQuery("(orientation: landscape)")
@@ -164,6 +142,16 @@ export function MobileTerminalScreen() {
   )
   const activeId = activeByProject[projectKey] ?? null
   const activeRow = activeId ? sessions[activeId] : undefined
+  // C08: scope armed Alt to the currently active session id so any tab change
+  // (selection, "+ New", close, or remote exit) automatically disarms Alt.
+  const activeRowId = activeRow?.id ?? null
+  const altArmed = activeRowId !== null && altArmedSessionId === activeRowId
+  const setAltArmed = useCallback(
+    (armed: boolean) => {
+      setAltArmedSessionId(armed ? activeRowId : null)
+    },
+    [activeRowId]
+  )
 
   /**
    * Saved SSH hosts, offered here for the first time.
@@ -194,43 +182,21 @@ export function MobileTerminalScreen() {
     [activeProjectId, connectSsh]
   )
 
-  const handleNew = useCallback(async (shell?: string): Promise<string | null> => {
-    // The phone never runs the shell: with no project or user choice, the
-    // Host's own default wins over a guess from this device's user agent
-    // (which asked a Windows Host for `/bin/zsh` from an iPhone).
-    const resolved =
-      shell ??
-      resolveDefaultShell({
-        projectShell: project?.terminalConfig?.shell,
-        settingShell: settingsShell,
-        hostDefaultShell: (await ensureHostCapabilities())?.defaultShell,
-      })
-    const cwd = project?.terminalConfig?.cwd?.trim() || project?.rootDir?.trim() || undefined
-    const env = project?.terminalConfig?.env
-    const outcome = await spawnFromDock({
-      req: {
-        shell: resolved,
-        // Mobile defaults — the remote host re-fits on attach.
+  const handleNew = useCallback(
+    async (shell?: string): Promise<string | null> => {
+      // A19: share `spawnDefaultTerminal` with desktop so mobile "+ New" honors
+      // `defaultProfileId`, `startupCommands`, and the active conversation's
+      // worktree root while keeping phone-sized 28x80 initial geometry.
+      const outcome = await spawnDefaultTerminal({
+        projectId: activeProjectId,
+        shellOverride: shell,
         rows: 28,
         cols: 80,
-        cwd,
-        env,
-        projectId: activeProjectId ?? undefined,
-        enableShellIntegration: settingsEnableShellIntegration,
-        forceUtf8: settingsForceUtf8,
-        sandboxed: settingsSandboxed,
-      },
-      store: useTerminalStore.getState(),
-    })
-    return outcome.kind === "spawned" ? outcome.sessionId : null
-  }, [
-    project,
-    activeProjectId,
-    settingsShell,
-    settingsEnableShellIntegration,
-    settingsForceUtf8,
-    settingsSandboxed,
-  ])
+      })
+      return outcome.kind === "spawned" ? outcome.sessionId : null
+    },
+    [activeProjectId]
+  )
 
   /**
    * Launch a saved profile by id, forwarding its resolved fields and per-profile
@@ -238,33 +204,17 @@ export function MobileTerminalScreen() {
    */
   const handleNewProfile = useCallback(
     async (profileId: string): Promise<void> => {
-      const profile = findProfile(settingsProfiles, profileId)
-      const fields = profile ? profileToSpawnFields(profile) : null
-      const outcome = await spawnFromDock({
-        req: {
-          ...(fields ?? { shell: "" }),
-          rows: 28,
-          cols: 80,
-          profileId,
-          projectId: activeProjectId ?? undefined,
-          enableShellIntegration: settingsEnableShellIntegration,
-          forceUtf8: settingsForceUtf8,
-          sandboxed: settingsSandboxed,
-        },
-        store: useTerminalStore.getState(),
+      // A19: route mobile profile launches through `spawnDefaultTerminal` so
+      // conversation worktree root, execution leases, sandbox, and startup
+      // commands stay unified with desktop.
+      await spawnDefaultTerminal({
+        projectId: activeProjectId,
+        profileId,
+        rows: 28,
+        cols: 80,
       })
-      if (outcome.kind === "spawned" && profile?.startupCommands?.length) {
-        const live = getLiveSession(outcome.sessionId)
-        if (live) attachProfileStartupCommands(live, profile.startupCommands)
-      }
     },
-    [
-      activeProjectId,
-      settingsProfiles,
-      settingsEnableShellIntegration,
-      settingsForceUtf8,
-      settingsSandboxed,
-    ]
+    [activeProjectId]
   )
 
   /**
@@ -292,7 +242,10 @@ export function MobileTerminalScreen() {
   }, [])
 
   const handleSelect = useCallback(
-    (id: string) => setActiveSession(activeProjectId, id),
+    (id: string) => {
+      setAltArmedSessionId(null)
+      setActiveSession(activeProjectId, id)
+    },
     [activeProjectId, setActiveSession]
   )
 
@@ -423,10 +376,12 @@ export function MobileTerminalScreen() {
                 {activeRow ? (
                   <>
                     <TerminalInstance
+                      key={`term-${activeRow.id}`}
                       ref={instanceRef}
                       sessionId={activeRow.id}
                       fontSize={fontSize}
                       scrollback={scrollback}
+                      onAltModifierChange={setAltArmed}
                     />
                     <TerminalSearchOverlay
                       open={searchOpen}
@@ -437,7 +392,7 @@ export function MobileTerminalScreen() {
                         read. The panel hides itself for a local PTY and for an
                         SSH tab with no rules, and disables its own switches
                         here because starting a forward is desktop-only. */}
-                    <TerminalForwardPanel key={activeRow.id} sessionId={activeRow.id} />
+                    <TerminalForwardPanel key={`fwd-${activeRow.id}`} sessionId={activeRow.id} />
                   </>
                 ) : (
                   <div
@@ -473,49 +428,100 @@ export function MobileTerminalScreen() {
               >
                 <AccessoryKey
                   label={t("accessory.esc")}
-                  onPress={() => instanceRef.current?.sendInput("\u001b")}
+                  onPress={() => {
+                    setAltArmed(false)
+                    instanceRef.current?.setAltModifier?.(false)
+                    void instanceRef.current?.sendInput("\u001b")
+                  }}
                 />
                 <AccessoryKey
                   label={t("accessory.tab")}
-                  onPress={() => instanceRef.current?.sendInput("\t")}
+                  onPress={() => {
+                    setAltArmed(false)
+                    instanceRef.current?.setAltModifier?.(false)
+                    void instanceRef.current?.sendInput("\t")
+                  }}
                 />
                 <AccessoryKey
                   label={t("accessory.ctrl")}
-                  onPress={() => instanceRef.current?.sendInput("\u0003")}
+                  onPress={() => {
+                    setAltArmed(false)
+                    instanceRef.current?.setAltModifier?.(false)
+                    void instanceRef.current?.sendInput("\u0003")
+                  }}
                 />
                 <AccessoryKey
                   label={t("accessory.alt")}
-                  onPress={() => instanceRef.current?.sendInput("\u001b")}
+                  pressed={altArmed}
+                  onPress={() => {
+                    const next = !altArmed
+                    setAltArmed(next)
+                    instanceRef.current?.setAltModifier?.(next)
+                  }}
                 />
                 <AccessoryKey
                   label={t("accessory.left")}
                   icon={<ArrowLeftIcon className="h-3.5 w-3.5" />}
-                  onPress={() => instanceRef.current?.sendInput("\u001b[D")}
+                  onPress={() => {
+                    setAltArmed(false)
+                    if (instanceRef.current?.sendArrow) {
+                      void instanceRef.current.sendArrow("left")
+                    } else {
+                      void instanceRef.current?.sendInput(altArmed ? "\u001b\u001b[D" : "\u001b[D")
+                    }
+                  }}
                 />
                 <AccessoryKey
                   label={t("accessory.down")}
                   icon={<ArrowDownIcon className="h-3.5 w-3.5" />}
-                  onPress={() => instanceRef.current?.sendInput("\u001b[B")}
+                  onPress={() => {
+                    setAltArmed(false)
+                    if (instanceRef.current?.sendArrow) {
+                      void instanceRef.current.sendArrow("down")
+                    } else {
+                      void instanceRef.current?.sendInput(altArmed ? "\u001b\u001b[B" : "\u001b[B")
+                    }
+                  }}
                 />
                 <AccessoryKey
                   label={t("accessory.up")}
                   icon={<ArrowUpIcon className="h-3.5 w-3.5" />}
-                  onPress={() => instanceRef.current?.sendInput("\u001b[A")}
+                  onPress={() => {
+                    setAltArmed(false)
+                    if (instanceRef.current?.sendArrow) {
+                      void instanceRef.current.sendArrow("up")
+                    } else {
+                      void instanceRef.current?.sendInput(altArmed ? "\u001b\u001b[A" : "\u001b[A")
+                    }
+                  }}
                 />
                 <AccessoryKey
                   label={t("accessory.right")}
                   icon={<ArrowRightIcon className="h-3.5 w-3.5" />}
-                  onPress={() => instanceRef.current?.sendInput("\u001b[C")}
+                  onPress={() => {
+                    setAltArmed(false)
+                    if (instanceRef.current?.sendArrow) {
+                      void instanceRef.current.sendArrow("right")
+                    } else {
+                      void instanceRef.current?.sendInput(altArmed ? "\u001b\u001b[C" : "\u001b[C")
+                    }
+                  }}
                 />
                 <AccessoryKey
                   label={t("accessory.paste")}
-                  onPress={() => instanceRef.current?.pasteFromClipboard()}
+                  onPress={() => {
+                    setAltArmed(false)
+                    instanceRef.current?.setAltModifier?.(false)
+                    void instanceRef.current?.pasteFromClipboard()
+                  }}
                 />
                 <AccessoryKey
                   label={t(keyboardVisible ? "accessory.hideKeyboard" : "accessory.showKeyboard")}
                   pressed={keyboardVisible}
                   icon={<KeyboardIcon className="h-3.5 w-3.5" />}
                   onPress={() => {
+                    setAltArmed(false)
+                    instanceRef.current?.setAltModifier?.(false)
                     if (keyboardVisible) instanceRef.current?.hideKeyboard()
                     else instanceRef.current?.focusKeyboard()
                     setKeyboardVisible((visible) => !visible)

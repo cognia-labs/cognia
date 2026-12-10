@@ -55,6 +55,7 @@ import { PlatformBadge } from "@/components/inbox/platform-badge"
 import { PullToRefresh } from "@/components/interactions/pull-to-refresh"
 import { SwipeRow } from "@/components/interactions/swipe-row"
 import { useDraftApproval } from "@/hooks/connectors/use-draft-approval"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { notify } from "@/lib/capacitor/haptics"
 import { listAllPendingDrafts, sweepExpired } from "@/lib/db/connector-drafts"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
@@ -261,17 +262,41 @@ export function DraftApprovalPanel({ className }: DraftApprovalPanelProps) {
   const t = useTranslations("mobile.draftApproval")
   // `undefined` until the first read lands. It used to collapse to `[]`, so
   // every open of the Drafts tab flashed "No drafts pending" first.
-  const drafts = useLiveQuery<ConnectorDraftRow[]>(() => listAllPendingDrafts(), [])
-  const titlesByKey = useLiveQuery(readTitlesByKey, [])
+  const dbEpoch = useActiveDatabaseEpoch()
+  const draftsResult = useLiveQuery<{ epoch: number; rows: ConnectorDraftRow[] }>(
+    async () => ({ epoch: dbEpoch, rows: await listAllPendingDrafts() }),
+    [dbEpoch]
+  )
+  const drafts = draftsResult && draftsResult.epoch === dbEpoch ? draftsResult.rows : undefined
+  const titlesResult = useLiveQuery<{ epoch: number; titles: Map<string, string> }>(
+    async () => ({ epoch: dbEpoch, titles: await readTitlesByKey() }),
+    [dbEpoch]
+  )
+  const titlesByKey =
+    titlesResult && titlesResult.epoch === dbEpoch ? titlesResult.titles : undefined
   const now = useNow({ updateInterval: 60_000 })
   const reduce = useReducedMotion()
-  const [editing, setEditing] = useState<ConnectorDraftRow | null>(null)
-  // Keep the draft on screen while the drawer slides out.
-  const [editShown, setEditShown] = useState<ConnectorDraftRow | null>(null)
-  if (editing && editing !== editShown) setEditShown(editing)
+  const [editingState, setEditingState] = useState<{
+    epoch: number
+    row: ConnectorDraftRow
+  } | null>(null)
+  // Keep the draft on screen while the drawer slides out, scoped to the active account epoch.
+  const [editShownState, setEditShownState] = useState<{
+    epoch: number
+    row: ConnectorDraftRow
+  } | null>(null)
+  if (editingState && editingState.epoch !== dbEpoch) setEditingState(null)
+  if (editShownState && editShownState.epoch !== dbEpoch) setEditShownState(null)
+  const editing = editingState && editingState.epoch === dbEpoch ? editingState.row : null
+  const editShown = editShownState && editShownState.epoch === dbEpoch ? editShownState.row : null
+  const setEditing = (row: ConnectorDraftRow | null) =>
+    setEditingState(row ? { epoch: dbEpoch, row } : null)
+  if (editing && editing !== editShown) {
+    setEditShownState({ epoch: dbEpoch, row: editing })
+  }
   // A draft approved / rejected elsewhere while its editor is open closes it.
   const editingLive = useMemo(
-    () => (editing && drafts ? drafts.some((draft) => draft.id === editing.id) : true),
+    () => (editing && drafts ? drafts.some((draft) => draft.id === editing.id) : false),
     [editing, drafts]
   )
   const titleOf = (conversationKey: string) => titlesByKey?.get(conversationKey) ?? conversationKey

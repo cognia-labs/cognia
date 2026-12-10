@@ -321,7 +321,9 @@ function MobileChannelListBody({
   const sidebarSettings = useSettingsStore((s) => s.settings?.conversationSidebar)
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf } = useSessionModelLanes()
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf } =
+    useSessionModelLanes()
   const saveSettings = useSettingsStore((s) => s.save)
   const density: ConversationSidebarDensity = sidebarSettings?.density ?? "comfortable"
   const showPreview = sidebarSettings?.showPreview ?? false
@@ -809,8 +811,10 @@ function MobileChannelListBody({
       metadataFields,
       defaultModel,
       defaultProvider,
+      autoRouting,
       defaultRuntimeRef,
       agentNameOf,
+      agentDefaultOf,
       groupAxis,
     }),
     [
@@ -821,8 +825,10 @@ function MobileChannelListBody({
       metadataFields,
       defaultModel,
       defaultProvider,
+      autoRouting,
       defaultRuntimeRef,
       agentNameOf,
+      agentDefaultOf,
       groupAxis,
     ]
   )

@@ -30,6 +30,8 @@ const mockSpawnFromDock = jest.fn(async (..._args: Parameters<typeof import("@/l
 }))
 const mockDetachFromDock = jest.fn(async () => undefined)
 const mockAccessoryInput = jest.fn(async () => undefined)
+const mockAccessoryArrow = jest.fn(async () => undefined)
+const mockSetAltModifier = jest.fn()
 const mockAccessoryPaste = jest.fn(async () => undefined)
 const mockKeyboardFocus = jest.fn()
 const mockKeyboardHide = jest.fn()
@@ -48,12 +50,21 @@ jest.mock("@/lib/terminal/spawn-orchestrator", () => ({
 // returns a div placeholder so we focus on the screen-level wiring.
 jest.mock("@/components/terminal/terminal-instance", () => {
   const React = jest.requireActual<typeof import("react")>("react")
+  let lastOnAltModifierChange: ((armed: boolean) => void) | undefined
   const TerminalInstanceStub = React.forwardRef<
     unknown,
-    { sessionId: string; fontSize?: number; scrollback?: number }
-  >(({ sessionId, fontSize, scrollback }, ref) => {
+    {
+      sessionId: string
+      fontSize?: number
+      scrollback?: number
+      onAltModifierChange?: (armed: boolean) => void
+    }
+  >(({ sessionId, fontSize, scrollback, onAltModifierChange }, ref) => {
+    lastOnAltModifierChange = onAltModifierChange
     React.useImperativeHandle(ref, () => ({
       sendInput: mockAccessoryInput,
+      sendArrow: mockAccessoryArrow,
+      setAltModifier: mockSetAltModifier,
       pasteFromClipboard: mockAccessoryPaste,
       focusKeyboard: mockKeyboardFocus,
       hideKeyboard: mockKeyboardHide,
@@ -68,7 +79,7 @@ jest.mock("@/components/terminal/terminal-instance", () => {
     )
   })
   TerminalInstanceStub.displayName = "TerminalInstanceStub"
-  return { TerminalInstance: TerminalInstanceStub }
+  return { TerminalInstance: TerminalInstanceStub, __fireAltConsumed: () => lastOnAltModifierChange?.(false) }
 })
 jest.mock("@/components/mobile/connection-state-badge", () => ({
   ConnectionStateBadge: () => <div data-testid="connection-state-badge-stub" />,
@@ -302,7 +313,7 @@ describe("MobileTerminalScreen", () => {
     fireEvent.click(screen.getByLabelText("accessory.paste"))
     fireEvent.click(screen.getByLabelText("accessory.showKeyboard"))
     fireEvent.click(screen.getByLabelText("accessory.hideKeyboard"))
-    expect(mockAccessoryInput).toHaveBeenCalledWith("\u001b[A")
+    expect(mockAccessoryArrow).toHaveBeenCalledWith("up")
     expect(mockAccessoryPaste).toHaveBeenCalled()
     expect(mockKeyboardFocus).toHaveBeenCalled()
     expect(mockKeyboardHide).toHaveBeenCalled()
@@ -386,4 +397,58 @@ it("offers saved launch profiles behind the shell picker", async () => {
   const req = mockSpawnFromDock.mock.calls.at(-1)?.[0]
   expect(req?.req.profileId).toBe("prof-1")
   expect(req?.req.shell).toBe("/bin/bash")
+})
+
+it("C08: clears armed Alt modifier on Esc, Tab, Ctrl, Paste, and Keyboard toggle buttons", async () => {
+  mockTransport = "ws"
+  mockSetAltModifier.mockClear()
+  mockAccessoryInput.mockClear()
+  useTerminalStore.getState().registerSession(info())
+  render(<MobileTerminalScreen />)
+
+  const armAlt = () => fireEvent.click(screen.getByRole("button", { name: "accessory.alt" }))
+  const cases = [
+    "accessory.esc",
+    "accessory.tab",
+    "accessory.ctrl",
+    "accessory.paste",
+    "accessory.showKeyboard",
+  ]
+  for (const label of cases) {
+    mockSetAltModifier.mockClear()
+    armAlt()
+    expect(mockSetAltModifier).toHaveBeenLastCalledWith(true)
+    fireEvent.click(screen.getByRole("button", { name: label }))
+    expect(mockSetAltModifier).toHaveBeenLastCalledWith(false)
+    expect(screen.getByRole("button", { name: "accessory.alt" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    )
+  }
+
+  // Soft keyboard consuming Alt clears the button's aria-pressed state too.
+  armAlt()
+  expect(screen.getByRole("button", { name: "accessory.alt" })).toHaveAttribute("aria-pressed", "true")
+  const { __fireAltConsumed } = jest.requireMock("@/components/terminal/terminal-instance") as {
+    __fireAltConsumed: () => void
+  }
+  await waitFor(() => {
+    __fireAltConsumed()
+    expect(screen.getByRole("button", { name: "accessory.alt" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    )
+  })
+
+  // Indirect active tab change (e.g. new tab spawned or active tab replaced via store)
+  // automatically disarms Alt on the same render frame.
+  armAlt()
+  expect(screen.getByRole("button", { name: "accessory.alt" })).toHaveAttribute("aria-pressed", "true")
+  useTerminalStore.getState().registerSession(info({ id: "s-2" }))
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "accessory.alt" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    )
+  })
 })

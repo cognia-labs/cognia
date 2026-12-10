@@ -3,13 +3,13 @@
  */
 import "fake-indexeddb/auto"
 import "@/components/interactions/test-pointer-polyfill"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { DraftApprovalPanel } from "./draft-approval-panel"
 import { createDraft, listAllPendingDrafts } from "@/lib/db/connector-drafts"
 import { listAll, listByStatus } from "@/lib/db/mobile-outbound-queue"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
@@ -222,5 +222,81 @@ describe("<DraftApprovalPanel />", () => {
     await waitFor(async () => {
       expect(await listAllPendingDrafts()).toHaveLength(0)
     })
+  })
+
+  it("clears previous account drafts when activateAccountDatabase switches accounts (B4)", async () => {
+    const { AccountContentCipher, activateAccountContentCipher } =
+      await import("@/lib/accounts/content-cipher")
+    const acctA = "draft-panel-switch-a"
+    const acctB = "draft-panel-switch-b"
+    activateAccountDatabase(acctA)
+    activateAccountContentCipher(await AccountContentCipher.createForTesting(acctA, getDb().name))
+    const draftA = await createDraft({
+      conversationKey: "telegram:a1:chat-a",
+      sessionId: "s-a",
+      segments: [{ type: "text", text: "Account A private draft" }],
+    })
+    const { unmount } = render(<DraftApprovalPanel />)
+    expect(await screen.findByTestId(`draft-row-${draftA.id}`)).toBeInTheDocument()
+
+    const cipherB = await AccountContentCipher.createForTesting(
+      acctB,
+      `cognia-account-${acctB}-encrypted-v1`
+    )
+    act(() => {
+      activateAccountDatabase(acctB)
+      activateAccountContentCipher(cipherB)
+    })
+    // First tick after epoch change must show loading skeleton, never Account A rows.
+    expect(screen.queryByText("Account A private draft")).not.toBeInTheDocument()
+    expect(await screen.findByTestId("draft-approval-empty")).toBeInTheDocument()
+
+    unmount()
+    await getDb().delete().catch(() => undefined)
+    activateAccountDatabase(acctA)
+    await getDb().delete().catch(() => undefined)
+    clearAccountDatabaseSelection()
+  })
+
+  it("clears editing drawer state on account switch so switching back never re-opens Account A drawer (#13)", async () => {
+    const { AccountContentCipher, activateAccountContentCipher } =
+      await import("@/lib/accounts/content-cipher")
+    const acctB = "draft-edit-switch-b"
+    const draftA = await createDraft({
+      conversationKey: "telegram:a1:chat-edit",
+      sessionId: "s-edit",
+      segments: [{ type: "text", text: "Account A editable draft" }],
+    })
+    const { unmount } = render(<DraftApprovalPanel />)
+    expect(await screen.findByTestId(`draft-row-${draftA.id}`)).toBeInTheDocument()
+
+    // Open Edit drawer on Account A (default DB).
+    fireEvent.click(screen.getByTestId(`draft-edit-${draftA.id}`))
+    expect(await screen.findByTestId("draft-edit-drawer")).toBeInTheDocument()
+
+    // Switch to Account B -> drawer closes and editing state clears.
+    const cipherB = await AccountContentCipher.createForTesting(
+      acctB,
+      `cognia-account-${acctB}-encrypted-v1`
+    )
+    act(() => {
+      activateAccountDatabase(acctB)
+      activateAccountContentCipher(cipherB)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId("draft-edit-drawer")).not.toBeInTheDocument()
+    })
+
+    // Switching back to Account A (default DB where draftA still exists) must NOT re-open the drawer.
+    act(() => {
+      clearAccountDatabaseSelection()
+    })
+    expect(await screen.findByTestId(`draft-row-${draftA.id}`)).toBeInTheDocument()
+    expect(screen.queryByTestId("draft-edit-drawer")).not.toBeInTheDocument()
+
+    unmount()
+    activateAccountDatabase(acctB)
+    await getDb().delete().catch(() => undefined)
+    clearAccountDatabaseSelection()
   })
 })

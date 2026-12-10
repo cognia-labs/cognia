@@ -139,7 +139,7 @@ async function installFleetDesktop(page: Page): Promise<{
 }
 
 test.describe("mobile — Agent Fleet control", () => {
-  test("triages a snapshot, responds, replies, focuses, and receives a live update", async ({
+  test("triages a snapshot, responds, replies, focuses, and receives a live update", { annotation: { type: "playground-case", description: "mobile-fleet.triage-and-reply" } }, async ({
     page,
   }) => {
     const desktop = await installFleetDesktop(page)

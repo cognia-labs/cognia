@@ -10,6 +10,10 @@ import {
   markMobileBootSettled,
 } from "@/lib/boot/mobile-boot-stages"
 
+import {
+  __resetMobileChatReadyForTesting,
+  markMobileChatShellReady,
+} from "@/lib/runtime/mobile-chat-ready"
 import { AppSplash, FADE_MS, MAX_HOLD_MS } from "./app-splash"
 import { __resetBootFillForTesting } from "@/lib/boot/boot-fill"
 import { MOBILE_SPLASH_BACKDROP } from "./mobile-boot-screen"
@@ -17,8 +21,12 @@ import { MOBILE_SPLASH_BACKDROP } from "./mobile-boot-screen"
 // `usePlatform` drives the mobile gate; flip it per test. (Jest allows factory
 // references to variables prefixed with `mock`.)
 let mockPlatform: "mobile" | "web" | "tauri" = "mobile"
+let mockPathname = "/workflows"
 jest.mock("@/hooks/use-platform", () => ({
   usePlatform: () => mockPlatform,
+}))
+jest.mock("next/navigation", () => ({
+  usePathname: () => mockPathname,
 }))
 
 jest.mock("@/lib/capacitor/status-bar", () => ({
@@ -40,8 +48,10 @@ const syncNavBarMock = syncNavBar as jest.Mock
 describe("AppSplash", () => {
   beforeEach(() => {
     mockPlatform = "mobile"
+    mockPathname = "/workflows"
     __resetBootProgressForTesting()
     __resetMobileBootForTesting()
+    __resetMobileChatReadyForTesting()
     __resetBootFillForTesting()
     syncStatusBarMock.mockClear()
     syncNavBarMock.mockClear()
@@ -169,5 +179,51 @@ describe("AppSplash", () => {
       endMobileBootStage("bridge", { status: "failed", detail: "unavailable" })
     })
     expect(syncStatusBarMock).not.toHaveBeenCalled()
+  })
+
+  it("holds splash synchronously on / even when boot is already settled, until AppShellMobile mounts", () => {
+    mockPathname = "/"
+    markMobileBootSettled()
+    render(<AppSplash />)
+
+    // Boot settled before first render, yet splash stays up (no render-vs-effect race).
+    expect(screen.getByTestId("app-splash")).toHaveAttribute("data-state", "settled")
+    expect(getMobileBootSnapshot().overlayVisible).toBe(true)
+
+    act(() => {
+      markMobileChatShellReady()
+    })
+    expect(screen.getByTestId("app-splash")).toHaveAttribute("data-state", "leaving")
+    expect(getMobileBootSnapshot().overlayVisible).toBe(false)
+    act(() => {
+      jest.advanceTimersByTime(FADE_MS)
+    })
+    expect(screen.queryByTestId("app-splash")).not.toBeInTheDocument()
+  })
+
+  it("releases immediately if / redirects to another landing tab before AppShellMobile mounts", () => {
+    mockPathname = "/"
+    markMobileBootSettled()
+    const { rerender } = render(<AppSplash />)
+    expect(screen.getByTestId("app-splash")).toHaveAttribute("data-state", "settled")
+
+    mockPathname = "/workflows"
+    rerender(<AppSplash />)
+    expect(screen.getByTestId("app-splash")).toHaveAttribute("data-state", "leaving")
+  })
+
+  it("still honors MAX_HOLD_MS on /index.html if AppShellMobile never signals ready", () => {
+    mockPathname = "/index.html"
+    render(<AppSplash />)
+    act(() => {
+      markMobileBootSettled()
+    })
+    expect(screen.getByTestId("app-splash")).toHaveAttribute("data-state", "settled")
+    expect(getMobileBootSnapshot().overlayVisible).toBe(true)
+
+    act(() => {
+      jest.advanceTimersByTime(MAX_HOLD_MS)
+    })
+    expect(screen.getByTestId("app-splash")).toHaveAttribute("data-state", "leaving")
   })
 })

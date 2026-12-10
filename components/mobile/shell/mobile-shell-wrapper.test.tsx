@@ -76,8 +76,9 @@ jest.mock("./mobile-global-search-host", () => ({
 }))
 
 const unreadRef = { value: { chat: 0, inbox: 0 } }
+const useMobileUnreadMock = jest.fn((_enabled?: boolean) => unreadRef.value)
 jest.mock("@/hooks/shell/use-unread-sessions", () => ({
-  useMobileUnread: () => unreadRef.value,
+  useMobileUnread: (enabled?: boolean) => useMobileUnreadMock(enabled),
 }))
 
 const keyboardRef = { value: { keyboardHeight: 0, isVisible: false } }
@@ -121,6 +122,7 @@ describe("<MobileShellWrapper />", () => {
     compactMock.mockReset().mockReturnValue(false)
     pathnameMock.mockReset().mockReturnValue("/")
     unreadRef.value = { chat: 0, inbox: 0 }
+    useMobileUnreadMock.mockClear()
     keyboardRef.value = { keyboardHeight: 0, isVisible: false }
     pinMock.mockReset()
     replaceMock.mockReset()
@@ -846,6 +848,27 @@ describe("<MobileShellWrapper />", () => {
     )
     expect(screen.queryByTestId("mobile-tab-bar")).not.toBeInTheDocument()
     expect(screen.getByTestId("child")).toBeInTheDocument()
+    expect(useMobileUnreadMock).toHaveBeenLastCalledWith(false)
+  })
+
+  it("enables useMobileUnread on mobile compact shell and disables it on desktop web", () => {
+    platformMock.mockReturnValue("mobile")
+    compactMock.mockReturnValue(true)
+    const { rerender } = render(
+      <MobileShellWrapper>
+        <div>mobile</div>
+      </MobileShellWrapper>
+    )
+    expect(useMobileUnreadMock).toHaveBeenLastCalledWith(true)
+
+    platformMock.mockReturnValue("web")
+    compactMock.mockReturnValue(false)
+    rerender(
+      <MobileShellWrapper>
+        <div>desktop</div>
+      </MobileShellWrapper>
+    )
+    expect(useMobileUnreadMock).toHaveBeenLastCalledWith(false)
   })
 
 })

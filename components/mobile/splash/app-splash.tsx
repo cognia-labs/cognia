@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState, useSyncExternalStore } from "react"
+import { usePathname } from "next/navigation"
 
 import { MobileBootScreen, MOBILE_SPLASH_BACKDROP } from "@/components/mobile/splash/mobile-boot-screen"
 import { usePlatform } from "@/hooks/use-platform"
@@ -10,6 +11,12 @@ import {
   setMobileBootOverlayVisible,
   subscribeMobileBoot,
 } from "@/lib/boot/mobile-boot-stages"
+import {
+  getMobileChatReadySnapshot,
+  getServerMobileChatReadySnapshot,
+  isMobileChatSplashHolding,
+  subscribeMobileChatReady,
+} from "@/lib/runtime/mobile-chat-ready"
 import { syncWithTheme as syncNavBar } from "@/lib/capacitor/navigation-bar"
 import { syncWithTheme as syncStatusBar } from "@/lib/capacitor/status-bar"
 
@@ -53,10 +60,16 @@ type Phase = "visible" | "leaving" | "done"
 export function AppSplash() {
   const platform = usePlatform()
   const mobile = platform === "mobile"
+  const pathname = usePathname()
   const boot = useSyncExternalStore(
     subscribeMobileBoot,
     getMobileBootSnapshot,
     getServerMobileBootSnapshot
+  )
+  const chatReadyState = useSyncExternalStore(
+    subscribeMobileChatReady,
+    getMobileChatReadySnapshot,
+    getServerMobileChatReadySnapshot
   )
 
   const [maxElapsed, setMaxElapsed] = useState(false)
@@ -64,7 +77,11 @@ export function AppSplash() {
   const [released, setReleased] = useState(false)
 
   // A reconnect must never cover an interface the user has already reached.
-  const ready = boot.settled || boot.stages.companion.status === "done" || maxElapsed
+  // When launching on `/`, hold across the dynamic AppShellMobile chunk load
+  // until the chat shell mounts (still capped by MAX_HOLD_MS).
+  const bootReady = boot.settled || boot.stages.companion.status === "done"
+  const waitingForChatShell = isMobileChatSplashHolding(pathname, chatReadyState)
+  const ready = maxElapsed || (bootReady && !waitingForChatShell)
   if (mobile && ready && !released) setReleased(true)
   const leaving = released
   const phase: Phase = gone ? "done" : leaving ? "leaving" : "visible"

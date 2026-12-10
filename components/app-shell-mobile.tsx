@@ -113,6 +113,7 @@ import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
 import { useChatRuntimeGate } from "@/hooks/chat/use-chat-runtime-gate"
 import { useClientLiveQuery, useDexieFirstQuery } from "@/hooks/data"
 import { useMobileUnread } from "@/hooks/shell/use-unread-sessions"
+import { markMobileChatShellReady } from "@/lib/runtime/mobile-chat-ready"
 import { useChatStore } from "@/stores/chat"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import { useSettingsStore } from "@/stores/settings"
@@ -183,6 +184,9 @@ const APPBAR_KEY_LABEL_QUERY = "(min-width: 36rem)"
 const NAV_DRAWER_GESTURE_SURFACE = '[data-mobile-nav-sheet], [data-slot="sheet-overlay"]'
 
 export function AppShellMobile() {
+  useEffect(() => {
+    markMobileChatShellReady()
+  }, [])
   const t = useTranslations("desktop.shell")
   const tShell = useTranslations("mobile.shell")
   const tChatRuntime = useTranslations("desktop.chatRuntime")

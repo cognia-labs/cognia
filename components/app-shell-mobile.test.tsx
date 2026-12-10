@@ -2140,4 +2140,16 @@ describe("send binding and outcome (F12, F13)", () => {
     )
     expect(hapterImpact).toHaveBeenCalledWith("light")
   })
+
+  it("signals mobile chat shell readiness on mount so AppSplash can dismiss", async () => {
+    const {
+      __resetMobileChatReadyForTesting,
+      getMobileChatReadySnapshot,
+      isMobileChatSplashHolding,
+    } = await import("@/lib/runtime/mobile-chat-ready")
+    __resetMobileChatReadyForTesting()
+    expect(isMobileChatSplashHolding("/", getMobileChatReadySnapshot())).toBe(true)
+    render(<AppShellMobile />)
+    expect(isMobileChatSplashHolding("/", getMobileChatReadySnapshot())).toBe(false)
+  })
 })

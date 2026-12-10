@@ -39,6 +39,12 @@
  * reveal. See `useMobileBoot` for who latches this one, and when.
  */
 
+import {
+  APP_TIMING_MEASURES,
+  measureEpochSpan,
+  reportCrossShellBootMeasured,
+} from "@/lib/perf/app-timing"
+
 export const MOBILE_BOOT_STAGES = ["bridge", "companion", "host", "sync"] as const
 
 export type MobileBootStage = (typeof MOBILE_BOOT_STAGES)[number]
@@ -174,6 +180,9 @@ export function endMobileBootStage(
   const { status = "done", detail = null } = options
   const record = snapshot.stages[stage]
   const startedAt = record.startedAt
+  if (startedAt !== null) {
+    measureEpochSpan(APP_TIMING_MEASURES.mobileBootStage(stage), startedAt, now)
+  }
   publish({
     ...snapshot,
     active: snapshot.active === stage ? null : snapshot.active,
@@ -204,6 +213,7 @@ export function skipMobileBootStagesAfter(stage: MobileBootStage, now: number = 
 export function markMobileBootSettled(): void {
   if (snapshot.settled) return
   publish({ ...snapshot, settled: true })
+  reportCrossShellBootMeasured()
 }
 
 /** Written by the splash overlay while it covers the app. */

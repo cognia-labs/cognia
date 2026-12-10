@@ -47,6 +47,8 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { PlatformBadge } from "@/components/inbox/platform-badge"
 import { useAdapterInstance } from "@/hooks/connectors/use-adapter-instance"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { usePersonalResponsibilityCount } from "@/hooks/inbox/use-personal-responsibilities"
 import { useBreakpoint } from "@/hooks/ui"
 import type { PlatformKind } from "@/types/connectors/platform-kind"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -147,7 +149,9 @@ export function MobileInboxBody({
   // Reported by the shell: false while there is no host, while loading, and
   // for an empty scope, so "Select" never offers to pick from nothing.
   const [selectable, setSelectable] = useState(false)
-  const draftCount = useLiveQuery(countPendingDraftsForBadge, []) ?? 0
+  const dbEpoch = useActiveDatabaseEpoch()
+  const draftCount = useLiveQuery(countPendingDraftsForBadge, [dbEpoch]) ?? 0
+  const needsMeCount = usePersonalResponsibilityCount()
   const scoped = Boolean(adapterId || platformKind)
   // The compact body also serves a Capacitor tablet, where the shell draws
   // the tablet layout (checkboxes on the rows, the bulk bar in the list
@@ -196,6 +200,15 @@ export function MobileInboxBody({
             data-testid="mobile-inbox-tab-needs-me"
           >
             {t("tabs.needsMe")}
+            {needsMeCount > 0 ? (
+              <Badge
+                variant="secondary"
+                className="h-4 min-w-4 justify-center px-1 text-[10px] leading-none"
+                data-testid="mobile-inbox-tab-needs-me-badge"
+              >
+                {needsMeCount > 99 ? t("tabs.draftCountOverflow") : needsMeCount}
+              </Badge>
+            ) : null}
           </TabsTrigger>
           <TabsTrigger
             value="drafts"

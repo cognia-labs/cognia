@@ -112,7 +112,7 @@ export function MobileShellWrapper({ children, badges, className }: MobileShellW
     }
   }, [nativeMobile, launchCarriesTarget, settingsHydrated, resolvedTabs.defaultLanding, router])
 
-  const unreadCounts = useMobileUnread()
+  const unreadCounts = useMobileUnread(compactShell)
   const badgeEnabled = useSettingsStore(
     (s) => s.settings?.notificationPreferences?.badge !== false
   )

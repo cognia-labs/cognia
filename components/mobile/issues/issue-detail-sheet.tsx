@@ -310,7 +310,7 @@ export function IssueDetailSheet({
               ) : null}
 
               {localId ? (
-                <IssueMobileActions item={item} runActive={runActive} />
+                <IssueMobileActions key={localId} item={item} runActive={runActive} />
               ) : (
                 // Says what mobile cannot do with a federated row, instead of
                 // leaving the user hunting for controls.

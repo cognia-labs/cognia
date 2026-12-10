@@ -95,7 +95,7 @@ import type { MessageMotion } from "@/types/appearance"
 import { QuoteCardDialog } from "@/components/share/quote-card-dialog"
 import { TruncateFromDialog } from "@/components/chat/truncate-from-dialog"
 import { RestorePointDialog } from "@/components/chat/restore-point-dialog"
-import { runMetadataOf } from "@/lib/chat/message-run-metadata"
+import { messageModelIdOf } from "@/lib/chat/message-run-metadata"
 import {
   buildMessageShareContent,
   copyMessageContent,
@@ -852,7 +852,7 @@ export function MessageActionSheet({
           onOpenChange={setCardOpen}
           role={message.role}
           text={text}
-          model={runMetadataOf(message)?.modelId}
+          model={messageModelIdOf(message)}
           timestamp={
             typeof (message.metadata as { createdAt?: unknown } | undefined)?.createdAt === "number"
               ? new Date((message.metadata as { createdAt: number }).createdAt)

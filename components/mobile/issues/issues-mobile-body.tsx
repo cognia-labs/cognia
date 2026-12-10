@@ -154,7 +154,18 @@ export function IssuesMobileBody(props: IssuesMobileBodyProps) {
     () => buildPlanningHints(unified, cyclesById),
     [unified, cyclesById]
   )
+  // Follow deep-link filter changes while the compact body stays mounted (A → B).
+  const filterLinkKey = JSON.stringify([
+    props.initialProjectId ?? "",
+    props.initialCycleId ?? "",
+    props.initialAssignee ?? "",
+  ])
+  const [lastFilterLinkKey, setLastFilterLinkKey] = useState(filterLinkKey)
   const [filter, setFilter] = useState<IssueBoardFilter>(() => deepLinkFilter(props))
+  if (filterLinkKey !== lastFilterLinkKey) {
+    setLastFilterLinkKey(filterLinkKey)
+    setFilter(deepLinkFilter(props))
+  }
   const filtered = useMemo(() => applyIssueFilter(unified, filter), [unified, filter])
   const chips = useMemo(() => collectActiveFilterChips(filter), [filter])
   /** `actorKey` to display name, from the rows on this phone, for the assignee chip. */
@@ -170,6 +181,8 @@ export function IssuesMobileBody(props: IssuesMobileBodyProps) {
   }, [unified, t])
   const groups = useMemo(() => buildIssueGroups(filtered, "status"), [filtered])
   const total = groups.reduce((sum, group) => sum + group.items.length, 0)
+  const selectionLinkKey = JSON.stringify([initialSelectedId ?? "", linkedElsewhere ?? ""])
+  const [lastSelectionLinkKey, setLastSelectionLinkKey] = useState(selectionLinkKey)
   const [showLinkedElsewhere, setShowLinkedElsewhere] = useState(Boolean(linkedElsewhere))
 
   /**
@@ -180,6 +193,11 @@ export function IssuesMobileBody(props: IssuesMobileBodyProps) {
   const [openId, setOpenId] = useState<string | undefined>(
     linkedElsewhere ? undefined : initialSelectedId
   )
+  if (selectionLinkKey !== lastSelectionLinkKey) {
+    setLastSelectionLinkKey(selectionLinkKey)
+    setShowLinkedElsewhere(Boolean(linkedElsewhere))
+    setOpenId(linkedElsewhere ? undefined : initialSelectedId)
+  }
   const [createOpen, setCreateOpen] = useState(false)
   const openItem =
     unified.find((candidate) => candidate.sourceId === openId) ?? null

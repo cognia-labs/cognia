@@ -112,6 +112,23 @@ describe("me-entries registry", () => {
     expect(matchMeEntry(join, "邀请", echo)).toBe(true)
   })
 
+  it("offers organization people and shared workspaces management from the account section (F04/F01)", () => {
+    const people = ME_ENTRIES.find((entry) => entry.id === "organization-people") as MeEntry
+    const workspaces = ME_ENTRIES.find((entry) => entry.id === "organization-workspaces") as MeEntry
+    expect(people).toMatchObject({
+      href: "/me/organization-people",
+      section: "account",
+      labelKey: "organizationPeopleRow",
+    })
+    expect(workspaces).toMatchObject({
+      href: "/me/organization-workspaces",
+      section: "account",
+      labelKey: "organizationWorkspacesRow",
+    })
+    expect(matchMeEntry(people, "组织", echo)).toBe(true)
+    expect(matchMeEntry(workspaces, "共享工作区", echo)).toBe(true)
+  })
+
   it("assigns each companion illustration to one matching core feature entry", () => {
     const spots = Object.fromEntries(
       ME_ENTRIES.filter((entry) => entry.spotIcon).map((entry) => [entry.id, entry.spotIcon])

@@ -10,7 +10,12 @@ import { makeDefaultLoader, type SimpleOutcome, type ValueOutcome, withPlugin } 
 
 export interface MobileCrashSummary {
   incidentId: string
-  source: "android-acra" | "android-application-exit" | "ios-kscrash" | "ios-metrickit"
+  source:
+    | "android-acra"
+    | "android-application-exit"
+    | "ios-kscrash"
+    | "ios-metrickit"
+    | "ios-metrickit-metrics"
   detectedAt: number
   state: string
   receiptCode?: string
