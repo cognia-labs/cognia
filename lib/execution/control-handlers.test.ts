@@ -2097,4 +2097,175 @@ describe("Squad steering delivery taxonomy (F06, T05)", () => {
       installed.dispose()
     }
   })
+
+  it("prevents concurrent direct child retry and parent delegation retry from launching two replacements (ADV11)", async () => {
+    const { registerRunRetryHandler } = await import("./run-retry-registry")
+    const installed = installExecutionRunControlHandlers()
+    const actor = { remoteUserId: "op-adv11" }
+    const parentId = "execution:delegation:adv11-parent"
+    const childId = "execution:workflow:adv11-child"
+    await createExecutionRun({
+      id: parentId,
+      kind: "delegation",
+      sourceId: "adv11-parent",
+      title: "ADV11 parent",
+      status: "failed",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+      initiator: actor,
+    })
+    await createExecutionRun({
+      id: childId,
+      kind: "workflow",
+      sourceId: "adv11-child",
+      parentRunId: parentId,
+      title: "ADV11 child",
+      status: "failed",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+      initiator: actor,
+    })
+
+    let releaseFirst!: () => void
+    const firstEntered = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let allowFinish!: () => void
+    const finishGate = new Promise<void>((resolve) => {
+      allowFinish = resolve
+    })
+    let launchCount = 0
+    const disposeWorkflowRetry = registerRunRetryHandler("workflow", async () => {
+      launchCount += 1
+      const replacementId = `execution:workflow:adv11-repl-${launchCount}`
+      await createExecutionRun({
+        id: replacementId,
+        kind: "workflow",
+        sourceId: `adv11-repl-${launchCount}`,
+        title: "ADV11 replacement",
+        status: "running",
+        currentRevision: 0,
+        startedAt: 2,
+        updatedAt: 2,
+        initiator: actor,
+      })
+      if (launchCount === 1) {
+        releaseFirst()
+        await finishGate
+      }
+      return { runId: replacementId }
+    })
+
+    try {
+      const parentRetry = executeRunControlCommand({
+        runId: parentId,
+        action: "retry",
+        idempotencyKey: "adv11-parent-retry",
+        expectedRevision: 0,
+        actor,
+      })
+      await firstEntered
+      const directRetry = executeRunControlCommand({
+        runId: childId,
+        action: "retry",
+        idempotencyKey: "adv11-direct-retry",
+        expectedRevision: 0,
+        actor,
+      })
+      allowFinish()
+      const [parentResult, directResult] = await Promise.all([parentRetry, directRetry])
+
+      expect(launchCount).toBe(1)
+      expect(parentResult).toMatchObject({
+        accepted: true,
+        retryRunId: "execution:workflow:adv11-repl-1",
+      })
+      expect(directResult).toMatchObject({
+        accepted: false,
+        reason: "already_retried",
+        retryRunId: "execution:workflow:adv11-repl-1",
+      })
+      const repl = await getExecutionRun("execution:workflow:adv11-repl-1")
+      expect(repl).toMatchObject({
+        parentRunId: parentId,
+        replacesRunId: childId,
+        obligationId: childId,
+      })
+    } finally {
+      disposeWorkflowRetry()
+      installed.dispose()
+    }
+  })
+
+  it("links direct retry of a failed delegation child into the parent delegation's obligation lineage (ADV11)", async () => {
+    const { registerRunRetryHandler } = await import("./run-retry-registry")
+    const installed = installExecutionRunControlHandlers()
+    const actor = { remoteUserId: "op-adv11-direct" }
+    const parentId = "execution:delegation:adv11-direct-parent"
+    const childId = "execution:workflow:adv11-direct-child"
+    await createExecutionRun({
+      id: parentId,
+      kind: "delegation",
+      sourceId: "adv11-direct-parent",
+      title: "ADV11 direct parent",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+      initiator: actor,
+    })
+    await createExecutionRun({
+      id: childId,
+      kind: "workflow",
+      sourceId: "adv11-direct-child",
+      parentRunId: parentId,
+      title: "ADV11 direct child",
+      status: "failed",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+      initiator: actor,
+    })
+
+    const disposeWorkflowRetry = registerRunRetryHandler("workflow", async () => {
+      const replacementId = "execution:workflow:adv11-direct-repl"
+      await createExecutionRun({
+        id: replacementId,
+        kind: "workflow",
+        sourceId: "adv11-direct-repl",
+        title: "ADV11 direct replacement",
+        status: "running",
+        currentRevision: 0,
+        startedAt: 2,
+        updatedAt: 2,
+        initiator: actor,
+      })
+      return { runId: replacementId }
+    })
+
+    try {
+      const directResult = await executeRunControlCommand({
+        runId: childId,
+        action: "retry",
+        idempotencyKey: "adv11-direct-only",
+        expectedRevision: 0,
+        actor,
+      })
+      expect(directResult).toMatchObject({
+        accepted: true,
+        retryRunId: "execution:workflow:adv11-direct-repl",
+      })
+      const repl = await getExecutionRun("execution:workflow:adv11-direct-repl")
+      expect(repl).toMatchObject({
+        parentRunId: parentId,
+        replacesRunId: childId,
+        obligationId: childId,
+      })
+    } finally {
+      disposeWorkflowRetry()
+      installed.dispose()
+    }
+  })
 })

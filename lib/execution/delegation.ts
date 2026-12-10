@@ -504,7 +504,12 @@ export async function recordDelegationRetry(input: {
       { ...previous, retry, currentRevision: 0 },
       await listExecutionRunEvents(previous.id)
     )
-    await db.executionRuns.update(previous.id, { retry, latestSnapshot, updatedAt: retry.at })
+    await db.executionRuns.update(previous.id, {
+      retry,
+      retryClaim: undefined,
+      latestSnapshot,
+      updatedAt: retry.at,
+    } as Partial<ExecutionRun>)
   })
 }
 

@@ -242,6 +242,68 @@ export async function renewExecutionRunInterruptClaim(
   })
 }
 
+/** Abandonment deadline for an in-flight retry admission claim (ADV11). */
+export const RETRY_CLAIM_MAX_AGE_MS = 60_000
+
+export interface ExecutionRunRetryClaim {
+  token: string
+  idempotencyKey: string
+  at: number
+}
+
+type ExecutionRunWithRetryClaim = ExecutionRun & { retryClaim?: ExecutionRunRetryClaim }
+
+export type RetryClaimOutcome =
+  | { status: "claimed"; run: ExecutionRun }
+  | { status: "duplicate"; run: ExecutionRun; retryRunId: string }
+  | { status: "already_retried"; run: ExecutionRun; retryRunId?: string }
+  | { status: "not_found" }
+
+/**
+ * Cross-process CAS: reserve a terminal run's retry slot BEFORE any handler
+ * launches a replacement execution (ADV11). Both direct child retry and parent
+ * delegation retry pass through this reservation so two workflows cannot start.
+ */
+export async function claimExecutionRunRetry(
+  runId: string,
+  claim: ExecutionRunRetryClaim
+): Promise<RetryClaimOutcome> {
+  const db = getDb()
+  return db.transaction("rw", db.executionRuns, async () => {
+    const row = (await db.executionRuns.get(runId)) as ExecutionRunWithRetryClaim | undefined
+    if (!row) return { status: "not_found" as const }
+    if (row.retry) {
+      if (row.retry.idempotencyKey === claim.idempotencyKey) {
+        return { status: "duplicate" as const, run: row, retryRunId: row.retry.runId }
+      }
+      return { status: "already_retried" as const, run: row, retryRunId: row.retry.runId }
+    }
+    if (
+      row.retryClaim &&
+      row.retryClaim.token !== claim.token &&
+      row.retryClaim.at > claim.at - RETRY_CLAIM_MAX_AGE_MS
+    ) {
+      return { status: "already_retried" as const, run: row }
+    }
+    await db.executionRuns.update(runId, { retryClaim: claim } as Partial<ExecutionRun>)
+    return { status: "claimed" as const, run: row }
+  })
+}
+
+/** Release an in-flight retry claim only if this caller still owns `token`. */
+export async function releaseExecutionRunRetryClaim(
+  runId: string,
+  token: string
+): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.executionRuns, async () => {
+    const row = (await db.executionRuns.get(runId)) as ExecutionRunWithRetryClaim | undefined
+    if (row?.retryClaim?.token !== token) return false
+    await db.executionRuns.update(runId, { retryClaim: undefined } as Partial<ExecutionRun>)
+    return true
+  })
+}
+
 /**
  * Resolve and journal exactly once. Ordinary expiry cannot steal a live claim;
  * a waiting Squad gate may enforce its deadline, and revocation invalidates it.

@@ -1,6 +1,7 @@
 import {
   getExecutionRun,
   listChildExecutionRuns,
+  listExecutionRunBindings,
   runEventJournal,
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
@@ -15,6 +16,8 @@ import {
 // Router + Fusion code is loaded on the off path.
 import type { ControlledRunSurface } from "@/lib/router-fusion/gate/run-control"
 import {
+  claimAndExecuteChildRetry,
+  expireRunInterruptFromSource,
   registerRunControlHandler,
   type RunControlHandler,
   type RunControlHandlerOutcome,
@@ -25,7 +28,7 @@ import {
   registerRunRetryHandler,
   type RunRetryHandler,
 } from "./run-retry-registry"
-import { currentDelegationAttempts, recordDelegationRetry } from "./delegation"
+import { currentDelegationAttempts } from "./delegation"
 import { isLiveRunStatus } from "./run-status"
 import { hasRunStop, stopRegisteredRun } from "./run-stops"
 import { notifyAgentRunResumed } from "./run-resume-listeners"
@@ -667,6 +670,31 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
     if (forwarded === 0 && command.action !== "stop") {
       throw new UnsupportedForKindError(command.action, "delegation")
     }
+    if (command.action === "stop") {
+      // ADV03: Stopping a delegation parked on a human handoff (or any pending
+      // interrupt) must release conversation assignment and close the pending
+      // interrupts so the delegation actually transitions out of `waiting` and
+      // settles as `cancelled`.
+      const pendingInterrupts = await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([command.runId, "pending"])
+        .toArray()
+      if (pendingInterrupts.some((row) => row.type === "human_handoff")) {
+        const bindings = await listExecutionRunBindings(command.runId)
+        const binding = bindings.find((candidate) => candidate.status === "active") ?? bindings[0]
+        if (binding) {
+          const { setAssignee } = await import("@/lib/db/conversation-overrides")
+          await setAssignee(binding.conversationKey, null, {
+            adapterId: binding.adapterId,
+            via: "delegation-handoff-stop",
+          })
+        }
+      }
+      for (const pendingInterrupt of pendingInterrupts) {
+        await expireRunInterruptFromSource(command.runId, pendingInterrupt.id)
+      }
+      return
+    }
     if (forwarded > 0 && command.action === "pause") {
       await runEventJournal
         .append(
@@ -759,20 +787,15 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
     let replacement: { runId: string } | undefined
     for (const target of targets) {
       const idempotencyKey = `${command.idempotencyKey}:${target.id}`
-      replacement = await getRunRetryHandler(target.kind)!({
-        run: target,
+      replacement = await claimAndExecuteChildRetry({
+        parentRunId: run.id,
+        targetRunId: target.id,
         command: {
           ...command,
           runId: target.id,
           expectedRevision: target.currentRevision,
           idempotencyKey,
         },
-      })
-      await recordDelegationRetry({
-        parentRunId: run.id,
-        previousRunId: target.id,
-        replacementRunId: replacement.runId,
-        idempotencyKey,
       })
     }
     return replacement!

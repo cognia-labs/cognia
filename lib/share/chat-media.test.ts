@@ -130,7 +130,22 @@ describe("materializeChatShareMedia", () => {
       deps([{ ...row("thumb", 4), canonicalAvailable: false }])
     )
     expect(result.unavailable).toBe(2)
+    expect(result.inlined).toBe(0)
     expect((result.messages[0].parts as Array<{ url: string }>).map((p) => p.url)).toEqual(["", ""])
+    expect(result.attachments).toEqual([])
+  })
+
+  it("counts unique inlined small images so file-sharing policy checks them too (#6)", async () => {
+    const result = await materializeChatShareMedia(
+      [
+        message("m1", [
+          { type: "image", url: "cognia-media:small", mediaType: "image/png" },
+          { type: "image", url: "cognia-media:small", mediaType: "image/png" },
+        ]),
+      ],
+      deps([row("small", 16, "image/png")])
+    )
+    expect(result.inlined).toBe(1)
     expect(result.attachments).toEqual([])
   })
 })

@@ -5,10 +5,12 @@ import {
   adoptExecutionRun,
   appendRunEventInsideTransaction,
   claimExecutionRunInterrupt,
+  claimExecutionRunRetry,
   INTERRUPT_CLAIM_MAX_AGE_MS,
   renewExecutionRunInterruptClaim,
   finishExecutionRunInterrupt,
   releaseExecutionRunInterruptClaim,
+  releaseExecutionRunRetryClaim,
   getExecutionRun,
   isCurrentProcessInterruptClaim,
   isOverdueOnlyInterrupt,
@@ -286,6 +288,20 @@ export async function stopRunTree(
   return { ...result, descendantsStopped }
 }
 
+export class HandoffInterruptConflictError extends Error {
+  constructor(readonly reason: "already_handed_off" | "terminal") {
+    super(`Cannot create human_handoff interrupt: ${reason}`)
+    this.name = "HandoffInterruptConflictError"
+  }
+}
+
+export class AlreadyRetriedError extends Error {
+  constructor(readonly retryRunId?: string) {
+    super("Execution run already has a retry in flight or committed")
+    this.name = "AlreadyRetriedError"
+  }
+}
+
 export async function createRunInterrupt(
   interrupt: ExecutionRunInterrupt
 ): Promise<ExecutionRunInterrupt> {
@@ -319,6 +335,21 @@ export async function createRunInterrupt(
     // the whole interrupt write with "not included in parent transaction".
     db.notificationProjectionWork,
     async () => {
+      if (interrupt.type === "human_handoff") {
+        // Atomic single-winner guard (ADV03): at most one pending human_handoff
+        // can exist for a non-terminal run, even across concurrent callers.
+        const currentRun = await db.executionRuns.get(interrupt.runId)
+        if (!currentRun || TERMINAL_STATUSES.has(currentRun.status)) {
+          throw new HandoffInterruptConflictError("terminal")
+        }
+        const pending = await db.executionRunInterrupts
+          .where("[runId+status]")
+          .equals([interrupt.runId, "pending"])
+          .toArray()
+        if (pending.some((row) => row.type === "human_handoff")) {
+          throw new HandoffInterruptConflictError("already_handed_off")
+        }
+      }
       await db.executionRunInterrupts.add(interrupt)
       await appendRunEventInsideTransaction(
         db,
@@ -548,6 +579,87 @@ const TERMINAL_STATUSES = TERMINAL_RUN_STATUSES
  * makes a redelivered press idempotent, and what lets a card point at the run
  * that took the work over instead of silently forking a second one.
  */
+async function withRunControlLock<T>(runId: string, fn: () => Promise<T>): Promise<T> {
+  const previous = controlLocks.get(runId) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const queued = previous.catch(() => undefined).then(() => gate)
+  controlLocks.set(runId, queued)
+  await previous.catch(() => undefined)
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (controlLocks.get(runId) === queued) controlLocks.delete(runId)
+  }
+}
+
+/**
+ * Single-owner child retry shared by direct child retry and parent delegation
+ * retry (ADV11). Acquires the target run's control lock AND a durable Dexie
+ * retry claim BEFORE launching any replacement workflow so concurrent callers
+ * on parent vs child can never launch two replacement executions.
+ */
+export async function claimAndExecuteChildRetry(input: {
+  parentRunId: string
+  targetRunId: string
+  command: RunControlCommand
+  now?: number
+}): Promise<{ runId: string }> {
+  return withRunControlLock(input.targetRunId, async () => {
+    const now = input.now ?? Date.now()
+    const claimToken = crypto.randomUUID()
+    const claimed = await claimExecutionRunRetry(input.targetRunId, {
+      token: claimToken,
+      idempotencyKey: input.command.idempotencyKey,
+      at: now,
+    })
+    if (claimed.status === "not_found") {
+      throw new Error(`Execution run not found: ${input.targetRunId}`)
+    }
+    if (claimed.status === "duplicate") {
+      return { runId: claimed.retryRunId }
+    }
+    if (claimed.status === "already_retried") {
+      throw new AlreadyRetriedError(claimed.retryRunId)
+    }
+
+    const handler = getRunRetryHandler(claimed.run.kind)
+    if (!handler) {
+      await releaseExecutionRunRetryClaim(input.targetRunId, claimToken).catch(() => undefined)
+      const err = new Error(`Action "retry" is not supported for run kind "${claimed.run.kind}"`)
+      err.name = "UnsupportedForKindError"
+      throw err
+    }
+
+    let replacement: { runId: string }
+    try {
+      replacement = await handler({
+        run: claimed.run,
+        command: {
+          ...input.command,
+          runId: claimed.run.id,
+          expectedRevision: claimed.run.currentRevision,
+        },
+      })
+    } catch (error) {
+      await releaseExecutionRunRetryClaim(input.targetRunId, claimToken).catch(() => undefined)
+      throw error
+    }
+
+    const { recordDelegationRetry } = await import("./delegation")
+    await recordDelegationRetry({
+      parentRunId: input.parentRunId,
+      previousRunId: claimed.run.id,
+      replacementRunId: replacement.runId,
+      idempotencyKey: input.command.idempotencyKey,
+    })
+    return replacement
+  })
+}
+
 async function executeRetry(
   run: ExecutionRun,
   command: RunControlCommand,
@@ -573,24 +685,76 @@ async function executeRetry(
     return { accepted: false, reason: "unsupported_for_kind", currentRevision: run.currentRevision }
   }
 
-  let replacement: string
-  try {
-    replacement = (await handler({ run, command })).runId
-  } catch (error) {
-    const reason = handlerRefusalReason(error)
-    return { accepted: false, reason, currentRevision: run.currentRevision }
+  const now = options.now ?? Date.now()
+  const claimToken = crypto.randomUUID()
+  const claimed = await claimExecutionRunRetry(run.id, {
+    token: claimToken,
+    idempotencyKey: command.idempotencyKey,
+    at: now,
+  })
+  if (claimed.status === "not_found") {
+    return { accepted: false, reason: "run_not_found" }
+  }
+  if (claimed.status === "duplicate") {
+    return {
+      accepted: true,
+      duplicate: true,
+      currentRevision: claimed.run.currentRevision,
+      retryRunId: claimed.retryRunId,
+    }
+  }
+  if (claimed.status === "already_retried") {
+    return {
+      accepted: false,
+      reason: "already_retried",
+      currentRevision: claimed.run.currentRevision,
+      ...(claimed.retryRunId ? { retryRunId: claimed.retryRunId } : {}),
+    }
   }
 
-  // Link first, stamp second. A replacement that exists but is unlinked is a
-  // recoverable orphan; a stamp pointing at a run nothing claims is a lie the
-  // next press would believe.
-  await adoptExecutionRun(replacement, run.id).catch(() => undefined)
-  await stampRetry(run, {
-    idempotencyKey: command.idempotencyKey,
-    runId: replacement,
-    at: options.now ?? Date.now(),
-  })
-  return { accepted: true, currentRevision: run.currentRevision, retryRunId: replacement }
+  let replacement: string
+  try {
+    replacement = (await handler({ run: claimed.run, command })).runId
+  } catch (error) {
+    await releaseExecutionRunRetryClaim(run.id, claimToken).catch(() => undefined)
+    if (error instanceof AlreadyRetriedError) {
+      return {
+        accepted: false,
+        reason: "already_retried",
+        currentRevision: claimed.run.currentRevision,
+        ...(error.retryRunId ? { retryRunId: error.retryRunId } : {}),
+      }
+    }
+    const reason = handlerRefusalReason(error)
+    return { accepted: false, reason, currentRevision: claimed.run.currentRevision }
+  }
+
+  // If this run is a child obligation of a delegation, record full delegation
+  // retry lineage atomically so parent delegation reconciliation sees the
+  // replacement (and clears retryClaim); otherwise adopt + stamp directly.
+  const parent = claimed.run.parentRunId
+    ? await getExecutionRun(claimed.run.parentRunId).catch(() => undefined)
+    : undefined
+  if (parent?.kind === "delegation") {
+    const { recordDelegationRetry } = await import("./delegation")
+    await recordDelegationRetry({
+      parentRunId: parent.id,
+      previousRunId: claimed.run.id,
+      replacementRunId: replacement,
+      idempotencyKey: command.idempotencyKey,
+    })
+  } else {
+    // Link first, stamp second. A replacement that exists but is unlinked is a
+    // recoverable orphan; a stamp pointing at a run nothing claims is a lie the
+    // next press would believe.
+    await adoptExecutionRun(replacement, claimed.run.id).catch(() => undefined)
+    await stampRetry(claimed.run, {
+      idempotencyKey: command.idempotencyKey,
+      runId: replacement,
+      at: now,
+    })
+  }
+  return { accepted: true, currentRevision: claimed.run.currentRevision, retryRunId: replacement }
 }
 
 /**
@@ -611,9 +775,10 @@ async function stampRetry(
   const snapshot = reduceRunEvents({ ...stamped, currentRevision: 0 }, events)
   await getDb().executionRuns.update(run.id, {
     retry,
+    retryClaim: undefined,
     latestSnapshot: snapshot,
     updatedAt: retry.at,
-  })
+  } as Partial<ExecutionRun>)
 }
 
 async function rearmStaleTeamRecovery(
@@ -924,18 +1089,5 @@ export async function executeRunControlCommand(
   command: RunControlCommand,
   options: { operatorIds?: readonly string[]; now?: number } = {}
 ): Promise<RunControlResult> {
-  const previous = controlLocks.get(command.runId) ?? Promise.resolve()
-  let release!: () => void
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const queued = previous.catch(() => undefined).then(() => gate)
-  controlLocks.set(command.runId, queued)
-  await previous.catch(() => undefined)
-  try {
-    return await executeRunControlCommandUnlocked(command, options)
-  } finally {
-    release()
-    if (controlLocks.get(command.runId) === queued) controlLocks.delete(command.runId)
-  }
+  return withRunControlLock(command.runId, () => executeRunControlCommandUnlocked(command, options))
 }

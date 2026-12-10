@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: standard
 - Created: 2026-11-24
-- Updated: 2026-11-24
+- Updated: 2026-12-10
 - Related: ADR-0074、ADR-0102、ADR-0127、ADR-0165
 
 ## Original request
@@ -11,6 +11,8 @@
 > 帮我分析一下现在的Agent运行时埋点的缺口，看看差什么功能，或者存在什么问题，并且对照业内的优秀实践
 
 ## 摘要
+
+当前结论见 [2026-12-10 复查](#2026-12-10-复查)、[对抗性复审](#2026-12-10-对抗性复审) 与 [状态机复查](#2026-12-10-状态机复查)。下方保留 2026-11-24 审计基线。
 
 优先修三件事。**内容关闭时仍有原文进入本地 trace 和 CLI 导出。Agent 面板把部分独立子系统操作算成 turn。Sidecar 和 MCP 的部分业务失败被记录为成功。** 这些问题会影响数据治理、告警分母和单次运行定位。同一个 AI SDK 会话复用后，第二轮的模型 span 还能被实际导出到第一轮。修复身份和终态后，再补 Host、Gateway、CLI、外部 Agent 的链路关联及模型、审批、重试的阶段测量。
 
@@ -40,6 +42,15 @@
 | H1  | 只增加 span 数量就能解决定位问题。                                                                                     | Invalidated | O2、O3 和 O6 已在现有 span 上复现，O4 也涉及边界传播。                                                                                                                         | O2, O3, O4, O6 |
 | Q1  | 正式发行包、目标 Collector、配对设备及各版本外部 Agent 的真实 trace 完整率和损失率是多少？                             | Open        | 审计环境是本地源码和夹具，V6。                                                                                                                                                 | O4             |
 | C1  | 审计复用原有开关、身份及账本口径，夹具只使用合成数据和本地依赖。                                                       | Observed    | ADR-0074、ADR-0165、并行工作区状态。                                                                                                                                           | -              |
+| G2 | 复查当前 Agent 运行时埋点的功能、缺陷和行业差距，给出可复查的验收依据。 | Agreed | 用户请求，2026-12-10。 | G1 |
+| O12 | 当前已有三条内置模型调用记录、Host 派发和在途信号、导出撤回和内容投影回归。 | Verified | 2026-12-10 当前 owning source、定向测试和本机 OTLP 回环，V13、V15。 | - |
+| O13 | Profile 的环境绑定可覆盖 Claude Code 子进程的遥测策略，包括禁用时重新构造配置和覆盖目标地址。 | Verified | 2026-12-10 真实 env 解析与配置构造的合成探针，V14。 | - |
+| O14 | 快轮次漏首屏 trace 事件、模型 span 输入 token 导出低计、Claude 流式 span 忽略首包之前的时段、长 trace 无记账地丢末尾事件。 | Verified | 2026-12-10 实际 recorder、emitter、投影和序列化探针，V14。 | - |
+| O15 | Gateway 已有稳定 run 查找键。受查 Trace Explorer 不能用该键反查实际 trace，复制出来的 run ID 缺通用跨边界查询。 | Observed | 2026-12-10 Run API、Trace Explorer、OTLP serializer，N05。 | - |
+| O16 | 规则与人工评估已有入口，在线模型判分仍走未实现分支。 | Observed | 2026-12-10 worker 源码与定向测试，N10。 | - |
+| O17 | Langfuse 仅开启模型内容时仍能将工具正文及定义送到模拟接收端。失败工具正文也可经本地和脱敏导出保留。 | Verified | 2026-12-10 独立 SDK 出口与工具桥探针，V17。 | - |
+| O18 | 模型计时、取消终态、attempt 归属、用量以及 Host 和评价数据存在新增反例。 | Verified | 2026-12-10 固定版本 SDK、实际 handler、HostState、Rust receiver、Dexie 和 worker，V18–V20。 | - |
+| O19 | Renderer 丢弃旧目的地的已入队 span，但会把切换前开始、切换后结束的活动 span 交给新目的地。 | Verified | 2026-12-10 真实 bootstrap、emitter 和 transport，Host 接收替身，V21。 | - |
 
 ## Complexity profile
 
@@ -98,6 +109,8 @@
 | R2  | 错误分母或终态掩盖真实故障。             | high     | 11-23 审计、实际聚合及终态代码。               | 一次业务 turn 只算一次，语义状态保真。       | 独立 retrieval 抬高失败率，失败或取消显示 ok。 |
 | R3  | 无法对齐用户 turn、运行尝试和外部执行。  | high     | W3C Trace Context、Host/CLI/Gateway source。   | 所有可控 hop 有稳定关联，并清楚标出未知。    | 同一运行在两个可控进程中产生无关联的两段。     |
 | R4  | 采样、失联、出口错误与评估缺测造成偏差。 | medium   | OpenTelemetry Collector、LangSmith、前轮审计。 | 每个指标有可核对的有效分母、来源和缺测原因。 | 输出覆盖或送达情况无法从样本和计数解释。       |
+| R5 | 当前 Trace 计时、用量或完整率在本地与 Collector 间产生偏差。 | high | 2026-12-10 本机探针、OpenTelemetry GenAI。 | 每个信号有同一可复查的时间、统计边界和缺测理由。 | 合成同一业务流后，终态、时长、用量、排队或丢弃与地面真值不能对账。 |
+| R6 | Online Eval 按不完整或越范围的 trace 评分，旧 claim 能覆盖当前队列与预算。 | high | 2026-12-10 Dexie 和评估探针。 | 完整且授权的 trace 由当前有效 claim 评分和结算。 | 晚到工具轨迹不重评、跨 workspace 排队、旧 claim 改变当前预算。 |
 
 ## Verification obligations
 
@@ -115,6 +128,15 @@
 | V11 | R2, R3, R4     | 实际 HostState 集成探针和 Rust policy/metrics 模块探针。                                         | tool         | A16–A17。1 suite、8 assertions passed。Rust collector 测得错误 phase 报告三次记账、压力抓取 195/500 次桶与 count 不一致、person policy 拒绝指标 arm。    | 受控 dispatch/sink、实际 reducer 与原生接收模块，未经过真实 HTTP 授权和幂等中间件。    | passed  |
 | V12 | R1, R2, R4     | 运行对抗发现相关既有测试。                                                                       | tool         | 7 suites、149 tests passed。路径及新探针见复审节。                                                                                                       | bootstrap、普通日志、Langfuse、emitter、eval、Host turn。                              | passed  |
 | V6  | R1, R2, R3, R4 | 正式 Tauri、配对 Web/Capacitor、standalone、CLI、Agent adapters 实发完整 turn 到目标 Collector。 | real-env     | 本轮完成本机静态、隔离和回环接收验证。正式包、真实 Provider、部署的 Collector 和生产数据未接入。                                                         | 现场采集覆盖、授权及性能，待后续真实验收。                                             | planned |
+| V13 | R1, R2, R3, R4 | 复查当前分支生产接线，跑 Jest 与 Sidecar 定向 suites。 | tool | 当前 HEAD `fb987c5115`。见本轮验证明细。 | 配置、采集、终态、聚合、查询、同意与收件回执的单元/集成夹具。 | passed |
+| V14 | R1, R2, R5 | 在同一生产模块中改变事件顺序、缓存用量、事件数量和子进程配置。 | tool | `runtime-probes.ts` 和 `claude-probes.mjs` 的五项断言重放，见 N01–N04、N08。 | 合成数据、进程内 recorder 和字段。子进程配置探针没有启动 Claude 或发送数据。 | passed |
+| V15 | R3, R5 | 用实际 Sidecar OTLP exporter 复查两轮复用。 | tool | 回环端每轮各收一个 `probe.model` span，分别按本轮 traceId 和 parentSpanId 匹配。runtimeContext 的 runId、turnId、attemptId 各随本轮。 | Node、真实 exporter、本机 HTTP 假 Collector、合成模型边界。 | passed |
+| V16 | R3, R4, R5 | 用可变更的标准和产品文档逐项对标。 | tool | 查阅 W3C、OTel GenAI、OpenAI Agents SDK、Claude Code、Langfuse、LangSmith 和 Google SRE，一手链接见本轮对标。 | 文档的能力定义及设计差距，部署行为适用 V6。 | passed |
+| V17 | R1, R4 | 分别限制模型和工具内容，驱动真实出口及本地、手动、CLI 导出。 | tool | 真实 Sidecar SDK exporter 被拦截的请求含合成工具正文；实际工具桥和四种脱敏导出仍见失败原文，见 A18–A19。 | 合成数据，fetch stub，无第三方账号。跨标签和活动 span 另列源码风险。 | passed |
+| V18 | R2, R3, R5 | 驱动实际模型 recorder、聊天 handler、用量统计与自动 OTLP。 | tool | A21、A23–A26 的 SDK 和根 span 探针通过，A22 为配对消费路径源码检查。 | mock provider、实际 handler 与进程内 sink，无真实配对设备。 | passed |
+| V19 | R2, R3, R4, R5 | 驱动 HostState 尝试和终态，突破 dispatch 去重容量，并对照告警过滤条件与 ADR。 | tool | HostState、Rust receiver 和告警代入均复现 A26–A27。 | JS 实际 Dexie 提交加测试传输、Rust 直调、配置计算。 | passed |
+| V20 | R4, R6 | 用迟到 child、workspace/tag 与租约过期场景验证在线评估。 | tool | 实际 trace/eval transport、Dexie 和 worker 复现 A28–A30。 | 合成输入和确定性评分，无模型调用和真实计费。 | passed |
+| V21 | R1, R2, R3, R4, R5, R6 | 用三个 TLA+ 模型枚举当前与候选转换，同一组不变量，逐条回到源模块重放。 | tool | TLA+ tools 1.7.4 的 TLC 2.19 在当前模型检查 72 个独立状态，10 项各有最短反例。候选模型检查 69 个独立状态，同 10 项规则通过。代码重放见状态机复查。 | 独立有限路径与合成输入，无真实网络、设备、负载或生产实现修复。 | passed |
 
 ## Decisions
 
@@ -124,12 +146,17 @@
 | D2  | 2026-11-24 | 沿现有 trace 和业务身份补传播，并用版本化适配表达外部能力。        | diagnose | O1, O4           | 新的端到端验收发现同一执行已具备可查询一致身份，或旧契约无法容纳必需身份。 |
 | D3  | 2026-11-24 | 保留规则和人工评估，独立核验模型执行及运行指标覆盖率。             | diagnose | O5               | Worker 实际运行 judge 并产生可追溯的分数、用量及失败结果。                 |
 | D4  | 2026-11-24 | 安全投影、撤回和目的地隔离优先；扩大本地传输和评估的失败注入矩阵。 | diagnose | O8, O9, O10, O11 | 端到端证明每个 consent revision 的发送和指标/评估来源均准确。              |
+| D5 | 2026-12-10 | 优先验证 Claude 的遥测策略权威，并修正已复现的阶段和用量定义。随后接上跨运行路径可查询身份与采集对账，最后接在线 judge。 | diagnose | O12, O13, O14, O15, O16 | 在正式入口证明 profile 不能改变运行时出口，且各壳已能按业务 run 查到同一条具有正确时间和用量的 trace。 |
+| D6 | 2026-12-10 | 把 Langfuse 分类权限排在首位，随后统一尝试、计时、用量和 SLO 口径。在线 judge 等快照及队列可信后再接。 | diagnose | O17, O18 | 同意矩阵、故障注入及跨壳对账证明这些反例已消除。 |
 
 ## Residual risks
 
 | ID  | Residual                                                  | From   | Why still open                                               | Next action                                                                                      | Status |
 | --- | --------------------------------------------------------- | ------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------ |
 | X1  | 正式产品的采集、脱敏边界、跨进程完整率与生产 SLI 未实测。 | V6, Q1 | 本机隔离探针只能确定输入经相关模块会怎样，无法测线上发生率。 | 用合成工单经各运行壳接到可控的真实 Collector，并核对 UI、RPC、日志与 metrics；再采集现场覆盖率。 | open   |
+| X2 | 已运行 Claude 进程撤权后的投递行为、环境覆盖形成的现场可达面及需要鉴权的 Collector 覆盖未实测。 | V6, V14, O13 | 用合成输入确认了最终子进程配置，暂无固定发布版二进制与真实接收端的证据。 | 用固定发布版和两条受控回环出口验证关闭、换目标、运行中撤权和鉴权。 | open |
+| X3 | 跨壳、外部 adapter 版本及 run 终态的 trace 完整率、阶段缺测率和告警对账未实测。 | V6, O15, R5 | 单进程和 Loopback 证据能验证边界，无法反映真实配对、断线或部署采样下的分母。 | 同一合成 run 经 Browser、Tauri、Capacitor、CLI 和外部 Agent 执行，逐层对账。 | open |
+| X4 | 生产 Langfuse、在途与跨标签撤回，以及配对设备的 trace 送达范围未实测。 | V6, V17, V18 | 本轮使用合成数据、受控接收、生产模块的隔离探针及源码。 | 在受控部署运行模型/工具四组同意、切换和撤回，并复查 Browser/Capacitor 的配对 trace。 | open |
 
 ## Outcome
 
@@ -138,6 +165,9 @@
 | M1  | 给出可复查现状、风险优先级和业界对照。                   | 本轮源码和本机夹具，2026-11-24。         | F01–F11、复现结果及可执行验收条件。 | met     |
 | M2  | 完整运行能在正式支持环境端到端定位，结果与业务事实一致。 | 第一批至第三批修复后，按 V6 做现场验收。 | 待测。                              | pending |
 | M3  | 对抗复审产出可重现的新增反例和验收条件。                 | 本机复跑与独立源码复核，2026-11-24。     | A01–A17，关键结论均标注证据强度。   | met     |
+| M4 | 给出 2026-12-10 的 current-tree 复查、行业对照及后续验收条件。 | 按 V13–V16 复核，2026-12-10。 | N01–N10，含本机确定性反例、源码结论和现场待验。 | met |
+| M5 | 对上一轮结论做对抗复查，新增反例、证据和验收条件。 | 2026-12-10，V17–V20。 | 新增或加深 A18–A31。用户选择跳过跨模型复核。 | met |
+| M6 | 用状态机复查逻辑问题并验证候选约束。 | 2026-12-10，V21。 | 10 条最短反例均与当前代码结果一致。A20 的活动 span 切换升级为实测。 | met |
 
 ## 复核入口
 
@@ -192,3 +222,125 @@
 - 出口探针 `doubt-exports-sidecar.mts` 与 `doubt-exports-renderer.mts` 使用真实 SDK/组件和回环/受控回执。Sidecar 模式覆盖 `lazy-gate`、`retry`、`partial`、`import-fail` 和 `posthog-dupe`，还包括 `startup-race` 与 `shutdown-failure`。运行 `node .cache/agent-runtime-telemetry-audit/doubt-exports-sidecar.mts <mode>`。Renderer 用 `node --import tsx .cache/agent-runtime-telemetry-audit/doubt-exports-renderer.mts <mode>`，模式为 `langfuse`、`langfuse-timeout`、`split`、`egress-count`、`backoff`、`invalid-ack`。
 - 投影探针以 `projection-*-doubt-20261124.ts` 及 `projection-doubt-20261124.ts` 命名。以 `NODE_ENV=test pnpm exec tsx --tsconfig tsconfig.build.json` 执行。Rust 实际模块命令为 `cargo run --offline --quiet --manifest-path .cache/agent-runtime-telemetry-audit/host-doubt-rust/Cargo.toml`。Host 集成探针命令为 `pnpm test --config .cache/agent-runtime-telemetry-audit/host-doubt-jest.config.ts --runInBand --runTestsByPath .cache/agent-runtime-telemetry-audit/host-doubt-integration.test.ts`。其余脚本同在该缓存目录。
 - 生产资料、真实账号和实机均未接入。外部运行时版本差、部署 Collector、Host 身份面实际送达和已存在的历史内容范围仍在 V6；静态结论在表内标明。复查撤回了“所有后续 Claude turn 都复用旧 exporter 进程”的猜测，Claude single-turn 生命周期会重建；A02 的回环反例仍成立。 [Claude 生命周期](../../sidecar/src/host/sessions/lifecycle.ts#L216)
+
+## 2026-12-10 复查
+
+> 帮我复查现在的Agent运行时埋点的缺口，看看差什么功能，或者存在什么问题，并且对照业内的优秀实践
+
+基线为本地 `dev` 的 `fb987c51159f208be68f522a36f9d675dd733c84`。以一次请求能否定位真实运行路径、阶段、结果与采集缺失为验收目标。以当前源码、定向回归、合成探针及公开一手资料为证据。正式发行包、真实模型/外部 Agent、配对设备与生产收集器仍属于 V6。复查为诊断，本轮变更限本证据账本。
+
+### 已有能力与旧项变化
+
+| 旧项 | 当前证据 |
+| --- | --- |
+| **F01、A01–A03** | 外部事件先摘要再分发，CLI、本地与远端分别投影。Renderer 普通日志和 Langfuse 有出口隔离及配置资格，Sidecar 回环已覆盖禁用后的挂起重试与延迟装载。Claude Code 子进程配置另有 N01，运行中换目的地另见 N07。 [外部生产者](../../lib/ai/agent/external/session/agent-trace-bridge.ts#L99) · [Renderer 分发](../../lib/logging/bootstrap.ts#L1323) · [Sidecar 撤回测试](../../sidecar/src/platform/telemetry/index.test.ts) |
+| **F02–F04、A08–A11** | 已区分 Agent turn 根与独立子系统，失败/取消/未完成有专门分支，工具快照去重并在 turn 关闭时收口。镜像归属先于窗口投影，活跃 trace 按最近事件/子 span 续约。回收后迟到的真实终态可改本地行，远端保留先前的 incomplete。 [聚合](../../lib/observability/aggregate-series.ts) · [窗口投影](../../lib/observability/window-projection.ts) · [工具收口](../../packages/agent-trace/src/chat-tool-spans.ts#L285) · [远端修正边界](../../lib/logging/transports/otlp-http-transport.ts#L342) |
+| **F05、F07、F10** | standalone、Sidecar AI SDK 与 Claude Agent SDK 已有逐模型调用记录。实际服务路由参与归因，普通内置 chat root 有里程碑，工具有权限等待事件。两轮复用已用实际 Sidecar exporter 回环复查，每轮各自归属。剩余覆盖和计时边界见 N02、N03、N06。 [服务路由](../../hooks/chat/agent-chat-events.ts#L1820) · [Claude pump](../../sidecar/src/runtimes/claude-agent-sdk/pump.ts#L45) · [Tool span](../../packages/agent-trace/src/chat-tool-spans.ts#L347) |
+| **F06、F11、A16–A17** | Companion HTTP/RTC 与 CLI 已增加传播接线与测试，HTTP 尊重 Host 的能力声明。Host reporter 调用保留 receiver 和幂等键，派发提前上报，另有在途 gauge、拒收计数、派发与可用性 SLO 规则。Gateway run 键与观测 trace 的查询关系仍见 N05，计数覆盖见 N09。 [Companion](../../lib/tauri/transport-companion.ts) · [CLI root](../../cli/src/agent/rpc/runtime-service.ts#L2184) · [Host reporter](../../lib/sync/host-turn-observer.ts#L295) · [告警](../../deploy/compose/prometheus/alerts.yml#L99) |
+| **F08–F09、A04–A07、A12–A15** | 已增加显式禁用、Langfuse 目的地绑定、部分接收与非法回执检测、Dexie 写入后触发评估、预算预留日归属、工具参数未知处理和统一保留相关回归。评估 worker 依然没有执行在线 judge。各出口的可对账覆盖与已部署策略仍待验证。 [投递变更](../../sidecar/src/platform/telemetry/otlp-exporter.ts) · [评估触发](../../lib/logging/transports/eval-online-transport.ts#L121) · [worker](../../lib/ai/eval/online/worker.ts) · [数据保留](../../lib/storage/retention.test.ts) |
+
+### 当前缺口与验收条件
+
+**N01 · P1，优先核实隐私边界 · 本机探针。Claude Code 的 Agent 配置可以覆盖遥测关闭和目的地策略。** Agent profile 环境绑定只校验变量名的格式，经聊天发送配置进入子进程；子进程将通用 overlay 合并在 Host 遥测配置之后。使用合成 options，真实 profile resolver 到 env constructor 证实覆盖 collector、覆盖 prompt logging 开关，且 Host 关闭时仍能在最终子进程环境看到启用配置。仓库单测明确固定了终点可被覆盖的行为。该探针停在最终环境，实际采集或出站发生率需固定版本回环验证。验收用两个受控目的地，验证普通 Agent 绑定不改变 Host 授权，关闭时子进程无法重建出口；如果产品支持运维覆盖，以独立授权入口表达。 [Profile 解析](../../lib/agent/agent-profile-policy.ts#L94) · [发送配置](../../lib/claude/build-options.ts#L4584) · [合并顺序](../../sidecar/src/runtimes/claude-agent-sdk/subprocess-env.ts#L165) · [Claude Code 配置文档](https://code.claude.com/docs/en/monitoring-usage)
+
+**N02 · P1 · 本机探针。快轮次会漏首屏事件。** 成功 result 路径结束 root，性能 recorder 的动画帧随后仍能发 User Timing sample；emitter 对已结束 span 的 `recordEvent` 返回 false。对照时序只交换帧和 settle 的先后，两轮各有一个首屏 User Timing，trace 分别有一个和零个 `turn.first_visible`。验收覆盖 result 早于帧、帧早于 result、隐藏窗口及下一轮已经开始的情况；迟到帧须可凭同一 turn 查到，隐藏或不可观测须有有限原因。 [结果结束 root](../../hooks/chat/agent-chat-events.ts#L1955) · [绘制回调](../../lib/perf/chat-turn-performance.ts#L335) · [Emitter](../../packages/agent-trace/src/emitter.ts#L343) · [现有测试的顺序](../../hooks/chat/turn-phase-span-events.test.ts#L167)
+
+**N03 · P1 · 本机探针。逐调用时长与首响应缺少统一口径。** Claude 流式记录从 SDK `message_start` 到 `message_stop`，非流式 assistant 路径回退至较早的已知边界。合成探针从第 0 ms 观察，在 2,000 ms 收到第一条响应帧、2,100 ms 收到 stop，导出时长为 100 ms。standalone 逐调用探针记录了整段 30 ms，10 ms 到达的文本不产生模型首 chunk 字段。Gateway 已单独测从入口到有效内容/工具 delta，Renderer 已有到首文本与首屏的不同时间；两者边界均有产品意义。验收用可控慢上游，分别核对 provider/代理请求首包、首有效内容、首屏与完整时长。无法观察请求起点的 adapter 标明粒度和来源。 [Claude 流式](../../sidecar/src/runtimes/claude-agent-sdk/step-spans.ts#L273) · [Claude 非流式](../../sidecar/src/runtimes/claude-agent-sdk/step-spans.ts#L307) · [standalone](../../lib/ai/chat/standalone-step-spans.ts#L160) · [Gateway](../../crates/cognia-gateway/src/metrics.rs#L207) · [OTel Client Inference](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-inference.md)
+
+**N04 · P1 · 本机探针。OTLP 输入 token 总量低计。** standalone 归一化按本地账本正确得到 100 未缓存、20 读缓存、30 写缓存，公共 serializer 仍用 100 填 `gen_ai.usage.input_tokens`。OTel GenAI 推导总量要求包含各缓存输入字段。验收保持本地归因及缓存计价，出口总量返回 150，缓存子项仍可区分，按版本和 sink 验证无重复费用。另需契约用例覆盖显式启用内容后的 `gen_ai.input.messages` / `output.messages`，当前 serializer 直接填预览字符串，行业约定要求符合消息 schema 的 AnyValue。 [本地标准化](../../lib/ai/chat/usage-normalize.ts#L129) · [公共 serializer](../../packages/agent-trace/src/span-to-otlp.ts#L286) · [预览映射](../../packages/agent-trace/src/span-to-otlp.ts#L334) · [OTel Client Inference](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-inference.md)
+
+**N05 · P1 · 源码。Gateway 的 run 查找键无法直接定位 Trace Explorer 中的执行树。** Gateway 错误在已知 run 的路由返回 run ID，Brain snapshot 同样填写 `trace_id: run.runId`，没有已知 run 时可回退调用者 W3C trace。Explorer 的搜索仅比较名称、traceId 和 surface。现有 trace/span/run/turn/attempt 字段可以支撑映射，需给每个可控边界保留明确的查询入口。验收从 API 错误或 run snapshot 查到 trace、相关请求和尝试，内部因果维持 parent 或 span link，外部进程显式输出支持范围。 [Gateway](../../crates/cognia-gateway/src/runs.rs#L205) · [Run API](../../lib/router-fusion/api/run-api.ts#L736) · [搜索](../../lib/observability/trace-search.ts#L20) · [W3C Trace Context](https://www.w3.org/TR/trace-context/)
+
+**N06 · P1 · 源码。阶段与治理覆盖因执行路径而异。** 通用内置聊天的 root 有 admission、dispatch、first text 和 first visible，独立开 root 的 Squad、Router + Fusion 和外部 Agent 未接同一阶段绑定。工具 span 可从参数流开始，直到 Renderer 收到结果才结束，即使记录了审批耗时，它仍包含参数生成、排队、实际执行和传输。Claude 顶层逐调用 recorder 明确跳过带 parent tool ID 的 subagent 事件。验收选择至少一个内置工具、MCP 工具、审批拒绝、子 agent、外部 adapter 和回退场景，关联 `run/turn/attempt/toolCall`，能区分选择、排队、执行、审批和交接。补安全结构化的决策来源、重试原因/退避与上下文注入覆盖，无需记录思考或工具参数。 [独立 root 处理](../../hooks/chat/turn-phase-span-events.ts#L105) · [工具阶段](../../packages/agent-trace/src/chat-tool-spans.ts#L612) · [Claude 子调用过滤](../../sidecar/src/runtimes/claude-agent-sdk/step-spans.ts#L251) · [OpenAI Agents SDK Tracing](https://openai.github.io/openai-agents-python/tracing/) · [Langfuse Observation Types](https://langfuse.com/docs/observability/features/observation-types)
+
+**N07 · P1 · 源码。导出前关闭与运行中撤权的边界因进程而异。** Cognia 的 Sidecar exporter 支持停止发送、终止在途请求和取消重试。独立 Claude Code 进程环境固定至本轮结束，已启动进程沿用旧目标；Host collector 鉴权头未传给 Claude 子进程，经过 Renderer 转发的 Claude model spans 是另一套采集路径。验收让已启动轮次跨过关闭、目标切换与鉴权变化，能区别已经接受、身份未知、已丢弃和仍受旧出口影响的工作。 [子进程行为](../../sidecar/src/runtimes/claude-agent-sdk/subprocess-env.ts#L21) · [Sidecar exporter 测试](../../sidecar/src/platform/telemetry/otlp-exporter.test.ts)
+
+**N08 · P2 · 本机探针。长 trace 静默丢后段事件。** 外部 bridge 按收到的事件逐条追加，投影固定保留前 256 条，OTLP 结构没有传输丢弃数量。探针让 256 条 delta 后到达 `done`，投影只保留 delta，span 终态仍可另行存在。验收在本地和 OTLP 保留终态、审批、错误、fallback 等关键事件，高频增量聚合，有可查看的截断数量；验证长 trace 与 reaper 晚到修正的展现。 [外部 bridge](../../lib/ai/agent/external/session/agent-trace-bridge.ts#L99) · [事件投影](../../packages/agent-trace/src/content-projection.ts#L131) · [OTLP 映射](../../packages/agent-trace/src/span-to-otlp.ts#L188)
+
+**N09 · P1 · 源码和配置。已有 SLO 规则与 exporter 健康信号，缺端到端覆盖对账。** Host 已对派发、可用性和在途超时设规则，但 Brain terminal report 传输失败最终只写本地计数及诊断，Host 拒收计数也只观察已抵达的样本。审查范围内未见统一的 Agent trace 采样决策、独立探针计算 trace 完整率，或将 Host 路由级/SLO 样本逐项关联 Agent 的失败/慢 trace。验收用按 shell、rail、sink 分类的合成 canary 和 Collector 指标比较应采集、已结束、已接受、缺失和已知排除，注入断线、Collector 部分接收及过载。长/失败 trace 的保留策略与 SLI 分母分开校验。 [本地丢计](../../lib/sync/host-turn-observer.ts#L256) · [告警](../../deploy/compose/prometheus/alerts.yml#L99) · [OTel Sampling](https://opentelemetry.io/docs/concepts/sampling/) · [Collector Resiliency](https://opentelemetry.io/docs/collector/resiliency/) · [Google SRE](https://sre.google/workbook/alerting-on-slos/)
+
+**N10 · P2 · 源码与测试。在线 judge 策略可配置，实际模型评分仍未接通。** 规则、人工标注、采样和预算预留已在系统里。judge 命中后预留预算、以零花费释放，返回 `skipped-judge-unimplemented`；队列标记 `done` 对应整条任务已处理，不能当 judge 已出分。验收应报告策略命中、抽样、跳过、已评分与失败，评分携带 trace、评估器/模型版本、费用和来源；明确几种运行结果在设置与指标上的表现，再接样本晋升/回归。 [worker](../../lib/ai/eval/online/worker.ts#L221) · [LangSmith 在线模型评分](https://docs.langchain.com/langsmith/online-evaluations-llm-as-judge)
+
+### 对标后的实施顺序
+
+1. 先消除 N01 的配置越权，给 N07 已运行进程的关闭与换目标确定可验证的行为边界。配置构造及真实 Claude 子进程分别测一次。
+2. 修正 N02–N04 的既有数据口径。用相同合成请求对账 UI、trace 与 OTLP，现有本地账本继续使用独立的用量分项。GenAI 语义仍在 Development，固定出口使用的语义版本并做契约校验。 [OpenTelemetry GenAI](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/README.md) · [Langfuse 用量和费用](https://langfuse.com/docs/observability/features/token-and-cost-tracking)
+3. 用统一业务标识补 N05、N06，给 N08、N09 补缺测和丢样信号，同时把真实壳 smoke 与 Collector canary 用作发布验收。优先保留现有本地采集、审批事件、SLO 规则和每个出口的同意边界。
+4. 在 trace 事实及覆盖对账以后接 N10 在线评估。参考行业实践一并展示规则、人工和模型评分的覆盖率及版本。
+
+### 本轮验证明细
+
+- macOS 本地，Node 26.12.1。实际使用根目录 `pnpm test --runInBand --runTestsByPath …`。首轮 14 suites / 367 tests，补查权限、外部 Agent、CLI、Companion 和评估传输 6 suites / 353 tests，均通过。第三组跑 MCP、Squad、IndexedDB、在线评估库、保留与 standalone engine，6 suites 通过、1 suite 失败，共 213 通过、1 失败。失败为 standalone engine 工具名称枚举顺序，实际顺序与断言相反，调用的两个名称均存在。单独重跑该用例得到同一失败。见 [失败断言](../../lib/ai/chat/standalone-engine.test.ts#L976)。
+- Sidecar runner `node scripts/test/run-sidecar-tests.mjs <paths>`。6 个 AI SDK、导出与脱敏 suites 共 59 通过、1 个 Bun 测试跳过。3 个 Claude step spans、子进程环境和 pump suites 共 41 通过。
+- `pnpm exec tsx --tsconfig tsconfig.build.json .cache/agent-runtime-telemetry-recheck-2026-12-10/runtime-probes.ts` 验证绘制时序、用量导出、257 个事件时的截断。 `node .cache/agent-runtime-telemetry-recheck-2026-12-10/claude-probes.mjs` 验证 Claude span 计时和 env policy。
+- `node .cache/agent-runtime-telemetry-recheck-2026-12-10/retained-turn-otlp.mjs` 复用 11-24 回环并将断言改为本轮应有的归属。两轮分别按各自的 trace、parent、run、turn、attempt 匹配，各收到 1 个 model span。
+
+## 2026-12-10 对抗性复审
+
+> 做一次对抗性审查
+
+基线为 `fb987c51159f208be68f522a36f9d675dd733c84`。独立 reviewer 分别检查出口同意、模型与工具生命周期、Host 指标与评估队列。以目的地和内容类型独立授权、尝试归属准确、统计可对账和缺测可见为约束，主审另行重放关键反例。用户选择跳过跨模型复核。
+
+上轮 N01 证实了 Claude 子进程配置可被覆盖，真实出站待验。A18 已在模拟接收端截获 Sidecar Langfuse 真实 exporter 的一条请求，处置优先级高于 N01。N03 的模型时钟问题扩展到 AI SDK 两条路径，N04 的 150/100 偏差之外还有本地归零和远端重复计量。两轮复用 Sidecar 的回环修复仍成立，A26 涉及同一业务 turn 内的不同 attempt。
+
+### 新增或加深的发现
+
+**A18 · P0 · 实际 SDK 与 exporter，模拟接收。Langfuse 的工具内容同意失效。** 仅允许模型内容时，正常模型上下文中的 MCP 工具结果仍进入 Langfuse OTLP 请求。嵌套内容的递归分类覆盖了已确定的工具来源，工具定义也漏出内容字段规则。独立审查运行生产 Sidecar 配置、固定版本 AI SDK、生产工具结果转换与实际 Langfuse exporter。用 mock model 和 fetch 拦截，捕获一条含合成工具结果正文与工具定义描述的请求；收尾的有界等待超时，证据限于截获请求，未访问真实账户。验收覆盖模型/工具同意四象限，并在出口按原始来源分类。 [ADR-0074](../content/docs/en/adr/0074-otel-native-telemetry.md#L98) · [内容采集](../../sidecar/src/platform/telemetry/trace.ts#L89) · [字段分类](../../sidecar/src/platform/telemetry/langfuse.ts#L55) · [导出前处理](../../sidecar/src/platform/telemetry/langfuse.ts#L212)
+
+**A19 · P1 · 实际生产模块。工具失败正文绕过预览关闭。** 工具桥把失败结果写成 `errorMessage`，投影视作诊断，只做 PII 检查和截断。合成内部正文在 `captureContent=false` 的本地 writer、Renderer 脱敏 JSON/OTLP、CLI 默认脱敏 JSON/OTLP 均保留。通用自动 OTLP 的对照请求删掉了该诊断。验收将可信错误码与工具原始正文分开，并按工具内容权限决定后者去向。 [失败结果](../../packages/agent-trace/src/chat-tool-spans.ts#L690) · [诊断投影](../../packages/agent-trace/src/content-projection.ts#L226) · [CLI](../../cli/src/agent/rpc/trace-bridge.ts#L104) · [Renderer](../../lib/observability/trace-export.ts#L52)
+
+**A20 · P1 · 源码。活动 span 与多标签页的同意切换仍有缺口。** Renderer 在开始时保留输入，结束时向当时的 transport 扇出，旧配置启动的 span 可在新配置下入队。Sidecar 的 destination router 已给 span 固定开始时的 owner，可作对照。LoggerProvider 在挂载时 bootstrap，受查链路未见监听其他浏览器标签页应用新日志设置。Grafana Cloud Renderer 指纹只含 instanceId，单独轮换 token 时旧队列的实际行为待验。验收覆盖活动 span、跨标签撤回和只改凭据。 [Emitter](../../packages/agent-trace/src/emitter.ts#L300) · [Renderer](../../lib/logging/bootstrap.ts#L1323) · [Sidecar](../../sidecar/src/platform/telemetry/destinations.ts#L142) · [LoggerProvider](../../components/providers/logger-provider.tsx#L19) · [Grafana 指纹](../../lib/logging/bootstrap.ts#L1005)
+
+**A21 · P1 · 固定版本 SDK 与实际 recorder。AI SDK 两条路径把步骤时间填成模型调用时间。** 用 AI SDK 7.0.163 和 mock provider 驱动两套 recorder，provider 在 4–86 ms 运行，两套模型 span 均记录 88–90 ms。另一条路径的 provider 在 83 ms 结束，模型 span 持续到工具于 255 ms 完成。首包前抛错时两套 recorder 均无逐调用 span，standalone 完整引擎另有粗粒度失败尝试记录。验收分开测量 provider 请求、首 chunk、工具等待和首包前错误。 [Sidecar](../../sidecar/src/runtimes/ai-sdk/step-spans.ts#L189) · [standalone](../../lib/ai/chat/standalone-step-spans.ts#L160)
+
+**A22 · P1 · 源码。配对 Browser 和 Capacitor 缺 Sidecar spans 的本地消费。** 唯一消费者只在 Tauri 注册，Capacitor 的变体无操作。底层事件订阅已有 Companion 路由支持。此项仅涉及配对客户端的本地 trace。验收用同一配对 run 对账 Host 产生的子 spans 与 Web、Capacitor 瀑布。 [默认入口](../../components/providers/sidecar-span-provider.tsx#L19) · [移动变体](../../components/providers/sidecar-span-provider.mobile.tsx#L5) · [路由订阅](../../lib/ai/agent/execution/sidecar-client.ts#L1674)
+
+**A23 · P1 · 实际聊天 handler。Stop 根 span 在 OTLP 被标为成功。** Stop 分支只传 `finishReasons: ["interrupted"]`，实际 handler 和 serializer 生成 `status: "ok"` 与 OTLP 1（OK）。本地 Dashboard 用结束原因补偿为取消。验收让同一取消在本地存储、Dashboard、CLI 和标准出口保持同一语义。 [收口](../../hooks/chat/agent-chat-events.ts#L898) · [本地聚合](../../lib/observability/aggregate-series.ts#L64) · [OTLP](../../packages/agent-trace/src/span-to-otlp.ts#L241)
+
+**A24 · P1 · 实际生产模块。本地失败用量可被零值覆盖。** 一个 standalone 模型步骤先记录 100 输入 tokens，下一步失败时 outcome 未获用量却生成零值镜像。统计把镜像视为已知总量，抹掉先前的 100。验收区分真实零、缺测、镜像与累计量，保留已确认的部分用量。 [失败路径](../../lib/ai/chat/standalone-engine.ts#L552) · [零值](../../lib/claude/provider-telemetry.ts#L203) · [归属](../../packages/agent-trace/src/accounting.ts#L105)
+
+**A25 · P1 · 实际自动 OTLP。关联和计量归属字段被删，相同用量重复出现。** 同一笔 100 输入 tokens 在本地计一次，自动 OTLP 在 turn root、逐模型调用及 provider 镜像各发一次。通用 serializer 支持工具调用 ID 与尝试号码，前置白名单却先移除了这些字段和计量归属。直接求和得到 300，后端的确切影响取决于查询。验收保留安全相关 ID，明确哪个物理调用供相加，哪个字段供归属。 [白名单](../../lib/logging/transports/otlp-http-transport.ts#L685) · [映射](../../packages/agent-trace/src/span-to-otlp.ts#L359) · [用量](../../packages/agent-trace/src/span-to-otlp.ts#L286)
+
+**A26 · P1 · 实际 handler 与 HostState。旧尝试可结算新尝试，另有被替代 turn 残留在途。** 同一 turn 的旧 a1 成功帧使 Renderer 把 a2 root 标为 ok，并写入 a1 的 123/7 tokens。HostState 的同类探针中旧失败盖过当前运行，新的成功被忽略。另用不同 turn A/B 顺序启动并各送终态，Host 只发一个 completed，旧 send 仍留一个 dispatched 在途。验收用 attempt 身份拦截迟到事件，被替代的 turn 自己结算。 [Renderer](../../hooks/chat/agent-chat-events.ts#L501) · [Host](../../lib/sync/host-state-service.ts#L3510) · [supersession](../../lib/sync/host-state-service.ts#L3601)
+
+**A27 · P1 · Rust 直接接收与告警条件计算。派发双计，availability 告警偏离 ADR。** 16,384 个新 dispatch 使去重表淘汰未结算的原 ID。收到它的 terminal report 后，`over_slo` 从 16,385 增至 16,386。快慢告警只从分子排除 provider，且从分母剔除取消；ADR-0259 要求排除 provider、credential、quota 整项并计取消为成功。将 90 次成功和 10 次 quota 代入实际规则，错误率为 10%，按 ADR 应为 0%。验收覆盖长轮次跨容量与告警分母的正反样本。 [Rust 接收](../../crates/cognia-companion/src/metrics/turns.rs#L600) · [告警](../../deploy/compose/prometheus/alerts.yml#L169) · [ADR-0259](../content/docs/en/adr/0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate.md#L65)
+
+**A28 · P1 · 实际 transports、Dexie 与 worker。在线规则评分会永久锁住缺轨迹的结果。** readiness 只检查 root 存在且没有已知 pending。先落 terminal root，worker 完成评分，随后补一个 tool child。两个 spans 均可读，下一轮领取为 0，`totalCalls` 仍是 0。验收用可验证的 trace revision 和完成标记触发，或在迟到 spans 后更新旧评分。 [enqueue](../../lib/logging/transports/eval-online-transport.ts#L121) · [readiness](../../lib/ai/eval/online/worker.ts#L63)
+
+**A29 · P1 · 实际策略匹配。workspace 和 tags 作用域失效。** 候选缺少 workspaceId 和 tags，缓存包含所有启用的策略。合成 w1、带 tag 的 trace 未排入严格筛 w1 或 tag 的策略，反而进入 w2 无 selector 限制的策略。证据限本地规则排队，未调用在线 judge。验收按可信的 workspace 和 tags 强制约束，任何未归属样本单列。 [候选](../../lib/logging/transports/eval-online-transport.ts#L74) · [策略缓存](../../lib/ai/eval/online/policy-cache.ts#L43)
+
+**A30 · P2 · 实际 Dexie。过期 worker 可覆盖新 claim 的状态和预算。** 重领增加 attempts，结算仍凭 row ID。模拟旧 lease 过期、重领、新预留和旧 worker 迟到结算，当前行变为 failed，新 claim 的 $0.01 预留从行与账本消失。验收令每项写入与结算受同一 claim 身份约束。 [重领](../../lib/db/eval-online.ts#L130) · [结算](../../lib/db/eval-online.ts#L303)
+
+**A31 · P2 · 实际 Sidecar exporter，Renderer 为源码复核。HTTP 200 回执仍有假阳性。** plain-text HTTP 200 让真实 Sidecar exporter 记录 accepted=1、rejected=0、failed=0。Renderer 对非 HTML 无法解析的 2xx 同样保留 accepted，读响应体失败按空正文处理。验收将协议确认与兼容回执分开计数，保留 partial-success 的拒收统计。 [Sidecar](../../sidecar/src/platform/telemetry/otlp-exporter.ts#L383) · [Renderer](../../lib/logging/transports/otlp-export-core.ts#L49) · [OTLP 回执规范](https://opentelemetry.io/docs/specs/otlp/#otlphttp-response)
+
+### 建议验收顺序
+
+1. 先关 A18–A20 的内容、目的地与撤回边界。按来源类别和配置修订核对最终本地记录、CLI/手动导出及被拦截的请求。
+2. 用同一套合成工作负载修 A21–A27，验证 model、tool、approval、attempt、usage、Stop、重试与 Host 指标一致。A31 并入出口完整率验证。
+3. 在 A28–A30 的输入完整性、作用域和租约结算通过后再启用在线模型评分。
+
+### 验证记录
+
+- 主仓 Jest 12 suites / 286 tests 通过。Sidecar 4 suites / 24 tests 通过。现有测试覆盖工具桥、内容投影、传输、核算、导出、Host observer 和评估队列。
+- `pnpm exec tsx --tsconfig tsconfig.build.json .cache/agent-telemetry-doubt-2026-12-10/root/trace-contract.ts` 复现 A19、A24、A25。 `python3 .cache/agent-telemetry-doubt-2026-12-10/root/slo-filters.py` 核对 A27 的规则过滤条件。
+- `pnpm test --runInBand --testPathIgnorePatterns /node_modules/ --runTestsByPath .cache/agent-runtime-adversarial/handler-probe.test.ts` 的 1 suite / 2 probes 通过。实际 SDK 录制探针见 `.cache/agent-runtime-adversarial/ai-sdk-probe.ts`。
+- `pnpm exec jest --config .cache/agent-runtime-metrics-adversarial-2026-12-10/probe.config.ts --runInBand --runTestsByPath .cache/agent-runtime-metrics-adversarial-2026-12-10/host.probe.test.ts .cache/agent-runtime-metrics-adversarial-2026-12-10/eval.probe.test.ts -t 'adversarial probe'` 的 2 suites / 5 probes 通过。 `cargo run --quiet --offline --manifest-path .cache/agent-runtime-metrics-adversarial-2026-12-10/rust/Cargo.toml` 的直接接收模块探针通过。
+- 独立 egress reviewer 用进程内临时探针截获 Sidecar Langfuse 请求，未调用真实外部服务。真实第三方账号、部署 Prometheus、Tauri/Capacitor 发行包和配对设备仍在 V6。
+
+## 2026-12-10 状态机复查
+
+> 用statechart复查一遍逻辑问题
+
+对 `fb987c5115` 建立三个有限 TLA+ 模型。`ExportPolicy` 检查来源同意、span 所属配置与确认回执。`TurnLifecycle` 检查 attempt 归属、Stop、首屏、Host 在途结算和派发幂等。`OnlineEvaluation` 检查完整轨迹与当期领取人写回。每个模型分别跑当前语义与候选约束，断言一致。
+
+| 模型 | 当前独立状态 | 最短反例 | 候选独立状态 | 候选结果 |
+| --- | ---: | ---: | ---: | --- |
+| ExportPolicy | 29 | 3 | 28 | 3 条规则通过 |
+| TurnLifecycle | 27 | 5 | 26 | 5 条规则通过 |
+| OnlineEvaluation | 16 | 2 | 15 | 2 条规则通过 |
+
+- **出口**。①仅允许模型到工具正文发出，共 3 步。②旧 span 开始、切换、结束、发送，共 4 步。③发送后普通文本 200 被认作已接收，共 2 步。`egress.mts` 通过实际消息转换、Sidecar 投影与 exporter 截获合成请求，并验证普通文本回执。`revision.test.ts` 驱动生产 bootstrap，旧队列已丢弃 1 条，先前开启的 span 在新目的地仍收到 1 条。该实测确认 A20 的第一部分，多标签页和独立凭据轮换仍待验证。
+- **运行与 Host**。迟到旧 attempt 关掉新 root 需 3 步，Stop→OTLP 成功需 2 步，根结束后漏首屏需 4 步。两次 Host 终态后旧在途仍存在需 4 步，派发去重窗口满后同一派发双计需 3 步。通过 Renderer handler、实际性能 recorder 和 emitter、HostState/Dexie 与 Rust 生产接收模块依序重放。
+- **评估**。仅根入库就写出零工具评分需 2 步。旧领取人迟到覆盖新预留需 5 步。真实 trace transport、Dexie、评估 worker 与预算操作重放一致。
+
+完整 Mermaid、TLC 报告、模型约束和复跑命令保留在会话的 `agent-runtime-statechart` 目录。新增隔离探针位于 `.cache/agent-runtime-statechart-replay/`，旧探针继续用于 Renderer、Host 与评估。模型无当前源码改动，去重容量折成一次队列压力事件再用真实容量复现。模型未展开各壳、时钟漂移、字段映射及流程活性。候选规则只表示挡住所列反例的必要约束，完整实现、真实出站和设备验证仍待完成。

@@ -20,6 +20,7 @@ import Dexie from "dexie"
 import {
   getExecutionRun,
   listChildExecutionRuns,
+  listExecutionRunBindings,
   listExecutionRuns,
   listExecutionRunEvents,
   runEventJournal,
@@ -132,22 +133,41 @@ export async function maybeSettleDelegation(delegationRunId: string): Promise<bo
   const pendingInterrupts = await getDb()
     .executionRunInterrupts.where("[runId+status]")
     .equals([delegationRunId, "pending"])
-    .count()
-  if (pendingInterrupts > 0) return false
+    .toArray()
 
   const children = currentDelegationAttempts(await listChildExecutionRuns(delegationRunId))
   const stillWorking = children.some((child) => !TERMINAL.has(child.status))
 
   // A recorded `stop` is a withdrawn commitment, and it has to close the
-  // delegation even when there was never a child to stop. The delegation
+  // delegation even when there was never a child to stop or a human handoff
+  // interrupt was still pending when stop landed (ADV03). The delegation
   // control handler cannot close it itself: settling appends a terminal event,
   // and the control gate must still append `control.accepted` afterwards — a
   // terminal journal refuses that, correctly. So the intent is read back from
   // the journal here, which is also what makes it survive a crash in between.
   if (!stillWorking && (await stopWasRequested(delegationRunId))) {
+    if (pendingInterrupts.length > 0) {
+      if (pendingInterrupts.some((row) => row.type === "human_handoff")) {
+        const bindings = await listExecutionRunBindings(delegationRunId)
+        const binding = bindings.find((candidate) => candidate.status === "active") ?? bindings[0]
+        if (binding) {
+          const { setAssignee } = await import("@/lib/db/conversation-overrides")
+          await setAssignee(binding.conversationKey, null, {
+            adapterId: binding.adapterId,
+            via: "delegation-handoff-stop",
+          }).catch(() => undefined)
+        }
+      }
+      const { expireRunInterruptFromSource } = await import("./run-control")
+      for (const interrupt of pendingInterrupts) {
+        await expireRunInterruptFromSource(delegationRunId, interrupt.id).catch(() => undefined)
+      }
+    }
     await settleDelegation({ runId: delegationRunId, status: "cancelled" })
     return true
   }
+
+  if (pendingInterrupts.length > 0) return false
 
   const obligation = parent.completionObligation
   if (obligation?.closed) {

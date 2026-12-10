@@ -290,4 +290,150 @@ describe("delegation handoff", () => {
       installed.dispose()
     }
   })
+
+  it("serializes concurrent handOffDelegationToHuman calls so only one wins (ADV03)", async () => {
+    const { runId } = await acceptDelegation({ delegationId: "adv03-concurrent", title: "Task" })
+    await bind(runId)
+    const deliverBrief = jest.fn(async () => undefined)
+    const [first, second] = await Promise.all([
+      handOffDelegationToHuman({
+        runId,
+        now: 1000,
+        assignee: { kind: "human", id: "u-dana", label: "Dana" },
+        deliverBrief,
+      }),
+      handOffDelegationToHuman({
+        runId,
+        now: 1001,
+        assignee: { kind: "human", id: "u-sam", label: "Sam" },
+        deliverBrief,
+      }),
+    ])
+    expect([first.handedOff, second.handedOff].sort()).toEqual([false, true])
+    const loser = first.handedOff ? second : first
+    expect(loser.reason).toBe("already_handed_off")
+    const rows = await getDb()
+      .executionRunInterrupts.where("[runId+status]")
+      .equals([runId, "pending"])
+      .toArray()
+    expect(rows.filter((row) => row.type === "human_handoff")).toHaveLength(1)
+    expect(deliverBrief).toHaveBeenCalledTimes(1)
+    expect(setAssignee).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the human_handoff interrupt pending if clearing routing fails so handback can retry (ADV03)", async () => {
+    const { runId } = await acceptDelegation({ delegationId: "adv03-handback", title: "Task" })
+    await bind(runId)
+    const { interruptId } = await handOffDelegationToHuman({
+      runId,
+      assignee: { kind: "human", id: "u-dana", label: "Dana" },
+    })
+    setAssignee.mockRejectedValueOnce(new Error("routing store unavailable"))
+    await expect(resumeDelegationHandoff({ runId, interruptId: interruptId! })).rejects.toThrow(
+      "routing store unavailable"
+    )
+    expect(await getDb().executionRunInterrupts.get(interruptId!)).toMatchObject({
+      status: "pending",
+    })
+    // Retry clears routing and approves the interrupt cleanly.
+    await expect(resumeDelegationHandoff({ runId, interruptId: interruptId! })).resolves.toEqual({
+      resumed: true,
+    })
+    expect(await getDb().executionRunInterrupts.get(interruptId!)).toMatchObject({
+      status: "approved",
+    })
+    expect(setAssignee).toHaveBeenLastCalledWith(
+      "adapter-1:conv-1",
+      null,
+      expect.objectContaining({ via: "delegation-handoff-return" })
+    )
+  })
+
+  it("clears assignee, closes pending human_handoff, and settles as cancelled on Stop (ADV03)", async () => {
+    const { executeRunControlCommand } = await import("./run-control")
+    const { installExecutionRunControlHandlers } = await import("./control-handlers")
+    const { maybeSettleDelegation } = await import("./delegation-bridge")
+    const installed = installExecutionRunControlHandlers()
+    try {
+      const actor = { remoteUserId: "ou-owner" }
+      const { runId } = await acceptDelegation({
+        delegationId: "adv03-stop",
+        title: "Stop parked handoff",
+        initiator: actor,
+      })
+      await bind(runId)
+      const { interruptId } = await handOffDelegationToHuman({
+        runId,
+        assignee: { kind: "human", id: "ou-assignee", label: "Assignee" },
+        actor,
+      })
+      const parked = (await getExecutionRun(runId))!
+      await expect(
+        executeRunControlCommand({
+          runId,
+          action: "stop",
+          idempotencyKey: "adv03-stop-cmd",
+          expectedRevision: parked.currentRevision,
+          actor,
+        })
+      ).resolves.toMatchObject({ accepted: true })
+
+      expect(setAssignee).toHaveBeenLastCalledWith(
+        "adapter-1:conv-1",
+        null,
+        expect.objectContaining({ via: "delegation-handoff-stop" })
+      )
+      expect(await getDb().executionRunInterrupts.get(interruptId!)).toMatchObject({
+        status: "expired",
+      })
+      await expect(maybeSettleDelegation(runId)).resolves.toBe(true)
+      expect(await getExecutionRun(runId)).toMatchObject({ status: "cancelled" })
+    } finally {
+      installed.dispose()
+    }
+  })
+
+  it("refuses human handoff when an active child cannot be paused or stopped (O3)", async () => {
+    const { createExecutionRun } = await import("@/lib/db/execution-runs")
+    const actor = { displayName: "Dana", remoteUserId: "u-dana" }
+    const { runId } = await acceptDelegation({
+      delegationId: "o3-unstoppable",
+      title: "Live child task",
+      initiator: actor,
+    })
+    const childId = "execution:job:unstoppable-child"
+    await createExecutionRun({
+      id: childId,
+      kind: "job",
+      sourceId: "unstoppable-child",
+      parentRunId: runId,
+      title: "Unstoppable child",
+      initiator: actor,
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    await bind(runId)
+    const deliverBrief = jest.fn(async () => undefined)
+    const outcome = await handOffDelegationToHuman({
+      runId,
+      actor,
+      assignee: { kind: "human", id: "u-taylor", label: "Taylor" },
+      deliverBrief,
+    })
+    expect(outcome).toEqual({
+      handedOff: false,
+      reason: "child_stop_failed",
+      blockedChildIds: [childId],
+    })
+    expect(deliverBrief).not.toHaveBeenCalled()
+    expect(setAssignee).not.toHaveBeenCalled()
+    expect(
+      await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([runId, "pending"])
+        .count()
+    ).toBe(0)
+  })
 })

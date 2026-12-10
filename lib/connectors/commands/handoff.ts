@@ -211,9 +211,16 @@ export async function handleHandoffCommand(input: HandoffCommandInput): Promise<
   await input.reply(
     outcome.handedOff
       ? `已交给 ${label} / Handed to ${label}。回复「/handoff back」交还 / reply "/handoff back" to take it back`
-      : "无法交接该任务 / That task cannot be handed off",
-    outcome.handedOff ? "applied" : "unknown",
-    outcome.handedOff ? undefined : { reason: outcome.reason }
+      : outcome.reason === "child_stop_failed"
+        ? "子任务尚未停止，无法完成人工接管，请先停止子任务后重试 / Could not stop active child tasks yet — handoff was held so execution does not continue unattended"
+        : "无法交接该任务 / That task cannot be handed off",
+    outcome.handedOff ? "applied" : outcome.reason === "child_stop_failed" ? "denied" : "unknown",
+    outcome.handedOff
+      ? undefined
+      : {
+          reason: outcome.reason,
+          ...(outcome.blockedChildIds?.length ? { blockedChildIds: outcome.blockedChildIds } : {}),
+        }
   )
 }
 

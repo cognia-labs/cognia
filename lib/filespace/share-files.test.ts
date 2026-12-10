@@ -17,7 +17,12 @@ import type { ShareFileCandidate } from "@/lib/share/file-selection"
 import type { FileSpacePath } from "@/types/filespace"
 
 import { DEFAULT_FILE_SHARING_POLICY } from "./policy"
-import { FileShareRefusedError, createFileShare, type CreateFileShareDeps } from "./share-files"
+import {
+  assertFileShareRenewalAllowed,
+  FileShareRefusedError,
+  createFileShare,
+  type CreateFileShareDeps,
+} from "./share-files"
 
 const PAYLOAD = {
   kind: "file-bundle" as const,
@@ -214,5 +219,178 @@ describe("createFileShare", () => {
       [{ kind: "artifact", sourceId: "a1", originSessionId: "s1" }],
       "c"
     )
+  })
+
+  it("enforces file-sharing policy and session authorization for inlined small images identically to attachments (#6)", async () => {
+    const d = deps({
+      loadPolicy: jest.fn(async () => ({
+        policy: { ...DEFAULT_FILE_SHARING_POLICY, allowPublicSnapshots: false },
+        local: DEFAULT_FILE_SHARING_POLICY,
+      })),
+    })
+    const session = { id: "s1", collaboration: binding }
+    await expect(
+      createFileShare(
+        {
+          payload: { ...PAYLOAD, kind: "chat-html" },
+          files: [],
+          attachments: [],
+          inlinedMediaCount: 1,
+          ttlSeconds: 3600,
+          session,
+        },
+        undefined,
+        d
+      )
+    ).rejects.toMatchObject({ reason: "public-snapshots-disabled" })
+    expect(d.authorizeSharedSession).toHaveBeenCalledWith(session)
+    expect(d.createShareLink).not.toHaveBeenCalled()
+
+    // When allowed, records `hasFiles: true` so later renewal also re-checks file policy.
+    const allowed = deps()
+    await createFileShare(
+      {
+        payload: { ...PAYLOAD, kind: "chat-html" },
+        files: [],
+        attachments: [],
+        inlinedMediaCount: 2,
+        ttlSeconds: 3600,
+        session: { id: "s1" },
+      },
+      undefined,
+      allowed
+    )
+    expect(allowed.loadPolicy).toHaveBeenCalledWith({ refreshOrg: true })
+    expect(allowed.createShareLink).toHaveBeenCalledWith(
+      expect.objectContaining({ hasFiles: true, sessionId: "s1" }),
+      undefined
+    )
+  })
+
+  it("authorizes every source session and uses max policy revision or fresh org read in batch shares (#7)", async () => {
+    const s1 = { id: "s1", collaboration: { ...binding, sessionId: "r1" } }
+    const s2 = { id: "s2", collaboration: { ...binding, sessionId: "r2" } }
+    const d = deps({
+      authorizeSharedSession: jest
+        .fn()
+        .mockResolvedValueOnce({ orgId: "org", policyRevision: 4 })
+        .mockResolvedValueOnce({ orgId: "org", policyRevision: 9 }),
+    })
+    const attachment = {
+      path: "/attachments/big.png",
+      name: "big.png",
+      mime: "image/png",
+      open: jest.fn(),
+    }
+
+    await createFileShare(
+      {
+        payload: { ...PAYLOAD, kind: "chat-animated" },
+        sessions: [s1, s2],
+        files: [],
+        attachments: [attachment],
+        ttlSeconds: 3600,
+      },
+      undefined,
+      d
+    )
+
+    expect(d.authorizeSharedSession).toHaveBeenNthCalledWith(1, s1)
+    expect(d.authorizeSharedSession).toHaveBeenNthCalledWith(2, s2)
+    expect(d.loadPolicy).toHaveBeenCalledWith({ minOrgRevision: 9 })
+    expect(d.createShareLink).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionIds: ["s1", "s2"] }),
+      undefined
+    )
+
+    // Personal sessions with no shared revision force refreshOrg:true to defeat stale cache.
+    const personalDeps = deps()
+    await createFileShare(
+      {
+        payload: { ...PAYLOAD, kind: "chat-animated" },
+        sessions: [{ id: "p1" }, { id: "p2" }],
+        files: [],
+        attachments: [attachment],
+        ttlSeconds: 3600,
+      },
+      undefined,
+      personalDeps
+    )
+    expect(personalDeps.loadPolicy).toHaveBeenCalledWith({ refreshOrg: true })
+  })
+})
+
+describe("assertFileShareRenewalAllowed (#8)", () => {
+  it("skips policy checks for non-file links", async () => {
+    const loadPolicy = jest.fn()
+    await expect(
+      assertFileShareRenewalAllowed({ kind: "chat-html" }, 7 * 86_400, { loadPolicy })
+    ).resolves.toBeUndefined()
+    expect(loadPolicy).not.toHaveBeenCalled()
+  })
+
+  it("refuses renewal when org disabled public file snapshots or TTL exceeds org ceiling", async () => {
+    const loadPolicy = jest
+      .fn()
+      .mockResolvedValueOnce({
+        policy: { ...DEFAULT_FILE_SHARING_POLICY, allowPublicSnapshots: false },
+        local: DEFAULT_FILE_SHARING_POLICY,
+      })
+      .mockResolvedValueOnce({
+        policy: { ...DEFAULT_FILE_SHARING_POLICY, maxSnapshotTtlSeconds: 86_400 },
+        local: DEFAULT_FILE_SHARING_POLICY,
+      })
+
+    await expect(
+      assertFileShareRenewalAllowed(
+        { kind: "file-bundle", files: [{ path: "/a", size: 1, sha256: "aa" }] },
+        7 * 86_400,
+        { loadPolicy, getSessions: jest.fn(async () => []), authorizeSharedSession: jest.fn() }
+      )
+    ).rejects.toMatchObject({ reason: "public-snapshots-disabled" })
+
+    await expect(
+      assertFileShareRenewalAllowed({ kind: "chat-html", hasFiles: true }, 7 * 86_400, {
+        loadPolicy,
+        getSessions: jest.fn(async () => []),
+        authorizeSharedSession: jest.fn(),
+      })
+    ).rejects.toMatchObject({ reason: "ttl-exceeds-policy" })
+    expect(loadPolicy).toHaveBeenCalledWith({ refreshOrg: true })
+  })
+
+  it("re-authorizes source shared sessions and refuses unverifiable deleted shared sessions", async () => {
+    const sharedSession = { id: "shared:room-1", collaboration: binding }
+    const authorizeSharedSession = jest.fn(async () => ({ orgId: "org", policyRevision: 12 }))
+    const loadPolicy = jest.fn(async () => ({
+      policy: DEFAULT_FILE_SHARING_POLICY,
+      local: DEFAULT_FILE_SHARING_POLICY,
+    }))
+
+    await expect(
+      assertFileShareRenewalAllowed(
+        { kind: "chat-html", hasFiles: true, sessionIds: ["shared:room-1"] },
+        7 * 86_400,
+        {
+          getSessions: jest.fn(async () => [sharedSession]),
+          authorizeSharedSession,
+          loadPolicy,
+        }
+      )
+    ).resolves.toBeUndefined()
+    expect(authorizeSharedSession).toHaveBeenCalledWith(sharedSession)
+    expect(loadPolicy).toHaveBeenCalledWith({ minOrgRevision: 12 })
+
+    await expect(
+      assertFileShareRenewalAllowed(
+        { kind: "file-bundle", sessionId: "shared:deleted-room" },
+        3600,
+        {
+          getSessions: jest.fn(async () => []),
+          authorizeSharedSession,
+          loadPolicy,
+        }
+      )
+    ).rejects.toMatchObject({ reason: "shared-session-unavailable" })
   })
 })

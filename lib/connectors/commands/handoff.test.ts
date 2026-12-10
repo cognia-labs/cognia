@@ -264,4 +264,25 @@ describe("/handoff", () => {
     expect(execute).not.toHaveBeenCalled()
     expect(reply).toHaveBeenCalledWith(expect.stringContaining("not handed off"), "unknown")
   })
+
+  it("surfaces denied status when handoff is held because active children could not stop (O3)", async () => {
+    const reply = jest.fn(async () => undefined)
+    const handOff = jest.fn(async () => ({
+      handedOff: false,
+      reason: "child_stop_failed" as const,
+      blockedChildIds: ["execution:job:child-1"],
+    }))
+    await handleHandoffCommand({
+      event: event(),
+      arg: "",
+      reply,
+      deps: deps({ handOff }),
+    })
+
+    expect(reply).toHaveBeenCalledWith(
+      expect.stringContaining("Could not stop active child tasks"),
+      "denied",
+      { reason: "child_stop_failed", blockedChildIds: ["execution:job:child-1"] }
+    )
+  })
 })

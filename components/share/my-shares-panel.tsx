@@ -22,13 +22,23 @@ import { listSharedLinks } from "@/lib/db/shared-links"
 import { formatBytes } from "@/lib/perf/backend/format"
 import { revokeShareLink, getShareStats } from "@/lib/share/client"
 import { extendShareLink } from "@/lib/share/renew"
+import { FileShareRefusedError, type FileShareRefusal } from "@/lib/filespace/share-files"
 import { toast } from "sonner"
 import { createLogger } from "@cognia/logging"
 
 const log = createLogger("my-shares")
 
+const REFUSAL_KEY: Record<FileShareRefusal, string> = {
+  "public-snapshots-disabled": "files.refused.publicSnapshotsDisabled",
+  "ttl-exceeds-policy": "files.refused.ttlExceedsPolicy",
+  "shared-session-forbidden": "files.refused.sharedSessionForbidden",
+  "shared-session-unavailable": "files.refused.sharedSessionUnavailable",
+  "sensitive-not-confirmed": "files.refused.sensitiveNotConfirmed",
+}
+
 export function MySharesPanel() {
   const t = useTranslations("share.myShares")
+  const tShare = useTranslations("share")
   // Reactive: revoking a link flips its Dexie row and this list re-renders.
   const rows = useLiveQuery(() => listSharedLinks(), [])
   // The conversations links came from (ADR-0222), looked up by id so a
@@ -96,7 +106,9 @@ export function MySharesPanel() {
       )
     } catch (err) {
       log.error("renew-failed", { error: err instanceof Error ? err.message : String(err) })
-      toast.error(t("renewError"))
+      toast.error(
+        err instanceof FileShareRefusedError ? tShare(REFUSAL_KEY[err.reason]) : t("renewError")
+      )
     } finally {
       setRenewing(null)
     }
