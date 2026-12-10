@@ -843,10 +843,11 @@ describe("dispatchSubagent — external backing (A2)", () => {
     expect(mockExecute).not.toHaveBeenCalled()
   })
 
-  it("projects external A2A taskPause as waiting rather than completed (F10)", async () => {
+  it("projects external A2A taskPause as waiting with full task reference metadata (F10, ADV05)", async () => {
     externalCreatePreset.mockReturnValue({ id: "ext-a2a", metadata: { preset: "a2a" } })
     externalExecute.mockResolvedValue({
       success: true,
+      sessionId: "a2a-sess-1",
       finalResponse: "Please provide API key",
       taskPause: {
         reason: "auth-required",
@@ -855,9 +856,34 @@ describe("dispatchSubagent — external backing (A2)", () => {
         message: "Please provide API key",
       },
     })
-    const res = await dispatchSubagent(externalDef, "deploy")
+    const res = (await dispatchSubagent(
+      externalDef,
+      "deploy"
+    )) as import("@/types/execution/child-run").SubagentDispatchResultWithPause
     expect(res.finishReason).toBe("waiting")
     expect(res.text).toContain("Please provide API key")
+    expect(res.taskPause).toEqual({
+      reason: "auth-required",
+      taskId: "task-1",
+      contextId: "ctx-1",
+      message: "Please provide API key",
+      agentId: "ext-a2a",
+      externalSessionId: "a2a-sess-1",
+    })
+    const { dispatchResultOutcome } =
+      await import("@/lib/ai/agent/execution/delegation/dispatch-error")
+    expect(dispatchResultOutcome(res)).toEqual({
+      status: "waiting",
+      text: "Please provide API key",
+      waiting: {
+        reason: "auth-required",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        message: "Please provide API key",
+        agentId: "ext-a2a",
+        externalSessionId: "a2a-sess-1",
+      },
+    })
   })
 
   it("forwards declared MCP servers into the external session", async () => {

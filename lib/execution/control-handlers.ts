@@ -19,6 +19,7 @@ import {
   claimAndExecuteChildRetry,
   expireRunInterruptFromSource,
   registerRunControlHandler,
+  resolveRunInterruptFromSource,
   type RunControlHandler,
   type RunControlHandlerOutcome,
   type SteerDegradedReason,
@@ -846,11 +847,79 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
    */
   const job: RunControlHandler = async (command) => {
     if (command.action === "open_details") return
-    if (command.action !== "stop") throw new UnsupportedForKindError(command.action, "job")
-    if (!hasRunStop(command.runId)) throw new Error("Child run is not active in this process")
-    if (!(await stopRegisteredRun(command.runId, "execution_run_stopped"))) {
-      throw new Error("Child run could not be stopped")
+    const { cancelParkedExternalJob, continueParkedExternalJob, readExternalTaskPause } =
+      await import("./launch-child-run")
+
+    if (command.action === "stop") {
+      if (hasRunStop(command.runId)) {
+        if (!(await stopRegisteredRun(command.runId, "execution_run_stopped"))) {
+          throw new Error("Child run could not be stopped")
+        }
+        return
+      }
+      // Restart-safe fallback (O1): a parked external/A2A child keeps its
+      // remote task reference on its pending interrupt even after reload.
+      const pending = await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([command.runId, "pending"])
+        .toArray()
+      const parked = pending.find((row) => readExternalTaskPause(row.subject))
+      const pause = parked ? readExternalTaskPause(parked.subject) : undefined
+      if (parked && pause) {
+        await cancelParkedExternalJob(command.runId, pause, { interruptId: parked.id })
+        return
+      }
+      throw new Error("Child run is not active in this process")
     }
+
+    if (command.action === "deny") {
+      const interrupt = command.interruptId
+        ? await getDb().executionRunInterrupts.get(command.interruptId)
+        : undefined
+      const pause =
+        interrupt && interrupt.runId === command.runId
+          ? readExternalTaskPause(interrupt.subject)
+          : undefined
+      if (!interrupt || !pause) throw new UnsupportedForKindError("deny", "job")
+      const { finalize } = await cancelParkedExternalJob(command.runId, pause, {
+        interruptId: interrupt.id,
+        skipInterruptExpire: true,
+        deferRunSettlement: true,
+      })
+      return { onInterruptResolved: finalize }
+    }
+
+    if (command.action === "approve" || command.action === "resume") {
+      const pending = await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([command.runId, "pending"])
+        .toArray()
+      const interrupt = command.interruptId
+        ? pending.find((row) => row.id === command.interruptId)
+        : pending
+            .filter((row) => readExternalTaskPause(row.subject))
+            .sort((a, b) => b.createdAt - a.createdAt)[0]
+      const pause = interrupt ? readExternalTaskPause(interrupt.subject) : undefined
+      if (!interrupt || !pause) throw new UnsupportedForKindError(command.action, "job")
+      const supplied = command.steerMessage?.trim()
+      if (pause.reason === "input-required" && !supplied) {
+        throw new Error("Supplementary input is required to continue this waiting external task")
+      }
+      const run = await getExecutionRun(command.runId)
+      const { finalize } = await continueParkedExternalJob(command.runId, pause, {
+        input: supplied || "Approved.",
+        ...(run?.sessionId ? { sessionId: run.sessionId } : {}),
+        deferRunSettlement: true,
+      })
+      if (command.action === "approve") {
+        return { onInterruptResolved: finalize }
+      }
+      await resolveRunInterruptFromSource(command.runId, interrupt.id, "approve", command.actor)
+      await finalize()
+      return
+    }
+
+    throw new UnsupportedForKindError(command.action, "job")
   }
 
   /**

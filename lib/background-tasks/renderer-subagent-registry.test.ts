@@ -619,6 +619,32 @@ it("does not interrupt this renderer's live run when boot reconciliation repeats
   expect(await getBackgroundTaskRecord("live")).toMatchObject({ status: "running" })
 })
 
+it("does not settle a waiting external dispatch as done in the background registry (ADV05)", async () => {
+  const onSettle = jest.fn()
+  setRendererBackgroundSettleListener(onSettle)
+  try {
+    startRendererBackgroundRun(
+      "waiting-a2a",
+      meta(),
+      Promise.resolve({
+        text: "Please authorize",
+        channel: "external",
+        toolsAvailable: true,
+        finishReason: "waiting",
+      })
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const row = await getDb().backgroundTasks.get("waiting-a2a")
+    expect(row?.settledAt).toBeUndefined()
+    expect(row?.deliveryState).toBeUndefined()
+    const record = await getBackgroundTaskRecord("waiting-a2a")
+    expect(record?.status).toBe("running")
+    expect(onSettle).not.toHaveBeenCalled()
+  } finally {
+    setRendererBackgroundSettleListener(undefined)
+  }
+})
+
 it("does not interrupt a CLI host's independent running work", async () => {
   await getDb().backgroundTasks.put({
     ...meta(),

@@ -46,8 +46,13 @@ import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
 import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
 import type { SpanSurface } from "@/types/agent-trace/span"
-import type { ChildRunOutcome, StartedChildEngine } from "@/types/execution/child-run"
+import type {
+  ChildRunOutcome,
+  ChildRunWaitingState,
+  StartedChildEngine,
+} from "@/types/execution/child-run"
 import type { ExecutionRun } from "@/types/execution/run"
+import { getDb } from "@/lib/db/schema"
 import type { BackgroundAgentKind } from "@/lib/ai/agent/background-agent-manager"
 import { getExecutionRun, appendRunObservation } from "@/lib/db/execution-runs"
 import { loadPort } from "@/lib/modules/ports"
@@ -348,7 +353,11 @@ function startExternalEngine(
         return {
           status: "waiting",
           text: result.finalResponse ?? "",
-          waiting: result.taskPause,
+          waiting: {
+            ...result.taskPause,
+            agentId: target.agentId,
+            ...(result.sessionId ? { externalSessionId: result.sessionId } : {}),
+          },
         }
       }
       return { status: "completed", text: result.finalResponse ?? "" }
@@ -675,33 +684,13 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
       detachCaller()
       detachBackground()
       if (settled.status === "waiting") {
-        // External agent paused awaiting user input or authorization (F10):
-        // persist a durable interrupt so the run enters `waiting` rather than
-        // falsely settling as `completed`.
-        const now = Date.now()
-        const waitReason = settled.waiting?.reason ?? "input-required"
-        const waitTaskKey = settled.waiting?.taskId ?? String(now)
-        try {
-          const { createRunInterrupt } = await import("@/lib/execution/run-control")
-          await createRunInterrupt({
-            id: `external-pause:${childId}:${waitTaskKey}`,
-            runId: executionRunId,
-            type: waitReason === "auth-required" ? "tool_approval" : "ask_user",
-            status: "pending",
-            title:
-              settled.waiting?.message ||
-              (waitReason === "auth-required"
-                ? "External agent requires authorization"
-                : "External agent requires additional input"),
-            subject: {
-              externalTaskPause: settled.waiting ?? { reason: waitReason },
-            },
-            createdAt: now,
-            expiresAt: now + 30 * 60_000,
-          })
-        } catch {
-          // Best-effort interrupt projection when executionRuns isn't mounted.
-        }
+        // External agent paused awaiting user input or authorization (F10/O1):
+        // persist a durable interrupt carrying the full remote task reference
+        // AND register a parked stop handler so `stopRunTree` and generic job
+        // controls can cancel or continue the exact remote task.
+        const waitState: ChildRunWaitingState = settled.waiting ?? { reason: "input-required" }
+        const interruptId = await persistExternalPauseInterrupt(executionRunId, childId, waitState)
+        registerParkedExternalStop(executionRunId, waitState, interruptId)
       } else {
         if (backgroundSignal) {
           const { getBackgroundAgentManager } =
@@ -736,4 +725,274 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
       return settled
     })
   return { started: true, childId, executionRunId, outcome }
+}
+
+const parkedExternalStopDisposers = new Map<string, () => void>()
+
+function childIdFromJobExecutionRunId(executionRunId: string): string {
+  const prefix = "execution:job:"
+  return executionRunId.startsWith(prefix) ? executionRunId.slice(prefix.length) : executionRunId
+}
+
+/** Extract durable external task pause metadata from an interrupt's `subject`. */
+export function readExternalTaskPause(subject: unknown): ChildRunWaitingState | undefined {
+  if (!subject || typeof subject !== "object") return undefined
+  const raw = (subject as { externalTaskPause?: unknown }).externalTaskPause
+  if (!raw || typeof raw !== "object") return undefined
+  const record = raw as Record<string, unknown>
+  if (record.reason !== "input-required" && record.reason !== "auth-required") return undefined
+  return {
+    reason: record.reason,
+    ...(typeof record.taskId === "string" && record.taskId ? { taskId: record.taskId } : {}),
+    ...(typeof record.contextId === "string" && record.contextId
+      ? { contextId: record.contextId }
+      : {}),
+    ...(typeof record.message === "string" && record.message ? { message: record.message } : {}),
+    ...(typeof record.agentId === "string" && record.agentId ? { agentId: record.agentId } : {}),
+    ...(typeof record.externalSessionId === "string" && record.externalSessionId
+      ? { externalSessionId: record.externalSessionId }
+      : {}),
+  }
+}
+
+function clearParkedExternalStop(executionRunId: string): void {
+  const dispose = parkedExternalStopDisposers.get(executionRunId)
+  if (dispose) {
+    parkedExternalStopDisposers.delete(executionRunId)
+    dispose()
+  }
+}
+
+function registerParkedExternalStop(
+  executionRunId: string,
+  pause: ChildRunWaitingState,
+  interruptId?: string
+): void {
+  clearParkedExternalStop(executionRunId)
+  const dispose = registerRunStop(executionRunId, async () => {
+    await cancelParkedExternalJob(executionRunId, pause, { interruptId })
+  })
+  parkedExternalStopDisposers.set(executionRunId, dispose)
+}
+
+async function persistExternalPauseInterrupt(
+  executionRunId: string,
+  childId: string,
+  waiting: ChildRunWaitingState
+): Promise<string | undefined> {
+  const now = Date.now()
+  const waitReason = waiting.reason ?? "input-required"
+  const waitTaskKey = waiting.taskId ?? String(now)
+  const baseId = `external-pause:${childId}:${waitTaskKey}`
+  try {
+    const existing = await getDb().executionRunInterrupts.get(baseId)
+    const id = existing ? `${baseId}:${now}` : baseId
+    const { createRunInterrupt } = await import("@/lib/execution/run-control")
+    await createRunInterrupt({
+      id,
+      runId: executionRunId,
+      type: waitReason === "auth-required" ? "tool_approval" : "ask_user",
+      status: "pending",
+      title:
+        waiting.message ||
+        (waitReason === "auth-required"
+          ? "External agent requires authorization"
+          : "External agent requires additional input"),
+      subject: {
+        externalTaskPause: waiting,
+      },
+      createdAt: now,
+      expiresAt: now + 30 * 60_000,
+    })
+    return id
+  } catch {
+    // Best-effort interrupt projection when executionRuns isn't mounted.
+    return undefined
+  }
+}
+
+async function settleBackgroundTaskRowIfPresent(
+  childId: string,
+  patch: { status: "done" | "error"; resultText?: string; error?: string }
+): Promise<void> {
+  try {
+    const row = await getDb().backgroundTasks.get(childId)
+    if (!row || row.settledAt !== undefined) return
+    const now = Date.now()
+    await getDb().backgroundTasks.update(childId, {
+      settledAt: now,
+      ...(patch.resultText !== undefined ? { resultText: patch.resultText } : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      ...(row.host === "renderer" && row.kind === "subagent" && row.mode !== "foreground"
+        ? { deliveryState: row.deliveryState ?? "pending" }
+        : {}),
+    })
+  } catch {
+    // Outbox update is best-effort when the backgroundTasks table is unused.
+  }
+}
+
+/**
+ * Cancel a parked external/A2A child job (O1). Works both in-process (via the
+ * parked `runStops` entry) and after a restart (via durable interrupt metadata).
+ * Propagates real remote cancellation errors rather than falsely settling.
+ */
+export async function cancelParkedExternalJob(
+  executionRunId: string,
+  pause: ChildRunWaitingState,
+  options: {
+    interruptId?: string
+    skipInterruptExpire?: boolean
+    deferRunSettlement?: boolean
+  } = {}
+): Promise<{ finalize: () => Promise<void> }> {
+  const remoteSessionId = pause.externalSessionId ?? pause.taskId
+  if (pause.agentId && remoteSessionId) {
+    const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+    const manager = getExternalAgentManager() as {
+      getAgent?: (
+        id: string
+      ) => { connectionStatus?: string; sessions?: Map<string, unknown> } | undefined
+      connect?: (id: string) => Promise<void>
+      resumeSession?: (agentId: string, sessionId: string) => Promise<unknown>
+      cancel?: (agentId: string, sessionId: string) => Promise<void>
+    }
+    const instance = manager.getAgent?.(pause.agentId)
+    if (instance && !instance.sessions?.has(remoteSessionId)) {
+      if (instance.connectionStatus !== "connected" && typeof manager.connect === "function") {
+        await manager.connect(pause.agentId)
+      }
+      if (pause.externalSessionId && typeof manager.resumeSession === "function") {
+        await manager.resumeSession(pause.agentId, pause.externalSessionId).catch(() => undefined)
+      }
+    }
+    if (typeof manager.cancel === "function") {
+      await manager.cancel(pause.agentId, remoteSessionId)
+    }
+  }
+
+  const finalize = async (): Promise<void> => {
+    clearParkedExternalStop(executionRunId)
+    if (!options.skipInterruptExpire) {
+      const { expireRunInterruptFromSource } = await import("@/lib/execution/run-control")
+      if (options.interruptId) {
+        await expireRunInterruptFromSource(executionRunId, options.interruptId).catch(
+          () => undefined
+        )
+      } else {
+        const pending = await getDb()
+          .executionRunInterrupts.where("[runId+status]")
+          .equals([executionRunId, "pending"])
+          .toArray()
+        for (const row of pending) {
+          if (readExternalTaskPause(row.subject)) {
+            await expireRunInterruptFromSource(executionRunId, row.id).catch(() => undefined)
+          }
+        }
+      }
+    }
+    const childId = childIdFromJobExecutionRunId(executionRunId)
+    await finishToolExecutionRun(executionRunId, "cancelled").catch(() => undefined)
+    await settleBackgroundTaskRowIfPresent(childId, {
+      status: "error",
+      error: "Cancelled.",
+    })
+  }
+
+  if (!options.deferRunSettlement) {
+    await finalize()
+  }
+  return { finalize }
+}
+
+/**
+ * Continue a parked external/A2A child job by sending supplementary input or
+ * authorization back to the SAME remote task/session (O1).
+ */
+export async function continueParkedExternalJob(
+  executionRunId: string,
+  pause: ChildRunWaitingState,
+  options: {
+    input: string
+    sessionId?: string
+    signal?: AbortSignal
+    deferRunSettlement?: boolean
+  }
+): Promise<{
+  outcome: ChildRunOutcome
+  finalize: () => Promise<void>
+}> {
+  if (!pause.agentId) {
+    throw new Error("Waiting external task has no agentId reference to continue")
+  }
+  const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+  const manager = getExternalAgentManager()
+  const result = await manager.execute(
+    pause.agentId,
+    options.input,
+    bindPersonalEgressOptions(
+      {
+        ...(pause.externalSessionId ? { sessionId: pause.externalSessionId } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+      {
+        executionRunId,
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      }
+    )
+  )
+
+  const childId = childIdFromJobExecutionRunId(executionRunId)
+  let outcome: ChildRunOutcome
+  if (!result.success) {
+    outcome = {
+      status: "failed",
+      error: result.error || `external agent ${pause.agentId} returned a failure`,
+    }
+  } else if (result.taskPause) {
+    outcome = {
+      status: "waiting",
+      text: result.finalResponse ?? "",
+      waiting: {
+        ...result.taskPause,
+        agentId: pause.agentId,
+        ...((result.sessionId ?? pause.externalSessionId)
+          ? { externalSessionId: result.sessionId ?? pause.externalSessionId }
+          : {}),
+      },
+    }
+  } else {
+    outcome = {
+      status: "completed",
+      text: result.finalResponse ?? "",
+    }
+  }
+
+  const finalize = async (): Promise<void> => {
+    if (outcome.status === "waiting") {
+      const nextWaiting = outcome.waiting ?? { reason: "input-required" }
+      const nextInterruptId = await persistExternalPauseInterrupt(
+        executionRunId,
+        childId,
+        nextWaiting
+      )
+      registerParkedExternalStop(executionRunId, nextWaiting, nextInterruptId)
+      return
+    }
+    clearParkedExternalStop(executionRunId)
+    await finishToolExecutionRun(
+      executionRunId,
+      outcome.status === "completed" ? false : true
+    ).catch(() => undefined)
+    await settleBackgroundTaskRowIfPresent(childId, {
+      status: outcome.status === "completed" ? "done" : "error",
+      ...(outcome.text !== undefined ? { resultText: outcome.text } : {}),
+      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+    })
+  }
+
+  if (!options.deferRunSettlement) {
+    await finalize()
+  }
+  return { outcome, finalize }
 }

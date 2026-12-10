@@ -89,11 +89,13 @@ function emitLifecycle(event: RendererBackgroundLifecycleEvent): void {
 function projectDispatchResult(
   value: PluginSubagentDispatchResult
 ): BackgroundTaskJournalProjection {
+  const waiting = value.finishReason === "waiting"
   const interrupted = value.finishReason === "cancelled" || value.finishReason === "interrupted"
   const failed = interrupted || value.finishReason === "error" || value.finishReason === "rejected"
   return {
     text: value.errorEnvelope?.partialText ?? value.text,
     ...(value.usage ? { usage: value.usage } : {}),
+    ...(waiting ? { waiting: true } : {}),
     ...(failed
       ? { error: value.errorEnvelope?.message || value.text || value.finishReason || "error" }
       : {}),

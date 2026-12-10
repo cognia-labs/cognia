@@ -19,7 +19,7 @@ import type {
   PluginSubagentDispatchRejection,
   PluginSubagentDispatchResult,
 } from "@/types/plugin/plugin-agent-sdk"
-import type { ChildRunOutcome } from "@/types/execution/child-run"
+import type { ChildRunOutcome, SubagentDispatchResultWithPause } from "@/types/execution/child-run"
 
 /**
  * Duck-typed `RunAndCaptureError.code` — read structurally so this module never
@@ -142,9 +142,15 @@ export function renderDispatchOutcomeForModel(
  * failed (an error envelope, a rejection or an error finish) or completed.
  * The text stays with the result; the run journal never sees it.
  */
-export function dispatchResultOutcome(result: PluginSubagentDispatchResult): ChildRunOutcome {
+export function dispatchResultOutcome(result: SubagentDispatchResultWithPause): ChildRunOutcome {
   if (result.finishReason === "cancelled") return { status: "cancelled", error: result.text }
-  if (result.finishReason === "waiting") return { status: "waiting", text: result.text }
+  if (result.finishReason === "waiting") {
+    return {
+      status: "waiting",
+      text: result.text,
+      ...(result.taskPause ? { waiting: result.taskPause } : {}),
+    }
+  }
   if (result.errorEnvelope || result.rejection || result.finishReason === "error") {
     return { status: "failed", error: result.errorEnvelope?.message ?? result.text }
   }

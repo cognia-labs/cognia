@@ -15,7 +15,20 @@ export interface ChildRunWaitingState {
   taskId?: string
   contextId?: string
   message?: string
+  /** External agent config id on this host that owns the paused remote task (O1). */
+  agentId?: string
+  /** Adapter session id for resuming or cancelling the paused remote task (O1). */
+  externalSessionId?: string
 }
+
+/**
+ * Host-side extension of `PluginSubagentDispatchResult` carrying structured
+ * external pause metadata without modifying the frozen plugin contract (ADV05).
+ */
+export type SubagentDispatchResultWithPause =
+  import("@/types/plugin/plugin-agent-sdk").PluginSubagentDispatchResult & {
+    taskPause?: ChildRunWaitingState
+  }
 
 export interface ChildRunOutcome {
   status: ChildRunOutcomeStatus

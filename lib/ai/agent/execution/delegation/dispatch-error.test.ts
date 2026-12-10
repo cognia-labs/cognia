@@ -223,6 +223,33 @@ describe("dispatchResultOutcome", () => {
     })
   })
 
+  it("preserves structured waiting pause metadata for external auth/input pauses (ADV05)", () => {
+    expect(
+      dispatchResultOutcome({
+        ...base,
+        text: "Please authorize",
+        finishReason: "waiting",
+        taskPause: {
+          reason: "auth-required",
+          taskId: "remote-task-1",
+          contextId: "remote-ctx-1",
+          agentId: "a2a-agent",
+          externalSessionId: "sess-1",
+        },
+      })
+    ).toEqual({
+      status: "waiting",
+      text: "Please authorize",
+      waiting: {
+        reason: "auth-required",
+        taskId: "remote-task-1",
+        contextId: "remote-ctx-1",
+        agentId: "a2a-agent",
+        externalSessionId: "sess-1",
+      },
+    })
+  })
+
   it("reads an envelope, a rejection or an error finish as failed", () => {
     expect(
       dispatchResultOutcome({

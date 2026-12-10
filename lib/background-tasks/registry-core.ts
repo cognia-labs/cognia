@@ -187,6 +187,8 @@ export interface BackgroundTaskJournalProjection {
   error?: string
   /** True when the run stopped due to cancellation/interruption rather than completion or failure (F47). */
   interrupted?: boolean
+  /** True when a remote task paused awaiting user input/auth and has NOT settled yet (ADV05). */
+  waiting?: boolean
   usage?: BackgroundTaskUsage
 }
 
@@ -388,6 +390,11 @@ export class BackgroundTaskRegistry<T> {
         async (value) => {
           if (ownershipLost) throw new Error("Background task ownership lost")
           const projection = this.projectForJournal(value)
+          if (projection.waiting) {
+            // Remote task is paused awaiting input/auth (ADV05): keep the
+            // outbox entry unsettled instead of falsely marking it `done`.
+            return value
+          }
           await journal.recordSettle(runId, {
             status: projection.error ? "error" : "done",
             settledAt: this.now(),
@@ -441,6 +448,13 @@ export class BackgroundTaskRegistry<T> {
     promise.then(
       (value) => {
         const projection = this.projectForJournal(value)
+        if (projection.waiting) {
+          // Remote task paused awaiting user input/auth (ADV05): do not mark
+          // the background record `done` or emit a completion settlement.
+          entry.resultText = projection.text
+          entry.usage = projection.usage
+          return
+        }
         const settledAt = this.now()
         // A run whose promise RESOLVES with an error-shaped projection (the
         // dispatch path never rejects) settles as "error", not "done" — the

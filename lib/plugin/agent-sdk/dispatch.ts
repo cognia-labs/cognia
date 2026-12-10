@@ -666,11 +666,16 @@ async function runExternalSubagent(
       result.finalResponse ||
       result.taskPause.message ||
       `External agent "${presetId}" paused awaiting ${result.taskPause.reason}.`
-    return {
+    const paused: import("@/types/execution/child-run").SubagentDispatchResultWithPause = {
       text: pauseNote,
       channel: "external",
       toolsAvailable: effectiveToolsAvailable,
       finishReason: "waiting",
+      taskPause: {
+        ...result.taskPause,
+        agentId,
+        ...(result.sessionId ? { externalSessionId: result.sessionId } : {}),
+      },
       ...(result.tokenUsage
         ? {
             usage: {
@@ -681,6 +686,7 @@ async function runExternalSubagent(
           }
         : {}),
     }
+    return paused
   }
 
   return {

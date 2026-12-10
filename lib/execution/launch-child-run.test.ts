@@ -7,8 +7,12 @@ jest.mock("@/lib/ai/agent/agent-executor", () => ({
 }))
 
 const externalExecuteMock = jest.fn()
+const externalCancelMock = jest.fn(async () => undefined)
 jest.mock("@/lib/ai/agent/external/manager", () => ({
-  getExternalAgentManager: () => ({ execute: externalExecuteMock }),
+  getExternalAgentManager: () => ({
+    execute: externalExecuteMock,
+    cancel: externalCancelMock,
+  }),
 }))
 
 const placeDispatchedAgentMock = jest.fn(async (..._args: unknown[]) => undefined)
@@ -1050,5 +1054,163 @@ describe("launchChildRun external taskPause (F10)", () => {
     })
     const run = await getExecutionRun(launched.executionRunId)
     expect(run?.status).toBe("waiting")
+  })
+
+  it("keeps a parked external A2A job stoppable via stopRunTree and continuable/cancellable via generic job control (O1)", async () => {
+    externalCancelMock.mockClear()
+    const { executeRunControlCommand, stopRunTree } = await import("./run-control")
+    const { installExecutionRunControlHandlers } = await import("./control-handlers")
+    const installed = installExecutionRunControlHandlers()
+    try {
+      // 1. Parked job is stoppable immediately through stopRunTree -> cancels remote session & settles cancelled.
+      externalExecuteMock.mockResolvedValueOnce({
+        success: true,
+        sessionId: "a2a-sess-stop",
+        finalResponse: "Need confirmation",
+        taskPause: {
+          reason: "input-required",
+          taskId: "remote-task-stop",
+          contextId: "remote-ctx-stop",
+        },
+      })
+      const parked = started(
+        await launchChildRun({
+          target: { kind: "external", agentId: "a2a-example", prompt: "inspect" },
+          title: "parked stop test",
+          childId: "a2a_parked_stop",
+        })
+      )
+      await expect(parked.outcome).resolves.toMatchObject({
+        status: "waiting",
+        waiting: {
+          reason: "input-required",
+          taskId: "remote-task-stop",
+          contextId: "remote-ctx-stop",
+          agentId: "a2a-example",
+          externalSessionId: "a2a-sess-stop",
+        },
+      })
+      expect(hasRunStop(parked.executionRunId)).toBe(true)
+      await expect(stopRunTree(parked.executionRunId)).resolves.toMatchObject({ stopped: true })
+      expect(externalCancelMock).toHaveBeenCalledWith("a2a-example", "a2a-sess-stop")
+      expect(await getExecutionRun(parked.executionRunId)).toMatchObject({ status: "cancelled" })
+      expect(
+        await getDb()
+          .executionRunInterrupts.where("[runId+status]")
+          .equals([parked.executionRunId, "pending"])
+          .count()
+      ).toBe(0)
+
+      // 2. Generic `approve` continues the SAME remote task session with supplementary input, applied once.
+      externalExecuteMock
+        .mockResolvedValueOnce({
+          success: true,
+          sessionId: "a2a-sess-continue",
+          finalResponse: "Please authorize prod deploy",
+          taskPause: {
+            reason: "auth-required",
+            taskId: "remote-task-auth",
+            contextId: "remote-ctx-auth",
+            message: "Please authorize prod deploy",
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          sessionId: "a2a-sess-continue",
+          finalResponse: "Deployed cleanly",
+        })
+      const authJob = started(
+        await launchChildRun({
+          target: { kind: "external", agentId: "a2a-example", prompt: "deploy prod" },
+          title: "parked auth test",
+          childId: "a2a_parked_auth",
+        })
+      )
+      await authJob.outcome
+      const authRun = (await getExecutionRun(authJob.executionRunId))!
+      const [interrupt] = await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([authJob.executionRunId, "pending"])
+        .toArray()
+      expect(interrupt).toMatchObject({ type: "tool_approval" })
+
+      const approved = await executeRunControlCommand(
+        {
+          runId: authJob.executionRunId,
+          action: "approve",
+          interruptId: interrupt!.id,
+          idempotencyKey: "auth-approve-1",
+          expectedRevision: authRun.currentRevision,
+          actor: { remoteUserId: "local" },
+          steerMessage: "Authorized for staging+prod",
+        },
+        { operatorIds: ["local"] }
+      )
+      expect(approved.accepted).toBe(true)
+      expect(externalExecuteMock).toHaveBeenLastCalledWith(
+        "a2a-example",
+        "Authorized for staging+prod",
+        expect.objectContaining({ sessionId: "a2a-sess-continue" })
+      )
+      expect(await getExecutionRun(authJob.executionRunId)).toMatchObject({ status: "completed" })
+
+      // Duplicate approve does not re-execute the remote agent.
+      const callsBeforeDup = externalExecuteMock.mock.calls.length
+      const dup = await executeRunControlCommand(
+        {
+          runId: authJob.executionRunId,
+          action: "approve",
+          interruptId: interrupt!.id,
+          idempotencyKey: "auth-approve-2",
+          expectedRevision: authRun.currentRevision,
+          actor: { remoteUserId: "local" },
+        },
+        { operatorIds: ["local"] }
+      )
+      expect(dup.accepted).toBe(false)
+      expect(externalExecuteMock.mock.calls.length).toBe(callsBeforeDup)
+
+      // 3. `deny` cancels the remote task and settles the job as cancelled.
+      externalCancelMock.mockClear()
+      externalExecuteMock.mockResolvedValueOnce({
+        success: true,
+        sessionId: "a2a-sess-deny",
+        finalResponse: "Need approval",
+        taskPause: {
+          reason: "auth-required",
+          taskId: "remote-task-deny",
+          contextId: "remote-ctx-deny",
+        },
+      })
+      const denyJob = started(
+        await launchChildRun({
+          target: { kind: "external", agentId: "a2a-example", prompt: "drop table" },
+          title: "parked deny test",
+          childId: "a2a_parked_deny",
+        })
+      )
+      await denyJob.outcome
+      const denyRun = (await getExecutionRun(denyJob.executionRunId))!
+      const [denyInterrupt] = await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([denyJob.executionRunId, "pending"])
+        .toArray()
+      const denied = await executeRunControlCommand(
+        {
+          runId: denyJob.executionRunId,
+          action: "deny",
+          interruptId: denyInterrupt!.id,
+          idempotencyKey: "auth-deny-1",
+          expectedRevision: denyRun.currentRevision,
+          actor: { remoteUserId: "local" },
+        },
+        { operatorIds: ["local"] }
+      )
+      expect(denied.accepted).toBe(true)
+      expect(externalCancelMock).toHaveBeenCalledWith("a2a-example", "a2a-sess-deny")
+      expect(await getExecutionRun(denyJob.executionRunId)).toMatchObject({ status: "cancelled" })
+    } finally {
+      installed.dispose()
+    }
   })
 })
