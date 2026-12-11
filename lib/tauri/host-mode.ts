@@ -75,13 +75,15 @@ export function subscribeHostMode(listener: () => void): () => void {
 }
 
 /**
- * Read the status from Rust. Concurrent callers share one request. Outside
- * the desktop shell the mode does not exist and reads as off.
+ * Read the status from Rust. Concurrent callers share one request, serialized
+ * after any in-flight `setHostMode` write so an optimistic Rust flag is never
+ * observed mid-toggle before OS autostart succeeds (P04). Outside the desktop
+ * shell the mode does not exist and reads as off.
  */
 export function refreshHostMode(): Promise<HostModeStatus> {
   if (!isTauri()) return Promise.resolve(publish(HOST_MODE_OFF))
-  pending ??= localTransport
-    .call<HostModeStatus>("host_mode_get")
+  pending ??= toggleQueue
+    .then(() => localTransport.call<HostModeStatus>("host_mode_get"))
     .then(publish)
     .finally(() => {
       pending = null

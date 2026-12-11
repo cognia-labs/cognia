@@ -83,8 +83,8 @@ export async function getAppUpdateInfo(
     const info: AppUpdateInfo = {
       availability: AVAILABILITY_BY_CODE[raw.updateAvailability] ?? "unknown",
       currentVersionName: raw.currentVersionName,
-      ...(raw.currentVersionCode !== undefined
-        ? { currentVersionCode: String(raw.currentVersionCode) }
+      ...(raw.currentVersionCode != null && String(raw.currentVersionCode).trim().length > 0
+        ? { currentVersionCode: String(raw.currentVersionCode).trim() }
         : {}),
       availableVersionName: raw.availableVersionName,
       availableVersionCode: raw.availableVersionCode,

@@ -389,7 +389,12 @@ export class UpdateCoordinator {
           fromVersion: snapshot.fromVersion ?? null,
           toVersion: snapshot.targetVersion ?? null,
           phase: nextState,
-          outcome: nextState === "failed" ? "failed" : "succeeded",
+          outcome:
+            nextState === "failed"
+              ? "failed"
+              : nextState === "verified"
+                ? "succeeded"
+                : "cancelled",
           errorKind: failure?.kind,
           errorCode: failure?.code,
         })
@@ -551,6 +556,44 @@ export class UpdateCoordinator {
     const { manual, bucket, now, settings, failedAssets, retryAfterMs } = context
     const seen = new Set<string>()
 
+    // P03: Reconcile non-desktop `awaiting-restart` rows (e.g. Android Play)
+    // BEFORE absorbing fresh candidates so a newly reported update is offered
+    // immediately instead of being dropped until the next 6h sweep.
+    if (adapter.kind !== "desktop" && adapter.reconcileInterrupted) {
+      for (const row of this.rows.values()) {
+        if (row.kind !== adapter.kind || this.isApplying(row) || !this.isAwaitingRestart(row)) {
+          continue
+        }
+        let settled: { state: UpdateState; failure?: UpdateFailure } | null = null
+        try {
+          settled = await adapter.reconcileInterrupted(row.snapshot)
+        } catch (error) {
+          this.deps.onError?.(`check:${adapter.kind}`, error)
+        }
+        if (this.disposed) return
+        if (settled && settled.state !== "awaiting-restart") {
+          row.candidate = null
+          row.action = null
+          row.lastCheckedAt = now
+          row.failure = settled.failure
+          if (settled.state === "verified" && row.snapshot.targetVersion) {
+            row.currentVersion = row.snapshot.targetVersion
+          }
+          row.snapshot = {
+            ...row.snapshot,
+            state: settled.state,
+            attemptId: undefined,
+            lastCheckedAt: now,
+            consecutiveFailures: 0,
+            nextCheckAt: now + this.intervalMs(),
+            failure: settled.failure,
+          }
+          this.setState(row, settled.state)
+          seen.add(row.key)
+        }
+      }
+    }
+
     for (const candidate of candidates) {
       const row = this.ensureRow(candidate.kind, candidate.assetId, candidate.executor)
       seen.add(row.key)
@@ -655,38 +698,6 @@ export class UpdateCoordinator {
     for (const row of this.rows.values()) {
       if (row.kind !== adapter.kind || this.isApplying(row)) continue
       if (this.isAwaitingRestart(row)) {
-        // P03: Non-desktop adapters (e.g. Android Play) can settle an
-        // `awaiting-restart` row on manual/periodic check once the OS installed
-        // the target version.
-        if (adapter.kind !== "desktop" && adapter.reconcileInterrupted) {
-          let settled: { state: UpdateState; failure?: UpdateFailure } | null = null
-          try {
-            settled = await adapter.reconcileInterrupted(row.snapshot)
-          } catch (error) {
-            this.deps.onError?.(`check:${adapter.kind}`, error)
-          }
-          if (this.disposed) return
-          if (settled && settled.state !== "awaiting-restart") {
-            row.candidate = null
-            row.action = null
-            row.lastCheckedAt = now
-            row.failure = settled.failure
-            if (settled.state === "verified" && row.snapshot.targetVersion) {
-              row.currentVersion = row.snapshot.targetVersion
-            }
-            row.snapshot = {
-              ...row.snapshot,
-              state: settled.state,
-              attemptId: undefined,
-              lastCheckedAt: now,
-              consecutiveFailures: 0,
-              nextCheckAt: now + this.intervalMs(),
-              failure: settled.failure,
-            }
-            this.setState(row, settled.state)
-            continue
-          }
-        }
         row.lastCheckedAt = now
         row.snapshot = {
           ...row.snapshot,

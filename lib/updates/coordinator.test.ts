@@ -1432,5 +1432,32 @@ describe("disposed account scope (U10)", () => {
     installed = true
     await live.coordinator.check({ manual: true })
     expect(live.coordinator.getItem("mobile-android:app")?.state).toBe("verified")
+
+    // Reconciling awaiting-restart -> current must immediately absorb a fresh candidate on the same check.
+    const nextCandidateAdapter = stubAdapter({
+      kind: "mobile-android",
+      executor: "google-play",
+      candidates: [
+        candidate({
+          kind: "mobile-android",
+          executor: "google-play",
+          targetVersion: "2.1.0",
+        }),
+      ],
+      reconcileInterrupted: async () => ({ state: "current" as const }),
+    })
+    const fresh = makeCoordinator([nextCandidateAdapter])
+    fresh.settings.snapshots = {
+      "mobile-android:app": {
+        assetId: "app",
+        kind: "mobile-android",
+        state: "awaiting-restart",
+        fromVersion: "1.0.0",
+        targetVersion: "2.0.0",
+      },
+    }
+    await fresh.coordinator.check({ manual: true })
+    expect(fresh.coordinator.getItem("mobile-android:app")?.state).toBe("available")
+    expect(fresh.coordinator.getItem("mobile-android:app")?.candidate?.targetVersion).toBe("2.1.0")
   })
 })

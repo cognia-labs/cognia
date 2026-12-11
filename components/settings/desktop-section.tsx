@@ -43,6 +43,7 @@ export function DesktopSection() {
   const [osInfo, setOsInfo] = useState<OsInfo | null>(null)
   const [autostart, setAutostartState] = useState<boolean | null>(null)
   const [autostartPending, setAutostartPending] = useState(false)
+  const [hostModePending, setHostModePending] = useState(false)
   const [autostartReadError, setAutostartReadError] = useState<string | null>(null)
   const [closeBehavior, setCloseBehaviorState] = useState<CloseBehavior>("ask")
   const [loaded, setLoaded] = useState(false)
@@ -159,6 +160,8 @@ export function DesktopSection() {
   }
 
   const handleHostMode = async (checked: boolean) => {
+    if (hostModePending) return
+    setHostModePending(true)
     try {
       await hosting.setEnabled(checked)
       // Registration is reflected by the wrapper's readback event. A newer
@@ -177,6 +180,8 @@ export function DesktopSection() {
             : String(err)
       loggers.app.error("desktop.hostModeFailed", err)
       toast.error(t("hostMode.failed", { error: errorText }))
+    } finally {
+      setHostModePending(false)
     }
   }
 
@@ -275,7 +280,7 @@ export function DesktopSection() {
           <Switch
             checked={hostModeOn}
             onCheckedChange={(c) => void handleHostMode(c)}
-            disabled={!hosting.loaded}
+            disabled={!hosting.loaded || hostModePending}
             aria-label={t("hostMode.toggle")}
             data-testid="desktop-host-mode-toggle"
           />
