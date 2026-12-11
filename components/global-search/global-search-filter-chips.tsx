@@ -61,9 +61,12 @@ export function GlobalSearchFilterChips({
         <button
           type="button"
           onClick={workspaceScope.onWiden}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") event.stopPropagation()
+          }}
           title={t("scopeWidenHint")}
           data-testid="global-search-workspace-scope"
-          className="flex h-5 items-center gap-1 rounded-pill border border-dashed border-border bg-muted/30 px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="flex h-5 items-center gap-1 rounded-pill border border-dashed border-border bg-muted/30 px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <FolderIcon aria-hidden className="size-3" />
           <span>{workspaceScope.name}</span>
@@ -87,8 +90,11 @@ export function GlobalSearchFilterChips({
               type="button"
               aria-label={t("filters.remove", { filter: text })}
               onPointerDown={(event) => event.preventDefault()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") event.stopPropagation()
+              }}
               onClick={() => onRemove(token)}
-              className="rounded-full p-0.5 hover:bg-muted hover:text-foreground"
+              className="rounded-full p-0.5 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <XIcon className="size-3" aria-hidden />
             </button>

@@ -284,20 +284,22 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
 
   // ── explicit mode (direct credentials + streaming + usage reporting) ─────
   const apiKey = await resolveNodeApiKey(ctx, params.apiKey)
+  const provider = params.provider?.trim() || undefined
+  const model = params.model?.trim() || undefined
   // A node's provider is free text: a local server answers without a key.
   const keylessLocal = Boolean(
-    params.provider && (LOCAL_PROVIDER_NAMES as readonly string[]).includes(params.provider)
+    provider && (LOCAL_PROVIDER_NAMES as readonly string[]).includes(provider.toLowerCase())
   )
 
-  if (!params.provider || !params.model || (!apiKey && !keylessLocal)) {
+  if (!provider || !model || (!apiKey && !keylessLocal)) {
     ctx.log(
       "warn",
       "ai.prompt: provider / model / apiKey missing — using stub echo. " +
         "Configure them on the node (or switch to routed mode) for a real LLM call."
     )
     return finalize({
-      provider: params.provider,
-      model: params.model,
+      provider,
+      model,
       completion: jsonMode ? "{}" : `[ai.prompt stub] ${gated.user}`,
       usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       stub: true,
@@ -316,8 +318,8 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     import("./ai-prompt-routed"),
   ])
   const built = createLlmClient({
-    provider: params.provider as Parameters<typeof createLlmClient>[0]["provider"],
-    model: params.model,
+    provider: provider as Parameters<typeof createLlmClient>[0]["provider"],
+    model,
     ...(apiKey ? { apiKey } : {}),
     baseURL: params.baseURL,
     apiFlavor: params.apiFlavor,

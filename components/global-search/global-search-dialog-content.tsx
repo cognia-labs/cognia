@@ -8,8 +8,9 @@
  * rebindable `app.commandPalette.toggle` shortcut, and renders the engine's
  * groups with cmdk's own filtering turned off — ranking is the engine's job.
  *
- * Keyboard: ↑↓ move, ↵ open, Tab / Shift+Tab cycle scopes, Alt+1…7 jump to a
- * scope, Backspace on an empty field drops the last filter chip, Esc closes.
+ * Keyboard: ↑↓ move, ↵ open, ArrowLeft/Right on scope tabs & Alt+1…7 switch
+ * scopes, Tab / Shift+Tab traverse modal controls, Backspace on an empty input
+ * drops the last filter chip, Esc closes.
  *
  * Touch: the highlight never follows a finger. cmdk moves its active row on
  * every `pointermove` over an item, and a touch scroll is a stream of
@@ -435,11 +436,12 @@ export function GlobalSearchDialogContent({
         return
       }
       if (event.key === "Backspace" && parsed.text === "" && parsed.tokens.length > 0) {
-        // No free text left, only filter chips, caret at the end: Backspace
-        // drops the last chip whole instead of eating it letter by letter.
-        const target = event.target as HTMLInputElement
+        // Only treat Backspace as chip deletion while focused inside the search input (U02).
+        if (!(event.target instanceof HTMLInputElement)) return
         const caret =
-          typeof target.selectionStart === "number" ? target.selectionStart : rawQuery.length
+          typeof event.target.selectionStart === "number"
+            ? event.target.selectionStart
+            : rawQuery.length
         if (caret < rawQuery.length) return
         event.preventDefault()
         setRawQuery(removeFilterToken(rawQuery, parsed.tokens[parsed.tokens.length - 1]!))

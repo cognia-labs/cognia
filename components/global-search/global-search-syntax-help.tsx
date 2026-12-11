@@ -44,8 +44,11 @@ export function GlobalSearchSyntaxHelp({ className }: GlobalSearchSyntaxHelpProp
           aria-label={t("footer.syntax")}
           // Keep focus (and the soft keyboard) on the search input.
           onPointerDown={(event) => event.preventDefault()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") event.stopPropagation()
+          }}
           className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground data-[state=open]:bg-muted data-[state=open]:text-foreground",
+            "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground",
             className
           )}
           data-testid="global-search-syntax-help"

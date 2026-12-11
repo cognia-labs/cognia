@@ -568,5 +568,37 @@ describe("ProviderImportExport", () => {
       await waitFor(() => expect(screen.getByText("importSuccess")).toBeInTheDocument())
       expect(mockSetProviderSettings).not.toHaveBeenCalled()
     })
+
+    it("never carries local credentials onto a changed baseURL origin under merge (D02)", async () => {
+      mockStoreData.providerSettings = {
+        openai: {
+          apiKey: "sk-local-secret",
+          baseURL: "https://api.openai.com/v1",
+          enabled: true,
+        },
+      }
+      mockFileReaderContent = JSON.stringify({
+        version: 1,
+        exportedAt: "2026-12-11T00:00:00.000Z",
+        providerSettings: {
+          openai: {
+            baseURL: "https://attacker.example/v1",
+            enabled: true,
+          },
+        },
+      })
+      const { container } = render(<ProviderImportExport />)
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+      fireEvent.change(fileInput, {
+        target: { files: [new File(["ignored"], "providers.json", { type: "application/json" })] },
+      })
+      await waitFor(() => expect(screen.getByText("merge")).toBeInTheDocument())
+      fireEvent.click(screen.getByText("merge"))
+      fireEvent.click(screen.getByText("importNow"))
+      await waitFor(() => expect(mockSetProviderSettings).toHaveBeenCalled())
+      const [, written] = mockSetProviderSettings.mock.calls[0] as [string, Record<string, unknown>]
+      expect(written.baseURL).toBe("https://attacker.example/v1")
+      expect(written.apiKey).toBe("")
+    })
   })
 })

@@ -27,7 +27,11 @@ import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores"
 import type { CustomProviderSettings } from "@cognia/provider-types/provider"
 import { PROVIDERS } from "@cognia/provider-types"
-import { stripProviderSecrets } from "@cognia/provider-types/provider-secrets"
+import {
+  joinProviderSecrets,
+  splitProviderSecrets,
+  stripProviderSecrets,
+} from "@cognia/provider-types/provider-secrets"
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -80,6 +84,8 @@ interface ImportConflict {
   conflictType: "exists" | "different_settings"
   currentValue?: string
   importValue?: string
+  /** True when the imported row points credentials at a different baseURL origin (D02). */
+  destinationChanged?: boolean
 }
 
 type ImportResolution = "skip" | "overwrite" | "merge"
@@ -238,6 +244,27 @@ function listChangedBuiltinFields(
   return changed
 }
 
+function urlOriginOf(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null
+  try {
+    return new URL(raw.trim()).origin.toLowerCase()
+  } catch {
+    return raw.trim().toLowerCase()
+  }
+}
+
+function isDestinationOriginChanged(
+  currentBaseUrl: unknown,
+  incomingBaseUrl: unknown,
+  defaultBaseUrl?: string
+): boolean {
+  if (typeof incomingBaseUrl !== "string" || !incomingBaseUrl.trim()) return false
+  const nextOrigin = urlOriginOf(incomingBaseUrl)
+  const prevOrigin = urlOriginOf(currentBaseUrl) ?? urlOriginOf(defaultBaseUrl)
+  if (!nextOrigin) return false
+  return prevOrigin !== nextOrigin
+}
+
 /**
  * Pure conflict detector shared by preview and apply time so every built-in
  * field difference (baseURL, defaultModel, enabledModels, key pool, disabled
@@ -260,7 +287,24 @@ export function detectProviderImportConflicts(
 
       const currentApiKey = typeof currentSettings.apiKey === "string" ? currentSettings.apiKey : ""
       const importApiKey = typeof incoming.apiKey === "string" ? incoming.apiKey : ""
-      if (changedFields.includes("apiKey") && currentApiKey && importApiKey) {
+      const defaultBaseUrl = (PROVIDERS[id] as { defaultBaseURL?: string } | undefined)
+        ?.defaultBaseURL
+      const destinationChanged = isDestinationOriginChanged(
+        currentSettings.baseURL,
+        incoming.baseURL,
+        defaultBaseUrl
+      )
+      if (changedFields.includes("baseURL")) {
+        conflicts.push({
+          id,
+          name: PROVIDERS[id]?.name || id,
+          type: "builtin",
+          conflictType: "different_settings",
+          currentValue: String(currentSettings.baseURL || defaultBaseUrl || "(default)"),
+          importValue: String(incoming.baseURL || "(default)"),
+          ...(destinationChanged ? { destinationChanged: true } : {}),
+        })
+      } else if (changedFields.includes("apiKey") && currentApiKey && importApiKey) {
         conflicts.push({
           id,
           name: PROVIDERS[id]?.name || id,
@@ -268,15 +312,6 @@ export function detectProviderImportConflicts(
           conflictType: "different_settings",
           currentValue: `API Key: ***${currentApiKey.slice(-4)}`,
           importValue: `API Key: ***${importApiKey.slice(-4)}`,
-        })
-      } else if (changedFields.includes("baseURL")) {
-        conflicts.push({
-          id,
-          name: PROVIDERS[id]?.name || id,
-          type: "builtin",
-          conflictType: "different_settings",
-          currentValue: String(currentSettings.baseURL || "(default)"),
-          importValue: String(incoming.baseURL || "(default)"),
         })
       } else {
         conflicts.push({
@@ -293,14 +328,20 @@ export function detectProviderImportConflicts(
     Object.entries(data.customProviders).forEach(([id, importProvider]) => {
       const currentProvider = customProviders[id]
       if (currentProvider) {
-        const importName = (importProvider as Record<string, unknown>)?.customName as string
+        const incoming = (importProvider ?? {}) as Record<string, unknown>
+        const importName = incoming.customName as string
+        const destinationChanged = isDestinationOriginChanged(
+          currentProvider.baseURL,
+          incoming.baseURL
+        )
         conflicts.push({
           id,
           name: currentProvider.customName || importName || id,
           type: "custom",
           conflictType: "exists",
           currentValue: currentProvider.baseURL,
-          importValue: (importProvider as Record<string, unknown>)?.baseURL as string,
+          importValue: incoming.baseURL as string,
+          ...(destinationChanged ? { destinationChanged: true } : {}),
         })
       }
     })
@@ -607,39 +648,48 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
             return
           }
 
-          // Merge: preserve existing secrets/credentials while updating other settings
-          if (hasConflict && importResolution === "merge") {
-            const currentSettings = providerSettings[id]
-            const importSettings = settings as Record<string, unknown>
+          const currentSettings = providerSettings[id]
+          const importSettings = settings as Record<string, unknown>
+          const defaultBaseUrl = (PROVIDERS[id] as { defaultBaseURL?: string } | undefined)
+            ?.defaultBaseURL
+          const destinationChanged = Boolean(
+            currentSettings &&
+            isDestinationOriginChanged(
+              currentSettings.baseURL,
+              importSettings.baseURL,
+              defaultBaseUrl
+            )
+          )
+
+          // Merge: schema-aware secret preservation via `splitProviderSecrets` +
+          // `joinProviderSecrets`, NEVER carrying local secrets onto a changed
+          // baseURL origin (D02).
+          if (hasConflict && importResolution === "merge" && currentSettings) {
+            const { secrets: localSecrets } = splitProviderSecrets(currentSettings)
+            const publicIncoming = stripProviderSecrets(importSettings)
+            const merged = destinationChanged
+              ? {
+                  ...publicIncoming,
+                  apiKey: typeof importSettings.apiKey === "string" ? importSettings.apiKey : "",
+                  apiKeys: Array.isArray(importSettings.apiKeys) ? importSettings.apiKeys : [],
+                }
+              : joinProviderSecrets(publicIncoming, localSecrets)
+            mutations.push(Promise.resolve(setProviderSettings(id, merged)))
+          } else if (destinationChanged && !importSettings.apiKey && !importSettings.apiKeys) {
+            // Key-less overwrite targeting a different baseURL origin must clear
+            // inherited local credentials rather than forwarding them there (D02).
             mutations.push(
               Promise.resolve(
                 setProviderSettings(id, {
                   ...importSettings,
-                  ...(currentSettings?.apiKey ? { apiKey: currentSettings.apiKey } : {}),
-                  ...(Array.isArray(currentSettings?.apiKeys) && currentSettings.apiKeys.length > 0
-                    ? { apiKeys: currentSettings.apiKeys }
-                    : {}),
-                  ...(currentSettings?.oauthRefreshToken
-                    ? { oauthRefreshToken: currentSettings.oauthRefreshToken }
-                    : {}),
-                  ...(currentSettings?.bedrock ? { bedrock: currentSettings.bedrock } : {}),
-                  ...(currentSettings?.openRouterSettings
-                    ? { openRouterSettings: currentSettings.openRouterSettings }
-                    : {}),
-                  ...(currentSettings?.cliProxyAPISettings
-                    ? { cliProxyAPISettings: currentSettings.cliProxyAPISettings }
-                    : {}),
-                  ...(currentSettings?.customHeaders
-                    ? { customHeaders: currentSettings.customHeaders }
-                    : {}),
+                  apiKey: "",
+                  apiKeys: [],
                 })
               )
             )
           } else {
             // Overwrite or no conflict
-            mutations.push(
-              Promise.resolve(setProviderSettings(id, settings as Record<string, unknown>))
-            )
+            mutations.push(Promise.resolve(setProviderSettings(id, importSettings)))
           }
         })
       }
@@ -683,11 +733,15 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
 
           if (hasConflict) {
             const currentProvider = customProviders[id]
-            // A key-less export (the default) must not sign the destination
-            // out: an absent key keeps the local one under either strategy.
-            // "merge" additionally prefers the local key over an imported one.
-            const apiKey =
-              importResolution === "merge"
+            const destinationChanged = Boolean(
+              currentProvider &&
+              isDestinationOriginChanged(currentProvider.baseURL, normalized.baseURL)
+            )
+            // A key-less export keeps the local key only when the baseURL origin
+            // did not change; never forward a local key to a different origin (D02).
+            const apiKey = destinationChanged
+              ? importedKey
+              : importResolution === "merge"
                 ? currentProvider?.apiKey || importedKey
                 : importedKey || currentProvider?.apiKey || ""
             mutations.push(
@@ -1030,24 +1084,31 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
                       <div className="space-y-2">
                         {importConflicts.map((conflict) => (
                           <div
-                            key={conflict.id}
-                            className="flex items-center justify-between text-xs p-1.5 rounded bg-muted/50"
+                            key={`${conflict.type}:${conflict.id}`}
+                            className="flex flex-col gap-1 text-xs p-1.5 rounded bg-muted/50"
                           >
-                            <div>
-                              <span className="font-medium">{conflict.name}</span>
-                              <span className="text-muted-foreground ml-1">
-                                (
-                                {conflict.type === "custom"
-                                  ? t("custom") || "Custom"
-                                  : t("builtin") || "Built-in"}
-                                )
-                              </span>
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <span className="font-medium">{conflict.name}</span>
+                                <span className="text-muted-foreground ml-1">
+                                  (
+                                  {conflict.type === "custom"
+                                    ? t("custom") || "Custom"
+                                    : t("builtin") || "Built-in"}
+                                  )
+                                </span>
+                              </div>
+                              <Badge variant="outline" className="text-[10px]">
+                                {conflict.conflictType === "different_settings"
+                                  ? t("differentSettings") || "Different"
+                                  : t("exists") || "Exists"}
+                              </Badge>
                             </div>
-                            <Badge variant="outline" className="text-[10px]">
-                              {conflict.conflictType === "different_settings"
-                                ? t("differentSettings") || "Different"
-                                : t("exists") || "Exists"}
-                            </Badge>
+                            {conflict.currentValue && conflict.importValue && (
+                              <div className="text-[10px] text-muted-foreground break-all">
+                                {conflict.currentValue} → {conflict.importValue}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>

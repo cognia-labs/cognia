@@ -103,7 +103,10 @@ export function normalizeClassifyLabel(raw: string): string {
   if (!trimmed || /[\r\n]/.test(trimmed)) return ""
   return trimmed
     .replace(/^[-*•]\s+/, "")
-    .replace(/^(?:label|category)\s*:\s*/i, "")
+    .replace(/^["'`*_]+|["'`*_]+$/g, "")
+    .trim()
+    .replace(/^(?:[*_`'"]*)?(?:label|category)(?:[*_`'"]*)?\s*:\s*(?:[*_`'"]*)?/i, "")
+    .trim()
     .replace(/^["'`*_]+|["'`*_]+$/g, "")
     .replace(/[.!?;:,]+$/, "")
     .replace(/^["'`*_]+|["'`*_]+$/g, "")
@@ -129,13 +132,20 @@ registerNodeExecutor({
       headers?: Record<string, string>
       input?: string
       labels?: string[]
+      labelsRaw?: string
       fallbackLabel?: string
       hint?: string
       mode?: "explicit" | "routed"
       modelAlias?: string
       piiGate?: "off" | "block" | "redact"
     }
-    const labels = (params.labels ?? []).map((l) => l.trim()).filter(Boolean)
+    const rawLabels =
+      Array.isArray(params.labels) && params.labels.length > 0
+        ? params.labels
+        : typeof params.labelsRaw === "string"
+          ? params.labelsRaw.split(",")
+          : []
+    const labels = rawLabels.map((l) => l.trim()).filter(Boolean)
     if (labels.length === 0) {
       throw nonRetryable("ai.classify requires at least one entry in 'labels'")
     }

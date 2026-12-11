@@ -36,6 +36,11 @@ export function GlobalSearchScopeTabs({
     event: ReactKeyboardEvent<HTMLButtonElement>,
     scope: GlobalSearchScope
   ) => {
+    // Prevent Enter/Space on a focused tab from bubbling to cmdk's root handler (U02).
+    if (event.key === "Enter" || event.key === " ") {
+      event.stopPropagation()
+      return
+    }
     let next: GlobalSearchScope | null = null
     if (event.key === "ArrowRight") next = cycleScope(scope, 1)
     else if (event.key === "ArrowLeft") next = cycleScope(scope, -1)

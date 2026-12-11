@@ -131,9 +131,11 @@ export function ClearConversationDialog({
   onCleared,
 }: ClearConversationDialogProps) {
   const t = useTranslations("chat.list")
+  const [clearing, setClearing] = useState(false)
 
   const handleConfirm = useCallback(async () => {
-    if (!target) return
+    if (!target || clearing) return
+    setClearing(true)
     try {
       const outcome = await executeClearConversation(target, clearMessagesFn, {
         verifySessionExists,
@@ -144,22 +146,29 @@ export function ClearConversationDialog({
       }
     } catch (err) {
       loggers.chat.error("clear messages failed", err, { sessionId: target.sessionId })
-      toast.error(err instanceof Error ? err.message : t("cleared"))
+      toast.error(err instanceof Error ? err.message : String(err))
     } finally {
+      setClearing(false)
       onOpenChange(false)
     }
-  }, [target, clearMessagesFn, verifySessionExists, t, onCleared, onOpenChange])
+  }, [target, clearing, clearMessagesFn, verifySessionExists, t, onCleared, onOpenChange])
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog open={open} onOpenChange={(next) => !clearing && onOpenChange(next)}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t("clearTitle")}</AlertDialogTitle>
           <AlertDialogDescription>{t("clearDescription")}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>{t("clearCancel")}</AlertDialogCancel>
-          <AlertDialogAction onClick={() => void handleConfirm()}>
+          <AlertDialogCancel disabled={clearing}>{t("clearCancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            disabled={clearing}
+            onClick={(event) => {
+              event.preventDefault()
+              void handleConfirm()
+            }}
+          >
             {t("clearAction")}
           </AlertDialogAction>
         </AlertDialogFooter>

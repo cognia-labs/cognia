@@ -196,7 +196,9 @@ export function AiPromptConfig({ params, onChange }: ConfigProps) {
 export function AiClassifyConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.aiClassify")
   const input = readString(params, "input")
-  const labelsRaw = readString(params, "labelsRaw")
+  const labelsRaw =
+    readString(params, "labelsRaw") ||
+    (Array.isArray(params.labels) ? (params.labels as string[]).join(", ") : "")
   const fallbackLabel = readString(params, "fallbackLabel")
   const piiGate = readString(params, "piiGate") || "block"
   const hint = readString(params, "hint")

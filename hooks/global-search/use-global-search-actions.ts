@@ -238,6 +238,7 @@ export function useGlobalSearchActions({
         case "new-chat": {
           if (host.onNewChat) return host.onNewChat()
           await create()
+          if (!isOnChatRoute(pathname)) router.push(CHAT_ROUTE)
           return
         }
         case "export-markdown": {

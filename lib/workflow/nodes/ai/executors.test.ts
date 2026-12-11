@@ -317,11 +317,11 @@ describe("B2 — ai.classify routing (W01)", () => {
     })
   })
 
-  it("normalizes casing, outer punctuation, and label prefixes while preserving original edge key", async () => {
-    completeMock.mockResolvedValueOnce('Label: "Non-Urgent".')
+  it("normalizes casing, outer punctuation, bolded/wrapped prefixes, and labelsRaw fallback while preserving original edge key", async () => {
+    completeMock.mockResolvedValueOnce('**Label:** "Non-Urgent".')
     const reg = getExecutor("ai.classify" as never, 1)!
     const full = await reg.execute(
-      makeCtx({ ...explicit, input: "no rush", labels: ["Urgent", "Non-Urgent"] })
+      makeCtx({ ...explicit, input: "no rush", labelsRaw: "Urgent, Non-Urgent" })
     )
     expect(full.decision).toBe("Non-Urgent")
   })

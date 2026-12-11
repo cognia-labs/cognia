@@ -36,14 +36,16 @@
   },
   "subscriptionProviders": [
     {
-      "id": "glm-coding",
-      "name": "Zhipu GLM Coding Plan",
+      "id": "glm-coding-family",
+      "name": "Zhipu / Z.ai GLM Coding Plan",
+      "nameKey": "providers.family.name",
       "description": "Subscription Coding Plan endpoint; standard API billing is configured separately.",
+      "descriptionKey": "providers.family.description",
+      "icon": "assets/icon.png",
+      "brandColor": "#2563eb",
       "billingMode": "subscription",
       "brandId": "zhipu",
       "relatedProviderIds": ["zhipu", "glm4"],
-      "protocol": "openai",
-      "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
       "models": [
         {
           "id": "glm-5.3",
@@ -70,10 +72,6 @@
           "supportsStreaming": true
         }
       ],
-      "apiKeyUrl": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
-      "usageUrl": "https://bigmodel.cn/usercenter/usage-query",
-      "docsUrl": "https://docs.bigmodel.cn/cn/coding-plan/overview",
-      "apiFlavor": "chat",
       "usage": {
         "request": {
           "useBaseUrlOrigin": true,
@@ -112,253 +110,78 @@
             }
           ]
         }
-      }
-    },
-    {
-      "id": "glm-coding-anthropic",
-      "name": "Zhipu GLM Coding Plan (Anthropic)",
-      "description": "Subscription Coding Plan endpoint; standard API billing is configured separately.",
-      "billingMode": "subscription",
-      "brandId": "zhipu",
-      "relatedProviderIds": ["zhipu", "glm4"],
-      "protocol": "anthropic",
-      "baseUrl": "https://open.bigmodel.cn/api/anthropic",
-      "models": [
+      },
+      "variants": [
         {
-          "id": "glm-5.3",
-          "name": "GLM-5.3",
-          "contextLength": 1000000,
-          "maxOutputTokens": 131072,
-          "supportsTools": true,
-          "supportsVision": false,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
+          "id": "glm-coding",
+          "name": "Zhipu GLM Coding Plan",
+          "nameKey": "providers.variants.cnOpenai",
+          "region": "cn",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+          "apiKeyUrl": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+          "usageUrl": "https://bigmodel.cn/usercenter/usage-query",
+          "docsUrl": "https://docs.bigmodel.cn/cn/coding-plan/overview"
         },
         {
-          "id": "glm-5.3-flash",
-          "name": "GLM-5.3-Flash",
-          "contextLength": 1000000,
-          "maxOutputTokens": 131072,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        }
-      ],
-      "apiKeyUrl": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
-      "usageUrl": "https://bigmodel.cn/usercenter/usage-query",
-      "docsUrl": "https://docs.bigmodel.cn/cn/coding-plan/overview",
-      "usage": {
-        "request": {
-          "useBaseUrlOrigin": true,
-          "path": "/api/monitor/usage/quota/limit",
-          "method": "GET",
-          "headers": {
-            "Authorization": "{{token}}"
-          }
-        },
-        "extract": {
-          "kind": "window",
-          "windows": [
-            {
-              "id": "session",
-              "labelKey": "subscription.limits.meter.session",
-              "usedPctPath": "percentage",
-              "resetAtPath": "nextResetTime",
-              "resetUnit": "unix",
-              "select": {
-                "arrayPath": "data.limits",
-                "by": "unit",
-                "equals": 3
-              }
-            },
-            {
-              "id": "weekly",
-              "labelKey": "subscription.limits.meter.weekly",
-              "usedPctPath": "percentage",
-              "resetAtPath": "nextResetTime",
-              "resetUnit": "unix",
-              "select": {
-                "arrayPath": "data.limits",
-                "by": "unit",
-                "equals": 6
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "glm-coding-intl",
-      "name": "Z.ai GLM Coding Plan",
-      "description": "Subscription Coding Plan endpoint; standard API billing is configured separately.",
-      "billingMode": "subscription",
-      "brandId": "zhipu",
-      "relatedProviderIds": ["zhipu", "glm4"],
-      "protocol": "openai",
-      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
-      "models": [
-        {
-          "id": "glm-5.3",
-          "name": "GLM-5.3",
-          "contextLength": 1000000,
-          "maxOutputTokens": 131072,
-          "supportsTools": true,
-          "supportsVision": false,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
+          "id": "glm-coding-anthropic",
+          "name": "Zhipu GLM Coding Plan (Anthropic)",
+          "nameKey": "providers.variants.cnAnthropic",
+          "region": "cn",
+          "protocol": "anthropic",
+          "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+          "apiKeyUrl": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+          "usageUrl": "https://bigmodel.cn/usercenter/usage-query",
+          "docsUrl": "https://docs.bigmodel.cn/cn/coding-plan/overview"
         },
         {
-          "id": "glm-5.3-flash",
-          "name": "GLM-5.3-Flash",
-          "contextLength": 1000000,
-          "maxOutputTokens": 131072,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        }
-      ],
-      "apiKeyUrl": "https://z.ai/manage-apikey/apikey-list",
-      "usageUrl": "https://z.ai/manage-apikey/subscription",
-      "docsUrl": "https://docs.z.ai/devpack/overview",
-      "apiFlavor": "chat",
-      "usage": {
-        "request": {
-          "useBaseUrlOrigin": true,
-          "path": "/api/monitor/usage/quota/limit",
-          "method": "GET",
-          "headers": {
-            "Authorization": "{{token}}"
-          }
-        },
-        "extract": {
-          "kind": "window",
-          "windows": [
-            {
-              "id": "session",
-              "labelKey": "subscription.limits.meter.session",
-              "usedPctPath": "percentage",
-              "resetAtPath": "nextResetTime",
-              "resetUnit": "unix",
-              "select": {
-                "arrayPath": "data.limits",
-                "by": "unit",
-                "equals": 3
-              }
-            },
-            {
-              "id": "weekly",
-              "labelKey": "subscription.limits.meter.weekly",
-              "usedPctPath": "percentage",
-              "resetAtPath": "nextResetTime",
-              "resetUnit": "unix",
-              "select": {
-                "arrayPath": "data.limits",
-                "by": "unit",
-                "equals": 6
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "glm-coding-anthropic-intl",
-      "name": "Z.ai GLM Coding Plan (Anthropic)",
-      "description": "Subscription Coding Plan endpoint; standard API billing is configured separately.",
-      "billingMode": "subscription",
-      "brandId": "zhipu",
-      "relatedProviderIds": ["zhipu", "glm4"],
-      "protocol": "anthropic",
-      "baseUrl": "https://api.z.ai/api/anthropic",
-      "models": [
-        {
-          "id": "glm-5.3",
-          "name": "GLM-5.3",
-          "contextLength": 1000000,
-          "maxOutputTokens": 131072,
-          "supportsTools": true,
-          "supportsVision": false,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
+          "id": "glm-coding-intl",
+          "name": "Z.ai GLM Coding Plan",
+          "nameKey": "providers.variants.intlOpenai",
+          "region": "intl",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+          "apiKeyUrl": "https://z.ai/manage-apikey/apikey-list",
+          "usageUrl": "https://z.ai/manage-apikey/subscription",
+          "docsUrl": "https://docs.z.ai/devpack/overview"
         },
         {
-          "id": "glm-5.3-flash",
-          "name": "GLM-5.3-Flash",
-          "contextLength": 1000000,
-          "maxOutputTokens": 131072,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
+          "id": "glm-coding-anthropic-intl",
+          "name": "Z.ai GLM Coding Plan (Anthropic)",
+          "nameKey": "providers.variants.intlAnthropic",
+          "region": "intl",
+          "protocol": "anthropic",
+          "baseUrl": "https://api.z.ai/api/anthropic",
+          "apiKeyUrl": "https://z.ai/manage-apikey/apikey-list",
+          "usageUrl": "https://z.ai/manage-apikey/subscription",
+          "docsUrl": "https://docs.z.ai/devpack/overview"
         }
-      ],
-      "apiKeyUrl": "https://z.ai/manage-apikey/apikey-list",
-      "usageUrl": "https://z.ai/manage-apikey/subscription",
-      "docsUrl": "https://docs.z.ai/devpack/overview",
-      "usage": {
-        "request": {
-          "useBaseUrlOrigin": true,
-          "path": "/api/monitor/usage/quota/limit",
-          "method": "GET",
-          "headers": {
-            "Authorization": "{{token}}"
-          }
-        },
-        "extract": {
-          "kind": "window",
-          "windows": [
-            {
-              "id": "session",
-              "labelKey": "subscription.limits.meter.session",
-              "usedPctPath": "percentage",
-              "resetAtPath": "nextResetTime",
-              "resetUnit": "unix",
-              "select": {
-                "arrayPath": "data.limits",
-                "by": "unit",
-                "equals": 3
-              }
-            },
-            {
-              "id": "weekly",
-              "labelKey": "subscription.limits.meter.weekly",
-              "usedPctPath": "percentage",
-              "resetAtPath": "nextResetTime",
-              "resetUnit": "unix",
-              "select": {
-                "arrayPath": "data.limits",
-                "by": "unit",
-                "equals": 6
-              }
-            }
-          ]
-        }
-      }
+      ]
     }
   ],
   "i18n": {
     "locales": {
       "en": {
         "manifest.name": "Zhipu / Z.ai Coding Plan",
-        "manifest.description": "GLM Coding Plan subscription accounts for BigModel and Z.ai, separate from standard pay-as-you-go API."
+        "manifest.description": "GLM Coding Plan subscription accounts for BigModel and Z.ai, separate from standard pay-as-you-go API.",
+        "providers.family.name": "Zhipu / Z.ai GLM Coding Plan",
+        "providers.family.description": "Subscription Coding Plan endpoint; standard API billing is configured separately.",
+        "providers.variants.cnOpenai": "BigModel (China · OpenAI)",
+        "providers.variants.cnAnthropic": "BigModel (China · Anthropic)",
+        "providers.variants.intlOpenai": "Z.ai (International · OpenAI)",
+        "providers.variants.intlAnthropic": "Z.ai (International · Anthropic)"
       },
       "zh-CN": {
         "manifest.name": "智谱 / Z.ai Coding Plan",
-        "manifest.description": "管理智谱与 Z.ai 的 GLM Coding Plan 订阅账户，与标准按量 API 独立。"
+        "manifest.description": "管理智谱与 Z.ai 的 GLM Coding Plan 订阅账户，与标准按量 API 独立。",
+        "providers.family.name": "智谱 / Z.ai GLM Coding Plan",
+        "providers.family.description": "订阅 Coding Plan 专用端点，与标准按量 API 独立配置。",
+        "providers.variants.cnOpenai": "智谱 BigModel（中国 · OpenAI）",
+        "providers.variants.cnAnthropic": "智谱 BigModel（中国 · Anthropic）",
+        "providers.variants.intlOpenai": "Z.ai（国际 · OpenAI）",
+        "providers.variants.intlAnthropic": "Z.ai（国际 · Anthropic）"
       }
     }
   }
