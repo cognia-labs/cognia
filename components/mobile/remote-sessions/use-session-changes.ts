@@ -176,7 +176,12 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
         }
         setError(undefined)
       } catch (cause) {
-        if (!cancelled) setError(message(cause))
+        // R3-P1 #5: never wipe an already-loaded diff view on a transient
+        // background discovery poll failure; only surface blocking error when
+        // nothing has loaded yet.
+        if (!cancelled && runsSigRef.current === "" && !changesRef.current) {
+          setError(message(cause))
+        }
       }
       if (!cancelled) timer = setTimeout(poll, nextInterval(unsettled))
     }

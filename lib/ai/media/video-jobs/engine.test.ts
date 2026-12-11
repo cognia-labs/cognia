@@ -628,6 +628,25 @@ describe("A04 download failures and size caps across all video carriers", () => 
       error: { code: "result_too_large" },
     })
     expect(t2.materialize).not.toHaveBeenCalled()
+
+    // Exact maxResultBytes padded base64 (4 bytes -> "AQIDBA==" length 8) must succeed.
+    const t3 = setup({ maxResultBytes: 4 })
+    await started(t3)
+    t3.getVideoStatus.mockResolvedValueOnce({
+      status: "completed",
+      videos: [
+        {
+          type: "base64",
+          data: Buffer.from([1, 2, 3, 4]).toString("base64"),
+          mediaType: "video/mp4",
+        },
+      ],
+      warnings: [],
+      response: {},
+    })
+    const exactB64 = await t3.engine.poll("vjob_1")
+    expect(exactB64?.status).toBe("succeeded")
+    expect(t3.materialize).toHaveBeenCalledTimes(1)
   })
 })
 

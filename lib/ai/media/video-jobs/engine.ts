@@ -415,7 +415,8 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
     }
     if (video.type === "base64") {
       const cleaned = video.data.replace(/\s+/g, "")
-      const estimatedBytes = Math.floor((cleaned.length * 3) / 4)
+      const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0
+      const estimatedBytes = Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding)
       if (estimatedBytes > deps.maxResultBytes) {
         return {
           ok: false,
@@ -636,11 +637,19 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
     if (lease.scope && deps.store.isScopeActive && !deps.store.isScopeActive(lease.scope)) {
       return undefined
     }
-    if (
-      deps.store.hasActiveClaim &&
-      !(await deps.store.hasActiveClaim(row.id, lease.claimToken, lease.scope))
-    ) {
-      return undefined
+    if (deps.store.hasActiveClaim) {
+      let stillClaimed = false
+      try {
+        stillClaimed = await deps.store.hasActiveClaim(row.id, lease.claimToken, lease.scope)
+      } catch (error) {
+        return settleFailed(
+          row,
+          "downloading",
+          failure("store_failed", messageOf(error), true),
+          transitionOpts
+        )
+      }
+      if (!stillClaimed) return undefined
     }
     let result: VideoJobResult
     try {
@@ -677,6 +686,7 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
     jobId: string,
     options: { snapshot?: ProviderSettingsSnapshot } = {}
   ): Promise<MediaGenerationJobRow | undefined> {
+    const scope = deps.store.captureScope?.()
     const row = await deps.store.get(jobId)
     if (!row || row.status !== "generating") return row
     let remoteCancelled = false
@@ -700,11 +710,17 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
       }
     }
     const now = deps.now()
-    return deps.store.transition(row.id, "generating", "cancelled", {
-      remoteCancelled,
-      updatedAt: now,
-      settledAt: now,
-    })
+    return deps.store.transition(
+      row.id,
+      "generating",
+      "cancelled",
+      {
+        remoteCancelled,
+        updatedAt: now,
+        settledAt: now,
+      },
+      { scope }
+    )
   }
 
   /**
@@ -717,19 +733,29 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
     jobId: string,
     options: { snapshot?: ProviderSettingsSnapshot } = {}
   ): Promise<MediaGenerationJobRow | undefined> {
+    const scope = deps.store.captureScope?.()
     const row = await deps.store.get(jobId)
     if (!row || !canRecheckVideoJob(row)) return row
     const now = deps.now()
-    const reopened = await deps.store.transition(row.id, row.status, "generating", {
-      error: undefined,
-      settledAt: undefined,
-      pollCount: 0,
-      // Checked right below; the reconciler must not pick it up meanwhile.
-      nextPollAt: now + FIRST_POLL_DELAY_MS,
-      deadlineAt: now + VIDEO_JOB_DEADLINE_MS,
-      updatedAt: now,
-    })
-    if (!reopened) return deps.store.get(row.id)
+    const reopened = await deps.store.transition(
+      row.id,
+      row.status,
+      "generating",
+      {
+        error: undefined,
+        settledAt: undefined,
+        pollCount: 0,
+        // Checked right below; the reconciler must not pick it up meanwhile.
+        nextPollAt: now + FIRST_POLL_DELAY_MS,
+        deadlineAt: now + VIDEO_JOB_DEADLINE_MS,
+        updatedAt: now,
+      },
+      { scope }
+    )
+    if (!reopened) {
+      if (scope && deps.store.isScopeActive && !deps.store.isScopeActive(scope)) return undefined
+      return deps.store.get(row.id)
+    }
     return poll(row.id, { ...options, force: true })
   }
 

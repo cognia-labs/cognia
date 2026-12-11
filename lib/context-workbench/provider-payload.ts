@@ -59,7 +59,7 @@ const BASE64_DATA_URL_RE =
 const BARE_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/
 
 function isTextLikeMediaType(mediaType: string): boolean {
-  const mime = mediaType.toLowerCase()
+  const mime = mediaType.split(";", 1)[0]!.trim().toLowerCase()
   return (
     mime.startsWith("text/") ||
     mime === "application/json" ||
@@ -70,6 +70,12 @@ function isTextLikeMediaType(mediaType: string): boolean {
     mime.endsWith("+json") ||
     mime.endsWith("+xml")
   )
+}
+
+function redactMediaTypeParams(mediaType: string): string {
+  const semi = mediaType.indexOf(";")
+  if (semi < 0) return mediaType
+  return `${mediaType.slice(0, semi)}${redactText(mediaType.slice(semi)).redacted}`
 }
 
 function isStrictBase64(value: string): boolean {
@@ -125,31 +131,24 @@ function isBase64MediaSource(
   )
 }
 
-function isBinaryInlineBlock(record: Record<string, unknown>): record is Record<string, unknown> & {
+function isInlineMediaBlock(record: Record<string, unknown>): record is Record<string, unknown> & {
   type: "image" | "audio"
   data: string
-  mimeType?: string
+  mimeType: string
 } {
   return (
     (record.type === "image" || record.type === "audio") &&
     typeof record.data === "string" &&
-    isStrictBase64(record.data) &&
-    !isTextLikeMediaType(
-      typeof record.mimeType === "string" ? record.mimeType : "application/octet-stream"
-    )
+    typeof record.mimeType === "string" &&
+    record.mimeType.trim().length > 0 &&
+    isStrictBase64(record.data)
   )
 }
 
-function isBinaryResourcePayload(
+function isResourceBlobPayload(
   record: Record<string, unknown>
 ): record is Record<string, unknown> & { blob: string; mimeType?: string } {
-  return (
-    typeof record.blob === "string" &&
-    isStrictBase64(record.blob) &&
-    !isTextLikeMediaType(
-      typeof record.mimeType === "string" ? record.mimeType : "application/octet-stream"
-    )
-  )
+  return typeof record.blob === "string" && isStrictBase64(record.blob)
 }
 
 function redactBase64PayloadForMime(data: string, mediaType: string): string {
@@ -202,7 +201,9 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck
                 ? ""
                 : (decodeBase64Utf8(source.data) ?? source.data)
               : redactBase64PayloadForMime(source.data, source.media_type)
-          } else if (sKey === "media_type" || sKey === "type") {
+          } else if (sKey === "media_type") {
+            nextSource[sKey] = forPiiCheck ? sVal : redactMediaTypeParams(source.media_type)
+          } else if (sKey === "type") {
             nextSource[sKey] = sVal
           } else {
             nextSource[sKey] = redactValue(sVal, seen, forPiiCheck)
@@ -216,12 +217,19 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck
     return output
   }
 
-  // Inline MCP / ACP binary media block `{ type: "image" | "audio", data, mimeType }`.
-  if (isBinaryInlineBlock(record)) {
+  // Inline MCP / ACP media block `{ type: "image" | "audio", data, mimeType }` (binary or text-like SVG).
+  if (isInlineMediaBlock(record)) {
+    const binary = !isTextLikeMediaType(record.mimeType)
     Object.entries(record).forEach(([key, nested]) => {
       if (key === "data") {
-        output[key] = forPiiCheck ? "" : record.data
-      } else if (key === "mimeType" || key === "type") {
+        output[key] = forPiiCheck
+          ? binary
+            ? ""
+            : (decodeBase64Utf8(record.data) ?? record.data)
+          : redactBase64PayloadForMime(record.data, record.mimeType)
+      } else if (key === "mimeType") {
+        output[key] = forPiiCheck ? nested : redactMediaTypeParams(record.mimeType)
+      } else if (key === "type") {
         output[key] = nested
       } else {
         output[key] = redactValue(nested, seen, forPiiCheck)
@@ -236,20 +244,29 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck
     record.resource &&
     typeof record.resource === "object" &&
     !Array.isArray(record.resource) &&
-    isBinaryResourcePayload(record.resource as Record<string, unknown>)
+    isResourceBlobPayload(record.resource as Record<string, unknown>)
   ) {
     const resource = record.resource as Record<string, unknown> & {
       blob: string
       mimeType?: string
     }
+    const mime =
+      typeof resource.mimeType === "string" && resource.mimeType.trim()
+        ? resource.mimeType
+        : "application/octet-stream"
+    const binary = !isTextLikeMediaType(mime)
     Object.entries(record).forEach(([key, nested]) => {
       if (key === "resource") {
         const nextResource: Record<string, unknown> = {}
         Object.entries(resource).forEach(([rKey, rVal]) => {
           if (rKey === "blob") {
-            nextResource[rKey] = forPiiCheck ? "" : resource.blob
-          } else if (rKey === "mimeType") {
-            nextResource[rKey] = rVal
+            nextResource[rKey] = forPiiCheck
+              ? binary
+                ? ""
+                : (decodeBase64Utf8(resource.blob) ?? resource.blob)
+              : redactBase64PayloadForMime(resource.blob, mime)
+          } else if (rKey === "mimeType" && typeof rVal === "string") {
+            nextResource[rKey] = forPiiCheck ? rVal : redactMediaTypeParams(rVal)
           } else {
             nextResource[rKey] = redactValue(rVal, seen, forPiiCheck)
           }

@@ -17,41 +17,49 @@ export type SessionMediaReadTarget =
   | { kind: "session-asset"; assetId: string }
   | { kind: "video-job"; jobId: string }
 
-/** Collect every session-asset / video-job id owned or referenced by a message's parts. */
+/**
+ * Collect every session-asset / video-job id authoritatively owned or produced
+ * by a message's parts (A06).
+ *
+ * Intentionally inspects ONLY top-level attachment parts (`file` parts'
+ * `extractedContent.attachmentId` / `videoAttachment.groupId`) and completed
+ * tool outputs (`tool-*` / `dynamic-tool` `output.jobId`), NEVER tool `input`
+ * arguments or arbitrary nested records — otherwise an unauthorized run could
+ * self-launder access to a withheld asset simply by calling `attachment_read`
+ * once and persisting its failed `input.assetId` on a public assistant message.
+ */
 export function collectMessageAssetIds(parts: unknown): Set<string> {
   const ids = new Set<string>()
-  const visit = (value: unknown): void => {
-    if (!value || typeof value !== "object") return
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item)
-      return
-    }
-    const record = value as Record<string, unknown>
-    const extracted = record.extractedContent as { attachmentId?: unknown } | undefined
-    if (typeof extracted?.attachmentId === "string" && extracted.attachmentId) {
-      ids.add(extracted.attachmentId)
-    }
-    const videoAtt = record.videoAttachment as { groupId?: unknown } | undefined
-    if (typeof videoAtt?.groupId === "string" && videoAtt.groupId) {
-      ids.add(videoAtt.groupId)
-    }
-    if (typeof record.assetId === "string" && record.assetId) {
-      ids.add(record.assetId)
+  if (!Array.isArray(parts)) return ids
+  for (const raw of parts) {
+    if (!raw || typeof raw !== "object") continue
+    const part = raw as Record<string, unknown>
+    const type = typeof part.type === "string" ? part.type : ""
+    if (type === "file") {
+      const extracted = part.extractedContent as { attachmentId?: unknown } | undefined
+      if (typeof extracted?.attachmentId === "string" && extracted.attachmentId) {
+        ids.add(extracted.attachmentId)
+      }
+      const videoAtt = part.videoAttachment as { groupId?: unknown } | undefined
+      if (typeof videoAtt?.groupId === "string" && videoAtt.groupId) {
+        ids.add(videoAtt.groupId)
+      }
+      continue
     }
     if (
-      typeof record.type === "string" &&
-      record.type.startsWith("tool-") &&
-      record.output &&
-      typeof record.output === "object"
+      (type.startsWith("tool-") || type === "dynamic-tool") &&
+      part.state !== "input-streaming" &&
+      part.state !== "input-available" &&
+      part.state !== "output-error" &&
+      part.output &&
+      typeof part.output === "object"
     ) {
-      const jobId = (record.output as { jobId?: unknown }).jobId
-      if (typeof jobId === "string" && jobId) {
-        ids.add(`video-${jobId}`)
+      const output = part.output as { ok?: unknown; jobId?: unknown }
+      if (output.ok !== false && typeof output.jobId === "string" && output.jobId) {
+        ids.add(`video-${output.jobId}`)
       }
     }
-    for (const child of Object.values(record)) visit(child)
   }
-  visit(parts)
   return ids
 }
 

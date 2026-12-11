@@ -118,4 +118,68 @@ describe("session-media-visibility (A06)", () => {
     })
     expect([...hidden].sort()).toEqual(["att-secret", "video-vjob_secret"])
   })
+
+  it("rejects self-laundering via tool input arguments on public messages and honors dynamic-tool outputs (A06)", async () => {
+    const publicProbeAttempt = {
+      id: "m-public-probe",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-attachment_read",
+          state: "output-available",
+          input: { assetId: "att-secret" },
+          output: { ok: false, code: "attachment_not_found" },
+        },
+        {
+          type: "tool-video_generate",
+          state: "output-available",
+          input: { image: "att-secret" },
+          output: { ok: false, jobId: "vjob_secret" },
+        },
+      ],
+    } as unknown as UIMessage
+    const privateDynamicVideo = {
+      id: "m-private-dyn",
+      role: "assistant",
+      parts: [
+        {
+          type: "dynamic-tool",
+          toolName: "video_generate",
+          state: "output-available",
+          input: { prompt: "secret" },
+          output: { ok: true, jobId: "vjob_dyn" },
+        },
+      ],
+    } as unknown as UIMessage
+
+    expect([...collectMessageAssetIds(publicProbeAttempt.parts)]).toEqual([])
+    expect([...collectMessageAssetIds(privateDynamicVideo.parts)]).toEqual(["video-vjob_dyn"])
+
+    mockPrepare.mockImplementation(async (_sessionId, messages) => ({
+      messages: messages as never,
+      visibilityDigest: "d",
+      withheldMessageIds: messages
+        .filter((m) => m.id === "m-private" || m.id === "m-private-dyn")
+        .map((m) => m.id),
+      readers: [],
+    }))
+
+    await expect(
+      authorizeSessionMediaRead(
+        "s1",
+        [privateMessage, publicProbeAttempt],
+        { kind: "session-asset", assetId: "att-secret" },
+        { executionRunId: "run-other" }
+      )
+    ).resolves.toBe(false)
+
+    await expect(
+      authorizeSessionMediaRead(
+        "s1",
+        [privateDynamicVideo],
+        { kind: "video-job", jobId: "vjob_dyn" },
+        { executionRunId: "run-other" }
+      )
+    ).resolves.toBe(false)
+  })
 })

@@ -177,23 +177,18 @@ export async function runAttachmentBuiltinTool(
       const result = await deps.search(context.sessionId, args.query, { topK, tokenBudget })
       context.abortSignal?.throwIfAborted()
       let visibleHits = result.hits
+      let sessionMessages: UIMessage[] | undefined
       if (deps.listMessages && visibleHits.length > 0) {
-        const { authorizeSessionMediaRead } =
-          await import("@/lib/execution/session-media-visibility")
-        const messages = await deps.listMessages(context.sessionId)
+        const { withheldSessionAssetIds } = await import("@/lib/execution/session-media-visibility")
+        sessionMessages = await deps.listMessages(context.sessionId)
         context.abortSignal?.throwIfAborted()
-        const allowedIds = new Set<string>()
-        for (const candidateId of new Set(visibleHits.map((hit) => hit.assetId))) {
-          const allowed = await authorizeSessionMediaRead(
-            context.sessionId,
-            messages,
-            { kind: "session-asset", assetId: candidateId },
-            { executionRunId: context.executionRunId }
-          )
-          if (allowed) allowedIds.add(candidateId)
+        const hiddenIds = await withheldSessionAssetIds(context.sessionId, sessionMessages, {
+          executionRunId: context.executionRunId,
+        })
+        context.abortSignal?.throwIfAborted()
+        if (hiddenIds.size > 0) {
+          visibleHits = visibleHits.filter((hit) => !hiddenIds.has(hit.assetId))
         }
-        context.abortSignal?.throwIfAborted()
-        visibleHits = visibleHits.filter((hit) => allowedIds.has(hit.assetId))
       }
       // Check whole selected source segments before returning bounded excerpts:
       // slicing first can split an identifier and evade the sink PII detector.
@@ -216,7 +211,39 @@ export async function runAttachmentBuiltinTool(
       context.abortSignal?.throwIfAborted()
       if (selected.some((segment) => !segment)) return failure("revision_changed")
       if (!hasNoLeakingPiiDeep(selected)) return failure("attachment_content_blocked_by_pii_gate")
-      return { ok: true, contentPolicy: DATA_POLICY, ...result, hits: visibleHits }
+      // Commit personal marks only after revision & PII gates pass so failed
+      // reads never taint the consuming run (A06).
+      if (sessionMessages && visibleHits.length > 0) {
+        const { authorizeSessionMediaRead } =
+          await import("@/lib/execution/session-media-visibility")
+        for (const visibleAssetId of new Set(visibleHits.map((hit) => hit.assetId))) {
+          await authorizeSessionMediaRead(
+            context.sessionId,
+            sessionMessages,
+            { kind: "session-asset", assetId: visibleAssetId },
+            { executionRunId: context.executionRunId, commitMarks: true }
+          )
+        }
+      }
+      const filteredOut = visibleHits.length !== result.hits.length
+      return {
+        ok: true,
+        contentPolicy: DATA_POLICY,
+        ...result,
+        hits: visibleHits,
+        ...(filteredOut && result.budget
+          ? {
+              budget: {
+                ...result.budget,
+                used: visibleHits.reduce(
+                  (sum, hit) => sum + Math.ceil(hit.segment.text.length / 4),
+                  0
+                ),
+                truncated: false,
+              },
+            }
+          : {}),
+      }
     }
     const assetId =
       typeof args.assetId === "string" && args.assetId.trim() && args.assetId.length <= 512
@@ -246,13 +273,15 @@ export async function runAttachmentBuiltinTool(
     const asset = await deps.getMetadata(context.sessionId, assetId)
     context.abortSignal?.throwIfAborted()
     if (!asset) return failure("attachment_not_found")
+    let readMessages: UIMessage[] | undefined
     if (deps.listMessages) {
       const { authorizeSessionMediaRead } = await import("@/lib/execution/session-media-visibility")
+      readMessages = await deps.listMessages(context.sessionId)
       const allowed = await authorizeSessionMediaRead(
         context.sessionId,
-        await deps.listMessages(context.sessionId),
+        readMessages,
         { kind: "session-asset", assetId },
-        { executionRunId: context.executionRunId }
+        { executionRunId: context.executionRunId, commitMarks: false }
       )
       context.abortSignal?.throwIfAborted()
       if (!allowed) return failure("attachment_not_found")
@@ -292,6 +321,15 @@ export async function runAttachmentBuiltinTool(
       }
       segmentIndex += 1
       start = 0
+    }
+    if (readMessages) {
+      const { authorizeSessionMediaRead } = await import("@/lib/execution/session-media-visibility")
+      await authorizeSessionMediaRead(
+        context.sessionId,
+        readMessages,
+        { kind: "session-asset", assetId },
+        { executionRunId: context.executionRunId, commitMarks: true }
+      )
     }
     return {
       ok: true,

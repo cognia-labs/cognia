@@ -340,5 +340,21 @@ describe("session attachment tools", () => {
         executionRunId: "run-other",
       })
     ).resolves.toMatchObject({ ok: true, asset: { assetId: "att-public" } })
+
+    // A PII-blocked or revision-mismatched read must NOT commit personal marks.
+    mockPreparePersonalHistory.mockClear()
+    await expect(
+      runAttachmentBuiltinTool(
+        "attachment_read",
+        { assetId: "att-public", expectedRevision: 99 },
+        storage,
+        { sessionId: "trusted", executionRunId: "run-other" }
+      )
+    ).resolves.toMatchObject({ ok: false, code: "revision_changed" })
+    expect(
+      mockPreparePersonalHistory.mock.calls.some(
+        (call) => (call[2] as { commitMarks?: boolean } | undefined)?.commitMarks === true
+      )
+    ).toBe(false)
   })
 })

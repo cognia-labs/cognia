@@ -162,7 +162,9 @@ export function LedgerFilesView({
   const keyOf = (resource: ResourceChange) => `${resource.runId}:${resource.path}`
   const selected = visible.find((resource) => keyOf(resource) === selectedKey) ?? null
   const runSandboxed = selected !== null && sandboxedKey === keyOf(selected)
-  const selectedId = selected ? `${keyOf(selected)}:${selected.hash}:${pane}` : null
+  const selectedId = selected
+    ? `${keyOf(selected)}:${selected.hash}:${pane}:${JSON.stringify(scope.origin ?? null)}`
+    : null
   const contentRetained = Boolean(
     selected && selected.captureClass !== "generated" && selected.contentCaptured !== false
   )

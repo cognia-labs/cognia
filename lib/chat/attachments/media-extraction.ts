@@ -408,14 +408,26 @@ export async function processAttachmentMedia(
               (audio.duration !== undefined && part.end > audio.duration + 1)
             )
               throw new Error("attachment_invalid_transcription_timestamps")
+            const segStart = Math.max(
+              audio.offset,
+              audio.duration !== undefined
+                ? Math.min(audio.offset + audio.duration, audio.offset + part.start)
+                : audio.offset + part.start
+            )
+            const segEnd = Math.max(
+              segStart,
+              audio.duration !== undefined
+                ? Math.min(audio.offset + audio.duration, audio.offset + part.end)
+                : audio.offset + part.end
+            )
             segments.push({
               id: `transcription-${i}-${n}`,
               text: safeText(part.text),
               derivation: "transcription",
               locator: {
                 type: "time",
-                startSec: audio.offset + part.start,
-                endSec: audio.offset + part.end,
+                startSec: segStart,
+                endSec: segEnd,
               },
             })
           }
@@ -500,7 +512,9 @@ export async function processAttachmentMedia(
     }
   }
   const derivation = options.method === "transcribe" ? "transcription" : "description"
-  const keepPrevious = issues.length > 0 || options.signal?.aborted
+  // Keep prior segments on errors, cancellations, or empty/zero-segment retries
+  // so `extractedContent.segments` never desynchronizes from `attachment.text`/`block`.
+  const keepPrevious = issues.length > 0 || options.signal?.aborted || segments.length === 0
   const mergedById = new Map(
     content.segments
       .filter((segment) => keepPrevious || segment.derivation !== derivation)

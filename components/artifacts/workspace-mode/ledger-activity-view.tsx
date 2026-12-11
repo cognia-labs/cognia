@@ -11,7 +11,7 @@
  * because its timeline was reconstructed rather than observed.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Loader2Icon } from "lucide-react"
 
@@ -93,9 +93,12 @@ export function LedgerActivityView({
   const mobile = layout === "mobile"
   const loadingMore = loadingMoreKey === key
 
+  useLayoutEffect(() => {
+    activeKeyRef.current = key
+  }, [key])
+
   useEffect(() => {
     let cancelled = false
-    activeKeyRef.current = key
     loadMoreGenRef.current += 1
     void Promise.all(
       runIds.map(async (runId): Promise<RunEvents> => {
@@ -127,6 +130,8 @@ export function LedgerActivityView({
       })
     return () => {
       cancelled = true
+      // R3-P2 #7: invalidate any in-flight `loadMore` on key change or unmount.
+      loadMoreGenRef.current += 1
     }
     // `key` is the value identity of `runIds`, `hostOrigin`, and `revision`.
     // eslint-disable-next-line react-hooks/exhaustive-deps

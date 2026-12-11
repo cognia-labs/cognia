@@ -250,4 +250,57 @@ describe("A01 binary media fidelity under workbench redaction", () => {
     const decoded = Buffer.from(msgUrl.split(",")[1]!, "base64").toString("utf-8")
     expect(decoded).not.toContain("jane@example.com")
   })
+
+  it("redacts text-like MIME types with charset parameters and inline SVG/resource blobs (A01)", () => {
+    const jsonWithEmail = Buffer.from('{"owner":"jane@example.com"}', "utf-8").toString("base64")
+    const svgWithEmail = Buffer.from("<svg><text>jane@example.com</text></svg>", "utf-8").toString(
+      "base64"
+    )
+    const gated = gateWorkbenchProviderPayload({
+      content: [
+        {
+          type: "document",
+          source: {
+            type: "base64",
+            media_type: "application/json; charset=utf-8",
+            data: jsonWithEmail,
+          },
+        },
+      ],
+      messages: [
+        {
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-demo",
+              mcpContent: [
+                { type: "image", mimeType: "image/svg+xml; charset=utf-8", data: svgWithEmail },
+                {
+                  type: "resource",
+                  resource: {
+                    uri: "file:///a.json",
+                    mimeType: "application/json; charset=utf-8",
+                    blob: jsonWithEmail,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      sendOptions: {},
+    })
+
+    const docB64 = (gated.content as Array<{ source: { data: string } }>)[0].source.data
+    expect(Buffer.from(docB64, "base64").toString("utf-8")).not.toContain("jane@example.com")
+    const mcp = (
+      gated.messages[0] as {
+        parts: Array<{ mcpContent: Array<{ data?: string; resource?: { blob: string } }> }>
+      }
+    ).parts[0].mcpContent
+    expect(Buffer.from(mcp[0].data!, "base64").toString("utf-8")).not.toContain("jane@example.com")
+    expect(Buffer.from(mcp[1].resource!.blob, "base64").toString("utf-8")).not.toContain(
+      "jane@example.com"
+    )
+  })
 })

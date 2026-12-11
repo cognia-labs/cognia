@@ -73,12 +73,19 @@ export function startVideoJobReconciler(
    */
   async function recoverInterrupted(): Promise<void> {
     const store = options.store()
+    const scope = store.captureScope?.()
     const at = now()
     for (const row of await store.listByStatus("downloading")) {
-      await store.transition(row.id, "downloading", "generating", {
-        nextPollAt: at,
-        updatedAt: at,
-      })
+      await store.transition(
+        row.id,
+        "downloading",
+        "generating",
+        {
+          nextPollAt: at,
+          updatedAt: at,
+        },
+        { scope }
+      )
     }
   }
 

@@ -15,8 +15,10 @@
  * that settles while the tab is open appears without a reload.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 
+import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
+import { getRuntimeSnapshot, subscribeRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import {
   installTaskWorkspaceEventListener,
   listTaskRuns,
@@ -25,6 +27,7 @@ import {
 } from "@/lib/task-workspace/client"
 import { captureTaskWorkspaceOrigin } from "@/lib/task-workspace/origin"
 import type { TaskRun, TaskWorkspace, TaskWorkspaceOrigin } from "@/lib/task-workspace/types"
+import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 
 export interface SessionLedgerRun {
@@ -65,14 +68,30 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
   }>({ key: null, runs: [], error: null })
   const [epoch, setEpoch] = useState(0)
   const refresh = useCallback(() => setEpoch((value) => value + 1), [])
-  // F01: watch both the active run's provisional revision AND the store's
-  // global `eventVersion`, so Host-only runs without local activation still
-  // refresh the ledger list as soon as the Host publishes resource events.
+  // F01 + R3-P1 #3: watch active Host / companion target so switching Hosts or
+  // connecting a paired client immediately re-lists. For resource events, only
+  // react to events belonging to this session or to an unactivated Host-only
+  // run (ignoring events owned by other local sessions to prevent N+1 storms).
+  const activeHostId = useRemoteHostStore((store) => store.activeHostId)
+  const companionTargetId = useSyncExternalStore(
+    subscribeRuntimeSnapshot,
+    () => {
+      const target = getRuntimeSnapshot().target
+      return target?.kind === "companion" ? target.id : ""
+    },
+    () => ""
+  )
   const provisionalRevision = useTaskWorkspaceStore((store) => {
     const active = sessionId ? store.activeBySession[sessionId] : undefined
     return active ? (store.provisionalByRun[active.runId]?.revision ?? 0) : 0
   })
-  const eventVersion = useTaskWorkspaceStore((store) => store.eventVersion)
+  const hostEventVersion = useTaskWorkspaceStore((store) => {
+    const last = store.lastEvent
+    if (!last || !sessionId) return 0
+    const owner = store.activeByRun[last.runId]
+    if (owner && owner.sessionId !== sessionId) return 0
+    return last.version
+  })
 
   useEffect(() => onTaskWorkspaceLedgerChange(refresh), [refresh])
 
@@ -98,7 +117,10 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
     }
   }, [])
 
-  const readKey = sessionId ? `${sessionId}:${epoch}:${provisionalRevision}:${eventVersion}` : null
+  const originScope = `${activeHostId ?? ""}:${companionTargetId}`
+  const readKey = sessionId
+    ? `${sessionId}:${originScope}:${epoch}:${provisionalRevision}:${hostEventVersion}`
+    : null
   useEffect(() => {
     if (!sessionId || !readKey) return
     let cancelled = false
@@ -108,12 +130,21 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
     } catch {
       origin = undefined
     }
-    void listTaskWorkspaces(sessionId, origin)
+    // On a browser shell before companion runtime target populates, local
+    // transport is unavailable; pass `origin` only when remote or local Host is present.
+    const explicitOrigin =
+      origin && (origin.kind === "remote" || isTauri() || isHeadlessHost()) ? origin : undefined
+    void (explicitOrigin
+      ? listTaskWorkspaces(sessionId, explicitOrigin)
+      : listTaskWorkspaces(sessionId)
+    )
       .then(async (tasks) => {
         const entries = await Promise.all(
           tasks.map(async (task) => ({
             task,
-            runs: await listTaskRuns(task.taskId, origin),
+            runs: explicitOrigin
+              ? await listTaskRuns(task.taskId, explicitOrigin)
+              : await listTaskRuns(task.taskId),
             ...(origin ? { origin } : {}),
           }))
         )
@@ -133,13 +164,14 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
     }
   }, [sessionId, readKey])
 
-  // A re-read keeps showing the previous answer for the same session until the
-  // new one lands, so the list does not blink empty on every ledger write.
-  const sameSession = state.key !== null && state.key.startsWith(`${sessionId}:`)
+  // A re-read keeps showing the previous answer for the same session+Host until
+  // the new one lands, so the list does not blink empty on every ledger write.
+  const sameSessionAndHost =
+    state.key !== null && state.key.startsWith(`${sessionId}:${originScope}:`)
   return {
-    runs: sameSession ? state.runs : [],
+    runs: sameSessionAndHost ? state.runs : [],
     loading: readKey !== null && state.key !== readKey,
-    error: sameSession ? state.error : null,
+    error: sameSessionAndHost ? state.error : null,
     refresh,
   }
 }

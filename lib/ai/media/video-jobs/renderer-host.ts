@@ -41,9 +41,11 @@ import {
   reachesNonCorsHosts,
 } from "@/lib/network/platform-fetch"
 import { safeFilename } from "@/lib/files-library/safe-filename"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import {
   GENERATED_VIDEO_APP_DATA_DIR,
   activeDatabaseAppDataDir,
+  databaseAppDataDir,
 } from "@/lib/tauri/account-app-data"
 import {
   appDataFileExists,
@@ -240,7 +242,14 @@ async function storeVideo(
     // once complete (written aside, then renamed), so one that exists is whole.
     // It sits in the directory of the database holding the row, which clearing
     // that database or deleting its account removes (`account-app-data`).
-    const relativePath = `${activeDatabaseAppDataDir(GENERATED_VIDEO_APP_DATA_DIR)}/${row.id}.${extensionOf(mediaType)}`
+    const dir = context?.scope
+      ? databaseAppDataDir(
+          GENERATED_VIDEO_APP_DATA_DIR,
+          getActiveAccountId(),
+          context.scope.databaseName
+        )
+      : activeDatabaseAppDataDir(GENERATED_VIDEO_APP_DATA_DIR)
+    const relativePath = `${dir}/${row.id}.${extensionOf(mediaType)}`
     const exists = await appDataFileExists(relativePath)
     await assertWriteLease(store, row, context)
     const path = exists
@@ -309,12 +318,15 @@ export function createRendererVideoJobHost(deps: RendererVideoJobHostDeps = {}):
     reachesNonCorsHosts,
     resolveStartFrame: resolveRendererStartFrame,
     async materialize(row, video, context) {
+      // Probe metadata BEFORE writing bytes so a scope switch or takeover
+      // during decode leaves no orphaned file or asset behind (A05).
+      const metadata = await describe(video)
       const content = await storeVideo(store, row, video, context)
       return {
         content,
         mediaType: video.type || "video/mp4",
         byteSize: video.size,
-        ...(await describe(video)),
+        ...metadata,
       }
     },
     readContent: readRendererVideo,

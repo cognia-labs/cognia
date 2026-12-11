@@ -297,7 +297,14 @@ fn validate_render_request(
             "rendered timeline must not exceed {MAX_TIMELINE_DURATION_SECONDS:.0} seconds"
         )));
     }
-    if let Some(video_bitrate) = options.video_bitrate {
+    if options.format == "wav" {
+        let estimated_bytes = total_duration * 32_000.0;
+        if estimated_bytes > MAX_EXPORT_BYTES as f64 {
+            return Err(invalid(format!(
+                "requested audio duration exceeds the {MAX_EXPORT_BYTES}-byte IPC export limit"
+            )));
+        }
+    } else if let Some(video_bitrate) = options.video_bitrate {
         let total_bitrate_kbps = video_bitrate as u64
             + if options.format == "gif" {
                 0

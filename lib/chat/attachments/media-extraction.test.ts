@@ -580,6 +580,41 @@ describe("A02 video transcription trim range, audio-only extraction, and range c
     expect(restoredDifferent.text).toBeUndefined()
     expect(restoredDifferent.extractedContent?.segments).toEqual([])
   })
+
+  it("clamps slight provider timestamp slack within trim bounds so paid transcripts are not dropped (A02)", async () => {
+    const trimmedVideo = videoPayload()
+    trimmedVideo.sampled.info.durationSec = 30
+    trimmedVideo.sampled.info.range = { startSec: 0, endSec: 5 }
+    const attachment: ExtractedAttachment = {
+      ...source(),
+      kind: "video",
+      original: new Blob([new Uint8Array([1, 2, 3])], { type: "video/mp4" }),
+      video: trimmedVideo,
+    }
+    const services: AttachmentMediaDeps = {
+      executor: {
+        execute: jest.fn().mockResolvedValue({
+          ok: true,
+          output: { text: "edge", segments: [{ start: 4.0, end: 5.6, text: "edge word" }] },
+        }),
+      },
+      canUseFfmpeg: () => false,
+      openVideo: jest.fn(),
+      extractAudio: jest.fn(async () => ({
+        bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+        mediaType: "audio/wav",
+      })),
+      recordUsage,
+    }
+    const result = await processAttachmentMedia(attachment, "clip.mp4", options, services)
+    expect(result.extractedContent?.segments).toHaveLength(1)
+    expect(result.extractedContent?.segments[0]?.locator).toEqual({
+      type: "time",
+      startSec: 4,
+      endSec: 5,
+    })
+    expect(result.text).toContain("edge word")
+  })
 })
 
 describe("A08 derivation provenance and actual model metering", () => {
@@ -604,6 +639,23 @@ describe("A08 derivation provenance and actual model metering", () => {
       id: "anthropic/claude-sonnet-4-5",
       version: "media-v1",
     })
+
+    // Re-transcribing an already-transcribed attachment with empty output must also keep prior segments.
+    const existingTranscript = source()
+    existingTranscript.extractedContent = {
+      ...existingTranscript.extractedContent!,
+      segments: [
+        {
+          id: "transcription-0",
+          text: "Previous transcript",
+          derivation: "transcription",
+          locator: { type: "time", startSec: 0, endSec: 4 },
+        },
+      ],
+    }
+    const emptyRetry = await processAttachmentMedia(existingTranscript, "a.wav", options, services)
+    expect(emptyRetry.extractedContent?.segments).toHaveLength(1)
+    expect(emptyRetry.extractedContent?.segments[0]?.text).toBe("Previous transcript")
   })
 
   it("meters description usage under the provider's actual returned model when it differs from requested", async () => {

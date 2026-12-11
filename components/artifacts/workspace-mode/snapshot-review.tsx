@@ -96,8 +96,8 @@ export interface SnapshotReviewProps {
   fileActions?: (file: ReviewScopeFileRef, diff: GitDiff | null) => ReactNode
   /** The host's actions on the change the reader is on, beside "send to chat". */
   hunkActions?: (file: ReviewScopeFileRef, diff: GitDiff) => HunkAction[]
-  /** Bump to list the scope again, after the host changed what it holds. */
-  revision?: number
+  /** Bump (number or composite revision key) to list the scope again. */
+  revision?: number | string
 }
 
 /** Width at or above which snapshot/conversation review shows list and diff side by side. */
