@@ -39,6 +39,7 @@ import {
 } from "@/lib/canvas/collaboration/editor-binding"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
+import { registerCanvasEditFlusher } from "@/lib/canvas/pending-edits"
 import type { Participant } from "@/types/canvas/collaboration"
 import { loggers } from "@cognia/logging"
 
@@ -261,8 +262,10 @@ export function useCanvasCollaborativeEditor(
       if (projectionTimer.current) clearTimeout(projectionTimer.current)
       projectionTimer.current = setTimeout(flush, CANVAS_PROJECTION_DEBOUNCE_MS)
     }
+    const unregisterFlusher = registerCanvasEditFlusher(documentId, flush)
     text.observe(observer)
     return () => {
+      unregisterFlusher()
       text.unobserve(observer)
       if (projectionTimer.current) {
         clearTimeout(projectionTimer.current)

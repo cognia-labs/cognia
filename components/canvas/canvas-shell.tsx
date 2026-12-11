@@ -38,7 +38,7 @@ import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
 import { magnetAsPercent, snapPanelSize, wideWorkbenchPercent } from "@/lib/ui/panel-snap"
 import { WORKBENCH_RAIL_WIDTH_PX } from "@/types/shell/workbench-rail"
 import { useEffectiveWorkbenchRailPersistent as useWorkbenchRailPersistent } from "@/components/shell/use-workbench-rail-layout"
-import { CanvasActionsProvider } from "./canvas-actions-context"
+import { CanvasActionsProvider, CanvasCollaborationProvider } from "./canvas-actions-context"
 import { CanvasDocumentRail } from "./canvas-document-rail"
 import { CanvasSidePanels } from "./canvas-side-panels"
 import { CanvasWorkspace } from "./canvas-workspace"
@@ -58,7 +58,9 @@ export function CanvasShell() {
   // same run.
   return (
     <CanvasActionsProvider>
-      {isMobile ? <CanvasMobileShell /> : <CanvasDesktopShell />}
+      <CanvasCollaborationProvider>
+        {isMobile ? <CanvasMobileShell /> : <CanvasDesktopShell />}
+      </CanvasCollaborationProvider>
     </CanvasActionsProvider>
   )
 }

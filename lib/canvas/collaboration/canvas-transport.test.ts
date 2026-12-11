@@ -5,6 +5,7 @@
 import {
   CanvasSeedForbiddenError,
   catchUpCanvasDocument,
+  fetchRemoteCanvasDocument,
   hydrateCanvasSession,
   publishCanvasDocument,
   resolveCanvasShareTarget,
@@ -294,7 +295,11 @@ describe("catching up from the plane", () => {
       0
     )
     expect(reader.store.getDocumentContent(reader.sessionId)).toBe("abcde")
-    expect(result).toEqual({ latestSequence: 5, empty: false })
+    expect(result).toEqual({
+      latestSequence: 5,
+      empty: false,
+      operationIds: ["op-0", "op-1", "op-2", "op-3", "op-4"],
+    })
     expect(plane.pulls).toEqual([0, 2, 4])
   })
 
@@ -309,7 +314,7 @@ describe("catching up from the plane", () => {
       reader.sessionId
     )
     expect(reader.store.getDocumentContent(reader.sessionId)).toBe("compacted")
-    expect(result).toEqual({ latestSequence: 1, empty: false })
+    expect(result).toEqual({ latestSequence: 1, empty: false, operationIds: [] })
   })
 
   it("reports an empty plane as empty", async () => {
@@ -317,7 +322,7 @@ describe("catching up from the plane", () => {
     const reader = device()
     await expect(
       catchUpCanvasDocument(bindingFor(plane.client), reader.store, reader.sessionId)
-    ).resolves.toEqual({ latestSequence: 0, empty: true })
+    ).resolves.toEqual({ latestSequence: 0, empty: true, operationIds: [] })
   })
 
   it("refuses a plane that claims more without moving forward", async () => {
@@ -428,6 +433,93 @@ describe("catching up from the plane", () => {
       await expect(
         hydrateCanvasSession(bindingFor(client), reader.store, reader.sessionId, () => "text")
       ).rejects.toBeInstanceOf(CanvasSeedForbiddenError)
+    })
+  })
+
+  describe("fetchRemoteCanvasDocument (W01)", () => {
+    it("hydrates metadata and Yjs content for an authorized member on a cold device", async () => {
+      const plane = fakePlane()
+      await pushText(plane, "Shared ", "op-1")
+      await pushText(plane, "doc", "op-2")
+      const client = {
+        ...plane.client,
+        getCanvasDocument: jest.fn(async () => ({
+          id: "doc-remote",
+          orgId: "org-1",
+          workspaceId: "ws-1",
+          title: "Design Doc",
+          language: "markdown",
+          updatedAt: 1_700_000_000_000,
+        })),
+      }
+      const res = await fetchRemoteCanvasDocument(
+        { orgId: "org-1", workspaceId: "ws-1", documentId: "doc-remote" },
+        {
+          resolveContext: async () => ({
+            localAccountId: "acct-1",
+            orgId: "org-1",
+            userId: "usr-1",
+            client: client as never,
+          }),
+        }
+      )
+      expect(res).toEqual({
+        ok: true,
+        document: {
+          id: "doc-remote",
+          orgId: "org-1",
+          workspaceId: "ws-1",
+          title: "Design Doc",
+          language: "markdown",
+          content: "Shared doc",
+          updatedAt: 1_700_000_000_000,
+        },
+      })
+    })
+
+    it("returns forbidden on 403 and not-found on workspace mismatch", async () => {
+      const forbiddenClient = {
+        getCanvasDocument: jest.fn(async () => {
+          throw new CollabError(403, "forbidden")
+        }),
+      }
+      expect(
+        await fetchRemoteCanvasDocument(
+          { orgId: "org-1", workspaceId: "ws-1", documentId: "doc-1" },
+          {
+            resolveContext: async () => ({
+              localAccountId: "acct-1",
+              orgId: "org-1",
+              userId: "usr-1",
+              client: forbiddenClient as never,
+            }),
+          }
+        )
+      ).toEqual({ ok: false, reason: "forbidden" })
+
+      const wrongWorkspaceClient = {
+        getCanvasDocument: jest.fn(async () => ({
+          id: "doc-1",
+          orgId: "org-1",
+          workspaceId: "ws-other",
+          title: "Other",
+          language: "markdown",
+          updatedAt: 1,
+        })),
+      }
+      expect(
+        await fetchRemoteCanvasDocument(
+          { orgId: "org-1", workspaceId: "ws-1", documentId: "doc-1" },
+          {
+            resolveContext: async () => ({
+              localAccountId: "acct-1",
+              orgId: "org-1",
+              userId: "usr-1",
+              client: wrongWorkspaceClient as never,
+            }),
+          }
+        )
+      ).toEqual({ ok: false, reason: "not-found" })
     })
   })
 })

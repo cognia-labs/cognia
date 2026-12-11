@@ -46,6 +46,7 @@ import type {
   CollaborationUpdate,
 } from "@/types/canvas/collaboration"
 import * as canvasSessionsDb from "@/lib/db/canvas-sessions"
+import { registerCanvasExternalContentSync } from "@/lib/canvas/pending-edits"
 import { loggers } from "@cognia/logging"
 
 /** The one key every Canvas document's text lives under inside its `Y.Doc`. */
@@ -175,6 +176,12 @@ export class CanvasCRDTStore {
   private sessionListeners: Set<() => void> = new Set()
   /** Per document, the callbacks watching this device's own awareness changes. */
   private localAwarenessListeners: Map<string, Set<(update: string) => void>> = new Map()
+  private externalSyncUnregisters: Map<string, () => void> = new Map()
+  private readonly bindExternalSync: boolean
+
+  constructor(options: { bindExternalSync?: boolean } = {}) {
+    this.bindExternalSync = options.bindExternalSync ?? false
+  }
   /**
    * Sessions whose document is still being brought up to the plane's state.
    *
@@ -377,6 +384,14 @@ export class CanvasCRDTStore {
       for (const listener of listeners) listener(operation)
     })
     this.documents.set(documentId, record)
+    if (this.bindExternalSync && !this.externalSyncUnregisters.has(documentId)) {
+      this.externalSyncUnregisters.set(
+        documentId,
+        registerCanvasExternalContentSync(documentId, (nextContent) => {
+          this.replaceDocumentContent(documentId, nextContent)
+        })
+      )
+    }
     return record
   }
 
@@ -696,6 +711,44 @@ export class CanvasCRDTStore {
   }
 
   /**
+   * Synchronize an out-of-band document write (such as AI review apply,
+   * version restore, or suggestion apply) into the active `Y.Text` so local
+   * collaborative editors stay in sync and the change broadcasts to peers (A09).
+   */
+  replaceDocumentContent(documentId: string, nextContent: string, origin?: string): boolean {
+    const sessionId = this.sessionIdForDocument(documentId)
+    if (!sessionId) return false
+    const record = this.documents.get(documentId)
+    if (!record) return false
+    const current = record.text.toString()
+    if (current === nextContent) return false
+
+    let prefix = 0
+    const minLen = Math.min(current.length, nextContent.length)
+    while (prefix < minLen && current.charCodeAt(prefix) === nextContent.charCodeAt(prefix)) {
+      prefix += 1
+    }
+    let currentEnd = current.length
+    let nextEnd = nextContent.length
+    while (
+      currentEnd > prefix &&
+      nextEnd > prefix &&
+      current.charCodeAt(currentEnd - 1) === nextContent.charCodeAt(nextEnd - 1)
+    ) {
+      currentEnd -= 1
+      nextEnd -= 1
+    }
+
+    const deleteCount = currentEnd - prefix
+    const insertText = nextContent.slice(prefix, nextEnd)
+    record.doc.transact(() => {
+      if (deleteCount > 0) record.text.delete(prefix, deleteCount)
+      if (insertText.length > 0) record.text.insert(prefix, insertText)
+    }, origin ?? this.localId())
+    return true
+  }
+
+  /**
    * Adopt a session the caller has already authorised, with the content it
    * loaded. Idempotent, so re-joining does not reset a document that is
    * already open and possibly ahead of what the caller read.
@@ -738,6 +791,8 @@ export class CanvasCRDTStore {
       record?.awareness?.destroy()
       record?.doc.destroy()
       this.documents.delete(session.documentId)
+      this.externalSyncUnregisters.get(session.documentId)?.()
+      this.externalSyncUnregisters.delete(session.documentId)
       this.listeners.delete(sessionId)
       this.localUpdateListeners.delete(session.documentId)
       this.localAwarenessListeners.delete(session.documentId)
@@ -769,6 +824,6 @@ export class CanvasCRDTStore {
   }
 }
 
-export const crdtStore = new CanvasCRDTStore()
+export const crdtStore = new CanvasCRDTStore({ bindExternalSync: true })
 
 export default CanvasCRDTStore

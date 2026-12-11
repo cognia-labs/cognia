@@ -924,4 +924,38 @@ describe("sessions headed for the plane", () => {
       expect(destroy).toHaveBeenCalled()
     })
   })
+
+  describe("external store content sync (A09)", () => {
+    it("replaces Y.Text and broadcasts a local update to peers on external writes", async () => {
+      const { syncCanvasExternalContent } = await import("@/lib/canvas/pending-edits")
+      const a = store()
+      const b = store()
+      const onA = open(a, "doc-sync", "")
+      const onB = open(b, "doc-sync", "")
+      const seed = encodeSeedUpdate("line 1\nline 2")
+      a.applyRemoteUpdate(onA, { id: "seed", update: seed, origin: "plane", timestamp: 1 })
+      b.applyRemoteUpdate(onB, { id: "seed", update: seed, origin: "plane", timestamp: 1 })
+      a.markSessionReady(onA)
+      b.markSessionReady(onB)
+      expect(b.getDocumentContent(onB)).toBe("line 1\nline 2")
+
+      const relayed: Array<Parameters<typeof b.applyRemoteUpdate>[1]> = []
+      a.onLocalUpdate(onA, (op) => relayed.push(op))
+
+      expect(a.replaceDocumentContent("doc-sync", "line 1\nrestored line 2")).toBe(true)
+      expect(a.getDocumentContent(onA)).toBe("line 1\nrestored line 2")
+      expect(relayed.length).toBeGreaterThan(0)
+      for (const op of relayed) b.applyRemoteUpdate(onB, op)
+      expect(b.getDocumentContent(onB)).toBe("line 1\nrestored line 2")
+
+      // And the production singleton subscribes to syncCanvasExternalContent.
+      const singletonSession = crdtStore.createSession("doc-singleton-sync", "before")
+      syncCanvasExternalContent("doc-singleton-sync", "after")
+      expect(crdtStore.getDocumentContent(singletonSession.id)).toBe("after")
+      crdtStore.closeSession(singletonSession.id)
+
+      a.closeSession(onA)
+      b.closeSession(onB)
+    })
+  })
 })

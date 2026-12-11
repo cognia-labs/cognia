@@ -1280,6 +1280,21 @@ async fn handle_operation(state: &AppState, connection: &Connection, outbound: &
                 &record,
                 &frame.participant_id,
             );
+            // Acknowledge persistence back to the originating client so it can
+            // retire its unacknowledged operation buffer and advance its sequence
+            // watermark (A03).
+            let _ = outbound
+                .send(CanvasFrame {
+                    kind: "ack".into(),
+                    session_id: connection.document_id.clone(),
+                    participant_id: frame.participant_id.clone(),
+                    data: serde_json::json!({
+                        "id": record.operation_id,
+                        "sequence": record.sequence,
+                    }),
+                    timestamp: record.created_at,
+                })
+                .await;
             true
         }
         Err(StoreError::NotFound) => false,
@@ -2413,8 +2428,16 @@ mod tests {
             for kind in ["operation","cursor","selection","awareness"] {
                 let frame = CanvasFrame {kind:kind.into(),session_id:DOCUMENT.into(),participant_id:"ada".into(),data:serde_json::json!({"id":"op","update":"AQ=="}),timestamp:1000};
                 assert!(crate::admission::scope(ticket.admission_context(),handle_frame(&state,&connection,&tx,frame)).await);
-                if protocol == Some(2) { assert_eq!(rx.recv().await.unwrap().data["reason"],"client_contract_unsupported"); }
-                else { assert!(rx.try_recv().is_err()); }
+                if protocol == Some(2) {
+                    assert_eq!(rx.recv().await.unwrap().data["reason"], "client_contract_unsupported");
+                } else if kind == "operation" {
+                    let ack = rx.recv().await.unwrap();
+                    assert_eq!(ack.kind, "ack");
+                    assert_eq!(ack.data["id"], "op");
+                    assert_eq!(ack.data["sequence"], 1);
+                } else {
+                    assert!(rx.try_recv().is_err());
+                }
             }
             assert_eq!(canvas.catch_up(ORG,DOCUMENT,0,10).await.unwrap().latest_sequence,if protocol==Some(2) {0} else {1});
         }
@@ -2456,7 +2479,17 @@ mod tests {
                 socket.send(ClientMessage::Text(serde_json::to_string(&sync).unwrap().into())).await.unwrap();
                 let synced = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next()).await.unwrap().unwrap().unwrap();
                 assert_eq!(serde_json::from_str::<CanvasFrame>(synced.to_text().unwrap()).unwrap().kind, "sync");
-            } else { assert_eq!(response.kind,"operation"); accepted += 1; }
+            } else {
+                accepted += 1;
+                let mut seen = vec![response];
+                if seen[0].kind != "ack" {
+                    let second = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next()).await.unwrap().unwrap().unwrap();
+                    seen.push(serde_json::from_str(second.to_text().unwrap()).unwrap());
+                }
+                let ack = seen.iter().find(|f| f.kind == "ack").expect("expected ack frame");
+                assert_eq!(ack.data["id"], format!("op-{protocol:?}"));
+                assert_eq!(ack.data["sequence"], accepted);
+            }
             assert_eq!(canvas.catch_up(ORG, DOCUMENT, 0, 10).await.unwrap().latest_sequence, accepted);
             socket.close(None).await.unwrap();
         }

@@ -394,4 +394,76 @@ describe("CollaborationPanel recovery actions", () => {
     expect(screen.getByText("Trainer")).toBeInTheDocument()
     expect(screen.getByText("Partner")).toBeInTheDocument()
   })
+
+  it("offers Reconnect when an active session reaches disconnected after retry exhaustion (A03)", async () => {
+    const onReconnect = jest.fn()
+    render(
+      <CollaborationPanel
+        documentId="doc-1"
+        documentContent="test"
+        onReconnect={onReconnect}
+        collaborationState={{
+          sessionId: "session-1",
+          documentId: "doc-1",
+          connectionState: "disconnected",
+          recoveryState: "local-copy",
+          participants: [],
+          remoteCursors: [],
+        }}
+      />
+    )
+
+    await userEvent.click(screen.getByText("Collaborate"))
+    await userEvent.click(screen.getByRole("button", { name: "Reconnect" }))
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a provider-owned session alive across React Activity hide/show cycles (A02)", () => {
+    const shared = {
+      session: {
+        id: "session-live",
+        documentId: "doc-1",
+        ownerId: "u1",
+        participants: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        isActive: true,
+        permissions: { canEdit: true, canComment: true, canShare: true, canExport: true },
+      },
+      participants: [],
+      remoteCursors: [],
+      connectionState: "connected" as const,
+      isConnected: true,
+      isConnecting: false,
+      localParticipant: null,
+      connect: jest.fn(),
+      disconnect: jest.fn(),
+      updateContent: jest.fn(),
+      updateCursor: jest.fn(),
+      updateSelection: jest.fn(),
+      getContent: jest.fn(),
+      shareTarget: jest.fn(),
+      joinSession: jest.fn(),
+      openDocumentSession: jest.fn(),
+    }
+
+    const { rerender } = render(
+      <React.Activity mode="visible">
+        <CollaborationPanel documentId="doc-1" documentContent="test" collaboration={shared} />
+      </React.Activity>
+    )
+    rerender(
+      <React.Activity mode="hidden">
+        <CollaborationPanel documentId="doc-1" documentContent="test" collaboration={shared} />
+      </React.Activity>
+    )
+    rerender(
+      <React.Activity mode="visible">
+        <CollaborationPanel documentId="doc-1" documentContent="test" collaboration={shared} />
+      </React.Activity>
+    )
+
+    expect(shared.disconnect).not.toHaveBeenCalled()
+    expect(mockDisconnect).not.toHaveBeenCalled()
+  })
 })

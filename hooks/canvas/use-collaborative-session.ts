@@ -402,8 +402,14 @@ export function useCollaborativeSession(
         const activeBinding = binding
         provider = new CanvasWebSocketProvider(store, {
           openSocket: activeBinding.openSocket,
-          catchUp: async (since) =>
-            (await catchUpCanvasDocument(activeBinding, store, sessionId, since)).latestSequence,
+          wireSessionId: activeBinding.documentId,
+          catchUp: async (since) => {
+            const caught = await catchUpCanvasDocument(activeBinding, store, sessionId, since)
+            if (caught.operationIds?.length) {
+              provider?.acknowledgeOperations?.(caught.operationIds)
+            }
+            return caught.latestSequence
+          },
           reconnectAttempts,
         })
         providerRef.current = provider
@@ -599,6 +605,11 @@ export function useCollaborativeSession(
         setParticipants(existingSession.participants)
         const latestContent = store.getDocumentContent(sessionId)
         if (latestContent !== null) onRemoteContentChange?.(latestContent)
+        const state = providerRef.current.getConnectionState?.()
+        if (state !== "connected" && state !== "connecting") {
+          setConnectionState("connecting")
+          await providerRef.current.reconnect()
+        }
         return
       }
 

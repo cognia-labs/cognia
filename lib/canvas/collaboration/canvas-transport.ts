@@ -31,6 +31,8 @@
  * keeps working. Collaboration is the thing that needs a network.
  */
 
+import * as Y from "yjs"
+import { fromBase64 } from "lib0/buffer"
 import { resolveCurrentCollabContext } from "@/lib/collab/runtime-client"
 import type { CollabCanvasDocument, CollabCanvasUpdate, CollabClient } from "@/lib/collab/client"
 import { CollabError } from "@/lib/collab/client"
@@ -38,6 +40,7 @@ import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import type { CanvasSocketFactory } from "./websocket-provider"
 import type { CanvasShareTarget } from "./share-link"
 import {
+  CANVAS_TEXT_KEY,
   canvasSeedOperationId,
   encodeSeedUpdate,
   type CanvasCRDTStore,
@@ -167,6 +170,8 @@ export interface CanvasCatchUpResult {
   latestSequence: number
   /** Whether the plane holds nothing at all for this document. */
   empty: boolean
+  /** Operation ids confirmed durable on the server during catch-up (A03). */
+  operationIds: string[]
 }
 
 function operationFromRecord(record: CollabCanvasUpdate): CRDTOperation {
@@ -196,6 +201,7 @@ export async function catchUpCanvasDocument(
 ): Promise<CanvasCatchUpResult> {
   let cursor = Math.max(0, since)
   let empty = true
+  const operationIds: string[] = []
   for (let page = 0; page < MAX_CATCH_UP_PAGES; page++) {
     const caughtUp = await binding.client.pullCanvasUpdates(
       binding.orgId,
@@ -212,14 +218,114 @@ export async function catchUpCanvasDocument(
     }
     for (const update of caughtUp.updates) {
       store.applyRemoteUpdate(sessionId, operationFromRecord(update))
+      operationIds.push(update.operationId)
       cursor = Math.max(cursor, update.sequence)
     }
-    if (!caughtUp.hasMore) return { latestSequence: cursor, empty }
+    if (!caughtUp.hasMore) return { latestSequence: cursor, empty, operationIds }
     if (cursor === before) {
       throw new Error("The collaboration server reported more updates without advancing")
     }
   }
   throw new Error("Canvas catch-up did not reach the end of the document's history")
+}
+
+export interface RemoteCanvasDocumentLoad {
+  id: string
+  orgId: string
+  workspaceId: string
+  title: string
+  language: string
+  content: string
+  updatedAt: number
+}
+
+export type FetchRemoteCanvasDocumentResult =
+  | { ok: true; document: RemoteCanvasDocumentLoad }
+  | { ok: false; reason: "not-found" | "forbidden" | "unavailable" }
+
+/**
+ * Authorize and hydrate a Canvas document from the collaboration plane for a
+ * member opening a share link on a device without a local copy (W01).
+ */
+export async function fetchRemoteCanvasDocument(
+  target: CanvasShareTarget,
+  deps: Pick<CanvasTransportDeps, "resolveContext"> = {}
+): Promise<FetchRemoteCanvasDocumentResult> {
+  let context: Awaited<ReturnType<typeof resolveCurrentCollabContext>>
+  try {
+    context = await (deps.resolveContext ?? resolveCurrentCollabContext)()
+  } catch (error) {
+    log.warn("canvas join: failed to resolve collaboration context", { error: String(error) })
+    return { ok: false, reason: "unavailable" }
+  }
+  if (!context) return { ok: false, reason: "not-found" }
+
+  let remote: CollabCanvasDocument
+  try {
+    remote = await context.client.getCanvasDocument(target.orgId, target.documentId)
+  } catch (error) {
+    if (error instanceof CollabError) {
+      if (error.status === 404) return { ok: false, reason: "not-found" }
+      if (error.status === 401 || error.status === 403) return { ok: false, reason: "forbidden" }
+    }
+    log.warn("canvas join: remote document fetch failed", {
+      documentId: target.documentId,
+      error: String(error),
+    })
+    return { ok: false, reason: "unavailable" }
+  }
+
+  if (remote.workspaceId !== target.workspaceId) {
+    return { ok: false, reason: "not-found" }
+  }
+
+  const scratch = new Y.Doc()
+  try {
+    let cursor = 0
+    for (let page = 0; page < MAX_CATCH_UP_PAGES; page++) {
+      const caughtUp = await context.client.pullCanvasUpdates(
+        target.orgId,
+        target.documentId,
+        cursor
+      )
+      const before = cursor
+      if (caughtUp.snapshot) {
+        Y.applyUpdate(scratch, fromBase64(caughtUp.snapshot))
+        cursor = Math.max(cursor, caughtUp.snapshotSequence)
+      }
+      for (const update of caughtUp.updates) {
+        Y.applyUpdate(scratch, fromBase64(update.payload))
+        cursor = Math.max(cursor, update.sequence)
+      }
+      if (!caughtUp.hasMore) break
+      if (cursor === before) {
+        return { ok: false, reason: "unavailable" }
+      }
+    }
+    return {
+      ok: true,
+      document: {
+        id: remote.id,
+        orgId: remote.orgId,
+        workspaceId: remote.workspaceId,
+        title: remote.title,
+        language: remote.language,
+        content: scratch.getText(CANVAS_TEXT_KEY).toString(),
+        updatedAt: remote.updatedAt,
+      },
+    }
+  } catch (error) {
+    if (error instanceof CollabError && (error.status === 401 || error.status === 403)) {
+      return { ok: false, reason: "forbidden" }
+    }
+    log.warn("canvas join: remote content hydration failed", {
+      documentId: target.documentId,
+      error: String(error),
+    })
+    return { ok: false, reason: "unavailable" }
+  } finally {
+    scratch.destroy()
+  }
 }
 
 /** Raised when the plane holds nothing for a document and this user may not seed it. */

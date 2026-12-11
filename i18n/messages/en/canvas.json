@@ -210,9 +210,11 @@
     "documentLabel": "Document",
     "error": "Couldn't open it",
     "failure": {
+      "forbidden": "You do not have access to this Canvas document.",
       "malformed": "This link is not a valid Canvas share link.",
       "missing": "This link does not name a document.",
-      "not-found": "This document is not on this device yet."
+      "not-found": "This document is not on this device yet.",
+      "unavailable": "Could not load this document from the collaboration server. Try again."
     },
     "home": "Back home",
     "joining": "Opening…",

@@ -80,6 +80,7 @@ jest.mock("@/lib/canvas/collaboration/crdt-store", () => ({
 
 // Mock WebSocket provider
 const mockProviderConnect = jest.fn()
+const mockProviderReconnect = jest.fn()
 const mockProviderDisconnect = jest.fn()
 const mockProviderOn = jest.fn()
 const mockBroadcastOperation = jest.fn()
@@ -90,6 +91,7 @@ const mockGetConnectionState = jest.fn()
 const mockBroadcastAwareness = jest.fn()
 const mockNoteSequence = jest.fn()
 const mockNoteCaughtUpTo = jest.fn()
+const mockAcknowledgeOperations = jest.fn()
 /** The config each provider was built with, so a test can drive `catchUp`. */
 const providerConfigs: Array<{ catchUp?: (since: number) => Promise<number> }> = []
 
@@ -100,6 +102,7 @@ jest.mock("@/lib/canvas/collaboration/websocket-provider", () => ({
       providerConfigs.push(config)
       return {
         connect: mockProviderConnect,
+        reconnect: mockProviderReconnect,
         disconnect: mockProviderDisconnect,
         on: mockProviderOn,
         broadcastOperation: mockBroadcastOperation,
@@ -108,6 +111,7 @@ jest.mock("@/lib/canvas/collaboration/websocket-provider", () => ({
         broadcastAwareness: mockBroadcastAwareness,
         noteSequence: mockNoteSequence,
         noteCaughtUpTo: mockNoteCaughtUpTo,
+        acknowledgeOperations: mockAcknowledgeOperations,
         requestSync: mockRequestSync,
         getConnectionState: mockGetConnectionState,
       }
@@ -1129,6 +1133,27 @@ describe("useCollaborativeSession", () => {
         const count = result.current.participants.filter((p) => p.id === mockParticipant.id).length
         expect(count).toBeLessThanOrEqual(1)
       }
+    })
+
+    it("re-dials the existing provider on joinSession when retries were exhausted (A03)", async () => {
+      mockResolveTransport.mockResolvedValueOnce(BINDING)
+      mockPublishDocument.mockResolvedValueOnce({ id: "doc-456" })
+      mockHydrate.mockResolvedValueOnce({ kind: "joined", latestSequence: 1 })
+      mockGetDocumentContent.mockReturnValue("hello")
+      mockGetConnectionState.mockReturnValue("disconnected")
+      mockProviderReconnect.mockResolvedValueOnce(undefined)
+
+      const { result } = renderHook(() => useCollaborativeSession())
+      await act(async () => {
+        await result.current.connect("doc-456", "hello")
+      })
+
+      mockGetSession.mockReturnValue(mockSession)
+      await act(async () => {
+        await result.current.joinSession("session-123")
+      })
+
+      expect(mockProviderReconnect).toHaveBeenCalledTimes(1)
     })
 
     it("should generate unique participant ID", async () => {

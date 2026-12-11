@@ -60,7 +60,7 @@ import { loggers } from "@cognia/logging"
 const log = loggers.canvas
 
 export interface WebSocketMessage {
-  type: "operation" | "cursor" | "selection" | "presence" | "sync" | "awareness" | "error"
+  type: "operation" | "cursor" | "selection" | "presence" | "sync" | "awareness" | "ack" | "error"
   sessionId: string
   participantId: string
   data: unknown
@@ -79,6 +79,12 @@ export type CanvasSocketFactory = (
 
 export interface WebSocketProviderConfig {
   openSocket?: CanvasSocketFactory
+  /**
+   * Identifier placed in outgoing frames' `sessionId` field. On the real
+   * collaboration server this must match the document id (`canvas_api.rs`).
+   * Defaults to the local session id when omitted.
+   */
+  wireSessionId?: string
   /**
    * Bring the document up to date from `since`, returning the highest
    * sequence now applied. Run after every reconnect. Without it the provider
@@ -127,6 +133,12 @@ export class CanvasWebSocketProvider {
   private eventListeners: Map<CollaborationEventType, Set<(event: CollaborationEvent) => void>> =
     new Map()
   private messageQueue: WebSocketMessage[] = []
+  /**
+   * Operations handed to the socket but not yet acknowledged by the server,
+   * keyed by `operation.id` in send order. Replayed idempotently on reconnect
+   * so an edit sent right before a silent disconnect is never lost (A03).
+   */
+  private unackedOperations: Map<string, WebSocketMessage> = new Map()
   /** Set by `disconnect`, so a deliberate close does not schedule a retry. */
   private closing = false
   /** Every server sequence at or below this has been applied. */
@@ -184,7 +196,7 @@ export class CanvasWebSocketProvider {
     // than edits from a participant it has never heard of.
     await this.dispatch({
       type: "presence",
-      sessionId,
+      sessionId: this.outboundSessionId(sessionId),
       participantId: participant.id,
       data: { action: "join", participant },
       timestamp: Date.now(),
@@ -192,6 +204,26 @@ export class CanvasWebSocketProvider {
     await this.flushMessageQueue()
     this.announceLocalAwareness()
     this.emitEvent({ type: "connected", timestamp: new Date() })
+  }
+
+  /**
+   * Manually recover a disconnected or errored transport, resetting the
+   * automatic retry budget so recovery works even after retries were exhausted (A03).
+   */
+  async reconnect(): Promise<void> {
+    if (!this.sessionId || !this.participant) return
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    this.reconnectAttempts = 0
+    this.closing = false
+    await this.connect(this.sessionId, this.participant)
+    await this.resume()
+  }
+
+  private outboundSessionId(fallback = this.sessionId ?? ""): string {
+    return this.config.wireSessionId ?? fallback
   }
 
   disconnect(): void {
@@ -205,7 +237,7 @@ export class CanvasWebSocketProvider {
     if (this.socket && this.sessionId && this.participantId) {
       void this.dispatch({
         type: "presence",
-        sessionId: this.sessionId,
+        sessionId: this.outboundSessionId(),
         participantId: this.participantId,
         data: { action: "leave" },
         timestamp: Date.now(),
@@ -224,7 +256,7 @@ export class CanvasWebSocketProvider {
     if (!this.sessionId || !this.participantId) return
     void this.dispatch({
       type: "operation",
-      sessionId: this.sessionId,
+      sessionId: this.outboundSessionId(),
       participantId: this.participantId,
       data: operation,
       timestamp: Date.now(),
@@ -236,11 +268,31 @@ export class CanvasWebSocketProvider {
     if (!this.sessionId || !this.participantId) return
     void this.dispatch({
       type: "awareness",
-      sessionId: this.sessionId,
+      sessionId: this.outboundSessionId(),
       participantId: this.participantId,
       data: { update },
       timestamp: Date.now(),
     })
+  }
+
+  /** Retire unacknowledged operations confirmed durable by server ack or catch-up. */
+  acknowledgeOperations(operationIds: Iterable<string>): void {
+    for (const id of operationIds) {
+      this.unackedOperations.delete(id)
+    }
+  }
+
+  /** Number of local operations still awaiting delivery or server acknowledgement. */
+  getPendingOperationCount(): number {
+    const ids = new Set<string>(this.unackedOperations.keys())
+    let anonymous = 0
+    for (const message of this.messageQueue) {
+      if (message.type !== "operation") continue
+      const opId = operationIdOf(message.data)
+      if (opId) ids.add(opId)
+      else anonymous += 1
+    }
+    return ids.size + anonymous
   }
 
   /**
@@ -278,7 +330,7 @@ export class CanvasWebSocketProvider {
     if (!this.sessionId || !this.participantId) return
     void this.dispatch({
       type: "cursor",
-      sessionId: this.sessionId,
+      sessionId: this.outboundSessionId(),
       participantId: this.participantId,
       data: cursor,
       timestamp: Date.now(),
@@ -289,7 +341,7 @@ export class CanvasWebSocketProvider {
     if (!this.sessionId || !this.participantId) return
     void this.dispatch({
       type: "selection",
-      sessionId: this.sessionId,
+      sessionId: this.outboundSessionId(),
       participantId: this.participantId,
       data: selection,
       timestamp: Date.now(),
@@ -308,7 +360,7 @@ export class CanvasWebSocketProvider {
     if (!this.sessionId || !this.participantId) return
     void this.dispatch({
       type: "sync",
-      sessionId: this.sessionId,
+      sessionId: this.outboundSessionId(),
       participantId: this.participantId,
       data: { action: "request", since },
       timestamp: Date.now(),
@@ -332,15 +384,20 @@ export class CanvasWebSocketProvider {
 
   private async dispatch(message: WebSocketMessage): Promise<void> {
     const volatile = VOLATILE_FRAMES.has(message.type)
+    const opId = message.type === "operation" ? operationIdOf(message.data) : null
     if (!this.socket || this.connectionState !== "connected") {
       if (!volatile) this.messageQueue.push(message)
       return
+    }
+    if (opId) {
+      this.unackedOperations.set(opId, message)
     }
     try {
       await this.socket.send(JSON.stringify(message))
     } catch (error) {
       // A send that fails means the socket is already gone. Queue the frame so
       // the reconnect delivers it rather than dropping the edit.
+      if (opId) this.unackedOperations.delete(opId)
       if (!volatile) this.messageQueue.push(message)
       log.warn("canvas frame not sent", { error: String(error) })
     }
@@ -368,9 +425,15 @@ export class CanvasWebSocketProvider {
   }
 
   private async flushMessageQueue(): Promise<void> {
-    const pending = this.messageQueue
+    const unacked = [...this.unackedOperations.values()]
+    const seenOpIds = new Set<string>(this.unackedOperations.keys())
+    const queued = this.messageQueue.filter((message) => {
+      if (message.type !== "operation") return true
+      const opId = operationIdOf(message.data)
+      return !opId || !seenOpIds.has(opId)
+    })
     this.messageQueue = []
-    for (const message of pending) {
+    for (const message of [...unacked, ...queued]) {
       await this.dispatch(message)
     }
   }
@@ -398,6 +461,9 @@ export class CanvasWebSocketProvider {
         case "awareness":
           this.handleRemoteAwareness(message)
           break
+        case "ack":
+          this.handleAck(message)
+          break
         case "error":
           this.emitEvent({
             type: "error",
@@ -409,6 +475,13 @@ export class CanvasWebSocketProvider {
     } catch (error) {
       log.error("Failed to parse WebSocket message", error as Error)
     }
+  }
+
+  private handleAck(message: WebSocketMessage): void {
+    const opId = operationIdOf(message.data)
+    if (opId) this.unackedOperations.delete(opId)
+    const sequence = sequenceOf(message.data)
+    if (sequence > 0) this.noteSequence(sequence)
   }
 
   private handleRemoteOperation(message: WebSocketMessage): void {
@@ -557,7 +630,7 @@ export class CanvasWebSocketProvider {
       if (this.connectionState === "connected" && this.sessionId && this.participantId) {
         void this.dispatch({
           type: "presence",
-          sessionId: this.sessionId,
+          sessionId: this.outboundSessionId(),
           participantId: this.participantId,
           data: { action: "heartbeat" },
           timestamp: Date.now(),
@@ -605,6 +678,12 @@ export class CanvasWebSocketProvider {
 function sequenceOf(data: unknown): number {
   const sequence = (data as { sequence?: unknown } | null)?.sequence
   return typeof sequence === "number" && Number.isFinite(sequence) ? sequence : 0
+}
+
+/** The operation id carried by an operation or ack frame, if present. */
+function operationIdOf(data: unknown): string | null {
+  const id = (data as { id?: unknown } | null)?.id
+  return typeof id === "string" && id.length > 0 ? id : null
 }
 
 export default CanvasWebSocketProvider

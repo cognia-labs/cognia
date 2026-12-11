@@ -808,3 +808,98 @@ describe("two clients over one room", () => {
     }
   })
 })
+
+describe("reliable delivery and manual recovery (A03)", () => {
+  it("replays an in-flight unacknowledged operation on reconnect and retires it on ack", async () => {
+    const crdt = new CanvasCRDTStore()
+    const session = crdt.createSession("doc-ack", "")
+    const p = new CanvasWebSocketProvider(crdt, {
+      openSocket,
+      wireSessionId: "doc-ack",
+      reconnectAttempts: 2,
+      reconnectInterval: 100,
+      heartbeatInterval: 60_000,
+    })
+    await p.connect(session.id, PARTICIPANT)
+
+    // Sent while connected, socket.send succeeds, but server never acks before drop.
+    p.broadcastOperation({ id: "op-unacked", update: "AQ==", origin: "p1", timestamp: 1 })
+    await Promise.resolve()
+    const rawSessionIds = last().send.mock.calls.map(
+      (call) => (JSON.parse(call[0] as string) as { sessionId?: string }).sessionId
+    )
+    expect(rawSessionIds).toContain("doc-ack")
+    expect(p.getPendingOperationCount()).toBe(1)
+
+    // Connection drops silently and a second edit happens offline.
+    last().handlers.onClose?.({ code: 1006, reason: "dropped" })
+    p.broadcastOperation({ id: "op-offline", update: "Ag==", origin: "p1", timestamp: 2 })
+    expect(p.getPendingOperationCount()).toBe(2)
+
+    // Reconnect replays BOTH the unacked first edit and the offline second edit in order.
+    await jest.advanceTimersByTimeAsync(150)
+    const replayedIds = sentFrames(last())
+      .filter((f) => f.type === "operation")
+      .map((f) => (f.data as { id: string }).id)
+    expect(replayedIds).toEqual(["op-unacked", "op-offline"])
+
+    // Server ack retires them and advances the watermark.
+    last().handlers.onMessage?.(
+      JSON.stringify({
+        type: "ack",
+        sessionId: "doc-ack",
+        participantId: PARTICIPANT.id,
+        data: { id: "op-unacked", sequence: 1 },
+        timestamp: 3,
+      })
+    )
+    last().handlers.onMessage?.(
+      JSON.stringify({
+        type: "ack",
+        sessionId: "doc-ack",
+        participantId: PARTICIPANT.id,
+        data: { id: "op-offline", sequence: 2 },
+        timestamp: 4,
+      })
+    )
+    expect(p.getPendingOperationCount()).toBe(0)
+    expect(p.getLastSequence()).toBe(2)
+
+    p.disconnect()
+    crdt.closeSession(session.id)
+  })
+
+  it("dials a fresh socket when reconnect() is called after automatic retries are exhausted", async () => {
+    const crdt = new CanvasCRDTStore()
+    const session = crdt.createSession("doc-manual", "")
+    let shouldFail = false
+    const flakyFactory = jest.fn(async (handlers: Parameters<typeof openSocket>[0]) => {
+      if (shouldFail) throw new Error("offline")
+      return openSocket(handlers)
+    })
+    const catchUp = jest.fn(async () => 7)
+    const p = new CanvasWebSocketProvider(crdt, {
+      openSocket: flakyFactory,
+      catchUp,
+      reconnectAttempts: 1,
+      reconnectInterval: 50,
+      heartbeatInterval: 60_000,
+    })
+
+    await p.connect(session.id, PARTICIPANT)
+    shouldFail = true
+    last().handlers.onClose?.({ code: 1006, reason: "dropped" })
+    await jest.advanceTimersByTimeAsync(200)
+    expect(p.getConnectionState()).toBe("disconnected")
+    const callsAfterExhausted = flakyFactory.mock.calls.length
+
+    shouldFail = false
+    await p.reconnect()
+    expect(flakyFactory.mock.calls.length).toBe(callsAfterExhausted + 1)
+    expect(p.getConnectionState()).toBe("connected")
+    expect(catchUp).toHaveBeenCalled()
+
+    p.disconnect()
+    crdt.closeSession(session.id)
+  })
+})

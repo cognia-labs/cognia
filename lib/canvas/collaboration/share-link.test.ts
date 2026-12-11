@@ -1,4 +1,4 @@
-import { buildCanvasSharePath, parseCanvasShareLink } from "./share-link"
+import { buildCanvasSharePath, buildCanvasShareUrl, parseCanvasShareLink } from "./share-link"
 
 function query(search: string): URLSearchParams {
   return new URLSearchParams(search)
@@ -61,5 +61,53 @@ describe("parseCanvasShareLink", () => {
     ]) {
       expect(parseCanvasShareLink(query(bad))).toEqual({ ok: false, error: "malformed" })
     }
+  })
+})
+
+describe("buildCanvasShareUrl (A09)", () => {
+  const target = { orgId: "org_1", workspaceId: "ws_2", documentId: "doc_3" }
+
+  it("prefers the collaboration plane's announced webOrigin across all shells", () => {
+    expect(
+      buildCanvasShareUrl(target, {
+        webOrigin: "https://app.cognia.example/subpath",
+        shellOrigin: "tauri://localhost",
+        nativeShell: true,
+      })
+    ).toBe("https://app.cognia.example/canvas/join?org=org_1&workspace=ws_2&document=doc_3")
+  })
+
+  it("falls back to the browser origin on the web, never on native WebView shells", () => {
+    expect(
+      buildCanvasShareUrl(target, {
+        webOrigin: null,
+        shellOrigin: "https://web.cognia.example",
+        nativeShell: false,
+      })
+    ).toBe("https://web.cognia.example/canvas/join?org=org_1&workspace=ws_2&document=doc_3")
+
+    expect(
+      buildCanvasShareUrl(target, {
+        webOrigin: null,
+        shellOrigin: "https://tauri.localhost",
+        nativeShell: false,
+      })
+    ).toBeNull()
+
+    expect(
+      buildCanvasShareUrl(target, {
+        webOrigin: null,
+        shellOrigin: "capacitor://localhost",
+        nativeShell: true,
+      })
+    ).toBeNull()
+
+    expect(
+      buildCanvasShareUrl(target, {
+        webOrigin: null,
+        shellOrigin: "http://localhost",
+        nativeShell: true,
+      })
+    ).toBeNull()
   })
 })

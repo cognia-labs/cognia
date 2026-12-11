@@ -15,15 +15,49 @@ jest.mock("@/stores/ui", () => ({
     selector({ setSelectedGuild }),
 }))
 
-const documents: Record<string, { id: string; projectId?: string }> = {}
-const setActiveCanvas = jest.fn()
-jest.mock("@/stores/artifact/artifact-store", () => ({
-  useArtifactStore: {
+const setActiveProject = jest.fn()
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: {
     getState: () => ({
-      getCanvasDocumentForWorkspace: (id: string) => documents[id] ?? null,
-      setActiveCanvas,
+      setActiveProject,
     }),
   },
+}))
+
+const mockFetchRemote = jest.fn()
+jest.mock("@/lib/canvas/collaboration/canvas-transport", () => ({
+  fetchRemoteCanvasDocument: (...args: unknown[]) => mockFetchRemote(...args),
+}))
+
+const documents: Record<
+  string,
+  { id: string; projectId?: string; title?: string; content?: string; language?: string }
+> = {}
+const setActiveCanvas = jest.fn()
+const upsertRemoteCanvasDocument = jest.fn(
+  (doc: { id: string; projectId: string; title: string; content: string; language: string }) => {
+    documents[doc.id] = doc
+    return doc
+  }
+)
+const storeApi = {
+  get canvasDocuments() {
+    return documents
+  },
+  getCanvasDocumentForWorkspace: (id: string, projectId?: string) => {
+    const doc = documents[id]
+    if (!doc) return null
+    if (projectId && doc.projectId && doc.projectId !== projectId) return null
+    return doc
+  },
+  setActiveCanvas,
+  upsertRemoteCanvasDocument,
+}
+jest.mock("@/stores/artifact/artifact-store", () => ({
+  useArtifactStore: Object.assign(
+    <T,>(selector?: (s: typeof storeApi) => T) => (selector ? selector(storeApi) : storeApi),
+    { getState: () => storeApi }
+  ),
 }))
 
 jest.mock("@cognia/logging", () => ({
@@ -35,7 +69,11 @@ import CanvasJoinPage from "./page"
 beforeEach(() => {
   push.mockClear()
   setActiveCanvas.mockClear()
+  setActiveProject.mockClear()
   setSelectedGuild.mockClear()
+  upsertRemoteCanvasDocument.mockClear()
+  mockFetchRemote.mockReset()
+  mockFetchRemote.mockResolvedValue({ ok: false, reason: "not-found" })
   for (const key of Object.keys(documents)) delete documents[key]
 })
 
@@ -88,5 +126,49 @@ describe("CanvasJoinPage", () => {
     documents["doc_1"] = { id: "doc_1", projectId: "ws_1" }
     renderWith("org=org_1&workspace=ws_1&document=doc_1")
     expect(await screen.findByText("doc_1")).toBeInTheDocument()
+  })
+
+  it("loads an authorized remote document on a cold device and switches workspace on open (W01)", async () => {
+    mockFetchRemote.mockResolvedValue({
+      ok: true,
+      document: {
+        id: "doc_remote",
+        orgId: "org_1",
+        workspaceId: "ws_2",
+        title: "Shared Spec",
+        language: "markdown",
+        content: "# Remote text",
+        updatedAt: 1_700_000_000_000,
+      },
+    })
+    renderWith("org=org_1&workspace=ws_2&document=doc_remote")
+
+    const openBtn = await screen.findByTestId("canvas-join-open")
+    expect(mockFetchRemote).toHaveBeenCalledWith({
+      orgId: "org_1",
+      workspaceId: "ws_2",
+      documentId: "doc_remote",
+    })
+    expect(upsertRemoteCanvasDocument).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "doc_remote",
+        projectId: "ws_2",
+        title: "Shared Spec",
+        content: "# Remote text",
+      })
+    )
+
+    await userEvent.click(openBtn)
+    expect(setActiveProject).toHaveBeenCalledWith("ws_2")
+    expect(setActiveCanvas).toHaveBeenCalledWith("doc_remote")
+    expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "canvas" })
+    expect(push).toHaveBeenCalledWith("/")
+  })
+
+  it("reports forbidden access distinctly when the server denies membership (W01)", async () => {
+    mockFetchRemote.mockResolvedValue({ ok: false, reason: "forbidden" })
+    renderWith("org=org_1&workspace=ws_2&document=doc_secret")
+    expect(await screen.findByTestId("canvas-join-error")).toHaveTextContent(/do not have access/i)
+    expect(screen.queryByTestId("canvas-join-open")).not.toBeInTheDocument()
   })
 })

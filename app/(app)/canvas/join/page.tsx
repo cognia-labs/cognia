@@ -8,17 +8,20 @@
  * the joiner's own membership, loads the document, and only then opens Canvas.
  */
 
-import { Suspense, useCallback, useEffect, useMemo } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { CheckCircle2, AlertCircle } from "lucide-react"
+import { CheckCircle2, AlertCircle, Loader2 } from "lucide-react"
 import { useUIStore } from "@/stores/ui"
+import { useProjectStore } from "@/stores/project/project-store"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { PageLoading } from "@/components/ui/loading-states"
 import { parseCanvasShareLink, type CanvasShareTarget } from "@/lib/canvas/collaboration/share-link"
+import { fetchRemoteCanvasDocument } from "@/lib/canvas/collaboration/canvas-transport"
+import type { ArtifactLanguage } from "@/types"
 import { loggers } from "@cognia/logging"
 
 export default function CanvasJoinPage() {
@@ -32,7 +35,7 @@ export default function CanvasJoinPage() {
 type JoinStatus = "joining" | "success" | "error"
 
 /** What went wrong, in the joiner's terms rather than the transport's. */
-type JoinFailure = "missing" | "malformed" | "not-found"
+type JoinFailure = "missing" | "malformed" | "not-found" | "forbidden" | "unavailable"
 
 interface JoinOutcome {
   status: JoinStatus
@@ -41,9 +44,8 @@ interface JoinOutcome {
 }
 
 /**
- * Read the link and decide the outcome. Pure, and derived during render rather
- * than assigned from an effect, which is what the local eslint config asks for
- * and what makes the page testable without a mounted effect.
+ * Read the link and decide the initial parse outcome. Pure, and derived during
+ * render rather than assigned from an effect.
  */
 function readShareLink(params: Pick<URLSearchParams, "get"> | null): JoinOutcome {
   const parsed = parseCanvasShareLink(params)
@@ -53,6 +55,13 @@ function readShareLink(params: Pick<URLSearchParams, "get"> | null): JoinOutcome
   return { status: "joining", failure: null, target: parsed.target }
 }
 
+interface RemoteAttemptState {
+  key: string
+  status: "loading" | "resolved" | "error"
+  documentId: string | null
+  failure: JoinFailure | null
+}
+
 function CanvasJoinInner() {
   const t = useTranslations("canvas.join")
   const router = useRouter()
@@ -60,34 +69,94 @@ function CanvasJoinInner() {
   const setGuild = useUIStore((s) => s.setSelectedGuild)
 
   const link = useMemo(() => readShareLink(params), [params])
-  // Resolved from this device's own workspace mirror. Fetching a document this
-  // client has never seen needs the collaboration server's Canvas routes, which
-  // do not exist yet, and guessing would mean opening an empty document that
-  // looks like a successful join.
-  const resolved = useMemo(() => {
-    if (!link.target) return null
-    return useArtifactStore.getState().getCanvasDocumentForWorkspace(link.target.documentId)
-  }, [link.target])
+  const target = link.target
+  const targetKey = target ? `${target.orgId}:${target.workspaceId}:${target.documentId}` : null
 
-  // Resolution is synchronous, so there is no in-between state to render: the
-  // link either names a document this device has or it does not.
-  const status: Exclude<JoinStatus, "joining"> =
-    link.status === "error" ? "error" : resolved ? "success" : "error"
-  const failure: JoinFailure | null = link.failure ?? (resolved ? null : "not-found")
+  // Reactively read the store so documents that hydrate asynchronously or live
+  // under the link's workspace (even when another workspace is currently
+  // selected) resolve immediately (W01).
+  const localDoc = useArtifactStore((s) => {
+    if (!target) return null
+    const direct = s.canvasDocuments?.[target.documentId]
+    if (direct && (!direct.projectId || direct.projectId === target.workspaceId)) {
+      return direct
+    }
+    return s.getCanvasDocumentForWorkspace(target.documentId, target.workspaceId)
+  })
 
-  const openCanvas = useCallback(() => {
-    if (resolved) useArtifactStore.getState().setActiveCanvas(resolved.id)
-    setGuild({ kind: "canvas" })
-    router.push("/")
-  }, [resolved, router, setGuild])
+  const [remoteState, setRemoteState] = useState<RemoteAttemptState | null>(null)
 
   useEffect(() => {
-    if (link.target && !resolved) {
-      loggers.canvas.info("canvas join: document not available on this device", {
-        documentId: link.target.documentId,
-      })
+    if (!target || !targetKey || localDoc) return
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setRemoteState({ key: targetKey, status: "loading", documentId: null, failure: null })
+      }
+    })
+    void fetchRemoteCanvasDocument(target).then((result) => {
+      if (cancelled) return
+      if (result.ok) {
+        const upserted = useArtifactStore.getState().upsertRemoteCanvasDocument?.({
+          id: result.document.id,
+          projectId: result.document.workspaceId,
+          title: result.document.title,
+          content: result.document.content,
+          language: result.document.language as ArtifactLanguage,
+          updatedAt: new Date(result.document.updatedAt),
+        })
+        setRemoteState({
+          key: targetKey,
+          status: "resolved",
+          documentId: upserted?.id ?? result.document.id,
+          failure: null,
+        })
+      } else {
+        loggers.canvas.info("canvas join: document unavailable", {
+          documentId: target.documentId,
+          reason: result.reason,
+        })
+        setRemoteState({
+          key: targetKey,
+          status: "error",
+          documentId: null,
+          failure: result.reason,
+        })
+      }
+    })
+    return () => {
+      cancelled = true
     }
-  }, [link.target, resolved])
+  }, [localDoc, target, targetKey])
+
+  const currentRemote = remoteState && remoteState.key === targetKey ? remoteState : null
+  const resolvedId =
+    localDoc?.id ?? (currentRemote?.status === "resolved" ? currentRemote.documentId : null)
+
+  let status: JoinStatus
+  let failure: JoinFailure | null
+  if (link.status === "error") {
+    status = "error"
+    failure = link.failure
+  } else if (resolvedId) {
+    status = "success"
+    failure = null
+  } else if (currentRemote?.status === "error") {
+    status = "error"
+    failure = currentRemote.failure
+  } else {
+    status = "joining"
+    failure = null
+  }
+
+  const openCanvas = useCallback(() => {
+    if (target?.workspaceId) {
+      useProjectStore.getState().setActiveProject?.(target.workspaceId)
+    }
+    if (resolvedId) useArtifactStore.getState().setActiveCanvas(resolvedId)
+    setGuild({ kind: "canvas" })
+    router.push("/")
+  }, [resolvedId, router, setGuild, target])
 
   return (
     <div className="flex min-h-svh items-center justify-center p-6">
@@ -96,10 +165,12 @@ function CanvasJoinInner() {
           <CardTitle className="flex items-center gap-2 text-lg">
             {status === "success" ? (
               <CheckCircle2 className="size-5 text-emerald-600" />
+            ) : status === "joining" ? (
+              <Loader2 className="size-5 animate-spin text-muted-foreground" />
             ) : (
               <AlertCircle className="size-5 text-destructive" />
             )}
-            {status === "success" ? t("success") : t("error")}
+            {status === "success" ? t("success") : status === "joining" ? t("joining") : t("error")}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm text-muted-foreground">

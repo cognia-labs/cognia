@@ -16,13 +16,45 @@
  */
 
 import { createContext, useContext, type ReactNode } from "react"
+import { useTranslations } from "next-intl"
 import { useCanvasActions, type UseCanvasActionsResult } from "@/hooks/canvas/use-canvas-actions"
+import {
+  useCollaborativeSession,
+  type UseCollaborativeSessionReturn,
+} from "@/hooks/canvas/use-collaborative-session"
 
 const CanvasActionsContext = createContext<UseCanvasActionsResult | null>(null)
+const CanvasCollaborationContext = createContext<UseCollaborativeSessionReturn | null>(null)
 
 export function CanvasActionsProvider({ children }: { children: ReactNode }) {
   const actions = useCanvasActions()
   return <CanvasActionsContext.Provider value={actions}>{children}</CanvasActionsContext.Provider>
+}
+
+/**
+ * Owns the live Canvas collaboration session at the shell level so hiding the
+ * right-rail Collaboration panel under React `<Activity>`, collapsing the rail,
+ * or closing the mobile sheet never tears down an active socket (A02).
+ */
+export function CanvasCollaborationProvider({ children }: { children: ReactNode }) {
+  const t = useTranslations("canvas")
+  const collaboration = useCollaborativeSession({
+    participantName: t("anonymousParticipant"),
+    localCopyVersionLabel: t("localCopyBeforeCollaboration"),
+  })
+  return (
+    <CanvasCollaborationContext.Provider value={collaboration}>
+      {children}
+    </CanvasCollaborationContext.Provider>
+  )
+}
+
+/**
+ * The shell's collaboration session when a provider is above, or `null` when
+ * rendered standalone outside `CanvasShell`.
+ */
+export function useSharedCanvasCollaborationOptional(): UseCollaborativeSessionReturn | null {
+  return useContext(CanvasCollaborationContext)
 }
 
 /**

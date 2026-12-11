@@ -6,7 +6,10 @@
 
 import { useState, useCallback } from "react"
 import { useTranslations } from "next-intl"
-import { buildCanvasSharePath } from "@/lib/canvas/collaboration/share-link"
+import { buildCanvasShareUrl } from "@/lib/canvas/collaboration/share-link"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { loadCollabConnection } from "@/lib/collab/connection"
+import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import { Users, Share2, Check, Link2, UserPlus, Wifi, WifiOff, Circle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -42,16 +45,32 @@ interface CollaborationPanelProps {
   onEndSession?: () => void
 }
 
-export function CollaborationPanel({
+export function CollaborationPanel(props: CollaborationPanelProps) {
+  if (props.collaboration) {
+    return <CollaborationPanelView {...props} sessionApi={props.collaboration} />
+  }
+  return <StandaloneCollaborationPanel {...props} />
+}
+
+function StandaloneCollaborationPanel(props: CollaborationPanelProps) {
+  const t = useTranslations("canvas")
+  const sessionApi = useCollaborativeSession({
+    participantName: t("anonymousParticipant"),
+    localCopyVersionLabel: t("localCopyBeforeCollaboration"),
+  })
+  return <CollaborationPanelView {...props} sessionApi={sessionApi} />
+}
+
+function CollaborationPanelView({
   documentId,
   documentContent,
   trigger,
-  collaboration,
+  sessionApi,
   collaborationState,
   onReconnect,
   onContinueLocally,
   onEndSession,
-}: CollaborationPanelProps) {
+}: CollaborationPanelProps & { sessionApi: UseCollaborativeSessionReturn }) {
   const t = useTranslations("canvas")
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -59,12 +78,8 @@ export function CollaborationPanel({
   const [joinSessionId, setJoinSessionId] = useState("")
   const showAvatars = useCanvasSettingsStore((s) => s.settings.collaboration.showAvatars)
 
-  const sessionApi = useCollaborativeSession({
-    participantName: t("anonymousParticipant"),
-    localCopyVersionLabel: t("localCopyBeforeCollaboration"),
-  })
   const { session, participants, connectionState, connect, disconnect, shareTarget, joinSession } =
-    collaboration || sessionApi
+    sessionApi
   const effectiveSessionId = collaborationState?.sessionId || session?.id || null
   const effectiveParticipants = collaborationState?.participants?.length
     ? collaborationState.participants
@@ -77,11 +92,13 @@ export function CollaborationPanel({
   const canReconnect =
     Boolean(effectiveSessionId) &&
     (effectiveConnectionState === "reconnecting" ||
+      effectiveConnectionState === "disconnected" ||
       effectiveConnectionState === "error" ||
       effectiveConnectionState === "degraded-local")
   const canContinueLocally =
     Boolean(effectiveSessionId) &&
     (effectiveConnectionState === "reconnecting" ||
+      effectiveConnectionState === "disconnected" ||
       effectiveConnectionState === "error" ||
       effectiveConnectionState === "degraded-local" ||
       effectiveConnectionState === "ended")
@@ -137,10 +154,19 @@ export function CollaborationPanel({
       return
     }
 
+    const webOrigin = loadCollabConnection(getActiveAccountId())?.webOrigin ?? null
+    const shareUrl = buildCanvasShareUrl(target, {
+      webOrigin,
+      shellOrigin: typeof window !== "undefined" ? window.location.origin : null,
+      nativeShell: isTauri() || isCapacitor(),
+    })
+    if (!shareUrl) {
+      setCopyError(t("shareLinkUnavailable"))
+      return
+    }
+
     try {
-      await navigator.clipboard.writeText(
-        `${window.location.origin}${buildCanvasSharePath(target)}`
-      )
+      await navigator.clipboard.writeText(shareUrl)
       setCopyError(null)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)

@@ -56,6 +56,11 @@ import type { CanvasDocument } from "@/types"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { SuggestionsPanel } from "./suggestions-panel"
 import { VersionHistoryPanel } from "./version-history-panel"
+import {
+  useSharedCanvasCollaborationOptional,
+  CanvasCollaborationProvider,
+} from "./canvas-actions-context"
+import type { UseCollaborativeSessionReturn } from "@/hooks/canvas/use-collaborative-session"
 import { CollaborationPanel } from "./collaboration-panel"
 import { CodeExecutionPanel } from "./code-execution-panel"
 import { CanvasOutlinePanel, countCanvasSymbols, parseCanvasSymbols } from "./canvas-outline-panel"
@@ -94,6 +99,17 @@ export interface CanvasSidePanelsProps {
 }
 
 export function CanvasSidePanels({ mobile = false, railOnly = false }: CanvasSidePanelsProps) {
+  const shared = useSharedCanvasCollaborationOptional()
+  // When mounted standalone outside CanvasShell (stories, tests, embeds),
+  // provide the collaboration session above ContextWorkbench so React Activity
+  // panel switches never tear down the active session (A02).
+  if (!shared) {
+    return (
+      <CanvasCollaborationProvider>
+        <CanvasContextWorkbench mobile={mobile} railOnly={railOnly} />
+      </CanvasCollaborationProvider>
+    )
+  }
   return <CanvasContextWorkbench mobile={mobile} railOnly={railOnly} />
 }
 
@@ -170,7 +186,14 @@ function CanvasCommentsRenderer({ inputs }: CanvasInputs) {
 
 function CanvasCollaborationRenderer({ inputs }: CanvasInputs) {
   const activeId = usePanelInput(inputs, (input) => input.activeId)
-  return activeId ? <CollaborationHost key={activeId} documentId={activeId} /> : null
+  const collaboration = useSharedCanvasCollaborationOptional()
+  return activeId ? (
+    <CollaborationHost
+      key={activeId}
+      documentId={activeId}
+      collaboration={collaboration ?? undefined}
+    />
+  ) : null
 }
 
 function CanvasPropertiesRenderer({ inputs }: CanvasInputs) {
@@ -652,7 +675,13 @@ function AutoSaveTag() {
  * Mounts the Cognia CollaborationPanel content inline so the user
  * can see participants + connection state directly in the right rail.
  */
-function CollaborationHost({ documentId }: { documentId: string }) {
+function CollaborationHost({
+  documentId,
+  collaboration,
+}: {
+  documentId: string
+  collaboration?: UseCollaborativeSessionReturn
+}) {
   const t = useTranslations("canvas.panels")
   // Feature-flag gate: `canvas.collaboration.v1` (build, local opt-out only),
   // narrowed by the org's server decision. When disabled, the panel shows the
@@ -673,6 +702,7 @@ function CollaborationHost({ documentId }: { documentId: string }) {
           <CollaborationPanel
             documentId={documentId}
             documentContent={doc?.content ?? ""}
+            collaboration={collaboration}
             trigger={
               <Button size="sm" variant="outline" className="text-xs">
                 <Users className="mr-2 size-3.5" />

@@ -59,6 +59,46 @@ export function buildCanvasSharePath(target: CanvasShareTarget): string {
   return `/canvas/join?${params.toString()}`
 }
 
+function normalizeReachableOrigin(origin: string | null | undefined): string | null {
+  if (!origin || !origin.trim()) return null
+  try {
+    const parsed = new URL(origin.trim())
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null
+    if (parsed.hostname.toLowerCase() === "tauri.localhost") return null
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+export interface BuildCanvasShareUrlOptions {
+  /** Public web origin announced by the collaboration server (`CollabConnection.webOrigin`). */
+  webOrigin?: string | null
+  /** Current window origin; ignored on native WebView shells (`tauri://`, `capacitor://`, `tauri.localhost`). */
+  shellOrigin?: string | null
+  /** True when running inside Tauri or Capacitor native WebView shells. */
+  nativeShell?: boolean
+}
+
+/**
+ * Full cross-device URL for a Canvas share link (A09).
+ *
+ * Prefers the collaboration plane's announced `webOrigin`. Falls back to the
+ * browser origin only when running in a real web browser — never minting an
+ * unreachable `tauri://localhost` or `capacitor://localhost` URL.
+ */
+export function buildCanvasShareUrl(
+  target: CanvasShareTarget,
+  options: BuildCanvasShareUrlOptions = {}
+): string | null {
+  const announced = normalizeReachableOrigin(options.webOrigin)
+  if (announced) return `${announced}${buildCanvasSharePath(target)}`
+  if (options.nativeShell) return null
+  const shell = normalizeReachableOrigin(options.shellOrigin)
+  if (!shell) return null
+  return `${shell}${buildCanvasSharePath(target)}`
+}
+
 /** Read a share target out of a query string. */
 export function parseCanvasShareLink(
   params: Pick<URLSearchParams, "get"> | null | undefined
