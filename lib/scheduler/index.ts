@@ -124,16 +124,6 @@ export {
   getSupportedLanguages,
 } from "./script-executor"
 
-// Host support & preflight diagnostics
-export {
-  assessScheduledExternalAgentReadiness,
-  type ScheduledExternalAgentCheck,
-  type ScheduledExternalAgentDiagnosticCode,
-  type ScheduledExternalAgentReadiness,
-  type ScheduledExternalAgentReadinessDeps,
-  type ScheduledExternalAgentReadinessInput,
-} from "./host-support"
-
 // Errors
 export { SchedulerError, type SchedulerErrorCode } from "./errors"
 

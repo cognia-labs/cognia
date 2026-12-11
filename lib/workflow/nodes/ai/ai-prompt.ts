@@ -29,7 +29,7 @@ import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import type { HostStepUsage } from "@/lib/workflow/runs/step-cost"
 import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
 import type { ApiFlavor } from "@cognia/provider-types/provider"
-import { isLocalProviderName } from "@cognia/provider-types/local-provider"
+import { LOCAL_PROVIDER_NAMES } from "@cognia/provider-types/local-provider"
 import type { PiiGateMode } from "./pii-gate"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { buildJsonInstruction, parseStructured } from "./structured"
@@ -284,7 +284,10 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
 
   // ── explicit mode (direct credentials + streaming + usage reporting) ─────
   const apiKey = await resolveNodeApiKey(ctx, params.apiKey)
-  const keylessLocal = Boolean(params.provider && isLocalProviderName(params.provider))
+  // A node's provider is free text: a local server answers without a key.
+  const keylessLocal = Boolean(
+    params.provider && (LOCAL_PROVIDER_NAMES as readonly string[]).includes(params.provider)
+  )
 
   if (!params.provider || !params.model || (!apiKey && !keylessLocal)) {
     ctx.log(
