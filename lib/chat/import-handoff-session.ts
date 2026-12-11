@@ -382,11 +382,14 @@ export interface ResolvedHandoffTargetContinuation {
   engineMode?: ChatSession["engineMode"]
 }
 
-export type PortableExternalAgentConfigLike = Pick<
-  ExternalAgentConfig,
-  "id" | "metadata" | "protocol" | "transport" | "process"
-> &
-  Partial<Pick<ExternalAgentConfig, "enabled" | "createdAt" | "cogniaModel">>
+/**
+ * The fields of an external agent config its portable runtime family is read
+ * from. Stored configs, live instances and candidate sources all carry them,
+ * whatever shape their other fields (timestamps, model binding) have.
+ */
+export type PortableExternalAgentConfigLike = Partial<
+  Pick<ExternalAgentConfig, "metadata" | "protocol" | "transport" | "process">
+>
 
 /**
  * Resolve one canonical portable runtime family for an external agent config.
@@ -395,7 +398,7 @@ export type PortableExternalAgentConfigLike = Pick<
  * so all three agree on preset, catalog binary, and protocol-only configs (O4).
  */
 export function resolvePortableExternalRuntimeFamily(
-  config: Partial<PortableExternalAgentConfigLike> | undefined
+  config: PortableExternalAgentConfigLike | undefined
 ): string | undefined {
   if (!config) return undefined
   const rawPreset = externalAgentPresetIdOf(config)

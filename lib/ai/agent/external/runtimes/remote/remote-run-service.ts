@@ -49,7 +49,10 @@ import type {
   ExternalAgentImageWithheldReason,
   ExternalAgentTokenUsage,
 } from "@/types/agent/external-agent"
-import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-config-store"
+import type {
+  ExternalAgentConfigRecord,
+  ExternalAgentConfigStamp,
+} from "@/types/agent/external-agent-config-store"
 import type { ApprovalDecision } from "@cognia/agent-config-types"
 import type { ResourceChange } from "@/lib/task-workspace/types"
 import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
