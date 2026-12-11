@@ -435,5 +435,48 @@ describe("delegation handoff", () => {
         .equals([runId, "pending"])
         .count()
     ).toBe(0)
+
+    // Also blocks handoff when a paused child owns a still-running grandchild (O3 subtree check).
+    const { runId: nestedRoot } = await acceptDelegation({
+      delegationId: "o3-nested-grandchild",
+      title: "Nested live grandchild",
+      initiator: actor,
+    })
+    await createExecutionRun({
+      id: "execution:team:paused-child",
+      kind: "team",
+      sourceId: "paused-child",
+      parentRunId: nestedRoot,
+      title: "Paused child",
+      initiator: actor,
+      status: "paused",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    await createExecutionRun({
+      id: "execution:job:live-grandchild",
+      kind: "job",
+      sourceId: "live-grandchild",
+      parentRunId: "execution:team:paused-child",
+      title: "Live grandchild",
+      initiator: actor,
+      status: "running",
+      currentRevision: 0,
+      startedAt: 2,
+      updatedAt: 2,
+    })
+    await bind(nestedRoot)
+    const nestedOutcome = await handOffDelegationToHuman({
+      runId: nestedRoot,
+      actor,
+      assignee: { kind: "human", id: "u-taylor", label: "Taylor" },
+      deliverBrief,
+    })
+    expect(nestedOutcome).toEqual({
+      handedOff: false,
+      reason: "child_stop_failed",
+      blockedChildIds: ["execution:job:live-grandchild"],
+    })
   })
 })

@@ -376,6 +376,28 @@ export async function startSquadRun(
   const projectId = typeof squad.projectId === "string" ? squad.projectId : undefined
   const named = squadName ? { squadName } : {}
 
+  // ADV08 / O2: When a caller supplies a deterministic idempotency `runId`
+  // that already landed in `agentTeamRuns`, short-circuit as an idempotent
+  // duplicate BEFORE readiness/persona gates so retries after completion never
+  // fail due to later config drift or spawn a second Squad run.
+  if (input.runId && !deps.createRunRecords) {
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      const existing = await getDb().agentTeamRuns.get(input.runId)
+      if (existing && existing.teamId === squadId) {
+        return {
+          started: true,
+          runId: existing.id,
+          executionRunId: `execution:team:${existing.id}`,
+          duplicate: true,
+          ...named,
+        }
+      }
+    } catch {
+      // Ignore when Dexie is unavailable in pure mock unit tests.
+    }
+  }
+
   // 1. Readiness. Blocked Squads stay visible and editable. They do not run.
   const teammates = (store.getTeammates(squadId) as AgentTeammate[] | undefined) ?? []
   let readiness: SquadReadiness

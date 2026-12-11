@@ -619,6 +619,39 @@ describe("thread handoff ownership protocol", () => {
       peerDisposition: "deleted",
     })
     expect(await getDb().sessions.get("target-stranded")).toBeUndefined()
+
+    // Race where sweep retires preparing -> aborted while importSession is writing the frozen copy.
+    const raced = ticket({
+      ticketId: "adv02-sweep-race",
+      role: "target",
+      target: { hostRef: "host-target", kind: "cloud", sessionId: "target-raced" },
+      preflight: { ok: true, blockers: [], achievableFidelity: "contextual", checkedAt: 1 },
+    })
+    await expect(
+      acceptThreadHandoff(
+        { ticket: raced, envelope },
+        {
+          now: 200,
+          importSession: async (_contents, sessionId) => {
+            // Sweeper retires preparing ticket before importSession writes its frozen session.
+            await sweepExpiredThreadHandoffTickets(10_000)
+            await importHandoffSession({
+              sessionId,
+              title: "Raced",
+              messages: [{ role: "user", content: "hello" }],
+              handoffSource: "thread-handoff",
+              handoffLock: {
+                ticketId: raced.ticketId,
+                state: "frozen",
+                targetHostRef: "host-target",
+                at: 200,
+              },
+            })
+          },
+        }
+      )
+    ).rejects.toThrow()
+    expect(await getDb().sessions.get("target-raced")).toBeUndefined()
   })
 
   it("returns the existing acceptance proof on a post-TTL retry after local accept succeeded (ADV07)", async () => {

@@ -511,6 +511,9 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
         retryable: false,
         message: r.text,
       })
+    } else if (r.finishReason === "waiting") {
+      // ADV05: A waiting external task has NOT completed — keep it out of
+      // completed dispatch records while releasing the turn's cancel entry.
     } else {
       recordDispatchComplete(childRunId, {
         text: r.text,

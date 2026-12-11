@@ -6,8 +6,7 @@ import { getThreadHandoffTicket } from "@/lib/db/thread-handoff-tickets"
 import { completeHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { getAllProjects } from "@/lib/db/projects"
 import { resolveCharacterById } from "@/lib/db/characters"
-import { presetFamilyOf } from "@/lib/ai/agent/external/config/agent-binding"
-import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
+import { resolvePortableExternalRuntimeFamily } from "@/lib/chat/import-handoff-session"
 import { allRootPaths } from "@/lib/workspace/roots"
 import { listDeploymentProfiles, listProviderProfiles } from "@/lib/db/provider-profiles"
 import { verifiedThreadHandoffAttachmentRefs } from "./attachments"
@@ -84,8 +83,7 @@ export async function buildThreadHandoffPreflightEnvironment(
       const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
       for (const config of Object.values(useExternalAgentStore.getState().agents ?? {})) {
         if (config.enabled === false) continue
-        const preset = externalAgentPresetIdOf(config)
-        const family = preset && preset !== "custom" ? presetFamilyOf(preset)[0] : config.protocol
+        const family = resolvePortableExternalRuntimeFamily(config)
         if (family) availableRuntimes.push({ kind: "external", family, agentId: config.id })
       }
     } catch {

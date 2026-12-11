@@ -23,6 +23,7 @@
  */
 
 import {
+  finishExecutionRunInterrupt,
   getExecutionRun,
   isOverdueOnlyInterrupt,
   listChildExecutionRuns,
@@ -32,6 +33,7 @@ import {
 } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
 import { sanitizeActivityLabel } from "@/lib/execution/run-activity"
+import { flattenTree, readRunSubtree } from "@/lib/execution/run-tree"
 import {
   isTerminalRunStatus,
   type ExecutionRunInitiator,
@@ -275,7 +277,7 @@ async function withDelegationHandoffLock<T>(runId: string, fn: () => Promise<T>)
 }
 
 function handoffInterruptId(runId: string, now: number): string {
-  return `handoff:${runId}:${now}`
+  return `handoff:${runId}:${now}:${crypto.randomUUID().slice(0, 8)}`
 }
 
 /**
@@ -312,19 +314,24 @@ export async function handOffDelegationToHuman(
       createRunInterrupt,
       executeRunControlCommand,
       HandoffInterruptConflictError,
-      resolveRunInterruptFromSource,
       stopRunTree,
     } = await import("@/lib/execution/run-control")
 
     // D12-04 & O3: Pause (or stop if non-pausable, e.g. agent-turn) EVERY live
-    // child run and verify it actually quiesced before confirming human
-    // takeover so autonomous execution cannot keep running behind the assignee.
-    const children = await listChildExecutionRuns(input.runId, {
-      statuses: ["queued", "running", "waiting"],
-    })
+    // descendant across the full subtree (not only direct children) and verify
+    // each one actually reached `paused` or a terminal status before confirming
+    // human takeover so autonomous execution cannot keep running behind the
+    // assignee's back.
+    const subtree = await readRunSubtree(input.runId)
+    const descendants = subtree ? flattenTree(subtree.children) : []
+    const liveDescendants = descendants.filter((node) =>
+      ["queued", "running", "waiting"].includes(node.item.status)
+    )
     const controlActor = input.actor ?? run.initiator ?? { remoteUserId: "system" }
     const blockedChildIds: string[] = []
-    for (const child of children) {
+    for (const node of liveDescendants) {
+      const child = await getExecutionRun(node.item.id).catch(() => undefined)
+      if (!child || child.status === "paused" || isTerminalRunStatus(child.status)) continue
       const paused = await executeRunControlCommand({
         runId: child.id,
         action: "pause",
@@ -332,21 +339,38 @@ export async function handOffDelegationToHuman(
         expectedRevision: child.currentRevision,
         actor: controlActor,
       }).catch(() => ({ accepted: false as const, reason: "unsupported" as const }))
-      if (paused.accepted) continue
-      const stopResult = await stopRunTree(child.id, {
-        actor: controlActor,
-        idempotencyKey: `handoff-stop:${interruptId}:${child.id}`,
-      }).catch(() => ({ stopped: false as const, descendantsStopped: 0 }))
-      if (stopResult.stopped) continue
-      const latestChild = await getExecutionRun(child.id).catch(() => undefined)
-      if (
-        !latestChild ||
-        latestChild.status === "paused" ||
-        isTerminalRunStatus(latestChild.status)
-      ) {
-        continue
+      if (!paused.accepted) {
+        const stopResult = await stopRunTree(child.id, {
+          actor: controlActor,
+          idempotencyKey: `handoff-stop:${interruptId}:${child.id}`,
+        }).catch(() => ({ stopped: false as const, descendantsStopped: 0 }))
+        if (!stopResult.stopped) {
+          const latestChild = await getExecutionRun(child.id).catch(() => undefined)
+          if (
+            latestChild &&
+            latestChild.status !== "paused" &&
+            !isTerminalRunStatus(latestChild.status)
+          ) {
+            blockedChildIds.push(child.id)
+          }
+        }
       }
-      blockedChildIds.push(child.id)
+    }
+    // Second verification pass: confirm no descendant anywhere in the subtree
+    // remained live (e.g. a grandchild under a paused child or a failed
+    // descendant inside stopRunTree).
+    const afterSubtree = await readRunSubtree(input.runId)
+    const afterDescendants = afterSubtree ? flattenTree(afterSubtree.children) : []
+    for (const node of afterDescendants) {
+      if (
+        ["queued", "running", "waiting"].includes(node.item.status) &&
+        !blockedChildIds.includes(node.item.id)
+      ) {
+        const latest = await getExecutionRun(node.item.id).catch(() => undefined)
+        if (latest && latest.status !== "paused" && !isTerminalRunStatus(latest.status)) {
+          blockedChildIds.push(latest.id)
+        }
+      }
     }
 
     if (blockedChildIds.length > 0) {
@@ -407,19 +431,25 @@ export async function handOffDelegationToHuman(
         })
       }
     } catch (error) {
-      // Compensate: a delegation waiting on a human nobody was told about is the
-      // one outcome worse than not handing off at all.
-      await resolveRunInterruptFromSource(input.runId, interruptId, "deny", input.actor, now)
-      await runEventJournal
-        .append(
-          input.runId,
-          semanticRunEvent(
-            "run.resumed",
-            { reason: "handoff_failed" },
-            { ts: now, sourceEventId: `handoff:${interruptId}:compensated` }
+      // Compensate only if THIS handoff interrupt is still pending — if a
+      // concurrent `stop` already closed it, never append `run.resumed` and
+      // flip a stopping delegation back to running.
+      const compensated = await finishExecutionRunInterrupt(input.runId, interruptId, "deny", now, {
+        actor: input.actor,
+        sourceWinner: true,
+      }).catch(() => false)
+      if (compensated) {
+        await runEventJournal
+          .append(
+            input.runId,
+            semanticRunEvent(
+              "run.resumed",
+              { reason: "handoff_failed" },
+              { ts: now, sourceEventId: `handoff:${interruptId}:compensated` }
+            )
           )
-        )
-        .catch(() => undefined)
+          .catch(() => undefined)
+      }
       throw error
     }
 

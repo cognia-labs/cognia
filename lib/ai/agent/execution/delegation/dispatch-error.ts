@@ -121,11 +121,22 @@ export function normalizeDispatchBudgetResult(
  */
 export function renderDispatchOutcomeForModel(
   label: string,
-  r: PluginSubagentDispatchResult
+  r: SubagentDispatchResultWithPause
 ): string {
   r = normalizeDispatchBudgetResult(r)
   if (r.rejection) return `[${label}] ${r.text}`
   if (r.finishReason === "cancelled") return `[${label}] cancelled.`
+  if (r.finishReason === "waiting") {
+    const pause = r.taskPause
+    const details = [
+      `reason=${pause?.reason ?? "input-required"}`,
+      ...(pause?.taskId ? [`taskId=${pause.taskId}`] : []),
+      ...(pause?.contextId ? [`contextId=${pause.contextId}`] : []),
+      ...(r.runId ? [`runId=${r.runId}`] : []),
+    ].join(", ")
+    const body = r.text || pause?.message || "Awaiting user action."
+    return `[${label}] [WAITING (${details}) — task has NOT completed]\n${body}`
+  }
   const envelope = r.errorEnvelope
   if (envelope?.code === "budget-exhausted") return `[${label}]\n${r.text}`
   if (r.finishReason === "error" && envelope) {

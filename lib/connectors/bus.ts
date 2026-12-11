@@ -1231,9 +1231,16 @@ export class ConnectorBus {
     // ── Step 3.1: conversation-aware admission ──────────────────────────────
     // This runs after the durable insert so ignored messages remain auditable,
     // and after override resolution so a topic can override adapter defaults.
+    // ADV10: Bare/slash safety stop commands (`stop`, `/stop`, `停止`, etc.)
+    // must also bypass expired-topic admission refusal so they reach
+    // `maybeHandleRunControlFollowUp` during offline catch-up.
     const parsedControl = parseControlCommand(event.plainText)
+    const isUrgentSafetyStop =
+      /^\/?(stop|cancel|停止|取消)$/i.test(event.plainText.trim()) ||
+      (parsedControl.kind === "unknown" &&
+        (parsedControl.name === "stop" || parsedControl.name === "cancel"))
     const admission =
-      parsedControl.kind === "known"
+      parsedControl.kind === "known" || isUrgentSafetyStop
         ? { allowed: true, activated: false }
         : await admitConversationEvent(event, adapterRow, {
             now: context.admissionNow ?? now,

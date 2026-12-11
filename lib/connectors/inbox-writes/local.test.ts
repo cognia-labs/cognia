@@ -766,8 +766,11 @@ describe("dispatch_task post-approval reconciliation and edited briefs (O2, ADV0
       expect(enqueueMock.mock.calls.length - enqueuesBefore).toBe(1)
       expect(mockStartTeamRunFromIM).toHaveBeenCalledTimes(1)
 
-      // 2. Retry approve does NOT re-enqueue the brief, replays Squad launch with same runId and completes.
-      const retry = await approveDraftLocally(draft.id, options)
+      // 2. Retry approve does NOT re-enqueue the brief, ignores new edited segments after brief was already sent, and replays Squad launch with same runId.
+      const retry = await approveDraftLocally(draft.id, {
+        ...options,
+        segments: [{ type: "text", text: "【Ship】\nShould not overwrite sent brief goal" }],
+      })
       expect(retry).toMatchObject({
         alreadyApproved: true,
         jobId: first.jobId,
@@ -778,9 +781,11 @@ describe("dispatch_task post-approval reconciliation and edited briefs (O2, ADV0
       expect(mockStartTeamRunFromIM).toHaveBeenCalledTimes(2)
       expect(mockStartTeamRunFromIM.mock.calls[0]?.[0]).toMatchObject({
         runId: "dispatch-team:stable-o2",
+        goal: "Original brief",
       })
       expect(mockStartTeamRunFromIM.mock.calls[1]?.[0]).toMatchObject({
         runId: "dispatch-team:stable-o2",
+        goal: "Original brief",
       })
 
       // 3. Once completed, a third approve never launches Squad again.

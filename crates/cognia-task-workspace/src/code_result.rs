@@ -549,15 +549,19 @@ pub fn apply_git_result(
                     Some(format!("{name}/{branch}")),
                 ),
                 None => {
-                    if let Some(base) = result.base_commit.as_deref() {
-                        validate_object_id("base_commit", base)
-                            .map_err(|_| "code_result_invalid: bad base commit id")?;
-                        if !git.ok(&["cat-file", "-e", &format!("{base}^{{commit}}")]) {
-                            return Err(format!(
-                                "code_result_mismatch: {} is not the repository this handoff started from (missing base commit {base} and matching remote)",
-                                toplevel.display()
-                            ));
-                        }
+                    let base = result.base_commit.as_deref().ok_or_else(|| {
+                        format!(
+                            "code_result_mismatch: {} does not match the handed-over repository (no matching remote and no base commit to verify)",
+                            toplevel.display()
+                        )
+                    })?;
+                    validate_object_id("base_commit", base)
+                        .map_err(|_| "code_result_invalid: bad base commit id")?;
+                    if !git.ok(&["cat-file", "-e", &format!("{base}^{{commit}}")]) {
+                        return Err(format!(
+                            "code_result_mismatch: {} is not the repository this handoff started from (missing base commit {base} and matching remote)",
+                            toplevel.display()
+                        ));
                     }
                     (url.to_string(), scratch_ref.clone(), None)
                 }

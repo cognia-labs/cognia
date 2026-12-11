@@ -6,9 +6,8 @@ import {
   catalogedPresetIds,
   findRuntimeById,
   findRuntimeByPresetId,
-  findRuntimeForConfig,
 } from "@/lib/ai/agent/external/config/install-catalog"
-import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
+import { resolvePortableExternalRuntimeFamily } from "@/lib/chat/import-handoff-session"
 import { personalMessageForCopy } from "@/lib/execution/personal-marks"
 import type { ExternalAgentConfig } from "@/types/agent/external-agent"
 import type { UIMessage } from "ai"
@@ -280,11 +279,9 @@ async function resolveSourceHandoffEngine(
       : session.engineSession?.engine === "external"
         ? (session.engineSession.agentId ?? extLink?.agentId)
         : undefined
-  if (externalAgentId || session.runtimeRef?.kind === "host") {
-    let config: HandoffExternalAgentLike | undefined = externalAgentId
-      ? externalAgents?.[externalAgentId]
-      : undefined
-    if (!config && externalAgentId && !externalAgents) {
+  if (externalAgentId) {
+    let config: HandoffExternalAgentLike | undefined = externalAgents?.[externalAgentId]
+    if (!config && !externalAgents) {
       try {
         const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
         config = useExternalAgentStore.getState().agents?.[externalAgentId]
@@ -292,14 +289,7 @@ async function resolveSourceHandoffEngine(
         config = undefined
       }
     }
-    const rawPreset = config ? externalAgentPresetIdOf(config) : undefined
-    const matchedRuntime = config ? findRuntimeForConfig(config) : undefined
-    const presetFromConfig =
-      rawPreset && rawPreset !== "custom"
-        ? presetFamilyOf(rawPreset)[0]
-        : config
-          ? (matchedRuntime?.presetIds?.[0] ?? matchedRuntime?.runtimeId ?? config.protocol)
-          : undefined
+    const presetFromConfig = resolvePortableExternalRuntimeFamily(config)
     const presetFromImport = session.importRuntimeBinding?.presetId
       ? presetFamilyOf(session.importRuntimeBinding.presetId)[0]
       : undefined
@@ -310,6 +300,23 @@ async function resolveSourceHandoffEngine(
       runtimeKind: "external",
       ...(family ? { runtimeFamily: family, presetId: family } : {}),
     }
+  }
+
+  if (session.runtimeRef?.kind === "host") {
+    const presetFromImport = session.importRuntimeBinding?.presetId
+      ? presetFamilyOf(session.importRuntimeBinding.presetId)[0]
+      : undefined
+    const family =
+      presetFromImport ??
+      (session.agentRuntimeId ? presetFamilyOf(session.agentRuntimeId)[0] : undefined)
+    return family
+      ? {
+          sourceRuntime: family,
+          runtimeKind: "external",
+          runtimeFamily: family,
+          presetId: family,
+        }
+      : { sourceRuntime: "cognia" }
   }
 
   if (session.agentRuntimeId) {

@@ -110,6 +110,10 @@ export async function deleteUncommittedTargetSession(
   }
   await db.messages.where("sessionId").equals(sessionId).delete()
   await db.messageMediaRefs.where("sessionId").equals(sessionId).delete()
+  // Clean up any HostState channel row left behind when a remote desktop host
+  // imported the session via `session.import` before abort/expiry.
+  const suffix = `/sessions/${sessionId}`
+  await db.hostStateChannels.filter((row) => row.channel.endsWith(suffix)).delete()
   await db.sessions.delete(sessionId)
   return true
 }
@@ -121,7 +125,7 @@ export async function sweepExpiredThreadHandoffTickets(
   const deletedSessionIds: string[] = []
   const result = await db.transaction(
     "rw",
-    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs],
+    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs, db.hostStateChannels],
     async () => {
       const expired = await db.threadHandoffTickets.where("expiresAt").belowOrEqual(now).toArray()
       let abortedPreparing = 0
@@ -144,6 +148,12 @@ export async function sweepExpiredThreadHandoffTickets(
           }
           await retire(ticket, "preflight expired")
           abortedPreparing += 1
+        } else if (ticket.state === "aborted" && ticket.role === "target") {
+          // Close the race where a sweep retired `preparing` -> `aborted` while
+          // `importSession` was still in flight and wrote a frozen copy after.
+          if (await deleteUncommittedTargetSession(db, ticket)) {
+            deletedSessionIds.push(ticket.target.sessionId!)
+          }
         } else if (ticket.state === "frozen" || ticket.state === "accepted") {
           // ADR-0103 §29 / A08: NEVER unilaterally unlock a `frozen` source
           // ticket on local TTL expiry. The target may have already accepted

@@ -284,6 +284,14 @@ export function cancelRendererBackgroundRunAndWait(runId: string): Promise<boole
   return registry.cancelAndWait(runId)
 }
 
+/** Sync an in-memory waiting background run when its parked external job settles (ADV05/O1). */
+export function settleWaitingRendererBackgroundRun(
+  runId: string,
+  patch: { status: "done" | "error"; resultText?: string; error?: string; interrupted?: boolean }
+): boolean {
+  return registry.settleWaiting(runId, patch)
+}
+
 /**
  * Interrupt the renderer's orphaned runs and settle each one's child run as
  * `cancelled`: the work did not go wrong, its host went away. The run row is

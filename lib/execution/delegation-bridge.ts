@@ -18,6 +18,7 @@
 import Dexie from "dexie"
 
 import {
+  finishExecutionRunInterrupt,
   getExecutionRun,
   listChildExecutionRuns,
   listExecutionRunBindings,
@@ -158,9 +159,11 @@ export async function maybeSettleDelegation(delegationRunId: string): Promise<bo
           }).catch(() => undefined)
         }
       }
-      const { expireRunInterruptFromSource } = await import("./run-control")
+      const stopNow = Date.now()
       for (const interrupt of pendingInterrupts) {
-        await expireRunInterruptFromSource(delegationRunId, interrupt.id).catch(() => undefined)
+        await finishExecutionRunInterrupt(delegationRunId, interrupt.id, "expired", stopNow, {
+          sourceWinner: true,
+        }).catch(() => undefined)
       }
     }
     await settleDelegation({ runId: delegationRunId, status: "cancelled" })

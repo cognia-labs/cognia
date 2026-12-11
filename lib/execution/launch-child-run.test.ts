@@ -1209,6 +1209,46 @@ describe("launchChildRun external taskPause (F10)", () => {
       expect(denied.accepted).toBe(true)
       expect(externalCancelMock).toHaveBeenCalledWith("a2a-example", "a2a-sess-deny")
       expect(await getExecutionRun(denyJob.executionRunId)).toMatchObject({ status: "cancelled" })
+
+      // 4. `resume` on a parked input-required job uses interrupt CAS and settles without throwing.
+      externalExecuteMock
+        .mockResolvedValueOnce({
+          success: true,
+          sessionId: "a2a-sess-resume",
+          finalResponse: "Need target branch",
+          taskPause: {
+            reason: "input-required",
+            taskId: "remote-task-resume",
+            contextId: "remote-ctx-resume",
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          sessionId: "a2a-sess-resume",
+          finalResponse: "Merged into release/1.2",
+        })
+      const resumeJob = started(
+        await launchChildRun({
+          target: { kind: "external", agentId: "a2a-example", prompt: "merge pr" },
+          title: "parked resume test",
+          childId: "a2a_parked_resume",
+        })
+      )
+      await resumeJob.outcome
+      const resumeRun = (await getExecutionRun(resumeJob.executionRunId))!
+      const resumed = await executeRunControlCommand(
+        {
+          runId: resumeJob.executionRunId,
+          action: "resume",
+          idempotencyKey: "input-resume-1",
+          expectedRevision: resumeRun.currentRevision,
+          actor: { remoteUserId: "local" },
+          steerMessage: "Use release/1.2",
+        },
+        { operatorIds: ["local"] }
+      )
+      expect(resumed.accepted).toBe(true)
+      expect(await getExecutionRun(resumeJob.executionRunId)).toMatchObject({ status: "completed" })
     } finally {
       installed.dispose()
     }

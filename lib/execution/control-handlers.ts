@@ -1,4 +1,5 @@
 import {
+  finishExecutionRunInterrupt,
   getExecutionRun,
   listChildExecutionRuns,
   listExecutionRunBindings,
@@ -16,10 +17,9 @@ import {
 // Router + Fusion code is loaded on the off path.
 import type { ControlledRunSurface } from "@/lib/router-fusion/gate/run-control"
 import {
+  AlreadyRetriedError,
   claimAndExecuteChildRetry,
-  expireRunInterruptFromSource,
   registerRunControlHandler,
-  resolveRunInterruptFromSource,
   type RunControlHandler,
   type RunControlHandlerOutcome,
   type SteerDegradedReason,
@@ -619,11 +619,14 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
         : pending.find((interrupt) => interrupt.type === "human_handoff")
       if (handoff?.type === "human_handoff") {
         const { resumeDelegationHandoff } = await import("./delegation-handoff")
-        await resumeDelegationHandoff({
+        const handback = await resumeDelegationHandoff({
           runId: command.runId,
           interruptId: handoff.id,
           actor: command.actor,
         })
+        if (!handback.resumed) {
+          throw new Error("Delegation handoff is no longer pending")
+        }
         // A note attached to the return is a correction, and it travels the
         // same way every other correction does — through the engine's own
         // steering gate, never into the journal.
@@ -688,11 +691,14 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
           await setAssignee(binding.conversationKey, null, {
             adapterId: binding.adapterId,
             via: "delegation-handoff-stop",
-          })
+          }).catch(() => undefined)
         }
       }
+      const stopNow = Date.now()
       for (const pendingInterrupt of pendingInterrupts) {
-        await expireRunInterruptFromSource(command.runId, pendingInterrupt.id)
+        await finishExecutionRunInterrupt(command.runId, pendingInterrupt.id, "expired", stopNow, {
+          sourceWinner: true,
+        }).catch(() => undefined)
       }
       return
     }
@@ -786,20 +792,33 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
     for (const target of targets)
       if (!getRunRetryHandler(target.kind)) throw new UnsupportedForKindError("retry", target.kind)
     let replacement: { runId: string } | undefined
+    let firstAlreadyRetried: AlreadyRetriedError | undefined
     for (const target of targets) {
       const idempotencyKey = `${command.idempotencyKey}:${target.id}`
-      replacement = await claimAndExecuteChildRetry({
-        parentRunId: run.id,
-        targetRunId: target.id,
-        command: {
-          ...command,
-          runId: target.id,
-          expectedRevision: target.currentRevision,
-          idempotencyKey,
-        },
-      })
+      try {
+        replacement = await claimAndExecuteChildRetry({
+          parentRunId: run.id,
+          targetRunId: target.id,
+          command: {
+            ...command,
+            runId: target.id,
+            expectedRevision: target.currentRevision,
+            idempotencyKey,
+          },
+        })
+      } catch (error) {
+        if (error instanceof AlreadyRetriedError) {
+          firstAlreadyRetried ??= error
+          continue
+        }
+        throw error
+      }
     }
-    return replacement!
+    if (!replacement) {
+      if (firstAlreadyRetried) throw firstAlreadyRetried
+      throw new UnsupportedForKindError("retry", "delegation")
+    }
+    return replacement
   }
 
   const handlerForKind = (kind: ExecutionRun["kind"]): RunControlHandler | undefined => {
@@ -815,6 +834,8 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
         return goal
       case "plan":
         return plan
+      case "job":
+        return job
       case "delegation":
         // A delegation owning a delegation is legitimate (a sub-brief), and
         // the cycle guard is structural: `adoptExecutionRun` refuses self-
@@ -911,12 +932,10 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
         ...(run?.sessionId ? { sessionId: run.sessionId } : {}),
         deferRunSettlement: true,
       })
-      if (command.action === "approve") {
-        return { onInterruptResolved: finalize }
-      }
-      await resolveRunInterruptFromSource(command.runId, interrupt.id, "approve", command.actor)
-      await finalize()
-      return
+      // Both `approve` and `resume` on a waiting `job` are interrupt-claimed
+      // by `executeRunControlCommandUnlocked`, so settlement runs inside
+      // `onInterruptResolved` right after `finishExecutionRunInterrupt`.
+      return { onInterruptResolved: finalize }
     }
 
     throw new UnsupportedForKindError(command.action, "job")

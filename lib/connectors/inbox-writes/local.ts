@@ -696,13 +696,14 @@ async function persistDraftApprovalLocally(
     const previewKey = resolvedApproved?.request.metadata.idempotencyKey
     const existingApprovedJob = await findApprovedDraftJob(draft, previewKey)
     if (!existingApprovedJob) throw new DraftDeliveryTargetMissingError(draftId)
-    // O2: If the brief was already approved & enqueued, but the deferred
-    // `dispatch_task` Squad launch failed, refused, or was interrupted by a
-    // crash before completing, replay ONLY the missing post-approval admission
-    // idempotently without resending the brief.
+    // O2 & ADV08: If the brief was already approved & enqueued, but the
+    // deferred `dispatch_task` Squad launch failed, refused, or was
+    // interrupted by a crash before completing, replay ONLY the missing
+    // post-approval admission idempotently using the goal persisted at initial
+    // approval (never overwriting with new segments after brief was sent).
     const postApproval =
       draft.postApprovalAction?.kind === "dispatch_task"
-        ? await executeDispatchPostApprovalAction(draft, options.segments)
+        ? await executeDispatchPostApprovalAction(draft, undefined)
         : undefined
     return {
       draftId,
@@ -810,11 +811,13 @@ async function persistDraftApprovalLocally(
       const latest = (await getDraft(draftId)) ?? draft
       const winnerJob = await findApprovedDraftJob(latest, previewKey)
       if (!winnerJob) throw new DraftDeliveryTargetMissingError(draftId)
+      const postApproval = await executeDispatchPostApprovalAction(latest, undefined)
       return {
         draftId,
         jobId: winnerJob.id,
         deliveryStatus: winnerJob.status,
         alreadyApproved: true,
+        ...(postApproval ?? {}),
       }
     }
     throw error
@@ -840,11 +843,13 @@ async function persistDraftApprovalLocally(
           await deleteOutboundJob(job.id)
         }
         const resolvedWinner = winnerJob ?? job
+        const postApproval = await executeDispatchPostApprovalAction(latest, undefined)
         return {
           draftId,
           jobId: resolvedWinner.id,
           deliveryStatus: resolvedWinner.status,
           alreadyApproved: true,
+          ...(postApproval ?? {}),
         }
       }
       await deleteOutboundJob(job.id)

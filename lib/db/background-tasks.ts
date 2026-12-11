@@ -409,18 +409,30 @@ export async function interruptBackgroundTasksOnBoot(
 ): Promise<BackgroundTaskJournalRecord[]> {
   const db = getDb()
   let flipped: BackgroundTaskJournalRecord[] = []
-  const result = await db.transaction("rw", db.backgroundTasks, async () => {
+  const result = await db.transaction("rw", [db.backgroundTasks, db.executionRuns], async () => {
     const at = (options.now ?? Date.now)()
     // Outbox facts decide here: an open entry whose host stopped is
-    // interrupted, whatever its run row says (that row is settled after).
-    const rows = (await db.backgroundTasks.toArray())
-      .filter(
-        (row) =>
-          (!options.host || row.host === options.host) &&
-          (row.ownerLease !== undefined || !options.isLive?.(row.runId)) &&
-          !(row.host === "renderer" && row.ownerLease && row.ownerLease.expiresAt > at)
+    // interrupted — EXCEPT renderer tasks whose `execution:job:<runId>` row is
+    // durably parked in `waiting` awaiting user input/authorization (ADV05/O1).
+    const candidates = (await db.backgroundTasks.toArray()).filter(
+      (row) =>
+        (!options.host || row.host === options.host) &&
+        (row.ownerLease !== undefined || !options.isLive?.(row.runId)) &&
+        !(row.host === "renderer" && row.ownerLease && row.ownerLease.expiresAt > at)
+    )
+    const waitingRunIds = new Set<string>()
+    const rendererCandidates = candidates.filter((row) => row.host === "renderer")
+    if (rendererCandidates.length > 0) {
+      const runs = await db.executionRuns.bulkGet(
+        rendererCandidates.map((row) => executionRowId(row.runId))
       )
-      .map(outboxRecord)
+      runs.forEach((run, index) => {
+        if (run?.status === "waiting") {
+          waitingRunIds.add(rendererCandidates[index]!.runId)
+        }
+      })
+    }
+    const rows = candidates.filter((row) => !waitingRunIds.has(row.runId)).map(outboxRecord)
     const unknownOwners = new Set(
       rows.filter((row) => row.host === "renderer" && !row.ownerLease).map((row) => row.runId)
     )

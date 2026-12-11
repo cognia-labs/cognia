@@ -147,6 +147,17 @@ export async function handleDelegateCommand(input: DelegateCommandInput): Promis
         )
         return
       }
+    } else if (matchedRuns.length > 1) {
+      const hints = matchedRuns
+        .slice(0, 5)
+        .map((run) => `• ${run.title} → /delegate run:${run.id}`)
+        .join("\n")
+      await input.reply(
+        `所引用内容匹配到多个运行，请指定完整 run ID / The reference matched multiple runs — specify the full run ID:\n${hints}`,
+        "unknown",
+        { reason: "ambiguous_candidate", candidateRunIds: matchedRuns.map((r) => r.id) }
+      )
+      return
     } else if (explicitRunRef) {
       await input.reply(
         `未在此会话找到可委派的运行 ${explicitRunRef} / No active promotable run matching ${explicitRunRef} in this chat`,

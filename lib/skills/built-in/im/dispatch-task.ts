@@ -378,7 +378,7 @@ const skill: BuiltInSkill<typeof schema> = {
         },
         source: "skill",
         authorization: skillDeliveryAuthorization(ctx, "im.dispatch_task", {
-          createdConversation: target.created,
+          createdConversation: target.created || Boolean(target.pendingChat),
         }),
         draftPostApprovalAction: postApprovalAction,
       },
@@ -388,14 +388,28 @@ const skill: BuiltInSkill<typeof schema> = {
       }
     )
 
-    const brief: "queued" | "drafted" = delivered.kind === "drafted" ? "drafted" : "queued"
-    const jobId = delivered.kind === "queued" ? delivered.job.id : undefined
+    const existingApprovedDraft =
+      delivered.kind === "drafted" && delivered.draft.status === "approved"
+        ? delivered.draft
+        : undefined
+    const brief: "queued" | "drafted" =
+      delivered.kind === "queued" || existingApprovedDraft ? "queued" : "drafted"
+    const jobId =
+      delivered.kind === "queued" ? delivered.job.id : existingApprovedDraft?.approvedJobId
     const draftId = delivered.kind === "drafted" ? delivered.draft.id : undefined
 
     let run: string | undefined
     let runId: string | undefined
     let blockers: import("@/lib/squads/squad-readiness").SquadReadinessBlocker[] | undefined
-    if (brief === "queued") {
+    if (existingApprovedDraft) {
+      // ADV08: Retrying a dispatch whose draft was already approved returns
+      // the materialized conversation & Squad state rather than stale pending info.
+      const action = existingApprovedDraft.postApprovalAction
+      if (action?.launchedRunId) runId = action.launchedRunId
+      if (args.respondWithTeamId && args.startRun !== false) {
+        run = action?.status === "completed" ? "started" : (action?.lastReason ?? "approved")
+      }
+    } else if (brief === "queued") {
       const { ASSIGNMENT_ROUTING_MARKER_CLEAR, upsertByConversationKey } =
         await import("@/lib/db/conversation-overrides")
       await upsertByConversationKey({
@@ -447,11 +461,24 @@ const skill: BuiltInSkill<typeof schema> = {
       },
     })
 
+    const effectiveConversationKey =
+      existingApprovedDraft?.postApprovalAction?.createdChat?.conversationKey ??
+      existingApprovedDraft?.conversationKey ??
+      target.conversationKey
+    const effectiveSessionId =
+      existingApprovedDraft?.postApprovalAction?.createdChat?.sessionId ??
+      existingApprovedDraft?.sessionId ??
+      target.sessionId
+    const effectiveChatId =
+      existingApprovedDraft?.postApprovalAction?.createdChat?.chatId ?? target.chatId
+    const effectiveCreated =
+      Boolean(existingApprovedDraft?.postApprovalAction?.createdChat) || target.created
+
     return {
-      conversationKey: target.conversationKey,
-      sessionId: target.sessionId,
-      ...(target.chatId ? { chatId: target.chatId } : {}),
-      created: target.created,
+      conversationKey: effectiveConversationKey,
+      sessionId: effectiveSessionId,
+      ...(effectiveChatId ? { chatId: effectiveChatId } : {}),
+      created: effectiveCreated,
       ...(brief === "queued"
         ? {
             bound: args.respondWithTeamId

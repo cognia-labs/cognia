@@ -813,22 +813,42 @@ async function persistExternalPauseInterrupt(
 
 async function settleBackgroundTaskRowIfPresent(
   childId: string,
-  patch: { status: "done" | "error"; resultText?: string; error?: string }
+  patch: { status: "done" | "error"; resultText?: string; error?: string; interrupted?: boolean }
 ): Promise<void> {
   try {
     const row = await getDb().backgroundTasks.get(childId)
-    if (!row || row.settledAt !== undefined) return
-    const now = Date.now()
-    await getDb().backgroundTasks.update(childId, {
-      settledAt: now,
-      ...(patch.resultText !== undefined ? { resultText: patch.resultText } : {}),
-      ...(patch.error !== undefined ? { error: patch.error } : {}),
-      ...(row.host === "renderer" && row.kind === "subagent" && row.mode !== "foreground"
-        ? { deliveryState: row.deliveryState ?? "pending" }
-        : {}),
-    })
+    if (row && row.settledAt === undefined) {
+      const now = Date.now()
+      await getDb().backgroundTasks.update(childId, {
+        settledAt: now,
+        ...(patch.resultText !== undefined ? { resultText: patch.resultText } : {}),
+        ...(patch.error !== undefined ? { error: patch.error } : {}),
+        ...(row.host === "renderer" && row.kind === "subagent" && row.mode !== "foreground"
+          ? { deliveryState: row.deliveryState ?? "pending" }
+          : {}),
+      })
+    }
   } catch {
     // Outbox update is best-effort when the backgroundTasks table is unused.
+  }
+  try {
+    const { settleWaitingRendererBackgroundRun } =
+      await import("@/lib/background-tasks/renderer-subagent-registry")
+    settleWaitingRendererBackgroundRun(childId, patch)
+  } catch {
+    // In-memory registry sync is best-effort outside renderer runtime.
+  }
+}
+
+async function finishJobCenterEntryIfPresent(
+  childId: string,
+  outcome: { text: string; error?: string }
+): Promise<void> {
+  try {
+    const { getBackgroundAgentManager } = await import("@/lib/ai/agent/background-agent-manager")
+    getBackgroundAgentManager().finishAgent(childId, outcome)
+  } catch {
+    // Job Center cleanup is best-effort when the entry wasn't registered there.
   }
 }
 
@@ -846,8 +866,7 @@ export async function cancelParkedExternalJob(
     deferRunSettlement?: boolean
   } = {}
 ): Promise<{ finalize: () => Promise<void> }> {
-  const remoteSessionId = pause.externalSessionId ?? pause.taskId
-  if (pause.agentId && remoteSessionId) {
+  if (pause.agentId) {
     const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
     const manager = getExternalAgentManager() as {
       getAgent?: (
@@ -857,17 +876,23 @@ export async function cancelParkedExternalJob(
       resumeSession?: (agentId: string, sessionId: string) => Promise<unknown>
       cancel?: (agentId: string, sessionId: string) => Promise<void>
     }
-    const instance = manager.getAgent?.(pause.agentId)
-    if (instance && !instance.sessions?.has(remoteSessionId)) {
-      if (instance.connectionStatus !== "connected" && typeof manager.connect === "function") {
-        await manager.connect(pause.agentId)
+    if (pause.externalSessionId) {
+      const instance = manager.getAgent?.(pause.agentId)
+      if (instance && !instance.sessions?.has(pause.externalSessionId)) {
+        if (instance.connectionStatus !== "connected" && typeof manager.connect === "function") {
+          await manager.connect(pause.agentId)
+        }
+        if (typeof manager.resumeSession === "function") {
+          await manager.resumeSession(pause.agentId, pause.externalSessionId)
+        }
       }
-      if (pause.externalSessionId && typeof manager.resumeSession === "function") {
-        await manager.resumeSession(pause.agentId, pause.externalSessionId).catch(() => undefined)
+      if (typeof manager.cancel === "function") {
+        await manager.cancel(pause.agentId, pause.externalSessionId)
       }
-    }
-    if (typeof manager.cancel === "function") {
-      await manager.cancel(pause.agentId, remoteSessionId)
+    } else if (typeof manager.cancel === "function" && pause.taskId && !manager.getAgent) {
+      await manager.cancel(pause.agentId, pause.taskId)
+    } else if ((pause.taskId || pause.contextId) && typeof manager.cancel === "function") {
+      throw new Error("Waiting external task is missing externalSessionId to cancel remotely")
     }
   }
 
@@ -892,10 +917,12 @@ export async function cancelParkedExternalJob(
       }
     }
     const childId = childIdFromJobExecutionRunId(executionRunId)
+    await finishJobCenterEntryIfPresent(childId, { text: "", error: "cancelled" })
     await finishToolExecutionRun(executionRunId, "cancelled").catch(() => undefined)
     await settleBackgroundTaskRowIfPresent(childId, {
       status: "error",
       error: "Cancelled.",
+      interrupted: true,
     })
   }
 
@@ -925,8 +952,28 @@ export async function continueParkedExternalJob(
   if (!pause.agentId) {
     throw new Error("Waiting external task has no agentId reference to continue")
   }
+  if ((pause.taskId || pause.contextId) && !pause.externalSessionId) {
+    throw new Error("Waiting external task is missing externalSessionId to continue the same task")
+  }
   const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
-  const manager = getExternalAgentManager()
+  const manager = getExternalAgentManager() as ReturnType<typeof getExternalAgentManager> & {
+    getAgent?: (
+      id: string
+    ) => { connectionStatus?: string; sessions?: Map<string, unknown> } | undefined
+    connect?: (id: string) => Promise<void>
+    resumeSession?: (agentId: string, sessionId: string) => Promise<unknown>
+  }
+  if (pause.externalSessionId) {
+    const instance = manager.getAgent?.(pause.agentId)
+    if (instance && !instance.sessions?.has(pause.externalSessionId)) {
+      if (instance.connectionStatus !== "connected" && typeof manager.connect === "function") {
+        await manager.connect(pause.agentId)
+      }
+      if (typeof manager.resumeSession === "function") {
+        await manager.resumeSession(pause.agentId, pause.externalSessionId)
+      }
+    }
+  }
   const result = await manager.execute(
     pause.agentId,
     options.input,
@@ -980,6 +1027,10 @@ export async function continueParkedExternalJob(
       return
     }
     clearParkedExternalStop(executionRunId)
+    await finishJobCenterEntryIfPresent(childId, {
+      text: outcome.text ?? "",
+      ...(outcome.status === "completed" ? {} : { error: outcome.error ?? outcome.status }),
+    })
     await finishToolExecutionRun(
       executionRunId,
       outcome.status === "completed" ? false : true

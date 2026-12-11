@@ -875,8 +875,11 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
           ...(text ? { text } : {}),
           ...(errorEvent ? { error: errorEvent.error } : {}),
         }
-        if (recoveryEvents.length > 0) {
-          ctx.pendingRecoveryEvents = recoveryEvents
+        const substantiveRecoveryEvents = recoveryEvents.filter(
+          (ev) => ev.type === "artifact_update" || ev.type === "message_delta"
+        )
+        if (substantiveRecoveryEvents.length > 0) {
+          ctx.pendingRecoveryEvents = substantiveRecoveryEvents
         }
       } else if (state === "input-required" || state === "auth-required") {
         const pauseMessage =
@@ -908,11 +911,6 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     this.sessionCtx.set(sessionId, ctx)
 
     try {
-      if (ctx.pendingRecoveryEvents?.length) {
-        const recovered = ctx.pendingRecoveryEvents
-        delete ctx.pendingRecoveryEvents
-        for (const ev of recovered) yield ev
-      }
       if (!promptInputPassesGate(message, this.outboundGate, { sessionId })) {
         throw new Error("A2A outbound payload blocked by the PII gate")
       }
@@ -967,6 +965,14 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       }
       if (!this.outboundGate(a2aMessage)) {
         throw new Error("A2A outbound payload blocked by the PII gate")
+      }
+
+      // ADV06: Drain offline-recovered artifacts/messages only after outbound
+      // PII gates pass so a rejected prompt never discards recovered results.
+      if (ctx.pendingRecoveryEvents?.length) {
+        const recovered = ctx.pendingRecoveryEvents
+        delete ctx.pendingRecoveryEvents
+        for (const ev of recovered) yield ev
       }
 
       const streaming = this.card?.capabilities?.streaming === true
@@ -1086,7 +1092,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         if (signal?.aborted) throw error
         // TaskNotFound is final: the agent no longer knows the task.
         if (error instanceof A2aRpcError && error.code === -32001) {
-          delete ctx.taskId
+          retireTaskId(ctx, taskId)
           this.remember(ctx)
           yield {
             type: "error",

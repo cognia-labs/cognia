@@ -361,21 +361,26 @@ export async function acceptThreadHandoff(
     throw new ThreadHandoffConflictError(existing, "accepted")
   }
   await deps.importSession(input.envelope, sessionId)
-  const accepted = await db.transaction(
+  let deletedOnAbort = false
+  const outcome = await db.transaction(
     "rw",
-    db.threadHandoffTickets,
-    db.sessions,
-    db.messages,
-    async () => {
+    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs, db.hostStateChannels],
+    async (): Promise<{ ok: true; ticket: ThreadHandoffTicket } | { ok: false; error: Error }> => {
       const current = await db.threadHandoffTickets.get([input.ticket.ticketId, "target"])
-      if (!current) throw new Error("thread_handoff_target_ticket_missing")
-      if (current.state === "accepted" || current.state === "committed") return current
+      if (!current) return { ok: false, error: new Error("thread_handoff_target_ticket_missing") }
+      if (current.state === "accepted" || current.state === "committed") {
+        return { ok: true, ticket: current }
+      }
       if (current.state !== "preparing" && current.state !== "frozen") {
-        throw new ThreadHandoffConflictError(current, "accepted")
+        // Close the ADV02 race where a concurrent sweep/abort retired the
+        // ticket while `importSession` was writing the frozen target copy.
+        if (await deleteUncommittedTargetSession(db, current)) deletedOnAbort = true
+        return { ok: false, error: new ThreadHandoffConflictError(current, "accepted") }
       }
       const commitAt = deps.now ?? Date.now()
       if (current.expiresAt <= commitAt) {
-        throw new Error("thread_handoff_offer_expired")
+        if (await deleteUncommittedTargetSession(db, current)) deletedOnAbort = true
+        return { ok: false, error: new Error("thread_handoff_offer_expired") }
       }
       const history = [...current.history]
       if (current.state === "preparing") {
@@ -402,7 +407,9 @@ export async function acceptThreadHandoff(
         ...(binding?.workingDir ? { workingDir: binding.workingDir } : {}),
         updatedAt: commitAt,
       })
-      if (updated !== 1) throw new Error("thread_handoff_imported_session_missing")
+      if (updated !== 1) {
+        return { ok: false, error: new Error("thread_handoff_imported_session_missing") }
+      }
       if (binding?.projectId) {
         await db.messages
           .where("sessionId")
@@ -410,9 +417,14 @@ export async function acceptThreadHandoff(
           .modify({ projectId: binding.projectId })
       }
       await db.threadHandoffTickets.put(next)
-      return next
+      return { ok: true, ticket: next }
     }
   )
+  if (!outcome.ok) {
+    if (deletedOnAbort) invalidateSessionHistory(sessionId)
+    throw outcome.error
+  }
+  const accepted = outcome.ticket
   return { ticket: accepted, proof: acceptedProof(accepted, sessionId) }
 }
 
@@ -557,7 +569,7 @@ export async function abortThreadHandoff(
   let deletedTargetSessionId: string | undefined
   const ticket = await db.transaction(
     "rw",
-    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs],
+    [db.threadHandoffTickets, db.sessions, db.messages, db.messageMediaRefs, db.hostStateChannels],
     async () => {
       const current = await db.threadHandoffTickets.get([input.ticketId, input.role])
       if (!current) throw new Error("thread_handoff_ticket_not_found")

@@ -24,11 +24,15 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import type { ThreadHandoffContinuation } from "@cognia/agent-config-types/thread-handoff"
 import {
+  compareExternalAgentCandidates,
   pickExternalAgentForPreset,
   presetFamilyOf,
   toExternalAgentCandidate,
   type ExternalAgentCandidateSource,
 } from "@/lib/ai/agent/external/config/agent-binding"
+import { findRuntimeForConfig } from "@/lib/ai/agent/external/config/install-catalog"
+import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
+import type { ExternalAgentConfig } from "@/types/agent/external-agent"
 import { getDb } from "@/lib/db/schema"
 import { detectPlatform, type Platform } from "@/lib/platform/detect"
 import { invalidatePersistSnapshot, toStoredMessageRow } from "@/lib/db/messages"
@@ -378,10 +382,44 @@ export interface ResolvedHandoffTargetContinuation {
   engineMode?: ChatSession["engineMode"]
 }
 
+export type PortableExternalAgentConfigLike = Pick<
+  ExternalAgentConfig,
+  "id" | "metadata" | "protocol" | "transport" | "process"
+> &
+  Partial<Pick<ExternalAgentConfig, "enabled" | "createdAt" | "cogniaModel">>
+
+/**
+ * Resolve one canonical portable runtime family for an external agent config.
+ * Shared by source offer creation (`orchestrator.ts`), target preflight
+ * (`host-dispatch.ts`), and target continuation import (`resolveHandoffTargetContinuation`)
+ * so all three agree on preset, catalog binary, and protocol-only configs (O4).
+ */
+export function resolvePortableExternalRuntimeFamily(
+  config: Partial<PortableExternalAgentConfigLike> | undefined
+): string | undefined {
+  if (!config) return undefined
+  const rawPreset = externalAgentPresetIdOf(config)
+  if (rawPreset && rawPreset !== "custom") {
+    return presetFamilyOf(rawPreset)[0]
+  }
+  const matchedRuntime =
+    config.protocol && config.transport
+      ? findRuntimeForConfig(
+          config as Pick<ExternalAgentConfig, "metadata" | "protocol" | "transport" | "process">
+        )
+      : undefined
+  const catalogFamily = matchedRuntime?.presetIds?.[0] ?? matchedRuntime?.runtimeId
+  if (catalogFamily) return presetFamilyOf(catalogFamily)[0]
+  return typeof config.protocol === "string" && config.protocol.trim()
+    ? config.protocol.trim()
+    : undefined
+}
+
 export interface ResolveHandoffTargetContinuationDeps {
   platform?: Platform
   resolveCharacterById?: (id: string) => Promise<unknown | undefined>
-  externalAgents?: readonly ExternalAgentCandidateSource[]
+  externalAgents?: readonly (ExternalAgentCandidateSource &
+    Partial<Pick<ExternalAgentConfig, "protocol" | "transport" | "process">>)[]
 }
 
 /**
@@ -440,15 +478,21 @@ export async function resolveHandoffTargetContinuation(
     platform !== "mobile"
   ) {
     try {
-      const sources: readonly ExternalAgentCandidateSource[] =
+      const sources: readonly (ExternalAgentCandidateSource &
+        Partial<Pick<ExternalAgentConfig, "protocol" | "transport" | "process">>)[] =
         deps.externalAgents ??
         Object.values(
           (await import("@/stores/agent/external-agent-store")).useExternalAgentStore.getState()
             .agents ?? {}
         )
-      const enabledCandidates = sources
-        .map((config) => toExternalAgentCandidate(config))
-        .filter((candidate) => candidate.enabled)
+      const enabledPairs = sources
+        .map((config) => ({
+          config,
+          candidate: toExternalAgentCandidate(config),
+          family: resolvePortableExternalRuntimeFamily(config),
+        }))
+        .filter(({ candidate }) => candidate.enabled && !candidate.gatewayBound)
+      const enabledCandidates = enabledPairs.map(({ candidate }) => candidate)
       let matchedAgentId: string | undefined
       for (const familyMember of presetFamilyOf(continuation.runtimeFamily)) {
         const picked = pickExternalAgentForPreset(enabledCandidates, familyMember)
@@ -456,6 +500,15 @@ export async function resolveHandoffTargetContinuation(
           matchedAgentId = picked.id
           break
         }
+      }
+      // Fallback for custom / catalog-detected / protocol-only configs that
+      // share the exact same canonical family advertised by preflight.
+      if (!matchedAgentId) {
+        const requestedFamily = presetFamilyOf(continuation.runtimeFamily)[0]
+        const familyMatch = enabledPairs
+          .filter(({ family }) => family === requestedFamily)
+          .sort((a, b) => compareExternalAgentCandidates(a.candidate, b.candidate))[0]
+        matchedAgentId = familyMatch?.config.id
       }
       if (matchedAgentId) {
         runtimeRef = { kind: "external", agentId: matchedAgentId }

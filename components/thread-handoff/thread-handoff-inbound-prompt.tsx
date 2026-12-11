@@ -3,7 +3,7 @@
 import { useLiveQuery } from "dexie-react-hooks"
 import { AlertTriangleIcon, ArrowRightLeftIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -124,6 +124,7 @@ export function ThreadHandoffInboundPromptProvider() {
   const [prepared, setPrepared] = useState<PreparedInboundThreadHandoff | null>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const actionInFlightRef = useRef(false)
   const recoveryTickets = useLiveQuery(
     () =>
       getDb()
@@ -137,10 +138,9 @@ export function ThreadHandoffInboundPromptProvider() {
     () => recoveryTickets?.sort((left, right) => right.updatedAt - left.updatedAt)[0] ?? null,
     [recoveryTickets]
   )
-  // Once a prepared offer has already been accepted locally (e.g. commitSource
-  // failed on the previous attempt), switch to the recovery flow: retries must
-  // resume from the persisted accepted ticket instead of re-accepting a stale
-  // offer, and Decline must never tell the source "not-accepted" (ADV07).
+  // Always prioritize an interrupted `accepted` recovery ticket over a new
+  // prepared offer and keep `prepared` and `recovery` strictly mutually
+  // exclusive so two different tickets can never mix their UI/actions (ADV07).
   const matchingRecovery = useMemo(
     () =>
       prepared
@@ -149,14 +149,14 @@ export function ThreadHandoffInboundPromptProvider() {
     [prepared, recoveryTickets]
   )
   const activeRecovery = matchingRecovery ?? recovery
-  const activePrepared = matchingRecovery ? null : prepared
+  const activePrepared = activeRecovery ? null : prepared
 
   useEffect(() => {
     if (!isCapacitor() || !isStandaloneChatMode()) return
     return transport.subscribe<ThreadHandoffOfferFrame>(THREAD_HANDOFF_OFFER_CHANNEL, (frame) => {
-      const deviceId = loadCompanionConfig()?.deviceId
-      if (!deviceId) return
-      void prepareInboundThreadHandoff(frame, deviceId)
+      const config = loadCompanionConfig()
+      if (!config?.deviceId) return
+      void prepareInboundThreadHandoff(frame, config.deviceId)
         .then((next) => {
           if (next) setPrepared(next)
         })
@@ -165,6 +165,8 @@ export function ThreadHandoffInboundPromptProvider() {
   }, [])
 
   const accept = async () => {
+    if (actionInFlightRef.current) return
+    actionInFlightRef.current = true
     setBusy(true)
     setFailed(false)
     try {
@@ -178,43 +180,48 @@ export function ThreadHandoffInboundPromptProvider() {
         } else if (persisted?.state !== "committed") {
           await completeInboundThreadHandoff(activePrepared)
         }
+        setPrepared(null)
       } else if (activeRecovery) {
         await resumeAcceptedThreadHandoff(activeRecovery)
+        if (prepared?.ticket.ticketId === activeRecovery.ticketId) {
+          setPrepared(null)
+        }
       }
-      setPrepared(null)
     } catch {
       setFailed(true)
     } finally {
+      actionInFlightRef.current = false
       setBusy(false)
     }
   }
 
-  const decline = activePrepared
-    ? async () => {
-        setBusy(true)
-        setFailed(false)
-        try {
-          const persisted = await getDb().threadHandoffTickets.get([
-            activePrepared.ticket.ticketId,
-            "target",
-          ])
-          if (persisted?.state === "accepted" || persisted?.state === "committed") {
-            setPrepared(null)
-            return
-          }
-          await new ThreadHandoffClient().abort(
-            activePrepared.ticket.ticketId,
-            "source",
-            "not-accepted"
-          )
-          setPrepared(null)
-        } catch {
-          setFailed(true)
-        } finally {
-          setBusy(false)
-        }
+  const handleDecline = async () => {
+    if (!activePrepared || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    setBusy(true)
+    setFailed(false)
+    try {
+      const persisted = await getDb().threadHandoffTickets.get([
+        activePrepared.ticket.ticketId,
+        "target",
+      ])
+      if (persisted?.state === "accepted" || persisted?.state === "committed") {
+        setPrepared(null)
+        return
       }
-    : undefined
+      await new ThreadHandoffClient().abort(
+        activePrepared.ticket.ticketId,
+        "source",
+        "not-accepted"
+      )
+      setPrepared(null)
+    } catch {
+      setFailed(true)
+    } finally {
+      actionInFlightRef.current = false
+      setBusy(false)
+    }
+  }
 
   return (
     <ThreadHandoffInboundPrompt
@@ -223,7 +230,7 @@ export function ThreadHandoffInboundPromptProvider() {
       busy={busy}
       failed={failed}
       onAccept={() => void accept()}
-      onDecline={decline ? () => void decline() : undefined}
+      onDecline={activePrepared ? () => void handleDecline() : undefined}
     />
   )
 }

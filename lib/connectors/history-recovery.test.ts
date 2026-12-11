@@ -299,5 +299,20 @@ describe("active conversation history recovery", () => {
     expect(fetchHistoryPage).toHaveBeenCalledTimes(1)
     expect(dispatched).toEqual(["post-expiry-stop"])
     expect(result).toEqual({ conversations: 1, executed: 1, historyOnly: 1 })
+
+    // Ancient expired topic outside catchup cutoff with no active run binding is NOT endlessly re-polled.
+    fetchHistoryPage.mockClear()
+    await getDb().connectorConversationStates.update(TARGET.address.conversationKey, {
+      expiresAt: 10_000,
+    })
+    const staleResult = await recoverActiveConversationHistory(
+      {
+        listAdapters: () => [{ id: "lk-1", fetchHistoryPage } as unknown as PlatformAdapter],
+        dispatchBackfilledInbound: async () => "executed",
+      },
+      { now: 120_000, catchupMs: 30_000, executionLimit: 10 }
+    )
+    expect(fetchHistoryPage).not.toHaveBeenCalled()
+    expect(staleResult).toEqual({ conversations: 0, executed: 0, historyOnly: 0 })
   })
 })

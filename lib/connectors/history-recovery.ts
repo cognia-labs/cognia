@@ -77,13 +77,25 @@ function isSafetyControlCommand(plainText: string): boolean {
   }
 }
 
-function isEligibleForRecovery(state: ConnectorConversationStateRow, cutoff: number): boolean {
+function isEligibleForRecovery(
+  state: ConnectorConversationStateRow,
+  cutoff: number,
+  activeBoundConversations: ReadonlySet<string>
+): boolean {
   if (!state.deliveryTarget) return false
-  if (state.activationStatus === "active") return true
-  // A06: Include private chats and recently-active groups/threads even when
-  // they do not carry an active thread lease.
+  // A06: Private chats are always eligible.
   if (state.deliveryTarget.address?.scopeKind === "private") return true
-  const lastSeen = state.lastHumanActivityAt ?? state.updatedAt ?? 0
+  // Conversations carrying an active run binding stay eligible regardless of
+  // topic expiry so offline stop/handoff commands always reach the live run.
+  if (activeBoundConversations.has(state.conversationKey)) return true
+  // ADV10: Bound expired topics by `cutoff` so recently-expired topics still
+  // recover post-expiry safety commands while ancient expired topics do not
+  // re-poll forever on every reconnect.
+  if (state.activationStatus === "active") {
+    if (state.expiresAt === undefined) return true
+    return state.expiresAt >= cutoff
+  }
+  const lastSeen = state.lastHumanActivityAt ?? state.createdAt ?? 0
   return lastSeen >= cutoff
 }
 
@@ -101,13 +113,19 @@ export async function recoverActiveConversationHistory(
   const cutoff = now - (options.catchupMs ?? DEFAULT_HISTORY_CATCHUP_MS)
   const executionLimit = options.executionLimit ?? DEFAULT_HISTORY_EXECUTION_LIMIT
   const adapters = new Map(bus.listAdapters().map((adapter) => [adapter.id, adapter]))
-  const allStates = options.adapterId
-    ? await getDb()
-        .connectorConversationStates.where("adapterId")
-        .equals(options.adapterId)
-        .toArray()
-    : await getDb().connectorConversationStates.toArray()
-  const states = allStates.filter((state) => isEligibleForRecovery(state, cutoff))
+  const [allStates, activeBindings] = await Promise.all([
+    options.adapterId
+      ? getDb().connectorConversationStates.where("adapterId").equals(options.adapterId).toArray()
+      : getDb().connectorConversationStates.toArray(),
+    getDb()
+      .executionRunBindings.filter((row) => row.status === "active" || row.status === "degraded")
+      .toArray()
+      .catch(() => []),
+  ])
+  const activeBoundConversations = new Set(activeBindings.map((row) => row.conversationKey))
+  const states = allStates.filter((state) =>
+    isEligibleForRecovery(state, cutoff, activeBoundConversations)
+  )
   let conversations = 0
   let executed = 0
   let historyOnly = 0

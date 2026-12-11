@@ -650,12 +650,17 @@ export async function claimAndExecuteChildRetry(input: {
     }
 
     const { recordDelegationRetry } = await import("./delegation")
-    await recordDelegationRetry({
-      parentRunId: input.parentRunId,
-      previousRunId: claimed.run.id,
-      replacementRunId: replacement.runId,
-      idempotencyKey: input.command.idempotencyKey,
-    })
+    try {
+      await recordDelegationRetry({
+        parentRunId: input.parentRunId,
+        previousRunId: claimed.run.id,
+        replacementRunId: replacement.runId,
+        idempotencyKey: input.command.idempotencyKey,
+      })
+    } catch (error) {
+      await releaseExecutionRunRetryClaim(input.targetRunId, claimToken).catch(() => undefined)
+      throw error
+    }
     return replacement
   })
 }
@@ -735,24 +740,29 @@ async function executeRetry(
   const parent = claimed.run.parentRunId
     ? await getExecutionRun(claimed.run.parentRunId).catch(() => undefined)
     : undefined
-  if (parent?.kind === "delegation") {
-    const { recordDelegationRetry } = await import("./delegation")
-    await recordDelegationRetry({
-      parentRunId: parent.id,
-      previousRunId: claimed.run.id,
-      replacementRunId: replacement,
-      idempotencyKey: command.idempotencyKey,
-    })
-  } else {
-    // Link first, stamp second. A replacement that exists but is unlinked is a
-    // recoverable orphan; a stamp pointing at a run nothing claims is a lie the
-    // next press would believe.
-    await adoptExecutionRun(replacement, claimed.run.id).catch(() => undefined)
-    await stampRetry(claimed.run, {
-      idempotencyKey: command.idempotencyKey,
-      runId: replacement,
-      at: now,
-    })
+  try {
+    if (parent?.kind === "delegation") {
+      const { recordDelegationRetry } = await import("./delegation")
+      await recordDelegationRetry({
+        parentRunId: parent.id,
+        previousRunId: claimed.run.id,
+        replacementRunId: replacement,
+        idempotencyKey: command.idempotencyKey,
+      })
+    } else {
+      // Link first, stamp second. A replacement that exists but is unlinked is a
+      // recoverable orphan; a stamp pointing at a run nothing claims is a lie the
+      // next press would believe.
+      await adoptExecutionRun(replacement, claimed.run.id).catch(() => undefined)
+      await stampRetry(claimed.run, {
+        idempotencyKey: command.idempotencyKey,
+        runId: replacement,
+        at: now,
+      })
+    }
+  } catch (error) {
+    await releaseExecutionRunRetryClaim(run.id, claimToken).catch(() => undefined)
+    throw error
   }
   return { accepted: true, currentRevision: claimed.run.currentRevision, retryRunId: replacement }
 }
@@ -925,6 +935,24 @@ export async function executeRunControlCommandUnlocked(
     if (!validateDeliveryAnswer(interrupt, command.action, command.deliveryAnswer).ok) {
       return reject(command, "invalid_command", run.currentRevision)
     }
+  } else if (command.action === "resume" && run.kind === "job") {
+    // O1: Resuming a parked external/A2A job shares the same cross-process
+    // interrupt CAS as `approve` so concurrent `resume` / `approve` / `deny`
+    // calls can never continue the same paused remote task twice.
+    const pendingForRun = await getDb()
+      .executionRunInterrupts.where("[runId+status]")
+      .equals([run.id, "pending"])
+      .toArray()
+    interrupt = command.interruptId
+      ? pendingForRun.find((row) => row.id === command.interruptId)
+      : pendingForRun
+          .filter((row) =>
+            Boolean((row.subject as { externalTaskPause?: unknown } | undefined)?.externalTaskPause)
+          )
+          .sort((a, b) => b.createdAt - a.createdAt)[0]
+    if (!interrupt) {
+      return reject(command, "interrupt_not_found", run.currentRevision)
+    }
   }
 
   // A Router + Fusion approval is answered by the fusion handler whatever
@@ -933,9 +961,10 @@ export async function executeRunControlCommandUnlocked(
   // own handler knows nothing about fusion digests.
   const handler = handlers.get(interrupt?.type === "fusion_approval" ? "fusion" : run.kind)
   if (interrupt) {
+    const claimAction: "approve" | "deny" = command.action === "deny" ? "deny" : "approve"
     const claimed = await claimExecutionRunInterrupt(run.id, interrupt.id, {
       token: crypto.randomUUID(),
-      action: command.action as "approve" | "deny",
+      action: claimAction,
       actorId: actorId(command.actor),
       at: options.now ?? Date.now(),
     })
@@ -1018,6 +1047,12 @@ export async function executeRunControlCommandUnlocked(
         .catch(() => undefined)
       return { ...(await reject(command, "steer_degraded", run.currentRevision)), degradedReason }
     }
+    if (error instanceof AlreadyRetriedError) {
+      return {
+        ...(await reject(command, "already_retried", run.currentRevision)),
+        ...(error.retryRunId ? { retryRunId: error.retryRunId } : {}),
+      }
+    }
     return reject(command, handlerRefusalReason(error), run.currentRevision)
   } finally {
     if (heartbeat !== undefined) clearInterval(heartbeat)
@@ -1025,19 +1060,14 @@ export async function executeRunControlCommandUnlocked(
 
   const now = options.now ?? Date.now()
   if (interrupt) {
-    const resolved = await finishExecutionRunInterrupt(
-      run.id,
-      interrupt.id,
-      command.action as "approve" | "deny",
-      now,
-      {
-        token: claimToken,
-        actor: command.actor,
-        decision: outcome?.interruptDecision,
-        deliveryDecision: outcome?.interruptDeliveryDecision,
-        receipt: outcome?.interruptReceipt,
-      }
-    )
+    const resolution: "approve" | "deny" = command.action === "deny" ? "deny" : "approve"
+    const resolved = await finishExecutionRunInterrupt(run.id, interrupt.id, resolution, now, {
+      token: claimToken,
+      actor: command.actor,
+      decision: outcome?.interruptDecision,
+      deliveryDecision: outcome?.interruptDeliveryDecision,
+      receipt: outcome?.interruptReceipt,
+    })
     if (!resolved) return reject(command, "interrupt_resolved", run.currentRevision)
     if (outcome?.onInterruptResolved) await outcome.onInterruptResolved().catch(() => undefined)
   }

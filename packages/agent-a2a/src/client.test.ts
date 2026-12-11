@@ -1774,6 +1774,26 @@ describe("A2aClientAdapter — sessions across processes", () => {
         (ev) => ev.type === "artifact_update" && ev.artifactId === "task-1:finished-offline"
       )
     ).toBe(false)
+
+    // Offline failed task exposes error in metadata.recoveredTask without poisoning the next turn's stream.
+    const { store: failStore } = memoryStore()
+    const failSessionId = await firstProcess(failStore)
+    const { fetchImpl: failFetch } = agent({
+      "tasks/get": [json(taskResult("failed"))],
+      "message/send": [json(taskResult("completed", "task-fresh"))],
+    })
+    const failNext = await adapter(failFetch, failStore)
+    const failResumed = await failNext.resumeSession(failSessionId)
+    expect(failResumed.metadata?.recoveredTask).toMatchObject({
+      taskId: "task-1",
+      state: "failed",
+      error: expect.stringContaining("failed"),
+    })
+    const freshTurnEvents = await collect(
+      failNext.prompt(failSessionId, userMessage("Retry fresh"))
+    )
+    expect(freshTurnEvents.some((ev) => ev.type === "error")).toBe(false)
+    expect(freshTurnEvents.at(-1)).toMatchObject({ type: "done", success: true })
   })
 
   it("ignores late protocol frames for a confirmed-cancelled task so they never restore ctx.taskId (L2)", async () => {

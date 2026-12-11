@@ -550,6 +550,31 @@ export class BackgroundTaskRegistry<T> {
     return count
   }
 
+  /**
+   * Settle an unsettled waiting entry once its parked external task finishes
+   * or is cancelled via generic job controls (ADV05/O1).
+   */
+  settleWaiting(
+    runId: string,
+    patch: { status: "done" | "error"; resultText?: string; error?: string; interrupted?: boolean }
+  ): boolean {
+    const entry = this.runs.get(runId)
+    if (!entry || entry.status !== "running") return false
+    const settledAt = this.now()
+    entry.status = patch.status
+    entry.settledAt = settledAt
+    if (patch.resultText !== undefined) entry.resultText = patch.resultText
+    if (patch.error !== undefined) entry.error = patch.error
+    this.fireOnSettle(runId, entry.meta, {
+      status: patch.status,
+      settledAt,
+      ...(patch.resultText !== undefined ? { resultText: patch.resultText } : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      ...(patch.interrupted ? { interrupted: true } : {}),
+    })
+    return true
+  }
+
   cancel(runId: string): boolean {
     const requested = this.requestCancellation(runId)
     return typeof requested === "boolean" ? requested : true
