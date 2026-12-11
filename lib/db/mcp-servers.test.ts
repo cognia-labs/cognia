@@ -404,6 +404,51 @@ describe("updateMcpServer", () => {
     })
   })
 
+  it("clears stale tombstones on same-name re-create, tombstones case-only renames, and tombstones overwritten projected servers (M01/M02)", async () => {
+    const first = await createMcpServer({
+      name: "Alpha",
+      transport: "stdio",
+      config: { command: "x" },
+      appsEnabled: { codex: true } as never,
+      trust: { state: "trusted" },
+    })
+    await getDb().mcpSyncJobs.clear()
+    await deleteMcpServer(first.id)
+    expect(await getDb().mcpSyncJobs.get("codex")).toMatchObject({ tombstones: ["Alpha"] })
+
+    // Re-creating the same name must clear the stale tombstone so verification cannot loop.
+    const recreated = await createMcpServer({
+      name: "Alpha",
+      transport: "stdio",
+      config: { command: "x2" },
+      appsEnabled: { codex: true } as never,
+      trust: { state: "trusted" },
+    })
+    expect(await getDb().mcpSyncJobs.get("codex")).toMatchObject({ tombstones: [] })
+
+    // Case-only rename must tombstone the exact old casing key.
+    await getDb().mcpSyncJobs.clear()
+    await updateMcpServer(recreated.id, { name: "alpha" })
+    expect(await getDb().mcpSyncJobs.get("codex")).toMatchObject({ tombstones: ["Alpha"] })
+
+    // Bulk overwrite resets a projected server to pending and must tombstone it for previously projected agents.
+    const projected = await createMcpServer({
+      name: "bulk-srv",
+      transport: "stdio",
+      config: { command: "old" },
+      appsEnabled: { "claude-code": true } as never,
+      trust: { state: "trusted" },
+    })
+    await getDb().mcpSyncJobs.clear()
+    await bulkImportMcpServers(
+      [{ name: projected.name, transport: "stdio", config: { command: "new" } }],
+      "overwrite"
+    )
+    expect(await getDb().mcpSyncJobs.get("claude-code")).toMatchObject({
+      tombstones: ["bulk-srv"],
+    })
+  })
+
   it("survives an update against an unknown id without scheduling", async () => {
     await updateMcpServer("does-not-exist", { name: "x" })
     await flushDynamicImport()

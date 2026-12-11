@@ -19,6 +19,7 @@ export interface PersistedMcpSyncJob extends McpSyncJob {
 }
 
 let drainTimer: ReturnType<typeof setTimeout> | null = null
+let drainTimerDueAt: number | null = null
 let leaseCounter = 0
 const inFlightAgents = new Set<AgentId>()
 
@@ -206,16 +207,22 @@ export function scheduleMcpSyncDrain(): void {
 }
 
 function scheduleMcpSyncDrainAfter(delayMs: number): void {
+  const clamped = Math.max(0, delayMs)
+  const targetDueAt = Date.now() + clamped
+  // M02: Never overwrite an earlier/immediate pending wakeup with a longer
+  // lease-expiry timer scheduled from an overlapping async drain.
+  if (drainTimer !== null && drainTimerDueAt !== null && targetDueAt >= drainTimerDueAt) {
+    return
+  }
   if (drainTimer) clearTimeout(drainTimer)
-  drainTimer = setTimeout(
-    () => {
-      drainTimer = null
-      void drainMcpSyncJobs().catch((error) => {
-        console.error("MCP sync coordinator drain failed", error)
-      })
-    },
-    Math.max(0, delayMs)
-  )
+  drainTimerDueAt = targetDueAt
+  drainTimer = setTimeout(() => {
+    drainTimer = null
+    drainTimerDueAt = null
+    void drainMcpSyncJobs().catch((error) => {
+      console.error("MCP sync coordinator drain failed", error)
+    })
+  }, clamped)
 }
 
 async function scheduleNextPersistedJob(now: number): Promise<void> {
@@ -238,6 +245,7 @@ async function scheduleNextPersistedJob(now: number): Promise<void> {
 export function __resetMcpSyncCoordinatorForTesting(): void {
   if (drainTimer) clearTimeout(drainTimer)
   drainTimer = null
+  drainTimerDueAt = null
   inFlightAgents.clear()
 }
 

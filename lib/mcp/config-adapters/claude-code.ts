@@ -85,6 +85,12 @@ function project(
   return { ...root, mcpServers: next }
 }
 
+function parseProjected(value: unknown): McpImportDraft[] {
+  const root = asRoot(value)
+  if (!root?.mcpServers || typeof root.mcpServers !== "object") return []
+  return dropInvalidDrafts(entriesFromMap(root.mcpServers))
+}
+
 export const CLAUDE_CODE_AGENT: McpAgentAdapter = {
   id: "claude-code",
   displayName: "Claude Code",
@@ -92,5 +98,6 @@ export const CLAUDE_CODE_AGENT: McpAgentAdapter = {
   writable: true,
   format: "json",
   parse,
+  parseProjected,
   project,
 }

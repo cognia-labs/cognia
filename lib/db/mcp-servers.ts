@@ -133,7 +133,9 @@ export async function createMcpServer(
     assertUniqueMcpNamespace(server.name, await db.mcpServers.toArray())
     await db.mcpServers.add(server)
     await db.mcpServerSummaries.put(toMcpServerSummary(server))
-    await enqueueSyncJobs(server.appsEnabled, server.revision ?? 1)
+    // M01/M02: Use transition enqueue so re-creating a same-name projected
+    // server clears any stale delete tombstone for that name.
+    await enqueueSyncJobsForTransition(server.appsEnabled, server.revision ?? 1, null, server)
   })
   wakeSyncCoordinator()
   return server
@@ -417,10 +419,10 @@ async function enqueueSyncJobsForTransition(
   next: McpServer | null
 ): Promise<void> {
   if (!apps) return
-  const renamed =
-    prev !== null &&
-    next !== null &&
-    normalizeMcpNamespace(prev.name) !== normalizeMcpNamespace(next.name)
+  // Use exact trimmed key equality (not case-insensitive) because JSON/TOML
+  // config maps are case-sensitive: renaming "Alpha" -> "alpha" must tombstone
+  // "Alpha" so the old key is not orphaned on disk (M01).
+  const renamed = prev !== null && next !== null && prev.name.trim() !== next.name.trim()
   for (const [rawAgentId, selected] of Object.entries(apps)) {
     if (!selected || !WRITABLE_AGENT_IDS.has(rawAgentId as AgentId)) continue
     const agentId = rawAgentId as AgentId
@@ -761,6 +763,7 @@ export async function bulkImportMcpServers(
   const byName = new Map(existing.map((s) => [normalizeMcpNamespace(s.name), s]))
   const creates: McpServer[] = []
   const updates: McpServer[] = []
+  const updateTransitions: Array<{ prev: McpServer; next: McpServer }> = []
 
   for (const draft of drafts) {
     try {
@@ -796,6 +799,7 @@ export async function bulkImportMcpServers(
         validateMcpDefinition(next)
         next = (await externalizeMcpSecrets(next)).server
         updates.push(next)
+        updateTransitions.push({ prev: collision, next })
         byName.set(normalizeMcpNamespace(next.name), next)
         result.updated += 1
         continue
@@ -849,9 +853,16 @@ export async function bulkImportMcpServers(
         await db.mcpServerSummaries.bulkPut(
           [...creates, ...updates].map((row) => toMcpServerSummary(row))
         )
-        for (const server of updates) {
-          await db.mcpCapabilityCache.where("serverId").equals(server.id).delete()
-          await enqueueSyncJobs(server.appsEnabled, server.revision ?? 1)
+        for (const { prev, next } of updateTransitions) {
+          await db.mcpCapabilityCache.where("serverId").equals(next.id).delete()
+          // M01: Overwriting a previously projected server resets trust to
+          // `pending`; emit tombstones so its old config is removed from agents.
+          await enqueueSyncJobsForTransition(
+            mergeAffectedApps(prev.appsEnabled, next.appsEnabled),
+            next.revision ?? 1,
+            prev,
+            next
+          )
         }
       }
     )

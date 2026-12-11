@@ -457,6 +457,10 @@ describe("M03 — atomic manifest projection and warning writes", () => {
         downloads: 120,
       })
     ).toBe(false)
+    // Source mismatch (e.g. marketplace -> local same-version reinstall) is rejected.
+    expect(
+      await patchPluginManifestProjection("p1", "2.0.0", { updateAvailable: false }, "marketplace")
+    ).toBe(false)
   })
 
   it("appends runtime warnings transactionally and idempotently", async () => {

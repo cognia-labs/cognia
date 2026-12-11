@@ -166,9 +166,13 @@ export async function syncToAgent(
         error: `Agent projection verification failed for ${agentId}`,
       }
     }
-    const projectedNames = new Set(adapter.parse(verified.parsed).map((draft) => draft.name))
+    const projectedNames = new Set(
+      (adapter.parseProjected ?? adapter.parse)(verified.parsed).map((draft) => draft.name)
+    )
+    const targetNames = new Set(targets.map((server) => server.name))
     const missing = targets.find((server) => !projectedNames.has(server.name))
-    const stale = tombstones.find((name) => projectedNames.has(name))
+    // Never treat an actively re-created/re-enabled target name as a stale tombstone (M01/M02).
+    const stale = tombstones.find((name) => !targetNames.has(name) && projectedNames.has(name))
     if (missing || stale) {
       return {
         ok: false,

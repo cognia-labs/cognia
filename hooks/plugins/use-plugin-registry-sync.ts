@@ -112,11 +112,13 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
       const updater = updaterMod.getPluginUpdater()
       const ids = rows.map((r) => r.id)
       let updates: { pluginId: string; latestVersion: string }[] = []
+      let checkedIds: ReadonlySet<string> | null = null
       let failedIds: ReadonlySet<string> = new Set()
       if (ids.length > 0) {
         if (typeof updater.checkForUpdatesDetailed === "function") {
           const report = await updater.checkForUpdatesDetailed(ids)
           updates = report.updates
+          checkedIds = report.checkedIds
           failedIds = report.failedIds
         } else {
           updates = await updater.checkForUpdates(ids)
@@ -128,12 +130,21 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
       await Promise.all(
         rows.map((row) => {
           const manifest = row.manifest as PluginManifestMetrics
-          // M03: Preserve the existing badge when an upstream lookup failed
-          // (offline / transient error) instead of falsely marking it up to date.
-          const wantsFlag = failedIds.has(row.id)
-            ? !!manifest.updateAvailable
-            : updateIds.has(row.id)
-          const metrics = catalog.get(row.id)
+          // M03: Preserve the existing badge when an upstream lookup failed or
+          // when the row was not loaded in the local runtime store (e.g. mobile
+          // Host-mirrored rows) instead of falsely clearing it.
+          const rowChecked = checkedIds ? checkedIds.has(row.id) : true
+          const wantsFlag =
+            failedIds.has(row.id) || !rowChecked
+              ? !!manifest.updateAvailable
+              : updateIds.has(row.id)
+          // Only apply Cognia marketplace rating/download metrics to Cognia
+          // marketplace plugins — never stamp them onto VS Code extensions or
+          // local/git/builtin plugins on an ID collision.
+          const metrics =
+            row.type !== "vscode-extension" && (!row.source || row.source === "marketplace")
+              ? catalog.get(row.id)
+              : undefined
           const nextRating = metrics?.rating ?? manifest.rating
           const nextDownloads = metrics?.downloads ?? manifest.downloads
           if (
@@ -144,13 +155,18 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
             return Promise.resolve(false)
           }
           // M03 P1: Never write back the pre-network `row.manifest` snapshot.
-          // Merge only projection fields inside a version-checked transaction
-          // so a concurrent upgrade to v2 cannot be clobbered back to v1.
-          return patchPluginManifestProjection(row.id, row.version, {
-            updateAvailable: wantsFlag,
-            ...(nextRating === undefined ? {} : { rating: nextRating }),
-            ...(nextDownloads === undefined ? {} : { downloads: nextDownloads }),
-          })
+          // Merge only projection fields inside a version+source-checked
+          // transaction so a concurrent upgrade or reinstall cannot be clobbered.
+          return patchPluginManifestProjection(
+            row.id,
+            row.version,
+            {
+              updateAvailable: wantsFlag,
+              ...(nextRating === undefined ? {} : { rating: nextRating }),
+              ...(nextDownloads === undefined ? {} : { downloads: nextDownloads }),
+            },
+            row.source
+          )
         })
       )
       toast.success(t("syncDone", { count: updateIds.size }))

@@ -370,6 +370,39 @@ describe("syncToAgent — happy paths", () => {
     expect(tree.mcpServers.fs).toBeDefined()
   })
 
+  it("verifies Claude Code root deletions without false failure on same-named project-scoped servers and tolerates re-created targets (M01/M02)", async () => {
+    mList.mockResolvedValueOnce([
+      makeServer({ name: "recreated", appsEnabled: { "claude-code": true } }),
+    ])
+    mRead.mockResolvedValueOnce({
+      path: "/home/u/.claude.json",
+      exists: true,
+      writable: true,
+      format: "json",
+      raw: "{}",
+      parsed: {
+        mcpServers: { deletedRoot: { type: "stdio", command: "old" } },
+        projects: {
+          "/repo/a": { mcpServers: { deletedRoot: { type: "stdio", command: "project-local" } } },
+        },
+      },
+    })
+    mockVerifiedWrite({ path: "/home/u/.claude.json" })
+
+    const res = await syncToAgent("claude-code", ["deletedRoot", "recreated"])
+    expect(res.ok).toBe(true)
+    const written = mWrite.mock.calls[0][1] as {
+      mcpServers: Record<string, unknown>
+      projects: Record<string, { mcpServers: Record<string, unknown> }>
+    }
+    expect(written.mcpServers.deletedRoot).toBeUndefined()
+    expect(written.mcpServers.recreated).toBeDefined()
+    expect(written.projects["/repo/a"].mcpServers.deletedRoot).toEqual({
+      type: "stdio",
+      command: "project-local",
+    })
+  })
+
   it("translates 'agent directory missing' into agent-not-installed", async () => {
     mList.mockResolvedValueOnce([])
     const cfg: AgentReadResult = {

@@ -213,12 +213,14 @@ export interface PluginManifestProjectionPatch {
 export async function patchPluginManifestProjection(
   id: string,
   expectedVersion: string,
-  patch: PluginManifestProjectionPatch
+  patch: PluginManifestProjectionPatch,
+  expectedSource?: PluginRow["source"]
 ): Promise<boolean> {
   const db = getDb()
   return db.transaction("rw", db.plugins, async () => {
     const current = await db.plugins.get(id)
     if (!current || current.version !== expectedVersion) return false
+    if (expectedSource !== undefined && current.source !== expectedSource) return false
     const manifest = current.manifest as Record<string, unknown> & PluginManifestProjectionPatch
     const nextUpdateAvailable =
       patch.updateAvailable !== undefined ? patch.updateAvailable : manifest.updateAvailable

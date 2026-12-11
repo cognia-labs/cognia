@@ -71,6 +71,12 @@ export interface McpAgentAdapter {
    */
   parse(value: unknown): McpImportDraft[]
   /**
+   * Optional scope-restricted parser for post-write projection verification
+   * when `parse()` reads additional non-projected scopes (e.g. Claude Code's
+   * `projects[*].mcpServers`, M01). Defaults to `parse()`.
+   */
+  parseProjected?(value: unknown): McpImportDraft[]
+  /**
    * Project `servers` into the existing parsed value tree (or `null` if the
    * file doesn't exist yet). Returns the new tree; Rust IPC re-serializes
    * via the appropriate format. Throws for read-only adapters.

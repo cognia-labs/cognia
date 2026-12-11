@@ -132,6 +132,22 @@ describe("usePluginRegistrySync", () => {
     })
   })
 
+  it("preserves updateAvailable for unchecked/mobile-mirrored rows absent from local runtime store (M03)", async () => {
+    listPluginsMock.mockResolvedValue([
+      row({ id: "mirrored.plugin", version: "1.0.0", manifest: { updateAvailable: true } }),
+    ])
+    checkForUpdatesDetailedMock.mockResolvedValue({
+      updates: [],
+      checkedIds: new Set<string>(),
+      failedIds: new Set<string>(),
+    })
+    const { result } = renderHook(() => usePluginRegistrySync(jest.fn(async () => {})))
+    await act(async () => {
+      await result.current.sync()
+    })
+    expect(patchProjectionMock).not.toHaveBeenCalled()
+  })
+
   it("reports a failure as a toast rather than an unhandled rejection", async () => {
     const refresh = jest.fn(async () => {
       throw new Error("registry down")
