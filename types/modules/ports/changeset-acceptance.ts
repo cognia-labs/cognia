@@ -16,6 +16,12 @@ export interface ChangesetAcceptancePort {
     rootId: string
     expectedRevision: string
   }): Promise<boolean>
+  /**
+   * Resolve the `owner/repo` full name for a local Git checkout path so
+   * kernel execution-root selection can match a Project's `github-repo`
+   * binding without importing `lib/github/` or `lib/git/`.
+   */
+  resolveRepositoryFullName?(repoPath: string): Promise<string | null>
 }
 
 declare module "@/lib/modules/ports" {

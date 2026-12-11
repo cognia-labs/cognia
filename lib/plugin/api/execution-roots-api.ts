@@ -176,9 +176,9 @@ export interface ResolveExecutionSourceRootOptions {
 
 async function defaultResolveRepoFullName(repoPath: string): Promise<string | null> {
   try {
-    const { createResolveTeamRepo } = await import("@/lib/github/repository-access")
-    const resolved = await createResolveTeamRepo()(repoPath)
-    return resolved?.fullName ?? null
+    const { loadPort } = await import("@/lib/modules/ports")
+    const port = await loadPort("changeset-acceptance")
+    return port?.resolveRepositoryFullName ? await port.resolveRepositoryFullName(repoPath) : null
   } catch {
     return null
   }

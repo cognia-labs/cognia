@@ -37,7 +37,10 @@ function task(overrides: Partial<AgentTask> = {}): AgentTask {
 }
 
 function fixture(row = task()) {
-  const createTask = jest.fn(async () => ({ id: "scheduled-1" }))
+  const createTask = jest.fn<
+    ReturnType<AgentTaskRuntimeDeps["createTask"]>,
+    Parameters<AgentTaskRuntimeDeps["createTask"]>
+  >(async () => ({ id: "scheduled-1" }))
   const runTaskNowMock = jest.fn(async () => ({ id: "execution-1", status: "completed" }))
   const startTaskNowMock = jest.fn(async () => ({
     executionId: "execution-1",
@@ -47,7 +50,10 @@ function fixture(row = task()) {
   const pauseTask = jest.fn(async () => true)
   const pauseTaskIfIdle = jest.fn(async () => true)
   const resumeTask = jest.fn(async () => true)
-  const bindSchedule = jest.fn(async () => undefined)
+  const bindSchedule = jest.fn<
+    ReturnType<AgentTaskRuntimeDeps["bindSchedule"]>,
+    Parameters<AgentTaskRuntimeDeps["bindSchedule"]>
+  >(async () => undefined)
   const moveTask = jest.fn(async () => row)
   const getExecution = jest.fn<
     ReturnType<AgentTaskRuntimeDeps["getExecution"]>,
@@ -435,6 +441,7 @@ describe("Workspace ownership & concurrent schedule binding (P1-06, P2-01)", () 
           location: "managedWorktree",
           projectId: "ws-bundle",
           projectRoot: "/worktree",
+          taskWorkspace: { taskId: "task-workspace:bundle:b1", workspaceKey: "bundle:b1" },
         },
       })
     )

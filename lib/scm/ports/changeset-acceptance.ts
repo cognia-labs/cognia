@@ -2,7 +2,11 @@ import { createScmHost, type ScmHost } from "@/lib/scm/host"
 import type { ChangesetAcceptancePort } from "@/types/modules/ports/changeset-acceptance"
 
 export function createChangesetAcceptancePort(
-  host: Pick<ScmHost, "getChangeset"> = createScmHost()
+  host: Pick<ScmHost, "getChangeset"> = createScmHost(),
+  resolveRepo: (repoPath: string) => Promise<{ fullName: string } | null> = async (repoPath) => {
+    const { createResolveTeamRepo } = await import("@/lib/github/repository-access")
+    return createResolveTeamRepo()(repoPath)
+  }
 ): ChangesetAcceptancePort {
   return {
     async matchesRevision({ changesetId, rootId, expectedRevision }) {
@@ -13,6 +17,10 @@ export function createChangesetAcceptancePort(
         return false
       }
       return true
+    },
+    async resolveRepositoryFullName(repoPath) {
+      const resolved = await resolveRepo(repoPath).catch(() => null)
+      return resolved?.fullName ?? null
     },
   }
 }

@@ -99,4 +99,13 @@ describe("createChangesetAcceptancePort", () => {
       })
     ).resolves.toBe(false)
   })
+
+  it("resolves repository fullName through the scm port for multi-repo root matching (P1-08)", async () => {
+    const port = createChangesetAcceptancePort(
+      { getChangeset: async () => changeset() },
+      async (repoPath) => (repoPath === "/repos/b" ? { fullName: "acme/repo-b" } : null)
+    )
+    await expect(port.resolveRepositoryFullName!("/repos/b")).resolves.toBe("acme/repo-b")
+    await expect(port.resolveRepositoryFullName!("/repos/other")).resolves.toBeNull()
+  })
 })
