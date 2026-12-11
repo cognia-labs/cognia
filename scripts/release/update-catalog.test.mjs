@@ -451,4 +451,22 @@ describe("cli", () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it("rejects blank or conflicting releaseNotes for the same channel and version (G03)", () => {
+    assert.throws(() => release("1.4.0", { releaseNotes: "   " }), /releaseNotes cannot be blank/)
+    const blank = release("1.4.0").map((e) => ({ ...e, releaseNotes: "   " }))
+    assert.ok(entryProblems(blank).some((p) => /releaseNotes cannot be blank/.test(p)))
+
+    const conflicting = [
+      ...release("1.4.0", { target: "darwin-arm64", releaseNotes: "Notes A" }),
+      ...release("1.4.0", { target: "linux-x64", releaseNotes: "Notes B" }),
+    ]
+    assert.ok(entryProblems(conflicting).some((p) => /conflicting releaseNotes/.test(p)))
+
+    const consistent = [
+      ...release("1.4.0", { target: "darwin-arm64", releaseNotes: "Same reviewed notes" }),
+      ...release("1.4.0", { target: "linux-x64", releaseNotes: "Same reviewed notes" }),
+    ]
+    assert.deepEqual(entryProblems(consistent), [])
+  })
 })

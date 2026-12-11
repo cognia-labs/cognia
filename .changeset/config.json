@@ -12,7 +12,7 @@
   ],
   "linked": [],
   "access": "restricted",
-  "baseBranch": "master",
+  "baseBranch": "dev",
   "updateInternalDependencies": "patch",
   "ignore": ["docs", "mobile"],
   "privatePackages": {

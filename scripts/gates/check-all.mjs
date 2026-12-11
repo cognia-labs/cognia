@@ -285,6 +285,8 @@ const REGISTRY = [
   { script: "plugin:sdk:standalone", group: "audit" },
 
   // Mirrored config / version files must agree across the tree.
+  { script: "changeset:validate", group: "sync" },
+  { script: "release:notes:check", group: "sync" },
   { script: "release:sync-keys:check", group: "sync" },
   { script: "version:sync:check", group: "sync" },
   { script: "config:sync:check", group: "sync" },

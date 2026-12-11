@@ -46,6 +46,7 @@ import {
   scanProblems,
   scanWithGrype,
 } from "./image-admission.mjs"
+import { loadUpdaterNotesForVersion, RELEASE_NOTES_DIR } from "./release-notes.mjs"
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const projectRoot = resolve(scriptDir, "../..")
@@ -321,6 +322,24 @@ export function entryProblems(entries) {
       problems.push(
         ...scanProblems(entry.vulnerabilityScan).map((problem) => `${where}: ${problem}`)
       )
+    }
+  }
+  const notesByRelease = new Map()
+  for (const entry of entries) {
+    if (!entry || entry.revoked || entry.releaseNotes === undefined) continue
+    if (typeof entry.releaseNotes !== "string" || entry.releaseNotes.trim().length === 0) {
+      problems.push(`${entry.kind} ${entry.channel}/${entry.version}: releaseNotes cannot be blank`)
+      continue
+    }
+    const key = `${entry.channel}/${entry.version}`
+    const normalized = entry.releaseNotes.trim()
+    const existing = notesByRelease.get(key)
+    if (existing !== undefined && existing !== normalized) {
+      problems.push(
+        `release ${key}: conflicting releaseNotes across targets/entries for the same version`
+      )
+    } else {
+      notesByRelease.set(key, normalized)
     }
   }
   for (const [key, server] of servers) {
@@ -603,7 +622,8 @@ const USAGE = `usage: update-catalog.mjs <command> [options]
                 | --image <repo> (--digest sha256:… | --tag <tag>)
                   [--fail-on critical|high|medium|low] [--waivers <waivers.json>]
                   [--grype <path>] [--release-repository <owner/repo>])
-               [--criticality routine|recommended|critical] [--notes <text>] [--released-at <iso>]
+               [--criticality routine|recommended|critical] [--notes <text> | --notes-file <path>]
+               [--release-notes-root <dir>] [--released-at <iso>]
                [--contract-version <n> --catalog-hash <hex>]   (default: this tree's contract)
                [--source-revision <commit>]                    (default: this tree's HEAD)
                An image's digest is resolved to its index; its provenance and SBOM
@@ -679,13 +699,39 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
         }
         console.log(`${options.image}: admitted index ${image.digest} built from ${sourceRevision}`)
       }
+      const version = need(options, "version")
+      const notesRoot = options["release-notes-root"]
+        ? resolve(options["release-notes-root"])
+        : projectRoot
+      const curatedPath = join(notesRoot, RELEASE_NOTES_DIR, `${version.replace(/^v/, "")}.json`)
+      const curated = existsSync(curatedPath)
+        ? loadUpdaterNotesForVersion(version, notesRoot)
+        : null
+      const explicitNotes = options["notes-file"]
+        ? readFileSync(resolve(options["notes-file"]), "utf8").trim()
+        : options.notes !== undefined
+          ? String(options.notes).trim()
+          : undefined
+      if (explicitNotes !== undefined && explicitNotes.length === 0) {
+        throw new Error("release notes cannot be empty")
+      }
+      if (curated && explicitNotes !== undefined && explicitNotes !== curated.updaterNotes.trim()) {
+        throw new Error(
+          `release notes for ${version} diverge from curated ${curatedPath}; omit --notes or update the curated record first`
+        )
+      }
+      if (options["release-notes-root"] && !curated) {
+        throw new Error(`missing curated release notes at ${curatedPath}`)
+      }
+      const resolvedNotes = explicitNotes ?? curated?.updaterNotes
+      const resolvedCriticality = options.criticality ?? curated?.note.criticality
       const entries = hostEntries({
-        version: need(options, "version"),
+        version,
         channel: need(options, "channel"),
         target,
-        releasedAt: options["released-at"] ?? new Date().toISOString(),
-        criticality: options.criticality,
-        releaseNotes: options.notes,
+        releasedAt: options["released-at"] ?? curated?.note.releasedAt ?? new Date().toISOString(),
+        criticality: resolvedCriticality,
+        releaseNotes: resolvedNotes,
         ...identity,
         sourceRevision,
         archive: archivePath

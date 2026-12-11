@@ -1,47 +1,25 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to Cognia are documented here and in the curated release
+records under `releases/notes/`.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
+Pending changes are tracked as Changeset entries under `.changeset/` and
+curated into structured bilingual release notes under `releases/notes/<version>.json`
+before tagging a release.
 
-- Initial project setup with Next.js 16 and React 19
-- Tauri 2.9 integration for cross-platform desktop applications
-- Tailwind CSS v4 with CSS variables and dark mode support
-- shadcn/ui component library with Radix UI primitives
-- Zustand for lightweight state management
-- Geist Font optimized with next/font
-- TypeScript configuration with strict mode
-- ESLint configuration for code quality
-- Jest and React Testing Library for testing
-- GitHub Actions CI/CD pipeline
-  - Quality checks (ESLint, TypeScript, security audit)
-  - Test suite with coverage reporting
-  - Tauri desktop builds for Windows, macOS, and Linux
-  - Release workflow for version tags
-
-### Documentation
-
-- Comprehensive README with installation and usage instructions
-- Chinese documentation (README_zh.md)
-- CI/CD setup guide (CI_CD.md)
-- Testing guide (TESTING.md)
-- AI assistant instructions (AGENTS.md, CLAUDE.md, GEMINI.md)
-
-## [0.1.0] - 2024-01-28
+## [0.1.0] - 2026-05-30
 
 ### Added
 
-- Initial release
-- Next.js 16 App Router setup
-- React 19 with new features support
-- Tauri 2.9 desktop wrapper
-- Basic UI components (Button)
-- Project structure and configuration
+- Initial public foundation release
+- Full Claude Code desktop client with chat, agents, and visual workflows
+- Cross-platform workspace across desktop (Tauri), web, and mobile (Capacitor)
+- Extensible plugin system with an in-app marketplace
 
-[Unreleased]: https://github.com/AstroAir/cognia-next/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/AstroAir/cognia-next/releases/tag/v0.1.0
+[Unreleased]: https://github.com/cognia-labs/cognia/compare/v0.1.0...dev
+[0.1.0]: https://github.com/cognia-labs/cognia/releases/tag/v0.1.0

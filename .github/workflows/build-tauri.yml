@@ -39,6 +39,11 @@ on:
         type: string
         required: false
         default: ""
+      keepDraft:
+        description: "Keep the release in draft state so the caller can attach downstream assets before final publication."
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
 
 jobs:
@@ -51,10 +56,34 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 26
+          cache: "pnpm"
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            sidecar/pnpm-lock.yaml
+
+      - name: Cache standalone npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-node26-npm-${{ hashFiles('sidecar/vscode-ext-host/package-lock.json', 'sidecar/webclone/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
+
+      - name: Install release gate dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Require curated release notes for tag
+        env:
+          RELEASE_TAG: ${{ inputs.tagName }}
+        run: |
+          pnpm changeset:validate
+          node scripts/release/release-notes.mjs validate --require-tag "$RELEASE_TAG"
 
       - name: Require Developer ID signing for tagged macOS releases
         env:
@@ -198,6 +227,19 @@ jobs:
             node scripts/ci/require-update-trust-root.mjs validate --env COGNIA_UPDATE_TRUST_ROOT
           fi
 
+      - name: Render curated updater release notes
+        id: release-notes
+        if: inputs.tagName != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tagName }}
+        run: |
+          {
+            echo "updater_notes<<COGNIA_UPDATER_NOTES_EOF"
+            node scripts/release/release-notes.mjs render-updater-notes --version "$RELEASE_TAG"
+            echo "COGNIA_UPDATER_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v1
         env:
@@ -217,8 +259,9 @@ jobs:
           args: --target ${{ matrix.target }}
           tagName: ${{ inputs.tagName }}
           releaseName: ${{ inputs.tagName }}
-          # Every matrix leg uploads to the same draft. The publish-release job
-          # makes it visible only after all signed artifacts are complete.
+          releaseBody: ${{ steps.release-notes.outputs.updater_notes }}
+          # Every matrix leg uploads to the same draft. Publication flips draft=false
+          # only after all signed artifacts and updater manifests pass verification.
           releaseDraft: true
           prerelease: ${{ contains(inputs.tagName, '-') }}
           uploadUpdaterJson: true
@@ -230,12 +273,32 @@ jobs:
         run: node scripts/ci/require-update-trust-root.mjs verify-export out --env NEXT_PUBLIC_UPDATE_TRUST_ROOT
 
   publish-release:
-    name: Publish complete release
+    name: Verify draft and publish release
     if: inputs.tagName != ''
     needs: build-tauri
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: "pnpm"
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            sidecar/pnpm-lock.yaml
+      - name: Cache standalone npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-node26-npm-${{ hashFiles('sidecar/vscode-ext-host/package-lock.json', 'sidecar/webclone/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
+      - name: Install release gate dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
       - name: Download verified Android release
         if: inputs.androidArtifact != ''
         uses: actions/download-artifact@v8
@@ -252,7 +315,24 @@ jobs:
         run: |
           sha256sum --check ./*.sha256
           gh release upload "$RELEASE_TAG" ./*.apk ./*.sha256 ./*.metadata.json ./android-mapping.txt --clobber
+      - name: Verify Tauri updater manifest completeness
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tagName }}
+        run: |
+          gh release download "$RELEASE_TAG" --pattern "latest.json" --output "$RUNNER_TEMP/latest.json" --clobber
+          node scripts/ci/release-publish-gate.mjs verify-updater --manifest "$RUNNER_TEMP/latest.json" --tag "$RELEASE_TAG"
+      - name: Apply curated GitHub release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tagName }}
+        run: |
+          node scripts/release/release-notes.mjs render-github --version "$RELEASE_TAG" --out "$RUNNER_TEMP/release-body.md"
+          gh release edit "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-body.md"
       - name: Publish verified release
+        if: inputs.keepDraft != true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -261,5 +341,11 @@ jobs:
           if [[ "$RELEASE_TAG" == *-* ]]; then
             gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
           else
-            gh release edit "$RELEASE_TAG" --draft=false --latest
+            gh release list --limit 100 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+            mark_latest=$(node scripts/ci/release-publish-gate.mjs decide-latest --tag "$RELEASE_TAG" --releases-json "$RUNNER_TEMP/releases.json")
+            if [[ "$mark_latest" == "true" ]]; then
+              gh release edit "$RELEASE_TAG" --draft=false --latest
+            else
+              gh release edit "$RELEASE_TAG" --draft=false --latest=false
+            fi
           fi

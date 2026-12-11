@@ -21,6 +21,7 @@ import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
 import {
+  CARGO_LOCK_CRATES,
   TARGETS,
   isValidVersion,
   extractVersion,
@@ -30,6 +31,16 @@ import {
   getIosVersion,
   isVersionSynced,
 } from "./version-sync.mjs"
+
+function makeCargoLock(version = "0.1.0", overrides = {}) {
+  const blocks = CARGO_LOCK_CRATES.map(
+    (name) => `[[package]]\nname = "${name}"\nversion = "${overrides[name] ?? version}"\n`
+  )
+  blocks.push(
+    '[[package]]\nname = "cognia-cli"\nversion = "9.9.9"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+  )
+  return `version = 4\n\n${blocks.join("\n")}`
+}
 
 const iosProject = () =>
   readFileSync(
@@ -205,11 +216,13 @@ test("CLI check rejects code-only drift and sync repairs it without changing the
         path,
         target.kind === "cargo"
           ? 'version = "0.1.0"\n'
-          : target.kind === "android-properties"
-            ? "versionName=0.1.0\nversionCode=1\n"
-            : target.kind === "ios-project"
-              ? iosProject()
-              : '{"version":"0.1.0"}\n'
+          : target.kind === "cargo-lock"
+            ? makeCargoLock("0.1.0")
+            : target.kind === "android-properties"
+              ? "versionName=0.1.0\nversionCode=1\n"
+              : target.kind === "ios-project"
+                ? iosProject()
+                : '{"version":"0.1.0"}\n'
       )
     }
     const check = spawnSync(process.execPath, [script, "--check"], { encoding: "utf8" })
@@ -299,11 +312,39 @@ test("replaceVersion is a no-op when no version literal is present", () => {
   assert.equal(replaceVersion(content, "json", "1.0.0"), content)
 })
 
+test("Cargo.lock updates only workspace crates and leaves external crates untouched", () => {
+  const lock = makeCargoLock("0.1.0", { "cognia-cli": "0.0.9" })
+  assert.equal(isVersionSynced(lock, "cargo-lock", "0.1.0"), false)
+  assert.match(extractVersion(lock, "cargo-lock"), /cognia-cli=0\.0\.9/)
+
+  const synced = replaceVersion(lock, "cargo-lock", "1.2.3")
+  assert.equal(isVersionSynced(synced, "cargo-lock", "1.2.3"), true)
+  assert.equal(extractVersion(synced, "cargo-lock"), "1.2.3")
+  // External crate with the same name must keep its registry version.
+  assert.match(
+    synced,
+    /name = "cognia-cli"\nversion = "9\.9\.9"\nsource = "registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index"/
+  )
+  // Idempotent.
+  assert.equal(replaceVersion(synced, "cargo-lock", "1.2.3"), synced)
+  // Missing workspace crate fails loudly.
+  assert.throws(
+    () =>
+      isVersionSynced(
+        'version = 4\n\n[[package]]\nname = "cognia-next"\nversion = "0.1.0"\n',
+        "cargo-lock",
+        "0.1.0"
+      ),
+    /missing workspace package/
+  )
+})
+
 test("TARGETS covers the app-version group and excludes independent packages", () => {
   const paths = TARGETS.map((t) => t.path)
   // App group present.
   assert.ok(paths.includes("src-tauri/tauri.conf.json"))
   assert.ok(paths.includes("src-tauri/Cargo.toml"))
+  assert.ok(paths.includes("Cargo.lock"))
   assert.ok(paths.includes("cli/package.json"))
   assert.ok(paths.includes("sidecar/package.json"))
   assert.ok(paths.includes("crates/cognia-sidecar/Cargo.toml"))
@@ -317,7 +358,7 @@ test("TARGETS covers the app-version group and excludes independent packages", (
   // Every target declares a known kind.
   for (const t of TARGETS) {
     assert.ok(
-      ["json", "cargo", "android-properties", "ios-project"].includes(t.kind),
+      ["json", "cargo", "cargo-lock", "android-properties", "ios-project"].includes(t.kind),
       `bad kind for ${t.path}`
     )
   }

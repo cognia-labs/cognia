@@ -84,6 +84,7 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
       - run: pnpm install --frozen-lockfile --prefer-offline
       - run: pnpm version:sync:check
+      - run: node scripts/release/release-notes.mjs validate --require-tag "$GITHUB_REF_NAME"
       - run: node --test scripts/sync/version-sync.test.mjs mobile/scripts/android-release.test.mjs mobile/scripts/android-app-links.test.mjs
       - name: Validate tag and prepare release signing and push configuration
         id: android-signing
@@ -129,6 +130,8 @@ jobs:
           ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
       - name: Preserve release crash mapping
         run: cp mobile/android/app/build/outputs/mapping/release/mapping.txt dist/mobile/android-mapping.txt
+      - name: Generate localized Google Play store release notes
+        run: node scripts/release/release-notes.mjs render-store-notes --version "$GITHUB_REF_NAME" --out-dir dist/mobile/store-notes
       - uses: actions/upload-artifact@v7
         with:
           name: android-release
@@ -173,6 +176,7 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
       - run: pnpm install --frozen-lockfile --prefer-offline
       - run: pnpm version:sync:check
+      - run: node scripts/release/release-notes.mjs validate --require-tag "$GITHUB_REF_NAME"
       - run: node --test scripts/sync/version-sync.test.mjs mobile/scripts/ios-release.test.mjs
       - name: Require App Store Connect upload credentials
         env:
@@ -207,6 +211,8 @@ jobs:
         run: node mobile/scripts/ios-release.mjs package
         env:
           IOS_SIGNING_DIRECTORY: ${{ steps.ios-signing.outputs.signing_directory }}
+      - name: Generate localized App Store release notes
+        run: node scripts/release/release-notes.mjs render-store-notes --version "$GITHUB_REF_NAME" --out-dir dist/ios/store-notes
       - name: Preserve verified iOS artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -248,6 +254,9 @@ jobs:
     with:
       tagName: ${{ github.ref_name }}
       androidArtifact: android-release
+      # Keep the GitHub release in draft until CLI, host archives, and plugin
+      # CLI assets are all attached and verified by `finalize-release` (G04).
+      keepDraft: true
     secrets: inherit
 
   publish-agent-hosts:
@@ -729,3 +738,129 @@ jobs:
             cat checksums.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # G13: Publish @cognia/agent-cli on the same tag workflow so `cognia-agent update`
+  # observes tagged releases from npm without drifting from GitHub Releases.
+  publish-agent-cli:
+    name: Publish Agent CLI (npm)
+    needs: [quality, test, build-tauri]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            sidecar/pnpm-lock.yaml
+          registry-url: https://registry.npmjs.org
+      - id: release
+        name: Check whether @cognia/agent-cli version is unpublished
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./cli/package.json').version")
+          if npm view "@cognia/agent-cli@$VERSION" version >/dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Cache standalone npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-node26-npm-${{ hashFiles('sidecar/vscode-ext-host/package-lock.json', 'sidecar/webclone/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
+      - if: steps.release.outputs.publish == 'true'
+        run: pnpm install --frozen-lockfile --prefer-offline
+      - if: steps.release.outputs.publish == 'true'
+        run: pnpm cli:build
+      - if: steps.release.outputs.publish == 'true'
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            pnpm --dir cli publish --tag beta --no-git-checks
+          else
+            pnpm --dir cli publish --no-git-checks
+          fi
+
+  # G03, G04, G09, G14: Atomic publication gate — verifies that every promised
+  # desktop, Android, CLI, host archive, plugin CLI, and updater manifest asset
+  # is present on the draft release, writes curated Markdown notes, computes
+  # `--latest` safely by SemVer, and publishes only once every check passes.
+  finalize-release:
+    name: Finalize and publish verified release
+    needs:
+      - build-tauri
+      - publish-agent-hosts
+      - publish-host-archives
+      - publish-plugin-cli
+      - publish-agent-cli
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            sidecar/pnpm-lock.yaml
+      - name: Cache standalone npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-node26-npm-${{ hashFiles('sidecar/vscode-ext-host/package-lock.json', 'sidecar/webclone/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Verify complete draft release and updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/draft-release.json"
+          gh release download "$GITHUB_REF_NAME" --pattern "latest.json" --output "$RUNNER_TEMP/latest.json" --clobber
+          node scripts/ci/release-publish-gate.mjs verify-draft \
+            --release-json "$RUNNER_TEMP/draft-release.json" \
+            --manifest "$RUNNER_TEMP/latest.json" \
+            --tag "$GITHUB_REF_NAME" \
+            --require-android \
+            --require-cli \
+            --require-hosts \
+            --require-plugin-cli
+      - name: Publish verified release with curated notes and safe latest pointer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          node scripts/release/release-notes.mjs render-github --version "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/release-body.md"
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-body.md" --draft=false --prerelease --latest=false
+          else
+            gh release list --limit 100 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+            mark_latest=$(node scripts/ci/release-publish-gate.mjs decide-latest --tag "$GITHUB_REF_NAME" --releases-json "$RUNNER_TEMP/releases.json")
+            if [[ "$mark_latest" == "true" ]]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-body.md" --draft=false --latest
+            else
+              gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-body.md" --draft=false --latest=false
+            fi
+          fi
+      - name: Notify website evidence refresh (optional)
+        if: env.WEBSITE_DISPATCH_TOKEN != ''
+        env:
+          WEBSITE_DISPATCH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: |
+          curl -sfS -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $WEBSITE_DISPATCH_TOKEN" \
+            "https://api.github.com/repos/cognia-labs/cognia-website/dispatches" \
+            -d "{\"event_type\":\"product-release\",\"client_payload\":{\"tag\":\"$GITHUB_REF_NAME\",\"sha\":\"$GITHUB_SHA\"}}"

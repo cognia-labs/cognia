@@ -12,6 +12,7 @@
  *   - crates/cognia-sandbox-runner/Cargo.toml (bundled with the desktop app)
  *   - crates/cognia-companion/Cargo.toml (reports the app version on the wire)
  *   - crates/cognia-server/Cargo.toml (the headless Host / terminal-host sidecar)
+ *   - Cargo.lock                     (workspace crate lock entries; `--locked` builds require parity)
  *   - cli/package.json               (@cognia/agent-cli — the `cognia-agent` CLI)
  *   - sidecar/package.json           (cognia-claude-sidecar, bundled in resources)
  *   - sidecar/vscode-ext-host/package.json
@@ -41,9 +42,24 @@ import { z } from "zod"
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 
 /**
+ * Workspace Cargo crate names whose `[[package]]` blocks in `Cargo.lock` track
+ * the root app version so `cargo build --locked` stays valid after version bumps.
+ */
+export const CARGO_LOCK_CRATES = [
+  "cognia-next",
+  "cognia-cli",
+  "cognia-sandbox-runner",
+  "cognia-companion",
+  "cognia-companion-rpc",
+  "cognia-sidecar",
+  "cognia-server",
+]
+
+/**
  * The app-version group. `kind` selects the replace/extract strategy:
  *   - "json":  the top-level `"version": "…"` field
  *   - "cargo": the first `version = "…"` line (the `[package]` version)
+ *   - "cargo-lock": workspace `[[package]]` blocks in `Cargo.lock` (no `source =`)
  *   - "android-properties": generated versionName and ordered versionCode
  *   - "ios-project": App target marketing and build versions
  */
@@ -61,6 +77,7 @@ export const TARGETS = [
   // crate's `CARGO_PKG_VERSION` to `service status` and the updater
   // (ADR-0196 P9).
   { path: "crates/cognia-server/Cargo.toml", kind: "cargo" },
+  { path: "Cargo.lock", kind: "cargo-lock" },
   { path: "cli/package.json", kind: "json" },
   { path: "sidecar/package.json", kind: "json" },
   { path: "sidecar/vscode-ext-host/package.json", kind: "json" },
@@ -173,7 +190,41 @@ function iosAppConfigurations(content) {
   return configurations
 }
 
+function cargoLockWorkspaceEntries(content) {
+  const tracked = new Set(CARGO_LOCK_CRATES)
+  const found = new Map()
+  const blockRe = /\[\[package\]\][\s\S]*?(?=\r?\n\[\[package\]\]|$)/g
+  for (const match of content.matchAll(blockRe)) {
+    const block = match[0]
+    // External registry/git crates carry a `source =` line; workspace members do not.
+    if (/^source\s*=/m.test(block)) continue
+    const name = /^name\s*=\s*"([^"]+)"/m.exec(block)?.[1]
+    if (!name || !tracked.has(name)) continue
+    if (found.has(name)) {
+      throw new Error(`Cargo.lock contains duplicate workspace package block for ${name}`)
+    }
+    const versionMatch = /^version\s*=\s*"([^"]+)"/m.exec(block)
+    if (!versionMatch) {
+      throw new Error(`Cargo.lock workspace package ${name} is missing a version line`)
+    }
+    found.set(name, {
+      name,
+      version: versionMatch[1],
+      index: match.index,
+      text: block,
+    })
+  }
+  const missing = CARGO_LOCK_CRATES.filter((name) => !found.has(name))
+  if (missing.length > 0) {
+    throw new Error(`Cargo.lock is missing workspace package block(s): ${missing.join(", ")}`)
+  }
+  return [...found.values()]
+}
+
 export function isVersionSynced(content, kind, version) {
+  if (kind === "cargo-lock") {
+    return cargoLockWorkspaceEntries(content).every((entry) => entry.version === version)
+  }
   if (kind === "ios-project") {
     const expected = getIosVersion(version)
     return iosAppConfigurations(content).every(
@@ -194,6 +245,12 @@ export function isVersionSynced(content, kind, version) {
 
 /** Extract the current version from a file's content, or null if not found. */
 export function extractVersion(content, kind) {
+  if (kind === "cargo-lock") {
+    const entries = cargoLockWorkspaceEntries(content)
+    const versions = new Set(entries.map((entry) => entry.version))
+    if (versions.size === 1) return entries[0].version
+    return entries.map((entry) => `${entry.name}=${entry.version}`).join(", ")
+  }
   if (kind === "ios-project") return iosAppConfigurations(content)[0].marketingVersion
   if (kind === "android-properties") return readAndroidProperty(content, "versionName")
   const re = kind === "cargo" ? CARGO_VERSION_RE : JSON_VERSION_RE
@@ -208,6 +265,15 @@ export function extractVersion(content, kind) {
  * before any `[dependencies]`), never a nested dependency version.
  */
 export function replaceVersion(content, kind, version) {
+  if (kind === "cargo-lock") {
+    const entries = cargoLockWorkspaceEntries(content).sort((a, b) => b.index - a.index)
+    for (const entry of entries) {
+      const updated = entry.text.replace(CARGO_VERSION_RE, `version = "${version}"`)
+      content =
+        content.slice(0, entry.index) + updated + content.slice(entry.index + entry.text.length)
+    }
+    return content
+  }
   if (kind === "ios-project") {
     const expected = getIosVersion(version)
     for (const item of iosAppConfigurations(content).sort((a, b) => b.index - a.index)) {

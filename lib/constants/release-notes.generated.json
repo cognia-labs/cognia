@@ -1,0 +1,74 @@
+[
+  {
+    "version": "0.1.0",
+    "date": "2026-05-30",
+    "channel": "stable",
+    "criticality": "routine",
+    "platforms": ["desktop", "macos", "windows", "linux", "ios", "android", "web", "cli", "host"],
+    "title": {
+      "en": "Cognia 0.1.0 — Foundation Release",
+      "zh": "Cognia 0.1.0 — 首个基础版本"
+    },
+    "summary": {
+      "en": "Initial public foundation release bringing Claude Code desktop chat, agents, visual workflows, cross-platform apps, and an extensible plugin system together.",
+      "zh": "首个公开基础版本，整合面向 Claude Code 的桌面对话、智能体、可视化工作流、跨端应用与可扩展插件体系。"
+    },
+    "highlightKeys": ["foundation", "claudeCodeClient", "crossPlatform", "pluginSystem"],
+    "highlights": [
+      {
+        "id": "foundation",
+        "category": "added",
+        "title": {
+          "en": "Initial public foundation release",
+          "zh": "首个公开基础版本发布"
+        },
+        "description": {
+          "en": "Establishes the core workspace, local persistence, settings, and release verification baseline.",
+          "zh": "建立核心工作空间、本地持久化、设置体系与发布校验基线。"
+        }
+      },
+      {
+        "id": "claudeCodeClient",
+        "category": "added",
+        "title": {
+          "en": "Full Claude Code desktop client with chat, agents, and workflows",
+          "zh": "完整的 Claude Code 桌面客户端，含对话、智能体与工作流"
+        },
+        "description": {
+          "en": "Run multi-step agent tasks, inspect diffs and artifacts, and automate repeatable flows in one workspace.",
+          "zh": "在统一工作空间内运行多步骤智能体任务、检视变更与产物，并编排可复用的自动化工作流。"
+        },
+        "platforms": ["desktop", "web", "cli"]
+      },
+      {
+        "id": "crossPlatform",
+        "category": "added",
+        "title": {
+          "en": "One codebase across desktop (Tauri), web, and mobile (Capacitor)",
+          "zh": "一套代码同时覆盖桌面（Tauri）、网页与移动端（Capacitor）"
+        },
+        "description": {
+          "en": "Shared static-export application bundle across desktop shells, browser clients, and native mobile companions.",
+          "zh": "桌面壳、浏览器客户端与原生移动伴侣共享同一静态导出应用产物。"
+        },
+        "platforms": ["desktop", "macos", "windows", "linux", "ios", "android", "web"]
+      },
+      {
+        "id": "pluginSystem",
+        "category": "added",
+        "title": {
+          "en": "Extensible plugin system with an in-app marketplace",
+          "zh": "可扩展插件系统，内置应用内市场"
+        },
+        "description": {
+          "en": "Install, govern, and author capability-scoped plugins with explicit permission contracts.",
+          "zh": "以显式权限契约安装、治理并开发按能力隔离的插件。"
+        },
+        "platforms": ["desktop", "web", "cli"]
+      }
+    ],
+    "breaking": false,
+    "changelogUrl": "https://cognia.cn/changelog/v0.1.0",
+    "releaseUrl": "https://github.com/cognia-labs/cognia/releases/tag/v0.1.0"
+  }
+]
