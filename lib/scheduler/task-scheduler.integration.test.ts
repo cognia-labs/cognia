@@ -2563,4 +2563,57 @@ describe("audit regressions: A1, A3, A11, and delivery-uncertain retry suppressi
     expect(hostRow?.status).toBe("completed")
     expect(hostRow?.actingIdentity?.trigger).toBe("schedule")
   })
+
+  it("P2-3 (A3): preserves draining release handle across stop() + initialize() so cancel-previous still waits", async () => {
+    const task = liveDraft({
+      id: "p2-3-restart-drain",
+      config: {
+        timeout: 10_000,
+        maxRetries: 0,
+        retryDelay: 50,
+        runMissedOnStartup: false,
+        overlapPolicy: "cancel-previous",
+      },
+    })
+    await schedulerDb.createTask(task)
+
+    let releaseOld!: () => void
+    let secondStartedBeforeOldExited = false
+    let oldExited = false
+    const oldEntered = new Promise<void>((resolve) => {
+      registerTaskExecutor("test", async () => {
+        resolve()
+        await new Promise<void>((done) => {
+          releaseOld = () => {
+            oldExited = true
+            done()
+          }
+        })
+        return { success: true }
+      })
+    })
+
+    const firstPromise = scheduler.runTaskNow(task.id)
+    await oldEntered
+    scheduler.stop()
+    await firstPromise
+
+    await scheduler.initialize()
+    expect(scheduler.getActiveWorkCount()).toBe(1)
+
+    registerTaskExecutor("test", async () => {
+      if (!oldExited) secondStartedBeforeOldExited = true
+      return { success: true }
+    })
+
+    const secondPromise = scheduler.runTaskNow(task.id)
+    // Give second run a tick to prove it is waiting on `executionReleases`, not racing ahead.
+    await new Promise((r) => setTimeout(r, 25))
+    expect(secondStartedBeforeOldExited).toBe(false)
+
+    releaseOld()
+    const second = await secondPromise
+    expect(second?.status).toBe("completed")
+    expect(secondStartedBeforeOldExited).toBe(false)
+  })
 })

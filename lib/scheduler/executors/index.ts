@@ -1603,10 +1603,18 @@ async function executeScriptTask(
 }
 
 function isDeliveryUncertainError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false
+  const candidate = err as {
+    deliveryUncertain?: unknown
+    errorCode?: unknown
+    code?: unknown
+    message?: unknown
+  }
   return (
-    typeof err === "object" &&
-    err !== null &&
-    (err as { deliveryUncertain?: unknown }).deliveryUncertain === true
+    candidate.deliveryUncertain === true ||
+    candidate.errorCode === "turn_delivery_uncertain" ||
+    candidate.code === "turn_delivery_uncertain" ||
+    (typeof candidate.message === "string" && /turn_delivery_uncertain/i.test(candidate.message))
   )
 }
 
@@ -1715,11 +1723,18 @@ async function executeExternalAgentTask(
     // Mint the Host executionRuns authority row before dispatching to
     // ExternalAgentManager so `enforceExternalRunAuthority` resolves a live
     // scheduled/service run instead of failing with `run_not_found` (A1).
+    // P2-2: guard against colliding with an unrelated pre-existing row id.
     const { startToolExecutionRun, finishToolExecutionRun } =
       await import("@/lib/execution/acting-authority")
     finishHostRun = finishToolExecutionRun
+    const existingCollision = await import("@/lib/db/schema")
+      .then(({ getDb }) => getDb().executionRuns.get(execution.id))
+      .catch(() => undefined)
+    const mintedRunId = existingCollision
+      ? `scheduled:${execution.id}:${crypto.randomUUID().slice(0, 8)}`
+      : execution.id
     const hostRun = await startToolExecutionRun(undefined, {
-      runId: execution.id,
+      runId: mintedRunId,
       automation: "schedule",
       title: `Scheduled external agent: ${task.name}`,
     })
@@ -1753,9 +1768,29 @@ async function executeExternalAgentTask(
       hostRunOutcome = true
       confirmExecutorStop()
       await workspaceLease?.settle("failed", executorStop)
+      // R-12 (F4): surface structured per-agent/host/workspace readiness
+      // diagnostic alongside the refusal instead of an opaque missing-agent string.
+      const { assessScheduledExternalAgentReadiness } = await import("../host-support")
+      const readiness = await assessScheduledExternalAgentReadiness(
+        {
+          agentId: payload.agentId,
+          ...(task.projectId ? { projectId: task.projectId } : {}),
+          ...(cwd ? { cwd } : {}),
+        },
+        {
+          loadAgentConfig: async () =>
+            registeredConfig
+              ? {
+                  enabled: registeredConfig.enabled !== false,
+                  config: registeredConfig as unknown as Record<string, unknown>,
+                }
+              : null,
+        }
+      ).catch(() => undefined)
       return {
         success: false,
         error: `No matching external agent for id: ${payload.agentId}`,
+        ...(readiness ? { output: { externalAgentReadiness: readiness } } : {}),
       }
     }
 
@@ -1773,6 +1808,8 @@ async function executeExternalAgentTask(
           error: settleErr instanceof Error ? settleErr.message : String(settleErr),
         })
         if (result.success) {
+          // P2-1: flip Host executionRuns outcome to failed when workspace capture fails.
+          hostRunOutcome = true
           return {
             success: false,
             error: `Workspace changes could not be settled: ${

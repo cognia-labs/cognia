@@ -3811,6 +3811,9 @@ export class ExternalAgentManager {
             `Connection timed out after ${connectTimeout}ms`
           )
         }
+        const deferredHealth = Boolean(
+          runtimePolicy.deferredServiceStartup && !instance.config.network?.endpoint
+        )
         this.updateInstanceState(agentId, instance, {
           connectionStatus: "connected",
           status: "ready",
@@ -3819,8 +3822,8 @@ export class ExternalAgentManager {
             executable: true,
             source: "connect",
             checkedAt: new Date(),
-            healthStatus: "healthy",
-            lastHealthCheckAt: new Date(),
+            healthStatus: deferredHealth ? "unknown" : "healthy",
+            ...(deferredHealth ? {} : { lastHealthCheckAt: new Date() }),
             blockingReasonCode: undefined,
             blockingReason: undefined,
             negotiation: {
@@ -5293,11 +5296,13 @@ export class ExternalAgentManager {
         [Symbol.asyncIterator]()
 
       while (true) {
+        let timedOutAfterStreamDispatch = false
         const nextResult = await this.withTimeout(
           streamIterator.next(),
           idleTimeoutMs,
           `External agent stream idle timeout after ${idleTimeoutMs}ms`,
           async () => {
+            timedOutAfterStreamDispatch = true
             try {
               await this.cancelAdapterSession(agentId, session.id, adapter)
             } catch (cancelError) {
@@ -5308,7 +5313,14 @@ export class ExternalAgentManager {
               })
             }
           }
-        )
+        ).catch((streamTimeoutErr: unknown) => {
+          // R-13 (Supp-1): mark post-dispatch stream idle timeouts as
+          // `deliveryUncertain` so callers never blindly retry an accepted turn.
+          if (timedOutAfterStreamDispatch && streamTimeoutErr instanceof Error) {
+            throw Object.assign(streamTimeoutErr, { deliveryUncertain: true })
+          }
+          throw streamTimeoutErr
+        })
 
         if (nextResult.done) {
           break
@@ -6960,12 +6972,21 @@ export class ExternalAgentManager {
       const instance = this.instances.get(agentId)
       if (!instance || instance.connectionStatus !== "connected") continue
 
+      const policy = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
+      if (
+        policy.deferredServiceStartup &&
+        !instance.config.network?.endpoint &&
+        adapter.getSessions().length === 0
+      ) {
+        // Service/bridge is not launched until the first session; keep health
+        // honestly "unknown" instead of claiming "healthy" without a live probe.
+        continue
+      }
+
       let attemptedReconnect = false
       try {
         const healthy = await adapter.healthCheck()
-        const authoritative = protocolAdapterRegistry
-          .runtimePolicy(instance.config.protocol)
-          .authoritativeSessions?.(adapter)
+        const authoritative = policy.authoritativeSessions?.(adapter)
         if (authoritative) {
           for (const sessionId of instance.sessions.keys()) {
             if (!adapter.getSession(sessionId)) instance.sessions.delete(sessionId)
@@ -7024,6 +7045,30 @@ export class ExternalAgentManager {
     const adapter = this.adapters.get(agentId)
     const instance = this.instances.get(agentId)
     if (!adapter) return false
+
+    const policy = instance
+      ? protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
+      : undefined
+    if (
+      instance &&
+      policy?.deferredServiceStartup &&
+      !instance.config.network?.endpoint &&
+      adapter.getSessions().length === 0
+    ) {
+      this.updateInstanceState(agentId, instance, {
+        validity: {
+          source: "health",
+          checkedAt: new Date(),
+          executable: true,
+          healthStatus: "unknown",
+          blockingReasonCode: undefined,
+          blockingReason: undefined,
+        },
+        branchReasonCode: "ok",
+        branchReason: "External agent service starts on first session",
+      })
+      return false
+    }
 
     try {
       const healthy = await adapter.healthCheck()

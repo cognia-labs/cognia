@@ -53,10 +53,18 @@ function isSchedulerOverlapConflictError(error: unknown): boolean {
 }
 
 function isDeliveryUncertainError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false
+  const candidate = error as {
+    deliveryUncertain?: unknown
+    errorCode?: unknown
+    code?: unknown
+    message?: unknown
+  }
   return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { deliveryUncertain?: unknown }).deliveryUncertain === true
+    candidate.deliveryUncertain === true ||
+    candidate.errorCode === "turn_delivery_uncertain" ||
+    candidate.code === "turn_delivery_uncertain" ||
+    (typeof candidate.message === "string" && /turn_delivery_uncertain/i.test(candidate.message))
   )
 }
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
@@ -2123,8 +2131,10 @@ class TaskSchedulerImpl {
     this.retryTimers.clear()
     this.retryChains.clear()
     this.queues.clear()
-    this.drainingByTask.clear()
-    this.executionReleases.clear()
+    // P2-3 (A3): do NOT clear `drainingByTask` or `executionReleases` on stop —
+    // an executor ignoring abort may still be executing in JS, and its own
+    // `.then()` removes both entries once the work actually exits. If the
+    // scheduler restarts before it exits, `cancel-previous` must still wait on it.
 
     // Unsubscribe leader-change listener (renderer driver only)
     if (this.leaderUnsubscribe) {
@@ -3043,7 +3053,7 @@ class TaskSchedulerImpl {
     // cancelled under the same id, so the id resolves to what happened.
     if (await this.withdrawQueuedStart(executionId)) return { cancelled: true }
 
-    const execution = await schedulerDb.getExecution(executionId)
+    const execution = await schedulerDb.getExecution(executionId, { includePendingStarts: true })
     if (!execution) return { cancelled: false, reason: "not-found" }
     if (execution.status !== "running" && execution.status !== "pending") {
       return { cancelled: false, reason: "already-settled", status: execution.status }
@@ -3896,11 +3906,15 @@ class TaskSchedulerImpl {
     // the same logical run).
     const overlapPolicy = resolveOverlapPolicy(task.config)
     const retryBlocked = retryChainActive && !isRetryExecution
+    // R-13 (A11): bound cross-instance liveness to task timeout + 60s grace so
+    // an abandoned row from a crashed peer instance cannot permanently DoS skip.
+    const maxLiveAgeMs =
+      Math.max(task.config.timeout || DEFAULT_EXECUTION_CONFIG.timeout, 10_000) + 60_000
     const remoteLiveIds =
       overlapPolicy !== "allow" &&
       !this.isTaskRunning(task.id) &&
       typeof db.listLiveTaskExecutionIds === "function"
-        ? await db.listLiveTaskExecutionIds(task.id)
+        ? await db.listLiveTaskExecutionIds(task.id, maxLiveAgeMs)
         : []
     if (
       overlapPolicy !== "allow" &&
@@ -4133,49 +4147,91 @@ class TaskSchedulerImpl {
     let createExecutionError: unknown
     try {
       if (overlapPolicy !== "allow" && typeof db.createExclusiveExecution === "function") {
-        await db.createExclusiveExecution(execution)
+        await db.createExclusiveExecution(execution, { maxLiveAgeMs })
       } else {
         await db.createExecution(execution)
       }
     } catch (error) {
       if (isSchedulerOverlapConflictError(error)) {
-        this.untrackRunning(execution)
-        this.executionControllers.delete(executionId)
-        release()
-        if (this.executionReleases.get(executionId) === released) {
-          this.executionReleases.delete(executionId)
+        // R-13 (A11): under `cancel-previous`, if two instances raced past the
+        // initial probe simultaneously, request cancellation of the winning peer
+        // execution, wait for it to release, and retry exclusive admission once.
+        let admittedAfterRetry = false
+        if (
+          overlapPolicy === "cancel-previous" &&
+          typeof db.createExclusiveExecution === "function"
+        ) {
+          const conflictingId = (error as { conflictingExecutionId?: string })
+            .conflictingExecutionId
+          if (conflictingId && this.executionChannel) {
+            try {
+              this.executionChannel.postMessage({
+                type: "execution-cancel-request",
+                executionId: conflictingId,
+              } satisfies ExecutionCancelRequest)
+            } catch {
+              // Channel closed; wait below will time out honestly.
+            }
+          }
+          const stopped = conflictingId
+            ? await this.awaitRemoteReleased(
+                task.id,
+                [conflictingId],
+                CANCEL_PREVIOUS_EXIT_TIMEOUT_MS,
+                db
+              )
+            : false
+          if (stopped && atHome() && executionLifecycleVersion === this.lifecycleVersion) {
+            try {
+              await db.createExclusiveExecution(execution, { maxLiveAgeMs })
+              admittedAfterRetry = true
+            } catch (retryErr) {
+              if (!isSchedulerOverlapConflictError(retryErr)) {
+                createExecutionError = retryErr
+              }
+            }
+          }
         }
-        if (overlapPolicy === "queue-one" || overlapPolicy === "queue-all") {
-          return this.bufferStart(task, executionId, {
-            overlapPolicy,
-            triggerSource,
-            retryAttempt,
-            scheduledFor: context.scheduledFor,
-            deferNextRunUpdate: context.deferNextRunUpdate,
-            scheduledSlotClaimed: context.scheduledSlotClaimed,
-            armedAtMs: context.armedAtMs,
-            payloadOverride: context.payloadOverride,
-            blockedBy: "overlap",
-            home: db,
-          })
+        if (!admittedAfterRetry && createExecutionError === undefined) {
+          this.untrackRunning(execution)
+          this.executionControllers.delete(executionId)
+          release()
+          if (this.executionReleases.get(executionId) === released) {
+            this.executionReleases.delete(executionId)
+          }
+          if (overlapPolicy === "queue-one" || overlapPolicy === "queue-all") {
+            return this.bufferStart(task, executionId, {
+              overlapPolicy,
+              triggerSource,
+              retryAttempt,
+              scheduledFor: context.scheduledFor,
+              deferNextRunUpdate: context.deferNextRunUpdate,
+              scheduledSlotClaimed: context.scheduledSlotClaimed,
+              armedAtMs: context.armedAtMs,
+              payloadOverride: context.payloadOverride,
+              blockedBy: "overlap",
+              home: db,
+            })
+          }
+          return this.createSkippedExecution(
+            task,
+            {
+              id: executionId,
+              triggerSource,
+              scheduledFor: context.scheduledFor,
+              terminalReason: "overlap-skipped",
+              message:
+                overlapPolicy === "cancel-previous"
+                  ? "Skipped: another instance started this task concurrently (cancel-previous)"
+                  : "Skipped: concurrent execution not allowed (overlap policy: skip)",
+              retryAttempt,
+            },
+            db
+          )
         }
-        return this.createSkippedExecution(
-          task,
-          {
-            id: executionId,
-            triggerSource,
-            scheduledFor: context.scheduledFor,
-            terminalReason: "overlap-skipped",
-            message:
-              overlapPolicy === "cancel-previous"
-                ? "Skipped: another instance started this task concurrently (cancel-previous)"
-                : "Skipped: concurrent execution not allowed (overlap policy: skip)",
-            retryAttempt,
-          },
-          db
-        )
+      } else {
+        createExecutionError = error
       }
-      createExecutionError = error
     }
     try {
       if (createExecutionError !== undefined) throw createExecutionError

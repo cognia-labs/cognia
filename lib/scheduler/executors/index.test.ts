@@ -2971,6 +2971,40 @@ describe("executeExternalAgentTask", () => {
       error: "delivery uncertain",
       terminalReason: "delivery-uncertain",
     })
+
+    // R-13: thrown errors carrying `errorCode: "turn_delivery_uncertain"` also suppress retries.
+    executeOnExternalAgentMock.mockRejectedValueOnce(
+      Object.assign(new Error("transport dropped"), { errorCode: "turn_delivery_uncertain" })
+    )
+    const codedThrow = await executeExternalAgentTask(
+      makeTask({ payload: { prompt: "hi", agentId: "a" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(codedThrow).toMatchObject({
+      success: false,
+      terminalReason: "delivery-uncertain",
+    })
+  })
+  it("flips Host executionRuns outcome to failed when post-execution workspace settle throws (P2-1)", async () => {
+    executeOnExternalAgentMock.mockResolvedValueOnce({
+      success: true,
+      sessionId: "s",
+      finalResponse: "ok",
+      duration: 1,
+      messages: [],
+      steps: [],
+      toolCalls: [],
+    })
+    settleTaskWorkspaceMock.mockRejectedValueOnce(new Error("capture disk full"))
+    const r = await executeExternalAgentTask(
+      makeTask({ payload: { prompt: "hi", agentId: "a", cwd: "/tmp" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(r.success).toBe(false)
+    expect(r.error).toMatch(/capture disk full/)
+    expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", true)
   })
 })
 

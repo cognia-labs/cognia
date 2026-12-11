@@ -1280,14 +1280,77 @@ describe("SchedulerDatabase", () => {
       const task = createMockTask({ id: "exclusive-task" })
       await schedulerDb.createTask(task)
       await schedulerDb.createExclusiveExecution(
-        createMockExecution(task.id, { id: "live-1", status: "running" })
+        createMockExecution(task.id, { id: "live-1", status: "running", startedAt: new Date() })
       )
-      expect(await schedulerDb.listLiveTaskExecutionIds(task.id)).toEqual(["live-1"])
+      expect(await schedulerDb.listLiveTaskExecutionIds(task.id, 60_000)).toEqual(["live-1"])
       await expect(
         schedulerDb.createExclusiveExecution(
-          createMockExecution(task.id, { id: "live-2", status: "running" })
+          createMockExecution(task.id, { id: "live-2", status: "running", startedAt: new Date() }),
+          { maxLiveAgeMs: 60_000 }
         )
       ).rejects.toMatchObject({ name: "SchedulerOverlapConflictError" })
+
+      // R-13 (A11): a crashed peer's stale row older than maxLiveAgeMs must not permanently DoS skip.
+      const staleTask = createMockTask({ id: "stale-exclusive-task" })
+      await schedulerDb.createTask(staleTask)
+      await schedulerDb.createExecution(
+        createMockExecution(staleTask.id, {
+          id: "crashed-old",
+          status: "running",
+          startedAt: new Date(Date.now() - 3_600_000),
+        })
+      )
+      expect(await schedulerDb.listLiveTaskExecutionIds(staleTask.id, 60_000)).toEqual([])
+      await expect(
+        schedulerDb.createExclusiveExecution(
+          createMockExecution(staleTask.id, {
+            id: "fresh-run",
+            status: "running",
+            startedAt: new Date(),
+          }),
+          { maxLiveAgeMs: 60_000 }
+        )
+      ).resolves.toBeUndefined()
+    })
+
+    it("merges persisted receipts in source-filtered/windowed queries and preserves delivery summary (R-13 A5)", async () => {
+      const task = createMockTask({ id: "receipt-delivery-task", type: "monitor" })
+      await schedulerDb.createTask(task)
+      const exec = createMockExecution(task.id, {
+        id: "exec-with-delivery",
+        taskType: "monitor",
+        status: "completed",
+        startedAt: new Date("2026-12-11T01:00:00.000Z"),
+        delivery: {
+          status: "partial",
+          eventType: "complete",
+          updatedAt: 1000,
+          channels: [
+            {
+              channel: "webhook",
+              status: "failed",
+              eventType: "complete",
+              attempts: 1,
+              attemptedAt: 1000,
+              error: "503",
+            },
+          ],
+        },
+      })
+      await schedulerDb.createExecution(exec)
+      await getDb().scheduledTaskRuns.clear()
+
+      const loaded = await schedulerDb.getExecution("exec-with-delivery")
+      expect(loaded?.delivery?.channels[0]).toMatchObject({ channel: "webhook", status: "failed" })
+
+      const recent = await schedulerDb.getRecentExecutionsMatching((t) => t === "monitor", 10)
+      expect(recent.map((r) => r.id)).toContain("exec-with-delivery")
+
+      const windowed = await schedulerDb.getExecutionsSinceMatching(
+        (t) => t === "monitor",
+        "2026-12-11T00:00:00.000Z"
+      )
+      expect(windowed.map((r) => r.id)).toContain("exec-with-delivery")
     })
   })
 })

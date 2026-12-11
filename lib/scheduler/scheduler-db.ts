@@ -118,6 +118,7 @@ interface CompactRunReceipt {
   startedAt: string
   completedAt?: string
   error?: string
+  delivery?: TaskExecution["delivery"]
 }
 
 function parseRunReceipts(raw: string | undefined): CompactRunReceipt[] {
@@ -158,6 +159,7 @@ function toCompactRunReceipt(execution: TaskExecution): CompactRunReceipt {
     startedAt: execution.startedAt.toISOString(),
     ...(execution.completedAt ? { completedAt: execution.completedAt.toISOString() } : {}),
     ...(trimmedError !== undefined ? { error: trimmedError } : {}),
+    ...(execution.delivery ? { delivery: execution.delivery } : {}),
   }
 }
 
@@ -188,6 +190,7 @@ function materializeReceipt(task: DBScheduledTask, receipt: CompactRunReceipt): 
     startedAt: new Date(receipt.startedAt),
     ...(receipt.completedAt ? { completedAt: new Date(receipt.completedAt) } : {}),
     ...(receipt.error !== undefined ? { error: receipt.error } : {}),
+    ...(receipt.delivery ? { delivery: receipt.delivery } : {}),
     logs: [],
   }
 }
@@ -721,14 +724,27 @@ class SchedulerDatabase {
   /**
    * Return the IDs of currently live (`running` or non-queued `pending`)
    * executions of `taskId` in the shared account database (A11).
+   *
+   * When `maxLiveAgeMs` is provided, rows whose `startedAt` is older than
+   * `now - maxLiveAgeMs` are treated as stale/crashed so an abandoned row from
+   * a crashed peer instance cannot permanently DoS `overlapPolicy: "skip"` (R-13).
    */
-  async listLiveTaskExecutionIds(taskId: string): Promise<string[]> {
+  async listLiveTaskExecutionIds(taskId: string, maxLiveAgeMs?: number): Promise<string[]> {
+    const cutoffMs =
+      maxLiveAgeMs !== undefined && maxLiveAgeMs > 0 ? Date.now() - maxLiveAgeMs : undefined
     const rows = await this.executions
       .where("taskId")
       .equals(taskId)
-      .filter(
-        (row) => (row.status === "running" || row.status === "pending") && row.dispatch !== "queued"
-      )
+      .filter((row) => {
+        if ((row.status !== "running" && row.status !== "pending") || row.dispatch === "queued") {
+          return false
+        }
+        if (cutoffMs !== undefined) {
+          const startedMs = Date.parse(row.startedAt)
+          if (!Number.isNaN(startedMs) && startedMs < cutoffMs) return false
+        }
+        return true
+      })
       .toArray()
     return rows.map((row) => row.id)
   }
@@ -738,8 +754,14 @@ class SchedulerDatabase {
    * another live (`running` or non-queued `pending`) execution already exists
    * for the same task in this shared account database (A11).
    */
-  async createExclusiveExecution(execution: TaskExecution): Promise<void> {
-    return this.createExecution(execution, { disallowOverlap: true })
+  async createExclusiveExecution(
+    execution: TaskExecution,
+    options?: { maxLiveAgeMs?: number }
+  ): Promise<void> {
+    return this.createExecution(execution, {
+      disallowOverlap: true,
+      ...(options?.maxLiveAgeMs !== undefined ? { maxLiveAgeMs: options.maxLiveAgeMs } : {}),
+    })
   }
 
   /**
@@ -759,8 +781,12 @@ class SchedulerDatabase {
    */
   async createExecution(
     execution: TaskExecution,
-    options?: { disallowOverlap?: boolean }
+    options?: { disallowOverlap?: boolean; maxLiveAgeMs?: number }
   ): Promise<void> {
+    const cutoffMs =
+      options?.maxLiveAgeMs !== undefined && options.maxLiveAgeMs > 0
+        ? Date.now() - options.maxLiveAgeMs
+        : undefined
     await this.transaction("rw", [this.tasks, this.executions], async () => {
       const existing = await this.executions.get(execution.id)
       if (existing && existing.dispatch !== "queued") {
@@ -776,12 +802,20 @@ class SchedulerDatabase {
         const conflicting = await this.executions
           .where("taskId")
           .equals(execution.taskId)
-          .filter(
-            (row) =>
-              row.id !== execution.id &&
-              (row.status === "running" || row.status === "pending") &&
-              row.dispatch !== "queued"
-          )
+          .filter((row) => {
+            if (
+              row.id === execution.id ||
+              (row.status !== "running" && row.status !== "pending") ||
+              row.dispatch === "queued"
+            ) {
+              return false
+            }
+            if (cutoffMs !== undefined) {
+              const startedMs = Date.parse(row.startedAt)
+              if (!Number.isNaN(startedMs) && startedMs < cutoffMs) return false
+            }
+            return true
+          })
           .first()
         if (conflicting) {
           throw new SchedulerOverlapConflictError(execution.taskId, conflicting.id)
@@ -966,9 +1000,29 @@ class SchedulerDatabase {
       .filter((execution) => ownsTaskType(execution.taskType))
       .limit(limit)
       .toArray()
-    return dbExecutions
+    const results = dbExecutions
       .map(safeDeserializeExecution)
       .filter((execution): execution is TaskExecution => execution !== null)
+
+    const seen = new Set(results.map((e) => e.id))
+    const tasksWithReceipts = await this.tasks
+      .filter((row) => Boolean(row.recentRunReceipts) && ownsTaskType(row.type))
+      .toArray()
+      .catch(() => [] as DBScheduledTask[])
+    let added = false
+    for (const task of tasksWithReceipts) {
+      for (const receipt of parseRunReceipts(task.recentRunReceipts)) {
+        if (seen.has(receipt.id)) continue
+        seen.add(receipt.id)
+        results.push(materializeReceipt(task, receipt))
+        added = true
+      }
+    }
+    if (added) {
+      results.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+      if (results.length > limit) results.length = limit
+    }
+    return results
   }
 
   /**
@@ -986,9 +1040,28 @@ class SchedulerDatabase {
       .reverse()
       .filter((execution) => ownsTaskType(execution.taskType))
       .toArray()
-    return dbExecutions
+    const results = dbExecutions
       .map(safeDeserializeExecution)
       .filter((execution): execution is TaskExecution => execution !== null)
+
+    const seen = new Set(results.map((e) => e.id))
+    const tasksWithReceipts = await this.tasks
+      .filter((row) => Boolean(row.recentRunReceipts) && ownsTaskType(row.type))
+      .toArray()
+      .catch(() => [] as DBScheduledTask[])
+    let added = false
+    for (const task of tasksWithReceipts) {
+      for (const receipt of parseRunReceipts(task.recentRunReceipts)) {
+        if (seen.has(receipt.id) || receipt.startedAt < sinceIso) continue
+        seen.add(receipt.id)
+        results.push(materializeReceipt(task, receipt))
+        added = true
+      }
+    }
+    if (added) {
+      results.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+    }
+    return results
   }
 
   /**

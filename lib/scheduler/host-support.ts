@@ -475,9 +475,56 @@ export async function assessScheduledExternalAgentReadiness(
     }
   }
 
-  if (deps.checkPlacement) {
+  const agentReady = checks.some((check) => check.dimension === "agent" && check.status === "ready")
+  const checkPlacement =
+    deps.checkPlacement ??
+    (host.platform === "headless" && agentReady && Boolean(input.projectId || resolvedCwd)
+      ? async ({
+          agentId,
+          projectId,
+          cwd,
+        }: {
+          agentId: string
+          projectId?: string
+          cwd?: string
+        }): Promise<
+          { ok: true } | { ok: false; code?: "missing-image" | "placement-refused"; reason: string }
+        > => {
+          const [{ ensureHostAgentPlacement }, { getExternalAgentManager }] = await Promise.all([
+            import("@/lib/sandbox/host-agent-placement"),
+            import("@/lib/ai/agent/external/manager"),
+          ])
+          const result = await ensureHostAgentPlacement(
+            {
+              agentId,
+              ...(projectId ? { projectId } : {}),
+              ...(cwd ? { cwd, projectPath: cwd } : {}),
+            },
+            getExternalAgentManager()
+          )
+          if (
+            result &&
+            typeof result === "object" &&
+            "kind" in result &&
+            result.kind === "refused"
+          ) {
+            const reason =
+              "reason" in result && typeof result.reason === "string"
+                ? result.reason
+                : "Host placement refused"
+            return {
+              ok: false,
+              code: /image|bundle/i.test(reason) ? "missing-image" : "placement-refused",
+              reason,
+            }
+          }
+          return { ok: true }
+        }
+      : undefined)
+
+  if (checkPlacement) {
     try {
-      const placement = await deps.checkPlacement({
+      const placement = await checkPlacement({
         agentId: input.agentId,
         projectId: input.projectId,
         cwd: resolvedCwd,
