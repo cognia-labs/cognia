@@ -104,7 +104,8 @@ services:
       # instead. Empty by default: the runtime service below exists only with
       # the remote-browser profile, and a workspace routed to a runtime that
       # is not running fails every run. Set it to `default` together with
-      # that profile.
+      # that profile and docker-compose.workspace-runtime-agents.yml, which
+      # stages the agent CLIs the runtime image lacks.
       COGNIA_WORKSPACE_RUNTIME_WORKSPACES: ${COGNIA_WORKSPACE_RUNTIME_WORKSPACES:-}
     volumes:
       - cognia_workspaces:/workspaces

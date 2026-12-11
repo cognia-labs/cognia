@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 
 import { chromium, devices } from "playwright-core"
 
+import { readAgentBundle, withBundlePath } from "./agent-commands.mjs"
 import { RemoteChromiumService } from "./browser-service.mjs"
 import { WorkspaceFileBridge } from "./file-bridge.mjs"
 import { RuntimeEventJournal, createRuntimeServer } from "./runtime-server.mjs"
@@ -61,11 +62,21 @@ const browserService = new RemoteChromiumService({
   warmPoolSize,
   warmPoolTtlMs: positiveInteger("COGNIA_BROWSER_WARM_POOL_TTL_MS", 5 * 60 * 1000),
 })
+// The agent bundle a deployment staged into /cognia, if any: its CLIs go
+// first on the agents' PATH, and health reports what it offers.
+const agentBundle = await readAgentBundle()
 const supervisor = new AgentSupervisor({
   workspaceRoot,
+  hostEnv: { ...process.env, PATH: withBundlePath(agentBundle, process.env.PATH) },
   onEvent: (event) => eventJournal.publish(event),
 })
-const runtime = createRuntimeServer({ secret, browserService, supervisor, eventJournal })
+const runtime = createRuntimeServer({
+  secret,
+  browserService,
+  supervisor,
+  agentBundle,
+  eventJournal,
+})
 const address = await runtime.listen(port, host)
 if (warmPoolSize > 0) {
   void browserService.prewarmDefault().catch(() => undefined)

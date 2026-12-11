@@ -1,0 +1,57 @@
+# Agent CLIs for the persistent workspace runtime (ADR-0183 bundle).
+#
+# The workspace runtime image carries no agent CLI of its own. A deployment
+# that routes agents to it (COGNIA_WORKSPACE_RUNTIME_WORKSPACES) adds this
+# file, which stages the deployment's agent bundle into /cognia the way a
+# sandbox driver does (`cognia-sandboxd install`) and mounts it read-only in
+# the runtime, whose agents then find the bundle's commands first on PATH.
+# Without it, cognia-server refuses every routed agent before it starts
+# (`workspace_runtime_command_missing`).
+#
+#   docker compose -f docker-compose.t2.yml \
+#     -f docker-compose.workspace-runtime-agents.yml \
+#     --profile remote-browser up -d
+#
+# COGNIA_AGENT_BUNDLE_IMAGE must name a digest-pinned bundle
+# (ghcr.io/<owner>/cognia-agent-bundle:vX.Y.Z@sha256:<digest>). The staging
+# steps rerun on every `up` and install only what changed.
+
+x-agent-bundle-stage: &agent-bundle-stage
+  profiles: [remote-browser]
+  image: ${COGNIA_AGENT_BUNDLE_IMAGE:?set COGNIA_AGENT_BUNDLE_IMAGE to the digest-pinned agent bundle}
+  # `install` writes only into the volume and its files are root-owned: no
+  # capabilities, no network, no writable rootfs (as the sandbox driver's
+  # staging containers run).
+  user: "0"
+  network_mode: none
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  volumes:
+    - workspace_runtime_agent_bundle:/cognia
+  restart: "no"
+
+services:
+  workspace-runtime-agent-bundle-core:
+    <<: *agent-bundle-stage
+    command: ["install", "--stage", "core"]
+
+  # The runtime image is glibc (Playwright on Ubuntu).
+  workspace-runtime-agent-bundle-libc:
+    <<: *agent-bundle-stage
+    command: ["install", "--stage", "libc", "--libc", "glibc"]
+    depends_on:
+      workspace-runtime-agent-bundle-core:
+        condition: service_completed_successfully
+
+  workspace-runtime-default:
+    depends_on:
+      workspace-runtime-agent-bundle-libc:
+        condition: service_completed_successfully
+    volumes:
+      - workspace_runtime_agent_bundle:/cognia:ro
+
+volumes:
+  workspace_runtime_agent_bundle:

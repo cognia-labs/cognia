@@ -592,6 +592,24 @@ Set `COGNIA_WORKSPACE_RUNTIME_SECRET` to at least 32 random characters, set
 then start both `server` and `remote-browser` profiles. Without that last
 variable the `default` workspace stays on the runner path; with it but without
 the profile, every run in `default` fails, which is why it is empty by default.
+
+The runtime image carries no agent CLI. A workspace routed to it also needs
+`docker-compose.workspace-runtime-agents.yml`, which stages the deployment's
+agent bundle (`COGNIA_AGENT_BUNDLE_IMAGE`, digest-pinned) into `/cognia` with
+the bundle's own `cognia-sandboxd install`, as a sandbox driver does, and
+mounts it read-only in the runtime; its commands then come first on the
+agents' PATH:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.t2.yml \
+  -f docker-compose.workspace-runtime-agents.yml \
+  --profile server --profile remote-browser up -d --wait
+```
+
+The runtime's `/v1/health` names the bundle it found (`agentBundle`: release,
+libc tree, commands), `null` without one. cognia-server asks the runtime to
+resolve each agent's command before starting it and refuses one it cannot
+find (`workspace_runtime_command_missing`) instead of failing on `ENOENT`.
 The runtime writes its per-workspace secret into a private named volume
 mounted read-only by `cognia-server`. Users must still enable the experiment
 in Cognia settings. Add one identically isolated service/secret per additional

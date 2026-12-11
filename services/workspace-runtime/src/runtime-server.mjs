@@ -1,6 +1,7 @@
 import crypto from "node:crypto"
 import http from "node:http"
 
+import { resolveCommand } from "./agent-commands.mjs"
 import { PRIVATE_PROTOCOL_VERSION, protocolEnvelope } from "./protocol.mjs"
 
 const MAX_CONTROL_BODY_BYTES = 4 * 1024 * 1024
@@ -385,6 +386,15 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
     "browser.cancel": ({ sessionId }) => browser.cancelAction(sessionId),
     ...(supervisor
       ? {
+          // What `agent.spawn` would start, so the Host can refuse an agent
+          // this runtime has no CLI for before starting anything.
+          "agent.resolve": async ({ command, env, cwd } = {}) => ({
+            command,
+            path: await resolveCommand(command, {
+              envPath: typeof env?.PATH === "string" ? env.PATH : (supervisor.baseEnv?.PATH ?? ""),
+              cwd: await supervisor.resolveCwd(cwd ?? supervisor.workspaceRoot),
+            }),
+          }),
           "agent.spawn": (payload) => supervisor.spawn(payload),
           "agent.send": ({ id, message }) => supervisor.send(id, message),
           "agent.kill": ({ id }) => supervisor.kill(id),
@@ -532,11 +542,14 @@ export class MediaLatestStore {
 /**
  * `supervisor` is optional: the desktop's local-mode entrypoint (ADR-0201)
  * hosts only the browser service, and then serves no `agent.*` operations.
+ * `agentBundle` is the staged agent bundle (`readAgentBundle`), reported on
+ * health so a runtime without agent CLIs says so.
  */
 export function createRuntimeServer({
   secret,
   browserService,
   supervisor = null,
+  agentBundle = null,
   eventJournal = new RuntimeEventJournal(),
 }) {
   if (typeof secret !== "string" || secret.length < 32) {
@@ -565,6 +578,17 @@ export function createRuntimeServer({
           status: "ready",
           browser: "ready",
           supervisor: supervisor ? "ready" : "absent",
+          ...(supervisor
+            ? {
+                agentBundle: agentBundle
+                  ? {
+                      releaseTag: agentBundle.releaseTag,
+                      libc: agentBundle.libc,
+                      commands: agentBundle.commands,
+                    }
+                  : null,
+              }
+            : {}),
           ...(browserService.mode === "local" ? { mode: "local" } : {}),
           ...(warmPool && warmPool.maxSize > 0 ? { warmPool } : {}),
         })

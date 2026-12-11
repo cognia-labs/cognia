@@ -118,3 +118,13 @@ envsubst` and apply it in the same namespace. Each rendered runtime receives
   `workspace-runtime-{workspace}:27910`. Keep the feature flag false until the
   image, Secret, PVC, and health probe exist. Never mount another workspace,
   the host filesystem, or a container-runtime socket into these pods.
+  The runtime image carries no agent CLI: a workspace in
+  `remoteBrowserWorkspaces` runs its agents there only after
+  `workspace-runtime-agent-bundle.patch.yaml` (rendered with the same
+  `WORKSPACE_ID` and a digest-pinned `AGENT_BUNDLE_IMAGE`) is applied with
+  `kubectl patch statefulset workspace-runtime-<id> --type strategic
+--patch-file`. Its init containers stage the bundle into an `emptyDir` at
+  `/cognia` with the bundle's own `cognia-sandboxd install`; the runtime
+  mounts it read-only and reports it on `/v1/health` (`agentBundle`).
+  Without it cognia-server refuses each routed agent before it starts
+  (`workspace_runtime_command_missing`).

@@ -234,6 +234,8 @@ test("health and control use a versioned authenticated protocol", async (t) => {
     status: "ready",
     browser: "ready",
     supervisor: "ready",
+    // No bundle staged: the runtime says it carries no agent CLIs.
+    agentBundle: null,
   })
 
   const response = await fetch(`${baseUrl}/v1/control`, {
@@ -560,7 +562,8 @@ test("runs without a supervisor and refuses agent operations", async (t) => {
   )
   assert.equal(health.supervisor, "absent")
   assert.equal(health.mode, "local")
-  for (const type of ["agent.spawn", "agent.list", "toString", "__proto__"]) {
+  assert.equal("agentBundle" in health, false)
+  for (const type of ["agent.spawn", "agent.resolve", "agent.list", "toString", "__proto__"]) {
     const response = await fetch(`http://127.0.0.1:${address.port}/v1/control`, {
       method: "POST",
       headers,
@@ -569,6 +572,57 @@ test("runs without a supervisor and refuses agent operations", async (t) => {
     assert.equal(response.status, 400)
     assert.equal((await response.json()).code, "unknown_operation")
   }
+})
+
+test("health names the staged agent bundle and agent.resolve answers without running anything", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cognia-runtime-resolve-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const bin = path.join(root, "bin")
+  await fs.mkdir(bin)
+  const marker = path.join(root, "ran")
+  await fs.writeFile(path.join(bin, "codex"), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+  const supervisor = {
+    ...supervisorStub(),
+    workspaceRoot: root,
+    baseEnv: { PATH: `${bin}:/nonexistent` },
+    resolveCwd: async (cwd) => cwd,
+  }
+  const runtime = createRuntimeServer({
+    secret: "x".repeat(32),
+    browserService: serviceStub(),
+    supervisor,
+    agentBundle: { releaseTag: "v1.2.3", libc: "glibc", commands: ["codex"], bin: [bin] },
+  })
+  const address = await runtime.listen(0, "127.0.0.1")
+  t.after(() => runtime.close())
+  const baseUrl = `http://127.0.0.1:${address.port}`
+  const headers = {
+    authorization: `Bearer ${"x".repeat(32)}`,
+    "content-type": "application/json",
+  }
+  const health = await fetch(`${baseUrl}/v1/health`, { headers }).then((r) => r.json())
+  assert.deepEqual(health.agentBundle, {
+    releaseTag: "v1.2.3",
+    libc: "glibc",
+    commands: ["codex"],
+  })
+  const resolve = (payload) =>
+    fetch(`${baseUrl}/v1/control`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ version: 1, type: "agent.resolve", payload }),
+    }).then((r) => r.json())
+  assert.equal(
+    (await resolve({ command: "codex", cwd: root })).payload.path,
+    path.join(bin, "codex")
+  )
+  assert.equal((await resolve({ command: "claude", cwd: root })).payload.path, null)
+  // The request's own PATH wins over the runtime's.
+  assert.equal(
+    (await resolve({ command: "codex", env: { PATH: "/nonexistent" }, cwd: root })).payload.path,
+    null
+  )
+  await assert.rejects(fs.access(marker), "resolving never runs the command")
 })
 
 function loginFrame(url, filled) {

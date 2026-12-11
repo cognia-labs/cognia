@@ -25,6 +25,9 @@ pub const WORKSPACE_RUNTIME_URL_ENV: &str = "COGNIA_WORKSPACE_RUNTIME_URL";
 /// (`services/workspace-runtime/src/main.mjs`), so one value configures both
 /// halves of a single-machine topology.
 pub const WORKSPACE_RUNTIME_SECRET_ENV: &str = "COGNIA_WORKSPACE_RUNTIME_SECRET";
+/// The refusal of an agent whose command the workspace runtime cannot
+/// resolve: its image carries no agent CLI, and no bundle was staged into it.
+pub const WORKSPACE_RUNTIME_COMMAND_MISSING: &str = "workspace_runtime_command_missing";
 
 #[derive(Clone)]
 pub struct WorkspaceRuntimeEndpoint {
@@ -597,6 +600,38 @@ impl WorkspaceRuntimeBackend {
         Ok(endpoint)
     }
 
+    /// Refuse an agent whose command this runtime cannot resolve, before
+    /// anything starts. The runtime image carries no agent CLI of its own
+    /// (a deployment stages the agent bundle into it), and without this
+    /// probe the first sign was `agent.spawn` failing with a bare `ENOENT`.
+    async fn ensure_command(
+        &self,
+        endpoint: &WorkspaceRuntimeEndpoint,
+        workspace_id: &str,
+        config: &ExternalAgentSpawnConfig,
+        runtime_cwd: &str,
+    ) -> Result<(), String> {
+        let mut probe = json!({ "command": config.command, "cwd": runtime_cwd });
+        if let Some(path) = config.env.get("PATH") {
+            probe["env"] = json!({ "PATH": path });
+        }
+        match self.client.control(endpoint, "agent.resolve", probe).await {
+            // Only the runtime's explicit `path: null` is a refusal; an answer
+            // that says nothing leaves the verdict to `agent.spawn`.
+            Ok(answer) if answer.get("path").is_some_and(Value::is_null) => Err(format!(
+                "{WORKSPACE_RUNTIME_COMMAND_MISSING}: the workspace runtime for `{workspace_id}` \
+                 has no `{}` to run; stage the agent bundle into it \
+                 (COGNIA_AGENT_BUNDLE_IMAGE, see deploy/compose/README.md)",
+                config.command
+            )),
+            Ok(_) => Ok(()),
+            // A runtime image older than the probe: `agent.spawn` still
+            // refuses a missing command itself, only less precisely.
+            Err(error) if error.contains("runtime_code=unknown_operation") => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     fn start_event_pump(
         &self,
         agent_id: String,
@@ -691,6 +726,8 @@ impl ExecBackend for WorkspaceRuntimeBackend {
             config.env.extend(env);
         }
         let endpoint = self.endpoint(&workspace_id).await?;
+        self.ensure_command(&endpoint, &workspace_id, &config, &runtime_cwd)
+            .await?;
         self.client
             .control(
                 &endpoint,
@@ -1122,6 +1159,8 @@ mod tests {
     #[derive(Default)]
     struct FakeClient {
         calls: Mutex<Vec<(String, String, Value)>>,
+        /// Commands `agent.resolve` finds nothing for.
+        missing: Mutex<HashSet<String>>,
     }
 
     #[async_trait]
@@ -1138,6 +1177,12 @@ mod tests {
                 payload.clone(),
             ));
             Ok(match operation {
+                "agent.resolve" => {
+                    let command = payload["command"].as_str().unwrap_or_default();
+                    let path = (!self.missing.lock().contains(command))
+                        .then(|| format!("/cognia/glibc/bin/{command}"));
+                    json!({ "command": command, "path": path })
+                }
                 "agent.spawn" => json!({ "id": payload["id"], "state": "running" }),
                 "agent.status" => json!({ "id": payload["id"], "state": "running" }),
                 "agent.list" => json!([]),
@@ -1202,13 +1247,39 @@ mod tests {
         backend.kill("agent-1").await.expect("kill");
 
         let calls = client.calls.lock();
-        assert_eq!(calls[0].1, "agent.spawn");
+        let operations: Vec<&str> = calls.iter().map(|call| call.1.as_str()).collect();
+        assert_eq!(
+            operations[..5],
+            ["agent.resolve", "agent.spawn", "agent.resolve", "agent.spawn", "agent.send"]
+        );
         assert_eq!(calls[0].2["command"], "codex-acp");
-        assert_eq!(calls[1].1, "agent.spawn");
-        assert_eq!(calls[2].1, "agent.send");
+        assert_eq!(calls[0].2["cwd"], "/workspace");
+        assert_eq!(calls[1].2["command"], "codex-acp");
         assert!(calls.iter().any(|(_, op, _)| op == "agent.kill"));
         assert!(locator.requested.lock().iter().all(|id| id == "ws-a"));
         assert_eq!(backend.kind(), "workspace-runtime");
+    }
+
+    #[tokio::test]
+    async fn an_agent_the_runtime_has_no_cli_for_is_refused_before_it_starts() {
+        let client = Arc::new(FakeClient::default());
+        client.missing.lock().insert("codex-acp".into());
+        let backend = WorkspaceRuntimeBackend::new(
+            Arc::new(FakeLocator::default()),
+            client.clone(),
+            PathBuf::from("/workspaces"),
+        );
+        let mut agent = config("agent-1", "/workspaces/ws-a");
+        agent.env.insert("PATH".into(), "/opt/tools/bin".into());
+        let error = backend.spawn(agent, Arc::new(Sink)).await.unwrap_err();
+        assert!(error.starts_with(WORKSPACE_RUNTIME_COMMAND_MISSING), "{error}");
+        assert!(error.contains("`codex-acp`"), "{error}");
+        let calls = client.calls.lock();
+        assert_eq!(calls.len(), 1, "nothing was spawned");
+        assert_eq!(calls[0].1, "agent.resolve");
+        // The probe looks the command up along the PATH the agent would get.
+        assert_eq!(calls[0].2["env"]["PATH"], "/opt/tools/bin");
+        assert!(backend.list().await.is_empty());
     }
 
     #[tokio::test]

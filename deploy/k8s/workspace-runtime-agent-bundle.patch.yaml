@@ -1,0 +1,55 @@
+# Agent CLIs for one persistent workspace runtime (ADR-0183 bundle).
+#
+# The runtime image carries no agent CLI. For a workspace whose agents run in
+# its runtime (`remoteBrowserWorkspaces`), render with WORKSPACE_ID and a
+# digest-pinned AGENT_BUNDLE_IMAGE, then patch the StatefulSet rendered from
+# workspace-runtime-template.yaml:
+#
+#   WORKSPACE_ID=<id> AGENT_BUNDLE_IMAGE=ghcr.io/<owner>/cognia-agent-bundle:vX.Y.Z@sha256:<digest> \
+#     envsubst < workspace-runtime-agent-bundle.patch.yaml > /tmp/bundle.patch.yaml
+#   kubectl -n <tenant> patch statefulset workspace-runtime-<id> \
+#     --type strategic --patch-file /tmp/bundle.patch.yaml
+#
+# The init containers stage the bundle into /cognia with its own
+# `cognia-sandboxd install`, as a sandbox driver does; the runtime mounts it
+# read-only and puts its commands first on the agents' PATH.
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: agent-bundle-core
+          image: ${AGENT_BUNDLE_IMAGE}
+          args: ["install", "--stage", "core"]
+          # `install` writes only into the volume; its files are root-owned.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: agent-bundle
+              mountPath: /cognia
+        # The runtime image is glibc (Playwright on Ubuntu).
+        - name: agent-bundle-libc
+          image: ${AGENT_BUNDLE_IMAGE}
+          args: ["install", "--stage", "libc", "--libc", "glibc"]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: agent-bundle
+              mountPath: /cognia
+      containers:
+        - name: runtime
+          volumeMounts:
+            - name: agent-bundle
+              mountPath: /cognia
+              readOnly: true
+      volumes:
+        - name: agent-bundle
+          emptyDir:
+            sizeLimit: 4Gi
