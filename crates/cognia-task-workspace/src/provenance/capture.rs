@@ -489,7 +489,7 @@ pub(crate) fn applied_intent_for_path(
                 .patch
                 .as_ref()
                 .is_some_and(|p| p.applied_files.iter().any(|af| af.path == path));
-            if !still_applied && earliest_in_span.is_some() {
+            if !still_applied {
                 break;
             }
             continue;

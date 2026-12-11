@@ -438,6 +438,7 @@ export async function safeSendPrompt(
         (error instanceof RunAndCaptureError &&
           (error.code === "aborted" || error.timedOut === true))
       const isDeterministicStop =
+        !isAbortOrTimeout &&
         error instanceof RunAndCaptureError &&
         !error.timedOut &&
         error.code !== "aborted" &&

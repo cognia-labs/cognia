@@ -5839,41 +5839,56 @@ export class ExternalAgentManager {
       throw error
     }
 
-    const hookCtx: AgentHookContext = {
-      credentialContext: personalSource,
-      agentId,
-      agentKind: "external",
-      agentRef: agentId,
-      sessionId: session.id,
-      cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
+    let hookCtx!: AgentHookContext
+    let traceBridge!: ReturnType<ExternalAgentManager["createTraceBridge"]>
+    let message!: ExternalAgentMessage
+    let authoritySteps!: ReturnType<typeof externalAuthorityStepGuard>
+    let retryConfig!: ReturnType<ExternalAgentManager["resolveRetryConfig"]>
+    let executionTimeoutMs!: number
+    let maxExecutionRetries!: number
+    try {
+      hookCtx = {
+        credentialContext: personalSource,
+        agentId,
+        agentKind: "external",
+        agentRef: agentId,
+        sessionId: session.id,
+        cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
+      }
+      // UserPromptSubmit runs before the agent receives anything: a block ends
+      // the turn here, and added context is part of what it is sent.
+      const admittedPrompt = await this.admitPrompt(agentId, session.id, hookCtx, prompt, options)
+
+      traceBridge = this.createTraceBridge(agentId, instance, session, options)
+      await traceBridge.onStart(admittedPrompt)
+
+      // Create message
+      message = {
+        id: `msg_${Date.now()}`,
+        role: "user",
+        content: promptMessageContent(admittedPrompt, options),
+        timestamp: new Date(),
+      }
+
+      authoritySteps = externalAuthorityStepGuard(options, (reason) =>
+        this.cancelSessionQuietly(agentId, session.id, reason)
+      )
+      retryConfig = this.resolveRetryConfig(instance)
+      executionTimeoutMs = this.resolveExecutionTimeoutMs(instance, options)
+      // Codex owns response retries inside its native turn. A timeout or failed
+      // response does not prove the turn was rejected or that its tools never
+      // ran, so replaying execute() could duplicate accepted work and requests.
+      maxExecutionRetries = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
+        .ownsExecutionRetries
+        ? 0
+        : retryConfig.maxRetries
+    } catch (error) {
+      // R3-1: no prompt was sent to the adapter before pre-dispatch threw
+      // (e.g. UserPromptSubmit hook block or trace start error); confirm stop
+      // so callers do not stall 2s or taint the root with StopUnproven.
+      onExecutorStopped?.()
+      throw error
     }
-    // UserPromptSubmit runs before the agent receives anything: a block ends
-    // the turn here, and added context is part of what it is sent.
-    const admittedPrompt = await this.admitPrompt(agentId, session.id, hookCtx, prompt, options)
-
-    const traceBridge = this.createTraceBridge(agentId, instance, session, options)
-    await traceBridge.onStart(admittedPrompt)
-
-    // Create message
-    const message: ExternalAgentMessage = {
-      id: `msg_${Date.now()}`,
-      role: "user",
-      content: promptMessageContent(admittedPrompt, options),
-      timestamp: new Date(),
-    }
-
-    const authoritySteps = externalAuthorityStepGuard(options, (reason) =>
-      this.cancelSessionQuietly(agentId, session.id, reason)
-    )
-    const retryConfig = this.resolveRetryConfig(instance)
-    const executionTimeoutMs = this.resolveExecutionTimeoutMs(instance, options)
-    // Codex owns response retries inside its native turn. A timeout or failed
-    // response does not prove the turn was rejected or that its tools never
-    // ran, so replaying execute() could duplicate accepted work and requests.
-    const maxExecutionRetries = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
-      .ownsExecutionRetries
-      ? 0
-      : retryConfig.maxRetries
 
     let activeAttempts = 0
     let executionFinished = false

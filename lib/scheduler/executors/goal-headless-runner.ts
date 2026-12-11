@@ -512,6 +512,7 @@ async function driveGoalLoop(
             combinedSignal.aborted ||
             (err instanceof RunAndCaptureError && (err.code === "aborted" || err.timedOut === true))
           const isDeterministicStop =
+            !isAbortOrTimeout &&
             err instanceof RunAndCaptureError &&
             !err.timedOut &&
             err.code !== "aborted" &&

@@ -493,54 +493,58 @@ function DockSourceControlPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>
     )
   }
 
-  // R3-P1 #2 + R2C-2: drive git hydration explicitly per `request.id` so cold
-  // stores, cross-repo switches, non-git roots, and nested subdirectories all
-  // resolve `resolveReviewSide` against fresh status and always clear `request`.
+  // R3-P1 #2 + R2C-2 + R3-4 + R3-5: drive git hydration explicitly per
+  // `request.id` (calling `setRootDir` before `refreshGitStatus` because
+  // `refreshGitStatus` exits early when `rootDir` mismatches), and only clear
+  // `request` / latch `processedRequest` once actually applied (StrictMode-safe).
   useEffect(() => {
     if (!request || request.kind !== "git" || request.id === processedRequest.current) return
     if (!targetSessionId || request.sessionId !== targetSessionId) return
     let cancelled = false
+    let applied = false
     const activeRequest = request
     const activeSession = targetSessionId
     processedRequest.current = activeRequest.id
     void (async () => {
-      try {
-        const snapshotReveal = activeRequest.scope
-          ? isSnapshotSelection(activeRequest.scope)
-          : false
-        const storeNow = useGitStore.getState()
-        const targetRoot = activeRequest.rootPath || storeNow.rootDir
-        const needsHydration = Boolean(
-          targetRoot &&
-          (storeNow.rootDir !== targetRoot ||
-            storeNow.repoState === null ||
-            (storeNow.repoState.isRepo && storeNow.status === null))
-        )
-        if (needsHydration && targetRoot) {
-          await refreshGitStatus(targetRoot).catch(() => undefined)
+      const snapshotReveal = activeRequest.scope ? isSnapshotSelection(activeRequest.scope) : false
+      const storeNow = useGitStore.getState()
+      const targetRoot = activeRequest.rootPath || storeNow.rootDir
+      const needsHydration = Boolean(
+        targetRoot &&
+        (storeNow.rootDir !== targetRoot ||
+          storeNow.repoState === null ||
+          (storeNow.repoState.isRepo && storeNow.status === null))
+      )
+      if (needsHydration && targetRoot) {
+        if (storeNow.rootDir !== targetRoot) {
+          storeNow.setRootDir(targetRoot)
         }
-        if (cancelled) return
-        const freshStatus = useGitStore.getState().status
-        const side =
-          activeRequest.relPath && !snapshotReveal
-            ? resolveReviewSide(freshStatus, activeRequest.relPath)
-            : null
-        if (side) selectFile(side.path, side.staged)
-        setGitDestination(activeSession, { ...activeRequest, focus: side })
-        if (side) setReviewFocus({ id: activeRequest.id, file: side })
-        if (activeRequest.scope) {
-          setReviewScopeRequest({
-            id: activeRequest.id,
-            choice: activeRequest.scope,
-            ...(activeRequest.relPath ? { relPath: activeRequest.relPath } : {}),
-          })
-        }
-      } finally {
-        clearRequest(activeRequest.id)
+        await refreshGitStatus(targetRoot).catch(() => undefined)
       }
+      if (cancelled) return
+      applied = true
+      const freshStatus = useGitStore.getState().status
+      const side =
+        activeRequest.relPath && !snapshotReveal
+          ? resolveReviewSide(freshStatus, activeRequest.relPath)
+          : null
+      if (side) selectFile(side.path, side.staged)
+      setGitDestination(activeSession, { ...activeRequest, focus: side })
+      if (side) setReviewFocus({ id: activeRequest.id, file: side })
+      if (activeRequest.scope) {
+        setReviewScopeRequest({
+          id: activeRequest.id,
+          choice: activeRequest.scope,
+          ...(activeRequest.relPath ? { relPath: activeRequest.relPath } : {}),
+        })
+      }
+      clearRequest(activeRequest.id)
     })()
     return () => {
       cancelled = true
+      if (!applied && processedRequest.current === activeRequest.id) {
+        processedRequest.current = null
+      }
     }
   }, [request, targetSessionId, selectFile, setGitDestination, clearRequest])
 

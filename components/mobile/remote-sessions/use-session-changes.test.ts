@@ -372,4 +372,25 @@ describe("useSessionChanges", () => {
     expect(result.current.error).toBe("patch read failed")
     expect(result.current.changes).toBeUndefined()
   })
+
+  it("clears loadingPatch, patchError, and changes when runs become empty (R3-6)", async () => {
+    jest.useFakeTimers()
+    listTaskWorkspaces.mockResolvedValue([workspace("task:1")])
+    listTaskRuns
+      .mockResolvedValueOnce([taskRun("run:1", 10, "ready")])
+      .mockResolvedValueOnce([])
+    getTaskPatchSet.mockRejectedValue(new Error("patch read failed"))
+
+    const { result } = renderHook(() => useSessionChanges("s1"))
+    await waitFor(() => expect(result.current.error).toBe("patch read failed"))
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(4_000)
+    })
+
+    await waitFor(() => expect(result.current.untracked).toBe(true))
+    expect(result.current.loading).toBe(false)
+    expect(result.current.error).toBeUndefined()
+    expect(result.current.changes).toBeUndefined()
+  })
 })

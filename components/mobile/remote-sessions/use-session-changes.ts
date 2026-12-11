@@ -110,6 +110,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
     diffGeneration.current += 1
     requested.current = new Set()
     setLoadingRuns(true)
+    setLoadingPatch(false)
     setRunsError(undefined)
     setPatchError(undefined)
     setUntracked(false)
@@ -201,7 +202,17 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
   const selectedRunState = runs.find((run) => run.runId === selectedRunId)?.state
 
   useEffect(() => {
-    if (!selectedRunId) return
+    // R3-6: explicitly reset patch state when `selectedRunId` becomes undefined
+    // so `loadingPatch` never sticks true and stale errors/diffs do not linger.
+    if (!selectedRunId) {
+      diffGeneration.current += 1
+      requested.current = new Set()
+      setLoadingPatch(false)
+      setPatchError(undefined)
+      setChanges(undefined)
+      setDiffs({})
+      return
+    }
     let cancelled = false
     diffGeneration.current += 1
     setLoadingPatch(true)

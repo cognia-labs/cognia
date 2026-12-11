@@ -476,21 +476,34 @@ export async function openSendOptionsWorkspaceTurn<T extends WritableTurnSendOpt
   })
   if (!lease) return null
 
-  const aliases = [lease.primaryAlias, ...lease.additionalAliases]
-  // R2B-6: fail closed if the Host returned fewer aliases than requested roots,
-  // and bind `RUN_PRIMARY_ROOT_ID` explicitly rather than assuming index 0.
-  if (!lease.primaryAlias || aliases.length !== roots.length) {
-    await lease.abort().catch(() => undefined)
-    throw new Error("Workspace Bundle Turn returned an incomplete root alias mapping")
-  }
   const aliasesBySource = new Map<string, string>()
+  const aliasByLogicalId = new Map(
+    (bundle.leases ?? []).map((entry) => [entry.logicalRootId, entry.aliasPath] as const)
+  )
+  if (!lease.primaryAlias) {
+    await lease.abort().catch(() => undefined)
+    throw new Error("Workspace Bundle Turn returned no primary alias")
+  }
   const primaryEntry = roots.find((r) => r.logicalRootId === RUN_PRIMARY_ROOT_ID) ?? roots[0]
   aliasesBySource.set(primaryEntry.sourceRoot, lease.primaryAlias)
   const extraRoots = roots.filter((r) => r !== primaryEntry)
-  extraRoots.forEach((root, index) => {
-    const alias = lease.additionalAliases[index]
-    if (alias) aliasesBySource.set(root.sourceRoot, alias)
-  })
+  if (aliasByLogicalId.size > 0) {
+    // R3-10: match aliases by `logicalRootId` from `bundle.leases` rather than
+    // positional indexing into `additionalAliases` when reusing a session bundle.
+    for (const root of extraRoots) {
+      const alias = aliasByLogicalId.get(root.logicalRootId)
+      if (alias) aliasesBySource.set(root.sourceRoot, alias)
+    }
+  } else {
+    extraRoots.forEach((root, index) => {
+      const alias = lease.additionalAliases[index]
+      if (alias) aliasesBySource.set(root.sourceRoot, alias)
+    })
+  }
+  if (aliasesBySource.size !== roots.length) {
+    await lease.abort().catch(() => undefined)
+    throw new Error("Workspace Bundle Turn returned an incomplete root alias mapping")
+  }
   const remappedAdditional =
     options.additionalDirectories !== undefined
       ? remapRootPaths(options.additionalDirectories, aliasesBySource)

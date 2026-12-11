@@ -2273,27 +2273,61 @@ fn merge_entry(
                 )? {
                     Some(bytes) => bytes,
                     None => {
-                        let base_lines = base.bytes.iter().filter(|&&b| b == b'\n').count();
-                        let desired_lines = desired.bytes.iter().filter(|&&b| b == b'\n').count();
+                        // R3-7: allow boundary-adjacent fallback ONLY for a
+                        // single-boundary in-place line edit (every line before
+                        // the last line matches verbatim for EOF append, or
+                        // every line after the first line matches verbatim for
+                        // BOF prepend), closing balanced delete+append conflicts.
+                        let mut eof_in_place = false;
                         if !base.bytes.is_empty()
                             && !desired.bytes.is_empty()
                             && base.bytes.ends_with(b"\n")
                             && desired.bytes.ends_with(b"\n")
-                            && desired_lines == base_lines
                             && current.bytes.starts_with(&base.bytes)
                             && !desired.bytes.starts_with(&base.bytes)
                         {
-                            let mut bytes = desired.bytes;
-                            bytes.extend_from_slice(&current.bytes[base.bytes.len()..]);
-                            bytes
-                        } else if !base.bytes.is_empty()
+                            let base_body = &base.bytes[..base.bytes.len() - 1];
+                            let desired_body = &desired.bytes[..desired.bytes.len() - 1];
+                            let base_prefix = base_body
+                                .iter()
+                                .rposition(|&b| b == b'\n')
+                                .map(|i| &base_body[..=i])
+                                .unwrap_or(&[]);
+                            let desired_prefix = desired_body
+                                .iter()
+                                .rposition(|&b| b == b'\n')
+                                .map(|i| &desired_body[..=i])
+                                .unwrap_or(&[]);
+                            eof_in_place = base_prefix == desired_prefix;
+                        }
+                        let mut bof_in_place = false;
+                        if !eof_in_place
+                            && !base.bytes.is_empty()
                             && !desired.bytes.is_empty()
-                            && desired_lines == base_lines
                             && current.bytes.ends_with(&base.bytes)
                             && current.bytes[..current.bytes.len() - base.bytes.len()]
                                 .ends_with(b"\n")
                             && !desired.bytes.ends_with(&base.bytes)
                         {
+                            let base_suffix = base
+                                .bytes
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map(|i| &base.bytes[i..])
+                                .unwrap_or(&[]);
+                            let desired_suffix = desired
+                                .bytes
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map(|i| &desired.bytes[i..])
+                                .unwrap_or(&[]);
+                            bof_in_place = base_suffix == desired_suffix;
+                        }
+                        if eof_in_place {
+                            let mut bytes = desired.bytes;
+                            bytes.extend_from_slice(&current.bytes[base.bytes.len()..]);
+                            bytes
+                        } else if bof_in_place {
                             let mut bytes =
                                 current.bytes[..current.bytes.len() - base.bytes.len()].to_vec();
                             bytes.extend_from_slice(&desired.bytes);

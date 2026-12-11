@@ -5107,14 +5107,16 @@ impl TaskWorkspaceService {
                 }
             }
         }
-        // R2A-3: a late stop confirmation on an already-settled run clears
-        // `in_app_executor_stop_pending` above and returns its existing
-        // resources without re-running settle or overwriting terminal `run.state`.
+        // R2A-3 + R3-9: a late stop confirmation on an already-settled or
+        // currently-settling run clears `in_app_executor_stop_pending` above
+        // and returns its existing resources without racing `settle_run_single`
+        // or overwriting terminal `run.state`.
         {
             let store = self.store.lock();
             if let Some((run, _)) = store.get_run::<WorkspaceSnapshot>(run_id)? {
                 if run.settled_at.is_some()
                     || !matches!(run.state, RunState::Running | RunState::Settling)
+                    || (run.state == RunState::Settling && executor_stop_unproven.is_some())
                 {
                     return store.list_run_resources(run_id);
                 }
@@ -21570,6 +21572,19 @@ gamma
         reopened.settle_run("run-dual").unwrap();
         let dual_out = reopened.apply_patch_set("run-dual", &[]).unwrap();
         assert_eq!(dual_out.state, crate::PatchState::Conflict);
+
+        // R3-7: balanced delete+append at EOF (same line count) must conflict too.
+        fs::write(workspace.path().join("bal.txt"), "a\nb\n").unwrap();
+        let r_bal = reopened
+            .begin_run(input(&workspace, "task-bal", "run-bal"))
+            .unwrap();
+        fs::write(Path::new(&r_bal.execution_root).join("bal.txt"), "b\nagent\n").unwrap();
+        fs::write(workspace.path().join("bal.txt"), "a\nb\nuser\n").unwrap();
+        reopened.settle_run("run-bal").unwrap();
+        assert_eq!(
+            reopened.apply_patch_set("run-bal", &[]).unwrap().state,
+            crate::PatchState::Conflict
+        );
     }
 
     #[cfg(unix)]

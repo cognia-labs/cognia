@@ -700,20 +700,20 @@ export async function runPluginAgentTurn(
           }
         } catch (turnError) {
           if (workspaceTurn && !settledSuccess) {
-            const captureErr =
-              turnError && typeof turnError === "object" && "code" in turnError
-                ? (turnError as { code?: unknown; timedOut?: boolean })
-                : null
+            const isCaptureErr = turnError instanceof RunAndCaptureError
             const isAbortOrTimeout =
               Boolean(request.signal?.aborted) ||
-              captureErr?.code === "aborted" ||
-              captureErr?.timedOut === true
+              (isCaptureErr && (turnError.code === "aborted" || turnError.timedOut === true))
+            // R3-2 + R3-3: only confirm stop on pre-dispatch failure or genuine
+            // non-aborted, non-timeout `RunAndCaptureError` (never duck-type
+            // arbitrary `.code` errors like ETIMEDOUT/ECONNRESET).
             const isDeterministicStop =
               !engineDispatched ||
-              (captureErr !== null &&
-                !captureErr.timedOut &&
-                captureErr.code !== "aborted" &&
-                captureErr.code !== "control_lost")
+              (!isAbortOrTimeout &&
+                isCaptureErr &&
+                !turnError.timedOut &&
+                turnError.code !== "aborted" &&
+                turnError.code !== "control_lost")
             if (isDeterministicStop) workspaceTurn.confirmStop()
             await workspaceTurn.lease
               .settle(isAbortOrTimeout ? "cancelled" : "failed", workspaceTurn.executorStop)
