@@ -306,39 +306,42 @@ function ChatHistoryBlock({
             <CheckCircle2Icon className="size-3.5" aria-hidden />
             {t("scan.migrateDone")}
           </span>
-        ) : partialImport || failedImport ? (
-          <span
-            className="flex shrink-0 items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
-            data-testid="onboarding-history-failed-badge"
-          >
-            {partialImport ? t("express.statusPartial") : t("express.statusFailed")}
-          </span>
         ) : (
-          <Button
-            size="sm"
-            variant="outline"
-            className="shrink-0"
-            disabled={running}
-            onClick={() => {
-              setBusy(true)
-              // `Promise.resolve` rather than `onImport().finally`: the local
-              // busy flag must survive a handler that returns void.
-              void Promise.resolve(onImport()).finally(() => setBusy(false))
-            }}
-            data-testid="onboarding-history-cta"
-          >
-            {running ? (
-              <>
-                <Spinner className="size-3.5" />
-                {t("scan.historyImporting", { percent: Math.round(history.progress * 100) })}
-              </>
-            ) : (
-              <>
-                <DownloadIcon className="size-3.5" />
-                {t("scan.historyCta")}
-              </>
+          <div className="flex shrink-0 items-center gap-2">
+            {(partialImport || failedImport) && (
+              <span
+                className="flex shrink-0 items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
+                data-testid="onboarding-history-failed-badge"
+              >
+                {partialImport ? t("express.statusPartial") : t("express.statusFailed")}
+              </span>
             )}
-          </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              disabled={running}
+              onClick={() => {
+                setBusy(true)
+                // `Promise.resolve` rather than `onImport().finally`: the local
+                // busy flag must survive a handler that returns void.
+                void Promise.resolve(onImport()).finally(() => setBusy(false))
+              }}
+              data-testid="onboarding-history-cta"
+            >
+              {running ? (
+                <>
+                  <Spinner className="size-3.5" />
+                  {t("scan.historyImporting", { percent: Math.round(history.progress * 100) })}
+                </>
+              ) : (
+                <>
+                  <DownloadIcon className="size-3.5" />
+                  {partialImport || failedImport ? t("express.retryFailed") : t("scan.historyCta")}
+                </>
+              )}
+            </Button>
+          </div>
         )}
       </div>
     </div>

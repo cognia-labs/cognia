@@ -187,5 +187,17 @@ describe("ScanStep", () => {
       renderWith(historyOf({ phase: "found", total: 1, partial: true }))
       expect(screen.getByText("scan.historyPartial")).toBeInTheDocument()
     })
+
+    it("surfaces partial and failed history import status with an inline retry button (C03)", async () => {
+      const retryPartial = renderWith(
+        historyOf({ phase: "partial", total: 3, imported: 2, failed: 1, progress: 1 }),
+        jest.fn().mockResolvedValue(undefined)
+      )
+      expect(screen.getByTestId("onboarding-history-failed-badge")).toHaveTextContent(
+        "express.statusPartial"
+      )
+      fireEvent.click(screen.getByTestId("onboarding-history-cta"))
+      await waitFor(() => expect(retryPartial).toHaveBeenCalledTimes(1))
+    })
   })
 })

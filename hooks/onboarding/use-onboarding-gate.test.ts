@@ -124,12 +124,14 @@ describe("useOnboardingGate", () => {
     })
     expect(result.current.status).toBe("skip")
 
-    // Once the request reaches a terminal failed state with no settled progress,
-    // the active handoff ends (ChatView settles onboardingProgress alongside it).
+    // Once the handoff releases `"enter"` → `"skip"`, transitioning the request
+    // to a terminal state (`failed` or `succeeded`) MUST keep `"skip"` one-way
+    // so `OnboardingGate` never bounces `ChatView` back to `/onboarding` during
+    // the async `completeOnboarding` / `skipOnboarding` write window (C01).
     act(() => {
       failOnboardingRequest("s1", "model unavailable")
     })
-    expect(result.current.status).toBe("enter")
+    expect(result.current.status).toBe("skip")
   })
 
   it("does not let a settled record pre-empt the resolving state", () => {

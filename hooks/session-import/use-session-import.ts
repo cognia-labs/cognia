@@ -85,6 +85,7 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
   const [state, setState] = useState<SessionImportState>({ status: "idle" })
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const inputRef = useRef<SessionScanInput | null>(null)
+  const lastRefsRef = useRef<SessionRef[]>([])
   const abortRef = useRef<AbortController | null>(null)
 
   const reset = useCallback(() => {
@@ -94,11 +95,13 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
     setState({ status: "idle" })
     setSelected(new Set())
     inputRef.current = null
+    lastRefsRef.current = []
   }, [])
 
   const showList = useCallback(
     (summaries: SessionSummary[], input: SessionScanInput, warnings?: SessionScanError[]) => {
       inputRef.current = input
+      lastRefsRef.current = []
       // Pre-select everything found — the common case is "import them all".
       setSelected(new Set(summaries.map((s) => summaryKey(s.ref))))
       setState({ status: "list", summaries, ...(warnings?.length ? { warnings } : {}) })
@@ -196,13 +199,43 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
     })
   }, [])
 
-  /** Import the currently-selected sessions into the given workspace. */
+  /**
+   * Import the currently-selected sessions into the given workspace, or retry
+   * only the failed sessions when invoked after a partial (`done` with
+   * `failures`) or failed (`error`) attempt (C03).
+   */
   const importSelected = useCallback(
     async (projectId?: string): Promise<SessionImportOutcome | null> => {
       const input = inputRef.current
-      if (!input || state.status !== "list") return null
-      const refs = state.summaries.filter((s) => selected.has(summaryKey(s.ref))).map((s) => s.ref)
+      if (!input) return null
+
+      let refs: SessionRef[]
+      let priorSessionsAdded = 0
+      let priorMessagesAdded = 0
+      let priorDetails: import("@/lib/session-import").SessionImportDetail[] | undefined
+      let priorLossBySource:
+        | Record<string, import("@cognia/agent-config-types/canonical-session").SessionLossReport>
+        | undefined
+
+      if (state.status === "list") {
+        refs = state.summaries.filter((s) => selected.has(summaryKey(s.ref))).map((s) => s.ref)
+      } else if (state.status === "done" && state.failures && state.failures.length > 0) {
+        const failedRefs = state.failures
+          .map((failure) => failure.ref)
+          .filter((ref): ref is SessionRef => Boolean(ref && typeof ref.sourceId === "string"))
+        refs = failedRefs.length > 0 ? failedRefs : lastRefsRef.current
+        priorSessionsAdded = state.sessionsAdded
+        priorMessagesAdded = state.messagesAdded
+        priorDetails = state.details
+        priorLossBySource = state.lossBySource
+      } else if (state.status === "error" && lastRefsRef.current.length > 0) {
+        refs = lastRefsRef.current
+      } else {
+        return null
+      }
+
       if (refs.length === 0) return { sessionsAdded: 0, messagesAdded: 0, failedCount: 0 }
+      lastRefsRef.current = refs
       const controller = new AbortController()
       abortRef.current = controller
       setState({ status: "importing", phase: "parsing", done: 0, total: refs.length })
@@ -212,20 +245,28 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
           onProgress: (p) => setState({ status: "importing", ...p }),
         })
         const failedCount = counts.failures?.length ?? 0
+        const sessionsAdded = priorSessionsAdded + counts.sessions
+        const messagesAdded = priorMessagesAdded + counts.messages
+        const mergedDetails =
+          priorDetails || counts.details?.length
+            ? [...(priorDetails ?? []), ...(counts.details ?? [])]
+            : undefined
+        const mergedLoss =
+          priorLossBySource || (counts.lossBySource && Object.keys(counts.lossBySource).length > 0)
+            ? { ...(priorLossBySource ?? {}), ...(counts.lossBySource ?? {}) }
+            : undefined
         setState({
           status: "done",
-          sessionsAdded: counts.sessions,
-          messagesAdded: counts.messages,
-          ...(counts.lossBySource && Object.keys(counts.lossBySource).length > 0
-            ? { lossBySource: counts.lossBySource }
-            : {}),
-          ...(counts.details?.length ? { details: counts.details } : {}),
+          sessionsAdded,
+          messagesAdded,
+          ...(mergedLoss && Object.keys(mergedLoss).length > 0 ? { lossBySource: mergedLoss } : {}),
+          ...(mergedDetails?.length ? { details: mergedDetails } : {}),
           ...(counts.failures?.length ? { failures: counts.failures } : {}),
           ...(controller.signal.aborted ? { cancelled: true } : {}),
         })
         return {
-          sessionsAdded: counts.sessions,
-          messagesAdded: counts.messages,
+          sessionsAdded,
+          messagesAdded,
           failedCount,
           ...(controller.signal.aborted ? { cancelled: true } : {}),
         }
@@ -234,8 +275,8 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
         log.error("session-import-apply-failed", { error: err })
         setState({ status: "error", message })
         return {
-          sessionsAdded: 0,
-          messagesAdded: 0,
+          sessionsAdded: priorSessionsAdded,
+          messagesAdded: priorMessagesAdded,
           failedCount: refs.length,
           error: message,
         }

@@ -202,5 +202,43 @@ describe("useHistoryImport", () => {
     })
     expect(errOutcome).toMatchObject({ status: "failed", imported: 0, error: "disk full" })
     expect(errored.result.current.phase).toBe("error")
+    expect(errored.result.current.failed).toBe(3)
+  })
+
+  it("retries failed history imports cleanly from partial and error phases (C03)", async () => {
+    const failedRef = summary("claude-code", "a").ref
+    const importSessions = jest
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: 2,
+        messages: 8,
+        failures: [{ ref: failedRef, code: "parse-failed", message: "busy" }],
+      })
+      .mockResolvedValueOnce({ sessions: 1, messages: 4 })
+    const { result } = renderHook(() =>
+      useHistoryImport({ shell: "tauri", deps: deps({ importSessions }) })
+    )
+    await waitFor(() => expect(result.current.phase).toBe("found"))
+
+    await act(async () => {
+      await result.current.importAll("w1")
+    })
+    expect(result.current.phase).toBe("partial")
+
+    let retryOutcome: Awaited<ReturnType<typeof result.current.importAll>> | undefined
+    await act(async () => {
+      retryOutcome = await result.current.importAll("w1")
+    })
+    expect(importSessions).toHaveBeenNthCalledWith(
+      2,
+      [failedRef],
+      SCAN_INPUT,
+      "w1",
+      expect.any(Object)
+    )
+    expect(retryOutcome).toEqual({ status: "done", imported: 3, failed: 0 })
+    expect(result.current.phase).toBe("done")
+    expect(result.current.imported).toBe(3)
+    expect(result.current.failed).toBe(0)
   })
 })

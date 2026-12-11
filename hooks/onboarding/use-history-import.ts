@@ -96,6 +96,7 @@ export function useHistoryImport({ shell, deps }: UseHistoryImportOptions): Hist
   const runs = shellRunsMachineScan(shell)
   const scanned = useRef(false)
   const [attemptedImport, setAttemptedImport] = useState(false)
+  const [discoveredTotal, setDiscoveredTotal] = useState(0)
 
   useEffect(() => {
     // Only the desktop has agent trees to walk, and only once per mount — the
@@ -115,6 +116,9 @@ export function useHistoryImport({ shell, deps }: UseHistoryImportOptions): Hist
     () => (state.status === "list" ? state.summaries : NO_SUMMARIES),
     [state]
   )
+  if (state.status === "list" && state.summaries.length !== discoveredTotal) {
+    setDiscoveredTotal(state.summaries.length)
+  }
   const sources = useMemo(() => summarizeHistory(summaries), [summaries])
 
   const importAll = useCallback(
@@ -122,7 +126,7 @@ export function useHistoryImport({ shell, deps }: UseHistoryImportOptions): Hist
       setAttemptedImport(true)
       const outcome = await importSelected(projectId)
       if (!outcome) {
-        return { status: "failed", imported: 0, failed: summaries.length }
+        return { status: "failed", imported: 0, failed: Math.max(1, discoveredTotal) }
       }
       if (outcome.error || (outcome.failedCount > 0 && outcome.sessionsAdded === 0)) {
         return {
@@ -141,14 +145,14 @@ export function useHistoryImport({ shell, deps }: UseHistoryImportOptions): Hist
       }
       return { status: "done", imported: outcome.sessionsAdded, failed: 0 }
     },
-    [importSelected, summaries.length]
+    [importSelected, discoveredTotal]
   )
 
   const failed =
     state.status === "done"
       ? (state.failures?.length ?? 0)
       : state.status === "error" && attemptedImport
-        ? Math.max(1, summaries.length)
+        ? Math.max(1, discoveredTotal)
         : 0
 
   const phase: HistoryImportPhase =

@@ -350,3 +350,63 @@ it("attributes actual mixed portable files consistently when listing and importi
   await act(async () => result.current.importSelected())
   expect(applied).toEqual(["copilot-cli:c", "qwen-code:q"])
 })
+
+it("retries only failed refs after a partial import and retries all refs after an error (C03)", async () => {
+  const bRef = summary("b").ref
+  const importSessions = jest
+    .fn()
+    .mockResolvedValueOnce({
+      sessions: 1,
+      messages: 3,
+      details: [],
+      lossBySource: {},
+      failures: [{ ref: bRef, code: "parse-failed" as const, message: "locked" }],
+    })
+    .mockResolvedValueOnce({
+      sessions: 1,
+      messages: 4,
+      details: [],
+      lossBySource: {},
+    })
+  const d = deps({ importSessions })
+  const { result } = renderHook(() => useSessionImport(d))
+  await act(async () => result.current.scan())
+
+  let first: Awaited<ReturnType<typeof result.current.importSelected>> | undefined
+  await act(async () => {
+    first = await result.current.importSelected("proj-1")
+  })
+  expect(first).toEqual({ sessionsAdded: 1, messagesAdded: 3, failedCount: 1 })
+  expect(result.current.state).toMatchObject({ status: "done", sessionsAdded: 1 })
+
+  // Retry after partial failure must re-run only the failed ref and accumulate totals.
+  let second: Awaited<ReturnType<typeof result.current.importSelected>> | undefined
+  await act(async () => {
+    second = await result.current.importSelected("proj-1")
+  })
+  expect(importSessions).toHaveBeenNthCalledWith(2, [bRef], input, "proj-1", expect.any(Object))
+  expect(second).toEqual({ sessionsAdded: 2, messagesAdded: 7, failedCount: 0 })
+  expect(result.current.state).toMatchObject({
+    status: "done",
+    sessionsAdded: 2,
+    messagesAdded: 7,
+  })
+
+  // Retry after a total error re-runs the failed batch.
+  const errImport = jest
+    .fn()
+    .mockRejectedValueOnce(new Error("transient io"))
+    .mockResolvedValueOnce({ sessions: 2, messages: 6, details: [], lossBySource: {} })
+  const d2 = deps({ importSessions: errImport })
+  const hook2 = renderHook(() => useSessionImport(d2))
+  await act(async () => hook2.result.current.scan())
+  await act(async () => {
+    await hook2.result.current.importSelected("proj-1")
+  })
+  expect(hook2.result.current.state).toEqual({ status: "error", message: "transient io" })
+  await act(async () => {
+    await hook2.result.current.importSelected("proj-1")
+  })
+  expect(errImport).toHaveBeenCalledTimes(2)
+  expect(hook2.result.current.state).toMatchObject({ status: "done", sessionsAdded: 2 })
+})

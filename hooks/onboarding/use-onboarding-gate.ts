@@ -72,12 +72,20 @@ export function useOnboardingGate(): OnboardingGateResult {
   // Live, unlike the count above — see the docblock. A verifiable pending
   // first-run handoff also releases the latched `enter` verdict so `ChatView`
   // can mount and execute the chosen starter card before settling progress (C01).
+  // Once a live handoff has released this boot's `enter` verdict, keep it
+  // released one-way so transitioning the request to `"succeeded"` / `"failed"`
+  // cannot bounce the user back to `/onboarding` before async `completeOnboarding`
+  // or `skipOnboarding` persists to settings.
   const settled = !!settings && isOnboardingSettled(settings.onboardingProgress)
   const hasPendingHandoff = useSyncExternalStore(
     subscribeOnboardingRequests,
     hasActiveOnboardingHandoff,
     () => false
   )
+  const [handoffReleased, setHandoffReleased] = useState(() => hasActiveOnboardingHandoff())
+  if (hasPendingHandoff && !handoffReleased) {
+    setHandoffReleased(true)
+  }
 
   useEffect(() => {
     if (!loaded) return
@@ -118,7 +126,8 @@ export function useOnboardingGate(): OnboardingGateResult {
   // but never pre-empts `"resolving"`: hydration is still what protects a
   // long-time user with no record.
   return {
-    status: (settled || hasPendingHandoff) && status === "enter" ? "skip" : status,
+    status:
+      (settled || hasPendingHandoff || handoffReleased) && status === "enter" ? "skip" : status,
     shell,
   }
 }
