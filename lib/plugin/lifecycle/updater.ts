@@ -1335,7 +1335,7 @@ export class PluginUpdater {
                 ...(row.manifest as unknown as PluginManifest),
                 id: row.id,
                 version: row.version,
-                type: row.type,
+                type: row.type as PluginManifest["type"],
               })
             )
           }

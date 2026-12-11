@@ -2063,7 +2063,7 @@ describe("PluginUpdater", () => {
           "plugin-local": storePlugin({ id: "plugin-local", version: "1.0.0" }),
         },
       } as never)
-      originOverrides.set("plugin-local", { kind: "local", via: "dir" })
+      originOverrides.set("plugin-local", { kind: "local", via: "directory" })
 
       let releaseFirst!: () => void
       const firstGate = new Promise<void>((resolve) => {
