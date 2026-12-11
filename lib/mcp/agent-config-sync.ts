@@ -87,7 +87,11 @@ export async function syncToAgent(
       s.appsEnabled?.[agentId] === true &&
       (s.trust?.state === "trusted" || s.trust?.state === "legacy" || !s.trust)
   )
-  const managedNames: ReadonlySet<string> = new Set([...all.map((s) => s.name), ...tombstones])
+  // M01: Only names actively projected to this agent plus explicit tombstones
+  // for entries Cognia previously projected here belong in `managedNames`.
+  // Untargeted, pending, disabled, or other-agent registry rows must never
+  // claim ownership of same-named user entries in this agent's config file.
+  const managedNames: ReadonlySet<string> = new Set([...targets.map((s) => s.name), ...tombstones])
 
   // Resolve `${COGNIA_SIDECAR_DIR}` placeholders + inject the bridge socket
   // env on builtin rows before handing them to the per-agent projector.

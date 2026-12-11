@@ -98,13 +98,17 @@ describe("claude-desktop adapter — project", () => {
     expect(out.mcpServers.keep).toEqual({ command: "k" })
   })
 
-  it("skips remote servers because the format is stdio-only", () => {
-    const out = CLAUDE_DESKTOP_AGENT.project(null, [
-      mkServer({ name: "api", transport: "http", config: { url: "https://x" } }),
-      mkServer({ name: "evt", transport: "sse", config: { url: "https://x/sse" } }),
-      mkServer({ name: "fs", transport: "stdio", config: { command: "npx" } }),
-    ]) as { mcpServers: Record<string, unknown> }
-    expect(Object.keys(out.mcpServers)).toEqual(["fs"])
+  it("rejects remote servers before mutating existing config because Claude Desktop is stdio-only (M01)", () => {
+    expect(() =>
+      CLAUDE_DESKTOP_AGENT.project({ mcpServers: { api: { command: "user-owned" } } }, [
+        mkServer({ name: "api", transport: "http", config: { url: "https://x" } }),
+      ])
+    ).toThrow(/only supports stdio/)
+    expect(() =>
+      CLAUDE_DESKTOP_AGENT.project(null, [
+        mkServer({ name: "evt", transport: "sse", config: { url: "https://x/sse" } }),
+      ])
+    ).toThrow(/only supports stdio/)
   })
 
   it("ignores an mcpServers key whose value is not an object", () => {

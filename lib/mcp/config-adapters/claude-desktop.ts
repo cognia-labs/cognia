@@ -41,6 +41,16 @@ function project(
   servers: McpServer[],
   managedNames?: ReadonlySet<string>
 ): unknown {
+  // Validate transports BEFORE mutating any existing config so unsupported
+  // remote servers never erase existing entries prior to failing verification (M01).
+  for (const server of servers) {
+    if (server.transport !== "stdio") {
+      throw new TypeError(
+        `Claude Desktop only supports stdio MCP servers (${server.name} uses ${server.transport})`
+      )
+    }
+  }
+
   const root: RawDesktopConfig = asRoot(existing) ?? {}
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
   const next: Record<string, unknown> = {}
@@ -52,12 +62,6 @@ function project(
   }
 
   for (const server of servers) {
-    if (server.transport !== "stdio") {
-      // Claude Desktop's file format only supports stdio. Remote servers
-      // would silently disappear if we wrote them; skip with a no-op so the
-      // user can see the chip stays unchecked.
-      continue
-    }
     next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
       typeKey: null,
     })

@@ -367,7 +367,41 @@ describe("updateMcpServer", () => {
     expect(await getDb().mcpSyncJobs.get("claude-code")).toMatchObject({
       tombstones: ["before"],
     })
-    expect(await getDb().mcpSyncJobs.get("vscode")).toMatchObject({ tombstones: ["before"] })
+    // M01: vscode never had "before" projected, so it must NOT receive a tombstone for "before".
+    expect(await getDb().mcpSyncJobs.get("vscode")).toMatchObject({ tombstones: [] })
+  })
+
+  it("emits a tombstone when disabling a projected agent and none when deleting an unprojected pending server (M01)", async () => {
+    const trusted = await createMcpServer({
+      name: "owned-srv",
+      transport: "stdio",
+      config: { command: "x" },
+      appsEnabled: { codex: true } as never,
+      trust: { state: "trusted" },
+    })
+    await getDb().mcpSyncJobs.clear()
+
+    await updateMcpServer(trusted.id, { appsEnabled: { codex: false } as never })
+    expect(await getDb().mcpSyncJobs.get("codex")).toMatchObject({
+      tombstones: ["owned-srv"],
+    })
+
+    await getDb().mcpSyncJobs.clear()
+    await getDb().mcpServers.put({
+      id: "mcp_pending_1",
+      name: "manual-collision",
+      transport: "stdio",
+      config: { command: "y" },
+      enabled: false,
+      trust: { state: "pending" },
+      appsEnabled: { codex: true } as never,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await deleteMcpServer("mcp_pending_1")
+    expect(await getDb().mcpSyncJobs.get("codex")).toMatchObject({
+      tombstones: [],
+    })
   })
 
   it("survives an update against an unknown id without scheduling", async () => {

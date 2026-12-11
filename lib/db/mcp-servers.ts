@@ -247,7 +247,6 @@ export async function updateMcpServer(
   next = (await externalizeMcpSecrets(next)).server
 
   const affectedApps = mergeAffectedApps(prev.appsEnabled, next.appsEnabled)
-  const renamed = normalizeMcpNamespace(prev.name) !== normalizeMcpNamespace(next.name)
   await db.transaction(
     "rw",
     db.mcpServers,
@@ -266,7 +265,7 @@ export async function updateMcpServer(
       if (shapeChanged || (next.credentialVersion ?? 0) !== (prev.credentialVersion ?? 0)) {
         await db.mcpCapabilityCache.where("serverId").equals(id).delete()
       }
-      await enqueueSyncJobs(affectedApps, next.revision ?? 1, renamed ? [prev.name] : [])
+      await enqueueSyncJobsForTransition(affectedApps, next.revision ?? 1, prev, next)
     }
   )
   const credentialRotated = (next.credentialVersion ?? 0) !== (prev.credentialVersion ?? 0)
@@ -295,7 +294,7 @@ export async function reviewMcpServer(id: string, trusted: boolean): Promise<voi
   await db.transaction("rw", db.mcpServers, db.mcpServerSummaries, db.mcpSyncJobs, async () => {
     await db.mcpServers.put(next)
     await db.mcpServerSummaries.put(toMcpServerSummary(next, knownTools))
-    await enqueueSyncJobs(next.appsEnabled, next.revision ?? 1)
+    await enqueueSyncJobsForTransition(next.appsEnabled, next.revision ?? 1, server, next)
   })
   if (!trusted) await releaseMcpServerLeases(id)
   wakeSyncCoordinator()
@@ -340,7 +339,11 @@ export async function deleteMcpServer(id: string): Promise<void> {
       // The summary is what paired clients mirror as `mcpServers`.
       await recordTombstones("mcpServers", [id])
       await db.mcpCapabilityCache.where("serverId").equals(id).delete()
-      await enqueueSyncJobs(prev.appsEnabled, prev.revision ?? 1, [prev.name])
+      // M01: Only emit a delete tombstone to agents where Cognia actually
+      // projected this server (enabled + trusted/legacy); never delete a user's
+      // manually configured same-named server when deleting an untargeted or
+      // pending registry entry.
+      await enqueueSyncJobsForTransition(prev.appsEnabled, prev.revision ?? 1, prev, null)
     }
   )
   await releaseMcpServerLeases(id)
@@ -350,6 +353,14 @@ export async function deleteMcpServer(id: string): Promise<void> {
 const WRITABLE_AGENT_IDS = new Set(
   MCP_AGENT_ADAPTERS.filter((adapter) => adapter.writable).map((adapter) => adapter.id)
 )
+
+function isProjectedTrust(server: McpServer): boolean {
+  return server.trust?.state === "trusted" || server.trust?.state === "legacy" || !server.trust
+}
+
+function isProjectedForAgent(server: McpServer | null, agentId: AgentId): boolean {
+  return Boolean(server && server.appsEnabled?.[agentId] === true && isProjectedTrust(server))
+}
 
 function mergeAffectedApps(
   before: McpServer["appsEnabled"],
@@ -365,28 +376,71 @@ function mergeAffectedApps(
   return affected
 }
 
+async function enqueueOneSyncJob(
+  agentId: AgentId,
+  desiredRevision: number,
+  tombstones: ReadonlyArray<string>,
+  clearTombstones: ReadonlyArray<string> = []
+): Promise<void> {
+  const db = getDb()
+  const now = Date.now()
+  const prior = (await db.mcpSyncJobs.get(agentId)) as
+    | (Awaited<ReturnType<typeof db.mcpSyncJobs.get>> & {
+        generation?: number
+        leaseToken?: string
+        leaseExpiresAt?: number
+      })
+    | undefined
+  const clearSet = new Set(clearTombstones)
+  const priorTombstones = (prior?.tombstones ?? []).filter((name) => !clearSet.has(name))
+  const coalescing =
+    prior?.status === "pending" || prior?.status === "running" || prior?.status === "retrying"
+  await db.mcpSyncJobs.put({
+    id: agentId,
+    desiredRevision: Math.max(desiredRevision, prior?.desiredRevision ?? 0),
+    generation: (prior?.generation ?? 0) + 1,
+    tombstones: [...new Set([...priorTombstones, ...tombstones])],
+    status: "pending",
+    attempts: 0,
+    nextAttemptAt: now,
+    leaseToken: undefined,
+    leaseExpiresAt: undefined,
+    createdAt: coalescing ? prior!.createdAt : now,
+    updatedAt: now,
+  } as never)
+}
+
+async function enqueueSyncJobsForTransition(
+  apps: McpServer["appsEnabled"],
+  desiredRevision: number,
+  prev: McpServer | null,
+  next: McpServer | null
+): Promise<void> {
+  if (!apps) return
+  const renamed =
+    prev !== null &&
+    next !== null &&
+    normalizeMcpNamespace(prev.name) !== normalizeMcpNamespace(next.name)
+  for (const [rawAgentId, selected] of Object.entries(apps)) {
+    if (!selected || !WRITABLE_AGENT_IDS.has(rawAgentId as AgentId)) continue
+    const agentId = rawAgentId as AgentId
+    const wasProjected = isProjectedForAgent(prev, agentId)
+    const willBeProjected = isProjectedForAgent(next, agentId)
+    const tombstones = prev && wasProjected && (renamed || !willBeProjected) ? [prev.name] : []
+    const clearTombstones = next && willBeProjected ? [next.name] : []
+    await enqueueOneSyncJob(agentId, desiredRevision, tombstones, clearTombstones)
+  }
+}
+
 async function enqueueSyncJobs(
   apps: McpServer["appsEnabled"],
   desiredRevision: number,
   tombstones: ReadonlyArray<string> = []
 ): Promise<void> {
   if (!apps) return
-  const db = getDb()
-  const now = Date.now()
   for (const [rawAgentId, selected] of Object.entries(apps)) {
     if (!selected || !WRITABLE_AGENT_IDS.has(rawAgentId as AgentId)) continue
-    const agentId = rawAgentId as AgentId
-    const prior = await db.mcpSyncJobs.get(agentId)
-    await db.mcpSyncJobs.put({
-      id: agentId,
-      desiredRevision: Math.max(desiredRevision, prior?.desiredRevision ?? 0),
-      tombstones: [...new Set([...(prior?.tombstones ?? []), ...tombstones])],
-      status: "pending",
-      attempts: 0,
-      nextAttemptAt: now,
-      createdAt: prior?.createdAt ?? now,
-      updatedAt: now,
-    })
+    await enqueueOneSyncJob(rawAgentId as AgentId, desiredRevision, tombstones)
   }
 }
 

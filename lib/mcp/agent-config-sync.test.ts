@@ -72,6 +72,7 @@ function makeServer(partial: Partial<McpServer> & { name: string }): McpServer {
     config: partial.config ?? { command: "x" },
     enabled: partial.enabled ?? true,
     appsEnabled: partial.appsEnabled ?? {},
+    ...(partial.trust ? { trust: partial.trust } : {}),
     createdAt: 1,
     updatedAt: 1,
   }
@@ -241,6 +242,113 @@ describe("syncToAgent — happy paths", () => {
     const map = (tree as { mcpServers: Record<string, unknown> }).mcpServers
     expect(map.fs).toBeDefined()
     expect(map.skipped).toBeUndefined()
+  })
+
+  it("preserves user-configured same-name servers in Codex and Claude Code when registry row is untargeted or pending (M01)", async () => {
+    mList.mockResolvedValueOnce([
+      makeServer({ name: "user-gh", appsEnabled: { cursor: true }, trust: { state: "trusted" } }),
+      makeServer({ name: "pending-db", appsEnabled: { codex: true }, trust: { state: "pending" } }),
+      makeServer({ name: "active-fs", appsEnabled: { codex: true }, trust: { state: "trusted" } }),
+    ])
+    mRead.mockResolvedValueOnce({
+      path: "/home/u/.codex/config.toml",
+      exists: true,
+      writable: true,
+      format: "toml",
+      raw: "",
+      parsed: {
+        mcp_servers: {
+          "user-gh": { command: "my-custom-gh" },
+          "pending-db": { command: "my-local-db" },
+        },
+      },
+    })
+    mockVerifiedWrite({ path: "/home/u/.codex/config.toml" })
+
+    const codexResult = await syncToAgent("codex")
+    expect(codexResult.ok).toBe(true)
+    const writtenCodex = mWrite.mock.calls[0][1] as { mcp_servers: Record<string, unknown> }
+    expect(writtenCodex.mcp_servers["user-gh"]).toEqual({ command: "my-custom-gh" })
+    expect(writtenCodex.mcp_servers["pending-db"]).toEqual({ command: "my-local-db" })
+    expect(writtenCodex.mcp_servers["active-fs"]).toBeDefined()
+
+    // Sibling check on Claude Code.
+    mList.mockResolvedValueOnce([
+      makeServer({ name: "user-gh", appsEnabled: { cursor: true }, trust: { state: "trusted" } }),
+      makeServer({
+        name: "active-fs",
+        appsEnabled: { "claude-code": true },
+        trust: { state: "trusted" },
+      }),
+    ])
+    mRead.mockResolvedValueOnce({
+      path: "/home/u/.claude.json",
+      exists: true,
+      writable: true,
+      format: "json",
+      raw: "{}",
+      parsed: { mcpServers: { "user-gh": { type: "stdio", command: "my-claude-gh" } } },
+    })
+    mockVerifiedWrite({ path: "/home/u/.claude.json" })
+
+    const claudeResult = await syncToAgent("claude-code")
+    expect(claudeResult.ok).toBe(true)
+    const writtenClaude = mWrite.mock.calls[1][1] as { mcpServers: Record<string, unknown> }
+    expect(writtenClaude.mcpServers["user-gh"]).toEqual({
+      type: "stdio",
+      command: "my-claude-gh",
+    })
+    expect(writtenClaude.mcpServers["active-fs"]).toBeDefined()
+  })
+
+  it("rejects Codex SSE and Claude Desktop remote servers before writing (M01)", async () => {
+    mList.mockResolvedValueOnce([
+      makeServer({
+        name: "sse-srv",
+        transport: "sse",
+        config: { url: "https://example.com/sse" },
+        appsEnabled: { codex: true },
+      }),
+    ])
+    mRead.mockResolvedValueOnce({
+      path: "/home/u/.codex/config.toml",
+      exists: true,
+      writable: true,
+      format: "toml",
+      raw: "",
+      parsed: { mcp_servers: { "sse-srv": { command: "existing-user" } } },
+    })
+    const codexRes = await syncToAgent("codex")
+    expect(codexRes).toMatchObject({
+      ok: false,
+      skipped: false,
+      error: expect.stringContaining("SSE"),
+    })
+    expect(mWrite).not.toHaveBeenCalled()
+
+    mList.mockResolvedValueOnce([
+      makeServer({
+        name: "http-srv",
+        transport: "http",
+        config: { url: "https://example.com/mcp" },
+        appsEnabled: { "claude-desktop": true },
+      }),
+    ])
+    mRead.mockResolvedValueOnce({
+      path: "/home/u/claude_desktop_config.json",
+      exists: true,
+      writable: true,
+      format: "json",
+      raw: "{}",
+      parsed: { mcpServers: { "http-srv": { command: "existing-user" } } },
+    })
+    const desktopRes = await syncToAgent("claude-desktop")
+    expect(desktopRes).toMatchObject({
+      ok: false,
+      skipped: false,
+      error: expect.stringContaining("stdio"),
+    })
+    expect(mWrite).not.toHaveBeenCalled()
   })
 
   it("forwards tombstones into managedNames so deleted entries get pruned", async () => {

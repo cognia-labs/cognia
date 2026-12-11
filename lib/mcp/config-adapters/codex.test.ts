@@ -120,12 +120,24 @@ describe("codex adapter — project", () => {
     expect(out.mcp_servers.ext).toEqual({ command: "external" })
   })
 
-  it("skips SSE-only servers because Codex speaks streamable HTTP", () => {
-    const out = CODEX_AGENT.project(null, [
-      mkServer({ name: "evt", transport: "sse", config: { url: "https://sse/x" } }),
-      mkServer({ name: "ok", transport: "stdio", config: { command: "ok" } }),
-    ]) as { mcp_servers: Record<string, unknown> }
-    expect(Object.keys(out.mcp_servers)).toEqual(["ok"])
+  it("rejects SSE-only servers before mutating existing config (M01)", () => {
+    expect(() =>
+      CODEX_AGENT.project({ mcp_servers: { evt: { command: "user-owned" } } }, [
+        mkServer({ name: "evt", transport: "sse", config: { url: "https://sse/x" } }),
+        mkServer({ name: "ok", transport: "stdio", config: { command: "ok" } }),
+      ])
+    ).toThrow(/does not support SSE/)
+  })
+
+  it("preserves unmanaged servers from nested [mcp.servers.*] tables when canonicalizing", () => {
+    const out = CODEX_AGENT.project(
+      { mcp: { servers: { custom: { command: "mine" } }, other: true } },
+      [mkServer({ name: "added", transport: "stdio", config: { command: "a" } })],
+      new Set(["added"])
+    ) as { mcp_servers: Record<string, unknown>; mcp?: Record<string, unknown> }
+    expect(out.mcp_servers.custom).toEqual({ command: "mine" })
+    expect(out.mcp_servers.added).toEqual({ command: "a" })
+    expect(out.mcp).toEqual({ other: true })
   })
 
   it("preserves non-mcp top-level TOML keys", () => {

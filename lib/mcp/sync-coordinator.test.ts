@@ -119,4 +119,91 @@ describe("MCP Sync Coordinator", () => {
     await requestMcpSync(["claude-code"])
     expect((await getDb().mcpSyncJobs.get("claude-code"))?.createdAt).toBe(50)
   })
+
+  it("does not clobber a newer enqueue or tombstone when an older in-flight sync succeeds (M02)", async () => {
+    await getDb().mcpSyncJobs.put(
+      job({ desiredRevision: 1, tombstones: ["v1-del"], status: "pending", nextAttemptAt: 100 })
+    )
+    let releaseFirst!: () => void
+    const firstSync = jest.fn(
+      () =>
+        new Promise<{ ok: true; result: never; count: number }>((resolve) => {
+          releaseFirst = () => resolve({ ok: true, result: {} as never, count: 1 })
+        })
+    )
+    const drain1 = drainMcpSyncJobs({ now: () => 200, sync: firstSync })
+    await new Promise((r) => setTimeout(r, 10))
+
+    // While rev 1 is still writing, a newer mutation + delete lands in Dexie.
+    await getDb().mcpSyncJobs.put({
+      ...job({
+        desiredRevision: 2,
+        tombstones: ["v1-del", "v2-del"],
+        status: "pending",
+        nextAttemptAt: 250,
+      }),
+      generation: 2,
+    } as never)
+
+    releaseFirst()
+    await drain1
+
+    // The newer pending job and its tombstones must survive intact.
+    expect(await getDb().mcpSyncJobs.get("claude-code")).toMatchObject({
+      status: "pending",
+      desiredRevision: 2,
+      tombstones: ["v1-del", "v2-del"],
+    })
+  })
+
+  it("does not clobber a newer enqueue when an older in-flight sync fails (M02)", async () => {
+    await getDb().mcpSyncJobs.put(
+      job({ desiredRevision: 1, tombstones: ["v1-del"], status: "pending", nextAttemptAt: 100 })
+    )
+    let releaseFirst!: () => void
+    const failingSync = jest.fn(
+      () =>
+        new Promise<{ ok: false; skipped: false; error: string }>((resolve) => {
+          releaseFirst = () => resolve({ ok: false, skipped: false, error: "stale write failed" })
+        })
+    )
+    const drain1 = drainMcpSyncJobs({ now: () => 200, sync: failingSync })
+    await new Promise((r) => setTimeout(r, 10))
+
+    await getDb().mcpSyncJobs.put({
+      ...job({
+        desiredRevision: 2,
+        tombstones: ["v2-del"],
+        status: "pending",
+        nextAttemptAt: 250,
+      }),
+      generation: 2,
+    } as never)
+
+    releaseFirst()
+    await drain1
+
+    expect(await getDb().mcpSyncJobs.get("claude-code")).toMatchObject({
+      status: "pending",
+      desiredRevision: 2,
+      tombstones: ["v2-del"],
+    })
+  })
+
+  it("prevents overlapping drains from double-claiming an active running job (M02)", async () => {
+    await getDb().mcpSyncJobs.put(job({ status: "pending", nextAttemptAt: 100 }))
+    let release!: () => void
+    const slowSync = jest.fn(
+      () =>
+        new Promise<{ ok: true; result: never; count: number }>((resolve) => {
+          release = () => resolve({ ok: true, result: {} as never, count: 1 })
+        })
+    )
+    const drainA = drainMcpSyncJobs({ now: () => 200, sync: slowSync })
+    await new Promise((r) => setTimeout(r, 10))
+    await drainMcpSyncJobs({ now: () => 210, sync: slowSync })
+    expect(slowSync).toHaveBeenCalledTimes(1)
+    release()
+    await drainA
+  })
 })

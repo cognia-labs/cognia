@@ -19,8 +19,10 @@ import { denormalizeMcpEntry, dropInvalidDrafts, normalizeMcpEntry } from "./sha
 
 interface RawCodexConfig {
   mcp_servers?: Record<string, unknown>
-  /** Tolerated alternate spelling. */
+  /** Tolerated alternate spelling (flat dotted key). */
   "mcp.servers"?: Record<string, unknown>
+  /** Nested TOML form decoded from `[mcp.servers.NAME]`. */
+  mcp?: { servers?: Record<string, unknown>; [key: string]: unknown }
   [key: string]: unknown
 }
 
@@ -31,9 +33,11 @@ function asRoot(value: unknown): RawCodexConfig | null {
 
 function pickServerMap(root: RawCodexConfig): Record<string, unknown> {
   const a = root.mcp_servers
-  if (a && typeof a === "object") return a
+  if (a && typeof a === "object" && !Array.isArray(a)) return a
   const b = root["mcp.servers"]
-  if (b && typeof b === "object") return b
+  if (b && typeof b === "object" && !Array.isArray(b)) return b
+  const c = root.mcp?.servers
+  if (c && typeof c === "object" && !Array.isArray(c)) return c
   return {}
 }
 
@@ -55,30 +59,41 @@ function project(
   servers: McpServer[],
   managedNames?: ReadonlySet<string>
 ): unknown {
+  // Validate transports BEFORE mutating any existing config so unsupported
+  // servers never erase existing entries prior to failing verification (M01).
+  for (const server of servers) {
+    if (server.transport === "sse") {
+      throw new TypeError(
+        `Codex CLI does not support SSE MCP servers (${server.name}); use streamable HTTP or stdio`
+      )
+    }
+  }
+
   const root: RawCodexConfig = asRoot(existing) ?? {}
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
 
   // Merge whichever map the file used; canonicalize on the way out.
   const merged: Record<string, unknown> = { ...pickServerMap(root) }
   // If the file used the typo'd key, drop it so we don't leave a dupe.
-  delete root["mcp.servers"]
+  const nextRoot: RawCodexConfig = { ...root }
+  delete nextRoot["mcp.servers"]
+  if (nextRoot.mcp && typeof nextRoot.mcp === "object" && "servers" in nextRoot.mcp) {
+    const restMcp = { ...nextRoot.mcp }
+    delete restMcp.servers
+    if (Object.keys(restMcp).length > 0) nextRoot.mcp = restMcp
+    else delete nextRoot.mcp
+  }
 
-  // Drop every name in our managed set (whether it's currently projected to
-  // codex or not); we'll re-stamp the active subset below.
+  // Drop every name in our managed set; we'll re-stamp the active subset below.
   for (const name of managedSet) delete merged[name]
 
   for (const server of servers) {
-    if (server.transport === "sse") {
-      // Codex doesn't support SSE; it speaks streamable HTTP. Skip rather
-      // than silently rewrite the URL (the server may not support HTTP).
-      continue
-    }
     merged[server.name] = denormalizeMcpEntry(server.transport, server.config, {
       typeKey: null,
     })
   }
 
-  return { ...root, mcp_servers: merged }
+  return { ...nextRoot, mcp_servers: merged }
 }
 
 export const CODEX_AGENT: McpAgentAdapter = {
