@@ -940,16 +940,13 @@ pub async fn selection_toolbar_start(
                         SettleAction::DismissNow => {
                             // Raising Cognia's own main window for an admitted
                             // composer handoff fires an OS FocusChanged with
-                            // `selected_len == 0` (especially on Windows UIA and
-                            // macOS AX). Keep the handed-off candidate alive
-                            // across that intentional focus transfer while still
-                            // letting Escape, clicking elsewhere, account change,
-                            // or source SelectionChanged dismiss it (#11).
-                            if focus_change_belongs_to_main_handoff(
-                                &coordinator,
-                                signal.kind,
-                                main_is_focused(&app_handle),
-                            ) {
+                            // `selected_len == 0` (which can arrive slightly
+                            // before tao reports `main.is_focused() == true`).
+                            // Keep the handed-off candidate alive across that
+                            // intentional focus transfer while Escape, clicks
+                            // outside, account changes, and source
+                            // SelectionChanged still dismiss immediately (#11).
+                            if focus_change_belongs_to_main_handoff(&coordinator, signal.kind) {
                                 continue;
                             }
                             settle.clear();
@@ -1390,9 +1387,11 @@ async fn ocr_fallback<R: Runtime>(
         .map_err(|error| log::debug!("selection toolbar: OCR capture failed: {error}"))
         .ok()?;
         let windows_after = list_visible_windows_in(query_bounds, own_pid);
-        let (_, matched_after) =
+        let (region_after, matched_after) =
             resolve_unoccluded_ocr_region(bounds, OCR_REGION_PAD, expected_pid, &windows_after)?;
-        if matched_before.id != matched_after.id {
+        // Reject if the matched window changed OR if a higher z-order window
+        // entered the captured region (including the 6px padding ring) mid-shot (#07).
+        if matched_before.id != matched_after.id || !rect_contained_in(region, region_after) {
             return None;
         }
         Some((shot, matched_after))
@@ -1549,20 +1548,15 @@ fn toolbar_is_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
         .unwrap_or(false)
 }
 
-fn main_is_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.get_webview_window("main")
-        .and_then(|window| window.is_focused().ok())
-        .unwrap_or(false)
-}
-
-/// True when a `FocusChanged` zero-length signal is the expected side-effect of
-/// focusing Cognia's main window during an admitted composer handoff (#11).
+/// True when a `FocusChanged` zero-length signal arrives during an admitted
+/// main-window handoff (`showMainWindow`). Does not require `main.is_focused()`
+/// to have flipped synchronously yet because source-app deactivation fires
+/// `FocusChanged` before tao observes `WM_SETFOCUS` / `windowDidBecomeKey` (#11).
 fn focus_change_belongs_to_main_handoff(
     inner: &SelectionToolbarInner,
     kind: SelectionSignalKind,
-    main_focused: bool,
 ) -> bool {
-    if kind != SelectionSignalKind::FocusChanged || !main_focused {
+    if kind != SelectionSignalKind::FocusChanged {
         return false;
     }
     let current = inner.candidate.lock();
@@ -2389,9 +2383,8 @@ pub async fn selection_toolbar_set_interactive(
     {
         // Clearing `WS_EX_NOACTIVATE` is what lets the window accept the
         // keyboard at all, so the `set_focus` below is still required here.
-        if interactive
-            && (!capture_is_current(&state.inner, capture_generation)
-                || state.inner.interactive_generation.load(Ordering::SeqCst) != interactive_seq)
+        if state.inner.interactive_generation.load(Ordering::SeqCst) != interactive_seq
+            || (interactive && !capture_is_current(&state.inner, capture_generation))
         {
             return Ok(());
         }
@@ -2409,11 +2402,9 @@ pub async fn selection_toolbar_set_interactive(
     // reaching the document they just selected text in. The non-activating
     // panel takes the keyboard without any of that.
     //
-    // Resigning on the false edge matters just as much: a toolbar that stays
-    // key after the language list closes keeps swallowing arrow keys that
-    // belong to the user's app. Passing `(role, panel_generation)` AND
-    // `(interactive_generation, interactive_seq)` ensures neither a dismissed
-    // panel nor a superseded `true`/`false` toggle can resurrect focus (#19).
+    // Pass `expected_seq` on BOTH `true` and `false` toggles so a delayed
+    // `false` from a rapid close-then-reopen cannot revoke focus from the newer
+    // `true` toggle (while teardown callers pass `None` to resign unconditionally).
     #[cfg(target_os = "macos")]
     {
         let _ = capture_generation;
@@ -2421,12 +2412,10 @@ pub async fn selection_toolbar_set_interactive(
             crate::pet_window::OverlayPanelRole::SelectionToolbar,
             panel_generation,
         ));
-        let expected_seq = interactive.then(|| {
-            (
-                Arc::clone(&state.inner.interactive_generation),
-                interactive_seq,
-            )
-        });
+        let expected_seq = Some((
+            Arc::clone(&state.inner.interactive_generation),
+            interactive_seq,
+        ));
         crate::pet_window::set_overlay_panel_key(&window, interactive, expected, expected_seq)?;
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
@@ -4322,6 +4311,10 @@ mod tests {
         .expect("unoccluded drag near floating window should fall back to unpadded bounds");
         assert_eq!(matched.id, 10);
         assert_eq!(fallback_region, rect(102, 102, 80, 20));
+        // If `windows_before` captured `clipped` (100,100,88,28) and an overlay
+        // entered the 6px pad mid-capture so `windows_after` shrank to `bounds`
+        // (102,102,80,20), `rect_contained_in(clipped, fallback_region)` rejects it (#07).
+        assert!(!rect_contained_in(clipped, fallback_region));
     }
 
     #[test]
@@ -4336,33 +4329,22 @@ mod tests {
 
         assert!(!focus_change_belongs_to_main_handoff(
             &inner,
-            SelectionSignalKind::FocusChanged,
-            true
+            SelectionSignalKind::FocusChanged
         ));
         set_main_handoff_state(&inner, &id, true).expect("admit handoff");
         assert!(focus_change_belongs_to_main_handoff(
             &inner,
-            SelectionSignalKind::FocusChanged,
-            true
+            SelectionSignalKind::FocusChanged
         ));
-        // Only FocusChanged while main is focused is shielded; clicking another
-        // app (`main_focused = false`) or clearing selection in the source app
-        // (`SelectionChanged`) still dismisses (#11).
+        // Clearing selection in the source app (`SelectionChanged`) still dismisses (#11).
         assert!(!focus_change_belongs_to_main_handoff(
             &inner,
-            SelectionSignalKind::FocusChanged,
-            false
-        ));
-        assert!(!focus_change_belongs_to_main_handoff(
-            &inner,
-            SelectionSignalKind::SelectionChanged,
-            true
+            SelectionSignalKind::SelectionChanged
         ));
         set_main_handoff_state(&inner, &id, false).expect("clear handoff");
         assert!(!focus_change_belongs_to_main_handoff(
             &inner,
-            SelectionSignalKind::FocusChanged,
-            true
+            SelectionSignalKind::FocusChanged
         ));
     }
 

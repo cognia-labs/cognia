@@ -561,13 +561,15 @@ fn finalize_ended_session<R: Runtime>(
         live.metrics.summary(),
     );
 
-    let visible = app
-        .get_webview_window(REGION_PICKER_LABEL)
-        .and_then(|window| window.is_visible().ok())
-        .unwrap_or(false);
     let handle = app.clone();
     let id = session_id.to_string();
+    // Query `is_visible()` inside the spawned task rather than synchronously on
+    // the caller's thread (e.g. a main-thread `KILL_SWITCH_EVENT` callback) (#23).
     tauri::async_runtime::spawn(async move {
+        let visible = handle
+            .get_webview_window(REGION_PICKER_LABEL)
+            .and_then(|window| window.is_visible().ok())
+            .unwrap_or(false);
         if visible {
             tokio::time::sleep(RELEASE_GRACE).await;
         }
@@ -842,13 +844,14 @@ pub async fn region_picker_start(
         // Pure in-memory hold under `lifecycle_lock`; native toolbar dismiss
         // runs immediately after the lock drops (#23).
         toolbar.hold_for_region_pick(&ticket.session_id);
+        // Prefer the carried foreground window from a cancelled prior session
+        // over `previous_foreground` (which may have sampled the prior overlay) (#23).
         let restore = Restore {
             hid_main: carried.as_ref().is_some_and(|prev| prev.restore.hid_main),
-            previous_foreground: previous_foreground.or_else(|| {
-                carried
-                    .as_ref()
-                    .and_then(|prev| prev.restore.previous_foreground)
-            }),
+            previous_foreground: carried
+                .as_ref()
+                .and_then(|prev| prev.restore.previous_foreground)
+                .or(previous_foreground),
         };
         let mut metrics = SessionMetrics::default();
         if let Some(bytes) = baseline_memory {
@@ -879,15 +882,42 @@ pub async fn region_picker_start(
         }
     }
     if source == PickSource::Composer {
-        if let Some(main) = app.get_webview_window(MAIN_LABEL) {
-            if main.is_visible().unwrap_or(false) && main.hide().is_ok() {
-                if let Some(session) = state
-                    .live
-                    .lock()
-                    .as_mut()
-                    .filter(|s| s.ticket.session_id == ticket.session_id)
-                {
-                    session.restore.hid_main = true;
+        let still_live = state
+            .live
+            .lock()
+            .as_ref()
+            .is_some_and(|s| s.ticket.session_id == ticket.session_id);
+        if still_live {
+            if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+                if main.is_visible().unwrap_or(false) && main.hide().is_ok() {
+                    // Reconcile under `lifecycle_lock` so a cancellation that
+                    // raced `main.hide()` still restores `main` instead of
+                    // leaving it permanently hidden (#23).
+                    let restore_now = {
+                        let _lifecycle = state.lifecycle_lock.lock();
+                        if let Some(session) = state
+                            .live
+                            .lock()
+                            .as_mut()
+                            .filter(|s| s.ticket.session_id == ticket.session_id)
+                        {
+                            session.restore.hid_main = true;
+                            false
+                        } else if let Some(pending) = state
+                            .release
+                            .lock()
+                            .as_mut()
+                            .filter(|p| p.session_id == ticket.session_id)
+                        {
+                            pending.restore.hid_main = true;
+                            false
+                        } else {
+                            true
+                        }
+                    };
+                    if restore_now {
+                        crate::window_utils::bring_main_window_to_front(&app);
+                    }
                 }
             }
         }

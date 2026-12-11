@@ -673,6 +673,13 @@ pub(crate) fn reveal_pet_panel<R: Runtime>(
     })
 }
 
+pub(crate) fn interactive_seq_is_current(
+    interactive_seq: Option<(&std::sync::atomic::AtomicU64, u64)>,
+) -> bool {
+    interactive_seq
+        .is_none_or(|(counter, expected_seq)| counter.load(Ordering::SeqCst) == expected_seq)
+}
+
 /// Whether a queued `set_panel_key(..., true)` request is still authorized to
 /// make the panel key and visible. Making a panel key requires an explicit,
 /// still-current `(role, generation)` plus any caller-supplied interactive
@@ -683,8 +690,7 @@ pub(crate) fn should_make_panel_key(
     interactive_seq: Option<(&std::sync::atomic::AtomicU64, u64)>,
 ) -> bool {
     expected.is_some_and(|(role, generation)| panel_generation_is_current(role, generation))
-        && interactive_seq
-            .is_none_or(|(counter, expected_seq)| counter.load(Ordering::SeqCst) == expected_seq)
+        && interactive_seq_is_current(interactive_seq)
 }
 
 /// Take or surrender key-window status WITHOUT activating the application.
@@ -708,26 +714,22 @@ pub(crate) fn set_panel_key<R: Runtime>(
 ) -> Result<(), String> {
     use tauri_nspanel::ManagerExt;
 
-    if key
-        && !should_make_panel_key(
-            expected,
-            interactive_seq
-                .as_ref()
-                .map(|(counter, seq)| (counter.as_ref(), *seq)),
-        )
+    let seq_ref = interactive_seq
+        .as_ref()
+        .map(|(counter, seq)| (counter.as_ref(), *seq));
+    if (key && !should_make_panel_key(expected, seq_ref))
+        || (!key && !interactive_seq_is_current(seq_ref))
     {
         return Ok(());
     }
     let app = window.app_handle().clone();
     let label = window.label().to_string();
     run_on_appkit_thread(window, "panel key toggle", move || {
-        if key
-            && !should_make_panel_key(
-                expected,
-                interactive_seq
-                    .as_ref()
-                    .map(|(counter, seq)| (counter.as_ref(), *seq)),
-            )
+        let seq_ref = interactive_seq
+            .as_ref()
+            .map(|(counter, seq)| (counter.as_ref(), *seq));
+        if (key && !should_make_panel_key(expected, seq_ref))
+            || (!key && !interactive_seq_is_current(seq_ref))
         {
             return Ok(());
         }
