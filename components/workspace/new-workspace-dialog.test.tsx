@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { Project } from "@/types"
 
-const commandGate = jest.fn(() => ({ available: true, reason: null as string | null }))
+const commandGate = jest.fn((_command?: string) => ({
+  available: true,
+  reason: null as string | null,
+}))
+const pairedClient = jest.fn(() => false)
 const nativePicker = jest.fn(async () => null as string | null)
 const desktop = jest.fn(() => false)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => desktop() }))
@@ -9,12 +13,16 @@ jest.mock("@/lib/files/file-bridge", () => ({ pickDirectory: () => nativePicker(
 jest.mock("@/hooks/workspace/use-workspace-command-gate", () => ({
   useWorkspaceCommandGate: () => commandGate,
 }))
+jest.mock("@/lib/workspace/project-writes", () => ({
+  useIsPairedWorkspaceClient: () => pairedClient(),
+}))
 jest.mock("@/hooks/use-workspace-action-controller", () => ({
   useWorkspaceActionController: () => ({ describe: (error: Error) => error.message }),
 }))
 jest.mock("@/lib/workspace/host-approved-fs", () => ({
   createApprovedWorkspaceDir: jest.fn(),
   initApprovedGitRepository: jest.fn(),
+  registerApprovedWorkspaceOnHost: jest.fn(),
 }))
 jest.mock("@/components/shell/workspace-folder-picker", () => ({
   WorkspaceFolderPicker: ({
@@ -74,6 +82,7 @@ describe("NewWorkspaceDialog", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     desktop.mockReturnValue(false)
+    pairedClient.mockReturnValue(false)
     commandGate.mockReturnValue({ available: true, reason: null })
   })
 
@@ -98,6 +107,20 @@ describe("NewWorkspaceDialog", () => {
     expect(screen.getByRole("button", { name: "submit" })).toBeDisabled()
     expect(screen.getByText("Connect to your host")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "browse" })).not.toBeInTheDocument()
+    expect(deps.createDir).not.toHaveBeenCalled()
+  })
+
+  it("blocks paired creation before mkdir when the Host or device lacks project_mutate (C05)", async () => {
+    pairedClient.mockReturnValue(true)
+    commandGate.mockImplementation((cmd?: string) =>
+      cmd === "project_mutate"
+        ? { available: false, reason: "Create this workspace on the Host" }
+        : { available: true, reason: null }
+    )
+    const { deps } = setup()
+    await typeName("My App")
+    expect(screen.getByRole("button", { name: "submit" })).toBeDisabled()
+    expect(screen.getByText("Create this workspace on the Host")).toBeInTheDocument()
     expect(deps.createDir).not.toHaveBeenCalled()
   })
 

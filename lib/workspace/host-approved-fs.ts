@@ -25,6 +25,8 @@
  * queue. Crossing them would mint a lease nothing picks up.
  */
 
+import { nanoid } from "nanoid"
+import type { Project } from "@/types"
 import { isDescendant, stripTrailingSep } from "@/lib/agents/instructions/paths"
 import { listWorkspaceRoots } from "@/lib/files/workspace-fs"
 import type { WorkspaceRoot } from "@/lib/files/types"
@@ -32,6 +34,10 @@ import { gitInit, runGitUserAction } from "@/lib/git/commands"
 import { gitTargetFromRemote } from "@/lib/git/target"
 import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { approvalAwareTransport, runWorkspaceUserAction } from "@/lib/task-workspace/user-action"
+import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
+import { isPairedWorkspaceClient } from "@/lib/workspace/project-writes"
+import type { ProjectMutateResult } from "@/lib/workspace/project-transfer"
+import { useProjectStore } from "@/stores/project/project-store"
 
 /**
  * Create `root`/`relPath` on whichever machine owns the workspace.
@@ -99,4 +105,61 @@ export async function initApprovedGitRepository(path: string): Promise<void> {
   }
   const target = await remoteGitTargetForHostPath(path, await listWorkspaceRoots())
   await runGitUserAction("git_init", () => gitInit(target))
+}
+
+function folderBasename(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? path
+}
+
+/**
+ * Open or register a newly created workspace directory on whichever machine
+ * owns the `projects` table (C05).
+ *
+ * On a local Host, delegates straight to `openPathAsWorkspace`. On a paired
+ * Owner client, asks the Host to upsert and confirm the workspace via
+ * `project_mutate` (idempotent on `path`), then mirrors and activates the
+ * Host-confirmed workspace id so the user lands in it immediately.
+ */
+export async function registerApprovedWorkspaceOnHost(
+  path: string,
+  name: string
+): Promise<Project | null> {
+  const trimmedPath = path.trim()
+  if (!trimmedPath) return null
+  const existing = openPathAsWorkspace(trimmedPath, name)
+  if (existing || !isPairedWorkspaceClient()) return existing
+
+  const displayName = name.trim() || folderBasename(trimmedPath)
+  const proposedId = `project-${nanoid()}`
+  const outcome = await runWorkspaceUserAction("project_mutate", () =>
+    approvalAwareTransport.call<ProjectMutateResult>("project_mutate", {
+      operation: "upsert",
+      operationId: `create-workspace:${trimmedPath}`,
+      project: {
+        id: proposedId,
+        name: displayName,
+        roots: [{ path: trimmedPath, isPrimary: true }],
+      },
+    })
+  )
+  const canonicalId = outcome?.id?.trim()
+  if (!canonicalId) return null
+
+  const store = useProjectStore.getState()
+  const synced = store.projects.find((project) => project.id === canonicalId && !project.isArchived)
+  if (synced) {
+    store.setActiveProject(synced.id)
+    return synced
+  }
+  // Host confirmed creation and assigned `canonicalId`; mirror that exact row
+  // locally until the next table sync pulse catches up so the client can open
+  // the new workspace immediately without creating an orphan id.
+  const mirrored = store.createProject({
+    id: canonicalId,
+    name: displayName,
+    roots: [{ id: "transferred-0", path: trimmedPath, isPrimary: true }],
+  })
+  store.setActiveProject(mirrored.id)
+  return mirrored
 }

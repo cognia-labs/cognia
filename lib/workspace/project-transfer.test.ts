@@ -141,4 +141,22 @@ describe("applyProjectMutate", () => {
     await applyProjectMutate(args({}, { repository: undefined }), again.store)
     expect(again.updated[0]).not.toHaveProperty("repository")
   })
+
+  it("dedupes remote workspace creation by primary root path and returns the canonical Host id (C05)", async () => {
+    const existing = project({ id: "host-canonical-id" })
+    const created: TransferredProject[] = []
+    const store: ProjectMutateStore = {
+      find: () => undefined,
+      findByPrimaryRoot: (path) => (path === "/Users/me/app" ? existing : undefined),
+      create: (copy) => created.push(copy),
+      update: () => undefined,
+    }
+    await expect(
+      applyProjectMutate(
+        args({}, { id: "client-proposed-id", roots: [{ path: "/Users/me/app", isPrimary: true }] }),
+        store
+      )
+    ).resolves.toEqual({ id: "host-canonical-id", created: false })
+    expect(created).toHaveLength(0)
+  })
 })

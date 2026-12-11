@@ -20,9 +20,32 @@ jest.mock("@/lib/runtime/runtime-snapshot-store", () => ({
   getRuntimeSnapshot: () => getRuntimeSnapshot(),
 }))
 
+const openPathAsWorkspace = jest.fn()
+const isPairedWorkspaceClient = jest.fn()
+const projectStoreState = {
+  projects: [] as Array<{ id: string; name: string; isArchived?: boolean }>,
+  createProject: jest.fn((opts: { id?: string; name: string }) => {
+    const row = { id: opts.id ?? "p-new", name: opts.name }
+    projectStoreState.projects.push(row)
+    return row
+  }),
+  setActiveProject: jest.fn(),
+}
+
+jest.mock("@/lib/workspace/open-folder", () => ({
+  openPathAsWorkspace: (...args: unknown[]) => openPathAsWorkspace(...args),
+}))
+jest.mock("@/lib/workspace/project-writes", () => ({
+  isPairedWorkspaceClient: () => isPairedWorkspaceClient(),
+}))
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: { getState: () => projectStoreState },
+}))
+
 import {
   createApprovedWorkspaceDir,
   initApprovedGitRepository,
+  registerApprovedWorkspaceOnHost,
   remoteGitTargetForHostPath,
 } from "./host-approved-fs"
 import { parseGitTarget } from "@/lib/git/target"
@@ -131,5 +154,45 @@ describe("remoteGitTargetForHostPath", () => {
     await expect(remoteGitTargetForHostPath("/srv/workspaces", [HEADLESS_ROOT])).rejects.toThrow(
       "workspaces root itself"
     )
+  })
+})
+
+describe("registerApprovedWorkspaceOnHost (C05)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    projectStoreState.projects = []
+    openPathAsWorkspace.mockReturnValue(null)
+    isPairedWorkspaceClient.mockReturnValue(true)
+    runWorkspaceUserAction.mockImplementation(
+      (_command: string, operation: () => Promise<unknown>) => operation()
+    )
+  })
+
+  it("registers a newly created folder on the Host via project_mutate and activates the canonical id", async () => {
+    call.mockResolvedValue({ id: "host-ws-42", created: true })
+    const result = await registerApprovedWorkspaceOnHost("/srv/workspaces/Alpha", "Alpha")
+
+    expect(runWorkspaceUserAction).toHaveBeenCalledWith("project_mutate", expect.any(Function))
+    expect(call).toHaveBeenCalledWith(
+      "project_mutate",
+      expect.objectContaining({
+        operation: "upsert",
+        operationId: "create-workspace:/srv/workspaces/Alpha",
+        project: expect.objectContaining({
+          name: "Alpha",
+          roots: [{ path: "/srv/workspaces/Alpha", isPrimary: true }],
+        }),
+      })
+    )
+    expect(result).toMatchObject({ id: "host-ws-42", name: "Alpha" })
+    expect(projectStoreState.setActiveProject).toHaveBeenCalledWith("host-ws-42")
+  })
+
+  it("returns an already-mirrored Host workspace without calling project_mutate again", async () => {
+    const existing = { id: "host-ws-1", name: "Alpha" }
+    openPathAsWorkspace.mockReturnValue(existing)
+    const result = await registerApprovedWorkspaceOnHost("/srv/workspaces/Alpha", "Alpha")
+    expect(result).toBe(existing)
+    expect(call).not.toHaveBeenCalled()
   })
 })

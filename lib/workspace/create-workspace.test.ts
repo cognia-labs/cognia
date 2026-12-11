@@ -98,4 +98,18 @@ describe("createWorkspaceFromScratch", () => {
     )
     expect(deps.createDir).toHaveBeenCalledWith("/Users/x/Projects", "etc")
   })
+
+  it("awaits async Host registration and surfaces registration errors as not-registered (C05)", async () => {
+    const cause = new Error("host denied project_mutate")
+    const deps = makeDeps({
+      openAsWorkspace: jest.fn(async () => {
+        throw cause
+      }),
+    })
+    const result = await createWorkspaceFromScratch(
+      { parentDir: "/Users/x/Projects", name: "RemoteApp", initGit: false },
+      deps
+    )
+    expect(result).toEqual({ ok: false, reason: "not-registered", cause })
+  })
 })

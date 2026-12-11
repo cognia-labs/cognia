@@ -23,6 +23,7 @@
 
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { repositoryRemoteUrl } from "@/lib/workspace/project-repository"
+import { primaryRootOf } from "@/lib/workspace/roots"
 import type { Project, ProjectRepository } from "@/types"
 import type { WorkspaceRoot } from "@/types/workspace"
 
@@ -165,6 +166,8 @@ function parseRepository(raw: unknown): ProjectRepository | undefined {
 /** The project store's writes `project_mutate` uses. */
 export interface ProjectMutateStore {
   find(id: string): Project | undefined
+  /** Optional root-path lookup so repeated remote workspace creation stays idempotent (C05). */
+  findByPrimaryRoot?(path: string): Project | undefined
   create(project: TransferredProject): void
   update(project: TransferredProject): void
 }
@@ -182,6 +185,13 @@ export async function applyProjectMutate(
   if (target.find(project.id)) {
     target.update(project)
     return { id: project.id, created: false }
+  }
+  const primaryPath = (project.roots.find((root) => root.isPrimary) ?? project.roots[0])?.path
+  if (primaryPath && target.findByPrimaryRoot) {
+    const existingByRoot = target.findByPrimaryRoot(primaryPath)
+    if (existingByRoot && !existingByRoot.isArchived) {
+      return { id: existingByRoot.id, created: false }
+    }
   }
   target.create(project)
   return { id: project.id, created: true }
@@ -201,6 +211,10 @@ export async function loadProjectMutateStore(): Promise<ProjectMutateStore> {
   const { useProjectStore } = await import("@/stores/project/project-store")
   return {
     find: (id) => useProjectStore.getState().projects.find((project) => project.id === id),
+    findByPrimaryRoot: (path) =>
+      useProjectStore
+        .getState()
+        .projects.find((project) => !project.isArchived && primaryRootOf(project)?.path === path),
     create: (project) => {
       useProjectStore.getState().createProject({
         id: project.id,

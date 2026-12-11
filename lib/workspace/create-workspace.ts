@@ -24,7 +24,7 @@ export interface CreateWorkspaceDeps {
   /** `createWorkspaceDir(root, relPath)` — parent + one segment. */
   createDir: (root: string, relPath: string) => Promise<void>
   initGit: (path: string) => Promise<void>
-  openAsWorkspace: (path: string, name: string) => Project | null
+  openAsWorkspace: (path: string, name: string) => Project | null | Promise<Project | null>
 }
 
 export type CreateWorkspaceResult =
@@ -64,7 +64,12 @@ export async function createWorkspaceFromScratch(
     }
   }
 
-  const project = deps.openAsWorkspace(proposal.path, input.name.trim())
+  let project: Project | null
+  try {
+    project = await deps.openAsWorkspace(proposal.path, input.name.trim())
+  } catch (cause) {
+    return { ok: false, reason: "not-registered", cause }
+  }
   if (!project) return { ok: false, reason: "not-registered" }
   return { ok: true, project, path: proposal.path, ...(gitInitError ? { gitInitError } : {}) }
 }

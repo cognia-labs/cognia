@@ -38,10 +38,11 @@ import { isTauri } from "@/lib/tauri"
 import {
   createApprovedWorkspaceDir,
   initApprovedGitRepository,
+  registerApprovedWorkspaceOnHost,
 } from "@/lib/workspace/host-approved-fs"
 import { useSettingsStore } from "@/stores/settings"
 import { createWorkspaceFromScratch } from "@/lib/workspace/create-workspace"
-import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
+import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { proposeWorkspacePath, resolveProjectsRoot } from "@/lib/workspace/projects-root"
 
 export interface NewWorkspaceDialogProps {
@@ -55,12 +56,12 @@ export interface NewWorkspaceDialogProps {
 }
 
 const DEFAULT_DEPS: Parameters<typeof createWorkspaceFromScratch>[1] = {
-  // Both steps carry the host's interactive approval. Called bare, they
-  // answered `interactive_approval_required` from every paired client, which
-  // is what made this dialog report failure and leave nothing on disk.
+  // All three steps carry the host's interactive approval on paired clients,
+  // and `registerApprovedWorkspaceOnHost` registers the folder via
+  // `project_mutate` so paired Owner clients don't stop at `not-registered` (C05).
   createDir: createApprovedWorkspaceDir,
   initGit: initApprovedGitRepository,
-  openAsWorkspace: openPathAsWorkspace,
+  openAsWorkspace: registerApprovedWorkspaceOnHost,
 }
 
 export function NewWorkspaceDialog({
@@ -79,7 +80,17 @@ export function NewWorkspaceDialog({
   const [error, setError] = useState<string | null>(null)
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
   const gate = useWorkspaceCommandGate()
-  const createGate = gate("fs_create_workspace_dir")
+  const pairedClient = useIsPairedWorkspaceClient()
+  const mkdirGate = gate("fs_create_workspace_dir")
+  const registerGate = gate("project_mutate")
+  // C05: Paired clients require BOTH mkdir and Host registration (`project_mutate`)
+  // BEFORE creating any directory on disk — blocking restricted devices (ADR-0245)
+  // and older Hosts that cannot register workspaces remotely.
+  const createGate = !mkdirGate.available
+    ? mkdirGate
+    : pairedClient && !registerGate.available
+      ? registerGate
+      : mkdirGate
   const browseGate = gate("fs_list_workspace_dir")
   const { describe } = useWorkspaceActionController()
 
