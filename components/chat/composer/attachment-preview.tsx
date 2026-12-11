@@ -325,7 +325,7 @@ export function AttachmentPreview(props: AttachmentPreviewProps) {
       const nativeDelivery =
         props.videoRoute?.available === true &&
         videoState?.settings.delivery === "native" &&
-        Boolean(videoState.result?.native)
+        (!videoState.result || Boolean(videoState.result.native))
       return !nativeDelivery
     }
     return mediaType.startsWith("image/")

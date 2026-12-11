@@ -284,6 +284,12 @@ async function runCommandInner(
       (attachmentSummary.skipped.length > 0 || attachmentSummary.failed.length > 0)
         ? formatAttachmentNotice(attachmentSummary)
         : null
+    const reportAttachmentsJson = Boolean(
+      attachmentSummary &&
+      (attachmentSummary.skipped.length > 0 ||
+        attachmentSummary.failed.length > 0 ||
+        attachmentSummary.ocr.length > 0)
+    )
 
     if (format === "text") {
       // Non-streaming providers emit no text-delta; print the final reply once.
@@ -302,7 +308,7 @@ async function runCommandInner(
         usage: result.usage,
         sdkSessionId: result.sdkSessionId,
         ...(result.workspaceCapture ? { workspaceCapture: result.workspaceCapture } : {}),
-        ...(attachmentWarning ? { attachments: attachmentSummary } : {}),
+        ...(reportAttachmentsJson ? { attachments: attachmentSummary } : {}),
       })
     }
 
@@ -314,6 +320,17 @@ async function runCommandInner(
     return 0
   } catch (err) {
     const error = err as Error & { workspaceCapture?: AgentWorkspaceCaptureReceipt }
+    const attachmentWarning =
+      attachmentSummary &&
+      (attachmentSummary.skipped.length > 0 || attachmentSummary.failed.length > 0)
+        ? formatAttachmentNotice(attachmentSummary)
+        : null
+    const reportAttachmentsJson = Boolean(
+      attachmentSummary &&
+      (attachmentSummary.skipped.length > 0 ||
+        attachmentSummary.failed.length > 0 ||
+        attachmentSummary.ocr.length > 0)
+    )
     // A failed run must still TERMINATE the machine-readable stream. Without
     // this, `--output-format json|stream-json` wrote nothing at all to stdout
     // on failure — the reason went to stderr as prose — so a consumer saw an
@@ -328,8 +345,10 @@ async function runCommandInner(
         subtype: error.name && error.name !== "Error" ? error.name : "error_during_execution",
         error: error.message,
         ...(error.workspaceCapture ? { workspaceCapture: error.workspaceCapture } : {}),
+        ...(reportAttachmentsJson ? { attachments: attachmentSummary } : {}),
       })
     }
+    if (format === "text" && attachmentWarning) out.error(`attachments: ${attachmentWarning}`)
     out.error(`run failed: ${error.message}`)
     if (format === "text") reportWorkspaceCapture(out, error.workspaceCapture)
     return 1

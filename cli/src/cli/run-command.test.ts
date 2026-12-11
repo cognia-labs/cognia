@@ -499,6 +499,51 @@ describe("runCommand", () => {
       type: "result",
       attachments: { skipped: ["clip.mp4", "voice.mp3"] },
     })
+
+    // OCR-only degradation surfaces in JSON output; error path preserves attachment notices too.
+    const ocrSink = sink()
+    const runOcr = jest.fn(async (opts) => {
+      opts.onAttachments?.({
+        imageCount: 0,
+        documentCount: 0,
+        injectedFiles: ["scan.pdf"],
+        ocr: ["scan.pdf"],
+        failed: [],
+        skipped: [],
+      })
+      return { sessionId: "s2", text: "ok" }
+    })
+    expect(
+      await runCommand(parseArgv(["run", "read @scan.pdf", "--output-format", "json"]), {
+        out: ocrSink.out,
+        loadConfig: () => cfg(),
+        run: runOcr,
+        ...noStdin,
+      })
+    ).toBe(0)
+    expect(ocrSink.jsonl[0]).toMatchObject({
+      type: "result",
+      attachments: { ocr: ["scan.pdf"] },
+    })
+
+    const errSink = sink()
+    const runFail = jest.fn(async (opts) => {
+      opts.onAttachments?.(skippedSummary)
+      throw new Error("boom")
+    })
+    expect(
+      await runCommand(parseArgv(["run", "analyze @clip.mp4", "--output-format", "json"]), {
+        out: errSink.out,
+        loadConfig: () => cfg(),
+        run: runFail,
+        ...noStdin,
+      })
+    ).toBe(1)
+    expect(errSink.jsonl[0]).toMatchObject({
+      type: "result",
+      is_error: true,
+      attachments: { skipped: ["clip.mp4", "voice.mp3"] },
+    })
   })
 
   it("terminates the JSONL stream with an error result when the turn throws", async () => {

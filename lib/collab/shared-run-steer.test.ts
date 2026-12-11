@@ -263,4 +263,47 @@ describe("applySharedRunSteer", () => {
     ).resolves.toBe("skipped")
     expect(steer).not.toHaveBeenCalled()
   })
+
+  it("queues a remote steer whose synced message carries attachments and rejects non-text direct remote steers (A09)", async () => {
+    const c = client()
+    const steer = jest.fn(async (): Promise<SteerOutcome> => ({
+      status: "delivered",
+      receiptIds: [],
+    }))
+    const holder = deps(c, {
+      steer,
+      heldRunId: () => "run-7",
+      getMessage: async () =>
+        ({
+          id: "msg-2",
+          role: "user",
+          parts: [
+            { type: "file", mediaType: "image/png", url: "cognia-media:abc" },
+            { type: "text", text: "add tests" },
+          ],
+        }) as never,
+    })
+    await expect(applySharedRunSteer("local-1", steered({ id: "evt-img" }), holder)).resolves.toBe(
+      "queued"
+    )
+    expect(steer).not.toHaveBeenCalled()
+    expect(c.enqueueSessionRunInput).toHaveBeenCalledWith("org", "shared-1", {
+      payload: { messageId: "msg-2" },
+      operationId: "steer-media:evt-img",
+    })
+
+    // Direct remote lane must refuse non-text attachment blocks rather than silently stripping them.
+    const lane = createSharedSessionSteerLane(deps(c, { heldRunId: () => undefined }))
+    await expect(
+      lane.steer("local-1", {
+        target: { sessionId: "local-1" },
+        origin: "person",
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } },
+          { type: "text", text: "see image" },
+        ],
+      })
+    ).resolves.toEqual({ status: "degraded", reason: "not_admitted" })
+    expect(c.steerSessionRun).not.toHaveBeenCalled()
+  })
 })

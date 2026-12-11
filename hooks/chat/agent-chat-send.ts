@@ -2076,7 +2076,7 @@ export async function runChatSend(
   const persistedUserMessage = await persistAttachments(userMsg)
   if (!persistedUserMessage) return false
   userMsg = persistedUserMessage
-  const next = skipAppend
+  let next = skipAppend
     ? previousMessages
     : [
         ...(callOptions?.backgroundDelivery
@@ -2084,7 +2084,7 @@ export async function runChatSend(
           : previousMessages),
         userMsg,
       ]
-  const displayContent = effectiveContent
+  let displayContent = effectiveContent
   // The addressed runtime reads the question without the `@handle` that
   // addressed it; the transcript row above keeps what the user typed.
   // Past the attachments: an extracted document is a text block too, and
@@ -2947,11 +2947,14 @@ export async function runChatSend(
   // Late rule-based delegation moves a built-in turn onto an external agent
   // after the initial video route check. Downgrade any native video payload to
   // its sampled fallback so the external agent gets frames instead of dropping
-  // the video, and update the persisted user card so it matches delivery (A03).
+  // the video, re-redact `delegation.filteredPrompt`, and update `next`,
+  // `displayContent`, `lastUserContentRef`, store, and Dexie together so
+  // `runExternalAgentTurn` never reverts the card back to `native` (A03).
   if (delegation?.targetAgentId && Array.isArray(effectiveContent)) {
+    const preDelegationManifest = turnManifest
     const delegatedVideo = enforceVideoDeliveryForRoute(
       effectiveContent.slice(leadingCount),
-      turnManifest,
+      preDelegationManifest,
       { ...baseVideoRouteFacts, externalAgent: true }
     )
     if (delegatedVideo.downgraded.length > 0 || delegatedVideo.dropped > 0) {
@@ -2970,24 +2973,65 @@ export async function runChatSend(
       effectiveContent = [...effectiveContent.slice(0, leadingCount), ...nextTurnBlocks]
       turnManifest = delegatedVideo.manifest
       externalTurn = externalTurnPrompt(effectiveContent, turnManifest?.length ?? 0, leadingCount)
+      // Re-redact the downgraded prompt text so `delegation.filteredPrompt`
+      // matches the storyboard/frame payload rather than the old native text.
+      try {
+        const { redactText } = await import("@cognia/redact")
+        const redacted = redactText(externalTurn.prompt)
+        delegation = {
+          ...delegation,
+          filteredPrompt: redacted.redacted,
+          redactionMap: redacted.map,
+        }
+      } catch {
+        delegation = { ...delegation, filteredPrompt: externalTurn.prompt }
+      }
+      // Rebuild the user bubble from unredacted `displayContent` (never from
+      // provider-mutated `effectiveContent`) and propagate to `next` and
+      // `lastUserContentRef` so neither dispatch nor Regenerate reverts to native.
+      const displayGuard = enforceVideoDeliveryForRoute(displayContent, preDelegationManifest, {
+        ...baseVideoRouteFacts,
+        externalAgent: true,
+      })
+      displayContent = displayGuard.content
       const anchor = skipAppend ? lastUserMessage(previousMessages) : userMsg
       if (anchor) {
         const rebuilt = await persistAttachments(
-          makeUserMessage(delegatedVideo.content, anchor.id, turnManifest)
+          makeUserMessage(displayGuard.content, anchor.id, displayGuard.manifest)
         )
-        if (rebuilt) {
-          const updatedAnchor: UIMessage = {
-            ...anchor,
-            parts: rebuilt.parts,
-          }
-          if (anchor.id === userMsg.id) userMsg = updatedAnchor
-          const current = store.getState().sessions[sessionId]?.messages ?? []
-          const replaced = current.map((message) =>
-            message.id === anchor.id ? updatedAnchor : message
-          )
-          store.getState().replaceSessionMessages(sessionId, replaced)
-          await persistMessages(sessionId, replaced).catch(() => undefined)
+        if (!rebuilt) return false
+        const updatedAnchor: UIMessage = skipAppend
+          ? {
+              ...anchor,
+              // Preserve user-authored text parts on steerDrain / skipAppend;
+              // replace only the leading video attachment parts.
+              parts: [
+                ...rebuilt.parts.filter(
+                  (part) =>
+                    typeof (part as { videoAttachment?: unknown }).videoAttachment === "object"
+                ),
+                ...anchor.parts.filter(
+                  (part) =>
+                    typeof (part as { videoAttachment?: unknown }).videoAttachment !== "object"
+                ),
+              ],
+            }
+          : { ...anchor, parts: rebuilt.parts }
+        if (anchor.id === userMsg.id) userMsg = updatedAnchor
+        next = next.map((message) => (message.id === anchor.id ? updatedAnchor : message))
+        if (lastUserContentRef.current.get(sessionId)?.messageId === anchor.id) {
+          lastUserContentRef.current.set(sessionId, {
+            messageId: anchor.id,
+            content: displayContent,
+            manifest: turnManifest,
+          })
         }
+        const current = store.getState().sessions[sessionId]?.messages ?? []
+        const replaced = current.map((message) =>
+          message.id === anchor.id ? updatedAnchor : message
+        )
+        store.getState().replaceSessionMessages(sessionId, replaced)
+        await persistMessages(sessionId, replaced).catch(() => undefined)
       }
     }
   }

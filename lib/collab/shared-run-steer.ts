@@ -22,7 +22,8 @@
  */
 
 import type { SendContent, SessionEvent } from "@cognia/agent-config-types"
-import { steerTextOf } from "@/lib/chat/steer"
+import type { UIMessage } from "ai"
+import { steerBlocksOf, steerTextOf } from "@/lib/chat/steer"
 import {
   registerRemoteSessionSteerLane,
   steerRun,
@@ -37,8 +38,34 @@ import { activeSharedRunId } from "./shared-run-coordinator"
 export interface SharedRunSteerDeps {
   resolveContext?: () => Promise<CurrentCollabContext | null>
   getSession?: typeof getSession
+  getMessage?: (localSessionId: string, messageId: string) => Promise<UIMessage | undefined>
   steer?: typeof steerRun
   heldRunId?: (localSessionId: string) => string | undefined
+}
+
+async function lookupSharedMessage(
+  localSessionId: string,
+  messageId: string,
+  deps: SharedRunSteerDeps
+): Promise<UIMessage | undefined> {
+  if (deps.getMessage) return deps.getMessage(localSessionId, messageId)
+  try {
+    const { listMessages } = await import("@/lib/db/messages")
+    const rows = await listMessages(localSessionId)
+    return rows.find((message) => message.id === messageId)
+  } catch {
+    return undefined
+  }
+}
+
+function messageCarriesAttachments(message: UIMessage | undefined): boolean {
+  if (!message || !Array.isArray(message.parts)) return false
+  return message.parts.some(
+    (part) =>
+      part.type === "file" ||
+      (part as { type?: string }).type === "image" ||
+      typeof (part as { extractedContent?: unknown }).extractedContent === "object"
+  )
 }
 
 type SharedBinding =
@@ -80,6 +107,11 @@ export function createSharedSessionSteerLane(
       // A shared conversation this device cannot reach right now: there is
       // no turn here to fall back to either.
       if (shared.kind === "unreachable") return { status: "degraded", reason: "no_active_run" }
+      // Remote shared steer carries text only; refuse non-text attachment blocks
+      // instead of silently stripping them (A09).
+      if (steerBlocksOf(request.content).length > 0) {
+        return { status: "degraded", reason: "not_admitted" }
+      }
       const text = steerTextOf(request.content)
       if (!text) return { status: "degraded", reason: "not_admitted" }
       return steerRemoteRun(shared, text, request.sourceMessageId)
@@ -206,6 +238,16 @@ export async function applySharedRunSteer(
   appliedSteers.add(event.id)
   if (appliedSteers.size > 2048) appliedSteers.delete(appliedSteers.values().next().value!)
   const messageId = typeof input.messageId === "string" ? input.messageId : undefined
+  // Defense in depth for older clients: if the synced message carries file/media
+  // parts, queue the full messageId instead of injecting text-only steer (A09).
+  if (
+    messageId &&
+    messageCarriesAttachments(await lookupSharedMessage(localSessionId, messageId, deps))
+  ) {
+    return (await queueAsNextRunInput(localSessionId, messageId, `steer-media:${event.id}`, deps))
+      ? "queued"
+      : "skipped"
+  }
   const outcome = await (deps.steer ?? steerRun)({
     target: { sessionId: localSessionId },
     origin: "person",

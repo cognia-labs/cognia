@@ -212,18 +212,20 @@ export function useAgentChat() {
     ) => {
       const named = (attachments: ReadonlyArray<number | null>) => {
         // Deduplicate by distinct attachment identity rather than filename so
-        // multi-block parts of one video count once while two separate files
+        // multi-block parts of one attachment count once while two separate files
         // sharing the same filename still report count=2 (F03).
-        const seen = new Set<string>()
+        const seen = new Set<string | AttachmentManifestEntry>()
         const names: string[] = []
         attachments.forEach((index, position) => {
           const entry = index !== null ? manifest?.[index] : undefined
-          const key =
+          const key: string | AttachmentManifestEntry =
             index === null
               ? `unnamed:${position}`
-              : entry?.video?.info.groupId ||
-                entry?.extractedContent?.attachmentId ||
-                `idx:${index}`
+              : entry?.video?.info.groupId
+                ? `group:${entry.video.info.groupId}`
+                : entry?.extractedContent?.attachmentId
+                  ? `att:${entry.extractedContent.attachmentId}`
+                  : (entry ?? `idx:${index}`)
           if (seen.has(key)) return
           seen.add(key)
           names.push(entry?.filename || tAttachments("fallbackName"))
@@ -232,7 +234,7 @@ export function useAgentChat() {
       }
       const others: Array<number | null> = [
         ...report.omitted.attachments,
-        ...(report.omitted.unnamed > 0 ? [null] : []),
+        ...Array.from({ length: report.omitted.unnamed }, () => null),
       ]
       const lines: string[] = []
       if (recipient === "squad") {
