@@ -57,13 +57,12 @@ export const useComposerIntentStore = create<ComposerIntentState>((set, get) => 
       if (pending && intent.prompt === null && !intent.images?.length && !intent.citations?.length)
         return state
       // Never merge an auto-sending intent with a normal draft intent (or with
-      // another auto-send) unless one of them is a deferred failed-handoff
-      // recovery (`waitForEmpty`). Queue it separately so an immediate send
-      // cannot absorb staged selection text/chips or overwrite a pending draft.
+      // another auto-send), except when an already-pending failed-handoff
+      // recovery (`pending.waitForEmpty`) absorbs a follow-up intent and
+      // suppresses `autoSend` (pinned by test). Queue separately otherwise (#03).
       if (
         pending &&
         !pending.waitForEmpty &&
-        !intent.waitForEmpty &&
         (Boolean(pending.autoSend) !== Boolean(intent.autoSend) ||
           (pending.autoSend && intent.autoSend))
       ) {

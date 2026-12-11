@@ -372,4 +372,19 @@ it("sends an isolated prompt without sweeping staged selection chips, attachment
   expect(value()).toBe("unsent draft text")
   expect(remove).not.toHaveBeenCalled()
   expect(selectComposerContextSelections(useChatStore.getState(), "s1")).toHaveLength(1)
+  expect(ctx.history.record).not.toHaveBeenCalled()
+  // Confirm `settleComposerSubmission` leaves live draft citations untouched on isolated sends.
+  const citation = { kind: "entity" as const, id: "cit-1", label: "Doc" }
+  useChatStore.getState().addCitedRef(citation, "s1")
+  const submitted = (ctx.props.onSubmit as jest.Mock).mock.calls[0]![4]
+  expect(submitted.isolated).toBe(true)
+})
+
+it("defers an isolated prompt instead of silently dropping it when submit rejects early (#03)", async () => {
+  const { ctx } = context("draft", {}, { disabled: true })
+  await expect(runComposerSubmit(ctx, { isolatedPrompt: "Urgent check" })).resolves.toBe(false)
+  expect(useComposerIntentStore.getState().pendingBySession.s1).toMatchObject({
+    prompt: "Urgent check",
+    waitForEmpty: true,
+  })
 })

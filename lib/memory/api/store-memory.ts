@@ -207,6 +207,7 @@ async function applyStoreMemory(
   if (config.temporary) return { ok: false, reason: "temporary" }
   const { resolvePersistedAgentMemoryPolicy, scopeAllowedByAgentMemoryPolicy } =
     await import("@/lib/memory/agent-policy")
+  dbScope.assertActive()
   const policy = await resolvePersistedAgentMemoryPolicy({
     config,
     // The governing Agent comes from the caller binding first — a request's
@@ -230,6 +231,7 @@ async function applyStoreMemory(
           : (input.policySessionId ?? input.source?.sessionId),
     projectId: input.caller?.policyProjectId,
   })
+  dbScope.assertActive()
   if (!policy.canCreate) return { ok: false, reason: "policy_denied" }
   if (!scopeAllowedByAgentMemoryPolicy(policy, "create", scope)) {
     return { ok: false, reason: "scope_denied" }
@@ -502,10 +504,14 @@ async function applyStoreMemory(
       return id ? [id] : []
     })
     if (corroboratedIds.length > 0 && dbScope.isActive()) {
+      // Load outside the Dexie transaction so we never await a non-Dexie
+      // dynamic import inside an active `rw` transaction.
+      const { recordMemoryCorroboration } =
+        await import("@/lib/memory/lifecycle/record-memory-outcome")
+      dbScope.assertActive()
       await runCommit(async () => {
-        const { recordMemoryCorroboration } =
-          await import("@/lib/memory/lifecycle/record-memory-outcome")
         for (const id of corroboratedIds) {
+          dbScope.assertActive()
           await recordMemoryCorroboration({
             memoryId: id,
             sessionId: input.source?.sessionId,
@@ -692,9 +698,10 @@ export async function storeExternalMemory(
   const principalId = caller?.principalId ?? "local-user"
   const operationId = input.operationId
   const operationKey = operationId ? `${principalId}:${operationId}` : undefined
+  const ledger = operationId ? await import("@/lib/db/memory-operations") : undefined
+  dbScope.assertActive()
   let requestHash: string | undefined
-  if (operationId) {
-    const ledger = await import("@/lib/db/memory-operations")
+  if (operationId && ledger) {
     const { operationId: _operationId, ...request } = input
     // Hash the EFFECTIVE request, not the raw payload — the core trims text
     // and tags and clamps importance before apply, so requests differing only
@@ -705,6 +712,7 @@ export async function storeExternalMemory(
       importance: clampImportance(request.importance),
       ...(request.tags ? { tags: request.tags.map((t) => t.trim()).filter(Boolean) } : {}),
     })
+    dbScope.assertActive()
     // Replay the receipt's RECORDED outcome, not a generic success shape — a
     // first call that degraded to a direct insert must still answer
     // `consolidated: false` on the retry.
@@ -757,7 +765,7 @@ export async function storeExternalMemory(
     }
   }
 
-  const ledger = operationId ? await import("@/lib/db/memory-operations") : undefined
+  dbScope.assertActive()
   const releaseInFlight =
     operationKey && ledger
       ? ledger.markMemoryOperationInFlight(operationKey, requestHash)

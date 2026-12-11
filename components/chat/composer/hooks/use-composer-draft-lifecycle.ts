@@ -363,6 +363,9 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
       (textValue || attachments.files.length || turnInFlight || followUpInFlight)
     )
       return
+    // Hold queued auto-send intents until the current dispatch settles so
+    // back-to-back immediate sends do not hit the re-entrancy guard and drop (#03).
+    if (pendingComposerIntent.autoSend && (turnInFlight || followUpInFlight)) return
     const intent = consumeComposerIntent(sessionId, pendingComposerIntent.candidateId)
     if (!intent) return
     if (
@@ -371,10 +374,37 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
         intent.externalSession.sessionId !== props.externalSessionLink?.sessionId)
     )
       return
-    if (intent.autoSend && intent.prompt !== null && !intent.images?.length) {
-      // Immediate-send intents (e.g. tray quick-panel delegation into the
-      // current conversation) send ONLY their own authorized payload without
-      // sweeping staged selection chips, attachments, or draft text.
+    if (intent.autoSend && intent.prompt !== null) {
+      // Immediate-send intents (tray delegation, plugin stageIntent, live-voice
+      // delegation) send ONLY their own authorized payload without touching
+      // staged selection chips, live attachments, or draft text (#03).
+      if (intent.images?.length) {
+        const identity = intentIdentity
+        const prompt = intent.prompt
+        void attachmentToFiles({
+          kind: "photos",
+          items: intent.images.map((image) => ({
+            uri: `data:${image.mimeType};base64,${image.data}`,
+            mime: image.mimeType,
+          })),
+        })
+          .then((files) => {
+            if (intentSessionRef.current !== identity) {
+              useComposerIntentStore.getState().stage(sessionId, intent)
+              return
+            }
+            return submit({
+              isolatedPrompt: prompt,
+              isolatedCitations: intent.citations,
+              isolatedFiles: files,
+            })
+          })
+          .catch((error) => {
+            loggers.chat.error("preparing isolated auto-send attachments failed", error)
+            toast.error(error instanceof Error ? error.message : tCommands("failed"))
+          })
+        return
+      }
       void submit({
         isolatedPrompt: intent.prompt,
         isolatedCitations: intent.citations,
@@ -384,9 +414,6 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
     if (intent.prompt !== null) {
       const merged = mergeComposerIntentPrompt(textInput.value, intent.prompt, intent.mode)
       textInput.setInput(merged)
-      // Auto-send (with attached images) is armed here and fired once the
-      // committed input catches up.
-      if (intent.autoSend) pendingAutoSendRef.current = { text: merged, sessionId }
     }
     for (const ref of intent.citations ?? []) useChatStore.getState().addCitedRef(ref, sessionId)
     if (intent.images?.length) {

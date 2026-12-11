@@ -360,3 +360,24 @@ it("dispatches auto-send intents through isolated submit without altering the ex
   expect(deps.textInput.value).toBe("existing selection draft")
   expect(deps.pendingAutoSendRef.current).toBeNull()
 })
+
+it("holds a queued auto-send intent while another turn dispatch is in flight (#03)", async () => {
+  mockPendingBySession = {
+    s1: { candidateId: "tray-req-2", prompt: "Second check", autoSend: true },
+  }
+  const submit = jest.fn(async () => true)
+  const deps = fixed({ submit, turnInFlight: true })
+  const { result, rerender } = renderLifecycle(deps)
+
+  await waitFor(() => expect(result.current.draftHydratedFor).toBe("s1"))
+  expect(submit).not.toHaveBeenCalled()
+  expect(mockPendingBySession.s1).toBeDefined()
+
+  rerender({ ...deps, turnInFlight: false })
+  await waitFor(() =>
+    expect(submit).toHaveBeenCalledWith({
+      isolatedPrompt: "Second check",
+      isolatedCitations: undefined,
+    })
+  )
+})

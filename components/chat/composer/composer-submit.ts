@@ -101,6 +101,7 @@ export interface ComposerSubmitRequest {
    */
   isolatedPrompt?: string
   isolatedCitations?: readonly ContextRef[]
+  isolatedFiles?: readonly File[]
 }
 
 /** What the composer's submit reads from `ComposerInner`. */
@@ -301,7 +302,20 @@ export async function runComposerSubmit(
       localActionInFlightRef.current = false
     }
   }
-  if (props.disabled || outboundBlocked) return false
+  const deferIsolatedOnEarlyReject = (value: string) => {
+    if (!isIsolated || !value.trim() || !sessionId) return
+    useComposerIntentStore.getState().stage(sessionId, {
+      candidateId: crypto.randomUUID(),
+      prompt: value,
+      mode: "append",
+      waitForEmpty: true,
+      citations: request?.isolatedCitations,
+    })
+  }
+  if (props.disabled || outboundBlocked) {
+    deferIsolatedOnEarlyReject(text)
+    return false
+  }
   if (!isIsolated && attachmentPrepareCountRef.current > 0) return false
   // Re-entrancy guard (send protection): reject a second dispatch while one is
   // already in flight — covers the window between the click and the store
@@ -309,13 +323,22 @@ export async function runComposerSubmit(
   // Once the turn is live, its own still-pending dispatch no longer blocks a
   // follow-up: that send joins the running turn instead of starting one.
   const liveTurn = props.status === "streaming"
-  if (followUpInFlightRef.current) return false
-  if (turnInFlightRef.current && !liveTurn) return false
+  if (followUpInFlightRef.current) {
+    deferIsolatedOnEarlyReject(text)
+    return false
+  }
+  if (turnInFlightRef.current && !liveTurn) {
+    deferIsolatedOnEarlyReject(text)
+    return false
+  }
 
   // Emptiness is decided from the synchronous attachment count (blob→data-url
   // conversion below preserves count) so the guard can be armed BEFORE the
   // first await, leaving no race for a concurrent submit to slip through.
-  const empty = text.trim().length === 0 && (isIsolated || attachments.files.length === 0)
+  const isolatedFiles = isIsolated ? [...(request.isolatedFiles ?? [])] : []
+  const empty =
+    text.trim().length === 0 &&
+    (isIsolated ? isolatedFiles.length === 0 : attachments.files.length === 0)
   if (empty && !isIsolated && props.canResume && props.onResume) {
     turnInFlightRef.current = true
     setTurnInFlight(true)
@@ -408,6 +431,7 @@ export async function runComposerSubmit(
         teamFileInputs: [],
         referencedPaths: [],
         webSearchOn: false,
+        isolated: true,
       }
     : captureComposerSubmission(sessionId)
   // A message sent while the turn runs carries what the person picked for it:
@@ -622,31 +646,52 @@ export async function runComposerSubmit(
     // The cache as it stands once settled — never the `staged` snapshot this
     // submit started with, which predates the extractions it just waited for.
     const precomputed = isIsolated ? new Map() : await staged.whenSettled()
-    const filesToSend: SubmittedFile[] = await Promise.all(
-      snapshotAttachmentInputs.map(async (item) => {
-        // A file whose extraction is cached never needs its bytes again —
-        // skip the blob→data-URL round trip entirely.
-        if (!props.session?.platformBinding) {
-          if (precomputed.has(item.id)) return item
-          // A video is sampled from its blob URL at staging time and only
-          // ever sent as those samples: reading a 500 MB source into a data
-          // URL here would buy nothing and could exhaust the webview.
-          if (isVideoDescriptor({ name: item.filename ?? "", mediaType: item.mediaType ?? "" })) {
+    const filesToSend: SubmittedFile[] = isIsolated
+      ? await Promise.all(
+          isolatedFiles.map(async (file, index) => {
+            const url = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onloadend = () => resolve(String(reader.result ?? ""))
+              reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"))
+              reader.readAsDataURL(file)
+            })
+            return {
+              id: `isolated-${index}`,
+              type: "file" as const,
+              filename: file.name,
+              mediaType: file.type || "application/octet-stream",
+              url,
+            }
+          })
+        )
+      : await Promise.all(
+          snapshotAttachmentInputs.map(async (item) => {
+            // A file whose extraction is cached never needs its bytes again —
+            // skip the blob→data-URL round trip entirely.
+            if (!props.session?.platformBinding) {
+              if (precomputed.has(item.id)) return item
+              // A video is sampled from its blob URL at staging time and only
+              // ever sent as those samples: reading a 500 MB source into a data
+              // URL here would buy nothing and could exhaust the webview.
+              if (
+                isVideoDescriptor({ name: item.filename ?? "", mediaType: item.mediaType ?? "" })
+              ) {
+                return item
+              }
+            }
+            if (item.url?.startsWith("blob:")) {
+              const dataUrl = await blobUrlToDataUrl(item.url)
+              return { ...item, url: dataUrl ?? item.url }
+            }
             return item
-          }
-        }
-        if (item.url?.startsWith("blob:")) {
-          const dataUrl = await blobUrlToDataUrl(item.url)
-          return { ...item, url: dataUrl ?? item.url }
-        }
-        return item
-      })
-    )
+          })
+        )
 
     // Recall cannot depend on folded maps cleared by this submission: ↑ used
     // to bring back a `[Pasted N lines #k]` placeholder whose body was gone.
     // Keep template tokens editable while retaining full paste/link bodies.
-    history.record(restoreText(text))
+    // Isolated sends do not pollute the live composer's input history (#03).
+    if (!isIsolated) history.record(restoreText(text))
 
     // A model prediction is literal text: direct acceptance must never execute
     // a generated slash command, shell line or memory action.
@@ -804,12 +849,10 @@ export async function runComposerSubmit(
       // This conversation's next send, not whichever pane is focused: a
       // background split pane's `/template` set the model and tools of the
       // conversation in front and was itself sent without them.
-      useChatStore.getState().setPendingCommandOverrides(overrides, sessionId)
-      // A failed command in a batch used to vanish: `runSegments` isolates the
-      // throw into `errors` precisely so the rest of the batch still runs, but
-      // nothing read the array. Report it once, aggregated — N toasts for a
-      // three-command chain would be worse than one.
-      setCommandErrors(errors)
+      if (!isIsolated) {
+        useChatStore.getState().setPendingCommandOverrides(overrides, sessionId)
+        setCommandErrors(errors)
+      }
       if (errors.length > 0) {
         toast.error(
           tCommands("batchFailed", {
@@ -843,12 +886,12 @@ export async function runComposerSubmit(
       else {
         // The overrides belonged to this send; the restored input re-runs its
         // template command if the user sends it again.
-        useChatStore.getState().setPendingCommandOverrides(null, sessionId)
+        if (!isIsolated) useChatStore.getState().setPendingCommandOverrides(null, sessionId)
         restoreInputAfterFailure(unsent)
         if (nativeMobile) void notify("error")
       }
       const liveDraft = currentDraftRef.current
-      if (draftOutput.length > 0 && liveDraft.sessionId === sessionId) {
+      if (!isIsolated && draftOutput.length > 0 && liveDraft.sessionId === sessionId) {
         const current = sent && liveDraft.text === text ? "" : liveDraft.text
         textInput.setInput([current, ...draftOutput].filter(Boolean).join("\n\n"))
       }

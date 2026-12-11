@@ -48,6 +48,12 @@ export interface ComposerSubmission {
    * Absent for a submit made while the conversation was idle.
    */
   followUpIntent?: FollowUpIntent
+  /**
+   * True when this submission was built from an isolated immediate-send intent
+   * rather than the live composer draft; `settleComposerSubmission` must not
+   * unstage anything from `useChatStore` so the user's draft stays untouched (#03).
+   */
+  isolated?: boolean
 }
 
 /** Read everything staged beside the text for `sessionId`'s next send. Synchronous. */
@@ -73,6 +79,7 @@ export function settleComposerSubmission(
   sessionId: string | null,
   submission: ComposerSubmission
 ): void {
+  if (submission.isolated) return
   const chat = useChatStore.getState()
 
   if (submission.replyTo && selectComposerReplyTo(chat, sessionId) === submission.replyTo) {

@@ -218,11 +218,14 @@ async function queueForSession(
   bytes: ArrayBuffer,
   reference: ReturnType<typeof desktopElementSelection> | null,
   deps: RegionDeliveryDeps,
-  isCurrentOwner: () => boolean
+  isCurrentOwner: () => boolean,
+  options: { forceNewSession?: boolean } = {}
 ): Promise<RegionDeliveryOutcome> {
   if (!isCurrentOwner()) return { kind: "gone" }
   const sessionId =
-    targetSessionId ?? useChatStore.getState().activeSessionId ?? (await startNewSession()).id
+    targetSessionId ??
+    (options.forceNewSession ? null : useChatStore.getState().activeSessionId) ??
+    (await startNewSession()).id
   if (!isCurrentOwner()) return { kind: "gone" }
   if (reference) useChatStore.getState().addContextSelection(reference, sessionId)
   useComposerIntentStore.getState().stage(sessionId, {
@@ -266,9 +269,12 @@ async function stage(
     if (destinationStale) {
       // The image was already taken one-shot from the host, and the composer
       // moved to another conversation while attachment prep was running. Queue
-      // the image alongside its control reference on the original session so
-      // neither is lost or split apart.
-      return queueForSession(sessionId, meta, bytes, reference, deps, isCurrentOwner)
+      // the image alongside its control reference on the original session (or a
+      // dedicated new session when the original was the welcome composer so we
+      // never misroute into the newly opened unrelated conversation) (#15).
+      return queueForSession(sessionId, meta, bytes, reference, deps, isCurrentOwner, {
+        forceNewSession: sessionId === null,
+      })
     }
     // Genuine gate refusal (size/count/type): its toast already said why.
     // Still stage the requested control reference in the same draft.

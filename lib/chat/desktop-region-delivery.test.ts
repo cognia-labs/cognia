@@ -350,6 +350,34 @@ describe("deliverRegionPickResult", () => {
     })
     expect(navigateToChat).not.toHaveBeenCalled()
   })
+
+  it("creates a fresh session instead of misrouting into activeSessionId when a welcome composer goes stale (#15)", async () => {
+    getResultMock.mockResolvedValue(meta({ element: element as never }))
+    const acceptFiles = jest.fn(
+      async (
+        _files: File[],
+        options?: { beforeCommit?: () => Promise<boolean>; onStale?: () => void }
+      ) => {
+        options?.onStale?.()
+        return []
+      }
+    )
+    resolveMock.mockReturnValue({ acceptFiles })
+    sessionOfMock.mockReturnValue(null)
+    activeSessionId = "unrelated-chat"
+    startNewSessionMock.mockResolvedValueOnce({ id: "welcome-dedicated" })
+
+    await expect(deliverRegionPickResult("r1", { navigateToChat })).resolves.toEqual({
+      kind: "queued",
+      sessionId: "welcome-dedicated",
+    })
+    expect(startNewSessionMock).toHaveBeenCalledTimes(1)
+    expect(addContextSelection).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "desktopElement", referenceId: "r1" }),
+      "welcome-dedicated"
+    )
+    expect(stageIntent).toHaveBeenCalledWith("welcome-dedicated", expect.anything())
+  })
 })
 
 describe("startDesktopRegionCapture", () => {
