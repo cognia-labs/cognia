@@ -4,10 +4,12 @@
 import { buildHandoffContext } from "@/lib/chat/handoff-context"
 import { applyImported } from "@/lib/data/import-registry"
 import type { ImportedConversation } from "@/lib/data/importers/types"
+import { activeDatabaseName, captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { resolveHome } from "@/lib/memory/external/home"
 import { resolveVendorRoots } from "@/lib/agent-roots"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { realSessionFs } from "./fs"
-import { everyBudget } from "./pacing"
+import { everyBudget, mapBounded } from "./pacing"
 import { buildImportedSessionGraph } from "./graph"
 import { getSessionSource, getSessionSources } from "./registry"
 import { normalizePickedSessionFiles } from "./scan"
@@ -30,6 +32,47 @@ import type {
  * buffering the whole selection and writing it in one giant `rw` transaction.
  */
 export const DEFAULT_IMPORT_CHUNK = 25
+const DEFAULT_IMPORT_MESSAGE_BUDGET = 2_000
+const DEFAULT_IMPORT_BYTE_BUDGET = 4 * 1024 * 1024
+const SCAN_SOURCE_CONCURRENCY = 4
+
+/**
+ * In-process write serialization keyed by database name so manual imports and
+ * background Live Sync watch writes cannot interleave transactions (A29).
+ */
+const importWriteLocks = new Map<string, Promise<void>>()
+
+async function withSessionImportWriteLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = importWriteLocks.get(lockKey) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const chained = prev.then(() => gate)
+  importWriteLocks.set(lockKey, chained)
+  await prev
+  try {
+    return await task()
+  } finally {
+    release()
+    if (importWriteLocks.get(lockKey) === chained) {
+      importWriteLocks.delete(lockKey)
+    }
+  }
+}
+
+function estimateConversationBytes(conv: ImportedConversation): number {
+  let bytes = 512 + (conv.session.branchSeed?.content?.length ?? 0) * 2
+  for (const msg of conv.messages) {
+    bytes += 128
+    for (const part of msg.parts ?? []) {
+      const p = part as Record<string, unknown>
+      if (typeof p.text === "string") bytes += p.text.length * 2
+      else bytes += 256
+    }
+  }
+  return bytes
+}
 
 // Keep each picked corpus isolated for both listing and the later graph parse.
 // The input object also owns adapters' run-scoped caches.
@@ -154,26 +197,41 @@ export interface SessionScanError {
   message: string
 }
 
+export interface ScanAllSourcesOptions {
+  /** Called progressively as each source finishes scanning (A21). */
+  onSourceComplete?: (chunk: {
+    sourceId: string
+    summaries: SessionSummary[]
+    error?: SessionScanError
+  }) => void
+}
+
 /**
- * Scan every registered source, returning the summaries AND the per-source
- * failures (a failing source must not sink the whole scan, but the user should
- * still see that e.g. OpenCode's DB couldn't be read).
+ * Scan every registered source with bounded concurrency, returning the
+ * summaries AND per-source failures (a failing source must not sink the whole
+ * scan, and callers can render progressive results via `onSourceComplete`, A21).
  */
 export async function scanAllSources(
-  input: SessionScanInput
+  input: SessionScanInput,
+  opts: ScanAllSourcesOptions = {}
 ): Promise<{ summaries: SessionSummary[]; errors: SessionScanError[] }> {
   const summaries: SessionSummary[] = []
   const errors: SessionScanError[] = []
-  for (const source of getSessionSources()) {
+  const sources = getSessionSources()
+  await mapBounded(sources, SCAN_SOURCE_CONCURRENCY, async (source) => {
     try {
-      summaries.push(...(await listSessionsForSource(source.id, input)))
+      const listed = await listSessionsForSource(source.id, input)
+      summaries.push(...listed)
+      opts.onSourceComplete?.({ sourceId: source.id, summaries: listed })
     } catch (err) {
-      errors.push({
+      const error: SessionScanError = {
         sourceId: source.id,
         message: err instanceof Error ? err.message : String(err),
-      })
+      }
+      errors.push(error)
+      opts.onSourceComplete?.({ sourceId: source.id, summaries: [], error })
     }
-  }
+  })
   summaries.sort((a, b) => b.updatedAt - a.updatedAt)
   return { summaries, errors }
 }
@@ -456,13 +514,41 @@ export async function importSessions(
   details: import("./types").SessionImportDetail[]
   failures?: SessionImportFailure[]
 }> {
-  const { signal, onProgress, onRefParsed, chunkSize = DEFAULT_IMPORT_CHUNK, singleFile } = opts
+  const {
+    signal,
+    onProgress,
+    onRefParsed,
+    chunkSize = DEFAULT_IMPORT_CHUNK,
+    singleFile,
+    conflictStrategy,
+    maxMessagesPerChunk = DEFAULT_IMPORT_MESSAGE_BUDGET,
+    maxBytesPerChunk = DEFAULT_IMPORT_BYTE_BUDGET,
+  } = opts
   const total = refs.length
   const size = Math.max(1, chunkSize)
+  const sourceSnapshotAt = Date.now()
+
+  // Pin the active account database & runtime target scope at import start so
+  // mid-import account switches can never split one import across two DBs (A05).
+  const pinnedRuntimeScope = getRuntimeTargetScopeKey()
+  let pinnedDb: ReturnType<typeof getDb> | undefined
+  let pinnedDbScope: ReturnType<typeof captureDatabaseScope> | undefined
+  if (activeDatabaseName() !== null) {
+    try {
+      pinnedDb = getDb()
+      pinnedDbScope = captureDatabaseScope()
+    } catch {
+      // Pure unit tests with a mocked `applyImported` and no initialized Dexie
+      // runtime fall through without a live DB handle.
+    }
+  }
+  const lockKey = pinnedDb?.name ?? "default"
 
   let sessions = 0
   let messages = 0
   let buffer: ImportedConversation[] = []
+  let bufferedMessages = 0
+  let bufferedBytes = 0
   let parsed = 0
   let flushed = 0
   const lossBySource: Record<
@@ -472,12 +558,38 @@ export async function importSessions(
   const details: import("./types").SessionImportDetail[] = []
   const failures: SessionImportFailure[] = []
 
+  const assertScopeUnchanged = (): void => {
+    pinnedDbScope?.assertActive()
+    if (getRuntimeTargetScopeKey() !== pinnedRuntimeScope) {
+      throw new Error("Active runtime target changed during session import")
+    }
+  }
+
   const flush = async () => {
     if (buffer.length === 0) return
-    const counts = await applyImported(buffer)
+    assertScopeUnchanged()
+    const batch = buffer
+    buffer = []
+    bufferedMessages = 0
+    bufferedBytes = 0
+    const applyOpts =
+      pinnedDb || singleFile || conflictStrategy
+        ? {
+            ...(pinnedDb ? { db: pinnedDb } : {}),
+            ...(pinnedDbScope ? { expectedScope: pinnedDbScope } : {}),
+            ...(singleFile ? { partialGraph: true } : {}),
+            ...(conflictStrategy ? { conflictStrategy } : {}),
+            sourceSnapshotAt,
+            shouldContinue: () =>
+              (pinnedDbScope ? pinnedDbScope.isActive() : true) &&
+              getRuntimeTargetScopeKey() === pinnedRuntimeScope,
+          }
+        : undefined
+    const counts = await withSessionImportWriteLock(lockKey, () =>
+      applyOpts ? applyImported(batch, applyOpts) : applyImported(batch)
+    )
     sessions += counts.sessions
     messages += counts.messages
-    buffer = []
     flushed = parsed
     onProgress?.({ phase: "writing", done: flushed, total })
   }
@@ -488,11 +600,24 @@ export async function importSessions(
   const budget = everyBudget()
   for (const ref of refs) {
     if (signal?.aborted) break
+    assertScopeUnchanged()
     await budget()
+    if (signal?.aborted) break
     const parsedRef = await parseRefConversations(ref, input, projectId, singleFile)
+    // Check abort AFTER the async parse returns so a cancelled in-flight read
+    // never appends new writes to the buffer or Dexie (A12).
+    if (signal?.aborted) break
+    assertScopeUnchanged()
     if (parsedRef.failure) failures.push(parsedRef.failure)
     const conversations = parsedRef.conversations
-    buffer.push(...conversations)
+    if (!parsedRef.failure && parsedRef.parsed && conversations.length === 0) {
+      failures.push({ ref, code: "empty-transcript" })
+    }
+    for (const conv of conversations) {
+      buffer.push(conv)
+      bufferedMessages += conv.messages.length
+      bufferedBytes += estimateConversationBytes(conv)
+    }
     if (parsedRef.parsed) onRefParsed?.(ref)
     // Canonical fidelity (top-level conversation only; nested subagent
     // transcripts are the parent's loss entry, not sessions of their own).
@@ -533,11 +658,18 @@ export async function importSessions(
     }
     parsed += 1
     onProgress?.({ phase: "parsing", done: parsed, total })
-    // Chunk by refs (not conversations) so a session with many nested subagents
-    // still flushes on schedule rather than ballooning one transaction.
-    if (parsed - flushed >= size) await flush()
+    // Chunk by ref count AND message/byte budgets so one huge session flushes
+    // promptly without ballooning a single Dexie transaction (A24).
+    if (
+      parsed - flushed >= size ||
+      bufferedMessages >= maxMessagesPerChunk ||
+      bufferedBytes >= maxBytesPerChunk
+    ) {
+      await flush()
+    }
   }
-  // Persist whatever is buffered — including partial work when aborted.
+  // Persist work already parsed and buffered BEFORE cancellation; any in-flight
+  // parse that completed after abort was discarded above (A12).
   await flush()
   return { sessions, messages, lossBySource, details, ...(failures.length ? { failures } : {}) }
 }

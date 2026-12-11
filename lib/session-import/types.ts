@@ -35,7 +35,7 @@ export type {
 /** A selected session that could not be parsed; retained for an actionable result. */
 export interface SessionImportFailure {
   ref: SessionRef
-  code: "source-unavailable" | "parse-failed"
+  code: "source-unavailable" | "parse-failed" | "empty-transcript"
   message?: string
 }
 
@@ -82,9 +82,16 @@ export interface ImportOptions {
   /**
    * Each ref is parsed from its own file only — set by the fs-watch live-sync
    * path, where one changed transcript must not re-scan the source's whole
-   * corpus. Forwarded to `parseGraph`; see {@link AgentSessionSourceAdapter.parseGraph}.
+   * corpus. Forwarded to `parseGraph` and marks the persistence call as a
+   * partial graph so missing children are not tombstoned (A04).
    */
   singleFile?: boolean
+  /** Conflict handling when a deterministic session id already exists. */
+  conflictStrategy?: import("@/lib/data/importers/types").ChatImportConflictStrategy
+  /** Max messages per Dexie transaction chunk before flushing early (A24). */
+  maxMessagesPerChunk?: number
+  /** Max estimated payload bytes per Dexie transaction chunk before flushing early (A24). */
+  maxBytesPerChunk?: number
 }
 
 export type { ImportedConversation } from "@/lib/data/importers/types"

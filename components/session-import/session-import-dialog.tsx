@@ -90,6 +90,7 @@ export function SessionImportDialog({ trigger, sourceId }: SessionImportDialogPr
     state,
     selected,
     selectedCount,
+    canRetryImport,
     scan,
     pickFiles,
     toggle,
@@ -101,7 +102,7 @@ export function SessionImportDialog({ trigger, sourceId }: SessionImportDialogPr
   // The switch only writes the persisted preference; the watch itself is owned
   // for the app's lifetime by `SessionImportWatchInitializer` (ADR-0062). That
   // is what makes it survive this dialog closing — and a restart.
-  const { enabled: watching, toggle: toggleWatch } = useSessionImportWatch()
+  const { enabled: watching, status: watchStatus, toggle: toggleWatch } = useSessionImportWatch()
 
   const onOpenChange = (next: boolean) => {
     setOpen(next)
@@ -189,6 +190,28 @@ export function SessionImportDialog({ trigger, sourceId }: SessionImportDialogPr
                   <span className="min-w-0">
                     <span className="block text-sm font-medium">{t("liveSync")}</span>
                     <span className="block text-xs text-muted-foreground">{t("liveSyncHint")}</span>
+                    {watching && watchStatus && (
+                      <span
+                        className="mt-1 block text-[11px] text-muted-foreground"
+                        data-testid="session-import-live-sync-status"
+                      >
+                        {watchStatus.state === "error"
+                          ? watchStatus.lastError === "no-watchable-roots"
+                            ? t("liveSyncStatus.noRoots")
+                            : t("liveSyncStatus.error", {
+                                error: watchStatus.lastError ?? "",
+                              })
+                          : watchStatus.backfillActive || watchStatus.state === "syncing"
+                            ? t("liveSyncStatus.syncing")
+                            : watchStatus.state === "starting"
+                              ? t("liveSyncStatus.starting")
+                              : watchStatus.lastSyncFailureCount
+                                ? t("liveSyncStatus.failures", {
+                                    count: watchStatus.lastSyncFailureCount,
+                                  })
+                                : t("liveSyncStatus.watching")}
+                      </span>
+                    )}
                   </span>
                   <Switch
                     checked={watching}
@@ -203,7 +226,9 @@ export function SessionImportDialog({ trigger, sourceId }: SessionImportDialogPr
           {state.status === "scanning" && (
             <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
               <Loader2Icon className="size-4 animate-spin" />
-              {t("scanning")}
+              {state.discovered && state.discovered > 0
+                ? t("scanningProgress", { count: state.discovered })
+                : t("scanning")}
             </div>
           )}
 
@@ -349,12 +374,19 @@ export function SessionImportDialog({ trigger, sourceId }: SessionImportDialogPr
               </Button>
             </>
           )}
+          {state.status === "done" && state.failures && state.failures.length > 0 && (
+            <Button size="sm" variant="default" onClick={() => void onImport()}>
+              {t("retryFailed", { count: state.failures.length })}
+            </Button>
+          )}
           {state.status === "error" && (
-            // `sessionImport.retry` shipped in both message catalogs with no
-            // consumer: the error state offered nothing but Close, so an
-            // "unrecognized" pick — the most likely outcome of the picker path —
-            // was a dead end that cost the user the whole dialog.
-            <Button size="sm" variant="ghost" onClick={reset}>
+            // When an import run failed, retry re-invokes `onImport` on the
+            // failed refs; for scan/unrecognized-pick errors, return to idle (A14).
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={canRetryImport ? () => void onImport() : reset}
+            >
               {t("retry")}
             </Button>
           )}

@@ -13,8 +13,13 @@
 // choice never survived a restart — while the copy promises "Keep watching
 // these agents and import new sessions automatically".
 
-import { useCallback } from "react"
+import { useCallback, useSyncExternalStore } from "react"
 import type { AppSettings } from "@cognia/agent-config-types"
+import {
+  getSessionImportWatchStatus,
+  subscribeSessionImportWatchStatus,
+  type SessionImportWatchStatus,
+} from "@/lib/session-import/watch-controller"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
 export interface UseSessionImportWatchDeps {
@@ -23,6 +28,7 @@ export interface UseSessionImportWatchDeps {
 
 export function useSessionImportWatch(opts: { deps?: UseSessionImportWatchDeps } = {}): {
   enabled: boolean
+  status: SessionImportWatchStatus
   toggle: (on: boolean) => Promise<void>
 } {
   const storeSave = useSettingsStore((s) => s.save)
@@ -31,6 +37,11 @@ export function useSessionImportWatch(opts: { deps?: UseSessionImportWatchDeps }
   // settings row is replaced wholesale on every save, so selecting the object
   // would re-render every consumer on any unrelated settings write.
   const enabled = useSettingsStore((s) => s.settings?.sessionImportWatch?.enabled ?? false)
+  const status = useSyncExternalStore(
+    subscribeSessionImportWatchStatus,
+    getSessionImportWatchStatus,
+    getSessionImportWatchStatus
+  )
 
   const toggle = useCallback(
     async (on: boolean) => {
@@ -39,5 +50,5 @@ export function useSessionImportWatch(opts: { deps?: UseSessionImportWatchDeps }
     [save]
   )
 
-  return { enabled, toggle }
+  return { enabled, status, toggle }
 }

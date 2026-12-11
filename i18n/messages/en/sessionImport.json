@@ -66,14 +66,24 @@
   "importSelected": "Import {count} selected",
   "liveSync": "Live sync",
   "liveSyncHint": "Keep watching these agents and import new sessions automatically. A session you continue in Cognia is frozen and never overwritten.",
+  "liveSyncStatus": {
+    "error": "Live sync error: {error}",
+    "failures": "Watching ({count, plural, one {# session failed on last sync} other {# sessions failed on last sync}})",
+    "noRoots": "Live sync inactive: no agent history folders found on disk.",
+    "starting": "Starting live sync…",
+    "syncing": "Live sync active — catching up existing sessions…",
+    "watching": "Live sync active"
+  },
   "loadMore": "Show {count} more",
   "messagesLabel": "{count, plural, one {# message} other {# messages}}",
   "parsingProgress": "Parsing {done}/{total}…",
   "pickButton": "Choose files…",
   "pickerOnly": "{sources} keeps its history inside each repository, so a scan can't find it — choose the file yourself.",
   "retry": "Try again",
+  "retryFailed": "Retry {count} failed",
   "scanButton": "Scan installed agents",
   "scanning": "Looking for sessions…",
+  "scanningProgress": "Looking for sessions… ({count} found)",
   "selectAll": "Select all",
   "someSourcesFailed": "Some sources couldn't be read: {sources}",
   "sources": {
@@ -98,6 +108,7 @@
   "partialTitle": "Import finished with failures",
   "failedSessions": "{count, plural, one {# session could not be imported} other {# sessions could not be imported}}. Choose the files again to retry.",
   "failureReasons": {
+    "empty-transcript": "The session contains no importable messages",
     "source-unavailable": "The source adapter is no longer available",
     "parse-failed": "The session could not be parsed"
   }

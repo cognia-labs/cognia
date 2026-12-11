@@ -7,7 +7,12 @@ jest.mock("./index", () => ({
   detectSourceForPath: jest.fn(),
 }))
 
-import { runWatchImport, collectWatchRoots, __resetWatchWatermarksForTesting } from "./watch-import"
+import {
+  runWatchImport,
+  collectWatchRoots,
+  cancelAllWatchImports,
+  __resetWatchWatermarksForTesting,
+} from "./watch-import"
 import * as idx from "./index"
 
 const resolveScanInput = idx.resolveScanInput as jest.Mock
@@ -117,7 +122,7 @@ describe("runWatchImport", () => {
       "proj",
       // `singleFile` keeps the adapter's graph build from re-scanning the
       // whole corpus to find children — the narrowing this test asserts.
-      { singleFile: true }
+      { singleFile: true, signal: expect.any(AbortSignal) }
     )
     // The whole point: the full history is never re-scanned.
     expect(listAllSessions).not.toHaveBeenCalled()
@@ -353,6 +358,47 @@ describe("runWatchImport", () => {
     listAllSessions.mockResolvedValue([summary("a", "/p/a"), summary("b", "/p/b")])
     await runWatchImport({ changedPath: "/somewhere/else.db" })
     expect(importSessions.mock.calls[0][0]).toHaveLength(2)
+  })
+
+  it("maps Claude Code subagent transcript events back to the parent session file (A04)", async () => {
+    detectSourceForPath.mockReturnValue(perFileSource)
+    await runWatchImport({
+      changedPath: "/home/u/.claude/projects/enc/parent-1/subagents/agent-a.jsonl",
+      projectId: "proj",
+    })
+    expect(importSessions).toHaveBeenCalledWith(
+      [
+        {
+          sourceId: "claude-code",
+          originalSessionId: "",
+          locator: "/home/u/.claude/projects/enc/parent-1.jsonl",
+        },
+      ],
+      input,
+      "proj",
+      { singleFile: true, signal: expect.any(AbortSignal) }
+    )
+  })
+
+  it("cancels queued and aborts in-flight watch jobs immediately on cancelAllWatchImports (A11)", async () => {
+    detectSourceForPath.mockReturnValue(perFileSource)
+    let observedSignal: AbortSignal | undefined
+    let releaseFirst!: () => void
+    importSessions.mockImplementationOnce((_refs, _in, _proj, opts) => {
+      observedSignal = opts?.signal
+      return new Promise((resolve) => {
+        releaseFirst = () => resolve({ sessions: 0, messages: 0 })
+      })
+    })
+    const p1 = runWatchImport({ changedPath: "/p/a.jsonl" })
+    await new Promise((r) => setTimeout(r, 0))
+    const p2 = runWatchImport({ changedPath: "/p/b.jsonl" })
+    cancelAllWatchImports()
+    expect(observedSignal?.aborted).toBe(true)
+    expect(await p2).toMatchObject({ sessions: 0, messages: 0, cancelled: true })
+    releaseFirst()
+    expect(await p1).toMatchObject({ cancelled: true })
+    expect(importSessions).toHaveBeenCalledTimes(1)
   })
 })
 

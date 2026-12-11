@@ -46,6 +46,17 @@ export interface ApplyImportedOptions {
   shouldContinue?: () => boolean
   /** Progress callback per committed batch (F10). */
   onProgress?: (info: { processed: number; total: number }) => void
+  /**
+   * True when the caller parsed only a partial graph (e.g., single-file watch
+   * mode): suppresses stale-child tombstoning and preserves parent graph
+   * ownership on child rows (A04).
+   */
+  partialGraph?: boolean
+  /**
+   * Timestamp (ms) captured when the source snapshot was read. Prevents a slow
+   * older parse from overwriting a newer committed source mirror (A29).
+   */
+  sourceSnapshotAt?: number
 }
 
 export interface ApplyImportedResult {
@@ -315,6 +326,158 @@ function isSourceOwnedMessage(message: StoredMessage, sessionId: string): boolea
  */
 const IMPORT_BATCH_SIZE = 25
 
+/**
+ * Latest committed snapshot timestamp per `(dbName, sessionId)` so a slow
+ * concurrent manual import cannot overwrite a fresher watch commit (A29).
+ * Keyed WeakMap-by-db instance so DB resets/tests never leak stale timestamps.
+ */
+const committedSnapshotAt = new WeakMap<Db, Map<string, number>>()
+
+function getCommittedSnapshotMap(db: Db): Map<string, number> {
+  let map = committedSnapshotAt.get(db)
+  if (!map) {
+    map = new Map()
+    committedSnapshotAt.set(db, map)
+  }
+  return map
+}
+
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+function isUnchangedMirrorSession(
+  existing: ChatSession,
+  merged: ChatSession,
+  incomingDigest: string,
+  existingMessageCount: number,
+  incomingMessageCount: number
+): boolean {
+  return (
+    existing.importTombstonedAt === undefined &&
+    existing.importSourceDigest === incomingDigest &&
+    existingMessageCount === incomingMessageCount &&
+    existing.title === merged.title &&
+    existing.workingDir === merged.workingDir &&
+    existing.model === merged.model &&
+    existing.updatedAt === merged.updatedAt &&
+    existing.projectId === merged.projectId &&
+    existing.parentSessionId === merged.parentSessionId &&
+    existing.importGraphRootId === merged.importGraphRootId &&
+    existing.importSourceRevision === merged.importSourceRevision &&
+    sameJsonValue(existing.branchSeed, merged.branchSeed) &&
+    sameJsonValue(existing.importRuntimeBinding, merged.importRuntimeBinding)
+  )
+}
+
+/**
+ * Walk descendants of `rootIds` via the indexed `parentSessionId` field rather
+ * than scanning the full `sessions` table (A24).
+ */
+async function collectIndexedGraphDescendants(
+  db: Db,
+  rootIds: readonly string[]
+): Promise<ChatSession[]> {
+  if (rootIds.length === 0) return []
+  const seen = new Set<string>(rootIds)
+  const descendants: ChatSession[] = []
+  let frontier = [...rootIds]
+  while (frontier.length > 0) {
+    const children = await db.sessions.where("parentSessionId").anyOf(frontier).toArray()
+    const next: string[] = []
+    for (const child of children) {
+      if (seen.has(child.id)) continue
+      seen.add(child.id)
+      descendants.push(child)
+      next.push(child.id)
+    }
+    frontier = next
+  }
+  return descendants
+}
+
+export interface MarkMissingImportRootsOptions {
+  db?: Db
+  expectedScope?: DatabaseScopeSnapshot
+  /** Source adapter id (e.g. "codex", "claude-code"). */
+  sourceId: string
+  /**
+   * Either explicit session ids confirmed deleted on disk (single-file watch),
+   * or the complete set of still-present root session ids from an authoritative
+   * full scan (`presentRootIds`).
+   */
+  deletedSessionIds?: readonly string[]
+  presentRootIds?: ReadonlySet<string>
+  reason: "source-deleted" | "source-unreadable"
+}
+
+/**
+ * Mark vanished non-frozen `source-mirror` root sessions when their backing
+ * file disappears on disk, without touching `cognia-owned` or `native-bound`
+ * conversations (A10).
+ */
+export async function markMissingImportRoots(opts: MarkMissingImportRootsOptions): Promise<number> {
+  const db = opts.db ?? getDb()
+  opts.expectedScope?.assertActive()
+  const targets: ChatSession[] = []
+
+  if (opts.deletedSessionIds?.length) {
+    const rows = await db.sessions.bulkGet([...new Set(opts.deletedSessionIds)])
+    for (const row of rows) {
+      if (!row || row.importSource !== opts.sourceId) continue
+      if (row.importOwnership === "cognia-owned" || isFrozenImport(row)) continue
+      targets.push(row)
+    }
+  } else if (opts.presentRootIds) {
+    const all = await db.sessions.toArray()
+    for (const row of all) {
+      if (row.importSource !== opts.sourceId) continue
+      if (row.parentSessionId) continue
+      if (opts.presentRootIds.has(row.id)) continue
+      if (row.importOwnership === "cognia-owned" || isFrozenImport(row)) continue
+      if (row.importTombstonedAt !== undefined && opts.reason === "source-deleted") continue
+      targets.push(row)
+    }
+  }
+  if (targets.length === 0) return 0
+
+  opts.expectedScope?.assertActive()
+  let marked = 0
+  await db.transaction("rw", [db.sessions], async () => {
+    const now = Date.now()
+    const iso = new Date(now).toISOString()
+    for (const candidate of targets) {
+      const current = await db.sessions.get(candidate.id)
+      if (!current) continue
+      if (current.importOwnership === "cognia-owned" || isFrozenImport(current)) continue
+      if (opts.reason === "source-deleted") {
+        await db.sessions.update(current.id, {
+          importTombstonedAt: now,
+          importLifecycle: {
+            ...(current.importLifecycle ?? {}),
+            status: "interrupted",
+            updatedAt: iso,
+            error: "source-deleted",
+          },
+        })
+      } else {
+        await db.sessions.update(current.id, {
+          importLifecycle: {
+            ...(current.importLifecycle ?? {}),
+            status: current.importLifecycle?.status ?? "interrupted",
+            updatedAt: iso,
+            error: "source-unreadable",
+          },
+        })
+      }
+      marked += 1
+    }
+  })
+  return marked
+}
+
 export async function applyImportedMerged(
   conversations: ImportedConversation[],
   dbOrOptions?: Db | ApplyImportedOptions
@@ -324,6 +487,9 @@ export async function applyImportedMerged(
     : (dbOrOptions ?? {})
   const db = opts.db ?? getDb()
   const conflictStrategy: ChatImportConflictStrategy = opts.conflictStrategy ?? "overwrite"
+  const partialGraph = opts.partialGraph === true
+  const sourceSnapshotAt = opts.sourceSnapshotAt
+  const snapshotMap = getCommittedSnapshotMap(db)
   if (conversations.length === 0) return { sessions: 0, messages: 0 }
 
   let sessionsWritten = 0
@@ -339,14 +505,18 @@ export async function applyImportedMerged(
     if (opts.shouldContinue?.() === false) throw new ChatImportCancelledError()
   }
 
-  // Track stale graph children across the full incoming set (preserving ADR-0062 live-mirror behavior).
+  // Track stale graph children across the full incoming set ONLY when the
+  // caller observed an authoritative full graph — never for partial/single-file
+  // watch updates (A04).
   const incomingByGraphRoot = new Map<string, Set<string>>()
-  for (const conv of conversations) {
-    const rootId = conv.session.importGraphRootId
-    if (!rootId) continue
-    const ids = incomingByGraphRoot.get(rootId) ?? new Set<string>()
-    ids.add(conv.session.id)
-    incomingByGraphRoot.set(rootId, ids)
+  if (!partialGraph) {
+    for (const conv of conversations) {
+      const rootId = conv.session.importGraphRootId
+      if (!rootId) continue
+      const ids = incomingByGraphRoot.get(rootId) ?? new Set<string>()
+      ids.add(conv.session.id)
+      incomingByGraphRoot.set(rootId, ids)
+    }
   }
 
   for (let start = 0; start < conversations.length; start += IMPORT_BATCH_SIZE) {
@@ -419,11 +589,71 @@ export async function applyImportedMerged(
             continue
           }
           if (existing && isFrozenImport(existing)) continue
+
+          // Guard against a stale concurrent snapshot overwriting a fresher commit (A29).
+          if (existing && sourceSnapshotAt !== undefined) {
+            const lastCommitted = snapshotMap.get(conv.session.id)
+            if (lastCommitted !== undefined && sourceSnapshotAt < lastCommitted) {
+              sessionsSkipped += 1
+              continue
+            }
+          }
+
           const merged = mergeImportedSession(conv.session, existing)
-          const incomingMessageIds = new Set(entry.messages.map((message) => message.id))
+          // Single-file watch on a child rollout must not detach it from its
+          // existing parent graph root (A04).
+          if (
+            partialGraph &&
+            existing?.importGraphRootId &&
+            existing.importGraphRootId !== existing.id &&
+            merged.parentSessionId &&
+            merged.importGraphRootId === merged.id
+          ) {
+            merged.importGraphRootId = existing.importGraphRootId
+          }
+
+          // Reconcile every incoming message's `projectId` to the merged session's
+          // owning workspace so cross-project re-imports never split session vs
+          // message/search ownership (A06).
+          const reconciledMessages = entry.messages.map((message) => {
+            if (merged.projectId !== undefined) {
+              return message.projectId === merged.projectId
+                ? message
+                : { ...message, projectId: merged.projectId }
+            }
+            if (message.projectId === undefined) return message
+            const next = { ...message }
+            delete next.projectId
+            return next
+          })
+
+          const incomingDigest = importSourceDigest(reconciledMessages, merged)
           const existingMessages = existing
             ? await db.messages.where("sessionId").equals(conv.session.id).toArray()
             : []
+
+          // Skip write amplification (revision bump, message/media/search rewrites)
+          // when an existing non-frozen mirror is already identical (A24).
+          if (
+            existing &&
+            conflictStrategy === "overwrite" &&
+            isUnchangedMirrorSession(
+              existing,
+              merged,
+              incomingDigest,
+              existingMessages.length,
+              reconciledMessages.length
+            )
+          ) {
+            if (sourceSnapshotAt !== undefined) {
+              const prev = snapshotMap.get(conv.session.id) ?? 0
+              if (sourceSnapshotAt > prev) snapshotMap.set(conv.session.id, sourceSnapshotAt)
+            }
+            sessionsSkipped += 1
+            continue
+          }
+
+          const incomingMessageIds = new Set(reconciledMessages.map((message) => message.id))
           const staleSourceMessages = existingMessages.filter(
             (message) =>
               isSourceOwnedMessage(message, conv.session.id) && !incomingMessageIds.has(message.id)
@@ -438,11 +668,15 @@ export async function applyImportedMerged(
           }
           sessionRows.push({
             ...merged,
-            importSourceDigest: importSourceDigest(entry.messages, merged),
+            importSourceDigest: incomingDigest,
             transcriptRevision:
               (existing?.transcriptRevision ?? merged.transcriptRevision ?? 0) + 1,
           })
-          for (const message of entry.messages) messageRows.push(message)
+          for (const message of reconciledMessages) messageRows.push(message)
+          if (sourceSnapshotAt !== undefined) {
+            const prev = snapshotMap.get(conv.session.id) ?? 0
+            if (sourceSnapshotAt > prev) snapshotMap.set(conv.session.id, sourceSnapshotAt)
+          }
         }
         if (sessionRows.length > 0) await db.sessions.bulkPut(sessionRows)
         if (messageRows.length > 0) {
@@ -481,31 +715,51 @@ export async function applyImportedMerged(
 
   if (incomingByGraphRoot.size > 0) {
     assertCanContinue()
-    const staleGraphSessions: ChatSession[] = []
-    for (const row of await db.sessions.toArray()) {
-      if (!row.importGraphRootId || !incomingByGraphRoot.has(row.importGraphRootId)) continue
-      if (incomingByGraphRoot.get(row.importGraphRootId)!.has(row.id)) continue
-      if (row.importOwnership === "cognia-owned" || isFrozenImport(row)) continue
-      staleGraphSessions.push(row)
-    }
-    if (staleGraphSessions.length > 0) {
+    const descendants = await collectIndexedGraphDescendants(db, [...incomingByGraphRoot.keys()])
+    const candidateIds = descendants
+      .filter((row) => {
+        if (!row.importGraphRootId || !incomingByGraphRoot.has(row.importGraphRootId)) return false
+        if (incomingByGraphRoot.get(row.importGraphRootId)!.has(row.id)) return false
+        if (row.importOwnership === "cognia-owned" || isFrozenImport(row)) return false
+        return true
+      })
+      .map((row) => row.id)
+
+    if (candidateIds.length > 0) {
+      assertCanContinue()
+      // Re-read and re-check ownership INSIDE the rw transaction to eliminate
+      // TOCTOU races with concurrent continuations or native binds (A29).
       await db.transaction("rw", [db.sessions], async () => {
         const tombstonedAt = Date.now()
-        for (const stale of staleGraphSessions) {
-          await db.sessions.update(stale.id, {
+        for (const id of candidateIds) {
+          const current = await db.sessions.get(id)
+          if (!current) continue
+          if (
+            !current.importGraphRootId ||
+            !incomingByGraphRoot.has(current.importGraphRootId) ||
+            incomingByGraphRoot.get(current.importGraphRootId)!.has(current.id)
+          ) {
+            continue
+          }
+          if (current.importOwnership === "cognia-owned" || isFrozenImport(current)) continue
+          if (sourceSnapshotAt !== undefined) {
+            const lastCommitted = snapshotMap.get(current.id)
+            if (lastCommitted !== undefined && sourceSnapshotAt < lastCommitted) continue
+          }
+          await db.sessions.update(current.id, {
             importTombstonedAt: tombstonedAt,
             archivedAt: tombstonedAt,
-            ...(stale.attachedChild
+            ...(current.attachedChild
               ? {
                   attachedChild: {
-                    ...stale.attachedChild,
+                    ...current.attachedChild,
                     status: "closed" as const,
                     updatedAt: tombstonedAt,
                   },
                 }
               : {}),
             importLifecycle: {
-              ...(stale.importLifecycle ?? {}),
+              ...(current.importLifecycle ?? {}),
               status: "cancelled",
               endedAt: new Date(tombstonedAt).toISOString(),
             },
@@ -518,20 +772,25 @@ export async function applyImportedMerged(
   if (messagesWritten > 0) invalidateResidentCorpus()
 
   if (orphanCandidates.size > 0) {
-    await collectUnreferencedMessageMedia(orphanCandidates)
+    assertCanContinue()
+    await collectUnreferencedMessageMedia(orphanCandidates, { db })
   }
 
-  for (const { id, digest, diverged } of frozenSourceUpdates) {
-    await db.sessions
-      .where("id")
-      .equals(id)
-      .modify((row) => {
-        if (diverged) {
-          row.importDiverged = true
-          row.importDivergedAt = Date.now()
-        }
-        row.importSourceDigest = digest
-      })
+  if (frozenSourceUpdates.length > 0) {
+    assertCanContinue()
+    for (const { id, digest, diverged } of frozenSourceUpdates) {
+      await db.sessions
+        .where("id")
+        .equals(id)
+        .modify((row) => {
+          if (row.importOwnership === "native-bound") return
+          if (diverged && row.importSourceDigest !== digest) {
+            row.importDiverged = true
+            row.importDivergedAt = Date.now()
+          }
+          row.importSourceDigest = digest
+        })
+    }
   }
 
   return {

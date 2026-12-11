@@ -2,10 +2,23 @@
 // Clobber-guard tests for external-agent session re-import (ADR-0062).
 
 import "fake-indexeddb/auto"
-import { applyImportedMerged, importSourceDigest, mergeImportedSession } from "./import-merge"
+import {
+  applyImportedMerged,
+  importSourceDigest,
+  markMissingImportRoots,
+  mergeImportedSession,
+} from "./import-merge"
 import type { ImportedConversation } from "./importers/types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
+import {
+  getDb,
+  whenSeeded,
+  __resetDbForTesting,
+  activateAccountDatabase,
+  activeDatabaseName,
+} from "@/lib/db/schema"
+import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
+import { importSessions } from "@/lib/session-import"
 import { isMediaRef, parseMediaRef } from "@/lib/db/message-media"
 
 // Cold Dexie delete + reseed in beforeEach can exceed the default 5s hook
@@ -598,6 +611,192 @@ describe("frozen-source divergence (ADR-0062)", () => {
     }
     await applyImportedMerged([updated])
     expect((await getDb().sessions.get("import:codex:d7"))?.importDiverged).toBe(true)
+  })
+
+  it("does not tombstone existing children during a partial-graph (singleFile) update (A04)", async () => {
+    const rootId = "import:codex:parent"
+    const childId = "import:codex:child"
+    await applyImportedMerged([
+      makeConv(rootId, { importGraphRootId: rootId, importOwnership: "source-mirror" }),
+      makeConv(childId, {
+        kind: "subagent",
+        parentSessionId: rootId,
+        importGraphRootId: rootId,
+        importOwnership: "source-mirror",
+        importLifecycle: { status: "completed" },
+      }),
+    ])
+
+    // Single-file watch update omits the child — partialGraph must preserve it.
+    await applyImportedMerged(
+      [
+        makeConv(rootId, { importGraphRootId: rootId, importOwnership: "source-mirror" }, [
+          "hi",
+          "yo",
+          "more",
+        ]),
+      ],
+      { partialGraph: true }
+    )
+
+    const child = await getDb().sessions.get(childId)
+    expect(child?.importTombstonedAt).toBeUndefined()
+    expect(child?.archivedAt).toBeUndefined()
+    expect(child?.importLifecycle?.status).toBe("completed")
+
+    // Single-file watch on the child itself preserves its parent importGraphRootId.
+    await applyImportedMerged(
+      [
+        makeConv(
+          childId,
+          {
+            kind: "subagent",
+            parentSessionId: rootId,
+            importGraphRootId: childId,
+            importOwnership: "source-mirror",
+          },
+          ["child-1", "child-2"]
+        ),
+      ],
+      { partialGraph: true }
+    )
+    expect((await getDb().sessions.get(childId))?.importGraphRootId).toBe(rootId)
+  })
+
+  it("reconciles message and search projectId to the existing session's workspace on cross-project re-import (A06)", async () => {
+    const first = makeConv("import:codex:proj-split", { projectId: "proj-A" }, ["hello"])
+    first.messages[0].projectId = "proj-A"
+    await applyImportedMerged([first])
+
+    const reimport = makeConv("import:codex:proj-split", { projectId: "proj-B", updatedAt: 5000 }, [
+      "hello",
+      "second",
+    ])
+    for (const m of reimport.messages) m.projectId = "proj-B"
+    await applyImportedMerged([reimport])
+
+    const db = getDb()
+    const session = await db.sessions.get("import:codex:proj-split")
+    const msgs = await db.messages.where("sessionId").equals("import:codex:proj-split").toArray()
+    const searchRows = await db.chatSearchText
+      .where("sessionId")
+      .equals("import:codex:proj-split")
+      .toArray()
+    expect(session?.projectId).toBe("proj-A")
+    expect(msgs.every((m) => m.projectId === "proj-A")).toBe(true)
+    expect(searchRows.every((r) => r.projectId === "proj-A")).toBe(true)
+  })
+
+  it("skips write amplification and revision bump when re-importing an unchanged mirror (A24)", async () => {
+    const conv = makeConv("import:codex:unchanged")
+    const first = await applyImportedMerged([conv])
+    expect(first).toEqual({ sessions: 1, messages: 2 })
+    const rev1 = (await getDb().sessions.get("import:codex:unchanged"))?.transcriptRevision
+
+    const second = await applyImportedMerged([conv])
+    expect(second).toEqual({ sessions: 0, messages: 0, skipped: 1 })
+    const rev2 = (await getDb().sessions.get("import:codex:unchanged"))?.transcriptRevision
+    expect(rev2).toBe(rev1)
+  })
+
+  it("rejects stale older snapshots from overwriting newer committed mirrors (A29)", async () => {
+    const newer = makeConv("import:codex:race", { updatedAt: 5000 }, ["newer turn"])
+    await applyImportedMerged([newer], { sourceSnapshotAt: 2000 })
+
+    const older = makeConv("import:codex:race", { updatedAt: 1000 }, ["stale turn"])
+    const result = await applyImportedMerged([older], { sourceSnapshotAt: 1000 })
+    expect(result).toEqual({ sessions: 0, messages: 0, skipped: 1 })
+    const msgs = await getDb().messages.where("sessionId").equals("import:codex:race").toArray()
+    expect(msgs).toHaveLength(1)
+    expect((msgs[0].parts[0] as { text?: string }).text).toBe("newer turn")
+  })
+
+  it("marks vanished source-mirror roots as deleted without touching cognia-owned sessions (A10)", async () => {
+    await applyImportedMerged([
+      makeConv("import:codex:gone", {
+        importSource: "codex",
+        importOwnership: "source-mirror",
+      }),
+      makeConv("import:codex:owned", {
+        importSource: "codex",
+        importOwnership: "cognia-owned",
+        importFrozen: true,
+      }),
+    ])
+
+    const marked = await markMissingImportRoots({
+      sourceId: "codex",
+      presentRootIds: new Set(),
+      reason: "source-deleted",
+    })
+    expect(marked).toBe(1)
+    expect((await getDb().sessions.get("import:codex:gone"))?.importLifecycle?.error).toBe(
+      "source-deleted"
+    )
+    expect((await getDb().sessions.get("import:codex:gone"))?.importTombstonedAt).toEqual(
+      expect.any(Number)
+    )
+    expect((await getDb().sessions.get("import:codex:owned"))?.importTombstonedAt).toBeUndefined()
+  })
+
+  it("aborts importSessions when the active account database changes between chunks (A05)", async () => {
+    const rollout = (id: string) =>
+      [
+        { timestamp: "2026-01-01T00:00:00Z", type: "session_meta", payload: { id, cwd: "/repo" } },
+        {
+          timestamp: "2026-01-01T00:00:01Z",
+          type: "response_item",
+          payload: { type: "message", role: "user", content: [{ type: "input_text", text: id }] },
+        },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n")
+
+    const pickedFiles = [
+      { name: "rollout-a.jsonl", path: "/a.jsonl", content: rollout("scope-a") },
+      { name: "rollout-b.jsonl", path: "/b.jsonl", content: rollout("scope-b") },
+    ]
+    const input = {
+      fs: {
+        exists: async () => false,
+        readDir: async () => [],
+        stat: async () => ({ size: 0, isFile: true }),
+        readTextFile: async () => "",
+      },
+      home: "",
+      pickedFiles,
+    }
+    const refs = [
+      { sourceId: "codex", originalSessionId: "scope-a", locator: "/a.jsonl" },
+      { sourceId: "codex", originalSessionId: "scope-b", locator: "/b.jsonl" },
+    ]
+    const otherCipher = await AccountContentCipher.createForTesting(
+      "switched-account-a05",
+      "cognia-account-switched-account-a05-encrypted-v1"
+    )
+    let switched = false
+    try {
+      await expect(
+        importSessions(refs, input, undefined, {
+          chunkSize: 1,
+          onProgress: ({ phase }) => {
+            if (phase === "writing" && !switched) {
+              switched = true
+              activateAccountDatabase("switched-account-a05")
+              activateAccountContentCipher(otherCipher)
+            }
+          },
+        })
+      ).rejects.toThrow()
+
+      // The second account database must NEVER receive sessions from the
+      // import that started under the initial database.
+      expect(activeDatabaseName()).toBe("cognia-account-switched-account-a05-encrypted-v1")
+      const secondDbSessions = await getDb().sessions.toArray()
+      expect(secondDbSessions.filter((s) => s.id.startsWith("import:codex:"))).toHaveLength(0)
+    } finally {
+      __resetDbForTesting()
+    }
   })
 })
 

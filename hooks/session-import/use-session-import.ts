@@ -27,12 +27,51 @@ import {
   type SessionScanInput,
   type SessionSummary,
 } from "@/lib/session-import"
+import { normalizePickedSessionFiles } from "@/lib/session-import/scan"
 
 const log = createLogger("session-import")
+const LAST_RECEIPT_STORAGE_KEY = "cognia:session-import:last-receipt"
+
+export interface SessionImportReceipt {
+  at: number
+  sessionsAdded: number
+  messagesAdded: number
+  failedCount: number
+  cancelled?: boolean
+}
+
+function saveLastReceipt(receipt: SessionImportReceipt): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(LAST_RECEIPT_STORAGE_KEY, JSON.stringify(receipt))
+    }
+  } catch {
+    // Storage quota / restricted environment is non-fatal.
+  }
+}
+
+export function loadLastSessionImportReceipt(): SessionImportReceipt | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return null
+    const raw = window.localStorage.getItem(LAST_RECEIPT_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<SessionImportReceipt>
+    if (typeof parsed.at !== "number" || typeof parsed.sessionsAdded !== "number") return null
+    return {
+      at: parsed.at,
+      sessionsAdded: parsed.sessionsAdded,
+      messagesAdded: typeof parsed.messagesAdded === "number" ? parsed.messagesAdded : 0,
+      failedCount: typeof parsed.failedCount === "number" ? parsed.failedCount : 0,
+      ...(parsed.cancelled ? { cancelled: true } : {}),
+    }
+  } catch {
+    return null
+  }
+}
 
 export type SessionImportState =
   | { status: "idle" }
-  | { status: "scanning" }
+  | { status: "scanning"; discovered?: number }
   | { status: "list"; summaries: SessionSummary[]; warnings?: SessionScanError[] }
   | { status: "importing"; phase: ImportPhase; done: number; total: number }
   | {
@@ -84,16 +123,22 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
 
   const [state, setState] = useState<SessionImportState>({ status: "idle" })
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [hasRetryableRefs, setHasRetryableRefs] = useState(false)
   const inputRef = useRef<SessionScanInput | null>(null)
   const lastRefsRef = useRef<SessionRef[]>([])
   const abortRef = useRef<AbortController | null>(null)
+  // Monotonic operation token so late async resolutions after `reset()` or a
+  // newer scan/pick/import can never clobber the current state (A12).
+  const operationIdRef = useRef(0)
 
   const reset = useCallback(() => {
+    operationIdRef.current += 1
     // Abort an in-flight import (e.g. the dialog is closing mid-run).
     abortRef.current?.abort()
     abortRef.current = null
     setState({ status: "idle" })
     setSelected(new Set())
+    setHasRetryableRefs(false)
     inputRef.current = null
     lastRefsRef.current = []
   }, [])
@@ -102,6 +147,7 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
     (summaries: SessionSummary[], input: SessionScanInput, warnings?: SessionScanError[]) => {
       inputRef.current = input
       lastRefsRef.current = []
+      setHasRetryableRefs(false)
       // Pre-select everything found — the common case is "import them all".
       setSelected(new Set(summaries.map((s) => summaryKey(s.ref))))
       setState({ status: "list", summaries, ...(warnings?.length ? { warnings } : {}) })
@@ -111,20 +157,35 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
 
   /** Desktop auto-scan of every source. Per-source failures surface as warnings. */
   const scan = useCallback(async () => {
-    setState({ status: "scanning" })
+    const opId = ++operationIdRef.current
+    setState({ status: "scanning", discovered: 0 })
     try {
       const input = await resolveScanInput()
-      const { summaries, errors } = await scanAllSources(input)
+      if (operationIdRef.current !== opId) return
+      let discovered = 0
+      const { summaries, errors } = await scanAllSources(input, {
+        onSourceComplete: ({ summaries: chunk }) => {
+          if (operationIdRef.current !== opId || chunk.length === 0) return
+          discovered += chunk.length
+          setState({ status: "scanning", discovered })
+        },
+      })
+      if (operationIdRef.current !== opId) return
       showList(summaries, input, errors)
     } catch (err) {
+      if (operationIdRef.current !== opId) return
       log.error("session-import-scan-failed", { error: err })
-      setState({ status: "error", message: err instanceof Error ? err.message : String(err) })
+      setState({
+        status: "error",
+        message: err instanceof Error ? err.message : String(err),
+      })
     }
   }, [resolveScanInput, scanAllSources, showList])
 
   /** File-picker fallback. Optionally forces a source; else auto-detects. */
   const pickFiles = useCallback(
     async (sourceId?: string) => {
+      const opId = ++operationIdRef.current
       setState({ status: "scanning" })
       try {
         // Derived from the registered adapters, not hard-coded: a fixed
@@ -134,16 +195,20 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
           multiple: true,
           filters: [{ name: "Agent session", extensions: acceptedExtensions() }],
         })
+        if (operationIdRef.current !== opId) return
         if (picked.length === 0) {
           setState({ status: "idle" })
           return
         }
-        const files: PickedSessionFile[] = picked.map((p) => ({
-          name: p.name,
-          path: p.path,
-          content: p.content,
-        }))
+        const files: PickedSessionFile[] = normalizePickedSessionFiles(
+          picked.map((p) => ({
+            name: p.name,
+            path: p.path,
+            content: p.content,
+          }))
+        )
         const input = await resolveScanInput({ pickedFiles: files, home: "" })
+        if (operationIdRef.current !== opId) return
         // EVERY source that claims the batch, not just the first winner: a
         // mixed selection (a Claude Code transcript plus a Codex rollout) used
         // to import one and silently drop the rest.
@@ -162,6 +227,7 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
             }
           })
         )
+        if (operationIdRef.current !== opId) return
         const summaries = perSource.flatMap((entry) => entry.summaries)
         if (summaries.length === 0) {
           setState({ status: "error", message: "unrecognized" })
@@ -174,8 +240,12 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
           .map((entry) => ({ sourceId: entry.id, message: entry.error as string }))
         showList(summaries, input, warnings)
       } catch (err) {
+        if (operationIdRef.current !== opId) return
         log.error("session-import-pick-failed", { error: err })
-        setState({ status: "error", message: err instanceof Error ? err.message : String(err) })
+        setState({
+          status: "error",
+          message: err instanceof Error ? err.message : String(err),
+        })
       }
     },
     [pick, resolveScanInput, detect, listSessionsForSource, showList, acceptedExtensions]
@@ -235,15 +305,21 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
       }
 
       if (refs.length === 0) return { sessionsAdded: 0, messagesAdded: 0, failedCount: 0 }
+      const opId = ++operationIdRef.current
       lastRefsRef.current = refs
+      setHasRetryableRefs(true)
       const controller = new AbortController()
       abortRef.current = controller
       setState({ status: "importing", phase: "parsing", done: 0, total: refs.length })
       try {
         const counts = await importSessions(refs, input, projectId, {
           signal: controller.signal,
-          onProgress: (p) => setState({ status: "importing", ...p }),
+          onProgress: (p) => {
+            if (operationIdRef.current !== opId) return
+            setState({ status: "importing", ...p })
+          },
         })
+        if (operationIdRef.current !== opId) return null
         const failedCount = counts.failures?.length ?? 0
         const sessionsAdded = priorSessionsAdded + counts.sessions
         const messagesAdded = priorMessagesAdded + counts.messages
@@ -255,6 +331,13 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
           priorLossBySource || (counts.lossBySource && Object.keys(counts.lossBySource).length > 0)
             ? { ...(priorLossBySource ?? {}), ...(counts.lossBySource ?? {}) }
             : undefined
+        saveLastReceipt({
+          at: Date.now(),
+          sessionsAdded,
+          messagesAdded,
+          failedCount,
+          ...(controller.signal.aborted ? { cancelled: true } : {}),
+        })
         setState({
           status: "done",
           sessionsAdded,
@@ -271,8 +354,15 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
           ...(controller.signal.aborted ? { cancelled: true } : {}),
         }
       } catch (err) {
+        if (operationIdRef.current !== opId) return null
         const message = err instanceof Error ? err.message : String(err)
         log.error("session-import-apply-failed", { error: err })
+        saveLastReceipt({
+          at: Date.now(),
+          sessionsAdded: priorSessionsAdded,
+          messagesAdded: priorMessagesAdded,
+          failedCount: refs.length,
+        })
         setState({ status: "error", message })
         return {
           sessionsAdded: priorSessionsAdded,
@@ -281,7 +371,7 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
           error: message,
         }
       } finally {
-        abortRef.current = null
+        if (abortRef.current === controller) abortRef.current = null
       }
     },
     [state, selected, importSessions]
@@ -293,11 +383,15 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
   }, [])
 
   const selectedCount = useMemo(() => selected.size, [selected])
+  const canRetryImport =
+    (state.status === "done" && Boolean(state.failures && state.failures.length > 0)) ||
+    (state.status === "error" && hasRetryableRefs)
 
   return {
     state,
     selected,
     selectedCount,
+    canRetryImport,
     scan,
     pickFiles,
     toggle,

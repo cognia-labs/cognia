@@ -484,6 +484,112 @@ describe("session-import runner", () => {
     expect(counts).toEqual({ sessions: 0, messages: 0, lossBySource: {}, details: [] })
   })
 
+  it("discards an in-flight parse that finishes after abort instead of committing it (A12)", async () => {
+    let releaseParse!: () => void
+    registerSessionSource(
+      {
+        ...source("slow", 0),
+        parseSession: async (ref) => {
+          await new Promise<void>((resolve) => {
+            releaseParse = resolve
+          })
+          return {
+            session: { id: ref.originalSessionId, title: "t", createdAt: 0, updatedAt: 0 } as never,
+            messages: [
+              {
+                id: "m0",
+                sessionId: ref.originalSessionId,
+                role: "user",
+                parts: [],
+                createdAt: 0,
+              } as never,
+            ],
+          }
+        },
+      },
+      { pluginId: "p" }
+    )
+    const controller = new AbortController()
+    const run = importSessions(
+      [{ sourceId: "p:slow", originalSessionId: "x0", locator: "x0" }],
+      input,
+      undefined,
+      { signal: controller.signal }
+    )
+    await new Promise((r) => setTimeout(r, 0))
+    controller.abort()
+    releaseParse()
+    const counts = await run
+    expect(applyImportedMock).not.toHaveBeenCalled()
+    expect(counts.sessions).toBe(0)
+  })
+
+  it("reports empty-transcript failure when a selected ref yields no importable conversations (A14)", async () => {
+    registerSessionSource(
+      {
+        ...source("empty", 0),
+        parseSession: async (ref) => ({
+          session: {
+            id: ref.originalSessionId,
+            title: "empty",
+            createdAt: 0,
+            updatedAt: 0,
+          } as never,
+          messages: [],
+        }),
+      },
+      { pluginId: "p" }
+    )
+    const emptyRef = { sourceId: "p:empty", originalSessionId: "e1", locator: "/e1.jsonl" }
+    const counts = await importSessions([emptyRef], input)
+    expect(counts.sessions).toBe(0)
+    expect(counts.failures).toEqual([{ ref: emptyRef, code: "empty-transcript" }])
+  })
+
+  it("flushes early when buffered messages exceed maxMessagesPerChunk (A24)", async () => {
+    registerSessionSource(
+      {
+        ...source("heavy", 0),
+        parseSession: async (ref) => ({
+          session: {
+            id: ref.originalSessionId,
+            title: "heavy",
+            createdAt: 0,
+            updatedAt: 0,
+          } as never,
+          messages: Array.from({ length: 6 }, (_, i) => ({
+            id: `${ref.originalSessionId}:m${i}`,
+            sessionId: ref.originalSessionId,
+            role: "user",
+            parts: [{ type: "text", text: "msg" }],
+            createdAt: i,
+          })) as never,
+        }),
+      },
+      { pluginId: "p" }
+    )
+    await importSessions(
+      [
+        { sourceId: "p:heavy", originalSessionId: "h1", locator: "h1" },
+        { sourceId: "p:heavy", originalSessionId: "h2", locator: "h2" },
+      ],
+      input,
+      undefined,
+      { chunkSize: 25, maxMessagesPerChunk: 5 }
+    )
+    expect(applyImportedMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("streams per-source summaries progressively via onSourceComplete (A21)", async () => {
+    registerSessionSource(source("prog-a", 1), { pluginId: "p" })
+    registerSessionSource(source("prog-b", 1), { pluginId: "p" })
+    const seen: string[] = []
+    await scanAllSources(input, {
+      onSourceComplete: ({ sourceId }) => seen.push(sourceId),
+    })
+    expect(seen).toEqual(expect.arrayContaining(["p:prog-a", "p:prog-b"]))
+  })
+
   describe("provenance stamping", () => {
     it("stamps the source id and display name onto every parsed conversation", async () => {
       const adapter = source("acme", 1)

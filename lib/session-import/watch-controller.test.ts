@@ -14,6 +14,7 @@ jest.mock("@/lib/tauri", () => ({
 
 import {
   __resetSessionImportWatchForTesting,
+  getSessionImportWatchStatus,
   isSessionImportWatchActive,
   retargetSessionImportWatch,
   startSessionImportWatch,
@@ -292,6 +293,41 @@ describe("session-import watch controller", () => {
     })
     await expect(startSessionImportWatch({ deps })).rejects.toThrow("no roots")
     expect(isSessionImportWatchActive()).toBe(false)
+    expect(getSessionImportWatchStatus()).toMatchObject({
+      state: "error",
+      active: false,
+      lastError: "no roots",
+    })
+  })
+
+  it("reports no-watchable-roots status when native watch returns false and transitions to stopped on stop (A11)", async () => {
+    const { deps } = makeDeps({
+      invoke: jest.fn(async () => false),
+    })
+    await startSessionImportWatch({ deps })
+    expect(isSessionImportWatchActive()).toBe(false)
+    expect(getSessionImportWatchStatus()).toMatchObject({
+      state: "error",
+      active: false,
+      lastError: "no-watchable-roots",
+    })
+
+    const activeDeps = makeDeps().deps
+    await startSessionImportWatch({ deps: activeDeps })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getSessionImportWatchStatus()).toMatchObject({
+      state: "watching",
+      active: true,
+      backfillActive: false,
+    })
+
+    await stopSessionImportWatch(activeDeps)
+    expect(getSessionImportWatchStatus()).toMatchObject({
+      state: "stopped",
+      active: false,
+      backfillActive: false,
+    })
   })
 
   it("still starts after an earlier start failed", async () => {

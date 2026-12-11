@@ -75,6 +75,26 @@ describe("SessionImportDialog", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("/bad.jsonl")
     expect(screen.getByRole("alert")).toHaveTextContent("corrupt transcript")
     expect(screen.queryByText("doneTitle")).not.toBeInTheDocument()
+    // Partial failure exposes an actionable retry button wired to importSelected (A14).
+    const retryBtn = screen.getByText(/retryFailed/)
+    fireEvent.click(retryBtn)
+    expect(hookState.current.importSelected).toHaveBeenCalledWith("proj-1")
+  })
+
+  it("retries import on error state when canRetryImport is true instead of resetting (A14)", () => {
+    const importSelected = jest.fn(async () => {})
+    const reset = jest.fn()
+    setHook({
+      state: { status: "error", message: "transient io" },
+      canRetryImport: true,
+      importSelected,
+      reset,
+    })
+    render(<SessionImportDialog trigger={<button>open</button>} />)
+    fireEvent.click(screen.getByText("open"))
+    fireEvent.click(screen.getByText("retry"))
+    expect(importSelected).toHaveBeenCalledWith("proj-1")
+    expect(reset).not.toHaveBeenCalled()
   })
 
   it("triggers a scan on click", () => {

@@ -139,9 +139,9 @@ export async function isMessageMediaReferencedBySession(
 
 export async function collectUnreferencedMessageMedia(
   candidates?: Iterable<string>,
-  options?: { graceMs?: number; now?: number }
+  options?: { graceMs?: number; now?: number; db?: ReturnType<typeof getDb> }
 ): Promise<number> {
-  const db = getDb()
+  const db = options?.db ?? getDb()
   if (candidates) {
     const hashes = [
       ...new Set(Array.from(candidates, (candidate) => parseMediaRef(candidate) ?? candidate)),

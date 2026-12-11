@@ -410,3 +410,33 @@ it("retries only failed refs after a partial import and retries all refs after a
   expect(errImport).toHaveBeenCalledTimes(2)
   expect(hook2.result.current.state).toMatchObject({ status: "done", sessionsAdded: 2 })
 })
+
+it("ignores stale async scan and import resolutions after reset() (A12)", async () => {
+  let resolveScan!: (v: { summaries: SessionSummary[]; errors: never[] }) => void
+  const d = deps({
+    scanAllSources: jest.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveScan = resolve
+        })
+    ),
+  })
+  const { result } = renderHook(() => useSessionImport(d))
+  let scanPromise!: Promise<void>
+  act(() => {
+    scanPromise = result.current.scan()
+  })
+  await act(async () => {
+    await Promise.resolve()
+  })
+  expect(result.current.state.status).toBe("scanning")
+
+  act(() => result.current.reset())
+  expect(result.current.state).toEqual({ status: "idle" })
+
+  await act(async () => {
+    resolveScan({ summaries: [summary("stale")], errors: [] })
+    await scanPromise
+  })
+  expect(result.current.state).toEqual({ status: "idle" })
+})

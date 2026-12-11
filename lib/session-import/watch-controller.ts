@@ -27,7 +27,7 @@ import { createLogger } from "@cognia/logging"
 // this machine, whichever host is selected.
 import { isTauri as isTauriDefault, localTransport } from "@/lib/tauri"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
-import { collectWatchRoots, runWatchImport } from "./watch-import"
+import { cancelAllWatchImports, collectWatchRoots, runWatchImport } from "./watch-import"
 
 const log = createLogger("session-import-watch")
 
@@ -51,6 +51,15 @@ export interface SessionImportWatchDeps {
   runWatchImport?: typeof runWatchImport
 }
 
+export interface SessionImportWatchStatus {
+  state: "stopped" | "starting" | "syncing" | "watching" | "error"
+  active: boolean
+  backfillActive: boolean
+  lastError?: string
+  lastSyncedAt?: number
+  lastSyncFailureCount?: number
+}
+
 interface ActiveWatch {
   unlisten: (() => void) | null
   /** Workspace new sessions are stamped with; updated in place on a re-target. */
@@ -60,6 +69,29 @@ interface ActiveWatch {
 let active: ActiveWatch | null = null
 /** Serializes start/stop so a rapid toggle can't interleave into two watchers. */
 let queue: Promise<void> = Promise.resolve()
+
+let watchStatus: SessionImportWatchStatus = {
+  state: "stopped",
+  active: false,
+  backfillActive: false,
+}
+const statusListeners = new Set<() => void>()
+
+function updateWatchStatus(patch: Partial<SessionImportWatchStatus>): void {
+  watchStatus = { ...watchStatus, ...patch }
+  for (const listener of statusListeners) listener()
+}
+
+/** Snapshot of Live Sync runtime health for UI status indicators (A11). */
+export function getSessionImportWatchStatus(): SessionImportWatchStatus {
+  return watchStatus
+}
+
+/** Subscribe to Live Sync runtime status transitions (for `useSyncExternalStore`). */
+export function subscribeSessionImportWatchStatus(listener: () => void): () => void {
+  statusListeners.add(listener)
+  return () => statusListeners.delete(listener)
+}
 
 /**
  * Chain `step` onto the queue and hand the caller its result.
@@ -133,6 +165,12 @@ export function startSessionImportWatch(
     // `stop` that lands mid-start be undone by this start's own assignment.
     const record: ActiveWatch = { unlisten: null, projectId: opts.projectId }
     active = record
+    updateWatchStatus({
+      state: "starting",
+      active: false,
+      backfillActive: false,
+      lastError: undefined,
+    })
     try {
       const roots = await collectRoots()
       const unlisten = await listenFn(SESSION_IMPORT_CHANGED_EVENT, (event) => {
@@ -146,9 +184,22 @@ export function startSessionImportWatch(
             ? [...new Set(payload.paths)]
             : [payload?.path]
         for (const changedPath of paths) {
-          void doImport({ changedPath, projectId: record.projectId }).catch((error) =>
-            log.error("session-import-watch-import-failed", { error })
-          )
+          void doImport({ changedPath, projectId: record.projectId })
+            .then((res) => {
+              if (active !== record) return
+              updateWatchStatus({
+                lastSyncedAt: Date.now(),
+                lastSyncFailureCount: res.failureCount ?? 0,
+              })
+            })
+            .catch((error) => {
+              log.error("session-import-watch-import-failed", { error })
+              if (active === record) {
+                updateWatchStatus({
+                  lastError: error instanceof Error ? error.message : String(error),
+                })
+              }
+            })
         }
       })
       record.unlisten = unlisten
@@ -167,24 +218,61 @@ export function startSessionImportWatch(
       if (installed === false) {
         active = null
         safeUnlisten(unlisten)
+        updateWatchStatus({
+          state: "error",
+          active: false,
+          backfillActive: false,
+          lastError: "no-watchable-roots",
+        })
         return
       }
       record.unlisten = unlisten
+      updateWatchStatus({
+        state: "syncing",
+        active: true,
+        backfillActive: true,
+        lastError: undefined,
+      })
       // Catch up writes made while Cognia was closed or live sync disabled.
       // Subscribe first, so changes during this scan still queue a trailing read.
-      void doImport({ projectId: record.projectId }).catch((error) =>
-        log.error("session-import-watch-catchup-failed", { error })
-      )
+      void doImport({ projectId: record.projectId })
+        .then((res) => {
+          if (active !== record) return
+          updateWatchStatus({
+            state: "watching",
+            active: true,
+            backfillActive: false,
+            lastSyncedAt: Date.now(),
+            lastSyncFailureCount: res.failureCount ?? 0,
+          })
+        })
+        .catch((error) => {
+          log.error("session-import-watch-catchup-failed", { error })
+          if (active === record) {
+            updateWatchStatus({
+              state: "watching",
+              active: true,
+              backfillActive: false,
+              lastError: error instanceof Error ? error.message : String(error),
+            })
+          }
+        })
     } catch (error) {
       if (active === record) active = null
       safeUnlisten(record.unlisten)
+      updateWatchStatus({
+        state: "error",
+        active: false,
+        backfillActive: false,
+        lastError: error instanceof Error ? error.message : String(error),
+      })
       log.error("session-import-watch-start-failed", { error })
       throw error
     }
   })
 }
 
-/** Tear the watch down, native side included. Idempotent. */
+/** Tear the watch down, native side and queued imports included. Idempotent. */
 export function stopSessionImportWatch(deps: SessionImportWatchDeps = {}): Promise<void> {
   const isTauriFn = deps.isTauri ?? isTauriDefault
   const invokeFn = deps.invoke ?? defaultInvoke
@@ -193,6 +281,14 @@ export function stopSessionImportWatch(deps: SessionImportWatchDeps = {}): Promi
     const record = active
     active = null
     if (record) safeUnlisten(record.unlisten)
+    // Cancel in-flight and queued watch imports immediately on stop (A11).
+    if (typeof cancelAllWatchImports === "function") cancelAllWatchImports()
+    updateWatchStatus({
+      state: "stopped",
+      active: false,
+      backfillActive: false,
+      lastError: undefined,
+    })
     // Stop unconditionally when a watch was installed, and also when it wasn't:
     // a previous process-level start whose listener died (hot reload, crashed
     // render) can leave the Rust watcher installed with no record here.
@@ -210,4 +306,6 @@ export function __resetSessionImportWatchForTesting(): void {
   if (active) safeUnlisten(active.unlisten)
   active = null
   queue = Promise.resolve()
+  if (typeof cancelAllWatchImports === "function") cancelAllWatchImports()
+  watchStatus = { state: "stopped", active: false, backfillActive: false }
 }
