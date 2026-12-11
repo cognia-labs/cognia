@@ -361,4 +361,59 @@ describe("useCanvasActions", () => {
       __setPromptOverrideSnapshotForTests(null)
     }
   })
+
+  it("prevents a cancelled older run from overwriting the newer active run's state (A08)", async () => {
+    let rejectFirst!: (err: unknown) => void
+    let resolveSecond!: (val: { text: string }) => void
+    generateTextMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            rejectFirst = rej
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveSecond = res
+          })
+      )
+
+    const { result } = renderHook(() => useCanvasActions())
+
+    let p1!: Promise<string>
+    let p2!: Promise<string>
+    await act(async () => {
+      p1 = result.current.run({ actionType: "improve" as never, content: "one" }).catch(() => "")
+      // Let resolvePromptAsync settle so generateTextMock captures rejectFirst.
+      for (let i = 0; i < 6 && !rejectFirst; i++) await Promise.resolve()
+    })
+    expect(result.current.running).toBe(true)
+
+    await act(async () => {
+      p2 = result.current.run({ actionType: "fix" as never, content: "two" })
+      for (let i = 0; i < 6 && !resolveSecond; i++) await Promise.resolve()
+    })
+    expect(result.current.running).toBe(true)
+    expect(result.current.actionType).toBe("fix")
+
+    // First run rejects with AbortError after second run is already active.
+    await act(async () => {
+      rejectFirst(new DOMException("Aborted", "AbortError"))
+      await p1
+    })
+
+    // Second run must remain running with no error from the superseded run.
+    expect(result.current.running).toBe(true)
+    expect(result.current.actionType).toBe("fix")
+    expect(result.current.error).toBeNull()
+
+    await act(async () => {
+      resolveSecond({ text: "fixed-two" })
+      await p2
+    })
+    expect(result.current.running).toBe(false)
+    expect(result.current.output).toBe("fixed-two")
+    expect(result.current.error).toBeNull()
+  })
 })

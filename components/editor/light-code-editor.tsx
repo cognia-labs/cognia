@@ -22,7 +22,7 @@
  * (the reserved LSP seam) — see `diagnostics/cm-linter.ts`.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { useTranslations } from "next-intl"
 import { EditorState, Compartment, type Extension } from "@codemirror/state"
 import {
@@ -67,9 +67,32 @@ import { getDiagnosticsProducer } from "./diagnostics/registry"
 import type { DiagnosticSummary } from "./diagnostics/types"
 import { collectEditorSnippets } from "@/lib/monaco/snippets"
 
+export interface LightCodeEditorSelection {
+  from: number
+  to: number
+  text: string
+  line: number
+  column: number
+}
+
+/**
+ * Imperative selection/formatting handle exposed by `LightCodeEditor` so
+ * mobile Canvas actions (formatting, selection-scoped AI, outline jump) act
+ * at the real CodeMirror selection instead of appending blindly to EOF (W07).
+ */
+export interface LightCodeEditorHandle {
+  getValue: () => string
+  getSelection: () => LightCodeEditorSelection | null
+  wrapSelection: (prefix: string, suffix: string) => boolean
+  replaceRange: (from: number, to: number, text: string) => boolean
+  gotoLine: (line: number) => void
+}
+
 export interface LightCodeEditorProps {
   value: string
   onChange: (next: string) => void
+  /** Optional ref populated with imperative selection/edit helpers while mounted. */
+  editorHandleRef?: RefObject<LightCodeEditorHandle | null>
   /** Drives lazy grammar load + highlighting. */
   language: EditorLanguage
   readOnly?: boolean
@@ -163,6 +186,7 @@ function lineNumberExtension(on: boolean) {
 export function LightCodeEditor({
   value,
   onChange,
+  editorHandleRef,
   language,
   readOnly = false,
   lineNumbers: showLineNumbers = true,
@@ -183,6 +207,10 @@ export function LightCodeEditor({
   const t = useTranslations("editor.diagnostics")
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
+  const editorHandleRefCurrent = useRef(editorHandleRef)
+  useEffect(() => {
+    editorHandleRefCurrent.current = editorHandleRef
+  }, [editorHandleRef])
   const onChangeRef = useRef(onChange)
   useEffect(() => {
     onChangeRef.current = onChange
@@ -313,7 +341,60 @@ export function LightCodeEditor({
     })
     const view = new EditorView({ state: startState, parent: hostRef.current })
     viewRef.current = view
+    const handle: LightCodeEditorHandle = {
+      getValue: () => view.state.doc.toString(),
+      getSelection: () => {
+        const main = view.state.selection.main
+        const lineObj = view.state.doc.lineAt(main.from)
+        return {
+          from: main.from,
+          to: main.to,
+          text: view.state.sliceDoc(main.from, main.to),
+          line: lineObj.number,
+          column: main.from - lineObj.from + 1,
+        }
+      },
+      wrapSelection: (prefix, suffix) => {
+        const main = view.state.selection.main
+        const selected = view.state.sliceDoc(main.from, main.to)
+        const insert = `${prefix}${selected}${suffix}`
+        view.dispatch({
+          changes: { from: main.from, to: main.to, insert },
+          selection: {
+            anchor: main.from + prefix.length,
+            head: main.from + prefix.length + selected.length,
+          },
+        })
+        view.focus()
+        return true
+      },
+      replaceRange: (from, to, text) => {
+        const docLen = view.state.doc.length
+        if (from < 0 || to < from || to > docLen) return false
+        view.dispatch({
+          changes: { from, to, insert: text },
+          selection: { anchor: from + text.length },
+        })
+        view.focus()
+        return true
+      },
+      gotoLine: (line) => {
+        const clamped = Math.max(1, Math.min(view.state.doc.lines, Math.floor(line)))
+        const target = view.state.doc.line(clamped)
+        view.dispatch({
+          selection: { anchor: target.from },
+          scrollIntoView: true,
+        })
+        view.focus()
+      },
+    }
+    if (editorHandleRefCurrent.current) {
+      editorHandleRefCurrent.current.current = handle
+    }
     return () => {
+      if (editorHandleRefCurrent.current?.current === handle) {
+        editorHandleRefCurrent.current.current = null
+      }
       view.destroy()
       viewRef.current = null
     }

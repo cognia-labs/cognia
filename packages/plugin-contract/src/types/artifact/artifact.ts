@@ -601,6 +601,8 @@ export interface CanvasPendingReview {
    * existed, which fall back to comparing `originalContent`.
    */
   baseContentHash?: string
+  /** Originating AI suggestion id when this proposal came from SuggestionsPanel (A08). */
+  sourceSuggestionId?: string
   createdAt: Date
   status: CanvasReviewStatus
   items: CanvasReviewItem[]

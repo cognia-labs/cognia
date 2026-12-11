@@ -70,7 +70,7 @@ import type { FormatAction } from "@/components/document/document-format-toolbar
 import { FORMAT_ACTION_MAP } from "@/lib/canvas/constants"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { CanvasInlineCommand } from "./canvas-inline-command"
-import { LightCodeEditor } from "@/components/editor/light-code-editor"
+import { LightCodeEditor, type LightCodeEditorHandle } from "@/components/editor/light-code-editor"
 import { LspServerHint } from "@/components/editor/lsp-server-hint"
 import { MonacoDiagnosticsBar } from "@/components/editor/monaco-diagnostics-bar"
 import { editorLanguageFromMonacoId } from "@/components/editor/editor-language"
@@ -297,6 +297,11 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
   const actions = useSharedCanvasActions()
   const suggestions = useCanvasSuggestions()
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null)
+  const lightEditorRef = useRef<LightCodeEditorHandle | null>(null)
+  const activeIdRef = useRef<string | null>(activeId)
+  useEffect(() => {
+    activeIdRef.current = activeId
+  }, [activeId])
   const editorContainerRef = useRef<HTMLDivElement | null>(null)
   // Undoes the Yjs binding. Run before the model goes away: a binding that
   // outlives its model keeps writing into an editor nobody can see, which
@@ -339,17 +344,20 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
   }, [activeId, editorMounted])
 
   // Outline → editor navigation: the outline panel (a sibling in the right rail)
-  // dispatches `canvas-goto-line`; reveal + focus the line in Monaco. Mirrors the
-  // existing `canvas-action` / `canvas-save` window-event bus.
+  // dispatches `canvas-goto-line`; reveal + focus the line in Monaco or the
+  // mobile light editor (W07). Mirrors the existing `canvas-action` / `canvas-save` bus.
   useEffect(() => {
     const handler = (ev: Event) => {
       const detail = (ev as CustomEvent<CanvasGotoLineDetail>).detail
       if (!detail || typeof detail.line !== "number") return
       const editor = editorRef.current
-      if (!editor) return
-      editor.revealLineInCenter(detail.line)
-      editor.setPosition({ lineNumber: detail.line, column: 1 })
-      editor.focus()
+      if (editor) {
+        editor.revealLineInCenter(detail.line)
+        editor.setPosition({ lineNumber: detail.line, column: 1 })
+        editor.focus()
+        return
+      }
+      lightEditorRef.current?.gotoLine(detail.line)
     }
     window.addEventListener(CANVAS_GOTO_LINE_EVENT, handler as EventListener)
     return () => window.removeEventListener(CANVAS_GOTO_LINE_EVENT, handler as EventListener)
@@ -454,18 +462,22 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
     if (!activeId) return
     const timer = setInterval(
       () => {
-        // Monaco exposes the live buffer; the light editor (mobile) pushes
-        // every edit into the store, so the store copy is authoritative there.
-        // The interval reads the live buffer, so a pending commit is redundant
-        // work at best and a duplicate write at worst.
+        // Monaco exposes the live buffer; the light editor (mobile) exposes its
+        // live CodeMirror state or falls back to the store copy.
         flushCommit()
         const content =
           editorRef.current?.getValue() ??
+          lightEditorRef.current?.getValue() ??
           (useArtifactStore.getState().canvasDocuments[activeId] as CanvasDocument | undefined)
             ?.content
         if (typeof content !== "string") return
-        updateDoc(activeId, { content, updatedAt: new Date() })
-        saveVersion(activeId, "auto-save")
+        const currentStoreContent = useArtifactStore.getState().canvasDocuments[activeId]?.content
+        if (content !== currentStoreContent) {
+          updateDoc(activeId, { content, updatedAt: new Date() })
+        }
+        // Mark auto-save snapshots explicitly so retention prunes them and
+        // unchanged documents do not accumulate unbounded versions (W05).
+        saveVersion(activeId, "auto-save", true)
       },
       Math.max(10, autoSaveSeconds) * 1000
     )
@@ -528,11 +540,16 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
       if (!mapping) return
       const editor = editorRef.current
       if (!editor) {
-        // Light-editor (mobile) fallback: no selection API — append the
-        // format scaffold to the document end instead of silently no-oping.
+        // Mobile CodeMirror editor: wrap the real cursor/selection when
+        // mounted instead of blindly appending markers to EOF (W07).
+        if (lightEditorRef.current?.wrapSelection(mapping.prefix, mapping.suffix)) {
+          return
+        }
         if (!activeDoc) return
-        updateDoc(activeDoc.id, {
-          content: `${activeDoc.content}${mapping.prefix}${mapping.suffix}`,
+        flushCommit()
+        const live = useArtifactStore.getState().canvasDocuments[activeDoc.id] ?? activeDoc
+        updateDoc(live.id, {
+          content: `${live.content}${mapping.prefix}${mapping.suffix}`,
           updatedAt: new Date(),
         })
         return
@@ -542,7 +559,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         sel && !sel.isEmpty() ? (editor.getModel()?.getValueInRange(sel) ?? "") : ""
       insertAtSelection(`${mapping.prefix}${selectionText}${mapping.suffix}`)
     },
-    [insertAtSelection, activeDoc, updateDoc]
+    [insertAtSelection, activeDoc, updateDoc, flushCommit]
   )
   useEffect(() => {
     handleFormatRef.current = handleFormat
@@ -559,26 +576,54 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
       } = {}
     ) => {
       if (!activeDoc) return
-      // An AI action reads `activeDoc.content`, which is the STORE's copy. Flush
-      // so it sees what the user actually typed rather than the state as of the
-      // last pause.
+      // Flush pending debounced edits and then read the live store document so
+      // we never send a stale React-closure snapshot to the model (W02).
       flushCommit()
+      const liveDoc = useArtifactStore.getState().canvasDocuments[activeDoc.id] ?? activeDoc
+      const requestDocId = liveDoc.id
       const editor = editorRef.current
-      const sel = editor?.getSelection()
-      const selectionText =
-        editor && sel && !sel.isEmpty()
-          ? (editor.getModel()?.getValueInRange(sel) ?? undefined)
-          : undefined
+      const lightEditor = !editor ? lightEditorRef.current : null
+      const monacoModel = editor?.getModel() ?? null
+      const sel = editor?.getSelection() ?? null
+      const lightSel = lightEditor?.getSelection() ?? null
+
+      // Capture the exact request-time buffer and selection offsets. Treat
+      // whitespace-only selections as document-scoped to match
+      // `buildCanvasPrompts` (A07), and bind the baseline so edits made while
+      // awaiting the model are never silently deleted (W02).
+      let requestContent = liveDoc.content
+      let selectionText: string | undefined
+      let selectionStartOffset = 0
+      let selectionEndOffset = 0
+
+      if (editor && monacoModel) {
+        requestContent = monacoModel.getValue()
+        if (sel && !sel.isEmpty()) {
+          const raw = monacoModel.getValueInRange(sel)
+          if (raw.trim().length > 0) {
+            selectionText = raw
+            selectionStartOffset = monacoModel.getOffsetAt(sel.getStartPosition())
+            selectionEndOffset = monacoModel.getOffsetAt(sel.getEndPosition())
+          }
+        }
+      } else if (lightEditor) {
+        requestContent = lightEditor.getValue()
+        if (lightSel && lightSel.to > lightSel.from && lightSel.text.trim().length > 0) {
+          selectionText = lightSel.text
+          selectionStartOffset = lightSel.from
+          selectionEndOffset = lightSel.to
+        }
+      }
 
       // Every run is recorded before it starts, so a failure is still visible
       // in the history rather than vanishing with the request.
-      const attachments = activeDoc.aiWorkbench?.attachments ?? []
+      const attachments = liveDoc.aiWorkbench?.attachments ?? []
       const historyId = nanoid()
       const historyEntry: CanvasActionHistoryEntry = {
         id: historyId,
         requestId: historyId,
         actionType: actionType as CanvasWorkbenchActionType,
-        prompt: opts.prompt ?? activeDoc.aiWorkbench?.promptDraft ?? "",
+        prompt: opts.prompt ?? liveDoc.aiWorkbench?.promptDraft ?? "",
         scope: selectionText ? "selection" : "document",
         entryPoint: opts.entryPoint ?? "toolbar",
         createdAt: new Date(),
@@ -586,15 +631,15 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         attachmentSummary: attachments.map((attachment) => attachment.label),
         ...(attachments.length > 0 ? { attachments } : {}),
       }
-      appendActionHistory(activeDoc.id, historyEntry)
+      appendActionHistory(requestDocId, historyEntry)
       const settleHistory = (patch: Partial<CanvasActionHistoryEntry>) =>
-        updateActionHistoryEntry(activeDoc.id, historyId, patch)
+        updateActionHistoryEntry(requestDocId, historyId, patch)
 
       // `run` used to ask a model to *imagine* executing the code and print
       // what it thought would happen, next to an execution panel that actually
       // runs it. It now delegates to that panel.
       if (actionType === "run") {
-        requestCanvasExecute(activeDoc.id)
+        requestCanvasExecute(requestDocId)
         settleHistory({ status: "completed" })
         return
       }
@@ -606,16 +651,16 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         const position = editor?.getPosition() ?? null
         const findings = await suggestions.generate(
           {
-            documentId: activeDoc.id,
-            language: activeDoc.language,
-            content: activeDoc.content,
-            cursorLine: position?.lineNumber,
-            cursorColumn: position?.column,
+            documentId: requestDocId,
+            language: liveDoc.language,
+            content: requestContent,
+            cursorLine: position?.lineNumber ?? lightSel?.line,
+            cursorColumn: position?.column ?? lightSel?.column,
             selectionText,
           },
           {
             mode: "review",
-            promptContext: { sessionId: activeDoc.sessionId, workspaceId: activeDoc.projectId },
+            promptContext: { sessionId: liveDoc.sessionId, workspaceId: liveDoc.projectId },
           }
         )
         settleHistory({ status: findings.length > 0 ? "pending-review" : "completed" })
@@ -626,13 +671,13 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
       try {
         result = await actions.run({
           actionType,
-          content: activeDoc.content,
-          language: activeDoc.language,
+          content: requestContent,
+          language: liveDoc.language,
           selection: selectionText,
           targetLanguage: opts.targetLanguage,
-          prompt: opts.prompt ?? activeDoc.aiWorkbench?.promptDraft ?? undefined,
+          prompt: opts.prompt ?? liveDoc.aiWorkbench?.promptDraft ?? undefined,
           attachments,
-          promptContext: { sessionId: activeDoc.sessionId, workspaceId: activeDoc.projectId },
+          promptContext: { sessionId: liveDoc.sessionId, workspaceId: liveDoc.projectId },
         })
       } catch (error) {
         settleHistory({
@@ -648,39 +693,66 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         settleHistory({ status: "completed" })
         return
       }
-      if (selectionText && editor && sel && !opts.proposalFirst) {
-        // A selection-scoped edit applies directly, because the user can see
-        // exactly what it replaced. Two things make that safe rather than
-        // merely fast: a version is snapshotted first, so the pre-edit text is
-        // recoverable from history after a reload, and the write goes through
-        // `executeEdits` (not a store write), so it joins Monaco's own undo
-        // stack and Ctrl+Z takes it back in one step.
-        saveVersion(activeDoc.id, t("versionBeforeAiEdit"))
-        editor.executeEdits("canvas-action", [{ range: sel, text: result, forceMoveMarkers: true }])
-        settleHistory({ status: "completed" })
-      } else {
-        // Whole-document rewrites open a per-hunk diff review instead of
-        // silently overwriting the buffer, so the user accepts or rejects
-        // before it lands.
-        const model = editor?.getModel()
-        const proposedContent =
-          selectionText && model && sel
-            ? `${model.getValue().slice(0, model.getOffsetAt(sel.getStartPosition()))}${result}${model
-                .getValue()
-                .slice(model.getOffsetAt(sel.getEndPosition()))}`
-            : result
-        const proposal = proposeCanvasReview(activeDoc.id, proposedContent, {
-          actionType: actionType as CanvasWorkbenchActionType,
-          requestId: historyId,
-        })
-        settleHistory(
-          proposal
-            ? { status: "pending-review", reviewId: proposal.id }
-            : // No hunks means the model returned the document unchanged. That
-              // is a completed action, not a proposal waiting on the user.
-              { status: "completed" }
+
+      // Always splice selection results against the immutable request-time
+      // baseline so switching/disposing an editor mid-flight can never turn a
+      // selection replacement into a whole-document overwrite (A07).
+      const proposedFullContent =
+        selectionText !== undefined
+          ? `${requestContent.slice(0, selectionStartOffset)}${result}${requestContent.slice(selectionEndOffset)}`
+          : result
+
+      if (selectionText !== undefined && !opts.proposalFirst) {
+        // Direct selection writeback is safe ONLY when the same editor and
+        // document are still mounted and untouched since the request started (A07).
+        const isSameMonacoReady = Boolean(
+          editor &&
+          sel &&
+          monacoModel &&
+          activeIdRef.current === requestDocId &&
+          editorRef.current === editor &&
+          !(typeof monacoModel.isDisposed === "function" && monacoModel.isDisposed()) &&
+          monacoModel.getValue() === requestContent
         )
+        const isSameLightReady = Boolean(
+          lightEditor &&
+          activeIdRef.current === requestDocId &&
+          lightEditorRef.current === lightEditor &&
+          lightEditor.getValue() === requestContent
+        )
+
+        if (isSameMonacoReady && editor && sel) {
+          saveVersion(requestDocId, t("versionBeforeAiEdit"))
+          const applied = editor.executeEdits("canvas-action", [
+            { range: sel, text: result, forceMoveMarkers: true },
+          ])
+          if (applied !== false) {
+            settleHistory({ status: "completed" })
+            return
+          }
+        } else if (isSameLightReady && lightEditor) {
+          saveVersion(requestDocId, t("versionBeforeAiEdit"))
+          const applied = lightEditor.replaceRange(selectionStartOffset, selectionEndOffset, result)
+          if (applied) {
+            settleHistory({ status: "completed" })
+            return
+          }
+        }
       }
+
+      // Whole-document rewrites — and selection edits whose editor switched,
+      // drifted, or rejected direct mutation — open a per-hunk diff review
+      // anchored to `requestContent` so manual edits during flight are preserved
+      // via the stale-proposal / Re-diff workflow (W02, A07).
+      flushCommit()
+      const proposal = proposeCanvasReview(requestDocId, proposedFullContent, {
+        actionType: actionType as CanvasWorkbenchActionType,
+        requestId: historyId,
+        baselineContent: requestContent,
+      })
+      settleHistory(
+        proposal ? { status: "pending-review", reviewId: proposal.id } : { status: "completed" }
+      )
     },
     [
       actions,
@@ -704,19 +776,22 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
 
   const triggerSuggestions = useCallback(() => {
     if (!activeDoc) return
+    flushCommit()
+    const liveDoc = useArtifactStore.getState().canvasDocuments[activeDoc.id] ?? activeDoc
     const editor = editorRef.current
     const pos = editor?.getPosition() ?? null
+    const lightSel = !editor ? lightEditorRef.current?.getSelection() : null
     void suggestions.generate(
       {
-        documentId: activeDoc.id,
-        language: activeDoc.language,
-        content: activeDoc.content,
-        cursorLine: pos?.lineNumber,
-        cursorColumn: pos?.column,
+        documentId: liveDoc.id,
+        language: liveDoc.language,
+        content: liveDoc.content,
+        cursorLine: pos?.lineNumber ?? lightSel?.line,
+        cursorColumn: pos?.column ?? lightSel?.column,
       },
-      { promptContext: { sessionId: activeDoc.sessionId, workspaceId: activeDoc.projectId } }
+      { promptContext: { sessionId: liveDoc.sessionId, workspaceId: liveDoc.projectId } }
     )
-  }, [activeDoc, suggestions])
+  }, [activeDoc, flushCommit, suggestions])
 
   useEffect(() => {
     window.addEventListener("canvas-action-suggest", triggerSuggestions)
@@ -817,6 +892,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
       value={activeDoc.content}
       language={editorLanguageFromMonacoId(activeDoc.language)}
       onChange={(v) => handleEditorChange(v)}
+      editorHandleRef={lightEditorRef}
       extensions={collaborative.codeMirrorExtensions}
       aria-label={activeDoc.title}
       className="px-2"
@@ -885,6 +961,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         onCreateDocument={onCreate}
         onRenameDocument={(id, title) => updateDoc(id, { title, updatedAt: new Date() })}
         onDuplicateDocument={(id) => {
+          flushCommit()
           // Read the full row from the store: the list this component holds is
           // a summary and deliberately carries no content.
           const src = useArtifactStore.getState().canvasDocuments[id]
@@ -899,7 +976,11 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
           setActive(dupId)
         }}
         onDeleteDocument={setDeleteCandidateId}
-        onSaveVersion={() => activeDoc && saveVersion(activeDoc.id, "manual")}
+        onSaveVersion={() => {
+          if (!activeDoc) return
+          flushCommit()
+          saveVersion(activeDoc.id, "manual")
+        }}
         previewable={previewable}
         reviewing={reviewing}
         isMobile={isMobile}
@@ -947,7 +1028,11 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         <CanvasInlineCommand
           running={actions.running}
           onAction={(type, options) => void runAction(type, { ...options, entryPoint: "inline" })}
-          onSaveVersion={() => activeDoc && saveVersion(activeDoc.id, "manual")}
+          onSaveVersion={() => {
+            if (!activeDoc) return
+            flushCommit()
+            saveVersion(activeDoc.id, "manual")
+          }}
           onTriggerSuggestions={triggerSuggestions}
           onCreateDocument={onCreate}
           open={inlineCommandOpen}

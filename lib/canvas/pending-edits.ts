@@ -17,8 +17,10 @@
 import { loggers } from "@cognia/logging"
 
 export type CanvasEditFlusher = () => void
+export type CanvasExternalContentSyncer = (content: string) => void
 
 const flushers = new Map<string, Set<CanvasEditFlusher>>()
+const externalSyncers = new Map<string, Set<CanvasExternalContentSyncer>>()
 
 /** Register a flush for one document. Returns the unregister. */
 export function registerCanvasEditFlusher(
@@ -44,6 +46,41 @@ export function flushPendingCanvasEdits(documentId: string): void {
       flusher()
     } catch (error) {
       loggers.canvas.warn("canvas pending edit flush failed", {
+        documentId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+}
+
+/**
+ * Register a listener that mirrors out-of-band store writes (review apply,
+ * version restore, suggestion apply) back into an active collaborative `Y.Text`
+ * without pulling Yjs into the artifact store bundle (A09).
+ */
+export function registerCanvasExternalContentSync(
+  documentId: string,
+  syncer: CanvasExternalContentSyncer
+): () => void {
+  const set = externalSyncers.get(documentId) ?? new Set()
+  set.add(syncer)
+  externalSyncers.set(documentId, set)
+  return () => {
+    const current = externalSyncers.get(documentId)
+    current?.delete(syncer)
+    if (current && current.size === 0) externalSyncers.delete(documentId)
+  }
+}
+
+/** Propagate an authoritative store-side content replacement to active collaborative editors. */
+export function syncCanvasExternalContent(documentId: string, content: string): void {
+  const set = externalSyncers.get(documentId)
+  if (!set) return
+  for (const syncer of [...set]) {
+    try {
+      syncer(content)
+    } catch (error) {
+      loggers.canvas.warn("canvas external content sync failed", {
         documentId,
         error: error instanceof Error ? error.message : String(error),
       })

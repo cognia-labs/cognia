@@ -162,6 +162,7 @@ export function useCanvasActions(): UseCanvasActionsResult {
             req.actionType,
             req.content,
             (delta) => {
+              if (abortRef.current !== controller) return
               accumulated += delta
               onDelta?.(delta)
               setState((prev) => (prev.running ? { ...prev, output: accumulated } : prev))
@@ -172,7 +173,7 @@ export function useCanvasActions(): UseCanvasActionsResult {
           accumulated = await runCanvasAction(buildModel(), req.actionType, req.content, options)
         }
 
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || abortRef.current !== controller) {
           // The abort landed between the last delta and here. Do not publish a
           // result the user has already asked us to drop.
           throw new DOMException("Canvas action cancelled", "AbortError")
@@ -189,6 +190,11 @@ export function useCanvasActions(): UseCanvasActionsResult {
         })
         return accumulated
       } catch (err) {
+        // A superseded run whose abort settled after a newer run started must
+        // not overwrite the newer run's active state (A08).
+        if (abortRef.current !== controller) {
+          throw err
+        }
         const kind = classifyError(err)
         const message = err instanceof Error ? err.message : String(err)
         // A cancellation is a user decision, not an incident.

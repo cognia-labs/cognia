@@ -3,7 +3,7 @@
  */
 
 import type { CollaborationConnectionState } from "@/types/canvas/panel"
-import type { CanvasPerformanceMode } from "@/types"
+import type { CanvasPerformanceMode, CanvasSuggestion } from "@/types"
 
 /**
  * Format a date relative to now (e.g., "just now", "5 minutes ago", "3 days ago")
@@ -222,4 +222,85 @@ export function getConnectionStatusColor(state: CollaborationConnectionState): s
     default:
       return "text-muted-foreground"
   }
+}
+
+/**
+ * Apply an anchored Canvas AI suggestion to `content` using 1-based inclusive
+ * line coordinates (and optional 1-based column coordinates), verifying
+ * `originalText` when provided so stale or shifted suggestions never corrupt
+ * unrelated lines (W03). Returns `null` when the suggestion cannot be safely
+ * matched.
+ */
+export function applyCanvasSuggestionToContent(
+  content: string,
+  suggestion: Pick<CanvasSuggestion, "range" | "originalText" | "suggestedText">
+): string | null {
+  const lines = content.split("\n")
+  if (lines.length === 0) return null
+
+  const rawStartLine = Math.max(1, Math.floor(suggestion.range.startLine))
+  const rawEndLine = Math.max(rawStartLine, Math.floor(suggestion.range.endLine))
+  const original = suggestion.originalText ?? ""
+
+  const replaceUniqueInDocument = (): string | null => {
+    if (!original) return null
+    const first = content.indexOf(original)
+    if (first === -1) return null
+    if (content.indexOf(original, first + 1) !== -1) return null
+    return `${content.slice(0, first)}${suggestion.suggestedText}${content.slice(first + original.length)}`
+  }
+
+  if (rawStartLine > lines.length) {
+    return replaceUniqueInDocument()
+  }
+
+  const startIdx = rawStartLine - 1
+  const endIdx = Math.min(lines.length - 1, rawEndLine - 1)
+
+  // Column-scoped splice when 1-based column bounds are supplied.
+  const { startColumn, endColumn } = suggestion.range
+  if (
+    typeof startColumn === "number" &&
+    typeof endColumn === "number" &&
+    Number.isFinite(startColumn) &&
+    Number.isFinite(endColumn) &&
+    startColumn >= 1 &&
+    endColumn >= 1
+  ) {
+    const lineStartOffsets: number[] = []
+    let offset = 0
+    for (const line of lines) {
+      lineStartOffsets.push(offset)
+      offset += line.length + 1
+    }
+    const startColIdx = Math.min(lines[startIdx].length, Math.max(0, Math.floor(startColumn) - 1))
+    const endColIdx = Math.min(lines[endIdx].length, Math.max(0, Math.floor(endColumn) - 1))
+    const from = lineStartOffsets[startIdx] + startColIdx
+    const to = lineStartOffsets[endIdx] + endColIdx
+    if (to >= from) {
+      const span = content.slice(from, to)
+      if (!original || span === original) {
+        return `${content.slice(0, from)}${suggestion.suggestedText}${content.slice(to)}`
+      }
+    }
+  }
+
+  const targetBlock = lines.slice(startIdx, endIdx + 1).join("\n")
+
+  if (!original || targetBlock === original) {
+    return [...lines.slice(0, startIdx), suggestion.suggestedText, ...lines.slice(endIdx + 1)].join(
+      "\n"
+    )
+  }
+
+  // Model quoted an inline fragment within the addressed line(s).
+  const inlinePos = targetBlock.indexOf(original)
+  if (inlinePos !== -1 && targetBlock.indexOf(original, inlinePos + 1) === -1) {
+    const replacedBlock = `${targetBlock.slice(0, inlinePos)}${suggestion.suggestedText}${targetBlock.slice(inlinePos + original.length)}`
+    return [...lines.slice(0, startIdx), replacedBlock, ...lines.slice(endIdx + 1)].join("\n")
+  }
+
+  // Fallback when edits shifted the anchor: only replace if `originalText` is
+  // unambiguous in the whole document; otherwise refuse to corrupt wrong lines.
+  return replaceUniqueInDocument()
 }

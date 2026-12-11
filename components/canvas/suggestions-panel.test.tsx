@@ -17,7 +17,7 @@ jest.mock("@/stores", () => ({
       updateSuggestionStatus: mockUpdateSuggestionStatus,
       proposeCanvasReview: mockProposeCanvasReview,
       canvasDocuments: {
-        "doc-1": { id: "doc-1", content: "line 0\nconst x = 1;\nline 2" },
+        "doc-1": { id: "doc-1", content: "const x = 1;\nline 2\nline 3" },
       },
     })
   ),
@@ -155,16 +155,22 @@ describe("SuggestionsPanel", () => {
     expect(mockProposeCanvasReview).not.toHaveBeenCalled()
   })
 
-  it("routes Workbench suggestions through proposal review", async () => {
+  it("routes Workbench suggestions through 1-based proposal review without prematurely marking accepted (W03, A08)", async () => {
     render(<SuggestionsPanel documentId="doc-1" suggestions={[mockSuggestions[0]]} proposalFirst />)
     await userEvent.click(screen.getByRole("button", { name: "Apply" }))
 
     expect(mockApplySuggestion).not.toHaveBeenCalled()
     expect(mockProposeCanvasReview).toHaveBeenCalledWith(
       "doc-1",
-      "line 0\nconst count = 1;\nline 2",
-      { requestId: "sugg-1", actionType: "improve" }
+      "const count = 1;\nline 2\nline 3",
+      {
+        requestId: "sugg-1",
+        actionType: "improve",
+        baselineContent: "const x = 1;\nline 2\nline 3",
+        sourceSuggestionId: "sugg-1",
+      }
     )
-    expect(mockUpdateSuggestionStatus).toHaveBeenCalledWith("doc-1", "sugg-1", "accepted")
+    // Status is only marked accepted when the review is actually applied (A08).
+    expect(mockUpdateSuggestionStatus).not.toHaveBeenCalled()
   })
 })

@@ -3538,4 +3538,140 @@ describe("artifact store write-amplification and version-leak guards", () => {
     store.purgeProject("proj-versions")
     expect(useArtifactStore.getState().artifactVersions[b.id]).toBeUndefined()
   })
+
+  it("anchors canvas proposals to baselineContent and marks them stale when edits landed in flight (W02)", () => {
+    const store = useArtifactStore.getState()
+    const id = store.createCanvasDocument({
+      createdBy: "user",
+      title: "Draft",
+      content: "Line A\nLine B",
+      language: "markdown",
+      type: "text",
+    })
+
+    // User typed Line C while the AI request (sent with "Line A\nLine B") was running.
+    store.updateCanvasDocument(id, { content: "Line A\nLine B\nHuman Edit C" })
+
+    const review = store.proposeCanvasReview(id, "Line A revised\nLine B", {
+      actionType: "improve",
+      baselineContent: "Line A\nLine B",
+    })
+    expect(review).not.toBeNull()
+    expect(review?.isStale).toBe(true)
+    expect(review?.originalContent).toBe("Line A\nLine B")
+    // Human Edit C is NOT classified as a deletion in the diff.
+    expect(JSON.stringify(review?.items)).not.toContain("Human Edit C")
+
+    // Re-diff rebases the AI hunk onto the live document while preserving Human Edit C.
+    const outcome = store.rediffCanvasReview(id)
+    expect(outcome).toEqual({ kind: "rebased", conflicts: 0 })
+    const rebased = useArtifactStore.getState().pendingReviews[id]!
+    for (const item of rebased.items) {
+      store.setReviewItemStatus(id, item.id, "accepted")
+    }
+    store.applyCanvasReview(id)
+    expect(useArtifactStore.getState().canvasDocuments[id]?.content).toBe(
+      "Line A revised\nLine B\nHuman Edit C"
+    )
+  })
+
+  it("applies 1-based canvas suggestions accurately and manages suggestion/history review states (W03, A08)", () => {
+    const store = useArtifactStore.getState()
+    const id = store.createCanvasDocument({
+      createdBy: "user",
+      title: "Code",
+      content: "const a = 1;\nconst b = 2;",
+      language: "typescript",
+      type: "code",
+    })
+
+    store.addSuggestion(id, {
+      type: "improve",
+      explanation: "Rename a",
+      originalText: "const a = 1;",
+      suggestedText: "const alpha = 1;",
+      range: { startLine: 1, endLine: 1 },
+      status: "pending",
+    })
+    const suggId = useArtifactStore.getState().canvasDocuments[id]!.aiSuggestions![0]!.id
+
+    // Stage suggestion as proposal: remains pending until applied, and stays pending if rejected.
+    const firstProposal = store.proposeCanvasReview(id, "const alpha = 1;\nconst b = 2;", {
+      requestId: suggId,
+      actionType: "improve",
+      baselineContent: "const a = 1;\nconst b = 2;",
+      sourceSuggestionId: suggId,
+    })
+    expect(firstProposal).not.toBeNull()
+    expect(useArtifactStore.getState().canvasDocuments[id]!.aiSuggestions![0]!.status).toBe(
+      "pending"
+    )
+
+    store.rejectCanvasReview(id)
+    expect(useArtifactStore.getState().canvasDocuments[id]!.aiSuggestions![0]!.status).toBe(
+      "pending"
+    )
+
+    // Superseding a pending review invalidates its history entry instead of leaving it stuck.
+    store.appendCanvasActionHistory(id, {
+      id: "hist-1",
+      requestId: "req-1",
+      actionType: "improve",
+      prompt: "",
+      scope: "document",
+      entryPoint: "toolbar",
+      createdAt: new Date(),
+      status: "pending-review",
+      attachmentSummary: [],
+    })
+    store.proposeCanvasReview(id, "const a = 10;\nconst b = 2;", {
+      requestId: "req-1",
+      actionType: "improve",
+    })
+    store.proposeCanvasReview(id, "const alpha = 1;\nconst b = 2;", {
+      requestId: suggId,
+      actionType: "improve",
+      sourceSuggestionId: suggId,
+    })
+    const hist1 = useArtifactStore
+      .getState()
+      .canvasDocuments[id]!.aiWorkbench!.actionHistory.find((e) => e.id === "hist-1")
+    expect(hist1?.status).toBe("invalidated")
+
+    // Applying the suggestion proposal marks the suggestion accepted.
+    const open = useArtifactStore.getState().pendingReviews[id]!
+    for (const item of open.items) store.setReviewItemStatus(id, item.id, "accepted")
+    store.applyCanvasReview(id)
+    expect(useArtifactStore.getState().canvasDocuments[id]!.content).toBe(
+      "const alpha = 1;\nconst b = 2;"
+    )
+    expect(useArtifactStore.getState().canvasDocuments[id]!.aiSuggestions![0]!.status).toBe(
+      "accepted"
+    )
+  })
+
+  it("skips redundant unchanged auto-save snapshots and prunes auto-saves at ceiling (W05)", () => {
+    const store = useArtifactStore.getState()
+    const id = store.createCanvasDocument({
+      createdBy: "user",
+      title: "Auto",
+      content: "unchanged",
+      language: "markdown",
+      type: "text",
+    })
+
+    const first = store.saveCanvasVersion(id, "auto-save", true)
+    expect(first?.isAutoSave).toBe(true)
+    for (let i = 0; i < 55; i++) {
+      expect(store.saveCanvasVersion(id, "auto-save", true)).toBeNull()
+    }
+    expect(store.getCanvasVersions(id)).toHaveLength(1)
+
+    // Distinct auto-save edits are capped at maxVersions (50 default).
+    for (let i = 0; i < 60; i++) {
+      store.updateCanvasDocument(id, { content: `edit-${i}` })
+      store.saveCanvasVersion(id, "auto-save", true)
+    }
+    expect(store.getCanvasVersions(id).length).toBeLessThanOrEqual(50)
+  })
 })

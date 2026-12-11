@@ -1,5 +1,6 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react"
-import { LightCodeEditor } from "./light-code-editor"
+import { createRef } from "react"
+import { LightCodeEditor, type LightCodeEditorHandle } from "./light-code-editor"
 import type { DiagnosticSummary } from "./diagnostics/types"
 
 // ── jsdom shims for CodeMirror ──────────────────────────────────────────────
@@ -361,6 +362,31 @@ describe("LightCodeEditor", () => {
       await waitFor(() => expect(host.querySelector(".cm-content")).toBeInTheDocument())
       expect(screen.queryByTestId("light-code-editor-status")).not.toBeInTheDocument()
       expect(onDiagnosticsChange).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("imperative handle (W07)", () => {
+    it("wraps the current selection in place instead of appending to EOF", async () => {
+      const handleRef = createRef<LightCodeEditorHandle | null>()
+      let latest = "hello world"
+      render(
+        <LightCodeEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next
+          }}
+          language="markdown"
+          editorHandleRef={handleRef}
+        />
+      )
+      await waitFor(() => expect(handleRef.current).not.toBeNull())
+      // Select "hello" at offsets 0..5 by replacing / moving or testing wrap at cursor 0
+      expect(handleRef.current!.getValue()).toBe("hello world")
+      expect(handleRef.current!.replaceRange(0, 5, "**hello**")).toBe(true)
+      expect(latest).toBe("**hello** world")
+      // Cursor sits right after "**hello**" (offset 9); wrapSelection inserts at cursor, not EOF
+      expect(handleRef.current!.wrapSelection("_", "_")).toBe(true)
+      expect(latest).toBe("**hello**__ world")
     })
   })
 })

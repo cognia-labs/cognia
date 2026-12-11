@@ -75,6 +75,7 @@ import {
   useCanvasSuggestions,
   normalizeConfidence,
   sliceContextWindow,
+  sliceContextWindowWithOffset,
   toCanvasSuggestions,
 } from "./use-canvas-suggestions"
 
@@ -516,5 +517,20 @@ describe("toCanvasSuggestions", () => {
   it("keeps a usable confidence", () => {
     const [row] = toCanvasSuggestions(make({ confidence: 0.7 }), 5)
     expect(row.confidence).toBe(0.7)
+  })
+
+  it("shifts slice-relative line numbers back to full-document 1-based coordinates when windowed (W03)", () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `line-${i + 1}`)
+    const fullContent = lines.join("\n")
+    const slice = sliceContextWindowWithOffset(fullContent, 30, 5)
+    expect(slice.startLine).toBe(25)
+
+    // Model returned line 3 relative to the slice (which is line 27 in the full doc).
+    const [row] = toCanvasSuggestions(
+      make({ originalText: "line-27", suggestedText: "line-27-fixed", startLine: 3, endLine: 3 }),
+      5,
+      { fullContent, windowStartLine: slice.startLine }
+    )
+    expect(row.range).toEqual({ startLine: 27, endLine: 27 })
   })
 })

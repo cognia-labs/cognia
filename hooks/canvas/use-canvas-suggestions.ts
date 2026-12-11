@@ -88,6 +88,31 @@ export type CanvasSuggestionMode = "assist" | "review"
 
 /**
  * Trim `content` to a window of `±contextLines` lines around `cursorLine`
+ * (1-based) and report the 1-based starting line number of the slice so
+ * suggestions stay anchored in full-document coordinates (W03).
+ */
+export function sliceContextWindowWithOffset(
+  content: string,
+  cursorLine: number | undefined,
+  contextLines: number | undefined
+): { text: string; startLine: number; endLine: number; totalLines: number } {
+  const lines = content.split("\n")
+  if (!contextLines || contextLines <= 0 || lines.length <= contextLines * 2 + 1) {
+    return { text: content, startLine: 1, endLine: lines.length, totalLines: lines.length }
+  }
+  const center = cursorLine && cursorLine > 0 ? cursorLine - 1 : 0
+  const start = Math.max(0, center - contextLines)
+  const end = Math.min(lines.length, center + contextLines + 1)
+  return {
+    text: lines.slice(start, end).join("\n"),
+    startLine: start + 1,
+    endLine: end,
+    totalLines: lines.length,
+  }
+}
+
+/**
+ * Trim `content` to a window of `±contextLines` lines around `cursorLine`
  * (1-based). Returns the full document when `contextLines` is not a positive
  * number or the document already fits. Pure — unit-tested directly.
  */
@@ -96,13 +121,7 @@ export function sliceContextWindow(
   cursorLine: number | undefined,
   contextLines: number | undefined
 ): string {
-  if (!contextLines || contextLines <= 0) return content
-  const lines = content.split("\n")
-  if (lines.length <= contextLines * 2 + 1) return content
-  const center = cursorLine && cursorLine > 0 ? cursorLine - 1 : 0
-  const start = Math.max(0, center - contextLines)
-  const end = Math.min(lines.length, center + contextLines + 1)
-  return lines.slice(start, end).join("\n")
+  return sliceContextWindowWithOffset(content, cursorLine, contextLines).text
 }
 
 /**
@@ -132,11 +151,31 @@ export function normalizeConfidence(raw: unknown): number | undefined {
  */
 export function toCanvasSuggestions(
   parsed: z.infer<typeof SUGGESTION_SCHEMA>,
-  max: number
+  max: number,
+  options?: { fullContent?: string; windowStartLine?: number }
 ): Omit<CanvasSuggestion, "id">[] {
+  const lines = options?.fullContent ? options.fullContent.split("\n") : null
+  const offset =
+    options?.windowStartLine && options.windowStartLine > 1 ? options.windowStartLine - 1 : 0
+
   return parsed.suggestions.slice(0, max).map((s) => {
-    const startLine = Math.max(1, Math.min(s.startLine, s.endLine))
-    const endLine = Math.max(startLine, Math.max(s.startLine, s.endLine))
+    let startLine = Math.max(1, Math.min(s.startLine, s.endLine))
+    let endLine = Math.max(startLine, Math.max(s.startLine, s.endLine))
+
+    // If the document was windowed and the model answered with slice-relative
+    // line numbers instead of full-document numbers, shift them using the
+    // slice offset whenever `originalText` matches at the shifted range (W03).
+    if (offset > 0 && lines && s.originalText) {
+      const directBlock = lines.slice(startLine - 1, endLine).join("\n")
+      const shiftedStart = startLine + offset
+      const shiftedEnd = endLine + offset
+      const shiftedBlock = lines.slice(shiftedStart - 1, shiftedEnd).join("\n")
+      if (!directBlock.includes(s.originalText) && shiftedBlock.includes(s.originalText)) {
+        startLine = shiftedStart
+        endLine = shiftedEnd
+      }
+    }
+
     const confidence = normalizeConfidence(s.confidence)
     return {
       type: s.type,
@@ -193,7 +232,8 @@ export function useCanvasSuggestions() {
       setRunning(true)
       setError(null)
       try {
-        const windowed = sliceContextWindow(ctx.content, ctx.cursorLine, contextLines)
+        const windowSlice = sliceContextWindowWithOffset(ctx.content, ctx.cursorLine, contextLines)
+        const windowed = windowSlice.text
         // Editable in the Prompt Center; `{{N}}` is the suggestion cap.
         const system = (
           await resolvePromptAsync(
@@ -212,7 +252,11 @@ export function useCanvasSuggestions() {
           { line: ctx.cursorLine ?? 1, column: ctx.cursorColumn ?? 1 },
           String(ctx.language)
         )
-        const prompt = `Language: ${ctx.language}\nDocument:\n\n${windowed}\n\n${
+        const windowHeader =
+          windowSlice.startLine > 1
+            ? `Document (lines ${windowSlice.startLine}-${windowSlice.endLine} of ${windowSlice.totalLines}; report 1-based full-document line numbers):\n\n`
+            : "Document:\n\n"
+        const prompt = `Language: ${ctx.language}\n${windowHeader}${windowed}\n\n${
           ctx.selectionText ? `User selection:\n${ctx.selectionText}\n\n` : ""
         }${scope ? `${scope}\n\n` : ""}${
           ctx.cursorLine !== undefined ? `Cursor line: ${ctx.cursorLine}` : ""
@@ -227,7 +271,10 @@ export function useCanvasSuggestions() {
           prompt,
           abortSignal: opts.abortSignal,
         })
-        const parsed = toCanvasSuggestions(object, max)
+        const parsed = toCanvasSuggestions(object, max, {
+          fullContent: ctx.content,
+          windowStartLine: windowSlice.startLine,
+        })
         for (const s of parsed) {
           addSuggestion(ctx.documentId, s)
         }

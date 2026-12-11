@@ -50,6 +50,7 @@ import { Label } from "@/components/ui/label"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { useArtifactStore } from "@/stores"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
+import { flushPendingCanvasEdits } from "@/lib/canvas/pending-edits"
 import { cn } from "@/lib/utils"
 import type { CanvasDocumentVersion } from "@/types"
 import { VersionDiffView } from "@/components/canvas/version-diff-view"
@@ -91,12 +92,14 @@ export function VersionHistoryPanel({ documentId, trigger }: VersionHistoryPanel
   }, [open, documentId])
 
   const handleSaveVersion = () => {
+    flushPendingCanvasEdits(documentId)
     saveCanvasVersion(documentId, saveDescription || undefined, false)
     setSaveDescription("")
     setSaveDialogOpen(false)
   }
 
   const handleRestoreVersion = (versionId: string) => {
+    flushPendingCanvasEdits(documentId)
     restoreCanvasVersion(documentId, versionId)
   }
 

@@ -231,4 +231,45 @@ describe("CanvasAiPanel", () => {
     render(<CanvasAiPanel documentId={id} />)
     expect(screen.getByTestId("canvas-ai-preset-fix")).toBeDisabled()
   })
+
+  it("routes Retry through the canvas-action pipeline so proposals and history stay wired (A08)", async () => {
+    const user = userEvent.setup()
+    const id = seedDoc()
+    act(() => {
+      useArtifactStore.getState().appendCanvasActionHistory(id, {
+        id: "h-fail",
+        requestId: "h-fail",
+        actionType: "improve",
+        prompt: "tighten intro",
+        scope: "document",
+        entryPoint: "toolbar",
+        createdAt: new Date(),
+        status: "failed",
+        error: "timeout",
+        attachmentSummary: [],
+      })
+    })
+    actionsRef.current.error = "timeout"
+    actionsRef.current.errorKind = "failed"
+    actionsRef.current.retryable = true
+
+    const dispatched: Array<Record<string, unknown>> = []
+    const handler = (event: Event) => {
+      dispatched.push((event as CustomEvent<Record<string, unknown>>).detail)
+    }
+    window.addEventListener("canvas-action", handler)
+    render(<CanvasAiPanel documentId={id} />)
+
+    await user.click(screen.getByTestId("canvas-ai-retry"))
+    window.removeEventListener("canvas-action", handler)
+
+    expect(dispatched).toEqual([
+      expect.objectContaining({
+        type: "improve",
+        prompt: "tighten intro",
+        proposalFirst: true,
+      }),
+    ])
+    expect(actionsRef.current.retry).not.toHaveBeenCalled()
+  })
 })

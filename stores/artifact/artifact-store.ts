@@ -24,6 +24,8 @@ import { isArtifactProtected, protectedAmong } from "@/lib/artifacts/installed-g
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { useCanvasLayoutStore } from "@/stores/canvas/canvas-layout-store"
 import { disposeCanvasDocument } from "@/lib/canvas/document-disposal"
+import { flushPendingCanvasEdits, syncCanvasExternalContent } from "@/lib/canvas/pending-edits"
+import { applyCanvasSuggestionToContent } from "@/lib/canvas/utils"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useChatStore } from "@/stores/chat"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
@@ -932,7 +934,14 @@ interface ArtifactActions {
   proposeCanvasReview: (
     documentId: string,
     proposedContent: string,
-    meta?: { requestId?: string; actionType?: CanvasWorkbenchActionType }
+    meta?: {
+      requestId?: string
+      actionType?: CanvasWorkbenchActionType
+      /** Exact document content sent to the model so concurrent edits during flight mark the proposal stale (W02). */
+      baselineContent?: string
+      /** Originating suggestion id when staged from SuggestionsPanel (A08). */
+      sourceSuggestionId?: string
+    }
   ) => CanvasPendingReview | null
   /**
    * Apply only the accepted hunks of a Canvas proposal: snapshots a version,
@@ -969,6 +978,19 @@ interface ArtifactActions {
     /** Who is making the document (ADR-0223); every caller says. */
     createdBy: CanvasDocumentCreator
   }) => string
+  /**
+   * Insert or update a Canvas document fetched from the collaboration plane,
+   * preserving its server document id and workspace ownership (W01).
+   */
+  upsertRemoteCanvasDocument: (params: {
+    id: string
+    projectId: string
+    title: string
+    content: string
+    language: ArtifactLanguage
+    type?: "code" | "text"
+    updatedAt?: Date
+  }) => CanvasDocument
   updateCanvasDocument: (id: string, updates: Partial<CanvasDocument>) => void
   deleteCanvasDocument: (id: string) => void
   setActiveCanvas: (id: string | null) => void
@@ -1901,25 +1923,56 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       proposeCanvasReview: (documentId, proposedContent, meta) => {
         const doc = get().canvasDocuments[documentId]
         if (!doc) return null
-        if (proposedContent === doc.content) return null
+        const baseline = meta?.baselineContent ?? doc.content
+        if (proposedContent === baseline) return null
 
-        const review = buildCanvasReview({
+        const baseReview = buildCanvasReview({
           requestId: meta?.requestId ?? nanoid(),
           actionType: meta?.actionType ?? "custom",
-          originalContent: doc.content,
+          originalContent: baseline,
           proposedContent,
         })
-        if (review.items.length === 0) return null
+        if (baseReview.items.length === 0) return null
+
+        const review: CanvasPendingReview = {
+          ...baseReview,
+          ...(meta?.sourceSuggestionId ? { sourceSuggestionId: meta.sourceSuggestionId } : {}),
+          ...(doc.content !== baseline ? { isStale: true } : {}),
+        }
 
         if (doc.sessionId) useDockTabsStore.getState().setReviewAttention(doc.sessionId, true)
 
-        set((state) => ({
-          pendingReviews: { ...state.pendingReviews, [documentId]: review },
-        }))
+        set((state) => {
+          const previous = state.pendingReviews[documentId]
+          const currentDoc = state.canvasDocuments[documentId]
+          let canvasDocuments = state.canvasDocuments
+          // If replacing an earlier unapplied review, mark its pending history
+          // entry invalidated so stale runs never remain stuck in pending-review (A08).
+          if (previous && currentDoc?.aiWorkbench) {
+            const actionHistory = currentDoc.aiWorkbench.actionHistory.map((entry) =>
+              (entry.reviewId === previous.id || entry.requestId === previous.requestId) &&
+              entry.status === "pending-review"
+                ? { ...entry, status: "invalidated" as const }
+                : entry
+            )
+            canvasDocuments = {
+              ...state.canvasDocuments,
+              [documentId]: {
+                ...currentDoc,
+                aiWorkbench: { ...currentDoc.aiWorkbench, actionHistory },
+              },
+            }
+          }
+          return {
+            canvasDocuments,
+            pendingReviews: { ...state.pendingReviews, [documentId]: review },
+          }
+        })
 
         loggers.store.info("canvas.review.propose", {
           documentId,
           hunks: review.items.length,
+          stale: Boolean(review.isStale),
         })
 
         return review
@@ -1959,9 +2012,38 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         const merged = applyAcceptedCanvasReviewItems(review.originalContent, review.items)
         set((s) => {
           const { [documentId]: _applied, ...pendingReviews } = s.pendingReviews
-          return { pendingReviews }
+          const currentDoc = s.canvasDocuments[documentId]
+          if (!currentDoc) return { pendingReviews }
+          const aiSuggestions = review.sourceSuggestionId
+            ? currentDoc.aiSuggestions?.map((sg) =>
+                sg.id === review.sourceSuggestionId ? { ...sg, status: "accepted" as const } : sg
+              )
+            : currentDoc.aiSuggestions
+          const aiWorkbench = currentDoc.aiWorkbench
+            ? {
+                ...currentDoc.aiWorkbench,
+                actionHistory: currentDoc.aiWorkbench.actionHistory.map((entry) =>
+                  (entry.reviewId === review.id || entry.requestId === review.requestId) &&
+                  entry.status === "pending-review"
+                    ? { ...entry, status: "completed" as const }
+                    : entry
+                ),
+              }
+            : currentDoc.aiWorkbench
+          return {
+            pendingReviews,
+            canvasDocuments: {
+              ...s.canvasDocuments,
+              [documentId]: {
+                ...currentDoc,
+                aiSuggestions,
+                aiWorkbench,
+              },
+            },
+          }
         })
         get().updateCanvasDocument(documentId, { content: merged })
+        syncCanvasExternalContent(documentId, merged)
 
         loggers.store.info("canvas.review.apply", {
           documentId,
@@ -1972,9 +2054,38 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
       rejectCanvasReview: (documentId) => {
         set((state) => {
-          if (!state.pendingReviews[documentId]) return state
+          const review = state.pendingReviews[documentId]
+          if (!review) return state
           const { [documentId]: _rejected, ...pendingReviews } = state.pendingReviews
-          return { pendingReviews }
+          const currentDoc = state.canvasDocuments[documentId]
+          if (!currentDoc) return { pendingReviews }
+          const aiSuggestions = review.sourceSuggestionId
+            ? currentDoc.aiSuggestions?.map((sg) =>
+                sg.id === review.sourceSuggestionId ? { ...sg, status: "pending" as const } : sg
+              )
+            : currentDoc.aiSuggestions
+          const aiWorkbench = currentDoc.aiWorkbench
+            ? {
+                ...currentDoc.aiWorkbench,
+                actionHistory: currentDoc.aiWorkbench.actionHistory.map((entry) =>
+                  (entry.reviewId === review.id || entry.requestId === review.requestId) &&
+                  entry.status === "pending-review"
+                    ? { ...entry, status: "rejected" as const }
+                    : entry
+                ),
+              }
+            : currentDoc.aiWorkbench
+          return {
+            pendingReviews,
+            canvasDocuments: {
+              ...state.canvasDocuments,
+              [documentId]: {
+                ...currentDoc,
+                aiSuggestions,
+                aiWorkbench,
+              },
+            },
+          }
         })
       },
 
@@ -2149,6 +2260,58 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         getPluginEventHooks().dispatchCanvasSwitch(doc.id)
 
         return doc.id
+      },
+
+      upsertRemoteCanvasDocument: ({
+        id,
+        projectId,
+        title,
+        content,
+        language,
+        type,
+        updatedAt,
+      }) => {
+        const now = updatedAt ?? new Date()
+        const existing = get().canvasDocuments[id]
+        const resolvedType =
+          type ?? (language === "markdown" || language === "plaintext" ? "text" : "code")
+        const doc: CanvasDocument = existing
+          ? {
+              ...existing,
+              projectId,
+              title,
+              content,
+              language,
+              type: resolvedType,
+              updatedAt: now,
+              editorContext: mergeCanvasEditorContext(existing.editorContext, {
+                saveState: "saved",
+              }),
+            }
+          : {
+              id,
+              sessionId: "standalone",
+              projectId,
+              title,
+              content,
+              language,
+              type: resolvedType,
+              createdAt: now,
+              updatedAt: now,
+              returnContext: null,
+              createdBy: "user",
+              editorContext: { saveState: "saved" },
+              aiSuggestions: [],
+            }
+
+        set((state) => ({
+          canvasDocuments: { ...state.canvasDocuments, [id]: doc },
+        }))
+
+        if (!existing) {
+          getPluginEventHooks().dispatchCanvasCreate(toPluginCanvasDocument(doc))
+        }
+        return doc
       },
 
       updateCanvasDocument: (id, updates) => {
@@ -2346,6 +2509,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       },
 
       applySuggestion: (documentId, suggestionId) => {
+        flushPendingCanvasEdits(documentId)
         const state = get()
         const doc = state.canvasDocuments[documentId]
         if (!doc) return
@@ -2353,20 +2517,15 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         const suggestion = doc.aiSuggestions?.find((s) => s.id === suggestionId)
         if (!suggestion) return
 
-        // Apply the suggestion by replacing the text
-        const lines = doc.content.split("\n")
-        const newLines = [
-          ...lines.slice(0, suggestion.range.startLine),
-          suggestion.suggestedText,
-          ...lines.slice(suggestion.range.endLine + 1),
-        ]
+        const nextContent = applyCanvasSuggestionToContent(doc.content, suggestion)
+        if (nextContent === null) return
 
         set((s) => ({
           canvasDocuments: {
             ...s.canvasDocuments,
             [documentId]: {
               ...doc,
-              content: newLines.join("\n"),
+              content: nextContent,
               aiSuggestions: doc.aiSuggestions?.map((sg) =>
                 sg.id === suggestionId ? { ...sg, status: "accepted" as const } : sg
               ),
@@ -2374,6 +2533,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             },
           },
         }))
+        syncCanvasExternalContent(documentId, nextContent)
       },
 
       clearSuggestions: (documentId) => {
@@ -2392,9 +2552,21 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
       // Canvas version history
       saveCanvasVersion: (documentId, description, isAutoSave = false) => {
+        flushPendingCanvasEdits(documentId)
         const state = get()
         const doc = state.canvasDocuments[documentId]
         if (!doc) return null
+
+        // Skip redundant auto-save snapshots when content and title have not
+        // changed since the latest saved version (W05).
+        if (isAutoSave && doc.versions && doc.versions.length > 0) {
+          const latest = [...doc.versions].sort(
+            (a, b) => ensureDate(b.createdAt).getTime() - ensureDate(a.createdAt).getTime()
+          )[0]
+          if (latest && latest.content === doc.content && latest.title === doc.title) {
+            return null
+          }
+        }
 
         const version: CanvasDocumentVersion = {
           id: nanoid(),
@@ -2426,7 +2598,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       },
 
       restoreCanvasVersion: (documentId, versionId, autoSaveDescription) => {
+        flushPendingCanvasEdits(documentId)
         let didRestore = false
+        let restoredContent: string | null = null
         set((state) => {
           const doc = state.canvasDocuments[documentId]
           if (!doc || !doc.versions) return state
@@ -2450,6 +2624,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           })
 
           didRestore = true
+          restoredContent = version.content
 
           // A restore moves the buffer off any open proposal's baseline.
           const openReview = state.pendingReviews[documentId]
@@ -2479,6 +2654,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         })
 
         if (didRestore) {
+          if (restoredContent !== null) {
+            syncCanvasExternalContent(documentId, restoredContent)
+          }
           getPluginEventHooks().dispatchCanvasVersionRestore(documentId, versionId)
         }
       },

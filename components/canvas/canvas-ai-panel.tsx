@@ -99,6 +99,25 @@ export function CanvasAiPanel({ documentId }: CanvasAiPanelProps) {
     dispatchAction(workbench.selectedPresetAction ?? "custom")
   }, [dispatchAction, workbench.promptDraft, workbench.selectedPresetAction])
 
+  const retryLastAction = useCallback(() => {
+    const failedEntry = workbench.actionHistory.find((entry) => entry.status === "failed")
+    const retryType =
+      failedEntry?.actionType ?? actions.actionType ?? workbench.selectedPresetAction
+    if (retryType) {
+      window.dispatchEvent(
+        new CustomEvent("canvas-action", {
+          detail: {
+            type: retryType,
+            prompt: (failedEntry?.prompt || workbench.promptDraft).trim() || undefined,
+            proposalFirst: true,
+          },
+        })
+      )
+      return
+    }
+    void actions.retry().catch(() => undefined)
+  }, [actions, workbench.actionHistory, workbench.promptDraft, workbench.selectedPresetAction])
+
   const history = useMemo(() => workbench.actionHistory.slice(0, 6), [workbench.actionHistory])
 
   return (
@@ -263,7 +282,7 @@ export function CanvasAiPanel({ documentId }: CanvasAiPanelProps) {
                     size="sm"
                     className="h-6 px-2 text-xs"
                     data-testid="canvas-ai-retry"
-                    onClick={() => void actions.retry().catch(() => undefined)}
+                    onClick={retryLastAction}
                   >
                     <RotateCcw className="mr-1 size-3" />
                     {tPanel("retry")}

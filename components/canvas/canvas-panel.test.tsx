@@ -976,4 +976,191 @@ describe("CanvasPanel", () => {
       )
     })
   })
+
+  describe("audit regressions (W02, W04, W05, A07)", () => {
+    beforeEach(() => {
+      jest.useFakeTimers()
+      mobileRef.current = false
+      mockEditorState.value = ""
+      mockEditorState.selection = null
+      editorStub.executeEdits.mockReset()
+      mockRunAction.mockReset()
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it("flushes pending edits before saving a version from the toolbar inside the debounce window (W04)", async () => {
+      mobileRef.current = true
+      let id = ""
+      act(() => {
+        id = useArtifactStore.getState().createCanvasDocument({
+          createdBy: "user",
+          title: "Buffered",
+          content: "old text",
+          language: "markdown",
+          type: "text",
+        })
+        useArtifactStore.getState().setActiveCanvas(id)
+      })
+      renderWithProviders(<CanvasPanel />)
+
+      const textarea = screen.getByTestId("light-code-editor")
+      fireEvent.change(textarea, { target: { value: "fresh buffered text" } })
+      // Inside the 250ms debounce window, store still has old text before flush.
+      expect(useArtifactStore.getState().canvasDocuments[id]?.content).toBe("old text")
+
+      // Click toolbar Save Version immediately without advancing timers.
+      fireEvent.click(screen.getByRole("button", { name: /save version/i }))
+
+      const versions = useArtifactStore.getState().getCanvasVersions(id)
+      expect(versions).toHaveLength(1)
+      expect(versions[0]?.content).toBe("fresh buffered text")
+      expect(useArtifactStore.getState().canvasDocuments[id]?.content).toBe("fresh buffered text")
+    })
+
+    it("does not grow auto-save versions on unchanged content across 55 timer ticks (W05)", () => {
+      mobileRef.current = true
+      let id = ""
+      act(() => {
+        id = useArtifactStore.getState().createCanvasDocument({
+          createdBy: "user",
+          title: "Stable",
+          content: "same body",
+          language: "markdown",
+          type: "text",
+        })
+        useArtifactStore.getState().setActiveCanvas(id)
+      })
+      renderWithProviders(<CanvasPanel />)
+
+      const intervalMs =
+        Math.max(10, useCanvasSettingsStore.getState().settings.version.autoSaveInterval) * 1000
+      act(() => {
+        jest.advanceTimersByTime(intervalMs * 55)
+      })
+
+      const versions = useArtifactStore.getState().getCanvasVersions(id)
+      expect(versions).toHaveLength(1)
+      expect(versions[0]?.isAutoSave).toBe(true)
+    })
+
+    it("sends flushed content and marks AI proposal stale when human edits arrive during flight (W02)", async () => {
+      mobileRef.current = true
+      let resolveAi!: (text: string) => void
+      mockRunAction.mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveAi = resolve
+          })
+      )
+
+      let id = ""
+      act(() => {
+        id = useArtifactStore.getState().createCanvasDocument({
+          createdBy: "user",
+          title: "Draft",
+          content: "initial",
+          language: "markdown",
+          type: "text",
+        })
+        useArtifactStore.getState().setActiveCanvas(id)
+      })
+      renderWithProviders(<CanvasPanel />)
+
+      const textarea = screen.getByTestId("light-code-editor")
+      fireEvent.change(textarea, { target: { value: "typed before ai" } })
+
+      // Dispatch AI action immediately before debounce fires — must send flushed text.
+      act(() => {
+        window.dispatchEvent(new CustomEvent("canvas-action", { detail: { type: "improve" } }))
+      })
+      expect(mockRunAction).toHaveBeenCalledWith(
+        expect.objectContaining({ content: "typed before ai" })
+      )
+
+      // Human continues editing while AI is in flight and debounce commits.
+      fireEvent.change(textarea, { target: { value: "typed before ai\nhuman addition" } })
+      act(() => {
+        jest.advanceTimersByTime(CANVAS_EDIT_COMMIT_DEBOUNCE_MS + 50)
+      })
+
+      await act(async () => {
+        resolveAi("improved before ai")
+        await Promise.resolve()
+      })
+
+      const review = useArtifactStore.getState().pendingReviews[id]
+      expect(review).toBeDefined()
+      expect(review?.originalContent).toBe("typed before ai")
+      expect(review?.isStale).toBe(true)
+      expect(JSON.stringify(review?.items)).not.toContain("human addition")
+    })
+
+    it("treats whitespace-only selection as document scope and falls back safely when direct executeEdits fails (A07)", async () => {
+      mockEditorState.value = "hello   world"
+      // Selection covers only the 3 spaces at columns 6..9.
+      mockEditorState.selection = {
+        isEmpty: () => false,
+        getStartPosition: () => ({ lineNumber: 1, column: 6 }),
+        getEndPosition: () => ({ lineNumber: 1, column: 9 }),
+      }
+      mockRunAction.mockResolvedValueOnce("hello world")
+
+      let id = ""
+      act(() => {
+        id = useArtifactStore.getState().createCanvasDocument({
+          createdBy: "user",
+          title: "Spaces",
+          content: "hello   world",
+          language: "markdown",
+          type: "text",
+        })
+        useArtifactStore.getState().setActiveCanvas(id)
+      })
+      renderWithProviders(<CanvasPanel />)
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("canvas-action", { detail: { type: "improve" } }))
+        await Promise.resolve()
+      })
+
+      // Whitespace-only selection was normalized away so model and writeback agree on document scope.
+      expect(mockRunAction).toHaveBeenCalledWith(expect.objectContaining({ selection: undefined }))
+      expect(editorStub.executeEdits).not.toHaveBeenCalled()
+      expect(useArtifactStore.getState().pendingReviews[id]?.proposedContent).toBe("hello world")
+
+      // Now select a real word ("world"), reject pending review, wait for Monaco to remount,
+      // and make executeEdits return false.
+      await act(async () => {
+        useArtifactStore.getState().rejectCanvasReview(id)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      mockEditorState.selection = {
+        isEmpty: () => false,
+        getStartPosition: () => ({ lineNumber: 1, column: 9 }),
+        getEndPosition: () => ({ lineNumber: 1, column: 14 }),
+      }
+      editorStub.executeEdits.mockReturnValueOnce(false)
+      mockRunAction.mockResolvedValueOnce("planet")
+
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent("canvas-action", { detail: { type: "improve" } }))
+        await Promise.resolve()
+      })
+
+      // Must splice selection onto full doc as a pending proposal (NOT overwrite doc with "planet"
+      // and NOT mark history completed).
+      const review = useArtifactStore.getState().pendingReviews[id]
+      expect(review?.proposedContent).toBe("hello   planet")
+      const latestHistory =
+        useArtifactStore.getState().canvasDocuments[id]?.aiWorkbench?.actionHistory[0]
+      expect(latestHistory?.status).toBe("pending-review")
+    })
+  })
 })

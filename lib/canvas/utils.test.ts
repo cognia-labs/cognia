@@ -4,6 +4,7 @@
  */
 
 import {
+  applyCanvasSuggestionToContent,
   formatRelativeDate,
   getDateKey,
   formatFileSize,
@@ -277,6 +278,48 @@ describe("Canvas Utils", () => {
     it("should return muted-foreground for disconnected/reconnecting state", () => {
       expect(getConnectionStatusColor("disconnected")).toBe("text-muted-foreground")
       expect(getConnectionStatusColor("reconnecting")).toBe("text-muted-foreground")
+    })
+  })
+
+  describe("applyCanvasSuggestionToContent (W03)", () => {
+    it("replaces 1-based line 1 rather than shifting to line 2", () => {
+      const content = "first line\nsecond line\nthird line"
+      const result = applyCanvasSuggestionToContent(content, {
+        range: { startLine: 1, endLine: 1 },
+        originalText: "first line",
+        suggestedText: "updated first",
+      })
+      expect(result).toBe("updated first\nsecond line\nthird line")
+    })
+
+    it("supports multi-line ranges and CJK text", () => {
+      const content = "第一行\n第二行旧\n第三行旧\n第四行"
+      const result = applyCanvasSuggestionToContent(content, {
+        range: { startLine: 2, endLine: 3 },
+        originalText: "第二行旧\n第三行旧",
+        suggestedText: "合并后的新内容",
+      })
+      expect(result).toBe("第一行\n合并后的新内容\n第四行")
+    })
+
+    it("supports 1-based column-scoped ranges without disturbing surrounding text", () => {
+      const content = "const foo = bar + baz;"
+      const result = applyCanvasSuggestionToContent(content, {
+        range: { startLine: 1, endLine: 1, startColumn: 13, endColumn: 16 },
+        originalText: "bar",
+        suggestedText: "qux",
+      })
+      expect(result).toBe("const foo = qux + baz;")
+    })
+
+    it("returns null rather than corrupting lines when originalText mismatches", () => {
+      const content = "alpha\nbeta\ngamma"
+      const result = applyCanvasSuggestionToContent(content, {
+        range: { startLine: 1, endLine: 1 },
+        originalText: "nonexistent",
+        suggestedText: "broken",
+      })
+      expect(result).toBeNull()
     })
   })
 })

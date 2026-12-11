@@ -39,6 +39,7 @@ import {
 } from "@/components/document-templates/save-document-template-dialog"
 import { isUnifiedTemplatePlatformEnabled } from "@/lib/templates/feature-flags"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
+import { flushPendingCanvasEdits } from "@/lib/canvas/pending-edits"
 import { copyCanvasDocumentToClipboard, getCanvasExportFormats } from "@/lib/canvas/document-export"
 import { useCanvasDocumentExport } from "@/hooks/canvas/use-canvas-document-export"
 import type { ArtifactExportFormat, CanvasDocument } from "@/types/artifact/artifact"
@@ -74,8 +75,14 @@ export function CanvasExportMenu({ documentId, className }: CanvasExportMenuProp
   // nothing for a dismissed save dialog.
   const exportDocument = useCanvasDocumentExport()
 
+  const readLatestDoc = (fallback: CanvasDocument): CanvasDocument => {
+    flushPendingCanvasEdits(fallback.id)
+    return useArtifactStore.getState?.()?.canvasDocuments?.[fallback.id] ?? fallback
+  }
+
   const handleCopy = async (target: CanvasDocument) => {
-    const ok = await copyCanvasDocumentToClipboard(target)
+    const latest = readLatestDoc(target)
+    const ok = await copyCanvasDocumentToClipboard(latest)
     if (ok) toast.success(t("copied"))
     else toast.error(t("copyFailed"))
   }
@@ -107,7 +114,10 @@ export function CanvasExportMenu({ documentId, className }: CanvasExportMenuProp
                 const meta = FORMAT_META[format]
                 const Icon = meta.icon
                 return (
-                  <DropdownMenuItem key={format} onClick={() => void exportDocument(doc, format)}>
+                  <DropdownMenuItem
+                    key={format}
+                    onClick={() => void exportDocument(readLatestDoc(doc), format)}
+                  >
                     <Icon className="mr-2 size-3.5" />
                     {t(meta.labelKey)}
                   </DropdownMenuItem>
@@ -120,13 +130,18 @@ export function CanvasExportMenu({ documentId, className }: CanvasExportMenuProp
               </DropdownMenuItem>
               {templatesEnabled ? (
                 <DropdownMenuItem
-                  onClick={() =>
+                  onClick={() => {
+                    const latest = readLatestDoc(doc)
                     setSaveRequest({
                       mode: "create",
-                      name: doc.title,
-                      draft: { content: doc.content, language: doc.language, type: doc.type },
+                      name: latest.title,
+                      draft: {
+                        content: latest.content,
+                        language: latest.language,
+                        type: latest.type,
+                      },
                     })
-                  }
+                  }}
                   data-testid="canvas-save-template"
                 >
                   <LayoutTemplateIcon className="mr-2 size-3.5" />

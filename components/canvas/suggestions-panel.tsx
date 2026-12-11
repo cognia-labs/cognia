@@ -8,6 +8,8 @@ import { useTranslations } from "next-intl"
 import { Loader2 } from "lucide-react"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useArtifactStore } from "@/stores"
+import { flushPendingCanvasEdits } from "@/lib/canvas/pending-edits"
+import { applyCanvasSuggestionToContent } from "@/lib/canvas/utils"
 import { SuggestionItem } from "./suggestion-item"
 import type { CanvasSuggestion } from "@/types"
 
@@ -31,21 +33,20 @@ export function SuggestionsPanel({
   const document = useArtifactStore((state) => state.canvasDocuments[documentId])
 
   const apply = (suggestion: CanvasSuggestion) => {
-    if (!proposalFirst || !document) {
+    flushPendingCanvasEdits(documentId)
+    const liveDoc = useArtifactStore.getState?.()?.canvasDocuments?.[documentId] ?? document
+    if (!proposalFirst || !liveDoc) {
       applySuggestion(documentId, suggestion.id)
       return
     }
-    const lines = document.content.split("\n")
-    const proposedContent = [
-      ...lines.slice(0, suggestion.range.startLine),
-      suggestion.suggestedText,
-      ...lines.slice(suggestion.range.endLine + 1),
-    ].join("\n")
-    const review = proposeCanvasReview(documentId, proposedContent, {
+    const proposedContent = applyCanvasSuggestionToContent(liveDoc.content, suggestion)
+    if (proposedContent === null) return
+    proposeCanvasReview(documentId, proposedContent, {
       requestId: suggestion.id,
       actionType: "improve",
+      baselineContent: liveDoc.content,
+      sourceSuggestionId: suggestion.id,
     })
-    if (review) updateSuggestionStatus(documentId, suggestion.id, "accepted")
   }
 
   const pendingSuggestions = suggestions.filter((s) => s.status === "pending")
