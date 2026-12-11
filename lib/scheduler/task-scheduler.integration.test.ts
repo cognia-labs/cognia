@@ -2674,7 +2674,9 @@ describe("audit regressions: A1, A3, A11, and delivery-uncertain retry suppressi
         maxRetries: 0,
         retryDelay: 50,
         runMissedOnStartup: true,
-        missedRunPolicy: { mode: "catch-up", maxAgeMs: 60_000, maxRuns: 1 },
+        missedRunPolicy: "catch-up",
+        catchupWindowMs: 60_000,
+        maxMissedRuns: 1,
       },
     })
     await schedulerDb.createTask(task)
@@ -2729,7 +2731,9 @@ describe("audit regressions: A1, A3, A11, and delivery-uncertain retry suppressi
         maxRetries: 0,
         retryDelay: 50,
         runMissedOnStartup: true,
-        missedRunPolicy: { mode: "catch-up", maxAgeMs: 60_000, maxRuns: 1 },
+        missedRunPolicy: "catch-up",
+        catchupWindowMs: 60_000,
+        maxMissedRuns: 1,
       },
     })
     await schedulerDb.createTask(task)
