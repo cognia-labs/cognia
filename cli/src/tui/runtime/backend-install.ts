@@ -32,7 +32,7 @@ import {
 
 import { resolveAgentSearchPath } from "../../runtime/external/agent-path"
 
-export type InstallMethodKind = "npm" | "pnpm" | "brew" | "curl" | "uv"
+export type InstallMethodKind = "npm" | "pnpm" | "brew" | "curl" | "uv" | "managed"
 
 /**
  * Who owns the bytes an install method puts on disk.
@@ -350,10 +350,37 @@ export function installOfferFor(plan: InstallPlan): InstallOffer {
   }
 }
 
-/** The install plan for a missing command, or `undefined` when none is known. */
+/**
+ * Cognia-managed runtime install plans (separate from user-managed `INSTALL_PLANS`
+ * whose entries map 1:1 onto `systemCommand` executables). Managed runtimes own
+ * their own isolated root, verification and rollback rather than handing off to
+ * a global package manager.
+ */
+export const MANAGED_INSTALL_PLANS: Record<string, InstallPlan> = {
+  "deepseek-harness": {
+    command: "deepseek-harness",
+    runtimeId: "deepseek-harness",
+    name: "DeepSeek Harness",
+    methods: [
+      {
+        kind: "managed",
+        ownership: "cognia-managed",
+        label: "Cognia managed runtime",
+        display: "cognia-agent backend install deepseek-harness",
+        command: "cognia-agent",
+        args: ["backend", "install", "deepseek-harness"],
+        requires: ["node", "npm"],
+      },
+    ],
+    docsUrl: "https://github.com/deepseek-ai/deepseek-harness",
+  },
+}
+
+/** The install plan for a missing command or managed runtime, or `undefined` when none is known. */
 export function resolveInstallPlan(command: string | undefined): InstallPlan | undefined {
   if (!command) return undefined
-  return INSTALL_PLANS[command.trim()]
+  const key = command.trim()
+  return INSTALL_PLANS[key] ?? MANAGED_INSTALL_PLANS[key]
 }
 
 /**
@@ -386,6 +413,11 @@ export interface RunInstallDeps {
   signal?: AbortSignal
   /** Process-tree termination seam for tests. */
   killProcessTree?: (child: ReturnType<typeof nodeSpawn>) => void
+  /** Injectable seam for Cognia-managed runtime installs. */
+  installManagedRuntime?: (
+    runtimeId: string,
+    opts: { onLine?: (line: string) => void; signal?: AbortSignal }
+  ) => Promise<RunInstallResult>
 }
 
 export interface RunInstallResult {
@@ -400,6 +432,33 @@ export interface RunInstallResult {
  * a normal "install failed" outcome, not an exception.
  */
 export async function runInstall(deps: RunInstallDeps): Promise<RunInstallResult> {
+  if (deps.method.kind === "managed") {
+    const runtimeId = deps.method.args[deps.method.args.length - 1] ?? ""
+    if (deps.installManagedRuntime) {
+      return await deps.installManagedRuntime(runtimeId, {
+        onLine: deps.onLine,
+        signal: deps.signal,
+      })
+    }
+    if (runtimeId === "deepseek-harness" && !deps.spawnFn) {
+      if (deps.signal?.aborted) {
+        return { ok: false, exitCode: null, signal: "SIGTERM" }
+      }
+      try {
+        deps.onLine?.("Installing Cognia-managed DeepSeek Harness runtime...")
+        const { installDshRuntime } = await import("../../runtime/external/dsh-installer")
+        const installed = await installDshRuntime()
+        if (deps.signal?.aborted) {
+          return { ok: false, exitCode: null, signal: "SIGTERM" }
+        }
+        deps.onLine?.(`Installed DeepSeek Harness to ${installed.runtimeHome}`)
+        return { ok: true, exitCode: 0, signal: null }
+      } catch (error) {
+        deps.onLine?.(error instanceof Error ? error.message : String(error))
+        return { ok: false, exitCode: 1, signal: null }
+      }
+    }
+  }
   const spawn = deps.spawnFn ?? nodeSpawn
   const env = deps.env ?? { ...process.env, PATH: resolveAgentSearchPath() }
   return await new Promise<RunInstallResult>((resolve) => {

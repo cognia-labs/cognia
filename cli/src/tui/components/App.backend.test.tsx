@@ -506,4 +506,48 @@ describe("App — external backend startup", () => {
       expect.objectContaining({ agentId: "cli-backend-s1" })
     )
   })
+
+  it("does not persist a failed /backend switch, and persists only after connect succeeds (A38)", async () => {
+    const persistConfig = jest.fn(() => true)
+    const connect = jest
+      .fn<ReturnType<typeof connectBackend>, Parameters<typeof connectBackend>>()
+      .mockResolvedValueOnce(failedInstallable())
+      .mockResolvedValueOnce({
+        ok: true,
+        connection: {
+          backend: "opencode-v2-service",
+          presetId: "opencode-v2-service",
+          agentId: "cli-backend-s1",
+          capabilities: externalCapabilities({
+            backend: "opencode-v2-service",
+            presetId: "opencode-v2-service",
+            protocol: "opencode-v2",
+          }),
+        },
+      })
+    const { container } = renderApp(connect as ReturnType<typeof fakeConnect>, {
+      trusted: true,
+      config: { ...config, agentBackend: "builtin" },
+      persistConfig,
+      resolveInstallOptionFn: async () => null,
+    })
+
+    await settle()
+    // Submit `/backend opencode-v2-service` from the composer.
+    for (const ch of "/backend opencode-v2-service") act(() => __fireInput(ch, {}))
+    act(() => __fireInput("", { return: true }))
+    await settle()
+    await settle()
+
+    // First connect attempt failed -> must NOT have persisted the failing backend.
+    expect(container.textContent).toContain("Couldn't start opencode-v2-service")
+    expect(persistConfig).not.toHaveBeenCalledWith("agentBackend", "opencode-v2-service")
+
+    // Retry (first choice on the failure page when no install option is offered).
+    act(() => __fireInput("", { return: true }))
+    await settle()
+    await settle()
+
+    expect(persistConfig).toHaveBeenCalledWith("agentBackend", "opencode-v2-service")
+  })
 })

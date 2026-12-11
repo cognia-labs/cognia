@@ -606,6 +606,9 @@ export function App({
   // page's "install" handler reads the latest without recreating the callback).
   const installOptionRef = useRef<BackendInstallOption | null>(null)
   const installAbortRef = useRef<AbortController | null>(null)
+  // An external `/backend` switch is persisted only after `connectBackend`
+  // succeeds so a missing or failing backend never overwrites config.json.
+  const pendingBackendPersistRef = useRef<string | null>(null)
   const activeBackend = state.config.agentBackend ?? "builtin"
   useEffect(() => {
     // Invalidate an in-flight external catalog read whenever the selected/live
@@ -1748,14 +1751,19 @@ export function App({
       // Loaded on demand: the external protocol stack is ~200KB of manager + ACP
       // client that a built-in session must never pay to parse.
       connect: async (attempt) => {
-        const run =
-          connectBackendFn ?? (await import("../runtime/backend-controller")).connectBackend
+        const controllerModule = connectBackendFn
+          ? undefined
+          : await import("../runtime/backend-controller")
+        const run = connectBackendFn ?? controllerModule!.connectBackend
         const { commandExists } = await import("../../runtime/external/node-backend")
         const result = await run({
           backend,
           config: liveConfigRef.current,
           agentId: `cli-backend-${sessionId}`,
           commandExists,
+          ...(controllerModule
+            ? { checkManagedRuntime: controllerModule.defaultCheckManagedRuntime }
+            : {}),
           onStage: (stage) => {
             // A superseded attempt must not repaint the progress line.
             if (attempt === lifecycle.attempt && !lifecycle.isDisposed()) {
@@ -1776,6 +1784,15 @@ export function App({
     void lifecycle.start().then(async (connection) => {
       if (connection) {
         connectionRef.current = connection
+        if (pendingBackendPersistRef.current === connection.backend) {
+          pendingBackendPersistRef.current = null
+          if (!persistRef.current("agentBackend", connection.backend)) {
+            dispatch({
+              type: "NOTICE",
+              message: `Backend: ${connection.backend} (couldn't save to config)`,
+            })
+          }
+        }
         dispatch({ type: "BACKEND_CONNECT_OK", capabilities: connection.capabilities })
         return
       }
@@ -1875,6 +1892,13 @@ export function App({
     },
     [home, persistConfig]
   )
+  const persistRef = useRef(persist)
+  useEffect(() => {
+    persistRef.current = persist
+  }, [persist])
+  const markBackendSwitchPending = useCallback((backend: string | null) => {
+    pendingBackendPersistRef.current = backend
+  }, [])
 
   // Persist a model under a specific provider (per-provider memory). Keyed to the
   // provider so each one reuses its own last pick and no global pin bleeds across
@@ -2144,6 +2168,7 @@ export function App({
     trackRuntimeWork,
     changeCwd,
     reclaimBackend,
+    markBackendSwitchPending,
     setRuntimeAbort,
     getRuntimeAbort,
     mcpProbeCache,
@@ -2242,6 +2267,7 @@ export function App({
       // Both remaining routes land in the chat on the built-in agent. Falling
       // back is stated outright rather than applied quietly — a user who is not
       // told would keep believing the agent they asked for is answering.
+      pendingBackendPersistRef.current = null
       dispatch({ type: "SET_BACKEND", backend: "builtin" })
       dispatch({ type: "STARTUP_TRUST" })
       dispatch({

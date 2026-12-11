@@ -142,6 +142,9 @@ export interface ApplyEffectDeps {
    * re-register reclaims the old process as it comes back up, and an explicit
    * removal here would race that re-register. */
   reclaimBackend: () => void
+  /** Mark an external `/backend` switch as pending persistence until connect
+   * succeeds, or pass `null` to clear any pending switch (e.g. switch to builtin). */
+  markBackendSwitchPending?: (backend: string | null) => void
   /** Arm/clear the shared runtime-abort controller (a ref owned by App). Passed
    * as accessors rather than the raw ref so the hook never mutates a prop. */
   setRuntimeAbort: (controller: AbortController | null) => void
@@ -217,6 +220,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
     trackRuntimeWork,
     changeCwd,
     reclaimBackend,
+    markBackendSwitchPending,
     setRuntimeAbort,
     getRuntimeAbort,
     mcpProbeCache,
@@ -1005,28 +1009,37 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // session belongs to the old agent and its context cannot follow it.
           const previous = state.config.agentBackend ?? "builtin"
           void agent.switchBackend(effect.backend)
-          if (!persist("agentBackend", effect.backend)) {
-            dispatch({
-              type: "NOTICE",
-              message: `Backend: ${effect.backend} (couldn't save to config)`,
-            })
-          }
-          // The transcript stays on screen, so say plainly that the new agent
-          // cannot see it — the same honesty the restart notice provides.
-          dispatch({
-            type: "NOTICE",
-            message: `Switched from ${previous} to ${effect.backend} — the conversation above is not visible to ${effect.backend}.`,
-          })
           // Only an external backend has anything to connect to; the built-in
           // one is already reachable, and routing it through the connect flow
           // would fail on a preset lookup that will never match.
           if (effect.backend !== "builtin") {
+            // Defer persisting `agentBackend` until `connectBackend` succeeds:
+            // writing before connection saves an unavailable/broken backend to
+            // disk and traps future startups on the failure screen.
+            markBackendSwitchPending?.(effect.backend)
+            // The transcript stays on screen, so say plainly that the new agent
+            // cannot see it — the same honesty the restart notice provides.
+            dispatch({
+              type: "NOTICE",
+              message: `Switched from ${previous} to ${effect.backend} — the conversation above is not visible to ${effect.backend}.`,
+            })
             // The reconnect reuses the stable agent id, and connectBackend's own
             // idempotent removeAgent reclaims the previous process as it comes
             // back up — so no explicit reclaim here (which would race that
             // re-register and could remove the freshly-added agent).
             dispatch({ type: "BACKEND_CONNECT_RETRY", backend: effect.backend })
           } else {
+            markBackendSwitchPending?.(null)
+            if (!persist("agentBackend", effect.backend)) {
+              dispatch({
+                type: "NOTICE",
+                message: `Backend: ${effect.backend} (couldn't save to config)`,
+              })
+            }
+            dispatch({
+              type: "NOTICE",
+              message: `Switched from ${previous} to ${effect.backend} — the conversation above is not visible to ${effect.backend}.`,
+            })
             // Switching to the built-in agent: nothing reconnects, so the old
             // external process would otherwise live until exit. Reclaim it now.
             reclaimBackend()
@@ -1370,6 +1383,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
       takeSteer,
       changeCwd,
       reclaimBackend,
+      markBackendSwitchPending,
       scrollReset,
       cursor,
       fullscreen,

@@ -487,3 +487,177 @@ describe("connectBackend — Cognia tool-host compatibility", () => {
     expect(result.ok).toBe(true)
   })
 })
+
+describe("connectBackend — managed runtimes and local service discovery (A38)", () => {
+  it.each([
+    ["deepseek-harness-readonly", "dsh-sdk", "cognia-sdk-readonly"],
+    ["deepseek-harness-workspace", "dsh-sdk", "cognia-sdk-workspace"],
+    ["deepseek-harness-acp", "acp", "cognia-acp"],
+  ] as const)(
+    "connects %s through managed launch with DeepSeek credentials when installed",
+    async (presetId, expectedProtocol, expectedProfile) => {
+      const stages: BackendConnectStage[] = []
+      const host = fakeHost()
+      const checkManagedRuntime = jest.fn(async () => ({ ok: true }))
+      const result = await connectBackend({
+        backend: presetId,
+        config: {
+          ...config,
+          cwd: "/repo",
+          providers: { deepseek: { apiKey: "sk-ds", baseURL: "https://api.deepseek.test" } },
+        },
+        agentId: "cli-dsh-1",
+        host,
+        onStage: (stage) => stages.push(stage),
+        checkManagedRuntime,
+        platformSupported: () => true,
+        locateLauncher: () => "/opt/launcher",
+      })
+
+      expect(stages).toEqual(["preset", "command", "sandbox", "launch"])
+      expect(checkManagedRuntime).toHaveBeenCalledWith("deepseek-harness", expectedProfile)
+      expect(result.ok).toBe(true)
+      if (result.ok) {
+        expect(result.connection.presetId).toBe(presetId)
+        expect(result.connection.capabilities.protocol).toBe(expectedProtocol)
+      }
+      expect(host.addAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          protocol: expectedProtocol,
+          process: expect.objectContaining({
+            cwd: "/repo",
+            env: expect.objectContaining({
+              DEEPSEEK_API_KEY: "sk-ds",
+              DEEPSEEK_BASE_URL: "https://api.deepseek.test",
+            }),
+          }),
+        })
+      )
+      expect(host.connect).toHaveBeenCalledWith("cli-dsh-1")
+    }
+  )
+
+  it("routes missing DeepSeek Harness managed runtime to the installable command failure", async () => {
+    const host = fakeHost()
+    const result = await connectBackend({
+      backend: "deepseek-harness-acp",
+      config,
+      agentId: "cli-dsh-missing",
+      host,
+      checkManagedRuntime: async () => ({
+        ok: false,
+        installable: true,
+        message: "The Cognia-managed DeepSeek Harness runtime isn't installed yet.",
+      }),
+      platformSupported: () => true,
+      locateLauncher: () => "/opt/launcher",
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      failure: {
+        kind: "command",
+        stage: "command",
+        command: "deepseek-harness",
+      },
+    })
+    expect(host.addAgent).not.toHaveBeenCalled()
+  })
+
+  it("classifies a launch-time DSH managed-launch repair error as installable", async () => {
+    const host = fakeHost({
+      addAgent: jest.fn(async () => {
+        throw new Error("DeepSeek Harness runtime needs repair: not_installed")
+      }),
+    })
+    const result = await connectBackend({
+      backend: "deepseek-harness-readonly",
+      config,
+      agentId: "cli-dsh-repair",
+      host,
+      platformSupported: () => true,
+      locateLauncher: () => "/opt/launcher",
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      failure: {
+        kind: "command",
+        stage: "launch",
+        command: "deepseek-harness",
+      },
+    })
+  })
+
+  it("connects opencode-v2-service via local service discovery without requiring a process or sandbox", async () => {
+    const stages: BackendConnectStage[] = []
+    const host = fakeHost()
+    const result = await connectBackend({
+      backend: "opencode-v2-service",
+      config,
+      agentId: "cli-oc2-1",
+      host,
+      onStage: (stage) => stages.push(stage),
+      platformSupported: () => false,
+      locateLauncher: () => undefined,
+    })
+
+    expect(stages).toEqual(["preset", "command", "launch"])
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.connection.presetId).toBe("opencode-v2-service")
+      expect(result.connection.capabilities.protocol).toBe("opencode-v2")
+    }
+    expect(host.addAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: "opencode-v2",
+        transport: "sse",
+      })
+    )
+    expect(host.connect).toHaveBeenCalledWith("cli-oc2-1")
+  })
+
+  it("routes opencode-v2-service discovery failure to opencode install when CLI is missing, and start-service hint when installed", async () => {
+    const failingHost = () =>
+      fakeHost({
+        connect: jest.fn(async () => {
+          throw new Error(
+            "No compatible OpenCode V2 service was discovered. Start one with `opencode service start`."
+          )
+        }),
+      })
+
+    const missing = await connectBackend({
+      backend: "opencode-v2-service",
+      config,
+      agentId: "cli-oc2-missing",
+      host: failingHost(),
+      commandExists: async (cmd) => cmd !== "opencode",
+    })
+    expect(missing).toMatchObject({
+      ok: false,
+      failure: {
+        kind: "command",
+        stage: "launch",
+        command: "opencode",
+      },
+    })
+
+    const installed = await connectBackend({
+      backend: "opencode-v2-service",
+      config,
+      agentId: "cli-oc2-stopped",
+      host: failingHost(),
+      commandExists: async () => true,
+    })
+    expect(installed).toMatchObject({
+      ok: false,
+      failure: {
+        kind: "handshake",
+        stage: "launch",
+        hint: expect.stringContaining("opencode service start"),
+      },
+    })
+    if (!installed.ok) expect(installed.failure.command).toBeUndefined()
+  })
+})

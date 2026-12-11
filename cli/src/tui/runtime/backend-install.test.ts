@@ -432,3 +432,36 @@ describe("installOfferFor", () => {
     expect(offer.docsUrl).toBe("https://docs.example.test")
   })
 })
+
+describe("managed runtime install plan (A38)", () => {
+  it("resolves a Cognia-managed install plan for deepseek-harness and runs via installManagedRuntime", async () => {
+    const plan = resolveInstallPlan("deepseek-harness")
+    expect(plan).toBeDefined()
+    expect(plan?.runtimeId).toBe("deepseek-harness")
+    expect(plan?.methods[0]).toMatchObject({
+      kind: "managed",
+      ownership: "cognia-managed",
+      requires: ["node", "npm"],
+    })
+
+    const method = await pickInstallMethod(plan!, async (cmd) => cmd === "node" || cmd === "npm")
+    expect(method).toBeDefined()
+
+    const lines: string[] = []
+    const installManagedRuntime = jest.fn(async (runtimeId, opts) => {
+      opts.onLine?.(`installing ${runtimeId}`)
+      return { ok: true, exitCode: 0, signal: null }
+    })
+    const result = await runInstall({
+      method: method!,
+      onLine: (line) => lines.push(line),
+      installManagedRuntime,
+    })
+    expect(result).toEqual({ ok: true, exitCode: 0, signal: null })
+    expect(installManagedRuntime).toHaveBeenCalledWith(
+      "deepseek-harness",
+      expect.objectContaining({ onLine: expect.any(Function) })
+    )
+    expect(lines).toEqual(["installing deepseek-harness"])
+  })
+})

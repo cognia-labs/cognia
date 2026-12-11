@@ -173,13 +173,20 @@ describe("useApplyEffect", () => {
   })
 
   describe("backend switch", () => {
-    it("reconnects to an external backend without an explicit reclaim", () => {
+    it("reconnects to an external backend and defers persistence until connect succeeds (A38)", () => {
       // The reconnect reuses the stable agent id and reclaims the old process as
-      // it re-registers, so an explicit reclaim here would race that.
-      const deps = buildDeps({ state: createInitialState(config, "s1", true, []) })
+      // it re-registers, so an explicit reclaim here would race that. Persisting
+      // happens only after connectBackend succeeds, not before.
+      const markBackendSwitchPending = jest.fn()
+      const deps = buildDeps({
+        state: createInitialState(config, "s1", true, []),
+        markBackendSwitchPending,
+      })
       run(deps)({ kind: "backend", backend: "codex" })
 
       expect(deps.agent.switchBackend).toHaveBeenCalledWith("codex")
+      expect(deps.persist).not.toHaveBeenCalledWith("agentBackend", "codex")
+      expect(markBackendSwitchPending).toHaveBeenCalledWith("codex")
       expect(deps.dispatch).toHaveBeenCalledWith({
         type: "BACKEND_CONNECT_RETRY",
         backend: "codex",
@@ -187,13 +194,16 @@ describe("useApplyEffect", () => {
       expect(deps.reclaimBackend).not.toHaveBeenCalled()
     })
 
-    it("reclaims the external process when switching to the built-in agent", () => {
+    it("persists immediately and reclaims the external process when switching to builtin", () => {
       // Nothing reconnects, so the old external process would leak until exit.
+      const markBackendSwitchPending = jest.fn()
       const state = createInitialState({ ...config, agentBackend: "codex" }, "s1", true, [])
-      const deps = buildDeps({ state })
+      const deps = buildDeps({ state, markBackendSwitchPending })
       run(deps)({ kind: "backend", backend: "builtin" })
 
       expect(deps.agent.switchBackend).toHaveBeenCalledWith("builtin")
+      expect(markBackendSwitchPending).toHaveBeenCalledWith(null)
+      expect(deps.persist).toHaveBeenCalledWith("agentBackend", "builtin")
       expect(deps.reclaimBackend).toHaveBeenCalledTimes(1)
       expect(deps.dispatch).not.toHaveBeenCalledWith(
         expect.objectContaining({ type: "BACKEND_CONNECT_RETRY" })

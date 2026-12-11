@@ -103,6 +103,16 @@ export interface BackendConnectHost {
   removeAgent(agentId: string): Promise<void>
 }
 
+export interface ManagedRuntimeCheckResult {
+  ok: boolean
+  /** Missing or repairable by (re)installing the Cognia-managed runtime. */
+  installable?: boolean
+  /** Host platform cannot run this managed runtime. */
+  unsupportedPlatform?: boolean
+  message?: string
+  hint?: string
+}
+
 export interface BackendConnectDeps {
   backend: string
   config: ResolvedConfig
@@ -118,7 +128,106 @@ export interface BackendConnectDeps {
   platformSupported?: () => boolean
   locateLauncher?: () => string | undefined
   commandExists?: (command: string) => Promise<boolean>
+  checkManagedRuntime?: (
+    runtimeId: string,
+    profileId?: string
+  ) => Promise<ManagedRuntimeCheckResult>
   resolveBridgeInterpreter?: () => string
+}
+
+const NON_INSTALLABLE_DSH_FINDINGS = new Set([
+  "unsupported_platform",
+  "unsupported_node",
+  "missing_native_toolchain",
+])
+
+/**
+ * Inspect the Cognia-managed DeepSeek Harness runtime for a specific profile so
+ * missing or damaged installs route cleanly to the in-place install recovery
+ * flow instead of failing with a generic handshake error.
+ */
+export async function defaultCheckManagedRuntime(
+  runtimeId: string,
+  profileId?: string
+): Promise<ManagedRuntimeCheckResult> {
+  if (runtimeId !== "deepseek-harness") return { ok: true }
+  const { doctorInstalledDshRuntime } = await import("../../runtime/external/dsh-installer")
+  const report = doctorInstalledDshRuntime({
+    profileId: profileId as
+      "cognia-sdk-readonly" | "cognia-sdk-workspace" | "cognia-acp" | undefined,
+  })
+  if (report.healthy) return { ok: true }
+  const codes = report.findings.map((finding) => finding.code)
+  const primary = report.findings[0]
+  if (codes.includes("unsupported_platform")) {
+    return {
+      ok: false,
+      unsupportedPlatform: true,
+      message: primary?.message ?? `DeepSeek Harness isn't supported on ${process.platform}.`,
+    }
+  }
+  const hasInstallableFinding =
+    codes.length === 0 || codes.some((code) => !NON_INSTALLABLE_DSH_FINDINGS.has(code))
+  if (hasInstallableFinding) {
+    const missing = codes.includes("not_installed")
+    return {
+      ok: false,
+      installable: true,
+      message:
+        primary?.message ??
+        (missing
+          ? "The Cognia-managed DeepSeek Harness runtime isn't installed yet."
+          : "The Cognia-managed DeepSeek Harness runtime needs repair."),
+      hint: "Install it now, or run `cognia-agent backend install deepseek-harness`.",
+    }
+  }
+  return {
+    ok: false,
+    installable: false,
+    message: primary?.message ?? "DeepSeek Harness prerequisites aren't met on this machine.",
+    hint: codes.includes("unsupported_node")
+      ? "Install Node.js 22+ and retry."
+      : codes.includes("missing_native_toolchain")
+        ? "Install a C/C++ build toolchain (python3, make, g++/cc) for node-pty, then retry."
+        : undefined,
+  }
+}
+
+function classifyManagedLaunchError(
+  message: string,
+  managedId: string,
+  backend: string
+): BackendConnectFailure | undefined {
+  const prefix = "DeepSeek Harness runtime needs repair:"
+  if (managedId !== "deepseek-harness" || !message.startsWith(prefix)) return undefined
+  const codes = message
+    .slice(prefix.length)
+    .split(",")
+    .map((code) => code.trim())
+    .filter(Boolean)
+  if (codes.includes("unsupported_platform")) {
+    return {
+      kind: "platform",
+      stage: "launch",
+      message,
+    }
+  }
+  const hasInstallable =
+    codes.length === 0 || codes.some((code) => !NON_INSTALLABLE_DSH_FINDINGS.has(code))
+  if (hasInstallable) {
+    return {
+      kind: "command",
+      stage: "launch",
+      command: managedId,
+      message,
+      hint: `Install or repair ${managedId}, then run /backend ${backend} to retry.`,
+    }
+  }
+  return {
+    kind: "command",
+    stage: "launch",
+    message,
+  }
 }
 
 const defaultResolvePreset = async (backend: string): Promise<string> =>
@@ -170,20 +279,59 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
     }
     const presetId = await resolvePreset(backend)
     const preset = readPreset(presetId)
-    const command = preset?.process?.command
+    const command = preset?.process?.command?.trim() || undefined
+    const requiresManagedRuntime = preset?.metadata?.requiresManagedRuntime === true
+    const localServiceDiscovery = preset?.metadata?.localServiceDiscovery === true
+    const dshProfileId =
+      typeof preset?.metadata?.dshProfileId === "string" ? preset.metadata.dshProfileId : undefined
+    const managedRuntimeId = requiresManagedRuntime
+      ? dshProfileId
+        ? "deepseek-harness"
+        : presetId
+      : undefined
+    const spawnsProcess = Boolean(command || requiresManagedRuntime)
 
-    // Whether this preset even spawns a process, and whether its binary exists,
-    // comes BEFORE the sandbox check: a preset that never launches a process
-    // must not be rejected for a sandbox it does not need.
+    // Whether this preset even spawns a process, and whether its binary or
+    // managed runtime exists, comes BEFORE the sandbox check: a preset that
+    // never launches a process must not be rejected for a sandbox it does not need.
     report("command")
-    if (!command) {
+    if (!command && !requiresManagedRuntime && !localServiceDiscovery) {
       return fail({
         kind: "command",
         stage: "command",
         message: `The "${presetId}" preset declares no executable.`,
       })
     }
-    if (presetId === "codebuff" && preset?.protocol === "codebuff-sdk" && command === "node") {
+    if (requiresManagedRuntime && managedRuntimeId) {
+      if (deps.checkManagedRuntime) {
+        const check = await deps.checkManagedRuntime(managedRuntimeId, dshProfileId)
+        if (!check.ok) {
+          if (check.unsupportedPlatform) {
+            return fail({
+              kind: "platform",
+              stage: "command",
+              message:
+                check.message ??
+                `The "${presetId}" managed runtime isn't supported on ${process.platform}.`,
+              ...(check.hint ? { hint: check.hint } : {}),
+            })
+          }
+          return fail({
+            kind: "command",
+            stage: "command",
+            message:
+              check.message ?? `The Cognia-managed "${managedRuntimeId}" runtime isn't ready yet.`,
+            hint:
+              check.hint ?? `Install ${managedRuntimeId}, then run /backend ${backend} to retry.`,
+            ...(check.installable ? { command: managedRuntimeId } : {}),
+          })
+        }
+      }
+    } else if (
+      presetId === "codebuff" &&
+      preset?.protocol === "codebuff-sdk" &&
+      command === "node"
+    ) {
       try {
         ;(deps.resolveBridgeInterpreter ?? resolveNativeBridgeInterpreter)()
       } catch (error) {
@@ -195,7 +343,7 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
           command: "node",
         })
       }
-    } else if (commandExists && !(await commandExists(command))) {
+    } else if (command && commandExists && !(await commandExists(command))) {
       return fail({
         kind: "command",
         stage: "command",
@@ -205,22 +353,24 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
       })
     }
 
-    report("sandbox")
-    if (!platformSupported()) {
-      return fail({
-        kind: "platform",
-        stage: "sandbox",
-        message: `External agents can't run on ${process.platform}.`,
-        hint: "They require a strict sandbox (macOS Seatbelt or Linux bubblewrap).",
-      })
-    }
-    if (!locateLauncher()) {
-      return fail({
-        kind: "launcher",
-        stage: "sandbox",
-        message: "The sandbox launcher that isolates external agents is missing.",
-        hint: "Reinstall cognia-agent, or set COGNIA_EXTERNAL_AGENT_LAUNCHER.",
-      })
+    if (spawnsProcess) {
+      report("sandbox")
+      if (!platformSupported()) {
+        return fail({
+          kind: "platform",
+          stage: "sandbox",
+          message: `External agents can't run on ${process.platform}.`,
+          hint: "They require a strict sandbox (macOS Seatbelt or Linux bubblewrap).",
+        })
+      }
+      if (!locateLauncher()) {
+        return fail({
+          kind: "launcher",
+          stage: "sandbox",
+          message: "The sandbox launcher that isolates external agents is missing.",
+          hint: "Reinstall cognia-agent, or set COGNIA_EXTERNAL_AGENT_LAUNCHER.",
+        })
+      }
     }
 
     report("launch")
@@ -286,10 +436,33 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
     } catch (error) {
       // Leave nothing half-registered behind, or a retry inherits a broken agent.
       await host.removeAgent(agentId).catch(() => undefined)
+      const message = error instanceof Error ? error.message : String(error)
+      if (managedRuntimeId) {
+        const managedFailure = classifyManagedLaunchError(message, managedRuntimeId, backend)
+        if (managedFailure) return fail(managedFailure)
+      }
+      if (localServiceDiscovery && presetId === "opencode-v2-service") {
+        if (commandExists && !(await commandExists("opencode"))) {
+          return fail({
+            kind: "command",
+            stage: "launch",
+            command: "opencode",
+            message:
+              "\"opencode\" isn't installed or isn't on PATH, and no local OpenCode V2 service was discovered.",
+            hint: `Install OpenCode, start \`opencode service start\`, then run /backend ${backend} to retry.`,
+          })
+        }
+        return fail({
+          kind: "handshake",
+          stage: "launch",
+          message,
+          hint: `Start the local OpenCode V2 service with \`opencode service start\`, then run /backend ${backend} to retry.`,
+        })
+      }
       return fail({
         kind: "handshake",
         stage: "launch",
-        message: error instanceof Error ? error.message : String(error),
+        message,
         hint: `Check that ${presetId} is logged in, then run /backend ${backend} to retry.`,
       })
     }
@@ -302,8 +475,7 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
         backend,
         presetId,
         agentId,
-        // Guaranteed present: the `!command` case returned at the command stage.
-        command,
+        ...(command ? { command } : {}),
         ...(negotiated ? { negotiated } : {}),
         capabilities: externalCapabilities({
           backend,
