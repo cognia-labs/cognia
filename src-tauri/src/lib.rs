@@ -756,6 +756,7 @@ pub fn run() {
             session_import::opencode_sessions_read,
             session_import::external_agent_sessions_read,
             session_import::session_import_fs,
+            session_import::session_resume_cwd_exists,
             session_import_watch::session_import_watch_start,
             session_import_watch::session_import_watch_stop,
             ccswitch::commands::ccswitch_status,
@@ -2223,6 +2224,7 @@ mod tests {
     fn session_history_filesystem_command_remains_registered() {
         let production_source = include_str!("lib.rs").split("#[cfg(test)]").next().unwrap();
         assert!(production_source.contains("session_import::session_import_fs,"));
+        assert!(production_source.contains("session_import::session_resume_cwd_exists,"));
     }
 
     #[test]

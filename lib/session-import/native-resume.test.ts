@@ -291,4 +291,63 @@ describe("resumeImportedSessionNative", () => {
     expect(result).toEqual({ ok: false, code: "handshake-failed", detail: "session expired" })
     expect(bind).not.toHaveBeenCalled()
   })
+
+  it("rejects a mismatched session id returned by the resume handshake (A08)", async () => {
+    resumeSession.mockResolvedValueOnce({ id: "wrong-thread" })
+    const result = await resumeImportedSessionNative(imported(), {
+      manager: { getAllAgents: () => [agent()], resumeSession },
+      fs: { exists },
+      bind,
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      code: "handshake-failed",
+      detail: expect.stringContaining("mismatch"),
+    })
+    expect(bind).not.toHaveBeenCalled()
+  })
+
+  it("records the actual connected ecosystem preset on verified binding and passes revision guard (A08, A28)", async () => {
+    const appServer = agent({
+      config: {
+        id: "app-server",
+        name: "Codex app-server",
+        metadata: { preset: "codex-app-server" },
+      },
+    })
+    const result = await resumeImportedSessionNative(
+      imported({ importSourceRevision: "graph1-abc" }),
+      {
+        manager: { getAllAgents: () => [appServer], resumeSession },
+        fs: { exists },
+        bind,
+        now: () => "2026-08-29T00:00:00.000Z",
+      }
+    )
+    expect(result).toEqual({ ok: true, agentId: "app-server", nativeSessionId: "thread-1" })
+    expect(bind).toHaveBeenCalledWith(
+      "import:codex:thread-1",
+      expect.objectContaining({
+        presetId: "codex-app-server",
+        agentConfigId: "app-server",
+        nativeSessionId: "thread-1",
+      }),
+      expect.objectContaining({
+        expectedOwnership: "source-mirror",
+        expectedNativeSessionId: "thread-1",
+        expectedSourceRevision: "graph1-abc",
+      })
+    )
+  })
+
+  it("maps cwd probe errors cleanly to cwd-missing instead of throwing uncaught (A07)", async () => {
+    exists.mockRejectedValueOnce(new Error("permission denied"))
+    const result = await resumeImportedSessionNative(imported(), {
+      manager: { getAllAgents: () => [agent()], resumeSession },
+      fs: { exists },
+      bind,
+    })
+    expect(result).toMatchObject({ ok: false, code: "cwd-missing" })
+    expect(resumeSession).not.toHaveBeenCalled()
+  })
 })

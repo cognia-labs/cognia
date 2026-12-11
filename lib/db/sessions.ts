@@ -730,33 +730,79 @@ export async function freezeImportedSession(id: string): Promise<void> {
     })
 }
 
+export interface BindImportedNativeRuntimeOptions {
+  db?: ReturnType<typeof getDb>
+  expectedScope?: import("./schema").DatabaseScopeSnapshot
+  expectedOwnership?: ChatSession["importOwnership"]
+  expectedNativeSessionId?: string
+  expectedSourceRevision?: string
+}
+
 /**
  * Transfer continuation of an imported mirror to its original runtime after a
- * successful, capability-gated resume handshake.
+ * successful, capability-gated resume handshake. Validates DB scope, ownership,
+ * native session identity, and source revision atomically inside one transaction
+ * so a concurrent continuation, re-import, or account switch cannot produce a
+ * mismatched binding (A08).
  */
 export async function bindImportedSessionToNativeRuntime(
   id: string,
-  binding: NonNullable<ChatSession["importRuntimeBinding"]>
+  binding: NonNullable<ChatSession["importRuntimeBinding"]>,
+  options: BindImportedNativeRuntimeOptions = {}
 ): Promise<void> {
-  await getDb()
-    .sessions.where("id")
-    .equals(id)
-    .modify((session) => {
-      session.importRuntimeBinding = binding
-      session.importOwnership = "native-bound"
+  const db = options.db ?? getDb()
+  options.expectedScope?.assertActive()
+  await db.transaction("rw", [db.sessions], async () => {
+    options.expectedScope?.assertActive()
+    const current = await db.sessions.get(id)
+    if (!current) {
+      throw new Error(`Imported session ${id} no longer exists`)
+    }
+    if (
+      options.expectedOwnership !== undefined &&
+      current.importOwnership !== options.expectedOwnership
+    ) {
+      throw new Error(
+        `Session ${id} ownership changed concurrently (expected ${options.expectedOwnership}, found ${current.importOwnership ?? "none"})`
+      )
+    }
+    if (
+      options.expectedNativeSessionId &&
+      current.importRuntimeBinding?.nativeSessionId &&
+      current.importRuntimeBinding.nativeSessionId !== options.expectedNativeSessionId
+    ) {
+      throw new Error(
+        `Session ${id} native binding changed concurrently (${current.importRuntimeBinding.nativeSessionId})`
+      )
+    }
+    if (
+      options.expectedSourceRevision &&
+      current.importSourceRevision &&
+      current.importSourceRevision !== options.expectedSourceRevision
+    ) {
+      throw new Error(
+        `Session ${id} source revision changed during resume handshake (${current.importSourceRevision})`
+      )
+    }
+    await db.sessions.update(id, {
+      importRuntimeBinding: binding,
+      importOwnership: "native-bound",
       // Runtime events own subsequent turns; file-watch echoes use different
       // ids and cannot safely be merged into this live transcript.
-      session.importFrozen = true
-      // The verified agent now owns the conversation; the pointer names it.
-      if (binding.nativeSessionId && binding.agentConfigId)
-        session.engineSession = withExternalConversation(
-          session.engineSession,
-          { agentId: binding.agentConfigId, nativeId: binding.nativeSessionId },
-          session.engineSession?.retained ?? []
-        )
-      if (binding.cwd) session.workingDir = binding.cwd
-      session.updatedAt = Date.now()
+      importFrozen: true,
+      ...(binding.nativeSessionId && binding.agentConfigId
+        ? {
+            engineSession: withExternalConversation(
+              current.engineSession,
+              { agentId: binding.agentConfigId, nativeId: binding.nativeSessionId },
+              current.engineSession?.retained ?? []
+            ),
+          }
+        : {}),
+      ...(binding.cwd ? { workingDir: binding.cwd } : {}),
+      updatedAt: Date.now(),
     })
+  })
 }
 
 /**

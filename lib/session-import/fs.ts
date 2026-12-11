@@ -30,6 +30,22 @@ async function readNativeHistory<K extends keyof HistoryFsResults>(
   return result
 }
 
+/**
+ * Check whether a native-resume working directory (`cwd`) exists on disk (A07).
+ *
+ * Uses the dedicated local-UI `session_resume_cwd_exists` Tauri command on
+ * desktop because ordinary project repositories live outside `session_import_fs`'s
+ * confined agent history roots (`~/.codex/sessions`, etc.).
+ */
+export async function checkResumeCwdExists(path: string): Promise<boolean> {
+  if (isTauri()) {
+    const { invoke } = await import("@tauri-apps/api/core")
+    return invoke<boolean>("session_resume_cwd_exists", { path })
+  }
+  const { exists } = await import("@/lib/file/file-operations")
+  return exists(path)
+}
+
 /** Read-only native history access. Picker contents bypass this adapter. */
 export function realSessionFs(): SessionFs {
   return {

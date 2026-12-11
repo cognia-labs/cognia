@@ -177,6 +177,31 @@ pub async fn session_import_fs(
     .map_err(|error| format!("history filesystem task failed: {error}"))?
 }
 
+/// Narrow directory-existence probe for native session resume working
+/// directories (A07). Deliberately local main UI only and metadata-only: never
+/// grants file reads or directory listing, while allowing normal project repos
+/// outside agent history roots to pass the pre-handshake `cwd` check.
+#[tauri::command]
+pub async fn session_resume_cwd_exists(
+    webview: tauri::Webview,
+    path: String,
+) -> Result<bool, String> {
+    let url = webview.url().map_err(|error| error.to_string())?;
+    let dev_url = if cfg!(debug_assertions) {
+        webview.app_handle().config().build.dev_url.as_ref()
+    } else {
+        None
+    };
+    if !history_ui_allowed(webview.label(), &url, dev_url) {
+        return Err("working directory checks are restricted to the local main app view".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        cognia_agent_state::session_import::check_resume_cwd_exists(Path::new(&path))
+    })
+    .await
+    .map_err(|error| format!("working directory check task failed: {error}"))?
+}
+
 /// Read every OpenCode session from the local SQLite store. A missing install
 /// returns []; existing corrupt, unreadable or unsupported stores return errors.
 #[tauri::command]

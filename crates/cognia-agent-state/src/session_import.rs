@@ -167,6 +167,28 @@ fn confined_history_path(path: &Path, roots: &[PathBuf]) -> Result<Option<PathBu
     }
 }
 
+/// Narrow directory-existence check for native resume working directories (A07).
+///
+/// Unlike `session_history_fs` (which confines reads strictly to agent history
+/// directories like `~/.codex/sessions`), a resumed session's `cwd` is an
+/// ordinary project checkout. This helper only checks whether an absolute path
+/// without parent traversal exists as a directory — it never reads files, lists
+/// entries, or grants any read/write scope.
+pub fn check_resume_cwd_exists(path: &Path) -> Result<bool, String> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err("working directory must be absolute and contain no parent traversal".into());
+    }
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("stat working directory: {error}")),
+    }
+}
+
 /// Read-only filesystem surface for history adapters. Unlike global plugin-fs
 /// scope grants, this does not authorize writes or unrelated credential trees.
 pub fn session_history_fs(
@@ -2138,5 +2160,23 @@ mod tests {
         let oversized = vec![b'x'; 32];
         let err = read_bounded_utf8(&oversized[..], 16).unwrap_err();
         assert!(err.contains("exceeds maximum allowed size"));
+    }
+
+    #[test]
+    fn check_resume_cwd_exists_allows_ordinary_project_dirs_and_rejects_traversal() {
+        let root = TestRoot::new("resume-cwd");
+        let repo_dir = root.0.join("ordinary-project");
+        let file_path = repo_dir.join("README.md");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::write(&file_path, b"hi").unwrap();
+
+        assert_eq!(check_resume_cwd_exists(&repo_dir).unwrap(), true);
+        assert_eq!(check_resume_cwd_exists(&file_path).unwrap(), false);
+        assert_eq!(
+            check_resume_cwd_exists(&root.0.join("missing-repo")).unwrap(),
+            false
+        );
+        assert!(check_resume_cwd_exists(Path::new("relative/repo")).is_err());
+        assert!(check_resume_cwd_exists(&repo_dir.join("../escape")).is_err());
     }
 }

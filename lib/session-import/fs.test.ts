@@ -1,4 +1,4 @@
-import { realSessionFs, walkFiles } from "./fs"
+import { checkResumeCwdExists, realSessionFs, walkFiles } from "./fs"
 import type { SessionFs } from "./types"
 
 /** In-memory fs over a { path: contents | null(dir) } map. */
@@ -149,5 +149,13 @@ describe("realSessionFs native history access", () => {
     await expect(fs.readDir("/anything")).resolves.toEqual([])
     await expect(fs.readTextFile("/fixture.json")).resolves.toBe("web fixture")
     expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it("checks ordinary project working directories via session_resume_cwd_exists instead of confined history roots (A07)", async () => {
+    invoke.mockResolvedValue(true)
+    await expect(checkResumeCwdExists("/Users/dev/ordinary-repo")).resolves.toBe(true)
+    expect(invoke).toHaveBeenCalledWith("session_resume_cwd_exists", {
+      path: "/Users/dev/ordinary-repo",
+    })
   })
 })

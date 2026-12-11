@@ -1292,6 +1292,45 @@ describe("createSession — default preset auto-apply", () => {
     })
   })
 
+  it("bindImportedSessionToNativeRuntime rejects concurrent ownership or revision drift (A08)", async () => {
+    const now = Date.now()
+    await getDb().sessions.put({
+      id: "import:codex:race-bind",
+      title: "Imported",
+      importOwnership: "cognia-owned",
+      importSourceRevision: "graph1-new",
+      importRuntimeBinding: { nativeSessionId: "thread-7" },
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    await expect(
+      bindImportedSessionToNativeRuntime(
+        "import:codex:race-bind",
+        {
+          nativeSessionId: "thread-7",
+          presetId: "codex-app-server",
+          agentConfigId: "codex-local",
+          resumeMethod: "protocol",
+        },
+        { expectedOwnership: "source-mirror" }
+      )
+    ).rejects.toThrow("ownership changed concurrently")
+
+    await expect(
+      bindImportedSessionToNativeRuntime(
+        "import:codex:race-bind",
+        {
+          nativeSessionId: "thread-7",
+          presetId: "codex-app-server",
+          agentConfigId: "codex-local",
+          resumeMethod: "protocol",
+        },
+        { expectedOwnership: "cognia-owned", expectedSourceRevision: "graph1-old" }
+      )
+    ).rejects.toThrow("source revision changed")
+  })
+
   it("acknowledgeImportDivergence clears the flag but keeps the observed digest", async () => {
     const now = Date.now()
     await getDb().sessions.put({

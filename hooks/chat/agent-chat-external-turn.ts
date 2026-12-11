@@ -24,6 +24,7 @@ import {
   captureEventFromCanonical,
 } from "@/lib/ai/agent/execution/event-envelope"
 import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
+import { presetIdsSharingEcosystem } from "@/lib/agent-ecosystem/runtime-link"
 import { isCogniaProjectedTool } from "@/lib/ai/agent/external/policy/tool-preapproval"
 import { type RemoteAttachmentsWithheld } from "@/lib/ai/agent/external/runtimes/remote/remote-execute"
 import {
@@ -1199,6 +1200,8 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             ? resolved
             : undefined
       }
+      const boundPresetId = session?.importRuntimeBinding?.presetId
+      const currentPresetId = agentConfig ? externalAgentPresetIdOf(agentConfig) : undefined
       verifiedNativeResume = Boolean(
         !externalVisibilityChanged &&
         nativeRoute &&
@@ -1207,8 +1210,9 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         composition.verifiedNativeResumeAgentId === extAgentId &&
         session?.importOwnership === "native-bound" &&
         session.importRuntimeBinding?.nativeSessionId &&
-        agentConfig &&
-        session?.importRuntimeBinding?.presetId === externalAgentPresetIdOf(agentConfig)
+        boundPresetId &&
+        currentPresetId &&
+        presetIdsSharingEcosystem(boundPresetId).includes(currentPresetId)
       )
       const { buildDeclaredCapabilityProfile } =
         await import("@/lib/ai/agent/external/capability/capability-profile")

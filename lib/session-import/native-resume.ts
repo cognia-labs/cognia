@@ -3,8 +3,9 @@ import type { ExternalAgentInstance } from "@/types/agent/external-agent"
 
 import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
 import { presetIdsSharingEcosystem } from "@/lib/agent-ecosystem/runtime-link"
+import { activeDatabaseName, captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { bindImportedSessionToNativeRuntime } from "@/lib/db/sessions"
-import { realSessionFs } from "./fs"
+import { checkResumeCwdExists, type realSessionFs } from "./fs"
 
 export type NativeResumeFailureCode =
   | "binding-missing"
@@ -146,23 +147,77 @@ export async function resumeImportedSessionNative(
       ...(resumeSupport?.reason ? { detail: resumeSupport.reason } : {}),
     }
   }
-  if (binding.cwd && !(await (deps.fs ?? realSessionFs()).exists(binding.cwd))) {
-    return { ok: false, code: "cwd-missing", detail: binding.cwd }
+  if (binding.cwd) {
+    let cwdExists: boolean
+    try {
+      cwdExists = deps.fs
+        ? await deps.fs.exists(binding.cwd)
+        : await checkResumeCwdExists(binding.cwd)
+    } catch (error) {
+      return {
+        ok: false,
+        code: "cwd-missing",
+        detail: error instanceof Error ? `${binding.cwd}: ${error.message}` : binding.cwd,
+      }
+    }
+    if (!cwdExists) {
+      return { ok: false, code: "cwd-missing", detail: binding.cwd }
+    }
+  }
+
+  // Pin active database scope before the async handshake so a mid-handshake
+  // account switch cannot bind the wrong database (A08).
+  let pinnedDb: ReturnType<typeof getDb> | undefined
+  let pinnedScope: ReturnType<typeof captureDatabaseScope> | undefined
+  if (activeDatabaseName() !== null) {
+    try {
+      pinnedDb = getDb()
+      pinnedScope = captureDatabaseScope()
+    } catch {
+      // Uninitialized Dexie in pure mocked unit tests.
+    }
   }
 
   try {
-    await manager.resumeSession(connected.config.id, nativeSessionId, {
+    const resumed = await manager.resumeSession(connected.config.id, nativeSessionId, {
       ...(binding.cwd ? { cwd: binding.cwd } : {}),
     })
+    const resumedId = typeof resumed?.id === "string" ? resumed.id.trim() : ""
+    if (!resumedId || resumedId !== nativeSessionId) {
+      return {
+        ok: false,
+        code: "handshake-failed",
+        detail: `Resumed session id mismatch (expected ${nativeSessionId}, received ${resumedId || "empty"})`,
+      }
+    }
+    pinnedScope?.assertActive()
+    // Record the actual connected preset that completed the handshake so turn 1
+    // preserves verified native resume instead of clearing it (A28).
+    const verifiedPresetId = externalAgentPresetIdOf(connected.config) ?? presetId
     const verifiedBinding = {
       ...binding,
       nativeSessionId,
-      presetId,
+      presetId: verifiedPresetId,
       agentConfigId: connected.config.id,
       resumeMethod: "protocol" as const,
       verifiedAt: (deps.now ?? (() => new Date().toISOString()))(),
     }
-    await (deps.bind ?? bindImportedSessionToNativeRuntime)(session.id, verifiedBinding)
+    const bindFn = deps.bind ?? bindImportedSessionToNativeRuntime
+    if (pinnedDb || session.importSourceRevision) {
+      await bindFn(session.id, verifiedBinding, {
+        ...(pinnedDb ? { db: pinnedDb } : {}),
+        ...(pinnedScope ? { expectedScope: pinnedScope } : {}),
+        ...(session.importOwnership !== undefined
+          ? { expectedOwnership: session.importOwnership }
+          : {}),
+        expectedNativeSessionId: nativeSessionId,
+        ...(session.importSourceRevision
+          ? { expectedSourceRevision: session.importSourceRevision }
+          : {}),
+      })
+    } else {
+      await bindFn(session.id, verifiedBinding)
+    }
     return { ok: true, agentId: connected.config.id, nativeSessionId }
   } catch (error) {
     return {
