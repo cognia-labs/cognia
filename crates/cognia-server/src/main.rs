@@ -3313,6 +3313,26 @@ async fn run_serve(
     log::info!("advertised base URL: {public_url}");
     log::info!("fingerprint: {}", tls_material.fingerprint_sha256);
 
+    // F5: inform systemd (`Type=notify`) that the outer server listener and
+    // serve marker are up, and spawn a lightweight watchdog keepalive loop
+    // whenever `WatchdogSec=` (`WATCHDOG_USEC`) is configured. This supervises
+    // the outer server process/runtime without tying restarts to Brain safe-mode.
+    if let Err(error) = cognia_host_service::sd_notify::notify("READY=1\nSTATUS=Serving") {
+        log::warn!("systemd sd_notify READY=1 failed: {error}");
+    }
+    let sd_watchdog_task = cognia_host_service::sd_notify::watchdog_interval().map(|interval| {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                if let Err(error) = cognia_host_service::sd_notify::notify("WATCHDOG=1") {
+                    log::warn!("systemd sd_notify WATCHDOG=1 failed: {error}");
+                }
+            }
+        })
+    });
+
     // LAN discovery, the same `_cognia._tcp` advertisement the desktop starts
     // once its listener is up. Held until shutdown; dropping it unregisters.
     // A failure (no usable interface, multicast refused) costs discovery only,
@@ -3506,6 +3526,10 @@ async fn run_serve(
         log::warn!("second shutdown signal — forcing exit");
         std::process::exit(cognia_core::shutdown_signal::SIGNAL_EXIT_CODE);
     });
+    if let Some(watchdog) = sd_watchdog_task {
+        watchdog.abort();
+    }
+    let _ = cognia_host_service::sd_notify::notify("STOPPING=1");
     cognia_companion::server::begin_draining();
     // ADR-0233 A7: stop the managed desktop worker between transactions.
     cognia_companion_rpc::managed_desktops::shutdown();

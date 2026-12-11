@@ -484,6 +484,8 @@ fn terminal_login_service_spec(binary: &Path, endpoint: &str) -> cognia_host_ser
         run_as: None,
         credentials: Vec::new(),
         restart: cognia_host_service::RestartPolicy::OnFailure,
+        systemd_notify: false,
+        watchdog_secs: None,
     }
 }
 

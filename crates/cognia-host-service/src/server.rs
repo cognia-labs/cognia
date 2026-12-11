@@ -205,6 +205,8 @@ pub fn server_service_spec(opts: &ServerServiceOptions, platform: ServicePlatfor
         run_as: opts.run_as.clone(),
         credentials,
         restart: RestartPolicy::Always,
+        systemd_notify: true,
+        watchdog_secs: Some(60),
     }
 }
 
@@ -833,6 +835,8 @@ pub fn server_service_identity() -> ServiceSpec {
         run_as: None,
         credentials: Vec::new(),
         restart: RestartPolicy::Always,
+        systemd_notify: false,
+        watchdog_secs: None,
     }
 }
 

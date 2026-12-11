@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 pub mod install_home;
 mod line_message;
 pub mod recovery_socket;
+pub mod sd_notify;
 pub mod server;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -106,6 +107,12 @@ pub struct ServiceSpec {
     /// rely on one also carry a file fallback in `env`.
     pub credentials: Vec<(String, PathBuf)>,
     pub restart: RestartPolicy,
+    /// When true on systemd, emit `Type=notify` so systemd waits for `READY=1`
+    /// from the daemon before marking the unit active (F5).
+    pub systemd_notify: bool,
+    /// Optional systemd `WatchdogSec=<secs>` supervising the outer server
+    /// process via periodic `WATCHDOG=1` pings (F5).
+    pub watchdog_secs: Option<u64>,
 }
 
 /// Locations that depend on who is installing.
@@ -515,7 +522,15 @@ pub fn render_systemd_unit(spec: &ServiceSpec, scope: ServiceScope) -> String {
         out,
         "StartLimitIntervalSec={SYSTEMD_START_LIMIT_INTERVAL_SECS}\nStartLimitBurst={SYSTEMD_START_LIMIT_BURST}"
     );
-    out.push_str("\n[Service]\nType=simple\n");
+    let service_type = if spec.systemd_notify {
+        "notify"
+    } else {
+        "simple"
+    };
+    let _ = writeln!(out, "\n[Service]\nType={service_type}");
+    if let Some(secs) = spec.watchdog_secs.filter(|secs| *secs > 0) {
+        let _ = writeln!(out, "WatchdogSec={secs}");
+    }
     let mut exec = systemd_quote(&spec.program.to_string_lossy());
     for arg in &spec.args {
         exec.push(' ');
@@ -951,6 +966,8 @@ mod tests {
                 PathBuf::from("/etc/cognia/master.key"),
             )],
             restart: RestartPolicy::Always,
+            systemd_notify: false,
+            watchdog_secs: None,
         }
     }
 
@@ -1051,6 +1068,16 @@ mod tests {
         let user = render_systemd_unit(&spec(), ServiceScope::User);
         assert!(!user.contains("User=max"));
         assert!(user.contains("WantedBy=default.target"));
+        assert!(user.contains("Type=simple\n"));
+        assert!(!user.contains("WatchdogSec="));
+
+        // F5: specs opting into systemd notify + watchdog emit both directives.
+        let mut supervised = spec();
+        supervised.systemd_notify = true;
+        supervised.watchdog_secs = Some(60);
+        let supervised_unit = render_systemd_unit(&supervised, ServiceScope::System);
+        assert!(supervised_unit.contains("Type=notify\n"));
+        assert!(supervised_unit.contains("WatchdogSec=60\n"));
     }
 
     #[test]
