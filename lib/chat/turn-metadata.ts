@@ -78,6 +78,13 @@ export interface ComposerTurnMetadata {
    * (`lib/chat/follow-up-intent.ts`).
    */
   followUpIntent?: FollowUpIntent
+  /**
+   * True when this turn was dispatched from an isolated immediate-send intent
+   * (tray delegate / plugin / voice) so send-side draft state (review receipts,
+   * ephemeral skill chips, referenced paths, pending command overrides) is
+   * neither attached nor cleared (#03).
+   */
+  isolated?: boolean
 }
 
 /** The send options a turn's metadata maps to, absent keys omitted. */
@@ -92,6 +99,7 @@ export type TurnMetadataSendOptions = Pick<
   | "teamFileInputs"
   | "desktopElements"
   | "followUpIntent"
+  | "isolated"
 > & {
   /** `route`, under the name the send path's call options use. */
   turnRoute?: TurnRoute
@@ -120,5 +128,6 @@ export function turnMetadataSendOptions(
       ? { desktopElements: turnMetadata.desktopElements }
       : {}),
     ...(turnMetadata?.followUpIntent ? { followUpIntent: turnMetadata.followUpIntent } : {}),
+    ...(turnMetadata?.isolated ? { isolated: true } : {}),
   }
 }

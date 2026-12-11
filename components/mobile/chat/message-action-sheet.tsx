@@ -223,17 +223,17 @@ export function MessageActionSheet({
     // truncate would still freeze a half-written turn.
     return status === "streaming" || status === "awaiting_approval"
   })
-  // Scope streaming disablement in `MessageTextSelectionSheet` to the live tail
-  // message only so older, already-persisted messages stay actionable during a
-  // new stream (#27).
+  // Scope streaming disablement in `MessageTextSelectionSheet` to the live
+  // streaming assistant message only (ignoring any trailing queued user turn)
+  // so older persisted messages stay actionable during a new stream (#27).
   const textTargetIsStreaming = useChatStore((s) => {
     if (!textTarget) return false
     const slice = s.sessions[textTarget.sessionId]
     if (!slice || (slice.status !== "streaming" && slice.status !== "awaiting_approval")) {
       return false
     }
-    const tail = slice.messages.at(-1)
-    return !tail || tail.id === textTarget.message.id
+    const liveAssistant = [...slice.messages].reverse().find((msg) => msg.role === "assistant")
+    return !liveAssistant || liveAssistant.id === textTarget.message.id
   })
   const shared = useMessageCommands({ message, sessionId: branchSessionId })
   const pluginItems = useMessagePluginItems({

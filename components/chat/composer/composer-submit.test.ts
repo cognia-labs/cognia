@@ -2,11 +2,13 @@
 import type { SlashCommand } from "@/lib/slash-commands/builtin"
 import { parseSegments } from "@/lib/slash-commands/parse-segments"
 import {
+  selectComposerCitedRefs,
   selectComposerContextSelections,
   selectComposerPendingCommandOverrides,
   selectComposerReplyTo,
   useChatStore,
 } from "@/stores/chat"
+import { settleComposerSubmission } from "./composer-submission"
 import { useComposerCommandStore } from "@/stores/chat/composer-command-store"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import type { MessageReplyTo } from "@cognia/agent-config-types"
@@ -378,13 +380,19 @@ it("sends an isolated prompt without sweeping staged selection chips, attachment
   useChatStore.getState().addCitedRef(citation, "s1")
   const submitted = (ctx.props.onSubmit as jest.Mock).mock.calls[0]![4]
   expect(submitted.isolated).toBe(true)
+  settleComposerSubmission("s1", { ...submitted, citedRefs: [citation] })
+  expect(selectComposerCitedRefs(useChatStore.getState(), "s1")).toEqual([citation])
 })
 
-it("defers an isolated prompt instead of silently dropping it when submit rejects early (#03)", async () => {
+it("defers an isolated prompt and its images instead of dropping them when submit rejects early (#03)", async () => {
   const { ctx } = context("draft", {}, { disabled: true })
-  await expect(runComposerSubmit(ctx, { isolatedPrompt: "Urgent check" })).resolves.toBe(false)
+  const images = [{ data: "YQ==", mimeType: "image/png" }]
+  await expect(
+    runComposerSubmit(ctx, { isolatedPrompt: "Urgent check", isolatedImages: images })
+  ).resolves.toBe(false)
   expect(useComposerIntentStore.getState().pendingBySession.s1).toMatchObject({
     prompt: "Urgent check",
+    images,
     waitForEmpty: true,
   })
 })

@@ -9,6 +9,11 @@ import {
 import { impact, notify } from "@/lib/capacitor/haptics"
 import { hideKeyboard } from "@/lib/capacitor/keyboard"
 import { type SubmittedFile } from "@/lib/chat/attachments/dispatch"
+import {
+  COMPOSER_MAX_ATTACHMENTS,
+  COMPOSER_MAX_ATTACHMENT_BYTES,
+  prepareComposerAttachments,
+} from "@/lib/chat/attachments/prepare"
 import { stagedRemoteDocument } from "@/lib/chat/attachments/remote-document"
 import { applyOrder } from "@/lib/chat/attachments/reorder"
 import { isVideoDescriptor } from "@/lib/chat/attachments/video/classify"
@@ -102,6 +107,7 @@ export interface ComposerSubmitRequest {
   isolatedPrompt?: string
   isolatedCitations?: readonly ContextRef[]
   isolatedFiles?: readonly File[]
+  isolatedImages?: Array<{ data: string; mimeType: string }>
 }
 
 /** What the composer's submit reads from `ComposerInner`. */
@@ -303,13 +309,15 @@ export async function runComposerSubmit(
     }
   }
   const deferIsolatedOnEarlyReject = (value: string) => {
-    if (!isIsolated || !value.trim() || !sessionId) return
+    const images = request?.isolatedImages
+    if (!isIsolated || (!value.trim() && !images?.length) || !sessionId) return
     useComposerIntentStore.getState().stage(sessionId, {
       candidateId: crypto.randomUUID(),
-      prompt: value,
+      prompt: value || null,
       mode: "append",
       waitForEmpty: true,
       citations: request?.isolatedCitations,
+      ...(images?.length ? { images } : {}),
     })
   }
   if (props.disabled || outboundBlocked) {
@@ -570,16 +578,18 @@ export async function runComposerSubmit(
    * for an empty box), and a toast offers to put it back at once.
    */
   const deferRestore = (restored: string) => {
-    if (!restored.trim()) return
+    const images = isIsolated ? request?.isolatedImages : undefined
+    if (!restored.trim() && !images?.length) return
     const citations = isIsolated
       ? request?.isolatedCitations
       : recoverHandoff
         ? pendingHandoff?.citations
         : undefined
     const insertNow = (prompt: string) => {
-      textInput.setInput(mergeComposerIntentPrompt(textInput.value, prompt, "append"))
+      if (prompt) textInput.setInput(mergeComposerIntentPrompt(textInput.value, prompt, "append"))
     }
     if (!sessionId) {
+      if (!restored.trim()) return
       // The welcome composer has no conversation to hold an intent for; the
       // toast is the way back, and only while this composer is still the
       // welcome one.
@@ -597,10 +607,11 @@ export async function runComposerSubmit(
     const candidateId = crypto.randomUUID()
     useComposerIntentStore.getState().stage(sessionId, {
       candidateId,
-      prompt: restored,
+      prompt: restored.trim() ? restored : null,
       mode: "append",
       waitForEmpty: true,
       citations,
+      ...(images?.length ? { images } : {}),
     })
     // These sources belong to the deferred text, not newer follow-up
     // typing. The intent consumer restores them with that text.
@@ -646,46 +657,58 @@ export async function runComposerSubmit(
     // The cache as it stands once settled — never the `staged` snapshot this
     // submit started with, which predates the extractions it just waited for.
     const precomputed = isIsolated ? new Map() : await staged.whenSettled()
-    const filesToSend: SubmittedFile[] = isIsolated
-      ? await Promise.all(
-          isolatedFiles.map(async (file, index) => {
-            const url = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader()
-              reader.onloadend = () => resolve(String(reader.result ?? ""))
-              reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"))
-              reader.readAsDataURL(file)
+    let filesToSend: SubmittedFile[]
+    if (isIsolated) {
+      // Run isolated files through the same size/type/count/downscale gate as
+      // ordinary attachments without mutating the composer's live attachment list (#03).
+      const prepared =
+        isolatedFiles.length > 0
+          ? await prepareComposerAttachments(isolatedFiles, {
+              maxFileSize: COMPOSER_MAX_ATTACHMENT_BYTES,
+              audio: false,
             })
-            return {
-              id: `isolated-${index}`,
-              type: "file" as const,
-              filename: file.name,
-              mediaType: file.type || "application/octet-stream",
-              url,
-            }
+          : { files: [] as File[] }
+      const bounded = prepared.files.slice(0, COMPOSER_MAX_ATTACHMENTS)
+      if (!text.trim() && bounded.length === 0) return false
+      filesToSend = await Promise.all(
+        bounded.map(async (file, index) => {
+          const url = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onloadend = () => resolve(String(reader.result ?? ""))
+            reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"))
+            reader.readAsDataURL(file)
           })
-        )
-      : await Promise.all(
-          snapshotAttachmentInputs.map(async (item) => {
-            // A file whose extraction is cached never needs its bytes again —
-            // skip the blob→data-URL round trip entirely.
-            if (!props.session?.platformBinding) {
-              if (precomputed.has(item.id)) return item
-              // A video is sampled from its blob URL at staging time and only
-              // ever sent as those samples: reading a 500 MB source into a data
-              // URL here would buy nothing and could exhaust the webview.
-              if (
-                isVideoDescriptor({ name: item.filename ?? "", mediaType: item.mediaType ?? "" })
-              ) {
-                return item
-              }
+          return {
+            id: `isolated-${index}`,
+            type: "file" as const,
+            filename: file.name,
+            mediaType: file.type || "application/octet-stream",
+            url,
+          }
+        })
+      )
+    } else {
+      filesToSend = await Promise.all(
+        snapshotAttachmentInputs.map(async (item) => {
+          // A file whose extraction is cached never needs its bytes again —
+          // skip the blob→data-URL round trip entirely.
+          if (!props.session?.platformBinding) {
+            if (precomputed.has(item.id)) return item
+            // A video is sampled from its blob URL at staging time and only
+            // ever sent as those samples: reading a 500 MB source into a data
+            // URL here would buy nothing and could exhaust the webview.
+            if (isVideoDescriptor({ name: item.filename ?? "", mediaType: item.mediaType ?? "" })) {
+              return item
             }
-            if (item.url?.startsWith("blob:")) {
-              const dataUrl = await blobUrlToDataUrl(item.url)
-              return { ...item, url: dataUrl ?? item.url }
-            }
-            return item
-          })
-        )
+          }
+          if (item.url?.startsWith("blob:")) {
+            const dataUrl = await blobUrlToDataUrl(item.url)
+            return { ...item, url: dataUrl ?? item.url }
+          }
+          return item
+        })
+      )
+    }
 
     // Recall cannot depend on folded maps cleared by this submission: ↑ used
     // to bring back a `[Pasted N lines #k]` placeholder whose body was gone.
@@ -693,10 +716,17 @@ export async function runComposerSubmit(
     // Isolated sends do not pollute the live composer's input history (#03).
     if (!isIsolated) history.record(restoreText(text))
 
-    // A model prediction is literal text: direct acceptance must never execute
-    // a generated slash command, shell line or memory action.
-    if (literalPrediction) {
-      const ok = await props.onSubmit(text, filesToSend, precomputed, undefined, submission)
+    // A model prediction or isolated immediate-send intent is dispatched as a
+    // literal turn without executing slash/shell/memory draft side effects (#03).
+    if (literalPrediction || isIsolated) {
+      const ok = await props.onSubmit(
+        text,
+        filesToSend,
+        precomputed,
+        undefined,
+        submission,
+        isIsolated ? routeOf(text) : undefined
+      )
       if (ok === false) restoreInputAfterFailure()
       else finalizeSend()
       return ok !== false

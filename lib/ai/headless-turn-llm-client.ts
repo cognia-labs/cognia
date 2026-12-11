@@ -181,7 +181,9 @@ export function buildHeadlessTurnLlmClient({
         ...(initialModel ? { model: initialModel } : {}),
         ...(initialProvider ? { providerOverride: initialProvider } : {}),
         ...(keepSessionAccount && session?.accountId ? { accountId: session.accountId } : {}),
-        ...(session?.characterId ? { characterId: session.characterId } : {}),
+        ...(sameProviderAsSession && session?.characterId
+          ? { characterId: session.characterId }
+          : {}),
       } as unknown as ChatSession,
       appSettings: useSettingsStore.getState().settings,
     })

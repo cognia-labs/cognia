@@ -105,4 +105,25 @@ describe("settleComposerSubmission", () => {
     settleComposerSubmission(SESSION, captureComposerSubmission(SESSION))
     expect(captureComposerSubmission(SESSION).replyTo).toBeNull()
   })
+
+  it("leaves live draft citations and selections untouched when settling an isolated submission (#03)", () => {
+    const citation = { kind: "entity" as const, id: "cit-shared", label: "Doc" }
+    useChatStore.getState().addCitedRef(citation, SESSION)
+    useChatStore.getState().setReplyTo(replyA, SESSION)
+
+    settleComposerSubmission(SESSION, {
+      replyTo: replyA,
+      contextSelections: [],
+      citedRefs: [citation],
+      carriedPreambles: [],
+      teamFileInputs: [],
+      referencedPaths: [],
+      webSearchOn: false,
+      isolated: true,
+    })
+
+    const remaining = captureComposerSubmission(SESSION)
+    expect(remaining.citedRefs).toEqual([citation])
+    expect(remaining.replyTo).toEqual(replyA)
+  })
 })

@@ -678,7 +678,10 @@ export async function runComposerTurn(
   // turned down. Read here but consumed only once the send commits, below —
   // the same lifetime as a staged selection — so a receipt rides exactly
   // one message and survives a send that bails before `onSend`.
-  const sentReceipts = session?.id ? useArtifactStore.getState().peekReviewReceipts(session.id) : []
+  const sentReceipts =
+    session?.id && !submission?.isolated
+      ? useArtifactStore.getState().peekReviewReceipts(session.id)
+      : []
   // Envelopes carried over from a put-back message: what it referenced
   // when it was first sent, re-sent verbatim beside this turn's own.
   const carriedPreambles = submission
@@ -789,6 +792,7 @@ export async function runComposerTurn(
     ...(teamFileInputs.length > 0 ? { teamFileInputs: [...teamFileInputs] } : {}),
     ...(desktopElements.length > 0 ? { desktopElements } : {}),
     ...(submission?.followUpIntent ? { followUpIntent: submission.followUpIntent } : {}),
+    ...(submission?.isolated ? { isolated: true } : {}),
   }
   const outcome =
     Object.keys(turnMetadata).length > 0
@@ -813,6 +817,6 @@ export async function runComposerTurn(
     session?.id ?? null,
     submission ?? captureComposerSubmission(session?.id ?? null)
   )
-  useArtifactStore.getState().consumeReviewReceipts(sentReceipts)
+  if (sentReceipts.length > 0) useArtifactStore.getState().consumeReviewReceipts(sentReceipts)
   return true
 }

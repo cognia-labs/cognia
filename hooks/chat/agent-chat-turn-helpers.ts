@@ -770,6 +770,9 @@ export interface AgentChatSendCallOptions {
    *  starts (ADR-0262 S6, `lib/chat/team-file-inputs.ts`). A new turn only:
    *  a follow-up to a running turn refuses them. */
   teamFileInputs?: readonly TeamFileRunInput[]
+  /** Isolated immediate send: do not read or clear draft ephemeral skills,
+   *  referenced paths, or pending slash-command overrides (#03). */
+  isolated?: boolean
   /** Explicit user choice after a failed interactive setup. Scheduled
    * runs never expose or honor this bypass. */
   bypassEnvironmentSetup?: boolean

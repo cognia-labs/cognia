@@ -279,7 +279,9 @@ async function commitWritableSelectionSession(
   if (inspected.sessionId) {
     return { sessionId: inspected.sessionId, session: inspected.session }
   }
-  const created = await startNewSession()
+  // Do not switch `activeSessionId` yet; `revealChatWorkspaceForSession`
+  // activates only after the post-create `requireCandidate` guard passes (#09).
+  const created = await startNewSession({ activate: false })
   return { sessionId: created.id, session: created }
 }
 
@@ -405,7 +407,11 @@ export function SelectionToolbarInitializer() {
       if (catalogCandidateId !== current.id) {
         catalogCandidateId = current.id
         handledRequests.clear()
-        rememberRuns.clear()
+        // Keep `current.id` if `selection://stage` raced ahead of
+        // `selection://candidate`, evicting only older candidates (#13).
+        for (const id of rememberRuns.keys()) {
+          if (id !== current.id) rememberRuns.delete(id)
+        }
       }
       await sendSelectionControl(SELECTION_ACTION_CATALOG_EVENT, {
         candidateId: current.id,
@@ -790,6 +796,10 @@ export function SelectionToolbarInitializer() {
     ) => {
       let run = rememberRuns.get(candidate.id)
       if (!run) {
+        if (rememberRuns.size >= 16) {
+          const oldest = rememberRuns.keys().next().value
+          if (oldest !== undefined) rememberRuns.delete(oldest)
+        }
         run = executeRememberSelection(candidate, assertOwner)
         rememberRuns.set(candidate.id, run)
       }
@@ -900,8 +910,11 @@ export function SelectionToolbarInitializer() {
       }),
     ])
       .then(() => {
-        if (alive) markBootCapabilityReady("selection-toolbar-host")
-        return publishPluginCatalog()
+        if (!alive) return
+        markBootCapabilityReady("selection-toolbar-host")
+        // Keep initial catalog publication best-effort so a transient IPC error
+        // never wipes `selection-toolbar-host` readiness or disables the toolbar (#14).
+        void publishPluginCatalog().catch(() => {})
       })
       .catch((error) => {
         if (alive) {

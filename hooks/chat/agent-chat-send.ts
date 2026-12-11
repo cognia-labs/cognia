@@ -1546,6 +1546,7 @@ export async function runChatSend(
         interactive:
           !callOptions?.sharedRequest &&
           (!callOptions?.skipUserAppend || Boolean(callOptions?.regenerateBranch)),
+        ...(callOptions?.isolated ? { isolated: true } : {}),
       },
       (() => {
         const baseOverride = isSessionAside
@@ -1734,14 +1735,20 @@ export async function runChatSend(
   // the next turn starts with a fresh attachment set. Keyed by THIS
   // conversation — the bare projection is the focused pane, so a send from
   // a background pane read and cleared the other pane's attachments.
-  if (selectComposerEphemeralSkillIds(useChatStore.getState(), sessionId).length > 0) {
+  // Isolated sends do not read or clear the user's staged draft skills (#03).
+  if (
+    !callOptions?.isolated &&
+    selectComposerEphemeralSkillIds(useChatStore.getState(), sessionId).length > 0
+  ) {
     useChatStore.getState().clearEphemeralSkillIds?.(sessionId)
   }
 
   // Apply per-command frontmatter overrides set by the composer when the
   // user picked a custom slash command. Cleared after merge so the next
   // turn doesn't inherit them. Same per-conversation keying as above.
-  const pending = selectComposerPendingCommandOverrides(useChatStore.getState(), sessionId)
+  const pending = callOptions?.isolated
+    ? null
+    : selectComposerPendingCommandOverrides(useChatStore.getState(), sessionId)
   if (pending) {
     sendOptions = applyChatCommandOverrides(sendOptions, pending)
     useChatStore.getState().setPendingCommandOverrides(null, sessionId)

@@ -986,3 +986,13 @@ it("replays a settled NOOP Remember outcome on retry without re-running consolid
     })
   )
 })
+
+it("keeps selection-toolbar-host ready even if initial catalog publication fails (#14)", async () => {
+  getCurrentCandidateMock.mockRejectedValueOnce(new Error("transient ipc error"))
+  render(<SelectionToolbarInitializer />)
+  await waitFor(() =>
+    expect(markBootCapabilityReadyMock).toHaveBeenCalledWith("selection-toolbar-host")
+  )
+  await Promise.resolve()
+  expect(markBootCapabilityFailedMock).not.toHaveBeenCalled()
+})

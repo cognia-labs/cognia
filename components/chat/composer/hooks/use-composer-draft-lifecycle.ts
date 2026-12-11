@@ -37,7 +37,7 @@ import {
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import { loggers } from "@cognia/logging"
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
 export interface ComposerDraftLifecycleInput {
@@ -343,6 +343,8 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
   ])
 
   const intentSessionRef = useRef("")
+  const isolatedPrepInFlightRef = useRef(false)
+  const [isolatedPrepVersion, setIsolatedPrepVersion] = useState(0)
   const intentIdentity = `${sessionId ?? ""}:${props.externalSessionLink?.agentId ?? ""}:${props.externalSessionLink?.sessionId ?? ""}`
   useEffect(() => {
     intentSessionRef.current = intentIdentity
@@ -363,9 +365,14 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
       (textValue || attachments.files.length || turnInFlight || followUpInFlight)
     )
       return
-    // Hold queued auto-send intents until the current dispatch settles so
-    // back-to-back immediate sends do not hit the re-entrancy guard and drop (#03).
-    if (pendingComposerIntent.autoSend && (turnInFlight || followUpInFlight)) return
+    // Hold queued auto-send intents until the current dispatch OR async
+    // isolated attachment preparation settles so back-to-back immediate sends
+    // preserve order and never hit the re-entrancy guard (#03).
+    if (
+      pendingComposerIntent.autoSend &&
+      (turnInFlight || followUpInFlight || isolatedPrepInFlightRef.current)
+    )
+      return
     const intent = consumeComposerIntent(sessionId, pendingComposerIntent.candidateId)
     if (!intent) return
     if (
@@ -381,6 +388,7 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
       if (intent.images?.length) {
         const identity = intentIdentity
         const prompt = intent.prompt
+        isolatedPrepInFlightRef.current = true
         void attachmentToFiles({
           kind: "photos",
           items: intent.images.map((image) => ({
@@ -397,11 +405,16 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
               isolatedPrompt: prompt,
               isolatedCitations: intent.citations,
               isolatedFiles: files,
+              isolatedImages: intent.images,
             })
           })
           .catch((error) => {
             loggers.chat.error("preparing isolated auto-send attachments failed", error)
             toast.error(error instanceof Error ? error.message : tCommands("failed"))
+          })
+          .finally(() => {
+            isolatedPrepInFlightRef.current = false
+            setIsolatedPrepVersion((version) => version + 1)
           })
         return
       }
@@ -460,6 +473,7 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
     attachments.files.length,
     turnInFlight,
     followUpInFlight,
+    isolatedPrepVersion,
     pendingAutoSendRef,
     submit,
     textareaRef,

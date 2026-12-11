@@ -604,6 +604,8 @@ export async function buildSendOptions(
      * desktop dialog, so a schedule write would wait out its timeout.
      */
     interactive?: boolean
+    /** Isolated immediate send: do not attach draft referenced paths or ephemeral skills (#03). */
+    isolated?: boolean
   },
   /** An addressed turn's lane and persona. See {@link TurnSendOverrides}. */
   overrides?: TurnSendOverrides
@@ -620,9 +622,9 @@ export async function buildSendOptions(
   // The composer keeps @-referenced files/folders in the chat store. Hand
   // them to resolveSendOptions so each turn announces the directories the
   // SDK's Read tool may need.
-  const referencedPaths = useChatStore
-    .getState()
-    .referencedPaths.map((r) => ({ absolute: r.absolute, isDir: r.isDir }))
+  const referencedPaths = dispatch?.isolated
+    ? []
+    : useChatStore.getState().referencedPaths.map((r) => ({ absolute: r.absolute, isDir: r.isDir }))
 
   // The workspace THIS TURN runs in. Resolved from the session's own
   // `projectId` first and only then from the UI-active workspace — the two
@@ -799,8 +801,9 @@ export async function buildSendOptions(
   // Keyed by THIS session, matching where the picker writes them: the bare
   // top-level field is the FOCUSED conversation, so a send from an unfocused
   // split pane attached the other pane's skills and never its own.
-  const ephemeralSkillIds =
-    selectComposerEphemeralSkillIds(useChatStore.getState(), session?.id ?? null) ?? []
+  const ephemeralSkillIds = dispatch?.isolated
+    ? []
+    : (selectComposerEphemeralSkillIds(useChatStore.getState(), session?.id ?? null) ?? [])
   const onboardingRequest = session?.id ? readOnboardingRequest(session.id) : null
   const onboardingIntent =
     onboardingRequest && onboardingRequest.state !== "succeeded"

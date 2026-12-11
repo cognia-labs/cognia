@@ -158,3 +158,17 @@ it("queues auto-send intents separately from pending draft intents instead of me
   })
   expect(useComposerIntentStore.getState().pendingBySession.main).toBeUndefined()
 })
+
+it("merges consecutive draft intents queued behind an auto-send intent (#03)", () => {
+  const store = useComposerIntentStore.getState()
+  store.stage("main", { candidateId: "tray-1", prompt: "Immediate", autoSend: true })
+  store.stage("main", { candidateId: "draft-1", prompt: "First excerpt", mode: "append" })
+  store.stage("main", { candidateId: "draft-2", prompt: "Replacement", mode: "replace" })
+
+  expect(store.consume("main", "tray-1")).toMatchObject({ prompt: "Immediate", autoSend: true })
+  expect(store.consume("main", "draft-2")).toMatchObject({
+    prompt: "Replacement\n\nFirst excerpt",
+    mode: "replace",
+  })
+  expect(useComposerIntentStore.getState().pendingBySession.main).toBeUndefined()
+})

@@ -302,7 +302,13 @@ async function applyStoreMemory(
   }
 
   // Preferred path: the shared consolidator (dedupe / ADD / UPDATE / DELETE).
-  const { buildAutoExtractionDeps } = await import("@/lib/memory/write/run-memory-extraction")
+  // Hoist `memory-governance` outside any Dexie `"rw"` transaction so we never
+  // await a dynamic `import()` while a transaction is active (#01).
+  const [{ buildAutoExtractionDeps }, governance] = await Promise.all([
+    import("@/lib/memory/write/run-memory-extraction"),
+    import("@/lib/db/memory-governance"),
+  ])
+  dbScope.assertActive()
   const runCommit = <T>(apply: () => Promise<T>): Promise<T> => {
     dbScope.assertActive()
     const base = input.withCanonicalCommit ?? (<U>(fn: () => Promise<U>) => fn())
@@ -328,11 +334,11 @@ async function applyStoreMemory(
               dbScope.assertActive()
               const id = consolidationOpMemoryId(op)
               if (!id) return
-              const governance = await import("@/lib/db/memory-governance")
-              dbScope.assertActive()
               if (Object.keys(postAddPatch).length > 0 && op.op === "ADD") {
+                dbScope.assertActive()
                 await memDb.updateMemory(id, postAddPatch)
               }
+              dbScope.assertActive()
               await memDb.updateMemory(id, {
                 evidenceState: "supported",
                 reviewStatus: op.op === "CONFLICT" ? "conflict" : defaultReviewStatus,
@@ -340,6 +346,7 @@ async function applyStoreMemory(
                 sensitivity: effectiveSensitivity,
                 ...(effectiveTrustState ? { trustState: effectiveTrustState } : {}),
               })
+              dbScope.assertActive()
               await governance.createMemoryEvidence({
                 memoryId: id,
                 kind: input.provenance === "external" ? "external" : "manual",
@@ -354,6 +361,7 @@ async function applyStoreMemory(
                 contaminationState: input.provenance === "external" ? "external-context" : "clean",
                 reviewed: input.provenance === "explicit",
               })
+              dbScope.assertActive()
               await governance.appendMemoryAuditEvent({
                 action:
                   op.op === "CONFLICT" ? "conflict" : op.op === "UPDATE" ? "revised" : "created",
@@ -362,6 +370,7 @@ async function applyStoreMemory(
                 reason: op.op === "CONFLICT" ? (op.reason ?? input.provenance) : input.provenance,
                 ...(Object.keys(auditMetadata).length > 0 ? { metadata: auditMetadata } : {}),
               })
+              dbScope.assertActive()
               await input.onCanonicalApplied?.({
                 stored: true,
                 consolidated: true,
@@ -430,8 +439,8 @@ async function applyStoreMemory(
     })
     if (!canonicalReceiptWritten && governedIds.length > 0 && dbScope.isActive()) {
       try {
-        const governance = await import("@/lib/db/memory-governance")
         for (const id of governedIds) {
+          dbScope.assertActive()
           // Consolidation committed before vector I/O. A later relocation must
           // also fence these follow-up patches to the original target.
           await withConsolidationTarget(
@@ -451,6 +460,7 @@ async function applyStoreMemory(
             },
             "update",
             async () => {
+              dbScope.assertActive()
               await memDb.updateMemory(id, {
                 evidenceState: "supported",
                 reviewStatus: applied.some((op) => op.op === "CONFLICT" && op.memory.id === id)
@@ -460,6 +470,7 @@ async function applyStoreMemory(
                 sensitivity: effectiveSensitivity,
                 ...(effectiveTrustState ? { trustState: effectiveTrustState } : {}),
               })
+              dbScope.assertActive()
               await governance.createMemoryEvidence({
                 memoryId: id,
                 kind: input.provenance === "external" ? "external" : "manual",
@@ -474,6 +485,7 @@ async function applyStoreMemory(
                 contaminationState: input.provenance === "external" ? "external-context" : "clean",
                 reviewed: input.provenance === "explicit",
               })
+              dbScope.assertActive()
               await governance.appendMemoryAuditEvent({
                 action: applied.some((op) => op.op === "CONFLICT" && op.memory.id === id)
                   ? "conflict"
@@ -542,10 +554,10 @@ async function applyStoreMemory(
   // Degraded path: no utility LLM client → direct insert (BM25-findable) +
   // best-effort vector upsert. The fact still lands; only dedupe is skipped.
   const { tryBuildMemoryVectorSink } = await import("@/lib/memory/runtime/build-deps")
-  const governance = await import("@/lib/db/memory-governance")
   dbScope.assertActive()
   let degradedCommitted = false
   const applyDegradedGovernance = async (created: { id: string }) => {
+    dbScope.assertActive()
     await input.onCanonicalApplied?.({
       stored: true,
       consolidated: false,
@@ -553,6 +565,7 @@ async function applyStoreMemory(
       applied: ["ADD"],
       ...(piiRedacted ? { piiRedacted: true } : {}),
     })
+    dbScope.assertActive()
     await governance.createMemoryEvidence({
       memoryId: created.id,
       kind: input.provenance === "external" ? "external" : "manual",
@@ -571,6 +584,7 @@ async function applyStoreMemory(
       ...(input.operationKey ? { operationKey: input.operationKey, consolidated: false } : {}),
       ...(piiRedacted ? { piiRedacted: true } : {}),
     }
+    dbScope.assertActive()
     await governance.appendMemoryAuditEvent({
       action: "created",
       memoryId: created.id,
@@ -849,7 +863,7 @@ export async function storeExternalMemory(
   if (operationId && requestHash && ledger) {
     if (result.ok && result.stored) {
       if (receiptCommitted) {
-        ledger.clearStagedMemoryOperation(operationKey!)
+        if (dbScope.isActive()) ledger.clearStagedMemoryOperation(operationKey!)
         return result
       }
       dbScope.assertActive()
@@ -871,7 +885,7 @@ export async function storeExternalMemory(
         try {
           dbScope.assertActive()
           await ledger.recordMemoryOperation(receipt)
-          ledger.clearStagedMemoryOperation(operationKey!)
+          if (dbScope.isActive()) ledger.clearStagedMemoryOperation(operationKey!)
           return result
         } catch (error) {
           receiptError = error

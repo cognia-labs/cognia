@@ -37,6 +37,43 @@ interface ComposerIntentState {
   consume: (sessionId: string, candidateId: string) => PendingComposerIntent | null
 }
 
+function canMergeIntents(pending: PendingComposerIntent, intent: PendingComposerIntent): boolean {
+  const sameRuntime =
+    (!pending.externalSession && !intent.externalSession) ||
+    Boolean(
+      pending.externalSession &&
+      intent.externalSession &&
+      pending.externalSession.agentId === intent.externalSession.agentId &&
+      pending.externalSession.sessionId === intent.externalSession.sessionId
+    )
+  return (
+    sameRuntime &&
+    (pending.mode === "append" ||
+      intent.mode === "append" ||
+      (pending.mode !== "replace" && intent.mode !== "replace"))
+  )
+}
+
+function mergePendingIntents(
+  pending: PendingComposerIntent,
+  intent: PendingComposerIntent
+): PendingComposerIntent {
+  return {
+    ...intent,
+    mode:
+      pending.mode === "replace" || intent.mode === "replace"
+        ? ("replace" as const)
+        : ("append" as const),
+    prompt:
+      intent.mode === "replace"
+        ? mergeComposerIntentPrompt(intent.prompt ?? "", pending.prompt ?? "")
+        : mergeComposerIntentPrompt(pending.prompt ?? "", intent.prompt ?? ""),
+    images: [...(pending.images ?? []), ...(intent.images ?? [])],
+    citations: mergeContextRefs(pending.citations ?? [], intent.citations ?? []),
+    ...(pending.waitForEmpty || intent.waitForEmpty ? { waitForEmpty: true, autoSend: false } : {}),
+  }
+}
+
 export const useComposerIntentStore = create<ComposerIntentState>((set, get) => ({
   pendingBySession: {},
   queuedBySession: {},
@@ -66,46 +103,26 @@ export const useComposerIntentStore = create<ComposerIntentState>((set, get) => 
         (Boolean(pending.autoSend) !== Boolean(intent.autoSend) ||
           (pending.autoSend && intent.autoSend))
       ) {
+        const queue = [...(state.queuedBySession[sessionId] ?? [])]
+        const tail = queue.at(-1)
+        // Merge compatible consecutive non-autoSend drafts waiting behind an autoSend (#03).
+        if (tail && !tail.autoSend && !intent.autoSend && canMergeIntents(tail, intent)) {
+          queue[queue.length - 1] = mergePendingIntents(tail, intent)
+        } else {
+          queue.push(intent)
+        }
         return {
           queuedBySession: {
             ...state.queuedBySession,
-            [sessionId]: [...(state.queuedBySession[sessionId] ?? []), intent],
+            [sessionId]: queue,
           },
         }
       }
-      const sameRuntime =
-        (!pending?.externalSession && !intent.externalSession) ||
-        (pending?.externalSession &&
-          intent.externalSession &&
-          pending.externalSession.agentId === intent.externalSession.agentId &&
-          pending.externalSession.sessionId === intent.externalSession.sessionId)
       // Preserve returned quotes, cancelled queue text, and sequential
       // selection-toolbar prompts when another intent arrives before the
       // composer mounts or consumes the pending draft.
-      const shouldMerge =
-        Boolean(pending && sameRuntime) &&
-        (pending.mode === "append" ||
-          intent.mode === "append" ||
-          (pending.mode !== "replace" && intent.mode !== "replace"))
       const combined =
-        shouldMerge && pending
-          ? {
-              ...intent,
-              mode:
-                pending.mode === "replace" || intent.mode === "replace"
-                  ? ("replace" as const)
-                  : ("append" as const),
-              prompt:
-                intent.mode === "replace"
-                  ? mergeComposerIntentPrompt(intent.prompt ?? "", pending.prompt ?? "")
-                  : mergeComposerIntentPrompt(pending.prompt ?? "", intent.prompt ?? ""),
-              images: [...(pending.images ?? []), ...(intent.images ?? [])],
-              citations: mergeContextRefs(pending.citations ?? [], intent.citations ?? []),
-              ...(pending.waitForEmpty || intent.waitForEmpty
-                ? { waitForEmpty: true, autoSend: false }
-                : {}),
-            }
-          : intent
+        pending && canMergeIntents(pending, intent) ? mergePendingIntents(pending, intent) : intent
       return { pendingBySession: { ...state.pendingBySession, [sessionId]: combined } }
     }),
   consume: (sessionId, candidateId) => {

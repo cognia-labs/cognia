@@ -121,8 +121,25 @@ export function useTranscriptSelection(
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null)
 
   useEffect(() => {
+    let observedContainer: HTMLElement | null = null
+    const observer =
+      typeof MutationObserver !== "undefined" ? new MutationObserver(() => read()) : null
+    const syncObserver = (container: HTMLElement | null) => {
+      if (!observer || container === observedContainer) return
+      observer.disconnect()
+      observedContainer = container
+      if (container) {
+        observer.observe(container, {
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-msg-streaming"],
+        })
+      }
+    }
+
     const read = () => {
       const container = containerRef.current
+      syncObserver(container)
       const selection = window.getSelection()
       if (!container || !selection || selection.rangeCount === 0 || selection.isCollapsed) {
         setAnchor(null)
@@ -153,18 +170,10 @@ export function useTranscriptSelection(
 
     // `selectionchange` is the only event that fires for keyboard selection and
     // for a drag that ends outside the container. A MutationObserver on
-    // `data-msg-streaming` re-evaluates `anchor.streaming` the moment a live
-    // tail finishes streaming so Summarize/Explain/Translate unlock without
-    // forcing the user to re-select (#27).
+    // `data-msg-streaming` (lazily rebound if `containerRef.current` attaches
+    // later) re-evaluates `anchor.streaming` the moment a live tail finishes (#27).
+    syncObserver(containerRef.current)
     document.addEventListener("selectionchange", read)
-    const container = containerRef.current
-    const observer =
-      container && typeof MutationObserver !== "undefined" ? new MutationObserver(read) : null
-    observer?.observe(container!, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-msg-streaming"],
-    })
     return () => {
       document.removeEventListener("selectionchange", read)
       observer?.disconnect()

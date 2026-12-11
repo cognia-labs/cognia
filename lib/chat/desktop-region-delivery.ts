@@ -225,7 +225,7 @@ async function queueForSession(
   const sessionId =
     targetSessionId ??
     (options.forceNewSession ? null : useChatStore.getState().activeSessionId) ??
-    (await startNewSession()).id
+    (await startNewSession(options.forceNewSession ? { activate: false } : undefined)).id
   if (!isCurrentOwner()) return { kind: "gone" }
   if (reference) useChatStore.getState().addContextSelection(reference, sessionId)
   useComposerIntentStore.getState().stage(sessionId, {
