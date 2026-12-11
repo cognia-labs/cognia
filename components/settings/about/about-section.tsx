@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label"
 import { AboutHero } from "./about-hero"
 import { InstallAppCard } from "./install-app-card"
 import { LegalCreditsCard } from "./legal-credits-card"
+import { PostUpgradeWhatsNew } from "./post-upgrade-whats-new"
 import { ResourcesCard } from "./resources-card"
 import { SystemDiagnosticsCard } from "./system-diagnostics-card"
 import { UpdateCard } from "./update-card"
@@ -35,6 +36,8 @@ export function AboutSection() {
       </div>
 
       <AboutHero />
+
+      <PostUpgradeWhatsNew />
 
       {/*
        * Bento rhythm: the dense identity/system pair sits side by side from xl

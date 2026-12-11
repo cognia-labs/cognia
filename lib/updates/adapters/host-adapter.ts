@@ -90,6 +90,7 @@ export function createHostAdapter(deps: HostAdapterDeps): UpdateAdapter {
   return {
     kind: "host-server",
     executor: "cognia-host",
+    usesCatalog: false,
     isSupported: () => deps.listHosts().length > 0,
 
     async checkDetailed(context: UpdateCheckContext): Promise<UpdateCheckResult> {

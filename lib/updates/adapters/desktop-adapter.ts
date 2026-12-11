@@ -27,9 +27,10 @@ import type {
   UpdateCheckContext,
 } from "../adapter"
 import {
-  bestCandidate,
   bestCatalogEntry,
+  candidateFromEntry,
   isCatalogReleaseExcluded,
+  resolveDesktopReleaseNotes,
   type LookupOptions,
 } from "../catalog-lookup"
 
@@ -104,16 +105,16 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
         appVersion,
       }
       const catalogEntry = bestCatalogEntry(context.catalog, options)
-      const fromCatalog = bestCandidate(context.catalog, options)
-      if (fromCatalog) {
+      if (catalogEntry) {
+        const fromCatalog = candidateFromEntry(catalogEntry, options)
         checkedBindings.set(fromCatalog.targetVersion, {
           expectedPolicy: {
             channel: fromCatalog.channel,
             rolloutBucket: context.rolloutBucket,
             manual: context.manual,
           },
-          ...(catalogEntry?.signature ? { expectedSignature: catalogEntry.signature } : {}),
-          ...(catalogEntry?.url ? { expectedUrl: catalogEntry.url } : {}),
+          ...(catalogEntry.signature ? { expectedSignature: catalogEntry.signature } : {}),
+          ...(catalogEntry.url ? { expectedUrl: catalogEntry.url } : {}),
         })
         return [withMacHandoff(fromCatalog, family)]
       }
@@ -150,7 +151,7 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
         targetVersion: update.version,
         channel: context.channel,
         criticality: "routine",
-        releaseNotes: update.body,
+        releaseNotes: resolveDesktopReleaseNotes(undefined, update.body),
         releasedAt: update.date,
         source: "tauri-endpoint",
         // The native updater verifies package bytes when they are downloaded.

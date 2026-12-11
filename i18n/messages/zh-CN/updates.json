@@ -167,5 +167,13 @@
     "description": "{host} 当前运行的旧版本不支持在安装前校验目标版本 {version}。继续将调用旧版安装命令，以便将该主机升级到支持版本校验的新版本。",
     "cancel": "取消",
     "confirm": "继续兼容更新"
+  },
+  "releaseNotes": {
+    "collapse": "收起说明",
+    "empty": "此构建未附带版本说明。",
+    "expand": "展开完整说明",
+    "openFailed": "无法打开版本说明：{error}",
+    "publishedOn": "发布于 {date}",
+    "viewDetails": "查看完整说明"
   }
 }

@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import type { UpdateItem } from "@/lib/updates/adapter"
 import { cn } from "@/lib/utils"
+import { ReleaseNotesPreview } from "./release-notes-preview"
 
 export interface UpdateRowProps {
   item: UpdateItem
@@ -142,10 +143,14 @@ export function UpdateRow({
         <p className="text-xs text-muted-foreground">{t("interrupted")}</p>
       )}
 
-      {candidate?.releaseNotes && (
-        <p className="max-h-24 overflow-y-auto whitespace-pre-wrap text-xs text-muted-foreground">
-          {candidate.releaseNotes}
-        </p>
+      {candidate && (
+        <ReleaseNotesPreview
+          version={candidate.targetVersion}
+          notes={candidate.releaseNotes}
+          releasedAt={candidate.releasedAt}
+          detailsUrl={candidate.externalUrl}
+          testIdPrefix={`update-row-notes-${item.key}`}
+        />
       )}
 
       {(item.state === "downloading" || item.state === "installing") && (

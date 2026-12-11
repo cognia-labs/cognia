@@ -127,4 +127,39 @@ describe("checkDesktopUpdateCandidate (HU-10)", () => {
     })
     expect(mismatched).toMatchObject({ version: "2.0.0", catalogMismatch: true })
   })
+
+  it("prefers signed catalog release notes over native text and ignores empty native strings (A04)", async () => {
+    const withEmptyNative = await checkDesktopUpdateCandidate(OPTIONS, {
+      appVersion: "1.0.0",
+      osFamily: () => "windows",
+      fetchCatalog: async () => ({
+        status: "ok",
+        entries: [desktopEntry({ version: "2.0.0", releaseNotes: "Signed catalog notes" })],
+      }),
+      checkNative: async () => ({ version: "2.0.0", body: "" }),
+    })
+    expect(withEmptyNative?.body).toBe("Signed catalog notes")
+
+    const withDifferentNative = await checkDesktopUpdateCandidate(OPTIONS, {
+      appVersion: "1.0.0",
+      osFamily: () => "windows",
+      fetchCatalog: async () => ({
+        status: "ok",
+        entries: [desktopEntry({ version: "2.0.0", releaseNotes: "Signed catalog notes" })],
+      }),
+      checkNative: async () => ({ version: "2.0.0", body: "Raw native notes" }),
+    })
+    expect(withDifferentNative?.body).toBe("Signed catalog notes")
+
+    const fallbackToNative = await checkDesktopUpdateCandidate(OPTIONS, {
+      appVersion: "1.0.0",
+      osFamily: () => "windows",
+      fetchCatalog: async () => ({
+        status: "ok",
+        entries: [desktopEntry({ version: "2.0.0", releaseNotes: undefined })],
+      }),
+      checkNative: async () => ({ version: "2.0.0", body: "Fallback native notes" }),
+    })
+    expect(fallbackToNative?.body).toBe("Fallback native notes")
+  })
 })

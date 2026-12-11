@@ -10,6 +10,9 @@ import {
   RELEASES_URL,
   TERMS_URL,
   WEBSITE_URL,
+  releaseChangelogUrl,
+  releaseTagUrl,
+  websiteChangelogUrl,
 } from "./external-urls"
 
 describe("external-urls", () => {
@@ -24,10 +27,15 @@ describe("external-urls", () => {
     expect(WEBSITE_URL).toBe("https://cognia.cn")
   })
 
-  it("derives sub-URLs from the repo root", () => {
+  it("derives sub-URLs from the repo root and public website changelog (A02)", () => {
     expect(ISSUES_URL).toBe(`${GITHUB_URL}/issues`)
     expect(RELEASES_URL).toBe(`${GITHUB_URL}/releases`)
-    expect(CHANGELOG_URL).toBe(RELEASES_URL)
+    expect(CHANGELOG_URL).toBe(`${WEBSITE_URL}/changelog`)
+    expect(websiteChangelogUrl("en")).toBe(`${WEBSITE_URL}/changelog`)
+    expect(websiteChangelogUrl("zh-CN")).toBe(`${WEBSITE_URL}/zh/changelog`)
+    expect(releaseChangelogUrl("1.2.0", "en")).toBe(`${WEBSITE_URL}/changelog/v1.2.0`)
+    expect(releaseChangelogUrl("v1.2.0", "zh-CN")).toBe(`${WEBSITE_URL}/zh/changelog/v1.2.0`)
+    expect(releaseTagUrl("1.2.0")).toBe(`${RELEASES_URL}/tag/v1.2.0`)
     expect(LICENSE_URL.startsWith(`${GITHUB_URL}/blob/`)).toBe(true)
     expect(COMMUNITY_URL).toBe(`${GITHUB_URL}/discussions`)
   })

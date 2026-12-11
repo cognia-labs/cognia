@@ -167,5 +167,13 @@
     "description": "{host} is running an older release that does not support confirming version {version} before installing. Continuing uses the legacy install command so the host can upgrade to a version with verification.",
     "cancel": "Cancel",
     "confirm": "Continue legacy update"
+  },
+  "releaseNotes": {
+    "collapse": "Show less",
+    "empty": "No release notes provided for this build.",
+    "expand": "Read full notes",
+    "openFailed": "Could not open release notes: {error}",
+    "publishedOn": "Released {date}",
+    "viewDetails": "Full release notes"
   }
 }

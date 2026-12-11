@@ -154,13 +154,22 @@
   "versionUnknown": "—",
   "webBadge": "网页预览",
   "whatsNew": {
+    "currentBadge": "当前版本",
+    "dismiss": "知道了",
+    "fullChangelog": "查看完整变更日志",
     "highlights": {
       "claudeCodeClient": "完整的 Claude Code 桌面客户端，含对话、智能体与工作流",
       "crossPlatform": "一套代码同时覆盖桌面（Tauri）、网页与移动端（Capacitor）",
       "foundation": "首个公开基础版本发布",
       "pluginSystem": "可扩展插件系统，内置应用内市场"
     },
+    "migrationHeading": "迁移步骤",
+    "openFailed": "无法打开链接：{error}",
+    "postUpgradeSummary": "已从 {from} 升级至 {to}",
+    "postUpgradeTitle": "{version} 新特性",
+    "releasePage": "版本详情",
+    "rollbackHeading": "回退指引",
     "title": "更新日志",
-    "viewAll": "查看全部版本"
+    "viewAll": "GitHub Releases"
   }
 }

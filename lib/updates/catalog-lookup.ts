@@ -22,12 +22,23 @@ export function visibleChannels(channel: UpdateChannel): UpdateChannel[] {
   return ["stable"]
 }
 
-/** Numeric semver compare that tolerates prerelease suffixes and a `v` prefix. */
+/**
+ * SemVer 2.0.0 §11 precedence compare tolerating a `v` prefix and short cores.
+ *
+ * Prerelease identifiers are compared dot-by-dot: numeric identifiers compare
+ * as integers (`beta.2 < beta.10`), numeric identifiers always have lower
+ * precedence than non-numeric identifiers, shorter prefixes rank lower when
+ * all preceding identifiers match, and build metadata (`+...`) is ignored.
+ */
 export function compareVersions(a: string, b: string): number {
   const parse = (v: string) => {
-    const [core, pre = ""] = v.replace(/^v/i, "").split("-", 2)
+    const withoutBuild = v.trim().replace(/^v/i, "").split("+", 1)[0] ?? ""
+    const dashIndex = withoutBuild.indexOf("-")
+    const core = dashIndex === -1 ? withoutBuild : withoutBuild.slice(0, dashIndex)
+    const preRaw = dashIndex === -1 ? "" : withoutBuild.slice(dashIndex + 1)
     const parts = core.split(".").map((n) => Number.parseInt(n, 10) || 0)
     while (parts.length < 3) parts.push(0)
+    const pre = preRaw ? preRaw.split(".") : []
     return { parts, pre }
   }
   const left = parse(a)
@@ -36,10 +47,77 @@ export function compareVersions(a: string, b: string): number {
     if (left.parts[i] !== right.parts[i]) return left.parts[i] < right.parts[i] ? -1 : 1
   }
   // A release outranks any prerelease of the same core version.
-  if (left.pre === right.pre) return 0
-  if (!left.pre) return 1
-  if (!right.pre) return -1
-  return left.pre < right.pre ? -1 : 1
+  if (left.pre.length === 0 && right.pre.length === 0) return 0
+  if (left.pre.length === 0) return 1
+  if (right.pre.length === 0) return -1
+  const len = Math.max(left.pre.length, right.pre.length)
+  for (let i = 0; i < len; i += 1) {
+    if (i >= left.pre.length) return -1
+    if (i >= right.pre.length) return 1
+    const l = left.pre[i]!
+    const r = right.pre[i]!
+    if (l === r) continue
+    const lNumeric = /^\d+$/.test(l)
+    const rNumeric = /^\d+$/.test(r)
+    if (lNumeric && rNumeric) {
+      const ln = Number(l)
+      const rn = Number(r)
+      if (ln !== rn) return ln < rn ? -1 : 1
+      continue
+    }
+    if (lNumeric) return -1
+    if (rNumeric) return 1
+    return l < r ? -1 : 1
+  }
+  return 0
+}
+
+/** Normalize optional release notes so empty/whitespace strings never mask valid notes (A04). */
+export function normalizeReleaseNotes(notes: string | null | undefined): string | undefined {
+  if (typeof notes !== "string") return undefined
+  const trimmed = notes.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+/**
+ * Shared desktop release notes precedence for About and Update Center (A04).
+ *
+ * Always prefers non-empty signed catalog release notes over the uncurated
+ * native fallback feed, falling back to non-empty native notes only when the
+ * catalog provides none. Empty strings never mask valid notes.
+ */
+export function resolveDesktopReleaseNotes(
+  catalogNotes: string | null | undefined,
+  nativeNotes: string | null | undefined
+): string | undefined {
+  return normalizeReleaseNotes(catalogNotes) ?? normalizeReleaseNotes(nativeNotes)
+}
+
+/**
+ * Derive the deterministic Android `versionCode` for a supported SemVer string
+ * (mirrors `scripts/sync/version-sync.mjs:getAndroidVersion`), or null when
+ * outside the mobile version-code scheme.
+ */
+export function androidVersionCodeFor(version: string): number | null {
+  const match =
+    /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?$/i.exec(
+      version.trim()
+    )
+  if (!match) return null
+  const [major, minor, patch] = match.slice(1, 4).map(Number)
+  if (major > 99 || minor > 99 || patch > 99) return null
+  const stageName = match[4]?.toLowerCase()
+  const stageNum = match[5] !== undefined ? Number(match[5]) : 0
+  if (stageName && stageNum > 499) return null
+  const stage =
+    stageName === "alpha"
+      ? 1 + stageNum
+      : stageName === "beta"
+        ? 501 + stageNum
+        : stageName === "rc"
+          ? 1001 + stageNum
+          : 1999
+  return (major * 10000 + minor * 100 + patch) * 2000 + stage
 }
 
 export function isNewerVersion(candidate: string, current: string | null): boolean {
@@ -94,34 +172,86 @@ export function isCatalogReleaseExcluded(
   )
 }
 
+function buildRevocationIndex(
+  entries: readonly CatalogEntry[],
+  kind: UpdateAssetKind,
+  assetId: string
+): { allRevoked: boolean; versions: Set<string> } {
+  let allRevoked = false
+  const versions = new Set<string>()
+  for (const entry of entries) {
+    if (entry.revoked !== true || entry.kind !== kind || entry.assetId !== assetId) continue
+    if (entry.version === "*") allRevoked = true
+    else versions.add(entry.version)
+  }
+  return { allRevoked, versions }
+}
+
 /**
- * Best candidate for one asset, or null when the catalog offers nothing this
- * device may install. Revoked entries are dropped before any comparison so a
- * pulled release cannot win on version number alone.
+ * Best eligible, non-revoked catalog entry for one asset, retaining artifact metadata.
+ * Uses a single O(N) revocation pass instead of rescanning the catalog per entry (P05).
  */
-/** Best eligible, non-revoked catalog entry for one asset, retaining artifact metadata. */
 export function bestCatalogEntry(
   entries: readonly CatalogEntry[] | null,
   options: LookupOptions
 ): CatalogEntry | null {
   if (!entries || entries.length === 0) return null
-  const matches = entries.filter(
-    (entry) =>
-      matchesAsset(entry, options) &&
-      isEligibleRelease(entry, options) &&
-      !isRevokedRelease(entries, options.kind, options.assetId, entry.version)
-  )
-  if (matches.length === 0) return null
-  return matches.reduce((a, b) => (compareVersions(b.version, a.version) > 0 ? b : a))
+  const revocations = buildRevocationIndex(entries, options.kind, options.assetId)
+  if (revocations.allRevoked) return null
+
+  let best: CatalogEntry | null = null
+  for (const entry of entries) {
+    if (!matchesAsset(entry, options)) continue
+    if (revocations.versions.has(entry.version)) continue
+    if (!isEligibleRelease(entry, options)) continue
+    if (!best || compareVersions(entry.version, best.version) > 0) {
+      best = entry
+    }
+  }
+  return best
 }
 
-export function bestCandidate(
+/**
+ * Find the exact catalog entry matching a store-reported version name or
+ * Android build code (A05). Never falls back to a different version so notes
+ * and criticality stay strictly bound to what the store will actually install.
+ */
+export function findCatalogEntryForVersion(
   entries: readonly CatalogEntry[] | null,
-  options: LookupOptions
-): UpdateCandidate | null {
-  const best = bestCatalogEntry(entries, options)
-  if (!best) return null
+  options: LookupOptions,
+  target: { versionName?: string | null; versionCode?: string | null }
+): CatalogEntry | null {
+  if (!entries || entries.length === 0) return null
+  const revocations = buildRevocationIndex(entries, options.kind, options.assetId)
+  if (revocations.allRevoked) return null
 
+  const wantedName = target.versionName?.trim().replace(/^v/i, "") || null
+  const wantedCode =
+    target.versionCode !== undefined && target.versionCode !== null
+      ? Number.parseInt(String(target.versionCode).trim(), 10)
+      : Number.NaN
+  const hasValidCode = Number.isInteger(wantedCode) && wantedCode > 0
+
+  if (!wantedName && !hasValidCode) return null
+
+  const channels = visibleChannels(options.channel)
+  for (const entry of entries) {
+    if (!matchesAsset(entry, options)) continue
+    if (entry.revoked || revocations.versions.has(entry.version)) continue
+    if (!channels.includes(entry.channel)) continue
+
+    const entryVersion = entry.version.trim().replace(/^v/i, "")
+    if (wantedName) {
+      if (entryVersion === wantedName) return entry
+    } else if (hasValidCode) {
+      if (androidVersionCodeFor(entryVersion) === wantedCode) return entry
+    }
+  }
+  return null
+}
+
+/** Build an UpdateCandidate directly from an already-selected CatalogEntry (P05). */
+export function candidateFromEntry(best: CatalogEntry, options: LookupOptions): UpdateCandidate {
   return {
     assetId: options.assetId,
     kind: options.kind,
@@ -131,7 +261,7 @@ export function bestCandidate(
     channel: best.channel,
     criticality: best.criticality,
     compatibility: best.compatibility,
-    releaseNotes: best.releaseNotes,
+    releaseNotes: normalizeReleaseNotes(best.releaseNotes),
     releasedAt: best.releasedAt,
     rollout: best.rollout,
     source: "catalog",
@@ -140,6 +270,15 @@ export function bestCandidate(
     permissionsExpanded: best.permissionsExpanded,
     externalUrl: best.externalUrl,
   }
+}
+
+export function bestCandidate(
+  entries: readonly CatalogEntry[] | null,
+  options: LookupOptions
+): UpdateCandidate | null {
+  const best = bestCatalogEntry(entries, options)
+  if (!best) return null
+  return candidateFromEntry(best, options)
 }
 
 /**

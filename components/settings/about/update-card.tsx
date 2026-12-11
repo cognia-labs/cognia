@@ -44,6 +44,7 @@ import {
   type UpdateProgress,
 } from "@/lib/tauri/updater"
 import { DesktopActiveWorkDialog } from "@/components/updates/active-work-dialog"
+import { ReleaseNotesPreview } from "@/components/updates/release-notes-preview"
 import { checkDesktopUpdateCandidate } from "@/lib/updates/desktop-check"
 import {
   ensureDesktopReadinessGuard,
@@ -420,11 +421,14 @@ export function UpdateCard() {
           <AlertTitle className="text-sm">
             {t("updates.updateAvailable", { version: available.version })}
           </AlertTitle>
-          {available.body && (
-            <AlertDescription className="whitespace-pre-wrap text-xs">
-              {available.body}
-            </AlertDescription>
-          )}
+          <AlertDescription className="mt-1">
+            <ReleaseNotesPreview
+              version={available.version}
+              notes={available.body}
+              releasedAt={available.date}
+              testIdPrefix="update-alert-notes"
+            />
+          </AlertDescription>
         </Alert>
       )}
 

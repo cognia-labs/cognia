@@ -50,6 +50,7 @@ export function createCharacterPackAdapter(deps: CharacterPackAdapterDeps = {}):
   return {
     kind: "character-pack",
     executor: "character-pack-runtime",
+    usesCatalog: false,
     isSupported: () => deps.isSupported?.() ?? Boolean(deps.listPacks),
 
     async check(context: UpdateCheckContext): Promise<UpdateCandidate[]> {

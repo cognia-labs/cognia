@@ -565,4 +565,126 @@ describe("current Play capability and download readiness", () => {
       })
     ).resolves.toEqual({ state: "awaiting-restart" })
   })
+
+  it("never pairs Play 2.0.0 with a newer catalog 3.0.0's notes or critical immediate-update policy (A05)", async () => {
+    const performImmediateUpdate = jest.fn(async () => "started" as const)
+    const startFlexibleUpdate = jest.fn(async () => "started" as const)
+    const adapter = createMobileAdapter("mobile-android", {
+      appVersion: "1.0.0",
+      playCore: playCore({
+        getAppUpdateInfo: async () => ({
+          kind: "ok" as const,
+          value: {
+            availability: "available" as const,
+            currentVersionName: "1.0.0",
+            availableVersionName: "2.0.0",
+            flexibleAllowed: true,
+            immediateAllowed: true,
+            downloaded: false,
+          },
+        }),
+        performImmediateUpdate,
+        startFlexibleUpdate,
+      }),
+    })
+    const catalog: CatalogEntry[] = [
+      entry({
+        kind: "mobile-android",
+        executor: "google-play",
+        version: "3.0.0",
+        criticality: "critical",
+        releaseNotes: "Critical 3.0.0 notes",
+      }),
+    ]
+    const [candidate] = await adapter.check({ ...CONTEXT, catalog })
+    expect(candidate.targetVersion).toBe("2.0.0")
+    expect(candidate.releaseNotes).toBeUndefined()
+    expect(candidate.criticality).toBe("routine")
+
+    await adapter.apply(candidate, { consented: true })
+    expect(performImmediateUpdate).not.toHaveBeenCalled()
+    expect(startFlexibleUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it("never leaks catalog 3.0.0 as targetVersion when Play only reports unmatched versionCode 200 (A05)", async () => {
+    const adapter = createMobileAdapter("mobile-android", {
+      appVersion: "1.0.0",
+      playCore: playCore({
+        getAppUpdateInfo: async () => ({
+          kind: "ok" as const,
+          value: {
+            availability: "available" as const,
+            currentVersionName: "1.0.0",
+            availableVersionCode: "200",
+            flexibleAllowed: true,
+            immediateAllowed: true,
+            downloaded: false,
+          },
+        }),
+      }),
+    })
+    const catalog: CatalogEntry[] = [
+      entry({
+        kind: "mobile-android",
+        executor: "google-play",
+        version: "3.0.0",
+        criticality: "critical",
+        releaseNotes: "Critical 3.0.0 notes",
+      }),
+    ]
+    const [candidate] = await adapter.check({ ...CONTEXT, catalog })
+    expect(candidate.targetVersion).toBe("200")
+    expect(candidate.releaseNotes).toBeUndefined()
+    expect(candidate.criticality).toBe("routine")
+  })
+
+  it("surfaces catalog candidate when Play returns unknown while preserving not-available veto (A09)", async () => {
+    const catalog: CatalogEntry[] = [
+      entry({
+        kind: "mobile-android",
+        executor: "google-play",
+        version: "2.0.0",
+        releaseNotes: "Catalog 2.0.0 notes",
+      }),
+    ]
+    const unknownAdapter = createMobileAdapter("mobile-android", {
+      appVersion: "1.0.0",
+      playCore: playCore({
+        getAppUpdateInfo: async () => ({
+          kind: "ok" as const,
+          value: {
+            availability: "unknown" as const,
+            currentVersionName: "1.0.0",
+            flexibleAllowed: false,
+            immediateAllowed: false,
+            downloaded: false,
+          },
+        }),
+      }),
+    })
+    const unknownResult = await unknownAdapter.check({ ...CONTEXT, catalog })
+    expect(unknownResult).toHaveLength(1)
+    expect(unknownResult[0]).toMatchObject({
+      targetVersion: "2.0.0",
+      source: "catalog",
+      releaseNotes: "Catalog 2.0.0 notes",
+    })
+
+    const notAvailableAdapter = createMobileAdapter("mobile-android", {
+      appVersion: "1.0.0",
+      playCore: playCore({
+        getAppUpdateInfo: async () => ({
+          kind: "ok" as const,
+          value: {
+            availability: "not-available" as const,
+            currentVersionName: "1.0.0",
+            flexibleAllowed: false,
+            immediateAllowed: false,
+            downloaded: false,
+          },
+        }),
+      }),
+    })
+    expect(await notAvailableAdapter.check({ ...CONTEXT, catalog })).toEqual([])
+  })
 })

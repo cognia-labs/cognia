@@ -22,11 +22,31 @@ export const GITHUB_URL = "https://github.com/cognia-labs/cognia"
 /** Issue tracker — used by the About "Report an issue" link. */
 export const ISSUES_URL = `${GITHUB_URL}/issues`
 
-/** GitHub Releases — the canonical "what's new" / download history. */
+/** GitHub Releases — tag archives and platform installers. */
 export const RELEASES_URL = `${GITHUB_URL}/releases`
 
-/** Full changelog. We point at the releases page (release notes live there). */
-export const CHANGELOG_URL = RELEASES_URL
+/** Full public changelog on the product website (with localized routes). */
+export const CHANGELOG_URL = `${WEBSITE_URL}/changelog`
+
+/** Locale-aware public changelog URL on the product website (A02). */
+export function websiteChangelogUrl(locale?: string): string {
+  const isZh = typeof locale === "string" && locale.toLowerCase().startsWith("zh")
+  return isZh ? `${WEBSITE_URL}/zh/changelog` : CHANGELOG_URL
+}
+
+/** Deep link to one release's curated notes on the product website (A02, A07). */
+export function releaseChangelogUrl(version: string, locale?: string): string {
+  const clean = version.trim()
+  const tag = clean.startsWith("v") ? clean : `v${clean}`
+  return `${websiteChangelogUrl(locale)}/${encodeURIComponent(tag)}`
+}
+
+/** Direct GitHub Release tag URL for one version. */
+export function releaseTagUrl(version: string): string {
+  const clean = version.trim()
+  const tag = clean.startsWith("v") ? clean : `v${clean}`
+  return `${RELEASES_URL}/tag/${encodeURIComponent(tag)}`
+}
 
 /**
  * Repository licence page. The repo currently has no root `LICENSE` file, so

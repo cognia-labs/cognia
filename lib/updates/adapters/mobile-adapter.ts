@@ -26,7 +26,12 @@ import type {
   UpdateApplyResult,
   UpdateCheckContext,
 } from "../adapter"
-import { bestCandidate } from "../catalog-lookup"
+import {
+  bestCandidate,
+  findCatalogEntryForVersion,
+  isRevokedRelease,
+  normalizeReleaseNotes,
+} from "../catalog-lookup"
 import { requireCatalog } from "../adapter"
 
 export const MOBILE_ASSET_ID = "app"
@@ -77,40 +82,79 @@ export function createMobileAdapter(
             info.value.availability === "in-progress" ||
             info.value.downloaded)
         ) {
-          const catalogEntry = bestCandidate(context.catalog, {
+          const currentVersion = info.value.currentVersionName ?? appVersion
+          const lookupOptions = {
             kind,
             assetId: MOBILE_ASSET_ID,
             executor,
-            currentVersion: info.value.currentVersionName ?? appVersion,
+            currentVersion,
             channel: context.channel,
+            appVersion: currentVersion,
+          }
+          // A05: Strictly bind catalog metadata (notes, criticality, breaking flag)
+          // to the exact version Play offers. Never pair Play's 2.0.0 with a
+          // higher catalog release's 3.0.0 notes or critical immediate-update flag.
+          const matchedEntry = findCatalogEntryForVersion(context.catalog, lookupOptions, {
+            versionName: info.value.availableVersionName,
+            versionCode: info.value.availableVersionCode,
           })
+          const resolvedTargetVersion =
+            info.value.availableVersionName?.trim() ||
+            matchedEntry?.version ||
+            info.value.availableVersionCode?.trim() ||
+            ""
+          if (
+            resolvedTargetVersion &&
+            isRevokedRelease(context.catalog, kind, MOBILE_ASSET_ID, resolvedTargetVersion)
+          ) {
+            return []
+          }
           return [
             {
               assetId: MOBILE_ASSET_ID,
               kind,
               executor,
-              currentVersion: info.value.currentVersionName ?? appVersion,
-              targetVersion:
-                info.value.availableVersionName ??
-                catalogEntry?.targetVersion ??
-                info.value.availableVersionCode ??
-                "",
+              currentVersion,
+              targetVersion: resolvedTargetVersion,
               ...(info.value.downloaded ||
               (info.value.availability === "in-progress" && info.value.immediateAllowed)
                 ? { action: "install-in-app" as const }
                 : {}),
-              channel: context.channel,
-              criticality: catalogEntry?.criticality ?? "routine",
-              compatibility: catalogEntry?.compatibility,
-              releaseNotes: catalogEntry?.releaseNotes,
-              rollout: catalogEntry?.rollout,
+              channel: matchedEntry?.channel ?? context.channel,
+              criticality: matchedEntry?.criticality ?? "routine",
+              compatibility: matchedEntry?.compatibility,
+              releaseNotes: normalizeReleaseNotes(matchedEntry?.releaseNotes),
+              releasedAt: matchedEntry?.releasedAt,
+              rollout: matchedEntry?.rollout,
               source: "store",
               provenance: "verified",
               externalUrl: PLAY_STORE_URL,
             },
           ]
         }
-        if (info.kind === "ok") return []
+        // Explicit `not-available` from Play retains its veto.
+        if (info.kind === "ok" && info.value.availability === "not-available") return []
+        // A09: `unknown` availability from Play must not silently hide a valid
+        // signed-catalog candidate — fall through to the catalog as a store-link
+        // handoff when the catalog is available, or return empty if unreachable.
+        if (info.kind === "ok" && info.value.availability === "unknown") {
+          const fallback = bestCandidate(context.catalog, {
+            kind,
+            assetId: MOBILE_ASSET_ID,
+            executor,
+            currentVersion: info.value.currentVersionName ?? appVersion,
+            channel: context.channel,
+            appVersion: info.value.currentVersionName ?? appVersion,
+          })
+          if (!fallback) return []
+          return [
+            {
+              ...fallback,
+              source: "catalog",
+              externalUrl: fallback.externalUrl ?? storeUrl() ?? PLAY_STORE_URL,
+            },
+          ]
+        }
         // Play Core is unreachable. Fall through to the catalog so the user
         // still learns a newer build exists.
       }

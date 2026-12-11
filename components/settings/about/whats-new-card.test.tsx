@@ -1,9 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("@/lib/constants/release-notes", () => ({
+  ...jest.requireActual("@/lib/constants/release-notes"),
   RELEASES: [
     { version: "0.1.0", date: "2026-05-30", highlightKeys: ["foundation", "crossPlatform"] },
   ],
@@ -11,21 +12,36 @@ jest.mock("@/lib/constants/release-notes", () => ({
 
 const openExternalMock = jest.fn(async (_u: string) => {})
 jest.mock("@/lib/tauri/opener", () => ({ openExternal: (u: string) => openExternalMock(u) }))
+jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 
+import { toast } from "sonner"
 import { WhatsNewCard } from "./whats-new-card"
-import { RELEASES_URL } from "@/lib/constants/external-urls"
+import { CHANGELOG_URL, RELEASES_URL } from "@/lib/constants/external-urls"
+
+beforeEach(() => {
+  jest.clearAllMocks()
+})
 
 describe("<WhatsNewCard />", () => {
-  it("renders the latest release expanded with translated highlights", () => {
+  it("renders the latest release expanded with UTC date and translated highlights (A01, A03)", () => {
     render(<WhatsNewCard />)
     expect(screen.getByTestId("whatsnew-trigger-0.1.0")).toHaveTextContent("0.1.0")
-    // The latest release is open by default; its highlights resolve via i18n.
+    expect(screen.getByTestId("whatsnew-trigger-0.1.0")).toHaveTextContent("May 30, 2026")
     expect(screen.getByText("Initial public foundation release")).toBeInTheDocument()
   })
 
-  it("opens the full releases history", () => {
+  it("provides native links to the website changelog and GitHub releases and surfaces open errors (A02)", async () => {
     render(<WhatsNewCard />)
-    fireEvent.click(screen.getByTestId("whatsnew-view-all"))
+    const changelogLink = screen.getByTestId("whatsnew-full-changelog")
+    expect(changelogLink).toHaveAttribute("href", CHANGELOG_URL)
+    fireEvent.click(changelogLink)
+    expect(openExternalMock).toHaveBeenCalledWith(CHANGELOG_URL)
+
+    const releasesLink = screen.getByTestId("whatsnew-view-all")
+    expect(releasesLink).toHaveAttribute("href", RELEASES_URL)
+    openExternalMock.mockRejectedValueOnce(new Error("opener failed"))
+    fireEvent.click(releasesLink)
     expect(openExternalMock).toHaveBeenCalledWith(RELEASES_URL)
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
   })
 })

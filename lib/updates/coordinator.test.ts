@@ -41,6 +41,7 @@ function stubAdapter(
   return {
     kind: overrides.kind ?? "desktop",
     executor: overrides.executor ?? "tauri",
+    usesCatalog: overrides.usesCatalog,
     isSupported: overrides.isSupported ?? (() => true),
     check: overrides.check ?? (async () => overrides.candidates ?? []),
     checkDetailed: overrides.checkDetailed,
@@ -1459,5 +1460,58 @@ describe("disposed account scope (U10)", () => {
     await fresh.coordinator.check({ manual: true })
     expect(fresh.coordinator.getItem("mobile-android:app")?.state).toBe("available")
     expect(fresh.coordinator.getItem("mobile-android:app")?.candidate?.targetVersion).toBe("2.1.0")
+  })
+
+  it("marks known rows checking immediately and runs catalog-independent adapters without waiting on slow catalog fetch (P04)", async () => {
+    let releaseCatalog!: (value: { status: "ok"; entries: [] }) => void
+    const catalogGate = new Promise<{ status: "ok"; entries: [] }>((resolve) => {
+      releaseCatalog = resolve
+    })
+    let hostCompletedBeforeCatalog = false
+    const hostAdapter = stubAdapter({
+      kind: "host-server",
+      executor: "cognia-host",
+      usesCatalog: false,
+      check: async () => {
+        hostCompletedBeforeCatalog = true
+        return [
+          candidate({
+            kind: "host-server",
+            executor: "cognia-host",
+            assetId: "host-1",
+            targetVersion: "2.0.0",
+          }),
+        ]
+      },
+    })
+    const desktopAdapter = stubAdapter({
+      kind: "desktop",
+      executor: "tauri",
+      candidates: [],
+    })
+
+    const { coordinator, settings } = makeCoordinator([desktopAdapter, hostAdapter], {
+      fetchCatalog: () => catalogGate,
+    })
+    settings.snapshots = {
+      "desktop:app": { assetId: "app", kind: "desktop", state: "current" },
+    }
+    await coordinator.restore()
+
+    const statesObserved: string[] = []
+    coordinator.subscribe(() => {
+      const state = coordinator.getItem("desktop:app")?.state
+      if (state) statesObserved.push(state)
+    })
+
+    const checkPromise = coordinator.check({ manual: true })
+    await new Promise((r) => setTimeout(r, 10))
+    // Desktop row transitioned to checking and independent host adapter completed while catalog is still pending.
+    expect(statesObserved).toContain("checking")
+    expect(hostCompletedBeforeCatalog).toBe(true)
+    expect(coordinator.getItem("host-server:host-1")?.state).toBe("available")
+
+    releaseCatalog({ status: "ok", entries: [] })
+    await checkPromise
   })
 })

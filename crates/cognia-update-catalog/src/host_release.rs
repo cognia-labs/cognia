@@ -88,33 +88,73 @@ pub struct HostReleaseQuery<'a> {
     pub manual: bool,
 }
 
-/// Numeric semver compare tolerating a `v` prefix and a prerelease suffix;
-/// the same order as `compareVersions` in `lib/updates/catalog-lookup.ts`.
+/// SemVer 2.0.0 §11 precedence compare tolerating a `v` prefix and short cores;
+/// mirrors `compareVersions` in `lib/updates/catalog-lookup.ts`.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
-    fn parse(version: &str) -> ([u64; 3], &str) {
+    fn parse(version: &str) -> ([u64; 3], Vec<&str>) {
+        let version = version.trim();
         let version = version
             .strip_prefix('v')
             .or_else(|| version.strip_prefix('V'))
             .unwrap_or(version);
-        // Like JavaScript's `split("-", 2)`: the prerelease ends at a second hyphen.
-        let mut pieces = version.split('-');
-        let core = pieces.next().unwrap_or_default();
-        let pre = pieces.next().unwrap_or_default();
+        let without_build = version.split('+').next().unwrap_or_default();
+        let (core, pre_raw) = match without_build.split_once('-') {
+            Some((c, p)) => (c, p),
+            None => (without_build, ""),
+        };
         let mut parts = [0u64; 3];
         for (slot, part) in parts.iter_mut().zip(core.split('.')) {
             let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
             *slot = digits.parse().unwrap_or(0);
         }
+        let pre = if pre_raw.is_empty() {
+            Vec::new()
+        } else {
+            pre_raw.split('.').collect()
+        };
         (parts, pre)
     }
     let (left, left_pre) = parse(a);
     let (right, right_pre) = parse(b);
-    left.cmp(&right).then_with(|| match (left_pre, right_pre) {
-        (l, r) if l == r => Ordering::Equal,
+    left.cmp(&right).then_with(|| {
+        if left_pre.is_empty() && right_pre.is_empty() {
+            return Ordering::Equal;
+        }
         // A release outranks any prerelease of the same core version.
-        ("", _) => Ordering::Greater,
-        (_, "") => Ordering::Less,
-        (l, r) => l.cmp(r),
+        if left_pre.is_empty() {
+            return Ordering::Greater;
+        }
+        if right_pre.is_empty() {
+            return Ordering::Less;
+        }
+        let len = left_pre.len().max(right_pre.len());
+        for i in 0..len {
+            let Some(l) = left_pre.get(i) else {
+                return Ordering::Less;
+            };
+            let Some(r) = right_pre.get(i) else {
+                return Ordering::Greater;
+            };
+            if l == r {
+                continue;
+            }
+            let l_num = !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit());
+            let r_num = !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit());
+            return match (l_num, r_num) {
+                (true, true) => {
+                    let ln = l.parse::<u128>().unwrap_or(0);
+                    let rn = r.parse::<u128>().unwrap_or(0);
+                    match ln.cmp(&rn) {
+                        Ordering::Equal => continue,
+                        other => other,
+                    }
+                }
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                (false, false) => l.cmp(r),
+            };
+        }
+        Ordering::Equal
     })
 }
 
@@ -538,6 +578,23 @@ mod tests {
         assert_eq!(
             compare_versions("1.2.0-beta.2", "1.2.0-beta.1"),
             Ordering::Greater
+        );
+        // SemVer 2.0.0 §11: numeric prerelease identifiers compare numerically, not lexically (A06).
+        assert_eq!(
+            compare_versions("1.2.0-beta.10", "1.2.0-beta.2"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha.1", "1.0.0-alpha.beta"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha", "1.0.0-alpha.1"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("1.0.0+build.1", "1.0.0+build.2"),
+            Ordering::Equal
         );
         assert_eq!(compare_versions("1.2", "1.2.0"), Ordering::Equal);
     }

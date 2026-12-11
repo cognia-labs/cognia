@@ -1,21 +1,24 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, it } from "node:test"
 
 import {
+  APP_RELEASE_NOTES_GENERATED_PATH,
   APP_STORE_MAX_CHARS,
   GOOGLE_PLAY_MAX_CHARS,
   buildAppReleaseNotes,
   compareSemver,
   loadCuratedReleaseNotes,
+  loadUpdaterNotesForVersion,
   renderGitHubReleaseBody,
   renderStoreNotes,
   renderUpdaterNotes,
   validateChangesets,
   validateReleaseNotes,
 } from "./release-notes.mjs"
+import { entryProblems, hostEntries } from "./update-catalog.mjs"
 
 function sampleNote(overrides = {}) {
   return {
@@ -214,5 +217,40 @@ describe("curated release notes validation and rendering", () => {
     assert.equal(list[0].version, "1.2.0")
     assert.deepEqual(list[0].highlightKeys, ["unifiedNotes", "playFix"])
     assert.equal(list[0].changelogUrl, "https://cognia.cn/changelog/v1.2.0")
+  })
+
+  it("keeps curated release notes, updater notes, signed catalog entries, and in-app feed aligned end to end (P06)", () => {
+    const { note, updaterNotes, githubBody } = loadUpdaterNotesForVersion("0.1.0")
+    assert.equal(note.version, "0.1.0")
+    assert.ok(updaterNotes.length > 0)
+    assert.match(githubBody, /<!-- cognia-notes:zh:start -->/)
+
+    // Signed catalog accepts the exact canonical updater notes.
+    const catalogEntries = hostEntries({
+      version: note.version,
+      channel: note.channel,
+      target: "darwin-arm64",
+      releasedAt: `${note.releasedAt}T00:00:00Z`,
+      criticality: note.criticality,
+      releaseNotes: updaterNotes,
+      contractVersion: 3,
+      catalogHash: "a".repeat(64),
+      sourceRevision: "3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+      archive: {
+        url: "https://github.com/cognia-labs/cognia/releases/download/v0.1.0/cognia-host-0.1.0-darwin-arm64.tar.gz",
+        sha256: "b".repeat(64),
+        sizeBytes: 1024,
+      },
+    })
+    assert.deepEqual(entryProblems(catalogEntries), [])
+
+    // In-app generated JSON stays aligned with the curated record.
+    const appFeed = JSON.parse(
+      readFileSync(new URL(`../../${APP_RELEASE_NOTES_GENERATED_PATH}`, import.meta.url), "utf8")
+    )
+    const entry = appFeed.find((item) => item.version === "0.1.0")
+    assert.ok(entry)
+    assert.equal(entry.date, note.releasedAt.slice(0, 10))
+    assert.deepEqual(entry.summary, note.summary)
   })
 })

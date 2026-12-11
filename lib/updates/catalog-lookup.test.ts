@@ -1,10 +1,13 @@
 import {
+  androidVersionCodeFor,
   bestCandidate,
   compareVersions,
+  findCatalogEntryForVersion,
   isNewerVersion,
   isRevokedRelease,
   isCatalogReleaseExcluded,
   releaseProvenance,
+  resolveDesktopReleaseNotes,
   visibleChannels,
 } from "./catalog-lookup"
 import type { CatalogEntry } from "./catalog-types"
@@ -41,6 +44,61 @@ describe("compareVersions", () => {
 
   it("treats a missing current version as always newer", () => {
     expect(isNewerVersion("0.0.1", null)).toBe(true)
+  })
+
+  it("follows SemVer 2.0.0 §11 prerelease ordering and ignores build metadata (A06)", () => {
+    expect(compareVersions("1.0.0-beta.10", "1.0.0-beta.2")).toBe(1)
+    expect(compareVersions("1.0.0-beta.2", "1.0.0-beta.10")).toBe(-1)
+    expect(compareVersions("1.0.0-alpha.1", "1.0.0-alpha.beta")).toBe(-1)
+    expect(compareVersions("1.0.0-alpha", "1.0.0-alpha.1")).toBe(-1)
+    expect(compareVersions("1.0.0-alpha-1.2", "1.0.0-alpha-1.10")).toBe(-1)
+    expect(compareVersions("1.0.0+20130313", "1.0.0+exp.sha.5114")).toBe(0)
+  })
+})
+
+describe("resolveDesktopReleaseNotes (A04)", () => {
+  it("prefers non-empty catalog notes and never lets empty native strings mask them", () => {
+    expect(resolveDesktopReleaseNotes("Catalog notes", "Native notes")).toBe("Catalog notes")
+    expect(resolveDesktopReleaseNotes("Catalog notes", "")).toBe("Catalog notes")
+    expect(resolveDesktopReleaseNotes("   ", "Native notes")).toBe("Native notes")
+    expect(resolveDesktopReleaseNotes("", "   ")).toBeUndefined()
+  })
+})
+
+describe("findCatalogEntryForVersion & androidVersionCodeFor (A05)", () => {
+  it("matches exact versionName or Android versionCode without borrowing another release", () => {
+    expect(androidVersionCodeFor("0.1.0")).toBe(201999)
+    expect(androidVersionCodeFor("2.0.0")).toBe(40001999)
+    const entries = [
+      entry({
+        kind: "mobile-android",
+        executor: "google-play",
+        version: "2.0.0",
+        releaseNotes: "v2 notes",
+      }),
+      entry({
+        kind: "mobile-android",
+        executor: "google-play",
+        version: "3.0.0",
+        criticality: "critical",
+        releaseNotes: "v3 critical notes",
+      }),
+    ]
+    const opts = {
+      kind: "mobile-android" as const,
+      assetId: "app",
+      executor: "google-play" as const,
+      currentVersion: "1.0.0",
+      channel: "stable" as const,
+    }
+    expect(findCatalogEntryForVersion(entries, opts, { versionName: "2.0.0" })?.version).toBe(
+      "2.0.0"
+    )
+    expect(findCatalogEntryForVersion(entries, opts, { versionName: "2.5.0" })).toBeNull()
+    expect(findCatalogEntryForVersion(entries, opts, { versionCode: "40001999" })?.version).toBe(
+      "2.0.0"
+    )
+    expect(findCatalogEntryForVersion(entries, opts, { versionCode: "200" })).toBeNull()
   })
 })
 

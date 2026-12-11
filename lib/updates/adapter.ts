@@ -112,6 +112,12 @@ export interface UpdateAdapter {
   readonly kind: UpdateAssetKind
   readonly executor: UpdateExecutor
   /**
+   * Whether this adapter needs the signed update catalog before checking.
+   * Defaults to `true`. Adapters that read only local or paired-host state
+   * (`usesCatalog: false`) start immediately without waiting on catalog I/O (P04).
+   */
+  readonly usesCatalog?: boolean
+  /**
    * Whether this asset kind exists on the current host at all. A false answer
    * removes the group from the Update Center rather than showing a permanently
    * empty row, which is the difference between "not applicable here" and

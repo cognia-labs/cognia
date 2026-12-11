@@ -482,58 +482,74 @@ export class UpdateCoordinator {
     const bucket = this.rolloutBucket()
     const signal = this.signal(options.signal)
 
-    let outcome: CatalogFetchResult
-    try {
-      outcome = await this.deps.fetchCatalog({
-        channel: settings.channel,
-        signal,
-      })
-    } catch (error) {
-      this.deps.onError?.("catalog", error)
-      outcome = { status: "unavailable", error }
-    }
-    if (this.disposed) return this.getItems()
-    const retryAfterMs = outcome.status === "unconfigured" ? undefined : outcome.retryAfterMs
-
-    // Mark known rows as checking so the UI can show progress. New rows appear
-    // only once the adapter answers, which is why this cannot be the only way
-    // into `available`.
+    // P04: Mark known rows as checking and emit immediately before starting
+    // catalog network I/O so progress is visible right away even on slow networks.
+    let markedChecking = false
     for (const row of this.rows.values()) {
       if (!adapters.some((adapter) => adapter.kind === row.kind)) continue
       if (this.isApplying(row) || this.isAwaitingRestart(row)) continue
-      this.setState(row, "checking")
+      if (this.setState(row, "checking")) markedChecking = true
+    }
+    if (markedChecking) this.emit()
+
+    const catalogAdapters = adapters.filter((adapter) => adapter.usesCatalog !== false)
+    const independentAdapters = adapters.filter((adapter) => adapter.usesCatalog === false)
+
+    const runAdapter = async (
+      adapter: UpdateAdapter,
+      outcome: CatalogFetchResult | null
+    ): Promise<void> => {
+      const retryAfterMs =
+        outcome && outcome.status !== "unconfigured" ? outcome.retryAfterMs : undefined
+      try {
+        const checkContext = {
+          channel: settings.channel,
+          rolloutBucket: bucket,
+          manual,
+          catalog: outcome?.status === "ok" ? outcome.entries : null,
+          catalogStatus: outcome?.status,
+          catalogError: outcome?.status === "unavailable" ? outcome.error : undefined,
+          signal,
+        }
+        const result = adapter.checkDetailed
+          ? await adapter.checkDetailed(checkContext)
+          : { candidates: await adapter.check(checkContext) }
+        if (this.disposed) return
+        await this.absorb(adapter, result.candidates, {
+          manual,
+          bucket,
+          now: this.now(),
+          settings,
+          failedAssets: result.failedAssets,
+          retryAfterMs,
+        })
+      } catch (error) {
+        if (this.disposed) return
+        this.recordCheckFailure(adapter, error, { now: this.now(), retryAfterMs })
+      }
     }
 
-    await Promise.all(
-      adapters.map(async (adapter) => {
-        try {
-          const checkContext = {
-            channel: settings.channel,
-            rolloutBucket: bucket,
-            manual,
-            catalog: outcome.status === "ok" ? outcome.entries : null,
-            catalogStatus: outcome.status,
-            catalogError: outcome.status === "unavailable" ? outcome.error : undefined,
-            signal,
-          }
-          const result = adapter.checkDetailed
-            ? await adapter.checkDetailed(checkContext)
-            : { candidates: await adapter.check(checkContext) }
-          if (this.disposed) return
-          await this.absorb(adapter, result.candidates, {
-            manual,
-            bucket,
-            now: this.now(),
-            settings,
-            failedAssets: result.failedAssets,
-            retryAfterMs,
-          })
-        } catch (error) {
-          if (this.disposed) return
-          this.recordCheckFailure(adapter, error, { now: this.now(), retryAfterMs })
-        }
-      })
-    )
+    const independentTasks = independentAdapters.map((adapter) => runAdapter(adapter, null))
+
+    const catalogTasksPromise =
+      catalogAdapters.length === 0
+        ? Promise.resolve()
+        : (async () => {
+            let outcome: CatalogFetchResult
+            try {
+              outcome = await this.deps.fetchCatalog({
+                channel: settings.channel,
+                signal,
+              })
+            } catch (error) {
+              this.deps.onError?.("catalog", error)
+              outcome = { status: "unavailable", error }
+            }
+            if (this.disposed) return
+            await Promise.all(catalogAdapters.map((adapter) => runAdapter(adapter, outcome)))
+          })()
+
+    await Promise.all([...independentTasks, catalogTasksPromise])
 
     await this.flushSnapshots()
     this.emit()

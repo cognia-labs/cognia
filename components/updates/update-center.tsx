@@ -13,6 +13,7 @@ import { useTranslations } from "next-intl"
 import { RefreshCwIcon } from "lucide-react"
 
 import { CharacterPackUpdateDialog } from "@/components/settings/character-pack-update-dialog"
+import { PostUpgradeWhatsNew } from "@/components/settings/about/post-upgrade-whats-new"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -143,6 +144,7 @@ export function UpdateCenter({ autoCheck = false }: UpdateCenterProps) {
 
   return (
     <div className="space-y-4" data-testid="update-center">
+      <PostUpgradeWhatsNew />
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={() => void check(true)} disabled={checking} data-testid="update-check-all">
           <RefreshCwIcon className={`me-2 size-4 ${checking ? "animate-spin" : ""}`} />

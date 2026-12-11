@@ -18,7 +18,12 @@ import {
 } from "@/lib/tauri/updater"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
-import { bestCatalogEntry, isCatalogReleaseExcluded, type LookupOptions } from "./catalog-lookup"
+import {
+  bestCatalogEntry,
+  isCatalogReleaseExcluded,
+  resolveDesktopReleaseNotes,
+  type LookupOptions,
+} from "./catalog-lookup"
 import { fetchVerifiedCatalog } from "./catalog-client"
 import { desktopInstallsInPlace, desktopTarget } from "./adapters/desktop-adapter"
 import { rolloutVerdict } from "./rollout"
@@ -72,7 +77,7 @@ export async function checkDesktopUpdateCandidate(
       if (!desktopInstallsInPlace(os)) {
         return {
           version: entry.version,
-          body: entry.releaseNotes,
+          body: resolveDesktopReleaseNotes(entry.releaseNotes, undefined),
           date: entry.releasedAt,
           downloadUrl: entry.url,
           signature: entry.signature,
@@ -83,8 +88,11 @@ export async function checkDesktopUpdateCandidate(
       if (nativeUpdate && nativeUpdate.version === entry.version) {
         return {
           ...nativeUpdate,
-          body: nativeUpdate.body ?? entry.releaseNotes,
-          date: nativeUpdate.date ?? entry.releasedAt,
+          // A04: signed catalog notes always win over native fallback notes so
+          // About and Update Center stay identical; empty native strings never
+          // mask valid catalog notes.
+          body: resolveDesktopReleaseNotes(entry.releaseNotes, nativeUpdate.body),
+          date: entry.releasedAt ?? nativeUpdate.date,
           downloadUrl: entry.url ?? nativeUpdate.downloadUrl,
           signature: entry.signature ?? nativeUpdate.signature,
         }
@@ -93,7 +101,7 @@ export async function checkDesktopUpdateCandidate(
       // catalog's offered release (HU-10). Surface the divergence explicitly.
       return {
         version: entry.version,
-        body: entry.releaseNotes,
+        body: resolveDesktopReleaseNotes(entry.releaseNotes, undefined),
         date: entry.releasedAt,
         downloadUrl: entry.url,
         signature: entry.signature,
@@ -113,8 +121,12 @@ export async function checkDesktopUpdateCandidate(
   ) {
     return null
   }
-  if (catalogOutcome.status === "unavailable") {
-    return { ...nativeUpdate, catalogDegraded: true }
+  const normalizedNative: AvailableUpdate = {
+    ...nativeUpdate,
+    body: resolveDesktopReleaseNotes(undefined, nativeUpdate.body),
   }
-  return nativeUpdate
+  if (catalogOutcome.status === "unavailable") {
+    return { ...normalizedNative, catalogDegraded: true }
+  }
+  return normalizedNative
 }

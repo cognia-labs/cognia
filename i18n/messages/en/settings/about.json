@@ -154,13 +154,22 @@
   "versionUnknown": "—",
   "webBadge": "Web preview",
   "whatsNew": {
+    "currentBadge": "Installed",
+    "dismiss": "Dismiss",
+    "fullChangelog": "View full changelog",
     "highlights": {
       "claudeCodeClient": "Full Claude Code desktop client with chat, agents, and workflows",
       "crossPlatform": "One codebase across desktop (Tauri), web, and mobile (Capacitor)",
       "foundation": "Initial public foundation release",
       "pluginSystem": "Extensible plugin system with an in-app marketplace"
     },
+    "migrationHeading": "Migration notes",
+    "openFailed": "Could not open link: {error}",
+    "postUpgradeSummary": "Updated from {from} to {to}",
+    "postUpgradeTitle": "What's new in {version}",
+    "releasePage": "Release notes",
+    "rollbackHeading": "Rollback",
     "title": "What's new",
-    "viewAll": "View all releases"
+    "viewAll": "GitHub Releases"
   }
 }

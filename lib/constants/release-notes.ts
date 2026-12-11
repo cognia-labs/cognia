@@ -1,26 +1,146 @@
 /**
- * Curated, offline-capable "What's new" feed rendered by the About page's
- * `whats-new-card.tsx`. Facts (version + date) live here; the human-readable
- * highlight text is translated via i18n keys `settings.about.whatsNew.highlights.<key>`
- * so the feed stays localisable and offline.
+ * Curated, offline-capable "What's new" feed rendered by About and post-upgrade
+ * version awareness (A01, A03, A07, A08).
  *
- * Newest release first. Keep highlight keys stable once shipped (they are
- * referenced from `i18n/messages/*.json`).
+ * Synced from `releases/notes/*.json` into `release-notes.generated.json` via
+ * `pnpm release:notes:sync` and verified in CI by `pnpm release:notes:check`.
  */
+
+import { compareVersions } from "@/lib/updates/catalog-lookup"
+import generatedReleases from "./release-notes.generated.json"
+
+export interface LocalizedText {
+  en: string
+  zh: string
+}
+
+export interface LocalizedList {
+  en: string[]
+  zh: string[]
+}
+
+export interface ReleaseHighlight {
+  id: string
+  category: "breaking" | "added" | "changed" | "fixed" | "security" | "deprecated" | "removed"
+  title: LocalizedText
+  description: LocalizedText
+  platforms?: string[]
+}
 
 export interface ReleaseNote {
   /** Semver version string (matches a tagged release). */
   version: string
   /** ISO-8601 release date (YYYY-MM-DD). */
   date: string
-  /** i18n highlight keys under `settings.about.whatsNew.highlights`. */
+  /** Release channel this version shipped on. */
+  channel?: "stable" | "beta" | "alpha" | "rc" | "canary"
+  criticality?: "routine" | "recommended" | "critical"
+  platforms?: string[]
+  title?: LocalizedText
+  summary?: LocalizedText
+  /** Stable i18n highlight keys under `settings.about.whatsNew.highlights`. */
   highlightKeys: string[]
+  /** Structured bilingual highlights synced from `releases/notes/<version>.json`. */
+  highlights?: ReleaseHighlight[]
+  breaking?: boolean
+  migrationSteps?: LocalizedList
+  rollbackGuide?: LocalizedText
+  knownIssues?: LocalizedText[]
+  changelogUrl?: string
+  releaseUrl?: string
 }
 
-export const RELEASES: ReleaseNote[] = [
-  {
-    version: "0.1.0",
-    date: "2026-05-30",
-    highlightKeys: ["foundation", "claudeCodeClient", "crossPlatform", "pluginSystem"],
-  },
-]
+export const RELEASES: ReleaseNote[] = generatedReleases as ReleaseNote[]
+
+/** Pick localized text for a locale string (`zh`, `zh-CN`, `en`, etc.). */
+export function pickLocalizedText(text: LocalizedText, locale?: string): string {
+  const isZh = typeof locale === "string" && locale.toLowerCase().startsWith("zh")
+  return isZh ? text.zh : text.en
+}
+
+/** Pick localized string list for a locale string. */
+export function pickLocalizedList(list: LocalizedList, locale?: string): string[] {
+  const isZh = typeof locale === "string" && locale.toLowerCase().startsWith("zh")
+  return isZh ? list.zh : list.en
+}
+
+/**
+ * Format an ISO-8601 date (`YYYY-MM-DD` or RFC 3339 timestamp) using the app's
+ * active locale and UTC timezone so dates never shift backward by one day in
+ * negative UTC offsets (A03).
+ */
+export function formatReleaseDate(iso: string | null | undefined, locale = "en"): string {
+  if (!iso) return ""
+  const trimmed = iso.trim()
+  if (!trimmed) return ""
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? new Date(`${trimmed}T00:00:00Z`)
+    : new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) return trimmed
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(parsed)
+  } catch {
+    return parsed.toISOString().slice(0, 10)
+  }
+}
+
+/** Find a curated release note matching `version` (tolerating a leading `v`). */
+export function findReleaseNote(
+  version: string | null | undefined,
+  releases: readonly ReleaseNote[] = RELEASES
+): ReleaseNote | null {
+  if (!version) return null
+  const normalized = version.trim().replace(/^v/i, "")
+  return releases.find((r) => r.version.trim().replace(/^v/i, "") === normalized) ?? null
+}
+
+/**
+ * Return curated releases landed strictly after `previousVersion` and up to
+ * `currentVersion`, ordered newest first (A08).
+ */
+export function releasesBetween(
+  previousVersion: string | null | undefined,
+  currentVersion: string,
+  releases: readonly ReleaseNote[] = RELEASES
+): ReleaseNote[] {
+  const current = currentVersion.trim().replace(/^v/i, "")
+  const previous = previousVersion?.trim().replace(/^v/i, "") || null
+  if (!current) return []
+  return releases
+    .filter((release) => {
+      const v = release.version.trim().replace(/^v/i, "")
+      if (compareVersions(v, current) > 0) return false
+      if (previous && compareVersions(v, previous) <= 0) return false
+      return true
+    })
+    .sort((a, b) => compareVersions(b.version, a.version))
+}
+
+const ZH_SECTION_RE =
+  /<!--\s*cognia-notes:zh:start\s*-->([\s\S]*?)<!--\s*cognia-notes:zh:end\s*-->/i
+const ZH_DETAILS_RE = /<details>\s*<summary>[^<]*中文[^<]*<\/summary>[\s\S]*?<\/details>/gi
+
+/**
+ * Extract the locale-appropriate text when release notes carry bilingual
+ * sections generated by `scripts/release/release-notes.mjs` (A07).
+ */
+export function selectLocalizedReleaseText(
+  raw: string | null | undefined,
+  locale = "en"
+): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const isZh = locale.toLowerCase().startsWith("zh")
+  const zhMatch = ZH_SECTION_RE.exec(trimmed)
+  if (isZh && zhMatch?.[1]?.trim()) {
+    return zhMatch[1].trim()
+  }
+  const stripped = trimmed.replace(ZH_DETAILS_RE, "").trim()
+  return stripped || trimmed
+}
