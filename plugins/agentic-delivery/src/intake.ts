@@ -12,6 +12,7 @@ import { DELIVERY_PROFILES, type DeliveryProfile } from "./config"
 import { translate, type DeliveryEnv } from "./env"
 import { record, retryPendingCleanup } from "./ops"
 import { isTerminalDelivery, needsDeliveryCleanup, type Delivery } from "./records"
+import { ROOT_TERMINAL } from "./stages"
 import { CODING_TEMPLATE } from "./template"
 
 export interface StartInput {
@@ -24,7 +25,12 @@ export type IntakeResult =
   | { outcome: "exists"; delivery: Delivery }
   | {
       outcome: "refused"
-      reason: "invalid-input" | "issue-not-found" | "issue-finished" | "root-unavailable"
+      reason:
+        | "invalid-input"
+        | "issue-not-found"
+        | "issue-finished"
+        | "root-unavailable"
+        | "cleanup-pending"
     }
 
 /** The run's form values, checked: the payload of a manual run is untrusted. */
@@ -69,10 +75,24 @@ export async function startDelivery(env: DeliveryEnv, input: StartInput): Promis
     return { outcome: "refused", reason: "issue-finished" }
   }
   // Retry any unfinished cleanup from a prior stopped/ended cycle (e.g. a
-  // lingering completion hold) before starting a new delivery cycle (P1-05).
+  // lingering completion hold) before starting a new delivery cycle (P1-05, R3-M6).
+  // Respect an active lease on the prior row, and refuse creating a new cycle if
+  // the prior cycle's completion hold still could not be released.
   for (const prior of previous) {
-    if (needsDeliveryCleanup(prior)) {
-      await retryPendingCleanup(env, prior)
+    if (!needsDeliveryCleanup(prior)) continue
+    const holder = prior.lease?.runId
+    if (holder && holder !== run.runId) {
+      const other = await ctx.bots.getRunResult(run.runId, { runId: holder })
+      if (other && !ROOT_TERMINAL.has(other.status)) {
+        if (prior.pendingCleanup?.includes("release-hold")) {
+          return { outcome: "refused", reason: "cleanup-pending" }
+        }
+        continue
+      }
+    }
+    const cleaned = await retryPendingCleanup(env, prior)
+    if (cleaned.pendingCleanup?.includes("release-hold")) {
+      return { outcome: "refused", reason: "cleanup-pending" }
     }
   }
 

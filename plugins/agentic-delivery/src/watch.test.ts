@@ -210,7 +210,10 @@ describe("a change no advance took (audit A03)", () => {
     await host.store.put(stopped)
 
     const env = watcher(host)
-    expect(await wakeReason(env, stopped)).toMatch(/^cleanup:/)
+    expect(await wakeReason(env, stopped)).toBe("cleanup:release-hold")
+    // Stable across ticks so REQUEUE_INTERVALS window governs retry cadence (R3-M6).
+    host.tick(host.config.watchIntervalMs)
+    expect(await wakeReason(env, stopped)).toBe("cleanup:release-hold")
     expect(await watchDeliveries(env)).toMatchObject({ open: 1, woken: [delivery.id] })
 
     const cleaned = { ...stopped, pendingCleanup: undefined }

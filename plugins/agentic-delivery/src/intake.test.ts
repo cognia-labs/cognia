@@ -92,3 +92,24 @@ it("refuses an unknown or finished issue", async () => {
   })
   expect(host.roots.size).toBe(0)
 })
+
+it("refuses starting a new cycle when a prior stopped cycle still fails to release its hold (R3-M6)", async () => {
+  const host = createFakeHost()
+  const first = await startDelivery(host.env(host.botRun("r1").run), { issue: "MERC-12" })
+  if (first.outcome !== "started") throw new Error("expected started")
+  await host.store.put({
+    ...first.delivery,
+    status: "stopped",
+    pendingCleanup: ["release-hold"],
+    endedAt: host.env(host.botRun("c").run).now(),
+  })
+  host.context.issues.releaseCompletion = async () => {
+    throw new Error("still locked")
+  }
+
+  expect(await startDelivery(host.env(host.botRun("r2").run), { issue: "MERC-12" })).toEqual({
+    outcome: "refused",
+    reason: "cleanup-pending",
+  })
+  expect(host.roots.size).toBe(1)
+})

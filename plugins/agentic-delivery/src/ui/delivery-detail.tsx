@@ -14,7 +14,7 @@ import { usePluginTranslations } from "@cognia/plugin-sdk/api/i18n"
 import { Badge, Button, Separator } from "@cognia/plugin-ui"
 
 import { PLUGIN_ID } from "../env"
-import type { Delivery } from "../records"
+import { needsDeliveryCleanup, type Delivery } from "../records"
 import { DecisionCard, runHref } from "./decision-card"
 import {
   endReasonText,
@@ -127,6 +127,14 @@ export function DeliveryDetail({
           <>
             <dt className="text-muted-foreground">{t("ui.field.outcome")}</dt>
             <dd>{endReasonText(t, delivery.outcome.reason)}</dd>
+          </>
+        ) : null}
+        {needsDeliveryCleanup(delivery) ? (
+          <>
+            <dt className="text-muted-foreground">{t("ui.field.cleanup")}</dt>
+            <dd className="text-destructive" data-testid="delivery-pending-cleanup">
+              {t("ui.cleanup.pending", { steps: delivery.pendingCleanup!.join(", ") })}
+            </dd>
           </>
         ) : null}
       </dl>

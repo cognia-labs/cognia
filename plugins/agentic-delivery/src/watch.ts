@@ -58,7 +58,9 @@ export async function wakeReason(env: DeliveryEnv, delivery: Delivery): Promise<
       const holder = await ctx.bots.getRunResult(run.runId, { runId: delivery.lease.runId })
       if (holder && !ROOT_TERMINAL.has(holder.status)) return null
     }
-    return `cleanup:${tick}`
+    // Stable reason key so `watchDeliveries`'s `REQUEUE_INTERVALS` window
+    // governs backoff instead of firing every watch tick (R3-M6).
+    return `cleanup:${delivery.pendingCleanup!.join(",")}`
   }
   const root = await ctx.executionRoots.get(delivery.rootId)
   if (!root || ROOT_TERMINAL.has(root.status)) return `root-ended:${root?.status ?? "missing"}`

@@ -1250,4 +1250,171 @@ describe("adversarial delivery hardening (P1-01, P1-04, P1-05, P1-08)", () => {
     await pass(host, delivery, "m2")
     expect(host.calls).toContain(`acquire:${delivery.branch}@root-b`)
   })
+
+  it("defers github-repo-only multi-repo Projects to Host without forcing primary root A (R3-C1)", async () => {
+    const host = createFakeHost()
+    host.workspaces.set("ws-1", {
+      id: "ws-1",
+      roots: [
+        { id: "root-a", path: "/repos/repo-a", isPrimary: true },
+        { id: "root-b", path: "/repos/repo-b", isPrimary: false },
+      ],
+    })
+    host.projects.set("ip-1", {
+      ...host.projects.get("ip-1")!,
+      resources: [{ kind: "github-repo", repoFullName: "acme/repo-b", addedAt: 1 }],
+    })
+    const acquiredInputs: unknown[] = []
+    const realAcquire = host.context.executionRoots.acquireWorkspace
+    host.context.executionRoots.acquireWorkspace = async (input) => {
+      acquiredInputs.push(input)
+      const view = await realAcquire(input)
+      return { ...view, sourceRootId: "root-b" }
+    }
+
+    const delivery = await started(host)
+    await pass(host, delivery, "gh-1")
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: dispatched } = await pass(host, delivery, "gh-2")
+
+    expect(acquiredInputs[0]).toMatchObject({ issueProjectId: "ip-1" })
+    expect(acquiredInputs[0]).not.toHaveProperty("workspaceRootId")
+    expect(dispatched.targetRoot).toMatchObject({ rootId: "root-b", path: "/repos/repo-b" })
+    expect(dispatched.workspace?.sourceRootId).toBe("root-b")
+  })
+
+  it("preserves statusBeforeDone and retries rollback if rolling back Done fails transiently (R3-H2)", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "approve")
+
+    let failRollbackOnce = true
+    const realUpdate = host.context.issues.update
+    host.context.issues.update = async (ref, patch) => {
+      if (patch.status === "done") {
+        const res = await realUpdate(ref, patch)
+        host.setHead("head-2")
+        await host.context.changesets.capture({
+          rootId: waiting.rootId,
+          title: "late head",
+          changesetId: "cs-1",
+        })
+        await host.context.changesets.publish({ changesetId: "cs-1" })
+        return res
+      }
+      if (failRollbackOnce) {
+        failRollbackOnce = false
+        return { applied: 0, skipped: 1, failed: 0 }
+      }
+      return realUpdate(ref, patch)
+    }
+
+    // First pass: rollback fails -> stays in complete/settling with statusBeforeDone intact.
+    const { delivery: stuck } = await pass(host, waiting, "rb-1")
+    expect(stuck).toMatchObject({
+      stage: "complete",
+      status: "waiting",
+      wait: { kind: "control", reason: "settling" },
+    })
+    expect(stuck.statusBeforeDone).toBeDefined()
+    expect(host.roots.get(waiting.rootId)?.completionObligation?.closed).toBeUndefined()
+
+    // Second pass: rollback succeeds -> Issue restored, hold re-placed, routes to accept for head-2.
+    const { delivery: recovered } = await pass(host, waiting, "rb-2")
+    expect(recovered).toMatchObject({ stage: "accept", status: "waiting" })
+    expect(recovered.statusBeforeDone).toBeUndefined()
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+    expect(host.holds.get("issue-1")?.accepted).toBeUndefined()
+  })
+
+  it("rolls back Done when remote verifyPullRequest detects a direct GitHub push after issues.update (R3-H3)", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "approve")
+
+    let verifyCount = 0
+    const realVerify = host.context.changesets.verifyPullRequest!
+    host.context.changesets.verifyPullRequest = async (id) => {
+      verifyCount += 1
+      // Call 1: accept stage; Call 2: complete pre-hold; Call 3: complete post-Done before closeObligation.
+      if (verifyCount === 3) {
+        return { outcome: "invalid", reason: "head_moved" }
+      }
+      return realVerify(id)
+    }
+
+    const { delivery } = await pass(host, waiting, "remote-post-done")
+    expect(delivery.status).toBe("waiting")
+    expect(host.issues.get("issue-1")!.status).not.toBe("done")
+    expect(host.holds.get("issue-1")?.accepted).toBeUndefined()
+    expect(host.roots.get(waiting.rootId)?.completionObligation?.closed).toBeUndefined()
+  })
+
+  it("releases stale worktree from repo A and acquires repo B when Project target root changes after dispatch (R3-H4)", async () => {
+    const host = createFakeHost()
+    host.workspaces.set("ws-1", {
+      id: "ws-1",
+      roots: [
+        { id: "root-a", path: "/repos/repo-a", isPrimary: true },
+        { id: "root-b", path: "/repos/repo-b", isPrimary: false },
+      ],
+    })
+    host.projects.set("ip-1", {
+      ...host.projects.get("ip-1")!,
+      resources: [{ kind: "workspace-root", rootId: "root-a", addedAt: 1 }],
+    })
+    const delivery = await started(host)
+    await pass(host, delivery, "sw-1")
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: running } = await pass(host, delivery, "sw-2")
+    expect(host.calls).toContain(`acquire:${delivery.branch}@root-a`)
+
+    // Run fails -> recovery retry, meanwhile Project binding moves to root-b.
+    host.settleRun(running.issueRun!.id, "failed")
+    await pass(host, delivery, "sw-3")
+    host.projects.set("ip-1", {
+      ...host.projects.get("ip-1")!,
+      resources: [{ kind: "workspace-root", rootId: "root-b", addedAt: 2 }],
+    })
+    host.answer(keyOf(host, "recovery"), "approve")
+    const { delivery: replanned } = await pass(host, delivery, "sw-4")
+
+    expect(replanned).toMatchObject({ stage: "plan", status: "waiting", plan: { revision: 2 } })
+    expect(replanned.workspace).toBeUndefined()
+    expect(host.calls).toContain(`release:${delivery.rootId}`)
+
+    host.answer(keyOf(host, "plan"), "approve")
+    await pass(host, delivery, "sw-5")
+    expect(host.calls).toContain(`acquire:${delivery.branch}@root-b`)
+  })
+
+  it("retires the pending plan decision via expire when stale plan routes back to readiness (R3-M5)", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    await pass(host, delivery, "exp-1")
+    expect(host.pending()).toHaveLength(1)
+
+    // Reassign to human while plan:1 is still pending -> must route to readiness AND expire plan:1.
+    host.issues.get("issue-1")!.assignee = { kind: "human", id: "u-1" }
+    const { delivery: backToReadiness } = await pass(host, delivery, "exp-2")
+    expect(backToReadiness).toMatchObject({ stage: "readiness", status: "waiting" })
+    expect(host.pending().filter((d) => d.kind === "plan")).toEqual([])
+    expect(host.pending()).toEqual([expect.objectContaining({ kind: "clarification" })])
+  })
+
+  it("re-drafts immediately on replay when inputs changed after draft save but before decision request (R3-L7)", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    const { delivery: planned } = await pass(host, delivery, "l7-1")
+    // Simulate crash before decision was created: remove decision from Host while keeping saved plan.
+    host.decisions.clear()
+    host.issues.get("issue-1")!.description = "Changed before decision requested."
+
+    const { delivery: redrafted } = await pass(host, planned, "l7-2")
+    expect(redrafted.plan?.revision).toBe(2)
+    expect(host.agent.run).toHaveBeenLastCalledWith(
+      expect.stringContaining("Changed before decision requested."),
+      expect.anything()
+    )
+  })
 })

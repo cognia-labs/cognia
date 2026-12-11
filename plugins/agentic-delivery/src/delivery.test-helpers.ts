@@ -407,6 +407,12 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       if (found.status !== "pending") return { opened: false as const, reason: "answered" as const }
       return { opened: true as const }
     }),
+    expire: jest.fn(async (rootId: string, requestKey: string) => {
+      const found = decisions.get(decisionKey(rootId, requestKey))
+      if (!found || found.status !== "pending") return false
+      found.status = "expired"
+      return true
+    }),
   }
 
   function changesetView(id: string, rootId: string): PluginChangeset {

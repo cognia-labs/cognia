@@ -27,6 +27,7 @@ export type ReadinessCode =
 
 export type TargetRootResolution =
   | { status: "resolved"; root: DeliveryTargetRoot }
+  | { status: "deferred-to-host"; repos: string[] }
   | { status: "missing"; reason: "no-repository" | "target-root-missing" }
   | { status: "ambiguous"; rootIds: string[] }
 
@@ -55,10 +56,15 @@ export interface ReadinessReport {
 }
 
 /**
- * Resolve which mounted Workspace root this delivery targets (P1-08):
- * - If the IssueProject binds a `workspace-root`, use that exact root (refusing
- *   if unmounted or if multiple distinct roots are bound unambiguously).
- * - Otherwise fall back to the Workspace's primary root.
+ * Resolve which mounted Workspace root this delivery targets (P1-08, R3-C1):
+ * - If the IssueProject binds explicit `workspace-root` resource(s): refuse if
+ *   any bound root is missing; use the single bound root directly; if multiple
+ *   are bound alongside `github-repo`, defer disambiguation to Host; otherwise
+ *   flag as ambiguous.
+ * - If the IssueProject binds `github-repo` without `workspace-root`, defer
+ *   root selection to the Host (which matches local checkout git remotes)
+ *   rather than guessing the Workspace's primary root A.
+ * - Otherwise fall back to the Workspace's primary root (`explicit: false`).
  */
 export function resolveDeliveryTargetRoot(
   project: IssueProject | null,
@@ -76,12 +82,24 @@ export function resolveDeliveryTargetRoot(
       )
     ),
   ]
+  const boundRepos = [
+    ...new Set(
+      (project?.resources ?? []).flatMap((resource) =>
+        resource.kind === "github-repo" ? [resource.repoFullName.trim()] : []
+      )
+    ),
+  ].filter(Boolean)
+
   if (boundIds.length > 0) {
+    const missing = boundIds.filter((id) => !mounted.some((root) => root.id === id))
+    if (missing.length > 0) return { status: "missing", reason: "target-root-missing" }
     const matched = boundIds
       .map((id) => mounted.find((root) => root.id === id))
       .filter((root): root is (typeof mounted)[number] => Boolean(root))
-    if (matched.length === 0) return { status: "missing", reason: "target-root-missing" }
     if (matched.length > 1) {
+      if (boundRepos.length > 0) {
+        return { status: "deferred-to-host", repos: boundRepos }
+      }
       return { status: "ambiguous", rootIds: matched.map((root) => root.id) }
     }
     const chosen = matched[0]!
@@ -94,6 +112,10 @@ export function resolveDeliveryTargetRoot(
         explicit: true,
       },
     }
+  }
+
+  if (boundRepos.length > 0) {
+    return { status: "deferred-to-host", repos: boundRepos }
   }
 
   const primary = mounted.find((root) => root.isPrimary) ?? mounted[0]!
@@ -135,6 +157,8 @@ export function evaluateReadiness(facts: ReadinessFacts): ReadinessReport {
   if (facts.targetRoot) {
     if (facts.targetRoot.status === "resolved") {
       report.targetRoot = facts.targetRoot.root
+    } else if (facts.targetRoot.status === "deferred-to-host") {
+      // Host resolves github-repo bindings against mounted checkouts on acquireWorkspace.
     } else if (facts.targetRoot.status === "missing") {
       report.clarify.push(facts.targetRoot.reason)
     } else {
@@ -167,7 +191,7 @@ export async function gatherReadiness(
   return {
     issue,
     project,
-    hasRepository: targetRoot.status === "resolved",
+    hasRepository: targetRoot.status === "resolved" || targetRoot.status === "deferred-to-host",
     targetRoot,
     clarified,
   }

@@ -132,7 +132,15 @@ export interface Delivery {
   asked: Partial<Record<DecisionKind, number>>
   notes: DeliveryNote[]
   plan?: DeliveryPlan
-  workspace?: { bundleId: string; workspaceId: string; branch: string | null }
+  workspace?: {
+    bundleId: string
+    workspaceId: string
+    branch: string | null
+    /** Confirmed mounted WorkspaceRoot.id checked out by this bundle. */
+    sourceRootId?: string
+    /** Digest of Project repository bindings when the bundle was acquired. */
+    repoBindingsDigest?: string
+  }
   issueRun?: { id: string; requestKey: string; attempt: number }
   changeset?: { id: string; headSha: string; state: string }
   /** The head a person must approve before it is published (the review asked for it). */

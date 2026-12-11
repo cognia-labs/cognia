@@ -124,4 +124,19 @@ describe("DeliveryDetail", () => {
     expect(screen.queryByRole("button", { name: en("ui.merge.action") })).not.toBeInTheDocument()
     expect(screen.queryByTestId("delivery-decision-card")).not.toBeInTheDocument()
   })
+
+  it("shows pending cleanup state on a stopped delivery with unreleased resources (R3-L8)", async () => {
+    const host = createFakeHost()
+    const waiting = await deliveryWaitingOnPlan(host)
+    const stopped = {
+      ...waiting,
+      status: "stopped" as const,
+      wait: undefined,
+      pendingCleanup: ["release-hold" as const, "release-workspace" as const],
+    }
+    render(<DeliveryDetail context={host.context} delivery={stopped} />)
+    expect(screen.getByTestId("delivery-pending-cleanup")).toHaveTextContent(
+      en("ui.cleanup.pending", { steps: "release-hold, release-workspace" })
+    )
+  })
 })

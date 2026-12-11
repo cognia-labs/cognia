@@ -122,4 +122,29 @@ it("resolves Project-bound workspace root B over primary root A, and flags missi
   expect(
     evaluateReadiness(facts({ targetRoot: { status: "ambiguous", rootIds: ["rA", "rB"] } })).clarify
   ).toContain("ambiguous-repository")
+
+  // R3-C1: github-repo binding without workspace-root defers selection to Host instead of guessing primary root A.
+  const ghOnly = {
+    resources: [{ kind: "github-repo", repoFullName: "acme/repo-b", addedAt: 1 }],
+  } as never
+  expect(resolveDeliveryTargetRoot(ghOnly, workspace)).toEqual({
+    status: "deferred-to-host",
+    repos: ["acme/repo-b"],
+  })
+  expect(
+    evaluateReadiness(facts({ targetRoot: { status: "deferred-to-host", repos: ["acme/repo-b"] } }))
+      .ready
+  ).toBe(true)
+
+  // Partial missing workspace-root binding flags target-root-missing rather than silently picking surviving root.
+  const partialMissing = {
+    resources: [
+      { kind: "workspace-root", rootId: "rA", addedAt: 1 },
+      { kind: "workspace-root", rootId: "rGone", addedAt: 2 },
+    ],
+  } as never
+  expect(resolveDeliveryTargetRoot(partialMissing, workspace)).toEqual({
+    status: "missing",
+    reason: "target-root-missing",
+  })
 })

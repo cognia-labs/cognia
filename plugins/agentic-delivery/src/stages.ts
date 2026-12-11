@@ -190,10 +190,29 @@ const readiness: Stage = async (env, delivery) => {
 interface LivePlanInputs {
   issue: NonNullable<Awaited<ReturnType<DeliveryEnv["ctx"]["issues"]["get"]>>>
   project: Awaited<ReturnType<DeliveryEnv["ctx"]["issues"]["getProject"]>>
+  workspace: Awaited<ReturnType<DeliveryEnv["ctx"]["project"]["getProject"]>>
   targetRoot?: DeliveryTargetRoot
   targetReady: boolean
+  repoBindingsDigest: string
   engine: ReturnType<typeof engineFor>
   inputDigest: string
+}
+
+function repoBindingsDigestOf(
+  project: Awaited<ReturnType<DeliveryEnv["ctx"]["issues"]["getProject"]>>,
+  targetRoot?: DeliveryTargetRoot
+): string {
+  const bindings = (project?.resources ?? [])
+    .flatMap((resource) => {
+      if (resource.kind === "workspace-root") return [`workspace-root:${resource.rootId}`]
+      if (resource.kind === "github-repo") return [`github-repo:${resource.repoFullName.trim()}`]
+      return []
+    })
+    .sort()
+  return digestOf({
+    bindings,
+    ...(targetRoot ? { rootId: targetRoot.rootId, path: targetRoot.path } : {}),
+  })
 }
 
 async function readLivePlanInputs(
@@ -211,8 +230,10 @@ async function readLivePlanInputs(
   return {
     issue,
     project,
+    workspace,
     ...(targetRoot ? { targetRoot } : {}),
-    targetReady: resolved.status === "resolved",
+    targetReady: resolved.status === "resolved" || resolved.status === "deferred-to-host",
+    repoBindingsDigest: repoBindingsDigestOf(project, targetRoot),
     engine: engineFor(issue.assignee),
     inputDigest: planInputDigest({
       issue,
@@ -222,15 +243,63 @@ async function readLivePlanInputs(
   }
 }
 
+function workspaceMatchesTarget(delivery: Delivery, live: LivePlanInputs): boolean {
+  const ws = delivery.workspace
+  if (!ws) return true
+  if (ws.repoBindingsDigest && ws.repoBindingsDigest !== live.repoBindingsDigest) return false
+  if (ws.sourceRootId && live.targetRoot?.rootId && ws.sourceRootId !== live.targetRoot.rootId) {
+    return false
+  }
+  return true
+}
+
+/**
+ * When the Project's target repository changed after a worktree was already
+ * acquired, release the stale worktree (and abandon any changeset captured
+ * from the old repo) so `dispatch` acquires a worktree in the new repo (R3-H4).
+ */
+async function releaseStaleWorkspaceIfMoved(
+  env: DeliveryEnv,
+  delivery: Delivery,
+  live: LivePlanInputs
+): Promise<Partial<Delivery>> {
+  if (!delivery.workspace || workspaceMatchesTarget(delivery, live)) return {}
+  if (delivery.changeset) {
+    const cs = await env.ctx.changesets.get(delivery.changeset.id).catch(() => null)
+    if (cs && cs.state !== "merged" && cs.state !== "abandoned") {
+      await env.ctx.changesets.abandon(delivery.changeset.id).catch(() => undefined)
+    }
+  }
+  await env.ctx.executionRoots.releaseWorkspace(delivery.rootId).catch(() => undefined)
+  return {
+    workspace: undefined,
+    changeset: undefined,
+    pullRequest: undefined,
+    publishApproval: undefined,
+    acceptance: undefined,
+    receipt: undefined,
+  }
+}
+
 async function invalidateStalePlan(
   env: DeliveryEnv,
   delivery: Delivery,
   plan: NonNullable<Delivery["plan"]>,
-  live: LivePlanInputs
+  live: LivePlanInputs,
+  options: { expireRequestKey?: string } = {}
 ): Promise<StageResult> {
   await record(env, delivery, "plan-stale", `${plan.revision}:${live.inputDigest.slice(0, 12)}`)
   const needsReadiness = !live.engine || !live.targetReady
+  if (options.expireRequestKey && needsReadiness) {
+    // Transitioning to `readiness` will not request a replacement `plan`
+    // decision, so explicitly retire the superseded `plan` decision (R3-M5).
+    await env.ctx.deliveryDecisions
+      .expire?.(delivery.rootId, options.expireRequestKey)
+      .catch(() => undefined)
+  }
+  const workspaceReset = await releaseStaleWorkspaceIfMoved(env, delivery, live)
   return proceed(env, delivery, {
+    ...workspaceReset,
     stage: needsReadiness ? "readiness" : "plan",
     issueTitle: live.issue.title,
     issueProjectId: live.issue.issueProjectId,
@@ -261,10 +330,27 @@ const plan: Stage = async (env, delivery) => {
       issueTitle: liveAtEntry.issue.title,
       issueProjectId: liveAtEntry.issue.issueProjectId,
       engine: liveAtEntry.engine,
-      ...(liveAtEntry.targetRoot ? { targetRoot: liveAtEntry.targetRoot } : {}),
+      targetRoot: liveAtEntry.targetRoot,
     })
   }
   let working = delivery
+  // If a draft was saved before a crash (before its decision was requested on
+  // the Host) and inputs already changed, re-draft immediately instead of
+  // requesting approval on stale plan text with the new inputDigest (R3-L7).
+  if (
+    current &&
+    !current.sentBackAt &&
+    current.inputDigest &&
+    current.inputDigest !== liveAtEntry.inputDigest
+  ) {
+    const existingDecision = await env.ctx.deliveryDecisions.get(
+      delivery.rootId,
+      `${delivery.id}:plan:${(delivery.asked.plan ?? 0) + 1}`
+    )
+    if (!existingDecision) {
+      return invalidateStalePlan(env, delivery, current, liveAtEntry)
+    }
+  }
   if (!current || current.sentBackAt) {
     if (!liveAtEntry.engine || !liveAtEntry.targetReady) {
       return proceed(env, delivery, {
@@ -296,7 +382,7 @@ const plan: Stage = async (env, delivery) => {
       issueTitle: liveAtEntry.issue.title,
       issueProjectId: liveAtEntry.issue.issueProjectId,
       engine: liveAtEntry.engine,
-      ...(liveAtEntry.targetRoot ? { targetRoot: liveAtEntry.targetRoot } : {}),
+      targetRoot: liveAtEntry.targetRoot,
       plan: planRecord(draft, revision, env.now(), liveAtEntry.inputDigest),
     })
     await record(env, working, "planned", revision, { steps: draft.steps.length })
@@ -333,7 +419,9 @@ const plan: Stage = async (env, delivery) => {
       !fresh.engine ||
       !fresh.targetReady
     ) {
-      return invalidateStalePlan(env, taken, drafted, fresh)
+      return invalidateStalePlan(env, taken, drafted, fresh, {
+        expireRequestKey: result.requestKey,
+      })
     }
     return proceed(env, taken)
   }
@@ -365,7 +453,7 @@ const plan: Stage = async (env, delivery) => {
     issueTitle: freshAfterApprove.issue.title,
     issueProjectId: freshAfterApprove.issue.issueProjectId,
     engine: freshAfterApprove.engine,
-    ...(freshAfterApprove.targetRoot ? { targetRoot: freshAfterApprove.targetRoot } : {}),
+    targetRoot: freshAfterApprove.targetRoot,
     plan: { ...drafted, approvedAt: env.now() },
   })
 }
@@ -389,45 +477,73 @@ const dispatch: Stage = async (env, delivery) => {
   if (held === "hold-exists") {
     return recover(env, delivery, "hold-exists", "", (next) => proceed(env, next))
   }
-  let workspace = delivery.workspace
+  const workspaceReset = await releaseStaleWorkspaceIfMoved(env, delivery, live)
+  const working = Object.keys(workspaceReset).length
+    ? await save(env, delivery, workspaceReset)
+    : delivery
+  let workspace = working.workspace
+  let confirmedTargetRoot = working.targetRoot ?? live.targetRoot
   if (!workspace) {
-    const issueProjectId = delivery.issueProjectId ?? live.issue.issueProjectId
-    const workspaceRootId = delivery.targetRoot?.rootId ?? live.targetRoot?.rootId
+    const issueProjectId = working.issueProjectId ?? live.issue.issueProjectId
+    // Only pass `workspaceRootId` when the target root was explicitly bound via
+    // `workspace-root` — never forward an implicit primary fallback, which
+    // would bypass Host `github-repo` checkout matching (R3-C1).
+    const explicitRootId = confirmedTargetRoot?.explicit ? confirmedTargetRoot.rootId : undefined
     try {
-      const acquired = await env.run.step.run(`dispatch:workspace:${delivery.id}`, () =>
-        ctx.executionRoots.acquireWorkspace({
-          rootId: delivery.rootId,
-          projectId: delivery.projectId,
-          ...(issueProjectId ? { issueProjectId } : {}),
-          ...(workspaceRootId ? { workspaceRootId } : {}),
-          branch: delivery.branch,
-          base: config.baseRef
-            ? { kind: "gitRef", gitRef: config.baseRef }
-            : { kind: "remoteDefault" },
-        })
+      const acquired = await env.run.step.run(
+        `dispatch:workspace:${working.id}:${live.repoBindingsDigest}`,
+        () =>
+          ctx.executionRoots.acquireWorkspace({
+            rootId: working.rootId,
+            projectId: working.projectId,
+            ...(issueProjectId ? { issueProjectId } : {}),
+            ...(explicitRootId ? { workspaceRootId: explicitRootId } : {}),
+            branch: working.branch,
+            base: config.baseRef
+              ? { kind: "gitRef", gitRef: config.baseRef }
+              : { kind: "remoteDefault" },
+          })
       )
       if (acquired.state !== "active") {
-        return recover(env, delivery, "workspace-unavailable", acquired.state, (next) =>
+        return recover(env, working, "workspace-unavailable", acquired.state, (next) =>
           proceed(env, next)
         )
+      }
+      const sourceRootId = acquired.sourceRootId ?? explicitRootId
+      if (sourceRootId && live.workspace?.roots) {
+        const matched = live.workspace.roots.find((root) => root.id === sourceRootId)
+        if (matched?.path?.trim()) {
+          confirmedTargetRoot = {
+            rootId: matched.id,
+            path: matched.path.trim(),
+            ...(matched.name?.trim() ? { label: matched.name.trim() } : {}),
+            explicit: Boolean(explicitRootId),
+          }
+        }
       }
       workspace = {
         bundleId: acquired.bundleId,
         workspaceId: acquired.workspaceId,
         branch: acquired.branch,
+        ...(sourceRootId ? { sourceRootId } : {}),
+        repoBindingsDigest: live.repoBindingsDigest,
       }
     } catch (error) {
       rethrowRunControl(env, error)
-      return recover(env, delivery, "workspace-failed", errorText(error), (next) =>
+      return recover(env, working, "workspace-failed", errorText(error), (next) =>
         proceed(env, next)
       )
     }
-    await record(env, delivery, "workspace", workspace.bundleId, {
+    await record(env, working, "workspace", workspace.bundleId, {
       branch: workspace.branch ?? "",
-      ...(workspaceRootId ? { rootId: workspaceRootId } : {}),
+      ...(workspace.sourceRootId ? { rootId: workspace.sourceRootId } : {}),
     })
   }
-  return proceed(env, delivery, { stage: "execute", workspace })
+  return proceed(env, working, {
+    stage: "execute",
+    workspace,
+    ...(confirmedTargetRoot ? { targetRoot: confirmedTargetRoot } : {}),
+  })
 }
 
 // ── P05 execute ─────────────────────────────────────────────────────────────
@@ -964,25 +1080,75 @@ async function checkRootForCompletion(
  * acceptance and routes back to `accept` for a fresh decision.
  */
 /** Undo a hold acceptance that matched a superseded head so the issue stays held. */
-async function resetCompletionHold(env: DeliveryEnv, delivery: Delivery): Promise<void> {
-  await env.ctx.issues.releaseCompletion(delivery.issueId, delivery.rootId).catch(() => {})
-  await env.ctx.issues
-    .holdCompletion(delivery.issueId, { rootId: delivery.rootId, profile: delivery.profile })
-    .catch(() => {})
+async function resetCompletionHold(env: DeliveryEnv, delivery: Delivery): Promise<boolean> {
+  try {
+    await env.ctx.issues.releaseCompletion(delivery.issueId, delivery.rootId)
+    const held = await env.ctx.issues.holdCompletion(delivery.issueId, {
+      rootId: delivery.rootId,
+      profile: delivery.profile,
+    })
+    return held === "held"
+  } catch {
+    return false
+  }
 }
 
+/**
+ * Roll back an issue moved to `done` and re-place an unaccepted completion
+ * hold. Returns `true` ONLY when the issue is confirmed no longer `done` AND
+ * the hold is confirmed re-placed — never swallows failures or drops
+ * `statusBeforeDone` on a failed rollback (R3-H2).
+ */
 async function rollbackDoneAndResetHold(
   env: DeliveryEnv,
   delivery: Delivery,
   restoreStatus?: IssueStatus
-): Promise<void> {
-  if (restoreStatus) {
-    const live = await env.ctx.issues.get(delivery.issueId).catch(() => null)
-    if (live && live.status === "done") {
-      await env.ctx.issues.update(delivery.issueId, { status: restoreStatus }).catch(() => {})
+): Promise<boolean> {
+  try {
+    if (restoreStatus) {
+      const live = await env.ctx.issues.get(delivery.issueId)
+      if (live && live.status === "done") {
+        const moved = await env.ctx.issues.update(delivery.issueId, { status: restoreStatus })
+        if (moved.applied === 0) return false
+      }
+    }
+  } catch {
+    return false
+  }
+  return resetCompletionHold(env, delivery)
+}
+
+async function voidAcceptanceAndRoute(
+  env: DeliveryEnv,
+  delivery: Delivery,
+  acceptance: NonNullable<Delivery["acceptance"]>,
+  options: {
+    targetStage: "accept" | "publish"
+    resetHold?: boolean
+    restoreStatus?: IssueStatus
+    eventDetail?: Record<string, string | number | boolean>
+  }
+): Promise<StageResult> {
+  if (options.restoreStatus) {
+    const rolledBack = await rollbackDoneAndResetHold(env, delivery, options.restoreStatus)
+    if (!rolledBack) {
+      // Keep `statusBeforeDone` intact and stay in `complete` to retry rollback
+      // on the next wake rather than leaving the Issue stuck in `done` (R3-H2).
+      return waitFor(env, delivery, { kind: "control", reason: "settling" })
+    }
+  } else if (options.resetHold) {
+    const resetOk = await resetCompletionHold(env, delivery)
+    if (!resetOk) {
+      return waitFor(env, delivery, { kind: "control", reason: "settling" })
     }
   }
-  await resetCompletionHold(env, delivery)
+  await record(env, delivery, "acceptance-void", acceptance.decisionId, options.eventDetail)
+  return proceed(env, delivery, {
+    stage: options.targetStage,
+    acceptance: undefined,
+    receipt: undefined,
+    statusBeforeDone: undefined,
+  })
 }
 
 async function voidIfAcceptanceStale(
@@ -1000,17 +1166,72 @@ async function voidIfAcceptanceStale(
     (delivery.profile === "pr-reviewed" &&
       (!current.pullRequest || current.pullRequest.headSha !== acceptance.headSha))
   if (!stale) return null
-  if (options.restoreStatus) {
-    await rollbackDoneAndResetHold(env, delivery, options.restoreStatus)
-  } else if (options.resetHold) {
-    await resetCompletionHold(env, delivery)
+  return voidAcceptanceAndRoute(env, delivery, acceptance, {
+    targetStage: "accept",
+    ...options,
+  })
+}
+
+/**
+ * For `pr-reviewed`, verify the remote PR on GitHub still points at the
+ * accepted head (both before satisfying the hold AND after `issues.update` /
+ * on crash-replay before `closeObligation`, R3-H3).
+ */
+async function verifyRemotePullRequestForCompletion(
+  env: DeliveryEnv,
+  delivery: Delivery,
+  acceptance: NonNullable<Delivery["acceptance"]>,
+  receipt: NonNullable<Delivery["receipt"]>,
+  options: { restoreStatus?: IssueStatus } = {}
+): Promise<StageResult | null> {
+  const { ctx } = env
+  if (
+    delivery.profile !== "pr-reviewed" ||
+    !delivery.changeset?.id ||
+    !ctx.changesets.verifyPullRequest
+  ) {
+    return null
   }
-  await record(env, delivery, "acceptance-void", acceptance.decisionId)
-  return proceed(env, delivery, {
-    stage: "accept",
-    acceptance: undefined,
-    receipt: undefined,
-    statusBeforeDone: undefined,
+  const verified = await ctx.changesets.verifyPullRequest(delivery.changeset.id)
+  if (verified.outcome === "invalid") {
+    const prNumber = delivery.pullRequest?.number ?? 0
+    await record(env, delivery, "pr-invalid", `${prNumber}:${verified.reason}`, {
+      reason: verified.reason,
+    })
+    if (verified.reason === "closed") {
+      if (options.restoreStatus) {
+        const rolledBack = await rollbackDoneAndResetHold(env, delivery, options.restoreStatus)
+        if (!rolledBack) {
+          return waitFor(env, delivery, { kind: "control", reason: "settling" })
+        }
+      }
+      return recover(env, delivery, "pr-closed", "", (next) =>
+        proceed(env, next, {
+          stage: "publish",
+          acceptance: undefined,
+          receipt: undefined,
+          statusBeforeDone: undefined,
+        })
+      )
+    }
+    return voidAcceptanceAndRoute(env, delivery, acceptance, {
+      targetStage: "publish",
+      ...(options.restoreStatus ? { restoreStatus: options.restoreStatus } : {}),
+    })
+  }
+  if (verified.outcome === "refused") {
+    if (verified.reason === "stale_publication") {
+      return voidAcceptanceAndRoute(env, delivery, acceptance, {
+        targetStage: "accept",
+        ...(options.restoreStatus ? { restoreStatus: options.restoreStatus } : {}),
+      })
+    }
+    return recover(env, delivery, `pr-${verified.reason}`, "", (next) => proceed(env, next))
+  }
+  const rootAfterVerify = await checkRootForCompletion(env, delivery, receipt)
+  if (rootAfterVerify) return rootAfterVerify
+  return voidIfAcceptanceStale(env, delivery, acceptance, {
+    ...(options.restoreStatus ? { resetHold: true, restoreStatus: options.restoreStatus } : {}),
   })
 }
 
@@ -1051,47 +1272,13 @@ const complete: Stage = async (env, delivery) => {
     // For `pr-reviewed`, confirm the remote PR still points at the accepted
     // head BEFORE satisfying the hold (avoids writing `deliverable_accepted`
     // when a direct remote push or PR close landed while `complete` waited).
-    if (
-      delivery.profile === "pr-reviewed" &&
-      delivery.changeset?.id &&
-      ctx.changesets.verifyPullRequest
-    ) {
-      const verified = await ctx.changesets.verifyPullRequest(delivery.changeset.id)
-      if (verified.outcome === "invalid") {
-        const prNumber = delivery.pullRequest?.number ?? 0
-        await record(env, delivery, "pr-invalid", `${prNumber}:${verified.reason}`, {
-          reason: verified.reason,
-        })
-        if (verified.reason === "closed") {
-          return recover(env, delivery, "pr-closed", "", (next) =>
-            proceed(env, next, { stage: "publish", acceptance: undefined, receipt: undefined })
-          )
-        }
-        await record(env, delivery, "acceptance-void", acceptance.decisionId)
-        return proceed(env, delivery, {
-          stage: "publish",
-          acceptance: undefined,
-          receipt: undefined,
-        })
-      }
-      if (verified.outcome === "refused") {
-        if (verified.reason === "stale_publication") {
-          await record(env, delivery, "acceptance-void", acceptance.decisionId)
-          return proceed(env, delivery, {
-            stage: "accept",
-            acceptance: undefined,
-            receipt: undefined,
-          })
-        }
-        return recover(env, delivery, `pr-${verified.reason}`, "", (next) => proceed(env, next))
-      }
-      // `verifyPullRequest` crosses the network: re-verify local root and head
-      // before satisfying the hold.
-      const rootAfterVerify = await checkRootForCompletion(env, delivery, receipt)
-      if (rootAfterVerify) return rootAfterVerify
-      const staleAfterVerify = await voidIfAcceptanceStale(env, delivery, acceptance)
-      if (staleAfterVerify) return staleAfterVerify
-    }
+    const preHoldRemote = await verifyRemotePullRequestForCompletion(
+      env,
+      delivery,
+      acceptance,
+      receipt
+    )
+    if (preHoldRemote) return preHoldRemote
 
     const accepted = await ctx.issues.acceptCompletion(delivery.issueId, {
       rootId: delivery.rootId,
@@ -1142,10 +1329,9 @@ const complete: Stage = async (env, delivery) => {
   }
 
   for (let tries = 0; tries < CLOSE_TRIES; tries++) {
-    // Re-check root and changeset head right after moving the issue to Done
-    // (and before every obligation close try): a head push that landed during
-    // `issues.update` must roll back Done and re-ask acceptance instead of
-    // closing the root with an old receipt (P1-01 / B01).
+    // Re-check root, local changeset head, and (for `pr-reviewed`) remote PR
+    // head right after moving the issue to Done and on crash-replay before
+    // closing the obligation (P1-01 / B01 / R3-H3).
     const rootBeforeClose = await checkRootForCompletion(env, delivery, receipt)
     if (rootBeforeClose) return rootBeforeClose
     const staleBeforeClose = await voidIfAcceptanceStale(env, delivery, acceptance, {
@@ -1153,6 +1339,14 @@ const complete: Stage = async (env, delivery) => {
       restoreStatus: delivery.statusBeforeDone,
     })
     if (staleBeforeClose) return staleBeforeClose
+    const remoteBeforeClose = await verifyRemotePullRequestForCompletion(
+      env,
+      delivery,
+      acceptance,
+      receipt,
+      { ...(delivery.statusBeforeDone ? { restoreStatus: delivery.statusBeforeDone } : {}) }
+    )
+    if (remoteBeforeClose) return remoteBeforeClose
 
     const current = await ctx.executionRoots.get(delivery.rootId)
     if (!current) return endDelivery(env, delivery, "stopped", "root-missing")
@@ -1172,15 +1366,11 @@ const complete: Stage = async (env, delivery) => {
     })
     if (closed.outcome === "stale") continue
     if (closed.outcome === "receipt-stale") {
-      await rollbackDoneAndResetHold(env, delivery, delivery.statusBeforeDone)
-      await record(env, delivery, "acceptance-void", acceptance.decisionId, {
-        reason: closed.reason,
-      })
-      return proceed(env, delivery, {
-        stage: "accept",
-        acceptance: undefined,
-        receipt: undefined,
-        statusBeforeDone: undefined,
+      return voidAcceptanceAndRoute(env, delivery, acceptance, {
+        targetStage: "accept",
+        resetHold: true,
+        ...(delivery.statusBeforeDone ? { restoreStatus: delivery.statusBeforeDone } : {}),
+        eventDetail: { reason: closed.reason },
       })
     }
     await record(env, delivery, "obligation", closed.outcome, { receipt: receipt.kind })
