@@ -32,7 +32,7 @@ export interface SharedFile {
 }
 
 export type ShareIntakeResult =
-  | { status: "ready"; items: SharedFile[] }
+  | { status: "ready"; items: SharedFile[]; title?: string; text?: string; url?: string }
   /** Still copying after the shell's wait; ask again. */
   | { status: "copying" }
   /** The copy never finished (the app was stopped while copying). */
@@ -121,7 +121,21 @@ export async function takeSharedFiles(
         const items = Array.isArray(result.items)
           ? result.items.map(parseItem).filter((item): item is SharedFile => item !== null)
           : []
-        return { status: "ready", items }
+        const title =
+          typeof result.title === "string" && result.title.trim().length > 0
+            ? result.title
+            : undefined
+        const text =
+          typeof result.text === "string" && result.text.trim().length > 0 ? result.text : undefined
+        const url =
+          typeof result.url === "string" && result.url.trim().length > 0 ? result.url : undefined
+        return {
+          status: "ready",
+          items,
+          ...(title ? { title } : {}),
+          ...(text ? { text } : {}),
+          ...(url ? { url } : {}),
+        }
       }
       case "copying":
       case "interrupted":

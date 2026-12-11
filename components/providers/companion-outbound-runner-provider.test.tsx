@@ -53,6 +53,7 @@ jest.mock("@/lib/plugin/core/mirrored-toggle-receipt", () => ({
   settleMirroredPluginToggle: (answer: unknown) => mockSettleToggle(answer),
 }))
 jest.mock("@/lib/platform/web-companion", () => ({
+  ...jest.requireActual("@/lib/platform/web-companion"),
   hasWebCompanionTarget: () => false,
 }))
 

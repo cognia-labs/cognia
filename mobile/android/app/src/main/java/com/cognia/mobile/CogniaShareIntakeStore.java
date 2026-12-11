@@ -48,6 +48,30 @@ final class CogniaShareIntakeStore {
     private static final Pattern SHARE_ID = Pattern.compile("^[A-Za-z0-9-]{8,64}$");
     private static final Pattern MIME = Pattern.compile("^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$");
     private static final int MAX_NAME_LENGTH = 120;
+    /** Bound persisted share metadata so cold-start recovery cannot bloat cache (P02). */
+    static final int MAX_METADATA_CHARS = 65_536;
+
+    /** Optional text/title/link accompanying shared files so icon cold-start recovers them (P02). */
+    static final class ShareMetadata {
+        final String title;
+        final String text;
+        final String url;
+
+        ShareMetadata(String title, String text, String url) {
+            this.title = clipMetadata(title);
+            this.text = clipMetadata(text);
+            this.url = clipMetadata(url);
+        }
+
+        private static String clipMetadata(String raw) {
+            if (raw == null) return null;
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty()) return null;
+            return trimmed.length() > MAX_METADATA_CHARS
+                ? trimmed.substring(0, MAX_METADATA_CHARS)
+                : trimmed;
+        }
+    }
 
     /** One shared item as the sending app described it; opened only when it is copied. */
     interface Source {
@@ -84,6 +108,19 @@ final class CogniaShareIntakeStore {
      * than {@link #MAX_ITEM_BYTES} (declared or counted while copying), or unreadable.
      */
     JSONObject intake(String shareId, List<? extends Source> sources, long now) throws IOException {
+        return intake(shareId, sources, now, null);
+    }
+
+    /**
+     * Copy the sources into the share's directory and write its manifest last, including any
+     * accompanying title/text/url metadata so launcher cold-start recovery preserves them (P02).
+     */
+    JSONObject intake(
+        String shareId,
+        List<? extends Source> sources,
+        long now,
+        ShareMetadata metadata
+    ) throws IOException {
         File dir = dirFor(shareId);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create the share directory");
         try {
@@ -125,6 +162,11 @@ final class CogniaShareIntakeStore {
                 .put("shareId", shareId)
                 .put("createdAt", now)
                 .put("items", items);
+            if (metadata != null) {
+                if (metadata.title != null) manifest.put("title", metadata.title);
+                if (metadata.text != null) manifest.put("text", metadata.text);
+                if (metadata.url != null) manifest.put("url", metadata.url);
+            }
             writeAtomically(new File(dir, MANIFEST), manifest.toString());
             return manifest;
         } catch (JSONException error) {

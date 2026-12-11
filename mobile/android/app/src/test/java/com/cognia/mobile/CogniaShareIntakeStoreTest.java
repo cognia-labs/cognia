@@ -209,4 +209,29 @@ public class CogniaShareIntakeStoreTest {
         assertFalse(CogniaShareIntake.isReadable("content", pkg, pkg));
         assertFalse(CogniaShareIntake.isReadable("content", null, pkg));
     }
+
+    @Test
+    public void persistsOptionalTitleTextAndUrlInManifestForColdStartRecovery() throws Exception {
+        CogniaShareIntakeStore store = store();
+        CogniaShareIntakeStore.ShareMetadata meta = new CogniaShareIntakeStore.ShareMetadata(
+            "  Trip Receipt  ",
+            "Log this expense",
+            "https://example.com/receipt/1"
+        );
+        JSONObject written = store.intake(
+            SHARE,
+            Collections.singletonList(Fake.of("receipt.png", "image/png", 4)),
+            100L,
+            meta
+        );
+        assertEquals("Trip Receipt", written.getString("title"));
+        assertEquals("Log this expense", written.getString("text"));
+        assertEquals("https://example.com/receipt/1", written.getString("url"));
+
+        JSONObject read = store.read(SHARE);
+        assertEquals("ready", read.getString("status"));
+        assertEquals("Trip Receipt", read.getString("title"));
+        assertEquals("Log this expense", read.getString("text"));
+        assertEquals("https://example.com/receipt/1", read.getString("url"));
+    }
 }

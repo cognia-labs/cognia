@@ -48,6 +48,44 @@ jest.mock("@/lib/db/sessions", () => ({
   createSession: (partial?: unknown) => createSessionMock(partial as never),
 }))
 
+const commitMessageDeltaMock: jest.Mock = jest.fn(async () => undefined)
+const stampSessionLastMessageMock: jest.Mock = jest.fn(async () => undefined)
+jest.mock("@/lib/db/messages", () => ({
+  commitMessageDelta: (...args: unknown[]) => commitMessageDeltaMock(...args),
+  stampSessionLastMessage: (...args: unknown[]) => stampSessionLastMessageMock(...args),
+}))
+jest.mock("@/lib/db/schema", () => ({
+  captureDatabaseScope: () => ({
+    databaseName: "cognia-test",
+    databaseEpoch: 1,
+    isActive: () => mockScopeActive,
+    assertActive: () => {
+      if (!mockScopeActive) {
+        const err = new Error("database scope changed")
+        err.name = "DatabaseScopeChangedError"
+        throw err
+      }
+    },
+  }),
+}))
+
+let mockPlatform: "tauri" | "mobile" | "web" = "mobile"
+let mockMobileRuntimeMode: "paired" | "standalone" | undefined = "paired"
+let mockRuntimeTarget: { kind: string } | null = { kind: "companion" }
+let mockHasWebTarget = false
+jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => mockPlatform }))
+jest.mock("@/hooks/use-runtime-snapshot", () => ({
+  useRuntimeSnapshot: () => ({ target: mockRuntimeTarget }),
+}))
+jest.mock("@/lib/platform/web-companion", () => ({
+  ...jest.requireActual("@/lib/platform/web-companion"),
+  hasWebCompanionTarget: () => mockHasWebTarget,
+}))
+jest.mock("@/stores/settings", () => ({
+  useSettingsStore: (sel: (s: { settings: { mobileRuntimeMode?: string } }) => unknown) =>
+    sel({ settings: { mobileRuntimeMode: mockMobileRuntimeMode } }),
+}))
+
 const setDraftMock: jest.Mock = jest.fn(async () => undefined)
 const getDraftMock: jest.Mock = jest.fn(async () => null)
 jest.mock("@/lib/db/chat-drafts", () => ({
@@ -120,6 +158,12 @@ beforeEach(() => {
   localStorage.clear()
   createSessionMock.mockClear()
   setDraftMock.mockClear()
+  commitMessageDeltaMock.mockClear()
+  stampSessionLastMessageMock.mockClear()
+  mockPlatform = "mobile"
+  mockMobileRuntimeMode = "paired"
+  mockRuntimeTarget = { kind: "companion" }
+  mockHasWebTarget = false
   getDraftMock.mockReset().mockResolvedValue(null)
   takeSharedFilesMock.mockReset()
   releaseSharedFilesMock.mockClear()
@@ -802,5 +846,102 @@ describe("shared files (F6)", () => {
     expect(screen.queryByTestId("share-target-files")).not.toBeInTheDocument()
     expect(takeSharedFilesMock).not.toHaveBeenCalled()
     expect(screen.getByTestId("share-target-inbox-draft")).toBeInTheDocument()
+  })
+
+  it("persists text shares locally as idempotent user messages in standalone Android and PWA modes (P01)", async () => {
+    // Standalone Android (no Host queue consumer).
+    mockPlatform = "mobile"
+    mockMobileRuntimeMode = "standalone"
+    mockRuntimeTarget = null
+    mockSessions = [{ id: "s1", title: "Local chat" }]
+    setParams(`text=hello+standalone&shareId=${SHARE_ID}`)
+    render(<ShareTargetPage />)
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("share-target-pick-s1"))
+    })
+
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(commitMessageDeltaMock).toHaveBeenCalledWith(
+      "s1",
+      expect.objectContaining({
+        upserts: [
+          expect.objectContaining({
+            id: `share-msg-${SHARE_ID}`,
+            role: "user",
+            parts: [{ type: "text", text: "hello standalone" }],
+          }),
+        ],
+      })
+    )
+    expect(stampSessionLastMessageMock).toHaveBeenCalledWith("s1", "hello standalone")
+    expect(toastSuccessMock).toHaveBeenCalledWith("savedToast")
+    expect(routerReplaceMock).toHaveBeenCalledWith("/?session=s1")
+
+    // Standalone installed PWA (web without paired Host target).
+    commitMessageDeltaMock.mockClear()
+    enqueueMock.mockClear()
+    routerReplaceMock.mockClear()
+    mockPlatform = "web"
+    mockHasWebTarget = false
+    setParams("text=pwa+note&url=https%3A%2F%2Fexample.com")
+    render(<ShareTargetPage />)
+    await act(async () => {
+      fireEvent.click(screen.getAllByTestId("share-target-new-session")[1]!)
+    })
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(commitMessageDeltaMock).toHaveBeenCalledWith(
+      "new-session-id",
+      expect.objectContaining({
+        upserts: [
+          expect.objectContaining({
+            role: "user",
+            parts: [{ type: "text", text: "pwa note\nhttps://example.com" }],
+          }),
+        ],
+      })
+    )
+    expect(routerReplaceMock).toHaveBeenCalledWith("/?session=new-session-id")
+  })
+
+  it("recovers persisted title, text, and url from Android intake manifest on launcher cold-start (P02)", async () => {
+    // Launcher cold-start URL carries only shareId + files=1 (no text/title/url params).
+    mockParams = new URLSearchParams(`shareId=${SHARE_ID}&files=1`)
+    mockSessions = [{ id: "s1", title: "Alpha" }]
+    takeSharedFilesMock.mockResolvedValue({
+      status: "ready",
+      title: "Trip receipt",
+      text: "Please log this expense",
+      url: "https://receipt.example/42",
+      items: [
+        {
+          name: "receipt.png",
+          mimeType: "image/png",
+          size: 4,
+          path: "/cache/share-intake/x/item-0",
+        },
+      ],
+    })
+    readSharedFileMock.mockResolvedValue({
+      name: "receipt.png",
+      mimeType: "image/png",
+      size: 4,
+      bytes: new Uint8Array([1, 2, 3, 4]),
+    })
+
+    render(<ShareTargetPage />)
+    await waitFor(() => expect(screen.getByText("Trip receipt")).toBeInTheDocument())
+    expect(screen.getByText("Please log this expense")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "https://receipt.example/42" })).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("share-target-pick-s1"))
+    })
+
+    expect(setDraftMock).toHaveBeenCalledWith(
+      "s1",
+      "Trip receipt\nPlease log this expense\nhttps://receipt.example/42",
+      [expect.objectContaining({ name: "receipt.png", mediaType: "image/png" })]
+    )
   })
 })

@@ -58,6 +58,24 @@ describe("takeSharedFiles", () => {
     })
   })
 
+  it("preserves optional title, text, and url metadata from the manifest for cold-start recovery (P02)", async () => {
+    const take = jest.fn(async () => ({
+      status: "ready",
+      title: "Receipt",
+      text: "Check this",
+      url: "https://example.com/r",
+      items: [{ name: "a.jpg", mimeType: "image/jpeg", size: 3, path: "/cache/item-0" }],
+    }))
+    const result = await takeSharedFiles(SHARE, loaderWith({ take }))
+    expect(result).toEqual({
+      status: "ready",
+      title: "Receipt",
+      text: "Check this",
+      url: "https://example.com/r",
+      items: [{ name: "a.jpg", mimeType: "image/jpeg", size: 3, path: "/cache/item-0" }],
+    })
+  })
+
   it("treats an item without a usable path or size as unreadable, and drops junk", async () => {
     const take = jest.fn(async () => ({
       status: "ready",

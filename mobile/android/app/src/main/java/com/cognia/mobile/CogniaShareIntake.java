@@ -81,14 +81,29 @@ final class CogniaShareIntake {
 
     /** Start copying {@code uris} for {@code shareId}; returns at once. */
     static void start(Context context, String shareId, List<Uri> uris, String intentType) {
+        start(context, shareId, uris, intentType, null, null, null);
+    }
+
+    /** Start copying {@code uris} and optional accompanying text/title/url metadata (P02). */
+    static void start(
+        Context context,
+        String shareId,
+        List<Uri> uris,
+        String intentType,
+        String title,
+        String text,
+        String url
+    ) {
         Context app = context.getApplicationContext();
+        CogniaShareIntakeStore.ShareMetadata metadata =
+            new CogniaShareIntakeStore.ShareMetadata(title, text, url);
         CountDownLatch done = new CountDownLatch(1);
         COPYING.put(shareId, done);
         COPIER.execute(() -> {
             try {
                 List<CogniaShareIntakeStore.Source> sources = new ArrayList<>();
                 for (Uri uri : uris) sources.add(new UriSource(app, uri, intentType));
-                store(app).intake(shareId, sources, System.currentTimeMillis());
+                store(app).intake(shareId, sources, System.currentTimeMillis(), metadata);
             } catch (IOException | RuntimeException error) {
                 // No manifest: the share screen reads this share as interrupted.
                 Log.w(TAG, "share intake failed", error);

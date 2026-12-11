@@ -72,20 +72,40 @@ public class MainActivity extends BridgeActivity {
 
         String shareId = UUID.randomUUID().toString();
         Uri.Builder deeplink = new Uri.Builder().scheme("cognia").authority("share");
+        String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        String shareTitle = (subject != null && !subject.trim().isEmpty()) ? subject.trim() : null;
+        String shareText = null;
+        String shareUrl = null;
         if (hasText) {
             String trimmed = text.trim();
             if (Patterns.WEB_URL.matcher(trimmed).matches()) {
+                shareUrl = trimmed;
                 deeplink.appendQueryParameter("url", trimmed);
-                String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
-                if (subject != null && !subject.trim().isEmpty()) {
-                    deeplink.appendQueryParameter("text", subject.trim());
+                if (shareTitle != null) {
+                    deeplink.appendQueryParameter("text", shareTitle);
                 }
             } else {
+                shareText = text;
                 deeplink.appendQueryParameter("text", text);
+                if (shareTitle != null) {
+                    deeplink.appendQueryParameter("title", shareTitle);
+                }
             }
+        } else if (shareTitle != null) {
+            deeplink.appendQueryParameter("title", shareTitle);
         }
         if (!streams.isEmpty()) {
-            CogniaShareIntake.start(this, shareId, streams, intent.getType());
+            // P02: Persist accompanying title/text/url in the intake manifest so
+            // cold-starting from the launcher icon recovers the full share.
+            CogniaShareIntake.start(
+                this,
+                shareId,
+                streams,
+                intent.getType(),
+                shareTitle,
+                shareText,
+                shareUrl
+            );
             deeplink.appendQueryParameter("files", "1");
         }
         deeplink.appendQueryParameter("shareId", shareId);

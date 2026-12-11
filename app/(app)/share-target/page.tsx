@@ -52,7 +52,13 @@ import { Input } from "@/components/ui/input"
 import { Card, CardContent } from "@/components/ui/card"
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from "@/components/ui/empty"
 import { Item, ItemGroup, ItemContent, ItemTitle, ItemActions } from "@/components/ui/item"
+import { nanoid } from "nanoid"
+import type { UIMessage } from "ai"
 import { useKeyboardInsets } from "@/hooks/ui/use-keyboard-insets"
+import { usePlatform } from "@/hooks/use-platform"
+import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+import { hasWebCompanionTarget, isHostOutboundQueueEnabled } from "@/lib/platform/web-companion"
+import { useSettingsStore } from "@/stores/settings"
 import { markShareFinished, parseShareId } from "@/lib/capacitor/share-intent"
 import {
   readSharedFile,
@@ -65,6 +71,8 @@ import {
   COMPOSER_MAX_ATTACHMENT_BYTES,
 } from "@/lib/chat/attachments/prepare"
 import { getDraft, setDraft, type DraftAttachmentMeta } from "@/lib/db/chat-drafts"
+import { commitMessageDelta, stampSessionLastMessage } from "@/lib/db/messages"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { formatBytes } from "@/lib/storage/usage"
 import { createSession, listSessions } from "@/lib/db/sessions"
 import {
@@ -83,7 +91,7 @@ const COPY_RETRY_MS = 1_500
 type FileIntake =
   | { kind: "none" }
   | { kind: "loading" }
-  | { kind: "ready"; items: SharedFile[] }
+  | { kind: "ready"; items: SharedFile[]; title?: string; text?: string; url?: string }
   | { kind: "failed"; reason: "interrupted" | "missing" | "unavailable" }
 
 /** Why a share could not go into a draft, besides a scope change. */
@@ -106,6 +114,16 @@ function uniqueAttachmentName(name: string, taken: Set<string>): string {
   for (let n = 2; taken.has(candidate.toLowerCase()); n++) candidate = `${base} (${n})${extension}`
   taken.add(candidate.toLowerCase())
   return candidate
+}
+
+/** Build a user UIMessage for standalone share delivery (module-scoped for React purity). */
+function buildLocalShareMessage(body: string, shareId?: string): UIMessage {
+  return {
+    id: shareId ? `share-msg-${shareId}` : `share-msg-${nanoid()}`,
+    role: "user",
+    parts: [{ type: "text", text: body }],
+    metadata: { createdAt: Date.now() },
+  }
 }
 
 export default function ShareTargetPage() {
@@ -161,12 +179,21 @@ function ShareTargetPageInner() {
   const t = useTranslations("mobile.shareTarget")
   const router = useRouter()
   const params = useSearchParams()
-  const text = params?.get("text") ?? ""
-  const url = params?.get("url") ?? ""
+  const platform = usePlatform()
+  const mobileRuntimeMode = useSettingsStore((s) => s.settings?.mobileRuntimeMode)
+  const runtimeTarget = useRuntimeSnapshot().target
+  const hasHostQueueConsumer = isHostOutboundQueueEnabled({
+    platform,
+    mobileRuntimeMode,
+    runtimeTargetKind: runtimeTarget?.kind ?? null,
+    hasWebTarget: hasWebCompanionTarget(),
+  })
+  const paramText = params?.get("text") ?? ""
+  const paramUrl = params?.get("url") ?? ""
   // Declared in the web manifest's `share_target.params` alongside the other
   // two. Android's share sheet sends it for most link shares, and dropping it
   // threw away the one line that says what the user actually shared.
-  const title = params?.get("title") ?? ""
+  const paramTitle = params?.get("title") ?? ""
   const shareId = parseShareId(params?.get("shareId"))
   // Files ride under the shell's share id, never on the link (F6).
   const withFiles = params?.get("files") === "1" && shareId !== undefined
@@ -185,8 +212,15 @@ function ShareTargetPageInner() {
         timer = window.setTimeout(() => void attempt(), COPY_RETRY_MS)
         return
       }
-      if (result.status === "ready") setIntake({ kind: "ready", items: result.items })
-      else if (result.status === "interrupted" || result.status === "missing") {
+      if (result.status === "ready") {
+        setIntake({
+          kind: "ready",
+          items: result.items,
+          ...(result.title ? { title: result.title } : {}),
+          ...(result.text ? { text: result.text } : {}),
+          ...(result.url ? { url: result.url } : {}),
+        })
+      } else if (result.status === "interrupted" || result.status === "missing") {
         setIntake({ kind: "failed", reason: result.status })
       } else setIntake({ kind: "failed", reason: "unavailable" })
     }
@@ -199,6 +233,11 @@ function ShareTargetPageInner() {
   const sharedFiles = intake.kind === "ready" ? intake.items : []
   const copiedFiles = sharedFiles.filter((file) => file.path && !file.skipped)
   const leftOutFiles = sharedFiles.filter((file) => file.skipped)
+  // P02: Recover accompanying title/text/url persisted in Android's intake
+  // manifest when cold-starting from the launcher icon without the original Intent.
+  const title = paramTitle || (intake.kind === "ready" ? (intake.title ?? "") : "")
+  const text = paramText || (intake.kind === "ready" ? (intake.text ?? "") : "")
+  const url = paramUrl || (intake.kind === "ready" ? (intake.url ?? "") : "")
 
   const [search, setSearch] = useState("")
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -260,9 +299,44 @@ function ShareTargetPageInner() {
     }
   }
 
+  /**
+   * Persist the shared body directly into `session.id` as a local user message
+   * when running in standalone mode (Android standalone or installed PWA with
+   * no paired Host runner). Idempotent per `shareId` + `session.id` (P01).
+   */
+  const persistLocalShareMessage = async (scope: OutboundQueueScope, session: ChatSession) => {
+    const dbScope = captureDatabaseScope()
+    scope.assertActive()
+    const message = buildLocalShareMessage(body, shareId)
+    await commitMessageDelta(session.id, {
+      upserts: [message],
+      scope: dbScope,
+    })
+    scope.assertActive()
+    await stampSessionLastMessage(session.id, body)
+    scope.assertActive()
+  }
+
+  /**
+   * Deliver text share to `session`: queue to Host when a Host runner exists,
+   * or persist locally into the session when standalone (P01).
+   */
+  const deliverTextShare = async (
+    scope: OutboundQueueScope,
+    session: ChatSession
+  ): Promise<"queued" | "saved"> => {
+    if (hasHostQueueConsumer) {
+      await queueShare(scope, session)
+      return "queued"
+    }
+    await persistLocalShareMessage(scope, session)
+    return "saved"
+  }
+
   /** The scope check failed: nothing was queued or saved for the new route. */
   const isScopeChange = (err: unknown) =>
-    err instanceof Error && err.message === "outbound_queue_scope_changed"
+    err instanceof Error &&
+    (err.message === "outbound_queue_scope_changed" || err.name === "DatabaseScopeChangedError")
 
   /**
    * Read the shell's copies as draft attachments, counting the ones that could
@@ -356,21 +430,21 @@ function ShareTargetPageInner() {
     }
     try {
       const scope = captureOutboundQueueScope()
-      await queueShare(scope, session)
+      const mode = await deliverTextShare(scope, session)
       markShareFinished(shareId)
-      toast.success(t("queuedToast"))
-      router.replace("/")
+      toast.success(mode === "saved" ? t("savedToast") : t("queuedToast"))
+      router.replace(mode === "saved" ? `/?session=${encodeURIComponent(session.id)}` : "/")
     } catch (err) {
       toast.error(isScopeChange(err) ? t("scopeChanged") : t("queueFailed"))
-      console.warn("share-target: enqueue failed", err)
+      console.warn("share-target: delivery failed", err)
     } finally {
       setBusyId(null)
     }
   }
 
-  // "New session" target — provision a fresh session row and queue the
-  // outbound send with the shared body. Stays on this screen with an error if
-  // either step fails so the user never loses the shared content.
+  // "New session" target — provision a fresh session row and deliver the shared
+  // body. Stays on this screen with an error if either step fails so the user
+  // never loses the shared content.
   const onSendToNew = async () => {
     if (busyId) return
     setBusyId("__new__")
@@ -386,9 +460,9 @@ function ShareTargetPageInner() {
         await finishFileShare(session, files.unreadable)
         return
       }
-      await queueShare(scope, session)
+      const mode = await deliverTextShare(scope, session)
       markShareFinished(shareId)
-      toast.success(t("queuedToast"))
+      toast.success(mode === "saved" ? t("savedToast") : t("queuedToast"))
       router.replace(`/?session=${encodeURIComponent(session.id)}`)
     } catch (err) {
       toast.error(

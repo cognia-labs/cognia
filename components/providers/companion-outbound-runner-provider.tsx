@@ -9,7 +9,7 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
-import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
+import { hasWebCompanionTarget, isHostOutboundQueueEnabled } from "@/lib/platform/web-companion"
 import { isPlaceholderRuntimeTargetId } from "@/lib/runtime/runtime-target"
 import { createOutboundRunner, type OutboundDispatcher } from "@/lib/queue/outbound-queue"
 import {
@@ -168,9 +168,16 @@ export function CompanionOutboundRunnerProvider({
     (mobileRuntimeMode === "paired" ||
       (mobileRuntimeMode === undefined && runtimeTarget?.kind === "companion"))
   const enabled =
-    platform === "tauri" ||
-    (platform === "mobile" && mobilePaired) ||
-    (platform === "web" && hasWebTarget)
+    mobilePairedOverride !== undefined
+      ? platform === "tauri" ||
+        (platform === "mobile" && mobilePaired) ||
+        (platform === "web" && hasWebTarget)
+      : isHostOutboundQueueEnabled({
+          platform,
+          mobileRuntimeMode,
+          runtimeTargetKind: runtimeTarget?.kind ?? null,
+          hasWebTarget,
+        })
   const localAccountId =
     unlockedAccountId ??
     (platform === "mobile" && !hasLocalProfile ? DEFAULT_LOCAL_ACCOUNT_ID : null)

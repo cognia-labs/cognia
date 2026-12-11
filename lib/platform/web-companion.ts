@@ -92,3 +92,25 @@ export function hasStoredWebPairing(): boolean {
 export function hasWebCompanionTarget(): boolean {
   return buildTimeServerUrl() !== null || hasStoredWebPairing()
 }
+
+/**
+ * Single source of truth for whether this surface runs a Host outbound queue
+ * consumer (`CompanionOutboundRunnerProvider`). Shared with `/share-target` so
+ * standalone Android and standalone installed PWAs persist shared text locally
+ * instead of enqueuing into a Host queue with no consumer (P01).
+ */
+export function isHostOutboundQueueEnabled(input: {
+  platform: "tauri" | "mobile" | "web"
+  mobileRuntimeMode?: "paired" | "standalone"
+  runtimeTargetKind?: string | null
+  hasWebTarget: boolean
+}): boolean {
+  const mobilePaired =
+    input.mobileRuntimeMode === "paired" ||
+    (input.mobileRuntimeMode === undefined && input.runtimeTargetKind === "companion")
+  return (
+    input.platform === "tauri" ||
+    (input.platform === "mobile" && mobilePaired) ||
+    (input.platform === "web" && input.hasWebTarget)
+  )
+}

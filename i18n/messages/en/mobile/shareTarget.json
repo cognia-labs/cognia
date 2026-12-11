@@ -16,6 +16,7 @@
   "orExistingSession": "or send to an existing chat",
   "queueFailed": "Couldn't queue the shared content. Try again.",
   "queuedToast": "Queued for delivery.",
+  "savedToast": "Added to conversation.",
   "receivedText": "Received text",
   "receivedTitle": "Title",
   "receivedUrl": "Link",

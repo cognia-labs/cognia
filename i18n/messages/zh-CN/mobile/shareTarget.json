@@ -16,6 +16,7 @@
   "orExistingSession": "或发送到现有会话",
   "queueFailed": "无法将分享内容加入队列，请重试。",
   "queuedToast": "已加入发送队列。",
+  "savedToast": "已添加到会话。",
   "receivedText": "收到内容",
   "receivedTitle": "标题",
   "receivedUrl": "链接",
