@@ -136,4 +136,72 @@ describe("setHostMode", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, "host_mode_set", { enabled: false })
     expect(readHostMode().enabled).toBe(false)
   })
+
+  it("ignores a late stale refreshHostMode read that started before setHostMode(true) (#5)", async () => {
+    let resolveStaleGet!: (status: { enabled: boolean; bootHidden: boolean }) => void
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "host_mode_get") {
+        return new Promise((resolve) => {
+          resolveStaleGet = resolve
+        })
+      }
+      if (cmd === "host_mode_set") {
+        return Promise.resolve({ enabled: true, bootHidden: false })
+      }
+      throw new Error(`Unexpected command ${cmd}`)
+    })
+
+    const listener = jest.fn()
+    subscribeHostMode(listener)
+
+    // 1. Kick off an earlier read that stays in flight.
+    const staleRead = refreshHostMode()
+    // Let toggleQueue.then(...) dispatch host_mode_get.
+    await Promise.resolve()
+    expect(invokeMock).toHaveBeenCalledWith("host_mode_get")
+
+    // 2. User enables Host Mode and that write finishes first.
+    await expect(setHostMode(true)).resolves.toEqual({ enabled: true, bootHidden: false })
+    expect(readHostMode()).toEqual({ enabled: true, bootHidden: false })
+    const callsAfterWrite = listener.mock.calls.length
+
+    // 3. The older read finally lands with the stale `enabled: false` value.
+    resolveStaleGet({ enabled: false, bootHidden: false })
+    await expect(staleRead).resolves.toEqual({ enabled: true, bootHidden: false })
+
+    // Snapshot and UI subscribers must remain ON.
+    expect(readHostMode()).toEqual({ enabled: true, bootHidden: false })
+    expect(listener).toHaveBeenCalledTimes(callsAfterWrite)
+  })
+
+  it("does not let a second refreshHostMode caller join a pre-write stale read (#5)", async () => {
+    let resolveFirstGet!: (status: { enabled: boolean; bootHidden: boolean }) => void
+    let getCalls = 0
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "host_mode_get") {
+        getCalls += 1
+        if (getCalls === 1) {
+          return new Promise((resolve) => {
+            resolveFirstGet = resolve
+          })
+        }
+        return Promise.resolve({ enabled: true, bootHidden: false })
+      }
+      if (cmd === "host_mode_set") {
+        return Promise.resolve({ enabled: true, bootHidden: false })
+      }
+      throw new Error(`Unexpected command ${cmd}`)
+    })
+
+    const firstRead = refreshHostMode()
+    await Promise.resolve()
+    const write = setHostMode(true)
+    const afterWriteRead = refreshHostMode()
+
+    await write
+    await expect(afterWriteRead).resolves.toEqual({ enabled: true, bootHidden: false })
+    resolveFirstGet({ enabled: false, bootHidden: false })
+    await expect(firstRead).resolves.toEqual({ enabled: true, bootHidden: false })
+    expect(readHostMode()).toEqual({ enabled: true, bootHidden: false })
+  })
 })

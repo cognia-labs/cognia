@@ -38,6 +38,8 @@ let snapshot: HostModeStatus = HOST_MODE_OFF
 let loaded = false
 let pending: Promise<HostModeStatus> | null = null
 let toggleQueue: Promise<unknown> = Promise.resolve()
+/** Monotonically incremented whenever a write starts or settles so a stale in-flight read can never overwrite a newer write (#5). */
+let writeRevision = 0
 const listeners = new Set<() => void>()
 
 function enqueueHostModeWrite<T>(operation: () => Promise<T>): Promise<T> {
@@ -82,13 +84,21 @@ export function subscribeHostMode(listener: () => void): () => void {
  */
 export function refreshHostMode(): Promise<HostModeStatus> {
   if (!isTauri()) return Promise.resolve(publish(HOST_MODE_OFF))
-  pending ??= toggleQueue
-    .then(() => localTransport.call<HostModeStatus>("host_mode_get"))
-    .then(publish)
-    .finally(() => {
-      pending = null
+  if (pending) return pending
+  const request = toggleQueue
+    .then(async () => {
+      const readRevision = writeRevision
+      const next = await localTransport.call<HostModeStatus>("host_mode_get")
+      if (writeRevision !== readRevision) {
+        return snapshot
+      }
+      return publish(next)
     })
-  return pending
+    .finally(() => {
+      if (pending === request) pending = null
+    })
+  pending = request
+  return request
 }
 
 /**
@@ -103,7 +113,14 @@ export function refreshHostMode(): Promise<HostModeStatus> {
  */
 export async function setHostMode(enabled: boolean): Promise<HostModeStatus> {
   if (!isTauri()) return publish(HOST_MODE_OFF)
+  // Invalidate any in-flight pre-write read immediately so a late response
+  // from an earlier `refreshHostMode()` cannot overwrite this write (#5), and
+  // future `refreshHostMode()` calls wait behind this write instead of joining
+  // a stale in-flight read.
+  writeRevision += 1
+  pending = null
   return enqueueHostModeWrite(async () => {
+    writeRevision += 1
     const previousStatus = loaded ? snapshot : null
     const wasAutostart = enabled
       ? await (typeof isAutostartEnabled === "function"
@@ -118,6 +135,7 @@ export async function setHostMode(enabled: boolean): Promise<HostModeStatus> {
 
     const next = await localTransport.call<HostModeStatus>("host_mode_set", { enabled })
     if (!enabled) {
+      writeRevision += 1
       return publish(next)
     }
 
@@ -126,6 +144,7 @@ export async function setHostMode(enabled: boolean): Promise<HostModeStatus> {
       await setAutostart(true)
       autostartApplied = true
       await setCloseBehavior("tray")
+      writeRevision += 1
       return publish(next)
     } catch (err) {
       // Compensate partial writes so Rust `host-mode.json` and the UI switch do
@@ -141,13 +160,17 @@ export async function setHostMode(enabled: boolean): Promise<HostModeStatus> {
         const rolledBack = await localTransport.call<HostModeStatus>("host_mode_set", {
           enabled: restoreEnabled,
         })
+        writeRevision += 1
         publish(rolledBack)
       } catch {
         // If compensation itself fails, re-read Rust's authoritative flag so
         // listeners reflect what is actually persisted rather than guessing.
         await localTransport
           .call<HostModeStatus>("host_mode_get")
-          .then(publish)
+          .then((actual) => {
+            writeRevision += 1
+            return publish(actual)
+          })
           .catch(() => undefined)
       }
       throw err
@@ -161,5 +184,6 @@ export function __resetHostModeForTests(): void {
   loaded = false
   pending = null
   toggleQueue = Promise.resolve()
+  writeRevision = 0
   listeners.clear()
 }
