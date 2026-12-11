@@ -675,10 +675,16 @@ pub(crate) fn reveal_pet_panel<R: Runtime>(
 
 /// Whether a queued `set_panel_key(..., true)` request is still authorized to
 /// make the panel key and visible. Making a panel key requires an explicit,
-/// still-current `(role, generation)` so a late focus toggle from a dismissed
-/// candidate can never resurrect a hidden panel.
-pub(crate) fn should_make_panel_key(expected: Option<(PetPanelRole, u64)>) -> bool {
+/// still-current `(role, generation)` plus any caller-supplied interactive
+/// sequence check so neither a dismissed panel nor a superseded open/close
+/// toggle on the same candidate can resurrect focus (#19).
+pub(crate) fn should_make_panel_key(
+    expected: Option<(PetPanelRole, u64)>,
+    interactive_seq: Option<(&std::sync::atomic::AtomicU64, u64)>,
+) -> bool {
     expected.is_some_and(|(role, generation)| panel_generation_is_current(role, generation))
+        && interactive_seq
+            .is_none_or(|(counter, expected_seq)| counter.load(Ordering::SeqCst) == expected_seq)
 }
 
 /// Take or surrender key-window status WITHOUT activating the application.
@@ -698,16 +704,31 @@ pub(crate) fn set_panel_key<R: Runtime>(
     window: &WebviewWindow<R>,
     key: bool,
     expected: Option<(PetPanelRole, u64)>,
+    interactive_seq: Option<(std::sync::Arc<std::sync::atomic::AtomicU64>, u64)>,
 ) -> Result<(), String> {
     use tauri_nspanel::ManagerExt;
 
-    if key && !should_make_panel_key(expected) {
+    if key
+        && !should_make_panel_key(
+            expected,
+            interactive_seq
+                .as_ref()
+                .map(|(counter, seq)| (counter.as_ref(), *seq)),
+        )
+    {
         return Ok(());
     }
     let app = window.app_handle().clone();
     let label = window.label().to_string();
     run_on_appkit_thread(window, "panel key toggle", move || {
-        if key && !should_make_panel_key(expected) {
+        if key
+            && !should_make_panel_key(
+                expected,
+                interactive_seq
+                    .as_ref()
+                    .map(|(counter, seq)| (counter.as_ref(), *seq)),
+            )
+        {
             return Ok(());
         }
         let panel = app
@@ -729,6 +750,7 @@ pub(crate) fn set_panel_key<R: Runtime>(
     _window: &WebviewWindow<R>,
     _key: bool,
     _expected: Option<(PetPanelRole, u64)>,
+    _interactive_seq: Option<(std::sync::Arc<std::sync::atomic::AtomicU64>, u64)>,
 ) -> Result<(), String> {
     Ok(())
 }
@@ -1067,22 +1089,31 @@ mod tests {
     }
 
     #[test]
-    fn late_key_focus_requires_a_live_matching_panel_generation() {
+    fn late_key_focus_requires_a_live_matching_panel_generation_and_interactive_seq() {
         let _serial = lock_panel_state_for_test();
+        let seq = std::sync::atomic::AtomicU64::new(3);
         let gen = begin_panel_open(PetPanelRole::SelectionToolbar);
-        assert!(should_make_panel_key(Some((
-            PetPanelRole::SelectionToolbar,
-            gen
-        ))));
-        assert!(!should_make_panel_key(None));
+        assert!(should_make_panel_key(
+            Some((PetPanelRole::SelectionToolbar, gen)),
+            Some((&seq, 3))
+        ));
+        assert!(!should_make_panel_key(None, Some((&seq, 3))));
+
+        // Same-candidate interactive(false) bumps seq from 3 → 4, cancelling
+        // an older queued interactive(true) toggle (#19).
+        seq.store(4, Ordering::SeqCst);
+        assert!(!should_make_panel_key(
+            Some((PetPanelRole::SelectionToolbar, gen)),
+            Some((&seq, 3))
+        ));
 
         cancel_panel_reveal(PetPanelRole::SelectionToolbar);
         // A late `set_panel_key(..., true)` from the dismissed candidate must
         // refuse to show or focus the hidden panel (#19).
-        assert!(!should_make_panel_key(Some((
-            PetPanelRole::SelectionToolbar,
-            gen
-        ))));
+        assert!(!should_make_panel_key(
+            Some((PetPanelRole::SelectionToolbar, gen)),
+            Some((&seq, 4))
+        ));
     }
 
     #[test]

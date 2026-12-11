@@ -392,14 +392,19 @@ fn note_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) {
         }
     };
     if let Some(session_id) = ending {
-        cancel_and_end_session(app, &session_id, EndReason::FocusLost, None, false);
+        // Off the main thread: `on_window_event` runs on AppKit/Win32 UI thread
+        // and must never block on `lifecycle_lock` or `start_lock` (#23).
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            cancel_and_end_session(&handle, &session_id, EndReason::FocusLost, None, false);
+        });
     }
 }
 
-/// Hide the overlay and hand back what the session put away. Runs once per
-/// ended session: when the overlay says the pointer is released, or after
-/// [`RELEASE_GRACE`]. Never runs while a newer session is active in `live` (#23).
-fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
+/// Hide the overlay and hand back what the session put away. Caller MUST hold
+/// `state.start_lock` so no concurrent `region_picker_start` can interleave
+/// between taking `PendingRelease` and hiding/restoring windows (#23).
+fn release_overlay_holding_start_lock<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
     let state = app.state::<RegionPickerState>();
     let pending = {
         let _lifecycle = state.lifecycle_lock.lock();
@@ -418,7 +423,7 @@ fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
     };
     if let Some(window) = app.get_webview_window(REGION_PICKER_LABEL) {
         // Surrender the keyboard before hiding, or a hidden key panel keeps it.
-        let _ = crate::pet_window::set_overlay_panel_key(&window, false, None);
+        let _ = crate::pet_window::set_overlay_panel_key(&window, false, None, None);
         let _ = window.hide();
     }
     if pending.restore.hid_main {
@@ -426,6 +431,14 @@ fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
     } else if let Some(hwnd) = pending.restore.previous_foreground {
         restore_foreground(hwnd);
     }
+}
+
+/// Acquire `start_lock` before releasing the overlay so Session 1's hide/restore
+/// cannot race Session 2's start and reveal (#23).
+async fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
+    let state = app.state::<RegionPickerState>();
+    let _transition = state.start_lock.lock().await;
+    release_overlay_holding_start_lock(app, session_id);
 }
 
 /// Atomically cancel a session in the picker and commit its shell teardown
@@ -552,15 +565,13 @@ fn finalize_ended_session<R: Runtime>(
         .get_webview_window(REGION_PICKER_LABEL)
         .and_then(|window| window.is_visible().ok())
         .unwrap_or(false);
-    if !visible {
-        release_overlay(app, Some(session_id));
-        return;
-    }
     let handle = app.clone();
     let id = session_id.to_string();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(RELEASE_GRACE).await;
-        release_overlay(&handle, Some(&id));
+        if visible {
+            tokio::time::sleep(RELEASE_GRACE).await;
+        }
+        release_overlay(&handle, Some(&id)).await;
     });
 }
 
@@ -801,13 +812,25 @@ pub async fn region_picker_start(
     let _start = state.start_lock.lock().await;
     // An overlay still waiting for the last session's pointer release is let
     // go now, or the new session's reveal would race its hide.
-    release_overlay(&app, None);
+    release_overlay_holding_start_lock(&app, None);
     let epoch = cognia_companion_security::host_identity::account_binding_epoch();
-    let ticket = {
+    // Sample UI/system state OUTSIDE `lifecycle_lock` so we never block on the
+    // AppKit/Win32 main thread while holding a mutex taken by teardown (#23).
+    let previous_foreground = foreground_window();
+    let monitors = monitor_signature(&app);
+    let baseline_memory = HostMemorySampler::new().sample();
+    let (ticket, had_pending_release) = {
         let _lifecycle = state.lifecycle_lock.lock();
+        // If a prior session cancelled between `release_overlay_holding_start_lock`
+        // and here, carry forward its `hid_main` / foreground restore so `main`
+        // can never stay permanently hidden (#23).
+        let carried = state.release.lock().take();
         let ticket = match state.picker.begin(source, epoch) {
             Ok(ticket) => ticket,
             Err(error) => {
+                if let Some(prev) = carried {
+                    *state.release.lock() = Some(prev);
+                }
                 notify_refused(&app, source, &error);
                 return Err(error);
             }
@@ -816,24 +839,19 @@ pub async fn region_picker_start(
             "region picker: session start platform={} source={source:?}",
             std::env::consts::OS,
         );
-
-        // Put away what must not be in the frozen image, atomically with
-        // installing `live` so a retiring session cannot interleave (#23).
-        toolbar.pause_for_region_pick(&app, &ticket.session_id);
-        let mut restore = Restore {
-            previous_foreground: foreground_window(),
-            ..Restore::default()
+        // Pure in-memory hold under `lifecycle_lock`; native toolbar dismiss
+        // runs immediately after the lock drops (#23).
+        toolbar.hold_for_region_pick(&ticket.session_id);
+        let restore = Restore {
+            hid_main: carried.as_ref().is_some_and(|prev| prev.restore.hid_main),
+            previous_foreground: previous_foreground.or_else(|| {
+                carried
+                    .as_ref()
+                    .and_then(|prev| prev.restore.previous_foreground)
+            }),
         };
-        if source == PickSource::Composer {
-            if let Some(main) = app.get_webview_window(MAIN_LABEL) {
-                if main.is_visible().unwrap_or(false) {
-                    restore.hid_main = main.hide().is_ok();
-                }
-            }
-        }
         let mut metrics = SessionMetrics::default();
-        // Before the frozen frame is allocated.
-        if let Some(bytes) = HostMemorySampler::new().sample() {
+        if let Some(bytes) = baseline_memory {
             metrics.host_memory(bytes);
         }
         *state.live.lock() = Some(LiveSession {
@@ -845,13 +863,35 @@ pub async fn region_picker_start(
             seen_focused: false,
             panel_generation: crate::pet_window::begin_overlay_panel_open(PANEL_ROLE),
             restore,
-            monitors: monitor_signature(&app),
+            monitors,
             started_at: requested_at,
             follow_requested_at: None,
             metrics,
         });
-        ticket
+        (ticket, carried.is_some())
     };
+    // Perform all native window operations OUTSIDE `lifecycle_lock` (#23).
+    toolbar.dismiss_for_region_pick(&app);
+    if had_pending_release {
+        if let Some(overlay) = app.get_webview_window(REGION_PICKER_LABEL) {
+            let _ = crate::pet_window::set_overlay_panel_key(&overlay, false, None, None);
+            let _ = overlay.hide();
+        }
+    }
+    if source == PickSource::Composer {
+        if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+            if main.is_visible().unwrap_or(false) && main.hide().is_ok() {
+                if let Some(session) = state
+                    .live
+                    .lock()
+                    .as_mut()
+                    .filter(|s| s.ticket.session_id == ticket.session_id)
+                {
+                    session.restore.hid_main = true;
+                }
+            }
+        }
+    }
     let settle_from = Instant::now();
     tokio::time::sleep(HIDE_SETTLE.saturating_sub(settle_from.elapsed())).await;
 
@@ -1127,8 +1167,9 @@ pub async fn region_picker_confirm(
 }
 
 /// End a session. Idempotent: an id that already ended succeeds.
+/// Async so it runs off the UI main thread (#23).
 #[tauri::command]
-pub fn region_picker_cancel(
+pub async fn region_picker_cancel(
     app: AppHandle,
     window: WebviewWindow,
     session_id: String,
@@ -1143,14 +1184,15 @@ pub fn region_picker_cancel(
 }
 
 /// The overlay is done with the pointer after an end notice: hide it now.
+/// Async so it serializes on `start_lock` off the UI main thread (#23).
 #[tauri::command]
-pub fn region_picker_release(
+pub async fn region_picker_release(
     app: AppHandle,
     window: WebviewWindow,
     session_id: String,
 ) -> Result<(), PickError> {
     require_label(window.label(), REGION_PICKER_LABEL)?;
-    release_overlay(&app, Some(&session_id));
+    release_overlay(&app, Some(&session_id)).await;
     Ok(())
 }
 

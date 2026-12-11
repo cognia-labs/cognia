@@ -29,7 +29,7 @@ use crate::automation::region_pick::{
     geometry::intersect as intersect_rect, list_visible_windows_in, WindowSnapshot,
 };
 use crate::automation::selection::{build_text_selection, TextSelectionSnapshot};
-use crate::automation::selection_events::{self, SelectionSubscription};
+use crate::automation::selection_events::{self, SelectionSignalKind, SelectionSubscription};
 use crate::automation::types::{EventFilter, EventKind, Point, Rect, SubscriptionId};
 
 pub const SELECTION_TOOLBAR_LABEL: &str = "selection-toolbar";
@@ -688,6 +688,14 @@ struct SelectionToolbarInner {
     /// (`capture::region_picker`). Scoped by session id so a retiring session's
     /// cleanup can never unpause a newer region-pick session (#23).
     region_pick_owner: Mutex<Option<String>>,
+    /// Candidate currently in an admitted main-window handoff (`showMainWindow`).
+    /// Prevents the OS focus-change notification caused by focusing Cognia's
+    /// own main window from dismissing the candidate before staging commits (#11).
+    handoff_candidate_id: Mutex<Option<String>>,
+    /// Monotonic toggle sequence for `selection_toolbar_set_interactive`, so a
+    /// delayed `interactive = true` cannot overtake a newer `interactive = false`
+    /// on the same candidate (#19).
+    interactive_generation: Arc<AtomicU64>,
 }
 
 #[derive(Clone, Default)]
@@ -700,12 +708,16 @@ impl SelectionToolbarState {
         self.inner.active.lock().is_some()
     }
 
-    /// Stand down for a region pick: hide whatever is showing, at once (the
-    /// next thing on screen is the freeze, which must not contain the
-    /// toolbar), and show no new candidate until [`Self::resume_after_region_pick`]
-    /// is called for this same session id.
-    pub fn pause_for_region_pick<R: Runtime>(&self, app: &AppHandle<R>, session_id: &str) {
+    /// Record the region-pick hold in memory (pure, no window/AppKit I/O) so
+    /// callers holding a lightweight lifecycle lock can claim the pause
+    /// atomically without risking a main-thread deadlock (#23).
+    pub fn hold_for_region_pick(&self, session_id: &str) {
         pause_candidates_for_region_pick(&self.inner, session_id);
+    }
+
+    /// Hide any visible toolbar before the region picker freezes the display.
+    /// Must be called outside any synchronous lock also taken on the main thread.
+    pub fn dismiss_for_region_pick<R: Runtime>(&self, app: &AppHandle<R>) {
         dismiss(app, &self.inner, DismissReason::Interrupted);
     }
 
@@ -926,6 +938,20 @@ pub async fn selection_toolbar_start(
                     let automatic = *coordinator.mode.lock() == SelectionToolbarMode::Automatic;
                     match settle_decision(signal.selected_len, signal.at_ms) {
                         SettleAction::DismissNow => {
+                            // Raising Cognia's own main window for an admitted
+                            // composer handoff fires an OS FocusChanged with
+                            // `selected_len == 0` (especially on Windows UIA and
+                            // macOS AX). Keep the handed-off candidate alive
+                            // across that intentional focus transfer while still
+                            // letting Escape, clicking elsewhere, account change,
+                            // or source SelectionChanged dismiss it (#11).
+                            if focus_change_belongs_to_main_handoff(
+                                &coordinator,
+                                signal.kind,
+                                main_is_focused(&app_handle),
+                            ) {
+                                continue;
+                            }
                             settle.clear();
                             if let Some(read) = pending_read.take() {
                                 read.abort();
@@ -1282,15 +1308,24 @@ fn resolve_unoccluded_ocr_region(
     let index = matched_index?;
     let target = &windows[index];
     let clipped = intersect_rect(pad_rect(bounds, pad), target.bounds)?;
-    // Reject if any higher z-order window (even from another app or Cognia's
-    // own overlay) overlaps the padded capture rectangle.
-    if windows[..index]
+    // If the 6px padding happens to touch an adjacent higher z-order window
+    // (e.g. a floating overlay or status utility), fall back to the already-
+    // verified unoccluded `bounds` instead of rejecting the user's valid drag (#07).
+    let capture_region = if windows[..index]
         .iter()
         .any(|above| intersect_rect(clipped, above.bounds).is_some())
     {
-        return None;
-    }
-    Some((clipped, target.clone()))
+        if windows[..index]
+            .iter()
+            .any(|above| intersect_rect(bounds, above.bounds).is_some())
+        {
+            return None;
+        }
+        bounds
+    } else {
+        clipped
+    };
+    Some((capture_region, target.clone()))
 }
 
 /// Read the selected text off the screen when the accessibility API has none.
@@ -1512,6 +1547,53 @@ fn toolbar_is_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.get_webview_window(SELECTION_TOOLBAR_LABEL)
         .and_then(|window| window.is_focused().ok())
         .unwrap_or(false)
+}
+
+fn main_is_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window("main")
+        .and_then(|window| window.is_focused().ok())
+        .unwrap_or(false)
+}
+
+/// True when a `FocusChanged` zero-length signal is the expected side-effect of
+/// focusing Cognia's main window during an admitted composer handoff (#11).
+fn focus_change_belongs_to_main_handoff(
+    inner: &SelectionToolbarInner,
+    kind: SelectionSignalKind,
+    main_focused: bool,
+) -> bool {
+    if kind != SelectionSignalKind::FocusChanged || !main_focused {
+        return false;
+    }
+    let current = inner.candidate.lock();
+    let handoff = inner.handoff_candidate_id.lock();
+    match (current.as_ref(), handoff.as_deref()) {
+        (Some(candidate), Some(handoff_id)) => {
+            candidate.id == handoff_id && candidate_has_current_account(candidate)
+        }
+        _ => false,
+    }
+}
+
+fn set_main_handoff_state(
+    inner: &SelectionToolbarInner,
+    candidate_id: &str,
+    active: bool,
+) -> Result<(), String> {
+    let current = inner.candidate.lock();
+    if active {
+        require_current_candidate(current.as_ref(), candidate_id)?;
+        if !current.as_ref().is_some_and(candidate_has_current_account) {
+            return Err("selection candidate account is no longer current".into());
+        }
+        *inner.handoff_candidate_id.lock() = Some(candidate_id.to_string());
+    } else {
+        let mut handoff = inner.handoff_candidate_id.lock();
+        if handoff.as_deref() == Some(candidate_id) {
+            *handoff = None;
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1905,6 +1987,21 @@ pub async fn selection_toolbar_control(
     }
     match (payload, token) {
         (Some(payload), None) => {
+            // Host-local handoff fence: `main` marks the live candidate before
+            // calling `show_main_window` so the resulting FocusChanged signal
+            // does not dismiss the candidate before post-reveal validation (#11).
+            if caller == "main" && event_name == "selection://handoff" {
+                let candidate_id = payload
+                    .get("candidateId")
+                    .and_then(|value| value.as_str())
+                    .ok_or("selection handoff requires candidateId")?;
+                let active = payload
+                    .get("active")
+                    .and_then(|value| value.as_bool())
+                    .ok_or("selection handoff requires active")?;
+                set_main_handoff_state(&state.inner, candidate_id, active)?;
+                return Ok(None);
+            }
             queue_selection_control(&app, &state.inner, caller, &event_name, payload)?;
             Ok(None)
         }
@@ -1983,14 +2080,13 @@ pub async fn selection_toolbar_execute(
             if app.get_webview_window("main").is_none() {
                 return Err("main window is unavailable".into());
             }
-            let payload = match request_id {
-                Some(request_id) => serde_json::json!({
-                    "candidateId": candidate.id,
-                    "action": action,
-                    "requestId": request_id,
-                }),
-                None => serde_json::json!({ "candidateId": candidate.id, "action": action }),
-            };
+            let effective_request_id =
+                request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let payload = serde_json::json!({
+                "candidateId": candidate.id,
+                "action": action,
+                "requestId": effective_request_id,
+            });
             queue_selection_control(&app, &state.inner, "native", SELECTION_STAGE_EVENT, payload)?;
         }
     }
@@ -2267,7 +2363,7 @@ pub async fn selection_toolbar_set_interactive(
     if window.label() != SELECTION_TOOLBAR_LABEL {
         return Err("selection toolbar focus called from wrong window".into());
     }
-    let (capture_generation, panel_generation) = {
+    let (capture_generation, panel_generation, interactive_seq) = {
         let current = state.inner.candidate.lock();
         require_current_candidate(current.as_ref(), &candidate_id)?;
         let role = crate::pet_window::OverlayPanelRole::SelectionToolbar;
@@ -2278,20 +2374,32 @@ pub async fn selection_toolbar_set_interactive(
             return Err("selection toolbar panel lifecycle is no longer open".into());
         }
         state.inner.interactive.store(interactive, Ordering::SeqCst);
+        let interactive_seq = state
+            .inner
+            .interactive_generation
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
         (
             state.inner.capture_generation.load(Ordering::SeqCst),
             panel_generation,
+            interactive_seq,
         )
     };
     #[cfg(target_os = "windows")]
     {
         // Clearing `WS_EX_NOACTIVATE` is what lets the window accept the
         // keyboard at all, so the `set_focus` below is still required here.
-        if interactive && !capture_is_current(&state.inner, capture_generation) {
+        if interactive
+            && (!capture_is_current(&state.inner, capture_generation)
+                || state.inner.interactive_generation.load(Ordering::SeqCst) != interactive_seq)
+        {
             return Ok(());
         }
         set_windows_interactive(&window, interactive)?;
-        if interactive && capture_is_current(&state.inner, capture_generation) {
+        if interactive
+            && capture_is_current(&state.inner, capture_generation)
+            && state.inner.interactive_generation.load(Ordering::SeqCst) == interactive_seq
+        {
             window.set_focus().map_err(|error| error.to_string())?;
         }
     }
@@ -2303,9 +2411,9 @@ pub async fn selection_toolbar_set_interactive(
     //
     // Resigning on the false edge matters just as much: a toolbar that stays
     // key after the language list closes keeps swallowing arrow keys that
-    // belong to the user's app. Passing the captured `(role, panel_generation)`
-    // ensures a late `interactive = true` queued on AppKit can never resurrect
-    // an already-dismissed panel (#19).
+    // belong to the user's app. Passing `(role, panel_generation)` AND
+    // `(interactive_generation, interactive_seq)` ensures neither a dismissed
+    // panel nor a superseded `true`/`false` toggle can resurrect focus (#19).
     #[cfg(target_os = "macos")]
     {
         let _ = capture_generation;
@@ -2313,12 +2421,21 @@ pub async fn selection_toolbar_set_interactive(
             crate::pet_window::OverlayPanelRole::SelectionToolbar,
             panel_generation,
         ));
-        crate::pet_window::set_overlay_panel_key(&window, interactive, expected)?;
+        let expected_seq = interactive.then(|| {
+            (
+                Arc::clone(&state.inner.interactive_generation),
+                interactive_seq,
+            )
+        });
+        crate::pet_window::set_overlay_panel_key(&window, interactive, expected, expected_seq)?;
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = panel_generation;
-        if interactive && capture_is_current(&state.inner, capture_generation) {
+        if interactive
+            && capture_is_current(&state.inner, capture_generation)
+            && state.inner.interactive_generation.load(Ordering::SeqCst) == interactive_seq
+        {
             window.set_focus().map_err(|error| error.to_string())?;
         }
     }
@@ -2686,9 +2803,12 @@ fn show_candidate<R: Runtime>(
     *inner.placement_anchor.lock() = Some(anchor);
     candidate.account_epoch = inner.capture_account_epoch.load(Ordering::SeqCst);
     *current = Some(candidate.clone());
+    *inner.handoff_candidate_id.lock() = None;
     *inner.action_result.lock() = None;
     inner.hit_rects.lock().clear();
     inner.keep_alive.store(false, Ordering::SeqCst);
+    inner.interactive.store(false, Ordering::SeqCst);
+    inner.interactive_generation.fetch_add(1, Ordering::SeqCst);
     *inner.idle_deadline.lock() = Some(Instant::now() + Duration::from_millis(IDLE_DISMISS_MS));
     app.emit(
         SELECTION_CANDIDATE_EVENT,
@@ -3067,12 +3187,14 @@ fn dismiss_matching_capture<R: Runtime>(
     inner.capture_generation.fetch_add(1, Ordering::SeqCst);
     let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
     *current = None;
+    *inner.handoff_candidate_id.lock() = None;
     *inner.action_result.lock() = None;
     *inner.pending_shortcut.lock() = None;
     inner.hit_rects.lock().clear();
     *inner.idle_deadline.lock() = None;
     inner.keep_alive.store(false, Ordering::SeqCst);
     inner.interactive.store(false, Ordering::SeqCst);
+    inner.interactive_generation.fetch_add(1, Ordering::SeqCst);
 
     let Some(window) = app.get_webview_window(SELECTION_TOOLBAR_LABEL) else {
         return;
@@ -3088,7 +3210,7 @@ fn dismiss_matching_capture<R: Runtime>(
     // language list is open would otherwise leave a hidden panel holding the
     // keyboard.
     #[cfg(target_os = "macos")]
-    let _ = crate::pet_window::set_overlay_panel_key(&window, false, None);
+    let _ = crate::pet_window::set_overlay_panel_key(&window, false, None, None);
     let _ = window.emit_to(
         EventTarget::webview_window(SELECTION_TOOLBAR_LABEL),
         SELECTION_DISMISS_EVENT,
@@ -4179,6 +4301,69 @@ mod tests {
         assert!(
             resolve_unoccluded_ocr_region(rect(160, 160, 80, 20), 6, 42, &[occluder]).is_none()
         );
+
+        // When the drag itself is unoccluded and only the 6px pad touches an
+        // adjacent higher window, fall back to the unoccluded drag bounds (#07).
+        let adjacent_overlay = WindowSnapshot {
+            id: 30,
+            pid: 77,
+            app_name: Some("FloatingOverlay".into()),
+            bundle_id: None,
+            title: None,
+            bounds: rect(182, 100, 60, 60),
+            selectable: false,
+        };
+        let (fallback_region, matched) = resolve_unoccluded_ocr_region(
+            rect(102, 102, 80, 20),
+            6,
+            42,
+            &[adjacent_overlay, target],
+        )
+        .expect("unoccluded drag near floating window should fall back to unpadded bounds");
+        assert_eq!(matched.id, 10);
+        assert_eq!(fallback_region, rect(102, 102, 80, 20));
+    }
+
+    #[test]
+    fn main_handoff_preserves_candidate_across_focus_transfer_to_main_only() {
+        let inner = SelectionToolbarInner::default();
+        let snapshot = build_text_selection("hello", "Notes", None, None).unwrap();
+        let mut candidate =
+            ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Accessibility);
+        candidate.account_epoch = cognia_companion_security::host_identity::account_binding_epoch();
+        let id = candidate.id.clone();
+        *inner.candidate.lock() = Some(candidate);
+
+        assert!(!focus_change_belongs_to_main_handoff(
+            &inner,
+            SelectionSignalKind::FocusChanged,
+            true
+        ));
+        set_main_handoff_state(&inner, &id, true).expect("admit handoff");
+        assert!(focus_change_belongs_to_main_handoff(
+            &inner,
+            SelectionSignalKind::FocusChanged,
+            true
+        ));
+        // Only FocusChanged while main is focused is shielded; clicking another
+        // app (`main_focused = false`) or clearing selection in the source app
+        // (`SelectionChanged`) still dismisses (#11).
+        assert!(!focus_change_belongs_to_main_handoff(
+            &inner,
+            SelectionSignalKind::FocusChanged,
+            false
+        ));
+        assert!(!focus_change_belongs_to_main_handoff(
+            &inner,
+            SelectionSignalKind::SelectionChanged,
+            true
+        ));
+        set_main_handoff_state(&inner, &id, false).expect("clear handoff");
+        assert!(!focus_change_belongs_to_main_handoff(
+            &inner,
+            SelectionSignalKind::FocusChanged,
+            true
+        ));
     }
 
     #[test]
