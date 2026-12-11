@@ -321,6 +321,51 @@ describe("ShareLinkDialog", () => {
     expect(await screen.findByText("Could not create the share link.")).toBeInTheDocument()
   })
 
+  it("does not deadlock previewing when sourceKey changes mid-preview and resets on controlled close", async () => {
+    let resolveSlow!: (v: SharePayload) => void
+    const slowBuild = jest.fn(
+      () =>
+        new Promise<SharePayload>((resolve) => {
+          resolveSlow = resolve
+        })
+    )
+    const fastBuild = jest.fn(async () => ({ ...PAYLOAD, title: "Fresh" }))
+    mockCreate.mockResolvedValue({ code: "OK", url: "https://share.test/v/OK#k=K" })
+
+    const { rerender } = open({ buildPayload: slowBuild, sourceKey: "k1" })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    expect(screen.getByRole("button", { name: "Create link" })).toBeDisabled()
+
+    // Change sourceKey while slowBuild is still pending.
+    rerender(
+      <ShareLinkDialog buildPayload={fastBuild} sourceKey="k2" open onOpenChange={() => {}} />
+    )
+    resolveSlow(PAYLOAD)
+
+    // Previewing unlocks and Create becomes enabled again (no deadlock).
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create link" })).not.toBeDisabled()
+    )
+    expect(screen.queryByTitle("Shared conversation")).not.toBeInTheDocument()
+
+    // Preview under k2, close via controlled open={false}, reopen, and confirm reset.
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    expect(await screen.findByTitle("Shared conversation")).toBeInTheDocument()
+    rerender(
+      <ShareLinkDialog
+        buildPayload={fastBuild}
+        sourceKey="k2"
+        open={false}
+        onOpenChange={() => {}}
+      />
+    )
+    rerender(
+      <ShareLinkDialog buildPayload={fastBuild} sourceKey="k2" open onOpenChange={() => {}} />
+    )
+    expect(screen.queryByTitle("Shared conversation")).not.toBeInTheDocument()
+    expect(screen.getByText("Expires")).toBeInTheDocument()
+  })
+
   it("switches to burn mode and passes burnAfterRead", async () => {
     mockCreate.mockResolvedValue({ code: "B", url: "https://share.test/v/B#k=K" })
     open()

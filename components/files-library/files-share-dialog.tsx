@@ -18,7 +18,6 @@ import { useTranslations } from "next-intl"
 import { createLogger } from "@cognia/logging"
 
 import { ShareLinkDialog, type ShareLinkPickedFiles } from "@/components/share/share-link-dialog"
-import { captureDatabaseScope } from "@/lib/db/schema"
 import { displayTitle } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import {
@@ -129,10 +128,8 @@ export function FilesShareDialog({
       }}
       onCreated={(share, carried) => {
         if (!selection) return
-        const dbScope = captureDatabaseScope()
         const keys = new Set(carried.map((file) => selection.keyByPath.get(file.path)))
         const shared = picked.filter((entry) => keys.has(entry.key))
-        if (!dbScope.isActive()) return
         void recordFilesShare(shared, share.code).catch((error: unknown) => {
           // The link exists either way; only the "shared" marker is missing.
           log.warn("files-share-record-failed", {

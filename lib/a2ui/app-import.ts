@@ -93,6 +93,7 @@ export interface A2UIImportedMetadata {
   isPublished?: boolean
   storeId?: string
   screenshots?: string[]
+  publicShareRestricted?: boolean
 }
 
 export interface A2UIImportedApp {
@@ -295,7 +296,8 @@ function validateMetadata(app: UnknownRecord): A2UIImportedMetadata | null {
     publishedAt === null ||
     storeId === null ||
     screenshots === null ||
-    (app.isPublished !== undefined && typeof app.isPublished !== "boolean")
+    (app.isPublished !== undefined && typeof app.isPublished !== "boolean") ||
+    (app.publicShareRestricted !== undefined && typeof app.publicShareRestricted !== "boolean")
   ) {
     return null
   }
@@ -315,6 +317,7 @@ function validateMetadata(app: UnknownRecord): A2UIImportedMetadata | null {
   if (app.isPublished !== undefined) metadata.isPublished = app.isPublished
   if (storeId !== undefined) metadata.storeId = storeId
   if (screenshots !== undefined) metadata.screenshots = screenshots
+  if (app.publicShareRestricted === true) metadata.publicShareRestricted = true
   return metadata
 }
 

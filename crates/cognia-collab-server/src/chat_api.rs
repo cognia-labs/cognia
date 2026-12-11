@@ -2125,11 +2125,25 @@ fn sanitize_url_origin(raw: &str) -> Option<String> {
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') {
+    let authority = rest.split(['/', '?', '#', '\\']).next()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return None;
     }
     Some(format!("{}://{}", scheme.to_ascii_lowercase(), authority))
+}
+
+fn sanitize_shared_diff_stats(value: &mut serde_json::Value) -> bool {
+    let Some(obj) = value.as_object_mut() else {
+        return false;
+    };
+    obj.retain(|key, val| {
+        matches!(key.as_str(), "added" | "removed" | "files")
+            && val.as_f64().is_some_and(f64::is_finite)
+    });
+    !obj.is_empty()
 }
 
 fn sanitize_imported_message_parts(
@@ -2157,10 +2171,12 @@ fn sanitize_imported_message_parts(
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_owned();
-        if part_type == "reasoning" || part_type.starts_with("source-") {
-            continue;
-        }
-        if part_type.starts_with("data-") && !part_type.starts_with("data-shared-") {
+        let is_tool = part_type.starts_with("tool-") || part_type == "dynamic-tool";
+        let allowed_type = part_type == "text"
+            || part_type == "file"
+            || is_tool
+            || part_type.starts_with("data-shared-");
+        if !allowed_type {
             continue;
         }
         if part_type == "file" {
@@ -2181,7 +2197,6 @@ fn sanitize_imported_message_parts(
         obj.remove("callProviderMetadata");
         obj.remove("rawInput");
         obj.remove("rawOutput");
-        let is_tool = part_type.starts_with("tool-") || part_type == "dynamic-tool";
         if is_tool && tool_detail == crate::chat::ToolDetail::Summary {
             obj.remove("output");
             obj.remove("result");
@@ -2196,6 +2211,11 @@ fn sanitize_imported_message_parts(
                         "file_path" | "sharedDiffStats" | "paths" | "url"
                     )
                 });
+                if let Some(stats) = input.get_mut("sharedDiffStats") {
+                    if !sanitize_shared_diff_stats(stats) {
+                        input.remove("sharedDiffStats");
+                    }
+                }
                 if let Some(fp) = input
                     .get("file_path")
                     .and_then(serde_json::Value::as_str)
@@ -2305,9 +2325,18 @@ fn is_import_replay(
     if event.payload == body.payload {
         return true;
     }
-    let mut sanitized = body.payload.clone();
-    sanitize_imported_message_parts(&mut sanitized, tool_detail);
-    event.payload == sanitized
+    let other_detail = match tool_detail {
+        crate::chat::ToolDetail::Summary => crate::chat::ToolDetail::Full,
+        crate::chat::ToolDetail::Full => crate::chat::ToolDetail::Summary,
+    };
+    for detail in [tool_detail, other_detail] {
+        let mut sanitized = body.payload.clone();
+        sanitize_imported_message_parts(&mut sanitized, detail);
+        if event.payload == sanitized {
+            return true;
+        }
+    }
+    false
 }
 
 async fn append_event(

@@ -74,6 +74,7 @@ function toMetadataPatch(instance: A2UIAppInstance): A2UIAppMetadataPatch {
     isFavorite: instance.isFavorite,
     screenshots: instance.screenshots,
     locale: instance.locale,
+    ...(instance.publicShareRestricted ? { publicShareRestricted: true } : {}),
   }
 }
 
@@ -371,6 +372,10 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
             cached.locale = row.locale ?? locale
             cacheChanged = true
           }
+          if (row.publicShareRestricted && !cached.publicShareRestricted) {
+            cached.publicShareRestricted = true
+            cacheChanged = true
+          }
         }
 
         const localSurface = surfaces[row.id]
@@ -513,7 +518,12 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
 
   const updateAppMetadata = useCallback(
     (appId: string, metadata: Partial<A2UIAppInstance>): Promise<boolean> =>
-      persistInstanceUpdate(appId, (instance) => ({ ...instance, ...metadata })),
+      persistInstanceUpdate(appId, (instance) => ({
+        ...instance,
+        ...metadata,
+        // `publicShareRestricted` is sticky once set on an execution-derived app.
+        ...(instance.publicShareRestricted ? { publicShareRestricted: true } : {}),
+      })),
     [persistInstanceUpdate]
   )
 
@@ -650,7 +660,7 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
     async (appId: string): Promise<boolean> => {
       const surface = surfaces[appId]
       const instance = getAppInstancesCache().get(appId)
-      if (!surface || !instance) return false
+      if (!surface || !instance || instance.publicShareRestricted) return false
 
       const now = Date.now()
       const row: A2UITemplateRow = {

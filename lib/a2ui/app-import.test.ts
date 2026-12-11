@@ -183,6 +183,28 @@ describe("A2UI app import validation", () => {
     expect(bad).toMatchObject({ success: false, error: { code: "invalid_app" } })
   })
 
+  it("preserves publicShareRestricted metadata across export/import round-trips (#4, #5)", () => {
+    const result = parseA2UIAppImport(
+      JSON.stringify({
+        version: A2UI_APP_EXPORT_VERSION,
+        app: {
+          name: "Restricted Page",
+          templateId: "custom",
+          locale: "en",
+          components: validComponents,
+          rootId: "custom-root",
+          dataModel: {},
+          publicShareRestricted: true,
+        },
+      }),
+      "en"
+    )
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.value.metadata.publicShareRestricted).toBe(true)
+    }
+  })
+
   it("rejects an input before parsing when it exceeds the resource limit", () => {
     const result = parseA2UIAppImport(" ".repeat(A2UI_MAX_IMPORT_BYTES + 1), "en")
     expect(result).toEqual({

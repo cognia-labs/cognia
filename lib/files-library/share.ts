@@ -24,7 +24,7 @@ import {
 } from "@/lib/collab/shared-session-access"
 import { recordLibraryItemsShared } from "@/lib/db/files-library-items"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { getSessionsByIds } from "@/lib/db/sessions"
 import { joinFileSpacePath } from "@/lib/filespace/paths"
 import { loadEffectiveFileSharingPolicy } from "@/lib/filespace/policy"
@@ -201,7 +201,10 @@ export async function recordFilesShare(
   entries: readonly FilesEntry[],
   code: string
 ): Promise<void> {
+  const scope = captureDatabaseScope()
   const rows = await getDb().libraryItems.bulkGet(entries.map((entry) => entry.key))
+  if (!scope.isActive()) return
   const live = await loadLiveShareCodes(rows.flatMap((row) => row?.sharedLinkCodes ?? []))
+  if (!scope.isActive()) return
   await recordLibraryItemsShared(entries.map(entrySource), code, live)
 }

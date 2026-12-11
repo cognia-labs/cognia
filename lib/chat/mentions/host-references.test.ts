@@ -128,6 +128,14 @@ describe("historyReferencesLiveOnHost", () => {
       } as never,
     })
     expect(historyReferencesLiveOnHost()).toBe(false)
+
+    // Synced mobileRuntimeMode="standalone" must not disable a cloud-companion browser.
+    setRuntimeSnapshot({
+      target: { id: "cloud-1", kind: "companion", platform: "web", hostKind: "cloud" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    expect(historyReferencesLiveOnHost()).toBe(true)
   })
 })
 

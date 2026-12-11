@@ -38,7 +38,11 @@ import { useA2UIStore } from "@/stores/a2ui"
 import { useA2UIAppBuilder } from "@/hooks/a2ui/use-app-builder"
 import { useSettingsStore } from "@/stores/settings"
 import { createA2UISurface } from "@cognia/a2ui-core/parser"
-import { withholdForReaders } from "@cognia/plugin-contract/types/execution/personal-visibility"
+import {
+  effectivePersonalMarks,
+  withholdForReaders,
+} from "@cognia/plugin-contract/types/execution/personal-visibility"
+import { redactConversationForDigest } from "@/lib/share/chat-export"
 import type { GeneratedApp } from "@/lib/a2ui/app-generator"
 import type { InteractivePageDialogProps } from "@/types/modules/ports/interactive-page"
 import {
@@ -147,21 +151,27 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
       const appSettings = useSettingsStore.getState().settings
       const digestSource: ExecutionPageSource =
         resolvedSource.kind === "conversation"
-          ? (() => {
-              const projected = withholdForReaders(
-                resolvedSource.messages,
-                [],
-                resolvedSource.session
-              )
-              return {
-                kind: "conversation" as const,
-                session:
-                  projected.withheldMessageIds.length > 0
+          ? await redactConversationForDigest(resolvedSource.session, resolvedSource.messages)
+              .then((redacted) => ({ kind: "conversation" as const, ...redacted }))
+              .catch(() => {
+                // Fallback when Dexie is unavailable (e.g. isolated unit tests):
+                // still withhold message and session-level personal marks.
+                const projected = withholdForReaders(
+                  resolvedSource.messages,
+                  [],
+                  resolvedSource.session
+                )
+                const sessionTainted =
+                  projected.withheldMessageIds.length > 0 ||
+                  effectivePersonalMarks({}, resolvedSource.session, {}).length > 0
+                return {
+                  kind: "conversation" as const,
+                  session: sessionTainted
                     ? { ...resolvedSource.session, title: "Conversation" }
                     : resolvedSource.session,
-                messages: projected.messages,
-              }
-            })()
+                  messages: projected.messages,
+                }
+              })
           : resolvedSource
       const digest = buildSourceDigest(digestSource, labels)
       const enhancement = await enhanceExecutionPage({ digest, session, appSettings })

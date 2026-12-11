@@ -393,6 +393,23 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // those secrets or their database while another local profile is active.
       if (localAccountId === DEFAULT_LOCAL_ACCOUNT_ID) await adoptMobileCompanionHosts()
       if (isStale()) return
+      // Check standalone mode BEFORE activating any prior paired Host's
+      // database or companion snapshot so a phone switched from paired to
+      // standalone BYOK never boots against the old Host partition (#11).
+      const preHostMode = (await getSettings().catch(() => null))?.mobileRuntimeMode
+      if (isStale()) return
+      if (preHostMode === "standalone") {
+        setRuntimeSnapshot({
+          target: { id: "mobile-standalone", kind: "standalone", platform: "mobile" },
+          vaultState: "unavailable",
+          connectionState: "offline",
+        })
+        endMobileBootStage("companion", { detail: "standalone" })
+        skipMobileBootStagesAfter("companion")
+        markMobileBootSettled()
+        return
+      }
+
       const activeHost = await companionCredentialBook().getActive(localAccountId)
       if (isStale()) return
       if (activeHost) {
@@ -419,7 +436,10 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       }
       const config = await hydrateCompanionConfig()
       if (isStale()) return
-      const mode = (await getSettings().catch(() => null))?.mobileRuntimeMode
+      const mode =
+        activeHost && preHostMode === undefined
+          ? (await getSettings().catch(() => null))?.mobileRuntimeMode
+          : preHostMode
       if (isStale()) return
       if (mode === "standalone") {
         setRuntimeSnapshot({

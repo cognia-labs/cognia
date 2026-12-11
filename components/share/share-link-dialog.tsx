@@ -238,6 +238,30 @@ export function ShareLinkDialog({
   const [progress, setProgress] = useState<CreateShareProgress | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const previewRequestRef = useRef(0)
+  const activePreviewOpRef = useRef(0)
+
+  // Reset transient dialog state even when a controlled parent flips `open`
+  // from true to false programmatically (bypassing Radix's `onOpenChange`).
+  const [wasOpen, setWasOpen] = useState(isOpen)
+  if (wasOpen !== isOpen) {
+    setWasOpen(isOpen)
+    if (!isOpen) {
+      setCreated(null)
+      setCreatedFiles(0)
+      setError(null)
+      setNotConfigured(false)
+      setCopied(false)
+      setRevoked(false)
+      setPassphrase("")
+      setConfirmedPreview(null)
+      setPreviewOpen(false)
+      setPreviewing(false)
+      setUnavailableMedia(0)
+      setProgress(null)
+      setSelected(files?.initialSelection ?? [])
+      setConfirmedSensitive(new Set())
+    }
+  }
 
   const selection = useShareFileSelection(files?.session.id ?? null, selected)
   const candidates = picked ? (picked.files ?? []) : (selection.expanded?.files ?? [])
@@ -323,6 +347,7 @@ export function ShareLinkDialog({
 
   const reset = () => {
     previewRequestRef.current += 1
+    activePreviewOpRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
     setCreated(null)
@@ -347,6 +372,7 @@ export function ShareLinkDialog({
   // subsequent Create action unless inputs change.
   const onPreview = async () => {
     const requestId = ++previewRequestRef.current
+    const previewOpId = ++activePreviewOpRef.current
     const previewIncluded = [...included]
     const previewConfirmed = new Set(confirmedSensitive)
     const previewSelectionKey = selectionKey
@@ -379,7 +405,10 @@ export function ShareLinkDialog({
       })
       setError(describeError(err))
     } finally {
-      if (previewRequestRef.current === requestId) setPreviewing(false)
+      // Unlock unless a *newer* `onPreview` call superseded this one (sourceKey
+      // or selectionKey invalidation only bumps `previewRequestRef`, never
+      // leaving `previewing` stuck true).
+      if (activePreviewOpRef.current === previewOpId) setPreviewing(false)
     }
   }
 
@@ -473,7 +502,7 @@ export function ShareLinkDialog({
       })
       setCreatedFiles(filesToSend.length + build.attachments.length)
       setCreated(result)
-      onCreated?.(result, filesToSend)
+      if (dbScope.isActive()) onCreated?.(result, filesToSend)
     } catch (err) {
       if (
         canReusePreview &&

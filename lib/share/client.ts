@@ -393,9 +393,13 @@ export async function createShareLink(
         before += entry.size
       }
     } catch (error) {
-      const revoked = ownerToken
-        ? await withdrawShare(ep.baseUrl, code, ownerToken, credentialContext)
-        : false
+      const revoked = await withdrawShare(
+        ep.baseUrl,
+        code,
+        ownerToken,
+        credentialContext,
+        ep.uploadSecret
+      )
       if (!revoked && dbScope.isActive()) {
         try {
           await recordSharedLink(row, dbScope)
@@ -457,7 +461,9 @@ export async function revokeShareLink(
   }
   if (dbScope.isActive()) {
     await markSharedLinkRevoked(code, dbScope)
-    void getPluginEventHooks().dispatchShareLinkRevoke(code)
+    if (dbScope.isActive()) {
+      void getPluginEventHooks().dispatchShareLinkRevoke(code)
+    }
   }
 }
 

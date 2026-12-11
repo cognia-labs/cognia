@@ -9,6 +9,7 @@
  */
 
 import { createAppMessages, type GeneratedApp } from "@/lib/a2ui/app-generator"
+import { visibleThread } from "@/lib/chat/branch-visibility"
 import type { A2UIComponent } from "@/types/a2ui/schema"
 
 import { buildConversationPage, extractPublicMessageText, previewText } from "./conversation"
@@ -69,12 +70,13 @@ export function buildSourceDigest(
     return lines.join("\n")
   }
 
-  const { session, messages } = source
+  const { session } = source
+  const messages = visibleThread(source.messages, session.activeBranchByGroup ?? {})
   const lines: string[] = []
   lines.push(`${session.title ?? labels.untitled}`)
   lines.push(`${labels.messages}: ${messages.length}`)
   for (const m of messages) {
-    // Exclude reasoning blocks and prompt preambles from LLM digest (#4).
+    // Exclude reasoning blocks, prompt preambles, and inactive regeneration branches (#4).
     const text = previewText(extractPublicMessageText(m.parts), 200)
     if (text) lines.push(`${m.role}: ${text}`)
   }

@@ -113,17 +113,20 @@ export function historyReferencesLiveOnHost(profile?: HostProfile): boolean {
   if (profile !== undefined) {
     return profile === "mobile-companion" || profile === "cloud-companion"
   }
+  const target = getRuntimeSnapshot().target
+  const detected = detectHostProfile()
+  const isMobileShell =
+    target?.platform === "mobile" || (target === null && detected === "mobile-companion")
   // Standalone BYOK mobile never keeps history on a paired Host, even if a
   // prior pairing left a stale companion snapshot or `detectHostProfile()`
-  // maps all Capacitor shells to `"mobile-companion"` (#11).
-  if (getMobileRuntimeMode() === "standalone") {
+  // maps all Capacitor shells to `"mobile-companion"` (#11). Scoped to mobile
+  // so synced `mobileRuntimeMode` cannot disable a cloud-companion browser.
+  if (isMobileShell && getMobileRuntimeMode() === "standalone") {
     return false
   }
-  const target = getRuntimeSnapshot().target
   if (target !== null) {
     return target.kind === "companion"
   }
-  const detected = detectHostProfile()
   return detected === "mobile-companion" || detected === "cloud-companion"
 }
 

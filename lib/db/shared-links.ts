@@ -150,7 +150,9 @@ export async function pruneExpiredSharedLinks(
   if (!activeScope.isActive()) return 0
   if (expired.length > 0) {
     await db.sharedLinks.bulkDelete(expired.map((row) => row.id))
-    await Promise.all(expired.map(deleteSharedLinkSecrets))
+    if (activeScope.isActive()) {
+      await Promise.all(expired.map(deleteSharedLinkSecrets))
+    }
   }
   return expired.length
 }

@@ -344,6 +344,22 @@ function bindChatSnapshot(
 }
 
 /**
+ * Redact personal-marked messages and session/run/parent-tainted titles for
+ * non-public derived consumers (such as the AI summary digest) without
+ * requiring public share export authorization or recording public-share receipts.
+ */
+export async function redactConversationForDigest(
+  session: ChatSession,
+  messages: StoredMessage[]
+): Promise<{ session: ChatSession; messages: StoredMessage[] }> {
+  const projected = await anonymousChatPrivacy(session, messages)
+  return {
+    session: projected.titleMarks.length > 0 ? { ...session, title: "Conversation" } : session,
+    messages: projected.messages,
+  }
+}
+
+/**
  * Prepare a single conversation for any anonymous public surface (chat share
  * link or chat-derived A2UI page): enforces shared-session export authorization,
  * withholds personal-marked messages and tainted titles, projects away sender

@@ -3,6 +3,7 @@
 import type React from "react"
 import type { EngineMode } from "@cognia/agent-contracts/engine-mode"
 import { drainSteerVia, tryAutoModeDecision } from "./agent-chat-events"
+import { registerPairedExternalRunStop } from "./agent-chat-session-controls"
 import { assertPersonalContextReaders } from "./agent-chat-send-options"
 import { behaviorTurnStartedAt, finishBehaviorTurn } from "./agent-chat-tool-hooks"
 import {
@@ -433,6 +434,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
    * Idempotent, so running it twice costs nothing.
    */
   let remoteRunDispatched = false
+  let remoteRunAccepted = !hostSelection
   let remoteOutcomeUnknown = false
   const releaseExternalDecisionSurfaces = async (): Promise<void> => {
     const { deliverExternalElicitation, releaseExternalApprovals, elicitationCancelResponse } =
@@ -474,7 +476,15 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     pending.persist.cancel()
     registry.release(sessionId)
     await persistMessages(sessionId, next, { deleteIds: [assistantId] }).catch(() => undefined)
-    if (delegation && chatFailurePolicy === "fallback" && !managedGatewayTask) {
+    // Never replay onto the built-in agent once a paired Host has already
+    // accepted the turn (may already have run tools/side effects, A9).
+    const pairedRemoteAccepted = Boolean(hostSelection) && remoteRunAccepted
+    if (
+      delegation &&
+      chatFailurePolicy === "fallback" &&
+      !managedGatewayTask &&
+      !pairedRemoteAccepted
+    ) {
       await finishDirectChatExecutionRun(sessionId, "failed", Date.now(), "Fallback requested")
       // Keep the user turn, drop any partial external assistant, then
       // re-issue THIS turn through the SDK path (skipUserAppend so the
@@ -599,13 +609,14 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       ).then((context) => dispatchPluginChatError(sessionId, error, context))
   }
 
-  const gatewayController = !hostSelection ? new AbortController() : undefined
+  const gatewayController = new AbortController()
   // The run id a host turn is addressed by. Hoisted above `try` so both the
   // event handler and the catch-path outcome-unknown guard reference the exact
   // same run id (F9).
   const remoteRunId = hostSelection
     ? `rer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
     : null
+  let unregisterPairedStop: (() => void) | undefined
   let externalTurnCompleted = false
   let settleExternalTurn!: () => void
   const externalTurnSettlement = new Promise<void>((resolve) => {
@@ -802,7 +813,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // pending until the Host acknowledges admission, including on retry.
     // A Host that cannot reset is refused before sending (audit F2), so an
     // accepted turn always ran on the session it asked for.
-    let remoteRunAccepted = !hostSelection
+    remoteRunAccepted = !hostSelection
     let pendingRemoteSessionId: string | undefined
     /**
      * The thread this turn runs holds exactly the transcript (a Codex fork
@@ -1617,10 +1628,21 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // shape over the companion plane, so everything downstream of this
     // call — the coalescer, the parts, the failure and fallback paths —
     // is shared rather than duplicated per lane.
+    if (hostSelection && executeOnRemoteHostAgent && remoteRunId) {
+      const [{ captureTaskWorkspaceOrigin }, { cancelRemoteExternalTurn }] = await Promise.all([
+        import("@/lib/task-workspace/host-origin"),
+        import("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
+      ])
+      const pinnedOrigin = captureTaskWorkspaceOrigin()
+      unregisterPairedStop = registerPairedExternalRunStop(sessionId, remoteRunId, async () => {
+        await cancelRemoteExternalTurn(remoteRunId, pinnedOrigin)
+      })
+    }
     const result =
       hostSelection && executeOnRemoteHostAgent && remoteRunId
         ? await executeOnRemoteHostAgent(externalExecutionPrompt, {
             contentSafety: sendOptions.contentSafety,
+            signal: gatewayController.signal,
             // The host's closed turn protocol has no permission override.
             // Read-only asides fall back before here; unlocked asides use
             // the same config stamp/default authority as their main chat.
@@ -2007,6 +2029,8 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             .catch((error) => console.error("external tool host pause failed", error))
         }
       }
+      unregisterPairedStop?.()
+      unregisterPairedStop = undefined
       if (externalGatewayAbortRef.current.get(sessionId) === gatewayController) {
         externalGatewayAbortRef.current.delete(sessionId)
       }

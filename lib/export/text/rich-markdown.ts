@@ -267,6 +267,12 @@ export function exportToRichJSON(data: RichJsonExportData): string {
       id: sessionRest.id,
       title: sessionRest.title,
       ...(sessionRest.kind !== undefined ? { kind: sessionRest.kind } : {}),
+      ...(includeSessionConfig && sessionRest.systemPrompt !== undefined
+        ? { systemPrompt: sessionRest.systemPrompt }
+        : {}),
+      ...(includeSessionConfig && sessionRest.workingDir !== undefined
+        ? { workingDir: sessionRest.workingDir }
+        : {}),
       ...(includeTimestamps
         ? { createdAt: sessionRest.createdAt, updatedAt: sessionRest.updatedAt }
         : {}),

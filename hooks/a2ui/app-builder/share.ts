@@ -19,6 +19,7 @@ export function useAppShare(deps: ShareDeps) {
 
   const generateShareCode = useCallback(
     (appId: string): string | null => {
+      if (getAppInstance(appId)?.publicShareRestricted) return null
       const jsonData = exportApp(appId)
       if (!jsonData) return null
 
@@ -31,7 +32,7 @@ export function useAppShare(deps: ShareDeps) {
         return null
       }
     },
-    [exportApp]
+    [exportApp, getAppInstance]
   )
 
   const importFromShareCode = useCallback(
@@ -60,6 +61,7 @@ export function useAppShare(deps: ShareDeps) {
 
   const copyAppToClipboard = useCallback(
     async (appId: string, format: "json" | "code" | "url" = "code"): Promise<boolean> => {
+      if (format !== "json" && getAppInstance(appId)?.publicShareRestricted) return false
       let content: string | null = null
 
       switch (format) {
@@ -84,7 +86,7 @@ export function useAppShare(deps: ShareDeps) {
         return false
       }
     },
-    [exportApp, generateShareCode, generateShareUrl]
+    [exportApp, generateShareCode, generateShareUrl, getAppInstance]
   )
 
   const getShareData = useCallback(

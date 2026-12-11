@@ -58,6 +58,7 @@ export function useAppImportExport(deps: ImportExportDeps) {
           thumbnail: instance.thumbnail,
           thumbnailUpdatedAt: instance.thumbnailUpdatedAt,
           screenshots: instance.screenshots,
+          ...(instance.publicShareRestricted ? { publicShareRestricted: true } : {}),
           components: Object.values(surface.components),
           dataModel: surface.dataModel,
           surfaceType: surface.type,
