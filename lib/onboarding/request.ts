@@ -10,11 +10,20 @@ function notifyOnboardingRequestListeners(): void {
   for (const listener of listeners) listener()
 }
 
-/** Subscribe to durable onboarding request state transitions (C01). */
+/** Subscribe to durable onboarding request state transitions, including cross-tab storage writes (C01). */
 export function subscribeOnboardingRequests(listener: () => void): () => void {
   listeners.add(listener)
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === STORAGE_KEY) listener()
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage)
+  }
   return () => {
     listeners.delete(listener)
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage)
+    }
   }
 }
 

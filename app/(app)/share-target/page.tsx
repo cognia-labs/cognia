@@ -58,6 +58,7 @@ import { useKeyboardInsets } from "@/hooks/ui/use-keyboard-insets"
 import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { hasWebCompanionTarget, isHostOutboundQueueEnabled } from "@/lib/platform/web-companion"
+import { isPlaceholderRuntimeTargetId } from "@/lib/runtime/runtime-target"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { markShareFinished, parseShareId } from "@/lib/capacitor/share-intent"
@@ -119,6 +120,7 @@ function uniqueAttachmentName(name: string, taken: Set<string>): string {
 
 /** Build a user UIMessage for standalone share delivery (module-scoped for React purity). */
 function buildLocalShareMessage(
+  sessionId: string,
   body: string,
   shareId?: string
 ): { message: UIMessage; createdAt: number } {
@@ -126,7 +128,9 @@ function buildLocalShareMessage(
   return {
     createdAt,
     message: {
-      id: shareId ? `share-msg-${shareId}` : `share-msg-${nanoid()}`,
+      // Key by BOTH sessionId and shareId so replaying the same share into a
+      // different conversation can never overwrite the global `db.messages` PK (P01).
+      id: shareId ? `share-msg-${sessionId}-${shareId}` : `share-msg-${nanoid()}`,
       role: "user",
       parts: [{ type: "text", text: body }],
       metadata: { createdAt },
@@ -190,11 +194,14 @@ function ShareTargetPageInner() {
   const platform = usePlatform()
   const mobileRuntimeMode = useSettingsStore((s) => s.settings?.mobileRuntimeMode)
   const runtimeTarget = useRuntimeSnapshot().target
+  const hasActiveHostTarget =
+    Boolean(runtimeTarget?.id) && !isPlaceholderRuntimeTargetId(runtimeTarget?.id)
   const hasHostQueueConsumer = isHostOutboundQueueEnabled({
     platform,
     mobileRuntimeMode,
     runtimeTargetKind: runtimeTarget?.kind ?? null,
     hasWebTarget: hasWebCompanionTarget(),
+    hasActiveHostTarget,
   })
   const paramText = params?.get("text") ?? ""
   const paramUrl = params?.get("url") ?? ""
@@ -315,7 +322,7 @@ function ShareTargetPageInner() {
   const persistLocalShareMessage = async (scope: OutboundQueueScope, session: ChatSession) => {
     const dbScope = captureDatabaseScope()
     scope.assertActive()
-    const { message, createdAt } = buildLocalShareMessage(body, shareId)
+    const { message, createdAt } = buildLocalShareMessage(session.id, body, shareId)
     await commitMessageDelta(session.id, {
       upserts: [message],
       scope: dbScope,

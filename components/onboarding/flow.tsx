@@ -422,7 +422,7 @@ export function OnboardingFlow() {
         skillIds: [skillId],
       })
       await setOnboardingProfile({ intent: card.id, characterId: character.id })
-      router.replace(APP_ROUTE)
+      router.replace(`${APP_ROUTE}?session=${encodeURIComponent(session.id)}`)
     },
     [character, mode, pairingGateClosed, router, setOnboardingProfile, t]
   )

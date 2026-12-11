@@ -434,18 +434,6 @@ async function enqueueSyncJobsForTransition(
   }
 }
 
-async function enqueueSyncJobs(
-  apps: McpServer["appsEnabled"],
-  desiredRevision: number,
-  tombstones: ReadonlyArray<string> = []
-): Promise<void> {
-  if (!apps) return
-  for (const [rawAgentId, selected] of Object.entries(apps)) {
-    if (!selected || !WRITABLE_AGENT_IDS.has(rawAgentId as AgentId)) continue
-    await enqueueOneSyncJob(rawAgentId as AgentId, desiredRevision, tombstones)
-  }
-}
-
 function wakeSyncCoordinator(): void {
   void import("@/lib/mcp/sync-coordinator")
     .then(({ scheduleMcpSyncDrain }) => scheduleMcpSyncDrain())

@@ -82,13 +82,17 @@ public class MainActivity extends BridgeActivity {
                 shareUrl = trimmed;
                 deeplink.appendQueryParameter("url", trimmed);
                 if (shareTitle != null) {
-                    deeplink.appendQueryParameter("text", shareTitle);
+                    // P02: Keep live deeplink and persisted manifest consistent
+                    // (`title` = subject, `url` = link) so preview never duplicates it.
+                    deeplink.appendQueryParameter("title", shareTitle);
                 }
             } else {
                 shareText = text;
                 deeplink.appendQueryParameter("text", text);
-                if (shareTitle != null) {
+                if (shareTitle != null && !shareTitle.equals(trimmed)) {
                     deeplink.appendQueryParameter("title", shareTitle);
+                } else {
+                    shareTitle = null;
                 }
             }
         } else if (shareTitle != null) {

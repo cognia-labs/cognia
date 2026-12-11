@@ -104,6 +104,8 @@ export function isHostOutboundQueueEnabled(input: {
   mobileRuntimeMode?: "paired" | "standalone"
   runtimeTargetKind?: string | null
   hasWebTarget: boolean
+  /** On Web, true only when a concrete non-placeholder Host target is active (P01). */
+  hasActiveHostTarget?: boolean
 }): boolean {
   const mobilePaired =
     input.mobileRuntimeMode === "paired" ||
@@ -111,6 +113,6 @@ export function isHostOutboundQueueEnabled(input: {
   return (
     input.platform === "tauri" ||
     (input.platform === "mobile" && mobilePaired) ||
-    (input.platform === "web" && input.hasWebTarget)
+    (input.platform === "web" && input.hasWebTarget && (input.hasActiveHostTarget ?? true))
   )
 }

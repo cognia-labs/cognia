@@ -71,7 +71,7 @@ jest.mock("@/lib/db/schema", () => ({
 
 let mockPlatform: "tauri" | "mobile" | "web" = "mobile"
 let mockMobileRuntimeMode: "paired" | "standalone" | undefined = "paired"
-let mockRuntimeTarget: { kind: string } | null = { kind: "companion" }
+let mockRuntimeTarget: { id?: string; kind: string } | null = { id: "host-a", kind: "companion" }
 let mockHasWebTarget = false
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => mockPlatform }))
 jest.mock("@/hooks/use-runtime-snapshot", () => ({
@@ -171,7 +171,7 @@ beforeEach(() => {
   requestSessionMessagesReloadMock.mockClear()
   mockPlatform = "mobile"
   mockMobileRuntimeMode = "paired"
-  mockRuntimeTarget = { kind: "companion" }
+  mockRuntimeTarget = { id: "host-a", kind: "companion" }
   mockHasWebTarget = false
   getDraftMock.mockReset().mockResolvedValue(null)
   takeSharedFilesMock.mockReset()
@@ -876,7 +876,7 @@ describe("shared files (F6)", () => {
       expect.objectContaining({
         upserts: [
           expect.objectContaining({
-            id: `share-msg-${SHARE_ID}`,
+            id: `share-msg-s1-${SHARE_ID}`,
             role: "user",
             parts: [{ type: "text", text: "hello standalone" }],
           }),
@@ -895,12 +895,13 @@ describe("shared files (F6)", () => {
     expect(toastSuccessMock).toHaveBeenCalledWith("savedToast")
     expect(routerReplaceMock).toHaveBeenCalledWith("/?session=s1")
 
-    // Standalone installed PWA (web without paired Host target).
+    // Standalone installed PWA (or self-hosted web build before pairing has a concrete target).
     commitMessageDeltaMock.mockClear()
     enqueueMock.mockClear()
     routerReplaceMock.mockClear()
     mockPlatform = "web"
-    mockHasWebTarget = false
+    mockHasWebTarget = true
+    mockRuntimeTarget = { id: "web-companion", kind: "companion" }
     setParams("text=pwa+note&url=https%3A%2F%2Fexample.com")
     render(<ShareTargetPage />)
     await act(async () => {

@@ -434,7 +434,7 @@ describe("OnboardingFlow", () => {
       })
     )
     expect(completeOnboarding).not.toHaveBeenCalled()
-    expect(replace).toHaveBeenCalledWith("/")
+    expect(replace).toHaveBeenCalledWith("/?session=s1")
   })
 
   it("does not let the terminal step claim success with no model to run on", async () => {
