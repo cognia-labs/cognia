@@ -41355,6 +41355,7 @@
         "sandboxPoolDisabled": "Runtime environments are not enabled on this deployment, and this project requires a sandbox.",
         "sizeClassNotOffered": "The selected size is not offered for this image.",
         "sizeClassUnknown": "This deployment does not define the selected size.",
+        "taskShellRemoteUnsupported": "The container shell tier runs only on this host's local sandbox driver, and {reason, select, remote_target {this project runs on the remote sandbox provider \"{providerId}\". Choose the local driver or the automatic target.} local_tier {the local driver cannot run this project at the {tier} tier.} other {this project's runtime environment would run on a remote provider.}}",
         "workspaceRemoteRequired": "A remote sandbox clones the repository from its remote, and this checkout has none it can clone over HTTPS ({reason, select, no_checkout {no checkout} no_remote {no remote} remote_not_https {the remote is not HTTPS or SSH} no_base_branch {no branch on the remote to start from} other {{reason}}})."
       }
     },

@@ -99,6 +99,9 @@ export async function resolveTaskShellPlacement(
       project: project ?? null,
       executionRoot: input.workspaceRoot,
       surface: isTauri() && !isHeadlessHost() ? "interactive" : "unattended",
+      // Task shell commands run only on the local driver; a project that would
+      // run on a remote provider is refused here, before the first command.
+      requiresLocalDriver: true,
     },
     runEnvironment
   )

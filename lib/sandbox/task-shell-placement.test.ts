@@ -59,6 +59,7 @@ describe("resolveTaskShellPlacement", () => {
         project: null,
         executionRoot: "/scratch",
         surface: "unattended",
+        requiresLocalDriver: true,
       })
       expect(project).not.toHaveBeenCalled()
       await expect(scoped.selection("project-default")).resolves.toEqual({
@@ -89,6 +90,7 @@ describe("resolveTaskShellPlacement", () => {
       project: { roots: [] },
       executionRoot: "/workspaces/p",
       surface: "unattended",
+      requiresLocalDriver: true,
     })
   })
 

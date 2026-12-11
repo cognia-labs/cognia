@@ -52,6 +52,7 @@ export const REFUSAL_KEYS: Record<EnvironmentRefusalCode, string> = {
   sandbox_provider_unknown: "refused.providerUnknown",
   sandbox_provider_unavailable: "refused.providerUnavailable",
   sandbox_workspace_remote_required: "refused.workspaceRemoteRequired",
+  sandbox_task_shell_remote_unsupported: "refused.taskShellRemoteUnsupported",
 }
 
 export const FALLBACK_KEYS: Record<SandboxFallbackCode, string> = {

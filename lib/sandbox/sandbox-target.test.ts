@@ -81,6 +81,47 @@ describe("chooseSandboxTarget", () => {
     ).toMatchObject({ kind: "unavailable", code: "sandbox_provider_unknown" })
   })
 
+  it("work that runs only locally never lands on a remote provider", () => {
+    const providers = [
+      provider("local"),
+      provider("cloud", { isDefault: true, availableTiers: ["vm"] }),
+    ]
+    // auto keeps it local when the local driver attests the tier...
+    expect(
+      chooseSandboxTarget({ target: undefined, providers, minimum: "container", localOnly: true })
+    ).toEqual({ kind: "local", reason: "attests-tier" })
+    // ...and refuses instead of falling to the default remote provider.
+    expect(
+      chooseSandboxTarget({ target: undefined, providers, minimum: "gvisor", localOnly: true })
+    ).toEqual({
+      kind: "unavailable",
+      code: "sandbox_task_shell_remote_unsupported",
+      detail: { reason: "local_tier", tier: "gvisor" },
+    })
+    // A target naming a remote provider is refused, not sent there.
+    expect(
+      chooseSandboxTarget({
+        target: { kind: "provider", providerId: "cloud" },
+        providers,
+        minimum: "vm",
+        localOnly: true,
+      })
+    ).toEqual({
+      kind: "unavailable",
+      code: "sandbox_task_shell_remote_unsupported",
+      detail: { reason: "remote_target", providerId: "cloud" },
+    })
+    // An unknown provider is still that answer.
+    expect(
+      chooseSandboxTarget({
+        target: { kind: "provider", providerId: "gone" },
+        providers,
+        minimum: "container",
+        localOnly: true,
+      })
+    ).toMatchObject({ kind: "unavailable", code: "sandbox_provider_unknown" })
+  })
+
   it("local is refused on a remote-only Host", () => {
     expect(
       chooseSandboxTarget({

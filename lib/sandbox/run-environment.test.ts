@@ -548,6 +548,23 @@ describe("sandbox targets (ADR-0221)", () => {
     })
   })
 
+  it("refuses local-only work a remote target would take, with or without driver status", async () => {
+    const unreadable = async () => {
+      throw new Error("offline")
+    }
+    for (const driverStatus of [unreadable, undefined]) {
+      const outcome = await prepareRunEnvironment(
+        request({ requiresLocalDriver: true }),
+        targeted({ kind: "provider", providerId: "cloud" }, driverStatus ? { driverStatus } : {})
+      )
+      expect(outcome).toMatchObject({
+        kind: "refused",
+        code: "sandbox_task_shell_remote_unsupported",
+        detail: { reason: "remote_target", providerId: "cloud" },
+      })
+    }
+  })
+
   it("passes every unplaced outcome through untouched", async () => {
     const off = { kind: "off" } as const
     await expect(

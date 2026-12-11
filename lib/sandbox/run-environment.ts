@@ -66,7 +66,7 @@ import {
   type SandboxPlacementOutcome,
 } from "./environment-placement"
 import type { RemoteWorkspaceResult } from "./remote-workspace"
-import { chooseSandboxTarget } from "./sandbox-target"
+import { chooseSandboxTarget, type SandboxTargetChoice } from "./sandbox-target"
 import {
   clearSpawnPlacement,
   placementIdentity,
@@ -91,6 +91,11 @@ export interface RunEnvironmentRequest {
   surface: ResolutionSurface
   /** The checkout's coordinates. Absent outside a repository. */
   repository?: { remote: string; commitSha: string }
+  /**
+   * The run can execute only on the Host's local driver: the container shell
+   * tier, which no remote provider runs (`chooseSandboxTarget`'s `localOnly`).
+   */
+  requiresLocalDriver?: boolean
 }
 
 /**
@@ -325,7 +330,7 @@ export async function prepareRunEnvironment(
 export async function placeOnTarget(
   outcome: SandboxPlacementOutcome,
   project: PlacementProjectInput,
-  request: Pick<RunEnvironmentRequest, "agentId" | "executionRoot">,
+  request: Pick<RunEnvironmentRequest, "agentId" | "executionRoot" | "requiresLocalDriver">,
   sources: Pick<RunEnvironmentSources, "driverStatus" | "remoteWorkspace">
 ): Promise<SandboxPlacementOutcome> {
   if (outcome.kind !== "placed") return outcome
@@ -340,15 +345,22 @@ export async function placeOnTarget(
     }
   }
 
-  const choice =
+  const localOnly = request.requiresLocalDriver === true
+  const choice: SandboxTargetChoice =
     providers !== undefined
-      ? chooseSandboxTarget({ target, providers, minimum })
+      ? chooseSandboxTarget({ target, providers, minimum, localOnly })
       : target?.kind === "provider"
-        ? ({ kind: "remote", providerId: target.providerId, reason: "requested" } as const)
-        : ({
+        ? localOnly
+          ? {
+              kind: "unavailable",
+              code: "sandbox_task_shell_remote_unsupported",
+              detail: { reason: "remote_target", providerId: target.providerId },
+            }
+          : { kind: "remote", providerId: target.providerId, reason: "requested" }
+        : {
             kind: "local",
             reason: target?.kind === "local" ? "requested" : "only-driver",
-          } as const)
+          }
 
   switch (choice.kind) {
     case "local":

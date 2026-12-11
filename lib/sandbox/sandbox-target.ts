@@ -39,7 +39,10 @@ export type SandboxTargetChoice =
    */
   | {
       kind: "unavailable"
-      code: "sandbox_provider_unknown" | "sandbox_provider_unavailable"
+      code:
+        | "sandbox_provider_unknown"
+        | "sandbox_provider_unavailable"
+        | "sandbox_task_shell_remote_unsupported"
       detail: Record<string, string>
     }
 
@@ -53,8 +56,15 @@ export function chooseSandboxTarget(input: {
   target: SandboxTarget | undefined
   providers: readonly SandboxProviderView[]
   minimum: IsolationTier
+  /**
+   * The work runs only on the local driver (the container shell tier: no
+   * remote provider runs task shell commands). `auto` never picks a remote
+   * provider for it, and a target naming one is refused here, before anything
+   * is prepared, instead of by the Host on the first command.
+   */
+  localOnly?: boolean
 }): SandboxTargetChoice {
-  const { providers, minimum } = input
+  const { providers, minimum, localOnly = false } = input
   const target = input.target ?? { kind: "auto" }
   const local = providers.find((provider) => provider.id === LOCAL_SANDBOX_PROVIDER_ID)
 
@@ -82,6 +92,13 @@ export function chooseSandboxTarget(input: {
       const named = providers.find(
         (provider) => provider.id === target.providerId && provider.remote
       )
+      if (named && localOnly) {
+        return {
+          kind: "unavailable",
+          code: "sandbox_task_shell_remote_unsupported",
+          detail: { reason: "remote_target", providerId: named.id },
+        }
+      }
       return named
         ? { kind: "remote", providerId: named.id, reason: "requested" }
         : {
@@ -92,6 +109,13 @@ export function chooseSandboxTarget(input: {
     }
     case "auto": {
       if (local && attests(local, minimum)) return { kind: "local", reason: "attests-tier" }
+      if (localOnly) {
+        return {
+          kind: "unavailable",
+          code: "sandbox_task_shell_remote_unsupported",
+          detail: { reason: "local_tier", tier: minimum },
+        }
+      }
       const fallback = providers.find((provider) => provider.remote && provider.isDefault)
       if (fallback && attests(fallback, minimum)) {
         return { kind: "remote", providerId: fallback.id, reason: "default-provider" }

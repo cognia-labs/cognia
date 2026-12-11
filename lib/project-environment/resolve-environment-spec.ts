@@ -155,6 +155,14 @@ export type EnvironmentRefusalCode =
    * clone over https (ADR-0221 D6), so there is nothing to run remotely.
    */
   | "sandbox_workspace_remote_required"
+  /**
+   * The container shell tier (a built-in agent's tool commands, ADR-0224 A8)
+   * runs only on the Host's local sandbox driver, and this project's target
+   * names a remote provider, or no local driver attests its tier. Decided by
+   * `lib/sandbox/sandbox-target.ts` before anything is prepared, instead of
+   * the Host refusing the first command.
+   */
+  | "sandbox_task_shell_remote_unsupported"
 
 /** Something the person should see about how their environment was chosen. */
 export interface ResolutionNotice {
