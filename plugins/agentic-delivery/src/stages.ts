@@ -516,7 +516,7 @@ const dispatch: Stage = async (env, delivery) => {
           confirmedTargetRoot = {
             rootId: matched.id,
             path: matched.path.trim(),
-            ...(matched.name?.trim() ? { label: matched.name.trim() } : {}),
+            ...(matched.label?.trim() ? { label: matched.label.trim() } : {}),
             explicit: Boolean(explicitRootId),
           }
         }

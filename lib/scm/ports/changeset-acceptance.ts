@@ -27,6 +27,7 @@ export function createChangesetAcceptancePort(
       if (expectedHeadSha !== undefined) {
         if (changeset.headSha !== expectedHeadSha) return false
         if (changeset.pullRequest?.headSha !== expectedHeadSha) return false
+        if (merge.headSha !== expectedHeadSha) return false
       }
       return true
     },

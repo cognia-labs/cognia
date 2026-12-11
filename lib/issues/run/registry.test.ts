@@ -1804,4 +1804,47 @@ describe("pause and close races during derived dispatch", () => {
     expect(second.created).toBe(false)
     expect(second.run.id).toBe(first.run.id)
   })
+
+  it("keeps a persisted stopUnconfirmed lock intact if reconcile runs before its adapter registers (R1-H5)", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(
+      fakeAdapter({
+        cancel: async () => {
+          throw new Error("unreachable")
+        },
+      })
+    )
+    const issue = await makeIssue()
+    const run = await startIssueRun(
+      { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+      registry
+    )
+    await expect(cancelIssueRun(run.id, registry)).rejects.toThrow("unreachable")
+
+    // Reconcile against an empty registry (simulating reload before deferred adapter boot).
+    const emptyRegistry = new IssueRunRegistry()
+    const pass = await reconcileIssueRuns(emptyRegistry)
+    expect(pass.settled).toEqual([])
+    expect(pass.errored.map((e) => e.runId)).toEqual([run.id])
+    expect((await getIssueRun(run.id))?.status).toBe("running")
+    expect((await getIssueRun(run.id))?.stopUnconfirmed).toBeDefined()
+  })
+
+  it("refuses transactional settle with requireStopUnconfirmed once stopUnconfirmed is gone (R1-M3)", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(fakeAdapter())
+    const issue = await makeIssue()
+    const run = await startIssueRun(
+      { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+      registry
+    )
+    expect(
+      await settleIssueRun(run.id, {
+        status: "cancelled",
+        reason: "stale takeover",
+        requireStopUnconfirmed: true,
+      })
+    ).toBeUndefined()
+    expect((await getIssueRun(run.id))?.status).toBe("running")
+  })
 })

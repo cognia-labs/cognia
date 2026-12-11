@@ -509,7 +509,10 @@ function settleRequestedStop(
   runId: string,
   stop: IssueRunStopRequest,
   now: number,
-  extra: Pick<Extract<SettleIssueRunInput, { status: "cancelled" }>, "by" | "takeover"> = {}
+  extra: Pick<
+    Extract<SettleIssueRunInput, { status: "cancelled" }>,
+    "by" | "takeover" | "requireStopUnconfirmed"
+  > = {}
 ): Promise<IssueRun | undefined> {
   const settlement: SettleIssueRunInput = {
     status: "cancelled",
@@ -840,6 +843,15 @@ export async function reconcileIssueRuns(
     result.polled += 1
     const adapter = registry.get(run.adapterId)
     if (!adapter) {
+      // Never strip a persisted unconfirmed-stop lock before its adapter
+      // registers (e.g. early reconcile during reload, R1-H5).
+      if (run.stopUnconfirmed) {
+        result.errored.push({
+          runId: run.id,
+          error: new Error(`run adapter "${run.adapterId}" is not registered`),
+        })
+        continue
+      }
       await settleIssueRunAndIssue(
         run.id,
         { status: "failed", error: `run adapter "${run.adapterId}" is not registered` },
@@ -989,12 +1001,23 @@ export async function takeOverUnconfirmedIssueRun(
     throw new Error("Run stop has not failed; cancel the run normally instead")
   }
   const now = input.now ?? Date.now()
-  return settleRequestedStop(
+  const settled = await settleRequestedStop(
     runId,
     { ...run.stopUnconfirmed.stopRequested, reason: `Manual takeover: ${reason}` },
     now,
-    { by: input.by, takeover: { by: input.by, reason, at: now } }
+    {
+      by: input.by,
+      takeover: { by: input.by, reason, at: now },
+      requireStopUnconfirmed: true,
+    }
   )
+  if (!settled) {
+    const latest = await getIssueRun(runId)
+    if (latest && isActiveIssueRunStatus(latest.status) && !latest.stopUnconfirmed) {
+      throw new Error("Run stop has not failed; cancel the run normally instead")
+    }
+  }
+  return settled
 }
 
 /**

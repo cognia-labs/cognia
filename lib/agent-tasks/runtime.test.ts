@@ -54,7 +54,10 @@ function fixture(row = task()) {
     ReturnType<AgentTaskRuntimeDeps["bindSchedule"]>,
     Parameters<AgentTaskRuntimeDeps["bindSchedule"]>
   >(async () => undefined)
-  const moveTask = jest.fn(async () => row)
+  const moveTask = jest.fn<
+    ReturnType<AgentTaskRuntimeDeps["moveTask"]>,
+    Parameters<AgentTaskRuntimeDeps["moveTask"]>
+  >(async () => row)
   const getExecution = jest.fn<
     ReturnType<AgentTaskRuntimeDeps["getExecution"]>,
     Parameters<AgentTaskRuntimeDeps["getExecution"]>

@@ -116,10 +116,10 @@ describe("createChangesetAcceptancePort", () => {
         ...changeset().pullRequest!,
         merge: {
           receiptId: "rcpt-1",
+          headSha: "head-1",
           mergeSha: "merge-sha",
           mergedBy: "ada",
           mergedAt: 10,
-          method: "squash",
         },
       },
     })

@@ -69,7 +69,7 @@ export interface ReadinessReport {
 export function resolveDeliveryTargetRoot(
   project: IssueProject | null,
   workspace: {
-    roots?: ReadonlyArray<{ id: string; path: string; name?: string; isPrimary?: boolean }>
+    roots?: ReadonlyArray<{ id: string; path: string; label?: string; isPrimary?: boolean }>
   } | null
 ): TargetRootResolution {
   const mounted = (workspace?.roots ?? []).filter((root) => Boolean(root.path?.trim()))
@@ -108,7 +108,7 @@ export function resolveDeliveryTargetRoot(
       root: {
         rootId: chosen.id,
         path: chosen.path.trim(),
-        ...(chosen.name?.trim() ? { label: chosen.name.trim() } : {}),
+        ...(chosen.label?.trim() ? { label: chosen.label.trim() } : {}),
         explicit: true,
       },
     }
@@ -124,7 +124,7 @@ export function resolveDeliveryTargetRoot(
     root: {
       rootId: primary.id,
       path: primary.path.trim(),
-      ...(primary.name?.trim() ? { label: primary.name.trim() } : {}),
+      ...(primary.label?.trim() ? { label: primary.label.trim() } : {}),
       explicit: false,
     },
   }

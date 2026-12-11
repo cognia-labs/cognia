@@ -526,6 +526,8 @@ export type SettleIssueRunInput =
       releaseRequestKey?: boolean
       by?: IssueActor
       takeover?: { by: IssueActor; reason: string; at: number }
+      /** Require `existing.stopUnconfirmed` inside the same transaction (zero TOCTOU, R1-M3). */
+      requireStopUnconfirmed?: true
     }
 
 /**
@@ -542,6 +544,9 @@ export async function settleIssueRun(
   return db.transaction("rw", db.issueRuns, db.issueEvents, async () => {
     const existing = await db.issueRuns.get(id)
     if (!existing || !isActiveIssueRunStatus(existing.status)) return undefined
+    if (input.status === "cancelled" && input.requireStopUnconfirmed && !existing.stopUnconfirmed) {
+      return undefined
+    }
 
     const extraArtifacts = "artifacts" in input ? (input.artifacts ?? []) : []
     const artifacts = [...existing.artifacts]
