@@ -19,7 +19,9 @@
 import type { BotDeliveryStatus } from "@cognia/plugin-sdk"
 
 import { ADVANCE_EVENT_TYPE, TRIGGERS, type DeliveryEnv } from "./env"
-import { answerOf, isTerminalDelivery, type Delivery } from "./records"
+import { planInputDigest } from "./plan"
+import { resolveDeliveryTargetRoot } from "./readiness"
+import { answerOf, isTerminalDelivery, needsDeliveryCleanup, type Delivery } from "./records"
 import { ROOT_TERMINAL } from "./stages"
 
 /** An active delivery with no live run on it this long has lost its run. */
@@ -48,24 +50,49 @@ export async function advanceInFlight(
 /** Why a delivery should take its next step now; `null` to leave it. */
 export async function wakeReason(env: DeliveryEnv, delivery: Delivery): Promise<string | null> {
   const { ctx, run } = env
-  if (isTerminalDelivery(delivery)) return null
+  const now = env.now()
+  const tick = Math.floor(now / env.config.watchIntervalMs)
+  if (isTerminalDelivery(delivery)) {
+    if (!needsDeliveryCleanup(delivery)) return null
+    if (delivery.lease) {
+      const holder = await ctx.bots.getRunResult(run.runId, { runId: delivery.lease.runId })
+      if (holder && !ROOT_TERMINAL.has(holder.status)) return null
+    }
+    return `cleanup:${tick}`
+  }
   const root = await ctx.executionRoots.get(delivery.rootId)
   if (!root || ROOT_TERMINAL.has(root.status)) return `root-ended:${root?.status ?? "missing"}`
   if (delivery.lease) {
     const holder = await ctx.bots.getRunResult(run.runId, { runId: delivery.lease.runId })
     if (holder && !ROOT_TERMINAL.has(holder.status)) return null
   }
-  const now = env.now()
   const wait = delivery.wait
   if (delivery.status === "active" || !wait) {
     return now - delivery.updatedAt >= STALL_MS ? `stalled:${delivery.updatedAt}` : null
   }
-  const tick = Math.floor(now / env.config.watchIntervalMs)
   switch (wait.kind) {
     case "decision": {
       const decision = await ctx.deliveryDecisions.get(delivery.rootId, wait.requestKey)
       if (!decision) return `decision-missing:${wait.requestKey}`
-      return answerOf(decision) ? `decision:${wait.requestKey}:${decision.status}` : null
+      if (answerOf(decision)) return `decision:${wait.requestKey}:${decision.status}`
+      if (wait.decisionKind === "plan" && delivery.plan?.inputDigest) {
+        const issue = await ctx.issues.get(delivery.issueId)
+        if (!issue) return `issue-missing:${delivery.issueId}`
+        const [project, workspace] = await Promise.all([
+          ctx.issues.getProject(issue.issueProjectId),
+          ctx.project.getProject(issue.projectId),
+        ])
+        const target = resolveDeliveryTargetRoot(project, workspace)
+        const liveDigest = planInputDigest({
+          issue,
+          project,
+          ...(target.status === "resolved" ? { targetRoot: target.root } : {}),
+        })
+        if (liveDigest !== delivery.plan.inputDigest) {
+          return `plan-stale:${liveDigest}`
+        }
+      }
+      return null
     }
     case "run": {
       const issueRun = await ctx.issues.getRun(wait.issueRunId)
@@ -129,7 +156,9 @@ export interface WatchSummary {
 }
 
 export async function watchDeliveries(env: DeliveryEnv): Promise<WatchSummary> {
-  const open = (await env.store.list()).filter((delivery) => !isTerminalDelivery(delivery))
+  const open = (await env.store.list()).filter(
+    (delivery) => !isTerminalDelivery(delivery) || needsDeliveryCleanup(delivery)
+  )
   const summary: WatchSummary = { open: open.length, woken: [], deferred: [], failed: [] }
   const window = Math.floor(env.now() / (env.config.watchIntervalMs * REQUEUE_INTERVALS))
   for (const delivery of open) {

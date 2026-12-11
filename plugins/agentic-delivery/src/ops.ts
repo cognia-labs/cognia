@@ -2,16 +2,21 @@
  * The writes every stage shares: save the record, append to the timeline,
  * wait, and end a delivery (releasing what it holds in the host).
  */
+import type { IssueStatus } from "@cognia/plugin-sdk/api/issues"
+
 import type { DeliveryEnv } from "./env"
 import { translate } from "./env"
-import type {
-  Delivery,
-  DeliveryEventDetail,
-  DeliveryNote,
-  DeliveryNoteSource,
-  DeliveryOutcomeKind,
-  DeliveryWait,
-  DeliveryWaitInput,
+import {
+  isTerminalDelivery,
+  needsDeliveryCleanup,
+  type Delivery,
+  type DeliveryCleanupStep,
+  type DeliveryEventDetail,
+  type DeliveryNote,
+  type DeliveryNoteSource,
+  type DeliveryOutcomeKind,
+  type DeliveryWait,
+  type DeliveryWaitInput,
 } from "./records"
 
 export type StageResult =
@@ -118,10 +123,125 @@ function sameWait(left: DeliveryWait, right: DeliveryWait): boolean {
 }
 
 /**
+ * Execute the requested cleanup steps for one delivery, strictly scoped to its
+ * own `rootId`, `issueRun.id`, and `changeset.id` so retries can never affect
+ * a newer delivery's hold or worktree (P1-05). Returns the subset that failed.
+ */
+async function runCleanupSteps(
+  env: DeliveryEnv,
+  delivery: Delivery,
+  steps: readonly DeliveryCleanupStep[],
+  restoreStatus?: IssueStatus
+): Promise<DeliveryCleanupStep[]> {
+  const { ctx } = env
+  const failures: DeliveryCleanupStep[] = []
+  const attempt = async (step: DeliveryCleanupStep, action: () => Promise<unknown>) => {
+    try {
+      await action()
+    } catch {
+      failures.push(step)
+    }
+  }
+  for (const step of steps) {
+    switch (step) {
+      case "cancel-run": {
+        if (!delivery.issueRun) break
+        const issueRun = delivery.issueRun
+        await attempt("cancel-run", async () => {
+          const live = await ctx.issues.getRun(issueRun.id)
+          if (live && (live.status === "queued" || live.status === "running")) {
+            await ctx.issues.cancelRun(issueRun.id)
+          }
+        })
+        break
+      }
+      case "restore-issue-status": {
+        if (!restoreStatus) break
+        await attempt("restore-issue-status", async () => {
+          // Never overwrite an issue a newer delivery is already working on.
+          const siblings = await env.store.forIssue(delivery.issueId)
+          if (
+            siblings.some((other) => other.cycle > delivery.cycle && !isTerminalDelivery(other))
+          ) {
+            return
+          }
+          const live = await ctx.issues.get(delivery.issueId)
+          if (live && live.status === "done") {
+            await ctx.issues.update(delivery.issueId, { status: restoreStatus })
+          }
+        })
+        break
+      }
+      case "release-hold": {
+        await attempt("release-hold", () =>
+          ctx.issues.releaseCompletion(delivery.issueId, delivery.rootId)
+        )
+        break
+      }
+      case "stop-root": {
+        await attempt("stop-root", async () => {
+          const root = await ctx.executionRoots.get(delivery.rootId)
+          if (root && !["completed", "failed", "cancelled"].includes(root.status)) {
+            await ctx.executionRoots.stop(delivery.rootId)
+          }
+        })
+        break
+      }
+      case "abandon-changeset": {
+        if (!delivery.changeset) break
+        const changesetId = delivery.changeset.id
+        await attempt("abandon-changeset", async () => {
+          const changeset = await ctx.changesets.get(changesetId)
+          if (changeset && changeset.state !== "merged" && changeset.state !== "abandoned") {
+            await ctx.changesets.abandon(changesetId)
+          }
+        })
+        break
+      }
+      case "release-workspace": {
+        await attempt("release-workspace", () =>
+          ctx.executionRoots.releaseWorkspace(delivery.rootId)
+        )
+        break
+      }
+    }
+  }
+  return failures
+}
+
+/**
+ * Retry any cleanup steps that failed when a terminal delivery ended (P1-05).
+ * Idempotent and strictly scoped to `delivery.rootId`: repeated runs never
+ * disturb a newer delivery's hold or worktree.
+ */
+export async function retryPendingCleanup(env: DeliveryEnv, delivery: Delivery): Promise<Delivery> {
+  if (!needsDeliveryCleanup(delivery)) return delivery
+  const remaining = await runCleanupSteps(
+    env,
+    delivery,
+    delivery.pendingCleanup!,
+    delivery.cleanupRestoreStatus
+  )
+  const keepRestore = remaining.includes("restore-issue-status")
+  const updated = await save(env, delivery, {
+    pendingCleanup: remaining.length ? remaining : undefined,
+    cleanupRestoreStatus: keepRestore ? delivery.cleanupRestoreStatus : undefined,
+  })
+  if (remaining.length === 0) {
+    await record(env, updated, "cleanup-completed", updated.outcome?.kind ?? updated.status)
+  } else if (remaining.length < delivery.pendingCleanup!.length) {
+    await record(env, updated, "cleanup-retried", remaining.join(","), {
+      unreleased: remaining.join(","),
+    })
+  }
+  return updated
+}
+
+/**
  * End a delivery and give back what it holds: its engine run, the issue's
- * completion hold, its root (unless it completed) and its worktree. Each
- * release is best effort and recorded; the host's own rules (the root's stop
- * cascade, the hold ending at `done`) back them up.
+ * completion hold, its root (unless it completed) and its worktree. Any step
+ * that fails transiently is persisted in `pendingCleanup` so watch, manual
+ * advance, and subsequent delivery starts retry it until released (P1-05).
  */
 export async function endDelivery(
   env: DeliveryEnv,
@@ -129,54 +249,17 @@ export async function endDelivery(
   kind: DeliveryOutcomeKind,
   reason: string
 ): Promise<StageResult> {
-  const { ctx } = env
-  const failures: string[] = []
-  const attempt = async (label: string, action: () => Promise<unknown>) => {
-    try {
-      await action()
-    } catch {
-      failures.push(label)
-    }
-  }
+  const steps: DeliveryCleanupStep[] = []
   if (kind !== "completed") {
-    if (delivery.issueRun) {
-      const issueRun = delivery.issueRun
-      await attempt("cancel-run", async () => {
-        const live = await ctx.issues.getRun(issueRun.id)
-        if (live && (live.status === "queued" || live.status === "running")) {
-          await ctx.issues.cancelRun(issueRun.id)
-        }
-      })
-    }
-    if (delivery.statusBeforeDone) {
-      const restore = delivery.statusBeforeDone
-      await attempt("restore-issue-status", async () => {
-        const live = await ctx.issues.get(delivery.issueId)
-        if (live && live.status === "done") {
-          await ctx.issues.update(delivery.issueId, { status: restore })
-        }
-      })
-    }
-    await attempt("release-hold", () =>
-      ctx.issues.releaseCompletion(delivery.issueId, delivery.rootId)
-    )
-    await attempt("stop-root", async () => {
-      const root = await ctx.executionRoots.get(delivery.rootId)
-      if (root && !["completed", "failed", "cancelled"].includes(root.status)) {
-        await ctx.executionRoots.stop(delivery.rootId)
-      }
-    })
-    if (kind === "rejected" && delivery.changeset) {
-      const changesetId = delivery.changeset.id
-      await attempt("abandon-changeset", async () => {
-        const changeset = await ctx.changesets.get(changesetId)
-        if (changeset && changeset.state !== "merged" && changeset.state !== "abandoned") {
-          await ctx.changesets.abandon(changesetId)
-        }
-      })
-    }
+    if (delivery.issueRun) steps.push("cancel-run")
+    if (delivery.statusBeforeDone) steps.push("restore-issue-status")
+    steps.push("release-hold", "stop-root")
+    if (kind === "rejected" && delivery.changeset) steps.push("abandon-changeset")
   }
-  await attempt("release-workspace", () => ctx.executionRoots.releaseWorkspace(delivery.rootId))
+  steps.push("release-workspace")
+
+  const failures = await runCleanupSteps(env, delivery, steps, delivery.statusBeforeDone)
+  const keepRestore = failures.includes("restore-issue-status")
   const now = env.now()
   const ended = await save(env, delivery, {
     status: kind,
@@ -184,6 +267,8 @@ export async function endDelivery(
     lease: undefined,
     statusBeforeDone: undefined,
     outcome: { kind, reason, at: now },
+    pendingCleanup: failures.length ? failures : undefined,
+    cleanupRestoreStatus: keepRestore ? delivery.statusBeforeDone : undefined,
     endedAt: now,
   })
   await record(env, ended, "ended", kind, {

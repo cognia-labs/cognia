@@ -196,4 +196,37 @@ describe("a change no advance took (audit A03)", () => {
       `advance:${delivery.id}:decision:${delivery.id}:plan:1:approved:${windowOf(host)}`,
     ])
   })
+
+  it("wakes a stopped delivery while pendingCleanup remains, and stops once cleaned (P1-05)", async () => {
+    const host = createFakeHost()
+    const delivery = await waitingOnPlan(host)
+    const stopped = {
+      ...(await host.store.get(delivery.id))!,
+      status: "stopped" as const,
+      wait: undefined,
+      pendingCleanup: ["release-hold" as const],
+      endedAt: watcher(host).now(),
+    }
+    await host.store.put(stopped)
+
+    const env = watcher(host)
+    expect(await wakeReason(env, stopped)).toMatch(/^cleanup:/)
+    expect(await watchDeliveries(env)).toMatchObject({ open: 1, woken: [delivery.id] })
+
+    const cleaned = { ...stopped, pendingCleanup: undefined }
+    await host.store.put(cleaned)
+    expect(await wakeReason(env, cleaned)).toBeNull()
+    expect(await watchDeliveries(env)).toMatchObject({ open: 0, woken: [] })
+  })
+
+  it("wakes a delivery waiting on plan approval when substantive issue inputs change (P1-04)", async () => {
+    const host = createFakeHost()
+    const delivery = await waitingOnPlan(host)
+    const waiting = (await host.store.get(delivery.id))!
+    const env = watcher(host)
+    expect(await wakeReason(env, waiting)).toBeNull()
+
+    host.issues.get("issue-1")!.description = "Completely different requirements."
+    expect(await wakeReason(env, waiting)).toMatch(/^plan-stale:/)
+  })
 })

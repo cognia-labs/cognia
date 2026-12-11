@@ -1,5 +1,11 @@
 import { createFakeHost, issueFixture } from "./delivery.test-helpers"
-import { engineFor, evaluateReadiness, gatherReadiness, type ReadinessFacts } from "./readiness"
+import {
+  engineFor,
+  evaluateReadiness,
+  gatherReadiness,
+  resolveDeliveryTargetRoot,
+  type ReadinessFacts,
+} from "./readiness"
 
 function facts(over: Partial<ReadinessFacts> = {}): ReadinessFacts {
   return { issue: issueFixture(), project: null, hasRepository: true, clarified: false, ...over }
@@ -74,4 +80,46 @@ it("reads the issue, its project and its Workspace from the host", async () => {
   host.workspaces.set("ws-1", { id: "ws-1", roots: [] })
   expect((await gatherReadiness(host.context, "issue-1", false)).hasRepository).toBe(false)
   expect(await gatherReadiness(host.context, "gone", false)).toMatchObject({ issue: null })
+})
+
+it("resolves Project-bound workspace root B over primary root A, and flags missing or ambiguous roots (P1-08)", () => {
+  const workspace = {
+    roots: [
+      { id: "rA", path: "/repos/a", isPrimary: true },
+      { id: "rB", path: "/repos/b", isPrimary: false },
+    ],
+  }
+  const boundB = {
+    resources: [{ kind: "workspace-root", rootId: "rB", addedAt: 1 }],
+  } as never
+  expect(resolveDeliveryTargetRoot(boundB, workspace)).toEqual({
+    status: "resolved",
+    root: { rootId: "rB", path: "/repos/b", explicit: true },
+  })
+
+  const missing = {
+    resources: [{ kind: "workspace-root", rootId: "rGone", addedAt: 1 }],
+  } as never
+  expect(resolveDeliveryTargetRoot(missing, workspace)).toEqual({
+    status: "missing",
+    reason: "target-root-missing",
+  })
+  expect(
+    evaluateReadiness(facts({ targetRoot: { status: "missing", reason: "target-root-missing" } }))
+      .clarify
+  ).toContain("target-root-missing")
+
+  const ambiguous = {
+    resources: [
+      { kind: "workspace-root", rootId: "rA", addedAt: 1 },
+      { kind: "workspace-root", rootId: "rB", addedAt: 2 },
+    ],
+  } as never
+  expect(resolveDeliveryTargetRoot(ambiguous, workspace)).toEqual({
+    status: "ambiguous",
+    rootIds: ["rA", "rB"],
+  })
+  expect(
+    evaluateReadiness(facts({ targetRoot: { status: "ambiguous", rootIds: ["rA", "rB"] } })).clarify
+  ).toContain("ambiguous-repository")
 })

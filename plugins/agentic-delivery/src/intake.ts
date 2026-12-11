@@ -10,8 +10,8 @@ import type { IssueWire } from "@cognia/plugin-sdk/api/issues"
 
 import { DELIVERY_PROFILES, type DeliveryProfile } from "./config"
 import { translate, type DeliveryEnv } from "./env"
-import { record } from "./ops"
-import { isTerminalDelivery, type Delivery } from "./records"
+import { record, retryPendingCleanup } from "./ops"
+import { isTerminalDelivery, needsDeliveryCleanup, type Delivery } from "./records"
 import { CODING_TEMPLATE } from "./template"
 
 export interface StartInput {
@@ -68,6 +68,13 @@ export async function startDelivery(env: DeliveryEnv, input: StartInput): Promis
   if (issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
     return { outcome: "refused", reason: "issue-finished" }
   }
+  // Retry any unfinished cleanup from a prior stopped/ended cycle (e.g. a
+  // lingering completion hold) before starting a new delivery cycle (P1-05).
+  for (const prior of previous) {
+    if (needsDeliveryCleanup(prior)) {
+      await retryPendingCleanup(env, prior)
+    }
+  }
 
   const profile = input.profile ?? config.profile
   // A cycle whose root already ended (a crash after the root, before the
@@ -102,6 +109,7 @@ export async function startDelivery(env: DeliveryEnv, input: StartInput): Promis
     issueIdentifier: issue.identifier,
     issueTitle: issue.title,
     projectId: issue.projectId,
+    issueProjectId: issue.issueProjectId,
     cycle,
     template: CODING_TEMPLATE.id,
     templateRevision: CODING_TEMPLATE.revision,

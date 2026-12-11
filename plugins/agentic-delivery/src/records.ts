@@ -67,9 +67,26 @@ export interface DeliveryNote {
   at: number
 }
 
+export type DeliveryCleanupStep =
+  | "cancel-run"
+  | "restore-issue-status"
+  | "release-hold"
+  | "stop-root"
+  | "abandon-changeset"
+  | "release-workspace"
+
+export interface DeliveryTargetRoot {
+  rootId: string
+  path: string
+  label?: string
+  explicit: boolean
+}
+
 export interface DeliveryPlan {
   revision: number
   digest: string
+  /** Digest of execution-affecting issue/project/target-root inputs this plan was drafted for. */
+  inputDigest?: string
   summary: string
   steps: string[]
   risks: string[]
@@ -86,8 +103,12 @@ export interface Delivery {
   issueId: string
   issueIdentifier: string
   issueTitle: string
-  /** The Workspace the issue belongs to; its primary root is checked out. */
+  /** The Workspace the issue belongs to. */
   projectId: string
+  /** The IssueProject (delivery container) whose bound repository/root is targeted. */
+  issueProjectId?: string
+  /** Resolved repository root within the Workspace for this delivery's worktree. */
+  targetRoot?: DeliveryTargetRoot
   /** 1 for an issue's first delivery; a reopened issue starts the next. */
   cycle: number
   template: "coding"
@@ -128,9 +149,22 @@ export interface Delivery {
   /** The run advancing it now; a second run leaves it alone while this one lives. */
   lease?: { runId: string; at: number }
   outcome?: { kind: DeliveryOutcomeKind; reason: string; at: number }
+  /**
+   * Cleanup steps that failed when the delivery ended (e.g. releasing its
+   * completion hold or worktree). Kept on the terminal row so watch, manual
+   * advance, and new starts retry them scoped to this delivery's root until
+   * every resource is released.
+   */
+  pendingCleanup?: DeliveryCleanupStep[]
+  /** Issue status to restore if `restore-issue-status` remains in `pendingCleanup`. */
+  cleanupRestoreStatus?: IssueStatus
   createdAt: number
   updatedAt: number
   endedAt?: number
+}
+
+export function needsDeliveryCleanup(delivery: Pick<Delivery, "pendingCleanup">): boolean {
+  return Boolean(delivery.pendingCleanup && delivery.pendingCleanup.length > 0)
 }
 
 export type DeliveryEventDetail = Record<string, string | number | boolean>

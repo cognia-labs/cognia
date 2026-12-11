@@ -10,7 +10,7 @@ import type { PluginContext } from "@cognia/plugin-sdk"
 import type { IssueProject, IssueWire } from "@cognia/plugin-sdk/api/issues"
 
 import { digestOf } from "./digest"
-import type { DeliveryNote, DeliveryPlan } from "./records"
+import type { DeliveryNote, DeliveryPlan, DeliveryTargetRoot } from "./records"
 
 export interface PlanDraft {
   summary: string
@@ -49,15 +49,51 @@ const PLAN_INSTRUCTIONS = [
   "Keep steps concrete and verifiable; say how the change will be checked.",
 ].join(" ")
 
+/**
+ * Fingerprint of the execution-affecting inputs a plan was drafted for (P1-04).
+ *
+ * Covers issue title, description, assignee (kind + id), project context, and
+ * target repository/root bindings. Deliberately excludes ordinary comments,
+ * priority, labels, due dates, estimates and cycle changes so non-substantive
+ * edits keep an existing plan approval valid.
+ */
+export function planInputDigest(input: {
+  issue: IssueWire
+  project: IssueProject | null
+  targetRoot?: DeliveryTargetRoot
+}): string {
+  const { issue, project, targetRoot } = input
+  const projectRepoBindings = (project?.resources ?? [])
+    .flatMap((resource) => {
+      if (resource.kind === "workspace-root") return [`workspace-root:${resource.rootId}`]
+      if (resource.kind === "github-repo") return [`github-repo:${resource.repoFullName.trim()}`]
+      return []
+    })
+    .sort()
+  return digestOf({
+    title: issue.title.trim(),
+    description: (issue.description ?? "").trim(),
+    assignee: issue.assignee ? { kind: issue.assignee.kind, id: issue.assignee.id ?? "" } : null,
+    issueProjectId: issue.issueProjectId,
+    projectDescription: (project?.description ?? "").trim(),
+    projectRepoBindings,
+    ...(targetRoot ? { targetRoot: { rootId: targetRoot.rootId, path: targetRoot.path } } : {}),
+  })
+}
+
 /** What the planning agent reads. Notes are the people's words, quoted verbatim. */
 export function planPrompt(input: {
   issue: IssueWire
   project: IssueProject | null
   notes: readonly DeliveryNote[]
+  targetRoot?: DeliveryTargetRoot
   previous?: DeliveryPlan
 }): string {
-  const { issue, project, notes, previous } = input
+  const { issue, project, notes, targetRoot, previous } = input
   const lines = [`Issue ${issue.identifier}: ${issue.title}`]
+  if (targetRoot) {
+    lines.push("", `Target repository: ${targetRoot.label ?? targetRoot.path}`)
+  }
   if (issue.description?.trim()) lines.push("", "Description:", issue.description.trim())
   if (project?.description?.trim()) lines.push("", "Project context:", project.description.trim())
   const said = notes.filter((note) => note.text.trim())
@@ -119,10 +155,16 @@ export async function draftPlan(
 }
 
 /** A drafted plan as the delivery stores it; the digest covers what a person reads. */
-export function planRecord(draft: PlanDraft, revision: number, now: number): DeliveryPlan {
+export function planRecord(
+  draft: PlanDraft,
+  revision: number,
+  now: number,
+  inputDigest?: string
+): DeliveryPlan {
   return {
     revision,
     digest: digestOf({ revision, ...draft }),
+    ...(inputDigest ? { inputDigest } : {}),
     summary: draft.summary,
     steps: draft.steps,
     risks: draft.risks,

@@ -14,6 +14,7 @@ import type {
   PluginChangesetEligibilityGap,
   PluginIssueRunRefusalReason,
 } from "@cognia/plugin-sdk"
+import type { IssueStatus } from "@cognia/plugin-sdk/api/issues"
 
 import { awaitDecision, consumedAsk, type DecisionResult } from "./decisions"
 import { digestOf } from "./digest"
@@ -28,9 +29,14 @@ import {
   withNote,
   type StageResult,
 } from "./ops"
-import { draftPlan, engineBrief, planRecord } from "./plan"
-import { evaluateReadiness, gatherReadiness } from "./readiness"
-import type { Delivery } from "./records"
+import { draftPlan, engineBrief, planInputDigest, planRecord } from "./plan"
+import {
+  engineFor,
+  evaluateReadiness,
+  gatherReadiness,
+  resolveDeliveryTargetRoot,
+} from "./readiness"
+import type { Delivery, DeliveryTargetRoot } from "./records"
 import type { DeliveryStage } from "./template"
 
 type Stage = (env: DeliveryEnv, delivery: Delivery) => Promise<StageResult>
@@ -139,7 +145,14 @@ const readiness: Stage = async (env, delivery) => {
       await record(env, delivery, "ready", delivery.asked.clarification ?? 0, {
         engine: report.engine ?? "",
       })
-      return proceed(env, delivery, { stage: "plan", engine: report.engine })
+      return proceed(env, delivery, {
+        stage: "plan",
+        engine: report.engine,
+        ...(facts.issue
+          ? { issueTitle: facts.issue.title, issueProjectId: facts.issue.issueProjectId }
+          : {}),
+        ...(report.targetRoot ? { targetRoot: report.targetRoot } : {}),
+      })
     }
     if (!report.clarify.length && facts.issue) {
       return waitFor(env, delivery, {
@@ -174,23 +187,103 @@ const readiness: Stage = async (env, delivery) => {
 
 // ── P03 plan ────────────────────────────────────────────────────────────────
 
+interface LivePlanInputs {
+  issue: NonNullable<Awaited<ReturnType<DeliveryEnv["ctx"]["issues"]["get"]>>>
+  project: Awaited<ReturnType<DeliveryEnv["ctx"]["issues"]["getProject"]>>
+  targetRoot?: DeliveryTargetRoot
+  targetReady: boolean
+  engine: ReturnType<typeof engineFor>
+  inputDigest: string
+}
+
+async function readLivePlanInputs(
+  env: DeliveryEnv,
+  delivery: Delivery
+): Promise<LivePlanInputs | null> {
+  const issue = await env.ctx.issues.get(delivery.issueId)
+  if (!issue) return null
+  const [project, workspace] = await Promise.all([
+    env.ctx.issues.getProject(issue.issueProjectId),
+    env.ctx.project.getProject(issue.projectId),
+  ])
+  const resolved = resolveDeliveryTargetRoot(project, workspace)
+  const targetRoot = resolved.status === "resolved" ? resolved.root : undefined
+  return {
+    issue,
+    project,
+    ...(targetRoot ? { targetRoot } : {}),
+    targetReady: resolved.status === "resolved",
+    engine: engineFor(issue.assignee),
+    inputDigest: planInputDigest({
+      issue,
+      project,
+      ...(targetRoot ? { targetRoot } : {}),
+    }),
+  }
+}
+
+async function invalidateStalePlan(
+  env: DeliveryEnv,
+  delivery: Delivery,
+  plan: NonNullable<Delivery["plan"]>,
+  live: LivePlanInputs
+): Promise<StageResult> {
+  await record(env, delivery, "plan-stale", `${plan.revision}:${live.inputDigest.slice(0, 12)}`)
+  const needsReadiness = !live.engine || !live.targetReady
+  return proceed(env, delivery, {
+    stage: needsReadiness ? "readiness" : "plan",
+    issueTitle: live.issue.title,
+    issueProjectId: live.issue.issueProjectId,
+    engine: live.engine,
+    targetRoot: live.targetRoot,
+    plan: {
+      ...plan,
+      approvedAt: undefined,
+      sentBackAt: env.now(),
+    },
+  })
+}
+
 const plan: Stage = async (env, delivery) => {
+  const liveAtEntry = await readLivePlanInputs(env, delivery)
+  if (!liveAtEntry) return endDelivery(env, delivery, "stopped", "issue-missing")
   const current = delivery.plan
-  if (current?.approvedAt && !current.sentBackAt)
-    return proceed(env, delivery, { stage: "dispatch" })
+  if (current?.approvedAt && !current.sentBackAt) {
+    if (
+      (current.inputDigest && current.inputDigest !== liveAtEntry.inputDigest) ||
+      !liveAtEntry.engine ||
+      !liveAtEntry.targetReady
+    ) {
+      return invalidateStalePlan(env, delivery, current, liveAtEntry)
+    }
+    return proceed(env, delivery, {
+      stage: "dispatch",
+      issueTitle: liveAtEntry.issue.title,
+      issueProjectId: liveAtEntry.issue.issueProjectId,
+      engine: liveAtEntry.engine,
+      ...(liveAtEntry.targetRoot ? { targetRoot: liveAtEntry.targetRoot } : {}),
+    })
+  }
   let working = delivery
   if (!current || current.sentBackAt) {
-    const issue = await env.ctx.issues.get(delivery.issueId)
-    if (!issue) return endDelivery(env, delivery, "stopped", "issue-missing")
-    const project = await env.ctx.issues.getProject(issue.issueProjectId)
+    if (!liveAtEntry.engine || !liveAtEntry.targetReady) {
+      return proceed(env, delivery, {
+        stage: "readiness",
+        issueTitle: liveAtEntry.issue.title,
+        issueProjectId: liveAtEntry.issue.issueProjectId,
+        engine: liveAtEntry.engine,
+        targetRoot: liveAtEntry.targetRoot,
+      })
+    }
     const revision = (current?.revision ?? 0) + 1
     let draft
     try {
       draft = await env.run.step.run(`plan:draft:${delivery.id}:${revision}`, () =>
         draftPlan(env.ctx, {
-          issue,
-          project,
+          issue: liveAtEntry.issue,
+          project: liveAtEntry.project,
           notes: delivery.notes,
+          ...(liveAtEntry.targetRoot ? { targetRoot: liveAtEntry.targetRoot } : {}),
           ...(current ? { previous: current } : {}),
           signal: env.run.signal,
         })
@@ -199,19 +292,51 @@ const plan: Stage = async (env, delivery) => {
       rethrowRunControl(env, error)
       return recover(env, delivery, "plan-failed", errorText(error), (next) => proceed(env, next))
     }
-    working = await save(env, delivery, { plan: planRecord(draft, revision, env.now()) })
+    working = await save(env, delivery, {
+      issueTitle: liveAtEntry.issue.title,
+      issueProjectId: liveAtEntry.issue.issueProjectId,
+      engine: liveAtEntry.engine,
+      ...(liveAtEntry.targetRoot ? { targetRoot: liveAtEntry.targetRoot } : {}),
+      plan: planRecord(draft, revision, env.now(), liveAtEntry.inputDigest),
+    })
     await record(env, working, "planned", revision, { steps: draft.steps.length })
   }
   const drafted = working.plan!
-  const result = await awaitDecision(env, working, "plan", () => ({
-    subject: { kind: "delivery-plan", id: working.id },
-    subjectRevision: `${drafted.revision}:${drafted.digest}`,
-    title: translate(env, "decision.plan.title", {
-      identifier: working.issueIdentifier,
-      revision: drafted.revision,
-      summary: drafted.summary.slice(0, 200),
-    }),
-  }))
+  const result = await awaitDecision(
+    env,
+    working,
+    "plan",
+    async () => {
+      const fresh = await readLivePlanInputs(env, working)
+      const revisionInputDigest = fresh?.inputDigest ?? drafted.inputDigest ?? ""
+      return {
+        subject: { kind: "delivery-plan", id: working.id },
+        subjectRevision: revisionInputDigest
+          ? `${drafted.revision}:${drafted.digest}:${revisionInputDigest}`
+          : `${drafted.revision}:${drafted.digest}`,
+        title: translate(env, "decision.plan.title", {
+          identifier: working.issueIdentifier,
+          revision: drafted.revision,
+          summary: drafted.summary.slice(0, 200),
+        }),
+      }
+    },
+    { revisionBound: true }
+  )
+  if (result.status === "answered" && result.answer.outcome === "superseded") {
+    await record(env, working, "superseded", result.requestKey, { kind: "plan" })
+    const taken = consumedAsk(working, "plan")
+    const fresh = await readLivePlanInputs(env, taken)
+    if (!fresh) return endDelivery(env, taken, "stopped", "issue-missing")
+    if (
+      (drafted.inputDigest && fresh.inputDigest !== drafted.inputDigest) ||
+      !fresh.engine ||
+      !fresh.targetReady
+    ) {
+      return invalidateStalePlan(env, taken, drafted, fresh)
+    }
+    return proceed(env, taken)
+  }
   const pending = await unanswered(env, working, result, "plan")
   if (pending || result.status !== "answered") return pending ?? proceed(env, working)
   const answer = result.answer
@@ -224,13 +349,39 @@ const plan: Stage = async (env, delivery) => {
       plan: { ...drafted, sentBackAt: env.now() },
     })
   }
-  return proceed(env, taken, { stage: "dispatch", plan: { ...drafted, approvedAt: env.now() } })
+  // Final re-check before locking approval: a substantive requirement or
+  // assignee change must never be authorized by a plan drafted for old inputs.
+  const freshAfterApprove = await readLivePlanInputs(env, taken)
+  if (!freshAfterApprove) return endDelivery(env, taken, "stopped", "issue-missing")
+  if (
+    (drafted.inputDigest && freshAfterApprove.inputDigest !== drafted.inputDigest) ||
+    !freshAfterApprove.engine ||
+    !freshAfterApprove.targetReady
+  ) {
+    return invalidateStalePlan(env, taken, drafted, freshAfterApprove)
+  }
+  return proceed(env, taken, {
+    stage: "dispatch",
+    issueTitle: freshAfterApprove.issue.title,
+    issueProjectId: freshAfterApprove.issue.issueProjectId,
+    engine: freshAfterApprove.engine,
+    ...(freshAfterApprove.targetRoot ? { targetRoot: freshAfterApprove.targetRoot } : {}),
+    plan: { ...drafted, approvedAt: env.now() },
+  })
 }
 
 // ── P04 dispatch ────────────────────────────────────────────────────────────
 
 const dispatch: Stage = async (env, delivery) => {
   const { ctx, config } = env
+  const live = await readLivePlanInputs(env, delivery)
+  if (!live) return endDelivery(env, delivery, "stopped", "issue-missing")
+  if (
+    delivery.plan?.inputDigest &&
+    (live.inputDigest !== delivery.plan.inputDigest || !live.engine || !live.targetReady)
+  ) {
+    return invalidateStalePlan(env, delivery, delivery.plan, live)
+  }
   const held = await ctx.issues.holdCompletion(delivery.issueId, {
     rootId: delivery.rootId,
     profile: delivery.profile,
@@ -240,11 +391,15 @@ const dispatch: Stage = async (env, delivery) => {
   }
   let workspace = delivery.workspace
   if (!workspace) {
+    const issueProjectId = delivery.issueProjectId ?? live.issue.issueProjectId
+    const workspaceRootId = delivery.targetRoot?.rootId ?? live.targetRoot?.rootId
     try {
       const acquired = await env.run.step.run(`dispatch:workspace:${delivery.id}`, () =>
         ctx.executionRoots.acquireWorkspace({
           rootId: delivery.rootId,
           projectId: delivery.projectId,
+          ...(issueProjectId ? { issueProjectId } : {}),
+          ...(workspaceRootId ? { workspaceRootId } : {}),
           branch: delivery.branch,
           base: config.baseRef
             ? { kind: "gitRef", gitRef: config.baseRef }
@@ -269,6 +424,7 @@ const dispatch: Stage = async (env, delivery) => {
     }
     await record(env, delivery, "workspace", workspace.bundleId, {
       branch: workspace.branch ?? "",
+      ...(workspaceRootId ? { rootId: workspaceRootId } : {}),
     })
   }
   return proceed(env, delivery, { stage: "execute", workspace })
@@ -319,6 +475,19 @@ const execute: Stage = async (env, delivery) => {
   }
 
   if (!delivery.engine || !delivery.workspace) return proceed(env, delivery, { stage: "readiness" })
+  // Re-verify execution-affecting inputs before starting an engine attempt so
+  // a requirement or assignee change never runs with an outdated plan (P1-04).
+  if (delivery.plan?.inputDigest) {
+    const live = await readLivePlanInputs(env, delivery)
+    if (!live) return endDelivery(env, delivery, "stopped", "issue-missing")
+    if (
+      live.inputDigest !== delivery.plan.inputDigest ||
+      live.engine !== delivery.engine ||
+      !live.targetReady
+    ) {
+      return invalidateStalePlan(env, delivery, delivery.plan, live)
+    }
+  }
   const attempt = delivery.attempt + 1
   const requestKey = `${delivery.id}:attempt:${attempt}`
   const started = await ctx.issues.startRun(delivery.issueId, {
@@ -802,11 +971,25 @@ async function resetCompletionHold(env: DeliveryEnv, delivery: Delivery): Promis
     .catch(() => {})
 }
 
+async function rollbackDoneAndResetHold(
+  env: DeliveryEnv,
+  delivery: Delivery,
+  restoreStatus?: IssueStatus
+): Promise<void> {
+  if (restoreStatus) {
+    const live = await env.ctx.issues.get(delivery.issueId).catch(() => null)
+    if (live && live.status === "done") {
+      await env.ctx.issues.update(delivery.issueId, { status: restoreStatus }).catch(() => {})
+    }
+  }
+  await resetCompletionHold(env, delivery)
+}
+
 async function voidIfAcceptanceStale(
   env: DeliveryEnv,
   delivery: Delivery,
   acceptance: NonNullable<Delivery["acceptance"]>,
-  options: { resetHold?: boolean } = {}
+  options: { resetHold?: boolean; restoreStatus?: IssueStatus } = {}
 ): Promise<StageResult | null> {
   const changesetId = delivery.changeset?.id
   if (!changesetId) return null
@@ -817,9 +1000,18 @@ async function voidIfAcceptanceStale(
     (delivery.profile === "pr-reviewed" &&
       (!current.pullRequest || current.pullRequest.headSha !== acceptance.headSha))
   if (!stale) return null
-  if (options.resetHold) await resetCompletionHold(env, delivery)
+  if (options.restoreStatus) {
+    await rollbackDoneAndResetHold(env, delivery, options.restoreStatus)
+  } else if (options.resetHold) {
+    await resetCompletionHold(env, delivery)
+  }
   await record(env, delivery, "acceptance-void", acceptance.decisionId)
-  return proceed(env, delivery, { stage: "accept", acceptance: undefined, receipt: undefined })
+  return proceed(env, delivery, {
+    stage: "accept",
+    acceptance: undefined,
+    receipt: undefined,
+    statusBeforeDone: undefined,
+  })
 }
 
 const complete: Stage = async (env, delivery) => {
@@ -929,12 +1121,19 @@ const complete: Stage = async (env, delivery) => {
     })
     if (staleBeforeDone) return staleBeforeDone
 
-    // Record the pre-Done status before moving the issue so `endDelivery` can
-    // restore it if a Stop or rival obligation close lands before settlement.
+    // Record the pre-Done status before moving the issue so `endDelivery` or a
+    // stale-head rollback can restore it if a Stop, rival close, or newer head
+    // lands before obligation settlement.
     delivery = await save(env, delivery, { statusBeforeDone: issue.status })
     const moved = await ctx.issues.update(delivery.issueId, { status: "done" })
     if (moved.applied === 0) {
       delivery = await save(env, delivery, { statusBeforeDone: undefined })
+      // If the Host refused Done because the changeset head moved past the
+      // accepted revision, route straight back to `accept` for the new head.
+      const staleOnRefusal = await voidIfAcceptanceStale(env, delivery, acceptance, {
+        resetHold: true,
+      })
+      if (staleOnRefusal) return staleOnRefusal
       await record(env, delivery, "issue-not-completed", issue.status)
       return recover(env, delivery, "issue-not-completed", issue.status, (next) =>
         proceed(env, next)
@@ -943,6 +1142,18 @@ const complete: Stage = async (env, delivery) => {
   }
 
   for (let tries = 0; tries < CLOSE_TRIES; tries++) {
+    // Re-check root and changeset head right after moving the issue to Done
+    // (and before every obligation close try): a head push that landed during
+    // `issues.update` must roll back Done and re-ask acceptance instead of
+    // closing the root with an old receipt (P1-01 / B01).
+    const rootBeforeClose = await checkRootForCompletion(env, delivery, receipt)
+    if (rootBeforeClose) return rootBeforeClose
+    const staleBeforeClose = await voidIfAcceptanceStale(env, delivery, acceptance, {
+      resetHold: true,
+      restoreStatus: delivery.statusBeforeDone,
+    })
+    if (staleBeforeClose) return staleBeforeClose
+
     const current = await ctx.executionRoots.get(delivery.rootId)
     if (!current) return endDelivery(env, delivery, "stopped", "root-missing")
     if (closedByThisDelivery(delivery, current)) {
@@ -956,8 +1167,22 @@ const complete: Stage = async (env, delivery) => {
       rootId: delivery.rootId,
       receipt,
       expectedRevision: current.revision,
+      expectedHeadSha: acceptance.headSha,
+      ...(delivery.changeset?.id ? { changesetId: delivery.changeset.id } : {}),
     })
     if (closed.outcome === "stale") continue
+    if (closed.outcome === "receipt-stale") {
+      await rollbackDoneAndResetHold(env, delivery, delivery.statusBeforeDone)
+      await record(env, delivery, "acceptance-void", acceptance.decisionId, {
+        reason: closed.reason,
+      })
+      return proceed(env, delivery, {
+        stage: "accept",
+        acceptance: undefined,
+        receipt: undefined,
+        statusBeforeDone: undefined,
+      })
+    }
     await record(env, delivery, "obligation", closed.outcome, { receipt: receipt.kind })
     if (closed.outcome === "closed") {
       return endDelivery(env, delivery, "completed", receipt.kind)

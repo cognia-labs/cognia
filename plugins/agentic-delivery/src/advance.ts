@@ -11,8 +11,13 @@
  * decision still holds it).
  */
 import type { DeliveryEnv } from "./env"
-import { endDelivery, record, save, waitFor } from "./ops"
-import { isTerminalDelivery, type Delivery, type DeliveryStatus } from "./records"
+import { endDelivery, record, retryPendingCleanup, save, waitFor } from "./ops"
+import {
+  isTerminalDelivery,
+  needsDeliveryCleanup,
+  type Delivery,
+  type DeliveryStatus,
+} from "./records"
 import { closedByThisDelivery, ROOT_TERMINAL, STAGES } from "./stages"
 import type { DeliveryStage } from "./template"
 
@@ -44,7 +49,21 @@ export async function advanceDelivery(
   const found = await env.store.get(deliveryId)
   if (!found) return { outcome: "missing", deliveryId }
   if (isTerminalDelivery(found)) {
-    return { outcome: "ended", deliveryId, status: found.status, stage: found.stage }
+    if (!needsDeliveryCleanup(found)) {
+      return { outcome: "ended", deliveryId, status: found.status, stage: found.stage }
+    }
+    const claimed = await claim(env, found)
+    if (!claimed) return { outcome: "busy", deliveryId, status: found.status, stage: found.stage }
+    let cleaned = await retryPendingCleanup(env, claimed)
+    if (cleaned.lease?.runId === env.run.runId) {
+      cleaned = await save(env, cleaned, { lease: undefined })
+    }
+    return {
+      outcome: needsDeliveryCleanup(cleaned) ? "advanced" : "ended",
+      deliveryId,
+      status: cleaned.status,
+      stage: cleaned.stage,
+    }
   }
   let delivery = await claim(env, found)
   if (!delivery) return { outcome: "busy", deliveryId, status: found.status, stage: found.stage }

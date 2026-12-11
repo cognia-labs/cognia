@@ -107,6 +107,14 @@ export function DeliveryDetail({
             <dd>{t(`ui.engine.${delivery.engine}`)}</dd>
           </>
         ) : null}
+        {delivery.targetRoot ? (
+          <>
+            <dt className="text-muted-foreground">{t("ui.field.repository")}</dt>
+            <dd className="break-all font-mono">
+              {delivery.targetRoot.label ?? delivery.targetRoot.path}
+            </dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">{t("ui.field.branch")}</dt>
         <dd className="break-all font-mono">{delivery.branch}</dd>
         {wait ? (

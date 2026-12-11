@@ -278,10 +278,24 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       rootId: string
       receipt: { kind: string; ref: string }
       expectedRevision: number
+      expectedHeadSha?: string
+      changesetId?: string
     }) => {
       const root = roots.get(input.rootId)!
       if (root.revision !== input.expectedRevision) {
         return { outcome: "stale" as const, currentRevision: root.revision }
+      }
+      if (input.expectedHeadSha) {
+        const cs = input.changesetId
+          ? changesets.get(input.changesetId)
+          : [...changesets.values()].find((entry) => entry.rootId === input.rootId)
+        if (
+          cs &&
+          (cs.headSha !== input.expectedHeadSha ||
+            (cs.pullRequest && cs.pullRequest.headSha !== input.expectedHeadSha))
+        ) {
+          return { outcome: "receipt-stale" as const, reason: "head-changed" }
+        }
       }
       root.completionObligation = {
         ...root.completionObligation!,
@@ -299,8 +313,18 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       root.revision += 1
       return { stopped: true, descendantsStopped: 0 }
     },
-    acquireWorkspace: async (input: { rootId: string; branch: string }) => {
-      calls.push(`acquire:${input.branch}`)
+    acquireWorkspace: async (input: {
+      rootId: string
+      projectId?: string
+      issueProjectId?: string
+      workspaceRootId?: string
+      branch: string
+    }) => {
+      calls.push(
+        input.workspaceRootId
+          ? `acquire:${input.branch}@${input.workspaceRootId}`
+          : `acquire:${input.branch}`
+      )
       const root = roots.get(input.rootId)!
       root.workspace = `bundle-${input.rootId}`
       return {
@@ -308,6 +332,7 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
         workspaceId: `wt-${input.rootId}`,
         branch: input.branch,
         state: "active",
+        ...(input.workspaceRootId ? { sourceRootId: input.workspaceRootId } : {}),
       }
     },
     releaseWorkspace: async (id: string) => {

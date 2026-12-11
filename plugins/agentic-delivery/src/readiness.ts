@@ -11,7 +11,7 @@
 import type { PluginContext } from "@cognia/plugin-sdk"
 import type { IssueActor, IssueProject, IssueWire } from "@cognia/plugin-sdk/api/issues"
 
-import type { DeliveryEngine } from "./records"
+import type { DeliveryEngine, DeliveryTargetRoot } from "./records"
 
 export type ReadinessCode =
   | "issue-missing"
@@ -22,6 +22,13 @@ export type ReadinessCode =
   | "project-paused"
   | "project-closed"
   | "no-repository"
+  | "target-root-missing"
+  | "ambiguous-repository"
+
+export type TargetRootResolution =
+  | { status: "resolved"; root: DeliveryTargetRoot }
+  | { status: "missing"; reason: "no-repository" | "target-root-missing" }
+  | { status: "ambiguous"; rootIds: string[] }
 
 export interface ReadinessFacts {
   issue: IssueWire | null
@@ -29,6 +36,8 @@ export interface ReadinessFacts {
   project: IssueProject | null
   /** The issue's Workspace has a folder to check out. */
   hasRepository: boolean
+  /** Resolved target root when the Workspace/Project binding was inspected. */
+  targetRoot?: TargetRootResolution
   /** A person already answered a clarification with text. */
   clarified: boolean
 }
@@ -36,12 +45,67 @@ export interface ReadinessFacts {
 export interface ReadinessReport {
   ready: boolean
   engine?: DeliveryEngine
+  targetRoot?: DeliveryTargetRoot
   /** A person resolves these by answering a clarification. */
   clarify: ReadinessCode[]
   /** The delivery waits these out. */
   wait: ReadinessCode[]
   /** These end the delivery. */
   fatal: ReadinessCode[]
+}
+
+/**
+ * Resolve which mounted Workspace root this delivery targets (P1-08):
+ * - If the IssueProject binds a `workspace-root`, use that exact root (refusing
+ *   if unmounted or if multiple distinct roots are bound unambiguously).
+ * - Otherwise fall back to the Workspace's primary root.
+ */
+export function resolveDeliveryTargetRoot(
+  project: IssueProject | null,
+  workspace: {
+    roots?: ReadonlyArray<{ id: string; path: string; name?: string; isPrimary?: boolean }>
+  } | null
+): TargetRootResolution {
+  const mounted = (workspace?.roots ?? []).filter((root) => Boolean(root.path?.trim()))
+  if (mounted.length === 0) return { status: "missing", reason: "no-repository" }
+
+  const boundIds = [
+    ...new Set(
+      (project?.resources ?? []).flatMap((resource) =>
+        resource.kind === "workspace-root" ? [resource.rootId] : []
+      )
+    ),
+  ]
+  if (boundIds.length > 0) {
+    const matched = boundIds
+      .map((id) => mounted.find((root) => root.id === id))
+      .filter((root): root is (typeof mounted)[number] => Boolean(root))
+    if (matched.length === 0) return { status: "missing", reason: "target-root-missing" }
+    if (matched.length > 1) {
+      return { status: "ambiguous", rootIds: matched.map((root) => root.id) }
+    }
+    const chosen = matched[0]!
+    return {
+      status: "resolved",
+      root: {
+        rootId: chosen.id,
+        path: chosen.path.trim(),
+        ...(chosen.name?.trim() ? { label: chosen.name.trim() } : {}),
+        explicit: true,
+      },
+    }
+  }
+
+  const primary = mounted.find((root) => root.isPrimary) ?? mounted[0]!
+  return {
+    status: "resolved",
+    root: {
+      rootId: primary.id,
+      path: primary.path.trim(),
+      ...(primary.name?.trim() ? { label: primary.name.trim() } : {}),
+      explicit: false,
+    },
+  }
 }
 
 /** The engine an assignee runs on: an agent runs an AgentTask, a team a Squad. */
@@ -68,7 +132,17 @@ export function evaluateReadiness(facts: ReadinessFacts): ReadinessReport {
   const engine = engineFor(issue.assignee)
   if (engine) report.engine = engine
   else report.clarify.push("no-engine")
-  if (!facts.hasRepository) report.clarify.push("no-repository")
+  if (facts.targetRoot) {
+    if (facts.targetRoot.status === "resolved") {
+      report.targetRoot = facts.targetRoot.root
+    } else if (facts.targetRoot.status === "missing") {
+      report.clarify.push(facts.targetRoot.reason)
+    } else {
+      report.clarify.push("ambiguous-repository")
+    }
+  } else if (!facts.hasRepository) {
+    report.clarify.push("no-repository")
+  }
   if (project?.status === "paused") report.wait.push("project-paused")
   else if (project?.status === "completed" || project?.status === "canceled") {
     report.clarify.push("project-closed")
@@ -89,10 +163,12 @@ export async function gatherReadiness(
     ctx.issues.getProject(issue.issueProjectId),
     ctx.project.getProject(issue.projectId),
   ])
+  const targetRoot = resolveDeliveryTargetRoot(project, workspace)
   return {
     issue,
     project,
-    hasRepository: Boolean(workspace && workspace.roots.length > 0),
+    hasRepository: targetRoot.status === "resolved",
+    targetRoot,
     clarified,
   }
 }
