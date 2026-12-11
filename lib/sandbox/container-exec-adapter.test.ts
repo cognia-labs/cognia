@@ -50,6 +50,8 @@ function wire(overrides: Partial<TaskShellResultWire> = {}): TaskShellResultWire
     containerId: "runtime-1",
     tier: "container",
     memoryMib: 1024,
+    cpuMillis: 2000,
+    timeoutMs: 30_000,
     ...overrides,
   }
 }
@@ -281,7 +283,7 @@ describe("createContainerExecAdapter", () => {
     })
   })
 
-  it("enforces per-call memory ceiling, writable paths, cpu timeout clamp (X7), and cancel RPC (X8)", async () => {
+  it("enforces per-call memory ceiling, writable paths, Host-converted CPU budget (X7), and cancel RPC (X8)", async () => {
     const { adapter, call, resolvePlacement } = setup()
     // A real placement: its spec names the size class only by id.
     resolvePlacement.mockResolvedValueOnce({
@@ -323,7 +325,9 @@ describe("createContainerExecAdapter", () => {
       adapter.execute("ref-1", { ...base, request: { ...base.request, writable: ["/etc"] } })
     ).rejects.toMatchObject({ code: "policy-not-attested" })
 
-    // maxCpuSeconds clamps command timeout and AbortSignal fires environment_task_shell_cancel.
+    // maxCpuSeconds travels to the Host as a CPU-time budget; the command
+    // keeps its own timeout (the Host converts the budget with the admitted
+    // CPU quota), and AbortSignal fires environment_task_shell_cancel.
     const controller = new AbortController()
     let finish!: (value: TaskShellResultWire) => void
     call.mockImplementationOnce(
@@ -339,7 +343,8 @@ describe("createContainerExecAdapter", () => {
     expect(execCall?.[0]).toBe("environment_task_shell_exec")
     expect(execCall?.[1]).toEqual(
       expect.objectContaining({
-        timeoutMs: 10_000,
+        timeoutMs: 120_000,
+        maxCpuMs: 10_000,
         operationId: expect.any(String),
       })
     )
@@ -347,8 +352,26 @@ describe("createContainerExecAdapter", () => {
     expect(call).toHaveBeenCalledWith("environment_task_shell_cancel", {
       operationId: execCall?.[1].operationId,
     })
-    finish(wire())
-    await pending
+    finish(wire({ timeoutMs: 5_000 }))
+    // The receipt attests the budget the Host bound the command to.
+    await expect(pending).resolves.toMatchObject({
+      confinement: { maxCpuSeconds: 10, maxMemoryMb: 1024 },
+    })
+
+    // Without a budget nothing is asked of the Host and nothing is attested.
+    const unbudgeted = await adapter.execute("ref-1", base)
+    expect(call.mock.lastCall?.[1]).not.toHaveProperty("maxCpuMs")
+    expect(unbudgeted.confinement).not.toHaveProperty("maxCpuSeconds")
+
+    // A runtime without a CPU quota cannot bound CPU time: refused.
+    call.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("no CPU quota"), {
+        code: "sandbox_task_shell_cpu_unattested",
+      })
+    })
+    await expect(
+      adapter.execute("ref-1", { ...base, request: { ...base.request, maxCpuSeconds: 3 } })
+    ).rejects.toMatchObject({ code: "policy-not-attested" })
   })
 })
 

@@ -57156,6 +57156,12 @@ paths:
                   minimum: 1
                   description: The command's memory ceiling in MiB. The host refuses the command (sandbox_task_shell_memory_unattested)
                     unless the runtime's admitted size class allows at most this much; only the host can attest it.
+                maxCpuMs:
+                  type: integer
+                  minimum: 1
+                  description: The command's CPU-time budget in milliseconds. The host shortens the deadline to maxCpuMs * 1000 / the
+                    admitted size class's cpuMillis, the wall-clock time in which that CPU quota cannot exceed the
+                    budget.
               additionalProperties: false
       responses:
         "200":
@@ -57198,6 +57204,16 @@ paths:
                     description: The runtime's memory ceiling in MiB, from the size class the host admitted it with.
                     type: integer
                     minimum: 0
+                  cpuMillis:
+                    description: "The runtime's CPU quota in millicores, from the same size class: what a CPU-time budget was converted
+                      with."
+                    type: integer
+                    minimum: 0
+                  timeoutMs:
+                    description: "The wall-clock deadline the host applied: the request's timeout, or less when a CPU-time budget was
+                      converted into it."
+                    type: integer
+                    minimum: 0
                 required:
                   - stdout
                   - stderr
@@ -57209,6 +57225,8 @@ paths:
                   - containerId
                   - tier
                   - memoryMib
+                  - cpuMillis
+                  - timeoutMs
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:

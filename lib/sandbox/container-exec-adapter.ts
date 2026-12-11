@@ -48,6 +48,10 @@ export interface TaskShellResultWire {
   tier: string
   /** The runtime's memory ceiling in MiB, from the size class the Host admitted. */
   memoryMib: number
+  /** The runtime's CPU quota in millicores, from the same size class. */
+  cpuMillis: number
+  /** The wall-clock deadline the Host applied, after converting any CPU budget. */
+  timeoutMs: number
 }
 
 export interface ContainerExecDeps {
@@ -77,6 +81,8 @@ function egressTier(placement: SandboxPlacement): unknown {
 
 /** The Host's refusal of a memory ceiling its admitted size class exceeds. */
 const MEMORY_UNATTESTED = "sandbox_task_shell_memory_unattested"
+/** The Host's refusal of a CPU-time budget a runtime without a CPU quota cannot bound. */
+const CPU_UNATTESTED = "sandbox_task_shell_cpu_unattested"
 
 function errorCode(error: unknown): unknown {
   return typeof error === "object" && error !== null
@@ -184,6 +190,12 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
       // size class it admits the runtime with: the spec names that class only
       // by id, so nothing on this side can prove it.
       const memoryCeiling = (maxMemoryMb ?? 0) > 0 ? maxMemoryMb : undefined
+      // The CPU-time budget travels the same way: the Host converts it into
+      // the wall-clock deadline in which the runtime's admitted CPU quota
+      // cannot exceed it. A plain wall clamp here let a multi-core container
+      // burn several times the budget.
+      const cpuBudgetMs =
+        (maxCpuSeconds ?? 0) > 0 ? Math.max(1, Math.floor(maxCpuSeconds * 1000)) : undefined
       const checkedPaths = [...(writable ?? []), ...(targetFiles ?? [])]
       if (checkedPaths.some((path) => !isPathUnderRoot(path, binding.workspaceRoot, "linux"))) {
         throw new MicrovmAdapterError(
@@ -194,8 +206,7 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
       if (payload.signal?.aborted) {
         throw new SandboxRuntimeError("runtime-released", "The container command was cancelled.")
       }
-      const baseSeconds = command.timeout > 0 ? command.timeout : CONTAINER_DEFAULT_TIMEOUT_SECONDS
-      const seconds = (maxCpuSeconds ?? 0) > 0 ? Math.min(baseSeconds, maxCpuSeconds) : baseSeconds
+      const seconds = command.timeout > 0 ? command.timeout : CONTAINER_DEFAULT_TIMEOUT_SECONDS
       const operationId = payload.signal ? createOperationId() : undefined
       let cancelSent = false
       const sendCancel = () => {
@@ -217,6 +228,7 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           ...(operationId ? { operationId } : {}),
           timeoutMs: Math.max(1, Math.round(seconds * 1000)),
           ...(memoryCeiling !== undefined ? { maxMemoryMib: memoryCeiling } : {}),
+          ...(cpuBudgetMs !== undefined ? { maxCpuMs: cpuBudgetMs } : {}),
           network: requiresOffline
             ? { kind: "off" }
             : network === "allowlist"
@@ -228,6 +240,12 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           throw new MicrovmAdapterError(
             "policy-not-attested",
             `The project container cannot attest a ${memoryCeiling} MiB memory ceiling.`
+          )
+        }
+        if (errorCode(error) === CPU_UNATTESTED) {
+          throw new MicrovmAdapterError(
+            "policy-not-attested",
+            `The project container cannot attest a ${maxCpuSeconds} s CPU-time budget.`
           )
         }
         throw error
@@ -265,6 +283,11 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           backend: `container:${result.tier}`,
           platform: "linux",
           ...(result.memoryMib > 0 ? { maxMemoryMb: result.memoryMib } : {}),
+          // Enforced as a wall-clock deadline of budget ÷ CPU quota, which
+          // bounds cumulative CPU time; the Host refuses a budget it cannot.
+          ...(cpuBudgetMs !== undefined && result.cpuMillis > 0
+            ? { maxCpuSeconds: cpuBudgetMs / 1000 }
+            : {}),
         },
       }
     },

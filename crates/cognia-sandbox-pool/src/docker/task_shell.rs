@@ -52,6 +52,30 @@ fn env_name(name: &str) -> bool {
 }
 
 /// Refuse a request the supervisor would refuse, before preparing anything.
+/// The wall-clock deadline that keeps a command within `max_cpu_ms` of CPU
+/// time. The runtime's CPU quota is `cpu_millis` millicores, so in `wall` ms
+/// it burns at most `wall × cpu_millis / 1000` ms of CPU: a budget is
+/// enforced as `max_cpu_ms × 1000 / cpu_millis` of wall-clock time, or the
+/// request's own timeout when that is shorter. A runtime without a CPU quota
+/// cannot bound CPU time, so a command with a budget is refused.
+fn cpu_bounded_timeout(
+    timeout_ms: u64,
+    max_cpu_ms: Option<u64>,
+    cpu_millis: u32,
+) -> Result<u64, SandboxSpawnError> {
+    let Some(budget) = max_cpu_ms.filter(|budget| *budget > 0) else {
+        return Ok(timeout_ms);
+    };
+    if cpu_millis == 0 {
+        return Err(refused(
+            "sandbox_task_shell_cpu_unattested",
+            "the runtime environment's size class sets no CPU quota, so a CPU-time budget cannot be enforced",
+        ));
+    }
+    let wall = budget.saturating_mul(1000) / u64::from(cpu_millis);
+    Ok(timeout_ms.min(wall.max(1)))
+}
+
 pub(super) fn validate(request: &TaskShellRequest) -> Result<(), SandboxSpawnError> {
     let invalid = |message: &str| refused("sandbox_task_shell_invalid", message);
     if request.owner.is_empty()
@@ -221,6 +245,7 @@ impl DockerSandboxBackend {
             timeout_ms,
             operation_id,
             max_memory_mib,
+            max_cpu_ms,
         } = request;
 
         let normalized_op_id = operation_id
@@ -273,6 +298,10 @@ impl DockerSandboxBackend {
                 ));
             }
         }
+        // Its CPU quota is the same size class's: a CPU-time budget becomes
+        // the wall-clock deadline in which that quota cannot exceed it.
+        let cpu_millis = prepared.admitted.admission.size_class.cpu_millis;
+        let timeout_ms = cpu_bounded_timeout(timeout_ms, max_cpu_ms, cpu_millis)?;
         let libc_volume = self.stage_libc(&prepared).await?;
         let boot = runtime_config_with_env(&prepared.admitted.spec, BTreeMap::new())?;
         let boot_env = encode_runtime_config_env(&boot)
@@ -449,6 +478,8 @@ impl DockerSandboxBackend {
             container_id,
             tier,
             memory_mib,
+            cpu_millis,
+            timeout_ms,
         })
     }
 
@@ -552,6 +583,7 @@ mod tests {
             timeout_ms: 30_000,
             operation_id: None,
             max_memory_mib: None,
+            max_cpu_ms: None,
         }
     }
 
@@ -594,6 +626,47 @@ mod tests {
         events.send(RunnerEvent::Exited { code: Some(0) }).unwrap();
         let result = running.await.unwrap().unwrap();
         assert_eq!(result.memory_mib, 4096);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cpu_time_budget_becomes_the_wall_deadline_of_the_admitted_cpu_quota() {
+        let (harness, environment) = harness();
+        let backend = harness.backend.clone();
+        let mut req = request(&environment);
+        req.stdin = None;
+        // The admitted size class grants 1500 millicores: 1.5 s of CPU fits
+        // in 1 s of wall-clock time, far below the request's own 30 s.
+        req.max_cpu_ms = Some(1_500);
+        let running = tokio::spawn(async move { backend.exec_task_shell(req).await });
+        let exec = next_connect(&harness, 0).await;
+        let session = flag(&exec, "--session").to_string();
+        let _events = harness.api.handle_events(&format!("session:{session}"));
+        // The fake answers `signal-agent` by exiting the session with 143.
+        let result = running.await.unwrap().unwrap();
+        assert!(result.timed_out);
+        assert_eq!(result.cpu_millis, 1500);
+        assert_eq!(result.timeout_ms, 1_000);
+        assert!(
+            (1_000..30_000).contains(&result.duration_ms),
+            "signalled at the CPU-derived deadline, not the request's timeout: {}",
+            result.duration_ms
+        );
+    }
+
+    #[test]
+    fn a_cpu_budget_never_lengthens_the_deadline_and_needs_a_quota() {
+        assert_eq!(super::cpu_bounded_timeout(30_000, None, 2000).unwrap(), 30_000);
+        assert_eq!(super::cpu_bounded_timeout(30_000, Some(0), 2000).unwrap(), 30_000);
+        // 4 cores: 8 s of CPU in 2 s.
+        assert_eq!(super::cpu_bounded_timeout(30_000, Some(8_000), 4000).unwrap(), 2_000);
+        // Half a core: 1 s of CPU takes 2 s; the request's 1.5 s still wins.
+        assert_eq!(super::cpu_bounded_timeout(1_500, Some(1_000), 500).unwrap(), 1_500);
+        // A budget too small to round to a millisecond still runs for one.
+        assert_eq!(super::cpu_bounded_timeout(30_000, Some(1), 4000).unwrap(), 1);
+        assert_eq!(
+            super::cpu_bounded_timeout(30_000, Some(1_000), 0).unwrap_err().code,
+            "sandbox_task_shell_cpu_unattested"
+        );
     }
 
     #[tokio::test]

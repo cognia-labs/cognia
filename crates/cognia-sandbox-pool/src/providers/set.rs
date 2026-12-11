@@ -995,6 +995,8 @@ mod tests {
                 container_id: format!("{}-runtime", self.driver),
                 tier: "container".into(),
                 memory_mib: 1024,
+                cpu_millis: 1000,
+                timeout_ms: 1000,
             })
         }
         async fn release_task_shell(
@@ -1145,6 +1147,7 @@ mod tests {
             timeout_ms: 1000,
             operation_id: None,
             max_memory_mib: None,
+            max_cpu_ms: None,
         };
 
         let result = set.exec_task_shell(request(None)).await.unwrap();

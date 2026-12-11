@@ -153,6 +153,11 @@ pub struct TaskShellRequest {
     /// can attest it, because the spec names its size class only by id and
     /// the Host re-admits it against its own catalog.
     pub max_memory_mib: Option<u32>,
+    /// The command's CPU-time budget in milliseconds, when it has one. The
+    /// runtime's CPU quota is its admitted size class's `cpu_millis`, so the
+    /// Host shortens the deadline to `max_cpu_ms × 1000 / cpu_millis`: in that
+    /// much wall-clock time the quota cannot burn more CPU than the budget.
+    pub max_cpu_ms: Option<u64>,
 }
 
 /// What one task shell command did. Output beyond
@@ -179,6 +184,12 @@ pub struct TaskShellResult {
     /// The runtime's memory ceiling in MiB, from the size class the Host
     /// admitted it with: what a command's memory limit was attested against.
     pub memory_mib: u32,
+    /// The runtime's CPU quota in millicores, from the same size class: what a
+    /// command's CPU-time budget was converted with.
+    pub cpu_millis: u32,
+    /// The wall-clock deadline the Host applied: the request's timeout, or
+    /// less when a CPU-time budget was converted into it.
+    pub timeout_ms: u64,
 }
 
 /// What a task shell release removed.
@@ -470,6 +481,8 @@ mod tests {
             container_id: "c1".into(),
             tier: "container".into(),
             memory_mib: 2048,
+            cpu_millis: 1500,
+            timeout_ms: 60_000,
         };
         assert_eq!(
             serde_json::to_value(&result).unwrap(),
@@ -485,6 +498,8 @@ mod tests {
                 "containerId": "c1",
                 "tier": "container",
                 "memoryMib": 2048,
+                "cpuMillis": 1500,
+                "timeoutMs": 60_000,
             })
         );
     }
