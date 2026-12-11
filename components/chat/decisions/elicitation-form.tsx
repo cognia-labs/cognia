@@ -35,12 +35,13 @@ export type ElicitationValues = Record<string, AcpElicitationValue>
 
 interface ChoiceOrTextQuestion {
   id: string
-  notesField: string
+  notesField?: string
   question: string
+  required: boolean
   options: Array<{ label: string; description?: string; preview?: string }>
 }
 
-/** Paired choice/text fields supplied by a runtime's question adapter. */
+/** Paired choice/text fields (and option descriptions) supplied by a runtime's question adapter. */
 function choiceOrTextQuestions(request?: AcpElicitationRequest): ChoiceOrTextQuestion[] {
   const userInput = request?._meta?.userInput
   if (!userInput || typeof userInput !== "object" || Array.isArray(userInput)) return []
@@ -50,13 +51,16 @@ function choiceOrTextQuestions(request?: AcpElicitationRequest): ChoiceOrTextQue
   return questions.flatMap((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return []
     const group = value as Record<string, unknown>
+    const notesField =
+      typeof group.notesField === "string" && group.notesField.length > 0
+        ? group.notesField
+        : undefined
     if (
       typeof group.id !== "string" ||
-      typeof group.notesField !== "string" ||
-      group.id === group.notesField ||
+      (notesField !== undefined &&
+        (group.id === notesField || properties[notesField]?.type !== "string")) ||
       typeof group.question !== "string" ||
       !Object.hasOwn(properties, group.id) ||
-      properties[group.notesField]?.type !== "string" ||
       !Array.isArray(group.options)
     )
       return []
@@ -72,7 +76,15 @@ function choiceOrTextQuestions(request?: AcpElicitationRequest): ChoiceOrTextQue
         },
       ]
     })
-    return [{ id: group.id, notesField: group.notesField, question: group.question, options }]
+    return [
+      {
+        id: group.id,
+        ...(notesField ? { notesField } : {}),
+        question: group.question,
+        required: group.required !== false,
+        options,
+      },
+    ]
   })
 }
 
@@ -109,7 +121,15 @@ export function elicitationChoices(schema: ChoiceBearing): Array<{ value: string
 
 /** The value a field starts at, so a supplied default is not silently dropped. */
 function initialValue(schema: AcpElicitationPropertySchema): AcpElicitationValue {
-  if (schema.default !== undefined) return schema.default
+  if (schema.default !== undefined) {
+    if (
+      (schema.type === "integer" || schema.type === "number") &&
+      typeof schema.default === "number"
+    ) {
+      return String(schema.default)
+    }
+    return schema.default
+  }
   switch (schema.type) {
     case "boolean":
       return false
@@ -131,7 +151,56 @@ export function initialElicitationValues(
   )
 }
 
-/** Is every required field filled in? Blank strings and empty arrays are not. */
+function isFieldConstraintValid(
+  schema: AcpElicitationPropertySchema,
+  value: AcpElicitationValue | undefined
+): boolean {
+  if (value === undefined) return true
+  if (schema.type === "integer" || schema.type === "number") {
+    const raw =
+      typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : ""
+    if (!raw) return true
+    const num = Number(raw)
+    if (!Number.isFinite(num)) return false
+    if (schema.type === "integer" && !Number.isInteger(num)) return false
+    if (typeof schema.minimum === "number" && num < schema.minimum) return false
+    if (typeof schema.maximum === "number" && num > schema.maximum) return false
+    return true
+  }
+  if (schema.type === "array" && Array.isArray(value)) {
+    if (value.length === 0) return true
+    if (typeof schema.minItems === "number" && value.length < schema.minItems) return false
+    if (typeof schema.maxItems === "number" && value.length > schema.maxItems) return false
+    return true
+  }
+  if (schema.type === "string" && typeof value === "string" && value.length > 0) {
+    if (typeof schema.minLength === "number" && value.length < schema.minLength) return false
+    if (typeof schema.maxLength === "number" && value.length > schema.maxLength) return false
+    if (schema.format === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return false
+    if (schema.format === "uri") {
+      try {
+        return Boolean(new URL(value).protocol)
+      } catch {
+        return false
+      }
+    }
+    if (
+      schema.format === "date" &&
+      (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)))
+    ) {
+      return false
+    }
+    if (
+      schema.format === "date-time" &&
+      (!value.includes("T") || !Number.isFinite(Date.parse(value)))
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/** Is every required field filled in and every populated field valid? */
 export function isElicitationComplete(
   properties: Record<string, AcpElicitationPropertySchema>,
   required: string[],
@@ -139,10 +208,17 @@ export function isElicitationComplete(
   request?: AcpElicitationRequest
 ): boolean {
   const hasAnswer = (value: AcpElicitationValue | undefined) =>
-    Array.isArray(value) ? value.length > 0 : typeof value === "string" && value.trim().length > 0
+    Array.isArray(value)
+      ? value.length > 0
+      : typeof value === "number"
+        ? Number.isFinite(value)
+        : typeof value === "string" && value.trim().length > 0
   return (
     choiceOrTextQuestions(request).every(
-      (question) => hasAnswer(values[question.id]) || hasAnswer(values[question.notesField])
+      (question) =>
+        !question.required ||
+        hasAnswer(values[question.id]) ||
+        (question.notesField ? hasAnswer(values[question.notesField]) : false)
     ) &&
     required.every((key) => {
       if (!(key in properties)) return true
@@ -152,7 +228,8 @@ export function isElicitationComplete(
       if (properties[key].type === "boolean") return typeof value === "boolean"
       if (Array.isArray(value)) return value.length > 0
       return typeof value === "string" ? value.trim().length > 0 : value !== undefined
-    })
+    }) &&
+    Object.entries(properties).every(([key, schema]) => isFieldConstraintValid(schema, values[key]))
   )
 }
 
@@ -301,7 +378,12 @@ export function ElicitationForm({
                       </pre>
                     )}
                   </>
-                ) : schema.format === "multiline" || schema.default !== undefined ? (
+                ) : schema.format === "multiline" ||
+                  (schema.type === "string" &&
+                    schema.default !== undefined &&
+                    !schema.writeOnly &&
+                    !schema.format &&
+                    !request._meta?.mcpElicitation) ? (
                   // A prefilled string is an `editor` dialog: the user is meant
                   // to revise a body of text, not retype one line.
                   <Textarea
@@ -321,9 +403,24 @@ export function ElicitationForm({
                         ? "password"
                         : schema.type === "integer" || schema.type === "number"
                           ? "number"
-                          : "text"
+                          : schema.format === "email"
+                            ? "email"
+                            : schema.format === "uri"
+                              ? "url"
+                              : schema.format === "date"
+                                ? "date"
+                                : "text"
                     }
-                    value={typeof value === "string" ? value : ""}
+                    step={schema.type === "integer" ? 1 : undefined}
+                    min={typeof schema.minimum === "number" ? schema.minimum : undefined}
+                    max={typeof schema.maximum === "number" ? schema.maximum : undefined}
+                    value={
+                      typeof value === "string"
+                        ? value
+                        : typeof value === "number"
+                          ? String(value)
+                          : ""
+                    }
                     placeholder={schema.description}
                     onChange={(event) => setValue(key, event.target.value)}
                   />

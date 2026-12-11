@@ -73,9 +73,10 @@ export function TurnAdmissionBadge({
     return false
   })
   const [checkingStatus, setCheckingStatus] = useState(false)
-  const [outcomeProbe, setOutcomeProbe] = useState<"idle" | "running" | "unknown" | "check_failed">(
-    "idle"
-  )
+  const [probeState, setProbeState] = useState<{
+    key: string
+    outcome: "idle" | "running" | "unknown" | "check_failed"
+  }>({ key: "", outcome: "idle" })
 
   const refusal = refusedHostMessageOf(message)
   const meta = refusal
@@ -91,6 +92,11 @@ export function TurnAdmissionBadge({
       }
     : turnAdmissionMetaOf(message.metadata)
   if (!meta || !sessionId || message.role !== "user") return null
+
+  const probeKey = `${message.id}:${meta.state === "outcome_unknown" ? meta.runId : ""}`
+  const outcomeProbe = probeState.key === probeKey ? probeState.outcome : "idle"
+  const setOutcomeProbe = (outcome: "idle" | "running" | "unknown" | "check_failed") =>
+    setProbeState({ key: probeKey, outcome })
 
   const display = resolveTurnAdmissionDisplay(meta, { stillQueued: isChatTurnQueued(sessionId) })
   const idle = status === "idle" || status === "error"
@@ -263,23 +269,26 @@ export function TurnAdmissionBadge({
           {t("checkStatus")}
         </button>
       )}
-      {meta.state === "outcome_unknown" && outcomeProbe === "unknown" && idle && isLastUserTurn && (
-        <button
-          type="button"
-          onClick={async () => {
-            const { clearPendingRemoteRun } =
-              await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
-            clearPendingRemoteRun(sessionId, meta.runId)
-            retryChatTurn(sessionId)
-          }}
-          aria-label={t("ariaRetryAnyway")}
-          className="flex items-center gap-0.5 underline-offset-2 hover:underline"
-          data-testid="turn-admission-retry-anyway"
-        >
-          <RotateCcwIcon className="size-3" aria-hidden />
-          {t("retryAnyway")}
-        </button>
-      )}
+      {meta.state === "outcome_unknown" &&
+        (outcomeProbe === "unknown" || outcomeProbe === "check_failed") &&
+        idle &&
+        isLastUserTurn && (
+          <button
+            type="button"
+            onClick={async () => {
+              const { clearPendingRemoteRun } =
+                await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+              clearPendingRemoteRun(sessionId, meta.runId)
+              retryChatTurn(sessionId)
+            }}
+            aria-label={t("ariaRetryAnyway")}
+            className="flex items-center gap-0.5 underline-offset-2 hover:underline"
+            data-testid="turn-admission-retry-anyway"
+          >
+            <RotateCcwIcon className="size-3" aria-hidden />
+            {t("retryAnyway")}
+          </button>
+        )}
       {canRetry && (
         <button
           type="button"

@@ -1119,18 +1119,19 @@ export async function ownedSessionSeed(
     }
   }
   let execution: HostStateSessionSeed["execution"]
-  if (!options.partition && seed.execution) {
+  // Only persist execution placement on the Host when this Host actually owns
+  // the referenced project. Synthesizing an empty `projectId: ""` / `projectRoot: ""`
+  // context for an unowned project would sync back and wipe mobile's local choice.
+  if (!options.partition && projectOwned && project && seed.execution) {
     const validRootId =
-      project && seed.execution.rootId && project.roots.some((r) => r.id === seed.execution!.rootId)
+      seed.execution.rootId && project.roots.some((r) => r.id === seed.execution!.rootId)
         ? seed.execution.rootId
         : undefined
     execution = {
       location: seed.execution.location,
       ...(seed.execution.mode ? { mode: seed.execution.mode } : {}),
       ...(validRootId ? { rootId: validRootId } : {}),
-      ...(projectOwned && seed.execution.environmentId
-        ? { environmentId: seed.execution.environmentId }
-        : {}),
+      ...(seed.execution.environmentId ? { environmentId: seed.execution.environmentId } : {}),
       ...(seed.execution.location === "managedWorktree" && seed.execution.worktreeName
         ? { worktreeName: seed.execution.worktreeName }
         : {}),
@@ -1661,31 +1662,35 @@ async function persistBusinessProjection(
     case "session.create": {
       const seed = sessionSeed
       let executionContext: ChatSession["executionContext"]
-      if (seed?.execution) {
+      if (seed?.execution && seed.projectId) {
         const [{ createSessionExecutionContext }, { allRootPaths }] = await Promise.all([
           import("@/lib/task-workspace/session-execution-context"),
           import("@/lib/workspace/roots"),
         ])
-        const project = seed.projectId ? await db.projects.get(seed.projectId) : undefined
-        const selectedRoot =
-          seed.execution.rootId && project
+        const project = await db.projects.get(seed.projectId)
+        if (project) {
+          const selectedRoot = seed.execution.rootId
             ? project.roots.find((root) => root.id === seed.execution!.rootId)
             : undefined
-        const projectRoot =
-          selectedRoot?.path ?? (project ? allRootPaths(project)[0] : undefined) ?? ""
-        executionContext = createSessionExecutionContext({
-          sessionId: action.sessionId,
-          projectId: seed.projectId ?? "",
-          projectRoot,
-          ...(selectedRoot ? { rootId: selectedRoot.id } : {}),
-          ...(seed.execution.environmentId ? { environmentId: seed.execution.environmentId } : {}),
-          requestedLocation: seed.execution.location,
-          isGitRepository: true,
-          ...(seed.execution.base ? { base: seed.execution.base } : {}),
-          ...(seed.execution.worktreeName ? { worktreeName: seed.execution.worktreeName } : {}),
-          ...(seed.execution.mode === "permanent" ? { environmentKind: "permanent" as const } : {}),
-          now,
-        })
+          const projectRoot = selectedRoot?.path ?? allRootPaths(project)[0] ?? ""
+          executionContext = createSessionExecutionContext({
+            sessionId: action.sessionId,
+            projectId: seed.projectId,
+            projectRoot,
+            ...(selectedRoot ? { rootId: selectedRoot.id } : {}),
+            ...(seed.execution.environmentId
+              ? { environmentId: seed.execution.environmentId }
+              : {}),
+            requestedLocation: seed.execution.location,
+            isGitRepository: true,
+            ...(seed.execution.base ? { base: seed.execution.base } : {}),
+            ...(seed.execution.worktreeName ? { worktreeName: seed.execution.worktreeName } : {}),
+            ...(seed.execution.mode === "permanent"
+              ? { environmentKind: "permanent" as const }
+              : {}),
+            now,
+          })
+        }
       }
       await db.sessions.add({
         id: action.sessionId,

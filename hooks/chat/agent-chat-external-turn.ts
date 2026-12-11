@@ -952,6 +952,9 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
             chatSessionId: sessionId,
             event,
             ...(remoteDecisionId ? { remoteDecisionId } : {}),
+            ...(remoteRunId && !remoteRunSupportsDecisionAnswers?.(remoteRunId)
+              ? { hostAnswersUnsupported: true }
+              : {}),
           })
           if (pending) useExternalElicitationStore.getState().push(pending)
           return
@@ -1936,14 +1939,18 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // failed with an ambiguous transport/timeout error (not a definitive
     // pre-dispatch capability/policy refusal), treat the outcome as unknown
     // instead of offering a blind Retry that could duplicate side effects.
-    const { HostConfigsUnsupportedError } =
+    const { HostConfigTargetError, HostConfigsUnsupportedError } =
       await import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs")
-    if (
-      hostSelection &&
-      remoteRunId &&
-      remoteRunDispatched &&
-      !(error instanceof HostConfigsUnsupportedError)
-    ) {
+    const preDispatchRefusal =
+      error instanceof HostConfigsUnsupportedError ||
+      (error instanceof HostConfigTargetError && error.reason === "host-changed")
+    if (hostSelection && remoteRunId && remoteRunDispatched && !preDispatchRefusal) {
+      // Flush and cancel any buffered coalescer frame first so a pending
+      // rAF/debounce flush cannot overwrite the `outcome_unknown` badge.
+      const pendingCoalescer = registry.get(sessionId)
+      pendingCoalescer.commit.flush()
+      pendingCoalescer.persist.cancel()
+      registry.release(sessionId)
       remoteOutcomeUnknown = true
       const unknownTurn = turnMessageId(next, skipAppend ? null : userMsg.id)
       const currentMessages = store.getState().sessions[sessionId]?.messages ?? next

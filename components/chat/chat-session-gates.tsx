@@ -31,19 +31,80 @@ export function ChatSessionGates({
   const approval = approvals.find((a) => a.status !== "interrupted") ?? approvals[0] ?? null
   const pending = useSessionPendingElicitation(sessionId)
 
-  // Rehydrate still-open remote external-agent approvals/forms/questions when a
-  // conversation reopens after backgrounding, cold start, or tapping a push
-  // notification (F3, F8). Zero-cost when no pending remote run is recorded.
+  // Rehydrate still-open remote external-agent approvals/forms/questions and
+  // re-attach live stream updates when a conversation reopens after background,
+  // cold start, storage eviction, or tapping a push notification (F3, F8).
   useEffect(() => {
     let cancelled = false
+    let stopLive: (() => void) | undefined
     void (async () => {
-      const { getPendingRemoteRun, recoverRemoteExternalRun } =
-        await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
-      if (cancelled || !getPendingRemoteRun(sessionId)) return
-      await recoverRemoteExternalRun(sessionId).catch(() => undefined)
+      const [{ getPendingRemoteRun, recoverRemoteExternalRun }, { hostSupportsRunStatusQuery }] =
+        await Promise.all([
+          import("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
+          import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs"),
+        ])
+      if (cancelled) return
+
+      const pendingRun = getPendingRemoteRun(sessionId)
+      const params =
+        typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null
+      const urlDecision = params?.get("decision")?.trim() || undefined
+      const urlRun =
+        params?.get("run")?.trim() ||
+        (urlDecision?.includes(":") ? urlDecision.split(":")[0] : undefined)
+
+      let stamp = pendingRun?.stamp
+      let agentId = pendingRun?.agentId
+      if (!stamp && (urlDecision || urlRun || hostSupportsRunStatusQuery())) {
+        // Storage may have been evicted by iOS/Android OS or opened from a push
+        // deep link: resolve the session's Host config stamp directly.
+        const { getSession } = await import("@/lib/db/sessions")
+        const row = await getSession(sessionId).catch(() => undefined)
+        if (cancelled) return
+        const hostConfigId = row?.runtimeRef?.kind === "host" ? row.runtimeRef.configId : undefined
+        if (hostConfigId && hostSupportsRunStatusQuery()) {
+          const { getRemoteHostConfig } =
+            await import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs")
+          const record = await getRemoteHostConfig(hostConfigId).catch(() => null)
+          if (cancelled) return
+          if (record) {
+            stamp = {
+              configId: record.configId,
+              revision: record.revision,
+              lifecycleGeneration: record.lifecycleGeneration,
+            }
+            agentId = record.configId
+          }
+        }
+      }
+
+      if (cancelled || !stamp) return
+      const outcome = await recoverRemoteExternalRun(sessionId, {
+        stamp,
+        ...(urlRun ? { runId: urlRun } : {}),
+        ...(agentId ? { agentId } : {}),
+      }).catch(() => undefined)
+      if (cancelled) {
+        outcome?.stop?.()
+        return
+      }
+      stopLive = outcome?.stop
+      // Clear consumed push deep-link params so a later refresh does not replay them.
+      if (
+        params &&
+        (params.has("decision") || params.has("run")) &&
+        typeof window !== "undefined"
+      ) {
+        params.delete("decision")
+        params.delete("run")
+        const query = params.toString()
+        const nextUrl = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`
+        window.history.replaceState(window.history.state, "", nextUrl)
+      }
     })()
     return () => {
       cancelled = true
+      stopLive?.()
     }
   }, [sessionId])
   const respond = useCallback(

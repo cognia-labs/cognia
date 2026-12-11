@@ -24,43 +24,52 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
           )
           assertCurrent()
           await table.bulkPut(
-            rows.map(
-              ({
+            rows.map((rawRow) => {
+              const {
                 hostBinding: _untrustedBinding,
                 externalAgentModels: _hostAgentModels,
+                remoteExternalOwners: _hostInternalOwners,
                 ...row
-              }) => {
-                const local = existing.get(row.id)
-                // Device-local binding, non-builtin lane and per-agent model picks stay
-                // with this device. Everything else on the row (working dir, SDK resume
-                // ids, execution context) is the source Host's truth — except when the
-                // incoming Host row carries neither an executionContext nor an explicit
-                // workingDir (e.g. a newly created mobile chat syncing back from an
-                // older Host or racing session.create), in which case preserving the
-                // local executionContext avoids wiping the user's checkout/base choice.
-                const merged = row.executionContext
-                  ? {
-                      ...row,
-                      executionContext: mergePortableManagedContext(
-                        row.executionContext,
-                        local?.executionContext
-                      ),
-                    }
-                  : local?.executionContext && !row.workingDir
-                    ? { ...row, executionContext: local.executionContext }
-                    : row
-                const { runtimeRef: incomingLane, ...rest } = merged
-                const lane = deviceLane(incomingLane, local?.runtimeRef)
-                return {
-                  ...rest,
-                  ...(lane ? { runtimeRef: lane } : {}),
-                  ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),
-                  ...(local?.externalAgentModels
-                    ? { externalAgentModels: local.externalAgentModels }
-                    : {}),
-                }
+              } = rawRow as ChatSession & { remoteExternalOwners?: unknown }
+              const local = existing.get(row.id) as
+                (ChatSession & { remoteExternalOwners?: unknown }) | undefined
+              // Device-local binding, non-builtin lane and per-agent model picks stay
+              // with this device. Everything else on the row (working dir, SDK resume
+              // ids, execution context) is the source Host's truth — except when the
+              // incoming Host row carries neither an executionContext nor an explicit
+              // workingDir AND still matches the local context's projectId (e.g. a
+              // newly created mobile chat syncing back from an older Host or racing
+              // session.create), in which case preserving the local executionContext
+              // avoids wiping the user's checkout/base choice without keeping stale
+              // context across project changes.
+              const localProjectId = local?.executionContext?.projectId || undefined
+              const incomingProjectId = row.projectId || undefined
+              const sameProject = localProjectId === incomingProjectId
+              const merged = row.executionContext
+                ? {
+                    ...row,
+                    executionContext: mergePortableManagedContext(
+                      row.executionContext,
+                      local?.executionContext
+                    ),
+                  }
+                : local?.executionContext && !row.workingDir && sameProject
+                  ? { ...row, executionContext: local.executionContext }
+                  : row
+              const { runtimeRef: incomingLane, ...rest } = merged
+              const lane = deviceLane(incomingLane, local?.runtimeRef)
+              return {
+                ...rest,
+                ...(lane ? { runtimeRef: lane } : {}),
+                ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),
+                ...(local?.externalAgentModels
+                  ? { externalAgentModels: local.externalAgentModels }
+                  : {}),
+                ...(local?.remoteExternalOwners
+                  ? { remoteExternalOwners: local.remoteExternalOwners }
+                  : {}),
               }
-            )
+            })
           )
         })
       },

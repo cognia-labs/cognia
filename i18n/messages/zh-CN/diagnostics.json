@@ -173,6 +173,10 @@
       "hint": "本会话尚未选择外部智能体——请选择一个，或切回内置智能体。",
       "label": "未选择智能体"
     },
+    "externalAgentRunFailed": {
+      "hint": "Host 已确认原任务失败或已取消，现在可以安全重试。",
+      "label": "Host 任务失败或已取消"
+    },
     "externalAgentWorkspaceRestricted": {
       "hint": "此工作区未受信任，智能体不能在这里修改文件或运行命令。信任该文件夹后即可允许。",
       "label": "未受信任的工作区已拦截"

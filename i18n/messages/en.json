@@ -17876,6 +17876,10 @@
         "hint": "No external agent is selected for this session — pick one, or switch back to the built-in agent.",
         "label": "No agent selected"
       },
+      "externalAgentRunFailed": {
+        "hint": "The Host confirmed that the previous run failed or was cancelled — it is now safe to retry.",
+        "label": "Host run failed or was cancelled"
+      },
       "externalAgentWorkspaceRestricted": {
         "hint": "This workspace is not trusted, so the agent was not allowed to change files or run commands here. Trust the folder to let it.",
         "label": "Blocked in an untrusted workspace"

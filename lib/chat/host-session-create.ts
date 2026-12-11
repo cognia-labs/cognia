@@ -38,6 +38,11 @@ export const HOST_SESSION_CREATE_WAIT_MS = 5_000
  * of our own create can produce one, so it is the success it looks like.
  */
 const ALREADY_ON_HOST = new Set(["host_state_session_exists"])
+/** Refusals an older Host returns when it does not know `seed.execution`. */
+const UNSUPPORTED_EXECUTION_SEED = new Set([
+  "host_state_invalid_action",
+  "host_state_invalid_submit_request",
+])
 
 export class HostSessionRefusedError extends Error {
   readonly code: string
@@ -109,18 +114,35 @@ export async function createSessionOnPairedHost(
   const awaitSettlement = deps.awaitSettlement ?? queue!.awaitHostStateIntentSettlement
   const title = options.title?.trim()
   const seed = hostSessionSeed(session)
-  const row = await enqueue({
-    sessionId: session.id,
-    action: {
-      kind: "session.create",
-      ...(title ? { title } : {}),
-      ...(seed ? { seed } : {}),
-    },
-  })
-  if (!row) return "local"
-  const settlement = await awaitSettlement(row.id, {
-    timeoutMs: deps.timeoutMs ?? HOST_SESSION_CREATE_WAIT_MS,
-  })
+  const submit = async (wireSeed: HostStateSessionSeed | undefined) => {
+    const row = await enqueue({
+      sessionId: session.id,
+      action: {
+        kind: "session.create",
+        ...(title ? { title } : {}),
+        ...(wireSeed ? { seed: wireSeed } : {}),
+      },
+    })
+    if (!row) return null
+    return awaitSettlement(row.id, {
+      timeoutMs: deps.timeoutMs ?? HOST_SESSION_CREATE_WAIT_MS,
+    })
+  }
+  let settlement = await submit(seed)
+  if (!settlement) return "local"
+  // Backwards compatibility with un-upgraded Hosts whose closed `isSessionSeed`
+  // rejects the newer `execution` field: retry once without `execution` so
+  // new-chat creation still succeeds while mobile preserves local context.
+  if (
+    settlement.outcome === "rejected" &&
+    seed?.execution &&
+    UNSUPPORTED_EXECUTION_SEED.has(settlement.code)
+  ) {
+    const { execution: _dropped, ...legacySeed } = seed
+    const retrySeed = Object.keys(legacySeed).length > 0 ? legacySeed : undefined
+    settlement = await submit(retrySeed)
+    if (!settlement) return "local"
+  }
   switch (settlement.outcome) {
     case "applied":
       return "host"

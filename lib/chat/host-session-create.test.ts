@@ -138,4 +138,33 @@ describe("createSessionOnPairedHost", () => {
     await expect(attempt).rejects.toBeInstanceOf(HostSessionRefusedError)
     await expect(attempt).rejects.toMatchObject({ code: "host_state_project_not_found" })
   })
+
+  it("retries once without seed.execution when an un-upgraded Host rejects the new field (F2)", async () => {
+    const enqueue = jest
+      .fn()
+      .mockResolvedValueOnce({ id: "row-1" })
+      .mockResolvedValueOnce({ id: "row-2" })
+    const awaitSettlement = jest
+      .fn()
+      .mockResolvedValueOnce({ outcome: "rejected", code: "host_state_invalid_action" })
+      .mockResolvedValueOnce({ outcome: "applied" })
+    const result = await createSessionOnPairedHost(
+      session({
+        projectId: "p1",
+        executionContext: {
+          location: "managedWorktree",
+          projectId: "p1",
+          projectRoot: "/repo",
+          taskWorkspace: { taskId: "t", workspaceKey: "k" },
+          execution: { mode: "managed", base: { kind: "gitRef", gitRef: "main" }, roots: [] },
+        },
+      }),
+      { title: "Legacy Host chat" },
+      { enqueue, awaitSettlement } as unknown as HostSessionCreateDeps
+    )
+    expect(result).toBe("host")
+    expect(enqueue).toHaveBeenCalledTimes(2)
+    expect(enqueue.mock.calls[0][0].action.seed).toHaveProperty("execution")
+    expect(enqueue.mock.calls[1][0].action.seed).toEqual({ projectId: "p1" })
+  })
 })

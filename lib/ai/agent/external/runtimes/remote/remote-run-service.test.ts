@@ -2515,7 +2515,19 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
       })
       h.emit(evt({ type: "session_start", sessionId: "native-survives" }))
       h.finish({ sessionId: "native-survives" })
-      await flush()
+      for (let i = 0; i < 20; i++) {
+        if (await defaultLoadSessionOwner("eac_1", "native-survives", "chat-restart")) break
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      expect(await defaultLoadSessionOwner("eac_1", "native-survives", "chat-restart")).toEqual(
+        expect.objectContaining({
+          agentId: "eac_1",
+          sessionId: "native-survives",
+          chatSessionId: "chat-restart",
+          revision: STAMP.revision,
+        })
+      )
+      undo()
 
       // Simulate Host restart: wipe all in-memory maps while Dexie stays intact.
       __resetRemoteRunStateForTests()
@@ -2526,32 +2538,49 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
         forgetPersistedSessionOwner: defaultForgetPersistedSessionOwner,
       })
       try {
-        // Rightful device can resume the native session after Host restart.
+        // Rightful device can resume the native session after Host restart
+        // (even under a newer config revision, refreshing persisted revision).
+        const nextStamp = { ...STAMP, revision: "eacr_2" }
         await startRemoteExternalRun({
           runId: "run-after-restart",
           chatSessionId: "chat-restart",
-          stamp: STAMP,
+          stamp: nextStamp,
           prompt: "step 2",
           externalSessionId: "native-survives",
           callerDeviceId: "phone",
         })
-        await flush()
+        for (let i = 0; i < 20 && h.manager.executed.length === 0; i++) {
+          await new Promise((r) => setTimeout(r, 5))
+        }
         expect(h.manager.executed).toHaveLength(1)
         expect(h.manager.executed[0]).toMatchObject({ sessionId: "native-survives" })
         h.finish({ sessionId: "native-survives" })
         await flush()
+        for (let i = 0; i < 20; i++) {
+          const loaded = await defaultLoadSessionOwner("eac_1", "native-survives", "chat-restart")
+          if (loaded?.revision === "eacr_2") break
+          await new Promise((r) => setTimeout(r, 5))
+        }
+        expect(
+          (await defaultLoadSessionOwner("eac_1", "native-survives", "chat-restart"))?.revision
+        ).toBe("eacr_2")
 
         // A different device is STILL rejected even after Host restart.
         await startRemoteExternalRun({
           runId: "run-hijack",
           chatSessionId: "chat-restart",
-          stamp: STAMP,
+          stamp: nextStamp,
           prompt: "steal",
           externalSessionId: "native-survives",
           callerDeviceId: "attacker",
         })
-        await flush()
-        await flush()
+        for (
+          let i = 0;
+          i < 20 && !h.frames.some((f) => f.runId === "run-hijack" && f.terminal);
+          i++
+        ) {
+          await new Promise((r) => setTimeout(r, 5))
+        }
         const terminal = h.frames.find((f) => f.runId === "run-hijack" && f.terminal)
         expect(terminal).toMatchObject({
           terminal: "failed",
@@ -2561,7 +2590,134 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
         undo2()
       }
     } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("does not arm 120s auto-deny or needs-input push for non-blocking async_questions (F1)", async () => {
+    const pushed: unknown[] = []
+    const undo = __setRemoteRunDepsForTests({
+      notifyNeedsInput: async (payload) => {
+        pushed.push(payload)
+      },
+    })
+    jest.useFakeTimers()
+    try {
+      const runPromise = startRemoteExternalRunImpl({
+        runId: "run-nonblock",
+        chatSessionId: "chat-nb",
+        stamp: STAMP,
+        prompt: "hi",
+        callerDeviceId: "phone",
+      })
+      await runPromise
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+
+      h.emit(
+        evt({
+          type: "async_questions",
+          sessionId: "codex-nb",
+          requestId: "nb-1",
+          questions: [{ id: "q", title: "Preference?" }],
+        } as never)
+      )
+      await jest.advanceTimersByTimeAsync(DECISION_TIMEOUT_MS + 10_000)
+
+      expect(pushed).toEqual([])
+      expect(h.manager.permissions).toEqual([])
+      // Still resolvable after 120s because Codex manages its own non-blocking expiry.
+      await expect(
+        resolveRemoteDecision({
+          decisionId: remoteDecisionId("run-nonblock", "nb-1"),
+          callerDeviceId: "phone",
+          answers: { q: ["fast"] },
+        })
+      ).resolves.toEqual({ resolved: true })
+    } finally {
+      jest.useRealTimers()
       undo()
+    }
+  })
+
+  it("does not disclose Host-local runs (no deviceId) to paired devices via inspectRemoteExternalRuns (F8)", async () => {
+    await startRemoteExternalRun({
+      runId: "run-host-local",
+      chatSessionId: "chat-shared",
+      stamp: STAMP,
+      prompt: "local host run",
+    })
+    const pairedView = inspectRemoteExternalRuns({
+      chatSessionId: "chat-shared",
+      runId: "run-host-local",
+      callerDeviceId: "phone",
+    })
+    expect(pairedView.run?.state).toBe("unknown")
+    expect(pairedView.activeRuns).toEqual([])
+    expect(pairedView.pendingDecisions).toEqual([])
+  })
+
+  it("clears stale placement and reconnects reused desktop agent when !projectId, and scopes workingDir precedence to handoff (F10, F13)", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().sessions.put({
+        id: "chat-no-proj",
+        title: "General chat",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      const reconnect = jest.fn(async () => undefined)
+      await defaultPrepareRemoteExecution(
+        {
+          agentId: "eac_1",
+          chatSessionId: "chat-no-proj",
+          manager: {
+            ...h.manager,
+            getAgent: () => ({ connectionStatus: "connected" }),
+            reconnect,
+          },
+        },
+        {
+          isHeadless: () => false,
+          agentNeedsRespawn: () => true,
+        }
+      )
+      expect(reconnect).toHaveBeenCalledWith("eac_1")
+
+      // Non-handoff session prefers executionContext over legacy session.workingDir.
+      await getDb().projects.put({
+        id: "proj-legacy",
+        name: "Legacy",
+        roots: [
+          { id: "r1", path: "/host/root-1", isPrimary: true },
+          { id: "r2", path: "/host/root-2", isPrimary: false },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await getDb().sessions.put({
+        id: "chat-non-handoff",
+        title: "Non-handoff",
+        projectId: "proj-legacy",
+        workingDir: "/stale/legacy/dir",
+        executionContext: {
+          location: "managedWorktree",
+          projectId: "proj-legacy",
+          projectRoot: "/host/root-2",
+          rootId: "r2",
+          taskWorkspace: { taskId: "t", workspaceKey: "k" },
+        },
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      const nonHandoff = await defaultPlaceRemoteRun(
+        { agentId: "eac_1", chatSessionId: "chat-non-handoff", manager: h.manager },
+        { hostWorkingDirectory: async ({ cwd }) => cwd }
+      )
+      expect(nonHandoff.workingDirectory).toBe("/host/root-2")
+    } finally {
       await fixture.dispose()
     }
   })

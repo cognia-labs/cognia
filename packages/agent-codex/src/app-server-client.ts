@@ -3690,6 +3690,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         codexMcpElicitation: {
           serverName: readString(params.serverName),
           mode,
+          fields: Object.fromEntries(parsed.fields),
         },
       },
     }

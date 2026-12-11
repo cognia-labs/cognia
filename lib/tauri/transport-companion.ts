@@ -2749,8 +2749,10 @@ export class CompanionTransport implements Transport {
       // leaving the stream in a generic offline state (ADR-0170, F4).
       this.wsState = "idle"
       if (!hasRelayRoom(config)) {
+        // Keep `planeHealth.rpc` owned by the HTTP RPC path so a shell with
+        // attested HTTP SPKI pinning is not falsely marked RPC-unavailable (F4).
         this.lastSubscribeError = NATIVE_SPKI_PINNING_UNAVAILABLE
-        this.setPlaneHealth({ rpc: "unavailable", events: "idle" })
+        this.setPlaneHealth({ events: "idle" })
         this.setConnectionState("offline")
         return
       }

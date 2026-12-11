@@ -486,21 +486,45 @@ export function registerExternalUserInputPermission(params: {
   chatSessionId: string
   event: ExternalAgentPermissionRequestEvent
   remoteDecisionId?: string
+  /** Set when the paired Host lacks `external_agent_resolve_decision_answers`. */
+  hostAnswersUnsupported?: boolean
 }): PendingExternalElicitation | null {
-  const { agentId, chatSessionId, event, remoteDecisionId } = params
+  const { agentId, chatSessionId, event, remoteDecisionId, hostAnswersUnsupported } = params
   const request = event.request
   const responseRequestId = request.requestId || request.id
   if (!responseRequestId) return null
   const questions = parseStructuredUserInputQuestions(request)
   if (!questions) return null
 
+  const mcpMeta = request.metadata?.codexMcpElicitation as
+    | {
+        fields?: Record<
+          string,
+          {
+            type?: string
+            required?: boolean
+            minimum?: number
+            maximum?: number
+            minLength?: number
+            maxLength?: number
+            minItems?: number
+            maxItems?: number
+            format?: string
+            defaultValue?: unknown
+          }
+        >
+      }
+    | undefined
+  const mcpFields = mcpMeta?.fields
+
   const properties: Record<string, AcpElicitationPropertySchema> = {}
   const propertyOrder: string[] = []
   const required: string[] = []
   const choiceOrText: Array<{
     id: string
-    notesField: string
+    notesField?: string
     question: string
+    required: boolean
     options: StructuredUserInputOption[]
   }> = []
   const targetQuestions: NonNullable<
@@ -510,29 +534,58 @@ export function registerExternalUserInputPermission(params: {
   for (const q of questions) {
     const label = q.header && q.header !== q.prompt ? `${q.header}: ${q.prompt}` : q.prompt
     const hasChoices = q.options.length > 0
-    const usesChoiceOrText = hasChoices && q.isOther && q.required
+    const usesChoiceOrText = hasChoices && q.isOther
     const notesField = usesChoiceOrText ? `${q.id}__other` : undefined
+    const mcpField = mcpFields?.[q.id]
 
     if (hasChoices && q.multiple) {
       properties[q.id] = {
         type: "array",
         title: label,
+        ...(typeof mcpField?.minItems === "number" ? { minItems: mcpField.minItems } : {}),
+        ...(typeof mcpField?.maxItems === "number" ? { maxItems: mcpField.maxItems } : {}),
+        ...(Array.isArray(mcpField?.defaultValue)
+          ? { default: mcpField.defaultValue as string[] }
+          : {}),
         items: {
           type: "string",
           oneOf: q.options.map((opt) => ({ const: opt.label, title: opt.label })),
         },
       }
     } else if (hasChoices) {
+      const defaultStr =
+        typeof mcpField?.defaultValue === "boolean"
+          ? mcpField.defaultValue
+            ? "true"
+            : "false"
+          : typeof mcpField?.defaultValue === "string"
+            ? mcpField.defaultValue
+            : undefined
       properties[q.id] = {
         type: "string",
         title: label,
+        ...(defaultStr !== undefined ? { default: defaultStr } : {}),
         oneOf: q.options.map((opt) => ({ const: opt.label, title: opt.label })),
       }
     } else {
+      const fieldType =
+        mcpField?.type === "integer"
+          ? ("integer" as const)
+          : mcpField?.type === "number"
+            ? ("number" as const)
+            : ("string" as const)
       properties[q.id] = {
-        type: "string",
+        type: fieldType,
         title: label,
         ...(q.secret ? { writeOnly: true } : {}),
+        ...(typeof mcpField?.minimum === "number" ? { minimum: mcpField.minimum } : {}),
+        ...(typeof mcpField?.maximum === "number" ? { maximum: mcpField.maximum } : {}),
+        ...(typeof mcpField?.minLength === "number" ? { minLength: mcpField.minLength } : {}),
+        ...(typeof mcpField?.maxLength === "number" ? { maxLength: mcpField.maxLength } : {}),
+        ...(typeof mcpField?.format === "string" ? { format: mcpField.format } : {}),
+        ...(typeof mcpField?.defaultValue === "string" || typeof mcpField?.defaultValue === "number"
+          ? { default: mcpField.defaultValue }
+          : {}),
       }
     }
     propertyOrder.push(q.id)
@@ -548,10 +601,19 @@ export function registerExternalUserInputPermission(params: {
         id: q.id,
         notesField,
         question: q.prompt,
+        required: q.required,
         options: q.options,
       })
-    } else if (q.required) {
-      required.push(q.id)
+    } else {
+      if (hasChoices && q.options.some((opt) => opt.description || opt.preview)) {
+        choiceOrText.push({
+          id: q.id,
+          question: q.prompt,
+          required: q.required,
+          options: q.options,
+        })
+      }
+      if (q.required) required.push(q.id)
     }
 
     targetQuestions.push({
@@ -561,11 +623,19 @@ export function registerExternalUserInputPermission(params: {
     })
   }
 
+  const baseMessage = request.title || questions[0]?.prompt || "Input requested"
+  const message = hostAnswersUnsupported
+    ? `${baseMessage} (Host update required to submit structured answers — you may still decline.)`
+    : baseMessage
+  const meta: Record<string, unknown> = {}
+  if (choiceOrText.length > 0) meta.userInput = { questions: choiceOrText }
+  if (mcpMeta) meta.mcpElicitation = true
+
   const elicitationRequest: AcpElicitationRequest = {
     id: responseRequestId,
     elicitationId: responseRequestId,
     mode: "form",
-    message: request.title || questions[0]?.prompt || "Input requested",
+    message,
     requestedSchema: {
       type: "object",
       ...(request.title ? { title: request.title } : {}),
@@ -574,7 +644,7 @@ export function registerExternalUserInputPermission(params: {
     },
     propertyOrder,
     raw: request as unknown as Record<string, unknown>,
-    ...(choiceOrText.length > 0 ? { _meta: { userInput: { questions: choiceOrText } } } : {}),
+    ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
   }
 
   return {

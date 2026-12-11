@@ -2126,10 +2126,12 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
     const running = await recoverRemoteExternalRun("chat-cold")
     expect(running.status).toBe("running")
     expect(running.restoredDecisions).toBe(1)
+    expect(typeof running.stop).toBe("function")
     expect(remoteExternalDecisionOrigin("run-cold:perm-7")).toEqual(origin)
     await expect(resolveRemotePermission("run-cold:perm-7", "allow")).resolves.toEqual({
       resolved: true,
     })
+    running.stop?.()
 
     // Once Host confirms completed, recovery clears the pending record.
     runState = "completed"
@@ -2147,5 +2149,34 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
     })
     expect(direct.run?.state).toBe("unknown")
     clearPendingRemoteRun("chat-cold")
+  })
+
+  it("refuses queryRemoteExternalRunStatus when the active Host manifest lacks runStatusQuery (F3, F9)", async () => {
+    const restore = __setRemoteHostConfigDepsForTests({
+      hasLocalAuthority: () => false,
+      isRemoteHostActive: () => true,
+      activeHostFeatureManifest: () =>
+        ({
+          schemaVersion: 1,
+          features: {
+            "external-agent.host-configs": {
+              version: 1,
+              operations: ["external_agent_session_query"],
+            },
+          },
+        }) as unknown as HostFeatureManifest,
+    })
+    try {
+      await expect(
+        queryRemoteExternalRunStatus({
+          chatSessionId: "chat-old",
+          stamp: { configId: "eac_1", revision: "r1", lifecycleGeneration: 1 },
+          runId: "run-old",
+          origin: { kind: "remote", hostId: "host-old" },
+        })
+      ).rejects.toBeInstanceOf(HostConfigsUnsupportedError)
+    } finally {
+      restore()
+    }
   })
 })

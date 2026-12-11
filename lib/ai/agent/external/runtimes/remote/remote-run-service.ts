@@ -317,9 +317,9 @@ interface PendingDecision {
   /** Original event payload so a reopened client can render the exact prompt (F3). */
   event: ExternalAgentEvent
   createdAt: number
-  expiresAt: number
+  expiresAt?: number
   reply?: (response: AcpPermissionResponse) => void
-  timer: ReturnType<typeof setTimeout>
+  timer?: ReturnType<typeof setTimeout>
   /**
    * The answer being handed to the adapter. The decision stays registered
    * until that succeeds, so a failed hand-over can be answered again; a second
@@ -350,7 +350,7 @@ export interface RemoteExternalPendingDecisionSnapshot {
   externalSessionId: string
   responseRequestId: string
   createdAt: number
-  expiresAt: number
+  expiresAt?: number
   event: ExternalAgentEvent
 }
 
@@ -609,7 +609,8 @@ export interface ExternalRunManager extends Partial<
       }
       onEvent?: (event: ExternalAgentEvent) => void
       signal?: AbortSignal
-    }
+    },
+    onExecutorStopped?: () => void
   ): Promise<unknown>
   respondToPermission(
     agentId: string,
@@ -811,9 +812,12 @@ export async function defaultPlaceRemoteRun(
   const project = projectId ? await getDb().projects.get(projectId) : undefined
   const { allRootPaths } = await import("@/lib/workspace/roots")
   const agent = manager.getAgent(agentId) as { config?: ExternalAgentConfig } | undefined
-  // A validated handoff checkout (`session.workingDir`) wins over project
-  // defaults, matching the built-in engine (`lib/claude/build-options.ts`).
+  // A validated handoff checkout (`session.workingDir` on a thread-handoff
+  // session) wins over project defaults, matching the built-in engine (F13).
+  // On non-handoff sessions, explicit executionContext placement takes priority
+  // over legacy `session.workingDir` so F2's checkout/worktree choice holds.
   const sessionWorkingDir = session?.workingDir?.trim() || undefined
+  const isThreadHandoff = session?.handoffSource === "thread-handoff"
   const materializedRoot =
     context?.worktreePath || context?.execution?.bundleId
       ? resolveSessionWorkspaceRoot(context)
@@ -826,10 +830,11 @@ export async function defaultPlaceRemoteRun(
   const resolveHostCwd = overrides?.hostWorkingDirectory ?? hostWorkingDirectory
   const cwd = await resolveHostCwd({
     cwd:
-      sessionWorkingDir ??
+      (isThreadHandoff ? sessionWorkingDir : undefined) ??
       materializedRoot ??
       selectedProjectRoot ??
       contextRoot ??
+      sessionWorkingDir ??
       (project ? allRootPaths(project)[0] : undefined) ??
       agent?.config?.process?.cwd,
     project,
@@ -838,9 +843,11 @@ export async function defaultPlaceRemoteRun(
   const base: SessionWorkspaceBaseSpec | undefined =
     context?.execution?.base ??
     (context?.baseRef?.trim() ? { kind: "gitRef", gitRef: context.baseRef.trim() } : undefined)
+  // On a handed-off checkout without an already-materialized Host bundle,
+  // observe in place rather than opening a nested worktree.
   const observeInPlace =
     context?.location === "local" ||
-    Boolean(session?.handoffSource === "thread-handoff" && sessionWorkingDir && !context)
+    Boolean(isThreadHandoff && sessionWorkingDir && !materializedRoot)
   return {
     ...(cwd ? { workingDirectory: cwd } : {}),
     ...(!support.available ? { captureUnavailable: support.reason } : {}),
@@ -919,9 +926,31 @@ export async function defaultPrepareRemoteExecution(
 
   // Paired desktop Host: apply the project's configured runtime environment
   // (off-path is a cheap no-op when the project has no runtime selection).
-  if (!projectId) return { captureAvailable: true }
-  const [{ getDb }, { agentNeedsRespawn, placeAgentRun, RunEnvironmentRefusedError }] =
-    await Promise.all([import("@/lib/db/schema"), import("@/lib/sandbox/run-environment")])
+  // When `!projectId`, clear any stale spawn placement left by an earlier run
+  // on the same reused `agentId` and reconnect if it was running inside a
+  // container/remote environment (F10).
+  const [
+    { getDb },
+    { agentNeedsRespawn, placeAgentRun, recordRunEnvironmentOutcome, RunEnvironmentRefusedError },
+    { clearSpawnPlacement },
+  ] = await Promise.all([
+    import("@/lib/db/schema"),
+    import("@/lib/sandbox/run-environment"),
+    import("@/lib/sandbox/spawn-placement-registry"),
+  ])
+  if (!projectId) {
+    clearSpawnPlacement(agentId)
+    recordRunEnvironmentOutcome(agentId, { kind: "off" })
+    const agent = manager.getAgent(agentId) as { connectionStatus?: string } | undefined
+    if (
+      agent?.connectionStatus === "connected" &&
+      (overrides?.agentNeedsRespawn ?? agentNeedsRespawn)(agentId, { kind: "off" })
+    ) {
+      if (!manager.reconnect) throw new Error("this agent manager cannot restart an agent")
+      await manager.reconnect(agentId)
+    }
+    return { captureAvailable: true }
+  }
   const project = await getDb().projects.get(projectId)
   const outcome = await (overrides?.placeAgentRun ?? placeAgentRun)({
     agentId,
@@ -963,7 +992,9 @@ export function __setRemoteRunDepsForTests(next: Partial<RemoteRunDeps>): () => 
 
 /** Test seam — forget every run, decision and mount. */
 export function __resetRemoteRunStateForTests(): void {
-  for (const decision of decisions.values()) clearTimeout(decision.timer)
+  for (const decision of decisions.values()) {
+    if (decision.timer) clearTimeout(decision.timer)
+  }
   for (const run of runs.values()) if (run.heartbeat) clearInterval(run.heartbeat)
   for (const timer of terminalRetransmits) clearTimeout(timer)
   terminalRetransmits.clear()
@@ -1302,12 +1333,16 @@ function registerDecision(run: ActiveRun, event: ExternalAgentEvent): void {
   const id = remoteDecisionId(run.runId, responseRequestId)
   if (decisions.has(id)) return
 
-  const timer = setTimeout(() => {
-    void expireDecision(id)
-  }, DECISION_TIMEOUT_MS)
-  // Node keeps the event loop alive for a pending timer, which would stop a
-  // brain process from exiting for two minutes after its last turn.
-  ;(timer as { unref?: () => void }).unref?.()
+  const isNonBlockingQuestion = kind === "question"
+  let timer: ReturnType<typeof setTimeout> | undefined
+  if (!isNonBlockingQuestion) {
+    timer = setTimeout(() => {
+      void expireDecision(id)
+    }, DECISION_TIMEOUT_MS)
+    // Node keeps the event loop alive for a pending timer, which would stop a
+    // brain process from exiting for two minutes after its last turn.
+    ;(timer as { unref?: () => void }).unref?.()
+  }
 
   const createdAt = deps.now()
   decisions.set(id, {
@@ -1321,25 +1356,27 @@ function registerDecision(run: ActiveRun, event: ExternalAgentEvent): void {
     options: request?.options as AcpPermissionOption[] | undefined,
     event,
     createdAt,
-    expiresAt: createdAt + DECISION_TIMEOUT_MS,
-    timer,
+    ...(isNonBlockingQuestion ? {} : { expiresAt: createdAt + DECISION_TIMEOUT_MS, timer }),
   })
-  // Push an id-only "needs input" notification to the authorized device when
-  // it is not already foreground on a ready event stream (F3).
-  void deps
-    .notifyNeedsInput({
-      sessionId: run.chatSessionId,
-      decisionId: id,
-      deviceId: run.deviceId,
-      runId: run.runId,
-    })
-    .catch(() => undefined)
+  // Only blocking approvals/elicitations wake a backgrounded phone; non-blocking
+  // `async_questions` (`isBlocking: false`) let the turn continue and manage
+  // their own expiry in Codex.
+  if (!isNonBlockingQuestion) {
+    void deps
+      .notifyNeedsInput({
+        sessionId: run.chatSessionId,
+        decisionId: id,
+        deviceId: run.deviceId,
+        runId: run.runId,
+      })
+      .catch(() => undefined)
+  }
 }
 
 function forget(id: string): PendingDecision | undefined {
   const decision = decisions.get(id)
   if (!decision) return undefined
-  clearTimeout(decision.timer)
+  if (decision.timer) clearTimeout(decision.timer)
   decisions.delete(id)
   return decision
 }
@@ -1347,7 +1384,7 @@ function forget(id: string): PendingDecision | undefined {
 function releaseDecisionsForRun(runId: string, _reason: "abandoned"): void {
   for (const [id, decision] of decisions) {
     if (decision.runId !== runId) continue
-    clearTimeout(decision.timer)
+    if (decision.timer) clearTimeout(decision.timer)
     decisions.delete(id)
   }
 }
@@ -1607,14 +1644,30 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         !request.resetExternalSession &&
         request.externalSessionId &&
         !isGatewayTaskSessionId(request.externalSessionId)
-      )
-        await assertSessionOwnerAsync(
+      ) {
+        const owner = await assertSessionOwnerAsync(
           agentId,
           request.externalSessionId,
           request.chatSessionId,
           request.callerDeviceId,
           manager
         )
+        // Refresh persisted revision when a rightful owner resumes after a Host
+        // configuration edit so subsequent `executeRemoteSessionOperation` calls
+        // do not fail with stale revision drift (F8).
+        if (owner.revision !== request.stamp.revision) {
+          owner.revision = request.stamp.revision
+          void deps
+            .persistSessionOwner({
+              agentId,
+              sessionId: request.externalSessionId,
+              chatSessionId: request.chatSessionId,
+              ...(owner.deviceId ? { deviceId: owner.deviceId } : {}),
+              revision: request.stamp.revision,
+            })
+            .catch(() => undefined)
+        }
+      }
       // Placed before anything starts: a refused environment fails the turn
       // here instead of starting the agent where it must not run.
       const placed = await deps.placeRun({ agentId, chatSessionId: request.chatSessionId, manager })
@@ -1661,11 +1714,6 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         }
       }
       controller.signal.throwIfAborted()
-      let confirmExecutorStop!: () => void
-      run.executorStop = new Promise<void>((resolve) => {
-        confirmExecutorStop = resolve
-      })
-      run.confirmExecutorStop = confirmExecutorStop
       if (request.resetExternalSession === true) {
         // The caller has already retired its links. Resolve the Host's own
         // mapping rather than relying on a client-supplied native id.
@@ -1694,6 +1742,13 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       controller.signal.throwIfAborted()
       const images =
         staged.length > 0 ? await deliverableRunImages(run, manager, request, staged) : []
+      // R2-P1 #3: initialize `executorStop` only right before dispatching the
+      // executor so pre-dispatch throws/aborts do not stall or mark StopUnproven.
+      let confirmExecutorStop!: () => void
+      run.executorStop = new Promise<void>((resolve) => {
+        confirmExecutorStop = resolve
+      })
+      run.confirmExecutorStop = confirmExecutorStop
       const result = await manager.execute(
         agentId,
         request.prompt,
@@ -1727,7 +1782,6 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
               },
             },
             signal: controller.signal,
-            onExecutorStopped: () => run.confirmExecutorStop?.(),
             onEvent: (event) => {
               if (run.settled) return
               if (event.sessionId) {
@@ -1755,7 +1809,10 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
             },
           },
           personalRun.context
-        )
+        ),
+        // R2-P0 #1: pass `onExecutorStopped` as the 4th positional argument to
+        // `ExternalAgentManager.execute`, not inside `options`.
+        () => run.confirmExecutorStop?.()
       )
       const completedSessionId = (result as { sessionId?: string } | null)?.sessionId
       if (completedSessionId) {
@@ -1857,8 +1914,9 @@ export function inspectRemoteExternalRuns(input: {
   runId?: string
   callerDeviceId?: string
 }): RemoteExternalRunInspection {
-  const belongsToCaller = (ownerDeviceId?: string) =>
-    !ownerDeviceId || ownerDeviceId === input.callerDeviceId
+  // Strict caller-device equality: a Host-local run (`deviceId === undefined`)
+  // must never be disclosed to a paired device caller (`callerDeviceId` set).
+  const belongsToCaller = (ownerDeviceId?: string) => ownerDeviceId === input.callerDeviceId
   const activeRuns = [...runs.values()]
     .filter((run) => run.chatSessionId === input.chatSessionId && belongsToCaller(run.deviceId))
     .map((run) => ({

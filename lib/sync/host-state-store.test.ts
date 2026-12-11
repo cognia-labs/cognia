@@ -1016,6 +1016,16 @@ describe("HostState durable store", () => {
         execution: { location: "local", environmentId: "env-py" },
       })
 
+      // Unowned project drops execution too so Host never synthesizes an empty
+      // executionContext (`projectId: ""`) that would clobber mobile on sync.
+      await expect(
+        ownedSessionSeed({
+          projectId: "project-not-on-host",
+          model: "gpt-test",
+          execution: { location: "managedWorktree", base: { kind: "gitRef", gitRef: "main" } },
+        })
+      ).resolves.toEqual({ model: "gpt-test" })
+
       await acquireWritableLease()
       await commitHostStateAction({
         action: createAction({

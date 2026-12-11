@@ -298,6 +298,12 @@ export async function queryRemoteExternalRunStatus(input: {
   origin?: TaskWorkspaceOrigin
 }): Promise<RemoteExternalRunInspection> {
   const origin = input.origin ?? captureTaskWorkspaceOrigin()
+  if (origin.kind !== "local") {
+    const statusAvailability = hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runStatusQuery)
+    if (!statusAvailability.ok && statusAvailability.reason === "unsupported") {
+      throw new HostConfigsUnsupportedError("unsupported", HOST_CONFIG_CAPABILITIES.runStatusQuery)
+    }
+  }
   const requestId = `run_status_${crypto.randomUUID()}`
   const result = await callHostConfigCommandAtOrigin<{ value: RemoteExternalRunInspection }>(
     origin,
@@ -318,6 +324,67 @@ export async function queryRemoteExternalRunStatus(input: {
     pinRecoveredDecisionOrigin(pending.decisionId, origin)
   }
   return inspection
+}
+
+/**
+ * Ensure an `async_questions` card carrying `data.requestId` exists in the
+ * session's messages after cold start so the user can actually answer it (F3).
+ */
+async function ensureRecoveredAsyncQuestionsCard(
+  chatSessionId: string,
+  event: Extract<ExternalAgentEvent, { type: "async_questions" }>,
+  questionRequestId: string
+): Promise<void> {
+  const [{ useChatStore }, { applyExternalAgentEventToParts }] = await Promise.all([
+    import("@/stores/chat"),
+    import("../../session/event-to-parts"),
+  ])
+  const slice = useChatStore.getState().sessions[chatSessionId]
+  const messages = slice?.messages ?? []
+  const itemKey = event.messageId ?? event.requestId
+  let patchedExisting = false
+  const updated = messages.map((msg) => {
+    if (msg.role !== "assistant" || !Array.isArray(msg.parts)) return msg
+    let touched = false
+    const parts = msg.parts.map((part) => {
+      if ((part as { type?: string }).type !== "data-async-questions") return part
+      const data = (
+        part as { data?: { itemId?: string; responseRequestId?: string; requestId?: string } }
+      ).data
+      if (
+        data &&
+        ((itemKey && data.itemId === itemKey) ||
+          (event.requestId && data.responseRequestId === event.requestId))
+      ) {
+        touched = true
+        patchedExisting = true
+        return {
+          ...part,
+          data: { ...data, requestId: questionRequestId, sessionId: chatSessionId },
+        } as (typeof msg.parts)[number]
+      }
+      return part
+    })
+    return touched ? { ...msg, parts } : msg
+  })
+  if (patchedExisting) {
+    useChatStore.getState().replaceSessionMessages(chatSessionId, updated)
+    return
+  }
+  const parts = applyExternalAgentEventToParts([], event, {
+    inlineQuestions: true,
+    sessionId: chatSessionId,
+    questionRequestId,
+  })
+  if (parts.length === 0) return
+  const recoveredMsg = {
+    id: `assistant-recovered-${event.requestId ?? Date.now()}`,
+    role: "assistant" as const,
+    parts,
+  }
+  useChatStore
+    .getState()
+    .replaceSessionMessages(chatSessionId, [...messages, recoveredMsg as (typeof messages)[number]])
 }
 
 /**
@@ -394,7 +461,12 @@ export async function rehydrateRemotePendingDecisions(input: {
         event,
         remoteDecisionId: item.decisionId,
       })
-      if (registered) restored += 1
+      if (registered) {
+        await ensureRecoveredAsyncQuestionsCard(input.chatSessionId, event, registered).catch(
+          () => undefined
+        )
+        restored += 1
+      }
     }
   }
   return restored
@@ -405,6 +477,173 @@ export interface RecoverRemoteExternalRunResult {
   restoredDecisions: number
   inspection?: RemoteExternalRunInspection
   pendingRun?: PersistedRemoteExternalRun
+  /** Unsubscribe handle when a still-running Host turn was re-attached (F8). */
+  stop?: () => void
+}
+
+/**
+ * Re-subscribe to a still-running Host run after mobile cold start so live
+ * assistant deltas, subsequent approvals/forms, and terminal settlement reach
+ * the active chat surface (F8).
+ */
+function attachRecoveredRunningStream(input: {
+  runId: string
+  chatSessionId: string
+  agentId: string
+  origin: TaskWorkspaceOrigin
+}): () => void {
+  const { runId, chatSessionId, agentId, origin } = input
+  // If an in-process turn already holds a live subscription for this run, do
+  // not open a duplicate consumer.
+  if (runOrigins.has(runId)) return () => undefined
+
+  let recoveredAssistantId: string | null = null
+  let recoveredParts: unknown[] = []
+
+  const stop = subscribeRemoteExternalRun(
+    runId,
+    {
+      awaitsHeartbeat: true,
+      onEvent: (event) => {
+        void (async () => {
+          const [
+            {
+              externalApprovalRequestId,
+              hasStructuredUserInput,
+              registerExternalApproval,
+              registerExternalElicitation,
+              registerExternalQuestionTarget,
+              registerExternalUserInputPermission,
+            },
+            { applyExternalAgentEventToParts },
+            { useChatStore },
+            { useExternalElicitationStore },
+          ] = await Promise.all([
+            import("../../session/chat-decision-bridge"),
+            import("../../session/event-to-parts"),
+            import("@/stores/chat"),
+            import("@/stores/agent/external-elicitation-store"),
+          ])
+
+          if (event.type === "permission_request") {
+            const responseRequestId = event.request?.requestId || event.request?.id
+            if (!responseRequestId) return
+            const remoteDecisionId = `${runId}:${responseRequestId}`
+            if (hasStructuredUserInput(event.request)) {
+              const pending = registerExternalUserInputPermission({
+                agentId,
+                chatSessionId,
+                event,
+                remoteDecisionId,
+              })
+              if (pending) useExternalElicitationStore.getState().push(pending)
+            } else {
+              const approval = registerExternalApproval({
+                agentId,
+                chatSessionId,
+                event,
+                remoteDecisionId,
+              })
+              if (approval) useChatStore.getState().pushApproval(approval)
+            }
+            return
+          }
+          if (event.type === "elicitation_request") {
+            const pending = registerExternalElicitation({
+              agentId,
+              chatSessionId,
+              event,
+              ...(event.request?.id ? { remoteDecisionId: `${runId}:${event.request.id}` } : {}),
+            })
+            if (pending) useExternalElicitationStore.getState().push(pending)
+            return
+          }
+          if (event.type === "elicitation_complete") {
+            useExternalElicitationStore.getState().remove(chatSessionId, event.elicitationId)
+            return
+          }
+          if (event.type === "permission_response" && event.response?.requestId) {
+            useExternalElicitationStore.getState().remove(chatSessionId, event.response.requestId)
+            useChatStore
+              .getState()
+              .clearApproval(
+                externalApprovalRequestId(agentId, event.response.requestId),
+                chatSessionId
+              )
+          }
+
+          let questionRequestId: string | undefined
+          if (
+            event.type === "async_questions" &&
+            event.requestId &&
+            remoteRunSupportsDecisionAnswers(runId)
+          ) {
+            questionRequestId =
+              registerExternalQuestionTarget({
+                agentId,
+                chatSessionId,
+                event,
+                remoteDecisionId: `${runId}:${event.requestId}`,
+              }) ?? undefined
+          }
+
+          const nextParts = applyExternalAgentEventToParts(recoveredParts as never, event, {
+            inlineQuestions: true,
+            sessionId: chatSessionId,
+            ...(questionRequestId ? { questionRequestId } : {}),
+          })
+          if (nextParts === recoveredParts) return
+          recoveredParts = nextParts
+          const store = useChatStore.getState()
+          const current = store.sessions[chatSessionId]?.messages ?? []
+          if (!recoveredAssistantId) {
+            recoveredAssistantId = `assistant-recovered-${runId}`
+          }
+          const assistantMsg = {
+            id: recoveredAssistantId,
+            role: "assistant" as const,
+            parts: recoveredParts,
+          }
+          const exists = current.some((m) => m.id === recoveredAssistantId)
+          const nextMessages = exists
+            ? current.map((m) => (m.id === recoveredAssistantId ? assistantMsg : m))
+            : [...current, assistantMsg]
+          store.replaceSessionMessages(chatSessionId, nextMessages as typeof current)
+          store.setSessionStatus(chatSessionId, "streaming")
+        })().catch(() => undefined)
+      },
+      onTerminal: (terminal, error) => {
+        clearPendingRemoteRun(chatSessionId, runId)
+        stop()
+        void (async () => {
+          const [{ useChatStore }, { persistMessages }, { markTurnAdmission, turnMessageId }] =
+            await Promise.all([
+              import("@/stores/chat"),
+              import("@/lib/db/messages"),
+              import("@/lib/chat/turn-admission"),
+            ])
+          const store = useChatStore.getState()
+          const current = store.sessions[chatSessionId]?.messages ?? []
+          const lastUser = turnMessageId(current)
+          const nextMeta =
+            terminal === "completed"
+              ? null
+              : {
+                  state: "failed" as const,
+                  code: "externalAgentRunFailed",
+                  detail: error ?? terminal,
+                  at: Date.now(),
+                }
+          const settled = markTurnAdmission(current, lastUser, nextMeta)
+          store.replaceSessionMessages(chatSessionId, settled)
+          store.setSessionStatus(chatSessionId, "idle")
+          await persistMessages(chatSessionId, settled).catch(() => undefined)
+        })().catch(() => undefined)
+      },
+    },
+    origin
+  )
+  return stop
 }
 
 /**
@@ -418,6 +657,8 @@ export async function recoverRemoteExternalRun(
     runId?: string
     agentId?: string
     origin?: TaskWorkspaceOrigin
+    /** Re-attach live event stream when the run is still executing (default true). */
+    attachLive?: boolean
   }
 ): Promise<RecoverRemoteExternalRunResult> {
   const pendingRun = getPendingRemoteRun(chatSessionId)
@@ -440,12 +681,28 @@ export async function recoverRemoteExternalRun(
     inspection,
   })
   const state = inspection.run?.state
-  if (state === "running" || (!runId && inspection.activeRuns.length > 0)) {
+  const activeRunId =
+    state === "running"
+      ? (inspection.run?.runId ?? runId)
+      : !runId
+        ? inspection.activeRuns[0]?.runId
+        : undefined
+  if (activeRunId) {
+    const stop =
+      options?.attachLive !== false
+        ? attachRecoveredRunningStream({
+            runId: activeRunId,
+            chatSessionId,
+            agentId: inspection.run?.agentId || inspection.activeRuns[0]?.agentId || agentId,
+            origin: origin ?? captureTaskWorkspaceOrigin(),
+          })
+        : undefined
     return {
       status: "running",
       restoredDecisions,
       inspection,
       ...(pendingRun ? { pendingRun } : {}),
+      ...(stop ? { stop } : {}),
     }
   }
   if (state === "completed" || state === "failed" || state === "cancelled") {

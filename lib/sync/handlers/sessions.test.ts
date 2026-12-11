@@ -482,3 +482,45 @@ it("does not shadow a Host handoff workingDir with stale local executionContext 
   expect(row?.workingDir).toBe("/host/checkouts/handoff-1")
   expect(row?.executionContext).toBeUndefined()
 })
+
+it("drops stale local executionContext when Host changes projectId and strips remoteExternalOwners (F2, F8)", async () => {
+  await getDb().sessions.put({
+    id: "s-proj-change",
+    title: "Old project",
+    projectId: "proj-A",
+    createdAt: 1,
+    updatedAt: 10,
+    executionContext: {
+      location: "managedWorktree",
+      projectId: "proj-A",
+      projectRoot: "/repo-A",
+      taskWorkspace: { taskId: "t", workspaceKey: "k" },
+    },
+    remoteExternalOwners: { "local-agent:s1": { revision: "r1", updatedAt: 1 } },
+  } as never)
+
+  await syncSessions(
+    transportFor([
+      {
+        id: "s-proj-change",
+        title: "Moved to project B",
+        projectId: "proj-B",
+        createdAt: 1,
+        updatedAt: 20,
+        remoteExternalOwners: { "host-agent:leaked": { deviceId: "other-phone", revision: "r9" } },
+      },
+    ]),
+    { since: 0 }
+  )
+
+  const row = (await getDb().sessions.get("s-proj-change")) as unknown as {
+    projectId?: string
+    executionContext?: unknown
+    remoteExternalOwners?: Record<string, unknown>
+  }
+  expect(row?.projectId).toBe("proj-B")
+  expect(row?.executionContext).toBeUndefined()
+  expect(row?.remoteExternalOwners).toEqual({
+    "local-agent:s1": { revision: "r1", updatedAt: 1 },
+  })
+})

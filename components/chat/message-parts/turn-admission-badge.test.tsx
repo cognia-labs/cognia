@@ -239,6 +239,8 @@ describe("TurnAdmissionBadge", () => {
       seed([completedMsg])
     })
     rerender(<TurnAdmissionBadge message={completedMsg} sessionId={SID} />)
+    // Switching message.id/runId resets previous outcomeProbe state automatically.
+    expect(screen.queryByTestId("turn-admission-retry-anyway")).not.toBeInTheDocument()
     mockQueryRunStatus.mockResolvedValueOnce({
       run: {
         runId: "rer_orig_2",
@@ -255,5 +257,15 @@ describe("TurnAdmissionBadge", () => {
     const storedAfterComplete = useChatStore.getState().sessions[SID].messages[0]
     expect(storedAfterComplete.metadata).not.toHaveProperty("turnAdmission")
     expect(retryMock).not.toHaveBeenCalled()
+
+    // 4) Host unreachable or outdated during check -> surfaces explicit "Run again anyway" instead of trapping user.
+    const checkFailedMsg = userMessage("u3", { ...unknownMeta, runId: "rer_orig_3" })
+    act(() => {
+      seed([checkFailedMsg])
+    })
+    rerender(<TurnAdmissionBadge message={checkFailedMsg} sessionId={SID} />)
+    mockQueryRunStatus.mockRejectedValueOnce(new Error("offline"))
+    fireEvent.click(screen.getByTestId("turn-admission-check-status"))
+    expect(await screen.findByTestId("turn-admission-retry-anyway")).toBeInTheDocument()
   })
 })

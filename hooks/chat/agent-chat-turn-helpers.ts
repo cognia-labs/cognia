@@ -475,11 +475,17 @@ export function createExternalIdleEventConsumer(
       const remoteDecisionId =
         runId && responseRequestId ? `${runId}:${responseRequestId}` : undefined
       if (hasStructuredUserInput(event.request)) {
+        const { remoteRunSupportsDecisionAnswers } = runId
+          ? await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+          : { remoteRunSupportsDecisionAnswers: null }
         const pending = registerExternalUserInputPermission({
           agentId,
           chatSessionId,
           event,
           ...(remoteDecisionId ? { remoteDecisionId } : {}),
+          ...(runId && !remoteRunSupportsDecisionAnswers?.(runId)
+            ? { hostAnswersUnsupported: true }
+            : {}),
         })
         if (pending) {
           elicitationIds.add(pending.request.id)

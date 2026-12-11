@@ -388,14 +388,20 @@ async function projectSessionsForCompanion(
   rawRows: ChatSession[],
   pairedReader?: unknown
 ): Promise<ChatSession[]> {
-  // `hostBinding` and `externalAgentModels` reference device-local targets/agent ids;
-  // strip both so a Host delta neither leaks local ids nor wipes a client's picks.
-  const projected = rawRows.map(
-    ({ hostBinding: _hostBinding, externalAgentModels: _externalAgentModels, ...row }) =>
-      row.executionContext
-        ? { ...row, executionContext: portableExecutionContext(row.executionContext) }
-        : row
-  )
+  // `hostBinding`, `externalAgentModels`, and `remoteExternalOwners` are
+  // Host/device-local records (the latter carries paired device ids and native
+  // session ownership); strip all three so Host deltas never leak them (F8).
+  const projected = rawRows.map((raw) => {
+    const {
+      hostBinding: _hostBinding,
+      externalAgentModels: _externalAgentModels,
+      remoteExternalOwners: _remoteExternalOwners,
+      ...row
+    } = raw as ChatSession & { remoteExternalOwners?: unknown }
+    return row.executionContext
+      ? { ...row, executionContext: portableExecutionContext(row.executionContext) }
+      : row
+  })
   return Promise.all(
     projected.map((session) => projectPersonalSessionHistory(session, pairedReader))
   )

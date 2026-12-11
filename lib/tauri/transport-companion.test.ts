@@ -5022,7 +5022,7 @@ describe("relay-only route when the native stack cannot pin", () => {
     expect(transport.getEventStreamDirectRoute()).toBe("unreachable")
   })
 
-  it("records native_spki_pinning_unavailable when LAN pinned WebSocket has no relay room (F4)", async () => {
+  it("records native_spki_pinning_unavailable when LAN pinned WebSocket has no relay room without clobbering rpc health (F4)", async () => {
     installCapacitor(unimplemented)
     await setConfig({
       ...relayConfig,
@@ -5034,7 +5034,8 @@ describe("relay-only route when the native stack cannot pin", () => {
     const unsub = transport.subscribe("claude://event", () => undefined)
     try {
       expect(transport.getEventStreamDirectRoute()).toBe("unreachable")
-      expect(transport.getPlaneHealth()).toEqual({ rpc: "unavailable", events: "idle" })
+      // WebSocket path must not overwrite `planeHealth.rpc` owned by the HTTP path.
+      expect(transport.getPlaneHealth()).toEqual({ rpc: "unknown", events: "idle" })
       expect(transport.subscriptionDiagnostics().lastError).toBe("native_spki_pinning_unavailable")
       expect(connect).not.toHaveBeenCalled()
     } finally {

@@ -60,6 +60,8 @@ import {
 } from "./remote-run-service"
 import {
   HostCogniaModelUpdateRequiredError,
+  HostConfigTargetError,
+  HostConfigsUnsupportedError,
   HostSessionResetUpdateRequiredError,
   hostSupportsAttachmentTurns,
   hostSupportsCogniaModelTurns,
@@ -602,7 +604,16 @@ export async function executeOnRemoteHostAgent(
         abandoned.then(() => undefined),
       ])
     } catch (error) {
-      markPendingRemoteRunUnknown(options.chatSessionId, runId)
+      // Pre-dispatch capability or target-switch refusals never crossed the
+      // wire, so clear the pending record instead of marking outcome unknown.
+      if (
+        error instanceof HostConfigsUnsupportedError ||
+        (error instanceof HostConfigTargetError && error.reason === "host-changed")
+      ) {
+        clearPendingRemoteRun(options.chatSessionId, runId)
+      } else {
+        markPendingRemoteRunUnknown(options.chatSessionId, runId)
+      }
       throw error
     }
     if (!started) return await finished

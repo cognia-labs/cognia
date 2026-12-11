@@ -664,6 +664,109 @@ describe("structured user-input and MCP elicitation permission forms (F7)", () =
       answers: { q1: ["feat/mobile"] },
     })
   })
+
+  it("preserves optional isOther input, MCP numeric/integer constraints, enum descriptions, and outdated-Host notice (F7)", async () => {
+    const { isElicitationComplete, initialElicitationValues } =
+      await import("@/components/chat/decisions/elicitation-form")
+    const reqEvent = event({
+      id: "mcp-rich",
+      requestId: "mcp-rich",
+      title: "Configure job",
+      metadata: {
+        codexUserInput: {
+          requestId: "mcp-rich",
+          questions: [
+            {
+              id: "mode",
+              question: "Mode",
+              options: [{ label: "fast", description: "Low latency" }],
+              isOther: false,
+              required: true,
+            },
+            {
+              id: "tag",
+              question: "Optional tag",
+              options: [{ label: "v1" }],
+              isOther: true,
+              required: false,
+            },
+            { id: "retries", question: "Retries", options: null, isOther: false, required: true },
+          ],
+        },
+        codexMcpElicitation: {
+          serverName: "ci",
+          mode: "form",
+          fields: {
+            retries: { type: "integer", required: true, minimum: 1, maximum: 5, defaultValue: 2 },
+          },
+        },
+      },
+    })
+    const pending = registerExternalUserInputPermission({
+      agentId: "codex-1",
+      chatSessionId: "chat-1",
+      event: reqEvent,
+      remoteDecisionId: "run-1:mcp-rich",
+      hostAnswersUnsupported: true,
+    })!
+
+    expect(pending.request.message).toMatch(/Host update required/i)
+    const props = pending.request.requestedSchema!.properties
+    expect(props.tag__other).toBeDefined()
+    expect(props.retries).toMatchObject({ type: "integer", minimum: 1, maximum: 5, default: 2 })
+    // Option description preserved even with `isOther: false`.
+    expect(pending.request._meta).toMatchObject({
+      mcpElicitation: true,
+      userInput: {
+        questions: expect.arrayContaining([
+          expect.objectContaining({
+            id: "mode",
+            options: [{ label: "fast", description: "Low latency" }],
+          }),
+          expect.objectContaining({ id: "tag", notesField: "tag__other", required: false }),
+        ]),
+      },
+    })
+
+    // Defaults populate numeric field; invalid float/out-of-range blocks submit before Codex declines.
+    const initial = initialElicitationValues(props)
+    expect(initial.retries).toBe("2")
+    expect(
+      isElicitationComplete(
+        props,
+        pending.request.requestedSchema!.required ?? [],
+        {
+          ...initial,
+          mode: "fast",
+        },
+        pending.request
+      )
+    ).toBe(true)
+    expect(
+      isElicitationComplete(
+        props,
+        pending.request.requestedSchema!.required ?? [],
+        {
+          ...initial,
+          mode: "fast",
+          retries: "2.5",
+        },
+        pending.request
+      )
+    ).toBe(false)
+    expect(
+      isElicitationComplete(
+        props,
+        pending.request.requestedSchema!.required ?? [],
+        {
+          ...initial,
+          mode: "fast",
+          retries: "99",
+        },
+        pending.request
+      )
+    ).toBe(false)
+  })
 })
 
 describe("elicitationCancelResponse", () => {
