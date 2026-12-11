@@ -152,11 +152,12 @@ export const HunkReviewItem = memo(function HunkReviewItem({
           >
             <MessageSquarePlus className="size-3.5" />
           </Button>
-          {actions.length > 0 ? (
-            <div className="ml-0.5 flex items-center gap-0.5 border-l pl-1">
-              {actions
-                .filter((action) => !action.when || action.when(hunk))
-                .map((action) => {
+          {(() => {
+            const visibleActions = actions.filter((action) => !action.when || action.when(hunk))
+            if (visibleActions.length === 0) return null
+            return (
+              <div className="ml-0.5 flex items-center gap-0.5 border-l pl-1">
+                {visibleActions.map((action) => {
                   const Icon = HUNK_ACTION_ICON[action.icon]
                   return (
                     <Button
@@ -175,8 +176,9 @@ export const HunkReviewItem = memo(function HunkReviewItem({
                     </Button>
                   )
                 })}
-            </div>
-          ) : null}
+              </div>
+            )
+          })()}
         </div>
       </div>
 

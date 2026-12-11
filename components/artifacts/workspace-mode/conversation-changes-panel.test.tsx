@@ -818,11 +818,13 @@ describe("ConversationChangesPanel", () => {
       JSON.stringify(oldOrigin)
     )
 
-    // Switch to Files view and verify origin is forwarded (F07).
+    // Switch to Files view and verify origin AND patch-derived taskIds are forwarded (F07, R3-P1 #4).
     await user.click(screen.getByTestId("changes-view-files"))
-    expect(
-      JSON.parse(screen.getByLabelText("ledger-files-view").getAttribute("data-scope") || "{}")
-    ).toMatchObject({ origin: oldOrigin })
+    await waitFor(() =>
+      expect(
+        JSON.parse(screen.getByLabelText("ledger-files-view").getAttribute("data-scope") || "{}")
+      ).toMatchObject({ origin: oldOrigin, taskIds: ["task-1"] })
+    )
 
     // Triggering a new "View changes" reveal while on Files must switch back to Changes (A14).
     act(() => {
@@ -840,5 +842,23 @@ describe("ConversationChangesPanel", () => {
         "changes"
       )
     )
+  })
+
+  it("renders a non-blocking retry banner when ledger listing fails alongside existing turns (R3-P2 #6)", async () => {
+    const user = userEvent.setup()
+    useTurnsMock.mockReturnValue([makeTurn(1, { runId: "run-1", workspaceRoot: "/repo" })])
+    useLedgerMock.mockReturnValue({
+      runs: [],
+      loading: false,
+      error: "companion timeout",
+      refresh: refreshLedgerMock,
+    })
+    getPatchSetMock.mockResolvedValue(makeReadyPatch("run-1"))
+
+    render(<ConversationChangesPanel sessionId="s1" layout="desktop" />)
+    const alert = screen.getByTestId("changes-partial-error")
+    expect(alert).toHaveTextContent("companion timeout")
+    await user.click(within(alert).getByRole("button", { name: "loadError.retry" }))
+    expect(refreshLedgerMock).toHaveBeenCalledTimes(1)
   })
 })

@@ -440,7 +440,8 @@ describe("LedgerRunActions", () => {
         "applyTask",
         conflictSelection,
         false,
-        runRef.origin
+        runRef.origin,
+        "undo"
       )
     )
   })

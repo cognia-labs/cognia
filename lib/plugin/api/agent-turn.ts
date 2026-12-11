@@ -627,7 +627,8 @@ export async function runPluginAgentTurn(
         const { openSendOptionsWorkspaceTurn } = await import("@/lib/task-workspace/run-lease")
         const workspaceTurn = await openSendOptionsWorkspaceTurn(sendOptions, {
           sessionId,
-          turnId: sendOptions.turnId,
+          turnId: retry ? `${sendOptions.turnId}:${entry.id}` : sendOptions.turnId,
+          attemptId: retry ? "a2" : "a1",
           executionRunId: entry.id,
           surface: "plugin",
           agentId: character.id,

@@ -413,11 +413,25 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     ledger.runs.length === 0 &&
     !ledger.loading &&
     !ledger.error
-  const activeOrigin = source.origin ?? runs[0]?.origin
+  const activeOrigin =
+    source.origin ??
+    runs[0]?.origin ??
+    (source.kind === "conversation" ? turns[0]?.origin : undefined)
   const selection = snapshotSelectionFor(
     source.kind === "conversation" && activeOrigin ? { ...source, origin: activeOrigin } : source,
     sessionId
   )
+  // R3-P1 #4: when an explicit historical reveal targets a remote Host absent
+  // from the current Host's `ledger.runs`, derive `taskId` from the fetched
+  // `PatchSet` so `LedgerFilesView` still receives its `taskIds`.
+  const fileTaskIds = [
+    ...new Set(
+      runs.flatMap((run) => {
+        const id = run.taskId ?? patchOf(run.runId)?.taskId
+        return id ? [id] : []
+      })
+    ),
+  ]
   const focusPath = chosen?.focusPath ?? null
   const rootPath = chosen?.focusRoot ?? runs[0]?.workspaceRoot ?? ""
 
@@ -530,7 +544,7 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
   ) : view === "files" ? (
     <LedgerFilesView
       scope={{
-        taskIds: [...new Set(runs.flatMap((run) => (run.taskId ? [run.taskId] : [])))],
+        taskIds: fileTaskIds,
         ...(source.kind === "turn" ? { runIds: runs.map((run) => run.runId) } : {}),
         ...(activeOrigin ? { origin: activeOrigin } : {}),
       }}
@@ -557,7 +571,7 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
       onOpenInEditor={openInWorkspace}
       fileActions={fileActions}
       hunkActions={hunkActions}
-      revision={revision}
+      revision={`${revision}:${runsKey}`}
     />
   )
 
@@ -571,6 +585,20 @@ export function ConversationChangesPanel({ sessionId, layout }: ConversationChan
     >
       {toolbar}
       {changesetLine}
+      {ledger.error && !loadFailed ? (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-2 border-b bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
+          data-testid="changes-partial-error"
+        >
+          <span className="min-w-0 truncate">
+            {t("loadError.description", { error: ledger.error })}
+          </span>
+          <Button type="button" size="xs" variant="outline" onClick={ledger.refresh}>
+            {t("loadError.retry")}
+          </Button>
+        </div>
+      ) : null}
       {empty || loadFailed ? null : runRows}
       <div className="flex min-h-0 flex-1 flex-col">{body}</div>
       {dialog}

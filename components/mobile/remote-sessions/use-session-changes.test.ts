@@ -336,4 +336,23 @@ describe("useSessionChanges", () => {
       expect(result.current.runs.map((r) => r.runId)).toEqual(["run:2", "run:1"])
     )
   })
+
+  it("keeps already-loaded diffs visible when a background discovery poll transiently fails (R3-P1 #5)", async () => {
+    jest.useFakeTimers()
+    listTaskWorkspaces
+      .mockResolvedValueOnce([workspace("task:1")])
+      .mockRejectedValueOnce(new Error("transient blip"))
+    listTaskRuns.mockResolvedValue([taskRun("run:1", 10, "ready")])
+    getTaskPatchSet.mockResolvedValue(patchSet("run:1", [{ path: "src/a.ts", hunks: 1 }]))
+
+    const { result } = renderHook(() => useSessionChanges("s1"))
+    await waitFor(() => expect(result.current.changes?.runId).toBe("run:1"))
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(4_000)
+    })
+
+    expect(result.current.error).toBeUndefined()
+    expect(result.current.changes?.runId).toBe("run:1")
+  })
 })

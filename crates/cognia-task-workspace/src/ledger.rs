@@ -156,7 +156,15 @@ pub fn apply(
     let retained = persist_plan_blobs(store, &plans, options.now, options.allow_irreversible)?;
     patch.record_inverse_retention(retained);
     let mut captured_patch = patch.clone();
-    fill_applied_patch(&mut captured_patch, &plans, &effective_selection, options.revision);
+    fill_applied_patch(
+        scratch_root,
+        store,
+        &mut captured_patch,
+        &plans,
+        &effective_selection,
+        options.revision,
+        options.now,
+    )?;
     let capture = prepare_capture(
         PreflightContext {
             workspace_root,
@@ -464,7 +472,13 @@ pub fn undo_with_options(
     }
 
     let mut captured_patch = patch.clone();
-    apply_reverted_units(&mut captured_patch, &ready_units);
+    apply_reverted_units(
+        scratch_root,
+        store,
+        &mut captured_patch,
+        &ready_units,
+        options.now,
+    )?;
     if !conflicts.is_empty() {
         captured_patch.state = PatchState::Conflict;
         captured_patch.conflict_operation = Some(ConflictOperation::Undo);
@@ -558,7 +572,7 @@ pub fn force_undo(
     }
 
     let mut captured_patch = patch.clone();
-    apply_reverted_units(&mut captured_patch, &ready_units);
+    apply_reverted_units(scratch_root, store, &mut captured_patch, &ready_units, now)?;
     captured_patch.conflict_operation = None;
     captured_patch.conflict_selection.clear();
     captured_patch.state = if captured_patch.applied_files.is_empty() {
@@ -881,24 +895,25 @@ fn plan_force_undo_unit(
             .cloned()
             .collect();
         if !remaining_hunks.is_empty() {
-            let before_payload = payload_from_store(
+            let af = patch
+                .applied_files
+                .iter()
+                .find(|candidate| candidate.path == file.path);
+            let remaining_bytes = pure_applied_bytes_for_hunks(
+                scratch_root,
                 store,
-                file.before_hash.as_deref(),
-                Some(ResourceKind::File),
-                file.before_mode,
+                file,
+                af.and_then(|entry| entry.before_apply_hash.as_deref()),
+                &remaining_hunks,
                 now,
             )?
             .ok_or_else(|| format!("hunk selection missing baseline: {}", file.path))?;
-            let remaining_bytes = apply_selected_hunks(
-                scratch_root,
-                file,
-                &remaining_hunks,
-                &before_payload.bytes,
-                store,
-                now,
-            )?;
             let current = read_entry(workspace_root, &file.path)?;
-            let mode = current.as_ref().and_then(|e| e.mode).or(before_payload.mode);
+            let mode = current
+                .as_ref()
+                .and_then(|e| e.mode)
+                .or(af.and_then(|entry| entry.before_mode))
+                .or(file.before_mode);
             return Ok(UndoUnit {
                 selection: target.clone(),
                 plans: vec![PlannedWrite {
@@ -944,7 +959,51 @@ fn plan_force_undo_unit(
     })
 }
 
-fn apply_reverted_units(patch: &mut PatchSet, units: &[UndoUnit]) {
+/// Reconstruct `before_apply + applied_hunks` cleanly without absorbing any
+/// interleaved post-apply user edits `U` (R1-P1 #1, R1-P2 #6).
+fn pure_applied_bytes_for_hunks(
+    scratch_root: &Path,
+    store: &mut WorkspaceStore,
+    file: &PatchFile,
+    before_apply_hash: Option<&str>,
+    applied_hunks: &[String],
+    now: i64,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(base_hash) = file.before_hash.as_deref() else {
+        return Ok(None);
+    };
+    let base_bytes = store.get_blob(base_hash, now)?;
+    let target_on_base = if applied_hunks.is_empty() {
+        base_bytes.clone()
+    } else {
+        apply_selected_hunks(scratch_root, file, applied_hunks, &base_bytes, store, now)?
+    };
+    let Some(before_apply_hash) = before_apply_hash else {
+        return Ok(Some(target_on_base));
+    };
+    if before_apply_hash == base_hash {
+        return Ok(Some(target_on_base));
+    }
+    let before_apply_bytes = store.get_blob(before_apply_hash, now)?;
+    match merge_text(
+        scratch_root,
+        &file.path,
+        &before_apply_bytes,
+        &base_bytes,
+        &target_on_base,
+    )? {
+        Some(merged) => Ok(Some(merged)),
+        None => Ok(Some(target_on_base)),
+    }
+}
+
+fn apply_reverted_units(
+    scratch_root: &Path,
+    store: &mut WorkspaceStore,
+    patch: &mut PatchSet,
+    units: &[UndoUnit],
+    now: i64,
+) -> Result<(), String> {
     let mut coverage_by_path: HashMap<String, AppliedFileCoverage> = patch
         .files
         .iter()
@@ -960,20 +1019,43 @@ fn apply_reverted_units(patch: &mut PatchSet, units: &[UndoUnit]) {
                 .retain(|af| !reverted_paths.contains(af.path.as_str()));
             coverage_by_path.insert(unit.selection.path.clone(), AppliedFileCoverage::None);
         } else {
+            let patch_file = patch.files.iter().find(|f| f.path == unit.selection.path);
             for plan in &unit.plans {
                 if let Some(af) = patch
                     .applied_files
                     .iter_mut()
                     .find(|candidate| candidate.path == plan.path)
                 {
-                    af.after_apply_hash = plan.after.as_ref().map(|v| hash(&v.bytes));
+                    let pure_after = if let Some(file) = patch_file {
+                        pure_applied_bytes_for_hunks(
+                            scratch_root,
+                            store,
+                            file,
+                            af.before_apply_hash.as_deref(),
+                            &unit.remaining_hunks,
+                            now,
+                        )?
+                    } else {
+                        None
+                    };
+                    if let Some(bytes) = pure_after {
+                        let pure_hash = hash(&bytes);
+                        if store.put_blob(&pure_hash, &bytes, now).is_ok() {
+                            af.after_apply_hash = Some(pure_hash);
+                        } else {
+                            af.after_apply_hash = plan.after.as_ref().map(|v| hash(&v.bytes));
+                        }
+                        af.binary = detect_binary(&bytes);
+                    } else {
+                        af.after_apply_hash = plan.after.as_ref().map(|v| hash(&v.bytes));
+                        af.binary = plan
+                            .after
+                            .as_ref()
+                            .or(plan.before.as_ref())
+                            .is_some_and(|v| detect_binary(&v.bytes));
+                    }
                     af.after_kind = plan.after.as_ref().map(|v| v.kind);
                     af.after_mode = plan.after.as_ref().and_then(|v| v.mode);
-                    af.binary = plan
-                        .after
-                        .as_ref()
-                        .or(plan.before.as_ref())
-                        .is_some_and(|v| detect_binary(&v.bytes));
                 }
             }
             coverage_by_path.insert(
@@ -984,6 +1066,7 @@ fn apply_reverted_units(patch: &mut PatchSet, units: &[UndoUnit]) {
     }
 
     normalize_applied_selection(patch, &coverage_by_path);
+    Ok(())
 }
 
 fn normalize_applied_selection(
@@ -1122,7 +1205,15 @@ pub fn force_apply(
     let retained = persist_plan_blobs(store, &plans, options.now, options.allow_irreversible)?;
     patch.record_inverse_retention(retained);
     let mut captured_patch = patch.clone();
-    fill_applied_patch(&mut captured_patch, &plans, &effective_selection, options.revision);
+    fill_applied_patch(
+        scratch_root,
+        store,
+        &mut captured_patch,
+        &plans,
+        &effective_selection,
+        options.revision,
+        options.now,
+    )?;
     let capture = prepare_capture(
         PreflightContext {
             workspace_root,
@@ -1173,50 +1264,19 @@ fn persist_plan_blobs(
 }
 
 fn fill_applied_patch(
+    scratch_root: &Path,
+    store: &mut WorkspaceStore,
     patch: &mut PatchSet,
     plans: &[PlannedWrite],
     selection: &[PatchSelection],
     revision: u64,
-) {
+    now: i64,
+) -> Result<(), String> {
     let mut coverage_by_path: HashMap<String, AppliedFileCoverage> = patch
         .files
         .iter()
         .map(|file| (file.path.clone(), applied_hunks_for_file(patch, file)))
         .collect();
-
-    // Preserve earlier applied files and their original `before_apply_*`
-    // inverse records (F02, A08).
-    for plan in plans {
-        let after_apply_hash = plan.after.as_ref().map(|v| hash(&v.bytes));
-        let after_kind = plan.after.as_ref().map(|v| v.kind);
-        let after_mode = plan.after.as_ref().and_then(|v| v.mode);
-        let binary = plan
-            .after
-            .as_ref()
-            .or(plan.before.as_ref())
-            .is_some_and(|v| detect_binary(&v.bytes));
-        if let Some(existing) = patch
-            .applied_files
-            .iter_mut()
-            .find(|candidate| candidate.path == plan.path)
-        {
-            existing.after_apply_hash = after_apply_hash;
-            existing.after_kind = after_kind;
-            existing.after_mode = after_mode;
-            existing.binary = binary;
-        } else {
-            patch.applied_files.push(AppliedFile {
-                path: plan.path.clone(),
-                before_apply_hash: plan.before.as_ref().map(|v| hash(&v.bytes)),
-                after_apply_hash,
-                before_kind: plan.before.as_ref().map(|v| v.kind),
-                after_kind,
-                before_mode: plan.before.as_ref().and_then(|v| v.mode),
-                after_mode,
-                binary,
-            });
-        }
-    }
 
     for item in selection {
         let Some(file) = patch.files.iter().find(|f| f.path == item.path) else {
@@ -1248,11 +1308,75 @@ fn fill_applied_patch(
         }
     }
 
+    // Preserve earlier applied files and their original `before_apply_*`
+    // inverse records (F02, A08). On sequential hunk apply onto an already
+    // applied file, reconstruct pure `before_apply + applied_hunks` so
+    // interleaved manual user edits `U` are never folded into `after_apply_hash`
+    // and silently lost on a later Undo (R1-P1 #1).
+    for plan in plans {
+        let after_kind = plan.after.as_ref().map(|v| v.kind);
+        let after_mode = plan.after.as_ref().and_then(|v| v.mode);
+        let mut after_apply_hash = plan.after.as_ref().map(|v| hash(&v.bytes));
+        let mut binary = plan
+            .after
+            .as_ref()
+            .or(plan.before.as_ref())
+            .is_some_and(|v| detect_binary(&v.bytes));
+        if let Some(existing) = patch
+            .applied_files
+            .iter_mut()
+            .find(|candidate| candidate.path == plan.path)
+        {
+            if let Some(file) = patch.files.iter().find(|f| f.path == plan.path) {
+                let target_hunks: Vec<String> = match coverage_by_path.get(&file.path) {
+                    Some(AppliedFileCoverage::Full) => {
+                        file.hunks.iter().map(|h| h.id.clone()).collect()
+                    }
+                    Some(AppliedFileCoverage::Partial(ids)) => ids.clone(),
+                    _ => Vec::new(),
+                };
+                if !file.binary && file.resource_kind == ResourceKind::File && !target_hunks.is_empty()
+                {
+                    if let Some(pure_bytes) = pure_applied_bytes_for_hunks(
+                        scratch_root,
+                        store,
+                        file,
+                        existing.before_apply_hash.as_deref(),
+                        &target_hunks,
+                        now,
+                    )? {
+                        let pure_hash = hash(&pure_bytes);
+                        if store.put_blob(&pure_hash, &pure_bytes, now).is_ok() {
+                            after_apply_hash = Some(pure_hash);
+                            binary = detect_binary(&pure_bytes);
+                        }
+                    }
+                }
+            }
+            existing.after_apply_hash = after_apply_hash;
+            existing.after_kind = after_kind;
+            existing.after_mode = after_mode;
+            existing.binary = binary;
+        } else {
+            patch.applied_files.push(AppliedFile {
+                path: plan.path.clone(),
+                before_apply_hash: plan.before.as_ref().map(|v| hash(&v.bytes)),
+                after_apply_hash,
+                before_kind: plan.before.as_ref().map(|v| v.kind),
+                after_kind,
+                before_mode: plan.before.as_ref().and_then(|v| v.mode),
+                after_mode,
+                binary,
+            });
+        }
+    }
+
     normalize_applied_selection(patch, &coverage_by_path);
     patch.state = PatchState::Applied;
     patch.applied_revision = Some(revision);
     patch.conflict_operation = None;
     patch.conflict_selection.clear();
+    Ok(())
 }
 
 fn finish_capture(store: &mut WorkspaceStore, key: Option<&str>) {
@@ -1278,14 +1402,13 @@ fn finish_failed_capture(store: &mut WorkspaceStore, key: Option<&str>, failure:
 fn prepare_capture(context: PreflightContext<'_>, patch: &PatchSet,
     plans: &[PlannedWrite], selection: &[PatchSelection], revision: u64, kind: &str) -> Option<String> {
     let PreflightContext { workspace_root: root_path, scratch_root: scratch, store, now } = context;
-    use crate::provenance::{capture, content_hash, AdoptionState, MappingEvidence};
+    use crate::provenance::{capture, content_hash, MappingEvidence};
     let selection_hash = content_hash(serde_json::to_string(selection).unwrap_or_default().as_bytes());
     let key = format!("{kind}:{}:{}:{revision}:{selection_hash}", patch.run_id, patch.created_at);
     let mut attempt = || -> Result<String, String> {
         let root = capture::working_root(store, root_path)?;
         let source = capture::run_source(store, &root, patch, None)?;
         let unknown = capture::unknown_source(store, &root)?;
-        let inverse = if kind == "undo" { capture::applied_intent(store, patch, &root.root_id)? } else { None };
         let mut paths = Vec::new();
         for plan in plans {
             // A rename is one identity transition, not a delete plus a new file.
@@ -1302,9 +1425,10 @@ fn prepare_capture(context: PreflightContext<'_>, patch: &PatchSet,
             let current = before.as_deref().unwrap_or_default();
             let actual = after.as_deref().unwrap_or_default();
             let segments = if kind == "undo" {
-                let intent = inverse.as_ref().ok_or("missing persisted inverse provenance")?;
+                let intent = capture::applied_intent_for_path(store, patch, &root.root_id, &plan.path)?
+                    .ok_or("missing persisted inverse provenance")?;
                 let current_segments = capture::map_before(store, &root, old_path.as_deref().unwrap_or(&plan.path), current, now)?;
-                capture::undo_map(store, intent, &plan.path, capture::MappedContent { bytes: current, segments: &current_segments }, actual, &unknown, now)?
+                capture::undo_map(store, &intent, &plan.path, capture::MappedContent { bytes: current, segments: &current_segments }, actual, &unknown, now)?
             } else {
                 let file = patch.files.iter().find(|f| f.path == plan.path).ok_or("missing captured patch file")?;
                 let baseline = file.before_hash.as_ref().map(|h| store.get_blob(h, now)).transpose()?.unwrap_or_default();
@@ -1330,12 +1454,7 @@ fn prepare_capture(context: PreflightContext<'_>, patch: &PatchSet,
             };
             paths.push(capture::CapturePath { path: plan.path.clone(), old_path, before, after, segments: Some(segments) });
         }
-        let mut adoptions = capture::adoption_units(patch, &source, selection, if kind == "undo" { AdoptionState::Reverted } else { AdoptionState::Applied });
-        if kind == "undo" {
-            // Excluded units were never applied and must not acquire reverted events.
-            let originally = capture::adoption_units(patch, &source, selection, AdoptionState::Applied);
-            adoptions.retain(|a| originally.iter().any(|o| o.unit_key == a.unit_key && o.state != AdoptionState::Discarded));
-        }
+        let adoptions = capture::cumulative_adoption_units(patch, &source, selection, kind == "undo");
         capture::prepare(store, &root, capture::CaptureOperation { key: &key, kind, now }, &paths, &adoptions, capture::Verification::Disk { root: root.canonical_root.clone() }, Some(patch))
     };
     match attempt() {
@@ -2126,6 +2245,7 @@ fn merge_entry(
                 && base.bytes.ends_with(b"\n")
                 && desired.bytes.ends_with(b"\n")
                 && current.bytes.starts_with(&base.bytes)
+                && !desired.bytes.starts_with(&base.bytes)
             {
                 let mut bytes = desired.bytes;
                 bytes.extend_from_slice(&current.bytes[base.bytes.len()..]);
@@ -2133,6 +2253,7 @@ fn merge_entry(
             } else if !base.bytes.is_empty()
                 && current.bytes.ends_with(&base.bytes)
                 && current.bytes[..current.bytes.len() - base.bytes.len()].ends_with(b"\n")
+                && !desired.bytes.ends_with(&base.bytes)
             {
                 let mut bytes = current.bytes[..current.bytes.len() - base.bytes.len()].to_vec();
                 bytes.extend_from_slice(&desired.bytes);

@@ -467,9 +467,12 @@ function DockSourceControlPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>
   )
 
   const processedRequest = useRef<string | null>(null)
+  const hydratedRootRequest = useRef<string | null>(null)
   const restored = useDockTabsStore((state) =>
     targetSessionId ? (state.bySession[targetSessionId]?.gitDestination ?? null) : null
   )
+  const restoredKey = `${targetSessionId ?? ""}:${restored?.id ?? ""}:${gitRootDir ?? ""}`
+  const [syncedRestoredKey, setSyncedRestoredKey] = useState(restoredKey)
   const [reviewFocus, setReviewFocus] = useState<{
     id: string
     file: { path: string; staged: boolean }
@@ -481,12 +484,35 @@ function DockSourceControlPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>
   } | null>(() =>
     restored?.scope ? { id: restored.id, choice: restored.scope, relPath: restored.relPath } : null
   )
+  if (syncedRestoredKey !== restoredKey) {
+    setSyncedRestoredKey(restoredKey)
+    setReviewFocus(restored?.focus ? { id: restored.id, file: restored.focus } : null)
+    setReviewScopeRequest(
+      restored?.scope
+        ? { id: restored.id, choice: restored.scope, relPath: restored.relPath }
+        : null
+    )
+  }
 
+  // R3-P1 #2: hydrate `useGitStore` when a `git` reveal names a different repo
+  // root or cold store, and defer `resolveReviewSide` + `clearRequest` until
+  // the matching repository root and status have loaded.
   useEffect(() => {
     if (!request || request.kind !== "git" || request.id === processedRequest.current) return
     if (!targetSessionId || request.sessionId !== targetSessionId) return
-    processedRequest.current = request.id
+    if (request.rootPath && request.rootPath !== gitRootDir) {
+      if (hydratedRootRequest.current !== `${request.id}:${request.rootPath}`) {
+        hydratedRootRequest.current = `${request.id}:${request.rootPath}`
+        useGitStore.getState().setRootDir(request.rootPath)
+        void refreshGitStatus(request.rootPath).catch(() => undefined)
+      }
+      return
+    }
     const snapshotReveal = request.scope ? isSnapshotSelection(request.scope) : false
+    if (request.relPath && !snapshotReveal && repoState?.isRepo === true && status === null) {
+      return
+    }
+    processedRequest.current = request.id
     const side =
       request.relPath && !snapshotReveal ? resolveReviewSide(status, request.relPath) : null
     if (side) selectFile(side.path, side.staged)
@@ -504,7 +530,16 @@ function DockSourceControlPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>
       }
       clearRequest(request.id)
     })
-  }, [request, targetSessionId, status, selectFile, setGitDestination, clearRequest])
+  }, [
+    request,
+    targetSessionId,
+    gitRootDir,
+    repoState?.isRepo,
+    status,
+    selectFile,
+    setGitDestination,
+    clearRequest,
+  ])
 
   const rememberReviewScope = useCallback(
     (choice: ReviewScopeChoice) => {

@@ -75,6 +75,8 @@ interface Harness {
     elicitations: Array<{ agentId: string; response: unknown }>
     /** The options each `execute` was called with, in order. */
     executed: Array<Record<string, unknown>>
+    /** The 4th positional `onExecutorStopped` callbacks passed to `execute`. */
+    stopCallbacks: Array<(() => void) | undefined>
   }
   /** Drives the turn the manager is "running". */
   emit: (event: ExternalAgentEvent) => void
@@ -122,13 +124,16 @@ function setup(
       manager.removed.push(id)
     },
     executed: [] as Array<Record<string, unknown>>,
+    stopCallbacks: [] as Array<(() => void) | undefined>,
     async execute(
       _agentId: string,
       _prompt: string,
-      options?: { onEvent?: (e: ExternalAgentEvent) => void }
+      options?: { onEvent?: (e: ExternalAgentEvent) => void },
+      onExecutorStopped?: () => void
     ) {
       onEvent = options?.onEvent
       manager.executed.push({ ...(options as Record<string, unknown>) })
+      manager.stopCallbacks.push(onExecutorStopped)
       return new Promise<unknown>((res, rej) => {
         resolveTurn = res
         rejectTurn = rej
@@ -723,6 +728,15 @@ describe("Host-owned workspace capture", () => {
       await cancelled
       expect(workspace.settle).toHaveBeenCalledTimes(1)
       expect(workspace.settle).toHaveBeenCalledWith("cancelled", expect.any(Promise))
+      // R2-P0 #1: onExecutorStopped is passed as the 4th positional argument to
+      // manager.execute (never inside options) and resolves executorStop.
+      expect(h.manager.executed[0]).not.toHaveProperty("onExecutorStopped")
+      const stopCb = h.manager.stopCallbacks[0]
+      expect(typeof stopCb).toBe("function")
+      stopCb?.()
+      const settleCalls = workspace.settle.mock.calls as unknown[][]
+      const stopPromise = settleCalls[0][1] as Promise<void>
+      await expect(stopPromise).resolves.toBeUndefined()
       expect(h.frames.find((frame) => frame.terminal)?.terminal).toBe("cancelled")
     } finally {
       undo()

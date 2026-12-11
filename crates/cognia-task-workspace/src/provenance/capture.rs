@@ -152,7 +152,11 @@ pub fn prepare(store: &mut WorkspaceStore, root: &ProvenanceRoot, operation: Cap
     if let (Some(task), Some(patch)) = (&mut task, patch) {
         if let Some(revision) = patch.applied_revision { task.revision = task.revision.max(revision); }
         if matches!(kind, "undo" | "discard") { task.revision = task.revision.saturating_add(1); }
-        task.state = if patch.state == PatchState::Applied { TaskWorkspaceState::Applied } else { TaskWorkspaceState::Ready };
+        task.state = match patch.state {
+            PatchState::Applied => TaskWorkspaceState::Applied,
+            PatchState::Conflict => TaskWorkspaceState::Conflict,
+            PatchState::Ready | PatchState::Reverted => TaskWorkspaceState::Ready,
+        };
     }
     let manifest = Manifest { format: 1, paths: captured, adoptions: adoptions.to_vec(), verification, patch: patch.cloned(), task };
     store.provenance().prepare_mutation(&MutationIntent {
@@ -247,6 +251,8 @@ pub fn record_applied_patch(store: &mut WorkspaceStore, operation_key: &str) -> 
                 "appliedFiles": patch.applied_files,
                 "appliedSelection": patch.applied_selection,
                 "appliedSelectionKnown": patch.applied_selection_known,
+                "conflictOperation": patch.conflict_operation,
+                "conflictSelection": patch.conflict_selection,
                 "reversible": patch.reversible,
             });
             tx.execute("INSERT INTO task_patch_sets(run_id,task_id,payload) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM task_runs WHERE run_id=?1) AND NOT EXISTS(SELECT 1 FROM task_workspaces WHERE task_id=?2 AND json_extract(payload,'$.revision')>?4) ON CONFLICT(run_id) DO UPDATE SET payload=json_patch(task_patch_sets.payload,?5)", params![patch.run_id, patch.task_id, json(patch)?, manifest.task.as_ref().map(|t| t.revision).unwrap_or(0), json(&applied)?])?;
@@ -351,11 +357,126 @@ fn record_adoption_only(store: &mut WorkspaceStore, patch: &PatchSet, root: &Pat
     record_applied_patch(store, &key)
 }
 
-pub(crate) fn applied_intent(store: &mut WorkspaceStore, patch: &PatchSet, root_id: &str) -> std::result::Result<Option<MutationIntent>, String> {
-    let key: Option<String> = store.connection.query_row(
-        "SELECT operation_key FROM provenance_mutations WHERE root_id=?1 AND kind IN ('apply','force') AND commit_state='committed' AND json_extract(manifest_json,'$.patch.runId')=?2 AND json_extract(manifest_json,'$.patch.appliedRevision')=?3 ORDER BY seq DESC LIMIT 1",
-        params![root_id, patch.run_id, patch.applied_revision], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
-    key.map(|key| store.provenance().mutation_intent(&key).map_err(|e| e.to_string())).transpose().map(Option::flatten)
+/// Cumulative adoption state derived from `patch`'s post-operation applied
+/// files and selection, so sequential applies never mark earlier-applied files
+/// `Discarded` and partial hunk reverts keep remaining files `Partial` instead
+/// of `Reverted`.
+pub fn cumulative_adoption_units(
+    patch: &PatchSet,
+    source: &str,
+    step_selection: &[crate::PatchSelection],
+    is_undo: bool,
+) -> Vec<AdoptionInput> {
+    let mut units = Vec::new();
+    for file in &patch.files {
+        let in_applied = patch.applied_files.iter().any(|af| {
+            af.path == file.path
+                || (file.kind == crate::ChangeKind::Renamed
+                    && file.old_path.as_deref() == Some(af.path.as_str()))
+        });
+        let applied_hunks: Option<std::collections::HashSet<&str>> = if !in_applied {
+            None
+        } else if patch.applied_selection.is_empty() {
+            Some(file.hunks.iter().map(|h| h.id.as_str()).collect())
+        } else if let Some(sel) = patch.applied_selection.iter().find(|s| s.path == file.path) {
+            if sel.hunk_ids.is_empty() || file.hunks.is_empty() {
+                Some(file.hunks.iter().map(|h| h.id.as_str()).collect())
+            } else {
+                Some(sel.hunk_ids.iter().map(String::as_str).collect())
+            }
+        } else {
+            Some(file.hunks.iter().map(|h| h.id.as_str()).collect())
+        };
+        let step_entry = step_selection.iter().find(|s| s.path == file.path);
+        let touched_by_step = step_selection.is_empty() || step_entry.is_some();
+
+        let file_state = match &applied_hunks {
+            Some(hunks) => {
+                if !file.hunks.is_empty() && hunks.len() < file.hunks.len() {
+                    Some(AdoptionState::Partial)
+                } else {
+                    Some(AdoptionState::Applied)
+                }
+            }
+            None if is_undo && touched_by_step => Some(AdoptionState::Reverted),
+            None if patch.state == PatchState::Reverted => Some(AdoptionState::Reverted),
+            None => None,
+        };
+        if let Some(state) = file_state {
+            units.push(AdoptionInput {
+                provenance_id: source.into(),
+                unit_key: format!("file:{}", file.path),
+                state,
+                details: serde_json::json!({}),
+            });
+        }
+
+        for hunk in &file.hunks {
+            let hunk_applied = applied_hunks
+                .as_ref()
+                .is_some_and(|set| set.contains(hunk.id.as_str()));
+            let hunk_in_step = step_entry.is_some_and(|s| {
+                s.hunk_ids.is_empty() || s.hunk_ids.iter().any(|id| id == &hunk.id)
+            }) || step_selection.is_empty();
+            let hunk_state = if hunk_applied {
+                Some(AdoptionState::Applied)
+            } else if (is_undo && hunk_in_step) || patch.state == PatchState::Reverted {
+                Some(AdoptionState::Reverted)
+            } else {
+                None
+            };
+            if let Some(state) = hunk_state {
+                units.push(AdoptionInput {
+                    provenance_id: source.into(),
+                    unit_key: format!("hunk:{}:{}", file.path, hunk.id),
+                    state,
+                    details: serde_json::json!({}),
+                });
+            }
+        }
+    }
+    units
+}
+
+pub(crate) fn applied_intent_for_path(
+    store: &mut WorkspaceStore,
+    patch: &PatchSet,
+    root_id: &str,
+    path: &str,
+) -> std::result::Result<Option<MutationIntent>, String> {
+    let mut statement = store
+        .connection
+        .prepare(
+            "SELECT operation_key FROM provenance_mutations \
+             WHERE root_id=?1 AND kind IN ('apply','force') AND commit_state='committed' \
+               AND json_extract(manifest_json,'$.patch.runId')=?2 \
+             ORDER BY seq DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let keys: Vec<String> = statement
+        .query_map(params![root_id, patch.run_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(statement);
+    for key in keys {
+        if let Some(intent) = store
+            .provenance()
+            .mutation_intent(&key)
+            .map_err(|e| e.to_string())?
+        {
+            if let Ok(manifest) = serde_json::from_value::<Manifest>(intent.manifest.clone()) {
+                if manifest
+                    .paths
+                    .iter()
+                    .any(|p| p.path == path || p.old_path.as_deref() == Some(path))
+                {
+                    return Ok(Some(intent));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Carry the current map across undo; only restored lines consult the saved

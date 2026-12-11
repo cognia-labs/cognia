@@ -621,15 +621,15 @@ pub async fn task_workspace_bundle_turn_get(
 pub async fn task_workspace_settle(
     run_id: String,
     final_state: Option<RunState>,
+    executor_stop_unproven: Option<bool>,
 ) -> Result<Vec<ResourceChange>, String> {
-    blocking(
-        move |service| match final_state.unwrap_or(RunState::Ready) {
-            RunState::Ready => service.settle_run(&run_id),
-            RunState::Failed => service.settle_failed_run(&run_id),
-            RunState::Cancelled => service.settle_cancelled_run(&run_id),
-            state => Err(format!("invalid settle state: {state:?}")),
-        },
-    )
+    blocking(move |service| {
+        service.settle_run_with_stop_status(
+            &run_id,
+            final_state.unwrap_or(RunState::Ready),
+            executor_stop_unproven,
+        )
+    })
     .await
 }
 

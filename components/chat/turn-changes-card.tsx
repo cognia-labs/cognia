@@ -233,17 +233,18 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
       return prev.filter((item) => item !== path)
     })
   }
+  const selectedUndoPaths = useMemo(
+    () => targetFiles.filter((file) => undoSelected.includes(file.path)).map((file) => file.path),
+    [targetFiles, undoSelected]
+  )
   const userFiles = targetFiles.filter((file) => file.origin === "user").length
   const unattributedFiles = targetFiles.filter((file) => file.origin === "unknown").length
   const runUndo = async () => {
     const target = undoTarget
     if (!target || !canUndo(target)) return
-    const selectedPaths = targetFiles
-      .filter((file) => undoSelected.includes(file.path))
-      .map((file) => file.path)
-    if (selectedPaths.length === 0) return
-    const selection = buildUndoSelectionArgs(targetFiles, selectedPaths)
-    const count = selectedPaths.length
+    if (selectedUndoPaths.length === 0) return
+    const selection = buildUndoSelectionArgs(targetFiles, selectedUndoPaths)
+    const count = selectedUndoPaths.length
     setUndoTarget(null)
     setUndoing(true)
     try {
@@ -474,7 +475,7 @@ function TurnChangesCardBody({ sessionId, row }: { sessionId: string; row: CodeA
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
             <AlertDialogAction
               data-testid="turn-changes-undo-confirm"
-              disabled={undoSelected.length === 0}
+              disabled={selectedUndoPaths.length === 0}
               onClick={() => void runUndo()}
             >
               {t("undoConfirm")}

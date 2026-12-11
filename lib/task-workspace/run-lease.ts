@@ -409,6 +409,7 @@ export async function openSendOptionsWorkspaceTurn<T extends WritableTurnSendOpt
   meta: {
     sessionId: string
     turnId: string
+    attemptId?: string
     executionRunId?: string
     surface: string
     agentId: string
@@ -466,7 +467,7 @@ export async function openSendOptionsWorkspaceTurn<T extends WritableTurnSendOpt
     runId,
     executionRunId: meta.executionRunId ?? runId,
     turnId: meta.turnId,
-    attemptId: "a1",
+    attemptId: meta.attemptId ?? "a1",
     surface: meta.surface,
     agentId: meta.agentId,
     agentKind: meta.agentKind,

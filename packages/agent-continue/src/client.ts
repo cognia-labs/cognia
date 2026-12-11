@@ -170,12 +170,10 @@ export class ContinueAdapter extends BaseProtocolAdapter {
     if (state.turn) throw new Error("Continue session already has a turn in flight")
     validateOptions(options)
     const record = state.record
-    // A10: honor per-turn `options.workingDirectory` on reused sessions for
-    // both file containment checks and the spawned CLI process cwd.
+    // A10 + R2-P1 #7: honor per-turn `options.workingDirectory` for file
+    // containment and CLI process cwd WITHOUT mutating `record.cwd` (which is
+    // the session's stable persistence root for `statePath`).
     const effectiveCwd = options.workingDirectory?.trim() || record.cwd
-    if (options.workingDirectory?.trim()) {
-      record.cwd = options.workingDirectory
-    }
     const permissionMode = mode(options.permissionMode ?? record.session.permissionMode)
     if (this._config.requireApprovalFor?.length || this._config.autoApprovePatterns?.length)
       throw new Error("Continue headless mode cannot enforce per-tool approval rules")

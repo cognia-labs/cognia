@@ -462,21 +462,25 @@ async function driveGoalLoop(
           })
         )
       }
-      // F05: capture file changes for writable scheduled Goal turns without
-      // opening a second lease when the caller already owns one.
+      // F05 + R2-P1 #4: open the workspace lease INSIDE `try` so any Host
+      // refusal or abort still runs `catch`/`finally` (`finishToolExecutionRun`
+      // and `releaseDeadline`).
       const combinedSignal = AbortSignal.any([loopSignal, turnAbort.signal])
-      const { openSendOptionsWorkspaceTurn } = await import("@/lib/task-workspace/run-lease")
-      const workspaceTurn = await openSendOptionsWorkspaceTurn(resolved, {
-        sessionId,
-        turnId: resolved.turnId ?? turnRun.id,
-        executionRunId: turnRun.id,
-        surface: "goal",
-        agentId: goalId,
-        agentKind: "scheduled-goal",
-        signal: combinedSignal,
-      })
-      const effectiveResolved = workspaceTurn?.options ?? resolved
+      let workspaceTurn:
+        import("@/lib/task-workspace/run-lease").SendOptionsWorkspaceTurn<typeof resolved> | null =
+        null
       try {
+        const { openSendOptionsWorkspaceTurn } = await import("@/lib/task-workspace/run-lease")
+        workspaceTurn = await openSendOptionsWorkspaceTurn(resolved, {
+          sessionId,
+          turnId: resolved.turnId ?? turnRun.id,
+          executionRunId: turnRun.id,
+          surface: "goal",
+          agentId: goalId,
+          agentKind: "scheduled-goal",
+          signal: combinedSignal,
+        })
+        const effectiveResolved = workspaceTurn?.options ?? resolved
         const capture = await sendTurn(sessionId, prompt, effectiveResolved, {
           onEvent: usageTracker.observe,
           signal: combinedSignal,

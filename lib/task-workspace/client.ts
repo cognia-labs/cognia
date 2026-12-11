@@ -626,6 +626,7 @@ export async function settleTaskWorkspaceTurn(
           {
             runId: active.runId,
             finalState,
+            ...(executorStopUnproven === undefined ? {} : { executorStopUnproven }),
           },
           active.origin
         )
@@ -1495,7 +1496,8 @@ export async function resolveTaskWorkspaceConflict(
   resolution: "retryMerge" | "applyTask" | "keepCurrent",
   selection: PatchSelection[] = [],
   allowIrreversible = false,
-  origin?: TaskWorkspaceOrigin
+  origin?: TaskWorkspaceOrigin,
+  conflictOperation?: "apply" | "undo"
 ): Promise<ApplyOutcome> {
   const databaseScope = captureOutcomeDatabaseScope()
   const args = { runId, resolution, selection, allowIrreversible }
@@ -1505,16 +1507,18 @@ export async function resolveTaskWorkspaceConflict(
       : transport.call<ApplyOutcome>("task_workspace_resolve_conflict", args)
   )
   if (outcome.state === "applied" || outcome.state === "reverted") {
-    await projectAdoptionOutcome(
-      runId,
+    // R1-P2 #5: keepCurrent on an Undo conflict keeps the patch Applied (not
+    // declined), and resolving an Undo conflict (including partial undo) never
+    // projects as forward Apply.
+    const projectedOutcome =
       resolution === "keepCurrent"
-        ? "keepCurrent"
-        : outcome.state === "reverted"
+        ? outcome.state === "reverted"
+          ? "keepCurrent"
+          : "apply"
+        : conflictOperation === "undo" || outcome.state === "reverted"
           ? "undo"
-          : "apply",
-      databaseScope,
-      origin
-    )
+          : "apply"
+    await projectAdoptionOutcome(runId, projectedOutcome, databaseScope, origin)
   }
   return outcome
 }

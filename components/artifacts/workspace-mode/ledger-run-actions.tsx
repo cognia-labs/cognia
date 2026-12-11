@@ -229,6 +229,11 @@ export function LedgerRunActions({
     })
 
   const undoCandidates = useMemo(() => (patch ? appliedFilesOfPatch(patch) : []), [patch])
+  const selectedUndoPaths = useMemo(
+    () =>
+      undoCandidates.filter((file) => undoSelected.includes(file.path)).map((file) => file.path),
+    [undoCandidates, undoSelected]
+  )
 
   const openUndoDialog = () => {
     if (!patch) return
@@ -244,18 +249,14 @@ export function LedgerRunActions({
   }
 
   const confirmUndo = async () => {
-    if (!patch || undoSelected.length === 0) return
-    const selectedPaths = undoCandidates
-      .filter((file) => undoSelected.includes(file.path))
-      .map((file) => file.path)
-    if (selectedPaths.length === 0) return
+    if (!patch || selectedUndoPaths.length === 0) return
     setUndoDialogOpen(false)
-    const selection = buildUndoSelectionArgs(undoCandidates, selectedPaths)
+    const selection = buildUndoSelectionArgs(undoCandidates, selectedUndoPaths)
     await perform(async () => {
       const outcome = selection
         ? await undoTaskWorkspace(run.runId, run.origin, selection)
         : await undoTaskWorkspace(run.runId, run.origin)
-      report(outcome, tChanges("undone", { count: selectedPaths.length }))
+      report(outcome, tChanges("undone", { count: selectedUndoPaths.length }))
     })
   }
 
@@ -263,13 +264,22 @@ export function LedgerRunActions({
     perform(async () => {
       const conflictSelection = patch?.conflictSelection ?? []
       report(
-        await resolveTaskWorkspaceConflict(
-          run.runId,
-          resolution,
-          conflictSelection,
-          false,
-          run.origin
-        ),
+        await (patch?.conflictOperation
+          ? resolveTaskWorkspaceConflict(
+              run.runId,
+              resolution,
+              conflictSelection,
+              false,
+              run.origin,
+              patch.conflictOperation
+            )
+          : resolveTaskWorkspaceConflict(
+              run.runId,
+              resolution,
+              conflictSelection,
+              false,
+              run.origin
+            )),
         tChanges("resolved")
       )
     })
@@ -510,7 +520,7 @@ export function LedgerRunActions({
             <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={undoSelected.length === 0}
+              disabled={selectedUndoPaths.length === 0}
               onClick={() => void confirmUndo()}
             >
               {tChanges("undoConfirmAction")}

@@ -1626,19 +1626,15 @@ pub(super) async fn dispatch(
             let run_id: String = required(&args, "runId")?;
             let final_state: Option<cognia_task_workspace::RunState> =
                 optional(&args, "finalState")?;
+            let executor_stop_unproven: Option<bool> = optional(&args, "executorStopUnproven")?;
             let settle_run_id = run_id.clone();
             let resources = tokio::task::spawn_blocking(move || {
                 let service = cognia_task_workspace_host::host_surface::service()?;
-                match final_state.unwrap_or(cognia_task_workspace::RunState::Ready) {
-                    cognia_task_workspace::RunState::Ready => service.settle_run(&settle_run_id),
-                    cognia_task_workspace::RunState::Failed => {
-                        service.settle_failed_run(&settle_run_id)
-                    }
-                    cognia_task_workspace::RunState::Cancelled => {
-                        service.settle_cancelled_run(&settle_run_id)
-                    }
-                    state => Err(format!("invalid settle state: {state:?}")),
-                }
+                service.settle_run_with_stop_status(
+                    &settle_run_id,
+                    final_state.unwrap_or(cognia_task_workspace::RunState::Ready),
+                    executor_stop_unproven,
+                )
             })
             .await
             .map_err(|error| RpcError::internal(error.to_string()))?

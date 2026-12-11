@@ -144,10 +144,40 @@ describe("useSessionLedgerRuns", () => {
     expect(result.current.loading).toBe(true)
 
     await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(listTaskWorkspacesMock).toHaveBeenCalledWith("s1", { kind: "local" })
+    expect(listTaskWorkspacesMock).toHaveBeenCalledWith("s1")
     expect(result.current.error).toBeNull()
     expect(result.current.runs.map((entry) => entry.run.runId)).toEqual(["run-1", "run-2", "run-3"])
     expect(result.current.runs[0].origin).toEqual({ kind: "local" })
+  })
+
+  it("ignores resource events owned by another session to avoid cross-session refetch storms (R3-P1 #3)", async () => {
+    const taskA = makeTask("task-a")
+    listTaskWorkspacesMock.mockResolvedValue([taskA])
+    listTaskRunsMock.mockResolvedValue([makeRun("run-1", "task-a", 100)])
+
+    const { result } = renderHook(() => useSessionLedgerRuns("s1"))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    listTaskWorkspacesMock.mockClear()
+
+    act(() => {
+      useTaskWorkspaceStore.getState().activate({
+        taskId: "task-other",
+        runId: "run-other",
+        sessionId: "s-other",
+        workspaceRoot: "/other",
+        executionRoot: "/other",
+        state: "running",
+      })
+      useTaskWorkspaceStore.getState().ingestEvent({
+        taskId: "task-other",
+        runId: "run-other",
+        revision: 1,
+        changes: [],
+        overflow: false,
+        resyncRequired: false,
+      })
+    })
+    expect(listTaskWorkspacesMock).not.toHaveBeenCalled()
   })
 
   it("re-lists on Host-only resource events even without local session activation (F01)", async () => {

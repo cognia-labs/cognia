@@ -4836,12 +4836,54 @@ impl TaskWorkspaceService {
         ));
         changes.sort_by(|left, right| left.path.cmp(&right.path));
         drop(origin_hints);
-        let source_changes = changes
+        let mut source_changes = changes
             .iter()
             .filter(|change| change.capture_class == ResourceCaptureClass::Source)
             .cloned()
             .collect::<Vec<_>>();
         persist_patch_blobs(&mut store, &source_changes, &execution_root_path, now)?;
+        // R1-P1 #4 (ADR-0255 §5): derive Observed `Agent` attribution strictly
+        // from persisted SQLite receipts whose before/after hashes match the
+        // actual baseline and settled bytes (survives restarts; invalidated by
+        // any later human edit before settle).
+        if run.isolation_kind == IsolationKind::Observed {
+            for change in &mut source_changes {
+                if change.origin != ContributionOrigin::Unknown {
+                    continue;
+                }
+                let before_ch = change
+                    .before_hash
+                    .as_deref()
+                    .and_then(|h| store.get_blob(h, now).ok())
+                    .map(|b| crate::provenance::content_hash(&b));
+                let after_ch = change
+                    .hash
+                    .as_deref()
+                    .and_then(|h| store.get_blob(h, now).ok())
+                    .map(|b| crate::provenance::content_hash(&b));
+                if store
+                    .provenance()
+                    .matching_tool_mutation_receipt(
+                        &run.run_id,
+                        &change.path,
+                        before_ch.as_deref(),
+                        after_ch.as_deref(),
+                    )
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    change.origin = ContributionOrigin::Agent;
+                    change.agent_id = Some(run.agent_id.clone());
+                    if let Some(entry) = changes.iter_mut().find(|c| {
+                        c.capture_class == ResourceCaptureClass::Source && c.path == change.path
+                    }) {
+                        entry.origin = ContributionOrigin::Agent;
+                        entry.agent_id = Some(run.agent_id.clone());
+                    }
+                }
+            }
+        }
         run.state = RunState::Ready;
         run.settled_at = Some(now);
         task.expires_at = now + self.retention.as_millis() as i64;
@@ -5023,6 +5065,58 @@ impl TaskWorkspaceService {
         self.run_capture_owners.lock().remove(run_id);
         Ok(run)
     }
+    pub fn settle_run_with_stop_status(
+        &self,
+        run_id: &str,
+        final_state: RunState,
+        executor_stop_unproven: Option<bool>,
+    ) -> Result<Vec<ResourceChange>, String> {
+        if !matches!(
+            final_state,
+            RunState::Ready | RunState::Failed | RunState::Cancelled
+        ) {
+            return Err(format!("invalid settle state: {final_state:?}"));
+        }
+        if let Some(turn) = self.workspace_bundle_turn_for_run(run_id)? {
+            return self
+                .settle_workspace_bundle_turn_with_stop_status(
+                    &turn.bundle_turn_id,
+                    final_state,
+                    executor_stop_unproven,
+                )
+                .map(|outcome| outcome.resources);
+        }
+        if let Some(unproven) = executor_stop_unproven {
+            let _admission = self.lock_run_capture_admission()?;
+            let store = self.store.lock();
+            if let Some((run, _)) = store.get_run::<WorkspaceSnapshot>(run_id)? {
+                store.record_in_app_executor_stop(&run.run_id, unproven)?;
+                if store.in_app_executor_stop_pending(&run.run_id)? {
+                    if let Some(mut patch) = store.get_patch_set(&run.run_id)? {
+                        patch.mark_irreversible(crate::IrreversibleReason::StopUnproven);
+                        store.put_patch_set(&patch)?;
+                    }
+                    store
+                        .mark_overlapping_runs(Path::new(&run.execution_root), Some(&run.run_id))?;
+                }
+            }
+        }
+        match final_state {
+            RunState::Ready => self.settle_run_single(run_id),
+            RunState::Failed => {
+                let resources = self.settle_run_single(run_id)?;
+                self.set_run_terminal_state(run_id, RunState::Failed)?;
+                Ok(resources)
+            }
+            RunState::Cancelled => {
+                let resources = self.settle_run_single(run_id)?;
+                self.set_run_terminal_state(run_id, RunState::Cancelled)?;
+                Ok(resources)
+            }
+            state => Err(format!("invalid settle state: {state:?}")),
+        }
+    }
+
     pub fn settle_failed_run(&self, run_id: &str) -> Result<Vec<ResourceChange>, String> {
         if let Some(turn) = self.workspace_bundle_turn_for_run(run_id)? {
             return self
@@ -5268,7 +5362,7 @@ impl TaskWorkspaceService {
         let mut events = vec![event];
         self.store.lock().append_resource_events(&mut events)?;
         if let Some(receipt) = receipt {
-            match self.record_tool_mutation_receipt(
+            if let Err(error) = self.record_tool_mutation_receipt(
                 run_id,
                 &receipt.tool_call_id,
                 receipt.ordinal,
@@ -5276,19 +5370,9 @@ impl TaskWorkspaceService {
                 receipt.before_hash.as_deref(),
                 receipt.after_hash.as_deref(),
             ) {
-                Ok(()) => {
-                    // Per ADR-0255 §5, only a hashed write receipt (never a
-                    // path-only hint) proves Agent attribution on an Observed run.
-                    self.origin_hints
-                        .lock()
-                        .entry((run_id.to_string(), path.to_string()))
-                        .or_insert(ContributionOrigin::Agent);
-                }
-                Err(error) => {
-                    // Receipt storage is an optional provenance channel. Keep the
-                    // existing event observable even if this channel is unavailable.
-                    eprintln!("provenance tool receipt capture failed: {error}");
-                }
+                // Receipt storage is an optional provenance channel. Keep the
+                // existing event observable even if this channel is unavailable.
+                eprintln!("provenance tool receipt capture failed: {error}");
             }
         }
         Ok(events.remove(0))
@@ -21192,6 +21276,215 @@ gamma
         assert_eq!(
             fs::read_to_string(workspace.path().join("extra.txt")).unwrap(),
             "extra\n"
+        );
+    }
+
+    #[test]
+    fn wave1_r1_review_preserves_interleaved_user_edits_detects_append_conflict_and_verifies_receipts()
+    {
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let initial = (1..=20)
+            .map(|n| format!("line-{n:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(workspace.path().join("doc.txt"), &initial).unwrap();
+        fs::write(workspace.path().join("eof.txt"), "a\n").unwrap();
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+
+        // R1-P1 #1: user edits middle line U between partial hunk revert and final Undo;
+        // U must NEVER be silently deleted.
+        let run = service
+            .begin_run(input(&workspace, "task-r1", "run-r1"))
+            .unwrap();
+        let edited = initial
+            .replacen("line-02", "line-02-agent", 1)
+            .replacen("line-19", "line-19-agent", 1);
+        fs::write(Path::new(&run.execution_root).join("doc.txt"), &edited).unwrap();
+        fs::write(Path::new(&run.execution_root).join("eof.txt"), "a\nagent\n").unwrap();
+        service.settle_run("run-r1").unwrap();
+
+        // R1-P1 #3: append-append at EOF must conflict, NOT silently concatenate.
+        fs::write(workspace.path().join("eof.txt"), "a\nuser\n").unwrap();
+        let eof_conflict = service
+            .apply_patch_set(
+                "run-r1",
+                &[crate::PatchSelection {
+                    path: "eof.txt".into(),
+                    hunk_ids: Vec::new(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(eof_conflict.state, crate::PatchState::Conflict);
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("eof.txt")).unwrap(),
+            "a\nuser\n"
+        );
+        // Reset conflict cleanly via KeepCurrent.
+        assert_eq!(
+            service
+                .resolve_conflict("run-r1", &[], crate::ConflictResolution::KeepCurrent)
+                .unwrap()
+                .state,
+            crate::PatchState::Reverted
+        );
+
+        let patch = service.get_patch_set("run-r1").unwrap().unwrap();
+        let doc = patch.files.iter().find(|f| f.path == "doc.txt").unwrap();
+        let h1 = doc.hunks[0].id.clone();
+        let h2 = doc.hunks[1].id.clone();
+
+        // Full apply doc.txt, add user edit U at line-10, revert h1 only, then Undo remaining h2.
+        assert_eq!(
+            service
+                .apply_patch_set(
+                    "run-r1",
+                    &[crate::PatchSelection {
+                        path: "doc.txt".into(),
+                        hunk_ids: Vec::new(),
+                    }],
+                )
+                .unwrap()
+                .state,
+            crate::PatchState::Applied
+        );
+        let with_user = edited.replacen("line-10", "line-10-USER", 1);
+        fs::write(workspace.path().join("doc.txt"), &with_user).unwrap();
+        assert_eq!(
+            service
+                .undo_patch_set_with_selection(
+                    "run-r1",
+                    &[crate::PatchSelection {
+                        path: "doc.txt".into(),
+                        hunk_ids: vec![h1.clone()],
+                    }],
+                )
+                .unwrap()
+                .state,
+            crate::PatchState::Applied
+        );
+        assert_eq!(
+            service.undo_patch_set("run-r1").unwrap().state,
+            crate::PatchState::Reverted
+        );
+        let after_full_undo = fs::read_to_string(workspace.path().join("doc.txt")).unwrap();
+        assert!(
+            after_full_undo.contains("line-10-USER"),
+            "user edit U was lost after partial-hunk revert + final undo:\n{after_full_undo}"
+        );
+        assert!(!after_full_undo.contains("line-02-agent"));
+        assert!(!after_full_undo.contains("line-19-agent"));
+
+        // Sequential hunk apply with interleaved user edit U, then Undo must preserve U.
+        fs::write(workspace.path().join("doc.txt"), &initial).unwrap();
+        assert_eq!(
+            service
+                .apply_patch_set(
+                    "run-r1",
+                    &[crate::PatchSelection {
+                        path: "doc.txt".into(),
+                        hunk_ids: vec![h1.clone()],
+                    }],
+                )
+                .unwrap()
+                .state,
+            crate::PatchState::Applied
+        );
+        let disk_h1_user = fs::read_to_string(workspace.path().join("doc.txt"))
+            .unwrap()
+            .replacen("line-10", "line-10-USER-SEQ", 1);
+        fs::write(workspace.path().join("doc.txt"), &disk_h1_user).unwrap();
+        assert_eq!(
+            service
+                .apply_patch_set(
+                    "run-r1",
+                    &[crate::PatchSelection {
+                        path: "doc.txt".into(),
+                        hunk_ids: vec![h2.clone()],
+                    }],
+                )
+                .unwrap()
+                .state,
+            crate::PatchState::Applied
+        );
+        assert_eq!(
+            service.undo_patch_set("run-r1").unwrap().state,
+            crate::PatchState::Reverted
+        );
+        let after_seq_undo = fs::read_to_string(workspace.path().join("doc.txt")).unwrap();
+        assert!(
+            after_seq_undo.contains("line-10-USER-SEQ"),
+            "user edit U was lost after sequential hunk apply + undo:\n{after_seq_undo}"
+        );
+
+        // R1-P1 #4: a receipt whose after_hash no longer matches settled disk bytes
+        // (user edited file before settle) must NOT grant Agent attribution, while
+        // a matching persisted receipt survives service reopen.
+        let r_obs = service
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-r1-rcpt",
+                "task-r1-rcpt",
+                "run-r1-rcpt",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("verified.txt"), b"agent-ok\n").unwrap();
+        fs::write(workspace.path().join("tampered.txt"), b"agent-v1\n").unwrap();
+        let ok_rcpt = crate::provenance::ToolMutationReceipt {
+            run_id: r_obs.run_id.clone(),
+            tool_call_id: "tc-ok".into(),
+            ordinal: 1,
+            path: "verified.txt".into(),
+            before_hash: None,
+            after_hash: Some(crate::provenance::content_hash(b"agent-ok\n")),
+        };
+        let bad_rcpt = crate::provenance::ToolMutationReceipt {
+            run_id: r_obs.run_id.clone(),
+            tool_call_id: "tc-bad".into(),
+            ordinal: 2,
+            path: "tampered.txt".into(),
+            before_hash: None,
+            after_hash: Some(crate::provenance::content_hash(b"agent-v1\n")),
+        };
+        service
+            .record_tool_event_with_receipt(
+                &r_obs.run_id,
+                "verified.txt",
+                None,
+                ResourceEventKind::Created,
+                Some("tc-ok"),
+                Some(&ok_rcpt),
+            )
+            .unwrap();
+        service
+            .record_tool_event_with_receipt(
+                &r_obs.run_id,
+                "tampered.txt",
+                None,
+                ResourceEventKind::Created,
+                Some("tc-bad"),
+                Some(&bad_rcpt),
+            )
+            .unwrap();
+        // Human overwrites tampered.txt before settle, and service restarts!
+        fs::write(workspace.path().join("tampered.txt"), b"human-v2\n").unwrap();
+        drop(service);
+        let reopened = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+        let settled = reopened
+            .settle_run_with_stop_status(&r_obs.run_id, RunState::Cancelled, Some(true))
+            .unwrap();
+        let verified = settled.iter().find(|c| c.path == "verified.txt").unwrap();
+        let tampered = settled.iter().find(|c| c.path == "tampered.txt").unwrap();
+        assert_eq!(verified.origin, ContributionOrigin::Agent);
+        assert_eq!(tampered.origin, ContributionOrigin::Unknown);
+        // R2-P1 #2: non-bundle settle with executor_stop_unproven=true marks StopUnproven.
+        let obs_patch = reopened.get_patch_set(&r_obs.run_id).unwrap().unwrap();
+        assert!(!obs_patch.reversible);
+        assert_eq!(
+            obs_patch.irreversible_reason,
+            Some(crate::IrreversibleReason::StopUnproven)
         );
     }
 }

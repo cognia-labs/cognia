@@ -427,9 +427,16 @@ export async function safeSendPrompt(
     }
     if (workspaceTurn) await workspaceTurn.lease.settle("ready", executorStop)
   } catch (error) {
-    // A11: on timeout/abort where the executor never emitted a terminal stop,
-    // settle with `executorStop` so the Host marks unproven stops read-only.
-    if (workspaceTurn) await workspaceTurn.lease.abort(executorStop).catch(() => undefined)
+    // A11 + R2-P2 #9: settle abort/timeout as "cancelled" (marking unproven
+    // stop if no stop confirmation fired) and non-abort failures as "failed".
+    if (workspaceTurn) {
+      const isAbortOrTimeout =
+        Boolean(opts.signal?.aborted) ||
+        (error instanceof RunAndCaptureError && error.code === "aborted")
+      await workspaceTurn.lease
+        .settle(isAbortOrTimeout ? "cancelled" : "failed", executorStop)
+        .catch(() => undefined)
+    }
     throw error
   } finally {
     // Also for a turn that failed, timed out or was blocked: its calls were billed.

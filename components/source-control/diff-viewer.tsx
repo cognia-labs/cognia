@@ -694,15 +694,18 @@ export function DiffViewer({
       >
         <ChevronDownIcon className="size-4" />
       </Button>
-      {hunkActions.length > 0 || onOpenLine ? (
-        <div
-          role="group"
-          aria-label={t("diff.nav.actionsLabel")}
-          className="ml-1 flex items-center gap-0.5 border-l pl-1"
-        >
-          {hunkActions
-            .filter((action) => !action.when || !currentHunk || action.when(currentHunk))
-            .map((action) => {
+      {(() => {
+        const visibleHunkActions = hunkActions.filter(
+          (action) => !action.when || !currentHunk || action.when(currentHunk)
+        )
+        if (visibleHunkActions.length === 0 && !onOpenLine) return null
+        return (
+          <div
+            role="group"
+            aria-label={t("diff.nav.actionsLabel")}
+            className="ml-1 flex items-center gap-0.5 border-l pl-1"
+          >
+            {visibleHunkActions.map((action) => {
               const Icon = HUNK_ACTION_ICON[action.icon]
               return (
                 <Button
@@ -721,22 +724,23 @@ export function DiffViewer({
                 </Button>
               )
             })}
-          {onOpenLine ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className={iconButton}
-              aria-label={t("diff.openAtChange")}
-              title={t("diff.openAtChange")}
-              onClick={() => onOpenLine(currentHunk?.newStart ?? hunks[0].newStart)}
-              data-testid="hunk-open-in-editor"
-            >
-              <FileSearchIcon className="size-3.5" />
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+            {onOpenLine ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className={iconButton}
+                aria-label={t("diff.openAtChange")}
+                title={t("diff.openAtChange")}
+                onClick={() => onOpenLine(currentHunk?.newStart ?? hunks[0].newStart)}
+                data-testid="hunk-open-in-editor"
+              >
+                <FileSearchIcon className="size-3.5" />
+              </Button>
+            ) : null}
+          </div>
+        )
+      })()}
     </div>
   ) : null
 

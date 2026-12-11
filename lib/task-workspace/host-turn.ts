@@ -82,12 +82,26 @@ export async function openHostTaskWorkspaceTurn(
       ],
       settle(state: "ready" | "failed" | "cancelled", executorStop?: Promise<void>) {
         completion ??= executorStop
-          ? waitForExecutorStopProof(executorStop).then(() =>
-              target.call<ResourceChange[]>("task_workspace_settle", {
+          ? waitForExecutorStopProof(executorStop).then((stopped) => {
+              if (!stopped) {
+                void executorStop.then(
+                  () =>
+                    target
+                      .call("task_workspace_settle", {
+                        runId: run.runId,
+                        finalState: state,
+                        executorStopUnproven: false,
+                      })
+                      .catch(() => undefined),
+                  () => undefined
+                )
+              }
+              return target.call<ResourceChange[]>("task_workspace_settle", {
                 runId: run.runId,
                 finalState: state,
+                executorStopUnproven: !stopped,
               })
-            )
+            })
           : target.call<ResourceChange[]>("task_workspace_settle", {
               runId: run.runId,
               finalState: state,
@@ -155,13 +169,28 @@ export async function openHostTaskWorkspaceTurn(
     settle(state: "ready" | "failed" | "cancelled", executorStop?: Promise<void>) {
       completion ??= executorStop
         ? waitForExecutorStopProof(executorStop)
-            .then((stopped) =>
-              target.call<WorkspaceBundleTurnOutcome>("task_workspace_bundle_turn_settle", {
+            .then((stopped) => {
+              if (!stopped) {
+                // R2-P1 #3: clear `in_app_executor_stop_pending` once a late
+                // stop proof arrives so future turns on this root are not tainted.
+                void executorStop.then(
+                  () =>
+                    target
+                      .call("task_workspace_bundle_turn_settle", {
+                        bundleTurnId: lease.bundleTurnId,
+                        finalState: state,
+                        executorStopUnproven: false,
+                      })
+                      .catch(() => undefined),
+                  () => undefined
+                )
+              }
+              return target.call<WorkspaceBundleTurnOutcome>("task_workspace_bundle_turn_settle", {
                 bundleTurnId: lease.bundleTurnId,
                 finalState: state,
                 executorStopUnproven: !stopped,
               })
-            )
+            })
             .then((outcome) => outcome.resources)
         : target
             .call<WorkspaceBundleTurnOutcome>("task_workspace_bundle_turn_settle", {
