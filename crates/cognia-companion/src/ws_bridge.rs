@@ -748,6 +748,13 @@ pub async fn refresh_brain_activities(timeout: Duration) -> bool {
 
     let deadline = Instant::now() + timeout;
     loop {
+        // R-01: register the Notify waiter BEFORE reading `SOCKET_BRIDGE` so a
+        // fast Pong arriving between the check and `.await` cannot lose its
+        // wakeup and stall writes for the full 3s timeout.
+        let notified = BRAIN_ACTIVITY_NOTIFY.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
         let all_fresh = {
             let slots = SOCKET_BRIDGE.read();
             targets.iter().all(|(account_id, conn_id, seq_before, _)| {
@@ -766,7 +773,6 @@ pub async fn refresh_brain_activities(timeout: Duration) -> bool {
         if now >= deadline {
             return false;
         }
-        let notified = BRAIN_ACTIVITY_NOTIFY.notified();
         if tokio::time::timeout(deadline - now, notified).await.is_err() {
             // Re-check once after timeout in case the pong landed right at the boundary.
             let slots = SOCKET_BRIDGE.read();
@@ -1421,15 +1427,18 @@ fn dispatch_brain_frame(
             let mut slots = SOCKET_BRIDGE.write();
             let Some(slot) = slots.get_mut(account_id).filter(|slot| slot.transport.conn_id == transport.conn_id) else { return; };
             slot.rss_bytes = rss_bytes;
+            // Advance `activity_seq` on EVERY Pong (including legacy brains
+            // with `active_runs: None`) so `refresh_brain_activities` wakes
+            // immediately without holding writes paused for 3s, while leaving
+            // `slot.activity = None` so `IdleReport::is_idle()` still rejects
+            // unknown run counts (P2-6).
+            slot.activity_seq = slot.activity_seq.wrapping_add(1);
             if let Some(runs) = active_runs {
                 slot.activity = Some(BrainActivity { active_runs: runs, reported_at_ms: now_ms() });
-                slot.activity_seq = slot.activity_seq.wrapping_add(1);
             }
             if slot.person.is_some() {
                 drop(slots);
-                if active_runs.is_some() {
-                    BRAIN_ACTIVITY_NOTIFY.notify_waiters();
-                }
+                BRAIN_ACTIVITY_NOTIFY.notify_waiters();
                 return;
             }
             BRAIN_RSS_BYTES.store(rss_bytes, Ordering::SeqCst);
@@ -1452,9 +1461,7 @@ fn dispatch_brain_frame(
                 });
             }
             drop(slots);
-            if active_runs.is_some() {
-                BRAIN_ACTIVITY_NOTIFY.notify_waiters();
-            }
+            BRAIN_ACTIVITY_NOTIFY.notify_waiters();
         }
         BridgeFrame::Ping { ts, .. } => {
             let _ = transport.send_frame(&BridgeFrame::Pong {

@@ -486,6 +486,7 @@ fn terminal_login_service_spec(binary: &Path, endpoint: &str) -> cognia_host_ser
         restart: cognia_host_service::RestartPolicy::OnFailure,
         systemd_notify: false,
         watchdog_secs: None,
+        timeout_stop_secs: None,
     }
 }
 

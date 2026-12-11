@@ -207,6 +207,7 @@ pub fn server_service_spec(opts: &ServerServiceOptions, platform: ServicePlatfor
         restart: RestartPolicy::Always,
         systemd_notify: true,
         watchdog_secs: Some(60),
+        timeout_stop_secs: Some(360),
     }
 }
 
@@ -837,6 +838,7 @@ pub fn server_service_identity() -> ServiceSpec {
         restart: RestartPolicy::Always,
         systemd_notify: false,
         watchdog_secs: None,
+        timeout_stop_secs: None,
     }
 }
 

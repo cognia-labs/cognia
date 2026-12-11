@@ -306,6 +306,16 @@ impl AcpConnection {
         let Some(entry) = self.sessions.get_mut(session_id) else {
             return;
         };
+        let _write_guard = match crate::server::try_acquire_mutation_guard() {
+            Ok(guard) => guard,
+            Err(problem) => {
+                log::warn!(
+                    "ACP session history persistence skipped while writes are paused: {}",
+                    problem.detail
+                );
+                return;
+            }
+        };
         let history = entry.history.clone();
         let updated_at = chrono::Utc::now().to_rfc3339();
         let update_result = update_catalog(
@@ -397,15 +407,40 @@ impl AcpConnection {
                 rpc_error_code::INVALID_REQUEST,
                 "initialize must be called first",
             )],
-            "session/new" => self.handle_session_new(id, params).await,
+            "session/new"
+            | "session/close"
+            | "session/delete"
+            | "session/set_mode"
+            | "session/set_config_option"
+            | "session/set_model" => {
+                // R-03 (F3): ACP WebSocket upgrades via HTTP GET and writes
+                // directly to the SQLite session catalog, so enforce the shared
+                // backup/upgrade write-pause guard here.
+                let _write_guard = match crate::server::try_acquire_mutation_guard() {
+                    Ok(guard) => guard,
+                    Err(problem) => {
+                        return vec![types::rpc_error(
+                            id,
+                            rpc_error_code::INTERNAL_ERROR,
+                            &problem.detail,
+                        )];
+                    }
+                };
+                match method {
+                    "session/new" => self.handle_session_new(id, params).await,
+                    "session/close" => self.handle_session_close(id, params).await,
+                    "session/delete" => self.handle_session_delete(id, params).await,
+                    "session/set_mode" => self.handle_session_set_mode(id, params).await,
+                    "session/set_config_option" => {
+                        self.handle_session_set_config_option(id, params).await
+                    }
+                    "session/set_model" => self.handle_session_set_model(id, params).await,
+                    _ => unreachable!(),
+                }
+            }
             "session/load" => self.handle_session_load(id, params).await,
             "session/list" => self.handle_session_list(id, params).await,
             "session/resume" => self.handle_session_resume(id, params).await,
-            "session/close" => self.handle_session_close(id, params).await,
-            "session/delete" => self.handle_session_delete(id, params).await,
-            "session/set_mode" => self.handle_session_set_mode(id, params).await,
-            "session/set_config_option" => self.handle_session_set_config_option(id, params).await,
-            "session/set_model" => self.handle_session_set_model(id, params).await,
             "session/prompt" => self.handle_session_prompt(id, params).await,
             "authenticate" => vec![types::rpc_error(
                 id,

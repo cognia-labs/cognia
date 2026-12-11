@@ -113,6 +113,9 @@ pub struct ServiceSpec {
     /// Optional systemd `WatchdogSec=<secs>` supervising the outer server
     /// process via periodic `WATCHDOG=1` pings (F5).
     pub watchdog_secs: Option<u64>,
+    /// Optional systemd `TimeoutStopSec=<secs>` so graceful drain outlives
+    /// systemd's default 90s SIGKILL window (R-05 / F5).
+    pub timeout_stop_secs: Option<u64>,
 }
 
 /// Locations that depend on who is installing.
@@ -530,6 +533,9 @@ pub fn render_systemd_unit(spec: &ServiceSpec, scope: ServiceScope) -> String {
     let _ = writeln!(out, "\n[Service]\nType={service_type}");
     if let Some(secs) = spec.watchdog_secs.filter(|secs| *secs > 0) {
         let _ = writeln!(out, "WatchdogSec={secs}");
+    }
+    if let Some(secs) = spec.timeout_stop_secs.filter(|secs| *secs > 0) {
+        let _ = writeln!(out, "TimeoutStopSec={secs}");
     }
     let mut exec = systemd_quote(&spec.program.to_string_lossy());
     for arg in &spec.args {
@@ -968,6 +974,7 @@ mod tests {
             restart: RestartPolicy::Always,
             systemd_notify: false,
             watchdog_secs: None,
+            timeout_stop_secs: None,
         }
     }
 
@@ -1071,13 +1078,16 @@ mod tests {
         assert!(user.contains("Type=simple\n"));
         assert!(!user.contains("WatchdogSec="));
 
-        // F5: specs opting into systemd notify + watchdog emit both directives.
+        // F5 + R-05: specs opting into systemd notify + watchdog + stop timeout
+        // emit all three directives.
         let mut supervised = spec();
         supervised.systemd_notify = true;
         supervised.watchdog_secs = Some(60);
+        supervised.timeout_stop_secs = Some(360);
         let supervised_unit = render_systemd_unit(&supervised, ServiceScope::System);
         assert!(supervised_unit.contains("Type=notify\n"));
         assert!(supervised_unit.contains("WatchdogSec=60\n"));
+        assert!(supervised_unit.contains("TimeoutStopSec=360\n"));
     }
 
     #[test]

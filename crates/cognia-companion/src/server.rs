@@ -1220,8 +1220,18 @@ async fn reject_mutations_while_draining(request: Request, next: Next) -> Respon
         request.method(),
         &Method::GET | &Method::HEAD | &Method::OPTIONS
     );
-    let maintenance = request.uri().path() == "/operator/maintenance/backups";
-    if !mutating || maintenance {
+    let path = request.uri().path();
+    let maintenance = path == "/operator/maintenance/backups";
+    // R-02: RPC endpoints use HTTP POST even for read-only commands. Consult
+    // the command manifest so read-only RPCs (especially Brain callbacks over
+    // `/internal/_rpc/{cmd}` during in-flight drain) are never blocked as
+    // mutations while `pause_writes()` is active.
+    let rpc_read_only = path
+        .strip_prefix("/internal/_rpc/")
+        .or_else(|| path.strip_prefix("/rpc/"))
+        .and_then(super::command_manifest::descriptor)
+        .is_some_and(|d| d.operation == super::command_manifest::CommandOperation::Read);
+    if !mutating || maintenance || rpc_read_only {
         return next.run(request).await;
     }
     let active = match try_acquire_mutation_guard() {
