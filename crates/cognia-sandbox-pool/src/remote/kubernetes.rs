@@ -63,7 +63,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference,
 use k8s_openapi::ByteString;
 use kube::api::{
     Api, ApiResource, AttachParams, DeleteParams, DynamicObject, ListParams, Patch, PatchParams,
-    PostParams,
+    PostParams, Preconditions,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,21 @@ const API_TIMEOUT: Duration = Duration::from_secs(30);
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often provisioning reads the Pod while waiting for it to run.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// The grace a removal gives an instance's processes. Never 0: a grace-0
+/// delete is a force delete, which drops the Pod object at once while its
+/// node may still run the containers (Kubernetes "Forced Pod termination").
+/// With a grace period the kubelet removes the object itself, and only after
+/// the containers stopped, so the object's absence proves the instance ended.
+const REMOVE_GRACE_SECS: i64 = 1;
+/// How long a removal waits for that proof. A Pod still `Terminating` after
+/// this (its node unreachable, its kubelet stalled) is reported as not
+/// removed: the driver keeps the slot and retries instead of handing the
+/// capacity out again.
+const TERMINATION_WAIT: Duration = Duration::from_secs(30);
+/// Names one provisioning attempt, so the compensation for an unanswered
+/// create removes only the Pod that attempt created, never another manager's
+/// Pod of the same name.
+pub const PROVISION_ATTEMPT_ANNOTATION: &str = "cognia.dev/provision-attempt";
 
 /// The cloud metadata ranges no sandbox may reach
 /// ([`cognia_net::egress::METADATA_CIDRS`]) of one address family. A
@@ -575,6 +590,8 @@ pub struct PodContext<'a> {
     pub deployment_selector: &'a str,
     pub runtime_class: Option<&'a str>,
     pub pull_secrets: &'a [String],
+    /// This provisioning attempt ([`PROVISION_ATTEMPT_ANNOTATION`]).
+    pub attempt: &'a str,
 }
 
 fn split_env(entry: &str) -> Result<(&str, &str), String> {
@@ -768,6 +785,7 @@ pub fn pod_manifest(
             "annotations": {
                 LABELS_ANNOTATION: encode_labels_annotation(&request.labels),
                 BUNDLE_RELEASE_ANNOTATION: request.bundle_release_tag,
+                PROVISION_ATTEMPT_ANNOTATION: context.attempt,
             },
         },
         "spec": spec,
@@ -1421,7 +1439,10 @@ impl Drop for PodCleanup {
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
-                    if let Err(error) = delete_pod(&pods, &name, Some(0)).await {
+                    if let Err(error) =
+                        terminate_pod(&pods, &name, None, DEFAULT_POLL_INTERVAL, TERMINATION_WAIT)
+                            .await
+                    {
                         log::warn!("kubernetes: cleanup of abandoned instance {name} failed: {error}");
                     }
                 });
@@ -1433,16 +1454,82 @@ impl Drop for PodCleanup {
     }
 }
 
-async fn delete_pod(pods: &Api<Pod>, name: &str, grace: Option<i64>) -> Result<(), String> {
+/// Ask the API server to delete `name`. This only requests the deletion; see
+/// [`terminate_pod`] for a removal whose success means the instance ended.
+/// With `uid`, only that Pod is deleted: a newer Pod of the same name fails
+/// the precondition (409), which means the one meant is already gone.
+async fn delete_pod(
+    pods: &Api<Pod>,
+    name: &str,
+    grace: Option<i64>,
+    uid: Option<&str>,
+) -> Result<(), String> {
     let params = DeleteParams {
         grace_period_seconds: grace.map(|grace| grace.clamp(0, u32::MAX as i64) as u32),
+        preconditions: uid.map(|uid| Preconditions {
+            uid: Some(uid.to_string()),
+            resource_version: None,
+        }),
         ..DeleteParams::default()
     };
     match tokio::time::timeout(API_TIMEOUT, pods.delete(name, &params)).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) if is_not_found(&error) => Ok(()),
+        Ok(Err(error)) if uid.is_some() && is_conflict(&error) => Ok(()),
         Ok(Err(error)) => Err(format!("deleting pod {name} failed: {error}")),
         Err(_) => Err(format!("deleting pod {name} timed out")),
+    }
+}
+
+async fn read_pod(pods: &Api<Pod>, name: &str) -> Result<Option<Pod>, String> {
+    match tokio::time::timeout(API_TIMEOUT, pods.get_opt(name)).await {
+        Ok(Ok(pod)) => Ok(pod),
+        Ok(Err(error)) => Err(format!("reading pod {name} failed: {error}")),
+        Err(_) => Err(format!("reading pod {name} timed out")),
+    }
+}
+
+/// Remove `name` and return only once the instance has ended: a graceful
+/// delete ([`REMOVE_GRACE_SECS`]), then waiting until the API server no longer
+/// has that Pod, which the kubelet causes only after its containers stopped.
+/// `uid` pins the Pod meant (read first when not given), so a newer Pod of
+/// the same name is neither deleted nor waited on. A Pod still terminating
+/// after `wait` is an error: the API's delete receipt alone does not prove
+/// the node stopped anything.
+async fn terminate_pod(
+    pods: &Api<Pod>,
+    name: &str,
+    uid: Option<String>,
+    poll: Duration,
+    wait: Duration,
+) -> Result<(), String> {
+    let uid = match uid {
+        Some(uid) => uid,
+        None => match read_pod(pods, name).await? {
+            None => return Ok(()),
+            Some(pod) => pod
+                .metadata
+                .uid
+                .ok_or_else(|| format!("pod {name} has no uid"))?,
+        },
+    };
+    delete_pod(pods, name, Some(REMOVE_GRACE_SECS), Some(&uid)).await?;
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        match read_pod(pods, name).await? {
+            None => return Ok(()),
+            Some(pod) if pod.metadata.uid.as_deref() != Some(uid.as_str()) => return Ok(()),
+            Some(_) => {}
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(format!(
+                "pod {name} is still terminating after {}s: its node has not confirmed that \
+                 the containers stopped (it may be unreachable)",
+                wait.as_secs()
+            ));
+        }
+        tokio::time::sleep(poll.min(deadline - now)).await;
     }
 }
 
@@ -1799,6 +1886,45 @@ impl KubernetesProvider {
         }
     }
 
+    /// A create whose answer never came may still have landed. Remove the
+    /// Pod only when it carries this attempt's annotation: another manager's
+    /// Pod of the same name (which the 409 branch also protects) stays. One
+    /// that lands after this read is bounded by `activeDeadlineSeconds`, and
+    /// the driver's reconciliation tracks it under its runtime key.
+    async fn compensate_unanswered_create(&self, pods: &Api<Pod>, name: &str, attempt: &str) {
+        match read_pod(pods, name).await {
+            Ok(Some(pod)) => {
+                let ours = pod
+                    .metadata
+                    .annotations
+                    .as_ref()
+                    .and_then(|annotations| annotations.get(PROVISION_ATTEMPT_ANNOTATION))
+                    .is_some_and(|value| value == attempt);
+                if !ours {
+                    log::info!(
+                        "kubernetes: pod {name} exists but another provisioning attempt created it; leaving it"
+                    );
+                    return;
+                }
+                if let Err(error) = terminate_pod(
+                    pods,
+                    name,
+                    pod.metadata.uid.clone(),
+                    self.poll_interval,
+                    TERMINATION_WAIT,
+                )
+                .await
+                {
+                    log::warn!("kubernetes: removing the unanswered create of {name} failed: {error}");
+                }
+            }
+            Ok(None) => log::warn!(
+                "kubernetes: the unanswered create of pod {name} has not landed; its lifetime bounds it if it does"
+            ),
+            Err(error) => log::warn!("kubernetes: checking the unanswered create of {name}: {error}"),
+        }
+    }
+
     async fn wait_ready(&self, apis: &Apis, name: &str) -> Result<(), SandboxSpawnError> {
         let timeout = Duration::from_secs(self.settings.pod_ready_timeout_secs);
         let deadline = tokio::time::Instant::now() + timeout;
@@ -1940,10 +2066,18 @@ impl RemoteProvisioner for KubernetesProvider {
         true
     }
 
+    fn isolation_profile(&self, tier: IsolationTier) -> Option<String> {
+        runtime_class_for(tier, &self.settings)
+            .ok()
+            .flatten()
+            .map(|class| format!("runtimeClassName={class}"))
+    }
+
     async fn provision(&self, request: &ProvisionRequest) -> Result<String, SandboxSpawnError> {
         let runtime_class = runtime_class_for(request.tier, &self.settings)?;
         let apis = self.apis_or_fault().await?;
         let pull_secrets = self.ensure_pull_secrets(&apis, request).await?;
+        let attempt = uuid::Uuid::new_v4().to_string();
         let pod = pod_manifest(
             request,
             &self.settings,
@@ -1951,6 +2085,7 @@ impl RemoteProvisioner for KubernetesProvider {
                 deployment_selector: &self.deployment_selector,
                 runtime_class: runtime_class.as_deref(),
                 pull_secrets: &pull_secrets,
+                attempt: &attempt,
             },
         )
         .map_err(|error| SandboxSpawnError::refused("sandbox_runtime_config_invalid", error))?;
@@ -1975,8 +2110,10 @@ impl RemoteProvisioner for KubernetesProvider {
             }
             Ok(Err(error)) => return Err(api_error(&format!("creating pod {name}"), &error)),
             Err(_) => {
-                // The create may still land: make sure it does not outlive us.
-                let _ = delete_pod(&pods, &name, Some(0)).await;
+                // The create may still land: remove it if this attempt's Pod
+                // is there, and only that Pod.
+                self.compensate_unanswered_create(&pods, &name, &attempt)
+                    .await;
                 return Err(SandboxSpawnError::fault(
                     "sandbox_provider_unreachable",
                     format!(
@@ -2009,7 +2146,17 @@ impl RemoteProvisioner for KubernetesProvider {
             }
             Err(error) => {
                 cleanup.disarm();
-                if let Err(cleanup_error) = delete_pod(&pods, &name, Some(0)).await {
+                // Unconfirmed, the Pod stays listed under this request's
+                // runtime key, and the driver tracks it until it is gone.
+                if let Err(cleanup_error) = terminate_pod(
+                    &pods,
+                    &name,
+                    created.metadata.uid.clone(),
+                    self.poll_interval,
+                    TERMINATION_WAIT,
+                )
+                .await
+                {
                     log::warn!("kubernetes: {cleanup_error}");
                 }
                 self.delete_policies(&apis, &name).await;
@@ -2017,6 +2164,7 @@ impl RemoteProvisioner for KubernetesProvider {
             }
         }
     }
+
 
     async fn release_supervisor(
         &self,
@@ -2077,11 +2225,15 @@ impl ContainerApi for KubernetesProvider {
     }
 
     async fn kill(&self, container_id: &str) -> Result<(), String> {
-        delete_pod(&self.apis().await?.pods(), container_id, Some(0)).await
+        let pods = self.apis().await?.pods();
+        terminate_pod(&pods, container_id, None, self.poll_interval, TERMINATION_WAIT).await
     }
 
+    /// Succeeds only once the instance has ended ([`terminate_pod`]); the
+    /// driver records it destroyed and frees its slot on that answer.
     async fn remove(&self, container_id: &str) -> Result<(), String> {
-        delete_pod(&self.apis().await?.pods(), container_id, Some(0)).await
+        let pods = self.apis().await?.pods();
+        terminate_pod(&pods, container_id, None, self.poll_interval, TERMINATION_WAIT).await
     }
 
     async fn labels(&self, container_id: &str) -> Result<Option<BTreeMap<String, String>>, String> {
@@ -2131,7 +2283,10 @@ impl SandboxDockerApi for KubernetesProvider {
             return Ok(None);
         };
         let labels = decode_labels(&pod.metadata)?;
-        let running = pod.status.as_ref().is_some_and(|status| {
+        // A Pod being deleted may still report Running until its kubelet
+        // stops it; it is never an instance to reuse.
+        let terminating = pod.metadata.deletion_timestamp.is_some();
+        let running = !terminating && pod.status.as_ref().is_some_and(|status| {
             status.phase.as_deref() == Some("Running")
                 && status.container_statuses.iter().flatten().any(|container| {
                     container.name == SANDBOX_CONTAINER
@@ -2154,7 +2309,7 @@ impl SandboxDockerApi for KubernetesProvider {
     }
 
     async fn stop_runtime(&self, id: &str) -> Result<(), String> {
-        delete_pod(&self.apis().await?.pods(), id, None).await
+        delete_pod(&self.apis().await?.pods(), id, None, None).await
     }
 
     async fn exec_runtime(&self, spec: RunnerExecSpec) -> Result<RunningRunner, String> {
@@ -2338,6 +2493,7 @@ mod tests {
                 deployment_selector: &deployment_selector(DEPLOYMENT),
                 runtime_class: class,
                 pull_secrets: secrets,
+                attempt: "attempt-1",
             },
         )
         .expect("manifest");
@@ -2802,6 +2958,7 @@ mod tests {
             deployment_selector: "s",
             runtime_class: None,
             pull_secrets: &[],
+            attempt: "attempt-1",
         };
         type Case = (fn(&mut ProvisionRequest), &'static str);
         let cases: Vec<Case> = vec![
@@ -3791,6 +3948,13 @@ users:
             pub server_minor: Option<&'static str>,
             pub log: Vec<String>,
             pub next_uid: u64,
+            /// Every pod delete: name, grace period and uid precondition.
+            pub pod_deletes: Vec<(String, Option<i64>, Option<String>)>,
+            /// Pods whose node never confirms a graceful delete: they stay,
+            /// marked terminating, as on an unreachable node.
+            pub stuck_terminating: BTreeSet<String>,
+            /// Creates that land but whose answer never comes back.
+            pub unanswered_creates: bool,
         }
 
         pub type Shared = Arc<Mutex<Cluster>>;
@@ -3858,6 +4022,18 @@ users:
             uri: Uri,
             body: Bytes,
         ) -> Response {
+            let unanswered = method == Method::POST
+                && uri.path().ends_with("/pods")
+                && cluster.lock().unanswered_creates;
+            let response = respond(&cluster, method, uri, body);
+            if unanswered {
+                // The create landed; its answer arrives after the client gave up.
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+            response
+        }
+
+        fn respond(cluster: &Shared, method: Method, uri: Uri, body: Bytes) -> Response {
             let mut guard = cluster.lock();
             let c = &mut *guard;
             c.log.push(format!(
@@ -3926,6 +4102,34 @@ users:
                     }
                 }
                 (Method::DELETE, ["api", "v1", "namespaces", _, "pods", name]) => {
+                    let options: Value = if body.is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_slice(&body).unwrap()
+                    };
+                    let grace = options["gracePeriodSeconds"].as_i64();
+                    let uid = options["preconditions"]["uid"].as_str().map(str::to_string);
+                    c.pod_deletes.push((name.to_string(), grace, uid.clone()));
+                    let Some(pod) = c.pods.get_mut(*name) else {
+                        return status(404, "NotFound", &format!("pods \"{name}\" not found"));
+                    };
+                    if let Some(uid) = uid {
+                        if pod["metadata"]["uid"] != json!(uid) {
+                            return status(
+                                409,
+                                "Conflict",
+                                &format!("Precondition failed: UID in precondition: {uid}"),
+                            );
+                        }
+                    }
+                    // A force delete (grace 0) drops the object at once; a
+                    // graceful one waits for the kubelet, which never answers
+                    // for a stuck pod.
+                    if grace != Some(0) && c.stuck_terminating.contains(*name) {
+                        pod["metadata"]["deletionTimestamp"] = json!("2026-01-01T00:00:00Z");
+                        let pod = pod.clone();
+                        return ok(StatusCode::OK, &pod);
+                    }
                     remove(&mut c.pods, name)
                 }
                 (Method::PATCH, ["api", "v1", "namespaces", _, "secrets", name]) => {
@@ -4312,6 +4516,92 @@ users:
         p.stop_runtime(NAME).await.unwrap();
         cluster.lock().fail_everything = Some(500);
         assert!(p.remove(NAME).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn removal_is_graceful_and_returns_only_once_the_pod_is_gone() {
+        let cluster = cluster_running();
+        let p = provider(&cluster);
+        p.provision(&request()).await.unwrap();
+        let uid = cluster.lock().pods[NAME]["metadata"]["uid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        p.remove(NAME).await.unwrap();
+
+        assert!(cluster.lock().pods.is_empty());
+        let deletes = cluster.lock().pod_deletes.clone();
+        // Never a force delete: grace 0 would drop the object before the
+        // kubelet stopped anything.
+        assert_eq!(
+            deletes,
+            vec![(NAME.to_string(), Some(REMOVE_GRACE_SECS), Some(uid))]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pod_its_node_never_confirms_is_not_reported_removed() {
+        let cluster = cluster_running();
+        let p = provider(&cluster);
+        p.provision(&request()).await.unwrap();
+        cluster.lock().stuck_terminating.insert(NAME.to_string());
+
+        let error = p.remove(NAME).await.unwrap_err();
+
+        assert!(error.contains("still terminating"), "{error}");
+        assert!(cluster.lock().pods.contains_key(NAME));
+        // A terminating Pod still says Running; it is not one to reuse.
+        let state = p.inspect_runtime(NAME).await.unwrap().unwrap();
+        assert!(!state.running);
+        // Once the node answers, a retry confirms the removal.
+        cluster.lock().stuck_terminating.clear();
+        p.remove(NAME).await.unwrap();
+        assert!(cluster.lock().pods.is_empty());
+    }
+
+    #[tokio::test]
+    async fn removal_never_touches_a_newer_pod_of_the_same_name() {
+        let cluster = cluster_running();
+        let p = provider(&cluster);
+        p.provision(&request()).await.unwrap();
+        let pods = p.apis().await.unwrap().pods();
+        // A precondition naming a replaced Pod deletes nothing.
+        terminate_pod(
+            &pods,
+            NAME,
+            Some("uid-of-an-older-pod".into()),
+            Duration::from_millis(1),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert!(cluster.lock().pods.contains_key(NAME));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_create_removes_only_its_own_attempt() {
+        // Its own attempt landed: it is removed, by uid.
+        let cluster = cluster_running();
+        cluster.lock().unanswered_creates = true;
+        let error = provider(&cluster).provision(&request()).await.unwrap_err();
+        assert_eq!(error.code, "sandbox_provider_unreachable");
+        assert!(cluster.lock().pods.is_empty());
+        let deletes = cluster.lock().pod_deletes.clone();
+        assert_eq!(deletes.len(), 1);
+        assert!(deletes[0].2.is_some(), "the compensation is uid-pinned");
+
+        // Another manager created the Pod of that name: it stays.
+        let cluster = cluster_running();
+        provider(&cluster).provision(&request()).await.unwrap();
+        cluster.lock().pods.get_mut(NAME).unwrap()["metadata"]["annotations"]
+            [PROVISION_ATTEMPT_ANNOTATION] = json!("another-manager");
+        // Its create answers 409 normally; an unanswered one sees the Pod.
+        let p = provider(&cluster);
+        let pods = p.apis().await.unwrap().pods();
+        p.compensate_unanswered_create(&pods, NAME, "this-attempt").await;
+        assert!(cluster.lock().pods.contains_key(NAME));
+        assert!(cluster.lock().pod_deletes.is_empty());
     }
 
     #[tokio::test]

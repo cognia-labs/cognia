@@ -66,6 +66,9 @@ const CLONE_TIMEOUT: Duration = Duration::from_secs(1800);
 const GIT_TIMEOUT: Duration = Duration::from_secs(600);
 /// How often deadlines and idle instances are checked.
 const REAP_INTERVAL: Duration = Duration::from_secs(15);
+/// How often a spawn looks whether the sweep's removal of the instance it
+/// wanted to reuse has finished.
+const RECLAIM_POLL: Duration = Duration::from_millis(100);
 /// How long a deadline waits for sessions to exit before destroying anyway.
 const DEADLINE_GRACE: Duration = Duration::from_secs(30);
 /// The first wait before retrying a destroy the provider refused; it doubles
@@ -127,6 +130,14 @@ struct Instance {
     deadline: tokio::time::Instant,
     /// Agent ids with a live session in it.
     sessions: BTreeSet<String>,
+    /// Agent ids whose spawn chose to reuse it and has not registered its
+    /// session yet ([`RemoteClaim`]). The sweep never reclaims a claimed
+    /// instance.
+    claims: BTreeSet<String>,
+    /// The sweep chose to destroy it. No spawn claims it from then on: both
+    /// decide under the instances lock, so a reuse and a reclaim never both
+    /// take the same instance.
+    reclaiming: bool,
     /// Since when it has had no session (persistent instances only).
     idle_since: Option<tokio::time::Instant>,
     /// When the deadline sweep asked its sessions to stop.
@@ -213,6 +224,8 @@ impl Instance {
             persistent,
             deadline,
             sessions: BTreeSet::new(),
+            claims: BTreeSet::new(),
+            reclaiming: false,
             idle_since,
             stopping_since: None,
             link_generation: 0,
@@ -334,22 +347,46 @@ fn validate_source(source: &RemoteWorkspaceSource) -> Result<(), SandboxSpawnErr
 }
 
 /// The identity a remote runtime is reused by. A persistent instance is one
-/// workspace: the same spec, provider, repository and branch. An ephemeral
-/// one is unique to its spawn.
+/// workspace: the same spec, provider, repository and branch, provisioned
+/// with the same effective resources and isolation (`profile`, see
+/// [`runtime_profile`]). An ephemeral one is unique to its spawn.
 fn remote_runtime_key(
     provider_id: &str,
     spec: &EnvironmentSpec,
     source: &RemoteWorkspaceSource,
+    profile: &str,
     ephemeral: Option<&str>,
 ) -> String {
     let identity = format!(
-        "remote\0{provider_id}\0{}\0{}\0{}\0{}",
+        "remote\0{provider_id}\0{}\0{}\0{}\0{profile}\0{}",
         spec.spec_digest,
         source.remote_url,
         source.branch,
         ephemeral.unwrap_or("persistent"),
     );
     sha256_hex(identity.as_bytes())
+}
+
+/// What an instance is provisioned with beyond the spec. The spec names its
+/// size class only by id, and the provider maps a tier to its own runtime
+/// setting, so an operator resizing a class or remapping a RuntimeClass
+/// changes none of the spec: without these values in the identity, a retained
+/// instance (even one adopted after a Host restart) would keep running with
+/// the resources and isolation it was first created with.
+fn runtime_profile(
+    size: &cognia_environment::catalog::SizeClass,
+    tier: IsolationTier,
+    isolation: Option<&str>,
+) -> String {
+    format!(
+        "cpu={}m;memory={}Mi;ephemeral={}Mi;volume={}Mi;tier={};isolation={}",
+        size.cpu_millis,
+        size.memory_mib,
+        size.ephemeral_storage_mib,
+        size.volume_mib,
+        tier.as_str(),
+        isolation.unwrap_or("-"),
+    )
 }
 
 /// What runs the bundled git as the agent's user, with no inherited config.
@@ -672,10 +709,19 @@ impl DockerSandboxBackend {
         let (user, _) = target_user(&admitted.spec.user, admitted.admission.actual_tier);
         let persistent = admitted.spec.lifecycle == SandboxLifecycleKind::Persistent;
         let ephemeral_identity = format!("{id}:{}", uuid::Uuid::new_v4());
+        let profile = runtime_profile(
+            &admitted.admission.size_class,
+            admitted.admission.actual_tier,
+            remote
+                .provisioner
+                .isolation_profile(admitted.admission.actual_tier)
+                .as_deref(),
+        );
         let mut key = remote_runtime_key(
             &remote.provider_id,
             &admitted.spec,
             &source,
+            &profile,
             (!persistent).then_some(ephemeral_identity.as_str()),
         );
         if network_ceiling != NetworkPolicy::On {
@@ -754,12 +800,12 @@ impl DockerSandboxBackend {
 
         let lock = self.stage_lock(&format!("remote:{key}"));
         let _guard = lock.lock().await;
-        let (instance, fresh) = match persistent {
-            true => match self.retained_remote_instance(&key).await? {
-                Some(instance) => (instance, false),
-                None => (self.provision_instance(&request, persistent).await?, true),
+        let (instance, fresh, claim) = match persistent {
+            true => match self.retained_remote_instance(&key, &id).await? {
+                Some((instance, claim)) => (instance, false, Some(claim)),
+                None => (self.provision_instance(&request, persistent).await?, true, None),
             },
-            false => (self.provision_instance(&request, persistent).await?, true),
+            false => (self.provision_instance(&request, persistent).await?, true, None),
         };
         // Until the session owns it, a failure destroys what was created.
         let mut teardown = InstanceTeardown {
@@ -873,7 +919,11 @@ impl DockerSandboxBackend {
                 .delivery_sinks
                 .push((session.clone(), id.clone(), Arc::clone(&sink)));
             entry.sessions.insert(id.clone());
+            entry.claims.remove(&id);
             entry.idle_since = None;
+        }
+        if let Some(claim) = claim {
+            claim.settle();
         }
         teardown.armed = false;
 
@@ -898,9 +948,15 @@ impl DockerSandboxBackend {
     }
 
     /// A retained persistent instance for `key`, running again if the
-    /// provider can restart it. One that cannot be restarted is destroyed so
-    /// a fresh one takes its place.
-    async fn retained_remote_instance(&self, key: &str) -> Result<Option<String>, SandboxSpawnError> {
+    /// provider can restart it, and claimed for `agent_id` ([`RemoteClaim`])
+    /// so the idle sweep cannot destroy it before the session registers. One
+    /// that cannot be restarted is destroyed so a fresh one takes its place;
+    /// one the sweep is already reclaiming is waited out, then replaced.
+    async fn retained_remote_instance(
+        &self,
+        key: &str,
+        agent_id: &str,
+    ) -> Result<Option<(String, RemoteClaim)>, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
         let owned = self
             .api
@@ -930,6 +986,10 @@ impl DockerSandboxBackend {
                 "the previous instance for this workspace is still being removed",
             )
         };
+        if self.wait_out_reclaim(&existing.id).await {
+            // The sweep destroyed it: provision a fresh one in its place.
+            return Ok(None);
+        }
         let removing = remote
             .instances
             .lock()
@@ -942,22 +1002,47 @@ impl DockerSandboxBackend {
                 Err(still_removing())
             };
         }
-        {
-            let mut instances = remote.instances.lock();
-            if let Some(entry) = instances.get_mut(&existing.id) {
-                if let Some(held) = entry.held.as_mut() {
-                    if held.in_flight {
-                        return Err(fault(
-                            "sandbox_persistent_runtime_failed",
-                            "the previous session's work in this workspace is still being delivered",
-                        ));
-                    }
-                    // The new session's own end delivers this work with
-                    // its own; no retry may commit under a running agent.
-                    held.next_at = entry.deadline;
-                }
-            }
+        // An instance this process does not track yet (adopted after a
+        // restart) takes a capacity slot before anything restarts it: at
+        // capacity it stays as it is, instead of running untracked.
+        if !remote.instances.lock().contains_key(&existing.id) {
+            let slot = self.remote_slot().await?;
+            let deadline = deadline_from_labels(&existing.labels, remote.limits.max_lifetime);
+            remote
+                .instances
+                .lock()
+                .entry(existing.id.clone())
+                .or_insert_with(|| Instance::new(slot, true, deadline, None));
         }
+        let claim = {
+            let mut instances = remote.instances.lock();
+            let Some(entry) = instances.get_mut(&existing.id) else {
+                // Removed while the slot was being taken.
+                return Ok(None);
+            };
+            if entry.reclaiming || entry.destroy_retry.is_some() {
+                return Err(still_removing());
+            }
+            if let Some(held) = entry.held.as_mut() {
+                if held.in_flight {
+                    return Err(fault(
+                        "sandbox_persistent_runtime_failed",
+                        "the previous session's work in this workspace is still being delivered",
+                    ));
+                }
+                // The new session's own end delivers this work with
+                // its own; no retry may commit under a running agent.
+                held.next_at = entry.deadline;
+            }
+            entry.claims.insert(agent_id.to_string());
+            entry.idle_since = None;
+            RemoteClaim {
+                backend: self.own.clone(),
+                instance: existing.id.clone(),
+                agent_id: agent_id.to_string(),
+                armed: true,
+            }
+        };
         let state = self
             .api
             .inspect_runtime(&existing.id)
@@ -973,6 +1058,7 @@ impl DockerSandboxBackend {
                     remote.provisioner.kind(),
                     existing.id
                 );
+                drop(claim);
                 return if self.destroy_instance(&existing.id).await {
                     Ok(None)
                 } else {
@@ -980,15 +1066,31 @@ impl DockerSandboxBackend {
                 };
             }
         }
-        if !remote.instances.lock().contains_key(&existing.id) {
-            let slot = self.remote_slot().await?;
-            let deadline = deadline_from_labels(&existing.labels, remote.limits.max_lifetime);
-            remote.instances.lock().insert(
-                existing.id.clone(),
-                Instance::new(slot, true, deadline, None),
-            );
+        Ok(Some((existing.id, claim)))
+    }
+
+    /// When the sweep is reclaiming `instance`, wait (up to
+    /// [`CAPACITY_WAIT`]) for that removal to finish. `true` once it is gone;
+    /// `false` when it was not being reclaimed, or its removal failed and is
+    /// now a retried one (`destroy_retry`), which the caller handles.
+    async fn wait_out_reclaim(&self, instance: &str) -> bool {
+        let Some(remote) = self.remote.as_ref() else {
+            return false;
+        };
+        let deadline = tokio::time::Instant::now() + CAPACITY_WAIT;
+        loop {
+            match remote.instances.lock().get(instance) {
+                None => return true,
+                Some(entry) if !entry.reclaiming || entry.destroy_retry.is_some() => {
+                    return false
+                }
+                Some(_) => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(RECLAIM_POLL).await;
         }
-        Ok(Some(existing.id))
     }
 
     async fn remote_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, SandboxSpawnError> {
@@ -1020,7 +1122,13 @@ impl DockerSandboxBackend {
     ) -> Result<String, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
         let slot = self.remote_slot().await?;
-        let instance = remote.provisioner.provision(request).await?;
+        let instance = match remote.provisioner.provision(request).await {
+            Ok(instance) => instance,
+            Err(error) => {
+                self.track_provision_leftovers(request, slot).await;
+                return Err(error);
+            }
+        };
         remote.instances.lock().insert(
             instance.clone(),
             Instance::new(
@@ -1031,6 +1139,65 @@ impl DockerSandboxBackend {
             ),
         );
         Ok(instance)
+    }
+
+    /// A failed provisioning may leave an instance the provider could not
+    /// confirm removed: a Kubernetes Pod still terminating on an unreachable
+    /// node, or a create that landed after its answer timed out. Track each
+    /// one carrying this request's runtime key as a removal to retry, holding
+    /// the slot, so the capacity is not handed out again until the provider
+    /// confirms the instance is gone.
+    async fn track_provision_leftovers(
+        &self,
+        request: &ProvisionRequest,
+        slot: tokio::sync::OwnedSemaphorePermit,
+    ) {
+        let Some(remote) = self.remote.as_ref() else {
+            return;
+        };
+        let Some(key) = request.labels.get(RUNTIME_KEY_LABEL) else {
+            return;
+        };
+        let owned = match self.api.list_owned().await {
+            Ok(owned) => owned,
+            Err(error) => {
+                log::warn!(
+                    "listing {} instances after a failed provisioning failed: {error}",
+                    remote.provisioner.kind()
+                );
+                return;
+            }
+        };
+        let mut slot = Some(slot);
+        for item in owned {
+            if item.deployment() != Some(self.config.deployment_id.as_str())
+                || item.labels.get(RUNTIME_KEY_LABEL) != Some(key)
+            {
+                continue;
+            }
+            let mut instances = remote.instances.lock();
+            if instances.contains_key(&item.id) {
+                continue;
+            }
+            let permit = slot.take().unwrap_or_else(|| {
+                Arc::new(tokio::sync::Semaphore::new(1))
+                    .try_acquire_owned()
+                    .expect("the leftover slot")
+            });
+            let mut entry = Instance::new(
+                permit,
+                false,
+                deadline_from_labels(&item.labels, remote.limits.max_lifetime),
+                None,
+            );
+            entry.destroy_retry = Some(DestroyRetry::after(1));
+            log::warn!(
+                "a failed provisioning left {} instance {} behind; removing it until the provider confirms",
+                remote.provisioner.kind(),
+                item.id
+            );
+            instances.insert(item.id, entry);
+        }
     }
 
     fn delivery_cleanup(&self, instance: &str, safe: bool) -> CleanupState {
@@ -2092,6 +2259,7 @@ impl DockerSandboxBackend {
                     if let Some(held) = entry.held.take() {
                         overrun.push((id.clone(), held));
                     }
+                    entry.reclaiming = true;
                     destroy.push(id.clone());
                     continue;
                 }
@@ -2102,12 +2270,18 @@ impl DockerSandboxBackend {
                             stop_sessions.extend(entry.sessions.iter().cloned());
                         }
                         Some(since) if now < since + DEADLINE_GRACE => {}
+                        // A spawn is still attaching: its session is stopped
+                        // on a later sweep, or its failure drops the claim.
+                        _ if !entry.claims.is_empty() => {}
                         _ => match entry.held.as_mut() {
                             Some(held) => {
                                 held.in_flight = true;
                                 held_at_deadline.push(id.clone());
                             }
-                            None => destroy.push(id.clone()),
+                            None => {
+                                entry.reclaiming = true;
+                                destroy.push(id.clone());
+                            }
                         },
                     }
                 } else if let Some(held) = entry.held.as_mut() {
@@ -2117,10 +2291,12 @@ impl DockerSandboxBackend {
                     }
                 } else if entry.persistent
                     && entry.sessions.is_empty()
+                    && entry.claims.is_empty()
                     && entry
                         .idle_since
                         .is_some_and(|since| now >= since + remote.limits.idle_timeout)
                 {
+                    entry.reclaiming = true;
                     destroy.push(id.clone());
                 }
             }
@@ -2327,6 +2503,44 @@ fn deadline_from_labels(labels: &BTreeMap<String, String>, max: Duration) -> tok
 
 /// Destroys a freshly provisioned instance if preparation fails before the
 /// session owns it.
+/// A spawn reusing a persistent instance, from the moment it chose the
+/// instance until its session is registered (`settle`). Dropped unsettled
+/// (the spawn failed or was cancelled), the claim is released and an instance
+/// left without sessions starts its idle clock again.
+struct RemoteClaim {
+    backend: Weak<DockerSandboxBackend>,
+    instance: String,
+    agent_id: String,
+    armed: bool,
+}
+
+impl RemoteClaim {
+    fn settle(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RemoteClaim {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(backend) = self.backend.upgrade() else {
+            return;
+        };
+        let Some(remote) = backend.remote.as_ref() else {
+            return;
+        };
+        let mut instances = remote.instances.lock();
+        if let Some(entry) = instances.get_mut(&self.instance) {
+            entry.claims.remove(&self.agent_id);
+            if entry.sessions.is_empty() && entry.claims.is_empty() && entry.idle_since.is_none() {
+                entry.idle_since = Some(tokio::time::Instant::now());
+            }
+        }
+    }
+}
+
 struct InstanceTeardown {
     backend: Weak<DockerSandboxBackend>,
     instance: String,
@@ -3458,6 +3672,138 @@ mod tests {
         assert_eq!(remote.fake.removed.lock().clone(), vec!["instance-1".to_string()]);
     }
 
+    /// The persistent workspace key the first spawn provisioned under.
+    fn provisioned_key(remote: &Remote) -> String {
+        remote.fake.provisions.lock()[0].labels[RUNTIME_KEY_LABEL].clone()
+    }
+
+    async fn persistent_idle_instance(limit: u32) -> (Remote, EnvironmentSpec) {
+        let mut environment = spec(EgressTier::Off, None);
+        environment.lifecycle = SandboxLifecycleKind::Persistent;
+        let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), limit);
+        remote.spawn(remote_config("agent-1", &environment)).await.unwrap();
+        remote.exit_session();
+        remote
+            .until("the first session to finish", |remote| {
+                !remote.events(WORKSPACE_PUBLISH_CHANNEL).is_empty()
+            })
+            .await;
+        (remote, environment)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_idle_sweep_never_reclaims_an_instance_a_spawn_is_attaching_to() {
+        let (remote, _environment) = persistent_idle_instance(2).await;
+        tokio::time::advance(Duration::from_secs(601)).await;
+        // A spawn has chosen the idle instance and is still attaching.
+        let (instance, claim) = remote
+            .backend
+            .retained_remote_instance(&provisioned_key(&remote), "agent-2")
+            .await
+            .unwrap()
+            .expect("the retained instance");
+        assert_eq!(instance, "instance-1");
+
+        remote.backend.sweep_remote_instances().await;
+        assert!(remote.fake.removed.lock().is_empty(), "claimed, so not reclaimed");
+
+        // The spawn failed: the claim goes, and the idle clock starts over.
+        drop(claim);
+        remote.backend.sweep_remote_instances().await;
+        assert!(remote.fake.removed.lock().is_empty());
+        tokio::time::advance(Duration::from_secs(601)).await;
+        remote.backend.sweep_remote_instances().await;
+        assert_eq!(remote.fake.removed.lock().clone(), vec!["instance-1".to_string()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_spawn_never_reuses_an_instance_the_sweep_is_reclaiming() {
+        let (remote, _environment) = persistent_idle_instance(2).await;
+        let remote_parts = remote.backend.remote.as_ref().unwrap();
+        // The sweep chose it and its removal is in flight.
+        remote_parts
+            .instances
+            .lock()
+            .get_mut("instance-1")
+            .unwrap()
+            .reclaiming = true;
+        let backend = Arc::clone(&remote.backend);
+        let removal = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            backend.destroy_instance("instance-1").await
+        });
+
+        let reused = remote
+            .backend
+            .retained_remote_instance(&provisioned_key(&remote), "agent-2")
+            .await
+            .unwrap();
+
+        assert!(reused.is_none(), "it waits the removal out and provisions afresh");
+        assert!(removal.await.unwrap());
+        assert_eq!(remote.fake.removed.lock().clone(), vec!["instance-1".to_string()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_untracked_instance_is_not_restarted_without_a_capacity_slot() {
+        let (remote, environment) = persistent_idle_instance(1).await;
+        let remote_parts = remote.backend.remote.as_ref().unwrap();
+        // After a restart this process no longer tracks it, it has stopped,
+        // and other work holds the only slot.
+        remote_parts.instances.lock().remove("instance-1");
+        remote.fake.stop_runtime("instance-1").await.unwrap();
+        let permit = remote_parts.slots.clone().try_acquire_owned().unwrap();
+        remote_parts.instances.lock().insert(
+            "other".into(),
+            Instance::new(permit, false, tokio::time::Instant::now() + Duration::from_secs(3600), None),
+        );
+
+        let error = remote
+            .spawn(remote_config("agent-2", &environment))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "sandbox_provider_capacity");
+        assert!(!remote.fake.instances.lock()["instance-1"].1, "never restarted");
+        assert!(!remote_parts.instances.lock().contains_key("instance-1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_provisioning_holds_its_slot_until_the_leftover_is_removed() {
+        let environment = spec(EgressTier::Off, None);
+        let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), 1);
+        *remote.fake.provision_error.lock() = Some(SandboxSpawnError::fault(
+            "sandbox_provider_unreachable",
+            "the pod never became ready",
+        ));
+        *remote.fake.provision_leaves_instance.lock() = true;
+        *remote.fake.remove_failures.lock() = 1;
+
+        let error = remote.spawn(remote_config("a", &environment)).await.unwrap_err();
+        assert_eq!(error.code, "sandbox_provider_unreachable");
+        let remote_parts = remote.backend.remote.as_ref().unwrap();
+        assert!(remote_parts
+            .instances
+            .lock()
+            .get("instance-1")
+            .is_some_and(|entry| entry.destroy_retry.is_some()));
+
+        // Its slot is not handed out while the provider has not confirmed.
+        *remote.fake.provision_error.lock() = None;
+        let error = remote.spawn(remote_config("b", &environment)).await.unwrap_err();
+        assert_eq!(error.code, "sandbox_provider_capacity");
+
+        // The first retried removal is refused; the next one confirms.
+        tokio::time::advance(Duration::from_secs(16)).await;
+        remote.backend.sweep_remote_instances().await;
+        assert!(remote.fake.removed.lock().is_empty());
+        tokio::time::advance(Duration::from_secs(31)).await;
+        remote.backend.sweep_remote_instances().await;
+        assert_eq!(remote.fake.removed.lock().clone(), vec!["instance-1".to_string()]);
+        remote.spawn(remote_config("c", &environment)).await.unwrap();
+        remote.backend.kill_all().await.unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_deadline_stops_sessions_and_destroys_the_instance() {
         let environment = spec(EgressTier::Off, None);
@@ -3704,16 +4050,66 @@ mod tests {
     #[test]
     fn runtime_keys_separate_workspaces_and_ephemeral_spawns() {
         let environment = spec(EgressTier::Off, None);
-        let base = remote_runtime_key("cloud", &environment, &source(), None);
+        let base = remote_runtime_key("cloud", &environment, &source(), PROFILE, None);
         let mut other_branch = source();
         other_branch.branch = "cognia/task-2".into();
-        assert_ne!(base, remote_runtime_key("cloud", &environment, &other_branch, None));
-        assert_ne!(base, remote_runtime_key("k8s", &environment, &source(), None));
-        assert_ne!(base, remote_runtime_key("cloud", &environment, &source(), Some("agent:1")));
+        assert_ne!(base, remote_runtime_key("cloud", &environment, &other_branch, PROFILE, None));
+        assert_ne!(base, remote_runtime_key("k8s", &environment, &source(), PROFILE, None));
+        assert_ne!(base, remote_runtime_key("cloud", &environment, &source(), PROFILE, Some("agent:1")));
         // The credential is never part of an identity.
         let mut rotated = source();
         rotated.credential = Some("another".into());
-        assert_eq!(base, remote_runtime_key("cloud", &environment, &rotated, None));
+        assert_eq!(base, remote_runtime_key("cloud", &environment, &rotated, PROFILE, None));
+    }
+
+    const PROFILE: &str = "cpu=2000m;memory=4096Mi;ephemeral=10240Mi;volume=20480Mi;tier=vm;isolation=-";
+
+    #[test]
+    fn a_persistent_identity_follows_the_effective_resources_and_isolation() {
+        let environment = spec(EgressTier::Off, None);
+        let size = cognia_environment::catalog::SizeClass {
+            id: "medium".into(),
+            label: "Medium".into(),
+            cpu_millis: 2000,
+            memory_mib: 4096,
+            ephemeral_storage_mib: 10_240,
+            volume_mib: 20_480,
+            gpu: None,
+        };
+        let profile = |size: &cognia_environment::catalog::SizeClass, tier, isolation| {
+            remote_runtime_key(
+                "k8s",
+                &environment,
+                &source(),
+                &runtime_profile(size, tier, isolation),
+                None,
+            )
+        };
+        let base = profile(&size, IsolationTier::Gvisor, Some("runtimeClassName=gvisor"));
+        assert_eq!(
+            base,
+            profile(&size, IsolationTier::Gvisor, Some("runtimeClassName=gvisor"))
+        );
+        // The operator resizes the class under the same id: the spec digest
+        // does not change, the identity does.
+        for resize in [
+            |s: &mut cognia_environment::catalog::SizeClass| s.cpu_millis = 4000,
+            |s: &mut cognia_environment::catalog::SizeClass| s.memory_mib = 8192,
+            |s: &mut cognia_environment::catalog::SizeClass| s.ephemeral_storage_mib = 1,
+            |s: &mut cognia_environment::catalog::SizeClass| s.volume_mib = 1,
+        ] {
+            let mut resized = size.clone();
+            resize(&mut resized);
+            assert_ne!(
+                base,
+                profile(&resized, IsolationTier::Gvisor, Some("runtimeClassName=gvisor"))
+            );
+        }
+        assert_ne!(base, profile(&size, IsolationTier::Vm, Some("runtimeClassName=gvisor")));
+        assert_ne!(
+            base,
+            profile(&size, IsolationTier::Gvisor, Some("runtimeClassName=gvisor-v2"))
+        );
     }
 
     #[test]

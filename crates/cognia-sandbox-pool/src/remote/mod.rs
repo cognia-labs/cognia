@@ -142,6 +142,15 @@ pub trait RemoteProvisioner: Send + Sync + 'static {
         request: &ProvisionRequest,
     ) -> Result<(), SandboxSpawnError>;
 
+    /// What, besides the size class and the tier, decides how an instance of
+    /// `tier` runs on this provider (a Kubernetes RuntimeClass name). It is
+    /// part of a persistent instance's identity, so changing it provisions a
+    /// new instance instead of reusing one started under the old setting.
+    /// Default: nothing beyond the tier.
+    fn isolation_profile(&self, _tier: IsolationTier) -> Option<String> {
+        None
+    }
+
     /// What this provider's own API can preserve. The Host intersects it with
     /// what it implements for remote runtimes, so a provider can only narrow,
     /// never widen, the snapshot surface. Default: nothing.

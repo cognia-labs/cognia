@@ -1,10 +1,12 @@
 //! E2B templates: the user's image with the agent bundle injected (ADR-0221
 //! D4).
 //!
-//! One template per (user image digest, bundle digest, size class), because
-//! E2B sizes a sandbox by its template. The name is derived from those three,
-//! so every Host sharing an E2B team finds and reuses a ready template instead
-//! of building its own. A build (Build System 2.0) is:
+//! One template per (user image digest, bundle digest, size class and the
+//! CPUs and memory that class resolves to), because E2B sizes a sandbox by its
+//! template. The name is derived from all of them, so every Host sharing an
+//! E2B team finds and reuses a ready template instead of building its own,
+//! and resizing a class under the same id builds a new template instead of
+//! reusing one sized for the old values. A build (Build System 2.0) is:
 //!
 //! 1. `fromImage` the digest-pinned user image, with pull credentials only
 //!    when the driver handed them over (delegated registries, G12);
@@ -94,16 +96,19 @@ fn size_part(id: &str) -> String {
     }
 }
 
-/// `<prefix>-<digest12(image)>-<digest12(bundle)>-<size>`: deterministic, so
-/// a second Host reuses the first Host's template.
+/// `<prefix>-<digest12(image)>-<digest12(bundle)>-<size>-<cpus>c<memory>m`:
+/// deterministic, so a second Host reuses the first Host's template. The
+/// resolved resources are part of it because a ready template is reused by
+/// name alone and E2B fixes a sandbox's CPUs and memory at template build.
 pub(super) fn template_name(
     prefix: &str,
     image: &PinnedImage,
     bundle: &PinnedImage,
     size: &SizeClass,
 ) -> String {
+    let (cpus, memory) = resources(size);
     format!(
-        "{prefix}-{}-{}-{}",
+        "{prefix}-{}-{}-{}-{cpus}c{memory}m",
         digest12(&image.digest),
         digest12(&bundle.digest),
         size_part(&size.id)
@@ -353,14 +358,20 @@ mod tests {
             &bundle,
             &size("Medium (4 vCPU)", 4000, 8192),
         );
-        assert_eq!(name, "cognia-aaaaaaaaaaaa-bbbbbbbbbbbb-medium--4-vcpu");
+        assert_eq!(name, "cognia-aaaaaaaaaaaa-bbbbbbbbbbbb-medium--4-vcpu-4c8192m");
         assert!(name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'));
         assert_eq!(
             template_name("cognia", &image, &bundle, &size("???", 1, 1)),
-            "cognia-aaaaaaaaaaaa-bbbbbbbbbbbb-size"
+            "cognia-aaaaaaaaaaaa-bbbbbbbbbbbb-size-1c128m"
         );
+        // A class resized under the same id never shares the old template.
+        let small = template_name("cognia", &image, &bundle, &size("medium", 1000, 1024));
+        let resized = template_name("cognia", &image, &bundle, &size("medium", 3000, 4096));
+        assert_ne!(small, resized);
+        assert_eq!(resources(&size("medium", 1000, 1024)), (1, 1024));
+        assert_eq!(resources(&size("medium", 3000, 4096)), (3, 4096));
         let long = template_name("cognia", &image, &bundle, &size(&"x".repeat(200), 1, 1));
         assert!(long.len() <= 128, "{}", long.len());
         assert_ne!(

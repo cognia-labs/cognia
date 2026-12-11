@@ -44,6 +44,9 @@ pub(crate) struct FakeRemote {
     pub enforces_allowlist: bool,
     pub delegated: Vec<String>,
     pub provision_error: Mutex<Option<SandboxSpawnError>>,
+    /// A failing provision still creates its instance first (a Kubernetes
+    /// Pod whose removal the node never confirmed).
+    pub provision_leaves_instance: Mutex<bool>,
     /// Whether `start_runtime` works (E2B resumes; a Kubernetes pod cannot).
     pub restartable: bool,
     /// What the provider declares it can preserve (E2B: pause and memory).
@@ -74,6 +77,7 @@ impl FakeRemote {
             enforces_allowlist: true,
             delegated: Vec::new(),
             provision_error: Mutex::new(None),
+            provision_leaves_instance: Mutex::new(false),
             restartable: true,
             snapshot: Mutex::new(crate::runtime::SnapshotCapabilities {
                 pause_resume: kind == "e2b",
@@ -201,8 +205,9 @@ impl RemoteProvisioner for FakeRemote {
     }
     async fn provision(&self, request: &ProvisionRequest) -> Result<String, SandboxSpawnError> {
         self.provisions.lock().push(request.clone());
-        if let Some(error) = self.provision_error.lock().clone() {
-            return Err(error);
+        let error = self.provision_error.lock().clone();
+        if error.is_some() && !*self.provision_leaves_instance.lock() {
+            return Err(error.expect("checked"));
         }
         let id = {
             let mut counter = self.counter.lock();
@@ -212,7 +217,10 @@ impl RemoteProvisioner for FakeRemote {
         self.instances
             .lock()
             .insert(id.clone(), (request.labels.clone(), true));
-        Ok(id)
+        match error {
+            Some(error) => Err(error),
+            None => Ok(id),
+        }
     }
     async fn release_supervisor(
         &self,
