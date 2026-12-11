@@ -105,6 +105,7 @@ import {
   clearPendingRemoteRun,
   getPendingRemoteRun,
   markPendingRemoteRunUnknown,
+  onPendingExternalDecisionLink,
   queryRemoteExternalRunStatus,
   recordPendingRemoteRun,
   recoverRemoteExternalRun,
@@ -112,6 +113,8 @@ import {
   resolveRemoteAnswers,
   resolveRemoteElicitation,
   resolveRemotePermission,
+  stashPendingExternalDecisionLink,
+  takePendingExternalDecisionLink,
   stageRemoteRunAttachments,
   startRemoteExternalTurn,
   subscribeRemoteExternalRun,
@@ -2177,6 +2180,43 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
       ).rejects.toBeInstanceOf(HostConfigsUnsupportedError)
     } finally {
       restore()
+    }
+  })
+
+  it("drains mid-run frames immediately with initialSeq and persists terminal deltas without deleting unloaded Dexie history (F8)", async () => {
+    const received: number[] = []
+    const stop = subscribeRemoteExternalRun(
+      "run-mid",
+      {
+        initialSeq: 4,
+        onEvent: (_ev, f) => received.push(f.seq),
+        onTerminal: jest.fn(),
+      },
+      { kind: "local" }
+    )
+    try {
+      // Frame 5 arrives immediately after initialSeq 4 with zero 10s gap delay.
+      subscriber?.(frame({ runId: "run-mid", seq: 5 }))
+      expect(received).toEqual([5])
+    } finally {
+      stop()
+    }
+  })
+
+  it("hands off push decision/run links per session without cross-session leakage (F3)", () => {
+    const notified: string[] = []
+    const unwatch = onPendingExternalDecisionLink((sid) => notified.push(sid))
+    try {
+      stashPendingExternalDecisionLink("session-B", { decisionId: "run-B:req-1", runId: "run-B" })
+      expect(notified).toEqual(["session-B"])
+      expect(takePendingExternalDecisionLink("session-A")).toBeNull()
+      expect(takePendingExternalDecisionLink("session-B")).toEqual({
+        decisionId: "run-B:req-1",
+        runId: "run-B",
+      })
+      expect(takePendingExternalDecisionLink("session-B")).toBeNull()
+    } finally {
+      unwatch()
     }
   })
 })

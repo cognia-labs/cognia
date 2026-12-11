@@ -167,4 +167,25 @@ describe("createSessionOnPairedHost", () => {
     expect(enqueue.mock.calls[0][0].action.seed).toHaveProperty("execution")
     expect(enqueue.mock.calls[1][0].action.seed).toEqual({ projectId: "p1" })
   })
+
+  it("omits seed.execution upfront (even while offline) when the Host manifest lacks session_execution_seed (F2)", async () => {
+    const { enqueue, deps: d } = deps({ outcome: "pending" })
+    const result = await createSessionOnPairedHost(
+      session({
+        projectId: "p1",
+        executionContext: {
+          location: "managedWorktree",
+          projectId: "p1",
+          projectRoot: "/repo",
+          taskWorkspace: { taskId: "t", workspaceKey: "k" },
+          execution: { mode: "managed", base: { kind: "gitRef", gitRef: "main" }, roots: [] },
+        },
+      }),
+      { title: "Offline old Host" },
+      { ...d, supportsExecutionSeed: () => false }
+    )
+    expect(result).toBe("pending")
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    expect(enqueue.mock.calls[0][0].action.seed).toEqual({ projectId: "p1" })
+  })
 })

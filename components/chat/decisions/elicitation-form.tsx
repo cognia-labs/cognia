@@ -121,15 +121,7 @@ export function elicitationChoices(schema: ChoiceBearing): Array<{ value: string
 
 /** The value a field starts at, so a supplied default is not silently dropped. */
 function initialValue(schema: AcpElicitationPropertySchema): AcpElicitationValue {
-  if (schema.default !== undefined) {
-    if (
-      (schema.type === "integer" || schema.type === "number") &&
-      typeof schema.default === "number"
-    ) {
-      return String(schema.default)
-    }
-    return schema.default
-  }
+  if (schema.default !== undefined) return schema.default
   switch (schema.type) {
     case "boolean":
       return false

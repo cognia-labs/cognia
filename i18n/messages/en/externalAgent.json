@@ -109,6 +109,7 @@
   "elicitation": {
     "decline": "Decline",
     "dismiss": "Dismiss",
+    "hostAnswersUnsupported": "Update the paired Host to submit structured answers. You can still decline this request.",
     "punycodeWarning": "This address uses characters that can imitate another domain. Check it before continuing.",
     "submit": "Submit",
     "title": "The agent needs an answer",

@@ -710,7 +710,8 @@ describe("structured user-input and MCP elicitation permission forms (F7)", () =
       hostAnswersUnsupported: true,
     })!
 
-    expect(pending.request.message).toMatch(/Host update required/i)
+    expect(pending.hostAnswersUnsupported).toBe(true)
+    expect(pending.request.message).toBe("Configure job")
     const props = pending.request.requestedSchema!.properties
     expect(props.tag__other).toBeDefined()
     expect(props.retries).toMatchObject({ type: "integer", minimum: 1, maximum: 5, default: 2 })
@@ -728,9 +729,9 @@ describe("structured user-input and MCP elicitation permission forms (F7)", () =
       },
     })
 
-    // Defaults populate numeric field; invalid float/out-of-range blocks submit before Codex declines.
+    // Defaults preserve native JSON number; invalid float/out-of-range blocks submit before Codex declines.
     const initial = initialElicitationValues(props)
-    expect(initial.retries).toBe("2")
+    expect(initial.retries).toBe(2)
     expect(
       isElicitationComplete(
         props,

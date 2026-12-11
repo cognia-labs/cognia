@@ -102,6 +102,7 @@ describe("host feature manifest", () => {
         "host_state_turn_fence",
         "host_state_message_branch",
         "host_state_enqueue_after_turn",
+        "host_state_session_execution_seed",
       ],
     })
     expect(manifest.features["room.host-run"]).toEqual({

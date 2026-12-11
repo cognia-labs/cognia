@@ -46,23 +46,35 @@ export interface ExternalAgentElicitationDialogProps {
   request: AcpElicitationRequest | null
   /** Deliver an answer. Reject to keep the question and allow an explicit retry. */
   onRespond: (response: AcpElicitationResponse) => void | Promise<void>
+  /** True when the paired Host predates structured `answers` support (F7). */
+  hostAnswersUnsupported?: boolean
 }
 
 export function ExternalAgentElicitationDialog({
   request,
   onRespond,
+  hostAnswersUnsupported,
 }: ExternalAgentElicitationDialogProps) {
   if (!request) return null
 
-  return <ExternalAgentElicitationForm key={request.id} request={request} onRespond={onRespond} />
+  return (
+    <ExternalAgentElicitationForm
+      key={request.id}
+      request={request}
+      onRespond={onRespond}
+      hostAnswersUnsupported={hostAnswersUnsupported}
+    />
+  )
 }
 
 function ExternalAgentElicitationForm({
   request,
   onRespond,
+  hostAnswersUnsupported = false,
 }: {
   request: AcpElicitationRequest
   onRespond: (response: AcpElicitationResponse) => void | Promise<void>
+  hostAnswersUnsupported?: boolean
 }) {
   const t = useTranslations("externalAgent.elicitation")
   const properties = request.requestedSchema?.properties ?? {}
@@ -115,9 +127,23 @@ function ExternalAgentElicitationForm({
           <DialogDescription>{request.message}</DialogDescription>
         </DialogHeader>
 
-        <fieldset disabled={submitting} className="min-w-0 border-0 p-0">
-          <ElicitationForm request={request} values={values} onValuesChange={setValues} />
+        <fieldset disabled={submitting || hostAnswersUnsupported} className="min-w-0 border-0 p-0">
+          <ElicitationForm
+            request={request}
+            values={values}
+            onValuesChange={setValues}
+            disabled={submitting || hostAnswersUnsupported}
+          />
         </fieldset>
+        {hostAnswersUnsupported && (
+          <p
+            role="alert"
+            className="text-sm text-destructive"
+            data-testid="elicitation-host-unsupported"
+          >
+            {t("hostAnswersUnsupported")}
+          </p>
+        )}
         {failed && (
           <p role="alert" className="text-sm text-destructive">
             {t("responseFailed")}
@@ -128,7 +154,10 @@ function ExternalAgentElicitationForm({
           <Button disabled={submitting} variant="ghost" onClick={() => void respond("decline")}>
             {t("decline")}
           </Button>
-          <Button disabled={submitting || !complete} onClick={() => void respond("accept")}>
+          <Button
+            disabled={submitting || !complete || hostAnswersUnsupported}
+            onClick={() => void respond("accept")}
+          >
             {t("submit")}
           </Button>
         </DialogFooter>

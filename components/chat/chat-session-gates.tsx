@@ -32,25 +32,37 @@ export function ChatSessionGates({
   const pending = useSessionPendingElicitation(sessionId)
 
   // Rehydrate still-open remote external-agent approvals/forms/questions and
-  // re-attach live stream updates when a conversation reopens after background,
-  // cold start, storage eviction, or tapping a push notification (F3, F8).
+  // re-attach live stream updates when a conversation opens, returns to the
+  // foreground, or receives a push deep link for this exact session (F3, F8).
   useEffect(() => {
     let cancelled = false
     let stopLive: (() => void) | undefined
-    void (async () => {
-      const [{ getPendingRemoteRun, recoverRemoteExternalRun }, { hostSupportsRunStatusQuery }] =
-        await Promise.all([
-          import("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
-          import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs"),
-        ])
+    let unwatchLink: (() => void) | undefined
+
+    const runRecovery = async () => {
+      const [
+        { getPendingRemoteRun, recoverRemoteExternalRun, takePendingExternalDecisionLink },
+        { hostSupportsRunStatusQuery },
+      ] = await Promise.all([
+        import("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
+        import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs"),
+      ])
       if (cancelled) return
 
       const pendingRun = getPendingRemoteRun(sessionId)
+      const stashed = takePendingExternalDecisionLink(sessionId)
       const params =
         typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null
-      const urlDecision = params?.get("decision")?.trim() || undefined
+      const urlSession = params?.get("session")?.trim() || undefined
+      // Only read URL `decision`/`run` params when they target THIS session;
+      // never steal another session's deep-link params during cold-start routing.
+      const urlMatchesSession = !urlSession || urlSession === sessionId
+      const urlDecision =
+        stashed?.decisionId ??
+        (urlMatchesSession ? params?.get("decision")?.trim() || undefined : undefined)
       const urlRun =
-        params?.get("run")?.trim() ||
+        stashed?.runId ??
+        (urlMatchesSession ? params?.get("run")?.trim() || undefined : undefined) ??
         (urlDecision?.includes(":") ? urlDecision.split(":")[0] : undefined)
 
       let stamp = pendingRun?.stamp
@@ -79,6 +91,8 @@ export function ChatSessionGates({
       }
 
       if (cancelled || !stamp) return
+      stopLive?.()
+      stopLive = undefined
       const outcome = await recoverRemoteExternalRun(sessionId, {
         stamp,
         ...(urlRun ? { runId: urlRun } : {}),
@@ -89,21 +103,34 @@ export function ChatSessionGates({
         return
       }
       stopLive = outcome?.stop
-      // Clear consumed push deep-link params so a later refresh does not replay them.
-      if (
-        params &&
-        (params.has("decision") || params.has("run")) &&
-        typeof window !== "undefined"
-      ) {
-        params.delete("decision")
-        params.delete("run")
-        const query = params.toString()
-        const nextUrl = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`
-        window.history.replaceState(window.history.state, "", nextUrl)
+    }
+
+    void runRecovery()
+
+    void import("@/lib/ai/agent/external/runtimes/remote/remote-run-client").then(
+      ({ onPendingExternalDecisionLink }) => {
+        if (cancelled) return
+        unwatchLink = onPendingExternalDecisionLink((targetSessionId) => {
+          if (targetSessionId === sessionId) void runRecovery()
+        })
       }
-    })()
+    )
+
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void runRecovery()
+      }
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility)
+    }
+
     return () => {
       cancelled = true
+      unwatchLink?.()
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility)
+      }
       stopLive?.()
     }
   }, [sessionId])
@@ -131,6 +158,7 @@ export function ChatSessionGates({
       <ExternalAgentElicitationDialog
         key={sessionId}
         request={pending?.request ?? null}
+        hostAnswersUnsupported={pending?.hostAnswersUnsupported}
         onRespond={async (response) => {
           if (!pending) return
           const { deliverExternalElicitation } =

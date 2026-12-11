@@ -329,3 +329,28 @@ it("blocks duplicate submissions and dismissal while an answer is in flight", as
   fireEvent.click(submit)
   expect(onRespond).toHaveBeenCalledTimes(1)
 })
+
+it("shows localized unsupported warning and disables Submit while allowing Decline when hostAnswersUnsupported is true (F7)", () => {
+  const onRespond = jest.fn()
+  render(
+    wrap(
+      <ExternalAgentElicitationDialog
+        request={piRequest("confirm", { type: "boolean", title: "Proceed?" })}
+        hostAnswersUnsupported
+        onRespond={onRespond}
+      />
+    )
+  )
+  expect(screen.getByTestId("elicitation-host-unsupported")).toHaveTextContent(
+    en.externalAgent.elicitation.hostAnswersUnsupported
+  )
+  expect(screen.getByRole("button", { name: en.externalAgent.elicitation.submit })).toBeDisabled()
+  const decline = screen.getByRole("button", { name: en.externalAgent.elicitation.decline })
+  expect(decline).not.toBeDisabled()
+  fireEvent.click(decline)
+  expect(onRespond).toHaveBeenCalledWith({
+    requestId: "dlg-1",
+    action: "decline",
+    content: undefined,
+  })
+})

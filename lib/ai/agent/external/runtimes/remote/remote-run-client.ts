@@ -236,6 +236,44 @@ export function listPendingRemoteRuns(): PersistedRemoteExternalRun[] {
 
 export function __resetPendingRemoteRunsForTests(): void {
   writePendingRunStorage({})
+  stashedDecisionLinks.clear()
+}
+
+export interface StashedExternalDecisionLink {
+  decisionId?: string
+  runId?: string
+}
+
+const stashedDecisionLinks = new Map<string, StashedExternalDecisionLink>()
+const decisionLinkListeners = new Set<(sessionId: string) => void>()
+
+/**
+ * Hand off `?decision=` / `?run=` params consumed by `SessionLinkConsumer` to
+ * the target session's `ChatSessionGates` without racing `history.replaceState`
+ * against Next's router or mis-consuming another session's params (F3).
+ */
+export function stashPendingExternalDecisionLink(
+  sessionId: string,
+  link: StashedExternalDecisionLink
+): void {
+  if (!link.decisionId && !link.runId) return
+  stashedDecisionLinks.set(sessionId, { ...link })
+  for (const listener of decisionLinkListeners) listener(sessionId)
+}
+
+export function takePendingExternalDecisionLink(
+  sessionId: string
+): StashedExternalDecisionLink | null {
+  const link = stashedDecisionLinks.get(sessionId) ?? null
+  if (link) stashedDecisionLinks.delete(sessionId)
+  return link
+}
+
+export function onPendingExternalDecisionLink(listener: (sessionId: string) => void): () => void {
+  decisionLinkListeners.add(listener)
+  return () => {
+    decisionLinkListeners.delete(listener)
+  }
 }
 
 /**
@@ -396,6 +434,7 @@ export async function rehydrateRemotePendingDecisions(input: {
   chatSessionId: string
   agentId: string
   inspection: RemoteExternalRunInspection
+  hostAnswersUnsupported?: boolean
 }): Promise<number> {
   const pendingList = input.inspection.pendingDecisions ?? []
   if (pendingList.length === 0) return 0
@@ -426,6 +465,7 @@ export async function rehydrateRemotePendingDecisions(input: {
           chatSessionId: input.chatSessionId,
           event,
           remoteDecisionId: item.decisionId,
+          ...(input.hostAnswersUnsupported ? { hostAnswersUnsupported: true } : {}),
         })
         if (pending) {
           useExternalElicitationStore.getState().push(pending)
@@ -455,6 +495,7 @@ export async function rehydrateRemotePendingDecisions(input: {
         restored += 1
       }
     } else if (event.type === "async_questions" && event.requestId) {
+      if (input.hostAnswersUnsupported) continue
       const registered = registerExternalQuestionTarget({
         agentId: item.agentId || input.agentId,
         chatSessionId: input.chatSessionId,
@@ -485,27 +526,51 @@ export interface RecoverRemoteExternalRunResult {
  * Re-subscribe to a still-running Host run after mobile cold start so live
  * assistant deltas, subsequent approvals/forms, and terminal settlement reach
  * the active chat surface (F8).
+ *
+ * All mutations serialize through one promise chain, check explicit `disposed`
+ * and `terminated` fences, advance `initialSeq` to avoid the 10s mid-run gap
+ * stall, and persist only changed rows via `commitMessageDelta` (never
+ * `replaceSessionTranscript`, which would wipe unloaded history).
  */
 function attachRecoveredRunningStream(input: {
   runId: string
   chatSessionId: string
   agentId: string
   origin: TaskWorkspaceOrigin
+  initialSeq?: number
 }): () => void {
-  const { runId, chatSessionId, agentId, origin } = input
+  const { runId, chatSessionId, agentId, origin, initialSeq } = input
   // If an in-process turn already holds a live subscription for this run, do
   // not open a duplicate consumer.
   if (runOrigins.has(runId)) return () => undefined
 
+  let disposed = false
+  let terminated = false
   let recoveredAssistantId: string | null = null
   let recoveredParts: unknown[] = []
+  let chain: Promise<void> = Promise.resolve()
 
-  const stop = subscribeRemoteExternalRun(
+  const enqueue = (task: () => Promise<void>) => {
+    chain = chain.then(task).catch(() => undefined)
+  }
+
+  const unsubscribe = subscribeRemoteExternalRun(
     runId,
     {
       awaitsHeartbeat: true,
+      ...(typeof initialSeq === "number" && initialSeq > 0 ? { initialSeq } : {}),
+      onControlLost: () => {
+        markPendingRemoteRunUnknown(chatSessionId, runId)
+        enqueue(async () => {
+          if (disposed || terminated) return
+          const { useChatStore } = await import("@/stores/chat")
+          if (disposed || terminated) return
+          useChatStore.getState().setSessionStatus(chatSessionId, "idle")
+        })
+      },
       onEvent: (event) => {
-        void (async () => {
+        enqueue(async () => {
+          if (disposed || terminated) return
           const [
             {
               externalApprovalRequestId,
@@ -524,6 +589,7 @@ function attachRecoveredRunningStream(input: {
             import("@/stores/chat"),
             import("@/stores/agent/external-elicitation-store"),
           ])
+          if (disposed || terminated) return
 
           if (event.type === "permission_request") {
             const responseRequestId = event.request?.requestId || event.request?.id
@@ -535,6 +601,9 @@ function attachRecoveredRunningStream(input: {
                 chatSessionId,
                 event,
                 remoteDecisionId,
+                ...(!remoteRunSupportsDecisionAnswers(runId)
+                  ? { hostAnswersUnsupported: true }
+                  : {}),
               })
               if (pending) useExternalElicitationStore.getState().push(pending)
             } else {
@@ -610,21 +679,35 @@ function attachRecoveredRunningStream(input: {
             : [...current, assistantMsg]
           store.replaceSessionMessages(chatSessionId, nextMessages as typeof current)
           store.setSessionStatus(chatSessionId, "streaming")
-        })().catch(() => undefined)
+        })
       },
       onTerminal: (terminal, error) => {
         clearPendingRemoteRun(chatSessionId, runId)
-        stop()
-        void (async () => {
-          const [{ useChatStore }, { persistMessages }, { markTurnAdmission, turnMessageId }] =
-            await Promise.all([
-              import("@/stores/chat"),
-              import("@/lib/db/messages"),
-              import("@/lib/chat/turn-admission"),
-            ])
+        unsubscribe()
+        enqueue(async () => {
+          terminated = true
+          if (disposed) return
+          const [
+            { useChatStore },
+            { commitMessageDelta },
+            { markTurnAdmission, turnAdmissionMetaOf },
+          ] = await Promise.all([
+            import("@/stores/chat"),
+            import("@/lib/db/messages"),
+            import("@/lib/chat/turn-admission"),
+          ])
+          if (disposed) return
           const store = useChatStore.getState()
           const current = store.sessions[chatSessionId]?.messages ?? []
-          const lastUser = turnMessageId(current)
+
+          // Only update a user message whose `turnAdmission` explicitly tracks
+          // THIS `runId` as `outcome_unknown` — never overwrite another turn.
+          const matchingUser = [...current].reverse().find((msg) => {
+            if (msg.role !== "user") return false
+            const meta = turnAdmissionMetaOf(msg.metadata)
+            return meta?.state === "outcome_unknown" && meta.runId === runId
+          })
+
           const nextMeta =
             terminal === "completed"
               ? null
@@ -634,16 +717,45 @@ function attachRecoveredRunningStream(input: {
                   detail: error ?? terminal,
                   at: Date.now(),
                 }
-          const settled = markTurnAdmission(current, lastUser, nextMeta)
-          store.replaceSessionMessages(chatSessionId, settled)
+
+          const settled = matchingUser
+            ? markTurnAdmission(current, matchingUser.id, nextMeta)
+            : current
+          if (settled !== current) {
+            store.replaceSessionMessages(chatSessionId, settled)
+          }
           store.setSessionStatus(chatSessionId, "idle")
-          await persistMessages(chatSessionId, settled).catch(() => undefined)
-        })().catch(() => undefined)
+
+          const upserts: typeof current = []
+          const updateOnlyIds: string[] = []
+          if (matchingUser) {
+            const updatedUser = settled.find((m) => m.id === matchingUser.id)
+            if (updatedUser) {
+              upserts.push(updatedUser)
+              updateOnlyIds.push(updatedUser.id)
+            }
+          }
+          if (recoveredAssistantId && recoveredParts.length > 0) {
+            const recoveredMsg = settled.find((m) => m.id === recoveredAssistantId)
+            if (recoveredMsg) upserts.push(recoveredMsg)
+          }
+          if (upserts.length > 0) {
+            await commitMessageDelta(chatSessionId, {
+              upserts,
+              ...(updateOnlyIds.length > 0 ? { updateOnlyIds } : {}),
+              requireSession: true,
+            }).catch(() => undefined)
+          }
+        })
       },
     },
     origin
   )
-  return stop
+
+  return () => {
+    disposed = true
+    unsubscribe()
+  }
 }
 
 /**
@@ -668,17 +780,26 @@ export async function recoverRemoteExternalRun(
   const origin = options?.origin ?? pendingRun?.origin
   if (!stamp) return { status: "none", restoredDecisions: 0 }
 
+  const resolvedOrigin = origin ?? captureTaskWorkspaceOrigin()
   const inspection = await queryRemoteExternalRunStatus({
     chatSessionId,
     stamp,
     ...(runId ? { runId } : {}),
     ...(pendingRun?.externalSessionId ? { externalSessionId: pendingRun.externalSessionId } : {}),
-    ...(origin ? { origin } : {}),
+    origin: resolvedOrigin,
   })
+  const answersAvailability = hostConfigsAvailability(
+    HOST_CONFIG_CAPABILITIES.resolveDecisionAnswers
+  )
+  const hostAnswersUnsupported =
+    resolvedOrigin.kind !== "local" &&
+    !answersAvailability.ok &&
+    answersAvailability.reason === "unsupported"
   const restoredDecisions = await rehydrateRemotePendingDecisions({
     chatSessionId,
     agentId,
     inspection,
+    ...(hostAnswersUnsupported ? { hostAnswersUnsupported: true } : {}),
   })
   const state = inspection.run?.state
   const activeRunId =
@@ -687,6 +808,8 @@ export async function recoverRemoteExternalRun(
       : !runId
         ? inspection.activeRuns[0]?.runId
         : undefined
+  const activeSeq =
+    state === "running" ? inspection.run?.seq : !runId ? inspection.activeRuns[0]?.seq : undefined
   if (activeRunId) {
     const stop =
       options?.attachLive !== false
@@ -694,7 +817,8 @@ export async function recoverRemoteExternalRun(
             runId: activeRunId,
             chatSessionId,
             agentId: inspection.run?.agentId || inspection.activeRuns[0]?.agentId || agentId,
-            origin: origin ?? captureTaskWorkspaceOrigin(),
+            origin: resolvedOrigin,
+            ...(typeof activeSeq === "number" ? { initialSeq: activeSeq } : {}),
           })
         : undefined
     return {
@@ -767,6 +891,11 @@ export interface RemoteRunSubscription {
   /** Loss of control is not evidence that the remote process stopped. */
   onControlLost?: (error?: unknown) => void
   onReconnected?: () => void
+  /**
+   * Starting sequence already observed (e.g. from `runStatus` on mid-run cold
+   * start recovery), avoiding a 10s `REMOTE_RUN_GAP_GRACE_MS` stall for prior frames.
+   */
+  initialSeq?: number
 }
 
 /**
@@ -837,7 +966,7 @@ export function subscribeRemoteExternalRun(
   }
   pin.refs += 1
   runOrigins.set(runId, pin)
-  let lastSeq = 0
+  let lastSeq = handlers.initialSeq ?? 0
   let settled = false
   /** Frames that arrived ahead of `lastSeq + 1`, by seq. */
   const held = new Map<number, RemoteRunFrame>()

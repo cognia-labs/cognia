@@ -24,11 +24,14 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type {
-  HostStateSessionBaseSeed,
-  HostStateSessionExecutionSeed,
-  HostStateSessionSeed,
+import {
+  HOST_STATE_SESSION_EXECUTION_SEED_OPERATION,
+  type HostStateSessionBaseSeed,
+  type HostStateSessionExecutionSeed,
+  type HostStateSessionSeed,
 } from "@cognia/agent-config-types/host-state"
+import { activeHostFeatureManifest } from "@/stores/remote-host/remote-host-store"
+import { supportsHostFeatureOperation } from "@/lib/platform/host-feature-manifest"
 
 /** Long enough for an online Host's round trip, short enough not to stall "new chat". */
 export const HOST_SESSION_CREATE_WAIT_MS = 5_000
@@ -59,6 +62,21 @@ export interface HostSessionCreateDeps {
   enqueue?: typeof import("@/lib/db/mobile-outbound-queue").enqueueHostStateIntentIfAvailable
   awaitSettlement?: typeof import("@/lib/db/mobile-outbound-queue").awaitHostStateIntentSettlement
   timeoutMs?: number
+  /** Override manifest check for `session.create.seed.execution` support in tests. */
+  supportsExecutionSeed?: () => boolean
+}
+
+function activeHostAcceptsExecutionSeed(): boolean {
+  const manifest = activeHostFeatureManifest()
+  // When no manifest has been observed yet, allow sending `execution` and rely
+  // on the online retry fallback; when a manifest IS known and omits the marker,
+  // strip `execution` upfront so offline durable queues never jam on old Hosts.
+  if (!manifest) return true
+  return supportsHostFeatureOperation(
+    manifest,
+    "session.state-sync",
+    HOST_STATE_SESSION_EXECUTION_SEED_OPERATION
+  )
 }
 
 function sessionExecutionSeed(
@@ -113,7 +131,13 @@ export async function createSessionOnPairedHost(
   const enqueue = deps.enqueue ?? queue!.enqueueHostStateIntentIfAvailable
   const awaitSettlement = deps.awaitSettlement ?? queue!.awaitHostStateIntentSettlement
   const title = options.title?.trim()
-  const seed = hostSessionSeed(session)
+  const rawSeed = hostSessionSeed(session)
+  const acceptsExecution = (deps.supportsExecutionSeed ?? activeHostAcceptsExecutionSeed)()
+  const seed: HostStateSessionSeed | undefined = (() => {
+    if (!rawSeed?.execution || acceptsExecution) return rawSeed
+    const { execution: _dropped, ...legacySeed } = rawSeed
+    return Object.keys(legacySeed).length > 0 ? legacySeed : undefined
+  })()
   const submit = async (wireSeed: HostStateSessionSeed | undefined) => {
     const row = await enqueue({
       sessionId: session.id,

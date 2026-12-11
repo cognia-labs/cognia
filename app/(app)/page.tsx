@@ -68,7 +68,21 @@ function SessionLinkConsumer() {
   const { switchToDm } = useShellNav()
   const onConsumed = useCallback(() => {
     const rest = new URLSearchParams(params?.toString() ?? "")
+    const targetSession = rest.get(PERMALINK_SESSION_PARAM)?.trim()
+    const decisionId = rest.get("decision")?.trim() || undefined
+    const runId = rest.get("run")?.trim() || undefined
+    if (targetSession && (decisionId || runId)) {
+      void import("@/lib/ai/agent/external/runtimes/remote/remote-run-client").then(
+        ({ stashPendingExternalDecisionLink }) =>
+          stashPendingExternalDecisionLink(targetSession, {
+            ...(decisionId ? { decisionId } : {}),
+            ...(runId ? { runId } : {}),
+          })
+      )
+    }
     rest.delete(PERMALINK_SESSION_PARAM)
+    rest.delete("decision")
+    rest.delete("run")
     for (const key of FILES_LINK_PARAMS) rest.delete(key)
     const query = rest.toString()
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })

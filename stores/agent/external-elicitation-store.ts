@@ -52,6 +52,8 @@ export interface PendingExternalElicitation {
       multiple?: boolean
     }>
   }
+  /** True when the paired Host lacks `external_agent_resolve_decision_answers` (F7). */
+  hostAnswersUnsupported?: boolean
 }
 
 interface ExternalElicitationState {

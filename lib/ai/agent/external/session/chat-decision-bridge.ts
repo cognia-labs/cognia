@@ -623,10 +623,7 @@ export function registerExternalUserInputPermission(params: {
     })
   }
 
-  const baseMessage = request.title || questions[0]?.prompt || "Input requested"
-  const message = hostAnswersUnsupported
-    ? `${baseMessage} (Host update required to submit structured answers — you may still decline.)`
-    : baseMessage
+  const message = request.title || questions[0]?.prompt || "Input requested"
   const meta: Record<string, unknown> = {}
   if (choiceOrText.length > 0) meta.userInput = { questions: choiceOrText }
   if (mcpMeta) meta.mcpElicitation = true
@@ -652,6 +649,7 @@ export function registerExternalUserInputPermission(params: {
     agentId,
     request: elicitationRequest,
     ...(remoteDecisionId ? { remoteDecisionId } : {}),
+    ...(hostAnswersUnsupported ? { hostAnswersUnsupported: true } : {}),
     permissionAnswerTarget: {
       externalSessionId: event.sessionId || request.sessionId || chatSessionId,
       responseRequestId,

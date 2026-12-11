@@ -2,6 +2,7 @@ import { getDocumentAcceptExtensions } from "@cognia/document/support-matrix"
 import {
   HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION,
   HOST_STATE_MESSAGE_BRANCH_OPERATION,
+  HOST_STATE_SESSION_EXECUTION_SEED_OPERATION,
   HOST_STATE_TURN_FENCE_OPERATION,
 } from "@cognia/agent-config-types/host-state"
 import { APP_VERSION } from "@/lib/app-version"
@@ -743,6 +744,8 @@ export function buildLocalHostFeatureManifest({
         HOST_STATE_MESSAGE_BRANCH_OPERATION,
         // And: a `message.enqueue` sent mid-turn waits for that turn to end.
         HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION,
+        // And: `session.create.seed` accepts closed `execution` placement choices (F2).
+        HOST_STATE_SESSION_EXECUTION_SEED_OPERATION,
       ],
     }
     // Advertised on both hosts that can actually spawn a process. The

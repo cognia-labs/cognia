@@ -109,6 +109,7 @@
   "elicitation": {
     "decline": "拒绝",
     "dismiss": "关闭",
+    "hostAnswersUnsupported": "请更新配对的 Host 以提交结构化答案；你仍可以拒绝此请求。",
     "punycodeWarning": "该网址包含可能伪装成其他域名的字符，请确认后再继续。",
     "submit": "提交",
     "title": "代理需要你的回答",

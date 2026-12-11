@@ -443,6 +443,9 @@ export type HostStateMessageBranch =
 /** Capability marker: this Host understands `message.enqueue.branch`. Not a command. */
 export const HOST_STATE_MESSAGE_BRANCH_OPERATION = "host_state_message_branch"
 
+/** Capability marker: this Host understands `session.create.seed.execution`. Not a command. */
+export const HOST_STATE_SESSION_EXECUTION_SEED_OPERATION = "host_state_session_execution_seed"
+
 /**
  * Capability marker: this Host holds a `message.enqueue` that reaches it while
  * a turn of the conversation runs, and starts it as its own turn once that

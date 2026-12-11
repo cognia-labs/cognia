@@ -20272,6 +20272,7 @@
     "elicitation": {
       "decline": "拒绝",
       "dismiss": "关闭",
+      "hostAnswersUnsupported": "请更新配对的 Host 以提交结构化答案；你仍可以拒绝此请求。",
       "otherResponse": "{question}：其他回答或补充说明",
       "punycodeWarning": "该网址包含可能伪装成其他域名的字符，请确认后再继续。",
       "responseFailed": "回答发送失败，已保留填写的内容，请重试。",
