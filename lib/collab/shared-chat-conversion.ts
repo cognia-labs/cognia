@@ -299,8 +299,8 @@ function isToolLikePart(part: unknown): boolean {
 function stripImportedToolOutputForSummary(part: unknown, tier: SharedToolDetail): unknown {
   if (tier !== "summary" || !isToolLikePart(part)) return part
   const record = part as Record<string, unknown>
-  if (!("output" in record)) return part
-  const { output: _output, ...rest } = record
+  if (!("output" in record) && !("result" in record)) return part
+  const { output: _output, result: _result, ...rest } = record
   return rest
 }
 
@@ -475,22 +475,33 @@ export async function convertLocalSessionToShared(
         throw new Error("Shared import contains previously published personal content")
       }
       if (remoteDraft.status === "importing" && !input.prepareAttachmentParts) {
-        for (const [index, part] of parts.entries()) {
-          const source = message.parts[index]
-          if (
-            part.type === "file" &&
-            part.url?.startsWith("cognia://shared-attachment/") &&
-            source?.type === "file" &&
-            !source.url?.startsWith("cognia://shared-attachment/") &&
-            typeof (source as { text?: unknown }).text !== "string"
-          ) {
-            await client.commitSessionAttachment!(
-              input.orgId,
-              remoteDraft.id,
-              part.url.slice("cognia://shared-attachment/".length),
-              existing.id
-            )
-            if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
+        // Projection may filter or reorder parts, so match newly-uploaded
+        // shared attachment ids against ids already present on the source
+        // message rather than zipping by array index (#12).
+        const preExistingIds = new Set(
+          message.parts
+            .map((sourcePart) => sharedAttachmentId(sourcePart))
+            .filter((id): id is string => id !== null)
+        )
+        const hasUploadableFileSource = message.parts.some(
+          (sourcePart) =>
+            sourcePart.type === "file" &&
+            !sourcePart.url?.startsWith("cognia://shared-attachment/") &&
+            typeof (sourcePart as { text?: unknown }).text !== "string"
+        )
+        if (hasUploadableFileSource) {
+          for (const part of parts) {
+            const attachmentId = sharedAttachmentId(part)
+            if (attachmentId && !preExistingIds.has(attachmentId)) {
+              await client.commitSessionAttachment!(
+                input.orgId,
+                remoteDraft.id,
+                attachmentId,
+                existing.id
+              )
+              if (getDb() !== db)
+                throw new DOMException("Shared conversion cancelled", "AbortError")
+            }
           }
         }
       }

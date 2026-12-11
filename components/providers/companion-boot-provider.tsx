@@ -422,6 +422,11 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       const mode = (await getSettings().catch(() => null))?.mobileRuntimeMode
       if (isStale()) return
       if (mode === "standalone") {
+        setRuntimeSnapshot({
+          target: { id: "mobile-standalone", kind: "standalone", platform: "mobile" },
+          vaultState: "unavailable",
+          connectionState: "offline",
+        })
         endMobileBootStage("companion", { detail: "standalone" })
         skipMobileBootStagesAfter("companion")
         markMobileBootSettled()

@@ -1147,7 +1147,9 @@ describe("authoritative host history & assistant projection during conversion (#
       updateSharedSession: jest
         .fn()
         .mockResolvedValue({ ...remote, status: "active", revision: 2 }),
-      listSessionEvents: jest.fn(async () => []),
+      listSessionEvents: jest.fn(
+        async (_org: string, _sid: string, _cursor: number): Promise<unknown[]> => []
+      ),
       initializeSessionAttachment: jest.fn(async () => ({
         attachment: { id: "att_1" },
         ticket: "tick_1",
@@ -1269,5 +1271,71 @@ describe("authoritative host history & assistant projection during conversion (#
     // Summary projection keeps safe workspace-relative edit stats & uploaded attachment ref.
     expect(serialized).toContain("src/index.ts")
     expect(serialized).toContain("cognia://shared-attachment/att_1")
+  })
+
+  it("commits uploaded shared attachments on retry even when projection removed earlier reasoning parts (#12)", async () => {
+    await getDb().messages.put({
+      id: "asst_retry",
+      sessionId: "paired_1",
+      role: "assistant",
+      createdAt: 100,
+      parts: [
+        { type: "reasoning", text: "HIDDEN_REASONING" },
+        { type: "text", text: "Here is the file" },
+        {
+          type: "file",
+          mediaType: "text/plain",
+          filename: "notes.txt",
+          url: "data:text/plain;base64,aGVsbG8=",
+        },
+      ],
+    } as never)
+
+    const client = makeClient()
+    // Prior attempt persisted projected parts [text, file(cognia://shared-attachment/att_prev)]
+    // (indices shifted because reasoning was removed) and failed before commit.
+    client.listSessionEvents.mockImplementation(
+      async (_org: string, _sid: string, cursor: number) =>
+        cursor === 0
+          ? [
+              {
+                id: "event_prev",
+                sessionId: "shared_paired",
+                sequence: 1,
+                kind: "message.created",
+                actor: { kind: "human", id: "user_1" },
+                operationId: "chat-import:paired_1:message:asst_retry",
+                createdAt: 11,
+                payload: {
+                  messageId: "asst_retry",
+                  role: "assistant",
+                  imported: true,
+                  parts: [
+                    { type: "text", text: "Here is the file" },
+                    {
+                      type: "file",
+                      mediaType: "text/plain",
+                      filename: "notes.txt",
+                      url: "cognia://shared-attachment/att_prev",
+                    },
+                  ],
+                },
+              },
+            ]
+          : []
+    )
+
+    await convertLocalSessionToShared(client as never, {
+      localSessionId: "paired_1",
+      orgId: "org_1",
+      workspaceId: "workspace_1",
+    })
+
+    expect(client.commitSessionAttachment).toHaveBeenCalledWith(
+      "org_1",
+      "shared_paired",
+      "att_prev",
+      "event_prev"
+    )
   })
 })

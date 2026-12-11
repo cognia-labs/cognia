@@ -2101,10 +2101,45 @@ fn message_owned_by(event: &SessionEvent, user_id: &str) -> bool {
     }
 }
 
+fn is_safe_relative_workspace_path(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.starts_with('~')
+    {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    !trimmed
+        .split(['/', '\\'])
+        .any(|segment| segment == "..")
+}
+
+fn sanitize_url_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(format!("{}://{}", scheme.to_ascii_lowercase(), authority))
+}
+
 fn sanitize_imported_message_parts(
     payload: &mut serde_json::Value,
     tool_detail: crate::chat::ToolDetail,
 ) {
+    let is_assistant = payload
+        .get("role")
+        .and_then(serde_json::Value::as_str)
+        == Some("assistant");
     let Some(parts) = payload
         .get_mut("parts")
         .and_then(serde_json::Value::as_array_mut)
@@ -2122,8 +2157,25 @@ fn sanitize_imported_message_parts(
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_owned();
-        if part_type == "reasoning" {
+        if part_type == "reasoning" || part_type.starts_with("source-") {
             continue;
+        }
+        if part_type.starts_with("data-") && !part_type.starts_with("data-shared-") {
+            continue;
+        }
+        if part_type == "file" {
+            let url = obj.get("url").and_then(serde_json::Value::as_str);
+            let valid_shared_url = url.is_some_and(|u| u.starts_with("cognia://shared-attachment/"));
+            let has_inline_text = obj.get("text").is_some_and(serde_json::Value::is_string);
+            // Assistant imports may only keep verified shared attachments; user
+            // imports may also keep extracted inline text documents without raw data URLs.
+            if valid_shared_url {
+                obj.remove("text");
+            } else if !is_assistant && has_inline_text && url.is_none() {
+                // Keep inline extracted text file part on user turn.
+            } else {
+                continue;
+            }
         }
         obj.remove("providerMetadata");
         obj.remove("callProviderMetadata");
@@ -2133,13 +2185,51 @@ fn sanitize_imported_message_parts(
         if is_tool && tool_detail == crate::chat::ToolDetail::Summary {
             obj.remove("output");
             obj.remove("result");
+            obj.remove("errorText");
             if let Some(input) = obj
                 .get_mut("input")
                 .and_then(serde_json::Value::as_object_mut)
             {
                 input.retain(|key, _| {
-                    matches!(key.as_str(), "file_path" | "sharedDiffStats" | "paths" | "url")
+                    matches!(
+                        key.as_str(),
+                        "file_path" | "sharedDiffStats" | "paths" | "url"
+                    )
                 });
+                if let Some(fp) = input
+                    .get("file_path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                {
+                    if !is_safe_relative_workspace_path(&fp) {
+                        input.remove("file_path");
+                    }
+                }
+                if let Some(paths) = input.get_mut("paths").and_then(serde_json::Value::as_array_mut)
+                {
+                    paths.retain(|entry| {
+                        entry
+                            .as_str()
+                            .is_some_and(is_safe_relative_workspace_path)
+                    });
+                    if paths.is_empty() {
+                        input.remove("paths");
+                    }
+                }
+                if let Some(url) = input
+                    .get("url")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                {
+                    match sanitize_url_origin(&url) {
+                        Some(origin) => {
+                            input.insert("url".to_owned(), serde_json::Value::String(origin));
+                        }
+                        None => {
+                            input.remove("url");
+                        }
+                    }
+                }
             }
         }
         sanitized.push(part);
@@ -2195,16 +2285,29 @@ fn is_human_turn(body: &AppendEventBody) -> bool {
         && body.payload.get("imported").and_then(serde_json::Value::as_bool) != Some(true)
 }
 
-fn is_import_replay(event: &SessionEvent, body: &AppendEventBody, actor_id: &str) -> bool {
-    event.kind == "message.created"
-        && event.actor_id == actor_id
-        && event.operation_id == body.operation_id
-        && event.payload == body.payload
-        && event
+fn is_import_replay(
+    event: &SessionEvent,
+    body: &AppendEventBody,
+    actor_id: &str,
+    tool_detail: crate::chat::ToolDetail,
+) -> bool {
+    if event.kind != "message.created"
+        || event.actor_id != actor_id
+        || event.operation_id != body.operation_id
+        || event
             .payload
             .get("imported")
             .and_then(serde_json::Value::as_bool)
-            == Some(true)
+            != Some(true)
+    {
+        return false;
+    }
+    if event.payload == body.payload {
+        return true;
+    }
+    let mut sanitized = body.payload.clone();
+    sanitize_imported_message_parts(&mut sanitized, tool_detail);
+    event.payload == sanitized
 }
 
 async fn append_event(
@@ -2251,7 +2354,9 @@ async fn append_event(
                     .get_message_event(&org_id, &session_id, message_id)
                     .await
                 {
-                    Ok(event) if is_import_replay(&event, &body, &member.user_id) => {
+                    Ok(event)
+                        if is_import_replay(&event, &body, &member.user_id, session.tool_detail) =>
+                    {
                         return Ok((StatusCode::CREATED, Json(event)));
                     }
                     Ok(_) | Err(StoreError::NotFound) => {}
@@ -4085,13 +4190,33 @@ mod tests {
             operation_id: "import-op".into(),
             actor_label: None,
         };
-        assert!(is_import_replay(&event, &body, "owner"));
-        assert!(!is_import_replay(&event, &body, "other-member"));
+        assert!(is_import_replay(
+            &event,
+            &body,
+            "owner",
+            crate::chat::ToolDetail::Summary
+        ));
+        assert!(!is_import_replay(
+            &event,
+            &body,
+            "other-member",
+            crate::chat::ToolDetail::Summary
+        ));
         body.operation_id = "new-import-op".into();
-        assert!(!is_import_replay(&event, &body, "owner"));
+        assert!(!is_import_replay(
+            &event,
+            &body,
+            "owner",
+            crate::chat::ToolDetail::Summary
+        ));
         body.operation_id = "import-op".into();
         body.payload["parts"] = serde_json::json!([{"type":"text", "text":"changed"}]);
-        assert!(!is_import_replay(&event, &body, "owner"));
+        assert!(!is_import_replay(
+            &event,
+            &body,
+            "owner",
+            crate::chat::ToolDetail::Summary
+        ));
     }
 
     #[test]
@@ -6948,35 +7073,79 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
 
     #[test]
     fn sanitize_imported_message_parts_strips_reasoning_and_raw_tool_details_in_summary_mode() {
-        let mut payload = serde_json::json!({
+        let raw_payload = serde_json::json!({
             "messageId": "m1",
             "role": "assistant",
             "imported": true,
             "parts": [
                 { "type": "reasoning", "text": "private chain of thought" },
+                { "type": "source-url", "url": "https://internal.corp/secret" },
+                { "type": "file", "url": "data:text/plain;base64,c2VjcmV0", "mediaType": "text/plain" },
+                { "type": "file", "url": "cognia://shared-attachment/att-1", "mediaType": "image/png" },
                 {
                     "type": "tool-bash",
                     "toolCallId": "c1",
-                    "state": "output-available",
-                    "input": { "command": "cat /etc/shadow", "file_path": "src/app.ts" },
+                    "state": "output-error",
+                    "input": {
+                        "command": "cat /etc/shadow",
+                        "file_path": "/etc/shadow",
+                        "paths": ["src/app.ts", "/Users/alice/secret.env", "../escape.ts"],
+                        "url": "https://user:pass@api.example.com/v1?token=abc"
+                    },
                     "output": "raw secret stdout",
+                    "result": "raw secret result",
+                    "errorText": "raw stack with token=abc",
                     "providerMetadata": { "sig": "internal" }
                 },
                 { "type": "text", "text": "visible reply", "providerMetadata": { "x": 1 } }
             ]
         });
+        let mut payload = raw_payload.clone();
 
         sanitize_imported_message_parts(&mut payload, crate::chat::ToolDetail::Summary);
 
         let parts = payload["parts"].as_array().unwrap();
-        assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0]["type"], "tool-bash");
-        assert!(parts[0].get("output").is_none());
-        assert!(parts[0].get("providerMetadata").is_none());
+        assert_eq!(parts.len(), 3);
         assert_eq!(
-            parts[0]["input"],
-            serde_json::json!({ "file_path": "src/app.ts" })
+            parts[0],
+            serde_json::json!({ "type": "file", "url": "cognia://shared-attachment/att-1", "mediaType": "image/png" })
         );
-        assert_eq!(parts[1], serde_json::json!({ "type": "text", "text": "visible reply" }));
+        assert_eq!(parts[1]["type"], "tool-bash");
+        assert!(parts[1].get("output").is_none());
+        assert!(parts[1].get("result").is_none());
+        assert!(parts[1].get("errorText").is_none());
+        assert!(parts[1].get("providerMetadata").is_none());
+        assert_eq!(
+            parts[1]["input"],
+            serde_json::json!({ "paths": ["src/app.ts"] })
+        );
+        assert_eq!(parts[2], serde_json::json!({ "type": "text", "text": "visible reply" }));
+
+        // Idempotent import replay still succeeds when client retries raw payload after sanitization.
+        let stored_event = SessionEvent {
+            id: "ev1".into(),
+            session_id: "s1".into(),
+            sequence: 1,
+            kind: "message.created".into(),
+            actor_kind: "human".into(),
+            actor_id: "owner".into(),
+            actor_label: None,
+            payload,
+            created_at: 1,
+            operation_id: "chat-import:s1:message:m1".into(),
+        };
+        let replay_body = AppendEventBody {
+            id: None,
+            kind: "message.created".into(),
+            payload: raw_payload,
+            operation_id: "chat-import:s1:message:m1".into(),
+            actor_label: None,
+        };
+        assert!(is_import_replay(
+            &stored_event,
+            &replay_body,
+            "owner",
+            crate::chat::ToolDetail::Summary
+        ));
     }
 }

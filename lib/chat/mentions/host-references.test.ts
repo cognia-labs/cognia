@@ -119,6 +119,15 @@ describe("historyReferencesLiveOnHost", () => {
       connectionState: "online",
     })
     expect(historyReferencesLiveOnHost()).toBe(true)
+
+    // Switching a previously paired phone to standalone beats a stale companion snapshot.
+    useSettingsStore.setState({
+      settings: {
+        ...useSettingsStore.getState().settings,
+        mobileRuntimeMode: "standalone",
+      } as never,
+    })
+    expect(historyReferencesLiveOnHost()).toBe(false)
   })
 })
 

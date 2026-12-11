@@ -15,6 +15,9 @@ import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 
 import { historyReferencesLiveOnHost } from "@/lib/chat/mentions/host-references"
 import { getDb, type CogniaDB } from "@/lib/db/schema"
+import { getSettings } from "@/lib/db/settings"
+import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import { getMobileRuntimeMode } from "@/lib/runtime/standalone-mode"
 import { getSessionHistoryMode, readCompleteSessionHistory } from "@/lib/sync/session-history"
 import { transport as defaultTransport } from "@/lib/tauri/transport-instance"
 import type { Transport } from "@/lib/tauri/transport-types"
@@ -39,9 +42,24 @@ export async function resolveAuthoritativeSessionMessages(
   options: ResolveExportMessagesOptions = {}
 ): Promise<ResolvedExportSession> {
   const db = options.database ?? getDb()
-  const remoteOwned =
+  let remoteOwned =
     options.preferHost ??
     (historyReferencesLiveOnHost() && getSessionHistoryMode(session.id) !== "local")
+
+  // Cold-boot standalone BYOK mobile before `useSettingsStore` finishes
+  // hydrating: confirm persisted `mobileRuntimeMode` from Dexie before
+  // assuming a paired Host owns history (#11).
+  if (
+    options.preferHost === undefined &&
+    remoteOwned &&
+    getRuntimeSnapshot().target === null &&
+    getMobileRuntimeMode() === undefined
+  ) {
+    const persisted = await getSettings().catch(() => null)
+    if (persisted?.mobileRuntimeMode === "standalone") {
+      remoteOwned = false
+    }
+  }
 
   if (remoteOwned) {
     const activeTransport = options.transport ?? defaultTransport

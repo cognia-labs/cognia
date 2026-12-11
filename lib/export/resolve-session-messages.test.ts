@@ -6,10 +6,14 @@ import { getDb, CogniaDB } from "@/lib/db/schema"
 
 const readCompleteMock = jest.fn()
 const getHistoryModeMock = jest.fn((_id: string): "timeline" | "local" | null => null)
+const getSettingsMock = jest.fn(async () => ({}) as Record<string, unknown>)
 
 jest.mock("@/lib/sync/session-history", () => ({
   getSessionHistoryMode: (id: string) => getHistoryModeMock(id),
   readCompleteSessionHistory: (...args: unknown[]) => readCompleteMock(...args),
+}))
+jest.mock("@/lib/db/settings", () => ({
+  getSettings: () => getSettingsMock(),
 }))
 
 import {
@@ -44,6 +48,8 @@ describe("resolveAuthoritativeSessionMessages (F1 / F25)", () => {
     readCompleteMock.mockReset()
     getHistoryModeMock.mockReset()
     getHistoryModeMock.mockReturnValue(null)
+    getSettingsMock.mockReset()
+    getSettingsMock.mockResolvedValue({})
     await getDb().messages.clear()
   })
 
@@ -152,5 +158,27 @@ describe("resolveAuthoritativeSessionMessages (F1 / F25)", () => {
         } as never,
       })
     }
+  })
+
+  it("checks persisted Dexie mobileRuntimeMode on cold boot before settings store hydrates (#11)", async () => {
+    const db = getDb()
+    await db.messages.put(makeMessage("m-cold-unhydrated", "s-cold-unhydrated", 100))
+    getHistoryModeMock.mockReturnValue(null)
+    getSettingsMock.mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+    readCompleteMock.mockRejectedValue(new Error("not_paired"))
+    __resetRuntimeSnapshotForTesting()
+    useSettingsStore.setState({
+      settings: {
+        ...useSettingsStore.getState().settings,
+        mobileRuntimeMode: undefined,
+      } as never,
+    })
+
+    const resolved = await resolveAuthoritativeSessionMessages(makeSession("s-cold-unhydrated"), {
+      database: db,
+    })
+    expect(resolved.source).toBe("local")
+    expect(resolved.messages.map((m) => m.id)).toEqual(["m-cold-unhydrated"])
+    expect(readCompleteMock).not.toHaveBeenCalled()
   })
 })
