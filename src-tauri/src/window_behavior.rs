@@ -151,7 +151,7 @@ fn host_mode_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBu
 }
 
 /// What the renderer learns about the host mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostModeStatus {
     /// The persisted mode.
@@ -159,6 +159,11 @@ pub struct HostModeStatus {
     /// This process was a login launch in host mode and must not reveal the
     /// main window at boot. Fixed for the life of the process.
     pub boot_hidden: bool,
+    /// Whether the OS sleep-prevention assertion is currently active (#10).
+    pub wake_assertion_active: bool,
+    /// Platform error when sleep prevention was requested but unavailable (#10).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_assertion_error: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -203,9 +208,12 @@ impl WindowBehavior {
     }
 
     pub fn host_mode_status(&self) -> HostModeStatus {
+        let power = crate::power_assertion::status();
         HostModeStatus {
             enabled: self.host_mode(),
             boot_hidden: self.boot_hidden(),
+            wake_assertion_active: power.active,
+            wake_assertion_error: power.last_error,
         }
     }
 }
@@ -409,13 +417,14 @@ mod tests {
 
     #[test]
     fn host_mode_status_serializes_for_the_renderer() {
+        let _guard = crate::power_assertion::ASSERTION_TEST_LOCK.lock();
         let wb = WindowBehavior::new();
         wb.set_host_mode(true);
         wb.set_boot_hidden(true);
-        assert_eq!(
-            serde_json::to_value(wb.host_mode_status()).unwrap(),
-            serde_json::json!({ "enabled": true, "bootHidden": true })
-        );
+        let serialized = serde_json::to_value(wb.host_mode_status()).unwrap();
+        assert_eq!(serialized["enabled"], true);
+        assert_eq!(serialized["bootHidden"], true);
+        assert!(serialized["wakeAssertionActive"].is_boolean());
     }
 
     #[test]

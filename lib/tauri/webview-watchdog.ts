@@ -42,6 +42,13 @@ async function beat(): Promise<void> {
 export function startWebviewHeartbeat(): void {
   if (started || typeof window === "undefined" || !isTauri()) return
   started = true
+  // Expose a native-callable probe hook so the Rust watchdog can wake a
+  // timer-throttled hidden Host window and distinguish throttling from a true
+  // JS main-thread hang (#8).
+  ;(window as unknown as { __cogniaWebviewHeartbeat?: () => void }).__cogniaWebviewHeartbeat =
+    () => {
+      void beat()
+    }
   void beat()
   window.setInterval(() => void beat(), HEARTBEAT_INTERVAL_MS)
 }
@@ -64,4 +71,7 @@ export async function takeWhiteScreenRecoveryNotice(): Promise<boolean> {
 /** Test-only reset of the module-level start guard. */
 export function __resetWebviewHeartbeatForTests(): void {
   started = false
+  if (typeof window !== "undefined") {
+    delete (window as unknown as { __cogniaWebviewHeartbeat?: () => void }).__cogniaWebviewHeartbeat
+  }
 }

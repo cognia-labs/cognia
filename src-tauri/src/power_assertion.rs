@@ -6,6 +6,38 @@
 
 pub use cognia_power::*;
 
+/// Serializable snapshot of the process-global OS keep-awake assertion (#10).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerAssertionStatusDto {
+    pub requested: bool,
+    pub active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desired_level: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_level: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+fn wake_level_str(level: WakeLevel) -> &'static str {
+    match level {
+        WakeLevel::System => "system",
+        WakeLevel::Display => "display",
+    }
+}
+
+pub fn status_dto() -> PowerAssertionStatusDto {
+    let snapshot = status();
+    PowerAssertionStatusDto {
+        requested: snapshot.requested,
+        active: snapshot.active,
+        desired_level: snapshot.desired_level.map(wake_level_str),
+        installed_level: snapshot.installed_level.map(wake_level_str),
+        last_error: snapshot.last_error,
+    }
+}
+
 /// Replace the set of conversations holding the screen awake. See
 /// [`cognia_power::set_screen_holds`].
 ///
@@ -15,6 +47,13 @@ pub use cognia_power::*;
 #[tauri::command]
 pub async fn power_screen_holds_set(holders: Vec<String>) {
     set_screen_holds(&holders);
+}
+
+/// Report whether the OS keep-awake assertion is currently active, and any
+/// platform error preventing sleep prevention from taking effect (#10).
+#[tauri::command]
+pub fn power_assertion_status() -> PowerAssertionStatusDto {
+    status_dto()
 }
 
 #[cfg(test)]
@@ -58,7 +97,10 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .expect("production lib.rs source");
-        for command in ["power_assertion::power_screen_holds_set,"] {
+        for command in [
+            "power_assertion::power_screen_holds_set,",
+            "power_assertion::power_assertion_status,",
+        ] {
             assert!(
                 production_source.contains(command),
                 "{command} must remain in tauri::generate_handler!"

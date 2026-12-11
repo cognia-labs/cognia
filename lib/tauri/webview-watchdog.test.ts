@@ -74,6 +74,22 @@ describe("lib/tauri/webview-watchdog", () => {
       mockedInvoke.mockRejectedValue(new Error("ipc gone"))
       expect(() => startWebviewHeartbeat()).not.toThrow()
     })
+
+    it("exposes window.__cogniaWebviewHeartbeat so native hidden-host probes trigger an immediate beat (#8)", () => {
+      jest.useFakeTimers()
+      setTauri(true)
+      startWebviewHeartbeat()
+      mockedInvoke.mockClear()
+
+      const probe = (window as unknown as { __cogniaWebviewHeartbeat?: () => void })
+        .__cogniaWebviewHeartbeat
+      expect(typeof probe).toBe("function")
+      probe?.()
+      expect(mockedInvoke).toHaveBeenCalledTimes(1)
+      expect(mockedInvoke).toHaveBeenCalledWith("webview_heartbeat", {
+        url: window.location.href,
+      })
+    })
   })
 
   describe("takeWhiteScreenRecoveryNotice", () => {

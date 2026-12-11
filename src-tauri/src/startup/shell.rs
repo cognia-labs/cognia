@@ -129,7 +129,17 @@ pub(crate) fn main_window(app: &App) {
                 };
                 let watchdog = handle.state::<webview_watchdog::WebviewWatchdog>();
                 let visible = window.is_visible().unwrap_or(false);
-                match watchdog.poll(std::time::Instant::now(), visible) {
+                let host_mode = handle.state::<WindowBehavior>().host_mode();
+                let now = std::time::Instant::now();
+                match watchdog.poll_for_host_mode(now, visible, host_mode) {
+                    webview_watchdog::WatchdogAction::Probe => {
+                        watchdog.note_probe_sent(now);
+                        if let Err(error) = window.eval(webview_watchdog::HIDDEN_PROBE_SCRIPT) {
+                            log::warn!(
+                                "webview-watchdog: hidden host liveness probe failed to dispatch: {error}"
+                            );
+                        }
+                    }
                     webview_watchdog::WatchdogAction::Recover => {
                         // The watchdog owns *detection*; the recovery
                         // controller owns *policy* (ADR-0102 §4: one reload

@@ -89,6 +89,22 @@ impl WakeReason {
     }
 }
 
+/// Observed status of the process-global OS keep-awake assertion (#10).
+///
+/// Distinguishes "a subsystem asked for keep-awake" (`requested`) from
+/// "the OS actually holds an active assertion right now" (`active`), and
+/// carries `last_error` when the OS refused or the inhibitor died so callers
+/// (such as Desktop Host Mode) can surface sleep-prevention failures instead
+/// of silently continuing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssertionStatus {
+    pub requested: bool,
+    pub active: bool,
+    pub desired_level: Option<WakeLevel>,
+    pub installed_level: Option<WakeLevel>,
+    pub last_error: Option<String>,
+}
+
 struct InstalledAssertion {
     level: WakeLevel,
     assertion: PlatformAssertion,
@@ -98,6 +114,7 @@ struct InstalledAssertion {
 struct AssertionState {
     holders: HashMap<WakeReason, usize>,
     handle: Option<InstalledAssertion>,
+    last_error: Option<String>,
 }
 
 /// The level the current holders need, or `None` when nobody holds.
@@ -167,6 +184,13 @@ pub fn release(reason: &WakeReason) {
 /// while a handle is being built, so the plan is re-checked before the handle
 /// is installed and re-planned when it no longer matches.
 fn reconcile() {
+    reconcile_with(PlatformAssertion::create);
+}
+
+fn reconcile_with<F>(mut create: F)
+where
+    F: FnMut(&str, WakeLevel) -> Result<PlatformAssertion, String>,
+{
     loop {
         // Plan under the lock. When anything must change, the outgoing handle
         // leaves with the plan — leaving it installed would make the
@@ -174,9 +198,21 @@ fn reconcile() {
         // replacement forever.
         let (retired, target) = {
             let mut state = STATE.lock();
+            if let Some(installed) = state.handle.as_mut() {
+                if let Err(error) = installed.assertion.check_alive() {
+                    log::warn!("power assertion dropped unexpectedly: {error}");
+                    state.last_error = Some(error);
+                    if let Some(dead) = state.handle.take() {
+                        dead.assertion.release();
+                    }
+                }
+            }
             let desired = desired_level(&state.holders);
             let current = state.handle.as_ref().map(|installed| installed.level);
             if desired == current {
+                if desired.is_none() {
+                    state.last_error = None;
+                }
                 return;
             }
             let name = desired.map(|level| describe_at(&state.holders, level));
@@ -186,16 +222,26 @@ fn reconcile() {
             installed.assertion.release();
         }
         let Some((level, name)) = target else {
-            // Nobody holds any more. A later acquire re-enters here.
+            // Nobody holds any more. Clear any stale failure and return.
+            let mut state = STATE.lock();
+            if state.holders.is_empty() {
+                state.last_error = None;
+            }
             return;
         };
 
-        let assertion = match PlatformAssertion::create(&name, level) {
+        let assertion = match create(&name, level) {
             Ok(assertion) => assertion,
             Err(error) => {
                 // A host that cannot assert is still a working host — it just
-                // may sleep. Failing the run over it would be worse than the nap.
+                // may sleep. Failing the run over it would be worse than the
+                // nap, but we MUST record the error so Host status surfaces it
+                // instead of claiming sleep prevention is active (#10).
                 log::warn!("power assertion unavailable: {error}");
+                let mut state = STATE.lock();
+                if state.handle.is_none() && desired_level(&state.holders).is_some() {
+                    state.last_error = Some(error);
+                }
                 return;
             }
         };
@@ -206,8 +252,40 @@ fn reconcile() {
             assertion.release();
             continue;
         }
+        state.last_error = None;
         state.handle = Some(InstalledAssertion { level, assertion });
         return;
+    }
+}
+
+/// Snapshot the current OS keep-awake assertion status (#10).
+///
+/// Also polls the installed platform handle (on Linux, whether the
+/// `systemd-inhibit` child is still alive) so a post-startup inhibitor exit is
+/// reflected immediately as `active: false` with the failure detail.
+pub fn status() -> AssertionStatus {
+    let mut state = STATE.lock();
+    if let Some(installed) = state.handle.as_mut() {
+        if let Err(error) = installed.assertion.check_alive() {
+            log::warn!("power assertion exited unexpectedly: {error}");
+            state.last_error = Some(error);
+            if let Some(dead) = state.handle.take() {
+                dead.assertion.release();
+            }
+        }
+    }
+    let desired = desired_level(&state.holders);
+    let installed_level = state.handle.as_ref().map(|installed| installed.level);
+    AssertionStatus {
+        requested: desired.is_some(),
+        active: installed_level.is_some(),
+        desired_level: desired,
+        installed_level,
+        last_error: if installed_level.is_some() || desired.is_none() {
+            None
+        } else {
+            state.last_error.clone()
+        },
     }
 }
 
@@ -334,6 +412,10 @@ mod platform {
             Ok(Self { id })
         }
 
+        pub fn check_alive(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
         pub fn release(self) {
             unsafe {
                 IOPMAssertionRelease(self.id);
@@ -342,15 +424,152 @@ mod platform {
     }
 }
 
+/// Confirmed-startup inhibitor child process (used by Linux `systemd-inhibit`,
+/// and unit-tested on Unix platforms without needing logind).
+///
+/// `systemd-inhibit` only executes its inner command *after* logind grants the
+/// inhibitor lock. Running `sh -c 'printf READY\n; exec cat'` with piped stdin
+/// and stdout gives two guarantees (#10):
+/// 1. `spawn` does not return `Ok` until `"READY"` arrives on stdout — if
+///    logind is absent or denies the lock, `systemd-inhibit` exits without
+///    running `sh`, stdout hits EOF, and stderr is returned as an error.
+/// 2. Holding the stdin pipe write-end means the child exits automatically if
+///    our process crashes (even on SIGKILL), leaving no orphaned inhibitor.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod unix_inhibitor {
+    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    pub const READY_MARKER: &str = "READY";
+    pub const INNER_SCRIPT: &str = "printf 'READY\\n'; exec cat";
+    const CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
+
+    pub struct ConfirmedInhibitor {
+        child: Child,
+        stdin: Option<ChildStdin>,
+    }
+
+    impl ConfirmedInhibitor {
+        pub fn spawn(program: &str, args: &[String]) -> Result<Self, String> {
+            Self::spawn_with_timeout(program, args, CONFIRM_TIMEOUT)
+        }
+
+        pub fn spawn_with_timeout(
+            program: &str,
+            args: &[String],
+            timeout: Duration,
+        ) -> Result<Self, String> {
+            let mut child = Command::new(program)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|error| format!("{program} failed to start: {error}"))?;
+
+            let stdin = child.stdin.take();
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| format!("{program} stdout pipe unavailable"))?;
+
+            let (tx, rx) = mpsc::channel();
+            thread::Builder::new()
+                .name("cognia-power-inhibit-confirm".into())
+                .spawn(move || {
+                    let mut reader = BufReader::new(stdout);
+                    let mut line = String::new();
+                    let result = reader.read_line(&mut line).map(|_| line);
+                    let _ = tx.send(result);
+                })
+                .map_err(|error| format!("power confirm thread failed: {error}"))?;
+
+            match rx.recv_timeout(timeout) {
+                Ok(Ok(line)) if line.trim() == READY_MARKER => Ok(Self { child, stdin }),
+                Ok(Ok(line)) => {
+                    drop(stdin);
+                    let detail = collect_exit_detail(&mut child, program);
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        Err(detail)
+                    } else {
+                        Err(format!("{detail} (stdout: {trimmed})"))
+                    }
+                }
+                Ok(Err(error)) => {
+                    drop(stdin);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(format!("{program} stdout read failed: {error}"))
+                }
+                Err(_) => {
+                    drop(stdin);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(format!(
+                        "{program} timed out confirming sleep inhibitor lock"
+                    ))
+                }
+            }
+        }
+
+        pub fn check_alive(&mut self) -> Result<(), String> {
+            match self.child.try_wait() {
+                Ok(None) => Ok(()),
+                Ok(Some(status)) => {
+                    let stderr = read_stderr(self.child.stderr.take());
+                    if stderr.is_empty() {
+                        Err(format!("sleep inhibitor exited ({status})"))
+                    } else {
+                        Err(format!("sleep inhibitor exited ({status}): {stderr}"))
+                    }
+                }
+                Err(error) => Err(format!("could not poll sleep inhibitor: {error}")),
+            }
+        }
+
+        pub fn release(mut self) {
+            drop(self.stdin.take());
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn read_stderr(stderr: Option<std::process::ChildStderr>) -> String {
+        let Some(mut pipe) = stderr else {
+            return String::new();
+        };
+        let mut buf = String::new();
+        let _ = pipe.read_to_string(&mut buf);
+        buf.trim().to_owned()
+    }
+
+    fn collect_exit_detail(child: &mut Child, program: &str) -> String {
+        let _ = child.kill();
+        let status = child.wait().ok();
+        let stderr = read_stderr(child.stderr.take());
+        match (status, stderr.is_empty()) {
+            (Some(st), false) => format!("{program} failed ({st}): {stderr}"),
+            (Some(st), true) => format!("{program} exited without acquiring inhibitor ({st})"),
+            (None, false) => format!("{program} failed: {stderr}"),
+            (None, true) => format!("{program} exited without acquiring inhibitor"),
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::process::{Child, Command, Stdio};
-
+    use super::unix_inhibitor::{ConfirmedInhibitor, INNER_SCRIPT};
     use super::WakeLevel;
 
     /// `systemd-inhibit` holds a logind lock for as long as its child lives, so
-    /// the child is a `sleep` we own and kill. This is the documented way to
-    /// take a block lock without a D-Bus connection of our own.
+    /// the child announces `READY` once logind grants the lock and then blocks
+    /// on piped stdin until released or our process exits. This is the
+    /// documented way to take a block lock without a D-Bus connection of our
+    /// own while still confirming the inhibitor actually took effect (#10).
     ///
     /// logind has no "display" lock of its own: `idle` is the closest thing,
     /// and whether it also holds the screen back depends on the desktop
@@ -358,7 +577,7 @@ mod platform {
     /// with its own screensaver may not). Best effort, and the only lever that
     /// exists without taking a hard dependency on a session bus.
     pub struct PlatformAssertion {
-        child: Child,
+        inhibitor: ConfirmedInhibitor,
     }
 
     impl PlatformAssertion {
@@ -366,26 +585,25 @@ mod platform {
         // strongest lever logind offers, and asking for less at `System` would
         // only weaken the hold that has shipped since this module existed.
         pub fn create(reason: &str, _level: WakeLevel) -> Result<Self, String> {
-            let child = Command::new("systemd-inhibit")
-                .args([
-                    "--what=sleep:idle",
-                    "--who=Cognia",
-                    &format!("--why={reason}"),
-                    "--mode=block",
-                    "sleep",
-                    "infinity",
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|error| format!("systemd-inhibit failed: {error}"))?;
-            Ok(Self { child })
+            let args = vec![
+                "--what=sleep:idle".to_string(),
+                "--who=Cognia".to_string(),
+                format!("--why={reason}"),
+                "--mode=block".to_string(),
+                "sh".to_string(),
+                "-c".to_string(),
+                INNER_SCRIPT.to_string(),
+            ];
+            let inhibitor = ConfirmedInhibitor::spawn("systemd-inhibit", &args)?;
+            Ok(Self { inhibitor })
         }
 
-        pub fn release(mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        pub fn check_alive(&mut self) -> Result<(), String> {
+            self.inhibitor.check_alive()
+        }
+
+        pub fn release(self) {
+            self.inhibitor.release();
         }
     }
 }
@@ -420,8 +638,10 @@ mod platform {
             thread::Builder::new()
                 .name("cognia-power-assertion".into())
                 .spawn(move || {
-                    unsafe {
-                        SetThreadExecutionState(flags);
+                    let prev = unsafe { SetThreadExecutionState(flags) };
+                    if prev.0 == 0 {
+                        let _ = ready.send(Err("SetThreadExecutionState returned 0".to_string()));
+                        return;
                     }
                     let _ = ready.send(Ok(()));
                     let _ = rx.recv();
@@ -434,6 +654,10 @@ mod platform {
                 .recv()
                 .map_err(|error| format!("power assertion thread died: {error}"))??;
             Ok(Self { stop })
+        }
+
+        pub fn check_alive(&mut self) -> Result<(), String> {
+            Ok(())
         }
 
         pub fn release(self) {
@@ -451,6 +675,10 @@ mod platform {
     impl PlatformAssertion {
         pub fn create(_reason: &str, _level: WakeLevel) -> Result<Self, String> {
             Err("power assertions are not supported on this platform".to_string())
+        }
+
+        pub fn check_alive(&mut self) -> Result<(), String> {
+            Ok(())
         }
 
         pub fn release(self) {}
@@ -658,5 +886,92 @@ mod tests {
         holders.insert(WakeReason::ScreenAwake("s_named".into()), 1usize);
         assert!(describe_at(&holders, WakeLevel::Display).contains("s_named"));
         assert!(describe_at(&holders, WakeLevel::System).contains("run-a"));
+    }
+
+    #[test]
+    fn failed_assertion_is_recorded_in_status_and_cleared_on_release() {
+        let _guard = ASSERTION_TEST_LOCK.lock();
+        drain();
+        {
+            let mut state = STATE.lock();
+            state.holders.insert(WakeReason::HostMode, 1);
+        }
+        reconcile_with(|_, _| Err("logind denied sleep inhibitor".into()));
+        let failed = status();
+        assert!(failed.requested);
+        assert!(!failed.active);
+        assert_eq!(failed.desired_level, Some(WakeLevel::System));
+        assert_eq!(failed.installed_level, None);
+        assert_eq!(
+            failed.last_error.as_deref(),
+            Some("logind denied sleep inhibitor")
+        );
+
+        // Releasing clears both the holder and the error.
+        set_host_mode_hold(false);
+        let idle = status();
+        assert!(!idle.requested);
+        assert!(!idle.active);
+        assert_eq!(idle.last_error, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_inhibitor_confirms_ready_and_reports_immediate_or_delayed_exit() {
+        use std::time::Duration;
+        use unix_inhibitor::{ConfirmedInhibitor, INNER_SCRIPT};
+
+        // 1. Healthy inhibitor emits READY and stays alive until released.
+        let mut healthy = ConfirmedInhibitor::spawn(
+            "sh",
+            &["-c".to_string(), INNER_SCRIPT.to_string()],
+        )
+        .expect("healthy inhibitor confirms READY");
+        assert!(healthy.check_alive().is_ok());
+        healthy.release();
+
+        // 2. Failing inhibitor exits immediately without READY and surfaces stderr.
+        let err = ConfirmedInhibitor::spawn(
+            "sh",
+            &[
+                "-c".to_string(),
+                "echo 'Failed to inhibit: Access denied' >&2; exit 1".to_string(),
+            ],
+        )
+        .err()
+        .expect("failed inhibitor must return Err");
+        assert!(err.contains("Access denied"), "{err}");
+
+        // 3. Inhibitor that exits after READY is detected by check_alive().
+        let mut short_lived = ConfirmedInhibitor::spawn(
+            "sh",
+            &[
+                "-c".to_string(),
+                "printf 'READY\\n'; echo 'bus disconnected' >&2; exit 2".to_string(),
+            ],
+        )
+        .expect("short-lived inhibitor emits READY first");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut died = None;
+        while std::time::Instant::now() < deadline {
+            if let Err(detail) = short_lived.check_alive() {
+                died = Some(detail);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let died = died.expect("check_alive must detect post-startup exit");
+        assert!(died.contains("bus disconnected"), "{died}");
+        short_lived.release();
+
+        // 4. Inhibitor that hangs without emitting READY times out cleanly.
+        let timed_out = ConfirmedInhibitor::spawn_with_timeout(
+            "sh",
+            &["-c".to_string(), "exec cat".to_string()],
+            Duration::from_millis(60),
+        )
+        .err()
+        .expect("hung inhibitor must time out");
+        assert!(timed_out.contains("timed out"), "{timed_out}");
     }
 }

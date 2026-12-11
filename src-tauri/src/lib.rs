@@ -304,8 +304,13 @@ impl cognia_vector::CredentialStore for KeyringVectorCredentialStore {
     }
 }
 
+// The rebinding only exists in agent-debug builds; elsewhere it reads as `let x = …; x`.
+#[allow(clippy::let_and_return)]
 fn application_context() -> tauri::Context<tauri::Wry> {
-    tauri::tauri_build_context!()
+    let context = tauri::tauri_build_context!();
+    #[cfg(all(feature = "agent-debug", desktop))]
+    let context = agent_debug::sandboxed_context(context);
+    context
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -854,6 +859,7 @@ pub fn run() {
             // Per-conversation "keep the screen on while this runs" holds
             // (`lib/power/screen-wake-lock.ts`).
             power_assertion::power_screen_holds_set,
+            power_assertion::power_assertion_status,
             // External remote desktop targets and sessions (ADR-0234): the
             // local owner's door to the same `remote_desktop_*` Host commands
             // paired devices reach over Companion.

@@ -46,6 +46,19 @@ use std::time::{Duration, Instant};
 /// already a broken experience that a reload legitimately fixes.
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long a *hidden* desktop Host window may go silent before we send an
+/// active JS probe to tell timer throttling apart from a hung main thread (#8).
+/// Comfortably above Chromium/WebKit's 60s background timer clamping window.
+pub const HIDDEN_HOST_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a hidden Host window has to answer an active native JS probe
+/// before we treat the hidden renderer as wedged and reload it in place (#8).
+pub const HIDDEN_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Script evaluated in a silent hidden Host webview to distinguish OS timer
+/// throttling (which wakes immediately on native eval) from a wedged JS realm (#8).
+pub const HIDDEN_PROBE_SCRIPT: &str = "window.__cogniaWebviewHeartbeat?.();";
+
 /// Watchdog poll cadence. The renderer beats roughly every 4s, so a 3s poll
 /// reacts within one interval of the timeout elapsing.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -149,6 +162,10 @@ pub fn decide_boot_reveal(
 pub enum WatchdogAction {
     /// Page looks alive, or we have no basis to act yet — do nothing.
     Idle,
+    /// Hidden Host window has gone silent past [`HIDDEN_HOST_HEARTBEAT_TIMEOUT`]
+    /// — send an active JS probe to distinguish background timer throttling
+    /// from a hung main thread before reloading (#8).
+    Probe,
     /// Beats stopped past the threshold — reload the page.
     Recover,
     /// Reloading hasn't helped (budget exhausted) — stop trying.
@@ -157,9 +174,8 @@ pub enum WatchdogAction {
 
 /// Pure decision: given how long since the last heartbeat (`None` = never beat),
 /// whether the window is visible, and how many recoveries we've already spent,
-/// decide the action. Hidden windows and not-yet-booted renderers are always
-/// [`WatchdogAction::Idle`] — we never reload a page that hasn't proven it can
-/// boot (the boot-reveal guard owns that path) or one the user can't even see.
+/// decide the action. Hidden non-host windows and not-yet-booted renderers are
+/// always [`WatchdogAction::Idle`].
 pub fn decide(
     elapsed_since_beat: Option<Duration>,
     visible: bool,
@@ -167,19 +183,69 @@ pub fn decide(
     timeout: Duration,
     max_recoveries: u32,
 ) -> WatchdogAction {
-    if !visible {
-        return WatchdogAction::Idle;
-    }
+    decide_with_hidden_host(
+        elapsed_since_beat,
+        visible,
+        false,
+        None,
+        recoveries,
+        timeout,
+        HIDDEN_HOST_HEARTBEAT_TIMEOUT,
+        HIDDEN_PROBE_TIMEOUT,
+        max_recoveries,
+    )
+}
+
+/// Pure decision supporting both visible windows and hidden always-on Host
+/// windows (#8).
+///
+/// - Visible window: reloads directly after `visible_timeout` (fast white-screen
+///   recovery).
+/// - Hidden non-host window: stays [`WatchdogAction::Idle`] (background window
+///   is not hosting unattended work).
+/// - Hidden Host window: after `hidden_timeout`, emits [`WatchdogAction::Probe`]
+///   so native `eval` can wake a timer-throttled hidden webview without a false
+///   reload; if no heartbeat lands within `probe_timeout` of the probe, emits
+///   [`WatchdogAction::Recover`] (or [`WatchdogAction::GaveUp`] once the budget
+///   is spent).
+#[allow(clippy::too_many_arguments)]
+pub fn decide_with_hidden_host(
+    elapsed_since_beat: Option<Duration>,
+    visible: bool,
+    host_mode: bool,
+    elapsed_since_probe: Option<Duration>,
+    recoveries: u32,
+    visible_timeout: Duration,
+    hidden_timeout: Duration,
+    probe_timeout: Duration,
+    max_recoveries: u32,
+) -> WatchdogAction {
     let Some(elapsed) = elapsed_since_beat else {
         return WatchdogAction::Idle;
     };
-    if elapsed <= timeout {
+    if visible {
+        if elapsed <= visible_timeout {
+            return WatchdogAction::Idle;
+        }
+        return if recoveries >= max_recoveries {
+            WatchdogAction::GaveUp
+        } else {
+            WatchdogAction::Recover
+        };
+    }
+    if !host_mode {
+        return WatchdogAction::Idle;
+    }
+    if elapsed <= hidden_timeout {
         return WatchdogAction::Idle;
     }
     if recoveries >= max_recoveries {
-        WatchdogAction::GaveUp
-    } else {
-        WatchdogAction::Recover
+        return WatchdogAction::GaveUp;
+    }
+    match elapsed_since_probe {
+        None => WatchdogAction::Probe,
+        Some(probe_elapsed) if probe_elapsed <= probe_timeout => WatchdogAction::Idle,
+        Some(_) => WatchdogAction::Recover,
     }
 }
 
@@ -194,6 +260,9 @@ struct Inner {
     renderer_revealed: bool,
     /// `None` until the first heartbeat — see [`decide`].
     last_beat: Option<Instant>,
+    /// Set when an active JS probe was dispatched to a silent hidden Host
+    /// webview; cleared when a fresh heartbeat or recovery arrives (#8).
+    probe_sent_at: Option<Instant>,
     /// Last-known-good route, used as the reload target so recovery preserves
     /// the page the user was on instead of dumping them at the app root.
     last_url: Option<String>,
@@ -262,6 +331,7 @@ impl WebviewWatchdog {
     pub fn record_heartbeat(&self, url: Option<String>, now: Instant) {
         let mut inner = self.inner.lock().unwrap();
         inner.last_beat = Some(now);
+        inner.probe_sent_at = None;
         if let Some(url) = url {
             if !url.is_empty() {
                 inner.last_url = Some(url);
@@ -276,17 +346,43 @@ impl WebviewWatchdog {
         }
     }
 
-    /// Decide the action for this poll given the window's visibility.
+    /// Decide the action for this poll given the window's visibility (non-host mode).
     pub fn poll(&self, now: Instant, visible: bool) -> WatchdogAction {
+        self.poll_for_host_mode(now, visible, false)
+    }
+
+    /// Decide the action for this poll given visibility and whether Desktop
+    /// Host Mode is active (#8).
+    pub fn poll_for_host_mode(
+        &self,
+        now: Instant,
+        visible: bool,
+        host_mode: bool,
+    ) -> WatchdogAction {
         let inner = self.inner.lock().unwrap();
-        let elapsed = inner.last_beat.map(|beat| now.duration_since(beat));
-        decide(
+        let elapsed = inner
+            .last_beat
+            .map(|beat| now.saturating_duration_since(beat));
+        let probe_elapsed = inner
+            .probe_sent_at
+            .map(|sent| now.saturating_duration_since(sent));
+        decide_with_hidden_host(
             elapsed,
             visible,
+            host_mode,
+            probe_elapsed,
             inner.recoveries,
             HEARTBEAT_TIMEOUT,
+            HIDDEN_HOST_HEARTBEAT_TIMEOUT,
+            HIDDEN_PROBE_TIMEOUT,
             MAX_RECOVERIES,
         )
+    }
+
+    /// Record that a native JS liveness probe was sent to a silent hidden Host
+    /// webview (#8).
+    pub fn note_probe_sent(&self, now: Instant) {
+        self.inner.lock().unwrap().probe_sent_at = Some(now);
     }
 
     /// The URL to reload to on recovery (last-known-good route).
@@ -304,6 +400,7 @@ impl WebviewWatchdog {
         inner.recoveries += 1;
         inner.last_recovery = Some(now);
         inner.last_beat = Some(now);
+        inner.probe_sent_at = None;
         inner.pending_notice = true;
     }
 
@@ -854,6 +951,53 @@ mod tests {
         let elapsed = Some(TIMEOUT + Duration::from_secs(30));
         assert_eq!(
             decide(elapsed, false, 0, TIMEOUT, MAX),
+            WatchdogAction::Idle
+        );
+    }
+
+    /// Issue #8: a hidden Desktop Host window probes first (so timer-throttled
+    /// healthy hidden tabs wake up and reset without reloading), then recovers
+    /// in place if the hidden JS main thread is genuinely wedged.
+    #[test]
+    fn hidden_host_window_probes_then_recovers_when_wedged() {
+        let wd = WebviewWatchdog::new();
+        let t0 = Instant::now();
+        wd.record_heartbeat(Some("tauri://localhost/".into()), t0);
+
+        // Within the hidden-host silence threshold: stay idle.
+        let t1 = t0 + HIDDEN_HOST_HEARTBEAT_TIMEOUT;
+        assert_eq!(wd.poll_for_host_mode(t1, false, true), WatchdogAction::Idle);
+
+        // Past the hidden-host silence threshold: emit Probe first.
+        let t2 = t0 + HIDDEN_HOST_HEARTBEAT_TIMEOUT + Duration::from_secs(1);
+        assert_eq!(wd.poll_for_host_mode(t2, false, true), WatchdogAction::Probe);
+        // Non-host hidden window still stays idle.
+        assert_eq!(wd.poll_for_host_mode(t2, false, false), WatchdogAction::Idle);
+
+        // Once probe is sent, wait up to HIDDEN_PROBE_TIMEOUT before recovering.
+        wd.note_probe_sent(t2);
+        let t3 = t2 + HIDDEN_PROBE_TIMEOUT;
+        assert_eq!(wd.poll_for_host_mode(t3, false, true), WatchdogAction::Idle);
+
+        // Probe went unanswered past HIDDEN_PROBE_TIMEOUT -> Recover!
+        let t4 = t2 + HIDDEN_PROBE_TIMEOUT + Duration::from_secs(1);
+        assert_eq!(
+            wd.poll_for_host_mode(t4, false, true),
+            WatchdogAction::Recover
+        );
+
+        // If instead the probe wakes a throttled healthy webview, heartbeat
+        // clears the pending probe and keeps the reload budget untouched.
+        let wd_throttled = WebviewWatchdog::new();
+        wd_throttled.record_heartbeat(Some("tauri://localhost/".into()), t0);
+        assert_eq!(
+            wd_throttled.poll_for_host_mode(t2, false, true),
+            WatchdogAction::Probe
+        );
+        wd_throttled.note_probe_sent(t2);
+        wd_throttled.record_heartbeat(Some("tauri://localhost/".into()), t2 + Duration::from_secs(1));
+        assert_eq!(
+            wd_throttled.poll_for_host_mode(t4, false, true),
             WatchdogAction::Idle
         );
     }
