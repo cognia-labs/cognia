@@ -338,7 +338,7 @@ export function OnboardingFlow() {
   const handleImportHistory = useCallback(async () => {
     log.info("onboarding history import start", { total: history.total })
     const outcome = await history.importAll(activeProjectId ?? undefined)
-    log.info("onboarding history import done", outcome)
+    log.info("onboarding history import done", { ...outcome })
     return outcome
   }, [history, activeProjectId])
 

@@ -609,7 +609,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
 
           // Merge: preserve existing secrets/credentials while updating other settings
           if (hasConflict && importResolution === "merge") {
-            const currentSettings = providerSettings[id] as Record<string, unknown> | undefined
+            const currentSettings = providerSettings[id]
             const importSettings = settings as Record<string, unknown>
             mutations.push(
               Promise.resolve(

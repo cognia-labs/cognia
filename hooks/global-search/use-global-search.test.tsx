@@ -251,8 +251,8 @@ describe("useGlobalSearch", () => {
       )
       .mockRejectedValueOnce(new Error("search failed"))
 
-    const allCtx = { ...ctx, scope: "all" as const }
-    const cmdCtx = { ...ctx, scope: "commands" as const }
+    const allCtx: typeof ctx = { ...ctx, scope: "all" }
+    const cmdCtx: typeof ctx = { ...ctx, scope: "commands" }
     const { result, rerender } = renderHook(
       ({ q, c }: { q: string; c: typeof ctx }) =>
         useGlobalSearch({ rawQuery: q, ctx: c, enabled: true }),

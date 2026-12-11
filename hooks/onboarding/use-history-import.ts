@@ -59,7 +59,7 @@ export interface HistoryImport {
   /** Conversations actually written, once `phase === "done" | "partial"`. */
   imported: number
   /** Conversations that failed to import (C03). */
-  failed: number
+  failed?: number
   /** 0…1 while importing; drives the inline progress label. */
   progress: number
   /** True when the scan finished but at least one source failed to be read. */

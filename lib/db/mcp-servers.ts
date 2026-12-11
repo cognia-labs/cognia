@@ -385,7 +385,7 @@ async function enqueueOneSyncJob(
   const db = getDb()
   const now = Date.now()
   const prior = (await db.mcpSyncJobs.get(agentId)) as
-    | (Awaited<ReturnType<typeof db.mcpSyncJobs.get>> & {
+    | (import("@cognia/agent-config-types").McpSyncJob & {
         generation?: number
         leaseToken?: string
         leaseExpiresAt?: number

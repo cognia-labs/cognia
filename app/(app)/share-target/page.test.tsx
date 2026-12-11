@@ -874,7 +874,14 @@ describe("shared files (F6)", () => {
         ],
       })
     )
-    expect(stampSessionLastMessageMock).toHaveBeenCalledWith("s1", "hello standalone")
+    expect(stampSessionLastMessageMock).toHaveBeenCalledWith(
+      "s1",
+      expect.objectContaining({
+        parts: [{ type: "text", text: "hello standalone" }],
+        createdAt: expect.any(Number),
+      }),
+      expect.objectContaining({ scope: expect.any(Object) })
+    )
     expect(toastSuccessMock).toHaveBeenCalledWith("savedToast")
     expect(routerReplaceMock).toHaveBeenCalledWith("/?session=s1")
 

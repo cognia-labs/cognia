@@ -286,7 +286,7 @@ function ChatHistoryBlock({
               : partialImport
                 ? t("scan.historyImportPartial", {
                     imported: history.imported,
-                    failed: history.failed,
+                    failed: history.failed ?? 0,
                   })
                 : failedImport
                   ? t("scan.historyImportFailed")

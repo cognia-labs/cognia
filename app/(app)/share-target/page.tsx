@@ -117,12 +117,19 @@ function uniqueAttachmentName(name: string, taken: Set<string>): string {
 }
 
 /** Build a user UIMessage for standalone share delivery (module-scoped for React purity). */
-function buildLocalShareMessage(body: string, shareId?: string): UIMessage {
+function buildLocalShareMessage(
+  body: string,
+  shareId?: string
+): { message: UIMessage; createdAt: number } {
+  const createdAt = Date.now()
   return {
-    id: shareId ? `share-msg-${shareId}` : `share-msg-${nanoid()}`,
-    role: "user",
-    parts: [{ type: "text", text: body }],
-    metadata: { createdAt: Date.now() },
+    createdAt,
+    message: {
+      id: shareId ? `share-msg-${shareId}` : `share-msg-${nanoid()}`,
+      role: "user",
+      parts: [{ type: "text", text: body }],
+      metadata: { createdAt },
+    },
   }
 }
 
@@ -307,13 +314,17 @@ function ShareTargetPageInner() {
   const persistLocalShareMessage = async (scope: OutboundQueueScope, session: ChatSession) => {
     const dbScope = captureDatabaseScope()
     scope.assertActive()
-    const message = buildLocalShareMessage(body, shareId)
+    const { message, createdAt } = buildLocalShareMessage(body, shareId)
     await commitMessageDelta(session.id, {
       upserts: [message],
       scope: dbScope,
     })
     scope.assertActive()
-    await stampSessionLastMessage(session.id, body)
+    await stampSessionLastMessage(
+      session.id,
+      { parts: message.parts, createdAt },
+      { scope: dbScope }
+    )
     scope.assertActive()
   }
 

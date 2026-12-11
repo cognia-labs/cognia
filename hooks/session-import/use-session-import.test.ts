@@ -128,7 +128,7 @@ describe("useSessionImport", () => {
       await result.current.scan()
     })
 
-    let importDone: Promise<void> | undefined
+    let importDone: Promise<unknown> | undefined
     await act(async () => {
       importDone = result.current.importSelected()
       await Promise.resolve()
@@ -172,7 +172,7 @@ describe("useSessionImport", () => {
     await act(async () => {
       await result.current.scan()
     })
-    let importDone: Promise<void> | undefined
+    let importDone: Promise<unknown> | undefined
     await act(async () => {
       importDone = result.current.importSelected()
       await Promise.resolve()

@@ -100,7 +100,7 @@ export function hasWebCompanionTarget(): boolean {
  * instead of enqueuing into a Host queue with no consumer (P01).
  */
 export function isHostOutboundQueueEnabled(input: {
-  platform: "tauri" | "mobile" | "web"
+  platform: string
   mobileRuntimeMode?: "paired" | "standalone"
   runtimeTargetKind?: string | null
   hasWebTarget: boolean
