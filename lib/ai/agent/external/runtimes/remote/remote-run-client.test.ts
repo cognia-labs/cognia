@@ -2219,4 +2219,48 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
       unwatch()
     }
   })
+
+  it("arms silence liveness immediately after subscribe ack when alreadyStarted is true (F8)", async () => {
+    jest.useFakeTimers()
+    const restore = __setRemoteHostConfigDepsForTests({
+      hasLocalAuthority: () => false,
+      isRemoteHostActive: () => true,
+      activeHostFeatureManifest: () =>
+        ({
+          schemaVersion: 1,
+          features: {
+            "external-agent.host-configs": {
+              version: 1,
+              operations: [
+                ...Object.values(REMOTE_RUN_COMMANDS),
+                HOST_CONFIG_CAPABILITIES.runHeartbeat,
+              ],
+            },
+          },
+        }) as unknown as HostFeatureManifest,
+    })
+    const onControlLost = jest.fn()
+    const stop = subscribeRemoteExternalRun(
+      "run-silent-recover",
+      {
+        awaitsHeartbeat: true,
+        alreadyStarted: true,
+        initialSeq: 3,
+        onEvent: jest.fn(),
+        onTerminal: jest.fn(),
+        onControlLost,
+      },
+      { kind: "local" }
+    )
+    try {
+      await whenRemoteRunChannelSubscribed("run-silent-recover")
+      // Even with zero frames arriving after subscribe ack, silence timeout fires.
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_SILENCE_MS)
+      expect(onControlLost).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+      restore()
+      jest.useRealTimers()
+    }
+  })
 })

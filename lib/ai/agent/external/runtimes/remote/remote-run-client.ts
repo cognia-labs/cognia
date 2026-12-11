@@ -365,6 +365,43 @@ export async function queryRemoteExternalRunStatus(input: {
 }
 
 /**
+ * Wait until the chat store slice finishes initial Dexie hydration
+ * (`messagesLoading === false`) so recovery writes never supersede
+ * `useSessions`'s `liveMessagesChanged()` check and drop historical messages (F8).
+ */
+async function waitForSessionHydrated(
+  chatSessionId: string,
+  isCancelled: () => boolean
+): Promise<boolean> {
+  const { useChatStore } = await import("@/stores/chat")
+  if (isCancelled()) return false
+  const current = useChatStore.getState().sessions[chatSessionId]
+  if (!current?.messagesLoading) return true
+  return await new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      unsub()
+      resolve(ok)
+    }
+    const unsub = useChatStore.subscribe((state) => {
+      if (isCancelled()) {
+        finish(false)
+        return
+      }
+      if (!state.sessions[chatSessionId]?.messagesLoading) finish(true)
+    })
+    // Safety cap so a slice that never completes loading cannot wedge recovery.
+    const timer = setTimeout(() => finish(!isCancelled()), 10_000)
+    ;(timer as { unref?: () => void }).unref?.()
+    if (isCancelled()) finish(false)
+    else if (!useChatStore.getState().sessions[chatSessionId]?.messagesLoading) finish(true)
+  })
+}
+
+/**
  * Ensure an `async_questions` card carrying `data.requestId` exists in the
  * session's messages after cold start so the user can actually answer it (F3).
  */
@@ -373,6 +410,8 @@ async function ensureRecoveredAsyncQuestionsCard(
   event: Extract<ExternalAgentEvent, { type: "async_questions" }>,
   questionRequestId: string
 ): Promise<void> {
+  const hydrated = await waitForSessionHydrated(chatSessionId, () => false)
+  if (!hydrated) return
   const [{ useChatStore }, { applyExternalAgentEventToParts }] = await Promise.all([
     import("@/stores/chat"),
     import("../../session/event-to-parts"),
@@ -538,16 +577,19 @@ function attachRecoveredRunningStream(input: {
   agentId: string
   origin: TaskWorkspaceOrigin
   initialSeq?: number
-}): () => void {
+}): (() => void) | undefined {
   const { runId, chatSessionId, agentId, origin, initialSeq } = input
-  // If an in-process turn already holds a live subscription for this run, do
-  // not open a duplicate consumer.
-  if (runOrigins.has(runId)) return () => undefined
+  // If an in-process turn (or an earlier recovery subscription) already holds
+  // a live subscription for this run, return `undefined` so the caller keeps
+  // its existing handle untouched instead of leaking or tearing it down.
+  if (runOrigins.has(runId)) return undefined
 
   let disposed = false
   let terminated = false
-  let recoveredAssistantId: string | null = null
+  const recoveredAssistantId = `assistant-recovered-${runId}`
   let recoveredParts: unknown[] = []
+  let seededFromStore = false
+  let wroteAssistant = false
   let chain: Promise<void> = Promise.resolve()
 
   const enqueue = (task: () => Promise<void>) => {
@@ -558,6 +600,7 @@ function attachRecoveredRunningStream(input: {
     runId,
     {
       awaitsHeartbeat: true,
+      alreadyStarted: true,
       ...(typeof initialSeq === "number" && initialSeq > 0 ? { initialSeq } : {}),
       onControlLost: () => {
         markPendingRemoteRunUnknown(chatSessionId, runId)
@@ -656,6 +699,23 @@ function attachRecoveredRunningStream(input: {
               }) ?? undefined
           }
 
+          // Wait for initial Dexie hydration before touching `messages`, so
+          // `useSessions` never sees a premature live write and drops history.
+          const hydrated = await waitForSessionHydrated(chatSessionId, () => disposed || terminated)
+          if (!hydrated || disposed || terminated) return
+
+          const store = useChatStore.getState()
+          const current = store.sessions[chatSessionId]?.messages ?? []
+          // Seed from an existing recovered assistant message on re-attach so
+          // previously streamed parts are never overwritten.
+          if (!seededFromStore) {
+            seededFromStore = true
+            const prior = current.find((m) => m.id === recoveredAssistantId)
+            if (prior && Array.isArray(prior.parts) && prior.parts.length > 0) {
+              recoveredParts = [...prior.parts]
+            }
+          }
+
           const nextParts = applyExternalAgentEventToParts(recoveredParts as never, event, {
             inlineQuestions: true,
             sessionId: chatSessionId,
@@ -663,11 +723,7 @@ function attachRecoveredRunningStream(input: {
           })
           if (nextParts === recoveredParts) return
           recoveredParts = nextParts
-          const store = useChatStore.getState()
-          const current = store.sessions[chatSessionId]?.messages ?? []
-          if (!recoveredAssistantId) {
-            recoveredAssistantId = `assistant-recovered-${runId}`
-          }
+          wroteAssistant = true
           const assistantMsg = {
             id: recoveredAssistantId,
             role: "assistant" as const,
@@ -687,9 +743,11 @@ function attachRecoveredRunningStream(input: {
         enqueue(async () => {
           terminated = true
           if (disposed) return
+          await waitForSessionHydrated(chatSessionId, () => disposed)
+          if (disposed) return
           const [
             { useChatStore },
-            { commitMessageDelta },
+            { commitMessageDelta, listMessages },
             { markTurnAdmission, turnAdmissionMetaOf },
           ] = await Promise.all([
             import("@/stores/chat"),
@@ -702,11 +760,21 @@ function attachRecoveredRunningStream(input: {
 
           // Only update a user message whose `turnAdmission` explicitly tracks
           // THIS `runId` as `outcome_unknown` — never overwrite another turn.
-          const matchingUser = [...current].reverse().find((msg) => {
+          // Fall back to Dexie if the user row is outside the in-memory window.
+          let matchingUser = [...current].reverse().find((msg) => {
             if (msg.role !== "user") return false
             const meta = turnAdmissionMetaOf(msg.metadata)
             return meta?.state === "outcome_unknown" && meta.runId === runId
           })
+          if (!matchingUser) {
+            const stored = await listMessages(chatSessionId).catch(() => [])
+            matchingUser = [...stored].reverse().find((msg) => {
+              if (msg.role !== "user") return false
+              const meta = turnAdmissionMetaOf(msg.metadata)
+              return meta?.state === "outcome_unknown" && meta.runId === runId
+            })
+          }
+          if (disposed) return
 
           const nextMeta =
             terminal === "completed"
@@ -718,9 +786,10 @@ function attachRecoveredRunningStream(input: {
                   at: Date.now(),
                 }
 
-          const settled = matchingUser
-            ? markTurnAdmission(current, matchingUser.id, nextMeta)
-            : current
+          const settled =
+            matchingUser && current.some((m) => m.id === matchingUser.id)
+              ? markTurnAdmission(current, matchingUser.id, nextMeta)
+              : current
           if (settled !== current) {
             store.replaceSessionMessages(chatSessionId, settled)
           }
@@ -729,15 +798,19 @@ function attachRecoveredRunningStream(input: {
           const upserts: typeof current = []
           const updateOnlyIds: string[] = []
           if (matchingUser) {
-            const updatedUser = settled.find((m) => m.id === matchingUser.id)
+            const updatedUser = markTurnAdmission([matchingUser], matchingUser.id, nextMeta)[0]
             if (updatedUser) {
               upserts.push(updatedUser)
               updateOnlyIds.push(updatedUser.id)
             }
           }
-          if (recoveredAssistantId && recoveredParts.length > 0) {
-            const recoveredMsg = settled.find((m) => m.id === recoveredAssistantId)
-            if (recoveredMsg) upserts.push(recoveredMsg)
+          if (wroteAssistant && recoveredParts.length > 0) {
+            const recoveredMsg = settled.find((m) => m.id === recoveredAssistantId) ?? {
+              id: recoveredAssistantId,
+              role: "assistant" as const,
+              parts: recoveredParts,
+            }
+            upserts.push(recoveredMsg as (typeof current)[number])
           }
           if (upserts.length > 0) {
             await commitMessageDelta(chatSessionId, {
@@ -896,6 +969,12 @@ export interface RemoteRunSubscription {
    * start recovery), avoiding a 10s `REMOTE_RUN_GAP_GRACE_MS` stall for prior frames.
    */
   initialSeq?: number
+  /**
+   * The Host run is already executing (re-attached after cold start without
+   * calling `startRemoteExternalTurn`): arm heartbeat silence liveness as soon
+   * as the topic subscription is acknowledged (F8).
+   */
+  alreadyStarted?: boolean
 }
 
 /**
@@ -1152,7 +1231,9 @@ export function subscribeRemoteExternalRun(
     if (local) await attached
     else await attach(target)
     await accepted(target)
-    if (stopped || settled || !target.transport.hasSubscribedChannels) return
+    if (stopped || settled) return
+    if (handlers.alreadyStarted) startLiveness()
+    if (!target.transport.hasSubscribedChannels) return
     timer = setInterval(() => {
       if (checking || stopped || settled) return
       checking = true

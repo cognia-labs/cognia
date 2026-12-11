@@ -30,6 +30,7 @@ import {
   type HostStateSessionExecutionSeed,
   type HostStateSessionSeed,
 } from "@cognia/agent-config-types/host-state"
+import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { activeHostFeatureManifest } from "@/stores/remote-host/remote-host-store"
 import { supportsHostFeatureOperation } from "@/lib/platform/host-feature-manifest"
 
@@ -67,16 +68,24 @@ export interface HostSessionCreateDeps {
 }
 
 function activeHostAcceptsExecutionSeed(): boolean {
+  // Check the cross-platform runtime snapshot first: mobile companion shells
+  // publish negotiated operations here (their desktop remote-host store is
+  // empty), and offline desktops preserve `host.operations` here as well (F2).
+  const snapshotHost = getRuntimeSnapshot().host
+  if (snapshotHost?.compatible === true) {
+    return snapshotHost.operations.includes(HOST_STATE_SESSION_EXECUTION_SEED_OPERATION)
+  }
   const manifest = activeHostFeatureManifest()
-  // When no manifest has been observed yet, allow sending `execution` and rely
-  // on the online retry fallback; when a manifest IS known and omits the marker,
-  // strip `execution` upfront so offline durable queues never jam on old Hosts.
-  if (!manifest) return true
-  return supportsHostFeatureOperation(
-    manifest,
-    "session.state-sync",
-    HOST_STATE_SESSION_EXECUTION_SEED_OPERATION
-  )
+  if (manifest) {
+    return supportsHostFeatureOperation(
+      manifest,
+      "session.state-sync",
+      HOST_STATE_SESSION_EXECUTION_SEED_OPERATION
+    )
+  }
+  // When neither runtime snapshot nor desktop manifest has observed a Host yet,
+  // allow sending `execution` and rely on the online retry fallback.
+  return true
 }
 
 function sessionExecutionSeed(

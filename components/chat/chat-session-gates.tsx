@@ -36,10 +36,12 @@ export function ChatSessionGates({
   // foreground, or receives a push deep link for this exact session (F3, F8).
   useEffect(() => {
     let cancelled = false
+    let recoveryGen = 0
     let stopLive: (() => void) | undefined
     let unwatchLink: (() => void) | undefined
 
     const runRecovery = async () => {
+      const gen = ++recoveryGen
       const [
         { getPendingRemoteRun, recoverRemoteExternalRun, takePendingExternalDecisionLink },
         { hostSupportsRunStatusQuery },
@@ -47,7 +49,7 @@ export function ChatSessionGates({
         import("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
         import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs"),
       ])
-      if (cancelled) return
+      if (cancelled || gen !== recoveryGen) return
 
       const pendingRun = getPendingRemoteRun(sessionId)
       const stashed = takePendingExternalDecisionLink(sessionId)
@@ -72,13 +74,13 @@ export function ChatSessionGates({
         // deep link: resolve the session's Host config stamp directly.
         const { getSession } = await import("@/lib/db/sessions")
         const row = await getSession(sessionId).catch(() => undefined)
-        if (cancelled) return
+        if (cancelled || gen !== recoveryGen) return
         const hostConfigId = row?.runtimeRef?.kind === "host" ? row.runtimeRef.configId : undefined
         if (hostConfigId && hostSupportsRunStatusQuery()) {
           const { getRemoteHostConfig } =
             await import("@/lib/ai/agent/external/runtimes/remote/remote-host-configs")
           const record = await getRemoteHostConfig(hostConfigId).catch(() => null)
-          if (cancelled) return
+          if (cancelled || gen !== recoveryGen) return
           if (record) {
             stamp = {
               configId: record.configId,
@@ -90,19 +92,27 @@ export function ChatSessionGates({
         }
       }
 
-      if (cancelled || !stamp) return
-      stopLive?.()
-      stopLive = undefined
+      if (cancelled || gen !== recoveryGen || !stamp) return
+      // Keep any existing live subscription intact across `visibilitychange`:
+      // `recoverRemoteExternalRun` returns `stop: undefined` if this run is
+      // already attached (so streamed parts are preserved), or returns a new
+      // `stop` only when a fresh subscription was created.
       const outcome = await recoverRemoteExternalRun(sessionId, {
         stamp,
         ...(urlRun ? { runId: urlRun } : {}),
         ...(agentId ? { agentId } : {}),
       }).catch(() => undefined)
-      if (cancelled) {
+      if (cancelled || gen !== recoveryGen) {
         outcome?.stop?.()
         return
       }
-      stopLive = outcome?.stop
+      if (outcome?.status !== "running") {
+        stopLive?.()
+        stopLive = undefined
+      } else if (outcome.stop) {
+        stopLive?.()
+        stopLive = outcome.stop
+      }
     }
 
     void runRecovery()

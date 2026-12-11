@@ -1,4 +1,9 @@
 import type { ChatSession } from "@cognia/agent-config-types"
+import { HOST_STATE_SESSION_EXECUTION_SEED_OPERATION } from "@cognia/agent-config-types/host-state"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
 
 import {
   createSessionOnPairedHost,
@@ -187,5 +192,46 @@ describe("createSessionOnPairedHost", () => {
     expect(result).toBe("pending")
     expect(enqueue).toHaveBeenCalledTimes(1)
     expect(enqueue.mock.calls[0][0].action.seed).toEqual({ projectId: "p1" })
+  })
+
+  it("reads negotiated host operations from getRuntimeSnapshot() on mobile and offline desktops (F2)", async () => {
+    const withExec = session({
+      projectId: "p1",
+      executionContext: {
+        location: "managedWorktree",
+        projectId: "p1",
+        projectRoot: "/repo",
+        taskWorkspace: { taskId: "t", workspaceKey: "k" },
+        execution: { mode: "managed", base: { kind: "gitRef", gitRef: "main" }, roots: [] },
+      },
+    })
+    try {
+      // Offline older Host in runtime snapshot -> omits `execution` upfront.
+      setRuntimeSnapshot({
+        target: null,
+        vaultState: "unavailable",
+        connectionState: "offline",
+        host: { compatible: true, operations: ["host_state_submit"] },
+      })
+      const oldDeps = deps({ outcome: "pending" })
+      await createSessionOnPairedHost(withExec, {}, oldDeps.deps)
+      expect(oldDeps.enqueue.mock.calls[0][0].action.seed).toEqual({ projectId: "p1" })
+
+      // Offline upgraded Host advertising the marker -> keeps `execution`.
+      setRuntimeSnapshot({
+        target: null,
+        vaultState: "unavailable",
+        connectionState: "offline",
+        host: {
+          compatible: true,
+          operations: ["host_state_submit", HOST_STATE_SESSION_EXECUTION_SEED_OPERATION],
+        },
+      })
+      const newDeps = deps({ outcome: "pending" })
+      await createSessionOnPairedHost(withExec, {}, newDeps.deps)
+      expect(newDeps.enqueue.mock.calls[0][0].action.seed).toHaveProperty("execution")
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+    }
   })
 })
