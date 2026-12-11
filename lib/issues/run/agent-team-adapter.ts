@@ -532,12 +532,15 @@ export function createAgentTeamRunAdapter(
       await deps.abortTeam(run.targetId, `issue run ${run.id} cancelled`, run.targetRef?.squadRunId)
     },
     async sessionIds(run: IssueRun): Promise<string[]> {
-      const record = await resolveLiveSquadRun(run)
-      if (!record) return []
-      const children = await deps.listChildRuns(record.id)
+      const resolved = await resolveLiveSquadRun(run)
+      if (!resolved) return []
       const ids: string[] = []
       const seen = new Set<string>()
-      const liveChildren = children
+      // Only actual live teammate child execution sessions belong to this run —
+      // never include `triggeredFrom.sessionId` (the user's triggering IM/chat
+      // thread), which would over-authorize unrelated turns in `link_artifact`
+      // and `wakeup_checkin` (R1-M1).
+      const liveChildren = resolved.children
         .filter((child) => child.sessionId && !isTerminalTeamStatus(child.status))
         .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
       for (const child of liveChildren) {
@@ -547,33 +550,47 @@ export function createAgentTeamRunAdapter(
           ids.push(sid)
         }
       }
-      const triggeredSessionId = record.executionConstraints?.triggeredFrom?.sessionId
-      if (triggeredSessionId && !seen.has(triggeredSessionId)) {
-        ids.push(triggeredSessionId)
-      }
       return ids
     },
     async steerTarget(run: IssueRun): Promise<SteerTarget | null> {
-      const record = await resolveLiveSquadRun(run)
-      if (!record) return null
+      const resolved = await resolveLiveSquadRun(run)
+      if (!resolved) return null
+      // `steerDurableRun` returns `no_active_run` when no non-terminal child
+      // exists yet; only advertise steerability once at least one child can
+      // receive a live steer or durable receipt (R1-M2).
+      if (!resolved.children.some((child) => !isTerminalTeamStatus(child.status))) return null
       const { agentTeamExecutionRunId } = await import("@/lib/execution/agent-team-bridge")
-      return { runId: agentTeamExecutionRunId(record.id) }
+      return { runId: agentTeamExecutionRunId(resolved.record.id) }
     },
   }
 
-  async function resolveLiveSquadRun(run: IssueRun): Promise<AgentTeamRunRecord | undefined> {
+  async function resolveLiveSquadRun(
+    run: IssueRun
+  ): Promise<{ record: AgentTeamRunRecord; children: AgentTeamChildRun[] } | undefined> {
     const squadRunId = run.targetRef?.squadRunId
-    const record = squadRunId
-      ? await deps.getSquadRun(squadRunId)
-      : (await deps.listSquadRuns(run.targetId))
-          .filter(
-            (candidate) =>
-              !isTerminalTeamStatus(candidate.status) &&
-              candidate.createdAt >= run.startedAt - 1_000
-          )
-          .sort((a, b) => b.createdAt - a.createdAt)[0]
-    if (!record || isTerminalTeamStatus(record.status)) return undefined
-    return record
+    if (squadRunId) {
+      const record = await deps.getSquadRun(squadRunId)
+      if (!record || isTerminalTeamStatus(record.status)) return undefined
+      return { record, children: await deps.listChildRuns(record.id) }
+    }
+    // Legacy rows without `targetRef.squadRunId`: only match a live run whose
+    // children actually execute this issue run's taskId so we never attach to
+    // an unrelated concurrent Squad run of the same team (R1-L3).
+    const taskId = run.targetRef?.taskId
+    if (!taskId) return undefined
+    const candidates = (await deps.listSquadRuns(run.targetId))
+      .filter(
+        (candidate) =>
+          !isTerminalTeamStatus(candidate.status) && candidate.createdAt >= run.startedAt - 1_000
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+    for (const candidate of candidates) {
+      const children = await deps.listChildRuns(candidate.id)
+      if (children.some((child) => child.taskId === taskId)) {
+        return { record: candidate, children }
+      }
+    }
+    return undefined
   }
 
   async function pollTask(run: IssueRun): Promise<IssueRunPollResult> {

@@ -975,7 +975,7 @@ describe("squadStartSurfaceOf", () => {
 })
 
 describe("Squad live sessions and steer target (P2-02)", () => {
-  it("exposes live teammate sessionIds newest first (and excludes terminal children) for check-in & artifact linking", async () => {
+  it("exposes live teammate sessionIds newest first and excludes terminal children and triggering IM thread (P2-02, R1-M1)", async () => {
     const { deps } = makeDeps({
       getSquadRun: async () => ({
         ...squadRun("running"),
@@ -1029,20 +1029,87 @@ describe("Squad live sessions and steer target (P2-02)", () => {
     const adapter = createAgentTeamRunAdapter(deps)
     expect(
       await adapter.sessionIds!(run({ targetRef: { taskId: "tt-1", squadRunId: "run_team_1" } }))
-    ).toEqual(["s-live-new", "s-live-old", "s-im"])
+    ).toEqual(["s-live-new", "s-live-old"])
   })
 
-  it("returns the Squad execution run as steerTarget while live, and null once terminal", async () => {
+  it("returns steerTarget only while live children can receive guidance, and null when none or terminal (P2-02, R1-M2)", async () => {
     let status: AgentTeamRunRecord["status"] = "running"
+    let children: unknown[] = []
     const { deps } = makeDeps({
       getSquadRun: async () => squadRun(status),
+      listChildRuns: async () => children as never[],
     })
     const adapter = createAgentTeamRunAdapter(deps)
     const active = run({ targetRef: { taskId: "tt-1", squadRunId: "run_team_1" } })
+
+    // No live children yet (planning/startup): not steerable.
+    expect(await adapter.steerTarget!(active)).toBeNull()
+
+    // Live child running: steerable via canonical Squad execution run.
+    children = [
+      {
+        id: "c1",
+        runId: "run_team_1",
+        teamId: "team-1",
+        teammateId: "tm-1",
+        taskId: "tt-1",
+        repositoryId: "repo-1",
+        status: "running",
+        attempt: 1,
+        sessionId: "s-live",
+        createdAt: 10,
+        updatedAt: 100,
+      },
+    ]
     expect(await adapter.steerTarget!(active)).toEqual({ runId: "execution:team:run_team_1" })
 
     status = "completed"
     expect(await adapter.steerTarget!(active)).toBeNull()
     expect(await adapter.sessionIds!(active)).toEqual([])
+  })
+
+  it("legacy Squad lookup without squadRunId only binds to a run executing this issue's taskId (R1-L3)", async () => {
+    const { deps } = makeDeps({
+      listSquadRuns: async () => [
+        { ...squadRun("running"), id: "run_unrelated", createdAt: 2_000 },
+        { ...squadRun("running"), id: "run_ours", createdAt: 1_500 },
+      ],
+      listChildRuns: async (runId) =>
+        runId === "run_ours"
+          ? ([
+              {
+                id: "c-ours",
+                runId: "run_ours",
+                teamId: "team-1",
+                teammateId: "tm-1",
+                taskId: "tt-ours",
+                repositoryId: "repo-1",
+                status: "running",
+                attempt: 1,
+                sessionId: "s-ours",
+                createdAt: 1_501,
+                updatedAt: 1_502,
+              },
+            ] as never[])
+          : ([
+              {
+                id: "c-other",
+                runId: "run_unrelated",
+                teamId: "team-1",
+                teammateId: "tm-1",
+                taskId: "tt-other",
+                repositoryId: "repo-1",
+                status: "running",
+                attempt: 1,
+                sessionId: "s-other",
+                createdAt: 2_001,
+                updatedAt: 2_002,
+              },
+            ] as never[]),
+    })
+    const adapter = createAgentTeamRunAdapter(deps)
+    const legacy = run({ targetRef: { taskId: "tt-ours" } })
+    expect(await adapter.sessionIds!(legacy)).toEqual(["s-ours"])
+    expect(await adapter.steerTarget!(legacy)).toEqual({ runId: "execution:team:run_ours" })
   })
 })

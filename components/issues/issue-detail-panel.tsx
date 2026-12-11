@@ -903,6 +903,16 @@ export function IssueDetailPanel({
                         {event.payload.note}
                       </p>
                     ) : null}
+                    {event.payload.kind === "run_cancelled" &&
+                    event.payload.takeover &&
+                    event.payload.reason ? (
+                      <p
+                        className="whitespace-pre-wrap rounded-md bg-muted/40 px-2 py-1.5 text-sm"
+                        data-testid={`activity-takeover-${event.id}`}
+                      >
+                        {event.payload.reason}
+                      </p>
+                    ) : null}
                   </li>
                 ))}
               </ol>

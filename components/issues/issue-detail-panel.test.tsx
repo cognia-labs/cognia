@@ -373,6 +373,29 @@ describe("IssueDetailPanel", () => {
     expect(mockToastSuccess).toHaveBeenCalledWith("run.takenOver")
   })
 
+  it("renders manual takeover reason under run_cancelled in the activity trail (R1-L1)", () => {
+    liveValue = [
+      {
+        id: "ev-takeover",
+        issueId: "i1",
+        kind: "run_cancelled",
+        ts: 100,
+        payload: {
+          kind: "run_cancelled",
+          runId: "run-stuck",
+          adapterId: "agent-task",
+          takeover: true,
+          reason: "Manual takeover: Process killed manually",
+          by: { kind: "human", label: "Operator" },
+        },
+      },
+    ]
+    render(<IssueDetailPanel item={item()} />)
+    expect(screen.getByTestId("activity-takeover-ev-takeover")).toHaveTextContent(
+      "Manual takeover: Process killed manually"
+    )
+  })
+
   it("publishes a run only after an explicit click in a shared workspace", async () => {
     const user = userEvent.setup()
     const project: IssueProject = {
