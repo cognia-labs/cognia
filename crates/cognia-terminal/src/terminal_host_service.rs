@@ -432,14 +432,36 @@ fn set_platform_login_service(enabled: bool, binary: &Path, endpoint: &str) -> R
 fn set_platform_login_service(enabled: bool, binary: &Path, endpoint: &str) -> Result<(), String> {
     const TASK_NAME: &str = "Cognia Terminal Host";
     if !enabled {
-        let status = Command::new("schtasks.exe")
+        let output = Command::new("schtasks.exe")
             .args(["/Delete", "/TN", TASK_NAME, "/F"])
-            .status();
-        return match status {
-            Ok(status) if status.success() => Ok(()),
-            Ok(_) => Ok(()),
-            Err(error) => Err(format!("terminal login task removal failed: {error}")),
+            .output()
+            .map_err(|error| format!("terminal login task removal failed: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let query = Command::new("schtasks.exe")
+            .args(["/Query", "/TN", TASK_NAME])
+            .output()
+            .map_err(|error| format!("terminal login task status check failed: {error}"))?;
+        if query.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!(
+                "terminal login task removal failed (task still exists): {detail}"
+            ));
+        }
+        let delete_err = String::from_utf8_lossy(&output.stderr);
+        let query_err = String::from_utf8_lossy(&query.stderr);
+        let not_found = |msg: &str| {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("cannot find") || lower.contains("does not exist")
         };
+        if not_found(&delete_err) || not_found(&query_err) {
+            return Ok(());
+        }
+        return Err(format!(
+            "terminal login task removal could not be confirmed: {}",
+            delete_err.trim()
+        ));
     }
     let command = format!(
         "{} desktop-host --endpoint {}",

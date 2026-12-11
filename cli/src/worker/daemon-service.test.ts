@@ -1,8 +1,11 @@
 import {
   installWorkerService,
+  renderWindowsTaskXml,
+  renderXdgSupervisorScript,
   serviceArgv,
   uninstallWorkerService,
   type ServiceIo,
+  type ServiceRunResult,
 } from "./daemon-service"
 
 const request = {
@@ -91,24 +94,57 @@ describe("installWorkerService", () => {
     expect(removed).toContain("/home/worker/.config/autostart/cognia-worker.desktop")
   })
 
-  it("falls back to XDG autostart when there is no systemd user manager", () => {
-    const { io, written } = harness("linux", false)
+  it("falls back to XDG autostart with a restart supervisor and removes the unused systemd unit (#16)", () => {
+    const { io, written, removed } = harness("linux", false)
 
     const result = installWorkerService(request, io)
 
     expect(result).toMatchObject({ installed: true, mechanism: "xdg-autostart" })
-    expect(written.get(result.path!)).toContain("X-GNOME-Autostart-enabled=true")
+    const desktop = written.get(result.path!)!
+    expect(desktop).toContain("X-GNOME-Autostart-enabled=true")
+    const supervisorPath = "/home/worker/.config/cognia/cognia-worker-supervisor.sh"
+    expect(desktop).toContain(`Exec="${supervisorPath}"`)
+    const supervisor = written.get(supervisorPath)!
+    expect(supervisor).toContain('while [ "$stop" -eq 0 ]; do')
+    expect(supervisor).toContain("sleep 5")
+    expect(supervisor).toContain("trap ")
+    // Unused systemd unit must be removed so both mechanisms never double-start.
+    expect(removed).toContain("/home/worker/.config/systemd/user/cognia-worker.service")
   })
 
-  it("registers a logon task on Windows", () => {
-    const { io, commands } = harness("win32")
+  it("registers a Windows logon task via XML with RestartOnFailure and no 72h timeout (#16)", () => {
+    const { io, written, commands } = harness("win32")
 
     const result = installWorkerService(request, io)
 
     expect(result).toMatchObject({ installed: true, mechanism: "schtasks", label: "Cognia Worker" })
-    expect(commands[0]?.args).toEqual(
-      expect.arrayContaining(["/Create", "/SC", "ONLOGON", "/RL", "LIMITED"])
+    expect(commands[0]?.args).toEqual([
+      "/Create",
+      "/TN",
+      "Cognia Worker",
+      "/XML",
+      result.path,
+      "/F",
+    ])
+    const xml = written.get(result.path!)!
+    expect(xml).toContain("<LogonTrigger>")
+    expect(xml).toContain("<RunLevel>LeastPrivilege</RunLevel>")
+    expect(xml).toContain("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
+    expect(xml).toContain("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>")
+    expect(xml).toContain("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>")
+    expect(xml).toContain("<RestartOnFailure>")
+    expect(xml).toContain("<Interval>PT1M</Interval>")
+    expect(xml).toContain("<Count>255</Count>")
+  })
+
+  it("renders XML-escaped Windows task definitions and POSIX-quoted XDG supervisor scripts (#16)", () => {
+    const xml = renderWindowsTaskXml(
+      { ...request, scriptPath: "C:\\Program Files\\A&B\\cli.js" },
+      "Cognia Worker"
     )
+    expect(xml).toContain("A&amp;B")
+    const sh = renderXdgSupervisorScript(["/usr/bin/node", "/opt/a'b/cli.js"])
+    expect(sh).toContain("'/opt/a'\\''b/cli.js'")
   })
 
   it("fails loudly rather than reporting an install the OS refused", () => {
@@ -160,8 +196,82 @@ describe("uninstallWorkerService", () => {
   it("deletes the Windows logon task", () => {
     const { io, commands } = harness("win32")
 
-    uninstallWorkerService(request, io)
+    const result = uninstallWorkerService(request, io)
 
+    expect(result.installed).toBe(false)
     expect(commands[0]?.args).toEqual(["/Delete", "/TN", "Cognia Worker", "/F"])
+  })
+
+  it("fails loudly when Windows schtasks /Delete fails and the task still exists or error is unknown (#15)", () => {
+    const makeWinIo = (
+      deleteRes: ServiceRunResult,
+      queryRes: ServiceRunResult
+    ): { io: ServiceIo; commands: Array<{ command: string; args: readonly string[] }> } => {
+      const commands: Array<{ command: string; args: readonly string[] }> = []
+      return {
+        commands,
+        io: {
+          platform: "win32",
+          homedir: "/home/worker",
+          env: {},
+          mkdirSync: () => undefined,
+          writeFileSync: () => undefined,
+          rmSync: () => undefined,
+          existsSync: () => false,
+          run: (command, args) => {
+            commands.push({ command, args })
+            return args[0] === "/Delete" ? deleteRes : queryRes
+          },
+        },
+      }
+    }
+
+    // 1. Delete fails with Access Denied and Query confirms the task is still present.
+    const stillPresent = makeWinIo(
+      { ok: false, status: 1, stderr: "ERROR: Access is denied." },
+      { ok: true, status: 0, stdout: "TaskName: \\Cognia Worker" }
+    )
+    expect(() => uninstallWorkerService(request, stillPresent.io)).toThrow(/still registered/i)
+
+    // 2. Delete fails and Query also fails without a not-found error (e.g., RPC down).
+    const unknownFailure = makeWinIo(
+      { ok: false, status: 1, stderr: "ERROR: The RPC server is unavailable." },
+      { ok: false, status: 1, stderr: "ERROR: The RPC server is unavailable." }
+    )
+    expect(() => uninstallWorkerService(request, unknownFailure.io)).toThrow(/could not confirm/i)
+
+    // 3. Delete fails solely because the task was already removed -> idempotent uninstall.
+    const alreadyAbsent = makeWinIo(
+      { ok: false, status: 1, stderr: "ERROR: The system cannot find the file specified." },
+      { ok: false, status: 1, stderr: "ERROR: The system cannot find the file specified." }
+    )
+    expect(uninstallWorkerService(request, alreadyAbsent.io)).toMatchObject({
+      installed: false,
+      mechanism: "schtasks",
+    })
+  })
+
+  it("keeps the Linux unit and fails when systemctl cannot confirm the worker stopped (#15 sibling)", () => {
+    const written = new Map<string, string>([
+      ["/home/worker/.config/systemd/user/cognia-worker.service", "[Unit]"],
+    ])
+    const removed: string[] = []
+    const io: ServiceIo = {
+      platform: "linux",
+      homedir: "/home/worker",
+      env: {},
+      mkdirSync: () => undefined,
+      writeFileSync: (f, d) => void written.set(f, d),
+      rmSync: (f) => void removed.push(f),
+      existsSync: (f) => written.has(f),
+      run: (_cmd, args) => {
+        if (args.includes("disable")) {
+          return { ok: false, status: 1, stderr: "Failed to connect to bus" }
+        }
+        return { ok: false, status: 1, stderr: "Failed to connect to bus" }
+      },
+    }
+    expect(() => uninstallWorkerService(request, io)).toThrow(/unit file was kept/i)
+    expect(removed).toEqual([])
   })
 })
