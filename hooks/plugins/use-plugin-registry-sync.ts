@@ -23,11 +23,11 @@
  * the one place the catalog and the installed rows meet.
  */
 
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { listPlugins, updatePlugin } from "@/lib/db/plugins"
+import { listPlugins, patchPluginManifestProjection } from "@/lib/db/plugins"
 
 import { loadPluginMarketplaceClient } from "./use-plugin-marketplace"
 
@@ -78,30 +78,37 @@ async function readCatalogMetrics(): Promise<Map<string, { rating?: number; down
   }
 }
 
-interface MarketplaceUpdateChecker {
-  getPluginMarketplace: () => {
+interface CanonicalPluginUpdater {
+  getPluginUpdater: () => {
     checkForUpdates: (
-      installed: { id: string; version: string }[]
-    ) => Promise<{ id: string; latestVersion: string }[]>
+      pluginIds?: string[]
+    ) => Promise<{ pluginId: string; latestVersion: string }[]>
   }
 }
 
 export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): PluginRegistrySync {
   const t = useTranslations("plugins.toolbar")
   const [syncing, setSyncing] = useState(false)
+  const inFlightRef = useRef(false)
 
   const sync = useCallback(async () => {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
     setSyncing(true)
     try {
       await refreshCatalog()
       const rows = await listPlugins()
-      const mod =
-        (await import("@/lib/plugin/package/marketplace")) as unknown as MarketplaceUpdateChecker
-      const cogniaRows = rows.filter((r) => r.type !== "vscode-extension")
-      const updates = await mod
-        .getPluginMarketplace()
-        .checkForUpdates(cogniaRows.map((r) => ({ id: r.id, version: r.version })))
-      const updateIds = new Set(updates.map((u) => u.id))
+      // M03: Delegate update detection to the canonical PluginUpdater so badges
+      // obey ADR-0209 install origin routing (excluding local/git/builtin rows),
+      // Open VSX routing for VS Code extensions, prerelease policy, and strict
+      // semver comparison (`compareVersions(latest, current) > 0`).
+      const updaterMod =
+        (await import("@/lib/plugin/lifecycle/updater")) as unknown as CanonicalPluginUpdater
+      const updates =
+        rows.length > 0
+          ? await updaterMod.getPluginUpdater().checkForUpdates(rows.map((r) => r.id))
+          : []
+      const updateIds = new Set(updates.map((u) => u.pluginId))
       const catalog = await readCatalogMetrics()
 
       await Promise.all(
@@ -116,15 +123,15 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
             nextRating === manifest.rating &&
             nextDownloads === manifest.downloads
           ) {
-            return Promise.resolve()
+            return Promise.resolve(false)
           }
-          return updatePlugin(row.id, {
-            manifest: {
-              ...row.manifest,
-              updateAvailable: wantsFlag,
-              ...(nextRating === undefined ? {} : { rating: nextRating }),
-              ...(nextDownloads === undefined ? {} : { downloads: nextDownloads }),
-            },
+          // M03 P1: Never write back the pre-network `row.manifest` snapshot.
+          // Merge only projection fields inside a version-checked transaction
+          // so a concurrent upgrade to v2 cannot be clobbered back to v1.
+          return patchPluginManifestProjection(row.id, row.version, {
+            updateAvailable: wantsFlag,
+            ...(nextRating === undefined ? {} : { rating: nextRating }),
+            ...(nextDownloads === undefined ? {} : { downloads: nextDownloads }),
           })
         })
       )
@@ -134,6 +141,7 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
       // unhandled rejection over a UI that just sits there.
       toast.error(t("syncFailed", { message: err instanceof Error ? err.message : String(err) }))
     } finally {
+      inFlightRef.current = false
       setSyncing(false)
     }
   }, [refreshCatalog, t])

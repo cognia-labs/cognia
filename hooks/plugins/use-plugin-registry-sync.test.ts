@@ -3,7 +3,7 @@
  */
 
 const listPluginsMock = jest.fn()
-const updatePluginMock = jest.fn()
+const patchProjectionMock = jest.fn()
 const checkForUpdatesMock = jest.fn()
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
@@ -17,11 +17,12 @@ jest.mock("sonner", () => ({
 }))
 jest.mock("@/lib/db/plugins", () => ({
   listPlugins: () => listPluginsMock(),
-  updatePlugin: (id: string, patch: unknown) => updatePluginMock(id, patch),
+  patchPluginManifestProjection: (id: string, version: string, patch: unknown) =>
+    patchProjectionMock(id, version, patch),
 }))
-jest.mock("@/lib/plugin/package/marketplace", () => ({
-  getPluginMarketplace: () => ({
-    checkForUpdates: (rows: unknown) => checkForUpdatesMock(rows),
+jest.mock("@/lib/plugin/lifecycle/updater", () => ({
+  getPluginUpdater: () => ({
+    checkForUpdates: (ids?: string[]) => checkForUpdatesMock(ids),
   }),
 }))
 
@@ -39,15 +40,16 @@ const row = (over: Record<string, unknown>) => ({
 
 beforeEach(() => {
   listPluginsMock.mockReset().mockResolvedValue([])
-  updatePluginMock.mockReset().mockResolvedValue(undefined)
+  patchProjectionMock.mockReset().mockResolvedValue(true)
   checkForUpdatesMock.mockReset().mockResolvedValue([])
   toastSuccess.mockReset()
   toastError.mockReset()
 })
 
 describe("usePluginRegistrySync", () => {
-  it("refreshes the catalog before asking about updates", async () => {
+  it("refreshes the catalog before asking the canonical updater about updates", async () => {
     const order: string[] = []
+    listPluginsMock.mockResolvedValue([row({ id: "a" })])
     const refresh = jest.fn(async () => {
       order.push("refresh")
     })
@@ -62,38 +64,44 @@ describe("usePluginRegistrySync", () => {
     expect(order).toEqual(["refresh", "check"])
   })
 
-  it("stamps updateAvailable only on rows whose flag actually changes", async () => {
+  it("stamps updateAvailable via version-guarded projection only on changed rows (M03)", async () => {
     listPluginsMock.mockResolvedValue([
-      row({ id: "stale", manifest: {} }),
-      row({ id: "already", manifest: { updateAvailable: true } }),
-      row({ id: "fresh", manifest: {} }),
+      row({ id: "stale", version: "1.0.0", manifest: { permissions: ["old"] } }),
+      row({ id: "already", version: "1.0.0", manifest: { updateAvailable: true } }),
+      row({ id: "fresh", version: "2.0.0", manifest: {} }),
     ])
     checkForUpdatesMock.mockResolvedValue([
-      { id: "stale", latestVersion: "2.0.0" },
-      { id: "already", latestVersion: "2.0.0" },
+      { pluginId: "stale", latestVersion: "2.0.0" },
+      { pluginId: "already", latestVersion: "2.0.0" },
     ])
     const { result } = renderHook(() => usePluginRegistrySync(jest.fn(async () => {})))
     await act(async () => {
       await result.current.sync()
     })
-    expect(updatePluginMock).toHaveBeenCalledTimes(1)
-    expect(updatePluginMock).toHaveBeenCalledWith("stale", {
-      manifest: { updateAvailable: true },
+    expect(patchProjectionMock).toHaveBeenCalledTimes(1)
+    // Only projection fields + expectedVersion are passed — never the stale full manifest.
+    expect(patchProjectionMock).toHaveBeenCalledWith("stale", "1.0.0", {
+      updateAvailable: true,
     })
   })
 
-  // Their ids can never resolve in the cognia registry, and asking would tell
-  // it which extensions this user has. Open VSX answers for them instead.
-  it("never sends VS Code extension ids to the cognia registry", async () => {
+  it("delegates both Cognia plugins and Open VSX extensions to canonical PluginUpdater (M03)", async () => {
     listPluginsMock.mockResolvedValue([
-      row({ id: "cognia.one" }),
-      row({ id: "esbenp.prettier-vscode", type: "vscode-extension" }),
+      row({ id: "cognia.one", version: "1.0.0" }),
+      row({ id: "esbenp.prettier-vscode", version: "10.0.0", type: "vscode-extension" }),
+    ])
+    checkForUpdatesMock.mockResolvedValue([
+      { pluginId: "esbenp.prettier-vscode", latestVersion: "11.0.0" },
     ])
     const { result } = renderHook(() => usePluginRegistrySync(jest.fn(async () => {})))
     await act(async () => {
       await result.current.sync()
     })
-    expect(checkForUpdatesMock).toHaveBeenCalledWith([{ id: "cognia.one", version: "1.0.0" }])
+    expect(checkForUpdatesMock).toHaveBeenCalledWith(["cognia.one", "esbenp.prettier-vscode"])
+    expect(patchProjectionMock).toHaveBeenCalledWith("esbenp.prettier-vscode", "10.0.0", {
+      updateAvailable: true,
+    })
+    expect(toastSuccess).toHaveBeenCalledWith('syncDone:{"count":1}')
   })
 
   it("reports a failure as a toast rather than an unhandled rejection", async () => {

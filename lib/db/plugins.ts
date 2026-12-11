@@ -198,6 +198,75 @@ export async function updatePlugin(
   await getDb().plugins.update(id, { ...patch, updatedAt: Date.now() })
 }
 
+export interface PluginManifestProjectionPatch {
+  updateAvailable?: boolean
+  rating?: number
+  downloads?: number
+}
+
+/**
+ * Atomically merge registry/update projection fields onto the *current*
+ * persisted manifest only when the installed plugin version still matches
+ * `expectedVersion` (M03). Prevents an older registry sync from overwriting a
+ * newly installed version's manifest and permission metadata.
+ */
+export async function patchPluginManifestProjection(
+  id: string,
+  expectedVersion: string,
+  patch: PluginManifestProjectionPatch
+): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.plugins, async () => {
+    const current = await db.plugins.get(id)
+    if (!current || current.version !== expectedVersion) return false
+    const manifest = current.manifest as Record<string, unknown> & PluginManifestProjectionPatch
+    const nextUpdateAvailable =
+      patch.updateAvailable !== undefined ? patch.updateAvailable : manifest.updateAvailable
+    const nextRating = patch.rating !== undefined ? patch.rating : manifest.rating
+    const nextDownloads = patch.downloads !== undefined ? patch.downloads : manifest.downloads
+    if (
+      Boolean(nextUpdateAvailable) === Boolean(manifest.updateAvailable) &&
+      nextRating === manifest.rating &&
+      nextDownloads === manifest.downloads
+    ) {
+      return false
+    }
+    const nextManifest: Record<string, unknown> = {
+      ...manifest,
+      ...(nextUpdateAvailable === undefined ? {} : { updateAvailable: nextUpdateAvailable }),
+      ...(nextRating === undefined ? {} : { rating: nextRating }),
+      ...(nextDownloads === undefined ? {} : { downloads: nextDownloads }),
+    }
+    await db.plugins.update(id, {
+      manifest: nextManifest,
+      updatedAt: Date.now(),
+    })
+    return true
+  })
+}
+
+/**
+ * Atomically append a runtime warning marker to the *current* persisted
+ * manifest so concurrent plugin updates are never clobbered (M03 sibling).
+ */
+export async function appendPluginManifestWarning(id: string, warning: string): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.plugins, async () => {
+    const current = await db.plugins.get(id)
+    if (!current) return false
+    const existing = (
+      (current.manifest as { _cogniaWarnings?: string[] })._cogniaWarnings ?? []
+    ).slice()
+    if (existing.includes(warning)) return false
+    existing.push(warning)
+    await db.plugins.update(id, {
+      manifest: { ...current.manifest, _cogniaWarnings: existing },
+      updatedAt: Date.now(),
+    })
+    return true
+  })
+}
+
 export async function compareAndSetPluginLifecycle(
   id: string,
   expectedRevision: number,

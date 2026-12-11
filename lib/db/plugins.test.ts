@@ -16,6 +16,8 @@ import {
   upsertPlugin,
   upsertPlugins,
   updatePlugin,
+  patchPluginManifestProjection,
+  appendPluginManifestWarning,
   compareAndSetPluginLifecycle,
   setPluginEnabled,
   setPluginStatus,
@@ -387,4 +389,84 @@ it("preserves durable storage when host settings and discovery update the same p
   expect(await getPythonHostSettings("missing")).toBeUndefined()
   await upsertPlugin(makeDraft({ id: row.id, version: "2.0.0" }))
   expect((await getPlugin(row.id))?.storage).toEqual({ cursor: '"kept"' })
+})
+
+describe("M03 — atomic manifest projection and warning writes", () => {
+  it("refuses stale v1 projection writeback after a concurrent upgrade to v2", async () => {
+    await upsertPlugin(
+      makeDraft({
+        id: "p1",
+        version: "1.0.0",
+        manifest: { id: "p1", name: "Test", version: "1.0.0", permissions: ["network"] },
+      })
+    )
+    // Concurrent upgrade commits v2 with stricter permissions.
+    await upsertPlugin(
+      makeDraft({
+        id: "p1",
+        version: "2.0.0",
+        manifest: { id: "p1", name: "Test v2", version: "2.0.0", permissions: [] },
+      })
+    )
+
+    // Stale sync that started while v1 was installed attempts to stamp updateAvailable.
+    const applied = await patchPluginManifestProjection("p1", "1.0.0", {
+      updateAvailable: true,
+      rating: 4.9,
+    })
+    expect(applied).toBe(false)
+
+    const current = await getPlugin("p1")
+    expect(current?.version).toBe("2.0.0")
+    expect(current?.manifest).toEqual({
+      id: "p1",
+      name: "Test v2",
+      version: "2.0.0",
+      permissions: [],
+    })
+  })
+
+  it("merges projection fields atomically when version matches without clobbering sibling keys", async () => {
+    await upsertPlugin(
+      makeDraft({
+        id: "p1",
+        version: "2.0.0",
+        manifest: { id: "p1", name: "Test v2", version: "2.0.0", customMeta: "keep" },
+      })
+    )
+    const applied = await patchPluginManifestProjection("p1", "2.0.0", {
+      updateAvailable: true,
+      rating: 4.5,
+      downloads: 120,
+    })
+    expect(applied).toBe(true)
+    expect((await getPlugin("p1"))?.manifest).toEqual({
+      id: "p1",
+      name: "Test v2",
+      version: "2.0.0",
+      customMeta: "keep",
+      updateAvailable: true,
+      rating: 4.5,
+      downloads: 120,
+    })
+    // Re-applying identical values is a no-op.
+    expect(
+      await patchPluginManifestProjection("p1", "2.0.0", {
+        updateAvailable: true,
+        rating: 4.5,
+        downloads: 120,
+      })
+    ).toBe(false)
+  })
+
+  it("appends runtime warnings transactionally and idempotently", async () => {
+    await upsertPlugin(makeDraft({ id: "p1", manifest: { id: "p1", version: "1.0.0" } }))
+    expect(await appendPluginManifestWarning("p1", "wasm-runtime-unavailable")).toBe(true)
+    expect(await appendPluginManifestWarning("p1", "wasm-runtime-unavailable")).toBe(false)
+    expect(await appendPluginManifestWarning("p1", "python-runtime-unavailable")).toBe(true)
+    expect((await getPlugin("p1"))?.manifest).toMatchObject({
+      _cogniaWarnings: ["wasm-runtime-unavailable", "python-runtime-unavailable"],
+    })
+    expect(await appendPluginManifestWarning("missing", "wasm-runtime-unavailable")).toBe(false)
+  })
 })

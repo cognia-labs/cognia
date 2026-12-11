@@ -32,17 +32,8 @@ export async function persistRuntimeStubWarning(
   warning: RuntimeStubWarning
 ): Promise<void> {
   try {
-    const { getPlugin, updatePlugin } = await import("@/lib/db/plugins")
-    const row = await getPlugin(pluginId)
-    if (!row) return
-    const existing = (
-      (row.manifest as { _cogniaWarnings?: string[] })._cogniaWarnings ?? []
-    ).slice()
-    if (existing.includes(warning)) return
-    existing.push(warning)
-    await updatePlugin(pluginId, {
-      manifest: { ...row.manifest, _cogniaWarnings: existing },
-    })
+    const { appendPluginManifestWarning } = await import("@/lib/db/plugins")
+    await appendPluginManifestWarning(pluginId, warning)
   } catch (writeError) {
     loggers.plugin.debug("Skipped runtime warning write for stubbed plugin", {
       pluginId,
