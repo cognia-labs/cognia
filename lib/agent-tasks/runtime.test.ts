@@ -434,9 +434,10 @@ describe("Workspace ownership & concurrent schedule binding (P1-06, P2-01)", () 
     )
   })
 
-  it("falls back to executionContext.projectId when task.projectId is absent (P1-06)", async () => {
+  it("falls back to executionContext.projectId when task.projectId is absent or blank (P1-06, R1-N1)", async () => {
     const fx = fixture(
       task({
+        projectId: "   ",
         executionContext: {
           location: "managedWorktree",
           projectId: "ws-bundle",
@@ -570,5 +571,52 @@ describe("Workspace ownership & concurrent schedule binding (P1-06, P2-01)", () 
 
     await expect(ensureAgentTaskSchedule("task-1", fx.deps)).rejects.toThrow("db write failed")
     expect(fx.deleteTask).toHaveBeenCalledWith("scheduled-1")
+  })
+
+  it("cleans up the schedule and refuses to start if cancelAgentTask races an in-flight ensureAgentTaskSchedule (R1-H2)", async () => {
+    const row = task({ projectId: "ws-1" })
+    const fx = fixture(row)
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    fx.createTask.mockImplementation(async (input) => {
+      await createGate
+      return { id: input.id ?? "sched-race" }
+    })
+    fx.bindSchedule.mockImplementation(async (_taskId, scheduledTaskId) => {
+      if (row.status === "cancelled") return null
+      row.scheduledTaskId = scheduledTaskId
+      return scheduledTaskId
+    })
+    fx.moveTask.mockImplementation(async (_id, status) => {
+      row.status = status
+      return row
+    })
+
+    const startPromise = startAgentTaskNow("task-1", fx.deps)
+    // Cancel arrives while createTask is still awaiting.
+    const cancelPromise = cancelAgentTask("task-1", fx.deps)
+    releaseCreate()
+
+    await expect(startPromise).rejects.toThrow(/cannot start while cancelled/)
+    await cancelPromise
+
+    expect(fx.deleteTask).toHaveBeenCalledWith(agentTaskScheduleId("task-1"))
+    expect(fx.startTaskNowMock).not.toHaveBeenCalled()
+    expect(row.status).toBe("cancelled")
+  })
+
+  it("deletes the schedule and rejects when bindSchedule reports task became cancelled cross-process (R1-H2)", async () => {
+    const row = task({ projectId: "ws-1" })
+    const fx = fixture(row)
+    fx.bindSchedule.mockImplementationOnce(async () => {
+      row.status = "cancelled"
+      return null
+    })
+
+    await expect(startAgentTaskNow("task-1", fx.deps)).rejects.toThrow(/ended before its schedule/)
+    expect(fx.deleteTask).toHaveBeenCalledWith("scheduled-1")
+    expect(fx.startTaskNowMock).not.toHaveBeenCalled()
   })
 })

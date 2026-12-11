@@ -68,6 +68,11 @@ const depsInflightScheduleEnsures = new WeakMap<
   AgentTaskRuntimeDeps,
   Map<string, Promise<string>>
 >()
+const defaultPendingStopIntent = new Map<string, "cancelled" | "paused">()
+const depsPendingStopIntent = new WeakMap<
+  AgentTaskRuntimeDeps,
+  Map<string, "cancelled" | "paused">
+>()
 
 function inflightMapFor(providedDeps?: AgentTaskRuntimeDeps): Map<string, Promise<string>> {
   if (!providedDeps) return defaultInflightScheduleEnsures
@@ -79,12 +84,27 @@ function inflightMapFor(providedDeps?: AgentTaskRuntimeDeps): Map<string, Promis
   return map
 }
 
+function stopIntentMapFor(
+  providedDeps?: AgentTaskRuntimeDeps
+): Map<string, "cancelled" | "paused"> {
+  if (!providedDeps) return defaultPendingStopIntent
+  let map = depsPendingStopIntent.get(providedDeps)
+  if (!map) {
+    map = new Map<string, "cancelled" | "paused">()
+    depsPendingStopIntent.set(providedDeps, map)
+  }
+  return map
+}
+
 async function ensureAgentTaskScheduleInner(
   taskId: string,
   deps: AgentTaskRuntimeDeps
 ): Promise<string> {
   const task = await deps.getTask(taskId)
   if (!task) throw new Error("Agent task not found")
+  if (task.status === "cancelled" || task.status === "completed") {
+    throw new Error(`Agent task cannot be scheduled while ${task.status}`)
+  }
   if (task.scheduledTaskId) return task.scheduledTaskId
 
   const deterministicId = agentTaskScheduleId(task.id)
@@ -98,7 +118,8 @@ async function ensureAgentTaskScheduleInner(
 
   if (!createdId) {
     const runAt = new Date(task.scheduledFor ?? deps.now() + 10 * 365 * 24 * 60 * 60 * 1_000)
-    const projectId = task.projectId ?? task.executionContext?.projectId
+    const projectId =
+      task.projectId?.trim() || task.executionContext?.projectId?.trim() || undefined
     try {
       const scheduled = await deps.createTask({
         id: deterministicId,
@@ -138,13 +159,28 @@ async function ensureAgentTaskScheduleInner(
   }
 
   let winningId: string
+  let refreshedAfterBind: AgentTask | undefined
   try {
     const bound = await deps.bindSchedule(task.id, createdId, deps.now())
+    if (bound === null) {
+      // Task became cancelled/completed while createTask was in flight: delete
+      // the schedule so no active Scheduler row leaks onto a terminal task.
+      await deps.deleteTask(createdId).catch(() => undefined)
+      throw new Error("Agent task ended before its schedule was bound")
+    }
     if (typeof bound === "string" && bound.length > 0) {
       winningId = bound
+      refreshedAfterBind = await deps.getTask(taskId)
     } else {
-      const refreshed = await deps.getTask(taskId)
-      winningId = refreshed?.scheduledTaskId || createdId
+      refreshedAfterBind = await deps.getTask(taskId)
+      if (
+        refreshedAfterBind &&
+        (refreshedAfterBind.status === "cancelled" || refreshedAfterBind.status === "completed")
+      ) {
+        await deps.deleteTask(createdId).catch(() => undefined)
+        throw new Error(`Agent task became ${refreshedAfterBind.status} before its schedule bound`)
+      }
+      winningId = refreshedAfterBind?.scheduledTaskId || createdId
     }
   } catch (error) {
     if (createdFresh) {
@@ -159,6 +195,10 @@ async function ensureAgentTaskScheduleInner(
     await deps.deleteTask(createdId).catch(() => undefined)
   }
 
+  if (refreshedAfterBind?.status === "paused") {
+    await deps.pauseTask(winningId).catch(() => undefined)
+  }
+
   return winningId
 }
 
@@ -166,10 +206,10 @@ export async function ensureAgentTaskSchedule(
   taskId: string,
   providedDeps?: AgentTaskRuntimeDeps
 ): Promise<string> {
-  const deps = providedDeps ?? defaultDeps()
   const inflight = inflightMapFor(providedDeps)
   const pending = inflight.get(taskId)
   if (pending) return pending
+  const deps = providedDeps ?? defaultDeps()
   const work = ensureAgentTaskScheduleInner(taskId, deps).finally(() => {
     if (inflight.get(taskId) === work) inflight.delete(taskId)
   })
@@ -181,8 +221,21 @@ export async function runAgentTaskNow(
   taskId: string,
   providedDeps?: AgentTaskRuntimeDeps
 ): Promise<unknown> {
+  // Pass `providedDeps` unmodified so production calls share the module-level
+  // singleflight map rather than keying on a fresh `defaultDeps()` literal (R1-H1).
+  const scheduledTaskId = await ensureAgentTaskSchedule(taskId, providedDeps)
+  const pendingStop = stopIntentMapFor(providedDeps).get(taskId)
+  if (pendingStop) {
+    throw new Error(`Agent task cannot start while ${pendingStop}`)
+  }
   const deps = providedDeps ?? defaultDeps()
-  const scheduledTaskId = await ensureAgentTaskSchedule(taskId, deps)
+  const latest = await deps.getTask(taskId)
+  if (
+    latest &&
+    (latest.status === "cancelled" || latest.status === "paused" || latest.status === "completed")
+  ) {
+    throw new Error(`Agent task cannot start while ${latest.status}`)
+  }
   const execution = await deps.runTaskNow(scheduledTaskId)
   if (!execution) throw new Error("Agent task Scheduler execution did not start")
   return execution
@@ -201,8 +254,19 @@ export async function startAgentTaskNow(
   taskId: string,
   providedDeps?: AgentTaskRuntimeDeps
 ): Promise<AgentTaskStart> {
+  const scheduledTaskId = await ensureAgentTaskSchedule(taskId, providedDeps)
+  const pendingStop = stopIntentMapFor(providedDeps).get(taskId)
+  if (pendingStop) {
+    throw new Error(`Agent task cannot start while ${pendingStop}`)
+  }
   const deps = providedDeps ?? defaultDeps()
-  const scheduledTaskId = await ensureAgentTaskSchedule(taskId, deps)
+  const latest = await deps.getTask(taskId)
+  if (
+    latest &&
+    (latest.status === "cancelled" || latest.status === "paused" || latest.status === "completed")
+  ) {
+    throw new Error(`Agent task cannot start while ${latest.status}`)
+  }
   return deps.startTaskNow(scheduledTaskId)
 }
 
@@ -305,51 +369,70 @@ export async function applyAgentTaskMove(
   providedDeps?: AgentTaskRuntimeDeps,
   targetIndex?: number
 ): Promise<void> {
-  const deps = providedDeps ?? defaultDeps()
-  const task = await loadMovableTask(taskId, to, deps)
-  if (task.status === to) return
-  const scheduleId = task.scheduledTaskId
-  const resuming = to === "pending" && task.status === "paused" && scheduleId !== undefined
-  if (scheduleId && to === "paused" && !(await deps.pauseTask(scheduleId))) {
-    throw new AgentTaskScheduleActionError("pause")
+  // If schedule creation is currently in flight for this task, record our
+  // stop intent immediately (so any racing `startAgentTaskNow` refuses to fire
+  // once `ensureAgentTaskSchedule` finishes) and wait for the bind so we
+  // delete/pause the newly bound schedule cleanly (R1-H2).
+  const stopIntents = stopIntentMapFor(providedDeps)
+  const recordedStop = to === "cancelled" || to === "paused"
+  if (recordedStop) {
+    stopIntents.set(taskId, to)
   }
-  if (scheduleId && to === "cancelled" && !(await deps.deleteTask(scheduleId))) {
-    throw new AgentTaskScheduleActionError("cancel")
-  }
-  if (resuming) {
-    const compensate = async (error: unknown): Promise<never> => {
-      // Only disarm a failed handoff that is still paused. Never stop a new run.
-      if ((await deps.getTask(taskId))?.status === "paused") {
-        try {
-          await deps.pauseTaskIfIdle(scheduleId)
-        } catch (compensationError) {
-          throw new AggregateError(
-            [error, compensationError],
-            "Agent task resume compensation failed"
-          )
+  try {
+    if (recordedStop) {
+      const pendingEnsure = inflightMapFor(providedDeps).get(taskId)
+      if (pendingEnsure) await pendingEnsure.catch(() => undefined)
+    }
+    const deps = providedDeps ?? defaultDeps()
+    const task = await loadMovableTask(taskId, to, deps)
+    if (task.status === to) return
+    const scheduleId = task.scheduledTaskId
+    const resuming = to === "pending" && task.status === "paused" && scheduleId !== undefined
+    if (scheduleId && to === "paused" && !(await deps.pauseTask(scheduleId))) {
+      throw new AgentTaskScheduleActionError("pause")
+    }
+    if (scheduleId && to === "cancelled" && !(await deps.deleteTask(scheduleId))) {
+      throw new AgentTaskScheduleActionError("cancel")
+    }
+    if (resuming) {
+      const compensate = async (error: unknown): Promise<never> => {
+        // Only disarm a failed handoff that is still paused. Never stop a new run.
+        if ((await deps.getTask(taskId))?.status === "paused") {
+          try {
+            await deps.pauseTaskIfIdle(scheduleId)
+          } catch (compensationError) {
+            throw new AggregateError(
+              [error, compensationError],
+              "Agent task resume compensation failed"
+            )
+          }
         }
+        throw error
       }
-      throw error
+      let accepted: boolean
+      try {
+        accepted = await deps.resumeTask(scheduleId)
+      } catch (error) {
+        return compensate(error)
+      }
+      if (!accepted) throw new AgentTaskScheduleActionError("resume")
+      try {
+        await deps.moveTask(taskId, to, deps.now(), {
+          expectedStatus: "paused",
+          ...(targetIndex === undefined ? {} : { targetIndex }),
+        })
+      } catch (error) {
+        return compensate(error)
+      }
+      return
     }
-    let accepted: boolean
-    try {
-      accepted = await deps.resumeTask(scheduleId)
-    } catch (error) {
-      return compensate(error)
+    if (targetIndex === undefined) await deps.moveTask(taskId, to, deps.now())
+    else await deps.moveTask(taskId, to, deps.now(), { targetIndex })
+  } finally {
+    if (recordedStop && stopIntents.get(taskId) === to) {
+      stopIntents.delete(taskId)
     }
-    if (!accepted) throw new AgentTaskScheduleActionError("resume")
-    try {
-      await deps.moveTask(taskId, to, deps.now(), {
-        expectedStatus: "paused",
-        ...(targetIndex === undefined ? {} : { targetIndex }),
-      })
-    } catch (error) {
-      return compensate(error)
-    }
-    return
   }
-  if (targetIndex === undefined) await deps.moveTask(taskId, to, deps.now())
-  else await deps.moveTask(taskId, to, deps.now(), { targetIndex })
 }
 
 export function reconcileAgentTaskRuntime(

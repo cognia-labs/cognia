@@ -307,7 +307,7 @@ it("rejects a stale reorder spanning two status columns without partial writes",
   expect(await listAgentTasks("a")).toEqual(before)
 })
 
-it("binds a schedule atomically and preserves the first winner under concurrent calls (P2-01)", async () => {
+it("binds a schedule atomically, preserves the first winner, and refuses cancelled tasks (P2-01, R1-H2)", async () => {
   await createAgentTask({ id: "cas-task", agentId: "a", title: "CAS", description: "" })
   const [first, second] = await Promise.all([
     bindAgentTaskSchedule("cas-task", "sched-1", 100),
@@ -316,4 +316,9 @@ it("binds a schedule atomically and preserves the first winner under concurrent 
   expect(first).toBe(second)
   const stored = await getAgentTask("cas-task")
   expect(stored?.scheduledTaskId).toBe(first)
+
+  await createAgentTask({ id: "cancelled-task", agentId: "a", title: "Cancel", description: "" })
+  await moveAgentTask("cancelled-task", "cancelled", 102)
+  expect(await bindAgentTaskSchedule("cancelled-task", "sched-orphan", 103)).toBeNull()
+  expect((await getAgentTask("cancelled-task"))?.scheduledTaskId).toBeUndefined()
 })
