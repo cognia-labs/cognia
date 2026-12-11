@@ -170,6 +170,14 @@ export interface AutoUpdateConfig {
   allowPrerelease: boolean
 }
 
+export interface UpdateCheckReport {
+  updates: UpdateInfo[]
+  /** Plugin IDs whose update status was authoritatively determined (including non-registry origins). */
+  checkedIds: Set<string>
+  /** Plugin IDs whose origin or upstream lookup failed (e.g. offline/5xx); existing badge must be kept. */
+  failedIds: Set<string>
+}
+
 export interface UpdaterConfig {
   autoCheck: boolean
   checkIntervalMs: number
@@ -285,6 +293,7 @@ export class PluginUpdater {
   private updateHistory: UpdateResult[] = []
   private checkInterval: ReturnType<typeof setInterval> | null = null
   private isChecking = false
+  private checkQueue: Promise<unknown> = Promise.resolve()
 
   private resolveCogsetPins: () => Promise<Map<string, CogsetPin>>
   private resolveInstallOrigin: ResolveInstallOrigin
@@ -316,57 +325,94 @@ export class PluginUpdater {
   // ===========================================================================
 
   async checkForUpdates(pluginIds?: string[]): Promise<UpdateInfo[]> {
-    if (this.isChecking) {
-      loggers.manager.warn("[Updater] Already checking for updates")
-      return []
-    }
+    const report = await this.checkForUpdatesDetailed(pluginIds)
+    return report.updates
+  }
 
+  /**
+   * Authoritative update check returning updates alongside `checkedIds` and
+   * `failedIds` so registry sync preserves badges on offline failures instead
+   * of clearing them, and serializes overlapping checks instead of returning
+   * an empty array mid-flight (M03).
+   */
+  async checkForUpdatesDetailed(pluginIds?: string[]): Promise<UpdateCheckReport> {
+    const run = this.checkQueue.then(() => this.runCheckForUpdatesDetailed(pluginIds))
+    this.checkQueue = run.catch(() => undefined)
+    return run
+  }
+
+  private async runCheckForUpdatesDetailed(pluginIds?: string[]): Promise<UpdateCheckReport> {
     this.isChecking = true
     const updates: UpdateInfo[] = []
+    const checkedIds = new Set<string>()
+    const failedIds = new Set<string>()
 
     try {
       const installedPlugins = pluginIds
         ? await this.getPluginVersions(pluginIds)
         : await this.getAllInstalledPlugins()
       const allowPrerelease = this.autoUpdateConfig?.allowPrerelease ?? false
-      for (const { id } of installedPlugins) this.pendingUpdates.delete(id)
 
       // Partition before any lookup. A VS Code extension id must never reach
       // the cognia registry, and no plugin may be checked against a source it
       // was not installed from — see the module doc.
       const routed = await this.routeByInstallOrigin(installedPlugins)
+      for (const id of routed.uncheckableIds) {
+        this.pendingUpdates.delete(id)
+        checkedIds.add(id)
+      }
+      for (const id of routed.failedOriginIds) {
+        failedIds.add(id)
+      }
 
-      updates.push(...(await this.checkCogniaUpdates(routed.registry, allowPrerelease)))
-      updates.push(...(await this.checkOpenVsxUpdates(routed.openVsx, allowPrerelease)))
+      const cognia = await this.checkCogniaUpdates(routed.registry, allowPrerelease)
+      const openVsx = await this.checkOpenVsxUpdates(routed.openVsx, allowPrerelease)
 
-      return updates
+      for (const id of [...cognia.checkedIds, ...openVsx.checkedIds]) {
+        checkedIds.add(id)
+      }
+      for (const id of [...cognia.failedIds, ...openVsx.failedIds]) {
+        failedIds.add(id)
+      }
+      updates.push(...cognia.updates, ...openVsx.updates)
+
+      return { updates, checkedIds, failedIds }
     } finally {
       this.isChecking = false
     }
   }
 
   /** Split installed plugins by the source they may be updated from. */
-  private async routeByInstallOrigin(
-    plugins: InstalledPluginRef[]
-  ): Promise<{ registry: InstalledPluginRef[]; openVsx: InstalledPluginRef[] }> {
+  private async routeByInstallOrigin(plugins: InstalledPluginRef[]): Promise<{
+    registry: InstalledPluginRef[]
+    openVsx: InstalledPluginRef[]
+    uncheckableIds: Set<string>
+    failedOriginIds: Set<string>
+  }> {
     const registryUrl = getPluginMarketplace().getRegistryUrl()
     const registry: InstalledPluginRef[] = []
     const openVsx: InstalledPluginRef[] = []
+    const uncheckableIds = new Set<string>()
+    const failedOriginIds = new Set<string>()
     for (const plugin of plugins) {
       let origin: PluginInstallOrigin | undefined
       try {
         origin = await this.resolveInstallOrigin(plugin.id)
       } catch (error) {
         loggers.manager.warn(`[Updater] Install origin of ${plugin.id} is unreadable:`, error)
+        failedOriginIds.add(plugin.id)
         continue
       }
       if (plugin.type === "vscode-extension") {
         if (origin?.kind === "openvsx") openVsx.push(plugin)
+        else uncheckableIds.add(plugin.id)
       } else if (origin?.kind === "registry" && sameRegistry(origin.registryUrl, registryUrl)) {
         registry.push(plugin)
+      } else {
+        uncheckableIds.add(plugin.id)
       }
     }
-    return { registry, openVsx }
+    return { registry, openVsx, uncheckableIds, failedOriginIds }
   }
 
   /**
@@ -375,10 +421,12 @@ export class PluginUpdater {
   private async checkCogniaUpdates(
     plugins: InstalledPluginRef[],
     allowPrerelease: boolean
-  ): Promise<UpdateInfo[]> {
-    if (plugins.length === 0) return []
-    const marketplace = getPluginMarketplace()
+  ): Promise<UpdateCheckReport> {
     const updates: UpdateInfo[] = []
+    const checkedIds = new Set<string>()
+    const failedIds = new Set<string>()
+    if (plugins.length === 0) return { updates, checkedIds, failedIds }
+    const marketplace = getPluginMarketplace()
 
     for (const { id, version } of plugins) {
       this.emitProgress({
@@ -390,17 +438,26 @@ export class PluginUpdater {
 
       try {
         const latestInfo = await marketplace.getPlugin(id)
-        if (!latestInfo) continue
+        if (!latestInfo) {
+          this.pendingUpdates.delete(id)
+          checkedIds.add(id)
+          continue
+        }
         let latestVersion = latestInfo.latestVersion
         let releaseDate = latestInfo.updatedAt
         if (!allowPrerelease && prerelease(latestVersion)) {
           const stable = (await marketplace.getVersions(id))
             .filter((candidate) => valid(candidate.version) && !prerelease(candidate.version))
             .sort((a, b) => compareVersions(b.version, a.version))[0]
-          if (!stable) continue
+          if (!stable) {
+            this.pendingUpdates.delete(id)
+            checkedIds.add(id)
+            continue
+          }
           latestVersion = stable.version
           releaseDate = stable.publishedAt
         }
+        checkedIds.add(id)
         if (this.isNewerVersion(version, latestVersion)) {
           const updateInfo: UpdateInfo = {
             pluginId: id,
@@ -412,13 +469,16 @@ export class PluginUpdater {
 
           updates.push(updateInfo)
           this.pendingUpdates.set(id, updateInfo)
+        } else {
+          this.pendingUpdates.delete(id)
         }
       } catch (error) {
         loggers.manager.warn(`[Updater] Failed to check ${id}:`, error)
+        failedIds.add(id)
       }
     }
 
-    return updates
+    return { updates, checkedIds, failedIds }
   }
 
   /**
@@ -432,8 +492,11 @@ export class PluginUpdater {
   private async checkOpenVsxUpdates(
     extensions: InstalledPluginRef[],
     allowPrerelease: boolean
-  ): Promise<UpdateInfo[]> {
-    if (extensions.length === 0) return []
+  ): Promise<UpdateCheckReport> {
+    const updates: UpdateInfo[] = []
+    const checkedIds = new Set<string>()
+    const failedIds = new Set<string>()
+    if (extensions.length === 0) return { updates, checkedIds, failedIds }
 
     // Lazy: the Open VSX client + cache are desktop-install concerns and have
     // no business loading for a user who has never installed an extension.
@@ -460,7 +523,11 @@ export class PluginUpdater {
             cache,
             resolveVersion,
           })
-          if (!latestVersion || !this.isNewerVersion(ref.version, latestVersion)) return null
+          checkedIds.add(ref.id)
+          if (!latestVersion || !this.isNewerVersion(ref.version, latestVersion)) {
+            this.pendingUpdates.delete(ref.id)
+            return null
+          }
 
           const updateInfo: UpdateInfo = {
             pluginId: ref.id,
@@ -472,12 +539,16 @@ export class PluginUpdater {
           return updateInfo
         } catch (error) {
           loggers.manager.warn(`[Updater] Failed to check ${ref.id} against Open VSX:`, error)
+          failedIds.add(ref.id)
           return null
         }
       }
     )
 
-    return resolved.filter((u): u is UpdateInfo => u !== null)
+    for (const item of resolved) {
+      if (item !== null) updates.push(item)
+    }
+    return { updates, checkedIds, failedIds }
   }
 
   /**
@@ -1240,11 +1311,37 @@ export class PluginUpdater {
   private async getPluginVersions(pluginIds: string[]): Promise<InstalledPluginRef[]> {
     const result: InstalledPluginRef[] = []
     const plugins = usePluginStore.getState().plugins
+    const missingIds: string[] = []
 
     for (const id of pluginIds) {
       const plugin = plugins[id]
       if (plugin?.manifest.version) {
         result.push(toInstalledRef(id, plugin.manifest))
+      } else {
+        missingIds.push(id)
+      }
+    }
+
+    // Fall back to Dexie rows for any installed plugin not yet hydrated into
+    // `usePluginStore` so registry sync checks every installed row consistently (M03).
+    if (missingIds.length > 0) {
+      try {
+        const { getPlugin } = await import("@/lib/db/plugins")
+        for (const id of missingIds) {
+          const row = await getPlugin(id)
+          if (row?.version) {
+            result.push(
+              toInstalledRef(id, {
+                ...(row.manifest as unknown as PluginManifest),
+                id: row.id,
+                version: row.version,
+                type: row.type,
+              })
+            )
+          }
+        }
+      } catch {
+        // Store-only test environments without Dexie fall back silently.
       }
     }
 

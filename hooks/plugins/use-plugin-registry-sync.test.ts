@@ -5,6 +5,7 @@
 const listPluginsMock = jest.fn()
 const patchProjectionMock = jest.fn()
 const checkForUpdatesMock = jest.fn()
+const checkForUpdatesDetailedMock = jest.fn()
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
 
@@ -23,6 +24,7 @@ jest.mock("@/lib/db/plugins", () => ({
 jest.mock("@/lib/plugin/lifecycle/updater", () => ({
   getPluginUpdater: () => ({
     checkForUpdates: (ids?: string[]) => checkForUpdatesMock(ids),
+    checkForUpdatesDetailed: (...args: unknown[]) => checkForUpdatesDetailedMock(...args),
   }),
 }))
 
@@ -42,6 +44,11 @@ beforeEach(() => {
   listPluginsMock.mockReset().mockResolvedValue([])
   patchProjectionMock.mockReset().mockResolvedValue(true)
   checkForUpdatesMock.mockReset().mockResolvedValue([])
+  checkForUpdatesDetailedMock.mockReset().mockImplementation(async (ids?: string[]) => ({
+    updates: await checkForUpdatesMock(ids),
+    checkedIds: new Set(ids ?? []),
+    failedIds: new Set<string>(),
+  }))
   toastSuccess.mockReset()
   toastError.mockReset()
 })
@@ -102,6 +109,27 @@ describe("usePluginRegistrySync", () => {
       updateAvailable: true,
     })
     expect(toastSuccess).toHaveBeenCalledWith('syncDone:{"count":1}')
+  })
+
+  it("preserves updateAvailable when an upstream check fails offline while clearing confirmed up-to-date rows (M03)", async () => {
+    listPluginsMock.mockResolvedValue([
+      row({ id: "offline.plugin", version: "1.0.0", manifest: { updateAvailable: true } }),
+      row({ id: "local.plugin", version: "1.0.0", manifest: { updateAvailable: true } }),
+    ])
+    checkForUpdatesDetailedMock.mockResolvedValue({
+      updates: [],
+      checkedIds: new Set(["local.plugin"]),
+      failedIds: new Set(["offline.plugin"]),
+    })
+    const { result } = renderHook(() => usePluginRegistrySync(jest.fn(async () => {})))
+    await act(async () => {
+      await result.current.sync()
+    })
+    // Local/non-registry plugin had its stale badge cleared; offline plugin kept its badge.
+    expect(patchProjectionMock).toHaveBeenCalledTimes(1)
+    expect(patchProjectionMock).toHaveBeenCalledWith("local.plugin", "1.0.0", {
+      updateAvailable: false,
+    })
   })
 
   it("reports a failure as a toast rather than an unhandled rejection", async () => {

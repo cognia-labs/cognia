@@ -2054,6 +2054,46 @@ describe("PluginUpdater", () => {
     })
   })
 
+  describe("checkForUpdatesDetailed serialization & offline attribution (M03)", () => {
+    it("serializes overlapping checks instead of returning [] and marks offline failures separately", async () => {
+      mockGetStoreState.mockReturnValue({
+        plugins: {
+          "plugin-a": storePlugin({ id: "plugin-a", version: "1.0.0" }),
+          "plugin-offline": storePlugin({ id: "plugin-offline", version: "1.0.0" }),
+          "plugin-local": storePlugin({ id: "plugin-local", version: "1.0.0" }),
+        },
+      } as never)
+      originOverrides.set("plugin-local", { kind: "local", via: "dir" })
+
+      let releaseFirst!: () => void
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve
+      })
+      let callsForA = 0
+      cogniaGetPlugin.mockImplementation(async (id: string) => {
+        if (id === "plugin-offline") throw new Error("network unreachable")
+        if (id === "plugin-a") {
+          callsForA += 1
+          if (callsForA === 1) await firstGate
+          return { id: "plugin-a", latestVersion: "2.0.0", updatedAt: "2026-12-11" }
+        }
+        return null
+      })
+
+      const first = updater.checkForUpdatesDetailed(["plugin-a", "plugin-offline", "plugin-local"])
+      const second = updater.checkForUpdatesDetailed(["plugin-a"])
+      releaseFirst()
+
+      const [r1, r2] = await Promise.all([first, second])
+      expect(r1.updates.map((u) => u.pluginId)).toEqual(["plugin-a"])
+      expect(r1.checkedIds.has("plugin-a")).toBe(true)
+      expect(r1.checkedIds.has("plugin-local")).toBe(true)
+      expect(r1.failedIds.has("plugin-offline")).toBe(true)
+      // Overlapping check waited for the first check instead of returning [].
+      expect(r2.updates.map((u) => u.pluginId)).toEqual(["plugin-a"])
+    })
+  })
+
   describe("Configuration", () => {
     it("should have default configuration", () => {
       const newUpdater = new PluginUpdater()

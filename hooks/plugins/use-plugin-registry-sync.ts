@@ -83,6 +83,11 @@ interface CanonicalPluginUpdater {
     checkForUpdates: (
       pluginIds?: string[]
     ) => Promise<{ pluginId: string; latestVersion: string }[]>
+    checkForUpdatesDetailed?: (pluginIds?: string[]) => Promise<{
+      updates: { pluginId: string; latestVersion: string }[]
+      checkedIds: ReadonlySet<string>
+      failedIds: ReadonlySet<string>
+    }>
   }
 }
 
@@ -104,17 +109,30 @@ export function usePluginRegistrySync(refreshCatalog: () => Promise<void>): Plug
       // semver comparison (`compareVersions(latest, current) > 0`).
       const updaterMod =
         (await import("@/lib/plugin/lifecycle/updater")) as unknown as CanonicalPluginUpdater
-      const updates =
-        rows.length > 0
-          ? await updaterMod.getPluginUpdater().checkForUpdates(rows.map((r) => r.id))
-          : []
+      const updater = updaterMod.getPluginUpdater()
+      const ids = rows.map((r) => r.id)
+      let updates: { pluginId: string; latestVersion: string }[] = []
+      let failedIds: ReadonlySet<string> = new Set()
+      if (ids.length > 0) {
+        if (typeof updater.checkForUpdatesDetailed === "function") {
+          const report = await updater.checkForUpdatesDetailed(ids)
+          updates = report.updates
+          failedIds = report.failedIds
+        } else {
+          updates = await updater.checkForUpdates(ids)
+        }
+      }
       const updateIds = new Set(updates.map((u) => u.pluginId))
       const catalog = await readCatalogMetrics()
 
       await Promise.all(
         rows.map((row) => {
           const manifest = row.manifest as PluginManifestMetrics
-          const wantsFlag = updateIds.has(row.id)
+          // M03: Preserve the existing badge when an upstream lookup failed
+          // (offline / transient error) instead of falsely marking it up to date.
+          const wantsFlag = failedIds.has(row.id)
+            ? !!manifest.updateAvailable
+            : updateIds.has(row.id)
           const metrics = catalog.get(row.id)
           const nextRating = metrics?.rating ?? manifest.rating
           const nextDownloads = metrics?.downloads ?? manifest.downloads
