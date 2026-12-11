@@ -147,6 +147,12 @@ pub struct TaskShellRequest {
     /// Optional caller-assigned id so `cancel_task_shell` can stop this exact
     /// exec session before its timeout expires (X8).
     pub operation_id: Option<String>,
+    /// The command's memory ceiling in MiB, when it has one. The Host refuses
+    /// the command (`sandbox_task_shell_memory_unattested`) unless the
+    /// runtime's admitted size class allows at most this much: only the Host
+    /// can attest it, because the spec names its size class only by id and
+    /// the Host re-admits it against its own catalog.
+    pub max_memory_mib: Option<u32>,
 }
 
 /// What one task shell command did. Output beyond
@@ -170,6 +176,9 @@ pub struct TaskShellResult {
     pub container_id: String,
     /// The isolation tier the runtime was admitted at (`container`, `gvisor`).
     pub tier: String,
+    /// The runtime's memory ceiling in MiB, from the size class the Host
+    /// admitted it with: what a command's memory limit was attested against.
+    pub memory_mib: u32,
 }
 
 /// What a task shell release removed.
@@ -460,6 +469,7 @@ mod tests {
             provider: "local".into(),
             container_id: "c1".into(),
             tier: "container".into(),
+            memory_mib: 2048,
         };
         assert_eq!(
             serde_json::to_value(&result).unwrap(),
@@ -474,6 +484,7 @@ mod tests {
                 "provider": "local",
                 "containerId": "c1",
                 "tier": "container",
+                "memoryMib": 2048,
             })
         );
     }

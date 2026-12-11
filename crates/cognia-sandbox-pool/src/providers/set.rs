@@ -994,6 +994,7 @@ mod tests {
                 provider: "set-by-the-member".into(),
                 container_id: format!("{}-runtime", self.driver),
                 tier: "container".into(),
+                memory_mib: 1024,
             })
         }
         async fn release_task_shell(
@@ -1143,6 +1144,7 @@ mod tests {
             network: cognia_exec_sandbox::types::NetworkPolicy::On,
             timeout_ms: 1000,
             operation_id: None,
+            max_memory_mib: None,
         };
 
         let result = set.exec_task_shell(request(None)).await.unwrap();

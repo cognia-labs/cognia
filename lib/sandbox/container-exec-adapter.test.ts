@@ -49,6 +49,7 @@ function wire(overrides: Partial<TaskShellResultWire> = {}): TaskShellResultWire
     provider: "local",
     containerId: "runtime-1",
     tier: "container",
+    memoryMib: 1024,
     ...overrides,
   }
 }
@@ -108,7 +109,12 @@ describe("createContainerExecAdapter", () => {
       stderr: "",
       duration: 12,
       timed_out: false,
-      confinement: { networkEnforced: true, backend: "container:container", platform: "linux" },
+      confinement: {
+        networkEnforced: true,
+        backend: "container:container",
+        platform: "linux",
+        maxMemoryMb: 1024,
+      },
     })
   })
 
@@ -277,18 +283,40 @@ describe("createContainerExecAdapter", () => {
 
   it("enforces per-call memory ceiling, writable paths, cpu timeout clamp (X7), and cancel RPC (X8)", async () => {
     const { adapter, call, resolvePlacement } = setup()
+    // A real placement: its spec names the size class only by id.
     resolvePlacement.mockResolvedValueOnce({
       kind: "container",
-      spec: { specDigest: "sha256:abc", egress: { tier: "off" }, resources: { memoryMib: 1024 } },
+      spec: { specDigest: "sha256:abc", egress: { tier: "off" }, sizeClassId: "small" },
       isolationMandatory: true,
     } as never)
     await adapter.preflight!("ref-1", "/workspaces/p", "s1")
 
-    // Memory cap tighter than container's 1024 MiB is refused.
+    // The Host attests the ceiling against the size class it admits: one
+    // tighter than that class's memory comes back refused.
     const base = payload()
+    call.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("the size class allows 1024 MiB"), {
+        code: "sandbox_task_shell_memory_unattested",
+      })
+    })
     await expect(
       adapter.execute("ref-1", { ...base, request: { ...base.request, maxMemoryMb: 512 } })
     ).rejects.toMatchObject({ code: "policy-not-attested" })
+    expect(call).toHaveBeenLastCalledWith(
+      "environment_task_shell_exec",
+      expect.objectContaining({ maxMemoryMib: 512 })
+    )
+
+    // One it allows runs, and the receipt names the ceiling the Host attested.
+    const allowed = await adapter.execute("ref-1", {
+      ...base,
+      request: { ...base.request, maxMemoryMb: 4096 },
+    })
+    expect(allowed.confinement).toMatchObject({ maxMemoryMb: 1024 })
+
+    // No ceiling: nothing is asked of the Host.
+    await adapter.execute("ref-1", base)
+    expect(call.mock.lastCall?.[1]).not.toHaveProperty("maxMemoryMib")
 
     // Writable path outside workspace is refused.
     await expect(
@@ -307,7 +335,8 @@ describe("createContainerExecAdapter", () => {
       request: { ...base.request, maxMemoryMb: 2048, maxCpuSeconds: 10 },
       signal: controller.signal,
     } as never)
-    const execCall = call.mock.calls.find(([cmd]) => cmd === "environment_task_shell_exec")
+    const execCall = call.mock.lastCall
+    expect(execCall?.[0]).toBe("environment_task_shell_exec")
     expect(execCall?.[1]).toEqual(
       expect.objectContaining({
         timeoutMs: 10_000,

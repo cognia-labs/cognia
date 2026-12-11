@@ -202,6 +202,7 @@ pub(super) async fn dispatch_task_shell(
             let network = optional(&args, "network")?
                 .unwrap_or(cognia_exec_sandbox::types::NetworkPolicy::On);
             let timeout_ms: u64 = required(&args, "timeoutMs")?;
+            let max_memory_mib: Option<u32> = optional(&args, "maxMemoryMib")?;
             let denied = |violation: cognia_external_agent::presets::PolicyViolation| {
                 RpcError::forbidden(format!("task shell denied by policy: {violation}"))
             };
@@ -239,6 +240,7 @@ pub(super) async fn dispatch_task_shell(
                     network,
                     timeout_ms,
                     operation_id,
+                    max_memory_mib,
                 })
                 .await;
             match &outcome {
@@ -246,6 +248,7 @@ pub(super) async fn dispatch_task_shell(
                     fields["exit_code"] = serde_json::json!(result.exit_code);
                     fields["timed_out"] = Value::Bool(result.timed_out);
                     fields["tier"] = Value::String(result.tier.clone());
+                    fields["memory_mib"] = serde_json::json!(result.memory_mib);
                 }
                 Err(error) => fields["reason"] = Value::String(error.code.clone()),
             }

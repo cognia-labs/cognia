@@ -220,6 +220,7 @@ impl DockerSandboxBackend {
             network,
             timeout_ms,
             operation_id,
+            max_memory_mib,
         } = request;
 
         let normalized_op_id = operation_id
@@ -258,6 +259,20 @@ impl DockerSandboxBackend {
                 &network,
             )
             .await?;
+        // The runtime's memory ceiling is its admitted size class's, as this
+        // Host's catalog defines it now; a command allowed less is refused
+        // before any runtime is acquired.
+        let memory_mib = prepared.admitted.admission.size_class.memory_mib;
+        if let Some(max) = max_memory_mib.filter(|max| *max > 0) {
+            if memory_mib > max {
+                return Err(refused(
+                    "sandbox_task_shell_memory_unattested",
+                    format!(
+                        "the runtime environment's size class allows {memory_mib} MiB, more than the command's {max} MiB ceiling"
+                    ),
+                ));
+            }
+        }
         let libc_volume = self.stage_libc(&prepared).await?;
         let boot = runtime_config_with_env(&prepared.admitted.spec, BTreeMap::new())?;
         let boot_env = encode_runtime_config_env(&boot)
@@ -433,6 +448,7 @@ impl DockerSandboxBackend {
             provider: placement.provider().to_string(),
             container_id,
             tier,
+            memory_mib,
         })
     }
 
@@ -535,6 +551,7 @@ mod tests {
             network: NetworkPolicy::On,
             timeout_ms: 30_000,
             operation_id: None,
+            max_memory_mib: None,
         }
     }
 
@@ -546,6 +563,37 @@ mod tests {
             0,
         );
         (harness, environment)
+    }
+
+    #[tokio::test]
+    async fn the_host_attests_a_memory_ceiling_from_the_admitted_size_class() {
+        let (harness, environment) = harness();
+        // The admitted size class allows 4096 MiB: a 2048 MiB ceiling is
+        // refused before any runtime is acquired.
+        let mut tight = request(&environment);
+        tight.max_memory_mib = Some(2048);
+        let error = harness.backend.exec_task_shell(tight).await.unwrap_err();
+        assert_eq!(error.code, "sandbox_task_shell_memory_unattested");
+        assert!(
+            harness
+                .specs()
+                .iter()
+                .all(|spec| spec.cmd.first().map(String::as_str) != Some("serve")),
+            "no runtime was booted"
+        );
+
+        // A ceiling at or above it runs, and the answer names the ceiling.
+        let mut roomy = request(&environment);
+        roomy.max_memory_mib = Some(4096);
+        let backend = harness.backend.clone();
+        let running = tokio::spawn(async move { backend.exec_task_shell(roomy).await });
+        let exec = next_connect(&harness, 0).await;
+        let session = format!("session:{}", flag(&exec, "--session"));
+        let _stdin = harness.api.take_stdin(&session);
+        let events = harness.api.handle_events(&session);
+        events.send(RunnerEvent::Exited { code: Some(0) }).unwrap();
+        let result = running.await.unwrap().unwrap();
+        assert_eq!(result.memory_mib, 4096);
     }
 
     #[tokio::test]

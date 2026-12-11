@@ -7481,6 +7481,11 @@
           "minLength": 1,
           "maxLength": 128,
           "description": "Optional caller-assigned identifier so environment_task_shell_cancel can stop this exec before timeout."
+        },
+        "maxMemoryMib": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The command's memory ceiling in MiB. The host refuses the command (sandbox_task_shell_memory_unattested) unless the runtime's admitted size class allows at most this much; only the host can attest it."
         }
       },
       "additionalProperties": false

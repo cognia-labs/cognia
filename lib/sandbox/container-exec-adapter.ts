@@ -46,6 +46,8 @@ export interface TaskShellResultWire {
   provider: string
   containerId: string
   tier: string
+  /** The runtime's memory ceiling in MiB, from the size class the Host admitted. */
+  memoryMib: number
 }
 
 export interface ContainerExecDeps {
@@ -73,15 +75,13 @@ function egressTier(placement: SandboxPlacement): unknown {
   return egress?.tier
 }
 
-function admittedMemoryMib(placement: SandboxPlacement): number | null {
-  const spec = placement.spec as
-    | {
-        resources?: { memoryMib?: unknown }
-        sizeClass?: { memoryMib?: unknown }
-      }
-    | undefined
-  const raw = spec?.resources?.memoryMib ?? spec?.sizeClass?.memoryMib
-  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null
+/** The Host's refusal of a memory ceiling its admitted size class exceeds. */
+const MEMORY_UNATTESTED = "sandbox_task_shell_memory_unattested"
+
+function errorCode(error: unknown): unknown {
+  return typeof error === "object" && error !== null
+    ? (error as { code?: unknown }).code
+    : undefined
 }
 
 function createOperationId(): string {
@@ -178,17 +178,12 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           "The project container's egress policy is broader than this command allows."
         )
       }
-      // X7: Enforce per-call memory ceiling and workspace root confinement rather
-      // than silently dropping them when dispatching into a container.
-      if ((maxMemoryMb ?? 0) > 0) {
-        const containerMemory = admittedMemoryMib(binding.placement)
-        if (containerMemory === null || containerMemory > maxMemoryMb) {
-          throw new MicrovmAdapterError(
-            "policy-not-attested",
-            `The project container cannot attest a ${maxMemoryMb} MiB memory ceiling.`
-          )
-        }
-      }
+      // X7: Enforce the per-call memory ceiling and workspace root confinement
+      // rather than silently dropping them when dispatching into a container.
+      // The memory ceiling travels to the Host, which attests it against the
+      // size class it admits the runtime with: the spec names that class only
+      // by id, so nothing on this side can prove it.
+      const memoryCeiling = (maxMemoryMb ?? 0) > 0 ? maxMemoryMb : undefined
       const checkedPaths = [...(writable ?? []), ...(targetFiles ?? [])]
       if (checkedPaths.some((path) => !isPathUnderRoot(path, binding.workspaceRoot, "linux"))) {
         throw new MicrovmAdapterError(
@@ -221,12 +216,21 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           ...(command.stdin != null ? { stdin: command.stdin } : {}),
           ...(operationId ? { operationId } : {}),
           timeoutMs: Math.max(1, Math.round(seconds * 1000)),
+          ...(memoryCeiling !== undefined ? { maxMemoryMib: memoryCeiling } : {}),
           network: requiresOffline
             ? { kind: "off" }
             : network === "allowlist"
               ? { kind: network, hosts: networkHosts }
               : { kind: network },
         })
+      } catch (error) {
+        if (errorCode(error) === MEMORY_UNATTESTED) {
+          throw new MicrovmAdapterError(
+            "policy-not-attested",
+            `The project container cannot attest a ${memoryCeiling} MiB memory ceiling.`
+          )
+        }
+        throw error
       } finally {
         payload.signal?.removeEventListener("abort", sendCancel)
       }
@@ -260,9 +264,7 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           networkEnforced: tier === "off",
           backend: `container:${result.tier}`,
           platform: "linux",
-          ...(admittedMemoryMib(binding.placement) != null
-            ? { maxMemoryMb: admittedMemoryMib(binding.placement) }
-            : {}),
+          ...(result.memoryMib > 0 ? { maxMemoryMb: result.memoryMib } : {}),
         },
       }
     },

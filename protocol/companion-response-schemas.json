@@ -23853,6 +23853,11 @@
         "tier": {
           "description": "The isolation tier the runtime was admitted at.",
           "type": "string"
+        },
+        "memoryMib": {
+          "description": "The runtime's memory ceiling in MiB, from the size class the host admitted it with.",
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -23864,7 +23869,8 @@
         "durationMs",
         "provider",
         "containerId",
-        "tier"
+        "tier",
+        "memoryMib"
       ]
     },
     "environment_task_shell_release": {

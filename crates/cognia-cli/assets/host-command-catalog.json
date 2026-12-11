@@ -24721,6 +24721,11 @@
             "minLength": 1,
             "maxLength": 128,
             "description": "Optional caller-assigned identifier so environment_task_shell_cancel can stop this exec before timeout."
+          },
+          "maxMemoryMib": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The command's memory ceiling in MiB. The host refuses the command (sandbox_task_shell_memory_unattested) unless the runtime's admitted size class allows at most this much; only the host can attest it."
           }
         },
         "additionalProperties": false
@@ -24767,6 +24772,11 @@
           "tier": {
             "description": "The isolation tier the runtime was admitted at.",
             "type": "string"
+          },
+          "memoryMib": {
+            "description": "The runtime's memory ceiling in MiB, from the size class the host admitted it with.",
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
@@ -24778,7 +24788,8 @@
           "durationMs",
           "provider",
           "containerId",
-          "tier"
+          "tier",
+          "memoryMib"
         ]
       },
       "outputTyped": true
@@ -118600,5 +118611,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "6627c02a5624baee5d3903b5a1c4cdb6d19ee7fcd6ea3498a784a405f09c334c"
+  "catalogHash": "4d2c20409931707dd185d9ebb366397cdc52b69a5afc2da6c531930f587739f4"
 }
