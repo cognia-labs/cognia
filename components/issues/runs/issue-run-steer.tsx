@@ -24,7 +24,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { issueRunSessionIds, steerIssueRun } from "@/lib/issues/run/registry"
+import { canSteerIssueRun, steerIssueRun } from "@/lib/issues/run/registry"
 import type { IssueRun } from "@/types/issues"
 
 export interface IssueRunSteerProps {
@@ -40,9 +40,9 @@ export function IssueRunSteer({ run }: IssueRunSteerProps) {
 
   useEffect(() => {
     let cancelled = false
-    void issueRunSessionIds(run)
-      .then((sessions) => {
-        if (!cancelled) setSteerable({ runId: run.id, ok: sessions.length > 0 })
+    void canSteerIssueRun(run)
+      .then((ok) => {
+        if (!cancelled) setSteerable({ runId: run.id, ok })
       })
       .catch(() => {
         if (!cancelled) setSteerable({ runId: run.id, ok: false })

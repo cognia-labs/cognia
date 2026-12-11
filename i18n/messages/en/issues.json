@@ -611,7 +611,13 @@
     "steerSend": "Send to the agent",
     "steerSent": "Sent to the running agent",
     "steerRefused": "The run did not take the message: its turn may have closed its input, or the text was held back. Leave a comment instead.",
-    "steerUnavailable": "This run's engine does not take input while it works. Leave a comment, or cancel and run again."
+    "steerUnavailable": "This run's engine does not take input while it works. Leave a comment, or cancel and run again.",
+    "stopUnconfirmedTitle": "Stop not yet confirmed",
+    "stopUnconfirmedHint": "The engine did not confirm stopping, so the run lock remains held to prevent overlapping runs. Retry Cancel, or record a reason to force-release and take over.",
+    "takeoverReasonLabel": "Takeover reason",
+    "takeoverReasonPlaceholder": "Why it is safe to release this run lock",
+    "forceRelease": "Force release",
+    "takenOver": "Run lock released by manual takeover"
   },
   "notify": {
     "open": "Open issue",

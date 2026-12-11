@@ -36,6 +36,7 @@ import { Badge } from "@/components/ui/badge"
 import Link from "next/link"
 
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { collectFileReferences } from "@/lib/issues/editor-links"
 import { publishRunToCollab } from "@/lib/collab/publish"
@@ -59,7 +60,7 @@ import {
   buildIssueMenuSections,
   canDeleteIssue,
 } from "@/lib/issues/menu-model"
-import { cancelIssueRun } from "@/lib/issues/run/registry"
+import { cancelIssueRun, takeOverUnconfirmedIssueRun } from "@/lib/issues/run/registry"
 import {
   type IssueCycle,
   isActiveIssueRunStatus,
@@ -230,12 +231,30 @@ export function IssueDetailPanel({
     onAction?.({ kind: "assignee", to: actor })
   }
 
+  const [takeoverReason, setTakeoverReason] = useState("")
+  const [takingOver, setTakingOver] = useState(false)
+
   async function handleCancelRun(runId: string) {
     try {
       await cancelIssueRun(runId)
       toast.success(t("run.cancelled"))
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  async function handleTakeOverRun(runId: string) {
+    const reason = takeoverReason.trim()
+    if (!reason) return
+    setTakingOver(true)
+    try {
+      await takeOverUnconfirmedIssueRun(runId, { by: { kind: "human" }, reason })
+      setTakeoverReason("")
+      toast.success(t("run.takenOver"))
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setTakingOver(false)
     }
   }
 
@@ -715,6 +734,40 @@ export function IssueDetailPanel({
               <p className="text-xs text-muted-foreground">
                 {activeRun ? t("run.activeHint") : t("run.sectionHint")}
               </p>
+              {activeRun?.stopUnconfirmed ? (
+                <form
+                  className="flex flex-col gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs"
+                  data-testid="issue-run-stop-unconfirmed"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    void handleTakeOverRun(activeRun.id)
+                  }}
+                >
+                  <p className="font-medium text-destructive">{t("run.stopUnconfirmedTitle")}</p>
+                  <p className="text-muted-foreground">{t("run.stopUnconfirmedHint")}</p>
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      value={takeoverReason}
+                      onChange={(event) => setTakeoverReason(event.target.value)}
+                      placeholder={t("run.takeoverReasonPlaceholder")}
+                      aria-label={t("run.takeoverReasonLabel")}
+                      disabled={takingOver}
+                      className="h-7 text-xs"
+                      data-testid="issue-run-takeover-reason"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="destructive"
+                      className="h-7 shrink-0 text-xs"
+                      disabled={takingOver || !takeoverReason.trim()}
+                      data-testid="issue-run-takeover-confirm"
+                    >
+                      {t("run.forceRelease")}
+                    </Button>
+                  </div>
+                </form>
+              ) : null}
               {activeRun ? <IssueRunSteer run={activeRun} /> : null}
               <IssueRunStrip runs={runs ?? []} />
               {(runs ?? []).length > 0 ? (

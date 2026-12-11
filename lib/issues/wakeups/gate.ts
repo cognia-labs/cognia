@@ -34,7 +34,7 @@ import type {
 import type { EventFireInput, EventFireVerdict } from "@/lib/scheduler/task-scheduler"
 import { getIssue, listIssues } from "@/lib/db/issues"
 import { listIssueRuns } from "@/lib/db/issue-runs"
-import { issueRunSessionIds } from "@/lib/issues/run/registry"
+import { canSteerIssueRun } from "@/lib/issues/run/registry"
 import { hasMergedPullRequest, hasSettledPullRequestChecks } from "@/lib/issues/pull-requests"
 import {
   appendDeferred,
@@ -211,7 +211,7 @@ export function createIssueWakeupFireGate(deps: IssueWakeupGateDeps = defaultDep
     }
 
     const active = activeRuns[0]
-    if (active && (await issueRunSessionIds(active)).length === 0) {
+    if (active && !(await canSteerIssueRun(active))) {
       return holdInput("held-for-active-run")
     }
     return barrier ? { fire: true, payload: barrier } : { fire: true }

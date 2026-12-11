@@ -23,6 +23,7 @@ import type {
   IssueRunWakeup,
 } from "@/types/issues"
 import type { IssueRunDispatch, SettleIssueRunInput } from "@/lib/db/issue-runs"
+import type { SteerTarget } from "@/lib/execution/steer"
 export type { IssueRunDispatch } from "@/lib/db/issue-runs"
 
 /**
@@ -263,4 +264,10 @@ export interface IssueRunAdapter {
    * run settles) and un-check-in-able, rather than guessed at.
    */
   sessionIds?(run: IssueRun): Promise<string[]>
+  /**
+   * Run-level steer target when the engine handles live guidance through its
+   * execution run (e.g. a durable Squad run whose coordinator fans out to
+   * live teammates and holds durable receipts between dispatches).
+   */
+  steerTarget?(run: IssueRun): Promise<SteerTarget | null>
 }

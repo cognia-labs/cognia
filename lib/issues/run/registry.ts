@@ -48,6 +48,7 @@ import { getIssueProject, isIssueProjectOpen } from "@/lib/db/issue-projects"
 import {
   bindIssueRunDispatch,
   claimIssueRun,
+  clearIssueRunStopUnconfirmed,
   findIssueRunByRequestKey,
   getIssueRun,
   hasActiveIssueRun,
@@ -57,6 +58,7 @@ import {
   ISSUE_RUN_DISPATCH_STALE_MS,
   listIssueRuns,
   markIssueRunRunning,
+  markIssueRunStopUnconfirmed,
   recordIssueRunExecution,
   settleIssueRun,
   type IssueRunDispatch,
@@ -74,6 +76,7 @@ import type {
 } from "./types"
 import { isNamedRunOrigin } from "./types"
 import type { SteerOrigin } from "@/lib/execution/steer-queue"
+import type { SteerTarget } from "@/lib/execution/steer"
 
 /** Raised by `startIssueRun` for a policy refusal — machine-readable, i18n at the UI. */
 export class IssueRunRefusedError extends Error {
@@ -454,7 +457,7 @@ export async function startIssueRun(
     })
   }
   if (accepted.outcome === "refused") {
-    throw new IssueRunRefusedError(accepted.reason)
+    throw new IssueRunRefusedError(accepted.reason, accepted.detail)
   }
   if (!settled) throw new Error(`Issue run ${claim.id} vanished during dispatch`)
   return settled
@@ -500,18 +503,19 @@ export async function startIssueRunOnce(
 export const ISSUE_FINISHED_DURING_DISPATCH =
   "issue finished while its engine was accepting the run"
 
-/** Cancel reasons recorded when a derived dispatch is aborted by a policy change during `adapter.start`. */
+/** Cancel reasons recorded when a dispatch is aborted by a policy change during `adapter.start`. */
 const DERIVED_DISPATCH_REFUSAL_REASONS: Readonly<
-  Record<"project-paused" | "project-closed" | "issue-in-triage", string>
+  Record<"project-paused" | "project-closed" | "issue-in-triage" | "blocked", string>
 > = {
   "project-paused": "project paused while its engine was accepting the run",
   "project-closed": "project closed while its engine was accepting the run",
   "issue-in-triage": "issue entered triage while its engine was accepting the run",
+  blocked: "issue became blocked while its engine was accepting the run",
 }
 
 const DERIVED_DISPATCH_REFUSAL_TEXTS = new Set(Object.values(DERIVED_DISPATCH_REFUSAL_REASONS))
 
-/** True when a run was cancelled only because a derived dispatch raced a project pause/close or triage. */
+/** True when a run was cancelled only because a dispatch raced a project pause/close, triage, or new blocker. */
 export function isDerivedDispatchRefusalCancelReason(reason: string | undefined): boolean {
   return reason !== undefined && DERIVED_DISPATCH_REFUSAL_TEXTS.has(reason)
 }
@@ -529,7 +533,11 @@ function dispatchErrorText(error: unknown): string {
 type AcceptDispatchOutcome =
   | { outcome: "bound"; run: IssueRun }
   | { outcome: "cancelled" }
-  | { outcome: "refused"; reason: "project-paused" | "project-closed" | "issue-in-triage" }
+  | {
+      outcome: "refused"
+      reason: "project-paused" | "project-closed" | "issue-in-triage" | "blocked"
+      detail?: string
+    }
 
 /**
  * Bind what the engine accepted onto the claim and give the runtime the
@@ -537,11 +545,12 @@ type AcceptDispatchOutcome =
  * just before it moves: a person may have moved it between the claim and
  * the engine's answer (any column but `in_progress`, which the claim holds).
  *
- * The issue and its project are re-checked here, in the same transaction:
- * a person may have marked the issue Done or Canceled, moved it into triage,
- * or paused/closed the project while the engine was accepting. Binding then
- * would leave an engine running against finished or paused work, so the claim
- * is settled as cancelled instead and the caller stops the engine item it got.
+ * The issue, its blockers, and its project are re-checked here, in the same
+ * transaction: a person may have marked the issue Done or Canceled, added an
+ * open blocker, moved it into triage, or paused/closed the project while the
+ * engine was accepting. Binding then would leave an engine running against
+ * finished, blocked, or paused work, so the claim is settled as cancelled
+ * instead and the caller stops the engine item it got.
  */
 async function acceptIssueRunDispatch(
   runId: string,
@@ -563,6 +572,25 @@ async function acceptIssueRunDispatch(
       if (!issue || issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
         await settleIssueRun(runId, { status: "cancelled", reason: ISSUE_FINISHED_DURING_DISPATCH })
         return { outcome: "cancelled" }
+      }
+      if (issue.blockedBy?.length) {
+        const blockerRows = await db.issues.bulkGet(issue.blockedBy)
+        const blockerMap = new Map(
+          blockerRows.flatMap((row) => (row ? [[row.id, row] as const] : []))
+        )
+        const blockers = openBlockers(issue, blockerMap)
+        if (blockers.length > 0) {
+          await settleIssueRun(runId, {
+            status: "cancelled",
+            reason: DERIVED_DISPATCH_REFUSAL_REASONS.blocked,
+            releaseRequestKey: true,
+          })
+          return {
+            outcome: "refused",
+            reason: "blocked",
+            detail: blockers.map((blocker) => blocker.identifier).join(", "),
+          }
+        }
       }
       if (!isNamedRunOrigin(origin)) {
         const project = await db.issueProjects.get(issue.issueProjectId)
@@ -671,11 +699,14 @@ function errorText(error: unknown): string {
 
 /**
  * Give up on a run whose engine has not answered a poll for the whole
- * failure window: stop the engine (best effort — it can no longer be watched)
- * and settle the run failed with what went wrong, which moves the issue to
- * `in_review` for a person. Without this the run stayed Running and the issue
- * In Progress for as long as the engine stayed unreadable, with no error
- * anywhere.
+ * failure window: stop the engine and settle the run failed ONLY once the
+ * stop is confirmed.
+ *
+ * If stopping the engine fails, the engine may still be executing work on this
+ * issue — settling as terminal would release the run lock and permit a second
+ * overlapping dispatch. Instead, record `stopUnconfirmed` on the active row so
+ * the lock stays held until polling recovers, a later cancel succeeds, or a
+ * person explicitly takes over (`takeOverUnconfirmedIssueRun`).
  */
 async function settleUnobservableRun(
   run: IssueRun,
@@ -684,12 +715,15 @@ async function settleUnobservableRun(
   error: unknown,
   now: number
 ): Promise<IssueRun | undefined> {
-  let detail = `engine status unavailable after ${streak.count} failed polls: ${errorText(error)}`
+  const failedPolls = Math.max(streak.count, run.stopUnconfirmed?.failedPolls ?? 0)
+  let detail = `engine status unavailable after ${failedPolls} failed polls: ${errorText(error)}`
   if (adapter.cancel) {
     try {
       await adapter.cancel(run)
     } catch (cancelError) {
       detail += `; stopping the engine also failed: ${errorText(cancelError)}`
+      await markIssueRunStopUnconfirmed(run.id, { at: now, reason: detail, failedPolls }, now)
+      return undefined
     }
   }
   return settleIssueRunAndIssue(run.id, { status: "failed", error: detail }, now)
@@ -746,14 +780,18 @@ export async function reconcileIssueRuns(
     } catch (error) {
       result.errored.push({ runId: run.id, error })
       const streak = registry.notePollFailure(run.id, now)
-      if (!pollFailureExhausted(streak, now)) continue
-      registry.clearPollFailure(run.id)
-      if (await settleUnobservableRun(run, adapter, streak, error, now)) {
+      if (!run.stopUnconfirmed && !pollFailureExhausted(streak, now)) continue
+      const settled = await settleUnobservableRun(run, adapter, streak, error, now)
+      if (settled) {
+        registry.clearPollFailure(run.id)
         result.settled.push(run.id)
       }
       continue
     }
     registry.clearPollFailure(run.id)
+    if (run.stopUnconfirmed) {
+      await clearIssueRunStopUnconfirmed(run.id, now)
+    }
     if (!outcome) continue
     try {
       if (outcome.executionRunId && outcome.executionRunId !== run.executionRunId) {
@@ -788,8 +826,60 @@ export async function cancelIssueRun(
   const run = await getIssueRun(runId)
   if (!run || !isActiveIssueRunStatus(run.status)) return undefined
   const adapter = registry.get(run.adapterId)
-  if (adapter?.cancel && !isUnboundIssueRun(run)) await adapter.cancel(run)
+  if (adapter?.cancel && !isUnboundIssueRun(run)) {
+    try {
+      await adapter.cancel(run)
+    } catch (error) {
+      await markIssueRunStopUnconfirmed(
+        run.id,
+        { at: now, reason: `stopping the engine failed: ${errorText(error)}` },
+        now
+      )
+      throw error
+    }
+  }
   return settleIssueRunAndIssue(runId, { status: "cancelled" }, now)
+}
+
+export interface TakeOverUnconfirmedIssueRunInput {
+  by: IssueActor
+  reason: string
+  now?: number
+}
+
+/**
+ * Explicit human takeover when an active run could not be confirmed stopped
+ * (`run.stopUnconfirmed`). Releases the issue's run lock only for a human
+ * actor with a recorded reason, writing traceable takeover provenance onto
+ * both the run row and the issue's activity trail.
+ */
+export async function takeOverUnconfirmedIssueRun(
+  runId: string,
+  input: TakeOverUnconfirmedIssueRunInput
+): Promise<IssueRun | undefined> {
+  if (input.by.kind !== "human") {
+    throw new Error("Only a person may force-release an unconfirmed run")
+  }
+  const reason = input.reason.trim()
+  if (!reason) {
+    throw new Error("A reason is required to take over an unconfirmed run")
+  }
+  const run = await getIssueRun(runId)
+  if (!run || !isActiveIssueRunStatus(run.status)) return undefined
+  if (!run.stopUnconfirmed) {
+    throw new Error("Run stop has not failed; cancel the run normally instead")
+  }
+  const now = input.now ?? Date.now()
+  return settleIssueRunAndIssue(
+    runId,
+    {
+      status: "cancelled",
+      reason: `Manual takeover: ${reason}`,
+      by: input.by,
+      takeover: { by: input.by, reason, at: now },
+    },
+    now
+  )
 }
 
 /**
@@ -806,6 +896,37 @@ export async function issueRunSessionIds(
   return adapter.sessionIds(run)
 }
 
+/**
+ * Resolve how live guidance reaches an active run: either a run-level steer
+ * target (`IssueRunAdapter.steerTarget`, e.g. a durable Squad run) or the
+ * newest live chat session (`IssueRunAdapter.sessionIds`).
+ */
+async function resolveIssueRunSteerTarget(
+  run: IssueRun,
+  registry: IssueRunRegistry = getIssueRunRegistry()
+): Promise<SteerTarget | null> {
+  if (!isActiveIssueRunStatus(run.status)) return null
+  const adapter = registry.get(run.adapterId)
+  if (!adapter) return null
+  if (adapter.steerTarget) {
+    const target = await adapter.steerTarget(run)
+    if (target) return target
+  }
+  const sessions = adapter.sessionIds ? await adapter.sessionIds(run) : []
+  return sessions[0] ? { sessionId: sessions[0] } : null
+}
+
+/**
+ * Whether an active run can accept live guidance from the issue surface or a
+ * joining wakeup (either via a run-level steer engine or a live chat session).
+ */
+export async function canSteerIssueRun(
+  run: IssueRun,
+  registry: IssueRunRegistry = getIssueRunRegistry()
+): Promise<boolean> {
+  return (await resolveIssueRunSteerTarget(run, registry)) !== null
+}
+
 export interface SteerIssueRunDeps {
   registry?: IssueRunRegistry
   /**
@@ -813,43 +934,47 @@ export interface SteerIssueRunDeps {
    * input that waits for the running turn's boundary (ADR-0252 §5).
    */
   origin?: SteerOrigin
-  /** Defaults to the one steer entry (`steerRun`), whose engines run their own PII gate. */
+  /** Test seam for session-targeted steers (`{ sessionId }`). */
   steer?: (sessionId: string, text: string, origin: SteerOrigin) => Promise<boolean>
+  /** Test seam for any `SteerTarget` (session or execution run). */
+  steerTarget?: (target: SteerTarget, text: string, origin: SteerOrigin) => Promise<boolean>
 }
 
 /**
- * Deliver `text` into an active run's live session, through the one steer
- * entry. Resolves `true` when the session took it (or holds a derived input
- * for its boundary), `false` when the run has no steerable session or the
- * steer was refused (provider without a live-input lane, PII gate, the turn
- * already closed its input, nothing running). Never throws for a refusal:
- * the caller has a fallback, and a refusal is the ordinary case for two of
- * three engines.
+ * Deliver `text` into an active run's live execution (its run-level steer
+ * engine such as a Squad's durable coordinator, or its newest live session),
+ * through the one steer entry. Resolves `true` when the engine took it (or
+ * holds durable receipts / a derived input for its boundary), `false` when the
+ * run has no steerable target or the steer was refused. Never throws for a
+ * refusal: the caller has a fallback.
  */
 export async function steerIssueRun(
   run: IssueRun,
   text: string,
   deps: SteerIssueRunDeps = {}
 ): Promise<boolean> {
-  const sessions = await issueRunSessionIds(run, deps.registry)
-  const sessionId = sessions[0]
-  if (!sessionId) return false
-  const steer = deps.steer ?? steerThroughEntry
+  const target = await resolveIssueRunSteerTarget(run, deps.registry)
+  if (!target) return false
+  const origin = deps.origin ?? "person"
   try {
-    return await steer(sessionId, text, deps.origin ?? "person")
+    if (deps.steerTarget) return await deps.steerTarget(target, text, origin)
+    if ("sessionId" in target && deps.steer) {
+      return await deps.steer(target.sessionId, text, origin)
+    }
+    return await steerTargetThroughEntry(target, text, origin)
   } catch {
     return false
   }
 }
 
-async function steerThroughEntry(
-  sessionId: string,
+async function steerTargetThroughEntry(
+  target: SteerTarget,
   text: string,
   origin: SteerOrigin
 ): Promise<boolean> {
   const { steerRun } = await import("@/lib/execution/steer")
   const outcome = await steerRun({
-    target: { sessionId },
+    target,
     origin,
     content: text,
     ...(origin === "derived"

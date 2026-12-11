@@ -326,6 +326,48 @@ export async function markIssueRunRunning(id: string, now = Date.now()): Promise
 }
 
 /**
+ * Record that stopping an active run could not be confirmed (the engine stopped
+ * answering polls and cancel failed, or cancel threw). Leaves `status` active
+ * so the issue's run lock stays held against overlapping dispatches.
+ */
+export async function markIssueRunStopUnconfirmed(
+  id: string,
+  input: { at: number; reason: string; failedPolls?: number },
+  now = Date.now()
+): Promise<IssueRun | undefined> {
+  const db = getDb()
+  return db.transaction("rw", db.issueRuns, async () => {
+    const existing = await db.issueRuns.get(id)
+    if (!existing || !isActiveIssueRunStatus(existing.status)) return undefined
+    const next: IssueRun = {
+      ...existing,
+      error: input.reason,
+      stopUnconfirmed: {
+        at: input.at,
+        reason: input.reason,
+        ...(input.failedPolls !== undefined ? { failedPolls: input.failedPolls } : {}),
+      },
+      updatedAt: now,
+    }
+    await db.issueRuns.put(next)
+    return next
+  })
+}
+
+/** Clear an unconfirmed-stop marker once the engine answers polls again. */
+export async function clearIssueRunStopUnconfirmed(id: string, now = Date.now()): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.issueRuns, async () => {
+    const existing = await db.issueRuns.get(id)
+    if (!existing || !existing.stopUnconfirmed) return
+    const next: IssueRun = { ...existing, updatedAt: now }
+    delete next.stopUnconfirmed
+    delete next.error
+    await db.issueRuns.put(next)
+  })
+}
+
+/**
  * Record the execution run the engine work runs as (ADR-0264 §5): the child
  * run of the latest attempt. Kept on a settled run too, so its history names
  * the run that produced its outcome. No-op for a missing row or the same id.
@@ -460,7 +502,13 @@ export type SettleIssueRunInput =
    * the block lifts (e.g. resuming a paused project) is not answered with the
    * aborted claim.
    */
-  | { status: "cancelled"; reason?: string; releaseRequestKey?: boolean }
+  | {
+      status: "cancelled"
+      reason?: string
+      releaseRequestKey?: boolean
+      by?: IssueActor
+      takeover?: { by: IssueActor; reason: string; at: number }
+    }
 
 /**
  * Move a run to a terminal state and append the matching trail event. Returns
@@ -498,6 +546,7 @@ export async function settleIssueRun(
     }
     delete next.summary
     delete next.error
+    delete next.stopUnconfirmed
     if ("mode" in input) {
       next.summary = input.note
       await appendIssueEvent({
@@ -525,6 +574,7 @@ export async function settleIssueRun(
       // kind, so a subscriber to `run_failed` never hears about it.
       if (input.reason) next.error = input.reason
       if (input.releaseRequestKey) delete next.requestKey
+      if (input.takeover) next.takeover = input.takeover
       await appendIssueEvent({
         issueId: existing.issueId,
         payload: {
@@ -532,6 +582,8 @@ export async function settleIssueRun(
           runId: id,
           adapterId: existing.adapterId,
           ...(input.reason ? { reason: input.reason } : {}),
+          ...(input.by ? { by: input.by } : {}),
+          ...(input.takeover ? { takeover: true as const } : {}),
         },
       })
     } else {

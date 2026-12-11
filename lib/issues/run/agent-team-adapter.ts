@@ -35,7 +35,8 @@ import type { AgentTeam, AgentTeamTask, CreateTaskInput } from "@/types/agent/ag
 import type { ConversationReference } from "@/types/connectors/event"
 import { parseConversationKey } from "@/types/connectors/event"
 import type { IssueRun, IssueRunArtifact } from "@/types/issues"
-import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
+import type { AgentTeamChildRun, AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
+import type { SteerTarget } from "@/lib/execution/steer"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { SquadPlanApprovalDelegate } from "@/lib/squads/squad/start-squad-run"
 import type { SquadStartSurface } from "@/lib/squads/squad/build-start-input"
@@ -117,6 +118,10 @@ export interface AgentTeamRunAdapterDeps {
   abortTeam: (teamId: string, reason: string, squadRunId?: string) => Promise<void>
   /** The Squad run record an issue run was served by (`targetRef.squadRunId`). */
   getSquadRun: (runId: string) => Promise<AgentTeamRunRecord | undefined>
+  /** All Squad runs for a team (fallback when an older issue run lacked `targetRef.squadRunId`). */
+  listSquadRuns: (teamId: string) => Promise<AgentTeamRunRecord[]>
+  /** Teammate child runs for a durable Squad run (for live session lookup & check-in). */
+  listChildRuns: (squadRunId: string) => Promise<AgentTeamChildRun[]>
   /** Durable-v2 artifact readers (best-effort; may return nothing for legacy runs). */
   collectArtifacts: (run: IssueRun) => Promise<IssueRunArtifact[]>
   /** The workspace bundle a run was given, on the execution Host. */
@@ -315,6 +320,8 @@ export function createDefaultAgentTeamRunAdapterDeps(): AgentTeamRunAdapterDeps 
       await controlSquadRun({ runId: squadRunId }, "stop")
     },
     getSquadRun: getAgentTeamRun,
+    listSquadRuns: listAgentTeamRuns,
+    listChildRuns: listAgentTeamChildRuns,
     collectArtifacts: collectDurableArtifacts,
     getBundle: async (bundleId) =>
       (await import("@/lib/task-workspace/client")).getWorkspaceBundle(bundleId),
@@ -524,6 +531,49 @@ export function createAgentTeamRunAdapter(
     async cancel(run: IssueRun): Promise<void> {
       await deps.abortTeam(run.targetId, `issue run ${run.id} cancelled`, run.targetRef?.squadRunId)
     },
+    async sessionIds(run: IssueRun): Promise<string[]> {
+      const record = await resolveLiveSquadRun(run)
+      if (!record) return []
+      const children = await deps.listChildRuns(record.id)
+      const ids: string[] = []
+      const seen = new Set<string>()
+      const liveChildren = children
+        .filter((child) => child.sessionId && !isTerminalTeamStatus(child.status))
+        .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
+      for (const child of liveChildren) {
+        const sid = child.sessionId!
+        if (!seen.has(sid)) {
+          seen.add(sid)
+          ids.push(sid)
+        }
+      }
+      const triggeredSessionId = record.executionConstraints?.triggeredFrom?.sessionId
+      if (triggeredSessionId && !seen.has(triggeredSessionId)) {
+        ids.push(triggeredSessionId)
+      }
+      return ids
+    },
+    async steerTarget(run: IssueRun): Promise<SteerTarget | null> {
+      const record = await resolveLiveSquadRun(run)
+      if (!record) return null
+      const { agentTeamExecutionRunId } = await import("@/lib/execution/agent-team-bridge")
+      return { runId: agentTeamExecutionRunId(record.id) }
+    },
+  }
+
+  async function resolveLiveSquadRun(run: IssueRun): Promise<AgentTeamRunRecord | undefined> {
+    const squadRunId = run.targetRef?.squadRunId
+    const record = squadRunId
+      ? await deps.getSquadRun(squadRunId)
+      : (await deps.listSquadRuns(run.targetId))
+          .filter(
+            (candidate) =>
+              !isTerminalTeamStatus(candidate.status) &&
+              candidate.createdAt >= run.startedAt - 1_000
+          )
+          .sort((a, b) => b.createdAt - a.createdAt)[0]
+    if (!record || isTerminalTeamStatus(record.status)) return undefined
+    return record
   }
 
   async function pollTask(run: IssueRun): Promise<IssueRunPollResult> {

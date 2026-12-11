@@ -611,7 +611,13 @@
     "steerSend": "发送给智能体",
     "steerSent": "已发送给运行中的智能体",
     "steerRefused": "这次运行没有接收该消息：它的回合可能已关闭输入，或文本被拦下。请改为留言。",
-    "steerUnavailable": "这次运行的引擎在工作时不接受输入。请留言，或取消后重新运行。"
+    "steerUnavailable": "这次运行的引擎在工作时不接受输入。请留言，或取消后重新运行。",
+    "stopUnconfirmedTitle": "尚未确认引擎停止",
+    "stopUnconfirmedHint": "未能确认底层引擎已停止，因此运行锁继续保持以防并发重跑。请重试取消，或填写原因后强制释放并接管。",
+    "takeoverReasonLabel": "接管原因",
+    "takeoverReasonPlaceholder": "说明为何可以安全释放运行锁",
+    "forceRelease": "强制释放",
+    "takenOver": "已通过人工接管释放运行锁"
   },
   "notify": {
     "open": "打开议题",

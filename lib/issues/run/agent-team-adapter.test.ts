@@ -204,6 +204,8 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
       aborts.push([id, reason, squadRunId])
     },
     getSquadRun: async () => undefined,
+    listSquadRuns: async () => [],
+    listChildRuns: async () => [],
     collectArtifacts: async () => [{ label: "art", href: "/a" }],
     getBundle: async () => null,
     checkDelivery: async () => null,
@@ -969,5 +971,78 @@ describe("squadStartSurfaceOf", () => {
       planApprovalDelegate,
       session,
     })
+  })
+})
+
+describe("Squad live sessions and steer target (P2-02)", () => {
+  it("exposes live teammate sessionIds newest first (and excludes terminal children) for check-in & artifact linking", async () => {
+    const { deps } = makeDeps({
+      getSquadRun: async () => ({
+        ...squadRun("running"),
+        executionConstraints: {
+          triggeredFrom: { source: "im", sessionId: "s-im" },
+        } as AgentTeamRunRecord["executionConstraints"],
+      }),
+      listChildRuns: async () =>
+        [
+          {
+            id: "c1",
+            runId: "run_team_1",
+            teamId: "team-1",
+            teammateId: "tm-1",
+            taskId: "tt-1",
+            repositoryId: "repo-1",
+            status: "completed",
+            attempt: 1,
+            sessionId: "s-done",
+            createdAt: 10,
+            updatedAt: 100,
+          },
+          {
+            id: "c2",
+            runId: "run_team_1",
+            teamId: "team-1",
+            teammateId: "tm-2",
+            taskId: "tt-1",
+            repositoryId: "repo-1",
+            status: "running",
+            attempt: 1,
+            sessionId: "s-live-old",
+            createdAt: 20,
+            updatedAt: 200,
+          },
+          {
+            id: "c3",
+            runId: "run_team_1",
+            teamId: "team-1",
+            teammateId: "tm-3",
+            taskId: "tt-2",
+            repositoryId: "repo-1",
+            status: "queued",
+            attempt: 1,
+            sessionId: "s-live-new",
+            createdAt: 30,
+            updatedAt: 300,
+          },
+        ] as never[],
+    })
+    const adapter = createAgentTeamRunAdapter(deps)
+    expect(
+      await adapter.sessionIds!(run({ targetRef: { taskId: "tt-1", squadRunId: "run_team_1" } }))
+    ).toEqual(["s-live-new", "s-live-old", "s-im"])
+  })
+
+  it("returns the Squad execution run as steerTarget while live, and null once terminal", async () => {
+    let status: AgentTeamRunRecord["status"] = "running"
+    const { deps } = makeDeps({
+      getSquadRun: async () => squadRun(status),
+    })
+    const adapter = createAgentTeamRunAdapter(deps)
+    const active = run({ targetRef: { taskId: "tt-1", squadRunId: "run_team_1" } })
+    expect(await adapter.steerTarget!(active)).toEqual({ runId: "execution:team:run_team_1" })
+
+    status = "completed"
+    expect(await adapter.steerTarget!(active)).toBeNull()
+    expect(await adapter.sessionIds!(active)).toEqual([])
   })
 })

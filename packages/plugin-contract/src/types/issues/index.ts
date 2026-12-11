@@ -602,7 +602,14 @@ export type IssueEventPayload =
   | { kind: "run_started"; runId: string; adapterId: string; by: IssueActor }
   | { kind: "run_succeeded"; runId: string; adapterId: string; summary?: string }
   | { kind: "run_failed"; runId: string; adapterId: string; error: string }
-  | { kind: "run_cancelled"; runId: string; adapterId: string; reason?: string }
+  | {
+      kind: "run_cancelled"
+      runId: string
+      adapterId: string
+      reason?: string
+      by?: IssueActor
+      takeover?: true
+    }
   | { kind: "artifact_linked"; label: string; href: string; runId?: string }
   | {
       kind: "deliverable_accepted"
@@ -892,4 +899,24 @@ export interface IssueRun {
    * second. A plugin's keys are namespaced `plugin:<pluginId>:<key>`. Unindexed.
    */
   requestKey?: string
+  /**
+   * Present while the run could not be confirmed stopped (the engine stopped
+   * answering polls and its cancel failed, or a cancel call failed). The run
+   * stays active so the run lock prevents overlapping dispatches until polling
+   * recovers, a retry of cancel succeeds, or a person explicitly takes over.
+   */
+  stopUnconfirmed?: {
+    at: number
+    reason: string
+    failedPolls?: number
+  }
+  /**
+   * Recorded when a person explicitly took over an active run whose stop could
+   * not be confirmed. Provides durable audit provenance for releasing the lock.
+   */
+  takeover?: {
+    by: IssueActor
+    reason: string
+    at: number
+  }
 }

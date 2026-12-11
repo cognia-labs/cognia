@@ -1,10 +1,10 @@
 /** @jest-environment jsdom */
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
-const mockSessionIds = jest.fn(async (_run: unknown): Promise<string[]> => ["s1"])
+const mockCanSteer = jest.fn(async (_run: unknown): Promise<boolean> => true)
 const mockSteer = jest.fn(async (_run: unknown, _text: string) => true)
 jest.mock("@/lib/issues/run/registry", () => ({
-  issueRunSessionIds: (run: unknown) => mockSessionIds(run),
+  canSteerIssueRun: (run: unknown) => mockCanSteer(run),
   steerIssueRun: (run: unknown, text: string) => mockSteer(run, text),
 }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
@@ -27,8 +27,8 @@ function run(over: Partial<IssueRun> = {}): IssueRun {
 }
 
 beforeEach(() => {
-  mockSessionIds.mockClear()
-  mockSessionIds.mockResolvedValue(["s1"])
+  mockCanSteer.mockClear()
+  mockCanSteer.mockResolvedValue(true)
   mockSteer.mockClear()
   mockSteer.mockResolvedValue(true)
   ;(toast.success as jest.Mock).mockClear()
@@ -63,16 +63,16 @@ describe("IssueRunSteer", () => {
   })
 
   it("says the engine takes no input instead of offering a send it would refuse", async () => {
-    mockSessionIds.mockResolvedValueOnce([])
-    render(<IssueRunSteer run={run({ adapterId: "team" })} />)
+    mockCanSteer.mockResolvedValueOnce(false)
+    render(<IssueRunSteer run={run({ adapterId: "github-loop" })} />)
     expect(await screen.findByTestId("issue-run-steer-unavailable")).toHaveTextContent(
       "run.steerUnavailable"
     )
     expect(screen.queryByTestId("issue-run-steer")).not.toBeInTheDocument()
   })
 
-  it("treats a failed session lookup as unsteerable", async () => {
-    mockSessionIds.mockRejectedValueOnce(new Error("gone"))
+  it("treats a failed steerability lookup as unsteerable", async () => {
+    mockCanSteer.mockRejectedValueOnce(new Error("gone"))
     render(<IssueRunSteer run={run()} />)
     expect(await screen.findByTestId("issue-run-steer-unavailable")).toBeInTheDocument()
   })
@@ -80,9 +80,9 @@ describe("IssueRunSteer", () => {
   it("asks again for a different run", async () => {
     const { rerender } = render(<IssueRunSteer run={run()} />)
     await screen.findByTestId("issue-run-steer")
-    mockSessionIds.mockResolvedValueOnce([])
+    mockCanSteer.mockResolvedValueOnce(false)
     rerender(<IssueRunSteer run={run({ id: "r2" })} />)
     expect(await screen.findByTestId("issue-run-steer-unavailable")).toBeInTheDocument()
-    expect(mockSessionIds).toHaveBeenCalledTimes(2)
+    expect(mockCanSteer).toHaveBeenCalledTimes(2)
   })
 })

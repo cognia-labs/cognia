@@ -6,7 +6,13 @@ import type { IssueActor, IssueRun } from "@/types/issues"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
-import { createIssue, getIssue, moveIssue } from "@/lib/db/issues"
+import {
+  addIssueBlocker,
+  createIssue,
+  getIssue,
+  moveIssue,
+  removeIssueBlocker,
+} from "@/lib/db/issues"
 import { getDb } from "@/lib/db/schema"
 import {
   claimIssueRun,
@@ -24,6 +30,7 @@ import {
   ISSUE_RUN_POLL_FAILURE_WINDOW_MS,
   IssueRunRefusedError,
   IssueRunRegistry,
+  canSteerIssueRun,
   cancelIssueRun,
   checkInIssueRun,
   getIssueRunRegistry,
@@ -40,6 +47,7 @@ import {
   settleIssueRunAndIssue,
   startIssueRun,
   startIssueRunOnce,
+  takeOverUnconfirmedIssueRun,
 } from "./registry"
 import type { IssueRunAdapter, IssueRunPollResult, IssueRunTarget } from "./types"
 import { isNamedRunOrigin } from "./types"
@@ -958,7 +966,73 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     ).toEqual([run.id])
   })
 
-  it("records a failed engine stop beside the poll failure", async () => {
+  it("keeps the run lock when engine stop fails after poll exhaustion until stop confirms or human takes over (P1-03)", async () => {
+    const registry = new IssueRunRegistry()
+    let cancelShouldFail = true
+    let startCalls = 0
+    registry.register(
+      fakeAdapter({
+        start: async () => {
+          startCalls += 1
+          return { targetId: `t-${startCalls}`, status: "running" }
+        },
+        poll: async () => {
+          throw new Error("poll boom")
+        },
+        cancel: async () => {
+          if (cancelShouldFail) throw new Error("unreachable")
+        },
+      })
+    )
+    const { run, issue } = await running(registry)
+    const t0 = Date.now()
+    for (let i = 0; i < ISSUE_RUN_POLL_FAILURE_LIMIT - 1; i += 1) {
+      await reconcileIssueRuns(registry, t0 + i)
+    }
+    const exhausted = await reconcileIssueRuns(registry, t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS)
+    expect(exhausted.settled).toEqual([])
+    const locked = (await getIssueRun(run.id))!
+    expect(locked.status).toBe("running")
+    expect(locked.error).toBe(
+      "engine status unavailable after 3 failed polls: poll boom; stopping the engine also failed: unreachable"
+    )
+    expect(locked.stopUnconfirmed).toMatchObject({
+      failedPolls: 3,
+      reason: locked.error,
+    })
+    expect((await getIssue(issue.id))!.status).toBe("in_progress")
+
+    // Re-dispatch is refused while stop remains unconfirmed.
+    await expect(
+      startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+        registry
+      )
+    ).rejects.toMatchObject({ reason: "run-active" })
+    expect(startCalls).toBe(1)
+
+    // Once engine cancel succeeds on a later pass, the run settles and unlocks.
+    cancelShouldFail = false
+    const confirmed = await reconcileIssueRuns(
+      registry,
+      t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS + 1_000
+    )
+    expect(confirmed.settled).toEqual([run.id])
+    const settled = (await getIssueRun(run.id))!
+    expect(settled.status).toBe("failed")
+    expect(settled.stopUnconfirmed).toBeUndefined()
+    expect((await getIssue(issue.id))!.status).toBe("in_review")
+
+    // Retry is permitted once stop was confirmed.
+    const nextRun = await startIssueRun(
+      { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+      registry
+    )
+    expect(nextRun.status).toBe("running")
+    expect(startCalls).toBe(2)
+  })
+
+  it("allows explicit human takeover of an unconfirmed-stop run with traceable decision, and refuses automation (P1-03)", async () => {
     const registry = new IssueRunRegistry()
     registry.register(
       fakeAdapter({
@@ -970,15 +1044,88 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
         },
       })
     )
-    const { run } = await running(registry)
+    const { run, issue } = await running(registry)
     const t0 = Date.now()
     for (let i = 0; i < ISSUE_RUN_POLL_FAILURE_LIMIT - 1; i += 1) {
       await reconcileIssueRuns(registry, t0 + i)
     }
     await reconcileIssueRuns(registry, t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS)
-    expect((await getIssueRun(run.id))!.error).toBe(
-      "engine status unavailable after 3 failed polls: poll boom; stopping the engine also failed: unreachable"
+
+    await expect(
+      takeOverUnconfirmedIssueRun(run.id, { by: { kind: "agent", id: "a1" }, reason: "auto" })
+    ).rejects.toThrow(/Only a person/)
+    await expect(takeOverUnconfirmedIssueRun(run.id, { by: HUMAN, reason: "   " })).rejects.toThrow(
+      /reason is required/
     )
+
+    const taken = await takeOverUnconfirmedIssueRun(run.id, {
+      by: { kind: "human", id: "u-1", label: "Alice" },
+      reason: "Confirmed process exited on host",
+      now: t0 + 999_999,
+    })
+    expect(taken?.status).toBe("cancelled")
+    expect(taken?.stopUnconfirmed).toBeUndefined()
+    expect(taken?.takeover).toEqual({
+      by: { kind: "human", id: "u-1", label: "Alice" },
+      reason: "Confirmed process exited on host",
+      at: t0 + 999_999,
+    })
+    expect((await getIssue(issue.id))!.status).toBe("todo")
+    const events = await listIssueEvents({ issueId: issue.id })
+    expect(events.find((event) => event.kind === "run_cancelled")?.payload).toMatchObject({
+      kind: "run_cancelled",
+      runId: run.id,
+      takeover: true,
+      by: { kind: "human", id: "u-1", label: "Alice" },
+    })
+  })
+
+  it("refuses binding and cancels the engine item when a blocker is added during dispatch (P1-07)", async () => {
+    const issue = await makeIssue()
+    const blocker = await makeIssue({ title: "Must land first" })
+    const registry = new IssueRunRegistry()
+    let addBlockerOnce = true
+    const adapter = fakeAdapter({
+      start: async () => {
+        if (addBlockerOnce) {
+          addBlockerOnce = false
+          await addIssueBlocker(issue.id, blocker.id, HUMAN)
+        }
+        return { targetId: "t-late-blocked", status: "running" }
+      },
+    })
+    registry.register(adapter)
+
+    await expect(
+      startIssueRunOnce(
+        {
+          issueId: issue.id,
+          adapterId: "fake",
+          by: HUMAN,
+          origin: "plugin",
+          requestKey: "req-blocker-race",
+        },
+        registry
+      )
+    ).rejects.toMatchObject({ reason: "blocked", detail: blocker.identifier })
+
+    expect((await getIssue(issue.id))!.status).toBe("todo")
+    expect(adapter.cancels.map((r) => r.targetId)).toEqual(["t-late-blocked"])
+
+    // Once the blocker is removed, the same requestKey can start cleanly.
+    await removeIssueBlocker(issue.id, blocker.id, HUMAN)
+    const retry = await startIssueRunOnce(
+      {
+        issueId: issue.id,
+        adapterId: "fake",
+        by: HUMAN,
+        origin: "plugin",
+        requestKey: "req-blocker-race",
+      },
+      registry
+    )
+    expect(retry.created).toBe(true)
+    expect(retry.run.status).toBe("running")
   })
 
   it("reconcile skips a claim in flight and fails one left unbound past the stale window", async () => {
@@ -1153,6 +1300,28 @@ describe("wakeup support", () => {
     const bare = new IssueRunRegistry()
     bare.register(fakeAdapter())
     expect(await steerIssueRun(run, "hi", { registry: bare, steer })).toBe(false)
+  })
+
+  it("steers an adapter with a run-level steerTarget (Squad durable steer, P2-02)", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(
+      fakeAdapter({
+        steerTarget: async () => ({ runId: "execution:team:run_team_1" }),
+      })
+    )
+    const issue = await makeIssue()
+    const run = await startIssueRun(
+      { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+      registry
+    )
+    expect(await canSteerIssueRun(run, registry)).toBe(true)
+    const steerTarget = jest.fn(async () => true)
+    expect(await steerIssueRun(run, "focus on tests", { registry, steerTarget })).toBe(true)
+    expect(steerTarget).toHaveBeenCalledWith(
+      { runId: "execution:team:run_team_1" },
+      "focus on tests",
+      "person"
+    )
   })
 
   it("checks in a periodic wakeup run: settles with the note and hands the issue back", async () => {

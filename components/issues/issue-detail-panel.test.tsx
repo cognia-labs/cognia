@@ -107,9 +107,12 @@ jest.mock("@/lib/db/issues", () => ({
   getIssue: jest.fn(),
 }))
 const mockCancelIssueRun = jest.fn()
+const mockTakeOverIssueRun = jest.fn()
 const mockRunSessionIds = jest.fn(async (_run: unknown): Promise<string[]> => ["s1"])
 jest.mock("@/lib/issues/run/registry", () => ({
   cancelIssueRun: (...a: unknown[]) => mockCancelIssueRun(...a),
+  takeOverUnconfirmedIssueRun: (...a: unknown[]) => mockTakeOverIssueRun(...a),
+  canSteerIssueRun: async (run: unknown) => (await mockRunSessionIds(run)).length > 0,
   issueRunSessionIds: (run: unknown) => mockRunSessionIds(run),
   steerIssueRun: async () => true,
 }))
@@ -331,6 +334,43 @@ describe("IssueDetailPanel", () => {
     mockCancelIssueRun.mockRejectedValueOnce(new Error("cannot"))
     fireEvent.click(screen.getByTestId("issue-run-cancel"))
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith("cannot"))
+  })
+
+  it("offers explicit human force-release when an active run has stopUnconfirmed (P1-03)", async () => {
+    mockTakeOverIssueRun.mockResolvedValueOnce(undefined)
+    runsValue = [
+      {
+        id: "run-stuck",
+        issueId: "i1",
+        projectId: "w1",
+        adapterId: "agent-task",
+        kind: "agent-task",
+        targetId: "t1",
+        status: "running",
+        by: { kind: "human" },
+        startedAt: 1,
+        updatedAt: 2,
+        artifacts: [],
+        error: "engine status unavailable",
+        stopUnconfirmed: { at: 2, reason: "engine status unavailable", failedPolls: 3 },
+      },
+    ]
+    render(<IssueDetailPanel item={item({ status: "in_progress", statusCategory: "started" })} />)
+    expect(screen.getByTestId("issue-run-stop-unconfirmed")).toBeInTheDocument()
+    const confirm = screen.getByTestId("issue-run-takeover-confirm")
+    expect(confirm).toBeDisabled()
+    fireEvent.change(screen.getByTestId("issue-run-takeover-reason"), {
+      target: { value: "Process killed manually" },
+    })
+    expect(confirm).not.toBeDisabled()
+    fireEvent.click(confirm)
+    await waitFor(() =>
+      expect(mockTakeOverIssueRun).toHaveBeenCalledWith("run-stuck", {
+        by: { kind: "human" },
+        reason: "Process killed manually",
+      })
+    )
+    expect(mockToastSuccess).toHaveBeenCalledWith("run.takenOver")
   })
 
   it("publishes a run only after an explicit click in a shared workspace", async () => {
