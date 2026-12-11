@@ -19,7 +19,7 @@ import { listen } from "@tauri-apps/api/event"
 import { useRouter } from "next/navigation"
 import { useLocale, useTranslations } from "next-intl"
 
-import { markBootCapabilityReady } from "@/lib/boot/capabilities"
+import { markBootCapabilityFailed, markBootCapabilityReady } from "@/lib/boot/capabilities"
 import {
   composerDestinationSession,
   resolveComposerDestination,
@@ -52,6 +52,7 @@ import {
   selectionActionResult,
   listenSelectionControl,
   sendSelectionControl,
+  setSelectionMainHandoff,
   type SelectionActionRequestPayload,
   type SelectionActionExecutionPayload,
   finishSelectionToolbar,
@@ -224,6 +225,12 @@ interface WritableSelectionDestination {
   session?: { kind?: string; teamId?: string | null } | null
 }
 
+interface InspectedSelectionDestination {
+  /** Existing writable session id, or `null` when a fresh session should be created at commit. */
+  sessionId: string | null
+  session?: { kind?: string; teamId?: string | null } | null
+}
+
 async function lookupSessionRecord(sessionId: string) {
   const cached = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
   if (cached) return cached
@@ -237,15 +244,40 @@ function isSessionReadOnly(
   return session.kind === "subagent" || Boolean(session.handoffLock)
 }
 
-async function resolveWritableSelectionSession(): Promise<WritableSelectionDestination> {
+/**
+ * Inspect the intended writable destination WITHOUT creating a session yet,
+ * so a cancelled or failed window reveal never leaves an orphaned session (#09).
+ */
+async function inspectWritableSelectionSession(): Promise<InspectedSelectionDestination> {
   const destination = resolveComposerDestination()
-  const composerSessionId = destination ? composerDestinationSession(destination) : null
-  const preferredId = composerSessionId ?? useChatStore.getState().activeSessionId
+  if (destination) {
+    const composerSessionId = composerDestinationSession(destination)
+    // A mounted welcome/home composer explicitly has `sessionId === null`;
+    // create a fresh session at commit rather than routing to a stale global id.
+    if (composerSessionId === null) {
+      return { sessionId: null, session: null }
+    }
+    const record = await lookupSessionRecord(composerSessionId)
+    if (!isSessionReadOnly(record)) {
+      return { sessionId: composerSessionId, session: record }
+    }
+    return { sessionId: null, session: null }
+  }
+  const preferredId = useChatStore.getState().activeSessionId
   if (preferredId) {
     const record = await lookupSessionRecord(preferredId)
     if (!isSessionReadOnly(record)) {
       return { sessionId: preferredId, session: record }
     }
+  }
+  return { sessionId: null, session: null }
+}
+
+async function commitWritableSelectionSession(
+  inspected: InspectedSelectionDestination
+): Promise<WritableSelectionDestination> {
+  if (inspected.sessionId) {
+    return { sessionId: inspected.sessionId, session: inspected.session }
   }
   const created = await startNewSession()
   return { sessionId: created.id, session: created }
@@ -254,16 +286,23 @@ async function resolveWritableSelectionSession(): Promise<WritableSelectionDesti
 function revealChatWorkspaceForSession(target: WritableSelectionDestination): void {
   useChatStore.getState().setActiveSession(target.sessionId)
   const ui = useUIStore.getState()
-  if (ui.selectedGuild.kind !== "dm" && ui.selectedGuild.kind !== "team") {
-    ui.setSelectedGuild(guildFromSession(target.session))
+  if (target.session) {
+    const expectedGuild = guildFromSession(target.session)
+    const current = ui.selectedGuild
+    const matches =
+      current.kind === expectedGuild.kind &&
+      (current.kind !== "team" ||
+        (expectedGuild.kind === "team" && current.teamId === expectedGuild.teamId))
+    if (!matches) ui.setSelectedGuild(expectedGuild)
+  } else if (ui.selectedGuild.kind !== "dm" && ui.selectedGuild.kind !== "team") {
+    ui.setSelectedGuild({ kind: "dm" })
   }
 }
 
-async function rememberSelection(
+async function executeRememberSelection(
   candidate: ExternalSelectionCandidate,
-  requestId: string | undefined,
   assertOwner: () => void
-): Promise<void> {
+): Promise<Omit<SelectionResultPayload, "requestId"> | null> {
   const databaseScope = captureDatabaseScope()
   try {
     const result = await storeExternalMemory(
@@ -282,38 +321,34 @@ async function rememberSelection(
     assertOwner()
     databaseScope.assertActive()
     if (result.ok) {
-      await reportResult({
+      return {
         candidateId: candidate.id,
-        ...(requestId ? { requestId } : {}),
         action: "remember",
         ok: true,
         outcome: classifyRememberOutcome(result),
         consolidated: result.consolidated,
         reason: undefined,
-      })
-      return
+      }
     }
-    await reportResult({
+    return {
       candidateId: candidate.id,
-      ...(requestId ? { requestId } : {}),
       action: "remember",
       ok: false,
       reason: result.reason,
-    })
+    }
   } catch {
-    if (!databaseScope.isActive()) return
+    if (!databaseScope.isActive()) return null
     try {
       assertOwner()
     } catch {
-      return
+      return null
     }
-    await reportResult({
+    return {
       candidateId: candidate.id,
-      ...(requestId ? { requestId } : {}),
       action: "remember",
       ok: false,
       reason: undefined,
-    })
+    }
   }
 }
 
@@ -352,6 +387,14 @@ export function SelectionToolbarInitializer() {
     const requests = new Map<string, AbortController>()
     const handledRequests = new Set<string>()
     const pendingPrompts = new Map<string, string>()
+    // Per-candidate Remember deduplication: a post-timeout retry on the same
+    // candidate joins the in-flight promise or replays a settled `ok` outcome
+    // (including `NOOP` / `unchanged`, which releases the DB ledger) without
+    // re-running consolidation or double-corroborating (#13).
+    const rememberRuns = new Map<
+      string,
+      Promise<Omit<SelectionResultPayload, "requestId"> | null>
+    >()
     let catalogCandidateId: string | null = null
 
     const publishPluginCatalog = async () => {
@@ -362,6 +405,7 @@ export function SelectionToolbarInitializer() {
       if (catalogCandidateId !== current.id) {
         catalogCandidateId = current.id
         handledRequests.clear()
+        rememberRuns.clear()
       }
       await sendSelectionControl(SELECTION_ACTION_CATALOG_EVENT, {
         candidateId: current.id,
@@ -595,6 +639,10 @@ export function SelectionToolbarInitializer() {
           stopPlayback = () => {
             void speech.readAloud.stopSelection(candidate.id)
           }
+          if (!candidate.text.trim()) {
+            emitTerminal()
+            return
+          }
           await speech.readAloud.speakSelection({
             candidateId: candidate.id,
             text: candidate.text,
@@ -616,43 +664,52 @@ export function SelectionToolbarInitializer() {
       candidate: ExternalSelectionCandidate,
       action: SelectionLiveStagePayload["action"]
     ) => {
-      const target = await resolveWritableSelectionSession()
+      const inspected = await inspectWritableSelectionSession()
       await requireCandidate(candidate.id)
-      if (!(await showMainWindow({ checked: true })))
-        throw new Error("Could not show the main window")
-      // Re-verify candidate liveness and account ownership AFTER the async
-      // window reveal so a selection dismissed during reveal is never staged.
-      await requireCandidate(candidate.id)
-      const sessionId = target.sessionId
-      revealChatWorkspaceForSession(target)
-      const chat = useChatStore.getState()
-      if (
-        !selectComposerContextSelections(chat, sessionId).some(
-          (selection) => selection.kind === "external" && selection.candidateId === candidate.id
-        )
-      ) {
-        const selection: ExternalSelectionRef = {
-          kind: "external",
-          candidateId: candidate.id,
-          title: candidate.sourceTitle ?? candidate.sourceApp,
-          snapshot: candidate.text,
-          comment: "",
-          sourceApp: candidate.sourceApp,
-          sourceTitle: candidate.sourceTitle,
-          sourceUrl: candidate.sourceUrl,
-          capturedAt: candidate.capturedAt,
-          origin: candidate.origin,
-          truncated: candidate.truncated,
+      // Mark the live candidate as entering an admitted main-window handoff so
+      // focusing `main` does not trigger a spurious FocusChanged dismissal (#11).
+      await setSelectionMainHandoff(candidate.id, true)
+      try {
+        if (!(await showMainWindow({ checked: true })))
+          throw new Error("Could not show the main window")
+        // Re-verify candidate liveness and account ownership AFTER the async
+        // window reveal so a selection dismissed during reveal is never staged.
+        await requireCandidate(candidate.id)
+        const target = await commitWritableSelectionSession(inspected)
+        await requireCandidate(candidate.id)
+        const sessionId = target.sessionId
+        revealChatWorkspaceForSession(target)
+        const chat = useChatStore.getState()
+        if (
+          !selectComposerContextSelections(chat, sessionId).some(
+            (selection) => selection.kind === "external" && selection.candidateId === candidate.id
+          )
+        ) {
+          const selection: ExternalSelectionRef = {
+            kind: "external",
+            candidateId: candidate.id,
+            title: candidate.sourceTitle ?? candidate.sourceApp,
+            snapshot: candidate.text,
+            comment: "",
+            sourceApp: candidate.sourceApp,
+            sourceTitle: candidate.sourceTitle,
+            sourceUrl: candidate.sourceUrl,
+            capturedAt: candidate.capturedAt,
+            origin: candidate.origin,
+            truncated: candidate.truncated,
+          }
+          chat.addContextSelection(selection, sessionId)
         }
-        chat.addContextSelection(selection, sessionId)
+        useComposerIntentStore.getState().stage(sessionId, {
+          candidateId: candidate.id,
+          prompt: promptForAction(action, candidate, localeRef.current, tRef.current),
+          mode: "append",
+        })
+        router.push("/")
+        await finishSelectionToolbar(candidate.id)
+      } finally {
+        void setSelectionMainHandoff(candidate.id, false).catch(() => {})
       }
-      useComposerIntentStore.getState().stage(sessionId, {
-        candidateId: candidate.id,
-        prompt: promptForAction(action, candidate, localeRef.current, tRef.current),
-        mode: "append",
-      })
-      router.push("/")
-      await finishSelectionToolbar(candidate.id)
     }
 
     const openGeneratedResult = async (payload: SelectionOpenResultPayload) => {
@@ -675,38 +732,45 @@ export function SelectionToolbarInitializer() {
               : undefined
         if (!text) return
         const attribution = stored?.attribution ?? tRef.current("cogniaAttribution")
-        const target = await resolveWritableSelectionSession()
+        const inspected = await inspectWritableSelectionSession()
         await requireCandidate(candidate.id, signal)
-        if (!(await showMainWindow({ checked: true }))) return
-        // Re-verify candidate liveness, abort signal, and account ownership
-        // AFTER native window reveal.
-        await requireCandidate(candidate.id, signal)
-        const sessionId = target.sessionId
-        revealChatWorkspaceForSession(target)
-        const resultCandidateId = `${candidate.id}:result:${payload.requestId}`
-        useChatStore.getState().addContextSelection(
-          {
-            kind: "external",
+        await setSelectionMainHandoff(candidate.id, true)
+        try {
+          if (!(await showMainWindow({ checked: true }))) return
+          // Re-verify candidate liveness, abort signal, and account ownership
+          // AFTER native window reveal.
+          await requireCandidate(candidate.id, signal)
+          const target = await commitWritableSelectionSession(inspected)
+          await requireCandidate(candidate.id, signal)
+          const sessionId = target.sessionId
+          revealChatWorkspaceForSession(target)
+          const resultCandidateId = `${candidate.id}:result:${payload.requestId}`
+          useChatStore.getState().addContextSelection(
+            {
+              kind: "external",
+              candidateId: resultCandidateId,
+              title: attribution,
+              snapshot: text,
+              comment: "",
+              sourceApp: attribution,
+              sourceTitle: candidate.sourceTitle,
+              sourceUrl: candidate.sourceUrl,
+              capturedAt: Date.now(),
+              origin: candidate.origin,
+              truncated: false,
+            },
+            sessionId
+          )
+          useComposerIntentStore.getState().stage(sessionId, {
             candidateId: resultCandidateId,
-            title: attribution,
-            snapshot: text,
-            comment: "",
-            sourceApp: attribution,
-            sourceTitle: candidate.sourceTitle,
-            sourceUrl: candidate.sourceUrl,
-            capturedAt: Date.now(),
-            origin: candidate.origin,
-            truncated: false,
-          },
-          sessionId
-        )
-        useComposerIntentStore.getState().stage(sessionId, {
-          candidateId: resultCandidateId,
-          prompt: null,
-          mode: "append",
-        })
-        router.push("/")
-        ok = true
+            prompt: null,
+            mode: "append",
+          })
+          router.push("/")
+          ok = true
+        } finally {
+          void setSelectionMainHandoff(candidate.id, false).catch(() => {})
+        }
       } finally {
         clearTimeout(timeout)
         requests.delete(payload.requestId)
@@ -720,13 +784,38 @@ export function SelectionToolbarInitializer() {
       }
     }
 
+    const runRememberForCandidate = async (
+      candidate: ExternalSelectionCandidate,
+      requestId: string | undefined
+    ) => {
+      let run = rememberRuns.get(candidate.id)
+      if (!run) {
+        run = executeRememberSelection(candidate, assertOwner)
+        rememberRuns.set(candidate.id, run)
+      }
+      const outcome = await run
+      if (!outcome || !outcome.ok) {
+        if (rememberRuns.get(candidate.id) === run) rememberRuns.delete(candidate.id)
+      }
+      if (!outcome || !alive) return
+      try {
+        assertOwner()
+      } catch {
+        return
+      }
+      await reportResult({
+        ...outcome,
+        ...(requestId ? { requestId } : {}),
+      })
+    }
+
     const consumeStage = async ({ candidateId, action, requestId }: SelectionLiveStagePayload) => {
       try {
         const candidate = await requireCandidate(candidateId)
         switch (action.kind) {
           case "remember":
             assertOwner()
-            await rememberSelection(candidate, requestId, assertOwner)
+            await runRememberForCandidate(candidate, requestId)
             return
           case "speak":
             beginSpeaking(candidate, requestId)
@@ -814,7 +903,14 @@ export function SelectionToolbarInitializer() {
         if (alive) markBootCapabilityReady("selection-toolbar-host")
         return publishPluginCatalog()
       })
-      .catch(() => {})
+      .catch((error) => {
+        if (alive) {
+          markBootCapabilityFailed(
+            "selection-toolbar-host",
+            error instanceof Error ? error : new Error(String(error))
+          )
+        }
+      })
     const unsubscribeAccount = useAccountStore.subscribe((account) => {
       if (
         account.locked ||

@@ -144,11 +144,13 @@ export function buildHeadlessTurnLlmClient({
 }: BuildHeadlessTurnClientArgs): LlmClient | null {
   if (!canRunHeadlessTurn()) return null
 
-  const initialProvider = override?.providerOverride || session?.providerOverride
-  const initialModel = override?.model || session?.model
-  const keepSessionAccount =
-    Boolean(session?.accountId) &&
-    (!override?.providerOverride || override.providerOverride === session?.providerOverride)
+  const overrideProvider = override?.providerOverride?.trim() || undefined
+  const overrideModel = override?.model?.trim() || undefined
+  const sameProviderAsSession = !overrideProvider || overrideProvider === session?.providerOverride
+  const initialProvider = overrideProvider || session?.providerOverride
+  // Do not pair an overridden provider with a session model from a different provider (#24).
+  const initialModel = overrideModel || (sameProviderAsSession ? session?.model : undefined)
+  const keepSessionAccount = Boolean(session?.accountId) && sameProviderAsSession
 
   let resolvedProvider = initialProvider
   let resolvedModel = initialModel

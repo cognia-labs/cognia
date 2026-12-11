@@ -120,7 +120,11 @@ async function generate(
     const client =
       direct ??
       (settings?.composerAssistance?.suggestions?.agentFallback === true
-        ? buildHeadlessTurnLlmClient({ session, label: "Follow-up suggestions" })
+        ? buildHeadlessTurnLlmClient({
+            session,
+            override: settings?.composerAssistance?.model,
+            label: "Follow-up suggestions",
+          })
         : null)
     if (!client) {
       publish(entry, "unavailable")

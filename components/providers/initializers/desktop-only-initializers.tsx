@@ -227,8 +227,13 @@ export function DesktopOnlyInitializers() {
   const secondary = isSecondaryOverlayRole(role)
 
   useEffect(() => {
-    if (requested && isClient && !secondary) markBootCapabilityReady("desktop-tools")
-  }, [isClient, requested, secondary])
+    if (requested && isClient && !secondary) {
+      markBootCapabilityReady("desktop-tools")
+      // Non-Tauri shells (web/mobile) never mount `SelectionToolbarInitializer`,
+      // so settle its dependent capability immediately under eager boot (#14).
+      if (!tauri) markBootCapabilityReady("selection-toolbar-host")
+    }
+  }, [isClient, requested, secondary, tauri])
 
   if (!isClient) return null
   if (!tauri) return requested ? <EditorLspRuntimeInitializer /> : null

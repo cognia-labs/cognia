@@ -89,12 +89,16 @@ export async function loadMessageBodies(
 ): Promise<string | null> {
   if (messageIds.length === 0) return null
   const rows = await loadSessionMessages(sessionId, messageIds)
+  if (!rows.some(Boolean)) return null
   const includeTools = options.includeTools ?? false
   const bodies = rows.flatMap((row) => {
     const body = row ? projectMessageBody(row.parts, { includeTools }) : ""
     return body ? [body] : []
   })
-  return bodies.length > 0 ? bodies.join("\n\n") : null
+  // Stored rows exist: return `""` rather than `null` when prose is empty
+  // (e.g. tool-only turn) so callers do not fall back to raw DOM `textContent`
+  // containing expanded tool dumps or UI chrome (#04).
+  return bodies.join("\n\n")
 }
 
 /** How one message of a combined reference is named in the chip's list. */

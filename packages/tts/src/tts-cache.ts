@@ -186,14 +186,14 @@ class TTSCacheManager {
     if (!this.db) return
     return new Promise((resolve, reject) => {
       const tx = this.db!.transaction(STORE_NAME, "readwrite")
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(new Error("Failed to clear cache"))
+      tx.onabort = () => reject(new Error("Failed to clear cache"))
       const req = tx.objectStore(STORE_NAME).openCursor()
       req.onerror = () => reject(new Error("Failed to clear cache"))
       req.onsuccess = () => {
         const cur = req.result
-        if (!cur) {
-          resolve()
-          return
-        }
+        if (!cur) return
         const entry = cur.value as TTSCacheEntry
         if ((entry.namespace ?? DEFAULT_CACHE_NAMESPACE) === namespace) {
           cur.delete()
@@ -329,11 +329,12 @@ export async function getCachedOrGenerate(
   } | null>,
   provider: TTSProvider,
   text: string,
-  cacheEnabled = true
+  cacheEnabled = true,
+  namespace = currentCacheNamespace()
 ): Promise<{ audioData: ArrayBuffer | Blob; mimeType: string } | null> {
   if (cacheEnabled) {
     try {
-      const cached = await ttsCache.get(key)
+      const cached = await ttsCache.get(key, namespace)
       if (cached) {
         return { audioData: cached.audioBlob, mimeType: cached.mimeType }
       }
@@ -343,13 +344,13 @@ export async function getCachedOrGenerate(
   }
   const result = await generateFn()
   if (!result) return null
-  if (cacheEnabled) {
+  if (cacheEnabled && currentCacheNamespace() === namespace) {
     try {
       const blob =
         result.audioData instanceof Blob
           ? result.audioData
           : new Blob([result.audioData], { type: result.mimeType })
-      await ttsCache.set(key, blob, result.mimeType, provider, text)
+      await ttsCache.set(key, blob, result.mimeType, provider, text, namespace)
     } catch {
       /* ignore — best-effort cache */
     }
@@ -364,12 +365,13 @@ export async function getCachedTtsResponseOrGenerate(
   provider: TTSProvider,
   text: string,
   cacheEnabled = true,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  namespace = currentCacheNamespace()
 ): Promise<TTSResponse> {
   if (signal?.aborted) return cancelledResponse()
   if (cacheEnabled) {
     try {
-      const cached = await ttsCache.get(key)
+      const cached = await ttsCache.get(key, namespace)
       if (signal?.aborted) return cancelledResponse()
       if (cached) {
         return { success: true, audioData: cached.audioBlob, mimeType: cached.mimeType }
@@ -382,14 +384,16 @@ export async function getCachedTtsResponseOrGenerate(
   const response = await generateFn()
   if (signal?.aborted) return cancelledResponse()
   if (!response.success || !response.audioData) return response
-  if (cacheEnabled) {
+  // Never tag Account A's audio under Account B if the account changed while
+  // synthesis was in flight (#08).
+  if (cacheEnabled && currentCacheNamespace() === namespace) {
     try {
       const mimeType = response.mimeType ?? "audio/mpeg"
       const blob =
         response.audioData instanceof Blob
           ? response.audioData
           : new Blob([response.audioData], { type: mimeType })
-      await ttsCache.set(key, blob, mimeType, provider, text)
+      await ttsCache.set(key, blob, mimeType, provider, text, namespace)
     } catch {
       // Best-effort cache; preserve the successful provider response.
     }

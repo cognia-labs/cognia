@@ -642,7 +642,8 @@ export class TTSOrchestrator {
       return ttsFailure("pii-blocked")
 
     const cacheEnabled = params.cacheEnabled ?? speechSettings.ttsCacheEnabled
-    const cacheKey = await generateCacheKey(chunk, provider, ttsSettings)
+    const cacheNamespace = getTtsHost().cacheNamespace?.()?.trim() || "default"
+    const cacheKey = await generateCacheKey(chunk, provider, ttsSettings, cacheNamespace)
     return getCachedTtsResponseOrGenerate(
       cacheKey,
       async () => {
@@ -670,7 +671,8 @@ export class TTSOrchestrator {
       provider,
       chunk,
       cacheEnabled,
-      signal
+      signal,
+      cacheNamespace
     )
   }
 

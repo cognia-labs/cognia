@@ -354,4 +354,32 @@ describe("account namespace isolation (#08)", () => {
     activeNamespace = "acct-a"
     expect(await ttsCache.get(keyA)).not.toBeNull()
   })
+
+  it("skips persisting synthesized audio if the active account namespace changes mid-request (#08)", async () => {
+    let activeNamespace = "acct-a"
+    setTtsHost({ cacheNamespace: () => activeNamespace })
+    const keyA = await generateCacheKey("in-flight text", "openai", { openaiVoice: "alloy" })
+
+    const response = await getCachedTtsResponseOrGenerate(
+      keyA,
+      async () => {
+        activeNamespace = "acct-b"
+        return { success: true, audioData: new ArrayBuffer(4), mimeType: "audio/mpeg" }
+      },
+      "openai",
+      "in-flight text",
+      true
+    )
+    expect(response.success).toBe(true)
+    expect(await ttsCache.getStats("acct-b")).toEqual({
+      totalSize: 0,
+      entryCount: 0,
+      providers: {},
+    })
+    expect(await ttsCache.getStats("acct-a")).toEqual({
+      totalSize: 0,
+      entryCount: 0,
+      providers: {},
+    })
+  })
 })

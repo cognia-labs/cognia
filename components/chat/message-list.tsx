@@ -1031,9 +1031,7 @@ export function MessageList({
                         {...rowSelection.rowProps}
                         data-index={measured ? index : -1}
                         data-msg-id={m.id}
-                        data-msg-streaming={
-                          index === liveTailIndex && status === "streaming" ? "true" : undefined
-                        }
+                        data-msg-streaming={index === liveTailIndex ? "true" : undefined}
                         data-search-hit={m.id === activeHitId ? "" : undefined}
                         data-slot={
                           virtualize && index === liveTailIndex

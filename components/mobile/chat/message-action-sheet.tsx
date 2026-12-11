@@ -223,7 +223,18 @@ export function MessageActionSheet({
     // truncate would still freeze a half-written turn.
     return status === "streaming" || status === "awaiting_approval"
   })
-  // Reply, rerun, save and hand-back do the same work as on the desktop bar.
+  // Scope streaming disablement in `MessageTextSelectionSheet` to the live tail
+  // message only so older, already-persisted messages stay actionable during a
+  // new stream (#27).
+  const textTargetIsStreaming = useChatStore((s) => {
+    if (!textTarget) return false
+    const slice = s.sessions[textTarget.sessionId]
+    if (!slice || (slice.status !== "streaming" && slice.status !== "awaiting_approval")) {
+      return false
+    }
+    const tail = slice.messages.at(-1)
+    return !tail || tail.id === textTarget.message.id
+  })
   const shared = useMessageCommands({ message, sessionId: branchSessionId })
   const pluginItems = useMessagePluginItems({
     messageId: message?.id ?? "",
@@ -863,7 +874,7 @@ export function MessageActionSheet({
       <MessageTextSelectionSheet
         message={textTarget?.message ?? null}
         sessionId={textTarget?.sessionId ?? null}
-        isStreaming={branchSessionStreaming}
+        isStreaming={textTargetIsStreaming}
         onOpenChange={(next) => {
           if (!next) setTextTarget(null)
         }}

@@ -391,5 +391,15 @@ describe("MessageSelectionToolbar", () => {
     expect(screen.getByRole("button", { name: copy.reference })).not.toBeDisabled()
     fireEvent.click(screen.getByRole("button", { name: copy.explain }))
     expect(mockRun).not.toHaveBeenCalled()
+
+    // Once streaming completes and React removes `data-msg-streaming`, the
+    // MutationObserver unlocks the actions without requiring re-selection (#27).
+    act(() => {
+      row("m2").closest("[data-msg-id]")!.removeAttribute("data-msg-streaming")
+    })
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: copy.explain })).not.toBeDisabled()
+    )
+    expect(screen.queryByTestId("message-selection-streaming-wait")).toBeNull()
   })
 })

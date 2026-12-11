@@ -61,7 +61,11 @@ export function useStarterSuggestions(
         // credentials live, and works for every external agent too. Opt-in:
         // see `suggestions.agentFallback` for why it is not the default.
         (settings?.composerAssistance?.suggestions?.agentFallback === true
-          ? buildHeadlessTurnLlmClient({ session: session ?? null, label: "Starter suggestions" })
+          ? buildHeadlessTurnLlmClient({
+              session: session ?? null,
+              override: settings?.composerAssistance?.model,
+              label: "Starter suggestions",
+            })
           : null)
       if (!client) return
       const result = await suggestStarters(

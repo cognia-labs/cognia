@@ -44,6 +44,7 @@ export const SELECTION_ACTION_CANCEL_EVENT = "selection://action-cancel"
 export const SELECTION_CONSENT_EVENT = "selection://consent"
 export const SELECTION_CONSENT_RESPONSE_EVENT = "selection://consent-response"
 export const SELECTION_ACTION_CATALOG_REQUEST_EVENT = "selection://action-catalog-request"
+export const SELECTION_HANDOFF_EVENT = "selection://handoff"
 export const SELECTION_REQUEST_TIMEOUT_MS = 60_000
 
 /**
@@ -389,6 +390,15 @@ export async function takePendingSelectionStage(): Promise<SelectionStagePayload
 export async function sendSelectionControl(eventName: string, payload: object): Promise<void> {
   if (!isTauri()) return
   await invoke(OVERLAY_COMMANDS.control, { eventName, payload })
+}
+
+/**
+ * Mark a candidate as entering/leaving an admitted main-window handoff so the
+ * OS `FocusChanged` event fired by `showMainWindow` does not prematurely
+ * dismiss the candidate before post-reveal validation (#11).
+ */
+export async function setSelectionMainHandoff(candidateId: string, active: boolean): Promise<void> {
+  await sendSelectionControl(SELECTION_HANDOFF_EVENT, { candidateId, active })
 }
 
 /** Only a native one-shot reply authorizes handling a control notification. */

@@ -158,6 +158,26 @@ describe("streaming a headless turn", () => {
     expect(mockResolve.mock.calls[0]![0].session).not.toHaveProperty("accountId")
   })
 
+  it("does not pair an overridden provider with a session model from a different provider (#24)", async () => {
+    const client = buildHeadlessTurnLlmClient({
+      session: {
+        id: "s1",
+        providerOverride: "openai",
+        model: "gpt-4o",
+        accountId: "openai-acct",
+      } as never,
+      override: { providerOverride: "anthropic", model: "   " },
+      label: "Selection rewrite",
+    })!
+    expect(client.provider).toBe("anthropic")
+    expect(client.model).toBeUndefined()
+    await client.complete("rewrite this")
+    const passedSession = mockResolve.mock.calls[0]![0].session
+    expect(passedSession?.providerOverride).toBe("anthropic")
+    expect(passedSession).not.toHaveProperty("model")
+    expect(passedSession).not.toHaveProperty("accountId")
+  })
+
   it("forwards output limits, sampling params, non-interactive clamps, and usage (#26)", async () => {
     mockRun.mockResolvedValueOnce({
       text: "clean output",

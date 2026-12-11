@@ -177,6 +177,25 @@ describe("loadMessageBodies", () => {
       "TOP_SECRET_TOOL_OUTPUT"
     )
   })
+
+  it("returns empty string rather than null for a stored tool-only message so Explain skips raw DOM fallback (#04)", async () => {
+    await getDb().messages.add({
+      id: "m-tool-only",
+      sessionId: "s1",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-Bash",
+          toolCallId: "t2",
+          state: "output-available",
+          input: { command: "env" },
+          output: "SECRET_ENV=1",
+        },
+      ],
+      createdAt: 4,
+    })
+    await expect(loadMessageBodies("s1", ["m-tool-only"])).resolves.toBe("")
+  })
 })
 
 describe("staleness", () => {

@@ -34,6 +34,8 @@ jest.mock("@/lib/tauri/selection-toolbar", () => ({
   ...jest.requireActual("@/lib/tauri/selection-toolbar"),
   sendSelectionControl: (event: string, payload: unknown) =>
     emitToMock("selection-toolbar", event, payload),
+  setSelectionMainHandoff: (candidateId: string, active: boolean) =>
+    emitToMock("selection-toolbar", "selection://handoff", { candidateId, active }),
   listenSelectionControl: (event: string, handler: (event: { payload: unknown }) => void) =>
     jest.requireMock("@tauri-apps/api/event").listen(event, handler),
   selectionActionResult: (...args: unknown[]) => selectionActionResultMock(...args),
@@ -136,8 +138,10 @@ jest.mock("next-intl", () => ({
 }))
 
 const markBootCapabilityReadyMock = jest.fn()
+const markBootCapabilityFailedMock = jest.fn()
 jest.mock("@/lib/boot/capabilities", () => ({
   markBootCapabilityReady: (...args: unknown[]) => markBootCapabilityReadyMock(...args),
+  markBootCapabilityFailed: (...args: unknown[]) => markBootCapabilityFailedMock(...args),
 }))
 
 const resolveComposerDestinationMock = jest.fn()
@@ -481,7 +485,10 @@ describe("remember", () => {
     ] as const) {
       emitToMock.mockClear()
       storeExternalMemoryMock.mockResolvedValueOnce(storeOutcome)
-      stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "remember" } })
+      stagePayloadMock.mockReturnValueOnce({
+        candidate: { ...candidate, id: `candidate-${expected}` },
+        action: { kind: "remember" },
+      })
       await act(async () => {
         deliverStage(`req-${expected}`)
       })
@@ -489,7 +496,7 @@ describe("remember", () => {
         "selection-toolbar",
         "selection://result",
         expect.objectContaining({
-          candidateId: "candidate-1",
+          candidateId: `candidate-${expected}`,
           requestId: `req-${expected}`,
           action: "remember",
           ok: true,
@@ -914,5 +921,68 @@ it("aborts staging text and generated results if the candidate is dismissed duri
     "selection-toolbar",
     "selection://open-result-ack",
     expect.objectContaining({ requestId: "open-dismissed", ok: false })
+  )
+})
+
+it("does not create an orphaned session when window reveal fails and honors a mounted welcome composer (#09, #11)", async () => {
+  resolveComposerDestinationMock.mockReturnValue({ textarea: () => null })
+  composerDestinationSessionMock.mockReturnValue(null)
+  useChatStore.getState().setActiveSession("stale-session")
+  showMainWindowMock.mockResolvedValueOnce(false)
+
+  render(<SelectionToolbarInitializer />)
+  await waitFor(() => expect(stage()).toBeDefined())
+
+  stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "explain" } })
+  await act(async () => deliverStage("req-reveal-fail"))
+  expect(startNewSessionMock).not.toHaveBeenCalled()
+
+  // On a successful reveal from a mounted welcome composer (`session === null`),
+  // create a fresh session rather than silently falling back to `stale-session`.
+  startNewSessionMock.mockResolvedValueOnce({ id: "fresh-from-welcome", kind: "direct" })
+  stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "explain" } })
+  await act(async () => deliverStage("req-welcome-ok"))
+  expect(startNewSessionMock).toHaveBeenCalledTimes(1)
+  expect(useComposerIntentStore.getState().pendingBySession["fresh-from-welcome"]?.prompt).toBe(
+    "prompts.explain"
+  )
+  expect(useComposerIntentStore.getState().pendingBySession["stale-session"]).toBeUndefined()
+  expect(emitToMock).toHaveBeenCalledWith(
+    "selection-toolbar",
+    "selection://handoff",
+    expect.objectContaining({ candidateId: "candidate-1", active: true })
+  )
+  expect(emitToMock).toHaveBeenCalledWith(
+    "selection-toolbar",
+    "selection://handoff",
+    expect.objectContaining({ candidateId: "candidate-1", active: false })
+  )
+})
+
+it("replays a settled NOOP Remember outcome on retry without re-running consolidation (#13)", async () => {
+  storeExternalMemoryMock.mockResolvedValueOnce({
+    ok: true,
+    stored: false,
+    consolidated: true,
+    applied: ["NOOP"],
+  })
+  render(<SelectionToolbarInitializer />)
+  await waitFor(() => expect(stage()).toBeDefined())
+
+  stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "remember" } })
+  await act(async () => deliverStage("req-noop-1"))
+  stagePayloadMock.mockReturnValueOnce({ candidate, action: { kind: "remember" } })
+  await act(async () => deliverStage("req-noop-2"))
+
+  expect(storeExternalMemoryMock).toHaveBeenCalledTimes(1)
+  expect(emitToMock).toHaveBeenCalledWith(
+    "selection-toolbar",
+    "selection://result",
+    expect.objectContaining({
+      candidateId: "candidate-1",
+      requestId: "req-noop-2",
+      ok: true,
+      outcome: "unchanged",
+    })
   )
 })

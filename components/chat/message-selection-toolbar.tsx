@@ -152,9 +152,23 @@ export function useTranscriptSelection(
     }
 
     // `selectionchange` is the only event that fires for keyboard selection and
-    // for a drag that ends outside the container.
+    // for a drag that ends outside the container. A MutationObserver on
+    // `data-msg-streaming` re-evaluates `anchor.streaming` the moment a live
+    // tail finishes streaming so Summarize/Explain/Translate unlock without
+    // forcing the user to re-select (#27).
     document.addEventListener("selectionchange", read)
-    return () => document.removeEventListener("selectionchange", read)
+    const container = containerRef.current
+    const observer =
+      container && typeof MutationObserver !== "undefined" ? new MutationObserver(read) : null
+    observer?.observe(container!, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-msg-streaming"],
+    })
+    return () => {
+      document.removeEventListener("selectionchange", read)
+      observer?.disconnect()
+    }
   }, [containerRef])
 
   return anchor

@@ -357,4 +357,17 @@ describe("useSelectionActionRun", () => {
       system: SELECTION_EXPLAIN_PROMPT.defaultBody,
     })
   })
+
+  it("reports broker-aborted runs (`code: 'aborted'`) as stopped instead of failed (#25)", async () => {
+    const llm = client(async () => {
+      const error = Object.assign(new Error("lease cancelled by broker"), { code: "aborted" })
+      throw error
+    })
+    mockBuildClient.mockResolvedValue(llm)
+    const { result } = renderHook(() => useSelectionActionRun())
+    await act(async () => {
+      await result.current.run(request())
+    })
+    expect(result.current.state.status).toBe("stopped")
+  })
 })
