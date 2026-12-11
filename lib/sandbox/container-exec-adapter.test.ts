@@ -52,6 +52,7 @@ function wire(overrides: Partial<TaskShellResultWire> = {}): TaskShellResultWire
     memoryMib: 1024,
     cpuMillis: 2000,
     timeoutMs: 30_000,
+    diskMib: null,
     ...overrides,
   }
 }

@@ -190,6 +190,10 @@ pub struct TaskShellResult {
     /// The wall-clock deadline the Host applied: the request's timeout, or
     /// less when a CPU-time budget was converted into it.
     pub timeout_ms: u64,
+    /// The runtime's root disk cap in MiB when the daemon enforces one (its
+    /// size class's ephemeral storage); `None` when nothing holds the disk,
+    /// as on the containerd image store.
+    pub disk_mib: Option<u32>,
 }
 
 /// What a task shell release removed.
@@ -483,6 +487,7 @@ mod tests {
             memory_mib: 2048,
             cpu_millis: 1500,
             timeout_ms: 60_000,
+            disk_mib: None,
         };
         assert_eq!(
             serde_json::to_value(&result).unwrap(),
@@ -500,6 +505,7 @@ mod tests {
                 "memoryMib": 2048,
                 "cpuMillis": 1500,
                 "timeoutMs": 60_000,
+                "diskMib": null,
             })
         );
     }

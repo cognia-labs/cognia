@@ -314,6 +314,7 @@ impl DockerSandboxBackend {
             .await?;
         let workspace_env = spec.workspace_env.clone();
         let tier = prepared.admitted.admission.actual_tier.as_str().to_string();
+        let size_class = prepared.admitted.admission.size_class.clone();
         let backend = self
             .own
             .upgrade()
@@ -338,6 +339,7 @@ impl DockerSandboxBackend {
             .await
             .map_err(|_| fault("task shell acquisition worker stopped"))??;
         let container_id = acquired.container_id.clone();
+        let disk_mib = self.enforced_disk_mib(&container_id, &size_class).await;
 
         let session = sha256_hex(format!("{owner}:{}", uuid::Uuid::new_v4()).as_bytes());
         let mut exec = exec_spec(
@@ -480,6 +482,7 @@ impl DockerSandboxBackend {
             memory_mib,
             cpu_millis,
             timeout_ms,
+            disk_mib,
         })
     }
 
@@ -626,6 +629,30 @@ mod tests {
         events.send(RunnerEvent::Exited { code: Some(0) }).unwrap();
         let result = running.await.unwrap().unwrap();
         assert_eq!(result.memory_mib, 4096);
+    }
+
+    #[tokio::test]
+    async fn the_answer_names_the_root_disk_cap_only_when_the_daemon_enforces_it() {
+        for (quota, expected) in [
+            (StorageQuota::Unsupported, None),
+            (StorageQuota::Enforced, Some(10_240)),
+        ] {
+            let (harness, environment) = harness();
+            *harness.api.storage_quota.lock() = quota;
+            let backend = harness.backend.clone();
+            let mut req = request(&environment);
+            req.stdin = None;
+            let running = tokio::spawn(async move { backend.exec_task_shell(req).await });
+            let exec = next_connect(&harness, 0).await;
+            let session = format!("session:{}", flag(&exec, "--session"));
+            harness
+                .api
+                .handle_events(&session)
+                .send(RunnerEvent::Exited { code: Some(0) })
+                .unwrap();
+            let result = running.await.unwrap().unwrap();
+            assert_eq!(result.disk_mib, expected, "{quota:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

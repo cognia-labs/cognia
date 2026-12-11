@@ -1042,6 +1042,8 @@ impl SandboxDockerApi for E2bProvider {
             labels: decode_labels(info.metadata),
             network_mode: None,
             network_attachments: Default::default(),
+            // A remote provider sizes its own disk; no Docker StorageOpt here.
+            storage_limited: false,
         }))
     }
 
@@ -2148,6 +2150,7 @@ mod tests {
                 memory_bytes: 0,
                 nano_cpus: 0,
                 pids_limit: 0,
+                storage_bytes: None,
                 network_mode: "none".into(),
                 labels: BTreeMap::new(),
                 entrypoint: None,

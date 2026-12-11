@@ -94,6 +94,21 @@ export interface SandboxPlacementReport {
    * claiming a control nothing applies yet.
    */
   egressEnforced?: boolean
+  /** The size class's root disk, in MiB. */
+  diskMib?: number
+  /**
+   * Whether the Host's container runtime holds the sandbox to `diskMib`.
+   * `false` on a Docker storage driver that cannot apply a size (the
+   * containerd image store accepts the option and ignores it, `overlay2`
+   * needs xfs with project quotas): the size class names a disk nothing caps.
+   */
+  diskEnforced?: boolean
+  /**
+   * The size class's workspace capacity, in MiB. Reported only: the local
+   * driver's workspace is a bind mount or a shared volume, which no storage
+   * driver caps, so the Host always says it is not enforced.
+   */
+  workspaceMib?: number
   /**
    * How the sandbox received credentials. Plain injected values can be read
    * by the process; brokered delivery is a separate security property.
@@ -191,6 +206,12 @@ export function readPlacementEvent(payload: unknown): SandboxPlacementReport | n
   const egress = object(placement.egress)
   set("egressTier", oneOf(EGRESS_TIERS, egress.tier))
   set("egressEnforced", typeof egress.enforced === "boolean" ? egress.enforced : undefined)
+
+  // The same rule for disk: only an explicit `enforced` is a claim.
+  const disk = object(placement.disk)
+  set("diskMib", count(disk.ephemeralStorageMib))
+  set("diskEnforced", typeof disk.enforced === "boolean" ? disk.enforced : undefined)
+  set("workspaceMib", count(disk.workspaceMib))
 
   set(
     "credentialsMode",

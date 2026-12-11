@@ -63,8 +63,8 @@ use cognia_external_agent::container_backend::{
     default_instance_id, deployment_id_from_env, ownership_labels, reap_owned_orphans,
     remove_owned, sanitize_container_name, ContainerApi, RegistryAuth, RunnerEvent,
     RunnerHostSettings, RunnerMount, RunnerRegistry, RunnerReservation, RunnerRunError, RunnerSpec,
-    RunningRunner, SandboxDockerApi, VolumeMount, VolumeRemoval, DEPLOYMENT_LABEL, OWNER_LABEL,
-    OWNER_VALUE, SCHEMA_LABEL, SCHEMA_VERSION, WORKSPACE_TARGET,
+    RunningRunner, SandboxDockerApi, StorageQuota, VolumeMount, VolumeRemoval, DEPLOYMENT_LABEL,
+    OWNER_LABEL, OWNER_VALUE, SCHEMA_LABEL, SCHEMA_VERSION, WORKSPACE_TARGET,
 };
 use cognia_external_agent::exec_backend::ExecBackend;
 use cognia_external_agent::process::{
@@ -440,6 +440,7 @@ impl DockerSandboxBackend {
                 memory_bytes: self.config.host.memory_bytes,
                 nano_cpus: self.config.host.nano_cpus,
                 pids_limit: self.config.host.pids_limit,
+                storage_bytes: None,
                 // Nothing in `install` talks to the network; the daemon pulls.
                 network_mode: "none".to_string(),
                 labels: ownership_labels(
@@ -574,6 +575,7 @@ impl DockerSandboxBackend {
             memory_bytes: self.config.host.memory_bytes,
             nano_cpus: self.config.host.nano_cpus,
             pids_limit: self.config.host.pids_limit,
+            storage_bytes: None,
             network_mode: "none".to_string(),
             labels: ownership_labels(
                 "image-probe",
@@ -1261,6 +1263,22 @@ fn person_mount_paths(settings: &cognia_external_agent::container_backend::Runne
 }
 
 /// What the UI shows for an agent that got a sandbox.
+/// What a placement says about disk: the size class's root disk and whether
+/// the daemon holds the container to it, and its workspace capacity, which
+/// is reported only: the local driver's workspace is a bind mount or a
+/// shared volume, and no storage driver caps either.
+fn disk_report(
+    size_class: &cognia_environment::catalog::SizeClass,
+    enforced_mib: Option<u32>,
+) -> Value {
+    json!({
+        "ephemeralStorageMib": size_class.ephemeral_storage_mib,
+        "enforced": enforced_mib.is_some(),
+        "workspaceMib": size_class.volume_mib,
+        "workspaceEnforced": false,
+    })
+}
+
 fn sandbox_placement(
     admitted: &AdmittedSandbox,
     report: &ProbeReport,
@@ -1536,6 +1554,27 @@ impl DockerSandboxBackend {
 
     /// The container for a prepared start: `init-agent` switches to the
     /// target user and runs `tail` (everything after `--`).
+    /// The root disk cap a container really runs under: its size class's
+    /// ephemeral storage, when this daemon enforces `StorageOpt` and the
+    /// container carries one. `None` when nothing holds it: the containerd
+    /// image store records the option and ignores it, `overlay2` needs xfs
+    /// with project quotas, and a runtime retained from before may lack it.
+    pub(super) async fn enforced_disk_mib(
+        &self,
+        container_id: &str,
+        size_class: &cognia_environment::catalog::SizeClass,
+    ) -> Option<u32> {
+        if self.api.storage_quota().await != StorageQuota::Enforced {
+            return None;
+        }
+        match tokio::time::timeout(Duration::from_secs(10), self.api.inspect_runtime(container_id))
+            .await
+        {
+            Ok(Ok(Some(state))) if state.storage_limited => Some(size_class.ephemeral_storage_mib),
+            _ => None,
+        }
+    }
+
     fn local_runner_spec(
         &self,
         id: &str,
@@ -1608,6 +1647,10 @@ impl DockerSandboxBackend {
             memory_bytes: i64::from(size_class.memory_mib).saturating_mul(1024 * 1024),
             nano_cpus: i64::from(size_class.cpu_millis).saturating_mul(1_000_000),
             pids_limit: self.config.host.pids_limit,
+            // The size class's root disk; the catalog never admits a zero.
+            storage_bytes: Some(
+                i64::from(size_class.ephemeral_storage_mib).saturating_mul(1024 * 1024),
+            ),
             network_mode: match admitted.spec.egress.tier {
                 EgressTier::Off | EgressTier::Allowlist => "none".to_string(),
                 EgressTier::On => self.config.host.network_mode.clone(),
@@ -1864,6 +1907,11 @@ impl DockerSandboxBackend {
                 admitted.spec.egress.tier,
                 self.egress_live(&running.container_id),
             ));
+            placement["disk"] = disk_report(
+                &admitted.admission.size_class,
+                self.enforced_disk_mib(&running.container_id, &admitted.admission.size_class)
+                    .await,
+            );
             sink.sandbox_placement(&id, &placement);
             let id = self
                 .runners
@@ -1924,6 +1972,11 @@ impl DockerSandboxBackend {
             admitted.spec.egress.tier,
             self.egress_live(&running.container_id),
         ));
+        placement["disk"] = disk_report(
+            &admitted.admission.size_class,
+            self.enforced_disk_mib(&running.container_id, &admitted.admission.size_class)
+                .await,
+        );
         sink.sandbox_placement(&id, &placement);
         let id = self.runners.adopt(config, running, Some(placement), sink);
         self.finish_gateway_spawn(id, gateway, tool_hosts, nonce)
@@ -2875,7 +2928,8 @@ pub(crate) mod tests {
                 "bundle":{"digest":BUNDLE_DIGEST,"releaseTag":"v1.2.3","libc":"glibc"}, "command":"kiro-cli",
                 "user":{"name":"vscode","uid":10001,"gid":10001,"remappedFrom":{"uid":1000,"gid":1000}},
                 "egress":{"tier":"off","enforced":true},
-                "credentials":{"mode":if gateway {"gateway-lease"} else {"none"}}
+                "credentials":{"mode":if gateway {"gateway-lease"} else {"none"}},
+                "disk":{"ephemeralStorageMib":10_240,"enforced":false,"workspaceMib":20_480,"workspaceEnforced":false}
             });
             assert_eq!(serde_json::to_vec(&harness.placement()).unwrap(), serde_json::to_vec(&expected).unwrap());
             harness.backend.kill("legacy").await.unwrap();
@@ -3925,6 +3979,13 @@ pub(crate) mod tests {
                 },
                 "egress": { "tier": "allowlist", "enforced": true },
                 "credentials": { "mode": "none" },
+                // The fake daemon's storage driver cannot apply a size.
+                "disk": {
+                    "ephemeralStorageMib": 10_240,
+                    "enforced": false,
+                    "workspaceMib": 20_480,
+                    "workspaceEnforced": false,
+                },
             })
         );
         // get_info repeats it, so a reconnecting UI does not need the event.
@@ -4347,6 +4408,37 @@ pub(crate) mod tests {
                 harness.placement()["egress"]["enforced"],
                 json!(enforced),
                 "{tier:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_root_disk_cap_is_reported_enforced_only_where_the_daemon_applies_it() {
+        for quota in [StorageQuota::Unsupported, StorageQuota::Enforced] {
+            let spec = spec(EgressTier::Off, None);
+            let harness = Harness::new(
+                admitted(spec.clone(), IsolationTier::Container),
+                report(vec![command("kiro-cli", None)], Vec::new()),
+                0,
+            );
+            *harness.api.storage_quota.lock() = quota;
+            harness
+                .spawn(spawn_config("agent-1", "kiro-cli", &[], &spec))
+                .await
+                .expect("the sandbox starts");
+            // The container asks for its size class's root disk either way;
+            // the daemon client drops it where it would be ignored.
+            let agent = harness.specs().last().cloned().expect("an agent container");
+            assert_eq!(agent.storage_bytes, Some(10_240 * 1024 * 1024), "{quota:?}");
+            assert_eq!(
+                harness.placement()["disk"],
+                json!({
+                    "ephemeralStorageMib": 10_240,
+                    "enforced": quota == StorageQuota::Enforced,
+                    "workspaceMib": 20_480,
+                    "workspaceEnforced": false,
+                }),
+                "{quota:?}"
             );
         }
     }

@@ -286,6 +286,8 @@ impl SandboxDockerApi for FakeRemote {
                 labels: labels.clone(),
                 network_mode: None,
                 network_attachments: Default::default(),
+                // A remote provider sizes its own disk; no Docker StorageOpt here.
+                storage_limited: false,
             }))
     }
     async fn start_runtime(&self, id: &str) -> Result<(), String> {

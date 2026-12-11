@@ -253,6 +253,7 @@ pub(super) async fn dispatch_task_shell(
                     fields["memory_mib"] = serde_json::json!(result.memory_mib);
                     fields["cpu_millis"] = serde_json::json!(result.cpu_millis);
                     fields["timeout_ms"] = serde_json::json!(result.timeout_ms);
+                    fields["disk_mib"] = serde_json::json!(result.disk_mib);
                 }
                 Err(error) => fields["reason"] = Value::String(error.code.clone()),
             }

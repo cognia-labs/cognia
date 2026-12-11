@@ -997,6 +997,7 @@ mod tests {
                 memory_mib: 1024,
                 cpu_millis: 1000,
                 timeout_ms: 1000,
+                disk_mib: None,
             })
         }
         async fn release_task_shell(

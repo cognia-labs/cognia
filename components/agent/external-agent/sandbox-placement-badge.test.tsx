@@ -84,6 +84,27 @@ describe("SandboxPlacementBadge", () => {
     // and the credentials line reports that none rode in.
     expect(text).toContain("Network: allowlist, recorded but not enforced")
     expect(text).toContain("Credentials: none")
+    // A Host that said nothing about disk gets no disk line.
+    expect(text).not.toContain("Root disk")
+  })
+
+  it("states whether the root disk is capped and reports the workspace capacity", async () => {
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "sandbox",
+        tier: "container",
+        diskMib: 10_240,
+        diskEnforced: false,
+        workspaceMib: 20_480,
+      })
+    )
+    renderBadge()
+    const text = await tooltipText("sandbox-placement-sandboxed")
+    expect(text).toContain(
+      "Root disk: 10240 MiB, not enforced by this host's container storage driver"
+    )
+    expect(text).toContain("Workspace capacity: 20480 MiB, reported only")
   })
 
   // Rule 7: an injected credential is readable by the agent, so only `none`

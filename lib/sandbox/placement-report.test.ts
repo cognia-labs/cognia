@@ -162,6 +162,33 @@ describe("readPlacementEvent", () => {
     ).toBe(true)
   })
 
+  // `docker.rs` `disk_report`: the root disk is enforced only where the
+  // daemon's storage driver applies a size; the workspace never is.
+  it("reads the disk verdict and keeps a Host that did not report it silent", () => {
+    expect(
+      readPlacementEvent(
+        sandboxEvent({
+          disk: {
+            ephemeralStorageMib: 10_240,
+            enforced: false,
+            workspaceMib: 20_480,
+            workspaceEnforced: false,
+          },
+        })
+      )
+    ).toMatchObject({ diskMib: 10_240, diskEnforced: false, workspaceMib: 20_480 })
+    expect(
+      readPlacementEvent(sandboxEvent({ disk: { ephemeralStorageMib: 10_240, enforced: true } }))
+        ?.diskEnforced
+    ).toBe(true)
+    const silent = readPlacementEvent(sandboxEvent())
+    expect(silent?.diskEnforced).toBeUndefined()
+    expect(silent?.diskMib).toBeUndefined()
+    expect(
+      readPlacementEvent(sandboxEvent({ disk: { ephemeralStorageMib: -1, enforced: "no" } }))
+    ).not.toHaveProperty("diskEnforced")
+  })
+
   // The driver writes `remappedFrom: null` when it did not remap, and omits
   // `user` entirely when the probe could not name one.
   it("tells a user that was not remapped from one the Host said nothing about", () => {

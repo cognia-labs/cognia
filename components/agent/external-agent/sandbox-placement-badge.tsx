@@ -154,6 +154,16 @@ function Sandboxed({ report, className }: { report: SandboxPlacementReport; clas
       : report.egressEnforced === false
         ? t("tooltip.egressNotEnforced", { tier: egressTier })
         : undefined,
+    // The same for disk: a size class names a root disk the Host's storage
+    // driver may not cap, and the run says which.
+    report.diskMib !== undefined && report.diskEnforced !== undefined
+      ? t(report.diskEnforced ? "tooltip.diskEnforced" : "tooltip.diskNotEnforced", {
+          mib: report.diskMib,
+        })
+      : undefined,
+    report.workspaceMib !== undefined
+      ? t("tooltip.workspaceCapacity", { mib: report.workspaceMib })
+      : undefined,
     report.credentialsMode
       ? t(`tooltip.credentials.${CREDENTIAL_KEYS[report.credentialsMode]}`)
       : undefined,

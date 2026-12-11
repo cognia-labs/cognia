@@ -940,6 +940,7 @@ mod tests {
             memory_bytes: 2048 * 1024 * 1024,
             nano_cpus: 1_500_000_000,
             pids_limit: 512,
+            storage_bytes: None,
             network_mode: "bridge".into(),
             labels: ownership_labels("A_1", "test-instance", "test-deployment"),
             entrypoint: None,

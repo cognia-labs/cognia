@@ -23868,6 +23868,11 @@
           "description": "The wall-clock deadline the host applied: the request's timeout, or less when a CPU-time budget was converted into it.",
           "type": "integer",
           "minimum": 0
+        },
+        "diskMib": {
+          "description": "The runtime's root disk cap in MiB when the host's container storage driver enforces one; null when nothing holds the disk.",
+          "type": ["integer", "null"],
+          "minimum": 0
         }
       },
       "required": [
@@ -23882,7 +23887,8 @@
         "tier",
         "memoryMib",
         "cpuMillis",
-        "timeoutMs"
+        "timeoutMs",
+        "diskMib"
       ]
     },
     "environment_task_shell_release": {

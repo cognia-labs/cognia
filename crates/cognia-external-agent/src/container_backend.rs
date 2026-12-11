@@ -394,6 +394,12 @@ pub struct RunnerSpec {
     pub memory_bytes: i64,
     pub nano_cpus: i64,
     pub pids_limit: i64,
+    /// The container's root filesystem cap in bytes (`HostConfig.StorageOpt`
+    /// `size`), when it has one. Sent only to a daemon whose storage driver
+    /// enforces it ([`ContainerApi::storage_quota`]): the containerd image
+    /// store accepts the option and ignores it, so elsewhere it is dropped at
+    /// create and the caller reports the cap as not enforced.
+    pub storage_bytes: Option<i64>,
     pub network_mode: String,
     /// Ownership labels, sorted for determinism. The container itself carries
     /// them, which is the whole point: a name convention lives only in this
@@ -572,6 +578,58 @@ pub trait ContainerApi: Send + Sync + 'static {
     /// Ids of every container carrying our owner label, running or not.
     /// Used to reap what a previous process left behind.
     async fn list_owned(&self) -> Result<Vec<OwnedContainer>, String>;
+    /// Whether this daemon enforces [`RunnerSpec::storage_bytes`]. A daemon
+    /// that cannot is never sent one, and a cap it did not enforce is never
+    /// reported as one.
+    async fn storage_quota(&self) -> StorageQuota {
+        StorageQuota::Unsupported
+    }
+}
+
+/// Whether a daemon enforces a container's root filesystem cap
+/// (`HostConfig.StorageOpt` `size`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageQuota {
+    /// The storage driver applies the cap: `overlay2` over xfs with project
+    /// quotas (a create the daemon refuses for want of `pquota` turns this
+    /// into [`StorageQuota::Unsupported`]), `btrfs`, `zfs`, `windowsfilter`.
+    Enforced,
+    /// Anything else, the containerd image store above all: it records the
+    /// option on the container and never applies it.
+    Unsupported,
+}
+
+/// The storage driver's answer from `GET /info`: the classic graph drivers
+/// that implement `size` may enforce it; a containerd snapshotter (Docker
+/// 29's default image store) and every other driver do not, whatever its
+/// name, because that path never reads the option.
+pub fn storage_quota_for(driver: Option<&str>, driver_status: &[Vec<String>]) -> StorageQuota {
+    let status = |key: &str| {
+        driver_status
+            .iter()
+            .find(|pair| pair.first().is_some_and(|name| name.eq_ignore_ascii_case(key)))
+            .and_then(|pair| pair.get(1))
+            .map(String::as_str)
+    };
+    if status("driver-type").is_some_and(|kind| kind.starts_with("io.containerd.snapshotter")) {
+        return StorageQuota::Unsupported;
+    }
+    match driver {
+        Some("overlay2") if status("Backing Filesystem") == Some("xfs") => StorageQuota::Enforced,
+        Some("btrfs" | "zfs" | "windowsfilter") => StorageQuota::Enforced,
+        _ => StorageQuota::Unsupported,
+    }
+}
+
+/// A create the daemon refused because its storage driver cannot apply the
+/// `size` it was sent (`overlay2` without project quotas, a size below the
+/// driver's base size).
+pub fn is_storage_opt_refusal(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("storage-opt")
+        || message.contains("storage opt")
+        || message.contains("storage size")
+        || message.contains("quota")
 }
 
 /// Registry credentials for one pull, in the shape the daemon's
@@ -703,6 +761,10 @@ pub struct RuntimeContainerState {
     pub network_mode: Option<String>,
     /// NetworkSettings.Networks: attachment name to daemon network identity.
     pub network_attachments: BTreeMap<String, Option<String>>,
+    /// `HostConfig.StorageOpt` carries a `size`. Only what the container was
+    /// created with: whether the daemon applies it is
+    /// [`ContainerApi::storage_quota`]'s answer.
+    pub storage_limited: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1501,6 +1563,7 @@ impl ExecBackend for ContainerBackend {
             memory_bytes: self.config.memory_bytes,
             nano_cpus: self.config.nano_cpus,
             pids_limit: self.config.pids_limit,
+            storage_bytes: None,
             network_mode: self.config.network_mode.clone(),
             labels: ownership_labels(&id, &self.instance_id, &self.config.deployment_id),
             entrypoint: None,
@@ -1724,6 +1787,17 @@ pub mod bollard_api {
 
     pub struct BollardContainerApi {
         docker: Docker,
+        /// Shared with the per-run copies `run` makes, so a refusal one create
+        /// learns holds for every later one.
+        storage: Arc<StorageQuotaState>,
+    }
+
+    /// The daemon's storage driver answer, read once from `/info`, and
+    /// whether a create has since been refused for its `size`.
+    #[derive(Default)]
+    struct StorageQuotaState {
+        driver: tokio::sync::OnceCell<StorageQuota>,
+        refused: std::sync::atomic::AtomicBool,
     }
 
     const CREATE_ATTEMPT_LABEL: &str = "cognia.create-attempt";
@@ -1781,7 +1855,10 @@ pub mod bollard_api {
                 _ => Docker::connect_with_local_defaults(),
             }
             .map_err(|e| format!("docker connect failed: {e}"))?;
-            Ok(Arc::new(Self { docker }))
+            Ok(Arc::new(Self {
+                docker,
+                storage: Arc::default(),
+            }))
         }
     }
 
@@ -1881,6 +1958,9 @@ pub mod bollard_api {
                 memory: Some(spec.memory_bytes),
                 nano_cpus: Some(spec.nano_cpus),
                 pids_limit: Some(spec.pids_limit),
+                storage_opt: spec
+                    .storage_bytes
+                    .map(|bytes| HashMap::from([("size".to_string(), bytes.to_string())])),
                 network_mode: Some(spec.network_mode.clone()),
                 runtime: spec.runtime.clone(),
                 cap_drop: (!spec.cap_drop.is_empty()).then(|| spec.cap_drop.clone()),
@@ -1913,6 +1993,11 @@ pub mod bollard_api {
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
+            storage_limited: info
+                .host_config
+                .as_ref()
+                .and_then(|config| config.storage_opt.as_ref())
+                .is_some_and(|options| options.contains_key("size")),
             network_mode: info.host_config.and_then(|config| config.network_mode),
             network_attachments: info
                 .network_settings
@@ -2354,12 +2439,40 @@ pub mod bollard_api {
     }
 
     impl BollardContainerApi {
-        async fn run_inner(&self, spec: RunnerSpec) -> Result<RunningRunner, RunnerRunError> {
-            let body = create_body_for(&spec);
+        async fn run_inner(&self, mut spec: RunnerSpec) -> Result<RunningRunner, RunnerRunError> {
+            if spec.storage_bytes.is_some()
+                && ContainerApi::storage_quota(self).await == StorageQuota::Unsupported
+            {
+                // A daemon that cannot apply the cap is never sent one; the
+                // caller reports it as not enforced.
+                spec.storage_bytes = None;
+            }
             let options = CreateContainerOptionsBuilder::default()
                 .name(&spec.name)
                 .build();
-            let created = match self.docker.create_container(Some(options), body).await {
+            let mut outcome = self
+                .docker
+                .create_container(Some(options.clone()), create_body_for(&spec))
+                .await;
+            if let Err(bollard::errors::Error::DockerResponseServerError { message, .. }) = &outcome {
+                if spec.storage_bytes.is_some() && is_storage_opt_refusal(message) {
+                    // `overlay2` over xfs without `pquota`, or a size below
+                    // the driver's base: the daemon cannot apply it. Learn
+                    // that, make sure no half-created container keeps the
+                    // name, and create once more without the cap.
+                    log::warn!("the daemon refused a root filesystem cap: {message}");
+                    self.storage
+                        .refused
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.reconcile_failed_create(&spec).await;
+                    spec.storage_bytes = None;
+                    outcome = self
+                        .docker
+                        .create_container(Some(options), create_body_for(&spec))
+                        .await;
+                }
+            }
+            let created = match outcome {
                 Ok(created) => created,
                 // 404 on create = image absent (name conflicts are 409) —
                 // classified so the backend can pull-and-retry once.
@@ -2510,6 +2623,7 @@ pub mod bollard_api {
         async fn run(&self, spec: RunnerSpec) -> Result<RunningRunner, RunnerRunError> {
             let api = Arc::new(Self {
                 docker: self.docker.clone(),
+                storage: Arc::clone(&self.storage),
             });
             let worker = Arc::clone(&api);
             let spec = stamp_create_attempt(spec);
@@ -2559,6 +2673,30 @@ pub mod bollard_api {
                     .into_iter()
                     .collect::<BTreeMap<_, _>>()
             }))
+        }
+
+        async fn storage_quota(&self) -> StorageQuota {
+            if self.storage.refused.load(std::sync::atomic::Ordering::Relaxed) {
+                return StorageQuota::Unsupported;
+            }
+            // A failed `/info` is not cached: the next create asks again
+            // instead of carrying one transient error for the process's life.
+            self.storage
+                .driver
+                .get_or_try_init(|| async {
+                    self.docker.info().await.map(|info| {
+                        storage_quota_for(
+                            info.driver.as_deref(),
+                            info.driver_status.as_deref().unwrap_or_default(),
+                        )
+                    })
+                })
+                .await
+                .copied()
+                .unwrap_or_else(|error| {
+                    log::warn!("daemon storage driver unknown ({error}); root filesystem caps are not sent");
+                    StorageQuota::Unsupported
+                })
         }
 
         async fn list_owned(&self) -> Result<Vec<OwnedContainer>, String> {
@@ -2653,6 +2791,27 @@ pub mod bollard_api {
         }
 
         #[test]
+        fn a_root_disk_cap_travels_as_storage_opt_and_inspection_reads_it_back() {
+            let mut capped = spec(None, vec![]);
+            capped.storage_bytes = Some(10 * 1024 * 1024 * 1024);
+            let body = create_body_for(&capped);
+            assert_eq!(
+                body.host_config.unwrap().storage_opt,
+                Some(HashMap::from([("size".to_string(), "10737418240".to_string())]))
+            );
+            assert_eq!(
+                create_body_for(&spec(None, vec![])).host_config.unwrap().storage_opt,
+                None
+            );
+            let limited: ContainerInspectResponse = serde_json::from_value(serde_json::json!({
+                "HostConfig": { "StorageOpt": { "size": "10737418240" } }
+            }))
+            .unwrap();
+            assert!(runtime_state(limited).storage_limited);
+            assert!(!runtime_state(ContainerInspectResponse::default()).storage_limited);
+        }
+
+        #[test]
         fn runtime_inspection_uses_daemon_network_evidence_not_labels() {
             let info = serde_json::from_value(serde_json::json!({
                 "State": { "Running": true },
@@ -2692,6 +2851,7 @@ pub mod bollard_api {
                 memory_bytes: 1,
                 nano_cpus: 1,
                 pids_limit: 1,
+                storage_bytes: None,
                 network_mode: "none".into(),
                 labels: BTreeMap::new(),
                 entrypoint: None,
@@ -2918,6 +3078,10 @@ pub mod test_support {
         /// probe containers); every other container waits for the test.
         pub exit_script: Mutex<Option<ExitScript>>,
         pub exec_script: Mutex<Option<ExecScript>>,
+        /// What `storage_quota` answers; containers created with a
+        /// `storage_bytes` report `storage_limited` on inspect either way.
+        pub storage_quota: Mutex<StorageQuota>,
+        pub storage_limited: Mutex<std::collections::BTreeSet<String>>,
         counter: Mutex<u64>,
     }
 
@@ -3047,6 +3211,8 @@ pub mod test_support {
                 fail_auth_pull: Mutex::new(HashMap::new()),
                 exit_script: Mutex::new(None),
                 exec_script: Mutex::new(None),
+                storage_quota: Mutex::new(StorageQuota::Unsupported),
+                storage_limited: Mutex::new(std::collections::BTreeSet::new()),
                 counter: Mutex::new(0),
             })
         }
@@ -3121,6 +3287,9 @@ pub mod test_support {
                 container_id.clone(),
                 BTreeMap::from([(spec.network_mode.clone(), None)]),
             );
+            if spec.storage_bytes.is_some() {
+                self.storage_limited.lock().insert(container_id.clone());
+            }
             let scripted = self
                 .exit_script
                 .lock()
@@ -3207,6 +3376,10 @@ pub mod test_support {
                     labels: labels.clone(),
                 })
                 .collect())
+        }
+
+        async fn storage_quota(&self) -> StorageQuota {
+            *self.storage_quota.lock()
         }
 
         async fn remove(&self, container_id: &str) -> Result<(), String> {
@@ -3299,6 +3472,7 @@ pub mod test_support {
                         .get(id)
                         .cloned()
                         .unwrap_or_default(),
+                    storage_limited: self.storage_limited.lock().contains(id),
                 }))
         }
         async fn start_runtime(&self, id: &str) -> Result<(), String> {
@@ -3506,6 +3680,45 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_graph_drivers_that_apply_a_size_enforce_a_root_disk_cap() {
+        let status = |pairs: &[(&str, &str)]| -> Vec<Vec<String>> {
+            pairs
+                .iter()
+                .map(|(key, value)| vec![key.to_string(), value.to_string()])
+                .collect()
+        };
+        let xfs = status(&[("Backing Filesystem", "xfs"), ("Supports d_type", "true")]);
+        let ext4 = status(&[("Backing Filesystem", "extfs")]);
+        let containerd = status(&[("driver-type", "io.containerd.snapshotter.v1")]);
+        assert_eq!(storage_quota_for(Some("overlay2"), &xfs), StorageQuota::Enforced);
+        assert_eq!(storage_quota_for(Some("overlay2"), &ext4), StorageQuota::Unsupported);
+        for driver in ["btrfs", "zfs", "windowsfilter"] {
+            assert_eq!(storage_quota_for(Some(driver), &[]), StorageQuota::Enforced);
+        }
+        // Docker 29's default image store records the option and ignores
+        // it, whatever its snapshotter is called.
+        for driver in ["overlayfs", "btrfs", "zfs"] {
+            assert_eq!(
+                storage_quota_for(Some(driver), &containerd),
+                StorageQuota::Unsupported
+            );
+        }
+        for driver in [Some("vfs"), Some("fuse-overlayfs"), None] {
+            assert_eq!(storage_quota_for(driver, &[]), StorageQuota::Unsupported);
+        }
+    }
+
+    #[test]
+    fn a_create_refused_for_its_size_is_told_apart() {
+        assert!(is_storage_opt_refusal(
+            "--storage-opt is supported only for overlay over xfs with 'pquota' mount option"
+        ));
+        assert!(is_storage_opt_refusal("btrfs: storage size cannot be less than 10G"));
+        assert!(!is_storage_opt_refusal("No such image: alpine:3.20"));
+        assert!(!is_storage_opt_refusal("Conflict. The container name is already in use"));
+    }
+
     #[tokio::test]
     async fn container_workspace_env_is_resolved_before_cwd_mapping() {
         for kind in ["some", "none", "error"] {
@@ -5188,6 +5401,7 @@ mod docker_integration {
             memory_bytes: 256 * 1024 * 1024,
             nano_cpus: 1_000_000_000,
             pids_limit: 64,
+            storage_bytes: None,
             network_mode: "none".into(),
             labels: ownership_labels(&id, &instance, "docker-lifecycle-test"),
             entrypoint: Some(vec![]),

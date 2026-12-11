@@ -52,6 +52,8 @@ export interface TaskShellResultWire {
   cpuMillis: number
   /** The wall-clock deadline the Host applied, after converting any CPU budget. */
   timeoutMs: number
+  /** The runtime's root disk cap in MiB when the Host enforces one; null otherwise. */
+  diskMib: number | null
 }
 
 export interface ContainerExecDeps {
