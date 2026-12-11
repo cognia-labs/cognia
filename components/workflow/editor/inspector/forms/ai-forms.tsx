@@ -197,10 +197,20 @@ export function AiClassifyConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.aiClassify")
   const input = readString(params, "input")
   const labelsRaw = readString(params, "labelsRaw")
+  const fallbackLabel = readString(params, "fallbackLabel")
+  const piiGate = readString(params, "piiGate") || "block"
   const hint = readString(params, "hint")
   return (
     <FieldGroup>
       <AiExplicitProviderFields params={params} onChange={onChange} t={t} idPrefix="ac" />
+      <PiiGateField
+        id="ac-pii"
+        value={piiGate}
+        params={params}
+        onChange={onChange}
+        t={t}
+        allowOff
+      />
       <Field
         label={t("labelsRaw.label")}
         htmlFor="ac-labels"
@@ -220,6 +230,19 @@ export function AiClassifyConfig({ params, onChange }: ConfigProps) {
             onChange(next)
           }}
           placeholder={t("labelsRaw.placeholder")}
+        />
+      </Field>
+      <Field
+        label={t("fallbackLabel.label")}
+        htmlFor="ac-fallback"
+        hint={t("fallbackLabel.hint")}
+        name="fallbackLabel"
+      >
+        <Input
+          id="ac-fallback"
+          value={fallbackLabel}
+          onChange={(e) => onChange(patchParam(params, "fallbackLabel", e.target.value))}
+          placeholder={t("fallbackLabel.placeholder")}
         />
       </Field>
       <Field
@@ -333,6 +356,7 @@ export function AiEmbedConfig({ params, onChange }: ConfigProps) {
   const provider = readString(params, "provider")
   const model = readString(params, "model")
   const apiKey = readString(params, "apiKey")
+  const piiGate = readString(params, "piiGate") || "block"
   return (
     <FieldGroup>
       <FieldRow>
@@ -367,6 +391,14 @@ export function AiEmbedConfig({ params, onChange }: ConfigProps) {
           />
         </Field>
       </FieldRow>
+      <PiiGateField
+        id="aem-pii"
+        value={piiGate}
+        params={params}
+        onChange={onChange}
+        t={t}
+        allowOff
+      />
       <Field label={t("apiKey.label")} htmlFor="aem-key" hint={t("apiKey.hint")} name="apiKey">
         <Input
           id="aem-key"

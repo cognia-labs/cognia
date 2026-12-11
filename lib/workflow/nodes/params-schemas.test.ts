@@ -952,10 +952,11 @@ describe("ai schemas", () => {
     ).toBe(false)
   })
 
-  it("ai.classify requires input + labelsRaw", () => {
+  it("ai.classify requires input + labelsRaw and accepts optional fallbackLabel", () => {
     const s = PARAMS_SCHEMAS["ai.classify"]
     expect(s.safeParse({}).success).toBe(false)
     expect(s.safeParse({ input: "x", labelsRaw: "a,b" }).success).toBe(true)
+    expect(s.safeParse({ input: "x", labelsRaw: "a,b", fallbackLabel: "b" }).success).toBe(true)
   })
 
   it("ai.classify accepts explicit provider protocol metadata", () => {
@@ -993,11 +994,13 @@ describe("ai schemas", () => {
     ).toBe(true)
   })
 
-  it("ai.embed requires input + dimension range", () => {
+  it("ai.embed requires input + dimension range and accepts piiGate", () => {
     const s = PARAMS_SCHEMAS["ai.embed"]
     expect(s.safeParse({}).success).toBe(false)
     expect(s.safeParse({ input: "x", dimension: 16 }).success).toBe(false)
     expect(s.safeParse({ input: "x", dimension: 384 }).success).toBe(true)
+    expect(s.safeParse({ input: "x", piiGate: "redact" }).success).toBe(true)
+    expect(s.safeParse({ input: "x", piiGate: "invalid" }).success).toBe(false)
   })
 
   it("ai.browserModel validates operation-specific requirements", () => {

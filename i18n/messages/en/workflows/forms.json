@@ -251,6 +251,11 @@
       "noneDeclared": "No credentials declared yet — add one under Settings → Credentials, then pick it here.",
       "placeholder": "None"
     },
+    "fallbackLabel": {
+      "hint": "Optional label from the list above used only when the model output does not match any label. Leave empty to fail the step.",
+      "label": "Fallback label (optional)",
+      "placeholder": "normal"
+    },
     "headersJson": {
       "hint": "Static provider headers as a JSON object. Values must be strings.",
       "label": "Headers JSON (optional)",
@@ -264,7 +269,7 @@
       "label": "Input"
     },
     "labelsRaw": {
-      "hint": "The classifier picks one of these. Order is the deterministic fallback.",
+      "hint": "The classifier must return one of these exact labels.",
       "label": "Labels (comma-separated)",
       "placeholder": "urgent, normal, spam"
     },
@@ -272,6 +277,13 @@
       "hint": "Provider-specific model id.",
       "label": "Model",
       "placeholder": "claude-haiku-4-5-20251001"
+    },
+    "piiGate": {
+      "block": "Block (fail the step)",
+      "hint": "Checks input for emails / phone numbers / ids / keys before anything is sent to the model.",
+      "label": "PII gate",
+      "off": "Off",
+      "redact": "Redact placeholders"
     },
     "provider": {
       "hint": "Provider id, including OpenAI-compatible ids like openrouter, deepseek, groq, codex, or azure.",
@@ -281,7 +293,7 @@
   },
   "aiEmbed": {
     "apiKey": {
-      "hint": "Needed for hosted embedding providers. Leave empty for the local / hash fallback.",
+      "hint": "Needed for hosted embedding providers. Leave empty for the local / deterministic hash mode.",
       "label": "API key (optional)"
     },
     "credentialRef": {
@@ -293,7 +305,7 @@
       "placeholder": "None"
     },
     "dimension": {
-      "hint": "Vector size. Used by the hash fallback and passed to providers that support it.",
+      "hint": "Vector size. Used by deterministic hash mode and passed to providers that support it.",
       "label": "Dimension"
     },
     "input": {
@@ -301,13 +313,20 @@
       "label": "Input"
     },
     "model": {
-      "hint": "Required for real semantic embeddings.",
+      "hint": "Required for semantic embeddings. Failures raise an error instead of falling back to hash.",
       "label": "Model (optional)",
       "placeholder": "text-embedding-3-small"
     },
+    "piiGate": {
+      "block": "Block (fail the step)",
+      "hint": "Checks text for emails / phone numbers / ids / keys before sending it to a cloud embedding provider.",
+      "label": "PII gate",
+      "off": "Off",
+      "redact": "Redact placeholders"
+    },
     "provider": {
       "label": "Provider (optional)",
-      "placeholder": "Hash fallback"
+      "placeholder": "Deterministic hash (local)"
     }
   },
   "aiExtract": {

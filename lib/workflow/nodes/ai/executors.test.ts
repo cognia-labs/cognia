@@ -26,6 +26,12 @@ jest.mock("@/lib/twin/distill/llm", () => {
   }
 })
 
+// The ledger behind it is exercised in run-budget-rail.test.ts.
+const mockBudgetedLlmClient = jest.fn((client: unknown, ..._rest: unknown[]) => client)
+jest.mock("@/lib/execution/run-budget-rail", () => ({
+  budgetedLlmClient: (...args: [unknown, ...unknown[]]) => mockBudgetedLlmClient(...args),
+}))
+
 // The Router + Fusion seam is a pass-through unless the `agentsWorkflows`
 // switch is on; the tests below check both what it is handed and that the
 // executor keeps using whatever comes back.
@@ -62,7 +68,10 @@ import {
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import { CLASSIFY_NODE_PROMPT, EXTRACT_NODE_PROMPT } from "./executors"
 
-function makeCtx(params: Record<string, unknown>): StepExecutionContext {
+function makeCtx(
+  params: Record<string, unknown>,
+  extra: Partial<StepExecutionContext> = {}
+): StepExecutionContext {
   return {
     runId: "r",
     workflowId: "w",
@@ -73,16 +82,18 @@ function makeCtx(params: Record<string, unknown>): StepExecutionContext {
     signal: new AbortController().signal,
     log: () => {},
     resolveSecret: async () => undefined,
+    ...extra,
   }
 }
 
 async function run(
   kind: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  extra?: Partial<StepExecutionContext>
 ): Promise<Record<string, unknown>> {
   const reg = getExecutor(kind as never, kind === "ai.prompt" ? 2 : 1)
   if (!reg) throw new Error(`no executor for ${kind}`)
-  const result = await reg.execute(makeCtx(params))
+  const result = await reg.execute(makeCtx(params, extra))
   return result.output as Record<string, unknown>
 }
 
@@ -279,22 +290,128 @@ describe("B1 — ai.prompt structured output", () => {
   })
 })
 
-describe("B2 — ai.classify routing", () => {
-  it("emits a decision equal to the chosen label so labeled edges route", async () => {
-    const out = await run("ai.classify", {
-      input: "this ticket is urgent",
-      labels: ["urgent", "normal"],
-    })
-    expect(out.label).toBe("urgent")
-    // Returned at the result level — assert via the full result.
+describe("B2 — ai.classify routing (W01)", () => {
+  const explicit = { provider: "openai", model: "gpt", apiKey: "k" }
+
+  it("emits a decision equal to the exact chosen label so labeled edges route", async () => {
+    completeMock.mockResolvedValueOnce("urgent")
     const reg = getExecutor("ai.classify" as never, 1)!
     const full = await reg.execute(
-      makeCtx({ input: "this is urgent", labels: ["urgent", "normal"] })
+      makeCtx({ ...explicit, input: "this is urgent", labels: ["urgent", "normal"] })
     )
+    expect((full.output as { label: string; confident: boolean }).label).toBe("urgent")
+    expect((full.output as { confident: boolean }).confident).toBe(true)
     expect(full.decision).toBe("urgent")
   })
 
+  it("matches 'non-urgent' without substring collision against 'urgent'", async () => {
+    completeMock.mockResolvedValueOnce("non-urgent")
+    const reg = getExecutor("ai.classify" as never, 1)!
+    const full = await reg.execute(
+      makeCtx({ ...explicit, input: "no rush", labels: ["urgent", "non-urgent"] })
+    )
+    expect(full.decision).toBe("non-urgent")
+    expect(full.output as { label: string; confident: boolean }).toMatchObject({
+      label: "non-urgent",
+      confident: true,
+    })
+  })
+
+  it("normalizes casing, outer punctuation, and label prefixes while preserving original edge key", async () => {
+    completeMock.mockResolvedValueOnce('Label: "Non-Urgent".')
+    const reg = getExecutor("ai.classify" as never, 1)!
+    const full = await reg.execute(
+      makeCtx({ ...explicit, input: "no rush", labels: ["Urgent", "Non-Urgent"] })
+    )
+    expect(full.decision).toBe("Non-Urgent")
+  })
+
+  it("rejects ambiguous or unrecognized model replies when no fallbackLabel is configured", async () => {
+    completeMock.mockResolvedValueOnce("urgent or non-urgent")
+    await expect(
+      run("ai.classify", {
+        ...explicit,
+        input: "unclear",
+        labels: ["urgent", "non-urgent"],
+      })
+    ).rejects.toThrow(/did not match any configured label/)
+
+    completeMock.mockResolvedValueOnce("I cannot decide")
+    await expect(
+      run("ai.classify", {
+        ...explicit,
+        input: "unclear",
+        labels: ["urgent", "non-urgent"],
+      })
+    ).rejects.toThrow(/did not match any configured label/)
+  })
+
+  it("routes unrecognized replies to fallbackLabel only when explicitly configured", async () => {
+    completeMock.mockResolvedValueOnce("cannot decide")
+    const reg = getExecutor("ai.classify" as never, 1)!
+    const full = await reg.execute(
+      makeCtx({
+        ...explicit,
+        input: "unclear",
+        labels: ["urgent", "non-urgent"],
+        fallbackLabel: "non-urgent",
+      })
+    )
+    expect(full.decision).toBe("non-urgent")
+    expect(full.output).toMatchObject({
+      label: "non-urgent",
+      confident: false,
+      usedFallback: true,
+    })
+  })
+
+  it("rejects duplicate normalized labels and invalid fallbackLabel", async () => {
+    await expect(
+      run("ai.classify", {
+        ...explicit,
+        input: "x",
+        labels: ["Urgent", "urgent"],
+      })
+    ).rejects.toThrow(/duplicate labels/)
+
+    await expect(
+      run("ai.classify", {
+        ...explicit,
+        input: "x",
+        labels: ["urgent", "normal"],
+        fallbackLabel: "unknown",
+      })
+    ).rejects.toThrow(/fallbackLabel/)
+  })
+
+  it("refuses stub completions when model configuration is missing", async () => {
+    await expect(
+      run("ai.classify", {
+        input: "this ticket is urgent",
+        labels: ["urgent", "normal"],
+      })
+    ).rejects.toThrow(/configured model provider/)
+  })
+
+  it("allows keyless local providers such as ollama to execute real classification", async () => {
+    completeMock.mockResolvedValueOnce("non-urgent")
+    const reg = getExecutor("ai.classify" as never, 1)!
+    const full = await reg.execute(
+      makeCtx({
+        provider: "ollama",
+        model: "llama3.2",
+        input: "no rush",
+        labels: ["urgent", "non-urgent"],
+      })
+    )
+    expect(createLlmClientMock).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "ollama", model: "llama3.2" })
+    )
+    expect(full.decision).toBe("non-urgent")
+  })
+
   it("forwards explicit provider protocol metadata to ai.prompt v2", async () => {
+    completeMock.mockResolvedValueOnce("urgent")
     const headers = { "HTTP-Referer": "https://cognia.local", "X-Title": "Cognia" }
     await run("ai.classify", {
       provider: "openrouter",
@@ -320,12 +437,21 @@ describe("B2 — ai.classify routing", () => {
   })
 })
 
-describe("B3 — ai.embed semantic + fallback", () => {
-  it("falls back to the deterministic hash when no provider is set", async () => {
+describe("B3 — ai.embed semantic, egress guard & explicit failure (W02, W03)", () => {
+  it("uses deterministic hash only when no provider or model is set", async () => {
     const out = await run("ai.embed", { input: "hello", dimension: 64 })
     expect(out.kind).toBe("deterministic-hash")
     expect((out.vector as number[]).length).toBe(64)
     expect(generateEmbeddingMock).not.toHaveBeenCalled()
+  })
+
+  it("rejects partial semantic configuration (provider without model or vice versa)", async () => {
+    await expect(run("ai.embed", { input: "hello", provider: "openai" })).rejects.toThrow(
+      /requires both 'provider' and 'model'/
+    )
+    await expect(
+      run("ai.embed", { input: "hello", model: "text-embedding-3-small" })
+    ).rejects.toThrow(/requires both 'provider' and 'model'/)
   })
 
   it("uses the real embedder when provider + model are configured", async () => {
@@ -340,17 +466,87 @@ describe("B3 — ai.embed semantic + fallback", () => {
     expect(generateEmbeddingMock).toHaveBeenCalledTimes(1)
   })
 
-  it("falls back to hash when the real embedder throws", async () => {
+  it("fails instead of silently falling back to hash when the semantic embedder throws (W03)", async () => {
     generateEmbeddingMock.mockRejectedValueOnce(new Error("provider down"))
-    const out = await run("ai.embed", {
-      input: "hello",
-      dimension: 32,
-      provider: "openai",
-      model: "m",
-      apiKey: "k",
+    await expect(
+      run("ai.embed", {
+        input: "hello",
+        dimension: 32,
+        provider: "openai",
+        model: "m",
+        apiKey: "k",
+      })
+    ).rejects.toThrow("provider down")
+  })
+
+  it("blocks PII before calling a cloud embedding provider when piiEgressRequired is set (W02)", async () => {
+    await expect(
+      run(
+        "ai.embed",
+        {
+          input: "Contact alice@example.com for details",
+          provider: "openai",
+          model: "text-embedding-3-small",
+          apiKey: "k",
+          piiGate: "off",
+        },
+        {
+          securityContext: {
+            piiEgressRequired: true,
+            sourceTriggerKind: "trigger.connector.inbound",
+          },
+        }
+      )
+    ).rejects.toThrow(/blocked PII/)
+    expect(generateEmbeddingMock).not.toHaveBeenCalled()
+  })
+
+  it("redacts PII before sending text to a cloud embedding provider when piiGate=redact (W02)", async () => {
+    const out = await run(
+      "ai.embed",
+      {
+        input: "Email alice@example.com soon",
+        provider: "openai",
+        model: "text-embedding-3-small",
+        apiKey: "k",
+        piiGate: "redact",
+      },
+      {
+        securityContext: {
+          piiEgressRequired: true,
+          sourceTriggerKind: "trigger.connector.inbound",
+        },
+      }
+    )
+    expect(out.kind).toBe("semantic")
+    expect(out.piiRedacted).toBe(true)
+    expect(generateEmbeddingMock).toHaveBeenCalledTimes(1)
+    const sentText = String((generateEmbeddingMock.mock.calls[0] as unknown[])[0])
+    expect(sentText).not.toContain("alice@example.com")
+  })
+
+  it("allows in-process local transformersjs embeddings without cloud egress blocking", async () => {
+    generateEmbeddingMock.mockResolvedValueOnce({
+      embedding: [0.5, 0.5],
+      model: "Xenova/all-MiniLM-L6-v2",
+      provider: "transformersjs",
     })
-    expect(out.kind).toBe("deterministic-hash")
-    expect((out.vector as number[]).length).toBe(32)
+    const out = await run(
+      "ai.embed",
+      {
+        input: "Contact alice@example.com",
+        provider: "transformersjs",
+        model: "Xenova/all-MiniLM-L6-v2",
+      },
+      {
+        securityContext: {
+          piiEgressRequired: true,
+          sourceTriggerKind: "trigger.connector.inbound",
+        },
+      }
+    )
+    expect(out.kind).toBe("semantic")
+    expect(generateEmbeddingMock).toHaveBeenCalledTimes(1)
   })
 })
 

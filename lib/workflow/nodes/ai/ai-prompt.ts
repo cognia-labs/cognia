@@ -29,6 +29,7 @@ import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import type { HostStepUsage } from "@/lib/workflow/runs/step-cost"
 import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
 import type { ApiFlavor } from "@cognia/provider-types/provider"
+import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import type { PiiGateMode } from "./pii-gate"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { buildJsonInstruction, parseStructured } from "./structured"
@@ -283,8 +284,9 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
 
   // ── explicit mode (direct credentials + streaming + usage reporting) ─────
   const apiKey = await resolveNodeApiKey(ctx, params.apiKey)
+  const keylessLocal = Boolean(params.provider && isLocalProviderName(params.provider))
 
-  if (!params.provider || !params.model || !apiKey) {
+  if (!params.provider || !params.model || (!apiKey && !keylessLocal)) {
     ctx.log(
       "warn",
       "ai.prompt: provider / model / apiKey missing — using stub echo. " +
@@ -313,7 +315,7 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
   const built = createLlmClient({
     provider: params.provider as Parameters<typeof createLlmClient>[0]["provider"],
     model: params.model,
-    apiKey,
+    ...(apiKey ? { apiKey } : {}),
     baseURL: params.baseURL,
     apiFlavor: params.apiFlavor,
     headers: params.headers,

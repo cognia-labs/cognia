@@ -2354,19 +2354,16 @@ describe("action.connector.draft", () => {
 })
 
 describe("ai.classify", () => {
-  it("returns one of the provided labels (using stub ai.prompt)", async () => {
-    // Without provider/model/key the underlying ai.prompt falls back to a
-    // stub that echoes the input, so the classifier can still pick a label
-    // (the first one, since the stub completion contains the user input).
-    const r = await exec(
-      "ai.classify",
-      makeCtx("ai.classify", {
-        input: "urgent! my server is down",
-        labels: ["urgent", "normal"],
-      })
-    )
-    const out = r.output as { label: string; completion: string }
-    expect(["urgent", "normal"]).toContain(out.label)
+  it("refuses stub routing when no model provider is configured", async () => {
+    await expect(
+      exec(
+        "ai.classify",
+        makeCtx("ai.classify", {
+          input: "urgent! my server is down",
+          labels: ["urgent", "normal"],
+        })
+      )
+    ).rejects.toThrow(/configured model provider/)
   })
 
   it("throws when labels list is empty", async () => {

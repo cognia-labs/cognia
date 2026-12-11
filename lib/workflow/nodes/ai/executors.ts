@@ -5,6 +5,7 @@ import { generateTextEmbedding } from "@cognia/provider-embedding/multimodal-emb
 // ai.prompt module can share them without a circular import.
 import { parseStructured } from "./structured"
 import { coerceToType, nonRetryable, resolveNodeApiKey } from "../shared/executor-support"
+import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { runAiPromptFusionAction } from "./fusion-action"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt, type PromptResolutionContext } from "@/lib/prompts/types"
@@ -35,7 +36,7 @@ export const CLASSIFY_NODE_PROMPT = definePrompt({
     { name: "guidance", required: false, maxChars: NODE_VALUE_MAX },
   ],
   outputContract:
-    'The first label whose lowercase form appears in the reply becomes the node\'s decision (the first label when none does). {{labels}} is one "- label" line per label; {{guidance}} is the node\'s hint after a blank line and "Guidance:", or empty.',
+    'The reply is normalized and matched strictly against the full configured labels (never by substring); an unmatched or ambiguous reply routes to `fallbackLabel` when explicitly configured, otherwise fails the step. {{labels}} is one "- label" line per label; {{guidance}} is the node\'s hint after a blank line and "Guidance:", or empty.',
   consumers: ["lib/workflow/nodes/ai/executors.ts"],
   defaultBody:
     `You are a strict text classifier. ` +
@@ -91,10 +92,30 @@ registerNodeExecutor({
   },
 })
 
+/**
+ * Canonicalize a classifier label or model completion for strict full-label
+ * matching. Strips outer bullet markers, optional single-line `Label:` /
+ * `Category:` prefixes, wrapping quotes/markdown emphasis, and trailing
+ * sentence punctuation without ever performing substring matching.
+ */
+export function normalizeClassifyLabel(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed || /[\r\n]/.test(trimmed)) return ""
+  return trimmed
+    .replace(/^[-*•]\s+/, "")
+    .replace(/^(?:label|category)\s*:\s*/i, "")
+    .replace(/^["'`*_]+|["'`*_]+$/g, "")
+    .replace(/[.!?;:,]+$/, "")
+    .replace(/^["'`*_]+|["'`*_]+$/g, "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase()
+}
+
 // ── ai.classify ───────────────────────────────────────────────────────────
 // Reuses the `ai.prompt` executor under the hood with a constrained system
-// prompt. The output is normalized to the matched label so downstream
-// `flow.branch` / `flow.switch` nodes can route on it directly.
+// prompt. The output is matched strictly against the configured labels so
+// downstream edges only follow a verified branch decision.
 registerNodeExecutor({
   kind: "ai.classify",
   typeVersion: 1,
@@ -108,6 +129,7 @@ registerNodeExecutor({
       headers?: Record<string, string>
       input?: string
       labels?: string[]
+      fallbackLabel?: string
       hint?: string
       mode?: "explicit" | "routed"
       modelAlias?: string
@@ -116,6 +138,32 @@ registerNodeExecutor({
     const labels = (params.labels ?? []).map((l) => l.trim()).filter(Boolean)
     if (labels.length === 0) {
       throw nonRetryable("ai.classify requires at least one entry in 'labels'")
+    }
+    const labelByNormalized = new Map<string, string>()
+    for (const label of labels) {
+      const normalized = normalizeClassifyLabel(label)
+      if (!normalized) {
+        throw nonRetryable(
+          `ai.classify label ${JSON.stringify(label)} is invalid after normalization`
+        )
+      }
+      const existing = labelByNormalized.get(normalized)
+      if (existing) {
+        throw nonRetryable(
+          `ai.classify has duplicate labels after normalization: ${JSON.stringify(existing)} and ${JSON.stringify(label)}`
+        )
+      }
+      labelByNormalized.set(normalized, label)
+    }
+    let canonicalFallback: string | undefined
+    if (typeof params.fallbackLabel === "string" && params.fallbackLabel.trim().length > 0) {
+      const normalizedFallback = normalizeClassifyLabel(params.fallbackLabel)
+      canonicalFallback = normalizedFallback ? labelByNormalized.get(normalizedFallback) : undefined
+      if (!canonicalFallback) {
+        throw nonRetryable(
+          `ai.classify fallbackLabel ${JSON.stringify(params.fallbackLabel)} must match one of the configured labels`
+        )
+      }
     }
     const input = params.input ?? ""
     if (!input) throw nonRetryable("ai.classify requires non-empty 'input'")
@@ -130,9 +178,6 @@ registerNodeExecutor({
       })
     ).text
     ctx.signal?.throwIfAborted()
-    // Delegate to ai.prompt's explicit mode (same provider handling + stub
-    // fallback); routed mode and the PII gate apply when those params are set
-    // on the classify node.
     const aiPrompt = (await import("../registry")).getExecutor("ai.prompt", 2)
     if (!aiPrompt) throw new Error("ai.classify: ai.prompt executor unavailable")
     const inner = await aiPrompt.execute({
@@ -152,19 +197,36 @@ registerNodeExecutor({
         piiGate: params.piiGate,
       } as Record<string, unknown>,
     })
-    const completion = String(
-      (inner.output as { completion?: string } | undefined)?.completion ?? ""
-    ).trim()
-    // Pick the first label whose lowercase form appears in the completion.
-    // If nothing matches we fall back to the first label so downstream
-    // branches always receive a known value.
-    const lower = completion.toLowerCase()
-    const matched = labels.find((l) => lower.includes(l.toLowerCase())) ?? labels[0]
+    const innerOut = inner.output as { completion?: string; stub?: boolean } | undefined
+    if (innerOut?.stub === true) {
+      throw nonRetryable(
+        "ai.classify requires a configured model provider; stub completions cannot route workflow branches"
+      )
+    }
+    const completion = String(innerOut?.completion ?? "").trim()
+    const normalizedCompletion = normalizeClassifyLabel(completion)
+    const matched = normalizedCompletion ? labelByNormalized.get(normalizedCompletion) : undefined
+    if (!matched) {
+      if (canonicalFallback) {
+        return {
+          output: {
+            label: canonicalFallback,
+            completion,
+            confident: false,
+            usedFallback: true,
+          },
+          decision: canonicalFallback,
+        }
+      }
+      throw nonRetryable(
+        `ai.classify: model completion ${JSON.stringify(completion.slice(0, 80))} did not match any configured label (${labels.join(", ")})`
+      )
+    }
     return {
       output: {
         label: matched,
         completion,
-        confident: matched.toLowerCase() === lower,
+        confident: true,
       },
       // Route like a Question Classifier: the orchestrator follows only the
       // outgoing edge whose label / sourceHandle matches the chosen category;
@@ -298,12 +360,11 @@ registerNodeExecutor({
 })
 
 // ── ai.embed ──────────────────────────────────────────────────────────────
-// Phase 1 ships the deterministic hash-based embedder from
-// `lib/ai/embedding/multimodal-embedding`. It's not a real semantic
-// embedding — it's stable across runs, useful for testing and for
-// downstream "did this text change?" checks. Real semantic embeddings
-// land when the orchestrator can supply a configured embedding provider
-// via secret refs (Phase 9 polish).
+// Real semantic embeddings run when `provider` + `model` are configured, gated
+// by `guardWorkflowEgress` for remote providers and failing explicitly on
+// provider errors (never silently mixing deterministic hash vectors into a
+// semantic vector space). When neither provider nor model is set, the local
+// deterministic hash embedder runs without any outbound network call.
 registerNodeExecutor({
   kind: "ai.embed",
   typeVersion: 1,
@@ -314,6 +375,7 @@ registerNodeExecutor({
       provider?: string
       model?: string
       apiKey?: string
+      piiGate?: "off" | "block" | "redact"
     }
     const text = params.input ?? ""
     if (!text) throw nonRetryable("ai.embed requires non-empty 'input'")
@@ -322,37 +384,43 @@ registerNodeExecutor({
         ? Math.floor(params.dimension)
         : 384
 
-    const apiKey = await resolveNodeApiKey(ctx, params.apiKey)
+    const provider = params.provider?.trim() || undefined
+    const model = params.model?.trim() || undefined
 
-    // Real semantic embedding when a provider + model (+ key if required) are
-    // configured; otherwise fall back to the deterministic hash so workflows
-    // authored before credentials still run end-to-end.
-    if (params.provider && params.model) {
-      try {
-        const { generateEmbedding } = await import("@cognia/vector/embedding")
-        const result = await generateEmbedding(
-          text,
-          {
-            provider: params.provider,
-            model: params.model,
-            dimensions: dimension,
-          } as Parameters<typeof generateEmbedding>[1],
-          apiKey ?? ""
-        )
-        return {
-          output: {
-            vector: result.embedding,
-            dimension: result.embedding.length,
-            provider: result.provider,
-            model: result.model,
-            kind: "semantic",
-          },
-        }
-      } catch (err) {
-        ctx.log(
-          "warn",
-          `ai.embed: semantic embedding failed (${err instanceof Error ? err.message : String(err)}) — falling back to deterministic hash.`
-        )
+    if (Boolean(provider) !== Boolean(model)) {
+      throw nonRetryable(
+        "ai.embed requires both 'provider' and 'model' for semantic embeddings (leave both empty for deterministic hash)"
+      )
+    }
+
+    if (provider && model) {
+      const isInProcessLocal = provider === "transformersjs"
+      const guarded = guardWorkflowEgress({
+        securityContext: ctx.securityContext,
+        sink: isInProcessLocal ? "local-tool" : "model",
+        requestedMode: params.piiGate,
+        value: text,
+      })
+      const apiKey = await resolveNodeApiKey(ctx, params.apiKey)
+      const { generateEmbedding } = await import("@cognia/vector/embedding")
+      const result = await generateEmbedding(
+        guarded.value,
+        {
+          provider,
+          model,
+          dimensions: dimension,
+        } as Parameters<typeof generateEmbedding>[1],
+        apiKey ?? ""
+      )
+      return {
+        output: {
+          vector: result.embedding,
+          dimension: result.embedding.length,
+          provider: result.provider,
+          model: result.model,
+          kind: "semantic",
+          ...(guarded.redacted ? { piiRedacted: true } : {}),
+        },
       }
     }
 

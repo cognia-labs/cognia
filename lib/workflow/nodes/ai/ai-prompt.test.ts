@@ -633,4 +633,15 @@ describe("executeAiPrompt — routed mode", () => {
     const result = await executeAiPrompt(ctx)
     expect((result.output as { structured: unknown }).structured).toEqual({ ok: true })
   })
+
+  it("calls a keyless local provider (ollama) instead of returning the stub echo", async () => {
+    mockComplete.mockResolvedValueOnce("local reply")
+    const result = await executeAiPrompt(
+      makeCtx({ provider: "ollama", model: "llama3.2", userPrompt: "hello" })
+    )
+    expect(mockCreateLlmClient).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "ollama", model: "llama3.2" })
+    )
+    expect(result.output).toMatchObject({ completion: "local reply", stub: false })
+  })
 })

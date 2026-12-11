@@ -1427,6 +1427,7 @@ const AiClassifyParams = z.object({
   input: requiredString("required"),
   labelsRaw: requiredString("required"),
   labels: z.array(z.string()).optional(),
+  fallbackLabel: optionalString,
   hint: optionalString,
 })
 
@@ -1448,10 +1449,11 @@ const AiEmbedParams = z.object({
   input: requiredString("required"),
   dimension: numberRange(32, 4096).optional(),
   // Real semantic embedding (B3): when provider+model set, use the real
-  // embedder; otherwise fall back to the deterministic hash.
+  // embedder (guarded by piiGate); otherwise use the local deterministic hash.
   provider: optionalString,
   model: optionalString,
   apiKey: optionalString,
+  piiGate: z.enum(["off", "block", "redact"]).optional(),
 })
 
 const BrowserModelParams = z

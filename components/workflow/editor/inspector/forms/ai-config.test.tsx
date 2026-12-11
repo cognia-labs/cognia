@@ -104,6 +104,7 @@ jest.mock("./shared/entity-picker", () => ({
 
 import {
   AgentTurnConfig,
+  AiClassifyConfig,
   AiPromptConfig,
   AiExtractConfig,
   AiEmbedConfig,
@@ -344,7 +345,21 @@ describe("MemoryStoreConfig", () => {
   })
 })
 
-describe("AiEmbedConfig — provider (B3)", () => {
+describe("AiClassifyConfig — fallbackLabel + piiGate (W01)", () => {
+  it("edits the optional fallbackLabel field and defaults PII gate to block", () => {
+    const onChange = jest.fn()
+    wrap(
+      <AiClassifyConfig params={{ input: "x", labelsRaw: "urgent, normal" }} onChange={onChange} />
+    )
+    fireEvent.change(screen.getByLabelText("Fallback label (optional)"), {
+      target: { value: "normal" },
+    })
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ fallbackLabel: "normal" }))
+    expect(screen.getByLabelText("PII gate")).toHaveTextContent("Block (fail the step)")
+  })
+})
+
+describe("AiEmbedConfig — provider + piiGate (B3, W02)", () => {
   it("edits the model field", () => {
     const onChange = jest.fn()
     wrap(<AiEmbedConfig params={{ input: "x" }} onChange={onChange} />)
@@ -355,11 +370,12 @@ describe("AiEmbedConfig — provider (B3)", () => {
     )
   })
 
-  it("edits the api key field", () => {
+  it("edits the api key field and defaults PII gate to block", () => {
     const onChange = jest.fn()
     wrap(<AiEmbedConfig params={{ input: "x" }} onChange={onChange} />)
     fireEvent.change(screen.getByLabelText("API key (optional)"), { target: { value: "k" } })
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "k" }))
+    expect(screen.getByLabelText("PII gate")).toHaveTextContent("Block (fail the step)")
   })
 })
 
