@@ -303,4 +303,40 @@ describe("A01 binary media fidelity under workbench redaction", () => {
       "jane@example.com"
     )
   })
+
+  it("blocks short literal secrets in binary slots and redacts untyped resource blobs (A01)", () => {
+    const awsKey = "AKIAIOSFODNN7EXAMPLE" // 20 chars, valid base64 alphabet, not binary media magic
+    const untypedSecret = Buffer.from("email: jane@example.com", "utf-8").toString("base64")
+    const gated = gateWorkbenchProviderPayload({
+      content: [
+        {
+          type: "image",
+          source: { type: "base64", media_type: "image/png", data: awsKey },
+        },
+      ],
+      messages: [
+        {
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-demo",
+              mcpContent: [
+                {
+                  type: "resource",
+                  resource: { uri: "file:///secrets.env", blob: untypedSecret },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      sendOptions: {},
+    })
+    const imgData = (gated.content as Array<{ source: { data: string } }>)[0].source.data
+    expect(imgData).not.toContain(awsKey)
+    const blob = (
+      gated.messages[0] as { parts: Array<{ mcpContent: Array<{ resource: { blob: string } }> }> }
+    ).parts[0].mcpContent[0].resource.blob
+    expect(Buffer.from(blob, "base64").toString("utf-8")).not.toContain("jane@example.com")
+  })
 })

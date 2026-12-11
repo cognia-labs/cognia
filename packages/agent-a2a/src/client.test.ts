@@ -328,6 +328,23 @@ describe("mapA2aResult", () => {
         (e) => e.type === "artifact_update" && (e as { complete?: boolean }).complete === true
       )
     ).toBe(false)
+
+    // Completed status-update must not re-emit duplicate artifact_update for already-complete artifacts.
+    const ctxAlreadyDone: { contextId: string } = { contextId: "c" }
+    mapA2aResult(
+      {
+        kind: "artifact-update",
+        taskId: "t4",
+        lastChunk: true,
+        artifact: { artifactId: "done", parts: [{ kind: "text", text: "finished" }] },
+      },
+      ctxAlreadyDone
+    )
+    const doneStatus = mapA2aResult(
+      { kind: "status-update", taskId: "t4", status: { state: "completed" } },
+      ctxAlreadyDone
+    )
+    expect(doneStatus.events.some((e) => e.type === "artifact_update")).toBe(false)
   })
 
   it("treats input-required as an end-of-turn done with taskPause metadata (F10)", () => {

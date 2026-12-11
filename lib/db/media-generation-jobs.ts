@@ -17,6 +17,7 @@ import {
   type MediaGenerationJobRow,
   type VideoJobStatus,
 } from "@/lib/ai/media/video-jobs/types"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import type { LibraryItemGeneratedVideo } from "./files-library-types"
 import { activeDatabaseEpoch, activeDatabaseName, getDb } from "./schema"
 
@@ -27,6 +28,7 @@ const PRUNABLE_VIDEO_JOB_STATUSES: readonly VideoJobStatus[] = ["failed", "cance
 
 function scopeMatches(scope: MediaJobWriteScope | undefined): boolean {
   if (!scope) return true
+  if (scope.accountId !== undefined && getActiveAccountId() !== scope.accountId) return false
   return (
     activeDatabaseName() === scope.databaseName && activeDatabaseEpoch() === scope.databaseEpoch
   )
@@ -70,7 +72,11 @@ async function guarded(
 export function createDexieMediaJobStore(): MediaJobStore {
   return {
     captureScope(): MediaJobWriteScope {
-      return { databaseName: activeDatabaseName(), databaseEpoch: activeDatabaseEpoch() }
+      return {
+        databaseName: activeDatabaseName(),
+        databaseEpoch: activeDatabaseEpoch(),
+        accountId: getActiveAccountId(),
+      }
     },
     isScopeActive(scope) {
       return scopeMatches(scope)

@@ -468,6 +468,18 @@ describe("F05 cognia-media audio and video playback and downloads", () => {
       "href",
       `blob:resolved/${"b".repeat(64)}`
     )
+    // Header thumbnail must never receive raw `cognia-media:` scheme.
+    expect(document.querySelector('video[src^="cognia-media:"]')).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("resolves cognia-media: refs inside useFileText instead of fetching the raw scheme", async () => {
+    const textRef = `cognia-media:${"c".repeat(64)}`
+    fetchMock.mockResolvedValueOnce({ ok: true, text: async () => "hello stored text" })
+    render(<FilePartPreview url={textRef} mediaType="text/plain" filename="notes.txt" />)
+    await waitFor(() => {
+      expect(screen.getByTestId("code-block")).toHaveTextContent("hello stored text")
+    })
+    expect(fetchMock).toHaveBeenCalledWith(`blob:resolved/${"c".repeat(64)}`)
   })
 })

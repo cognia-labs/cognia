@@ -64,6 +64,7 @@ import {
 import { markAttachedSessionRunning } from "@/lib/chat/attached-session"
 import { withoutNativeConversation } from "@/lib/chat/engine-session"
 import { type AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
+import { videoAttachmentInfoOfPart } from "@/lib/chat/attachments/video/attachment-info"
 import { videoRouteFacts } from "@/lib/chat/attachments/video/route-facts"
 import { enforceVideoDeliveryForRoute } from "@/lib/chat/attachments/video/route-guard"
 import { tagBranchSiblings } from "@/lib/chat/branch-regen"
@@ -2975,16 +2976,19 @@ export async function runChatSend(
       externalTurn = externalTurnPrompt(effectiveContent, turnManifest?.length ?? 0, leadingCount)
       // Re-redact the downgraded prompt text so `delegation.filteredPrompt`
       // matches the storyboard/frame payload rather than the old native text.
+      // Fail closed on error: never dispatch unredacted text to an external agent.
       try {
         const { redactText } = await import("@cognia/redact")
         const redacted = redactText(externalTurn.prompt)
+        const { redactionMap: _prevMap, ...restDelegation } = delegation
         delegation = {
-          ...delegation,
+          ...restDelegation,
           filteredPrompt: redacted.redacted,
-          redactionMap: redacted.map,
+          ...(Object.keys(redacted.map).length > 0 ? { redactionMap: redacted.map } : {}),
         }
-      } catch {
-        delegation = { ...delegation, filteredPrompt: externalTurn.prompt }
+      } catch (err) {
+        console.error("delegation prompt redaction failed after video downgrade", err)
+        return rejectSend("delegation_redaction_failed")
       }
       // Rebuild the user bubble from unredacted `displayContent` (never from
       // provider-mutated `effectiveContent`) and propagate to `next` and
@@ -3000,23 +3004,35 @@ export async function runChatSend(
           makeUserMessage(displayGuard.content, anchor.id, displayGuard.manifest)
         )
         if (!rebuilt) return false
-        const updatedAnchor: UIMessage = skipAppend
-          ? {
-              ...anchor,
-              // Preserve user-authored text parts on steerDrain / skipAppend;
-              // replace only the leading video attachment parts.
-              parts: [
-                ...rebuilt.parts.filter(
-                  (part) =>
-                    typeof (part as { videoAttachment?: unknown }).videoAttachment === "object"
-                ),
-                ...anchor.parts.filter(
-                  (part) =>
-                    typeof (part as { videoAttachment?: unknown }).videoAttachment !== "object"
-                ),
-              ],
+        let updatedAnchor: UIMessage
+        if (skipAppend) {
+          // Preserve user-authored text and relative ordering of non-video
+          // attachments by replacing each video group's parts in-place.
+          const rebuiltByGroup = new Map<string, UIMessage["parts"]>()
+          for (const part of rebuilt.parts) {
+            const groupId = videoAttachmentInfoOfPart(part)?.groupId
+            if (!groupId) continue
+            const list = rebuiltByGroup.get(groupId)
+            if (list) list.push(part)
+            else rebuiltByGroup.set(groupId, [part])
+          }
+          const inserted = new Set<string>()
+          const mergedParts: UIMessage["parts"] = []
+          for (const part of anchor.parts) {
+            const groupId = videoAttachmentInfoOfPart(part)?.groupId
+            if (!groupId || !rebuiltByGroup.has(groupId)) {
+              mergedParts.push(part)
+              continue
             }
-          : { ...anchor, parts: rebuilt.parts }
+            if (!inserted.has(groupId)) {
+              inserted.add(groupId)
+              mergedParts.push(...rebuiltByGroup.get(groupId)!)
+            }
+          }
+          updatedAnchor = { ...anchor, parts: mergedParts }
+        } else {
+          updatedAnchor = { ...anchor, parts: rebuilt.parts }
+        }
         if (anchor.id === userMsg.id) userMsg = updatedAnchor
         next = next.map((message) => (message.id === anchor.id ? updatedAnchor : message))
         if (lastUserContentRef.current.get(sessionId)?.messageId === anchor.id) {

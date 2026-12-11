@@ -57,6 +57,33 @@ export class WorkbenchPiiGateBlocked extends Error {
 const BASE64_DATA_URL_RE =
   /^data:([\w.+-]+\/[\w.+-]+)((?:;[\w.+-]+=[^;,]*)*);base64,([A-Za-z0-9+/]*={0,2})$/i
 const BARE_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/
+const STRICT_MIME_ESSENCE_RE = /^[\w.+-]+\/[\w.+-]+$/
+/** Matches `@cognia/redact`'s `OPAQUE_BASE64_MIN_CHARS` for unverified binary blobs. */
+const OPAQUE_BINARY_MIN_CHARS = 1024
+
+function hasBinaryMediaMagic(base64: string): boolean {
+  // Common binary image/audio/video/PDF container prefixes so small valid media
+  // fixtures pass while short literal ASCII secrets (AWS keys, Luhn cards) are
+  // still scanned by the PII gate.
+  return (
+    base64.startsWith("iVBORw0K") || // PNG
+    base64.startsWith("/9j/") || // JPEG
+    base64.startsWith("R0lGOD") || // GIF
+    base64.startsWith("UklGR") || // WEBP / RIFF WAVE / AVI
+    base64.startsWith("JVBERi0") || // PDF
+    base64.startsWith("SUQz") || // MP3 ID3
+    base64.startsWith("//uQ") || // MP3 frame sync
+    base64.startsWith("//tQ") || // MP3 frame sync
+    base64.startsWith("T2dnUw") || // Ogg
+    base64.startsWith("ZkxhQw") || // FLAC
+    base64.startsWith("AAAA") || // ISO BMFF / MP4 / MOV
+    base64.startsWith("GkXf") // WebM / Matroska
+  )
+}
+
+function isOpaqueBinaryPayload(base64: string): boolean {
+  return base64.length >= OPAQUE_BINARY_MIN_CHARS || hasBinaryMediaMagic(base64)
+}
 
 function isTextLikeMediaType(mediaType: string): boolean {
   const mime = mediaType.split(";", 1)[0]!.trim().toLowerCase()
@@ -65,7 +92,14 @@ function isTextLikeMediaType(mediaType: string): boolean {
     mime === "application/json" ||
     mime === "application/xml" ||
     mime === "application/javascript" ||
+    mime === "application/x-javascript" ||
+    mime === "application/ecmascript" ||
     mime === "application/yaml" ||
+    mime === "application/x-yaml" ||
+    mime === "application/toml" ||
+    mime === "application/sql" ||
+    mime === "application/x-www-form-urlencoded" ||
+    mime === "message/rfc822" ||
     mime === "image/svg+xml" ||
     mime.endsWith("+json") ||
     mime.endsWith("+xml")
@@ -74,6 +108,8 @@ function isTextLikeMediaType(mediaType: string): boolean {
 
 function redactMediaTypeParams(mediaType: string): string {
   const semi = mediaType.indexOf(";")
+  const essence = (semi < 0 ? mediaType : mediaType.slice(0, semi)).trim()
+  if (!STRICT_MIME_ESSENCE_RE.test(essence)) return redactText(mediaType).redacted
   if (semi < 0) return mediaType
   return `${mediaType.slice(0, semi)}${redactText(mediaType.slice(semi)).redacted}`
 }
@@ -152,7 +188,9 @@ function isResourceBlobPayload(
 }
 
 function redactBase64PayloadForMime(data: string, mediaType: string): string {
-  if (!isTextLikeMediaType(mediaType)) return data
+  if (!isTextLikeMediaType(mediaType)) {
+    return isOpaqueBinaryPayload(data) ? data : redactText(data).redacted
+  }
   const decoded = decodeBase64Utf8(data)
   if (decoded === undefined) return redactText(data).redacted
   const redacted = redactText(decoded).redacted
@@ -198,7 +236,9 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck
           if (sKey === "data") {
             nextSource[sKey] = forPiiCheck
               ? binary
-                ? ""
+                ? isOpaqueBinaryPayload(source.data)
+                  ? ""
+                  : source.data
                 : (decodeBase64Utf8(source.data) ?? source.data)
               : redactBase64PayloadForMime(source.data, source.media_type)
           } else if (sKey === "media_type") {
@@ -224,7 +264,9 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck
       if (key === "data") {
         output[key] = forPiiCheck
           ? binary
-            ? ""
+            ? isOpaqueBinaryPayload(record.data)
+              ? ""
+              : record.data
             : (decodeBase64Utf8(record.data) ?? record.data)
           : redactBase64PayloadForMime(record.data, record.mimeType)
       } else if (key === "mimeType") {
@@ -250,11 +292,13 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck
       blob: string
       mimeType?: string
     }
-    const mime =
-      typeof resource.mimeType === "string" && resource.mimeType.trim()
-        ? resource.mimeType
-        : "application/octet-stream"
-    const binary = !isTextLikeMediaType(mime)
+    const explicitMime =
+      typeof resource.mimeType === "string" && resource.mimeType.trim() ? resource.mimeType : null
+    // When `mimeType` is omitted on an embedded resource blob, never assume
+    // opaque binary: treat it as text-like so base64-encoded secrets cannot
+    // smuggle past redaction or the PII gate (A01).
+    const mime = explicitMime ?? "text/plain"
+    const binary = explicitMime !== null && !isTextLikeMediaType(explicitMime)
     Object.entries(record).forEach(([key, nested]) => {
       if (key === "resource") {
         const nextResource: Record<string, unknown> = {}
@@ -262,7 +306,9 @@ function redactValue(value: unknown, seen: WeakMap<object, unknown>, forPiiCheck
           if (rKey === "blob") {
             nextResource[rKey] = forPiiCheck
               ? binary
-                ? ""
+                ? isOpaqueBinaryPayload(resource.blob)
+                  ? ""
+                  : resource.blob
                 : (decodeBase64Utf8(resource.blob) ?? resource.blob)
               : redactBase64PayloadForMime(resource.blob, mime)
           } else if (rKey === "mimeType" && typeof rVal === "string") {

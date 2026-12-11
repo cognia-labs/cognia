@@ -178,6 +178,41 @@ describe("normalizeMessageMedia", () => {
     expect(manifest.map((entry) => entry.mediaType)).toEqual(["audio/mpeg", "video/mp4"])
   })
 
+  it("omits oversized >25 MiB inline audio instead of writing raw base64 and rethrows scope changes (F05)", async () => {
+    const { MAX_BINARY_MEDIA_INPUT_BYTES } = await import("./ingest-media")
+    const { activateAccountDatabase, __resetDbForTesting } = await import("@/lib/db/schema")
+    const oversizedB64 = Buffer.alloc(MAX_BINARY_MEDIA_INPUT_BYTES + 3, 1).toString("base64")
+    const oversized = message([
+      {
+        type: "file",
+        url: `data:audio/mpeg;base64,${oversizedB64}`,
+        mediaType: "audio/mpeg",
+        filename: "huge.mp3",
+      },
+    ] as UIMessage["parts"])
+    const degraded = await normalizeMessageMedia(oversized)
+    expect(degraded.parts[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("huge.mp3"),
+    })
+
+    const small = message([
+      {
+        type: "file",
+        url: "data:audio/mpeg;base64,SUQzBAAA",
+        mediaType: "audio/mpeg",
+        filename: "small.mp3",
+      },
+    ] as UIMessage["parts"])
+    const pending = normalizeMessageMedia(small)
+    activateAccountDatabase("acct-other-norm")
+    try {
+      await expect(pending).rejects.toThrow("media_ingest_scope_changed")
+    } finally {
+      __resetDbForTesting()
+    }
+  })
+
   it("normalizes stored rows without dropping database-only columns", async () => {
     const stored: StoredMessage = {
       id: "stored-1",

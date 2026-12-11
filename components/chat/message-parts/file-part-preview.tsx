@@ -235,39 +235,46 @@ function DownloadLink({ url, displayName }: { url: string; displayName: string }
       title={displayName}
       aria-label={t("download", { name: displayName })}
     >
-      <FileCardRow url={url} mediaType={undefined} displayName={displayName}>
+      <FileCardRow url={resolvedHref} mediaType={undefined} displayName={displayName}>
         <DownloadIcon className="me-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
       </FileCardRow>
     </a>
   )
 }
 
-/** Fetch the text body of a (data:/blob:/http) URL. Null while loading; false on error. */
+/** Fetch the text body of a (cognia-media:/data:/blob:/http) URL. Null while loading; false on error. */
 function useFileText(url: string, enabled: boolean, messageId?: string): string | null | false {
+  const mediaRef = isMediaRef(url)
+  const storedMedia = useMediaUrl(enabled && mediaRef ? url : null)
+  const effectiveUrl = mediaRef ? storedMedia.url : url
   // Key the result by the URL it belongs to so a URL change reads as loading
   // (null) during render — no synchronous state reset inside the effect.
   const [result, setResult] = useState<{ url: string; value: string | false } | null>(null)
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !effectiveUrl) return
     let cancelled = false
     ;(async () => {
-      if (/^(?:data|blob):/i.test(url)) return fetch(url)
+      if (/^(?:data|blob):/i.test(effectiveUrl)) return fetch(effectiveUrl)
       return runPersonalEgressOperation(await personalMessageEgressSource(messageId), () =>
-        fetch(url)
+        fetch(effectiveUrl)
       )
     })()
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
       .then((body) => {
-        if (!cancelled) setResult({ url, value: body })
+        if (!cancelled) setResult({ url: effectiveUrl, value: body })
       })
       .catch(() => {
-        if (!cancelled) setResult({ url, value: false })
+        if (!cancelled) setResult({ url: effectiveUrl, value: false })
       })
     return () => {
       cancelled = true
     }
-  }, [url, enabled, messageId])
-  return result && result.url === url ? result.value : null
+  }, [effectiveUrl, enabled, messageId])
+  if (mediaRef) {
+    if (storedMedia.status === "missing") return false
+    if (!effectiveUrl) return null
+  }
+  return result && result.url === effectiveUrl ? result.value : null
 }
 
 function useMediaPreviewUrl(
@@ -382,7 +389,7 @@ export const FilePartPreview = memo(function FilePartPreview({
   if (video) {
     return (
       <div className="my-1" data-testid="file-preview-video">
-        <VideoBlock src={mediaUrl ?? ""} title={displayName} />
+        <VideoBlock key={mediaUrl ?? ""} src={mediaUrl ?? ""} title={displayName} />
       </div>
     )
   }
@@ -390,7 +397,7 @@ export const FilePartPreview = memo(function FilePartPreview({
   if (audio) {
     return (
       <div className="my-1" data-testid="file-preview-audio">
-        <AudioBlock src={mediaUrl ?? ""} title={displayName} />
+        <AudioBlock key={mediaUrl ?? ""} src={mediaUrl ?? ""} title={displayName} />
       </div>
     )
   }
@@ -565,7 +572,7 @@ export const FilePartCard = memo(function FilePartCard({
           className="min-w-0 flex-1 rounded-xl text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           <FileCardRow
-            url={url}
+            url={downloadHref ?? ""}
             mediaType={mediaType}
             displayName={displayName}
             meta={t(`kind.${kind}`)}

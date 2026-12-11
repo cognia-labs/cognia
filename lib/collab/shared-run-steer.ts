@@ -60,12 +60,21 @@ async function lookupSharedMessage(
 
 function messageCarriesAttachments(message: UIMessage | undefined): boolean {
   if (!message || !Array.isArray(message.parts)) return false
-  return message.parts.some(
-    (part) =>
-      part.type === "file" ||
-      (part as { type?: string }).type === "image" ||
-      typeof (part as { extractedContent?: unknown }).extractedContent === "object"
-  )
+  return message.parts.some((part) => {
+    const record = part as {
+      type?: string
+      extractedContent?: unknown
+      videoAttachment?: unknown
+    }
+    return (
+      record.type === "file" ||
+      record.type === "image" ||
+      record.type === "document" ||
+      record.type === "audio" ||
+      (record.extractedContent !== null && typeof record.extractedContent === "object") ||
+      (record.videoAttachment !== null && typeof record.videoAttachment === "object")
+    )
+  })
 }
 
 type SharedBinding =
@@ -107,9 +116,13 @@ export function createSharedSessionSteerLane(
       // A shared conversation this device cannot reach right now: there is
       // no turn here to fall back to either.
       if (shared.kind === "unreachable") return { status: "degraded", reason: "no_active_run" }
-      // Remote shared steer carries text only; refuse non-text attachment blocks
-      // instead of silently stripping them (A09).
-      if (steerBlocksOf(request.content).length > 0) {
+      // Remote shared steer carries one plain user string only; refuse
+      // non-text blocks or multi-block payloads (e.g. extracted document text
+      // ahead of user text) instead of silently truncating or stripping (A09).
+      if (
+        steerBlocksOf(request.content).length > 0 ||
+        (Array.isArray(request.content) && request.content.length > 1)
+      ) {
         return { status: "degraded", reason: "not_admitted" }
       }
       const text = steerTextOf(request.content)

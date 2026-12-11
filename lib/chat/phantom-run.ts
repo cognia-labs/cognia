@@ -54,10 +54,20 @@ export function isOpenToolPart(part: unknown): boolean {
   )
 }
 
-/** Whether any message in `messages` carries an open tool call. */
+function isOpenStreamingTextPart(part: unknown): boolean {
+  if (!part || typeof part !== "object") return false
+  const record = part as PartRecord
+  return record.type === "text" && record.state === "streaming"
+}
+
+function isOpenTurnPart(part: unknown): boolean {
+  return isOpenToolPart(part) || isOpenStreamingTextPart(part)
+}
+
+/** Whether any message in `messages` carries an open tool call or stuck streaming text part. */
 export function hasOpenToolParts(messages: readonly UIMessage[]): boolean {
   return messages.some(
-    (message) => message.role === "assistant" && (message.parts ?? []).some(isOpenToolPart)
+    (message) => message.role === "assistant" && (message.parts ?? []).some(isOpenTurnPart)
   )
 }
 
@@ -66,17 +76,11 @@ function interruptedErrorText(cause: string | undefined): string {
   return detail ? `${TOOL_INTERRUPTED_ERROR_TEXT} (${detail})` : TOOL_INTERRUPTED_ERROR_TEXT
 }
 
-function isOpenStreamingTextPart(part: unknown): boolean {
-  if (!part || typeof part !== "object") return false
-  const record = part as PartRecord
-  return record.type === "text" && record.state === "streaming"
-}
-
 /** `message` with its open tool parts and streaming text parts closed, or the same object when none were open. */
 function closeMessage(message: UIMessage, errorText: string): UIMessage {
   if (message.role !== "assistant") return message
   const parts = message.parts ?? []
-  if (!parts.some((part) => isOpenToolPart(part) || isOpenStreamingTextPart(part))) return message
+  if (!parts.some(isOpenTurnPart)) return message
   const closed = parts.map((part) => {
     if (isOpenToolPart(part)) {
       const { output: _output, approval: _approval, ...rest } = part as PartRecord

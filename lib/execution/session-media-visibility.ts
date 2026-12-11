@@ -46,8 +46,13 @@ export function collectMessageAssetIds(parts: unknown): Set<string> {
       }
       continue
     }
+    const isVideoTool =
+      type === "tool-video_generate" ||
+      type === "tool-video_status" ||
+      (type === "dynamic-tool" &&
+        (part.toolName === "video_generate" || part.toolName === "video_status"))
     if (
-      (type.startsWith("tool-") || type === "dynamic-tool") &&
+      isVideoTool &&
       part.state !== "input-streaming" &&
       part.state !== "input-available" &&
       part.state !== "output-error" &&

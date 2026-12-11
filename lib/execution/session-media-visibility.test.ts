@@ -181,5 +181,42 @@ describe("session-media-visibility (A06)", () => {
         { executionRunId: "run-other" }
       )
     ).resolves.toBe(false)
+
+    // Media-ref self-laundering via failed tool input + arbitrary non-video tool output.jobId must both fail.
+    const mediaProbeAndSpoof = {
+      id: "m-public-spoof",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-video_generate",
+          state: "output-available",
+          input: { image: "cognia-media:secret123" },
+          output: { ok: false, code: "no_image" },
+        },
+        {
+          type: "tool-mcp__demo__run",
+          state: "output-available",
+          input: {},
+          output: { ok: true, jobId: "vjob_secret" },
+        },
+      ],
+    } as unknown as UIMessage
+    expect([...collectMessageAssetIds(mediaProbeAndSpoof.parts)]).toEqual([])
+    await expect(
+      authorizeSessionMediaRead(
+        "s1",
+        [privateMessage, mediaProbeAndSpoof],
+        { kind: "media", ref: "cognia-media:secret123" },
+        { executionRunId: "run-other" }
+      )
+    ).resolves.toBe(false)
+    await expect(
+      authorizeSessionMediaRead(
+        "s1",
+        [privateMessage, mediaProbeAndSpoof],
+        { kind: "video-job", jobId: "vjob_secret" },
+        { executionRunId: "run-other" }
+      )
+    ).resolves.toBe(false)
   })
 })

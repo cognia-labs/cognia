@@ -3,7 +3,11 @@ import type { StoredMessage } from "@cognia/agent-config-types"
 import { isMediaRef, parseMediaRef, getMessageMedia } from "@/lib/db/message-media"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 import { bytesToBase64 } from "@/lib/utils/image-bytes"
-import { ingestBinaryMediaDataUrl, ingestImageDataUrl } from "./ingest-media"
+import {
+  MediaPersistenceLimitError,
+  ingestBinaryMediaDataUrl,
+  ingestImageDataUrl,
+} from "./ingest-media"
 
 interface FileLikePart {
   type?: unknown
@@ -95,10 +99,26 @@ export async function normalizeMessageMedia(message: UIMessage): Promise<UIMessa
             mediaType: ingested.mediaType,
             byteSize: ingested.byteSize,
           } as unknown as typeof part
-        } catch {
-          // Oversized (>25 MiB) or scope-changed binary payloads must not abort
-          // persisting the rest of the assistant message (F05).
-          return part
+        } catch (error) {
+          // Only handle explicit persistence-size refusals by omitting the
+          // oversized data URL (never writing >25 MiB base64 into `db.messages`).
+          // Scope changes (`media_ingest_scope_changed`) and storage errors must propagate.
+          if (error instanceof MediaPersistenceLimitError) {
+            changed = true
+            const label =
+              typeof (part as { filename?: unknown }).filename === "string" &&
+              (part as { filename: string }).filename.trim()
+                ? (part as { filename: string }).filename
+                : typeof file.mediaType === "string"
+                  ? file.mediaType
+                  : "media"
+            return {
+              type: "text",
+              text: `[Media attachment omitted: ${label} exceeds 25 MiB persistence limit]`,
+              state: "done",
+            } as unknown as typeof part
+          }
+          throw error
         }
       }
 

@@ -7,8 +7,11 @@ import { activateAccountDatabase, __resetDbForTesting } from "@/lib/db/schema"
 
 import {
   CANONICAL_MAX_LONG_EDGE,
+  MAX_BINARY_MEDIA_INPUT_BYTES,
   MAX_IMAGE_INPUT_BYTES,
+  MediaPersistenceLimitError,
   THUMBNAIL_MAX_LONG_EDGE,
+  ingestBinaryMediaDataUrl,
   ingestImage,
   ingestImageDataUrl,
   sha256Hex,
@@ -195,4 +198,25 @@ it("does not persist a pending image into an account selected during hashing", a
   } finally {
     __resetDbForTesting()
   }
+})
+
+describe("ingestBinaryMediaDataUrl (F05)", () => {
+  it("upgrades an existing non-canonical stub row with canonical bytes", async () => {
+    const dataUrl = "data:audio/mpeg;base64,SUQzBAAA"
+    const initial = await ingestBinaryMediaDataUrl(dataUrl)
+    expect(initial).not.toBeNull()
+    const hash = initial!.ref.slice("cognia-media:".length)
+    await getDb().messageMedia.update(hash, { canonicalAvailable: false })
+
+    const upgraded = await ingestBinaryMediaDataUrl(dataUrl)
+    expect(upgraded?.ref).toBe(initial!.ref)
+    expect((await getMessageMedia(hash))?.canonicalAvailable).not.toBe(false)
+  })
+
+  it("throws MediaPersistenceLimitError when binary media exceeds 25 MiB", async () => {
+    const oversized = Buffer.alloc(MAX_BINARY_MEDIA_INPUT_BYTES + 3, 1).toString("base64")
+    await expect(ingestBinaryMediaDataUrl(`data:audio/mpeg;base64,${oversized}`)).rejects.toThrow(
+      MediaPersistenceLimitError
+    )
+  })
 })

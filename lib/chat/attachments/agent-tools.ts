@@ -295,7 +295,8 @@ export async function runAttachmentBuiltinTool(
       typeof args.segmentId === "string"
         ? source.findIndex((segment) => segment.id === args.segmentId)
         : index
-    if (segmentIndex < 0 || segmentIndex > source.length) return failure("segment_not_found")
+    if (segmentIndex < 0 || (source.length > 0 ? segmentIndex >= source.length : segmentIndex > 0))
+      return failure("segment_not_found")
     if (offset > (source[segmentIndex]?.text.length ?? 0)) return failure("invalid_offset")
     let start = offset
     let remaining = maxChars
@@ -322,7 +323,8 @@ export async function runAttachmentBuiltinTool(
       segmentIndex += 1
       start = 0
     }
-    if (readMessages) {
+    if (readMessages && segments.length > 0) {
+      context.abortSignal?.throwIfAborted()
       const { authorizeSessionMediaRead } = await import("@/lib/execution/session-media-visibility")
       await authorizeSessionMediaRead(
         context.sessionId,

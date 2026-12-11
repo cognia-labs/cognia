@@ -43,6 +43,14 @@ export const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024
 /** Hard boundary for untrusted inline audio/video media payloads entering chat storage (F05). */
 export const MAX_BINARY_MEDIA_INPUT_BYTES = 25 * 1024 * 1024
 
+/** Thrown when an inline audio/video payload exceeds `MAX_BINARY_MEDIA_INPUT_BYTES`. */
+export class MediaPersistenceLimitError extends Error {
+  constructor(message = "Chat media exceeds the 25 MiB persistence limit") {
+    super(message)
+    this.name = "MediaPersistenceLimitError"
+  }
+}
+
 export interface IngestedMedia {
   /** `cognia-media:<hash>` — what the message part carries. */
   ref: string
@@ -181,7 +189,7 @@ export async function ingestBinaryMediaDataUrl(
     if (getDb().name !== databaseName) throw new Error("media_ingest_scope_changed")
   }
   if (bytes.byteLength > MAX_BINARY_MEDIA_INPUT_BYTES) {
-    throw new Error("Chat media exceeds the 25 MiB persistence limit")
+    throw new MediaPersistenceLimitError()
   }
   const hash = await sha256Hex(bytes)
   assertScope()

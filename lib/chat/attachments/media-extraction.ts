@@ -533,15 +533,22 @@ export async function processAttachmentMedia(
         ? merged.length
           ? ("partial" as const)
           : ("failed" as const)
-        : attachment.kind === "audio"
-          ? ("ready" as const)
-          : ("partial" as const),
-    // Never overwrite surviving segments' provenance when this run produced nothing.
+        : segments.length === 0
+          ? merged.length > 0
+            ? content.status
+            : ("partial" as const)
+          : attachment.kind === "audio"
+            ? ("ready" as const)
+            : ("partial" as const),
+    // Never overwrite surviving segments' provenance or coverage when this run produced nothing.
     processor:
       segments.length > 0
         ? { id: `${options.providerId}/${resolvedModelId ?? options.modelId}`, version: "media-v1" }
         : content.processor,
-    coverage: { processed: completed, total, unit: "segments" as const },
+    coverage:
+      segments.length === 0 && merged.length > 0
+        ? content.coverage
+        : { processed: completed, total, unit: "segments" as const },
     issues: Array.from(
       new Set([
         ...(content.issues ?? []).filter(

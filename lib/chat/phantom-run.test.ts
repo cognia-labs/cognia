@@ -135,6 +135,7 @@ describe("closeEndedTurnToolParts", () => {
         { type: "text", text: "partial artifact", state: "streaming", externalArtifactId: "t1:p" },
       ]),
     ]
+    expect(hasOpenToolParts(messages)).toBe(true)
     const { messages: next, changed } = closeOpenToolParts(messages, "cancelled")
     expect(changed).toHaveLength(1)
     expect(next[0].parts[0]).toMatchObject({
@@ -143,5 +144,6 @@ describe("closeEndedTurnToolParts", () => {
       state: "done",
       interrupted: true,
     })
+    expect(hasOpenToolParts(next)).toBe(false)
   })
 })

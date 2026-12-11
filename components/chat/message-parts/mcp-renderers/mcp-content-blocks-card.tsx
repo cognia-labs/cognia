@@ -99,7 +99,7 @@ function ContentBlock({ block, index }: { block: McpResultBlock; index: number }
       }
       return (
         <p className="text-xs text-muted-foreground" data-testid="mcp-block-resource-link">
-          {label} ({uri})
+          {label === uri ? uri : `${label} (${uri})`}
         </p>
       )
     }

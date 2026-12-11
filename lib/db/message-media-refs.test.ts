@@ -208,4 +208,30 @@ describe("Files library owner", () => {
     expect(await db.messageMedia.get("pinned")).toBeDefined()
     await expect(isMessageMediaReferencedBySession("s1", "pinned")).resolves.toBe(false)
   })
+
+  it("never collects cognia-media refs from tool input arguments or failed tool outputs (A06)", () => {
+    const parts = [
+      {
+        type: "tool-video_generate",
+        state: "output-available",
+        input: { image: "cognia-media:secretinput123" },
+        output: { ok: false, code: "no_image" },
+      },
+      {
+        type: "dynamic-tool",
+        state: "output-error",
+        input: { ref: "cognia-media:secreterr456" },
+        errorText: "failed for cognia-media:secreterr456",
+      },
+      {
+        type: "file",
+        mediaType: "image/png",
+        url: "cognia-media:legit789",
+      },
+    ]
+    expect(collectMessageMediaHashes(parts)).toEqual(["legit789"])
+    expect(messageMediaRefRows("m1", "s1", parts)).toEqual([
+      { messageId: "m1", sessionId: "s1", hash: "legit789" },
+    ])
+  })
 })

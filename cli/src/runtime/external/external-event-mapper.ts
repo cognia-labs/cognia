@@ -50,7 +50,7 @@ function contentBlockEvent(
     if (event.role === "user") {
       return {
         kind: "diagnostic",
-        runtime: "external",
+        runtime: "external-agent",
         payload: { type: event.type, role: event.role },
       }
     }
@@ -61,7 +61,7 @@ function contentBlockEvent(
       }
       return {
         kind: "diagnostic",
-        runtime: "external",
+        runtime: "external-agent",
         payload: { type: event.type, channel: "thought" },
       }
     }

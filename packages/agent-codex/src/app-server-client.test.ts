@@ -1424,6 +1424,16 @@ describe("CodexAppServerAdapter", () => {
       expect(
         events.some(
           (e) =>
+            e.type === "tool_result" &&
+            e.toolUseId === "gen1" &&
+            (e.result as { artifactId?: string; content?: unknown })?.artifactId ===
+              "codex-image:gen1" &&
+            (e.result as { content?: unknown })?.content === undefined
+        )
+      ).toBe(true)
+      expect(
+        events.some(
+          (e) =>
             e.type === "artifact_update" &&
             e.artifactId === "codex-image:gen1" &&
             e.name === "cat.png" &&
@@ -1456,6 +1466,7 @@ describe("CodexAppServerAdapter", () => {
                 {
                   id: "u1",
                   type: "userMessage",
+                  text: "describe this",
                   content: [{ type: "localImage", path: "/tmp/input.png" }],
                 },
                 {
@@ -1478,7 +1489,10 @@ describe("CodexAppServerAdapter", () => {
       expect(resumed.messages).toHaveLength(3)
       expect(resumed.messages![0]).toMatchObject({
         role: "user",
-        content: [{ type: "resource_link", uri: "file:///tmp/input.png", name: "input.png" }],
+        content: [
+          { type: "text", text: "describe this" },
+          { type: "resource_link", uri: "file:///tmp/input.png", name: "input.png" },
+        ],
       })
       expect(resumed.messages![1]).toMatchObject({
         role: "assistant",

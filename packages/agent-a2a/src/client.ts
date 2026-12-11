@@ -519,6 +519,7 @@ export function mapA2aResult(
     if (state === "completed") {
       for (const [artifactId, entry] of ctx.artifacts ?? []) {
         if (
+          !entry.complete &&
           !events.some(
             (event) => event.type === "artifact_update" && event.artifactId === artifactId
           )

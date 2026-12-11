@@ -54,9 +54,26 @@ export function isMessageOwnedMediaRef(row: MessageMediaRefRow): boolean {
   return row.sessionAsset === undefined && !isLibraryMediaRef(row) && !isTwinSourceMediaRef(row)
 }
 
+function isToolPartRecord(record: Record<string, unknown>): boolean {
+  const type = typeof record.type === "string" ? record.type : ""
+  return type.startsWith("tool-") || type === "dynamic-tool"
+}
+
+function isFailedOrPendingToolPart(record: Record<string, unknown>): boolean {
+  if (
+    record.state === "input-streaming" ||
+    record.state === "input-available" ||
+    record.state === "output-error"
+  ) {
+    return true
+  }
+  const output = record.output
+  return Boolean(output && typeof output === "object" && (output as { ok?: unknown }).ok === false)
+}
+
 function visitMediaRefs(value: unknown, hashes: Set<string>, key?: string): void {
   if (typeof value === "string") {
-    if (key === "text") return
+    if (key === "text" || key === "errorText") return
     const hash = parseMediaRef(value)
     if (hash) hashes.add(hash)
     return
@@ -66,7 +83,19 @@ function visitMediaRefs(value: unknown, hashes: Set<string>, key?: string): void
     return
   }
   if (!value || typeof value !== "object") return
-  for (const [childKey, child] of Object.entries(value)) visitMediaRefs(child, hashes, childKey)
+  const record = value as Record<string, unknown>
+  // Never credit `cognia-media:` refs from tool input arguments or failed/pending
+  // tool parts — otherwise a failed tool call naming another session's or a
+  // withheld message's media ref would mint an ownership ledger row (A06).
+  if (isToolPartRecord(record)) {
+    if (isFailedOrPendingToolPart(record)) return
+    for (const [childKey, child] of Object.entries(record)) {
+      if (childKey === "input" || childKey === "rawInput" || childKey === "errorText") continue
+      visitMediaRefs(child, hashes, childKey)
+    }
+    return
+  }
+  for (const [childKey, child] of Object.entries(record)) visitMediaRefs(child, hashes, childKey)
 }
 
 export function collectMessageMediaHashes(parts: unknown): string[] {
