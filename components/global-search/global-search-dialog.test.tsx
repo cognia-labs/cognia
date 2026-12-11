@@ -283,16 +283,14 @@ describe("GlobalSearchDialog", () => {
     expect(screen.queryByTestId("global-search-show-all-session")).toBeNull()
   })
 
-  it("cycles scopes with Tab / Shift+Tab / Alt+digit and pops chips with Backspace", async () => {
+  it("keeps Tab free for dialog controls, switches scopes via Alt+digit / tablist arrows, and pops chips with Backspace (U02)", async () => {
     renderDialog()
     act(() => requestCommandPalette({ query: "from:me " }))
     const input = await screen.findByTestId("global-search-input")
-    fireEvent.keyDown(input, { key: "Tab" })
-    expect(screen.getByRole("tab", { name: /scopes.chats/ })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-    fireEvent.keyDown(input, { key: "Tab", shiftKey: true })
+    // Tab must NOT be hijacked to cycle scopes, so keyboard users can reach syntax help & chip buttons.
+    const tabEvent = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })
+    input.dispatchEvent(tabEvent)
+    expect(tabEvent.defaultPrevented).toBe(false)
     expect(screen.getByRole("tab", { name: /scopes.all/ })).toHaveAttribute("aria-selected", "true")
     fireEvent.keyDown(input, { key: "4", altKey: true })
     expect(screen.getByRole("tab", { name: /scopes.commands/ })).toHaveAttribute(
@@ -402,7 +400,7 @@ describe("GlobalSearchDialog", () => {
     expect(invalidateCaches).toHaveBeenCalled()
     // A controlled open lands on All; the scope tabs still switch the placeholder.
     expect(screen.getByRole("tab", { name: /scopes.all/ })).toHaveAttribute("aria-selected", "true")
-    fireEvent.keyDown(screen.getByTestId("global-search-input"), { key: "Tab" })
+    fireEvent.keyDown(screen.getByTestId("global-search-input"), { key: "2", altKey: true })
     expect(screen.getByRole("tab", { name: /scopes.chats/ })).toHaveAttribute(
       "aria-selected",
       "true"

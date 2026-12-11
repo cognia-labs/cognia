@@ -107,7 +107,10 @@ export function useGlobalSearch({
   limit,
 }: UseGlobalSearchOptions): UseGlobalSearchResult {
   const [debounced, setDebounced] = useState(rawQuery)
-  const [outcome, setOutcome] = useState<GlobalSearchOutcome | null>(null)
+  const [storedOutcome, setStoredOutcome] = useState<{
+    key: string
+    value: GlobalSearchOutcome
+  } | null>(null)
   const [suggestions, setSuggestions] = useState<GlobalSearchGroup[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
@@ -178,6 +181,10 @@ export function useGlobalSearch({
     [debounced, ctx.now]
   )
   const isEmpty = parsed.text.length === 0 && parsed.tokens.length === 0
+  const contextKey = `${ctx.scope}\0${ctx.activeProjectId ?? ""}\0${ctx.activeSessionId ?? ""}`
+  const currentQueryKey = `${rawQuery.trim()}\0${contextKey}`
+  const debouncedQueryKey = `${debounced.trim()}\0${contextKey}`
+  const isDebouncing = rawQuery.trim() !== debounced.trim()
 
   useEffect(() => {
     if (!enabled) return
@@ -188,7 +195,7 @@ export function useGlobalSearch({
 
     if (isEmpty) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- reset before an async run
-      setOutcome(null)
+      setStoredOutcome(null)
       setError(null)
       setLoading(false)
       void runGlobalSearchSuggestions(ctx, { signal: controller.signal })
@@ -212,20 +219,29 @@ export function useGlobalSearch({
       .then(() => runGlobalSearch(parsed, ctx, { signal: controller.signal, limit }))
       .then((next) => {
         if (requestRef.current !== requestId || next.aborted) return
-        setOutcome(next)
+        setStoredOutcome({ key: debouncedQueryKey, value: next })
         setLoading(false)
       })
       .catch((cause: unknown) => {
         if (requestRef.current !== requestId) return
+        setStoredOutcome(null)
         setError(cause instanceof Error ? cause : new Error(String(cause)))
         setLoading(false)
       })
     return () => controller.abort()
     // `parsed` derives from `debounced`; ctx identity changes on every store
     // update we care about (scope, sessions, active ids).
-  }, [enabled, parsed, isEmpty, ctx, limit, refreshNonce, registryRevision])
+  }, [enabled, parsed, isEmpty, ctx, limit, refreshNonce, registryRevision, debouncedQueryKey])
 
   const refresh = useCallback(() => setRefreshNonce((n) => n + 1), [])
 
-  return { parsed, outcome, suggestions, loading, error, refresh }
+  // Bind results strictly to the live query + scope + workspace/session context:
+  // during debounce, loading of a new query/scope, or after an error, stale
+  // results are never exposed to the UI or keyboard activation (U01).
+  const outcome =
+    !isEmpty && !error && !isDebouncing && storedOutcome?.key === currentQueryKey
+      ? storedOutcome.value
+      : null
+
+  return { parsed, outcome, suggestions, loading: loading || isDebouncing, error, refresh }
 }

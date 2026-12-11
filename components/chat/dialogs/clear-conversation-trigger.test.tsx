@@ -7,7 +7,11 @@ import type { ReactNode } from "react"
 import type { UIMessage } from "ai"
 import { toast } from "sonner"
 
-import { ClearConversationTrigger } from "./clear-conversation-trigger"
+import {
+  ClearConversationTrigger,
+  captureClearConversationTarget,
+  executeClearConversation,
+} from "./clear-conversation-trigger"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
 import type { DataAdapter } from "@/lib/data-hooks/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -210,5 +214,36 @@ describe("ClearConversationTrigger", () => {
         jest.mocked(invalidateTranscriptRuntime).mockResolvedValue(undefined)
       }
     })
+  })
+
+  it("clears only session A in memory if the user switches to session B while clearing (C02)", async () => {
+    act(() => {
+      useChatStore.getState().setActiveSession("ses_a")
+      useChatStore.getState().replaceMessages([userMsg("a1")])
+      useChatStore.getState().setActiveSession("ses_b")
+      useChatStore.getState().replaceMessages([userMsg("b1")])
+      useChatStore.getState().setActiveSession("ses_a")
+    })
+    let resolveDelete!: () => void
+    const clearMessages = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve
+        })
+    )
+    const target = captureClearConversationTarget("ses_a")
+    const pending = executeClearConversation(target, clearMessages)
+    // User navigates to session B while persistent delete for A is still in flight.
+    act(() => {
+      useChatStore.getState().setActiveSession("ses_b")
+    })
+    await act(async () => {
+      resolveDelete()
+      await pending
+    })
+    expect(clearMessages).toHaveBeenCalledWith("ses_a")
+    expect(useChatStore.getState().activeSessionId).toBe("ses_b")
+    expect(useChatStore.getState().messages).toEqual([userMsg("b1")])
+    expect(useChatStore.getState().sessions.ses_a?.messages).toEqual([])
   })
 })

@@ -238,6 +238,54 @@ describe("useGlobalSearch", () => {
     })
     await waitFor(() => expect(runGlobalSearch).toHaveBeenCalled())
   })
+
+  it("hides stale results immediately during debounce, loading, scope change, and on error (U01)", async () => {
+    let resolveSecond!: (value: GlobalSearchOutcome) => void
+    runGlobalSearch
+      .mockResolvedValueOnce(outcome({ groups: [group], totalHits: 1 }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<GlobalSearchOutcome>((resolve) => {
+            resolveSecond = resolve
+          })
+      )
+      .mockRejectedValueOnce(new Error("search failed"))
+
+    const allCtx = { ...ctx, scope: "all" as const }
+    const cmdCtx = { ...ctx, scope: "commands" as const }
+    const { result, rerender } = renderHook(
+      ({ q, c }: { q: string; c: typeof ctx }) =>
+        useGlobalSearch({ rawQuery: q, ctx: c, enabled: true }),
+      { initialProps: { q: "alpha", c: allCtx } }
+    )
+    await act(async () => {
+      jest.advanceTimersByTime(GLOBAL_SEARCH_DEBOUNCE_MS + 1)
+    })
+    await waitFor(() => expect(result.current.outcome?.totalHits).toBe(1))
+
+    // Changing rawQuery hides the previous query's outcome immediately during debounce.
+    rerender({ q: "beta", c: allCtx })
+    expect(result.current.outcome).toBeNull()
+    expect(result.current.loading).toBe(true)
+
+    // Still hidden while the new query is in flight.
+    await act(async () => {
+      jest.advanceTimersByTime(GLOBAL_SEARCH_DEBOUNCE_MS + 1)
+    })
+    await waitFor(() => expect(runGlobalSearch).toHaveBeenCalledTimes(2))
+    expect(result.current.outcome).toBeNull()
+
+    await act(async () => {
+      resolveSecond(outcome({ groups: [group], totalHits: 2 }))
+    })
+    await waitFor(() => expect(result.current.outcome?.totalHits).toBe(2))
+
+    // Switching scope invalidates the previous scope's outcome immediately, and an error keeps it null.
+    rerender({ q: "beta", c: cmdCtx })
+    expect(result.current.outcome).toBeNull()
+    await waitFor(() => expect(result.current.error?.message).toBe("search failed"))
+    expect(result.current.outcome).toBeNull()
+  })
 })
 
 describe("pendingChatRows", () => {

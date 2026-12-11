@@ -178,13 +178,27 @@ const item = (
   ...over,
 })
 
-function setup(hostOver: Partial<Parameters<typeof useGlobalSearchActions>[0]["host"]> = {}) {
+function setup(
+  hostOver: Partial<Parameters<typeof useGlobalSearchActions>[0]["host"]> = {},
+  optionsOver: Partial<Parameters<typeof useGlobalSearchActions>[0]> = {}
+) {
   const host = { onOpenSettings: jest.fn(), ...hostOver }
   const select = jest.fn()
   const create = jest.fn(async () => ({ id: "new" }))
   const close = jest.fn()
-  const hook = renderHook(() => useGlobalSearchActions({ host, sessions, select, create, close }))
-  return { host, select, create, close, ...hook }
+  const onRequestClearConversation = jest.fn()
+  const hook = renderHook(() =>
+    useGlobalSearchActions({
+      host,
+      sessions,
+      select,
+      create,
+      close,
+      onRequestClearConversation,
+      ...optionsOver,
+    })
+  )
+  return { host, select, create, close, onRequestClearConversation, ...hook }
 }
 
 beforeEach(() => {
@@ -280,6 +294,16 @@ describe("useGlobalSearchActions", () => {
     expect(projectState.setActiveProject).toHaveBeenCalledWith("p9")
     await act(() => result.current.runAction({ type: "switch-guild", kind: "team", teamId: "t1" }))
     expect(uiState.setSelectedGuild).toHaveBeenLastCalledWith({ kind: "team", teamId: "t1" })
+    // C04: selecting a Team from a non-home route navigates back to `/`.
+    expect(push).toHaveBeenLastCalledWith("/")
+    push.mockClear()
+    mockPathname = "/"
+    const { result: homeResult } = setup()
+    await act(() =>
+      homeResult.current.runAction({ type: "switch-guild", kind: "team", teamId: "t1" })
+    )
+    expect(push).not.toHaveBeenCalled()
+    mockPathname = "/inbox/c"
     await act(() => result.current.runAction({ type: "switch-guild", kind: "canvas" }))
     expect(uiState.setSelectedGuild).toHaveBeenLastCalledWith({ kind: "canvas" })
     expect(push).toHaveBeenLastCalledWith("/")
@@ -315,7 +339,7 @@ describe("useGlobalSearchActions", () => {
   })
 
   it("runs every built-in command", async () => {
-    const { result, host, create } = setup()
+    const { result, host, create, onRequestClearConversation } = setup()
     const run = (id: string) => act(() => result.current.runCommand(id))
     await run("new-chat")
     expect(create).toHaveBeenCalled()
@@ -333,16 +357,21 @@ describe("useGlobalSearchActions", () => {
       expect.objectContaining({ shareTitle: "Active chat" })
     )
 
+    // C02: clear-conversation requests confirmation with a frozen target and never deletes directly.
     await run("clear-conversation")
-    expect(clearMessages).toHaveBeenCalledWith("s1")
-    expect(chatState.replaceMessages).toHaveBeenCalledWith([])
-    expect(toast.success).toHaveBeenCalledWith("toasts.conversationCleared")
-    clearMessages.mockRejectedValueOnce(new Error("locked"))
-    await run("clear-conversation")
-    expect(toast.error).toHaveBeenCalledWith("locked")
+    expect(clearMessages).not.toHaveBeenCalled()
+    expect(chatState.replaceMessages).not.toHaveBeenCalled()
+    expect(onRequestClearConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "s1" })
+    )
     chatState.activeSessionId = null
-    clearMessages.mockClear()
+    onRequestClearConversation.mockClear()
     await run("clear-conversation")
+    expect(onRequestClearConversation).not.toHaveBeenCalled()
+    // Without a confirmation handler, clear-conversation is refused outright.
+    chatState.activeSessionId = "s1"
+    const { result: noConfirmResult } = setup({}, { onRequestClearConversation: undefined })
+    await act(() => noConfirmResult.current.runCommand("clear-conversation"))
     expect(clearMessages).not.toHaveBeenCalled()
 
     await run("toggle-theme")

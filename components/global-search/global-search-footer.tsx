@@ -78,8 +78,11 @@ export function GlobalSearchFooter({
                 {t("footer.open")}
               </span>
               <span className="hidden items-center gap-1 sm:flex">
-                {/* i18n-exempt: keyboard key legend */}
-                <Kbd>Tab</Kbd>
+                <KbdGroup>
+                  {/* i18n-exempt: keyboard key legend */}
+                  <Kbd>Alt</Kbd>
+                  <Kbd>1–7</Kbd>
+                </KbdGroup>
                 {t("footer.scopes")}
               </span>
               <span className="hidden items-center gap-1 sm:flex">

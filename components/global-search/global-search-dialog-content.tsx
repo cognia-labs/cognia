@@ -25,6 +25,7 @@
  * and would also take mouse hover away on desktop and on hybrid touch laptops.
  */
 
+import dynamic from "next/dynamic"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
 import { SearchIcon } from "lucide-react"
@@ -34,7 +35,16 @@ import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerE
 import { Command as CommandPrimitive } from "cmdk"
 import { loggers } from "@cognia/logging"
 
+import type { ClearConversationTarget } from "@/components/chat/dialogs/clear-conversation-trigger"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
+
+const ClearConversationDialog = dynamic(
+  () =>
+    import("@/components/chat/dialogs/clear-conversation-trigger").then(
+      (m) => m.ClearConversationDialog
+    ),
+  { ssr: false }
+)
 import { CommandGroup, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command"
 import {
   Dialog,
@@ -74,7 +84,7 @@ import { GlobalSearchFooter } from "./global-search-footer"
 import { GlobalSearchResultRow } from "./global-search-result-row"
 import { GlobalSearchSyntaxHelp } from "./global-search-syntax-help"
 import { isReferenceable, referenceCandidateFor } from "@/lib/global-search/referenceable"
-import { cycleScope, GlobalSearchScopeTabs, scopeForDigit } from "./global-search-scope-tabs"
+import { GlobalSearchScopeTabs, scopeForDigit } from "./global-search-scope-tabs"
 
 const log = loggers.ui
 
@@ -259,12 +269,14 @@ export function GlobalSearchDialogContent({
     }
   }, [isControlled, open, pendingSeed])
 
+  const [pendingClearTarget, setPendingClearTarget] = useState<ClearConversationTarget | null>(null)
   const { runItem, runStoredAction } = useGlobalSearchActions({
     host,
     sessions,
     select,
     create,
     close,
+    onRequestClearConversation: setPendingClearTarget,
   })
 
   const queryStartedAtRef = useRef<number | null>(null)
@@ -272,13 +284,21 @@ export function GlobalSearchDialogContent({
   const lastSettledQueryRef = useRef<string | null>(null)
   const lastOutcomeCountRef = useRef(0)
 
+  const isEmptyQuery = parsed.text.length === 0 && parsed.tokens.length === 0
+  const hasFreshResults = !isEmptyQuery && !error && !loading && outcome !== null
+  const groups = useMemo(
+    () => (hasFreshResults && outcome ? outcome.groups : []),
+    [hasFreshResults, outcome]
+  )
+
   const handleSelect = useCallback(
     (item: GlobalSearchItem) => {
+      if (!isEmptyQuery && !hasFreshResults) return
       searchActivatedRef.current = true
       if (parsed.text) recordRecentQuery(parsed.raw)
       runItem(item)
     },
-    [parsed, runItem]
+    [isEmptyQuery, hasFreshResults, parsed, runItem]
   )
 
   /**
@@ -290,13 +310,14 @@ export function GlobalSearchDialogContent({
    */
   const handleReference = useCallback(
     (item: GlobalSearchItem) => {
+      if (!hasFreshResults) return
       const candidate = referenceCandidateFor(item)
       if (!candidate) return
       searchActivatedRef.current = true
       if (parsed.text) recordRecentQuery(parsed.raw)
       runItem({ ...item, action: { type: "reference-in-composer", candidate } })
     },
-    [parsed, runItem]
+    [hasFreshResults, parsed, runItem]
   )
 
   // Track global-search settled hit buckets (including zero-results), latency,
@@ -373,18 +394,14 @@ export function GlobalSearchDialogContent({
     setLimit(undefined)
   }, [])
 
-  const groups = useMemo(() => outcome?.groups ?? [], [outcome])
-
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       // A soft keyboard's letters arrive as `Unidentified` / plain characters
       // and do not count; only keys that move cmdk's highlight bring it back.
       if (isListNavigationKey(event)) setLastInputMode("keyboard")
-      if (event.key === "Tab") {
-        event.preventDefault()
-        changeScope(cycleScope(scope, event.shiftKey ? -1 : 1))
-        return
-      }
+      // Tab / Shift+Tab are deliberately NOT intercepted here so keyboard users
+      // can reach every control in the modal (scope tabs, syntax help, filter
+      // chip remove buttons) via standard dialog focus traversal (U02).
       if (event.altKey && /^[1-9]$/.test(event.key)) {
         const next = scopeForDigit(Number(event.key))
         if (next) {
@@ -403,6 +420,7 @@ export function GlobalSearchDialogContent({
         // worse than one that does nothing on the rest, because the two
         // outcomes are not undoable in the same way.
         event.preventDefault()
+        if (!hasFreshResults) return
         const selected = (event.currentTarget as HTMLElement).querySelector(
           '[data-testid="global-search-row"][data-selected="true"]'
         )
@@ -422,11 +440,10 @@ export function GlobalSearchDialogContent({
         setRawQuery(removeFilterToken(rawQuery, parsed.tokens[parsed.tokens.length - 1]!))
       }
     },
-    [changeScope, scope, rawQuery, parsed.text, parsed.tokens, handleReference, groups]
+    [changeScope, rawQuery, parsed.text, parsed.tokens, handleReference, groups, hasFreshResults]
   )
 
-  const isEmptyQuery = parsed.text.length === 0 && parsed.tokens.length === 0
-  const showEmpty = !isEmptyQuery && !loading && !error && groups.length === 0
+  const showEmpty = !isEmptyQuery && !loading && !error && hasFreshResults && groups.length === 0
   const placeholder = scope === "all" ? t("placeholder") : t(`placeholders.${scope}`)
 
   // Per-scope hit counts for the tab suffixes (only meaningful in *All*).
@@ -462,182 +479,194 @@ export function GlobalSearchDialogContent({
       : t(`kinds.${group.kind}`)
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
-      <DialogContent
-        showCloseButton={false}
-        className={cn(
-          "overflow-hidden p-0",
-          fullScreen
-            ? "top-0 left-0 h-[100dvh] max-w-none translate-x-0 translate-y-0 rounded-none border-0 pt-[env(safe-area-inset-top)]"
-            : "sm:max-w-2xl"
-        )}
-        style={fullScreen && keyboardHeight > 0 ? { paddingBottom: keyboardHeight } : undefined}
-        data-testid="global-search-dialog"
-      >
-        {/* Inside the content so the accessible name only exists while open. */}
-        <DialogHeader className="sr-only">
-          <DialogTitle>{t("title")}</DialogTitle>
-          <DialogDescription>{t("description")}</DialogDescription>
-        </DialogHeader>
-        <CommandPrimitive
-          shouldFilter={false}
-          loop
-          label={t("title")}
-          onKeyDown={handleKeyDown}
-          onPointerDownCapture={handlePointerDownCapture}
-          data-slot="command"
-          data-input-mode={inputMode}
+    <>
+      <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
+        <DialogContent
+          showCloseButton={false}
           className={cn(
-            "flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-popover text-popover-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group]]:px-2 [&_[cmdk-item]]:px-2 [&_[cmdk-item]_svg]:h-4 [&_[cmdk-item]_svg]:w-4",
-            // Touch: the row cmdk keeps "active" was not chosen by the user, so
-            // it is not painted as chosen; a press paints the row being
-            // pressed instead.
-            "data-[input-mode=touch]:[&_[cmdk-item][data-selected=true]]:bg-transparent data-[input-mode=touch]:[&_[cmdk-item][data-selected=true]]:text-inherit data-[input-mode=touch]:[&_[cmdk-item]:active]:bg-accent",
-            fullScreen && "rounded-none"
+            "overflow-hidden p-0",
+            fullScreen
+              ? "top-0 left-0 h-[100dvh] max-w-none translate-x-0 translate-y-0 rounded-none border-0 pt-[env(safe-area-inset-top)]"
+              : "sm:max-w-2xl"
           )}
+          style={fullScreen && keyboardHeight > 0 ? { paddingBottom: keyboardHeight } : undefined}
+          data-testid="global-search-dialog"
         >
-          <GlobalSearchScopeTabs value={scope} onChange={changeScope} counts={counts} />
-          <div
-            data-slot="command-input-wrapper"
-            className="flex h-11 shrink-0 items-center gap-2 border-b pr-1.5 pl-3"
-          >
-            <SearchIcon className="size-4 shrink-0 opacity-50" aria-hidden />
-            <CommandPrimitive.Input
-              value={rawQuery}
-              onValueChange={setRawQuery}
-              placeholder={placeholder}
-              autoFocus
-              data-slot="command-input"
-              data-testid="global-search-input"
-              className={cn(
-                "flex h-10 w-full min-w-0 rounded-md bg-transparent py-3 text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
-                // 16px on the phone: anything smaller makes iOS zoom on focus.
-                fullScreen && "text-base"
-              )}
-            />
-            {loading ? <Spinner className="size-4 shrink-0" aria-hidden /> : null}
-            <GlobalSearchSyntaxHelp />
-          </div>
-          <GlobalSearchFilterChips
-            tokens={parsed.tokens}
-            onRemove={(token) => setRawQuery(removeFilterToken(rawQuery, token))}
-            // Only for the IMPLICIT case: with an explicit `workspace:` token
-            // the ordinary removable chip already says it, and two chips for
-            // one filter is how a surface starts contradicting itself.
-            workspaceScope={
-              parsed.filters.workspace === "current" &&
-              !parsed.tokens.some((token) => token.key === "workspace") &&
-              activeWorkspaceName
-                ? {
-                    name: activeWorkspaceName,
-                    onWiden: () => setRawQuery(setFilterToken(rawQuery, "workspace", "all")),
-                  }
-                : null
-            }
-            className="shrink-0 pt-2"
-          />
-          <CommandList
-            label={t("suggestions")}
-            onPointerMoveCapture={handleListPointerMoveCapture}
+          {/* Inside the content so the accessible name only exists while open. */}
+          <DialogHeader className="sr-only">
+            <DialogTitle>{t("title")}</DialogTitle>
+            <DialogDescription>{t("description")}</DialogDescription>
+          </DialogHeader>
+          <CommandPrimitive
+            shouldFilter={false}
+            loop
+            label={t("title")}
+            onKeyDown={handleKeyDown}
+            onPointerDownCapture={handlePointerDownCapture}
+            data-slot="command"
+            data-input-mode={inputMode}
             className={cn(
-              "max-h-[min(60vh,560px)] overscroll-contain [-webkit-overflow-scrolling:touch]",
-              // The list is the one flexible region: when the keyboard shrinks
-              // the viewport it shrinks with it and keeps scrolling.
-              fullScreen && "max-h-none min-h-0 flex-1 pb-[env(safe-area-inset-bottom)]"
+              "flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-popover text-popover-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group]]:px-2 [&_[cmdk-item]]:px-2 [&_[cmdk-item]_svg]:h-4 [&_[cmdk-item]_svg]:w-4",
+              // Touch: the row cmdk keeps "active" was not chosen by the user, so
+              // it is not painted as chosen; a press paints the row being
+              // pressed instead.
+              "data-[input-mode=touch]:[&_[cmdk-item][data-selected=true]]:bg-transparent data-[input-mode=touch]:[&_[cmdk-item][data-selected=true]]:text-inherit data-[input-mode=touch]:[&_[cmdk-item]:active]:bg-accent",
+              fullScreen && "rounded-none"
             )}
           >
-            {isEmptyQuery ? (
-              <GlobalSearchEmptyState
-                suggestions={suggestions}
-                onPickQuery={(query) => setRawQuery(query)}
-                onPickRecent={handleRecent}
-                onSelect={handleSelect}
-              />
-            ) : null}
-
-            {error ? (
-              <div className="px-3 py-6 text-center text-sm text-muted-foreground" role="alert">
-                {t("error", { message: error.message })}
-              </div>
-            ) : null}
-
-            {showEmpty ? (
-              <div className="px-3 py-8 text-center text-sm" data-testid="global-search-empty">
-                {parsed.text ? (
-                  <>
-                    <p>{t("empty", { query: parsed.text })}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{t("emptyHint")}</p>
-                  </>
-                ) : (
-                  // Filters only, no words yet.
-                  <p className="text-xs text-muted-foreground">{t("emptyFilters")}</p>
+            <GlobalSearchScopeTabs value={scope} onChange={changeScope} counts={counts} />
+            <div
+              data-slot="command-input-wrapper"
+              className="flex h-11 shrink-0 items-center gap-2 border-b pr-1.5 pl-3"
+            >
+              <SearchIcon className="size-4 shrink-0 opacity-50" aria-hidden />
+              <CommandPrimitive.Input
+                value={rawQuery}
+                onValueChange={setRawQuery}
+                placeholder={placeholder}
+                autoFocus
+                data-slot="command-input"
+                data-testid="global-search-input"
+                className={cn(
+                  "flex h-10 w-full min-w-0 rounded-md bg-transparent py-3 text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
+                  // 16px on the phone: anything smaller makes iOS zoom on focus.
+                  fullScreen && "text-base"
                 )}
-              </div>
-            ) : null}
+              />
+              {loading ? <Spinner className="size-4 shrink-0" aria-hidden /> : null}
+              <GlobalSearchSyntaxHelp />
+            </div>
+            <GlobalSearchFilterChips
+              tokens={parsed.tokens}
+              onRemove={(token) => setRawQuery(removeFilterToken(rawQuery, token))}
+              // Only for the IMPLICIT case: with an explicit `workspace:` token
+              // the ordinary removable chip already says it, and two chips for
+              // one filter is how a surface starts contradicting itself.
+              workspaceScope={
+                parsed.filters.workspace === "current" &&
+                !parsed.tokens.some((token) => token.key === "workspace") &&
+                activeWorkspaceName
+                  ? {
+                      name: activeWorkspaceName,
+                      onWiden: () => setRawQuery(setFilterToken(rawQuery, "workspace", "all")),
+                    }
+                  : null
+              }
+              className="shrink-0 pt-2"
+            />
+            <CommandList
+              label={t("suggestions")}
+              onPointerMoveCapture={handleListPointerMoveCapture}
+              className={cn(
+                "max-h-[min(60vh,560px)] overscroll-contain [-webkit-overflow-scrolling:touch]",
+                // The list is the one flexible region: when the keyboard shrinks
+                // the viewport it shrinks with it and keeps scrolling.
+                fullScreen && "max-h-none min-h-0 flex-1 pb-[env(safe-area-inset-bottom)]"
+              )}
+            >
+              {isEmptyQuery ? (
+                <GlobalSearchEmptyState
+                  suggestions={suggestions}
+                  onPickQuery={(query) => setRawQuery(query)}
+                  onPickRecent={handleRecent}
+                  onSelect={handleSelect}
+                />
+              ) : null}
 
-            {!isEmptyQuery
-              ? groups.map((group, index) => (
-                  <div key={group.providerId} data-testid={`global-search-group-${group.kind}`}>
-                    {index > 0 ? <CommandSeparator /> : null}
-                    <CommandGroup heading={groupHeading(group)}>
-                      {group.error ? (
-                        <CommandItem disabled value={`error:${group.providerId}`}>
-                          <span className="text-xs text-muted-foreground">
-                            {t("error", { message: group.error })}
-                          </span>
-                        </CommandItem>
-                      ) : null}
-                      {group.items.map((item) => (
-                        <GlobalSearchResultRow
-                          key={item.id}
-                          item={item}
-                          onSelect={handleSelect}
-                          onReference={handleReference}
-                        />
-                      ))}
-                      {group.truncated && scope === "all" ? (
-                        <CommandItem
-                          value={`show-all:${group.providerId}`}
-                          onSelect={() => changeScope(primaryScopeOf(group.kind))}
-                          className="justify-center text-xs text-muted-foreground"
-                          data-testid={`global-search-show-all-${group.kind}`}
-                        >
-                          {t("showAll", {
-                            count: group.total,
-                            scope: t(`scopes.${primaryScopeOf(group.kind)}`),
-                          })}
-                        </CommandItem>
-                      ) : null}
-                      {group.truncated && scope !== "all" ? (
-                        <CommandItem
-                          value={`show-more:${group.providerId}`}
-                          onSelect={() =>
-                            setLimit(
-                              (current) => (current ?? SCOPED_GROUP_LIMIT) + SCOPED_GROUP_LIMIT
-                            )
-                          }
-                          className="justify-center text-xs text-muted-foreground"
-                          data-testid={`global-search-show-more-${group.kind}`}
-                        >
-                          {t("showMore")}
-                        </CommandItem>
-                      ) : null}
-                    </CommandGroup>
-                  </div>
-                ))
-              : null}
+              {error ? (
+                <div className="px-3 py-6 text-center text-sm text-muted-foreground" role="alert">
+                  {t("error", { message: error.message })}
+                </div>
+              ) : null}
 
-            <PluginExtensionSlot point="command-palette" className="border-t pt-1 empty:hidden" />
-          </CommandList>
-          <GlobalSearchFooter
-            totalHits={outcome && !isEmptyQuery ? outcome.totalHits : null}
-            tookMs={outcome && !isEmptyQuery ? outcome.tookMs : null}
-            coverage={outcome && !isEmptyQuery ? outcome.coverage : "complete"}
-            loading={loading}
-            compact={fullScreen}
-          />
-        </CommandPrimitive>
-      </DialogContent>
-    </Dialog>
+              {showEmpty ? (
+                <div className="px-3 py-8 text-center text-sm" data-testid="global-search-empty">
+                  {parsed.text ? (
+                    <>
+                      <p>{t("empty", { query: parsed.text })}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">{t("emptyHint")}</p>
+                    </>
+                  ) : (
+                    // Filters only, no words yet.
+                    <p className="text-xs text-muted-foreground">{t("emptyFilters")}</p>
+                  )}
+                </div>
+              ) : null}
+
+              {hasFreshResults
+                ? groups.map((group, index) => (
+                    <div key={group.providerId} data-testid={`global-search-group-${group.kind}`}>
+                      {index > 0 ? <CommandSeparator /> : null}
+                      <CommandGroup heading={groupHeading(group)}>
+                        {group.error ? (
+                          <CommandItem disabled value={`error:${group.providerId}`}>
+                            <span className="text-xs text-muted-foreground">
+                              {t("error", { message: group.error })}
+                            </span>
+                          </CommandItem>
+                        ) : null}
+                        {group.items.map((item) => (
+                          <GlobalSearchResultRow
+                            key={item.id}
+                            item={item}
+                            onSelect={handleSelect}
+                            onReference={handleReference}
+                          />
+                        ))}
+                        {group.truncated && scope === "all" ? (
+                          <CommandItem
+                            value={`show-all:${group.providerId}`}
+                            onSelect={() => changeScope(primaryScopeOf(group.kind))}
+                            className="justify-center text-xs text-muted-foreground"
+                            data-testid={`global-search-show-all-${group.kind}`}
+                          >
+                            {t("showAll", {
+                              count: group.total,
+                              scope: t(`scopes.${primaryScopeOf(group.kind)}`),
+                            })}
+                          </CommandItem>
+                        ) : null}
+                        {group.truncated && scope !== "all" ? (
+                          <CommandItem
+                            value={`show-more:${group.providerId}`}
+                            onSelect={() =>
+                              setLimit(
+                                (current) => (current ?? SCOPED_GROUP_LIMIT) + SCOPED_GROUP_LIMIT
+                              )
+                            }
+                            className="justify-center text-xs text-muted-foreground"
+                            data-testid={`global-search-show-more-${group.kind}`}
+                          >
+                            {t("showMore")}
+                          </CommandItem>
+                        ) : null}
+                      </CommandGroup>
+                    </div>
+                  ))
+                : null}
+
+              <PluginExtensionSlot point="command-palette" className="border-t pt-1 empty:hidden" />
+            </CommandList>
+            <GlobalSearchFooter
+              totalHits={hasFreshResults && outcome ? outcome.totalHits : null}
+              tookMs={hasFreshResults && outcome ? outcome.tookMs : null}
+              coverage={hasFreshResults && outcome ? outcome.coverage : "complete"}
+              loading={loading}
+              compact={fullScreen}
+            />
+          </CommandPrimitive>
+        </DialogContent>
+      </Dialog>
+      {pendingClearTarget ? (
+        <ClearConversationDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setPendingClearTarget(null)
+          }}
+          target={pendingClearTarget}
+          verifySessionExists
+        />
+      ) : null}
+    </>
   )
 }

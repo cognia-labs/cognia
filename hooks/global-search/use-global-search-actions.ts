@@ -52,6 +52,7 @@ import { checkDesktopUpdateCandidate } from "@/lib/updates/desktop-check"
 import { openRecorder } from "@/stores/skills/recorder-store"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
+import type { ClearConversationTarget } from "@/components/chat/dialogs/clear-conversation-trigger"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { useUIStore } from "@/stores/ui"
 import { requestComposerReference } from "@/lib/chat/composer-reference-request"
@@ -86,6 +87,8 @@ export interface UseGlobalSearchActionsOptions {
   }) => Promise<{ id: string }>
   /** Called before the effect runs — the dialog closes itself here. */
   close: () => void
+  /** Opens the shared clear-conversation confirmation dialog for the frozen target (C02). */
+  onRequestClearConversation?: (target: ClearConversationTarget) => void
 }
 
 export function useGlobalSearchActions({
@@ -94,6 +97,7 @@ export function useGlobalSearchActions({
   select,
   create,
   close,
+  onRequestClearConversation,
 }: UseGlobalSearchActionsOptions) {
   const t = useTranslations("globalSearch")
   const tExport = useTranslations("export")
@@ -251,15 +255,15 @@ export function useGlobalSearchActions({
         case "clear-conversation": {
           const sessionId = useChatStore.getState().activeSessionId
           if (!sessionId) return
-          try {
-            const { clearMessages } = await import("@/lib/db/messages")
-            await clearMessages(sessionId)
-            useChatStore.getState().replaceMessages([])
-            toast.success(t("toasts.conversationCleared"))
-          } catch (err) {
-            log.error("global-search clear-conversation failed", err, { sessionId })
-            toast.error(err instanceof Error ? err.message : String(err))
+          if (!onRequestClearConversation) {
+            log.warn("global-search clear-conversation refused without confirmation handler", {
+              sessionId,
+            })
+            return
           }
+          const { captureClearConversationTarget } =
+            await import("@/components/chat/dialogs/clear-conversation-trigger")
+          onRequestClearConversation(captureClearConversationTarget(sessionId))
           return
         }
         case "toggle-theme": {
@@ -415,6 +419,7 @@ export function useGlobalSearchActions({
       runPageLayoutCommand,
       setNavRailCollapsed,
       moveNavRail,
+      onRequestClearConversation,
     ]
   )
 
@@ -478,8 +483,10 @@ export function useGlobalSearchActions({
             ui.setSelectedGuild({ kind: "team", teamId: action.teamId })
           } else {
             ui.setSelectedGuild({ kind: action.kind === "team" ? "dm" : action.kind })
-            router.push("/")
           }
+          // Team and DM/Canvas views live on the home route (`/`), so selecting
+          // a guild from Settings or another page must navigate home (C04).
+          if (!isOnChatRoute(pathname)) router.push(CHAT_ROUTE)
           return
         }
         case "new-chat-with-character": {

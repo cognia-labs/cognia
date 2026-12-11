@@ -156,11 +156,26 @@ export function clearRecentQueries(): void {
 
 // ---- items ---------------------------------------------------------------
 
+/** Destructive commands that must never be saved to or replayed from recents (C02). */
+const NON_RECENT_COMMAND_IDS: ReadonlySet<string> = new Set(["clear-conversation"])
+
+function isBlockedRecentAction(action: unknown): boolean {
+  if (!action || typeof action !== "object") return true
+  const candidate = action as { type?: unknown; id?: unknown }
+  return (
+    candidate.type === "command" &&
+    typeof candidate.id === "string" &&
+    NON_RECENT_COMMAND_IDS.has(candidate.id)
+  )
+}
+
 /** Project an item's action into its stored form; `null` when it cannot be stored. */
 export function toStoredAction(action: GlobalSearchAction): StoredRecentAction | null {
   switch (action.type) {
     case "callback":
       return null
+    case "command":
+      return NON_RECENT_COMMAND_IDS.has(action.id) ? null : action
     case "quick-action":
       return { type: "quick-action-ref", fullId: action.entry.fullId }
     default:
@@ -180,7 +195,8 @@ export function listRecentItems(): RecentItem[] {
       typeof (r as RecentItem).id === "string" &&
       typeof (r as RecentItem).kind === "string" &&
       typeof (r as RecentItem).title === "string" &&
-      typeof (r as RecentItem).action === "object"
+      typeof (r as RecentItem).action === "object" &&
+      !isBlockedRecentAction((r as RecentItem).action)
   )
 }
 

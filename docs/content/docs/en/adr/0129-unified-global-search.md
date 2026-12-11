@@ -57,7 +57,7 @@ An audit of every "search" entry in the three shells found no unified registry �
 
 ### 4. Dialog anatomy
 
-`CommandDialog` with `shouldFilter={false}` (ranking is the engine's job): a scope tab row (`Tab` / `Shift+Tab` cycle, `Alt+1…7` jump), the input with active-filter chips (removable), grouped results with per-kind rows (`global-search-result-row.tsx`), a "Show all N in <scope>" trailer per group in *All*, an empty state (recent searches, recently opened, suggestions), and a footer with keyboard hints, hit count, elapsed time and the coverage note ("still indexing older history"). Mobile renders the same tree full-height.
+`CommandDialog` with `shouldFilter={false}` (ranking is the engine's job): a scope tab row (`Alt+1…7` jump and WAI-ARIA roving `ArrowLeft`/`ArrowRight`/`Home`/`End` on the tablist; `Tab` / `Shift+Tab` stays reserved for standard keyboard focus traversal across modal controls such as syntax help and filter chip removal), the input with active-filter chips (removable), grouped results with per-kind rows (`global-search-result-row.tsx`), a "Show all N in <scope>" trailer per group in *All*, an empty state (recent searches, recently opened, suggestions), and a footer with keyboard hints, hit count, elapsed time and the coverage note ("still indexing older history"). Mobile renders the same tree full-height.
 
 ### 5. Out of scope / kept separate
 

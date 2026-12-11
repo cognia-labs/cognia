@@ -2,10 +2,14 @@
 
 /**
  * Scope tab row (ADR-0129): All · Chats · Messages · Commands · Pages · People
- * · Library. A `role="tablist"` of pills; the dialog owns keyboard cycling
- * (Tab / Shift+Tab, Alt+1…7) so the input never loses focus.
+ * · Library. A `role="tablist"` of pills with standard WAI-ARIA roving tabindex
+ * (`ArrowLeft` / `ArrowRight` / `Home` / `End`) alongside the dialog's
+ * `Alt+1…7` shortcut, so `Tab` / `Shift+Tab` stays free for keyboard traversal
+ * across every control in the modal (U02).
  */
 
+import { useRef } from "react"
+import type { KeyboardEvent as ReactKeyboardEvent } from "react"
 import { useTranslations } from "next-intl"
 
 import { GLOBAL_SEARCH_SCOPES, type GlobalSearchScope } from "@/lib/global-search/types"
@@ -26,6 +30,24 @@ export function GlobalSearchScopeTabs({
   className,
 }: GlobalSearchScopeTabsProps) {
   const t = useTranslations("globalSearch")
+  const tabRefs = useRef<Partial<Record<GlobalSearchScope, HTMLButtonElement | null>>>({})
+
+  const handleTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    scope: GlobalSearchScope
+  ) => {
+    let next: GlobalSearchScope | null = null
+    if (event.key === "ArrowRight") next = cycleScope(scope, 1)
+    else if (event.key === "ArrowLeft") next = cycleScope(scope, -1)
+    else if (event.key === "Home") next = GLOBAL_SEARCH_SCOPES[0]!
+    else if (event.key === "End") next = GLOBAL_SEARCH_SCOPES[GLOBAL_SEARCH_SCOPES.length - 1]!
+    if (!next) return
+    event.preventDefault()
+    event.stopPropagation()
+    onChange(next)
+    tabRefs.current[next]?.focus()
+  }
+
   return (
     <div
       role="tablist"
@@ -46,18 +68,23 @@ export function GlobalSearchScopeTabs({
         return (
           <button
             key={scope}
+            ref={(node) => {
+              tabRefs.current[scope] = node
+            }}
             type="button"
             role="tab"
             aria-selected={active}
-            tabIndex={-1}
+            tabIndex={active ? 0 : -1}
             data-scope={scope}
             data-state={active ? "active" : "inactive"}
             aria-keyshortcuts={`Alt+${index + 1}`}
-            // Never steal focus from the input: the tab is a pointer target only.
+            // Pointer clicks keep focus on the input while keyboard Tab / Arrow
+            // users can focus and traverse the tablist normally.
             onPointerDown={(event) => event.preventDefault()}
+            onKeyDown={(event) => handleTabKeyDown(event, scope)}
             onClick={() => onChange(scope)}
             className={cn(
-              "flex h-6 shrink-0 items-center gap-1 rounded-pill px-2.5 text-xs transition-colors",
+              "flex h-6 shrink-0 items-center gap-1 rounded-pill px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               active
                 ? "bg-primary text-primary-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground"

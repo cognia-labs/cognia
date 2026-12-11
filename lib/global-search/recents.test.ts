@@ -78,7 +78,7 @@ describe("global-search recents", () => {
     expect(listRecentItems()).toEqual([])
   })
 
-  it("stores quick actions by id", () => {
+  it("stores quick actions by id and never stores or lists destructive clear-conversation (C02)", () => {
     expect(
       toStoredAction({
         type: "quick-action",
@@ -86,10 +86,39 @@ describe("global-search recents", () => {
       })
     ).toEqual({ type: "quick-action-ref", fullId: "p:a" })
     expect(toStoredAction({ type: "callback", run: () => {} })).toBeNull()
+    expect(toStoredAction({ type: "command", id: "clear-conversation" })).toBeNull()
     expect(toStoredAction({ type: "navigate", href: "/x" })).toEqual({
       type: "navigate",
       href: "/x",
     })
+    recordRecentItem(
+      item("cmd:clear", {
+        kind: "action",
+        action: { type: "command", id: "clear-conversation" },
+      })
+    )
+    expect(listRecentItems()).toEqual([])
+    // Even legacy localStorage records containing clear-conversation are stripped on read.
+    window.localStorage.setItem(
+      RECENT_ITEMS_KEY,
+      JSON.stringify([
+        {
+          id: "cmd:clear",
+          kind: "action",
+          title: "Clear chat",
+          action: { type: "command", id: "clear-conversation" },
+          openedAt: 1,
+        },
+        {
+          id: "s1",
+          kind: "session",
+          title: "Keep me",
+          action: { type: "open-session", sessionId: "s1" },
+          openedAt: 2,
+        },
+      ])
+    )
+    expect(listRecentItems().map((r) => r.id)).toEqual(["s1"])
   })
 
   it("ignores malformed storage and notifies subscribers", () => {

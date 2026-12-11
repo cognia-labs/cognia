@@ -36,6 +36,27 @@ describe("GlobalSearchScopeTabs", () => {
     await userEvent.setup().click(screen.getByRole("tab", { name: /scopes.messages/ }))
     expect(onChange).toHaveBeenCalledWith("messages")
     expect(tabs[0]).toHaveAttribute("aria-keyshortcuts", "Alt+1")
+    // U02: WAI-ARIA roving tabindex lets keyboard users reach and arrow across scopes.
+    expect(screen.getByRole("tab", { name: /scopes.chats/ })).toHaveAttribute("tabIndex", "0")
+    expect(screen.getByRole("tab", { name: /scopes.all/ })).toHaveAttribute("tabIndex", "-1")
+    await userEvent.setup().keyboard("{ArrowRight}")
+  })
+
+  it("supports roving arrow, Home, and End keys on the scope tablist (U02)", async () => {
+    const onChange = jest.fn()
+    render(<GlobalSearchScopeTabs value="chats" onChange={onChange} />)
+    const chatsTab = screen.getByRole("tab", { name: /scopes.chats/ })
+    chatsTab.focus()
+    const user = userEvent.setup()
+    await user.keyboard("{ArrowRight}")
+    expect(onChange).toHaveBeenLastCalledWith("messages")
+    // Focus moved to the "messages" tab, so ArrowLeft steps back to "chats".
+    await user.keyboard("{ArrowLeft}")
+    expect(onChange).toHaveBeenLastCalledWith("chats")
+    await user.keyboard("{End}")
+    expect(onChange).toHaveBeenLastCalledWith("library")
+    await user.keyboard("{Home}")
+    expect(onChange).toHaveBeenLastCalledWith("all")
   })
 
   // Seven pills overflow a ~376px phone: the row must scroll sideways without a
