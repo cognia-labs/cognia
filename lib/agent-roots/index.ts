@@ -208,6 +208,8 @@ function asVendorRoots(value: unknown): VendorRoots | null {
   return hasAnyVendorRoot(roots) ? roots : null
 }
 
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
+
 export interface ResolveVendorRootsDeps {
   /** Override the IPC call (tests / CLI). */
   call?: <T>(command: string, args?: Record<string, unknown>) => Promise<T>
@@ -215,9 +217,15 @@ export interface ResolveVendorRootsDeps {
   homeDir?: () => Promise<string | null>
   /** Override OS-family detection (tests). */
   platform?: ExternalPlatform
+  /**
+   * Resolve roots from THIS local desktop machine (`localTransport`) instead of
+   * the routed execution host. Required for local desktop history scanners so
+   * pairing with a remote Host never hands remote paths to local `session_import_fs` (A18).
+   */
+  local?: boolean
 }
 
-let cached: Promise<VendorRoots> | null = null
+const cachedByScope = new Map<string, Promise<VendorRoots>>()
 
 async function resolveUncached(deps: ResolveVendorRootsDeps): Promise<VendorRoots> {
   // Desktop: the only place that can see the environment variables.
@@ -225,8 +233,9 @@ async function resolveUncached(deps: ResolveVendorRootsDeps): Promise<VendorRoot
     const call =
       deps.call ??
       (async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
-        const { transport } = await import("@/lib/tauri")
-        return transport.call<T>(command, args)
+        const mod = await import("@/lib/tauri")
+        const chosen = deps.local && mod.localTransport ? mod.localTransport : mod.transport
+        return chosen.call<T>(command, args)
       })
     const roots = asVendorRoots(await call<unknown>("agent_vendor_roots"))
     if (roots) return roots
@@ -239,23 +248,26 @@ async function resolveUncached(deps: ResolveVendorRootsDeps): Promise<VendorRoot
 }
 
 /**
- * Resolve (and cache) the vendor roots. The answer only changes when the
- * process' environment changes, so it is memoized for the app's lifetime; a
- * failed resolution is NOT cached so a later call can retry.
+ * Resolve (and cache per runtime scope) the vendor roots. A failed resolution
+ * is NOT cached so a later call can retry, and switching between local desktop
+ * and a paired Host never serves another target's roots (A18).
  */
 export async function resolveVendorRoots(deps: ResolveVendorRootsDeps = {}): Promise<VendorRoots> {
   // Explicit deps mean "don't touch (or poison) the shared cache".
   if (deps.call || deps.homeDir || deps.platform) return resolveUncached(deps)
-  if (!cached) {
-    cached = resolveUncached(deps).then((roots) => {
-      if (!hasAnyVendorRoot(roots)) cached = null
+  const scopeKey = deps.local ? "__local__" : getRuntimeTargetScopeKey()
+  let pending = cachedByScope.get(scopeKey)
+  if (!pending) {
+    pending = resolveUncached(deps).then((roots) => {
+      if (!hasAnyVendorRoot(roots)) cachedByScope.delete(scopeKey)
       return roots
     })
+    cachedByScope.set(scopeKey, pending)
   }
-  return cached
+  return pending
 }
 
 /** Drop the memoized roots. Tests only. */
 export function __resetVendorRootsCacheForTesting(): void {
-  cached = null
+  cachedByScope.clear()
 }

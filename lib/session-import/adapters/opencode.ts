@@ -30,7 +30,12 @@ import type {
   SessionScanInput,
   SessionSummary,
 } from "../types"
-import { opencodeDataDirs, readOpencodeSessions } from "./opencode-db"
+import {
+  opencodeDataDirs,
+  readOpencodeSessions,
+  readOpencodeSessionsByIds,
+  readOpencodeSessionSummaries,
+} from "./opencode-db"
 
 export { parseOpencodeExport }
 
@@ -210,6 +215,61 @@ export const opencodeSessionSource: AgentSessionSourceAdapter = {
   },
 
   async listSessions(input: SessionScanInput) {
+    if (!input.pickedFiles?.length) {
+      // On desktop without a custom reader, list from lightweight SQLite
+      // summaries so discovery and watch checks skip the `part` table (A23).
+      const lightweight = await readOpencodeSessionSummaries(input.home)
+      if (lightweight !== null) {
+        const byId = new Map(lightweight.map((row) => [row.id, row]))
+        const childrenByParent = new Map<string, typeof lightweight>()
+        for (const row of lightweight) {
+          if (!row.parentId || row.messageCount === 0) continue
+          const children = childrenByParent.get(row.parentId) ?? []
+          children.push(row)
+          childrenByParent.set(row.parentId, children)
+        }
+        const roots = lightweight.filter(
+          (row) => row.messageCount > 0 && (!row.parentId || !byId.has(row.parentId))
+        )
+        const seenLocator = new Map<string, number>()
+        return roots
+          .map((row): SessionSummary => {
+            const count = seenLocator.get(row.id) ?? 0
+            seenLocator.set(row.id, count + 1)
+            const locator = count === 0 ? row.id : `${row.id}#${count}`
+            const descendants: typeof lightweight = []
+            const visited = new Set<string>([row.id])
+            const stack = [...(childrenByParent.get(row.id) ?? [])]
+            while (stack.length > 0) {
+              const child = stack.pop()!
+              if (visited.has(child.id)) continue
+              visited.add(child.id)
+              descendants.push(child)
+              stack.push(...(childrenByParent.get(child.id) ?? []))
+            }
+            const updatedAt = descendants.reduce(
+              (newest, d) => Math.max(newest, d.updatedAt),
+              row.updatedAt
+            )
+            const watchRevision = [
+              row.watchRevision ?? `${row.id}:${row.updatedAt}:${row.messageCount}`,
+              ...descendants
+                .map((d) => d.watchRevision ?? `${d.id}:${d.updatedAt}:${d.messageCount}`)
+                .sort(),
+            ].join("|")
+            return {
+              ref: { sourceId: "opencode", originalSessionId: row.id, locator },
+              title: row.title,
+              sourceId: "opencode",
+              messageCount: row.messageCount,
+              updatedAt,
+              watchRevision,
+              cwd: row.cwd,
+            }
+          })
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+      }
+    }
     const { sessions, locatorBySession } = await collectSessions(input)
     const tree = opencodeSessionTree(sessions)
     return tree.roots
@@ -230,6 +290,20 @@ export const opencodeSessionSource: AgentSessionSourceAdapter = {
   },
 
   async parseSession(ref: SessionRef, input: SessionScanInput) {
+    if (!input.pickedFiles?.length && !sessionCache.has(input)) {
+      const targeted = await readOpencodeSessionsByIds(input.home, [ref.originalSessionId])
+      if (targeted !== null && targeted.length > 0) {
+        const childrenByParent = new Map<string, OpencodeSession[]>()
+        for (const s of targeted) {
+          if (s.messages.length === 0 || !s.parentId) continue
+          const children = childrenByParent.get(s.parentId) ?? []
+          children.push(s)
+          childrenByParent.set(s.parentId, children)
+        }
+        const found = targeted.find((s) => s.id === ref.originalSessionId) ?? targeted[0]
+        return buildOpencodeConversationTree(found, childrenByParent).conversation
+      }
+    }
     const { byLocator, byId, childrenByParent } = await collectSessions(input)
     const found = byLocator.get(ref.locator) ?? byId.get(ref.originalSessionId)
     if (!found) {

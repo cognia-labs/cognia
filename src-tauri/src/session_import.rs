@@ -213,6 +213,29 @@ pub async fn opencode_sessions_read(home: String) -> Result<Vec<Value>, String> 
     .map_err(|error| format!("opencode session reader task failed: {error}"))?
 }
 
+/// Lightweight OpenCode session summary scan skipping the `part` table (A23).
+#[tauri::command]
+pub async fn opencode_sessions_list(home: String) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cognia_agent_state::session_import::read_opencode_session_summaries(home)
+    })
+    .await
+    .map_err(|error| format!("opencode session summary task failed: {error}"))?
+}
+
+/// Targeted OpenCode session read for selected session IDs and their descendants (A23).
+#[tauri::command]
+pub async fn opencode_sessions_read_by_ids(
+    home: String,
+    session_ids: Vec<String>,
+) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cognia_agent_state::session_import::read_opencode_sessions_by_ids(home, session_ids)
+    })
+    .await
+    .map_err(|error| format!("opencode targeted session reader task failed: {error}"))?
+}
+
 /// Read-only SQLite projection for Cursor, Cline, and Copilot CLI histories.
 #[tauri::command]
 pub fn external_agent_sessions_read(source: String, home: String) -> Result<Vec<Value>, String> {

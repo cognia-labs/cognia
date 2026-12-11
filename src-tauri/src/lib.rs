@@ -754,6 +754,8 @@ pub fn run() {
             // ADR-0062 — external-agent session-history import. Reads OpenCode's
             // local SQLite store read-only for the session importer.
             session_import::opencode_sessions_read,
+            session_import::opencode_sessions_list,
+            session_import::opencode_sessions_read_by_ids,
             session_import::external_agent_sessions_read,
             session_import::session_import_fs,
             session_import::session_resume_cwd_exists,

@@ -45,6 +45,18 @@ export function opencodeDataDirs(
   return out.filter((dir, i) => out.indexOf(dir) === i)
 }
 
+export interface OpencodeSessionSummaryRow {
+  id: string
+  title: string
+  cwd?: string
+  model?: string
+  parentId?: string
+  createdAt: number
+  updatedAt: number
+  messageCount: number
+  watchRevision?: string
+}
+
 export type OpencodeReader = (home: string) => Promise<OpencodeSession[]>
 
 let reader: OpencodeReader | null = null
@@ -56,6 +68,37 @@ let reader: OpencodeReader | null = null
  */
 export function setOpencodeReader(fn: OpencodeReader | null): void {
   reader = fn
+}
+
+/** True when a custom reader (CLI or test mock) overrides the native Tauri commands. */
+export function hasCustomOpencodeReader(): boolean {
+  return reader !== null
+}
+
+/**
+ * Lightweight session summary scan on desktop that avoids reading the `part`
+ * table during discovery and watch watermark checks (A23). Returns `null` when
+ * a custom reader is installed or outside Tauri so callers fall back cleanly.
+ */
+export async function readOpencodeSessionSummaries(
+  home: string
+): Promise<OpencodeSessionSummaryRow[] | null> {
+  if (reader || !isTauri()) return null
+  const { invoke } = await import("@tauri-apps/api/core")
+  return invoke<OpencodeSessionSummaryRow[]>("opencode_sessions_list", { home })
+}
+
+/**
+ * Read only the requested OpenCode session IDs (plus descendants) on desktop
+ * so importing 1 session does not transfer the entire SQLite corpus over IPC (A23).
+ */
+export async function readOpencodeSessionsByIds(
+  home: string,
+  sessionIds: string[]
+): Promise<OpencodeSession[] | null> {
+  if (reader || !isTauri()) return null
+  const { invoke } = await import("@tauri-apps/api/core")
+  return invoke<OpencodeSession[]>("opencode_sessions_read_by_ids", { home, sessionIds })
 }
 
 /**

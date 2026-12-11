@@ -10,6 +10,7 @@ import { resolveAuthoritativeSessionMessages } from "@/lib/export/resolve-sessio
 import { resolveSessionTwinProvenance } from "@/lib/twin/export-provenance"
 import type { ExportLabels } from "@/lib/export/labels"
 import { uniqueFilename } from "@/lib/files/export-filename"
+import { everyBudget } from "@/lib/session-import/pacing"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 export interface BatchExportOptions {
@@ -78,9 +79,11 @@ export async function exportBatch(opts: BatchExportOptions): Promise<BatchExport
   const used: string[] = []
   const skippedSessions: BatchExportSkippedSession[] = []
   let exportedCount = 0
+  const budget = everyBudget()
 
   for (let i = 0; i < sessions.length; i++) {
     if (shouldContinue?.() === false) throw new BatchExportCancelledError()
+    await budget()
     const session = sessions[i]!
     onProgress?.({ completed: i, total: sessions.length, currentTitle: session.title })
 
@@ -142,7 +145,12 @@ export async function exportBatch(opts: BatchExportOptions): Promise<BatchExport
 
   onProgress?.({ completed: sessions.length, total: sessions.length, currentTitle: "" })
 
-  const blob = await zip.generateAsync({ type: "blob" })
+  const blob = await zip.generateAsync({
+    type: "blob",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+    streamFiles: true,
+  })
   if (shouldContinue?.() === false) throw new BatchExportCancelledError()
   const datePart = exportedAt.toISOString().slice(0, 10)
   return {

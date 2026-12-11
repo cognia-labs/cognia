@@ -562,56 +562,6 @@ function extensionAccepted(config: PortableSourceConfig, name: string): boolean 
   return config.acceptedExtensions.some((extension) => lower.endsWith(extension))
 }
 
-async function collectArtifacts(
-  config: PortableSourceConfig,
-  input: SessionScanInput
-): Promise<Array<{ locator: string; content: string }>> {
-  if (input.pickedFiles?.length) {
-    const picked = input.pickedFiles
-    return picked.flatMap((file, index) =>
-      extensionAccepted(config, file.name)
-        ? [{ locator: pickedFileLocator(file, index, picked), content: file.content }]
-        : []
-    )
-  }
-  const artifacts: Array<{ locator: string; content: string }> = []
-  if (config.storeSource) {
-    const { isTauri, transport } = await import("@/lib/tauri")
-    if (isTauri()) {
-      const stored = await transport.call<unknown[]>("external_agent_sessions_read", {
-        source: config.storeSource,
-        home: input.home,
-      })
-      for (const [index, value] of stored.entries()) {
-        const id = string(record(value).sessionId ?? record(value).id) || String(index)
-        artifacts.push({
-          locator: `store:${config.id}:${id}.json`,
-          content: JSON.stringify(value),
-        })
-      }
-    }
-  }
-  const budget = everyBudget()
-  for (const root of config.roots(input.home)) {
-    const files = await walkFiles(input.fs, root, (name) => extensionAccepted(config, name))
-    // Bounded read lanes: every read is a Tauri IPC, so a serial loop pays
-    // one round-trip latency per artifact.
-    const loaded = await mapBounded(files, ARTIFACT_READ_LANES, async (locator) => {
-      await budget()
-      try {
-        return { locator, content: await input.fs.readTextFile(locator) }
-      } catch {
-        // One locked or concurrently-written artifact does not sink the scan.
-        return null
-      }
-    })
-    for (const artifact of loaded) {
-      if (artifact) artifacts.push(artifact)
-    }
-  }
-  return artifacts
-}
-
 /**
  * In-flight artifact reads during corpus collection — same IPC-latency
  * overlap as `SCAN_READ_LANES` in `scan.ts`, bounded so buffered bodies
@@ -619,45 +569,109 @@ async function collectArtifacts(
  */
 const ARTIFACT_READ_LANES = 8
 
+function mergeParsedSessions(
+  sessions: Map<string, PortableParsedSession>,
+  config: PortableSourceConfig,
+  incomingList: readonly PortableParsedSession[]
+): void {
+  for (const incoming of incomingList) {
+    const current = sessions.get(incoming.originalSessionId)
+    if (!current) {
+      sessions.set(incoming.originalSessionId, incoming)
+      continue
+    }
+    const messages = new Map(current.messages.map((message) => [message.id, message]))
+    for (const message of incoming.messages) messages.set(message.id, message)
+    sessions.set(incoming.originalSessionId, {
+      ...current,
+      ...incoming,
+      parentNativeSessionId: incoming.parentNativeSessionId ?? current.parentNativeSessionId,
+      relationKind: incoming.relationKind ?? current.relationKind,
+      cwd: incoming.cwd ?? current.cwd,
+      model: incoming.model ?? current.model,
+      title:
+        current.title !== config.defaultTitle && current.title !== "Untitled"
+          ? current.title
+          : incoming.title,
+      createdAt: Math.min(current.createdAt, incoming.createdAt),
+      updatedAt: Math.max(current.updatedAt, incoming.updatedAt),
+      lifecycle: incoming.lifecycle ?? current.lifecycle,
+      messages: [...messages.values()].sort((a, b) => a.createdAt - b.createdAt),
+      tasks: [...current.tasks, ...incoming.tasks],
+      checkpoints: [...current.checkpoints, ...incoming.checkpoints],
+      history: [...current.history, ...incoming.history],
+      recordedEvents: [...current.recordedEvents, ...incoming.recordedEvents],
+      losses: [...current.losses, ...incoming.losses],
+    })
+  }
+}
+
+/**
+ * Stream-parse each artifact as it is read instead of buffering every raw file
+ * body alongside the parsed graph in memory simultaneously (A23).
+ */
 async function collectParsed(
   config: PortableSourceConfig,
   input: SessionScanInput
 ): Promise<PortableParsedSession[]> {
   const sessions = new Map<string, PortableParsedSession>()
   const budget = everyBudget()
-  for (const artifact of await collectArtifacts(config, input)) {
-    await budget()
-    for (const incoming of parsePortableAgentArtifact(config, artifact.content, artifact.locator)) {
-      const current = sessions.get(incoming.originalSessionId)
-      if (!current) {
-        sessions.set(incoming.originalSessionId, incoming)
-        continue
-      }
-      const messages = new Map(current.messages.map((message) => [message.id, message]))
-      for (const message of incoming.messages) messages.set(message.id, message)
-      sessions.set(incoming.originalSessionId, {
-        ...current,
-        ...incoming,
-        parentNativeSessionId: incoming.parentNativeSessionId ?? current.parentNativeSessionId,
-        relationKind: incoming.relationKind ?? current.relationKind,
-        cwd: incoming.cwd ?? current.cwd,
-        model: incoming.model ?? current.model,
-        title:
-          current.title !== config.defaultTitle && current.title !== "Untitled"
-            ? current.title
-            : incoming.title,
-        createdAt: Math.min(current.createdAt, incoming.createdAt),
-        updatedAt: Math.max(current.updatedAt, incoming.updatedAt),
-        lifecycle: incoming.lifecycle ?? current.lifecycle,
-        messages: [...messages.values()].sort((a, b) => a.createdAt - b.createdAt),
-        tasks: [...current.tasks, ...incoming.tasks],
-        checkpoints: [...current.checkpoints, ...incoming.checkpoints],
-        history: [...current.history, ...incoming.history],
-        recordedEvents: [...current.recordedEvents, ...incoming.recordedEvents],
-        losses: [...current.losses, ...incoming.losses],
+
+  if (input.pickedFiles?.length) {
+    const picked = input.pickedFiles
+    for (let index = 0; index < picked.length; index += 1) {
+      const file = picked[index]!
+      if (!extensionAccepted(config, file.name)) continue
+      await budget()
+      const locator = pickedFileLocator(file, index, picked)
+      mergeParsedSessions(
+        sessions,
+        config,
+        parsePortableAgentArtifact(config, file.content, locator)
+      )
+    }
+    return [...sessions.values()].filter(
+      (session) => session.messages.length > 0 || session.tasks.length > 0
+    )
+  }
+
+  if (config.storeSource) {
+    const { isTauri, localTransport, transport } = await import("@/lib/tauri")
+    if (isTauri()) {
+      const chosen = localTransport ?? transport
+      const stored = await chosen.call<unknown[]>("external_agent_sessions_read", {
+        source: config.storeSource,
+        home: input.home,
       })
+      for (const [index, value] of stored.entries()) {
+        await budget()
+        const id = string(record(value).sessionId ?? record(value).id) || String(index)
+        mergeParsedSessions(
+          sessions,
+          config,
+          parsePortableAgentArtifact(config, JSON.stringify(value), `store:${config.id}:${id}.json`)
+        )
+      }
     }
   }
+
+  for (const root of config.roots(input.home)) {
+    const files = await walkFiles(input.fs, root, (name) => extensionAccepted(config, name))
+    const parsedBatches = await mapBounded(files, ARTIFACT_READ_LANES, async (locator) => {
+      await budget()
+      try {
+        const content = await input.fs.readTextFile(locator)
+        return parsePortableAgentArtifact(config, content, locator)
+      } catch {
+        // One locked or concurrently-written artifact does not sink the scan.
+        return null
+      }
+    })
+    for (const batch of parsedBatches) {
+      if (batch) mergeParsedSessions(sessions, config, batch)
+    }
+  }
+
   return [...sessions.values()].filter(
     (session) => session.messages.length > 0 || session.tasks.length > 0
   )

@@ -172,7 +172,9 @@ export async function resolveScanInput(
 ): Promise<SessionScanInput> {
   const fs = partial.fs ?? realSessionFs()
   const home = partial.home ?? (await resolveHome()) ?? ""
-  const roots = partial.roots ?? (await resolveVendorRoots())
+  // Local desktop history reads run against this machine's `session_import_fs`,
+  // so always resolve local vendor roots instead of a paired remote Host's (A18).
+  const roots = partial.roots ?? (await resolveVendorRoots({ local: true }))
   const pickedFiles = partial.pickedFiles
     ? normalizePickedSessionFiles(partial.pickedFiles)
     : undefined

@@ -1,9 +1,11 @@
 const transportCall = jest.fn()
+const localTransportCall = jest.fn()
 
 // Arrow indirection (not a bare reference) so the factory doesn't capture
 // `transportCall` before its TDZ ends — see the jest-gotchas skill.
 jest.mock("@/lib/tauri", () => ({
   transport: { call: (...args: unknown[]) => transportCall(...args) },
+  localTransport: { call: (...args: unknown[]) => localTransportCall(...args) },
 }))
 
 const resolveHomeMock = jest.fn<Promise<string | null>, []>()
@@ -39,8 +41,10 @@ const DESKTOP_ROOTS: VendorRoots = {
 beforeEach(() => {
   __resetVendorRootsCacheForTesting()
   transportCall.mockReset()
+  localTransportCall.mockReset()
   resolveHomeMock.mockReset()
   transportCall.mockResolvedValue(DESKTOP_ROOTS)
+  localTransportCall.mockResolvedValue(DESKTOP_ROOTS)
   resolveHomeMock.mockResolvedValue("/home/u")
 })
 
@@ -307,5 +311,19 @@ describe("resolveVendorRoots", () => {
       platform: "windows",
     })
     expect(roots.claudeConfigDir).toBe("C:\\Users\\u\\.claude")
+  })
+
+  it("uses localTransport and isolates local cache from remote execution targets when local: true (A18)", async () => {
+    const remoteRoots = { ...DESKTOP_ROOTS, codexHome: "/remote-host/codex" }
+    const localRoots = { ...DESKTOP_ROOTS, codexHome: "/local-desktop/codex" }
+    transportCall.mockResolvedValue(remoteRoots)
+    localTransportCall.mockResolvedValue(localRoots)
+
+    const remote = await resolveVendorRoots()
+    const local = await resolveVendorRoots({ local: true })
+
+    expect(remote.codexHome).toBe("/remote-host/codex")
+    expect(local.codexHome).toBe("/local-desktop/codex")
+    expect(localTransportCall).toHaveBeenCalledWith("agent_vendor_roots", undefined)
   })
 })

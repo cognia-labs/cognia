@@ -740,6 +740,168 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// Lightweight OpenCode session discovery that reads ONLY session metadata and
+/// per-session message counts/timestamps, completely skipping the `part` table
+/// (which holds the bulk of message/tool payload bytes) (A23).
+fn build_session_summaries(conn: &Connection) -> Result<Vec<Value>, String> {
+    let tables: Vec<String> = table_names_checked(conn)
+        .map_err(|error| format!("opencode table discovery failed: {error}"))?
+        .into_iter()
+        .filter(|t| !is_auxiliary_table(t))
+        .collect();
+    let session_tbl = find_table(&tables, "session");
+    let message_tbls = find_ordered_tables(
+        &tables,
+        &["message", "messages", "session_message", "session_messages"],
+        |name| name.ends_with("_message") || name.ends_with("_messages"),
+        |name| name.contains("session_message"),
+    );
+    let job_tbl = tables
+        .iter()
+        .find(|t| {
+            let name = t.to_lowercase();
+            name == "job" || name == "jobs" || name == "background_job" || name == "background_jobs"
+        })
+        .cloned();
+
+    let read_table = |table: Option<&str>| -> Result<Vec<Map<String, Value>>, String> {
+        match table {
+            Some(table) => rows_as_maps_checked(conn, table)
+                .map_err(|error| format!("opencode table {table} read failed: {error}")),
+            None => Ok(Vec::new()),
+        }
+    };
+    let sessions = read_table(session_tbl.as_deref())?;
+    let messages = read_and_merge_tables(conn, &message_tbls)?;
+    let jobs = read_table(job_tbl.as_deref())?;
+
+    let mut msg_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut msg_max_ts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for m in &messages {
+        let Some(sid) = first_str(m, &["sessionID", "session_id", "sessionId"]) else {
+            continue;
+        };
+        *msg_counts.entry(sid.to_string()).or_insert(0) += 1;
+        let ts = row_updated_at(m);
+        let entry = msg_max_ts.entry(sid.to_string()).or_insert(0);
+        if ts > *entry {
+            *entry = ts;
+        }
+    }
+    let mut job_counts: std::collections::HashMap<String, (usize, i64)> =
+        std::collections::HashMap::new();
+    for job in &jobs {
+        let Some(sid) = first_str(job, &["sessionID", "session_id", "sessionId"]) else {
+            continue;
+        };
+        let ts = row_updated_at(job);
+        let entry = job_counts.entry(sid.to_string()).or_insert((0, 0));
+        entry.0 += 1;
+        if ts > entry.1 {
+            entry.1 = ts;
+        }
+    }
+
+    let mut out = Vec::with_capacity(sessions.len());
+    for s in &sessions {
+        let Some(id) = first_str(s, &["id"]).map(str::to_string) else {
+            continue;
+        };
+        let title = first_str(s, &["title"])
+            .unwrap_or("OpenCode session")
+            .to_string();
+        let cwd = first_str(s, &["directory", "cwd"]).map(str::to_string);
+        let model = first_str(s, &["model"]).map(str::to_string);
+        let parent_id = first_str(s, &["parentID", "parent_id", "parentId"]).map(str::to_string);
+        let created = nested_num(s, "time", "created", &["created", "time_created"]);
+        let updated = nested_num(s, "time", "updated", &["updated", "time_updated"]);
+        let message_count = *msg_counts.get(&id).unwrap_or(&0);
+        let msg_ts = *msg_max_ts.get(&id).unwrap_or(&0);
+        let (job_count, job_ts) = *job_counts.get(&id).unwrap_or(&(0, 0));
+        let effective_updated = updated.max(created).max(msg_ts).max(job_ts);
+        let watch_revision =
+            format!("sum:{id}:{effective_updated}:{message_count}:{job_count}:{job_ts}");
+        out.push(json!({
+            "id": id,
+            "title": title,
+            "cwd": cwd,
+            "model": model,
+            "parentId": parent_id,
+            "createdAt": created,
+            "updatedAt": effective_updated,
+            "messageCount": message_count,
+            "watchRevision": watch_revision,
+        }));
+    }
+    Ok(out)
+}
+
+/// Read lightweight summaries for every OpenCode session without scanning the
+/// `part` table (A23).
+pub fn read_opencode_session_summaries(home: String) -> Result<Vec<Value>, String> {
+    let path = candidate_db_paths(&home).into_iter().find(|p| p.exists());
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    let conn = match Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(c) => {
+            let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+            c
+        }
+        Err(e) => return Err(format!("opencode db open failed: {e}")),
+    };
+    build_session_summaries(&conn).map_err(|error| {
+        format!(
+            "opencode db summary read failed at {}: {error}",
+            path.display()
+        )
+    })
+}
+
+/// Read only the requested OpenCode sessions (plus their descendants) (A23).
+pub fn read_opencode_sessions_by_ids(
+    home: String,
+    session_ids: Vec<String>,
+) -> Result<Vec<Value>, String> {
+    if session_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all = read_opencode_sessions(home)?;
+    let mut children_by_parent: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for session in &all {
+        if let (Some(id), Some(parent)) = (
+            session.get("id").and_then(Value::as_str),
+            session.get("parentId").and_then(Value::as_str),
+        ) {
+            children_by_parent
+                .entry(parent.to_string())
+                .or_default()
+                .push(id.to_string());
+        }
+    }
+    let mut keep: std::collections::HashSet<String> = session_ids.into_iter().collect();
+    let mut frontier: Vec<String> = keep.iter().cloned().collect();
+    while let Some(id) = frontier.pop() {
+        if let Some(children) = children_by_parent.get(&id) {
+            for child in children {
+                if keep.insert(child.clone()) {
+                    frontier.push(child.clone());
+                }
+            }
+        }
+    }
+    Ok(all
+        .into_iter()
+        .filter(|session| {
+            session
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| keep.contains(id))
+        })
+        .collect())
+}
+
 /// Read every OpenCode session from the local SQLite store. Returns [] when the
 /// DB is absent. Existing unreadable/corrupt databases return an error.
 /// The `#[tauri::command]` shell lives in `app_lib` (ADR-0067 Tier C) so this
@@ -2178,5 +2340,27 @@ mod tests {
         );
         assert!(check_resume_cwd_exists(Path::new("relative/repo")).is_err());
         assert!(check_resume_cwd_exists(&repo_dir.join("../escape")).is_err());
+    }
+
+    #[test]
+    fn opencode_summary_reader_skips_part_table_and_counts_messages() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE session (id TEXT, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+            CREATE TABLE message (id TEXT, session_id TEXT, role TEXT, time_created INTEGER, time_updated INTEGER);
+            INSERT INTO session VALUES ('s1', 'Fast List', '/repo', 100, 200);
+            INSERT INTO message VALUES ('m1', 's1', 'user', 100, 150);
+            INSERT INTO message VALUES ('m2', 's1', 'assistant', 160, 250);
+            ",
+        )
+        .unwrap();
+
+        let summaries = build_session_summaries(&conn).expect("summaries without part table");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0]["id"], "s1");
+        assert_eq!(summaries[0]["title"], "Fast List");
+        assert_eq!(summaries[0]["messageCount"], 2);
+        assert_eq!(summaries[0]["updatedAt"], 250);
     }
 }
