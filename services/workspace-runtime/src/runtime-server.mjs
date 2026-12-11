@@ -649,7 +649,7 @@ export function createRuntimeServer({
           eventJournal.close?.()
           try {
             await browserService.closeAll()
-            await supervisor?.killAll()
+            await supervisor?.close()
           } finally {
             unsubscribe?.()
             await new Promise((resolve, reject) => {

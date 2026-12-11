@@ -1825,3 +1825,105 @@ test("adaptive cloud screencast steps quality down during heavy bursts and resto
     `expected crisp restore to 70 in ${JSON.stringify(startedQualities())}`
   )
 })
+
+// A Chromium whose launches stay pending until the test releases them, so two
+// creates (or a create and a shutdown) can interleave at the launch await.
+function gatedChromium() {
+  const chromium = fakeChromium()
+  const gates = []
+  const launches = { browser: 0, persistent: 0, closedBrowsers: 0 }
+  const gate = () =>
+    new Promise((resolve) => {
+      gates.push(resolve)
+    })
+  return {
+    launches,
+    gates,
+    async launch(options) {
+      launches.browser += 1
+      await gate()
+      const browser = await chromium.launch(options)
+      const close = browser.close
+      browser.close = async () => {
+        launches.closedBrowsers += 1
+        await close()
+      }
+      return browser
+    },
+    async launchPersistentContext(profilePath, options) {
+      launches.persistent += 1
+      await gate()
+      return chromium.launchPersistentContext(profilePath, options)
+    },
+  }
+}
+
+async function waitForGates(chromium, count) {
+  while (chromium.gates.length < count) await new Promise((resolve) => setTimeout(resolve, 5))
+}
+
+test("concurrent cloud creates cannot exceed maxSessions while their launches are in flight", async (t) => {
+  const chromium = gatedChromium()
+  const { service } = await fixture(t, { chromium, maxSessions: 1 })
+  const settled = Promise.allSettled([
+    service.createSession({ id: "first" }),
+    service.createSession({ id: "second" }),
+  ])
+  await waitForGates(chromium, 1)
+  for (const release of chromium.gates.splice(0)) release()
+  const results = await settled
+
+  assert.equal(results[0].status, "fulfilled")
+  assert.equal(results[1].status, "rejected")
+  assert.equal(results[1].reason.code, "browser_session_quota_exceeded")
+  assert.deepEqual([...service.sessions.keys()], ["first"])
+  assert.equal(chromium.launches.browser, 1)
+})
+
+test("concurrent cloud creates on one profile reserve it before Chromium launches", async (t) => {
+  const chromium = gatedChromium()
+  const { service } = await fixture(t, { chromium, maxSessions: 3 })
+  const settled = Promise.allSettled([
+    service.createSession({ id: "a", profileId: "shared" }),
+    service.createSession({ id: "b", profileId: "shared" }),
+  ])
+  await waitForGates(chromium, 1)
+  for (const release of chromium.gates.splice(0)) release()
+  const results = await settled
+
+  assert.equal(results[0].status, "fulfilled")
+  assert.equal(results[1].reason.code, "browser_profile_in_use")
+  assert.equal(chromium.launches.persistent, 1)
+  assert.equal(service.profileOwners.get("shared"), "a")
+})
+
+test("a failed cloud create releases the profile it reserved", async (t) => {
+  const chromium = fakeChromium()
+  chromium.launchPersistentContext = async () => {
+    throw new Error("chromium failed to start")
+  }
+  const { service } = await fixture(t, { chromium })
+  await assert.rejects(service.createSession({ id: "a", profileId: "p" }), /failed to start/)
+  assert.equal(service.profileOwners.has("p"), false)
+  assert.equal(service.reservedSessionCount(), 0)
+})
+
+test("closeAll waits for an in-flight cloud create, which closes its Chromium instead of registering", async (t) => {
+  const chromium = gatedChromium()
+  const { service } = await fixture(t, { chromium })
+  const creating = service.createSession({ id: "late" })
+  await waitForGates(chromium, 1)
+  let closed = false
+  const closing = service.closeAll().then(() => {
+    closed = true
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  // The launch is still pending, so shutdown cannot have finished yet.
+  assert.equal(closed, false)
+  chromium.gates.splice(0)[0]()
+
+  await assert.rejects(creating, { code: "browser_runtime_shutting_down" })
+  await closing
+  assert.equal(service.sessions.size, 0)
+  assert.equal(chromium.launches.closedBrowsers, 1)
+})

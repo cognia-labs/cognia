@@ -990,8 +990,13 @@ export class RemoteChromiumService {
     if (local) return this.createLocalSession({ id, profileId, grants, proxy, ...local })
 
     await this.fileBridge.ready
-    const pending = this.pendingCreations.get(id)
-    if (pending) await pending
+    // Wait out every creation of this id already in flight (a later caller may
+    // have queued behind an earlier one), then decide against the outcome.
+    for (let pending = this.pendingCreations.get(id); pending;) {
+      await pending
+      pending = this.pendingCreations.get(id)
+    }
+    this.assertNotShuttingDown()
     if (this.sessions.has(id)) {
       const existing = this.requireSession(id)
       // Repeated gateway ensures retain the actual running policy and profile.
@@ -1010,8 +1015,26 @@ export class RemoteChromiumService {
     }
   }
 
+  /**
+   * Sessions that hold a slot of `maxSessions`: the registered ones plus cloud
+   * creations still launching (registered only once Chromium is up). Counting
+   * the in-flight ones is what keeps two concurrent creates from both passing
+   * a quota of one.
+   */
+  reservedSessionCount() {
+    let count = this.sessions.size
+    for (const pendingId of this.pendingCreations.keys()) {
+      if (!this.sessions.has(pendingId)) count += 1
+    }
+    return count
+  }
+
+  // Runs synchronously up to its first await, and `createSession` registers
+  // the returned promise in `pendingCreations` right after: the quota check
+  // and the profile reservation below are therefore atomic with respect to
+  // every other create.
   async createCloudSession({ id, profileId, grants, proxy = null }) {
-    if (this.sessions.size >= this.maxSessions) {
+    if (this.reservedSessionCount() >= this.maxSessions) {
       throw new RemoteBrowserError("browser_session_quota_exceeded", "Session quota exceeded")
     }
     if (profileId) {
@@ -1019,10 +1042,23 @@ export class RemoteChromiumService {
       if (this.profileOwners.has(profileId)) {
         throw new RemoteBrowserError("browser_profile_in_use", "Browser profile is in use")
       }
+      this.profileOwners.set(profileId, id)
+    }
+    const releaseProfile = () => {
+      if (profileId && this.profileOwners.get(profileId) === id && !this.sessions.has(id)) {
+        this.profileOwners.delete(profileId)
+      }
     }
 
-    const policy = this.networkPolicyFactory()
-    const resolverRules = await policy.resolverRules(grants)
+    let policy
+    let resolverRules
+    try {
+      policy = this.networkPolicyFactory()
+      resolverRules = await policy.resolverRules(grants)
+    } catch (error) {
+      releaseProfile()
+      throw error
+    }
     const browserLaunchOptions = this.cloudLaunchOptions(resolverRules, proxy)
     const contextOptions = { viewport: this.viewport, acceptDownloads: true }
     let browser = null
@@ -1035,7 +1071,6 @@ export class RemoteChromiumService {
           ...browserLaunchOptions,
           ...contextOptions,
         })
-        this.profileOwners.set(profileId, id)
       } else {
         const launchKey = this.cloudLaunchKey(resolverRules, proxy)
         browser = await this.warmPool.acquire(launchKey, () =>
@@ -1043,8 +1078,13 @@ export class RemoteChromiumService {
         )
         context = await browser.newContext(contextOptions)
       }
+      // Shutdown began while Chromium was starting: `closeAll` waits for this
+      // creation, which must close what it launched rather than register it.
+      this.assertNotShuttingDown()
     } catch (error) {
+      await context?.close().catch(() => undefined)
       await browser?.close().catch(() => undefined)
+      releaseProfile()
       if (!this.sessions.has(id)) {
         this.emit({ type: "session.closed", sessionId: id, reason: "creation_failed" })
       }
@@ -1074,6 +1114,9 @@ export class RemoteChromiumService {
       })
       const firstPage = await context.newPage()
       this.registerPage(session, firstPage)
+      // `closeAll` may have taken its session snapshot before this session was
+      // registered; the creation closes it itself.
+      this.assertNotShuttingDown()
     } catch (error) {
       await this.closeSession(id, "creation_failed").catch(() => undefined)
       throw error
@@ -1100,9 +1143,9 @@ export class RemoteChromiumService {
         "The document viewer profile is reserved"
       )
     }
-    if (this.sessions.has(id))
+    if (this.sessions.has(id) || this.pendingCreations.has(id))
       throw new RemoteBrowserError("browser_session_exists", "Session exists")
-    if (this.sessions.size >= this.maxSessions) {
+    if (this.reservedSessionCount() >= this.maxSessions) {
       throw new RemoteBrowserError("browser_session_quota_exceeded", "Session quota exceeded")
     }
     const effectiveProfile =
@@ -3756,8 +3799,9 @@ export class RemoteChromiumService {
   /**
    * Runtime shutdown: refuse new sessions, then close every session's browser
    * concurrently so one hung Chromium cannot keep the others alive past the
-   * entrypoint's grace period. A launch still in flight is closed by
-   * `createLocalSession` once it resolves.
+   * entrypoint's grace period. A launch still in flight (local, user-chrome or
+   * cloud) is awaited and closes what it started once it observes
+   * `shuttingDown`, so nothing registers after this resolves.
    */
   async closeAll() {
     this.shuttingDown = true
@@ -3765,8 +3809,8 @@ export class RemoteChromiumService {
     await Promise.allSettled([
       this.warmPool.closeAll(),
       ...[...this.sessions.keys()].map((sessionId) => this.closeSession(sessionId, "shutdown")),
-      // In-flight launches observe `shuttingDown` and close their own browser.
       ...this.pendingLaunches,
+      ...this.pendingCreations.values(),
     ])
   }
 

@@ -149,6 +149,7 @@ function supervisorStub() {
     send: async () => {},
     kill: async () => {},
     killAll: async () => {},
+    close: async () => {},
     status: (id) => ({ id, state: "running" }),
     list: () => [],
   }
