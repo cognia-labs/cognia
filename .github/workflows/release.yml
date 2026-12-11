@@ -632,3 +632,95 @@ jobs:
         run: pnpm --dir packages/agent publish --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # R01: Build and publish the Rust plugin-author CLI (`cognia`) archives and
+  # `checksums.txt` consumed by `src-tauri/src/cli_bridge/download.rs`.
+  build-plugin-cli:
+    name: Build plugin CLI (${{ matrix.triple }})
+    needs: [quality, test, build-tauri]
+    permissions:
+      contents: read
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            triple: aarch64-apple-darwin
+            bin: cognia
+          - runner: macos-15-intel
+            triple: x86_64-apple-darwin
+            bin: cognia
+          - runner: ubuntu-22.04
+            triple: x86_64-unknown-linux-gnu
+            bin: cognia
+          - runner: ubuntu-22.04-arm
+            triple: aarch64-unknown-linux-gnu
+            bin: cognia
+          - runner: windows-latest
+            triple: x86_64-pc-windows-msvc
+            bin: cognia.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install repository Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: plugin-cli-release-v1-${{ matrix.triple }}
+          workspaces: ". -> target"
+      - name: Build cognia plugin CLI
+        run: cargo build --release -p cognia-cli --bin cognia
+      - name: Smoke-check cognia binary
+        shell: bash
+        run: ./target/release/${{ matrix.bin }} --version
+      - name: Package tarball and SHA-256 checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/plugin-cli
+          artifact="cognia-${{ matrix.triple }}.tar.gz"
+          tar -czf "dist/plugin-cli/$artifact" -C target/release "${{ matrix.bin }}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist/plugin-cli && sha256sum "$artifact" > "$artifact.sha256")
+          else
+            (cd dist/plugin-cli && shasum -a 256 "$artifact" > "$artifact.sha256")
+          fi
+      - name: Upload plugin CLI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: plugin-cli-${{ matrix.triple }}
+          path: dist/plugin-cli/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  publish-plugin-cli:
+    name: Publish plugin CLI release assets
+    needs: build-plugin-cli
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all plugin CLI archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: plugin-cli-*
+          path: dist/plugin-cli
+          merge-multiple: true
+      - name: Assemble checksums.txt and upload to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist/plugin-cli
+          LC_ALL=C sort -k2 *.sha256 > checksums.txt
+          sha256sum -c checksums.txt
+          gh release upload "$GITHUB_REF_NAME" cognia-*.tar.gz checksums.txt --clobber
+          {
+            echo "### Plugin CLI assets (\`cognia\`)"
+            echo '```'
+            cat checksums.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

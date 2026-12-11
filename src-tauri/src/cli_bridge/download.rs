@@ -59,22 +59,45 @@ fn emit_progress(app: &tauri::AppHandle, stage: &str, progress: Option<f64>, mes
     );
 }
 
-/// Resolve the release target triple for the current host. Returns an
-/// error on an unsupported OS/arch combo so the UI can show a clear
-/// "no prebuilt binary for your platform — build from source" message.
-pub fn resolve_target_triple() -> Result<String> {
-    let arch = match std::env::consts::ARCH {
+/// Prebuilt Rust target triples published by `.github/workflows/release.yml`
+/// (`build-plugin-cli` / `publish-plugin-cli`). Keeping this list explicit lets
+/// unsupported hosts (e.g. `aarch64-pc-windows-msvc`) surface a clear
+/// "build from source" message before attempting a 404 download (R01).
+pub const PREBUILT_TARGET_TRIPLES: &[&str] = &[
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+];
+
+/// Resolve a `(arch, os)` pair to a supported prebuilt release triple.
+pub fn resolve_target_triple_for(arch: &str, os: &str) -> Result<String> {
+    let arch_part = match arch {
         "x86_64" => "x86_64",
         "aarch64" => "aarch64",
         other => return Err(anyhow!("unsupported arch: {other}")),
     };
-    let suffix = match std::env::consts::OS {
+    let suffix = match os {
         "windows" => "pc-windows-msvc",
         "macos" => "apple-darwin",
         "linux" => "unknown-linux-gnu",
         other => return Err(anyhow!("unsupported os: {other}")),
     };
-    Ok(format!("{arch}-{suffix}"))
+    let triple = format!("{arch_part}-{suffix}");
+    if !PREBUILT_TARGET_TRIPLES.contains(&triple.as_str()) {
+        return Err(anyhow!(
+            "no prebuilt cognia CLI binary for {triple} — install from source with `cargo install --path crates/cognia-cli`"
+        ));
+    }
+    Ok(triple)
+}
+
+/// Resolve the release target triple for the current host. Returns an
+/// error on an unsupported OS/arch combo so the UI can show a clear
+/// "no prebuilt binary for your platform — build from source" message.
+pub fn resolve_target_triple() -> Result<String> {
+    resolve_target_triple_for(std::env::consts::ARCH, std::env::consts::OS)
 }
 
 /// Artifact file name for a triple. Kept in one place so the URL builder
@@ -350,7 +373,25 @@ mod tests {
         let r = resolve_target_triple();
         if let Ok(t) = r {
             assert!(t.contains('-'));
+            assert!(PREBUILT_TARGET_TRIPLES.contains(&t.as_str()));
         }
+    }
+
+    #[test]
+    fn resolve_target_triple_for_rejects_unshipped_platforms_with_source_guidance() {
+        assert_eq!(
+            resolve_target_triple_for("aarch64", "macos").unwrap(),
+            "aarch64-apple-darwin"
+        );
+        assert_eq!(
+            resolve_target_triple_for("x86_64", "windows").unwrap(),
+            "x86_64-pc-windows-msvc"
+        );
+        let err = resolve_target_triple_for("aarch64", "windows")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no prebuilt cognia CLI binary"));
+        assert!(err.contains("cargo install"));
     }
 
     #[test]
