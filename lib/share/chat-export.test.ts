@@ -648,6 +648,35 @@ describe("buildQuoteCardShare (S02)", () => {
     expect(build.payload.data).not.toContain("Secret Topic")
     expect(build.payload.data).not.toContain("Alice")
     expect(build.payload.data).toContain("Withheld:")
+    expect(build.sessionId).toBe("s1")
+    await expect(assertPersonalShareSnapshot(build.payload)).resolves.toBeUndefined()
+  })
+
+  it("omits unpreviewed session titles and strips user authorName on anonymous quote cards (S02)", async () => {
+    sortBy.mockResolvedValue([
+      {
+        id: "m-user",
+        sessionId: "s1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi there" }],
+        createdAt: 100,
+      },
+    ])
+    getSession.mockResolvedValue({ ...session, title: "Private Conversation Name" })
+
+    const build = await buildQuoteCardShare({
+      sessionId: "s1",
+      messageId: "m-user",
+      role: "user",
+      authorName: "Real Person Name",
+      text: "Hi there",
+      timestamp: new Date("2026-01-10T12:00:00Z"),
+    })
+
+    expect(build.sessionId).toBe("s1")
+    expect(build.payload.data).not.toContain("Private Conversation Name")
+    expect(build.payload.data).not.toContain("Real Person Name")
+    expect(build.payload.title).toBe("Cognia message card")
     await expect(assertPersonalShareSnapshot(build.payload)).resolves.toBeUndefined()
   })
 })

@@ -270,4 +270,17 @@ describe("MySharesPanel", () => {
     expect(screen.getByText("From a deleted conversation")).toBeInTheDocument()
     expect(screen.getAllByText(/^From /)).toHaveLength(2)
   })
+
+  it("shows source conversations for multi-conversation batch links via sessionIds (S04)", async () => {
+    await getDb().sessions.put({ id: "b1", title: "Alpha" } as never)
+    await getDb().sessions.put({ id: "b2", title: "Beta" } as never)
+    await seed({
+      code: "BATCH1",
+      title: "2 shared conversations",
+      url: "https://share.test/v/BATCH1#k=K",
+      sessionIds: ["b1", "b2"],
+    })
+    render(<MySharesPanel />)
+    expect(await screen.findByText("From Alpha, Beta")).toBeInTheDocument()
+  })
 })

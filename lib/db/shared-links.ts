@@ -164,6 +164,27 @@ function splitShareUrl(url: string): { baseUrl: string; fragment: string } {
     : { baseUrl: url.slice(0, hash), fragment: url.slice(hash) }
 }
 
+async function cleanupUnreferencedSavedRefs(
+  rowId: string,
+  savedRefs: readonly string[],
+  activeScope: DatabaseScopeSnapshot
+): Promise<void> {
+  if (!activeScope.isActive() || savedRefs.length === 0) return
+  const latest = await getDb()
+    .sharedLinks.get(rowId)
+    .catch(() => undefined)
+  const stillReferenced = new Set(
+    [latest?.secretRefs?.urlFragment, latest?.secretRefs?.ownerToken].filter((ref): ref is string =>
+      Boolean(ref)
+    )
+  )
+  await Promise.all(
+    savedRefs
+      .filter((ref) => !stillReferenced.has(ref))
+      .map((ref) => secretStore.delete(ref).catch(() => undefined))
+  )
+}
+
 async function hydrateSharedLink(
   row: SharedLinkRow,
   scope?: DatabaseScopeSnapshot
@@ -209,25 +230,16 @@ async function hydrateSharedLink(
             delete current.ownerToken
             current.secretRefs = secretRefs
           })
-        if (modified === 0 && activeScope.isActive() && savedRefs.length > 0) {
+        if (modified === 0) {
           // Row was deleted or migrated by another caller while we awaited
           // keyring writes; only remove refs if no row now references them.
-          const latest = await getDb().sharedLinks.get(row.id)
-          const stillReferenced = new Set(
-            [latest?.secretRefs?.urlFragment, latest?.secretRefs?.ownerToken].filter(
-              (ref): ref is string => Boolean(ref)
-            )
-          )
-          await Promise.all(
-            savedRefs
-              .filter((ref) => !stillReferenced.has(ref))
-              .map((ref) => secretStore.delete(ref).catch(() => undefined))
-          )
+          await cleanupUnreferencedSavedRefs(row.id, savedRefs, activeScope)
         }
       } catch {
-        if (activeScope.isActive() && savedRefs.length > 0) {
-          await Promise.all(savedRefs.map((ref) => secretStore.delete(ref).catch(() => undefined)))
-        }
+        // Another concurrent reader may have already committed these
+        // deterministic refs to Dexie; never delete refs now referenced by the
+        // persisted row (A05).
+        await cleanupUnreferencedSavedRefs(row.id, savedRefs, activeScope)
       }
     }
     return publicSharedLink(row, row.url, row.ownerToken)

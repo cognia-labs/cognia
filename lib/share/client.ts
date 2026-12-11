@@ -20,6 +20,7 @@ import {
 // stays live.
 
 import { proxyFetch } from "@/lib/network/proxy-fetch"
+import { abortError } from "@/lib/network/http-retry"
 
 import { generateShareKey, encodeShareKey } from "./keys"
 import { encryptSharePayloadWithMaterial, prepareShareKeyMaterial } from "./crypto"
@@ -160,6 +161,8 @@ export class ShareLocalRecordError extends Error {
 export interface ShareBuild {
   payload: SharePayload
   attachments: CreateShareFile[]
+  /** Optional source conversation id for single-conversation shares without a FileSpace source (e.g. quote cards). */
+  sessionId?: string
   /** Number of private media files embedded inline in the payload (still subject to file-sharing policy). */
   inlinedMediaCount?: number
   /** Media references whose bytes were gone, named in the payload without a link. */
@@ -425,12 +428,27 @@ export async function createShareLink(
         try {
           await recordSharedLink(row, dbScope)
         } catch (recordError) {
-          if (!(recordError instanceof DatabaseScopeChangedError)) throw recordError
+          if (recordError instanceof DatabaseScopeChangedError) throw recordError
+          throw new ShareLocalRecordError(false, code, url, recordError)
         }
       }
       if (error instanceof DatabaseScopeChangedError) throw error
       throw new ShareFilesUploadError(revoked, error)
     }
+  }
+
+  // Honor a cancellation that landed right after remote creation / last blob upload
+  // before committing the local mirror (S05).
+  if (input.signal?.aborted) {
+    const revoked = await withdrawShare(
+      ep.baseUrl,
+      code,
+      ownerToken,
+      credentialContext,
+      ep.uploadSecret
+    )
+    if (revoked) throw abortError()
+    throw new ShareLocalRecordError(false, code, url, abortError())
   }
 
   try {

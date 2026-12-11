@@ -214,4 +214,71 @@ describe("legacy secret migration concurrency (A05)", () => {
       jest.dontMock("./schema")
     })
   })
+
+  it("does not delete committed keyring secrets when a racing second reader fails mid-migration (A05)", async () => {
+    const saved = new Map<string, string>()
+    let ownerSaveCalls = 0
+    let releaseFirstOwnerSave!: () => void
+    const firstOwnerSaved = new Promise<void>((resolve) => {
+      releaseFirstOwnerSave = resolve
+    })
+    let allowSecondOwnerFail!: () => void
+    const failSecondGate = new Promise<void>((resolve) => {
+      allowSecondOwnerFail = resolve
+    })
+
+    const actualSchema = await import("./schema")
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("./schema", () => actualSchema)
+      jest.doMock("@/lib/credentials/keyring-store", () => ({
+        createKeyringStore: () => ({
+          isPersistent: () => true,
+          save: async (k: string, v: string) => {
+            if (k.endsWith(":owner-token")) {
+              ownerSaveCalls += 1
+              if (ownerSaveCalls === 1) {
+                saved.set(k, v)
+                releaseFirstOwnerSave()
+                return
+              }
+              await failSecondGate
+              throw new Error("transient keyring write error")
+            }
+            saved.set(k, v)
+          },
+          load: async (k: string) => saved.get(k) ?? null,
+          delete: async (k: string) => {
+            saved.delete(k)
+          },
+        }),
+      }))
+
+      const mod = await import("./shared-links")
+      await actualSchema.getDb().sharedLinks.put({
+        id: "sl_two_readers",
+        code: "TWOREAD",
+        kind: "chat-html",
+        url: "https://share.example/share/view?c=TWOREAD#k=keep-me",
+        createdAt: 1000,
+        burnAfterRead: false,
+        hasPassphrase: false,
+        ownerToken: "tok-keep",
+        revoked: false,
+      })
+
+      const readerA = mod.getSharedLinkByCode("TWOREAD")
+      const readerB = mod.getSharedLinkByCode("TWOREAD")
+      await firstOwnerSaved
+      await readerA
+      allowSecondOwnerFail()
+      await readerB
+
+      // Reader B's catch cleanup must NOT have wiped Reader A's committed fragment.
+      const rehydrated = await mod.getSharedLinkByCode("TWOREAD")
+      expect(rehydrated?.url).toBe("https://share.example/share/view?c=TWOREAD#k=keep-me")
+      expect(rehydrated?.ownerToken).toBe("tok-keep")
+      jest.dontMock("@/lib/credentials/keyring-store")
+      jest.dontMock("./schema")
+    })
+  })
 })

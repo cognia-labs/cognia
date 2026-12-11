@@ -60,6 +60,8 @@ export interface CreateFileShareInput extends Omit<
 > {
   /** The conversation the files come from; checked when it is shared through an org. */
   session?: Pick<ChatSession, "id" | "collaboration">
+  /** Fallback source conversation id when no FileSpace session object is attached (e.g. quote cards). */
+  sourceSessionId?: string
   /** All source conversations for a multi-conversation share; each is checked when files/media are carried. */
   sessions?: readonly Pick<ChatSession, "id" | "collaboration">[]
   files: ShareFileCandidate[]
@@ -203,6 +205,7 @@ export async function createFileShare(
 ): Promise<CreatedShare> {
   const {
     session,
+    sourceSessionId,
     sessions,
     files,
     attachments = [],
@@ -233,7 +236,8 @@ export async function createFileShare(
   const sourceIds = sourceSessions.map((entry) => entry.id)
   const createInput: CreateShareInput = {
     ...share,
-    sessionId: session?.id ?? (sourceIds.length === 1 ? sourceIds[0] : undefined),
+    sessionId:
+      session?.id ?? (sourceIds.length === 1 ? sourceIds[0] : undefined) ?? sourceSessionId,
     ...(sourceIds.length > 1 ? { sessionIds: sourceIds } : {}),
     ...(inlinedMediaCount > 0 && uploadedFiles.length === 0 ? { hasFiles: true } : {}),
     files: uploadedFiles,

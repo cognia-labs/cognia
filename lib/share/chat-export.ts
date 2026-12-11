@@ -449,13 +449,21 @@ export async function buildQuoteCardShare(args: BuildQuoteCardShareArgs): Promis
     throw new Error("Cannot quote a message without message identity when personal marks apply")
   }
 
-  if (snapshot.hasPersonalRedaction) {
+  // Never leak human participant identities into anonymous public quote cards
+  // (mirrors `projectPublicShareMessages`): strip authorName for user messages,
+  // shared sessions, or whenever personal redaction applied.
+  if (args.role === "user" || snapshot.hasPersonalRedaction || Boolean(session.collaboration)) {
     safeAuthorName = undefined
   }
 
-  const safeSessionTitle = snapshot.titleRedacted
-    ? snapshot.session.title
-    : args.sessionTitle || snapshot.session.title || undefined
+  // Keep footer title aligned with QuoteCardDialog's preview: only emit a
+  // footer title when explicitly supplied, redacting it if the conversation
+  // title is tainted so an unpreviewed title is never injected silently (S02).
+  const safeSessionTitle = args.sessionTitle
+    ? snapshot.titleRedacted
+      ? snapshot.session.title
+      : args.sessionTitle
+    : undefined
 
   const html = buildQuoteCardHtml({
     role: args.role,
@@ -471,6 +479,7 @@ export async function buildQuoteCardShare(args: BuildQuoteCardShareArgs): Promis
   return {
     payload: bindChatSnapshot(quoteCardPayload(html, title), [{ session, stamp: snapshot.stamp }]),
     attachments: [],
+    sessionId: session.id,
     revalidate: () => assertSharedSessionExport(session),
   }
 }

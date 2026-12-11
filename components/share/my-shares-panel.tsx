@@ -43,7 +43,12 @@ export function MySharesPanel() {
   const rows = useLiveQuery(() => listSharedLinks(), [])
   // The conversations links came from (ADR-0222), looked up by id so a
   // renamed conversation reads as it is now and a deleted one says so.
-  const sourceKey = [...new Set(rows?.flatMap((row) => (row.sessionId ? [row.sessionId] : [])))]
+  // Includes both single-session (`sessionId`) and batch (`sessionIds`) links (S04).
+  const sourceKey = [
+    ...new Set(
+      rows?.flatMap((row) => [...(row.sessionId ? [row.sessionId] : []), ...(row.sessionIds ?? [])])
+    ),
+  ]
     .sort()
     .join("\n")
   const sourceTitles = useLiveQuery(async () => {
@@ -160,7 +165,7 @@ export function MySharesPanel() {
                 {t("created")}: {new Date(row.createdAt).toLocaleString()} · {t("expires")}:{" "}
                 {row.expiresAt ? new Date(row.expiresAt).toLocaleString() : t("expiryUnavailable")}
               </p>
-              {row.files?.length || row.sessionId ? (
+              {row.files?.length || row.sessionId || row.sessionIds?.length ? (
                 <p className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                   {row.files?.length ? (
                     <span className="inline-flex items-center gap-1">
@@ -171,18 +176,29 @@ export function MySharesPanel() {
                       })}
                     </span>
                   ) : null}
-                  {row.sessionId && sourceTitles ? (
-                    <span className="inline-flex min-w-0 items-center gap-1">
-                      <MessageSquareIcon className="size-3 shrink-0" aria-hidden />
-                      <span className="truncate">
-                        {sourceTitles.has(row.sessionId)
-                          ? t("fromConversation", {
-                              title: sourceTitles.get(row.sessionId) || t("untitledConversation"),
-                            })
-                          : t("fromDeletedConversation")}
+                  {(() => {
+                    if (!sourceTitles) return null
+                    const ids = [
+                      ...new Set([
+                        ...(row.sessionId ? [row.sessionId] : []),
+                        ...(row.sessionIds ?? []),
+                      ]),
+                    ]
+                    if (ids.length === 0) return null
+                    const liveTitles = ids
+                      .filter((id) => sourceTitles.has(id))
+                      .map((id) => sourceTitles.get(id) || t("untitledConversation"))
+                    const label =
+                      liveTitles.length > 0
+                        ? t("fromConversation", { title: liveTitles.join(", ") })
+                        : t("fromDeletedConversation")
+                    return (
+                      <span className="inline-flex min-w-0 items-center gap-1">
+                        <MessageSquareIcon className="size-3 shrink-0" aria-hidden />
+                        <span className="truncate">{label}</span>
                       </span>
-                    </span>
-                  ) : null}
+                    )
+                  })()}
                 </p>
               ) : null}
             </div>

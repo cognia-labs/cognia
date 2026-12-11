@@ -141,6 +141,7 @@ export async function hashShareBlobSource(
   source: ShareBlobSource,
   options: { path: string; signal?: AbortSignal; onProgress?: ShareBlobProgress } = { path: "" }
 ): Promise<string> {
+  throwIfAborted(options.signal)
   const hasher = sha256.create()
   const count = shareBlobChunkCount(source.size)
   for (let index = 0; index < count; index++) {
@@ -394,6 +395,7 @@ export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<
       done += plaintext.length
       input.onProgress?.(done, entry.size)
     }
+    throwIfAborted(signal)
   } catch (error) {
     controller.abort()
     if (input.signal?.aborted) throw abortError()

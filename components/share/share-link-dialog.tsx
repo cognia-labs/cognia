@@ -224,6 +224,7 @@ export function ShareLinkDialog({
   const [passphrase, setPassphrase] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [unwithdrawnUrl, setUnwithdrawnUrl] = useState<string | null>(null)
   const [notConfigured, setNotConfigured] = useState(false)
   const [created, setCreated] = useState<CreatedShare | null>(null)
   const [createdFiles, setCreatedFiles] = useState(0)
@@ -251,6 +252,7 @@ export function ShareLinkDialog({
       setCreated(null)
       setCreatedFiles(0)
       setError(null)
+      setUnwithdrawnUrl(null)
       setNotConfigured(false)
       setCopied(false)
       setRevoked(false)
@@ -355,6 +357,7 @@ export function ShareLinkDialog({
     setCreated(null)
     setCreatedFiles(0)
     setError(null)
+    setUnwithdrawnUrl(null)
     setNotConfigured(false)
     setCopied(false)
     setRevoked(false)
@@ -463,13 +466,16 @@ export function ShareLinkDialog({
   const onCreate = async () => {
     if (!effectiveTtl) return
     const dbScope = captureDatabaseScope()
-    const canReusePreview =
-      activePreview !== null && activePreview.requestId === previewRequestRef.current
+    // `activePreview` already validates `selectionKey` and `sourceKey`, so
+    // retrying after a transient failure keeps publishing the previewed
+    // snapshot rather than silently rebuilding unpreviewed content (S01).
+    const canReusePreview = activePreview !== null
     // Supersede any in-flight preview so it cannot overwrite state mid-publish.
     previewRequestRef.current += 1
     setPreviewing(false)
     setBusy(true)
     setError(null)
+    setUnwithdrawnUrl(null)
     setNotConfigured(false)
     const controller = new AbortController()
     abortRef.current = controller
@@ -496,6 +502,7 @@ export function ShareLinkDialog({
         burnAfterRead: limitMode === "burn",
         passphrase: passphrase || undefined,
         session: files?.session,
+        sourceSessionId: build.sessionId,
         sessions,
         files: filesToSend,
         attachments: build.attachments,
@@ -518,13 +525,18 @@ export function ShareLinkDialog({
         setConfirmedPreview(null)
         setPreviewOpen(false)
       }
+      if (err instanceof ShareLocalRecordError && !err.revoked) {
+        setUnwithdrawnUrl(err.url)
+      }
       if (controller.signal.aborted) {
         // Cancelling withdraws a half-made link like any failed upload; when
         // that withdrawal failed too, the link is live and must be revoked.
         setError(
-          err instanceof ShareFilesUploadError && !err.revoked
-            ? t("files.errorUploadNotWithdrawn")
-            : t("files.cancelled")
+          err instanceof ShareLocalRecordError && !err.revoked
+            ? t("errorRecordNotWithdrawn")
+            : err instanceof ShareFilesUploadError && !err.revoked
+              ? t("files.errorUploadNotWithdrawn")
+              : t("files.cancelled")
         )
       } else if (err instanceof ShareNotConfiguredError) {
         setNotConfigured(true)
@@ -679,6 +691,14 @@ export function ShareLinkDialog({
               </div>
             ) : null}
             {error && <p className="text-sm text-destructive">{error}</p>}
+            {unwithdrawnUrl && (
+              <Input
+                readOnly
+                value={unwithdrawnUrl}
+                aria-label={t("linkLabel")}
+                className="font-mono text-xs"
+              />
+            )}
           </div>
         ) : (
           <div className="space-y-4 py-2">
@@ -783,6 +803,14 @@ export function ShareLinkDialog({
             ) : null}
 
             {error && <p className="text-sm text-destructive">{error}</p>}
+            {unwithdrawnUrl && (
+              <Input
+                readOnly
+                value={unwithdrawnUrl}
+                aria-label={t("linkLabel")}
+                className="font-mono text-xs"
+              />
+            )}
           </div>
         )}
 

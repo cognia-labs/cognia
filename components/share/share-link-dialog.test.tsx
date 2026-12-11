@@ -731,4 +731,55 @@ describe("ShareLinkDialog", () => {
     const cta = await screen.findByRole("link", { name: "Open settings" })
     expect(cta).toHaveAttribute("href", "/settings?section=data&dataTab=backup")
   })
+
+  it("reuses the confirmed preview snapshot when retrying Create after a transient failure (S01)", async () => {
+    let version = 0
+    const dynamicBuild = jest.fn(() => {
+      version += 1
+      return { ...PAYLOAD, data: `<p>snapshot-${version}</p>` }
+    })
+    mockCreate
+      .mockRejectedValueOnce(new Error("transient network error"))
+      .mockResolvedValueOnce({ code: "RETRY1", url: "https://share.test/share/view?c=RETRY1#k=K" })
+
+    open({ buildPayload: dynamicBuild, sourceKey: "stable-key" })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    await screen.findByText("Preview")
+    expect(dynamicBuild).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    await screen.findByText("Could not create the share link.")
+
+    // Retry from the still-open preview must NOT rebuild snapshot-2.
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    await screen.findByText("Your share link is ready")
+    expect(dynamicBuild).toHaveBeenCalledTimes(1)
+    expect(mockCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({ data: "<p>snapshot-1</p>" }),
+      }),
+      undefined
+    )
+  })
+
+  it("displays the live unwithdrawn URL when ShareLocalRecordError reports revoked=false (S05)", async () => {
+    mockCreate.mockRejectedValueOnce(
+      new ShareLocalRecordError(
+        false,
+        "ORPHAN",
+        "https://share.test/share/view?c=ORPHAN#k=LIVE",
+        new Error("db")
+      )
+    )
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    expect(
+      await screen.findByText(
+        /Could not save this link on this device, and the published link could not be withdrawn/
+      )
+    ).toBeInTheDocument()
+    expect(
+      screen.getByDisplayValue("https://share.test/share/view?c=ORPHAN#k=LIVE")
+    ).toBeInTheDocument()
+  })
 })
