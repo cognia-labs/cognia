@@ -16,6 +16,13 @@ import type { DBScheduledTask as ContractScheduledTaskRow } from "@cognia/plugin
  */
 export interface DBScheduledTask extends ContractScheduledTaskRow {
   pendingStarts?: string
+  /**
+   * Bounded JSON ring buffer of compact execution receipts (`id`, status,
+   * terminalReason, timing, error) persisted on the task row so post-restart
+   * `getExecution(id)` queries still resolve on headless Hosts where
+   * `scheduledTaskRuns` is intentionally excluded from durability snapshots (A5).
+   */
+  recentRunReceipts?: string
 }
 
 /** One execution attempt of a scheduled task, as persisted. */

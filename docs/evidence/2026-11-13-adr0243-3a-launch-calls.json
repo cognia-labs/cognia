@@ -715,6 +715,11 @@
     "count": 1
   },
   {
+    "file": "lib/scheduler/executors/index.ts",
+    "call": "startToolExecutionRun",
+    "count": 1
+  },
+  {
     "file": "lib/scheduler/executors/workflow-executor.ts",
     "call": "executeDeployedWorkflow",
     "count": 1

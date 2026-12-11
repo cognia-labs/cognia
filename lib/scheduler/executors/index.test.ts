@@ -91,6 +91,18 @@ jest.mock("@/lib/db/execution-runs", () => ({
   ...jest.requireActual("@/lib/db/execution-runs"),
   getExecutionRun: jest.fn(async () => undefined),
 }))
+const startToolExecutionRunMock = jest.fn(
+  async (_sessionId: string | undefined, opts?: { runId?: string }) => ({
+    id: opts?.runId ?? "tool-run-1",
+  })
+)
+const finishToolExecutionRunMock = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/execution/acting-authority", () => ({
+  ...jest.requireActual("@/lib/execution/acting-authority"),
+  startToolExecutionRun: (sessionId: string | undefined, opts?: { runId?: string }) =>
+    startToolExecutionRunMock(sessionId, opts),
+  finishToolExecutionRun: (...args: unknown[]) => finishToolExecutionRunMock(...args),
+}))
 import { getExecutionRun } from "@/lib/db/execution-runs"
 jest.mock("@/lib/db/sessions", () => ({
   createSession: (input: unknown) => createSessionMock(input),
@@ -437,6 +449,8 @@ beforeEach(() => {
   executePluginTaskMock.mockClear()
   executeBackupTaskMock.mockClear()
   registerTaskExecutorMock.mockClear()
+  startToolExecutionRunMock.mockClear()
+  finishToolExecutionRunMock.mockClear()
   executeOnExternalAgentMock.mockReset()
   executeOnExternalAgentMock.mockResolvedValue(null)
   customModeStoreState.customModes = {}
@@ -2872,6 +2886,91 @@ describe("executeExternalAgentTask", () => {
       makeSignal()
     )
     expect(r.error).toBe("string-error")
+  })
+  it("mints a scheduled Host executionRuns row before dispatch and settles its outcome (A1)", async () => {
+    executeOnExternalAgentMock.mockResolvedValueOnce({
+      success: true,
+      sessionId: "s",
+      finalResponse: "ok",
+      duration: 1,
+      messages: [],
+      steps: [],
+      toolCalls: [],
+    })
+    const r = await executeExternalAgentTask(
+      makeTask({ name: "Nightly", payload: { prompt: "hi", agentId: "a" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(r.success).toBe(true)
+    expect(startToolExecutionRunMock).toHaveBeenCalledWith(undefined, {
+      runId: "exec-1",
+      automation: "schedule",
+      title: "Scheduled external agent: Nightly",
+    })
+    expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", false)
+  })
+  it("settles the Host executionRuns row as cancelled when aborted (A1)", async () => {
+    const controller = new AbortController()
+    executeOnExternalAgentMock.mockImplementationOnce(async () => {
+      controller.abort()
+      return {
+        success: false,
+        sessionId: "s",
+        finalResponse: "",
+        duration: 1,
+        messages: [],
+        steps: [],
+        toolCalls: [],
+        error: "aborted",
+      }
+    })
+    const r = await executeExternalAgentTask(
+      makeTask({ payload: { prompt: "hi", agentId: "a" } }),
+      makeExecution(),
+      controller.signal
+    )
+    expect(r.success).toBe(false)
+    expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", "cancelled")
+  })
+  it("preserves deliveryUncertain errors and turn_delivery_uncertain results as non-retryable (补充 1)", async () => {
+    const uncertainErr = Object.assign(new Error("timed out after dispatch"), {
+      deliveryUncertain: true,
+    })
+    executeOnExternalAgentMock.mockRejectedValueOnce(uncertainErr)
+    const thrownResult = await executeExternalAgentTask(
+      makeTask({ payload: { prompt: "hi", agentId: "a" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(thrownResult).toMatchObject({
+      success: false,
+      error: "timed out after dispatch",
+      terminalReason: "delivery-uncertain",
+    })
+    expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", true)
+
+    executeOnExternalAgentMock.mockResolvedValueOnce({
+      success: false,
+      sessionId: "s",
+      finalResponse: "",
+      duration: 1,
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      errorCode: "turn_delivery_uncertain",
+      error: "delivery uncertain",
+    })
+    const returnedResult = await executeExternalAgentTask(
+      makeTask({ payload: { prompt: "hi", agentId: "a" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(returnedResult).toMatchObject({
+      success: false,
+      error: "delivery uncertain",
+      terminalReason: "delivery-uncertain",
+    })
   })
 })
 

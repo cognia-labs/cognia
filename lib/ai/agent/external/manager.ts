@@ -4177,11 +4177,12 @@ export class ExternalAgentManager {
     }
     const requestedWorkingDir = normalizeDir(options?.workingDirectory ?? sessionOptions?.cwd)
     const cachedWorkingDir = normalizeDir(session?.metadata?.cwd)
+    // R2-P1 #7: for non-per-turn-cwd protocols, do not reuse a cached session
+    // whose cwd is unknown or differs from the requested execution root.
     if (
       session &&
       requestedWorkingDir &&
-      cachedWorkingDir &&
-      requestedWorkingDir !== cachedWorkingDir &&
+      (!cachedWorkingDir || requestedWorkingDir !== cachedWorkingDir) &&
       !perTurnCwdProtocols.has(instance.config.protocol)
     ) {
       preferredSessionId = undefined
@@ -4325,8 +4326,12 @@ export class ExternalAgentManager {
       }
     }
 
-    if (chatSessionId) {
-      session.metadata = { ...(session.metadata ?? {}), cogniaSessionId: chatSessionId }
+    if (chatSessionId || requestedWorkingDir) {
+      session.metadata = {
+        ...(session.metadata ?? {}),
+        ...(chatSessionId ? { cogniaSessionId: chatSessionId } : {}),
+        ...(requestedWorkingDir && !session.metadata?.cwd ? { cwd: requestedWorkingDir } : {}),
+      }
     }
 
     if (options?.model) {
@@ -5637,15 +5642,18 @@ export class ExternalAgentManager {
     /** Independent terminal evidence; execute rejection alone never calls this. */
     onExecutorStopped?: () => void
   ): Promise<ExternalAgentResult> {
+    const stopCallback =
+      onExecutorStopped ??
+      (options as { onExecutorStopped?: () => void } | undefined)?.onExecutorStopped
     const held = await this.beginExternalBudget(agentId, options)
-    if (!held) return this.executeUnbudgeted(agentId, prompt, options, onExecutorStopped)
+    if (!held) return this.executeUnbudgeted(agentId, prompt, options, stopCallback)
     let result: ExternalAgentResult | undefined
     try {
       result = await this.executeUnbudgeted(
         agentId,
         prompt,
         held.options,
-        onExecutorStopped,
+        stopCallback,
         held.evidence
       )
       return result
@@ -6053,6 +6061,7 @@ export class ExternalAgentManager {
 
           if (
             !attemptResult.success &&
+            !(options?.signal?.aborted ?? false) &&
             attempt < maxExecutionRetries &&
             !authoritySteps.reason &&
             !sawExecutionActivity &&
@@ -7149,19 +7158,22 @@ export function checkExternalAgentDelegation(
  */
 export async function executeOnExternalAgent(
   prompt: string,
-  options?: PermissionBoundExternalExecutionOptions & { agentId?: string }
+  options?: PermissionBoundExternalExecutionOptions & {
+    agentId?: string
+    onExecutorStopped?: () => void
+  }
 ): Promise<ExternalAgentResult | null> {
   const manager = getExternalAgentManager()
 
   // If specific agent ID provided, use it
   if (options?.agentId) {
-    return manager.execute(options.agentId, prompt, options)
+    return manager.execute(options.agentId, prompt, options, options.onExecutorStopped)
   }
 
   // Check delegation rules
   const delegation = manager.checkDelegation(prompt)
   if (delegation.shouldDelegate && delegation.targetAgentId) {
-    return manager.execute(delegation.targetAgentId, prompt, options)
+    return manager.execute(delegation.targetAgentId, prompt, options, options?.onExecutorStopped)
   }
 
   // No suitable external agent found

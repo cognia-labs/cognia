@@ -2381,3 +2381,186 @@ describe("personal scheduling and condition monitoring (Batch D)", () => {
     expect(notifyTaskEvent).toHaveBeenCalledTimes(2)
   })
 })
+
+describe("audit regressions: A1, A3, A11, and delivery-uncertain retry suppression", () => {
+  it("A3: blocks a re-trigger after manual cancel while the cancelled executor is still draining", async () => {
+    const task = liveDraft({
+      id: "a3-drain-guard",
+      config: {
+        timeout: 10_000,
+        maxRetries: 0,
+        retryDelay: 50,
+        runMissedOnStartup: false,
+        overlapPolicy: "skip",
+      },
+    })
+    await schedulerDb.createTask(task)
+
+    let releaseFirst!: () => void
+    const firstEntered = new Promise<void>((resolve) => {
+      registerTaskExecutor("test", async () => {
+        resolve()
+        await new Promise<void>((done) => {
+          releaseFirst = done
+        })
+        return { success: true }
+      })
+    })
+
+    let firstId = ""
+    const firstRunPromise = scheduler.runTaskNow(task.id, {
+      onAccepted: (exec) => {
+        firstId = exec.id
+      },
+    })
+    await firstEntered
+
+    // Manually cancel the first run while its executor stays blocked.
+    const cancelOutcome = await scheduler.cancelExecution(firstId)
+    expect(cancelOutcome).toEqual({ cancelled: true })
+    const firstRun = await firstRunPromise
+    expect(firstRun?.status).toBe("cancelled")
+    expect(scheduler.getActiveWorkCount()).toBe(1)
+
+    // Immediate second trigger must NOT start while the first executor is still draining.
+    const secondRun = await scheduler.runTaskNow(task.id)
+    expect(secondRun?.status).toBe("skipped")
+    expect(secondRun?.terminalReason).toBe("overlap-skipped")
+
+    // Once the first executor actually exits, draining clears and a new trigger runs.
+    releaseFirst()
+    for (let i = 0; i < 50 && scheduler.getActiveWorkCount() > 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(scheduler.getActiveWorkCount()).toBe(0)
+    registerTaskExecutor("test", async () => ({ success: true, output: { ok: true } }))
+    const thirdRun = await scheduler.runTaskNow(task.id)
+    expect(thirdRun?.status).toBe("completed")
+  })
+
+  it("A11: enforces overlapPolicy across two TaskScheduler instances sharing the account DB", async () => {
+    const task = liveDraft({
+      id: "a11-two-instances",
+      config: {
+        timeout: 10_000,
+        maxRetries: 0,
+        retryDelay: 50,
+        runMissedOnStartup: false,
+        overlapPolicy: "skip",
+      },
+    })
+    await schedulerDb.createTask(task)
+
+    let releaseFirst!: () => void
+    let startedCount = 0
+    const firstEntered = new Promise<void>((resolve) => {
+      registerTaskExecutor("test", async () => {
+        startedCount += 1
+        resolve()
+        await new Promise<void>((done) => {
+          releaseFirst = done
+        })
+        return { success: true }
+      })
+    })
+
+    const peer = createTaskScheduler(timing())
+    await peer.initialize()
+    try {
+      const firstRun = scheduler.runTaskNow(task.id)
+      await firstEntered
+
+      // Second instance has an empty in-memory runningByTask map, yet must
+      // observe the shared DB live execution and skip.
+      const secondRun = await peer.runTaskNow(task.id)
+      expect(secondRun?.status).toBe("skipped")
+      expect(secondRun?.terminalReason).toBe("overlap-skipped")
+      expect(startedCount).toBe(1)
+
+      releaseFirst()
+      expect((await firstRun)?.status).toBe("completed")
+    } finally {
+      peer.stop()
+    }
+  })
+
+  it("补充 1: suppresses scheduler retries when an executor returns or throws delivery-uncertain", async () => {
+    const task = liveDraft({
+      id: "supp1-no-retry",
+      config: {
+        timeout: 10_000,
+        maxRetries: 2,
+        retryDelay: 10,
+        runMissedOnStartup: false,
+      },
+    })
+    await schedulerDb.createTask(task)
+
+    let calls = 0
+    registerTaskExecutor("test", async () => {
+      calls += 1
+      return {
+        success: false,
+        error: "External agent timed out after dispatch",
+        terminalReason: "delivery-uncertain",
+      }
+    })
+    const first = await scheduler.runTaskNow(task.id)
+    expect(first?.status).toBe("failed")
+    expect(first?.terminalReason).toBe("delivery-uncertain")
+    expect(first?.retryScheduledAt).toBeUndefined()
+    expect(calls).toBe(1)
+
+    // Also verify thrown error with `deliveryUncertain: true` suppresses retries.
+    registerTaskExecutor("test", async () => {
+      calls += 1
+      throw Object.assign(new Error("uncertain throw"), { deliveryUncertain: true })
+    })
+    const second = await scheduler.runTaskNow(task.id)
+    expect(second?.status).toBe("failed")
+    expect(second?.terminalReason).toBe("delivery-uncertain")
+    expect(second?.retryScheduledAt).toBeUndefined()
+    expect(calls).toBe(2)
+  })
+
+  it("A1: scheduled Host executionRuns row passes real enforceExternalRunAuthority without run_not_found", async () => {
+    const { enforceExternalRunAuthority } =
+      await import("@/lib/ai/agent/external/policy/run-authority")
+    const { getExecutionRun } = await import("@/lib/db/execution-runs")
+    const { startToolExecutionRun, finishToolExecutionRun } =
+      await import("@/lib/execution/acting-authority")
+    const { bindPersonalEgressOptions, personalEgressOptionsSource } =
+      await import("@/lib/execution/personal-egress")
+
+    // Without a Host executionRuns row (the pre-fix bug when only
+    // `scheduledTaskRuns` held the ID), enforceExternalRunAuthority rejects
+    // with `run_not_found` before reaching any external adapter.
+    const missingOpts = bindPersonalEgressOptions({}, { executionRunId: "missing-sched-run" })
+    await expect(
+      enforceExternalRunAuthority(personalEgressOptionsSource(missingOpts), missingOpts)
+    ).rejects.toThrow(/run_not_found/)
+
+    // With startToolExecutionRun (as executeExternalAgentTask now mints),
+    // real enforceExternalRunAuthority resolves the scheduled/service run row
+    // and finishToolExecutionRun settles its final status cleanly.
+    const hostRun = await startToolExecutionRun(undefined, {
+      runId: "a1-real-sched-run",
+      automation: "schedule",
+      title: "Scheduled external agent: A1",
+    })
+    const boundOpts = bindPersonalEgressOptions(
+      { permissionMode: "default" as const },
+      { executionRunId: hostRun.id }
+    )
+    const resolved = await enforceExternalRunAuthority(
+      personalEgressOptionsSource(boundOpts),
+      boundOpts
+    )
+    expect(resolved).toBeDefined()
+    await finishToolExecutionRun(hostRun.id, false)
+
+    const hostRow = await getExecutionRun(hostRun.id)
+    expect(hostRow?.status).toBe("completed")
+    expect(hostRow?.actingIdentity?.trigger).toBe("schedule")
+  })
+})

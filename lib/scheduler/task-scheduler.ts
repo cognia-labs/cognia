@@ -47,6 +47,18 @@ import { schedulerDb, type SchedulerDatabase } from "./scheduler-db"
 function isSchedulerDatabaseMovedError(error: unknown): boolean {
   return error instanceof Error && error.name === "SchedulerDatabaseMovedError"
 }
+
+function isSchedulerOverlapConflictError(error: unknown): boolean {
+  return error instanceof Error && error.name === "SchedulerOverlapConflictError"
+}
+
+function isDeliveryUncertainError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { deliveryUncertain?: unknown }).deliveryUncertain === true
+  )
+}
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import { unlessAborted } from "@/lib/utils/abort"
 import {
@@ -606,6 +618,13 @@ class TaskSchedulerImpl {
   private prewarmControllers: Map<string, AbortController> = new Map()
   /** Running executions per task (executionId → execution); >1 entry under "allow". */
   private runningByTask: Map<string, Map<string, TaskExecution>> = new Map()
+  /**
+   * Settled executions whose underlying executor promise has not yet returned
+   * (e.g., manual cancel or timeout while the downstream agent is still winding
+   * down). Held until `executorWork` settles so subsequent triggers cannot
+   * overlap still-running work (A3).
+   */
+  private drainingByTask: Map<string, Set<string>> = new Map()
   /** Abort controllers per running execution (cancel-previous + timeout share them). */
   private executionControllers: Map<string, AbortController> = new Map()
   /**
@@ -709,9 +728,12 @@ class TaskSchedulerImpl {
     this.rng = opts.rng ?? Math.random
   }
 
-  /** Whether any execution of this task is currently running. */
+  /** Whether any execution of this task is currently running or still draining. */
   private isTaskRunning(taskId: string): boolean {
-    return (this.runningByTask.get(taskId)?.size ?? 0) > 0
+    return (
+      (this.runningByTask.get(taskId)?.size ?? 0) > 0 ||
+      (this.drainingByTask.get(taskId)?.size ?? 0) > 0
+    )
   }
 
   private trackRunning(execution: TaskExecution): void {
@@ -730,11 +752,33 @@ class TaskSchedulerImpl {
     if (perTask.size === 0) this.runningByTask.delete(execution.taskId)
   }
 
-  /** Executions running across every task, which is what the global cap counts. */
+  private trackDraining(taskId: string, executionId: string): void {
+    let perTask = this.drainingByTask.get(taskId)
+    if (!perTask) {
+      perTask = new Set()
+      this.drainingByTask.set(taskId, perTask)
+    }
+    perTask.add(executionId)
+  }
+
+  private untrackDraining(taskId: string, executionId: string): void {
+    const perTask = this.drainingByTask.get(taskId)
+    if (!perTask) return
+    perTask.delete(executionId)
+    if (perTask.size === 0) this.drainingByTask.delete(taskId)
+  }
+
+  /** Executions running or still draining across every task (host cap & idle count). */
   private totalRunning(): number {
     let total = 0
     for (const perTask of this.runningByTask.values()) total += perTask.size
+    for (const perTask of this.drainingByTask.values()) total += perTask.size
     return total
+  }
+
+  /** Number of scheduled executions currently running or draining on this host (A4). */
+  getActiveWorkCount(): number {
+    return this.totalRunning()
   }
 
   /**
@@ -2079,6 +2123,7 @@ class TaskSchedulerImpl {
     this.retryTimers.clear()
     this.retryChains.clear()
     this.queues.clear()
+    this.drainingByTask.clear()
     this.executionReleases.clear()
 
     // Unsubscribe leader-change listener (renderer driver only)
@@ -3851,7 +3896,16 @@ class TaskSchedulerImpl {
     // the same logical run).
     const overlapPolicy = resolveOverlapPolicy(task.config)
     const retryBlocked = retryChainActive && !isRetryExecution
-    if (overlapPolicy !== "allow" && (this.isTaskRunning(task.id) || retryBlocked)) {
+    const remoteLiveIds =
+      overlapPolicy !== "allow" &&
+      !this.isTaskRunning(task.id) &&
+      typeof db.listLiveTaskExecutionIds === "function"
+        ? await db.listLiveTaskExecutionIds(task.id)
+        : []
+    if (
+      overlapPolicy !== "allow" &&
+      (this.isTaskRunning(task.id) || remoteLiveIds.length > 0 || retryBlocked)
+    ) {
       switch (overlapPolicy) {
         case "queue-one":
         case "queue-all": {
@@ -3886,19 +3940,48 @@ class TaskSchedulerImpl {
             )
           }
           // Abort every running execution of this task, wait for them to
-          // actually stop, then go on to the host cap with the slot they held
-          // given back. Deciding admission right after the abort counted the
-          // run being cancelled, so at a cap of one the replacement was
-          // always refused as `concurrency-blocked`.
+          // actually stop (including already-cancelled runs still draining, A3,
+          // and peer-instance runs sharing the account DB, A11), then go on to
+          // the host cap with the slot they held given back.
           const epoch = (this.replacementEpochs.get(task.id) ?? 0) + 1
           this.replacementEpochs.set(task.id, epoch)
           const perTask = this.runningByTask.get(task.id)
-          const displaced = perTask ? Array.from(perTask.keys()) : []
-          for (const runningId of displaced) {
+          const draining = this.drainingByTask.get(task.id)
+          const localDisplaced = Array.from(
+            new Set([...(perTask?.keys() ?? []), ...(draining ?? [])])
+          )
+          for (const runningId of localDisplaced) {
             this.executionControllers.get(runningId)?.abort("overlap-cancelled")
           }
+          const localSet = new Set(localDisplaced)
+          const remoteDisplaced = remoteLiveIds.filter((id) => !localSet.has(id))
+          if (remoteDisplaced.length > 0 && this.executionChannel) {
+            for (const remoteId of remoteDisplaced) {
+              try {
+                this.executionChannel.postMessage({
+                  type: "execution-cancel-request",
+                  executionId: remoteId,
+                } satisfies ExecutionCancelRequest)
+              } catch {
+                // Channel closed — wait loop below will time out honestly.
+              }
+            }
+          }
           log.info(`Task ${task.name}: cancelled previous execution(s) (cancel-previous)`)
-          const stopped = await this.awaitReleased(displaced, CANCEL_PREVIOUS_EXIT_TIMEOUT_MS)
+          const localStopped = await this.awaitReleased(
+            localDisplaced,
+            CANCEL_PREVIOUS_EXIT_TIMEOUT_MS
+          )
+          const remoteStopped =
+            localStopped && remoteDisplaced.length > 0
+              ? await this.awaitRemoteReleased(
+                  task.id,
+                  remoteDisplaced,
+                  CANCEL_PREVIOUS_EXIT_TIMEOUT_MS,
+                  db
+                )
+              : localStopped
+          const stopped = localStopped && remoteStopped
           if (!atHome() || executionLifecycleVersion !== this.lifecycleVersion) {
             throw SchedulerError.executionCancelled(task.name, "scheduler-stopped")
           }
@@ -4041,13 +4124,61 @@ class TaskSchedulerImpl {
     this.executionControllers.set(executionId, controller)
     this.trackRunning(execution)
     let executorWork: Promise<unknown> | undefined
+    let executorWorkSettled = false
     let release!: () => void
     const released = new Promise<void>((resolve) => {
       release = resolve
     })
     this.executionReleases.set(executionId, released)
+    let createExecutionError: unknown
     try {
-      await db.createExecution(execution)
+      if (overlapPolicy !== "allow" && typeof db.createExclusiveExecution === "function") {
+        await db.createExclusiveExecution(execution)
+      } else {
+        await db.createExecution(execution)
+      }
+    } catch (error) {
+      if (isSchedulerOverlapConflictError(error)) {
+        this.untrackRunning(execution)
+        this.executionControllers.delete(executionId)
+        release()
+        if (this.executionReleases.get(executionId) === released) {
+          this.executionReleases.delete(executionId)
+        }
+        if (overlapPolicy === "queue-one" || overlapPolicy === "queue-all") {
+          return this.bufferStart(task, executionId, {
+            overlapPolicy,
+            triggerSource,
+            retryAttempt,
+            scheduledFor: context.scheduledFor,
+            deferNextRunUpdate: context.deferNextRunUpdate,
+            scheduledSlotClaimed: context.scheduledSlotClaimed,
+            armedAtMs: context.armedAtMs,
+            payloadOverride: context.payloadOverride,
+            blockedBy: "overlap",
+            home: db,
+          })
+        }
+        return this.createSkippedExecution(
+          task,
+          {
+            id: executionId,
+            triggerSource,
+            scheduledFor: context.scheduledFor,
+            terminalReason: "overlap-skipped",
+            message:
+              overlapPolicy === "cancel-previous"
+                ? "Skipped: another instance started this task concurrently (cancel-previous)"
+                : "Skipped: concurrent execution not allowed (overlap policy: skip)",
+            retryAttempt,
+          },
+          db
+        )
+      }
+      createExecutionError = error
+    }
+    try {
+      if (createExecutionError !== undefined) throw createExecutionError
       const allowed =
         !hasPreRunGate || (await hooks.dispatchScheduledTaskBeforeRun(task.id, executionId))
       const stale =
@@ -4166,6 +4297,14 @@ class TaskSchedulerImpl {
             }
             const work = executor(task, execution, signal)
             executorWork = work
+            void work.then(
+              () => {
+                executorWorkSettled = true
+              },
+              () => {
+                executorWorkSettled = true
+              }
+            )
             return work
           },
           task.config.timeout,
@@ -4473,11 +4612,13 @@ class TaskSchedulerImpl {
       if (!atHome()) return execution
 
       // Handle retry with exponential backoff + jitter.
-      // Timeouts and overlap-cancellations are terminal — never retried.
+      // Timeouts, overlap-cancellations, and non-retryable terminal reasons
+      // (such as uncertain downstream delivery) are terminal — never retried.
       const isTimeout = error instanceof SchedulerError && error.code === "EXECUTION_TIMEOUT"
       if (
         !isTimeout &&
         !isCancelled &&
+        isRetryableTerminalReason(execution.terminalReason) &&
         retryAttempt < task.config.maxRetries &&
         taskLifecycleVersion === this.getTaskLifecycleVersion(task.id)
       ) {
@@ -4540,13 +4681,29 @@ class TaskSchedulerImpl {
         this.untrackRunning(execution)
         this.executionControllers.delete(executionId)
         // Released when the executor itself has returned too, which for one that
-        // ignored its abort signal is later than now.
+        // ignored its abort signal is later than now. Keep it in `drainingByTask`
+        // until it exits so a fresh trigger cannot overlap still-running work (A3).
+        const stillDraining = executorWork !== undefined && !executorWorkSettled
+        if (stillDraining) {
+          this.trackDraining(task.id, executionId)
+        }
         void Promise.resolve(executorWork)
           .catch(() => undefined)
           .then(() => {
+            if (stillDraining) {
+              this.untrackDraining(task.id, executionId)
+            }
             release()
             if (this.executionReleases.get(executionId) === released) {
               this.executionReleases.delete(executionId)
+            }
+            if (
+              stillDraining &&
+              !shouldRetry &&
+              executionLifecycleVersion === this.lifecycleVersion &&
+              atHome()
+            ) {
+              this.drainQueuedStart(task.id)
             }
           })
         if (!atHome()) {
@@ -5627,7 +5784,36 @@ class TaskSchedulerImpl {
     }
   }
 
+  /**
+   * Wait until peer-instance executions sharing the same account database leave
+   * live (`running` / non-queued `pending`) state, for at most `timeoutMs` (A11).
+   */
+  private async awaitRemoteReleased(
+    taskId: string,
+    remoteIds: string[],
+    timeoutMs: number,
+    db: SchedulerDatabase
+  ): Promise<boolean> {
+    if (remoteIds.length === 0 || typeof db.listLiveTaskExecutionIds !== "function") return true
+    const watched = new Set(remoteIds)
+    const deadline = Date.now() + timeoutMs
+    while (true) {
+      if (!db.isActive()) return false
+      const live = await db.listLiveTaskExecutionIds(taskId).catch(() => [] as string[])
+      if (!live.some((id) => watched.has(id))) return true
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return false
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, Math.min(50, remaining))
+        unrefTimer(timer)
+      })
+    }
+  }
+
   private getTerminalReasonFromError(error: unknown): string {
+    if (isDeliveryUncertainError(error)) {
+      return "delivery-uncertain"
+    }
     if (error instanceof SchedulerError && error.code === "EXECUTION_TIMEOUT") {
       return "execution-timeout"
     }

@@ -1204,5 +1204,90 @@ describe("SchedulerDatabase", () => {
         expect(declared).toContain(excluded)
       }
     })
+
+    it("resolves compact run receipts and pending starts after scheduledTaskRuns is cleared (A5)", async () => {
+      const task = createMockTask({ id: "headless-receipt-task", name: "Nightly audit" })
+      await schedulerDb.createTask(task)
+      const doneExec = createMockExecution(task.id, {
+        id: "exec-done",
+        status: "running",
+      })
+      await schedulerDb.createExecution(doneExec)
+      await schedulerDb.updateExecution({
+        ...doneExec,
+        status: "completed",
+        terminalReason: "completed",
+        completedAt: new Date("2026-12-11T00:05:00.000Z"),
+        duration: 5000,
+      })
+
+      const interruptedExec = createMockExecution(task.id, {
+        id: "exec-inflight",
+        status: "running",
+      })
+      await schedulerDb.createExecution(interruptedExec)
+
+      const queuedExec = createMockExecution(task.id, {
+        id: "exec-queued",
+        status: "pending",
+      })
+      await schedulerDb.recordBufferedStart(queuedExec, {
+        kind: "queued",
+        executionId: "exec-queued",
+        triggerSource: "run-now",
+        queuedAt: new Date("2026-12-11T00:06:00.000Z"),
+        expiresAt: new Date("2026-12-11T01:06:00.000Z"),
+      })
+
+      // Simulate headless Brain restart where `scheduledTaskRuns` starts empty.
+      await getDb().scheduledTaskRuns.clear()
+
+      const reconciled = await schedulerDb.interruptStaleExecutions(
+        new Date("2026-12-11T00:10:00.000Z")
+      )
+      expect(reconciled).toBe(1)
+
+      expect(await schedulerDb.getExecution("exec-done")).toMatchObject({
+        id: "exec-done",
+        taskId: task.id,
+        status: "completed",
+        terminalReason: "completed",
+        duration: 5000,
+      })
+      expect(await schedulerDb.getExecution("exec-inflight")).toMatchObject({
+        id: "exec-inflight",
+        status: "cancelled",
+        terminalReason: "interrupted-on-restart",
+      })
+      // Unstarted queued entry is NOT treated as already executed by default,
+      // but is queryable when `includePendingStarts: true` is requested.
+      expect(await schedulerDb.getExecution("exec-queued")).toBeNull()
+      expect(
+        await schedulerDb.getExecution("exec-queued", { includePendingStarts: true })
+      ).toMatchObject({
+        id: "exec-queued",
+        taskId: task.id,
+        status: "pending",
+        triggerSource: "run-now",
+      })
+      const listed = await schedulerDb.getTaskExecutions(task.id)
+      expect(listed.map((row) => row.id)).toEqual(
+        expect.arrayContaining(["exec-done", "exec-inflight"])
+      )
+    })
+
+    it("refuses concurrent exclusive execution inserts for the same task across instances (A11)", async () => {
+      const task = createMockTask({ id: "exclusive-task" })
+      await schedulerDb.createTask(task)
+      await schedulerDb.createExclusiveExecution(
+        createMockExecution(task.id, { id: "live-1", status: "running" })
+      )
+      expect(await schedulerDb.listLiveTaskExecutionIds(task.id)).toEqual(["live-1"])
+      await expect(
+        schedulerDb.createExclusiveExecution(
+          createMockExecution(task.id, { id: "live-2", status: "running" })
+        )
+      ).rejects.toMatchObject({ name: "SchedulerOverlapConflictError" })
+    })
   })
 })

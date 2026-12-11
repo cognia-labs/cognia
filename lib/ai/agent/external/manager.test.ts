@@ -4329,6 +4329,25 @@ describe("Convenience functions", () => {
     const result = await executeOnExternalAgent("hi")
     expect(result?.success).toBe(true)
   })
+
+  it("executeOnExternalAgent forwards options.onExecutorStopped to manager.execute", async () => {
+    const m = freshManager()
+    await m.addAgent(buildBaseConfig())
+    const spy = jest.spyOn(m, "execute")
+    const onExecutorStopped = jest.fn()
+    const result = await executeOnExternalAgent("hi", {
+      agentId: "agent-1",
+      onExecutorStopped,
+    })
+    expect(result?.success).toBe(true)
+    expect(spy).toHaveBeenCalledWith(
+      "agent-1",
+      "hi",
+      expect.objectContaining({ agentId: "agent-1", onExecutorStopped }),
+      onExecutorStopped
+    )
+    spy.mockRestore()
+  })
 })
 
 describe("lastRunSnapshot recording (Workstream D)", () => {

@@ -229,6 +229,10 @@ export type TaskExecutionTerminalReason =
   // (`classifyTurnResult`). `output.turnOutcome` names which. Never retried: a
   // retry replays the same turn into the same ceiling.
   | "turn-incomplete"
+  // The downstream agent timed out or lost control after the prompt may
+  // already have been accepted. Never retried automatically: re-dispatching
+  // risks running side effects twice on the target agent.
+  | "delivery-uncertain"
 
 /**
  * Terminal reasons an executor returns for a run whose retry would only
@@ -243,6 +247,7 @@ const NON_RETRYABLE_TERMINAL_REASONS: ReadonlySet<string> = new Set<TaskExecutio
   "wakeup-paused-issue-closed",
   "wakeup-refused",
   "turn-incomplete",
+  "delivery-uncertain",
 ])
 
 /**

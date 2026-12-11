@@ -78,6 +78,146 @@ const log = loggers.app
 export const SCHEDULER_SNAPSHOT_EXCLUDED_TABLES: readonly string[] = ["scheduledTaskRuns"]
 
 /**
+ * Thrown by `createExecution(..., { disallowOverlap: true })` when another live
+ * scheduler instance sharing the account database already holds a running or
+ * non-queued pending execution for the same task (A11).
+ */
+export class SchedulerOverlapConflictError extends Error {
+  readonly conflictingExecutionId: string
+
+  constructor(taskId: string, conflictingExecutionId: string) {
+    super(`Task ${taskId} already has a live execution (${conflictingExecutionId})`)
+    this.name = "SchedulerOverlapConflictError"
+    this.conflictingExecutionId = conflictingExecutionId
+  }
+}
+
+export function isSchedulerOverlapConflictError(
+  error: unknown
+): error is SchedulerOverlapConflictError {
+  return (
+    error instanceof SchedulerOverlapConflictError ||
+    (error instanceof Error && error.name === "SchedulerOverlapConflictError")
+  )
+}
+
+/** Max compact execution receipts retained on each persisted task row (A5). */
+const MAX_RECENT_RUN_RECEIPTS = 16
+const MAX_RECEIPT_ERROR_CHARS = 512
+
+interface CompactRunReceipt {
+  id: string
+  status: TaskExecution["status"]
+  retryAttempt: number
+  originExecutionId?: string
+  duration?: number
+  scheduledFor?: string
+  triggerSource?: TaskExecution["triggerSource"]
+  terminalReason?: string
+  retryScheduledAt?: string
+  startedAt: string
+  completedAt?: string
+  error?: string
+}
+
+function parseRunReceipts(raw: string | undefined): CompactRunReceipt[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (entry): entry is CompactRunReceipt =>
+        Boolean(entry) &&
+        typeof entry === "object" &&
+        typeof (entry as { id?: unknown }).id === "string" &&
+        typeof (entry as { status?: unknown }).status === "string" &&
+        typeof (entry as { startedAt?: unknown }).startedAt === "string"
+    )
+  } catch {
+    return []
+  }
+}
+
+function toCompactRunReceipt(execution: TaskExecution): CompactRunReceipt {
+  const trimmedError =
+    execution.error && execution.error.length > MAX_RECEIPT_ERROR_CHARS
+      ? execution.error.slice(0, MAX_RECEIPT_ERROR_CHARS)
+      : execution.error
+  return {
+    id: execution.id,
+    status: execution.status,
+    retryAttempt: execution.retryAttempt,
+    ...(execution.originExecutionId ? { originExecutionId: execution.originExecutionId } : {}),
+    ...(execution.duration !== undefined ? { duration: execution.duration } : {}),
+    ...(execution.scheduledFor ? { scheduledFor: execution.scheduledFor.toISOString() } : {}),
+    ...(execution.triggerSource ? { triggerSource: execution.triggerSource } : {}),
+    ...(execution.terminalReason ? { terminalReason: execution.terminalReason } : {}),
+    ...(execution.retryScheduledAt
+      ? { retryScheduledAt: execution.retryScheduledAt.toISOString() }
+      : {}),
+    startedAt: execution.startedAt.toISOString(),
+    ...(execution.completedAt ? { completedAt: execution.completedAt.toISOString() } : {}),
+    ...(trimmedError !== undefined ? { error: trimmedError } : {}),
+  }
+}
+
+function upsertRunReceipt(raw: string | undefined, execution: TaskExecution): string {
+  const existing = parseRunReceipts(raw).filter((entry) => entry.id !== execution.id)
+  existing.push(toCompactRunReceipt(execution))
+  const bounded =
+    existing.length > MAX_RECENT_RUN_RECEIPTS
+      ? existing.slice(existing.length - MAX_RECENT_RUN_RECEIPTS)
+      : existing
+  return JSON.stringify(bounded)
+}
+
+function materializeReceipt(task: DBScheduledTask, receipt: CompactRunReceipt): TaskExecution {
+  return {
+    id: receipt.id,
+    taskId: task.id,
+    taskName: task.name,
+    taskType: task.type as ScheduledTaskType,
+    status: receipt.status,
+    retryAttempt: receipt.retryAttempt ?? 0,
+    ...(receipt.originExecutionId ? { originExecutionId: receipt.originExecutionId } : {}),
+    ...(receipt.duration !== undefined ? { duration: receipt.duration } : {}),
+    ...(receipt.scheduledFor ? { scheduledFor: new Date(receipt.scheduledFor) } : {}),
+    ...(receipt.triggerSource ? { triggerSource: receipt.triggerSource } : {}),
+    ...(receipt.terminalReason ? { terminalReason: receipt.terminalReason } : {}),
+    ...(receipt.retryScheduledAt ? { retryScheduledAt: new Date(receipt.retryScheduledAt) } : {}),
+    startedAt: new Date(receipt.startedAt),
+    ...(receipt.completedAt ? { completedAt: new Date(receipt.completedAt) } : {}),
+    ...(receipt.error !== undefined ? { error: receipt.error } : {}),
+    logs: [],
+  }
+}
+
+function materializePendingStart(task: DBScheduledTask, start: PendingStart): TaskExecution {
+  const scheduledFor =
+    start.kind === "retry" ? (start.scheduledFor ?? start.availableAt) : start.scheduledFor
+  return {
+    id: start.executionId,
+    taskId: task.id,
+    taskName: task.name,
+    taskType: task.type as ScheduledTaskType,
+    status: "pending",
+    retryAttempt: start.kind === "retry" ? start.attempt : 0,
+    ...(start.kind === "retry" && start.originExecutionId
+      ? { originExecutionId: start.originExecutionId }
+      : {}),
+    ...(scheduledFor ? { scheduledFor } : {}),
+    triggerSource: start.kind === "retry" ? "retry" : start.triggerSource,
+    startedAt:
+      start.kind === "queued"
+        ? start.queuedAt
+        : start.kind === "retry"
+          ? start.availableAt
+          : start.scheduledFor,
+    logs: [],
+  }
+}
+
+/**
  * Thrown by a pinned facade ({@link SchedulerDatabase.pinned}) when the account
  * database it was pinned to is no longer the active one. Nothing was read or
  * written: the database the work belongs to is closed, and the one open now
@@ -579,6 +719,30 @@ class SchedulerDatabase {
   // ========== Execution Operations ==========
 
   /**
+   * Return the IDs of currently live (`running` or non-queued `pending`)
+   * executions of `taskId` in the shared account database (A11).
+   */
+  async listLiveTaskExecutionIds(taskId: string): Promise<string[]> {
+    const rows = await this.executions
+      .where("taskId")
+      .equals(taskId)
+      .filter(
+        (row) => (row.status === "running" || row.status === "pending") && row.dispatch !== "queued"
+      )
+      .toArray()
+    return rows.map((row) => row.id)
+  }
+
+  /**
+   * Like `createExecution`, but atomically refuses to insert a live start when
+   * another live (`running` or non-queued `pending`) execution already exists
+   * for the same task in this shared account database (A11).
+   */
+  async createExclusiveExecution(execution: TaskExecution): Promise<void> {
+    return this.createExecution(execution, { disallowOverlap: true })
+  }
+
+  /**
    * Create the row a start produced: the run that began, or the row of a start
    * settled without running (skipped, cancelled, refused).
    *
@@ -588,8 +752,15 @@ class SchedulerDatabase {
    * entry on its task (a claimed slot or a scheduled retry), so from the
    * moment this row exists a restart reads it instead of starting the work
    * again.
+   *
+   * When `options.disallowOverlap` is true and the row represents a live start
+   * (`running` or `pending`), the transaction also checks for any other live
+   * execution of the same task across scheduler instances sharing this DB (A11).
    */
-  async createExecution(execution: TaskExecution): Promise<void> {
+  async createExecution(
+    execution: TaskExecution,
+    options?: { disallowOverlap?: boolean }
+  ): Promise<void> {
     await this.transaction("rw", [this.tasks, this.executions], async () => {
       const existing = await this.executions.get(execution.id)
       if (existing && existing.dispatch !== "queued") {
@@ -598,16 +769,40 @@ class SchedulerDatabase {
           name: "ConstraintError",
         })
       }
+      if (
+        options?.disallowOverlap &&
+        (execution.status === "running" || execution.status === "pending")
+      ) {
+        const conflicting = await this.executions
+          .where("taskId")
+          .equals(execution.taskId)
+          .filter(
+            (row) =>
+              row.id !== execution.id &&
+              (row.status === "running" || row.status === "pending") &&
+              row.dispatch !== "queued"
+          )
+          .first()
+        if (conflicting) {
+          throw new SchedulerOverlapConflictError(execution.taskId, conflicting.id)
+        }
+      }
       await this.executions.put(serializeExecution(execution))
       const task = await this.tasks.get(execution.taskId)
-      if (task?.pendingStarts) {
-        const remaining = withoutPendingStarts(
-          task.pendingStarts,
-          (start) => start.executionId === execution.id
-        )
-        if (remaining !== task.pendingStarts) {
-          await this.tasks.update(execution.taskId, { pendingStarts: remaining })
+      if (task) {
+        const patch: Partial<DBScheduledTask> = {
+          recentRunReceipts: upsertRunReceipt(task.recentRunReceipts, execution),
         }
+        if (task.pendingStarts) {
+          const remaining = withoutPendingStarts(
+            task.pendingStarts,
+            (start) => start.executionId === execution.id
+          )
+          if (remaining !== task.pendingStarts) {
+            patch.pendingStarts = remaining
+          }
+        }
+        await this.tasks.update(execution.taskId, patch)
       }
     })
   }
@@ -676,7 +871,15 @@ class SchedulerDatabase {
    * Update an execution record
    */
   async updateExecution(execution: TaskExecution): Promise<void> {
-    await this.executions.put(serializeExecution(execution))
+    await this.transaction("rw", [this.tasks, this.executions], async () => {
+      await this.executions.put(serializeExecution(execution))
+      const task = await this.tasks.get(execution.taskId)
+      if (task) {
+        await this.tasks.update(execution.taskId, {
+          recentRunReceipts: upsertRunReceipt(task.recentRunReceipts, execution),
+        })
+      }
+    })
   }
 
   /**
@@ -696,8 +899,29 @@ class SchedulerDatabase {
     )
 
     const dbExecutions = await collection.reverse().limit(limit).toArray()
+    const results = dbExecutions
+      .map(safeDeserializeExecution)
+      .filter((e): e is TaskExecution => e !== null)
 
-    return dbExecutions.map(safeDeserializeExecution).filter((e): e is TaskExecution => e !== null)
+    // Merge durable compact receipts from the task row when `scheduledTaskRuns`
+    // is missing them (for example after a headless restart, A5).
+    const task = await this.tasks.get(taskId).catch(() => undefined)
+    if (task?.recentRunReceipts) {
+      const seen = new Set(results.map((e) => e.id))
+      const extras = parseRunReceipts(task.recentRunReceipts)
+        .filter(
+          (receipt) =>
+            !seen.has(receipt.id) && (!beforeStartedAt || receipt.startedAt < beforeStartedAt)
+        )
+        .map((receipt) => materializeReceipt(task, receipt))
+      if (extras.length > 0) {
+        results.push(...extras)
+        results.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+        if (results.length > limit) results.length = limit
+      }
+    }
+
+    return results
   }
 
   /**
@@ -705,8 +929,30 @@ class SchedulerDatabase {
    */
   async getRecentExecutions(limit: number = 50): Promise<TaskExecution[]> {
     const dbExecutions = await this.executions.orderBy("startedAt").reverse().limit(limit).toArray()
+    const results = dbExecutions
+      .map(safeDeserializeExecution)
+      .filter((e): e is TaskExecution => e !== null)
 
-    return dbExecutions.map(safeDeserializeExecution).filter((e): e is TaskExecution => e !== null)
+    const seen = new Set(results.map((e) => e.id))
+    const tasksWithReceipts = await this.tasks
+      .filter((row) => Boolean(row.recentRunReceipts))
+      .toArray()
+      .catch(() => [] as DBScheduledTask[])
+    let added = false
+    for (const task of tasksWithReceipts) {
+      for (const receipt of parseRunReceipts(task.recentRunReceipts)) {
+        if (seen.has(receipt.id)) continue
+        seen.add(receipt.id)
+        results.push(materializeReceipt(task, receipt))
+        added = true
+      }
+    }
+    if (added) {
+      results.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+      if (results.length > limit) results.length = limit
+    }
+
+    return results
   }
 
   /** Get recent executions whose persisted task type belongs to one source. */
@@ -746,11 +992,44 @@ class SchedulerDatabase {
   }
 
   /**
-   * Get execution by ID
+   * Get execution by ID.
+   *
+   * Falls back to bounded compact receipts persisted on `scheduledTasks` so
+   * post-restart lookups by `executionId` still succeed on headless Hosts where
+   * `scheduledTaskRuns` is excluded from durability snapshots (A5). When
+   * `includePendingStarts` is true, also materializes unstarted queued/claimed/
+   * retry entries from `task.pendingStarts` before re-admission.
    */
-  async getExecution(executionId: string): Promise<TaskExecution | null> {
+  async getExecution(
+    executionId: string,
+    options?: { includePendingStarts?: boolean }
+  ): Promise<TaskExecution | null> {
     const dbExecution = await this.executions.get(executionId)
-    return dbExecution ? deserializeExecution(dbExecution) : null
+    if (dbExecution) return deserializeExecution(dbExecution)
+
+    const tasks = await this.tasks
+      .filter(
+        (row) =>
+          Boolean(row.recentRunReceipts) ||
+          (options?.includePendingStarts === true && Boolean(row.pendingStarts))
+      )
+      .toArray()
+      .catch(() => [] as DBScheduledTask[])
+    for (const task of tasks) {
+      const receipt = parseRunReceipts(task.recentRunReceipts).find(
+        (entry) => entry.id === executionId
+      )
+      if (receipt) return materializeReceipt(task, receipt)
+    }
+    if (options?.includePendingStarts) {
+      for (const task of tasks) {
+        const pending = parsePendingStarts(task.pendingStarts).find(
+          (entry) => entry.executionId === executionId
+        )
+        if (pending) return materializePendingStart(task, pending)
+      }
+    }
+    return null
   }
 
   /**
@@ -766,6 +1045,20 @@ class SchedulerDatabase {
 
     if (oldIds.length > 0) {
       await this.executions.bulkDelete(oldIds)
+    }
+
+    // Keep compact receipts on task rows bounded by the same retention cutoff.
+    const tasksWithReceipts = await this.tasks
+      .filter((row) => Boolean(row.recentRunReceipts))
+      .toArray()
+    for (const task of tasksWithReceipts) {
+      const receipts = parseRunReceipts(task.recentRunReceipts)
+      const kept = receipts.filter((receipt) => receipt.startedAt >= cutoffStr)
+      if (kept.length !== receipts.length) {
+        await this.tasks.update(task.id, {
+          recentRunReceipts: kept.length > 0 ? JSON.stringify(kept) : undefined,
+        })
+      }
     }
 
     return oldIds.length
@@ -784,20 +1077,15 @@ class SchedulerDatabase {
   async interruptStaleExecutions(now: Date = new Date()): Promise<number> {
     const nowIso = now.toISOString()
     const stale = await this.executions.where("status").anyOf("running", "pending").toArray()
-    if (stale.length === 0) return 0
 
     // Preserve `dispatch: "queued"` placeholders that are backed by a durable
     // `PendingQueuedStart` on an existing task row so `recoverPendingStarts`
     // can re-queue, expire, or cancel them cleanly after authority settles.
     const durableQueuedIds = new Set<string>()
-    if (stale.some((entry) => entry.status === "pending" && entry.dispatch === "queued")) {
-      const tasksWithPending = await this.tasks
-        .filter((row) => Boolean(row.pendingStarts))
-        .toArray()
-      for (const row of tasksWithPending) {
-        for (const start of parsePendingStarts(row.pendingStarts)) {
-          if (start.kind === "queued") durableQueuedIds.add(start.executionId)
-        }
+    const tasksWithPending = await this.tasks.filter((row) => Boolean(row.pendingStarts)).toArray()
+    for (const row of tasksWithPending) {
+      for (const start of parsePendingStarts(row.pendingStarts)) {
+        if (start.kind === "queued") durableQueuedIds.add(start.executionId)
       }
     }
 
@@ -809,18 +1097,54 @@ class SchedulerDatabase {
           durableQueuedIds.has(entry.id)
         )
     )
-    if (toInterrupt.length === 0) return 0
 
-    const patched = toInterrupt.map((e) => ({
-      ...e,
-      status: "cancelled" as const,
-      terminalReason: "interrupted-on-restart" as const,
-      error: e.error ?? "Interrupted by app restart",
-      completedAt: e.completedAt ?? nowIso,
-      dispatch: undefined,
-    }))
-    await this.executions.bulkPut(patched)
-    return patched.length
+    const reconciledIds = new Set<string>()
+    if (toInterrupt.length > 0) {
+      const patched = toInterrupt.map((e) => {
+        reconciledIds.add(e.id)
+        return {
+          ...e,
+          status: "cancelled" as const,
+          terminalReason: "interrupted-on-restart" as const,
+          error: e.error ?? "Interrupted by app restart",
+          completedAt: e.completedAt ?? nowIso,
+          dispatch: undefined,
+        }
+      })
+      await this.executions.bulkPut(patched)
+    }
+
+    // Reconcile persisted compact receipts as well so a headless Host reboot
+    // (where `scheduledTaskRuns` starts empty) reports interrupted runs honestly (A5).
+    const tasksWithReceipts = await this.tasks
+      .filter((row) => Boolean(row.recentRunReceipts))
+      .toArray()
+    for (const task of tasksWithReceipts) {
+      const receipts = parseRunReceipts(task.recentRunReceipts)
+      let changed = false
+      const updated = receipts.map((receipt) => {
+        if (
+          (receipt.status === "running" || receipt.status === "pending") &&
+          !durableQueuedIds.has(receipt.id)
+        ) {
+          changed = true
+          reconciledIds.add(receipt.id)
+          return {
+            ...receipt,
+            status: "cancelled" as const,
+            terminalReason: "interrupted-on-restart" as const,
+            error: receipt.error ?? "Interrupted by app restart",
+            completedAt: receipt.completedAt ?? nowIso,
+          }
+        }
+        return receipt
+      })
+      if (changed) {
+        await this.tasks.update(task.id, { recentRunReceipts: JSON.stringify(updated) })
+      }
+    }
+
+    return reconciledIds.size
   }
 
   // ========== Statistics ==========

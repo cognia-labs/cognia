@@ -9,6 +9,10 @@ describe("isRetryableTerminalReason", () => {
     expect(isRetryableTerminalReason("turn-incomplete")).toBe(false)
   })
 
+  it("refuses a retry when downstream turn delivery is uncertain", () => {
+    expect(isRetryableTerminalReason("delivery-uncertain")).toBe(false)
+  })
+
   it("keeps the generic failure paths retryable", () => {
     const retryable: (TaskExecutionTerminalReason | undefined)[] = [
       undefined,

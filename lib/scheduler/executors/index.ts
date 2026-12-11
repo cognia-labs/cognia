@@ -1602,6 +1602,14 @@ async function executeScriptTask(
   }
 }
 
+function isDeliveryUncertainError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { deliveryUncertain?: unknown }).deliveryUncertain === true
+  )
+}
+
 async function executeExternalAgentTask(
   task: ScheduledTask,
   execution: TaskExecution,
@@ -1624,6 +1632,9 @@ async function executeExternalAgentTask(
 
   const timeout = payload.timeoutMs ?? task.config.timeout ?? 300_000
   let workspaceLease: Awaited<ReturnType<typeof openScheduledWritableBundle>> | null = null
+  let hostRunId: string | undefined
+  let hostRunOutcome: boolean | "cancelled" = true
+  let finishHostRun: ((runId: string, failed?: boolean | "cancelled") => Promise<void>) | undefined
 
   log.info("Scheduler external-agent task → executeOnExternalAgent", {
     taskId: task.id,
@@ -1700,6 +1711,19 @@ async function executeExternalAgentTask(
         }
       }
     }
+    // Mint the Host executionRuns authority row before dispatching to
+    // ExternalAgentManager so `enforceExternalRunAuthority` resolves a live
+    // scheduled/service run instead of failing with `run_not_found` (A1).
+    const { startToolExecutionRun, finishToolExecutionRun } =
+      await import("@/lib/execution/acting-authority")
+    finishHostRun = finishToolExecutionRun
+    const hostRun = await startToolExecutionRun(undefined, {
+      runId: execution.id,
+      automation: "schedule",
+      title: `Scheduled external agent: ${task.name}`,
+    })
+    hostRunId = hostRun.id
+
     const result = await executeOnExternalAgent(
       payload.prompt,
       bindPersonalEgressOptions(
@@ -1711,18 +1735,20 @@ async function executeExternalAgentTask(
           signal,
           onExecutorStopped: () => confirmExecutorStop(),
         },
-        { executionRunId: execution.id }
+        { executionRunId: hostRun.id }
       )
     )
 
     // A04: a late adapter completion after cancellation must never report
     // success or settle the workspace as `ready`.
     if (signal?.aborted) {
+      hostRunOutcome = "cancelled"
       await workspaceLease?.settle("cancelled", executorStop)
       return { success: false, error: "External agent task aborted" }
     }
 
     if (!result) {
+      hostRunOutcome = true
       confirmExecutorStop()
       await workspaceLease?.settle("failed", executorStop)
       return {
@@ -1731,8 +1757,31 @@ async function executeExternalAgentTask(
       }
     }
 
+    hostRunOutcome = !result.success
     confirmExecutorStop()
-    await workspaceLease?.settle(result.success ? "ready" : "failed", executorStop)
+    if (workspaceLease) {
+      // R2-P1 #6: isolate post-execution settle so a transient settle failure
+      // does not fall into the outer catch and re-settle as "failed".
+      try {
+        await workspaceLease.settle(result.success ? "ready" : "failed", executorStop)
+      } catch (settleErr) {
+        log.error("Scheduled external agent workspace settle failed", {
+          taskId: task.id,
+          executionId: execution.id,
+          error: settleErr instanceof Error ? settleErr.message : String(settleErr),
+        })
+        if (result.success) {
+          return {
+            success: false,
+            error: `Workspace changes could not be settled: ${
+              settleErr instanceof Error ? settleErr.message : String(settleErr)
+            }`,
+          }
+        }
+      }
+    }
+
+    const deliveryUncertain = !result.success && result.errorCode === "turn_delivery_uncertain"
 
     return {
       success: result.success,
@@ -1744,12 +1793,22 @@ async function executeExternalAgentTask(
         toolCalls: result.toolCalls,
       },
       error: result.error,
+      ...(deliveryUncertain ? { terminalReason: "delivery-uncertain" as const } : {}),
     }
   } catch (err) {
+    hostRunOutcome = signal.aborted ? "cancelled" : true
     await workspaceLease
       ?.settle(signal.aborted ? "cancelled" : "failed", executorStop)
       .catch(() => undefined)
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : String(err),
+      ...(isDeliveryUncertainError(err) ? { terminalReason: "delivery-uncertain" as const } : {}),
+    }
+  } finally {
+    if (hostRunId && finishHostRun) {
+      await finishHostRun(hostRunId, hostRunOutcome).catch(() => undefined)
+    }
   }
 }
 

@@ -1065,6 +1065,7 @@ async function applyBackupPackageLocked(
           // made them on the source machine; replaying them here would run
           // its work again.
           pendingStarts: undefined,
+          recentRunReceipts: undefined,
         })),
         table: db.scheduledTasks,
         kind: "scheduledTasks",
