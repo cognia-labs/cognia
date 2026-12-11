@@ -161,6 +161,93 @@ describe("launch preparation", () => {
     })
     expect(manager.getAgent("agent-1")).toBeUndefined()
   })
+
+  it("enforces maxConnections across concurrent addAgent calls and releases slots on failure (A20)", async () => {
+    const manager = ExternalAgentManager.getInstance({ healthCheckInterval: 0, maxConnections: 1 })
+    const adapterFactory = jest.fn(() => new InstanceMockAdapter() as never)
+    protocolAdapterRegistry.register("acp", adapterFactory)
+
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    manager.setLaunchPreparer(async (input) => {
+      if (input.id === "agent-1") await firstGate
+      return input
+    })
+
+    const first = manager.addAgent(config({ id: "agent-1" }), { connect: false })
+    const second = manager.addAgent(config({ id: "agent-2" }), { connect: false })
+
+    await expect(second).rejects.toThrow("Maximum connections reached: 1")
+    releaseFirst()
+    await first
+
+    expect(manager.getAllAgents().map((item) => item.config.id)).toEqual(["agent-1"])
+    expect(adapterFactory).toHaveBeenCalledTimes(1)
+
+    // Removing the agent and failing a subsequent preparation must not leak the slot.
+    await manager.removeAgent("agent-1")
+    manager.setLaunchPreparer(async (input) => {
+      if (input.id === "agent-fail") throw new Error("prepare boom")
+      return input
+    })
+    await expect(
+      manager.addAgent(config({ id: "agent-fail" }), { connect: false })
+    ).rejects.toThrow("prepare boom")
+    await expect(
+      manager.addAgent(config({ id: "agent-3" }), { connect: false })
+    ).resolves.toBeDefined()
+    expect(manager.getAllAgents().map((item) => item.config.id)).toEqual(["agent-3"])
+  })
+
+  it("deduplicates concurrent addAgent calls for the same id without constructing two adapters (A20)", async () => {
+    const manager = ExternalAgentManager.getInstance({ healthCheckInterval: 0, maxConnections: 5 })
+    const adapterFactory = jest.fn(() => new InstanceMockAdapter() as never)
+    protocolAdapterRegistry.register("acp", adapterFactory)
+
+    let releaseGate!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve
+    })
+    manager.setLaunchPreparer(async (input) => {
+      await gate
+      return input
+    })
+
+    const first = manager.addAgent(config({ id: "dup-agent" }), { connect: false })
+    const second = manager.addAgent(config({ id: "dup-agent" }), { connect: false })
+
+    await expect(second).rejects.toThrow("Agent already exists: dup-agent")
+    releaseGate()
+    await first
+
+    expect(manager.getAllAgents().map((item) => item.config.id)).toEqual(["dup-agent"])
+    expect(adapterFactory).toHaveBeenCalledTimes(1)
+  })
+
+  it("aborts an in-flight addAgent cleanly when removeAgent or dispose runs before publish (A20)", async () => {
+    const manager = ExternalAgentManager.getInstance({ healthCheckInterval: 0, maxConnections: 2 })
+    const adapterFactory = jest.fn(() => new InstanceMockAdapter() as never)
+    protocolAdapterRegistry.register("acp", adapterFactory)
+
+    let releaseGate!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve
+    })
+    manager.setLaunchPreparer(async (input) => {
+      await gate
+      return input
+    })
+
+    const inflight = manager.addAgent(config({ id: "cancel-me" }), { connect: false })
+    await manager.removeAgent("cancel-me")
+    releaseGate()
+
+    await expect(inflight).rejects.toThrow("Agent registration cancelled: cancel-me")
+    expect(manager.getAgent("cancel-me")).toBeUndefined()
+    expect(adapterFactory).not.toHaveBeenCalled()
+  })
 })
 
 describe("maxConcurrentSessions", () => {

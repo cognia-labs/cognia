@@ -532,6 +532,7 @@ export class ExternalAgentManager {
     >
   >()
   private adapters: Map<string, ProtocolAdapter> = new Map()
+  private pendingRegistrations = new Map<string, { cancelled: boolean }>()
   private nesSessions = new Map<string, Set<string>>()
   private sessionCatalogs = new Map<
     string,
@@ -3408,91 +3409,115 @@ export class ExternalAgentManager {
     config: ExternalAgentConfig,
     options: { connect?: boolean } = {}
   ): Promise<ExternalAgentInstance> {
-    if (this.instances.has(config.id)) {
+    if (this.instances.has(config.id) || this.pendingRegistrations.has(config.id)) {
       throw new Error(`Agent already exists: ${config.id}`)
     }
 
-    if (this.instances.size >= this.config.maxConnections) {
+    if (this.instances.size + this.pendingRegistrations.size >= this.config.maxConnections) {
       throw new Error(`Maximum connections reached: ${this.config.maxConnections}`)
     }
 
-    const hydratedConfig = await this.enrichConfigWithDynamicReadiness(
-      await this.launchPreparer(config)
-    )
+    const reservation = { cancelled: false }
+    this.pendingRegistrations.set(config.id, reservation)
 
-    // Create adapter for the protocol
-    const adapter = createConfiguredProtocolAdapter(hydratedConfig)
-    if (!adapter) {
-      const isPluginProtocol =
-        typeof hydratedConfig.protocol === "string" && hydratedConfig.protocol.includes(":")
-      throw new Error(
-        isPluginProtocol
-          ? `No protocol adapter registered for "${hydratedConfig.protocol}". This protocol is contributed by a plugin (external-agent-adapter) — enable the plugin that provides it, then reconnect.`
-          : `Unsupported protocol: ${hydratedConfig.protocol}`
+    let hydratedConfig: ExternalAgentConfig
+    let instance: ExternalAgentInstance
+    try {
+      hydratedConfig = await this.enrichConfigWithDynamicReadiness(
+        await this.launchPreparer(config)
       )
-    }
 
-    // Create instance
-    const blockAssessment = getExternalAgentExecutionBlock(hydratedConfig)
-    const initialCheckedAt = new Date()
-    const initialValidity = normalizeExternalAgentValiditySnapshot(
-      {
-        ...hydratedConfig.validitySnapshot,
-        executable: !blockAssessment,
-        checkedAt: hydratedConfig.validitySnapshot?.checkedAt ?? initialCheckedAt,
-        source: "config",
-        blockingReasonCode:
-          blockAssessment?.code ?? hydratedConfig.validitySnapshot?.blockingReasonCode,
-        blockingReason: blockAssessment?.reason ?? hydratedConfig.validitySnapshot?.blockingReason,
-        healthStatus: hydratedConfig.validitySnapshot?.healthStatus ?? "unknown",
-        sessionExtensions:
-          hydratedConfig.validitySnapshot?.sessionExtensions ??
-          createUnknownSessionExtensionSupport(),
-        negotiation: hydratedConfig.validitySnapshot?.negotiation ?? {
-          protocol: hydratedConfig.protocol,
-        },
-        ecosystem:
-          hydratedConfig.validitySnapshot?.ecosystem ??
-          getExternalAgentEcosystemReadiness(hydratedConfig),
-        lastBranchReasonCode:
-          blockAssessment?.code ?? hydratedConfig.validitySnapshot?.lastBranchReasonCode,
-        lastBranchReason:
-          blockAssessment?.reason ?? hydratedConfig.validitySnapshot?.lastBranchReason,
-        lastBranchAt:
-          blockAssessment?.code || hydratedConfig.validitySnapshot?.lastBranchAt
-            ? (hydratedConfig.validitySnapshot?.lastBranchAt ?? initialCheckedAt)
-            : undefined,
-        canonicalReasonCode: undefined,
-        canonicalReason: undefined,
-      },
-      {
-        fallbackProtocol: hydratedConfig.protocol,
-        fallbackSource: "config",
+      if (reservation.cancelled || this.pendingRegistrations.get(config.id) !== reservation) {
+        throw new Error(`Agent registration cancelled: ${config.id}`)
       }
-    )
-    const instance: ExternalAgentInstance = {
-      config: hydratedConfig,
-      connectionStatus: "disconnected",
-      status: "idle",
-      sessions: new Map(),
-      validity: initialValidity,
-      connectionAttempts: 0,
-      stats: {
-        totalExecutions: 0,
-        successfulExecutions: 0,
-        failedExecutions: 0,
-        totalTokensUsed: 0,
-        averageResponseTime: 0,
-      },
-    }
 
-    this.instances.set(hydratedConfig.id, instance)
-    this.adapters.set(hydratedConfig.id, adapter)
-    const sessionCatalog = protocolAdapterRegistry
-      .runtimePolicy(hydratedConfig.protocol)
-      .createSessionCatalog?.(hydratedConfig)
-    if (sessionCatalog) this.sessionCatalogs.set(hydratedConfig.id, sessionCatalog)
-    this.emitLifecycleEvent(hydratedConfig.id, instance)
+      if (
+        hydratedConfig.id !== config.id &&
+        (this.instances.has(hydratedConfig.id) || this.pendingRegistrations.has(hydratedConfig.id))
+      ) {
+        throw new Error(`Agent already exists: ${hydratedConfig.id}`)
+      }
+
+      // Create adapter for the protocol
+      const adapter = createConfiguredProtocolAdapter(hydratedConfig)
+      if (!adapter) {
+        const isPluginProtocol =
+          typeof hydratedConfig.protocol === "string" && hydratedConfig.protocol.includes(":")
+        throw new Error(
+          isPluginProtocol
+            ? `No protocol adapter registered for "${hydratedConfig.protocol}". This protocol is contributed by a plugin (external-agent-adapter) — enable the plugin that provides it, then reconnect.`
+            : `Unsupported protocol: ${hydratedConfig.protocol}`
+        )
+      }
+
+      // Create instance
+      const blockAssessment = getExternalAgentExecutionBlock(hydratedConfig)
+      const initialCheckedAt = new Date()
+      const initialValidity = normalizeExternalAgentValiditySnapshot(
+        {
+          ...hydratedConfig.validitySnapshot,
+          executable: !blockAssessment,
+          checkedAt: hydratedConfig.validitySnapshot?.checkedAt ?? initialCheckedAt,
+          source: "config",
+          blockingReasonCode:
+            blockAssessment?.code ?? hydratedConfig.validitySnapshot?.blockingReasonCode,
+          blockingReason:
+            blockAssessment?.reason ?? hydratedConfig.validitySnapshot?.blockingReason,
+          healthStatus: hydratedConfig.validitySnapshot?.healthStatus ?? "unknown",
+          sessionExtensions:
+            hydratedConfig.validitySnapshot?.sessionExtensions ??
+            createUnknownSessionExtensionSupport(),
+          negotiation: hydratedConfig.validitySnapshot?.negotiation ?? {
+            protocol: hydratedConfig.protocol,
+          },
+          ecosystem:
+            hydratedConfig.validitySnapshot?.ecosystem ??
+            getExternalAgentEcosystemReadiness(hydratedConfig),
+          lastBranchReasonCode:
+            blockAssessment?.code ?? hydratedConfig.validitySnapshot?.lastBranchReasonCode,
+          lastBranchReason:
+            blockAssessment?.reason ?? hydratedConfig.validitySnapshot?.lastBranchReason,
+          lastBranchAt:
+            blockAssessment?.code || hydratedConfig.validitySnapshot?.lastBranchAt
+              ? (hydratedConfig.validitySnapshot?.lastBranchAt ?? initialCheckedAt)
+              : undefined,
+          canonicalReasonCode: undefined,
+          canonicalReason: undefined,
+        },
+        {
+          fallbackProtocol: hydratedConfig.protocol,
+          fallbackSource: "config",
+        }
+      )
+      instance = {
+        config: hydratedConfig,
+        connectionStatus: "disconnected",
+        status: "idle",
+        sessions: new Map(),
+        validity: initialValidity,
+        connectionAttempts: 0,
+        stats: {
+          totalExecutions: 0,
+          successfulExecutions: 0,
+          failedExecutions: 0,
+          totalTokensUsed: 0,
+          averageResponseTime: 0,
+        },
+      }
+
+      this.instances.set(hydratedConfig.id, instance)
+      this.adapters.set(hydratedConfig.id, adapter)
+      const sessionCatalog = protocolAdapterRegistry
+        .runtimePolicy(hydratedConfig.protocol)
+        .createSessionCatalog?.(hydratedConfig)
+      if (sessionCatalog) this.sessionCatalogs.set(hydratedConfig.id, sessionCatalog)
+      this.pendingRegistrations.delete(config.id)
+      this.emitLifecycleEvent(hydratedConfig.id, instance)
+    } finally {
+      if (this.pendingRegistrations.get(config.id) === reservation) {
+        this.pendingRegistrations.delete(config.id)
+      }
+    }
 
     // Connect if enabled unless the caller explicitly requested registration only.
     if (hydratedConfig.enabled && options.connect !== false) {
@@ -3510,6 +3535,11 @@ export class ExternalAgentManager {
    * Remove an external agent
    */
   async removeAgent(agentId: string): Promise<void> {
+    const pending = this.pendingRegistrations.get(agentId)
+    if (pending) {
+      pending.cancelled = true
+      this.pendingRegistrations.delete(agentId)
+    }
     const profile = readEngineLaunchProfile(this.instances.get(agentId)?.config.process?.env)
     for (const task of [...this.gatewayTasks.values()]) {
       if (task.parentId === agentId) await task.release()
@@ -7169,6 +7199,10 @@ export class ExternalAgentManager {
    * Dispose of the manager
    */
   async dispose(): Promise<void> {
+    for (const pending of this.pendingRegistrations.values()) {
+      pending.cancelled = true
+    }
+    this.pendingRegistrations.clear()
     for (const task of [...this.gatewayTasks.values()]) await task.release()
     for (const childId of [...this.isolatedInstances.keys()]) {
       try {
