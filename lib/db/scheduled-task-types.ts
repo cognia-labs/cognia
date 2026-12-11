@@ -49,9 +49,12 @@ export interface DBTaskExecution {
   delivery?: string // JSON serialized TaskExecutionDeliverySummary (non-indexed)
   /**
    * `"queued"` on the placeholder row of a start an overlap policy or the
-   * host cap is holding back. The row is replaced when the start runs or is
-   * dropped, and a restart settles a left-over one as `interrupted-on-restart`.
-   * Absent on every row whose start has happened.
+   * host cap is holding back, or `"starting"` on a row admitted before the
+   * executor is actually invoked (during plugin pre-run gates, start
+   * notifications, or executor chunk loading). Both are cleared when the start
+   * actually dispatches to its executor (`markExecutionDispatched`) or reaches
+   * a terminal state. While backed by a durable `PendingStart`, a restart
+   * recovers the unstarted work instead of cancelling it as interrupted.
    */
-  dispatch?: "queued"
+  dispatch?: "queued" | "starting"
 }

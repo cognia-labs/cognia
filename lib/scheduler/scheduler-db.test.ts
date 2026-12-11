@@ -1352,5 +1352,98 @@ describe("SchedulerDatabase", () => {
       )
       expect(windowed.map((r) => r.id)).toContain("exec-with-delivery")
     })
+
+    it("does not overwrite a concurrent terminal completion during boot stale-execution cleanup (#3)", async () => {
+      const task = createMockTask({ id: "race-terminal-task" })
+      await schedulerDb.createTask(task)
+      const exec = createMockExecution(task.id, {
+        id: "exec-race-complete",
+        status: "running",
+        startedAt: new Date("2026-12-11T00:00:00.000Z"),
+      })
+      await schedulerDb.createExecution(exec)
+
+      // Run interruptStaleExecutions concurrently with a completion write.
+      // Because interruptStaleExecutions executes inside a single rw transaction
+      // over [tasks, executions], either completion commits first (and cleanup
+      // skips it) or cleanup commits first (and completion overwrites it); in
+      // neither order can a stale `running` snapshot clobber `completed`.
+      const completed: TaskExecution = {
+        ...exec,
+        status: "completed",
+        terminalReason: "completed",
+        completedAt: new Date("2026-12-11T00:00:05.000Z"),
+        duration: 5000,
+        output: { ok: true },
+      }
+      await Promise.all([
+        schedulerDb.interruptStaleExecutions(new Date("2026-12-11T00:01:00.000Z")),
+        schedulerDb.updateExecution(completed),
+      ])
+
+      const row = await schedulerDb.getExecution("exec-race-complete")
+      expect(row?.status).toBe("completed")
+      expect(row?.terminalReason).toBe("completed")
+
+      // Also verify the compact receipt on the task row stayed `completed`.
+      await getDb().scheduledTaskRuns.clear()
+      const receipt = await schedulerDb.getExecution("exec-race-complete")
+      expect(receipt?.status).toBe("completed")
+    })
+
+    it("preserves pre-dispatch starting rows backed by pendingStarts and honors excludeExecutionIds (#6, #12)", async () => {
+      const task = createMockTask({ id: "pre-dispatch-task" })
+      await schedulerDb.createTask(task)
+      await schedulerDb.addPendingStart(task.id, {
+        kind: "slot",
+        executionId: "exec-pre-dispatch",
+        scheduledFor: new Date("2026-12-11T00:00:00.000Z"),
+        triggerSource: "schedule",
+        deferNextRunUpdate: false,
+        claimedAt: new Date("2026-12-11T00:00:00.000Z"),
+      })
+      await schedulerDb.createExecution(
+        createMockExecution(task.id, {
+          id: "exec-pre-dispatch",
+          status: "running",
+          startedAt: new Date("2026-12-11T00:00:00.000Z"),
+        }),
+        { preDispatch: true }
+      )
+      await schedulerDb.createExecution(
+        createMockExecution(task.id, {
+          id: "exec-post-boot-live",
+          status: "running",
+          startedAt: new Date("2026-12-11T00:00:01.000Z"),
+        })
+      )
+      await schedulerDb.createExecution(
+        createMockExecution(task.id, {
+          id: "exec-truly-stale",
+          status: "running",
+          startedAt: new Date("2026-12-10T23:59:00.000Z"),
+        })
+      )
+
+      expect(await schedulerDb.hasDispatchedExecution("exec-pre-dispatch")).toBe(false)
+      expect(await schedulerDb.hasDispatchedExecution("exec-truly-stale")).toBe(true)
+
+      const count = await schedulerDb.interruptStaleExecutions(
+        new Date("2026-12-11T00:02:00.000Z"),
+        { excludeExecutionIds: new Set(["exec-post-boot-live"]) }
+      )
+      expect(count).toBe(1)
+
+      expect((await schedulerDb.getExecution("exec-truly-stale"))?.status).toBe("cancelled")
+      expect((await schedulerDb.getExecution("exec-post-boot-live"))?.status).toBe("running")
+      expect((await schedulerDb.getExecution("exec-pre-dispatch"))?.status).toBe("running")
+      expect(await schedulerDb.hasDispatchedExecution("exec-pre-dispatch")).toBe(false)
+
+      // Once dispatched, the pendingStart is consumed and hasDispatchedExecution flips to true.
+      const exec = (await schedulerDb.getExecution("exec-pre-dispatch"))!
+      await schedulerDb.markExecutionDispatched(exec)
+      expect(await schedulerDb.hasDispatchedExecution("exec-pre-dispatch")).toBe(true)
+      expect(await schedulerDb.listTasksWithPendingStarts()).toEqual([])
+    })
   })
 })

@@ -1,153 +1,178 @@
-# 会议参与技术方案：先交付飞书 AI 参会闭环，再扩展本人入会与其他平台
+# 会议参与技术方案：基于独立插件 `cognia-meetings` 收口飞书 AI 参会闭环，再扩展 Host 治理与其他平台
 
-- 状态：**Proposed / 待评审，尚未实现**；深度：Heavy。
-- 日期：2026-11-18，Asia/Shanghai；负责人：Meeting DRI（角色，实施启动时指定唯一人员）。
-- 需求：AI 参会与本人入会都需要，先做 AI；本方案覆盖实现步骤、风险、验收与回滚。
-- 源码观察点：`2e6da23843` 加本地共享工作区，不能视作干净提交快照；实施前重查相关 owning source。
-- 证据基线：[gap audit ledger](../evidence/2026-11-17-meeting-participation-gap-audit.md)、[飞书合同研究](../research/2026-11-18-feishu-meeting-contract-research.md)、[其他平台研究](../research/2026-11-18-meeting-provider-access-research.md)。本文件新增的类型、路径和默认值均为提议。
+- 状态：**Proposed / 待评审（插件初版已落 `cognia-plugins/plugins/cognia-meetings`，待修 P0 阻塞与补齐 Host 治理后进入真实联调）**；深度：Heavy。
+- 日期：2026-11-18，Asia/Shanghai（2026-12-11 经双仓源码核验与双独立 subagent 复查重写对齐）；负责人：Meeting DRI（角色，实施启动时指定唯一人员）。
+- 需求：AI 参会与本人入会都需要，先做 AI；本方案覆盖现有插件修复、Host 窄治理扩展、实现步骤、风险、验收与回滚。
+- 源码观察点：`cognia-next` `ab65586e80`（2026-12-11）+ `cognia-plugins` `3d92fd9`（2026-12-10，`plugins/cognia-meetings`）加本地共享工作区；实施前重查相关 owning source。
+- 证据基线：[gap audit ledger](../evidence/2026-11-17-meeting-participation-gap-audit.md)、[飞书合同研究](../research/2026-11-18-feishu-meeting-contract-research.md)、[其他平台研究](../research/2026-11-18-meeting-provider-access-research.md)。本文件新增的修复、Host 合同与默认值均为提议。
 
-## 1. 推荐先做有监督的飞书文字参会，无人值守必须通过恢复门禁
+## 1. 结论：保留独立插件 `cognia-meetings` 路线，先修 9 项 P0 联调阻塞，再补 Host 治理与无人值守
 
-**首期交付“用户明确授权 → 可见飞书应用机器人入会 → 拉取会中内容 → 持久转写 → 私有摘要 → 确认离会”的完整闭环。** Host 持有会话、执行权和恢复记录，新增飞书会议业务插件持有飞书协议，复用既有 Auth Connection、Integration Action、权限和网络代理。生产实现不依赖桌面 CLI，不新增 Next.js 服务端，不把日历授权扩大为会议授权。
+**以现有独立动态插件 `cognia-plugins/plugins/cognia-meetings` 作为会议产品唯一实现载体，不再在 `cognia-next` 主仓重复建设 `lib/meetings/` 核心模块与 5 张核心 Dexie 表。** 该插件已完成 UI（`MeetingsView`）、6 张受账号加密中间件自动保护的插件 Dexie 表、状态机、5 平台本人入会、VTT/SRT 导入、4 套无工具摘要镜头、问答、Workspace Artifact 导出与 7 个 Agent tools，且 `cognia-next` 已为其补齐 `ctx.auth.connections` 的 `principalKind`/`method` 过滤与 `ctx.ui.openExternalUrl` 能力。
 
-飞书官方接口支持这一候选路线，但目标租户灰度、转写完整性、远端机器人基数和异常恢复尚未验证。特别是 join 没有已证实的幂等键或 TTL；指定用户的 active 查询只能发现其与机器人共同在场的会议。因此，**“收到 join 响应”与“能安全无人值守”是两项验收**。恢复机制不能成立时，只发布有监督试用，保留 `join-unknown` / `leave-unconfirmed`，阻止自动重试和新入会，不能宣布无人值守能力上线。[F1–F4]
+但经双独立 subagent 对照飞书 `v1.0.98` 官方源码与 `cognia-next` 真实 Host 运行时复查，**当前版本尚无法打通真实飞书会议闭环**：存在 **9 项 P0 阻塞**（4 项飞书 wire 协议错误、首次连接 bot 触发 `ambiguous service` 崩溃、任意含 PII 转写导致 `ctx.ai.chat` 硬失败、在途 `join` 撤权丢 `meeting.id` 且误判 `failed`、健康检查吞错恒绿、并发 `stopSession`/轮询竞态）与 **8 项 P1 安全/治理缺口**（raw `request.POST` 架空 `sendText` 隔离、无跨账号 Host `SecurityStore` fence、撤权后既未清理派生数据又阻断远端 `leave` 等）。
 
-按依赖顺序交付：P0 飞书真实合同实验；P1 有监督 AI 文字闭环；P2 经恢复验证后的定时无人值守；P3 本人入会；P4 Zoom 内容流、其他平台产物与获准的 AI 参会；P5 按需补充本人本地音频辅助及交互式 AI。本人入会和平台 adapter 可在 P1 稳定后并行开发，但不能占用首期发布门禁。
+**首期目标维持不变**：交付“用户明确授权 → 可见飞书应用机器人入会 → 拉取真实会中事件 → 持久加密转写 → 脱敏私有摘要 → 确认离会”的**有监督文字参会闭环**。由于飞书 `join` 无已证实幂等键或 TTL，且 `user_active_meeting` 仅能发现用户与机器人共同在场的会议，**“收到 join 响应”与“能安全无人值守”仍是两项独立验收**；恢复机制与 Host 跨账号 fence 未通过前，不得开放无人值守，保留 `join_unknown` / `leave_unconfirmed` 隔离并阻止新入会。[F1–F4]
 
-本方案待决策的是目标应用/租户与 Host、内容保留策略、无人值守恢复机制，以及后续平台顺序。下文给出推荐与负责人；它们不构成管理员或产品批准。当前没有真实入会、录音、发送、凭据变更或模型调用证据。
+按依赖顺序交付：
 
-## 2. 现有能力是可复用基础，尚没有会议执行入口
+1. **P0（先修阻塞 + 真实合同实验）**：先修 `cognia-meetings` 与 `cognia-next` 的 9 项 P0 联调阻塞，再执行飞书一次性会议真实实验（E1–E4/E6）。
+2. **P1（有监督飞书 AI 闭环 + P1 安全加固）**：收口 P1 安全/治理修复（`networkAccess.rules`、动作治理与 `sendText` 隔离、撤权清理、Host `SecurityStore` 跨账号 fence、i18n/UI/URL 加固），在 Desktop 允许清单内开放有监督试用。
+3. **P2（恢复门禁通过后的无人值守）**：验证 E2/A13 孤儿恢复、Headless Brain 兼容/RSS 与 `SecurityStore` `/internal/_rpc` 上行通道、ADR-0245/0253/0258/0260 治理后开启定时无人值守。
+4. **P3（本人入会加固与多端实测）**：在 `cognia-meetings` 现有 5 平台本人入口上修复幂等顺序与路径白名单，完成 macOS / Web / iOS / Android 实测。
+5. **P4（其他平台内容流与产物）**：按实测契约扩展 Zoom RTMS、腾讯会议产物/管理、Teams Graph 与 Google Meet REST。
+6. **P5（按需本地音频与交互式 AI）**：保留已修复的语音 B1/B2 回归守卫，接入 `audio-focus` 与 macOS Core Audio tap；AI 发言另立独立媒体合同。
 
-### 2.1 证据支持的现状决定实现边界
+当前没有任何真实入会、录音、发送、凭据变更或真环境模型调用验收证据。
 
-| 当前事实                                                                                   | 证据与可信度                                                                                                                                           | 对设计的约束                                                                     |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| Lark 内置能力表 43 条、VC 为 0；6 个 VC 调用被前置拒绝                                     | 实际源码探针；本方案编写时重跑，见 ledger                                                                                                              | 不以放开通用 CLI 命令作为生产实现                                                |
-| Calendar 插件只有 calendar/v4 路径与对应 scopes                                            | [manifest](../../plugins/feishu-calendar/plugin.json)、[connection](../../plugins/feishu-calendar/src/connection.ts)，Confirmed                        | 独立会议 consumer grant；日历只提供线索与触发源                                  |
-| Feishu Auth 有 bot/user 两种 principal；通用 connection picker 没有 principalKind 过滤参数 | [auth plugin](../../plugins/feishu-auth/plugin.json)、[Auth API](../../packages/plugin-contract/src/lib/plugin/api/auth-api.ts)，Confirmed             | 明确选择 opaque connectionRef，校验 bot metadata 与 revision；不能取第一个登录态 |
-| Integration Action 已有持久 job、权限、连接 revision、取消与输出 schema                    | [action runner](../../lib/integrations/action-runner.ts)、[contract](../../packages/plugin-contract/src/types/plugin/plugin-integration.ts)，Confirmed | 复用动作执行管线，会议只新增领域状态与协议映射                                   |
-| SyncLease 是 device-local                                                                  | [lease](../../lib/db/sync-leases.ts)、[transaction fencing](../../lib/external-services/sync-lease.ts)，Confirmed                                      | 不能提供跨机器全局排他；首期固定唯一 Host，不自动跨 Host 接管                    |
-| 4 类 VC synthetic envelope 无 normalized bus 事件；现有 IM positive control 可通过         | [实际 parser/dispatcher 探针](../evidence/2026-11-17-meeting-participation-gap-audit.routing-probes.mjs)，Confirmed                                    | 首期 polling；后续 push 需要独立 ingress 改造与 IM 回归                          |
-| Rust 普通事件 emit 后 ACK，不等待 TS 持久化                                                | [native transport](../../crates/cognia-connectors/src/lark_ws.rs)，Confirmed                                                                           | 不能宣称目前已是 durable-before-ACK；未复现真实竞争丢事件                        |
-| 现有 voice 为麦克风到模型，start/dispose、setDevice/dispose 有 2 个清理竞态                | [capture](../../lib/voice/live/capture.ts)、[复现](../evidence/2026-11-17-meeting-participation-gap-audit.voice-probes.mjs)，Confirmed                 | 本地音频路线启用前修复；服务端文字参会不需要麦克风                               |
-| 相关 Jest 历史基线 7 suites：6 pass / 1 fail，232 pass / 5 fail                            | 2026-11-17 记录；缺 `larkActingPerson` mock export                                                                                                     | 不作为本方案新增失败，也不称当前测试全绿；实现时修复 fixture 并重跑              |
+## 2. 现状基线：`cognia-meetings` 初版已交付，但 9 项 P0 阻塞与 Host 治理缺口尚未关闭
 
-2026-11-18 的离线重跑覆盖能力、音频交错与 VC 路由探针，不是 Tauri/native 或 provider 验收。源码观察、合同推论、拟实现行为在本方案中分别标为 Confirmed、Inferred、Proposed；真实环境未知保持 Open。
+### 2.1 双仓已核实能力与变化（2026-12-11）
 
-### 2.2 四种产品模式必须分别显示和授权
+| 当前事实                                                                                                                                                                                                                                                  | 证据与可信度                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 对设计的约束                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `cognia-meetings` 独立插件已实现主体代码（13 suites / 62 tests 过），`validatePluginManifest` 0 errors / 0 warnings                                                                                                                                       | `cognia-plugins/plugins/cognia-meetings/`（`f97abf7`、`3d92fd9`），单测与 `validatePluginManifest` 实测，Confirmed                                                                                                                                                                                                                                                                                                                                           | 以该插件为演进基线，**不再**在 `cognia-next` 另建 `lib/meetings/` 或新增核心 Dexie 表                                                    |
+| 插件 6 张 `ctx.dexie` 表已自动享受加密与隔离：`policyForTable("<pluginId>:<table>")` 默认返回 `contentProtection: "encrypted-content"`、`syncPolicy: "none"`                                                                                              | [table catalog](../../lib/data-governance/table-catalog.ts)、[encrypted middleware](../../lib/db/encrypted-content-middleware.ts)、[dexie api](../../lib/plugin/api/dexie-api.ts)，Confirmed                                                                                                                                                                                                                                                                 | 正文与游标已受账号加密保护，无需迁入核心表；索引列禁放敏感正文/密码；paired 投影须走显式只读通道                                         |
+| `cognia-next` 已落地 `ctx.auth.connections` 的 `principalKind`/`method` 过滤与 `ctx.ui.openExternalUrl` + `allowedExternalSchemes`                                                                                                                        | [connections api](../../lib/plugin/auth/connections-api.ts)、[open external url](../../lib/plugin/api/open-external-url.ts)、[auth api](../../packages/plugin-contract/src/lib/plugin/api/auth-api.ts)，Confirmed                                                                                                                                                                                                                                            | 复用既有插件 SDK 边界；但 `connections-api.ts` 交互建连路径漏了按 `principalKind`/`method` 消歧（见 B-P05）                              |
+| `auth.feishu` 由内置 `lark` 与 `feishu-auth` 双提供方注册；`feishu-auth` bot `describe()` 必调 `tenant/query`（需 `tenant:tenant:readonly`）、自报 bot scopes、headless 标 `degraded`；且 `connections-api.ts` 要求 `service` 与 `providerId` 互斥（XOR） | [auth plugin](../../plugins/feishu-auth/plugin.json)、[oauth](../../plugins/feishu-auth/src/oauth.ts)、[lark host auth](../../lib/auth-providers/feishu/host-auth.ts)、[connections api](../../lib/plugin/auth/connections-api.ts)，Confirmed                                                                                                                                                                                                                | **禁止**同时传 `service` 与 `providerId`；须在 Host `connections-api.ts` 按 `principalKind`/`method` 消歧并申请 `tenant:tenant:readonly` |
+| `action-runner.ts` 已补齐 `meeting_id/meeting_no/password` PII 扫描白名单；但未执行 `networkAccess.rules`，撤权/abort 丢响应体，`integrationActionJobs` 无自动清理                                                                                        | [action runner](../../lib/integrations/action-runner.ts)、[db integrations](../../lib/db/integrations.ts)、[access teardown](../../lib/external-services/access-teardown.ts)，Confirmed                                                                                                                                                                                                                                                                      | Host 侧须补晚到 `join`/`leave` 响应保留、`networkAccess.rules` 强制校验、job 清理与 Q3 teardown 协调                                     |
+| Lark 内置能力表 49 条、VC 为 0；Jest T1（`larkActingPerson`）与 Voice B1/B2 均已修复，且新增 `audio-focus`                                                                                                                                                | [capabilities](../../lib/skills/built-in/lark/capabilities.ts)、[capture](../../lib/voice/live/capture.ts)、[controller](../../lib/voice/live/controller.ts)、[audio focus](../../lib/runtime/audio-focus.ts)，Confirmed                                                                                                                                                                                                                                     | 不放开通用 CLI 做生产 owner；P5/WP10 保留 B1/B2 回归守卫并接入 `audio-focus`                                                             |
+| Rust `lark_ws.rs` 普通 IM 已升级持久后 ACK（`_cognia_ingest_ack_id`）；但 VC envelope 仍 `parseLarkEventEnvelope === null` → `ackOnce(true)` 丢弃；另有 `webhook_ingress.rs`                                                                              | [lark ws](../../crates/cognia-connectors/src/lark_ws.rs)、[lark dispatcher](../../lib/connectors/adapters/lark/index.ts)、[webhook ingress](../../crates/cognia-connectors/src/webhook_ingress.rs)，Confirmed                                                                                                                                                                                                                                                | 首期仍 polling；WP8 无需重造 WS ACK 协议，在 `ackOnce(true)` 前插 pre-IM typed VC 路由或复用 `webhook_ingress`                           |
+| `SyncLease` 仍为 device-local；跨 Host 新增单账号 `ExecutionLeaseManager`（`strict` fail-closed，30s TTL）；`CURRENT_SCHEMA_VERSION = 275`                                                                                                                | [device lease](../../lib/db/sync-leases.ts)、[multi-Host leases](../../lib/account-sync/data/leases.ts)、[schema](../../lib/db/schema.ts)，Confirmed                                                                                                                                                                                                                                                                                                         | 跨本地账号仍须 Host `SecurityStore` fence；30s TTL 不能证明远端离会，禁止无核对自动接管                                                  |
+| ADR-0245（`restricted` 配对设备）、ADR-0253（成员 standing）、ADR-0258（插件替换契约）与 ADR-0260（safe boot `heldPlugins`/`heldReplays`）均已落地                                                                                                        | [ADR-0245](../content/docs/en/adr/0245-a-paired-device-is-granted-workspaces-not-a-host.md)、[ADR-0253](../content/docs/en/adr/0253-a-members-standing-reaches-the-host-and-every-partition-effect-answers-to-it.md)、[ADR-0258](../content/docs/en/adr/0258-every-environment-replaces-a-plugin-package-under-one-contract.md)、[ADR-0260](../content/docs/en/adr/0260-a-crash-looping-host-boots-safe-and-skips-the-suspect-before-it-loads.md)，Confirmed | paired 会议操控拒 `restricted` 设备；停止/升级/安全启动/成员撤权均接既有契约                                                             |
 
-| 模式                          | 用户期望与真实边界                                                                       | 首次交付                     |
-| ----------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------- |
-| `participant-bot` / AI 参会者 | 以可见应用身份独立到场，接收获准内容；文字发送另授权                                     | 飞书 P1；无人值守 P2         |
-| `personal-entry` / 本人入会   | 打开官方入口并指导本人完成账号、设备与主持人准入；外部客户端没有可靠回执时只显示“已打开” | P3                           |
-| `content-stream` / 内容流     | 连接平台实时内容，可能没有额外参会者，也未必能发送音频                                   | Zoom RTMS P4                 |
-| `artifact-import` / 会后产物  | 获权后读取逐字稿、录制元信息或纪要；不会证明 AI 曾在会中                                 | 飞书 P1/P2 补偿，其他平台 P4 |
+### 2.2 双独立 subagent 复查确认的缺陷清单（进入真实联调与 P1 试用前必清）
 
-本人系统音频采集是 `personal-entry` 的可选辅助能力，不是独立到场。AI 开口发言要求独立的 send-audio 合同、打断/回声处理和授权；本地 TTS 不构成会议音频注入。首期不自动分享摘要、不替用户承诺行动、不结束整场会议，不自动开启 mic/camera，不使用 CUA 绕过会议准入。
+| 编号      | 归属层       | 已确认缺陷与源码位置                                                                                                                                                                       | 实际影响与修复方向                                                                                                                                                                         |
+| --------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **B-P01** | 插件（协议） | `cognia-meetings/src/feishu-api.ts:448-458`：`POST /open-apis/vc/v1/bots/join` 发送扁平 `{ meeting_no }`                                                                                   | 真实飞书必拒；改为 `{ join_type: 1, join_identify: { meeting_no } }`（精确 9 位） [F1]                                                                                                     |
+| **B-P02** | 插件（协议） | `cognia-meetings/plugin.json:33,55`、`src/feishu-api.ts:575-607`：用复数 `/bots/messages` 与 `text`/`emoji_type`                                                                           | 真实飞书 404/参数错且被白名单拦；改为单数 `/open-apis/vc/v1/bots/message` + 统一 `content` [F6]                                                                                            |
+| **B-P03** | 插件（协议） | `cognia-meetings/plugin.json:41,63`、`src/feishu-api.ts:535-566`：用 `/bots/user_active`、多传 `user_id_type`、漏读 `meeting_title`                                                        | 恢复与 lobby 回读全挂；改为 `/open-apis/vc/v1/bots/user_active_meeting`（仅 `user_id`）+ `meeting_title` [F4]                                                                              |
+| **B-P04** | 插件（协议） | `cognia-meetings/src/feishu-api.ts:252-337`：`bots/events` 按扁平字段解析，未展开 `*_items[]`、`speaker.user_name`、`leave_reason`、`event_time` 与错误码 `10005`                          | 真实转写丢失 100%，散会/被踢永不触发；flat-map 嵌套数组并绑定 `bot.openId` 判 `leave_reason=2/3` [F3]                                                                                      |
+| **B-P05** | Host + 插件  | `lib/plugin/auth/connections-api.ts:226,296-312` 要求 `service` XOR `providerId` 且交互选连未按 `principalKind`/`method` 过滤 provider；`feishu-connection.ts` 缺 `tenant:tenant:readonly` | 首次点「连接机器人」必抛 `ambiguous service` 或 `AUTH_TENANT_SCOPE_REQUIRED`；Host 按 `principalKind`/`method` 消歧，插件保持 `service: "auth.feishu"` 并补 `tenant:tenant:readonly`       |
+| **B-P06** | Host + 插件  | `lib/integrations/action-runner.ts:1024-1047` 请求后重鉴权丢响应体；`runtime.ts:499-509` 对已 `dispatched` 的 `needs-grant`/`revision-conflict` 判 `provedNoRemoteEffect=true`             | 在途 `join` 撤权丢 `meeting.id` 且跳过隔离标 `failed`，遗留幽灵 bot 并放行重复入会                                                                                                         |
+| **B-P07** | Host + 插件  | `lib/plugin/api/ai-provider-api.ts:251-258` 的 `ctx.ai.chat` 遇 PII 抛 `PluginPiiError`；`cognia-plugins` 无 `@cognia/redact` 依赖，`summary.ts`/`ask.ts` 送未脱敏转写                     | 真实会议含邮箱/手机/IP 即硬失败且折成 `unknown`；由 Host 在 Plugin AI API 暴露基于 `@cognia/redact` 的脱敏能力（如 `ctx.ai.redactForModel` / `piiPolicy: "redact"`），避免插件自写正则漂移 |
+| **B-P08** | 插件（健康） | `feishu-api.ts:612-624` `getBotInfo()` 吞全部异常，`integration.ts:207-223` `checkMeetingHealth` 恒返 `healthy`                                                                            | 过期/撤权/断网仍显示健康；区分严格探活与 best-effort 展示名读取                                                                                                                            |
+| **B-P09** | 插件（并发） | `runtime.ts:520-585` 并发 `stopSession` 连增 `generation` 抛未捕获 `revision-conflict` 并重复 `leave`；手动 `pollSessionOnce` 与后台 poller 竞态                                           | 会话级 stop 串行化/单飞锁 + poller 共享互斥                                                                                                                                                |
+| **B-P11** | Host + 插件  | `action-runner.ts:853-868` 不校 `networkAccess.rules`；基本写授权含 `request.POST` 放行全站 POST；`integration.ts:199-205` `sendText` 绕过 `allowSendText`                                 | `sendText` 隔离在 Host 层失效；Host 强制校 `networkAccess.rules`、去掉过宽 `request.POST` 并统一走 governed actions                                                                        |
+| **B-P12** | Host + 插件  | `runtime.ts:331,431` 放行 10–11 位纯数字密码且先 `markJoinDispatched`，但 `action-runner.ts:346,404-408` 按手机号拒发                                                                      | 请求未出站却关进 `join_unknown`；前置对齐 PIN 规则且不把 pre-send 拒绝当 `dispatched`                                                                                                      |
+| **B-P13** | Host + 插件  | `derived-data-registry.ts` 无 `cognia-meetings:*` purger；`handleConnectionChanges` 不清数据且使会话死锁；`access-teardown.ts` 禁用账号阻断 `leave`                                        | 撤权后既留存敏感正文又无法退会、UI 隐藏恢复面板；补齐 purger、死锁态转移与 Q3 teardown 协调                                                                                                |
+| **B-P14** | Host + 插件  | 无跨账号 `SecurityStore` fence；`deleteSessionCascade({ force: true })` 直接清表无 tombstone                                                                                               | 多账号或强删可绕过隔离重复入会；补 Host 级无正文 `SecurityStore` reservation 与最小 tombstone                                                                                              |
+| **B-P15** | 插件（安全） | `summary.ts:122` 把远端不可信 `session.ref.topic` 拼在 `wrapUntrustedContent` 外部；`ask.ts` 未限 notes/待办字符预算                                                                       | Prompt injection 风险与上下文超限；`topic` 纳入不可信封装并设严格字符预算                                                                                                                  |
+| **B-P16** | 插件（入口） | `openPersonalEntry` 先拉起 URL 后 `requestId` 去重；`providers.ts:152-215` 放行 `applink.feishu.cn`/`zoom.us`/`teams.microsoft.com` 任意路径                                               | 重试重复弹窗 + open-redirect 风险；先去重再拉起，收紧路径至官方入会前缀                                                                                                                    |
+| **B-P17** | 插件（数据） | `reconcileSession` 3 条分支遗留 `pending` 操作；`pruneExpiredData` 删行未刷新 `session.coverage`/`artifact`；`commitPage` 空页也计 `rawBytes`；`integrationActionJobs` 零清理              | 审计卡死、UI 计数失真、空会轮询撞 50 MiB 上限、action job 永久堆积；逐项补事务同步与 job retention                                                                                         |
+| **B-P18** | 插件（UI）   | `meetings-view.tsx:252-254` 缺失 `filter.bot`/`filter.personal`/`filter.imported` i18n key；WebVTT 命名 cue ID 被丢；导入相对时间戳错按 `Date.now()` 算 UTC                                | 界面裸露 key、导入字幕丢失或时间错乱；补齐双语 key 与解析修复                                                                                                                              |
+
+### 2.3 四种产品模式与当前实现进度
+
+| 模式                          | 用户期望与真实边界                                                                       | 当前进度（`cognia-meetings`）                             | 目标发布阶段                      |
+| ----------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------- |
+| `participant-bot` / AI 参会者 | 以可见应用身份独立到场，接收获准内容；文字发送另授权                                     | 插件框架已完成；**受 B-P01–B-P09 阻塞，未实测**           | P0 实验 → P1 有监督 → P2 无人值守 |
+| `personal-entry` / 本人入会   | 打开官方入口并指导本人完成账号、设备与主持人准入；无可靠回执时只显示 `opened` / `guided` | 5 平台入口已实现；待修 B-P16 幂等/路径与多端实测          | P3                                |
+| `content-stream` / 内容流     | 连接平台实时内容，可能无额外参会者且未必能发音频                                         | 仅能力矩阵占位，未实现                                    | Zoom RTMS P4a                     |
+| `artifact-import` / 会后产物  | 导入或拉取逐字稿、录制元信息或纪要；不证明 AI 曾在会中                                   | 本地 VTT/SRT/文本导入已实现（待修 B-P18）；云端拉取未实现 | 本地导入 P1；云端产物 P1/P2/P4    |
+
+本人系统音频采集是 `personal-entry` 的可选辅助能力，不是独立到场。AI 开口发言要求独立 send-audio 合同、打断/回声处理和授权；本地 TTS 不构成会议音频注入。首期不自动分享摘要、不替用户承诺行动、不结束整场会议、不自动开启 mic/camera、不使用 CUA 绕过准入。
 
 ## 3. 目标、可见结果与验收一一对应
 
-| 目标                      | 用户可见结果                                                      | 验收                  |
-| ------------------------- | ----------------------------------------------------------------- | --------------------- |
-| G1 飞书 AI 文字参会闭环   | 准确区分请求入会、已在会、内容状态、摘要及离会结果                | A01–A04、A08–A10、A18 |
-| G2 多账号与外部动作有边界 | 准确显示 bot/user、应用、连接与执行 Host；不串租户、不越权发送    | A05、A06、A11、A12    |
-| G3 崩溃与权限变化可恢复   | 未知远端结果可见，禁止重复入会；停止具有两端证据                  | A07、A13–A16          |
-| G4 本人能进入目标会议     | 官方入口可用；状态不夸大；设备与账号由本人掌控                    | A19、A20              |
-| G5 多平台复用而不虚报能力 | adapter 能力矩阵决定入口、模式和降级文案                          | A21、A22              |
-| G6 能实际发布与维护       | desktop/headless 生命周期、paired clients、迁移、成本和回滚可验证 | A17、A23–A26          |
+| 目标                                | 用户可见结果                                                      | 验收                  |
+| ----------------------------------- | ----------------------------------------------------------------- | --------------------- |
+| G1 飞书 AI 文字参会真实闭环         | 准确区分请求入会、已在会、真实转写、脱敏摘要及离会结果            | A01–A04、A08–A10、A18 |
+| G2 多账号、网络与外部动作有硬边界   | 准确绑定 `feishu-auth` bot、`open_id` 与执行 Host；不串账号不越权 | A05、A06、A11、A12    |
+| G3 崩溃、撤权与并发竞态可安全恢复   | 未知远端结果可见且禁重复入会；停止/撤权具有两端证据               | A07、A13–A16          |
+| G4 本人能安全进入目标会议与导入产物 | 官方入口精准防重定向；状态不夸大；设备与账号由本人掌控            | A19、A20              |
+| G5 多平台复用而不虚报能力           | adapter 能力矩阵决定入口、模式和降级文案                          | A21、A22              |
+| G6 插件与 Host 可长期发布与维护     | Desktop/Headless/Paired 边界、ADR 合规、迁移、RSS 与回滚可验证    | A17、A23–A26          |
 
-## 4. Host 统一管理会话，飞书业务插件只处理协议
+## 4. 架构分工：独立插件承载业务与 UI，Host 只守安全、鉴权与跨账号边界
 
-### 4.1 模块边界沿用 granted connection 与现有 Integration Action
+### 4.1 插件与 Host 职责边界
 
-**选择新增 `meetings` 领域模块和 `feishu-meetings` 业务插件。** 现有 calendar、IM connector 和 voice 各有独立语义，均不适合持有会议会话状态。新模块提供跨 provider 的会话、内容、摘要、恢复与 UI；飞书业务逻辑遵循 [ADR-0246](../content/docs/en/adr/0246-a-business-plugin-reaches-a-service-through-a-granted-connection.md)，凭据始终留在 Host。模块装配沿用 [module manifest](../../lib/modules/manifest-types.ts) 的已有机制；[ADR-0250](../content/docs/en/adr/0250-the-runtime-is-a-headless-kernel-the-desktop-embeds.md) 整体仍标 Proposed，不把其全部迁移视作前置已完成。
+**沿用独立动态插件 `cognia-plugins/plugins/cognia-meetings`（遵循 [ADR-0246](../content/docs/en/adr/0246-a-business-plugin-reaches-a-service-through-a-granted-connection.md)），仅在 `cognia-next` 扩展通用、跨插件复用的 Host 安全/生命周期原语。** 这样既不膨胀核心静态导出包与核心 `CogniaDB` schema，又能把所有无法由前端插件自证的安全边界（跨账号互斥、网络路径白名单、撤权清理、晚到回执保留、配对设备 ACL）收拢到 Host 受信边界。
 
 ```mermaid
 flowchart LR
-  U[Meeting UI / Agent / Calendar trigger] --> C[Host commands and authority]
-  C --> M[Meeting runtime: session / recovery / retention]
-  M --> R[Host-scoped bot admission fence]
-  M --> D[(Host database and journal)]
-  M --> I[Integration Action runner]
-  I --> P[Feishu meetings plugin: protocol mapping]
-  P --> B[Host credential and network broker]
-  B --> F[Feishu meeting APIs]
+  U[MeetingsView / Agent Tools / Schedule] --> R[cognia-meetings Plugin Runtime]
+  R --> PD[(Plugin ctx.dexie: 6 encrypted tables)]
+  R --> PS[Host ctx.secrets: transient PIN]
+  R --> AR[Host Action Runner & networkAccess]
+  AR --> HF[Host-enforced SecurityStore fence]
+  AR --> CA[Host Auth Connection: feishu-auth bot]
+  CA --> B[Host Credential & Network Broker]
+  B --> F[Feishu VC APIs v1.0.98]
   F --> B
-  M --> S[Granted summary run and PII gate]
-  S --> D
-  D --> V[Private artifacts and client projections]
+  R --> AI[Host ctx.ai: @cognia/redact + tool-free PII Gate]
+  AI --> PD
+  PD --> EX[Private Dossier / Workspace Artifact / Paired Bridge]
 ```
 
-图中唯一持有会议执行状态的组件是 Host runtime；插件的一次调用结束不等于远端会议结束。
+图中插件承载领域状态与 UI，但**跨账号准入栅栏、凭据、出站白名单、PII 门禁与撤权清理均由 Host 强制执行**；插件单次调用结束或卸载不等于远端机器人离会。
 
-| 所有者            | 拟新增或扩展的位置                                                                                                                                                  | 职责及复用理由                                                                                                              |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Meeting Core DRI  | 新增 `lib/meetings/`：contracts、runtime、recovery、transcript、host-commands、module manifest 与 host adapters                                                     | 现有模块没有会议领域 owner；纯 TS，不导入 React 或 UI store，不新增通用任务队列                                             |
-| Integration DRI   | 扩展 [integration contract](../../packages/plugin-contract/src/types/plugin/plugin-integration.ts)、[registry](../../lib/integrations/registry.ts) 与 action runner | 增加可选 `meeting` descriptor v1，映射现有 actions；复用鉴权、action job、broker、取消与审计                                |
-| Feishu Plugin DRI | 新增 `plugins/feishu-meetings/`；扩展打包/安装依赖声明                                                                                                              | 独立业务 consumer；依赖 Feishu auth service，不能复用 calendar grant 或复制 token                                           |
-| Data DRI          | `lib/meetings/storage/` 与 [schema](../../lib/db/schema.ts)、治理/同步/清理注册                                                                                     | 持久领域数据；按当前数据库 helper/brain store 机制实现，避免第二份内容权威数据库；Host 无内容 fence 由 Runtime DRI 单独负责 |
-| Meeting UI DRI    | 新增 `components/meetings/`、`hooks/meetings/`、`app/meetings/page.tsx` 与两种语言 split messages                                                                   | 现有会议专属页面不存在；使用现有 UI primitives，客户端页面兼容静态导出                                                      |
-| Connector DRI     | 后续扩展 Lark transport、typed pre-IM dispatcher、统一 ingress                                                                                                      | 仅 P2 的 push 增强；不让 IM parser 接管会议业务，不另启同应用 CLI receiver                                                  |
-| Audio DRI         | 后续扩展现有 `lib/voice/live/`，native system-audio 进入最低层 owning crate                                                                                         | 先修 B1/B2；macOS system-audio 独立授权和测试，不改成全窗口截图音轨                                                         |
+| 所有者                      | 代码位置（跨双仓分工）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 职责与复用理由                                                                                                                                                                                     |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meeting Plugin DRI          | `cognia-plugins/plugins/cognia-meetings/`（`plugin.json`、`src/feishu-api.ts`、`feishu-connection.ts`、`integration.ts`、`runtime.ts`、`store.ts`、`summary.ts`、`ask.ts`、`providers.ts`、`ui/*`）                                                                                                                                                                                                                                                                                                        | 唯一会议业务/协议/UI 载体；修复 B-P01–B-P09 与插件侧 P1/P2，复用 6 张自动加密 `ctx.dexie` 表与现有插件安装/分发管道                                                                                |
+| Host Auth & Action DRI      | `cognia-next`：[connections-api.ts](../../lib/plugin/auth/connections-api.ts)、[action-runner.ts](../../lib/integrations/action-runner.ts)、[db/integrations.ts](../../lib/db/integrations.ts)、[revoke-consumer-access.ts](../../lib/plugin/auth/revoke-consumer-access.ts)、[access-teardown.ts](../../lib/external-services/access-teardown.ts)、[derived-data-registry.ts](../../lib/external-services/derived-data-registry.ts)、[connection-manager.ts](../../lib/plugin/auth/connection-manager.ts) | 修复 `auth.feishu` 交互消歧、强制执行 `networkAccess.rules`、保留在途 `join`/`leave` 晚到响应、收敛 governed actions 与 `jobTargets`、`leave` 并发优先、`integrationActionJobs` 清理与 Q3 撤权协调 |
+| Host Runtime & Security DRI | `cognia-next`：[security_store.rs](../../crates/cognia-companion-security/src/security_store.rs)、[data_sync.rs](../../crates/cognia-companion-rpc/src/rpc/data_sync.rs)、[serve-command.ts](../../cli/src/serve/serve-command.ts)、[startup-recovery.ts](../../cli/src/serve/startup-recovery.ts)、[contract.ts](../../lib/plugin/lifecycle/contract.ts)                                                                                                                                                  | 提供 Host 级无正文 `SecurityStore` admission fence（Desktop Tauri + Brain `/internal/_rpc`）、ADR-0245 paired ACL（拒 `restricted` 设备）、ADR-0253/0258/0260 生命周期钩子与 Brain RSS 治理        |
+| Connector DRI               | `cognia-next`：[lark dispatcher](../../lib/connectors/adapters/lark/index.ts)，可选复用 [webhook_ingress.rs](../../crates/cognia-connectors/src/webhook_ingress.rs)                                                                                                                                                                                                                                                                                                                                        | 仅 P2 可选 push 增强：在 `ackOnce(true)` 前插 pre-IM typed VC 路由，复用已有 `_cognia_ingest_ack_id` 持久 ACK                                                                                      |
+| Audio DRI                   | `cognia-next`：`lib/voice/live/`、[audio-focus.ts](../../lib/runtime/audio-focus.ts) 与最低层 native crate                                                                                                                                                                                                                                                                                                                                                                                                 | 仅 P5 可选本地辅助：保留 B1/B2 回归守卫、接入 `audio-focus`、实现 macOS Core Audio tap 独立授权与回声排除                                                                                          |
 
-新的 `meeting` descriptor 是声明性映射，不增加任意插件执行后门。包含 `contractVersion: 1`、`modes`、逐项 capability、输入身份要求，以及 `join / fetchPage / inspect / leave / sendText / fetchArtifact` 的 action ID（可缺省不支持项）。注册时校验 action 存在、risk、schema 与幂等声明；必需项缺失则对应模式不可用。未知 major 拒绝参会，既有非会议 integration 不受影响。provider 返回数据必须经过 Host schema 校验，不能由模型解析 pretty output。
+#### `action-runner` 与插件调用通道收敛（修复 B-P06 / B-P11 / B-P12）
 
-Host 的 `MeetingProviderPort` 是内部适配接口，所有方法映射到 existing action jobs，**不能直接调用 handler 绕过 runner**。join/leave/sendText 属于 write；fetchPage/inspect/fetchArtifact 为 read。轮询每页创建新 read job，以 `session + generation + pollSequence + pageSequence` 作为本地请求标识；不能只用 cursor 做长期缓存键，否则相同 cursor 会返回旧页面。job 成功后才事务性落盘；read job 元数据短期回收，内容只保存在会议表。原 action runner 的输出展示截断不得介入这条结构化通道。
+当前 `cognia-meetings/src/runtime.ts:174` 直接调 `ctx.integrations.authenticatedRequest`（绕过自己在 `integration.ts` 注册的 5 个 actions），同时 `feishu-connection.ts` 在基本写授权中混入了 `feishu-meetings.request.POST`，导致 `sendText` 隔离失效且无法获得动作级审计与重试治理。WP1 必须完成三项收敛：
 
-当前 runner 的 enqueue 规划主要针对 GitHub；其他 write 默认 `awaiting_approval`，raw HTTP 则按 unknown integration target 再规划，**尚不能直接执行会议 mandate 或自动 leave**。WP1 必须扩展 Host 内部 caller 为带可核验 `meetingSessionId/authorityRef/generation` 的 runtime 调用，并增加明确 meeting target（issuer/app/会议 occurrence，入会后绑定已验证 instance）及 review fingerprint；跨语言/SDK 枚举同步生成。前台 join 使用精确 human receipt，P2 join 使用限时 mandate；stop 使用已授予的该实例停止权，撤权后仅可按 Q3 stop-only authority 行使。两层 planner 共用同一精确目标并在 broker 出站前重验，不允许通用 `background-service`、unknown target 或插件声明“已批准”来跳过审核。若没有这一扩展，P1 write 仍需每次显式批准，P2 不可启用。
+1. **读写分流 + 强制执行 `manifest.networkAccess.rules` + 取消过宽 `request.POST`**：`action-runner.ts` 的 `defaultAuthenticatedRequest` 在校验 `allowedOrigins` 后必须叠加校验 `manifest.networkAccess.rules`（精确到 HTTP method + path）；**低频写操作（`join`/`leave`/`sendText`）收敛到 `ctx.integrations.executeAction`**（获得持久审计、审批规划、`remoteWriteStartedAt` 与 `idempotency=none` 保护），**高频只读轮询（`fetchPage`/`inspectActive`，每 5 秒一次）继续走受 `networkAccess.rules` 与 read consumer grant 约束的 `authenticatedRequest`**，避免每小时向 `integrationActionJobs` 与 Brain 内存写入 720 条读任务行；基本入会授权**绝不包含** `sendText` 或通配 `request.POST`，`integration.ts` 的 `sendText` handler 同步校验 `allowSendText` 与独立 `vc:meeting.message:write` grant。
+2. **Runner 级 outcome-preserving 晚到回执保留与 `jobTargets` 泛化**：
+   - 当 `remoteWriteStartedAt !== null` 时，若在途发生撤权、connection revision 变更或取消，`authenticatedRequest` 不得在解析响应体前抛错丢弃 `join`/`leave` 回执，`runIntegrationActionJob` 不得因 `controller.signal.aborted` 丢弃已到达的 `output`；只阻断正文/正常投影，把最小远端 identity/outcome 交给调用方写入 cleanup journal。
+   - `joining` 期间收到 `stop` 先给短 grace window 等在途 `join` 回执，避免人为制造 `join_unknown` 孤儿。
+   - 泛化 `executeIntegrationAction`、`answerHold` 与 `planAuthenticatedRequest` 三处硬编码的 `githubJobTargets(job)`，为会议 write 新增独立 `meeting` target/category，不依赖 `integration` shadow 默认策略；`meetings.stop` 先 abort 本会话在途 read jobs，并为 `leave` 预留优先级/槽位，防止 `MAX_ACCOUNT_CONCURRENCY = 4` 满槽时跌回 30s `ACTION_DRAIN_INTERVAL_MS`。
+3. **对齐 PIN 校验与 PII 门禁**：`cognia-meetings` 在调用 `markJoinDispatched` **之前**校验 9 位会议号与 PIN（并使 Host `MEETING_PIN_VALUE_RE` 与飞书真实密码形态对齐测试）；若 pre-send 本地门禁拒绝，绝不进入 `join_unknown`。
 
-join 声明 `idempotency=none`、maxAttempts=1；本地 requestId 与 job 关联去重不改变该声明。sendText 在服务端去重期限实测前也不自动重发。leave 先 inspect，只有确认仍在会且停止权有效才新建一次 leave；响应未知先恢复状态，不由通用 retry 自动重复。GET 最多 5 次尝试，使用同一 runner 的重试调度，不叠加第二套 retry timer。建议 join/read/leave action timeout 分别 15/10/10 秒，属于客户端控制值；任何 timeout 都按远端结果 unknown 规则处理。
+### 4.2 宿主运行时、Paired 与新 ADR 装配边界
 
-### 4.2 运行时装配必须证明“已加载、会启动、能清理”
+| 宿主                      | 插件与 Host 装配现状与边界                                                                                                                                                  | 明确支持阶段                                                                                                                                                                           |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tauri desktop             | 单 owner WebView 加载 `cognia-meetings` 插件；`ctx.dexie` 自动加密；`ctx.ui.openExternalUrl` 走原生 `open_url`；经 `#[tauri::command]` 访 Host fence                        | P0 实验 / P1 有监督试用；睡眠或退出停止执行，不承诺无人常驻                                                                                                                            |
+| always-on/headless Host   | `cli/src/serve/` 的 Node brain 经 [durability.ts](../../cli/src/serve/durability.ts) 将每笔 Dexie 事务同步落 SQLite；经 `/internal/_rpc/meeting_fence_*` 访 `SecurityStore` | P2 候选；**启用前须验证**：`feishu-auth`（`headless: "degraded"`）bot 刷新、`HostAuthSecrets`、`ctx.artifact` 无 UI 降级与 `fake-indexeddb` RSS 控制（1500 MiB 告警线）                |
+| paired browser/mobile     | `plugin.json` 标 `degraded`（`confidential-exchange-unavailable`）；插件 Dexie 表默认 `syncPolicy: "none"` 且独立插件无 `module.ts`                                         | P1 仅 Desktop 本机操控（paired 标不可用）；WP4 新增窄 Host paired 插件桥接命令与脱敏读投影 RPC，按 **ADR-0245** 拒绝 `restricted` 设备，仅 Owner / `companion_device_promote` 设备可用 |
+| standalone browser/mobile | 仅支持 `personal-entry` 官方入口与本地导入/已有只读查看                                                                                                                     | 不承载 bot client secret，不启动 AI attendance runtime                                                                                                                                 |
 
-`lib/meetings/module.ts` 声明 runtime、hostWriteCommands、导航/API 与拥有路径；由 `scripts/build/gen-module-registry.mjs` 生成既有 desktop/brain registries。不要只添加 initializer 或只注册而不启动。实验模块默认 dormant；开受控试用时明确调整受支持的 stage/enable 配置，验收检查 registry 和启动计数。
+- **Host fence 的插件→Host 边界与双端传输（WP4）**：前端插件运行在 `@cognia/plugin-sdk` 沙箱内，**不能直接调用 Tauri `invoke` 或 `/internal/_rpc`，也不允许自报 `botDigest` 或 `ownerAccountId`**。因此 fence 由 **Host 在 `action-runner.ts` / 窄 `ctx.integrations` 准入 API 内部强制执行**：Host 自己从 `AuthConnectionRow`（`issuer + clientId + principalKind`）计算 canonical `botDigest`，绑定当前激活 Host 账号为 `ownerAccountId`，插件仅传 opaque `connectionRef` 与 `sessionId/generation`。底层 `crates/cognia-companion-security/src/security_store.rs` 在 Desktop 经窄权限 `#[tauri::command]`（object 返回、不持锁跨 await）接入；在 Headless Brain（`BridgeClient` WS 仅支持 server→brain `event` 与 brain→server `respond`）经 `serve-command.ts` 的 `CompanionTransport` 调用 `cognia-server` 的 `POST /internal/_rpc/meeting_fence_*`，由服务端从已鉴权 brain service token 强制绑定 `ownerAccountId`。
+- **Paired 插件桥接与 ADR-0245（WP4）**：独立插件不具备核心模块的 `lib/<id>/module.ts`（无 `hostWriteCommands` / `syncHandlers`）。WP4 在 `protocol/companion-commands.json`、known-command catalog、[data_sync.rs](../../crates/cognia-companion-rpc/src/rpc/data_sync.rs) 与 [desktop-write-source.ts](../../lib/companion/desktop-write-source.ts) 新增窄会议 paired 桥接命令与脱敏读投影 RPC，路由至当前宿主已激活的 `cognia-meetings` runtime（读投影显式剥离 raw pages、cursor、密码与 cleanup authority），并在 Rust 层按 ADR-0245 强制拒绝 `restricted` 配对设备（仅 Owner 或经 `companion_device_promote` 提升的设备可调用）。
+- **ADR-0258 / ADR-0260 / ADR-0253 生命周期集成（WP4）**：插件升级/回滚/卸载统一经 [lifecycle contract](../../lib/plugin/lifecycle/contract.ts)（`replacePluginPackage`）先 quiesce 活跃会话；ADR-0260 safe boot（`heldPlugins` / `heldReplays`）下仍须经 Host 暴露未确认远端会话告警与人工清理入口；多租户 `person-brain` 发生 ADR-0253 成员 standing 撤销或组织停用时立即停止正文处理并触发有界清理。
 
-| 宿主                      | runtime 与数据权威                                                               | 明确支持边界                                                               |
-| ------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Tauri desktop             | 现有 owner WebView 的 desktop adapter，一个进程一个 owner；加入账号锁定/切换清理 | P1 人在场试用；睡眠、退出或主 WebView 不运行会停止执行，不能承诺常驻       |
-| always-on/headless Host   | brain adapter 复用已解锁 partition、integration runtime 与 durable store         | P2 候选；须验证 Feishu auth/plugin/broker、持久化重启及目标 profile 能启动 |
-| paired browser/mobile     | 向同一 Host 发命令并读脱敏 projection                                            | Host 离线则显示不可用；P1 不排队延迟重放 join/send，避免迟到进入错误会议   |
-| standalone browser/mobile | 仅本人官方入口与已有产物查看能力                                                 | 不承载 bot client secret，不启动 AI attendance runtime                     |
+## 5. v1 合同、飞书真实 Wire 协议修正与状态恢复
 
-核查 [headless registry](../../lib/headless/registry.ts)、[integration runtime](../../lib/headless/runtimes/integration-runtime.ts) 和生成入口的生命周期。brain person profile 如需启用，要同时加入现有 profile allowlist；禁止为满足“支持 headless”扩大所有用户 partition 的权限。teardown 幂等、可 await；StrictMode/HMR/第二窗口不重复 join。runtime disable 拒绝新任务，但 cleanup/reconciliation 仍可运行。
+### 5.1 领域模型与身份绑定（对齐现有 6 张插件表 + Host Fence）
 
-paired 命令不能只增加 TS manifest handler：[desktop write bridge](../../lib/companion/desktop-write-source.ts) 明确依赖 Rust 路由先放行。WP4 同步扩展 companion command contract/known-command catalog、[Rust data_sync 路由](../../crates/cognia-companion-rpc/src/rpc/data_sync.rs)、read projection 路由、Host tenant/partition/caller 注入与窄 capability/ACL，再进入生成的 module handler；brain 具有对等 handler。新 native reservation 命令亦采用 object 返回、显式注册、窄权限，无通用文件读写能力。source contract 变更由现有生成器生成，不直接编辑 generated 文件；以真实 paired create/stop/read 和拒权/离线场景证明可达。Rust 持久化逻辑放最低 owning crate，Tauri 只作注册/转发，不持锁跨 await。
+`cognia-meetings` 已在 `src/types.ts` 与 `plugin.json` 中落地的 6 张加密插件表（`sessions`、`operations`、`sourceEvents`、`transcriptSegments`、`artifacts`、`schedules`）保留为业务数据载体，按以下约束补齐缺失不变量：
 
-## 5. v1 合同以稳定身份、明确状态和远端结果为核心
+| 实体 / 边界                   | 既有实现与必需补齐的不变量                                                                                                                                                                                                                                             |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MeetingRef`                  | 保留 `provider / integrationId / accountId / connectionRef / connectionRevision / principalKind="bot" / issuer / number / instanceId`；**新增缓存 `botOpenId`（来自 `/open-apis/bot/v3/info`）**；飞书 `number` 严格限 **9 位数字**，绝不用 `number` 替代 `instanceId` |
+| `MeetingSession`              | 保留 `attendance / capture / artifact / personalEvidence` 四态分离、`controlRevision` 与 `contentRevision` 分离、`generation`、`deadlineAt`、`coverage`；`connectionRef` 与 `issuer` 创建后不可换绑                                                                    |
+| `ProviderCapabilities`        | 保留 `src/providers.ts` 逐项独立矩阵（`supported / unsupported / unverified`），绝不折叠为单一布尔值；`plugin.json` 的 `headless` 在 P2 验收前不得虚报无条件 `supported`                                                                                               |
+| `MeetingPage` / `SourceEvent` | 保留 `incompleteProtocol`（`has_more=true && !page_token`）保护；**修正为按 `*_items[]` 展开并保留原始 event envelope**；无 finality 时保持 `unknown`                                                                                                                  |
+| `TranscriptSegment`           | 保留 `speakerId / displayName / startTimeMs / endTimeMs / finality / bookmarked`；未知 speaker 保持 `unknown`；导入字幕区分相对偏移与绝对时间，不伪造 UTC 挂钟时间                                                                                                     |
+| `MeetingArtifact`             | 保留 4 套无工具镜头（Summary / Action Items / Decisions & Risks / Follow-up Draft）、`citations`、`coverageSummary` 与 `privateOnly: true`；**发送给 `ctx.ai.chat` 前强制脱敏**                                                                                        |
+| Host `SecurityStore` Fence    | **新增（WP4，不在插件 Dexie 内）**：存 canonical bot identity digest（由 Host 从 connection registry 计算）、`allowedOwnerAccountId`、`ownerHostId`、`sessionId/generation` 与 `unresolved` 标记，无正文、不随账号切换或强删释放                                       |
 
-### 5.1 每个会话绑定一个执行者和一个远端实例
+选连校验通过 `service: "auth.feishu"` + `principalKind: "bot"` + `method: "client-credentials"` 由修复后的 Host `connections-api.ts` 精确解析到 `feishu-auth`（**绝不**同时传 `service` 与 `providerId`，并移除 `feishu-connection.ts:169` 落回 user-OAuth 标识的误导 fallback），不把 `feishu-auth` 自报的 `AuthConnectionRow.scopes` 当作 VC 开通证明。单 app/bot 首期仍限单 Host 单活跃会话；P2 若接入同账号跨 Host 的 [ExecutionLeaseManager](../../lib/account-sync/data/leases.ts)（`strict`），其 30s TTL 到期仍**禁止**无核对自动接管。
 
-以下为 Proposed 语义合同，实施时使用现有类型命名/生成规则，不在本方案复制完整 SDK。
+### 5.2 飞书 `v1.0.98` 精确 Wire 协议修正表（WP0a 必改项）
 
-| 类型                   | 必需字段 / 不变量                                                                                                                                                                                                                                                  |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `MeetingRef`           | provider、integrationId、accountId、opaque connectionRef、connectionRevision、principalKind、issuer、number（字符串）、instanceId（得到后保存）；number 不能替代每场 instanceId                                                                                    |
-| `MeetingSession`       | id、schemaVersion=1、controlRevision、contentRevision、ownerHostId、ownerAccountId、mode、generation、authorizationRef、providerDescriptorVersion、deadline、attendance/capture/artifact 状态、lastError、coverage；身份创建后不可换绑；分页只增加 contentRevision |
-| `ProviderCapabilities` | joinParticipant、receiveTranscript、receiveAudio、sendText、sendAudio、inspectAttendance、fetchArtifact、personalEntry；各项独立且标 supported/unsupported/unverified，不用一个 supportsMeeting 布尔值                                                             |
-| `MeetingPage`          | raw events、provider event ID/type/time、item IDs、nextCursor、hasMore、observedAt、rateLimit、schemaVersion；没有 finality 时保存 unknown，不能补 final=true                                                                                                      |
-| `TranscriptSegment`    | sessionId、sourceEvent/item key、speakerId（可 unknown）、displayName、start/end（可 unknown）、text、provider revision（可 unknown）、receivedAt、provisional/final/unknown                                                                                       |
-| `MeetingArtifact`      | sessionId、kind、source coverage/gaps、segment/source refs、model route/version、generatedAt、private access scope、revision；模型结论可溯源                                                                                                                       |
+以下均以官方 `v1.0.98` commit `ac81f5056ab88f37d581d25916f3dab85abfca76` 与本机 `lark-cli 1.0.98 --dry-run` 核验为准，必须同步修正 `cognia-meetings/plugin.json`、`src/feishu-api.ts` 及对应单测（禁止继续用自编 mock 掩盖协议差异）：
 
-Host 解析 identity tuple，不让插件解析 opaque ref。选择 connection 后检查 bot principal、issuer、consumer grant、account binding 和 revision；字段不足时由 Host 内部 registry 补证，不能从 display name 或 app name 猜。**同应用共享机器人尚未证明按本地账号隔离**：首期每个目标 app/bot 配置一台指定 Host，最多一场活动会话；应用凭据不得分发给独立 Host。跨本地账号的远端实例不共享，第二请求拒绝，而不是把两份 ACL 合并。
+| 能力                | 插件当前实现（有误）                                                                       | 官方 `v1.0.98` 精确契约（修正目标）                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Bot 入会 (`join`)   | `POST /open-apis/vc/v1/bots/join`，扁平 `{ meeting_no, password?, ... }`                   | `POST /open-apis/vc/v1/bots/join`，嵌套 `{ join_type: 1, join_identify: { meeting_no }, password?, call_id?, action? }`；`meeting_no` 严限 `^\d{9}$`；HTTP 200 无 `meeting.id` 判 `join_unknown` [F1]                                                                                                                                                                                                                                                                                                  |
+| Bot 离会 (`leave`)  | `POST /open-apis/vc/v1/bots/leave`，`{ meeting_id }`（**已正确**）                         | 保持 `POST /open-apis/vc/v1/bots/leave`，`{ meeting_id }`（仅机器人离会，非结束会议） [F2]                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 拉取事件 (`events`) | `GET /open-apis/vc/v1/bots/events`（参数正确），但按扁平 `payload.text` 解析               | 保持 `meeting_id / page_size(20-100) / page_token`（并补 `start_time`/`end_time` 供 E4 补拉验证）；**flat-map 嵌套数组**：`transcript_received_items[]`（`speaker.user_name` / `speaker.id` / `text` / `start_time_ms`）、`participant_left_items[]`（`leave_reason: 1=left, 2=meeting_ended, 3=kicked`）、`magic_share_started_items[]`（`share_doc`）、`chat_received_items[]`、`payload.meeting.end_time`；支持 `event_time` RFC3339/秒毫秒归一；识别错误码 `10005`（`bot is not in meeting`） [F3] |
+| 共同在会查询        | `GET /open-apis/vc/v1/bots/user_active`，传 `user_id` + `user_id_type`，漏 `meeting_title` | **`GET /open-apis/vc/v1/bots/user_active_meeting`**，仅传 `user_id`（校验 `ou_` 前缀），读取 `meeting_title / topic / meeting_no / meeting_id` [F4]                                                                                                                                                                                                                                                                                                                                                    |
+| 会中消息/表情       | `POST /open-apis/vc/v1/bots/messages`，分别用 `text` / `emoji_type`                        | **`POST /open-apis/vc/v1/bots/message`**（单数），统一 `{ meeting_id, msg_type: "text" \| "reaction", content, uuid? }`（`uuid` ≤ 128B） [F6]                                                                                                                                                                                                                                                                                                                                                          |
+| Bot 身份与探活      | `getBotInfo()` 吞错，`checkMeetingHealth` 恒返 `healthy`；丢弃 `openId`                    | `GET /open-apis/bot/v3/info`：探活严格抛错上报 `degraded`/`needs-grant`；缓存 `open_id` 到 `MeetingRef.botOpenId` 供识别 `leave_reason=3`（自己被踢）                                                                                                                                                                                                                                                                                                                                                  |
 
-账号数据库按 account/target 分区，`meetingSessions` 中的 guard 不能看见别的账号。WP4 新增 Host 级、无内容的 durable admission fence：在现有 Host security store 的 lowest-layer crate 扩展 reservation 存储/原子接口，保存 canonical bot identity digest、固定 allowedOwnerAccountId、ownerHostId、session/generation 与 unresolved 标记，不保存会议正文或 token。Host 从 connection registry 产生 identity digest，调用人不能自报 bot identity；在读取账号会话并出站之前原子 reserve，账号切换/重启/锁定不释放。只有已验证远端 absence/no-effect 才释放活动 reservation；owner account 的重新绑定必须人工核实旧实例。该存储不得随账号 DB 切换；不可用时拒绝 join。跨机器仍不构成全局锁，依赖凭据部署隔离，不能宣称可阻止另一台私自复制凭据的机器。
-
-### 5.2 命令和 provider action 必须携带并发与授权上下文
-
-| 边界                    | 输入与返回                                                                                         | 幂等、超时与校验                                                                                                                                            |
-| ----------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `meetings.create`       | exact target、mode、connectionRef、ownerHostId、requestId、deadline、授权选择 → sessionId/revision | Host 验证 scheme/domain/meeting number；默认不联网 join，重复 requestId 返回同一会话                                                                        |
-| `meetings.join`         | sessionId、expectedRevision、requestId → durable operationId 与状态                                | 同一 revision 一次 join intent；先保存 intent 再出站；超时仅代表本地等待结束                                                                                |
-| `meetings.stop`         | immutable sessionId、requestId、reason → operationId、localStopped、remoteOutcome                  | 高优先级；校验该 session 的当前停止权，幂等作用于最新 generation；不因 UI 的旧 content/control revision 拒绝停止；先 fence 再精确 leave，不映射 end-meeting |
-| `meetings.sendText`     | sessionId、expectedRevision、requestId、exact text、target confirmation → receipt                  | P1 默认关闭；需额外 outbound authorization，UUID 只按已验证服务端期限使用                                                                                   |
-| `meetings.reconcile`    | sessionId、requestId、受权 operator → 已核实状态/未知及下一动作                                    | 只读优先；手工补 instanceId 必须验证属于同一应用/会议，不接受任意 ID 后直接 leave                                                                           |
-| `meetings.openPersonal` | provider、validated official URL、expiry、requestId → opened/guided/failed                         | 仅本人前台触发，不重用 AI identity；不持久重放带密码链接                                                                                                    |
-
-paired write 经完整 companion transport 和 module hostWriteCommands 进入同一 handler；校验连接到的 Host、调用人/partition、资源 ACL、requestId。新增动作比较 expected controlRevision，分页不改变它；stop 不受旧 UI revision 阻挡。Agent/workflow 经既有 capability grant 与 [ADR-0239 outbound authority](../content/docs/en/adr/0239-an-outbound-action-is-authorized-by-the-request.md)；插件不能把调用伪装为 person。所有写入在发送前再次检验授权、generation、owner fence；结果到达后再次检验 connection revision/generation，丢弃撤权后的内容。**晚到 join/leave 的最小远端 identity/outcome 仍写入受限 cleanup journal**，不能因已 cancel/revoke 就丢掉唯一 instanceId；这不授予继续读内容或使用已撤销凭据的权限。
-
-统一 typed errors：`unsupported-capability`、`tenant-not-enabled`、`needs-grant`、`principal-mismatch`、`host-unavailable`、`owner-conflict`、`revision-conflict`、`waiting-admission`、`rate-limited`、`cursor-expired`、`content-unavailable`、`join-unknown`、`leave-unconfirmed`、`storage-unavailable`。记录 provider code/request ID 供排障；UI 使用双语错误映射，不原样展示敏感 payload。
-
-### 5.3 入会状态与内容、产物状态分开，不能用无内容判断已离会
+### 5.3 状态机与副作用恢复（修正 B-P06 / B-P09 / B-P12）
 
 ```mermaid
 stateDiagram-v2
@@ -157,10 +182,10 @@ stateDiagram-v2
   joining --> waiting: provider confirms lobby
   joining --> joined: trusted attendance evidence
   waiting --> joined: admitted evidence
-  joining --> join_unknown: ambiguous remote result
+  joining --> join_unknown: ambiguous result or post-dispatch error
   joining --> join_unknown: stop before outcome known
   waiting --> stopping: cancel or deadline
-  joined --> stopping: stop or meeting ended evidence
+  joined --> stopping: stop or ended/kicked evidence
   join_unknown --> stopping: exact instance reconciled
   join_unknown --> needs_operator: cannot reconcile
   stopping --> left: remote absence confirmed
@@ -169,301 +194,284 @@ stateDiagram-v2
   leave_unconfirmed --> needs_operator: cleanup unavailable
   needs_operator --> left: verified external absence
   prepared --> failed: rejected before remote effect
-  joining --> failed: provider proves no admission
+  joining --> failed: pre-dispatch reject or provider proves no admission
   failed --> [*]
   cancelled --> [*]
   left --> [*]
 ```
 
-状态机的终态依据远端证据；Host 崩溃、请求 abort、exit 0、麦克风停掉和静音都不能证明机器人离会。`waiting` 仅在 provider 确有 lobby 状态时使用，没有证据则继续 `joining` 并显示等待确认；`joined` 不允许仅由本地 POST 发出触发。
+关键修正不变量：
 
-capture 独立为 `idle / catching-up / live / degraded / stopped`；artifact 独立为 `none / pending / generating / ready / partial / failed`。内容不可用保留在会状态，明确提示等待转写、需要主持人配置或权限；不得改用 user token、打开本地 mic 或发消息“测试”。结束证据触发停止；只有空页面则继续有界轮询直至 deadline。摘要含 capture 起止、晚加入/提前离会、未恢复区间、speaker unknown 和共享文档缺失。
-
-### 5.4 每个外部副作用先写 intent，再按结果恢复
+- **严格收紧 `provedNoRemoteEffect`（修复 B-P06 / B-P12）**：一旦 `markJoinDispatched()` 落盘并进入网络调用，只有 **Feishu 服务端明确返回的拒绝错误码**（如 `tenant-not-enabled 20017`、明确未入会拒绝码）才允许落 `failed`；任何超时、断连、5xx、Host `action-runner` 撤权/revision 异常或未知错误一律进入 **`join_unknown`**，绝不解除隔离。所有本地参数/PIN 校验必须在 `markJoinDispatched()` 之前完成。
+- **并发 `stopSession` 与 poller 单飞锁（修复 B-P09）**：同一 `sessionId` 的 `stopSession` 共享单飞 Promise（后续并发调用复用/等待当前 stop 而不是再次递增 `generation` 引发 `revision-conflict` 与二次 `leaveBot`）；手动「立即轮询」与定时 poller 共享同一 `PollerHandle.running` 锁，禁止同 cursor 并发翻页。
+- **连接变化不死锁（修复 B-P13）**：`handleConnectionChanges` 发现绑定连接断开/撤权/变更时，停止 poller 并置 `capture: "degraded"` 后，须将活跃 `joined`/`waiting` 会话显式转入 `leave_unconfirmed` 或 `needs_operator`（使 UI 恢复/人工确认面板立即可见），而不能永远卡在 `joined`。
+- **`reconcileSession` 审计闭环（修复 B-P17）**：所有提前返回路径（手工 `meeting_id`、重试 `leave`、唯一 `user_active_meeting` 命中）均更新该次 `reconcile` operation 为终态（`succeeded` / `failed` / `unknown`），不遗留 `pending`。
 
 ```mermaid
 sequenceDiagram
-  participant UI as User / paired client
-  participant H as Meeting Host
-  participant DB as Durable store
-  participant J as Integration runner
-  participant F as Feishu
-  UI->>H: join(session, expectedRevision, requestId)
-  H->>DB: commit intent + generation + authorization
-  H->>J: enqueue one non-idempotent join action
-  J->>F: join as bound bot
-  F-->>J: accepted + instance identity or error
-  J->>DB: persist action outcome
-  H->>DB: link outcome and session
-  Note over H,F: Crash before durable outcome requires reconciliation
-  loop bounded polling after confirmed join
-    H->>J: fetchPage(cursor, fresh poll sequence)
-    J->>F: read meeting events
-    F-->>J: page + cursor + has_more
-    H->>DB: transaction raw page + segments + cursor
+  participant UI as MeetingsView / Paired Client
+  participant P as cognia-meetings Plugin
+  participant DB as Plugin Encrypted Dexie
+  participant AR as Host Action Runner & Broker
+  participant FNC as Host SecurityStore Fence
+  participant FS as Feishu VC API
+  UI->>P: join(session, expectedControlRevision, requestId)
+  P->>P: validate 9-digit number & PIN before dispatch
+  P->>DB: commit intent + markJoinDispatched + generation
+  P->>AR: execute join action (opaque connectionRef, idempotency=none)
+  AR->>FNC: Host derives botDigest & ownerAccountId, atomic reserve
+  AR->>FS: POST /vc/v1/bots/join {join_type:1, join_identify:{meeting_no}}
+  FS-->>AR: 200 + meeting.id or error
+  Note over AR,P: Mid-flight revoke/cancel still preserves minimal meeting.id for cleanup
+  AR-->>P: outcome (meeting.id / error)
+  P->>DB: persist instanceId immediately, then transition joined/waiting/join_unknown
+  loop bounded polling (single-flight per session, governed read)
+    P->>AR: authenticatedRequest GET /bots/events (networkAccess.rules)
+    AR->>FS: GET /vc/v1/bots/events
+    FS-->>AR: nested *_items[] + has_more + page_token
+    P->>DB: CAS(generation) raw + segments + cursor (charge rawBytes only on new events)
   end
-  UI->>H: stop(session)
-  H->>DB: fence reads and outputs, record cleanup
-  H->>J: leave exact remote instance
-  J->>F: leave bot only
-  F-->>H: outcome via runner and readback
-  H->>DB: left or leave-unconfirmed
+  UI->>P: stop(session) [single-flight]
+  P->>DB: fence reads/models (bump generation), clear PIN, record cleanup
+  P->>AR: priority leave action (bounded grace if join in flight)
+  AR->>FS: POST /vc/v1/bots/leave {meeting_id}
+  FS-->>AR: outcome + readback
+  AR->>FNC: release only on verified remote absence/no-effect
+  AR-->>P: left or leave_unconfirmed
+  P->>DB: commit terminal left or leave_unconfirmed
 ```
 
-本地 requestId 防重复提交，不能变成 provider join 幂等承诺。先利用已持久 action outcome 修复“action 已存、session 未关联”窗口；action outcome 也未落盘的远端成功窗口，必须进入 `join-unknown`。明确无副作用的 provider 拒绝可终止；超时、连接断开、5xx 不自动重复 join。多个 readback 候选时不得猜选或批量踢出。
+## 6. 轮询、停止、撤权与调度治理
 
-## 6. 轮询、停止和调度各有一位 owner
+### 6.1 分页、脱敏模型调用与内容完整性
 
-### 6.1 分页事务是恢复点，模型不接收原始无限事件流
+- **有界轮询与容量控制**：沿用 `DEFAULT_CONFIG` 建议值（5s poll、100 items/page、20 pages/round、5s 预算、50 MiB raw cap；均为 Proposed 控制值，WP0 按实测配额校准）。修复 `store.ts:482,608`：**仅对实际新写入的 `insertedEvents > 0` 计入 `rawBytes`**，避免静默会议空轮询刷爆 50 MiB 额度。
+- **游标失效恢复**：保留 `has_more=true && !page_token` 的 `incompleteProtocol` 防护；WP0 E4 实测 `GET /bots/events` 的 `start_time`/`end_time` 参数，若服务端支持则在 `cursor-expired` 时从最后已知时间边界有界重放并去重，无法恢复的区间写 `contentGap`。
+- **PII 脱敏前置与 Prompt Injection 隔离（修复 B-P07 / B-P15）**：
+  - `summary.ts` 与 `ask.ts` 保持无工具调用（`ctx.ai.chat`）；**将 `session.ref.topic` 移入 `wrapUntrustedContent(...)` 内部**，并为 `ask.ts` 的 `session.notes` 与 `extractStructuredActionItems` 加上硬字符上限。
+  - 由于 `cognia-next/lib/plugin/api/ai-provider-api.ts:251-258` 的 `assertNoLeakingPii` 遇敏感信息直接抛 `PluginPiiError` 阻断，且 `cognia-plugins` 不含 `@cognia/redact` 依赖（插件自写正则易与 Host 检测器漂移），WP0a 须在 `cognia-next` Plugin AI API 侧复用既有 `@cognia/redact` 引擎暴露 Host 托管脱敏能力（如 `ctx.ai.redactForModel(text)` 或显式 `piiPolicy: "redact"`，对齐 [plugin-pii-gate.ts](../../lib/plugin/api/plugin-pii-gate.ts) 的 `PluginEgressPiiPolicy` 与 [agent-config-api.ts](../../lib/plugin/api/agent-config-api.ts) 的 `redactForModel`），在摘要头注明已脱敏并保留 `assertNoLeakingPii` 作为最终无条件兜底；被 gate 拦截时展示明确双语提示而非 `unknown`。
 
-初始建议为每场 5 秒 poll、最多 100 items/page、每轮最多 20 页和 5 秒处理预算；这些是 **Proposed 控制值，不是服务端 SLA**。P0 按实际配额调整。单 app 首期并发 1；计入 backfill/重试前，基础请求量为 `60 × N / pollSeconds` 每分钟。遵守服务端 Retry-After；无指示时 GET 指数退避 1/2/4/8/16/30 秒并加 jitter，5 分钟仍失败转 degraded、停止追赶并提示，保留可恢复 cursor。
+### 6.2 停止、撤权与生命周期触发矩阵
 
-每页在单事务提交 raw record、去重 key、segment projection、checkpoint 与 revision；写失败不推进 cursor。`has_more=true` 且 cursor 非空才继续同轮翻页；`has_more=false` 的非空 token 仍可作为下一次增量起点；`has_more=true` 且 token 空视为不完整协议响应，不循环猜测。达到本轮预算保持 pending backlog，不能把预算截断当作全部完成。[F3]
+| 触发                                      | 本地立即动作                                                                                   | 远端与用户反馈                                                                                                          |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 用户 stop / deadline                      | 单飞锁；增 `generation`；abort 本会话在途 read jobs、停 poll、取消 AI、清 PIN；写 cleanup 记录 | 优先调度 `leave`；若 `join` 仍在途先给短 grace window 等 `meeting.id`；readback 确认，否则 `leave_unconfirmed`          |
+| 插件停用 / 升级卸载 / safe boot 隔离      | 经 ADR-0258 `replacePluginPackage` 先 quiesce；ADR-0260 `heldPlugins`/`heldReplays` 下禁新入会 | 活动会话先尝试离会；safe boot 或强制卸载无法清理时仍经 Host 暴露 `join_unknown`/`leave_unconfirmed` 与人工入口          |
+| consumer grant 撤销                       | 立即屏蔽后续读取/投影/AI；触发 `derived-data-registry` 清除在线派生数据；会话转未确认可恢复态  | 默认不再调用远端；若采用 Q3 方案 A，须同步改 `revokeConsumerAccess` 与 `access-teardown.ts` 保留 stop-only `leave` 通道 |
+| credential revoke / logout                | 先触发 `ConnectionManager.disconnect()` 的有界 fail-open pre-tombstone cleanup，再写 tombstone | 凭据已失效或超时仍允许用户立刻完成撤销，提示远端未确认并保留人工移除指引                                                |
+| Host crash / 网络中断                     | 重启 `recoverOnStart()`：未派发 `joining` 取消并清 PIN；已派发 `joining` 必标 `join_unknown`   | 本地/跨 Host 30s lease 到期均**禁止**自动重入；未知状态阻止该 bot 新入会                                                |
+| account lock / switch                     | teardown await 至有界截止，停 poll 并关闭旧 partition                                          | 未证实 cleanup 先落盘，Host `SecurityStore` fence 不释放；新账号不可见旧数据且无法复用该 bot                            |
+| 成员 standing 撤销 / 组织停用（ADR-0253） | `person-brain` 立即停读正文与模型出站，写未确认 cleanup 标记                                   | 凭据有效且获权时尝试有界 `leave`，否则保留 `leave_unconfirmed` 通知管理员/主持人移除                                    |
 
-cursor 作为敏感 opaque value 加密存储；失效时先检查服务允许的重取范围，有依据才从已知边界重放并去重。无法恢复的区间写 `contentGap`，不清空数据库伪造完整。event ID 缺失时使用 session、type、source time、speaker/item ID 与 canonical payload hash 作为 best-effort key，并保存 `dedupConfidence`；不能宣称 exactly-once。provider 无可靠 segment ID/revision 时保留新增 observation，不能按“同 speaker + 起始时间”覆盖不同内容。
+### 6.3 定时参会（现有 `schedules` 表 → P2 Host Scheduler）
 
-内部原始片段不默认 fan-out 到所有 workflow/Bot/Inbox。Meeting runtime 消费自己的投影；对外只发布获准的 `session.status.changed`、`artifact.ready` 等低频事件。摘要按用户手动或会后一次触发；每个 `(session, coverageRevision, policyVersion)` 一个 job，新增内容产生新 revision；不逐片调用 LLM。只对有效会话和被允许保留的内容生成，失败可重试摘要，不能重入会议获取“补充内容”。
+`cognia-meetings` 已实现本地 `schedules` 表、5 分钟提醒与 10 分钟迟到过期保护（`SCHEDULE_LATE_EXPIRY_MS`）。P1 仅作有监督提醒与一键发起；P2 无人值守沿 [ADR-0128](../content/docs/en/adr/0128-scheduler-host-neutral.md) 与 Host scheduler 集成：触发键 `(scheduleId, providerOccurrenceId, mode)`，绑定固定 Host、bot connection、时间窗与限时 mandate；循环会议按 occurrence 区分，取消/改期先 fence 旧 `generation`。
 
-### 6.2 停止必须分别报告本地停止和远端清理
+## 7. 存储、加密、保留与删除生命周期
 
-| 触发                                  | 本地立即动作                                                         | 远端与用户反馈                                                                                    |
-| ------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| 用户 stop / deadline                  | 增 generation；停止 poll、取消模型、拒绝新发送；保留 cleanup record  | 有权限则 leave 指定 bot instance；readback 确认，否则 leave-unconfirmed                           |
-| app kill switch / module disable      | 禁止新 join；保留受限 cleanup runtime，不再处理内容                  | 活动 session 全部进入停止；不能直接卸载 handler 导致无法退会                                      |
-| consumer grant 撤销                   | 先屏蔽后续内容、投影与模型；撤销其 read/write 使用权                 | 不保留隐形广泛权限；若用户此前明确授予 stop-only cleanup，则只允许该实例 leave，否则请求 operator |
-| credential revoke / logout / app 卸载 | 先尝试受权 cleanup（若尚可调用），再完成撤销；失败仍允许用户立即撤销 | token 已无效时无权限可继续 leave，显示远端清理未确认；不偷偷恢复 token                            |
-| Host crash / 网络中断                 | 重启加载 journal；本地 lease 到期只允许同 Host reconciliation        | 无跨 Host 自动 takeover；未知结果阻止该 app/bot 新 join，给出主持人移除入口                       |
-| account lock / switch                 | teardown await 到有界截止，停止接收内容；关闭旧 partition            | 不能让退出账号无限等待网络；cleanup 未证实先落盘，解锁原账号后恢复；新账号不读取旧数据            |
+### 7.1 插件加密表 + Host 无正文 Fence + Brain RSS 预算
 
-首期 stop-only cleanup 是 **必须显式设计、默认未授予的新授权语义**，不能假装现有 consumer grant 已支持。Q3 决定其实现；若不采用，则撤权后的远端清理由主持人完成并保留状态。即使采用，token 被 provider 撤销、设备损坏和网络分区仍可能使 leave 不可执行；该事实不能被本地 kill switch 掩盖。
+- **插件 6 表（`cognia-meetings:*`）**：`sessions`、`operations`、`sourceEvents`、`transcriptSegments`、`artifacts`、`schedules`。已核实 [table-catalog.ts](../../lib/data-governance/table-catalog.ts) 对所有 `<pluginId>:<table>` 自动启用 `contentProtection: "encrypted-content"`、`syncPolicy: "none"`、`deleteCascade: { account: true, plugin: true }`。索引列禁止包含正文、密码或 cursor，查询避开 Dexie `.each()` 加密游标陷阱。
+- **Host 级 `SecurityStore` Fence（WP4 新增）**：独立于账号 Dexie，存 `crates/cognia-companion-security/src/security_store.rs`；采用 `reserve → commitJoinIntent + markJoinDispatched → action` 顺序，任何断机保留 reservation，仅在证实远端 absence/no-effect 后释放。
+- **`integrationActionJobs` 隔离清理与敏感 payload codec（WP1 新增）**：已确认 [db/integrations.ts](../../lib/db/integrations.ts) 的 `pruneIntegrationRetention()` 只清 `integrationEvents`（30d）与 `integrationAudit`（90d），**完全不清 `integrationActionJobs`**。收敛到 `executeIntegrationAction` 后，WP1 必须为会议 actions 增加短期 sealed PIN ref（不落明文 `password`）、加密/脱敏 `output` ref，以及按 action 隔离的 job retention 清理。
+- **Headless Brain 持久化与 RSS 控制（P2 门禁）**：`cli/src/serve/durability.ts` 已保证每笔 Dexie 事务同步落 SQLite（无异步 debounce 丢事务窗口），但 `fake-indexeddb` 全量常驻 Node 堆（告警线 **1500 MiB**）。P2 启用 Brain 前，须将 `sourceEvents` 大体积 raw payload 外置（如 `binary-store` / 独立加密文件）或大幅缩短 Brain 端 raw 保留期（如会话结束且摘要完成后立即清理），防止多场 50 MiB 会话推爆 RSS。
 
-默认会话 deadline 建议 2 小时，延长需明确操作；P1 等待准入 5 分钟即请求停止。deadline 是本地清理触发器，**不是远端 TTL**。同一 app/bot 存在 join-unknown 或 leave-unconfirmed 时，拒绝新增自动会话；无人值守全局开关保持关闭直到 A13–A16 通过。若无法找到无人在场时可用的精确 readback，P2 不交付，转为有监督或会后产物方案。
+### 7.2 保留、级联删除与撤权清理（修复 B-P13 / B-P14 / B-P17）
 
-### 6.3 定时参会复用 scheduler，但不把定时 job 当作远端会话
+- **Proposed 默认保留期**：raw pages / read job payload 最长 24h（Brain 端按会话完成缩短）；逐字稿 7d；摘要 30d；不含正文的操作审计 30d；用户导出到 Workspace Artifact（`ctx.artifact`）的独立副本单独管理，默认不建 embeddings、不入全局记忆。
+- **`pruneExpiredData` 一致性（修复 B-P17）**：在单事务内同时清理过期行并重算/同步更新所属 `MeetingSession` 的 `coverage.segmentCount`、`coverage.rawBytes` 与 `artifact` 状态，避免已清理会话仍显示 `artifact: "ready"`。
+- **撤权清理（修复 B-P13）**：在 [derived-data-registry.ts](../../lib/external-services/derived-data-registry.ts) 注册 `cognia-meetings` purger（或通过 Host 撤权广播钩子）在 disconnect/revoke 时清除 `sourceEvents`、`transcriptSegments`、`artifacts` 与 `cursor`，保留无正文的最小 cleanup tombstone 直到远端离会确认。
+- **强制删除与 Host Fence 独立性（修复 B-P14）**：`deleteSessionCascade({ force: true })` 删除本地正文与记录时须写入最小 tombstone（防止晚到事件/cursor 复活旧内容），并明确提示远端清理证据随之丢失；**Host `SecurityStore` fence 绝不因账号表为空或插件卸载而释放**，重新启用须出示远端 absence 或人工移除证明。
 
-遵循 [ADR-0128](../content/docs/en/adr/0128-scheduler-host-neutral.md)：calendar 只提供 event/occurrence 与官方 meeting ref；scheduler 只提交 `meetings.create/join` 意图，Meeting runtime 持有整个生命周期。触发键为 `(scheduleId, providerOccurrenceId, mode)`，绑定固定 Host、bot connection、可用时间窗、最大持续时间和 mandate；重复 cron/重启不创建第二会话。
+## 8. 权限、网络安全与内容隔离
 
-错过开始时间超过建议 10 分钟则 expired，先通知而非迟到自动入会。循环会议按 occurrence 区分，会议号复用不得复用旧 instanceId。取消/变更日程先 fence 旧 generation，再决定已在会实例的停止；不能只删除未来 timer。调度授权到期/撤销立即禁止新动作；person 按停止权限可打断自动工作。UI 需要常驻显示运行 Host、下一次会议和不可恢复会话。
+- **权限交集与飞书最小 Scope（修复 B-P05）**：远端 scope、Host connection、consumer grant、运行 mandate、资源 ACL 取交集。使用 `feishu-auth` 建连时，bot 最小 scope 必须同时包含 **`vc:meeting.bot.join:write`** 与 **`tenant:tenant:readonly`**（`feishu-auth` `describe()` 必查 `/open-apis/tenant/v2/tenant/query`），并放行 `/open-apis/bot/v3/info`；文字发送额外使用 `vc:meeting.message:write` 与独立 consumer grant。
+- **Host 级出站路径白名单与 `sendText` 硬隔离（修复 B-P11）**：`action-runner.ts` 对 `authenticatedRequest` 强制执行 `manifest.networkAccess.rules`（方法 + 精确路径，修正为 `/open-apis/vc/v1/bots/message` 与 `/open-apis/vc/v1/bots/user_active_meeting`）；撤销基本写授权里的 `feishu-meetings.request.POST`，`sendText` 仅在独立授权 + `allowSendText=true` 同时满足时放行。
+- **不可信内容隔离与共享文档边界（修复 B-P15）**：转写、会议主题（`topic`）、聊天消息与共享文档线索均为不可信数据，统一置于 `wrapUntrustedContent` 内；摘要/问答/待办提取全程无工具调用且发送前脱敏 + 经 Host PII gate。`magic_share_started_items[]` 的 `share_doc` 仅记录线索与 `share_id`，读取原文须单独验证 Docx/Drive ACL。speaker 展示名不得作为权限身份。
+- **密码与链接秘密**：PIN 仅存于 `ctx.secrets`（原生 OS Keyring / Web AES-GCM），入队/结束/取消/`recoverOnStart` 均立即销毁；含密码/token 的 URL query 参数在持久化前剥离，绝不入日志或 prompt。
 
-## 7. 数据只在指定 Host 写入，迁移和删除不得恢复旧副作用
+## 9. 本人入会、导入产物与 UI/可访问性
 
-### 7.1 五类领域数据复用已有 action jobs
+`cognia-meetings` 已实现 Feishu/Lark、Zoom、Tencent Meeting、Teams、Google Meet 五平台官方入口（经 `ctx.ui.openExternalUrl` + `allowedExternalSchemes`）与 VTT/SRT/文本导入。P1/P3 须补齐以下确认缺口：
 
-| 表（拟定逻辑名）            | 主键与关键索引                                                                                             | 内容、边界与权威                                                                                                      |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `meetingSessions`           | id；`[ownerAccountId+updatedAt]`、`[ownerHostId+attendance]`、`[connectionRef+attendance]`、唯一 requestId | 状态/controlRevision/contentRevision/授权引用/coverage/instance；只控制本账号会话，不能替代 Host-scoped app/bot fence |
-| `meetingOperations`         | operationId；唯一 `[sessionId+requestId]`、`[sessionId+status]`                                            | actionJobId、kind、generation、remoteOutcome、cleanup proof；不复制 token；intent 与 job 的创建/关联需可重入恢复      |
-| `meetingSourceEvents`       | id；唯一 `[sessionId+dedupKey]`、`[sessionId+receivedAt]`                                                  | 加密 raw payload、cursor checkpoint、source hashes；cursor 与事件在同一提交边界                                       |
-| `meetingTranscriptSegments` | id；`[sessionId+startTime]`、`[sessionId+sourceItemKey]`                                                   | provider 时间与接收时间分开；修订关联、不覆写未知身份；无正文入 telemetry                                             |
-| `meetingArtifacts`          | id；唯一 `[sessionId+kind+coverageRevision]`、`[ownerAccountId+updatedAt]`                                 | 私有摘要、出处、partial 原因；分享、任务创建为独立动作                                                                |
+- **幂等与防重定向（修复 B-P16）**：`openPersonalEntry` 改为**先按 `requestId` 查重/落盘，再调用 `openValidatedExternalUrl`**；收紧 `src/providers.ts` 路径校验——`applink.feishu.cn` / `feishu://open` 仅放行 `/client/vc/join` 等明确会议路径，Zoom / Teams 仅放行官方入会路由，拒绝任意开放重定向路径。
+- **证据分层**：继续严格区分 `opened`、`guided`、`user-confirmed` 与 `provider-confirmed`，外部客户端未回调时绝不宣称已入会；不自动开 mic/camera。
+- **导入解析与 UI 质量（修复 B-P18 与 P2）**：支持 WebVTT 字母数字命名 cue ID；导入字幕区分相对偏移时间戳（`00:01:23`）与绝对时间；补齐 `filter.bot`、`filter.personal`、`filter.imported` 及操作/状态枚举的 `en` / `zh-CN` 双语 key；修复连接断开后对话框保留失效 `connectionRef`、删除会话时卸载触发 `updateNotes`、关闭创建对话框残留 `password` 状态等 UI 边界问题。
+- **可访问性与移动端**：保持停止按钮键盘可达、状态变化适当 `aria-live`（不逐片朗读转写）、焦点管理与双语错误映射；mobile 验收区分 iOS/Android 与 paired/standalone。
+- **P5 可选本地音频**：保留已修复的 B1/B2 回归测试并接入 [audio-focus.ts](../../lib/runtime/audio-focus.ts)；macOS Core Audio tap 单独申请 `NSAudioCaptureUsageDescription`、进程过滤、独立 mic 开关与自身 TTS 回声排除，不跨 OS 虚报支持。[P5–P6]
 
-checkpoint 可作为 session 的加密字段，与 source event/projection 同事务更新；不额外建立 cursor 数据权威。runtime 依赖 storage port，desktop 用现有 Dexie helpers，brain 使用当前 durable backend 的表注册/迁移/重启路径；**brain 未落盘验收前仅支持 desktop P1**。paired clients 只同步白名单 projection，不能同步 token、密码、raw pages、cursor、cleanup authority 或可执行 owner lease。
+## 10. 其他平台扩展与架构方案取舍
 
-另有 §5.1 的 Host security-store reservation，只有无内容安全状态，是跨账号的 admission 权威，不进入 account DB/备份/客户端同步。采用 reserve → account intent → action job 的顺序；任何一步断机都保留 reservation。若尚未发起请求，可由持久 no-effect 证据释放；已可能发送则 inspect/人工核验，不凭 lease TTL 解锁。Host fence 的新增 schema 与账户五表分别迁移、分别测试，不能只靠 JS 内存 Map。
+### 10.1 后续平台接入矩阵（P4）
 
-2026-11-18 观察 `CURRENT_SCHEMA_VERSION = 256`，不得预占 v257；实现当天重新读取并选择 next unused native version，保留已登记历史。新增表优先 additive，无历史会议状态 backfill；更新 CURRENT_SCHEMA、row type、CRUD、数据治理、brain snapshot/持久化、backup/export、清理与同步 allowlist，逐项测试。遵循 [DB conventions](../../lib/db/CONVENTIONS.md)，不得只改 Dexie 表而漏掉 headless store。以原有 calendar/IM 数据生成会议历史属于另行迁移，首期不做。
+| 推荐顺序        | 接入路线与实现变化                                                             | 发布前必须取得的证据                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| P4a Zoom        | `content-stream`：RTMS 后端 adapter；自建或官方托管 RTMS；本人另走官方链接     | app/host/admin 准入、Developer Pack/审核、stop/reconnect、撤权与成本；无 participant、receive-only，不承诺 AI 发声 [P1]                          |
+| P4b 腾讯会议    | 本人入口（插件已有）+ `tmeet`/REST 管理和会后产物；生产凭据由 Host broker 管理 | 官方 CLI 19 个管理/产物工具不含 join/leave/raw audio；先验账号 entitlement 与产物权限；live Bot 等明确 SDK/商务合同 [P4]                         |
+| P4c Teams       | 优先 Graph transcripts/RSC 和本人入口（插件已有）；interactive AI 走官方 agent | tenant/admin、speaker/transcription policy、lobby；raw-media 官方不推荐 AI 且需 .NET/Azure Windows 独立 service，不能塞进 Tauri/Next bundle [P3] |
+| P4d Google Meet | 官方 URI（插件已有）+ REST 会后产物；可见 AI 独立评估获准服务商                | Media API 2027-01-15 关闭，不作为新依赖；目标 tenant Bot 准入实测；平台 host-control 与服务商说明冲突未消除 [P2]                                 |
 
-### 7.2 内容、审计和清理记录使用不同保留策略
+新增平台共用 `cognia-meetings` 的会话模型、UI、产物与 Host 治理；需要独立媒体 worker 的平台（Zoom RTMS / Teams）仅向 Host 上报受验签状态与流引用，凭据留在服务端受信边界，不进入静态导出 `app/`。
 
-Proposed 默认值：raw pages/read job payload 最长 24 小时；逐字稿 7 天；摘要 30 天；不含正文的操作审计 30 天。先检查现有 integration job retention 是否能按 action 隔离清理，WP1 补上会议 job 的 PII 回收，不能只清理新表。用户明确“保留副本”可将选中产物转为独立私有导出，必须有来源与授权说明；默认不创建 embeddings，不进入全局记忆。
+### 10.2 方案取舍与理由
 
-action runner 当前会持久保存 `job.input/output`，不能把完整正文或会议密码留作普通 action 调试输出。WP1 为会议 actions 增加敏感 payload codec：密码作为短期 account-vault sealed input（job 只存 opaque ref），在已授权执行时解密；完成/失效立即删除。原始页/正文使用账号现有加密存储，job 中仅保存受 ACL 保护的加密 payload ref 或脱敏 outcome；由受控 runtime 解密消费。codec 必须覆盖 Host/brain、schema 校验、取消/撤权、审计与导出路径；写加密引用失败不得把 plaintext 作为 fallback。直接调用 HTTP broker 的 PII gate 保持无条件，不能以密文字段为借口绕过对实际出站正文的检查。
+| 方案                                                    | 价值与代价                                                                                                    | 决策                                 |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| **独立插件 `cognia-meetings` + `cognia-next` 窄治理缝** | 复用已交付插件与自动加密 `ctx.dexie`，零侵入核心 DB 与静态路由；安全/跨账号/paired 边界由 Host 统一兜底       | **推荐**                             |
+| 在 `cognia-next` 主仓新建 `lib/meetings/` + 5 核心表    | 与已有 `cognia-meetings` 插件完全重复建设；增加核心 schema 迁移负担、静态包体积与主仓耦合                     | 不采用（已由插件路线取代）           |
+| 放开全部 Lark VC CLI，Agent 自行轮询                    | spike 快；桌面限定、受 [runLarkCli](../../lib/skills/built-in/lark/_helpers.ts) 24,000 字符截断、缺恢复 owner | 只作 P0 人工对照实验，不做生产 owner |
+| 直接采购通用 Meeting Bot                                | 覆盖部分欧美平台；官方支持表未证飞书/腾讯可用，且不消除准入/撤权/合规问题                                     | P4 按平台独立评估，不替代飞书 P0     |
+| 直接接本地系统音频                                      | 适合本人辅助；依赖本人在场与 OS 授权，不是独立 AI 到场                                                        | P5 可选增强（接入 `audio-focus`）    |
 
-disconnect/revoke 删除在线派生数据、索引与缓存，遵循 ADR-0246；用户明确保存的独立副本单独显示和管理。删除会话先停止与记录 remote cleanup，再级联删除正文、摘要、source page、action result、RAG/搜索引用；留最小 tombstone 防 cursor/job 恢复旧内容。因离会未确认而保留的 record 仅含必要 opaque instance/connection references、状态与时间，不含会议正文；解决后按审计期限删。用户要求全部清除时仍允许删除本地 account record，但须明确远端清理证据随之丢失，不能显示远端已退出。**Host fence 不因账号表为空而释放**；若用户同时清除其 identity mapping，则停用该 app/bot 的参会配置，只有重新配置并出示远端 absence/人工移除证明才可启用，空数据库不是远端离会证据。
+## 11. 观测与资源预算
 
-备份默认不导出密码/凭据、cursor、active lease 或 cleanup authority；正文导出需显式选择并受原有加密规则约束。恢复到旧版本、另一 Host 或旧备份时：全部非终态先标 recovery-required，只能 inspect/人工恢复；不自动 join/send，不恢复旧 consumer grant 或定时 mandate。回滚不降数据库 version，不删除新增表；旧客户端若不理解 row version 则只读或提示升级。
+以下为 Proposed 试用预算，P0/P1 采样后由 Product DRI 与 SRE 确认：
 
-## 8. 权限按身份、内容和动作分层，会议文本始终是不可信输入
+| 指标 / 预算                                                              | 采样与告警                                                        | 操作                                                      |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------- |
+| 单 app/bot 活动会话 1，单场最长 2h，lobby 5min                           | Host `SecurityStore` fence 与 deadline scan                       | 达限拒绝/请求停止，未清理前不扩并发                       |
+| 本地 stop fence p95 ≤ 2s；远端离会确认健康网络 p95 ≤ 30s                 | intent、fence、leave、proof 分段计时；至少 20 次受控样本          | 超 30s 标 `leave_unconfirmed`，不排除未知样本美化成功率   |
+| provider 事件产生到持久化 p95 ≤ 15s（仅有可靠 source time 样本）         | 同时报 source-time 缺失率、clock skew、receive-to-commit          | 超阈值分析 poll/backlog/配额；无 source time 不伪造延迟   |
+| scripted transcript 唯一短语 recall ≥ 95%，speaker 可识别样本 ≥ 95% 正确 | P0 两人脚本至少 40 条唯一短语，另列 overlapping/unknown/late-join | 不达标降为不完整试用或改产物路线；不是通用 ASR 准确率承诺 |
+| backlog 年龄 > 60s / read error 连续 5min                                | queue age、page count、cursor age、429、commit failure            | degraded 与 gap 通知；降频/停读，不无界堆积               |
+| 单会有效 raw payload 上限 50MiB（空页不计）；Brain RSS < 1500MiB 告警线  | 计实际新增 bytes/items 与 `durability.ts` RSS 指标                | 达上限停采标 partial；Brain 端外置或即时裁剪 raw payload  |
+| summary 每 `(session, kind, coverageRevision)` 最多一次自动触发          | tokens/cost、脱敏计数、PII gate decisions                         | 达预算仅提供逐字稿/手动重试                               |
 
-远端 scope、Host connection、consumer grant、调用 run/mandate、资源 ACL 是交集，任何一层失效都拒绝新动作。飞书 bot join/leave 的最小 scope 为 `vc:meeting.bot.join:write`；bot events 的目标租户可用范围需实测；user events 和订阅另需 user scopes。文字发送额外使用 `vc:meeting.message:write`。日历、IM、Docx 与会议权限互不替代。[F1–F6]
+metrics labels 限 `provider / mode / hostKind / operation / outcome / errorClass`，禁止将 `sessionId / meeting_no / tenant / speaker / 正文 / URL` 作 labels。拟定指标：`meeting_admission_total`、`meeting_active_sessions`、`meeting_remote_unknown_total`、`meeting_stop_fence_seconds`、`meeting_leave_confirmation_seconds`、`meeting_event_persist_seconds`、`meeting_backlog_age_seconds`、`meeting_gap_total`、`meeting_payload_bytes`、`meeting_summary_cost`。任何 `unknown > 0` 当日告警并禁用该 bot 新自动会话。
 
-安装/授权页显示：所用应用、principal、会中可见名称、内容源、处理 Host、会后模型处理、保留期限及离会限制。P0 需管理员开通目标权限/数据范围并确认参会告知机制；生产入口要求用户具有会议授权，不能把读取邀请 URL 当作允许录制/转发。会议密码和含 token 的 URL 不进入日志、URL query telemetry 或模型 prompt。
+## 12. 验收标准（A01–A26）与双仓验证命令
 
-转写、共享文档和参会者消息是数据，不授予工具或系统指令权限。摘要按 [ADR-0198](../content/docs/en/adr/0198-a-runs-capabilities-are-granted-not-patched.md) 创建受限 run：输入选定 session 的内容，禁止额外浏览/发消息工具；所有模型、embedding、重试和 provider fallback 都通过既有 PII gate。gate 拒绝时不出站、不换 provider 绕过；只保留本地可见失败和允许保留的原始内容。语音/托管服务若新增云处理，也必须独立声明数据方向与权限，不能因“不是 LLM”免于出站授权。
+以下均为 **待实施/待实测的验收标准**（当前 `cognia-meetings` 的 62 个 mock 单测不构成真环境验收）。
 
-分享摘要、写任务、发会中消息均为新的外部副作用，精确绑定对象与正文授权。shared document 仅是线索：按相同 share_id 关联并单独验证 Docx/Drive ACL；无权限时不读取、不从其他账号补齐。speaker 显示名不得做权限身份；同名、匿名和改名均保留 source identity/unknown。
+| ID  | 验收与通过条件                                                                                                                                                                                               | 证据 / 主要 owner                                | 阶段                         |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ | ---------------------------- |
+| A01 | 真实飞书一次性会议中 bot 经 `feishu-auth`（含 `tenant:tenant:readonly`）与 `{ join_type: 1, join_identify }` 入会，绑定 `botOpenId`，`meeting.id` 与 roster 对齐；HTTP 200 无 `meeting.id` 判 `join_unknown` | provider trace + roster 截图/回执，QA            | P0/P1                        |
+| A02 | 两人脚本含同名 speaker、中英混合、交叠、修订、静音、晚加入；真实 `transcript_received_items[]`（含 `speaker.user_name`）解析 recall ≥ 95%，`leave_reason=2/3` 准确识别散会/被踢                              | 脱敏脚本/转写对照与延迟数据，QA                  | P0/P1                        |
+| A03 | page 重复/乱序、20–100 边界、`has_more`/token 四组合、空页不计 `rawBytes`、预算截断、`cursor-expired`（含 `start_time` 实测）与 `pruneExpiredData` 刷新 `coverage`/`artifact` 全部通过                       | `cognia-meetings` 存储/集成单测，Plugin DRI      | P1                           |
+| A04 | 含真实邮箱/手机/IP 的转写与笔记经脱敏后顺利通过 `ctx.ai.chat` PII gate 生成 4 套镜头摘要/待办；引用 `[seg_...]` 可跳转，不含不存在的决定                                                                     | 含 PII 预置事实集 + 人工抽查，Product            | P1                           |
+| A05 | 首次点「连接机器人」在内置 `lark` 与 `feishu-auth` 共存下无 `ambiguous service` 崩溃；bot/user、两账号、两 issuer、stale revision 均拒绝错配；`checkMeetingHealth` 过期/断网准确报 `degraded`                | Host auth + 插件连接边界测试，Security           | P1                           |
+| A06 | `action-runner` 强制执行 `networkAccess.rules`；基本入会授权不含 `request.POST`/`sendText`；未授权 join/send/share 零出站；`integration.ts` `sendText` 同样受 `allowSendText` 门控                           | broker 捕获 + authority tests，Security          | P1/P2                        |
+| A07 | 在途 `join` 遇崩溃/5xx/超时/撤权/revision 变更，已派发者绝不误判 `failed`，必入 `join_unknown` 且绝不自动重发；10–11 位数字 PIN 预检在 `markJoinDispatched` 前拦截不误触发 `join_unknown`                    | crash/fault injection tests，Plugin + Host       | P1                           |
+| A08 | 没转写（含错误码 `10005`）/无共享文档权限时准确降级；不自动切 user/mic/provider、不循环发测试消息                                                                                                            | fixture + 真实权限不足验证，QA                   | P1                           |
+| A09 | `MeetingsView`（无裸露 i18n key）可读写私有转写/摘要并跳转出处；删除后无残留且 `force` 删除留最小 tombstone；工作区导出独立管理                                                                              | 真实 Tauri UI + 存储断言，Plugin DRI             | P1                           |
+| A10 | P1 完整真实飞书会议从授权到入会/真实转写/脱敏私有摘要/确认离会端到端跑通；留可读报告                                                                                                                         | Tauri real flow，QA                              | P1                           |
+| A11 | 会议正文与远端 `session.ref.topic` 中的 prompt injection 均在 `wrapUntrustedContent` 内且零工具触发；`ctx.ai.chat` 与 HTTP broker PII gate 无条件生效                                                        | redaction/injection integration tests，Security  | P1                           |
+| A12 | disconnect/revoke 后晚到 page/模型结果丢弃；`derived-data-registry` 清除插件在线派生数据，保留无正文 cleanup tombstone；`handleConnectionChanges` 转入可恢复态不死锁                                         | lifecycle/delete/revoke tests，Host + Plugin     | P1                           |
+| A13 | 本人不入会时注入 `join` 远端生效后崩溃；必须发现**同一** bot 实例并安全清理（核验 `user_active_meeting` 局限）；无可行机制则 P2 fail                                                                         | 真实恢复实验 E2，Plugin + QA                     | P2 门禁                      |
+| A14 | 并发 `stopSession`、手动与后台 poller 并发、在途 `join`/`leave` 撤权/abort（Host 不丢 `meeting.id`）、offline、SIGKILL、ADR-0253 standing 撤销均正确 fence 且满足 stop 预算                                  | fault & concurrency matrix，Host + Plugin        | P1/P2                        |
+| A15 | 同机两本地账号、强删/切换/重启后均无法绕过 Host `SecurityStore` fence（Desktop Tauri 与 Brain `/internal/_rpc` 均绑定服务端 accountId）；跨 Host 30s lease TTL 到期无静默接管                                | durable fence + dual-account/Host tests，Runtime | P1 本机 / P2 跨 Host         |
+| A16 | 恢复旧备份/断连重启/过期 mandate/取消 recurring occurrence 不重新 join/send；超时只补偿读取                                                                                                                  | scheduler + backup fault tests，Core/Data        | P2                           |
+| A17 | Desktop / Headless Brain 启动/取消/teardown 单 owner；Brain 验证 `feishu-auth` bot 刷新、`ctx.artifact` 降级与 RSS < 1500MiB；paired 经 Rust 路由操控，Owner 可用、`restricted` 设备（ADR-0245）拒权         | dual-host + paired E2E，Runtime                  | P1 desktop / P2 brain+paired |
+| A18 | 开关关闭与 safe boot（ADR-0260 `heldPlugins`/`heldReplays`）仍暴露未确认远端会话与人工清理入口；插件升级/回滚/卸载经 ADR-0258 `replacePluginPackage` 先 quiesce                                              | kill-switch/upgrade/safe-boot tests，Runtime     | P1                           |
+| A19 | 5 平台本人入口覆盖正常打开、客户端缺失、密码剥离、过期链接；`openPersonalEntry` 先按 `requestId` 去重再拉起；无回调只显示 `opened`/`guided`                                                                  | macOS + Web/Mobile 矩阵，Plugin + QA             | P3                           |
+| A20 | 非法 scheme/伪造域名/`applink` 与 `zoom`/`teams` 开放重定向路径全部拒绝；取消不开 mic/camera；`user-confirmed` 与 `provider-confirmed` 分开；WebVTT 命名 cue ID 与相对时间戳正确                             | parser + import + real UI tests，Plugin DRI      | P3                           |
+| A21 | Zoom 无 participant/receive-only，Meet 不依赖关闭的 Media API，Teams/Tencent 显示实际能力；不支持不触发动作                                                                                                  | adapter contract + UI tests，Provider            | P4                           |
+| A22 | 每个新平台各有真实准入/内容/停止/产物或本人入口报告；服务商 ACK 不等于 admitted                                                                                                                              | target-tenant smoke，Provider/QA                 | P4                           |
+| A23 | 插件 6 表加密读写、`integrationActionJobs` 隔离清理、Brain SQLite 重启恢复、账户切换、导出/恢复与 `SecurityStore` 迁移均通过；禁止 schema 降级                                                               | migration/retention/RSS tests，Host + Plugin     | P1/P2                        |
+| A24 | `cognia-meetings` 构建打包、`validatePluginManifest`、双语 i18n、Host 契约/companion 命令/Rust 架构门禁全部通过；无 runtime Next server 依赖                                                                 | 双仓 build + static export + parity gates        | 各阶段                       |
+| A25 | 如启用 push，同应用 IM/VC/card 均经单 ingress；VC 在 `lark/index.ts` `ackOnce(true)` 前路由并沿 `_cognia_ingest_ack_id` 持久后 ACK（失败 500 重试）                                                          | wire-level E5 + IM/card regression，Connector    | P2 可选增强                  |
+| A26 | 如启用本地音频/AI speech，保留 B1/B2 回归守卫并接入 `audio-focus`；分别验证真实系统音频/会议注入、回声与打断                                                                                                 | native device/provider matrix，Audio             | P5                           |
 
-## 9. 本人入会先交付准确的官方入口，再考虑深度客户端集成
+#### 双仓验证命令
 
-P3 的闭环是：选择会议 → 识别平台和官方 URL → 显示将以本人进入 → 用户前台打开客户端/浏览器 → 指导确认账号、mic/camera、主持人准入 → 保存可证明的状态。允许用户手动标记“已加入（本人确认）”，其 evidenceKind 与平台回调分开。`opened`、`guided`、`user-confirmed`、`provider-confirmed` 不相互冒充。
-
-仅接受经 adapter 解析的官方 HTTPS/deep-link scheme，拒绝 `file/javascript/data`、任意命令、未知重定向和伪造域名。跳转/客户端缺失时提供浏览器入口、复制会议号与可见错误；不自动安装、不执行任意 shell。权限以选定 meeting ref 和新鲜 foreground intent 为限，链接过期后重新确认，不能 background replay。
-
-首期外部客户端由本人设置设备，Cognia 不宣称能可靠读取外部 mute/camera 状态。需要内嵌时再对飞书/腾讯 Meeting SDK、Zoom Meeting SDK、Teams ACS 分别取得准确身份/部署许可与 callback 合同，新增独立验收，不把一个 deep link 适配为通用 joined 回执。
-
-UI 按 preparing/waiting/joined/degraded/stopping/unknown/offline/empty/partial 提供明确状态与恢复动作；停止按钮保持键盘可达，状态变化用适当 aria-live 通知但不逐片朗读转写。授权对话框管理焦点与返回焦点；图标不能是唯一状态信号，转写支持 speaker/time 的可访问列表。所有文案、aria labels、toast 和错误都进入 en/zh-CN split messages。mobile 验收分别记录 iOS/Android 与 paired/standalone，不能用桌面 responsive 截图代替系统 deep-link 实测。
-
-P5 可选本地辅助：先修 B1/B2 并证明 stop、晚到 getUserMedia、worklet load、setDevice/账号切换均回收 track/node；再为 macOS Core Audio tap 增加系统音频 usage description、进程选择、独立 mic toggle、回声排除与明确录制提示。其他 OS 各自验证，不用“macOS 已测”宣称跨平台。若本人离会/采集目标关闭，内容处理停止；不自动改采其他应用。Granola 的设计启发是低摩擦本人辅助和可见告知，不能推出它可替用户无人到场或纯本地处理。[P5–P6]
-
-## 10. 其他平台按实际契约扩展，不能统一成“机器人入会”按钮
-
-| 推荐顺序        | 接入路线与实现变化                                                               | 发布前必须取得的证据                                                                                                                                          |
-| --------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P4a Zoom        | `content-stream`：RTMS 后端 adapter；自建或官方列出的托管 RTMS；本人另走官方链接 | app/host/admin 准入、Developer Pack/审核、stop/reconnect、授权撤销与成本；无 participant、receive-only，不承诺 AI 发声 [P1]                                   |
-| P4b 腾讯会议    | 本人入口 + `tmeet`/REST 管理和会后产物；生产凭据仍受 Host broker 管理            | 官方 CLI 当前列 19 个管理/产物工具，不含 join/leave/raw audio；先验证账号 entitlement 与产物权限；live Bot 等明确 SDK/商务合同 [P4]                           |
-| P4c Teams       | 优先 Graph transcripts/RSC 和本人入口；interactive AI 先核准官方 agent 路线      | tenant/admin、speaker/transcription policy、lobby；raw-media 技术上双向但官方不推荐 AI，且需 .NET/Azure Windows 独立 service，不能塞进 Tauri/Next bundle [P3] |
-| P4d Google Meet | 官方 URI + REST 会后产物；需要可见 AI 时独立评估获准的服务商                     | Media API 2027-01-15 关闭，不作为新依赖；目标 tenant 的 Bot 准入实测；平台 host-control 与服务商说明冲突未消除 [P2]                                           |
-
-平台顺序是 Proposed（Q5），未以市场宣传替代产品需求。共用 session、authority、journal、artifact 和 UI；adapter 独立部署媒体 workers 时，仅向 Host 报受验签事件、状态与 stream session refs，凭据在服务的受信边界，不能让浏览器持有 secret。新增 inbound endpoint 位于独立 Host/service，不位于 static-export `app/api`。
-
-购买媒体/Bot 服务可降低运维，但不消除平台准入、等待室、可见提示、撤权、数据地域或恢复问题。服务商官方支持列表没有证明飞书/腾讯可用，就不能作为这两者首期 fallback。Zoom 的“托管 RTMS”与通用 participant bot 是不同产品模式。语音输出另验证平台允许性、音轨/视频限制、延迟、打断与去重；这些未通过时 capability 保持 unsupported/unverified。[P1, P7]
-
-### 10.1 对比方案与选择理由
-
-| 方案                                    | 价值与代价                                                                     | 决策                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------- |
-| 放开全部 Lark VC CLI，Agent 自行轮询    | spike 快；桌面限定、结构化内容可能被 model-display cap 截断，缺会话/恢复 owner | 只作 P0 人工可控实验，不做生产 owner              |
-| 给 Calendar 或 IM connector 直接加 join | 少一个入口；混淆授权、事件与状态，跨平台复用差                                 | 不采用，保留 calendar trigger 和统一 ingress seam |
-| Host 通用会议模块 + 飞书业务插件        | 需要窄 descriptor 和领域数据；复用安全/执行管线，可清楚划分生命周期            | **推荐**                                          |
-| 直接采购通用 Meeting Bot                | 快速覆盖部分平台；额外成本/供应商数据流，不能解决未支持的平台与政策            | P4 按平台采购评估，不替代飞书 P0                  |
-| 直接接本地系统音频                      | 适合本人辅助；依赖用户在场、OS 授权，不是独立 AI 到场                          | P5 可选产品能力                                   |
-
-## 11. 观测和资源预算必须能解释“在会但没内容”
-
-以下为 Proposed 试用预算，P0/P1 采样后由 Product DRI 与 SRE 确认；不把控制值当成当前实测性能或厂商保证。
-
-| 指标 / 预算                                                              | 采样与告警                                                        | 操作                                                             |
-| ------------------------------------------------------------------------ | ----------------------------------------------------------------- | ---------------------------------------------------------------- |
-| 单 app/bot 活动会话 1，单场最长 2h，lobby 5min                           | admission guard 与 deadline scan；观察 waiting/active 分钟        | 达限拒绝/请求停止，未清理前不扩并发                              |
-| 本地 stop fence p95 ≤ 2s；远端停止确认健康网络 p95 ≤ 30s                 | intent、fence、leave request、proof 分段计时；至少 20 次受控样本  | 超 30s leave-unconfirmed，不宣称已离会；不排除未知样本美化成功率 |
-| provider 事件产生到持久化 p95 ≤ 15s（仅有可靠 source time 样本）         | 同时报 source-time 缺失率、clock skew、receive-to-commit          | 超阈值分析 poll/backlog/配额；source 时间不可用不伪造端到端延迟  |
-| scripted transcript 唯一短语 recall ≥ 95%，speaker 可识别样本 ≥ 95% 正确 | P0 两人脚本至少 40 条唯一短语，另列 overlapping/unknown/late-join | 不达标降为不完整试用或改产物路线；不是通用 ASR 准确率承诺        |
-| backlog 年龄 > 60s / read error 连续 5min                                | queue age、page count、cursor age、429、commit failure            | degraded 与 gap 通知；降频/停读，不无界堆积                      |
-| 单会 raw payload 上限建议 50MiB；待处理 page 上限 20                     | 计实际 bytes/items，action job payload 同计                       | 先持久化/背压；达上限停止采集并标 partial，不能静默裁正文        |
-| summary 每 coverageRevision 最多一次自动触发                             | run ledger、tokens/cost、PII gate decisions                       | 达预算仅提供逐字稿/手动重试；默认不加新模型调用                  |
-
-metrics labels 限 provider、mode、hostKind、operation、outcome、稳定 errorClass；sessionId、meeting number、tenant、speaker、正文、URL 不作 labels。结构化审计用 opaque session/operation ID、actor/authority ref、connection revision、时间、remoteOutcome 和 provider request ID；敏感 identity 仅在受控排障页面按 ACL 解析。日志脱敏，正文/密码/token 永不写普通日志。
-
-拟定 metric 名称：`meeting_admission_total`、`meeting_active_sessions`、`meeting_remote_unknown_total`、`meeting_stop_fence_seconds`、`meeting_leave_confirmation_seconds`、`meeting_event_persist_seconds`、`meeting_backlog_age_seconds`、`meeting_gap_total`、`meeting_payload_bytes`、`meeting_summary_cost`。trace spans 覆盖 `meeting.command/action/page.commit/summary/cleanup`，通过审计 ID 关联，不附正文。SRE DRI 持有 dashboard/alert/runbook；WP4 必须交付，不留为发布后的运维待办。运行时/插件代码只在模块启用时 lazy-load；每场最多一个 100-item page 在内存处理，新增 UI bundle/启动时间和 50MiB 上限时的峰值内存由 WP5/WP4 实测留档，基线未知不宣称零开销。
-
-仪表盘至少显示：请求→准入→首段→持久化→摘要→离会漏斗，join-unknown/leave-unconfirmed 数量与年龄，内容覆盖与 gap，Host uptime、backlog、429、重复/修订、摘要失败、active/等待/有效内容分钟数与成本。任何 unknown > 0 当日提示并禁用该 bot 新自动会话。成本按 provider API/active minutes/STT/model/storage/network 分列；飞书配额和价格仍 Open，不假定免费或无限。
-
-## 12. 验收分离离线正确性、真实平台与宿主证据
-
-以下均为 **待实施的验收标准**，不是本方案编写时已经通过的测试。
-
-| ID  | 验收与通过条件                                                                                                                                                                                   | 证据 / 主要 owner                                                | 阶段                         |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- | ---------------------------- |
-| A01 | 目标飞书 bot 在一次性会议被正确识别、放行；join/roster/instance 对齐；拒绝场景不虚报 joined                                                                                                      | provider trace + roster 截图/回执，QA                            | P0/P1                        |
-| A02 | 两人脚本含同名 speaker、中英混合、交叠、修订、静音、晚加入；40 条唯一短语按 §11 统计，缺失与 unknown 可见                                                                                        | 脱敏脚本/转写对照与延迟数据，QA                                  | P0/P1                        |
-| A03 | page 重复/乱序、100 条边界、has_more/token 四组合、预算截断、cursor expiry、DB 失败均不错误推进；可检测 gap                                                                                      | co-located integration/storage tests，Core                       | P1                           |
-| A04 | 摘要/待办引用 segment/time/source，含覆盖与 partial 原因；不存在的 speaker/决定不作为已证实事实                                                                                                  | 预置事实集 + 人工抽查，Product                                   | P1                           |
-| A05 | bot/user、两账号、两 issuer、同 app 不同 requester、stale revision 全部拒绝不匹配；无 token 暴露                                                                                                 | auth/action boundary tests，Security                             | P1                           |
-| A06 | 未授权 join/send/share/任务写入不会产生网络请求；person/run/mandate 不可由插件伪造                                                                                                               | broker 捕获 + authority tests，Security                          | P1/P2                        |
-| A07 | action outcome 已存而 session 未更新能恢复；POST 成功但 outcome 未存标 join-unknown，绝不自动重发                                                                                                | crash injection at both windows，Core                            | P1                           |
-| A08 | 没转写/无分享文档权限时准确降级；不自动切 user/mic/provider、不循环发送测试消息                                                                                                                  | fixture + 一次真实权限不足，QA                                   | P1                           |
-| A09 | 用户打开私有转写/摘要能读回、跳转出处；删除后搜索/缓存/action payload 无残留                                                                                                                     | real UI + storage assertions，UI/Data                            | P1                           |
-| A10 | P1 完整真实会议从授权到入会/内容/私有摘要/离会；留可读报告，任何一步失败不标全程成功                                                                                                             | Tauri real flow，QA                                              | P1                           |
-| A11 | 会议正文中的 prompt injection 不触发工具；模型/embedding/重试/fallback 经过 PII gate，阻断样本零出站                                                                                             | redaction/execution integration tests，Security                  | P1                           |
-| A12 | revoke 后晚到 page/模型结果丢弃；derive/cache/index 按策略删除，保留副本独立显式管理                                                                                                             | lifecycle/delete tests，Data                                     | P1                           |
-| A13 | 本人不入会时注入远端 join 成功后崩溃；必须发现**同一** bot instance 并安全清理；无可行机制则 P2 fail                                                                                             | real provider recovery experiment E2，Core/QA                    | P2 门禁                      |
-| A14 | offline、SIGKILL、sleep/restart、leave 响应丢失、撤权前后均分别记录本地停止与远端结果；stop 与 page commit/旧 UI revision 并发也会 fence，晚到 instanceId 仍可清理；满足 stop 预算，未知保持可见 | fault matrix + remote proof，QA                                  | P1/P2                        |
-| A15 | 两窗口/两 local accounts、账号全删/切换/重启后均不能绕过 Host fence；两 Host 由凭据部署隔离，Host loss 无静默接管，手工 handoff 先证明旧远端结束                                                 | durable fence + deployment/conflict tests，Runtime               | P1 本机 / P2 Host handoff    |
-| A16 | 恢复旧备份/断连重启/过期 mandate/取消 recurring occurrence 不重新 join/send；超时只补偿读取                                                                                                      | scheduler + backup fault tests，Core/Data                        | P2                           |
-| A17 | desktop/brain start、cancel、teardown、account switch 单 owner；headless 无 UI 仍能读写/重启；真实 paired 经 Rust transport create/stop/read，拒权/离线无 fallback write                         | host-specific integration + dual-host E2E，Runtime               | P1 desktop/paired / P2 brain |
-| A18 | 开关关闭仍可清理；plugin upgrade/uninstall 先 quiesce active sessions，未确认状态阻止误报完成                                                                                                    | kill-switch/upgrade tests，Runtime                               | P1                           |
-| A19 | 飞书本人入口覆盖正常打开、客户端缺失、密码、lobby、错误账号、过期链接；无 callback 只显示 opened/guided                                                                                          | macOS 与 browser/mobile 目标矩阵，UI/QA                          | P3                           |
-| A20 | 非法 scheme/domain/redirect 不执行；取消不打开 mic/camera；user-confirmed 与 provider-confirmed 分开                                                                                             | parser tests + real UI，UI                                       | P3                           |
-| A21 | Zoom 无 participant/receive-only，Meet 不依赖关闭的 Media API，Teams/Tencent 显示实际可用 capability；不支持不触发动作                                                                           | adapter contract + UI tests，Provider                            | P4                           |
-| A22 | 每个平台各有真实准入/内容/停止/产物或本人入口报告；服务商 ACK 不等于 admitted                                                                                                                    | target-tenant smoke，Provider/QA                                 | P4                           |
-| A23 | 新旧 DB、brain restart、账户切换、清理、导出/恢复、旧客户端只读都可验证；禁止 schema downgrade                                                                                                   | migration/retention tests，Data                                  | P1/P2                        |
-| A24 | route 导出、i18n/可访问性、module registry/插件产物可达；paired known-command/Rust route/窄 ACL/可信 caller 与 TS handler 完整，unknown 命令拒绝；UI 无 runtime Next server 依赖                 | build + static export + wiring/command parity review，UI/Runtime | 各阶段                       |
-| A25 | 如启用 push，同应用 IM/VC/card 唯一标记均经单 ingress；持久化失败不成功 ACK；断机重放去重                                                                                                        | wire-level E5 + IM/card regression，Connector                    | P2 可选增强                  |
-| A26 | 如启用本地音频/AI speech，B1/B2 回归、设备切换/断权零泄漏；分别验证真实系统音频/会议注入、回声与打断                                                                                             | native device/provider matrix，Audio                             | P5                           |
-
-P0 真实实验完整采用研究的 E1–E8：优先 E1 租户/内容、E2 孤儿恢复、E3 转写语义、E4 分页/恢复、E6 停止撤权；E5 仅在 push 启用前，E7 本人/音频在对应阶段，E8 产物闭环在 P1。只允许已授权的一次性会议与测试账号；记录 app/tenant/Host、binary/source identity、时间、scopes、错误码与脱敏原始回执，不记录凭据。
-
-实施验证命令从根 `package.json` 取值：`pnpm test -- --runInBand <changed co-located suites>`、`pnpm typecheck`、`pnpm lint`、`pnpm build`、`pnpm lint:static-export`；module/数据/契约改动追加 `pnpm audit:modules`、`pnpm audit:data-governance`、`pnpm plugin:contract:check`、`pnpm author-types:check`。paired/native 边界追加 `pnpm companion-api:check`、`pnpm audit:command-parity`、`pnpm audit:rust-architecture`；插件/API/网络边界追加 `pnpm plugin:api-matrix:check`、`pnpm plugin:author-imports`、`pnpm audit:network-egress`。i18n 变更执行 `pnpm i18n:build`、`pnpm i18n:build:check`、`pnpm lint:i18n`，不直接编辑生成 JSON。E2E 经 `pnpm test:e2e` 运行针对 spec；参考现有 [integration hub](../../tests/e2e/integrations-hub.spec.ts) 和 [Tauri ingress](../../tests/e2e/tauri/integration-ingress.spec.ts)，新增 meetings 行为用例。覆盖率仅按明确请求运行，不把 docs-only 验证升级为全仓覆盖率任务。
-
-新改源文件按仓库规则配 co-located tests；测试失败先定位实际行为，不弱化断言。共享工作区既有失败按路径与 fixed baseline 单列。mock、schema gate、静态 export、provider/真实 native 和业务验收各有报告，不能互相替代。
+- **`cognia-plugins` 仓（插件实现与打包）**：
+  - `pnpm --dir ../cognia-plugins test cognia-meetings`
+  - `pnpm --dir ../cognia-plugins build cognia-meetings`（产出 `packages-out/cognia-meetings-1.0.0.zip` 并在真实 `cognia-next` 中走插件安装与 `validatePluginManifest` 验收）
+- **`cognia-next` 仓（Host 边界变更）**：
+  - 定向单测：`pnpm test -- --runInBand <changed co-located suites>`
+  - 静态与构建门禁：`pnpm typecheck`、`pnpm lint`、`pnpm build`、`pnpm lint:static-export`
+  - 契约/数据/插件/网络/Rust 门禁（按改动面执行）：`pnpm audit:data-governance`、`pnpm plugin:contract:check`、`pnpm author-types:check`、`pnpm plugin:api-matrix:check`、`pnpm plugin:author-imports`、`pnpm audit:network-egress`、`pnpm companion-api:check`、`pnpm audit:command-parity`、`pnpm audit:rust-architecture`
+  - i18n（若改动主仓文案）：`pnpm i18n:build`、`pnpm i18n:build:check`、`pnpm lint:i18n`
+  - E2E：`pnpm test:e2e`（参考 [integrations-hub.spec.ts](../../tests/e2e/integrations-hub.spec.ts) 与 [integration-ingress.spec.ts](../../tests/e2e/tauri/integration-ingress.spec.ts)）
 
 ## 13. 风险按释放条件治理，无法证明的能力保持关闭
 
-| 风险                                                  | 严重度 / 当前证据                           | 缓解与退出条件                                                            | owner / 触发动作                                  |
-| ----------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------- |
-| R1 目标租户未开放 bot/content 或内容不完整            | 高 / Open                                   | P0 E1/E3；失败停 participant 路线或明确试用限制                           | Feishu DRI / 不启用 P1 公开入口                   |
-| R2 join 远端成功但本地未提交，无法枚举 bot            | 严重 / 合同限制已确认，事故未复现           | A07/A13；单 Host/app、unknown 隔离；不承诺 exactly-once join              | Core / P2 阻断                                    |
-| R3 revoke/断网后远端仍在会，无远端 TTL                | 严重 / Inferred                             | A14、stop-only 明示授权、主持人移除 runbook；全撤权后无调用能力需如实提示 | Security/Runtime / 关闭新 join，保留 cleanup 状态 |
-| R4 同 app 多主机、多 requester 共享远端 bot           | 高 / 基数与权限 Open                        | app/Host 部署隔离；拒绝共享与自动 takeover，验证手工 handoff              | Runtime / 容量扩展阻断                            |
-| R5 第二 receiver 竞争及当前 VC null parser/非持久 ACK | 高 / 路由缺口 Confirmed，真实 loss 未测     | P1 不依赖 push；A25 单 ingress/durable ACK 与 IM/card 对照                | Connector / push 开关关闭                         |
-| R6 会议正文、密码、派生数据泄漏或 prompt injection    | 严重 / 新路线风险                           | A05/A06/A11/A12、加密/最小 retention、无逐片模型调用                      | Security/Data / 拒绝出站并清理派生物              |
-| R7 renderer 睡眠/退出、headless 插件或 DB 未持久      | 高 / 生命周期边界 Confirmed，目标 Host 未测 | desktop 仅有监督；A17/A23，脑端未过不支持无人值守                         | Runtime / P2 阻断                                 |
-| R8 quota/backlog/费用或摘要延迟失控                   | 中高 / 配额 Open                            | §11 有界预算/背压，测实际有效分钟成本                                     | SRE / 降频、partial、暂停新会话                   |
-| R9 平台政策/SDK关停、服务商准入不符                   | 高 / Meet 关闭等 Confirmed                  | P4 每平台新鲜官方合同与目标租户验收，adapter 单独开关                     | Provider / 关闭该模式保留产物                     |
-| R10 语音资源竞态、设备或注入能力被误报                | 高 / B1/B2 Confirmed                        | A26；不阻塞无麦克风文字 P1，不提前开放 audio                              | Audio / P5 阻断                                   |
-| R11 数据迁移/旧备份恢复导致重复副作用                 | 严重 / 新设计风险                           | A16/A23、append-only migration、恢复全非终态先隔离                        | Data / 停 runtime，保留数据不降版本               |
-| R12 打开会议链接被误报真正入会                        | 中 / 外部 callback 边界 Confirmed           | A19/A20、证据种类与 UI 状态分开                                           | UI / 降为 opened/guided                           |
+| 风险                                                        | 严重度 / 当前证据                               | 缓解与退出条件                                                                        | owner / 触发动作                              |
+| ----------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------- |
+| R1 目标租户未开放 bot/content 或真实转写不完整              | 高 / Open（且受 B-P01–B-P04 阻塞）              | 先修 WP0a 协议 Bug，再跑 P0 E1/E3；失败停 participant 或明确试用限制                  | Feishu / Plugin DRI / 不开 P1 试用            |
+| R2 join 远端成功但本地丢 `meeting.id`，无法枚举 bot         | 严重 / B-P06 Confirmed + 合同限制 Confirmed     | 修 Host 晚到回执保留 + 插件 `provedNoRemoteEffect` + A13；不自动重发                  | Host + Plugin DRI / P2 阻断                   |
+| R3 revoke/断网/standing 撤销后远端仍在会，无远端 TTL        | 严重 / B-P13 Confirmed                          | A12/A14、Q3 teardown 协调、主持人移除 runbook；全撤权如实提示未确认                   | Security/Runtime / 禁新 join，留 cleanup 状态 |
+| R4 同 app 多本地账号或多 Host 共享远端 bot                  | 高 / B-P14 Confirmed（现仅账号内 Dexie 互斥）   | WP4 落 Host `SecurityStore` fence + 凭据部署隔离；禁 TTL 自动接管                     | Runtime DRI / 跨账号与 P2 阻断                |
+| R5 第二 receiver 竞争及 VC `null -> ackOnce(true)` 静默丢弃 | 高 / VC 丢弃 Confirmed（WS 普通 IM 已持久 ACK） | P1 不依赖 push；A25 在 `ackOnce(true)` 前插 typed VC 路由与 IM 对照                   | Connector DRI / push 开关关闭                 |
+| R6 会议正文/密码泄漏、raw `POST` 越权或 prompt injection    | 严重 / B-P07、B-P11、B-P15 Confirmed            | 强制 `networkAccess.rules`、删 `request.POST`、脱敏后再 `ctx.ai.chat`、`topic` 入围栏 | Security + Plugin DRI / P1 阻断               |
+| R7 首次建连崩溃、Headless `degraded` 或 Brain RSS 失控      | 高 / B-P05 + 1500 MiB RSS 告警 Confirmed        | 修 `connections-api.ts` 消歧与 `tenant:tenant:readonly`；Brain 外置/裁剪 raw          | Host + Runtime DRI / P0 & P2 阻断             |
+| R8 空轮询刷爆 50 MiB 配额、quota/backlog/摘要费用失控       | 中高 / B-P17 Confirmed + 配额 Open              | 仅对新事件计 `rawBytes`、§11 有界预算与背压                                           | Plugin + SRE DRI / 降频、partial、暂停新会话  |
+| R9 平台政策/SDK 关停、服务商准入不符                        | 高 / Meet 2027-01-15 关闭等 Confirmed           | P4 每平台新鲜官方合同与目标租户验收，adapter 单独开关                                 | Provider DRI / 关闭该模式保留产物             |
+| R10 语音回归、焦点冲突或设备/注入能力误报                   | 中高 / B1/B2 已修，系统音频与注入 Open          | A26 回归守卫 + `audio-focus`；不阻塞文字 P1，不提前开放 audio                         | Audio DRI / P5 阻断                           |
+| R11 数据清理失真、`integrationActionJobs` 堆积或旧备份重放  | 严重 / B-P17 Confirmed                          | 修 `pruneExpiredData`、补 job 隔离清理、恢复非终态先隔离                              | Data + Host DRI / 停自动入场，保留只读数据    |
+| R12 打开链接误报入会或开放重定向                            | 中 / B-P16 Confirmed                            | 修 `openPersonalEntry` 幂等顺序、收紧路径白名单、证据种类与 UI 分离                   | Plugin DRI / 降为 `opened`/`guided`           |
 
-## 14. 工作包、依赖与分阶段发布可独立验收和回滚
+## 14. 工作包（WP0–WP10）、分阶段发布与回滚
 
-### 14.1 唯一责任角色承担可交付工作包
+### 14.1 跨双仓可交付工作包（标注已有基础与增量范围）
 
-一个工作包只有一位 accountable owner；协作人不替代责任人。角色到人员的映射是启动前 Q1，不在本文件虚构已分配工程师。
+每个工作包仅一位 accountable owner；具体人员映射在 Q1 决策。
 
-| WP                       | 唯一 owner        | 交付与依赖                                                                                                                                                                                                                           | 独立验证 / 回滚                                                                                           |
-| ------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| WP0 合同与环境 spike     | Feishu DRI        | 选定 app/tenant/Host；E1–E4/E6，实测身份、基数、配额、raw schema、停止/孤儿恢复；无代码交付依赖                                                                                                                                      | 保存脱敏实验报告；失败关闭试用，不保留活动 bot                                                            |
-| WP1 契约与动作治理       | Integration DRI   | WP0 合同；descriptor v1、action schemas/risk、meeting target 与两层 planner、Host runtime authority/stop-only contract、read job fresh keys、非幂等未知结果、敏感 payload codec/retention                                            | action registry/auth/cancel/unknown/PII tests、契约 gate；禁新动作映射，仍允许受权 cleanup                |
-| WP2 会话与存储           | Core DRI          | WP1；五表、storage port、journal、state reducer、revision/fence、quota/backpressure、deadline；Data DRI 协作迁移                                                                                                                     | A03/A07/A12/A23；禁新写，兼容保留表，不降 schema                                                          |
-| WP3 飞书业务插件         | Feishu Plugin DRI | WP0/WP1；bot 明确绑定、最小 net/scopes、join/events/inspect/leave、运行时兼容、打包依赖                                                                                                                                              | provider fixtures + 目标租户 E1/E4/E6；quiesce 后停插件，未知 cleanup 保留                                |
-| WP4 生命周期与 Host 装配 | Runtime DRI       | WP2/WP3；desktop/brain adapters、registry、Host security-store durable admission fence、paired command contract/Rust routes/catalog/ACL/caller/projections、revoke/lock/kill switch、operator recovery、部署隔离和 dashboard/runbook | A14/A15/A17/A18/A24 与 Rust object/权限/持久化测试；关闭 admission 保留受权 stop/reconcile，不自动换 Host |
-| WP5 私有转写/摘要与 UI   | Meeting UI DRI    | WP2/WP3；静态路由、授权/状态、source navigation、双语、PII gated summary、删除/保留                                                                                                                                                  | A04/A08–A12/A24、真实 Tauri UI；关闭模型/页面新操作，读已有私有产物                                       |
-| WP6 无人值守与调度       | Core DRI          | WP0/WP4/WP5 且 Q2/Q3 已解决；mandate、occurrence keys、指定 Host、失约/过期和通知                                                                                                                                                    | A13–A17；关闭 schedules/admission，清理现有会话，保留记录                                                 |
-| WP7 本人入会             | Meeting UI DRI    | P1 稳定与 provider link contracts；官方入口、状态证据、失败引导；不依赖音频                                                                                                                                                          | A19/A20/A24；禁目标 scheme/adapter，回退展示会议号                                                        |
-| WP8 push 增强            | Connector DRI     | 仅需要 lifecycle/artifact push 时启动，依 WP4；pre-IM typed routing、durable ingress、ACK 回执协议                                                                                                                                   | A25，模拟持久化失败/重放与 wire trace；关闭 push 回 polling，保留 IM 原语义                               |
-| WP9 平台扩展             | Provider DRI      | WP1/WP4/WP5，逐平台 Q5；优先 Zoom RTMS，其余 artifact/personal 模式                                                                                                                                                                  | A21/A22，每平台独立验收/开关/worker drain，不一起宣称支持                                                 |
-| WP10 本地与交互音频      | Audio DRI         | 真实需求确认后，先 B1/B2 修复；再 native capture 或平台 send-audio，各有权限/部署合同                                                                                                                                                | A26；停音轨/worker/远端注入，保留文字/产物能力                                                            |
+| WP                                   | 仓库归属                         | 唯一 owner         | 已有基础 / 本期增量交付与依赖                                                                                                                                                                                                                                                                                                                                                                                                                        | 独立验证 / 回滚                                                                                      |
+| ------------------------------------ | -------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **WP0a 联调前 P0 阻塞修复**          | `cognia-plugins` + `cognia-next` | Meeting Plugin DRI | **无前置**；插件侧修 4 项飞书 `v1.0.98` 协议 Bug（B-P01–B-P04）、`checkMeetingHealth`（B-P08）、并发 `stopSession`/poller（B-P09）、post-dispatch `join_unknown`（B-P06）、补 `tenant:tenant:readonly` 与 `botOpenId`（保持 `service: "auth.feishu"`）；Host 侧同步修 `connections-api.ts` 按 `principalKind`/`method` 消歧、`action-runner.ts` 晚到 `join`/`leave` 响应保留，并在 Plugin AI API 暴露基于 `@cognia/redact` 的 Host 脱敏能力（B-P07） | `cognia-meetings` 真 `v1.0.98` 结构单测 + `cognia-next` 定向 Jest；回滚回旧插件 zip 与 Host 单点补丁 |
+| **WP0b 飞书真实合同 spike**          | 实验（无核心改动）               | Feishu DRI         | 依 WP0a + Q1（一次性会议 + `vc:meeting.bot.join:write` + `tenant:tenant:readonly` + `/open-apis/bot/v3/info`）；安装新 zip 跑 E1–E4/E6，实测身份、嵌套转写、空 `meeting` 响应、`start_time` 补拉、停止/孤儿恢复                                                                                                                                                                                                                                      | 保存脱敏实验报告；失败停试用，确认测试 bot 已离会                                                    |
+| **WP1 Host 动作治理与安全加固**      | `cognia-next`                    | Integration DRI    | 依 WP0b；`action-runner.ts` 强制执行 `networkAccess.rules`、独立 `meeting` target/category 与三处 `jobTargets` 泛化、`leave` 并发高优、敏感 payload codec/PIN 规则对齐、`integrationActionJobs` 隔离清理；协调 Q3 的 `revokeConsumerAccess` / `access-teardown` / `disconnect` / `derived-data-registry`                                                                                                                                             | A05/A06/A07/A11/A12/A23 单测与契约/egress 门禁；禁新会议写映射，保留受权 cleanup                     |
+| **WP2 插件存储、状态与撤权收口**     | `cognia-plugins`                 | Meeting Plugin DRI | **已有 6 张加密 `ctx.dexie` 表与状态机**；依 WP1；写动作（`join`/`leave`/`sendText`）收敛至 governed `executeAction`（移除过宽 `request.POST`）、高频轮询保留受 `networkAccess.rules` 约束的只读 `authenticatedRequest`、修 `integration.ts` `sendText` 门控、修 `handleConnectionChanges` 死锁与撤权清理、修 `reconcileSession` `pending`、修 `pruneExpiredData` 同步刷新与空页 `rawBytes`、`force` 删除最小 tombstone                              | A03/A07/A12/A14 单测与插件打包；回退插件版本，不降 Dexie 版本                                        |
+| **WP3 插件摘要安全与 UI/导入打磨**   | `cognia-plugins`                 | Meeting Plugin DRI | **已有 `MeetingsView`/4 镜头摘要/问答/导入/导出**；依 WP0a；`topic` 纳入 `wrapUntrustedContent`、`ask.ts` 字符预算、补齐 `filter.bot/personal/imported` 等双语 key、修 WebVTT 命名 cue ID 与相对时间戳、修对话框 `connectionRef`/PIN/笔记卸载竞态                                                                                                                                                                                                    | A04/A08/A09/A11/A20 单测 + 真实 Tauri UI 验收；降级为只读逐字稿                                      |
+| **WP4 Host 跨账号 Fence 与生命周期** | `cognia-next`                    | Runtime DRI        | 依 WP1/WP2；在 Host 动作/集成层内强制执行 `SecurityStore` 无正文 reservation（Host 自算 `botDigest` 与绑定 `ownerAccountId`，Desktop 走 Tauri 命令、Brain 走 `/internal/_rpc`）、paired 会议桥接命令与脱敏读投影 RPC（ADR-0245 拒 `restricted` 设备）、ADR-0253 standing、ADR-0258 `replacePluginPackage` quiesce、ADR-0260 safe-boot 未确认会话告警、Brain raw 外置/RSS 控制与观测 runbook                                                          | A14/A15/A17/A18/A24 + Rust 权限/持久化测试；关闭 admission 保留受权 stop/reconcile                   |
+| **WP5 飞书 P1 端到端闭环验收**       | 双仓联调                         | QA DRI             | 依 WP0b–WP4；在真实 Tauri Desktop 安装打包后的 `cognia-meetings` 完成 A01–A12、A14、A15 本机、A18、A23、A24 验收并沉淀观测基线                                                                                                                                                                                                                                                                                                                       | A10 真实会议报告与失败清单；不通过不得开放内部试用                                                   |
+| **WP6 无人值守与定时调度（P2）**     | `cognia-plugins` + `cognia-next` | Core DRI           | **插件已有本地 `schedules` 表与提醒**；依 WP4/WP5 且 Q2/Q3 关闭；接 Host scheduler + 限时 mandate + occurrence 幂等 + Brain `feishu-auth` 刷新/`ctx.artifact` 降级实测；评估接 `ExecutionLeaseManager` `strict` 且禁 TTL 自动接管                                                                                                                                                                                                                    | A13–A17、A23 brain 全过；关闭 schedules/admission，保留记录与清理                                    |
+| **WP7 本人入会加固与多端实测**       | `cognia-plugins`                 | Meeting Plugin DRI | **插件已有 5 平台入口**；修 `openPersonalEntry` 先去重后拉起、收紧 `applink`/`zoom`/`teams` 路径白名单；完成 macOS / Web / iOS / Android 实测                                                                                                                                                                                                                                                                                                        | A19/A20/A24；禁问题 scheme/provider，回退展示会议号                                                  |
+| **WP8 Push 增强（可选）**            | `cognia-next`                    | Connector DRI      | 仅需要 lifecycle/artifact push 时启动，依 WP4；在 `lark/index.ts` `ackOnce(true)` 前插 pre-IM typed VC 路由（复用 `_cognia_ingest_ack_id` 与可选 `webhook_ingress.rs`）                                                                                                                                                                                                                                                                              | A25 + IM/card 回归；关闭 push 回 polling                                                             |
+| **WP9 其他平台扩展（P4）**           | `cognia-plugins` + 可选 worker   | Provider DRI       | 依 WP1/WP4 与 Q5；优先 Zoom RTMS 内容流，随后腾讯会议产物/管理、Teams Graph、Google Meet REST                                                                                                                                                                                                                                                                                                                                                        | A21/A22，每平台独立开关与 worker drain                                                               |
+| **WP10 本地与交互音频（P5）**        | `cognia-next` + `cognia-plugins` | Audio DRI          | 真实需求确认（Q6）后启动；保留已修 B1/B2 回归守卫并接入 `audio-focus`；再做 macOS Core Audio tap 或获准平台 send-audio                                                                                                                                                                                                                                                                                                                               | A26；停音轨/worker，保留文字与产物能力                                                               |
 
-### 14.2 每阶段都有入口、出口与中止条件
+### 14.2 分阶段发布与回滚门禁
 
-| 阶段              | 入口与范围                                                  | 出口 / 禁止发布条件                                                                                       | 发布和回滚                                                                   |
-| ----------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| P0 可行性         | Q1 提供 disposable meeting、bot grant 与测试 Host；执行 WP0 | 合同报告 + 可用文字路径 + 可清理测试 bot；内容/准入不可用则停止                                           | 仅实验配置，结束全部实例；不开放产品入口                                     |
-| P1 有监督飞书试用 | WP1–WP5、desktop、单 app 单 Host 单会话；人为发起           | A01–A12、A14、A15 本机、A17 desktop/paired、A18、A23 desktop、A24；所有失败清单可见；无法可靠清理则不发布 | allowlist 内部试用 → 小范围；禁新 join、保留 cleanup，取消模型，保留只读产物 |
-| P2 无人值守       | P1 稳定；WP6；brain durable/auth 实测；Q2/Q3 明确           | A13–A17、A23 brain 全过；无本人在场恢复失败则阻断，不用 P1 成功代替                                       | 先一台 Host 的少量指定会议；默认 off；任何 unknown 即暂停该 bot 新会话       |
-| P3 本人入口       | P1 稳定，WP7，可与 WP6 独立推进                             | A19/A20/A24；真实 opened/confirmed 证据分开                                                               | provider 逐个开启，失败禁 adapter 不影响 AI cleanup                          |
-| P4 其他平台       | Q5 和 WP9；每个 mode 单独申请/定价/数据边界                 | A21/A22，按平台 scope 通过，不承诺全矩阵                                                                  | Zoom RTMS→腾讯产物/入口→Teams/Meet获准能力；媒体 service 支持 drain/stop     |
-| P5 音频增强       | Q6 与 WP10；先修复现有竞态                                  | A26 与目标 OS/provider 实测；技术可收音≠准许发音频                                                        | receive/send/local 分开旗标；关音轨不停止必要清理                            |
+| 阶段              | 入口与范围                                                       | 出口 / 禁止发布条件                                                                      | 发布和回滚                                                                 |
+| ----------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| P0 可行性         | 完成 WP0a + Q1 授权测试环境；执行 WP0b                           | 脱敏合同报告 + 真实嵌套转写可读 + 可可靠退会；灰度或内容不可用即中止                     | 仅实验配置，结束全部实例；不分发产品 zip                                   |
+| P1 有监督飞书试用 | 完成 WP1–WP5；Tauri Desktop；单 app 单 Host 单会话；人为发起     | A01–A12、A14、A15 本机、A18、A23 desktop、A24 全部通过；任一 P0 缺陷或无法可靠清理即禁发 | allowlist 内部试用 → 小范围；回滚禁新 join、停 AI、保留 cleanup 与只读产物 |
+| P2 无人值守       | P1 稳定；WP6；Brain durable/`feishu-auth`/RSS 实测；Q2/Q3 已关闭 | A13–A17、A23 brain 全过；无本人在场恢复失败则硬阻断                                      | 单 Host 少量指定会议起量；默认 off；任何 `unknown > 0` 暂停该 bot 自动入场 |
+| P3 本人入口       | WP7 完成（可与 WP6 并行）                                        | A19/A20/A24 实测通过；`opened`/`guided` 与 `provider-confirmed` 严格分离                 | 按平台逐个启用，失败禁单个 parser 不影响 AI cleanup                        |
+| P4 其他平台       | Q5 与 WP9；每平台/模式单独准入与成本边界                         | A21/A22 按平台通过                                                                       | Zoom RTMS → 腾讯产物 → Teams/Meet；媒体 service 支持 drain/stop            |
+| P5 音频增强       | Q6 与 WP10；保留 B1/B2 回归并接 `audio-focus`                    | A26 与目标 OS/provider 实测通过                                                          | receive/send/local 独立开关；停音轨不影响远端清理                          |
 
-Proposed flags：`meetings.enabled`、`feishuParticipant`、`unattended`、`lifecyclePush`、`summary`、各 provider/mode、`localCapture`、`sendAudio`。默认新能力关闭，试用按 account/app/Host allowlist 开启。实际 flags 接入既有设置 owner，不造第二套远程配置服务；权限比 flags 更严格。app 级 emergency stop 由 Host 应用，不依赖页面存活。回滚只禁止 admission/采集/新外发，**不禁必要的 inspect/leave**；全凭据撤销时进入人工清理而非隐藏失败。
-
-schema/additive changes与 plugin descriptor需分发布：先 Host 接受 v1 与关闭入口，再 plugin 部署并验最小链路，再开 allowlist。plugin 升级/卸载先 quiesce，有活动 session 时禁止直接销毁 cleanup handler；强制卸载需显示未清理实例。恢复部署不自动恢复旧 mandate。真实 credential revoke 始终允许，不能被“必须先退会”无限阻塞。
+发布顺序：先发布 `cognia-next` Host 侧修复（消歧、晚到回执、`networkAccess.rules`、`SecurityStore` fence 与撤权协调），再分发新版本 `cognia-meetings` zip，最后按 allowlist 开启。升级/回滚/卸载统一经 ADR-0258 `replacePluginPackage` 先 quiesce；真实 credential revoke 始终允许，不被退会无限阻塞。
 
 ## 15. 待决策项有推荐，但不视作已获批准
 
-| ID                                       | 选项与推荐                                                                                                                                        | 单一决策 owner / 建议 DDL | 未决影响                                    |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------------------- |
-| Q1 目标 app/tenant、指定 Host 与责任人   | 推荐独立测试应用 + desktop P1，P2 切已验证 always-on Host；不要复制生产 IM app 凭据做并行 receiver                                                | Meeting DRI / 2026-11-20  | WP0 真环境实验不能开始；本方案仍可评审      |
-| Q2 无人在场的 readback/远端寿命          | A provider 支持精确查回/幂等/远端到期；B 只做有监督与产物。推荐先验证 A，不成立采用 B                                                             | Feishu DRI / 2026-11-23   | A13 不过则 P2 不上线；不虚构 TTL            |
-| Q3 stop-only cleanup 授权                | A 明示最小权限、仅已知 instance 的 leave；B 撤权即停全部调用，由主持人移除。推荐 A，但需新 Host contract/审计和安全评审；完整 token revoke 仍走 B | Security DRI / 2026-11-23 | 确定撤权 UX 与 cleanup 实现，不得隐形保权   |
-| Q4 默认 retention、告知与摘要处理        | 推荐 raw 24h / transcript 7d / summary 30d，私有、默认无 embeddings，模型处理明确选择；也可零保留文字临时模式                                     | Product DRI / 2026-11-23  | P1 正式试用前决定；值仍为 proposed          |
-| Q5 后续平台和购买边界                    | 推荐 Zoom RTMS 内容流优先，腾讯本人/产物随后，Teams/Meet按准入；自建/托管 RTMS 分成本评估                                                         | Product DRI / 2026-11-27  | 不影响飞书 P1；影响 WP9 顺序与服务部署      |
-| Q6 AI 是否需要语音、本人是否需要本地录制 | 推荐先文字参会与本人入口；需要时独立立项 local audio / sendAudio，分别授权验收                                                                    | Product DRI / 2026-11-27  | WP10 默认不启动，不把未实现音频写成首期支持 |
+| ID                                       | 选项与推荐                                                                                                                                                                                            | 单一决策 owner / 建议 DDL | 未决影响                                     |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------------------------------------- |
+| Q1 目标 app/tenant、指定 Host 与责任人   | 推荐独立测试应用（同时开通 `vc:meeting.bot.join:write`、`tenant:tenant:readonly` 与 `/open-apis/bot/v3/info`）+ desktop P1，P2 切已验证 always-on Host；不复用生产 IM 凭据                            | Meeting DRI / 2026-12-15  | WP0b 真实实验不能开始；WP0a 代码修复可先启动 |
+| Q2 无人在场的 readback/远端寿命          | A provider 支持精确查回/幂等/远端到期；B 只做有监督与产物。推荐先在 WP0b 验证 A，不成立采用 B                                                                                                         | Feishu DRI / 2026-12-18   | A13 不过则 P2 永不上线；不虚构 TTL           |
+| Q3 stop-only cleanup 授权                | A 明示最小权限、仅已知 instance 的 `leave`（须同步改造 `revokeConsumerAccess`/`access-teardown`/`disconnect` 协调）；B 撤权即停全部调用，由主持人移除。推荐 A，须过安全评审；完整 token revoke 仍走 B | Security DRI / 2026-12-18 | 确定撤权 UX 与 WP1/WP2 实现，不得隐形保权    |
+| Q4 默认 retention、脱敏展示与告知        | 推荐 raw 24h（Brain 端随会话裁剪）/ transcript 7d / summary 30d、私有无 embeddings、送 `ctx.ai.chat` 前默认脱敏并标注；也可零保留模式                                                                 | Product DRI / 2026-12-18  | P1 正式试用前定稿；值仍为 proposed           |
+| Q5 后续平台和购买边界                    | 推荐 Zoom RTMS 内容流优先，腾讯产物随后，Teams/Meet 按准入；自建/托管 RTMS 分成本评估                                                                                                                 | Product DRI / 2026-12-23  | 不影响飞书 P1；影响 WP9 顺序与服务部署       |
+| Q6 AI 是否需要语音、本人是否需要本地录制 | 推荐先文字参会与本人入口；需要时独立立项 local audio（接 `audio-focus`）/ sendAudio，分别授权验收                                                                                                     | Product DRI / 2026-12-23  | WP10 默认不启动，不把未实现音频写成首期支持  |
 
-以上为建议评审截止日期，不是已承诺上线日期；负责人指定后按依赖重排。未解决的问题必须在阶段入口显式阻断，不能在实施中以 TODO 绕过。
+以上为建议评审截止日期，不是已承诺上线日期；未解决项必须在对应阶段入口显式阻断。
 
 ### 15.1 评审与待办记录
 
-| 日期       | 评审角色                            | 范围                                                                               | 状态                                                     |
-| ---------- | ----------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| 2026-11-18 | Author / repository evidence        | 当前源码、官方合同与实现路径，形成此 Proposed 文档                                 | 文档审查，不代表产品实现或人工批准                       |
-| 2026-11-18 | Fresh-context adversarial reviewer  | 跨账号 fence、paired 可达性、stop 与 page commit 竞态；另核实删除不释放 quarantine | 3 项方案缺口已修订并限定复核关闭；非实现验收、非人工批准 |
-| 待安排     | Feishu tenant administrator         | bot 权限/灰度、测试会议与告知                                                      | Pending，Q1 owner 召集                                   |
-| 待安排     | Security / Data / Runtime reviewers | cleanup authority、PII、保留/删除、单 Host 和存储恢复                              | Pending，Meeting DRI 召集                                |
-| 待安排     | Product / QA                        | P1 范围、内容质量预算、后续平台优先级                                              | Pending，Meeting DRI 召集                                |
+| 日期       | 评审角色                                                | 范围                                                                                                                                                                                                                                                                            | 状态                                                                        |
+| ---------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| 2026-11-18 | Author / repository evidence                            | 首版源码、官方合同与实现路径，形成初版 Proposed 文档                                                                                                                                                                                                                            | 文档审查，不代表实现或批准                                                  |
+| 2026-11-18 | Fresh-context adversarial reviewer                      | 跨账号 fence、paired 可达性、stop 与 page commit 竞态、删除不释放 quarantine                                                                                                                                                                                                    | 3 项缺口修订关闭；非实现验收                                                |
+| 2026-12-11 | Dual independent `reviewer` subagents + codebase verify | 纳入 `cognia-plugins/plugins/cognia-meetings`（`3d92fd9`）与 `cognia-next`（`ab65586e80`，+886 commits）双仓交叉核验；检出 9 项 P0 联调阻塞（4 项飞书 wire Bug + 3 项 Host 运行时阻塞 + 2 项并发/探活缺陷）与 8 项 P1 安全/治理缺口，并纠偏确认 `<pluginId>:<table>` 已自动加密 | 已重写对齐本方案至独立插件 + Host 窄治理路线；仍为 Proposed，未修改产品代码 |
+| 待安排     | Feishu tenant administrator                             | bot 权限（含 `tenant:tenant:readonly`）/灰度、测试会议与告知                                                                                                                                                                                                                    | Pending，Q1 owner 召集                                                      |
+| 待安排     | Security / Data / Runtime reviewers                     | `networkAccess.rules`、Q3 stop-only 授权、脱敏策略、`SecurityStore` fence 与 ADR-0245/0253/0258/0260 合规                                                                                                                                                                       | Pending，Meeting DRI 召集                                                   |
+| 待安排     | Product / QA                                            | P1 范围、质量预算、后续平台优先级                                                                                                                                                                                                                                               | Pending，Meeting DRI 召集                                                   |
 
-| TODO                               | 唯一 owner   | 建议 DDL   | 可检验交付                                                |
-| ---------------------------------- | ------------ | ---------- | --------------------------------------------------------- |
-| 指定人员与一次性 app/tenant/Host   | Meeting DRI  | 2026-11-20 | Q1 决策记录与受权测试环境，不保存 secrets 到文档          |
-| 执行 WP0 并验证/否证无人值守恢复   | Feishu DRI   | 2026-11-23 | E1–E4/E6 脱敏报告，Q2 判定；不满足条件明确停 P2           |
-| 确认撤权与 stop-only 授权合同      | Security DRI | 2026-11-23 | Q3 决策、权限 schema 与异常 UX 评审                       |
-| 确认 retention/质量阈值和数据告知  | Product DRI  | 2026-11-23 | Q4、A02/A04 评价脚本与数据策略                            |
-| 按 WP 拆分实施任务并记录实际 owner | Meeting DRI  | 2026-11-24 | WP1–WP7 依赖、A IDs、回滚 owner；只在 P0 可行后排产品发布 |
-| 确认下一平台与音频范围             | Product DRI  | 2026-11-27 | Q5/Q6，WP9/WP10 独立范围与准入证据                        |
+| TODO                                                                     | 唯一 owner         | 建议 DDL   | 可检验交付                                                                          |
+| ------------------------------------------------------------------------ | ------------------ | ---------- | ----------------------------------------------------------------------------------- |
+| 指定人员与测试 app/tenant/Host（含 `tenant:tenant:readonly`）            | Meeting DRI        | 2026-12-15 | Q1 决策记录与受权测试环境，不保存 secrets 到文档                                    |
+| 执行 WP0a：修复插件 4 项 wire Bug + 并发/探活/脱敏 + Host 消歧与晚到回执 | Meeting Plugin DRI | 2026-12-16 | `cognia-meetings` 真 `v1.0.98` 结构单测全过 + `cognia-next` 定向 Jest 全过 + 新 zip |
+| 执行 WP0b：真实飞书会议 E1–E4/E6 并判定 Q2                               | Feishu DRI         | 2026-12-18 | 脱敏实验报告与 Q2 结论；不满足条件硬阻断 P2                                         |
+| 确认 Q3 stop-only 撤权合同与 Host teardown 方案                          | Security DRI       | 2026-12-18 | Q3 决策记录、权限 schema 与 Host teardown 安全评审                                  |
+| 确认 Q4 默认保留、脱敏展示策略与质量评价脚本                             | Product DRI        | 2026-12-18 | Q4 决策记录、A02/A04 评价脚本与数据告知策略                                         |
+| 按 WP1–WP7 拆分双仓实施任务并绑定验收 A IDs                              | Meeting DRI        | 2026-12-21 | 双仓排期与回滚 owner；仅在 WP0b 可行后排 P1 试用                                    |
+| 确认 Q5 下一平台与 Q6 音频立项                                           | Product DRI        | 2026-12-23 | Q5/Q6 决策，WP9/WP10 独立范围与准入证据                                             |
 
-## 16. Sources 与证据有效范围
+## 16. Sources 与双仓证据索引
 
-外部合同核验日期为 2026-11-18；平台能力、准入与价格在实施前再次核验。以下是精简索引，完整引用与实验设计见两份 research note；CLI source 固定到官方 v1.0.98 commit，不把 tag 名与本机二进制等同为供应链证明。
+外部合同核验基准为 2026-11-18（实施前再次核验）；CLI 源码固定到官方 `v1.0.98` commit，不把 tag 名与本机二进制等同为供应链证明。
 
 - F1：[Feishu bot join source](https://github.com/larksuite/cli/blob/ac81f5056ab88f37d581d25916f3dab85abfca76/shortcuts/vc/vc_meeting_join.go)；F2：[leave source](https://github.com/larksuite/cli/blob/ac81f5056ab88f37d581d25916f3dab85abfca76/shortcuts/vc/vc_meeting_leave.go)。
 - F3：[events source / pagination](https://github.com/larksuite/cli/blob/ac81f5056ab88f37d581d25916f3dab85abfca76/shortcuts/vc/vc_meeting_events.go)；F4：[active visibility contract](https://github.com/larksuite/cli/blob/ac81f5056ab88f37d581d25916f3dab85abfca76/skills/lark-meeting/references/lark-vc-meeting-list-active.md)。
@@ -471,5 +479,6 @@ schema/additive changes与 plugin descriptor需分发布：先 Host 接受 v1 �
 - P1：[Zoom bot → RTMS blueprint](https://developers.zoom.us/blueprints/migrate-bot-to-rtms/)；P2：[Meet release notes / Media API closure](https://developers.google.com/workspace/meet/release-notes)。
 - P3：[Teams raw-media intended use](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/calls-and-meetings/real-time-media-concepts) 与 [hosting requirements](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/calls-and-meetings/requirements-considerations-application-hosted-media-bots)。
 - P4：[Tencent official CLI](https://cloud.tencent.com/document/product/1095/133827)；P5：[Granola privacy model](https://www.granola.ai/security)；P6：[Apple Core Audio tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps.md)。
-- P7：[Recall media output contract](https://docs.recall.ai/docs/stream-media)；服务商说明只证明其自身契约，平台 admission 仍单独验证。
-- 本地审计：[主 ledger](../evidence/2026-11-17-meeting-participation-gap-audit.md)、[飞书研究](../research/2026-11-18-feishu-meeting-contract-research.md)、[跨平台研究](../research/2026-11-18-meeting-provider-access-research.md)。本方案不关闭其中真实 provider、native、恢复与语音残余风险。
+- P7：[Recall media output contract](https://docs.recall.ai/docs/stream-media)。
+- 独立插件源码（同级仓库）：`cognia-plugins/plugins/cognia-meetings/`（`plugin.json`、`src/feishu-api.ts`、`src/feishu-connection.ts`、`src/integration.ts`、`src/runtime.ts`、`src/store.ts`、`src/state-machine.ts`、`src/summary.ts`、`src/ask.ts`、`src/providers.ts`、`src/transcript-import.ts`、`src/ui/*`）。
+- 本地审计与研究：[主 ledger](../evidence/2026-11-17-meeting-participation-gap-audit.md)、[飞书研究](../research/2026-11-18-feishu-meeting-contract-research.md)、[跨平台研究](../research/2026-11-18-meeting-provider-access-research.md)。本方案不关闭其中真实 provider、native、恢复与语音残余风险。

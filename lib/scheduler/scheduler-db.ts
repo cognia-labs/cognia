@@ -119,6 +119,8 @@ interface CompactRunReceipt {
   completedAt?: string
   error?: string
   delivery?: TaskExecution["delivery"]
+  /** True while the row was persisted before its executor was invoked (`dispatch: "starting"`). */
+  preDispatch?: true
 }
 
 function parseRunReceipts(raw: string | undefined): CompactRunReceipt[] {
@@ -139,7 +141,10 @@ function parseRunReceipts(raw: string | undefined): CompactRunReceipt[] {
   }
 }
 
-function toCompactRunReceipt(execution: TaskExecution): CompactRunReceipt {
+function toCompactRunReceipt(
+  execution: TaskExecution,
+  options?: { preDispatch?: boolean }
+): CompactRunReceipt {
   const trimmedError =
     execution.error && execution.error.length > MAX_RECEIPT_ERROR_CHARS
       ? execution.error.slice(0, MAX_RECEIPT_ERROR_CHARS)
@@ -160,12 +165,17 @@ function toCompactRunReceipt(execution: TaskExecution): CompactRunReceipt {
     ...(execution.completedAt ? { completedAt: execution.completedAt.toISOString() } : {}),
     ...(trimmedError !== undefined ? { error: trimmedError } : {}),
     ...(execution.delivery ? { delivery: execution.delivery } : {}),
+    ...(options?.preDispatch ? { preDispatch: true as const } : {}),
   }
 }
 
-function upsertRunReceipt(raw: string | undefined, execution: TaskExecution): string {
+function upsertRunReceipt(
+  raw: string | undefined,
+  execution: TaskExecution,
+  options?: { preDispatch?: boolean }
+): string {
   const existing = parseRunReceipts(raw).filter((entry) => entry.id !== execution.id)
-  existing.push(toCompactRunReceipt(execution))
+  existing.push(toCompactRunReceipt(execution, options))
   const bounded =
     existing.length > MAX_RECENT_RUN_RECEIPTS
       ? existing.slice(existing.length - MAX_RECENT_RUN_RECEIPTS)
@@ -756,11 +766,12 @@ class SchedulerDatabase {
    */
   async createExclusiveExecution(
     execution: TaskExecution,
-    options?: { maxLiveAgeMs?: number }
+    options?: { maxLiveAgeMs?: number; preDispatch?: boolean }
   ): Promise<void> {
     return this.createExecution(execution, {
       disallowOverlap: true,
       ...(options?.maxLiveAgeMs !== undefined ? { maxLiveAgeMs: options.maxLiveAgeMs } : {}),
+      ...(options?.preDispatch ? { preDispatch: true } : {}),
     })
   }
 
@@ -768,12 +779,15 @@ class SchedulerDatabase {
    * Create the row a start produced: the run that began, or the row of a start
    * settled without running (skipped, cancelled, refused).
    *
-   * It may replace only the placeholder of a buffered start with the same id
-   * (`recordBufferedStart`); any other existing row is refused, as a plain
-   * insert would be. In the same transaction it consumes the start's pending
-   * entry on its task (a claimed slot or a scheduled retry), so from the
-   * moment this row exists a restart reads it instead of starting the work
-   * again.
+   * It may replace only a pre-dispatch placeholder with the same id
+   * (`"queued"` from `recordBufferedStart` or `"starting"` from a crash before
+   * executor dispatch); any other existing row is refused, as a plain insert
+   * would be. When `options.preDispatch` is true, the row is written with
+   * `dispatch: "starting"` and the durable `pendingStarts` entry is retained
+   * until `markExecutionDispatched` commits right before invoking the executor,
+   * eliminating the crash window between row creation and execution start (#12).
+   * Otherwise it consumes the matching `pendingStarts` entry in the same
+   * transaction.
    *
    * When `options.disallowOverlap` is true and the row represents a live start
    * (`running` or `pending`), the transaction also checks for any other live
@@ -781,24 +795,23 @@ class SchedulerDatabase {
    */
   async createExecution(
     execution: TaskExecution,
-    options?: { disallowOverlap?: boolean; maxLiveAgeMs?: number }
+    options?: { disallowOverlap?: boolean; maxLiveAgeMs?: number; preDispatch?: boolean }
   ): Promise<void> {
     const cutoffMs =
       options?.maxLiveAgeMs !== undefined && options.maxLiveAgeMs > 0
         ? Date.now() - options.maxLiveAgeMs
         : undefined
+    const isLive = execution.status === "running" || execution.status === "pending"
+    const preDispatch = options?.preDispatch === true && isLive
     await this.transaction("rw", [this.tasks, this.executions], async () => {
       const existing = await this.executions.get(execution.id)
-      if (existing && existing.dispatch !== "queued") {
+      if (existing && existing.dispatch !== "queued" && existing.dispatch !== "starting") {
         // What a plain insert of a taken key raises.
         throw Object.assign(new Error(`Execution ${execution.id} already exists`), {
           name: "ConstraintError",
         })
       }
-      if (
-        options?.disallowOverlap &&
-        (execution.status === "running" || execution.status === "pending")
-      ) {
+      if (options?.disallowOverlap && isLive) {
         const conflicting = await this.executions
           .where("taskId")
           .equals(execution.taskId)
@@ -821,7 +834,38 @@ class SchedulerDatabase {
           throw new SchedulerOverlapConflictError(execution.taskId, conflicting.id)
         }
       }
-      await this.executions.put(serializeExecution(execution))
+      const serialized = serializeExecution(execution)
+      await this.executions.put(preDispatch ? { ...serialized, dispatch: "starting" } : serialized)
+      const task = await this.tasks.get(execution.taskId)
+      if (task) {
+        const patch: Partial<DBScheduledTask> = {
+          recentRunReceipts: upsertRunReceipt(task.recentRunReceipts, execution, { preDispatch }),
+        }
+        if (!preDispatch && task.pendingStarts) {
+          const remaining = withoutPendingStarts(
+            task.pendingStarts,
+            (start) => start.executionId === execution.id
+          )
+          if (remaining !== task.pendingStarts) {
+            patch.pendingStarts = remaining
+          }
+        }
+        await this.tasks.update(execution.taskId, patch)
+      }
+    })
+  }
+
+  /**
+   * Commit the point of no return immediately before invoking a task's
+   * executor: clears `dispatch: "starting"` on the execution row, marks its
+   * compact receipt as dispatched, and removes the matching `pendingStarts`
+   * entry on the task row in one transaction (#12).
+   */
+  async markExecutionDispatched(execution: TaskExecution): Promise<void> {
+    await this.transaction("rw", [this.tasks, this.executions], async () => {
+      const serialized = serializeExecution(execution)
+      delete serialized.dispatch
+      await this.executions.put(serialized)
       const task = await this.tasks.get(execution.taskId)
       if (task) {
         const patch: Partial<DBScheduledTask> = {
@@ -839,6 +883,30 @@ class SchedulerDatabase {
         await this.tasks.update(execution.taskId, patch)
       }
     })
+  }
+
+  /**
+   * Whether `executionId` has already crossed the executor-dispatch boundary
+   * (or settled into a terminal status). Pre-start placeholders (`"queued"` or
+   * `"starting"` / `preDispatch: true`) return `false` so boot recovery can
+   * still execute a claimed slot or retry after a pre-dispatch crash (#12).
+   */
+  async hasDispatchedExecution(executionId: string): Promise<boolean> {
+    const dbExecution = await this.executions.get(executionId)
+    if (dbExecution) {
+      return dbExecution.dispatch !== "queued" && dbExecution.dispatch !== "starting"
+    }
+    const tasks = await this.tasks
+      .filter((row) => Boolean(row.recentRunReceipts))
+      .toArray()
+      .catch(() => [] as DBScheduledTask[])
+    for (const task of tasks) {
+      const receipt = parseRunReceipts(task.recentRunReceipts).find(
+        (entry) => entry.id === executionId
+      )
+      if (receipt) return receipt.preDispatch !== true
+    }
+    return false
   }
 
   /**
@@ -904,14 +972,30 @@ class SchedulerDatabase {
   /**
    * Update an execution record
    */
-  async updateExecution(execution: TaskExecution): Promise<void> {
+  async updateExecution(
+    execution: TaskExecution,
+    options?: { preDispatch?: boolean }
+  ): Promise<void> {
+    const isLive = execution.status === "running" || execution.status === "pending"
+    const preDispatch = options?.preDispatch === true && isLive
     await this.transaction("rw", [this.tasks, this.executions], async () => {
-      await this.executions.put(serializeExecution(execution))
+      const serialized = serializeExecution(execution)
+      await this.executions.put(preDispatch ? { ...serialized, dispatch: "starting" } : serialized)
       const task = await this.tasks.get(execution.taskId)
       if (task) {
-        await this.tasks.update(execution.taskId, {
-          recentRunReceipts: upsertRunReceipt(task.recentRunReceipts, execution),
-        })
+        const patch: Partial<DBScheduledTask> = {
+          recentRunReceipts: upsertRunReceipt(task.recentRunReceipts, execution, { preDispatch }),
+        }
+        if (!isLive && task.pendingStarts) {
+          const remaining = withoutPendingStarts(
+            task.pendingStarts,
+            (start) => start.executionId === execution.id
+          )
+          if (remaining !== task.pendingStarts) {
+            patch.pendingStarts = remaining
+          }
+        }
+        await this.tasks.update(execution.taskId, patch)
       }
     })
   }
@@ -1138,86 +1222,128 @@ class SchedulerDatabase {
   }
 
   /**
-   * Boot reconciliation: flip orphaned `running` / `pending` executions to
-   * `cancelled`. Their in-memory controllers (`runningByTask`,
-   * `executionControllers`) live only for the process that started them, so a
-   * reload or crash leaves the Dexie row stuck "running" forever — the missed-
-   * task sweep reconciles *tasks*, never *executions*. Mirrors
-   * `interruptBackgroundTasksOnBoot` for the scheduler's execution table.
+   * Boot reconciliation: atomically flip orphaned `running` / `pending`
+   * executions to `cancelled` inside a single read-write transaction over
+   * `[tasks, executions]`. Running inside one transaction and conditionally
+   * checking each row's current status ensures a concurrent writer transitioning
+   * a row to `completed` / `failed` / `skipped` / `cancelled` can never be
+   * overwritten by a stale snapshot (#3).
    *
-   * Returns the number of rows reconciled. Called once at scheduler startup.
+   * Pre-dispatch rows backed by a durable `PendingStart` (`dispatch: "queued"`
+   * or `dispatch: "starting"`) are preserved so `recoverPendingStarts` can
+   * resume or settle them cleanly (#12). Any id in `excludeExecutionIds` (live
+   * runs started by this process before a retried boot sweep completes) is also
+   * left untouched (#6).
+   *
+   * Returns the number of rows reconciled.
    */
-  async interruptStaleExecutions(now: Date = new Date()): Promise<number> {
+  async interruptStaleExecutions(
+    now: Date = new Date(),
+    options?: { excludeExecutionIds?: ReadonlySet<string> }
+  ): Promise<number> {
     const nowIso = now.toISOString()
-    const stale = await this.executions.where("status").anyOf("running", "pending").toArray()
-
-    // Preserve `dispatch: "queued"` placeholders that are backed by a durable
-    // `PendingQueuedStart` on an existing task row so `recoverPendingStarts`
-    // can re-queue, expire, or cancel them cleanly after authority settles.
-    const durableQueuedIds = new Set<string>()
-    const tasksWithPending = await this.tasks.filter((row) => Boolean(row.pendingStarts)).toArray()
-    for (const row of tasksWithPending) {
-      for (const start of parsePendingStarts(row.pendingStarts)) {
-        if (start.kind === "queued") durableQueuedIds.add(start.executionId)
+    const excluded = options?.excludeExecutionIds
+    return this.transaction("rw", [this.tasks, this.executions], async () => {
+      const durableQueuedIds = new Set<string>()
+      const durablePendingIds = new Set<string>()
+      const tasksWithPending = await this.tasks
+        .filter((row) => Boolean(row.pendingStarts))
+        .toArray()
+      for (const row of tasksWithPending) {
+        for (const start of parsePendingStarts(row.pendingStarts)) {
+          durablePendingIds.add(start.executionId)
+          if (start.kind === "queued") durableQueuedIds.add(start.executionId)
+        }
       }
-    }
 
-    const toInterrupt = stale.filter(
-      (entry) =>
-        !(
+      const stale = await this.executions.where("status").anyOf("running", "pending").toArray()
+      const reconciledIds = new Set<string>()
+      const terminalExecutionIds = new Set<string>()
+
+      for (const entry of stale) {
+        if (excluded?.has(entry.id)) continue
+        if (
           entry.status === "pending" &&
           entry.dispatch === "queued" &&
           durableQueuedIds.has(entry.id)
-        )
-    )
-
-    const reconciledIds = new Set<string>()
-    if (toInterrupt.length > 0) {
-      const patched = toInterrupt.map((e) => {
-        reconciledIds.add(e.id)
-        return {
-          ...e,
+        ) {
+          continue
+        }
+        if (entry.dispatch === "starting" && durablePendingIds.has(entry.id)) {
+          continue
+        }
+        // Re-check the current row inside the transaction before writing so no
+        // stale snapshot can clobber a terminal transition (#3).
+        const current = await this.executions.get(entry.id)
+        if (!current) continue
+        if (current.status !== "running" && current.status !== "pending") {
+          terminalExecutionIds.add(current.id)
+          continue
+        }
+        if (
+          (current.status === "pending" &&
+            current.dispatch === "queued" &&
+            durableQueuedIds.has(current.id)) ||
+          (current.dispatch === "starting" && durablePendingIds.has(current.id))
+        ) {
+          continue
+        }
+        reconciledIds.add(current.id)
+        await this.executions.put({
+          ...current,
           status: "cancelled" as const,
           terminalReason: "interrupted-on-restart" as const,
-          error: e.error ?? "Interrupted by app restart",
-          completedAt: e.completedAt ?? nowIso,
+          error: current.error ?? "Interrupted by app restart",
+          completedAt: current.completedAt ?? nowIso,
           dispatch: undefined,
-        }
-      })
-      await this.executions.bulkPut(patched)
-    }
+        })
+      }
 
-    // Reconcile persisted compact receipts as well so a headless Host reboot
-    // (where `scheduledTaskRuns` starts empty) reports interrupted runs honestly (A5).
-    const tasksWithReceipts = await this.tasks
-      .filter((row) => Boolean(row.recentRunReceipts))
-      .toArray()
-    for (const task of tasksWithReceipts) {
-      const receipts = parseRunReceipts(task.recentRunReceipts)
-      let changed = false
-      const updated = receipts.map((receipt) => {
-        if (
-          (receipt.status === "running" || receipt.status === "pending") &&
-          !durableQueuedIds.has(receipt.id)
-        ) {
-          changed = true
-          reconciledIds.add(receipt.id)
-          return {
-            ...receipt,
-            status: "cancelled" as const,
-            terminalReason: "interrupted-on-restart" as const,
-            error: receipt.error ?? "Interrupted by app restart",
-            completedAt: receipt.completedAt ?? nowIso,
+      // Reconcile persisted compact receipts in the same transaction so a
+      // headless Host reboot (where `scheduledTaskRuns` starts empty) reports
+      // interrupted runs honestly (A5) without racing concurrent receipt writes.
+      const tasksWithReceipts = await this.tasks
+        .filter((row) => Boolean(row.recentRunReceipts))
+        .toArray()
+      for (const task of tasksWithReceipts) {
+        const receipts = parseRunReceipts(task.recentRunReceipts)
+        let changed = false
+        const updated: CompactRunReceipt[] = []
+        for (const receipt of receipts) {
+          if (
+            (receipt.status === "running" || receipt.status === "pending") &&
+            !excluded?.has(receipt.id) &&
+            !durableQueuedIds.has(receipt.id) &&
+            !(receipt.preDispatch === true && durablePendingIds.has(receipt.id)) &&
+            !terminalExecutionIds.has(receipt.id)
+          ) {
+            const liveRow = await this.executions.get(receipt.id)
+            if (liveRow && liveRow.status !== "running" && liveRow.status !== "pending") {
+              updated.push(receipt)
+              continue
+            }
+            changed = true
+            reconciledIds.add(receipt.id)
+            const nextReceipt: CompactRunReceipt = {
+              ...receipt,
+              status: "cancelled" as const,
+              terminalReason: "interrupted-on-restart" as const,
+              error: receipt.error ?? "Interrupted by app restart",
+              completedAt: receipt.completedAt ?? nowIso,
+            }
+            delete nextReceipt.preDispatch
+            updated.push(nextReceipt)
+          } else {
+            updated.push(receipt)
           }
         }
-        return receipt
-      })
-      if (changed) {
-        await this.tasks.update(task.id, { recentRunReceipts: JSON.stringify(updated) })
+        if (changed) {
+          await this.tasks.update(task.id, { recentRunReceipts: JSON.stringify(updated) })
+        }
       }
-    }
 
-    return reconciledIds.size
+      return reconciledIds.size
+    })
   }
 
   // ========== Statistics ==========

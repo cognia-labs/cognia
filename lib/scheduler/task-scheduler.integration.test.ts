@@ -2616,4 +2616,156 @@ describe("audit regressions: A1, A3, A11, and delivery-uncertain retry suppressi
     expect(second?.status).toBe("completed")
     expect(secondStartedBeforeOldExited).toBe(false)
   })
+
+  it("#6: retries boot stale-execution recovery on subsequent periodic ticks after a transient DB error", async () => {
+    const task = liveDraft({ id: "boot-retry-task" })
+    await schedulerDb.createTask(task)
+    await schedulerDb.createExecution({
+      id: "orphaned-from-crash",
+      taskId: task.id,
+      taskName: task.name,
+      taskType: task.type,
+      status: "running",
+      retryAttempt: 0,
+      startedAt: new Date(Date.now() - 60_000),
+      logs: [],
+    })
+
+    scheduler.stop()
+    const original = schedulerDb.interruptStaleExecutions.bind(schedulerDb)
+    let attempts = 0
+    const spy = jest
+      .spyOn(schedulerDb, "interruptStaleExecutions")
+      .mockImplementation(async (...args) => {
+        attempts += 1
+        if (attempts === 1) {
+          throw new Error("transient IndexedDB error")
+        }
+        return original(...args)
+      })
+
+    try {
+      scheduler = createTaskScheduler(timing())
+      await scheduler.initialize()
+      expect(attempts).toBe(1)
+      expect((await schedulerDb.getExecution("orphaned-from-crash"))?.status).toBe("running")
+
+      // Next periodic tick retries and succeeds without re-running on tick 3.
+      await (scheduler as unknown as { checkMissedTasks: () => Promise<void> }).checkMissedTasks()
+      expect(attempts).toBe(2)
+      expect((await schedulerDb.getExecution("orphaned-from-crash"))?.status).toBe("cancelled")
+
+      await (scheduler as unknown as { checkMissedTasks: () => Promise<void> }).checkMissedTasks()
+      expect(attempts).toBe(2)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("#12: recovers a claimed once-task slot when a crash happens between createExecution and executor dispatch", async () => {
+    const due = new Date(Date.now() - 10_000)
+    const task = liveDraft({
+      id: "pre-dispatch-once-task",
+      trigger: { type: "once", runAt: due },
+      nextRunAt: undefined,
+      runCount: 1,
+      config: {
+        timeout: 10_000,
+        maxRetries: 0,
+        retryDelay: 50,
+        runMissedOnStartup: true,
+        missedRunPolicy: { mode: "catch-up", maxAgeMs: 60_000, maxRuns: 1 },
+      },
+    })
+    await schedulerDb.createTask(task)
+    await schedulerDb.addPendingStart(task.id, {
+      kind: "slot",
+      executionId: "exec-crashed-pre-dispatch",
+      scheduledFor: due,
+      triggerSource: "schedule",
+      deferNextRunUpdate: false,
+      claimedAt: due,
+    })
+    // Simulate a crash after createExecution(..., { preDispatch: true }) but
+    // before markExecutionDispatched / executor invocation.
+    await schedulerDb.createExecution(
+      {
+        id: "exec-crashed-pre-dispatch",
+        taskId: task.id,
+        taskName: task.name,
+        taskType: task.type,
+        status: "running",
+        retryAttempt: 0,
+        scheduledFor: due,
+        triggerSource: "schedule",
+        startedAt: due,
+        logs: [],
+      },
+      { preDispatch: true }
+    )
+
+    const executor = jest.fn(async () => ({ success: true, output: { recovered: true } }))
+    registerTaskExecutor("test", executor)
+
+    await restartScheduler()
+    await until(
+      async () =>
+        (await schedulerDb.getExecution("exec-crashed-pre-dispatch"))?.status === "completed",
+      "pre-dispatch claimed slot executes and completes after restart"
+    )
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(await rawPendingStarts(task.id)).toBeUndefined()
+  })
+
+  it("#12: does not replay a claimed slot after markExecutionDispatched committed before a crash", async () => {
+    const due = new Date(Date.now() - 10_000)
+    const task = liveDraft({
+      id: "post-dispatch-once-task",
+      trigger: { type: "once", runAt: due },
+      nextRunAt: undefined,
+      runCount: 1,
+      config: {
+        timeout: 10_000,
+        maxRetries: 0,
+        retryDelay: 50,
+        runMissedOnStartup: true,
+        missedRunPolicy: { mode: "catch-up", maxAgeMs: 60_000, maxRuns: 1 },
+      },
+    })
+    await schedulerDb.createTask(task)
+    await schedulerDb.addPendingStart(task.id, {
+      kind: "slot",
+      executionId: "exec-crashed-post-dispatch",
+      scheduledFor: due,
+      triggerSource: "schedule",
+      deferNextRunUpdate: false,
+      claimedAt: due,
+    })
+    const exec: TaskExecution = {
+      id: "exec-crashed-post-dispatch",
+      taskId: task.id,
+      taskName: task.name,
+      taskType: task.type,
+      status: "running",
+      retryAttempt: 0,
+      scheduledFor: due,
+      triggerSource: "schedule",
+      startedAt: due,
+      logs: [],
+    }
+    await schedulerDb.createExecution(exec, { preDispatch: true })
+    await schedulerDb.markExecutionDispatched(exec)
+
+    const executor = jest.fn(async () => ({ success: true }))
+    registerTaskExecutor("test", executor)
+
+    await restartScheduler()
+    await settle(150)
+
+    expect(executor).not.toHaveBeenCalled()
+    expect((await schedulerDb.getExecution("exec-crashed-post-dispatch"))?.status).toBe("cancelled")
+    expect((await schedulerDb.getExecution("exec-crashed-post-dispatch"))?.terminalReason).toBe(
+      "interrupted-on-restart"
+    )
+  })
 })

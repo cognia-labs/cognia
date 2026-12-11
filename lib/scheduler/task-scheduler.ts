@@ -713,8 +713,14 @@ class TaskSchedulerImpl {
   /** Guards the one-shot orphaned `connection:*` sweep per process. */
   private connectionOrphansSwept = false
   /** Guards the one-shot boot reconcile so multiple authority transitions in a
-   * single process don't re-cancel executions repeatedly. */
+   * single process don't re-cancel executions repeatedly. Set only after a
+   * successful scan so transient DB errors can be retried boundedly (#6). */
   private staleExecutionsReconciled = false
+  private staleReconcileAttempts = 0
+  private pendingStartRecoveryAttempts = 0
+  /** Execution ids created by THIS process while boot reconcile is still pending. */
+  private postBootExecutionIds = new Set<string>()
+  private bootRecoveryInFlight: Promise<void> | null = null
   private taskWorkspacesBackfilled = false
   private checkInterval: ReturnType<typeof setInterval> | null = null
   private cleanupInterval: ReturnType<typeof setInterval> | null = null
@@ -1074,27 +1080,89 @@ class TaskSchedulerImpl {
   }
 
   /**
+   * Run (or boundedly retry after a transient DB error) the boot stale-execution
+   * sweep and pending-start recovery. Flags flip to `true` only after a scan
+   * succeeds, and subsequent periodic ticks retry up to `MAX_BOOT_RECOVERY_RETRIES`
+   * while excluding executions created by this process (#6).
+   */
+  private async runBootRecoveryIfNeeded(version: number): Promise<void> {
+    if (this.bootRecoveryInFlight) {
+      await this.bootRecoveryInFlight
+      return
+    }
+    const MAX_BOOT_RECOVERY_RETRIES = 5
+    const run = (async () => {
+      if (version !== this.lifecycleVersion) return
+      if (
+        !this.staleExecutionsReconciled &&
+        this.staleReconcileAttempts < MAX_BOOT_RECOVERY_RETRIES
+      ) {
+        this.staleReconcileAttempts += 1
+        try {
+          const reconciled = await schedulerDb.interruptStaleExecutions(new Date(), {
+            excludeExecutionIds: this.postBootExecutionIds,
+          })
+          if (version === this.lifecycleVersion) {
+            this.staleExecutionsReconciled = true
+            this.postBootExecutionIds.clear()
+          }
+          if (reconciled > 0) {
+            log.info(`Reconciled ${reconciled} stale scheduler execution(s) on boot`)
+          }
+        } catch (err) {
+          log.error(
+            `Failed to reconcile stale executions on boot (attempt ${this.staleReconcileAttempts}/${MAX_BOOT_RECOVERY_RETRIES}):`,
+            err
+          )
+        }
+      }
+      if (version !== this.lifecycleVersion) return
+
+      if (
+        !this.pendingStartsRecovered &&
+        this.pendingStartRecoveryAttempts < MAX_BOOT_RECOVERY_RETRIES
+      ) {
+        if (!bootReplayAllowed()) {
+          try {
+            await this.holdPendingStarts()
+          } catch (err) {
+            log.error("Failed to hold pending scheduled starts on boot:", err)
+          }
+        } else {
+          this.pendingStartRecoveryAttempts += 1
+          try {
+            const allRecovered = await this.recoverPendingStarts(version)
+            if (allRecovered && version === this.lifecycleVersion) {
+              this.pendingStartsRecovered = true
+            }
+          } catch (err) {
+            log.error(
+              `Failed to recover pending scheduled starts on boot (attempt ${this.pendingStartRecoveryAttempts}/${MAX_BOOT_RECOVERY_RETRIES}):`,
+              err
+            )
+          }
+        }
+      }
+    })()
+    this.bootRecoveryInFlight = run
+    try {
+      await run
+    } finally {
+      if (this.bootRecoveryInFlight === run) {
+        this.bootRecoveryInFlight = null
+      }
+    }
+  }
+
+  /**
    * Schedule all active tasks (called on init and when becoming leader)
    */
   private async scheduleAllActiveTasks(version: number = this.lifecycleVersion): Promise<void> {
     if (version !== this.lifecycleVersion) return
-    // Boot reconcile (once per process, at the first authority transition):
-    // cancel executions left `running`/`pending` by a previous process. Their
-    // in-memory controllers didn't survive the reload/crash, so the Dexie rows
-    // would otherwise show "running" forever. Only the timing authority reaches
-    // this method (daemon, or the leader tab), so a non-leader tab can never
-    // cancel the live leader's in-flight executions.
-    if (!this.staleExecutionsReconciled) {
-      this.staleExecutionsReconciled = true
-      try {
-        const reconciled = await schedulerDb.interruptStaleExecutions()
-        if (reconciled > 0) {
-          log.info(`Reconciled ${reconciled} stale scheduler execution(s) on boot`)
-        }
-      } catch (err) {
-        log.error("Failed to reconcile stale executions on boot:", err)
-      }
-    }
+    // Boot reconcile & pending-start recovery (retried on subsequent ticks if
+    // a transient DB error hits during boot; see `runBootRecoveryIfNeeded`).
+    await this.runBootRecoveryIfNeeded(version)
+    if (version !== this.lifecycleVersion) return
 
     // Stamp the owning workspace onto rows written before scheduler v5. Here
     // rather than in the Dexie upgrade hook: the answer lives in the MAIN
@@ -1102,10 +1170,10 @@ class TaskSchedulerImpl {
     // transaction is how you get a deadlock. Best-effort — an unattributed
     // schedule still fires, it just shows in every workspace.
     if (!this.taskWorkspacesBackfilled) {
-      this.taskWorkspacesBackfilled = true
       try {
         const { backfillSessionWorkspace } = await import("./task-workspace-binding")
         const stamped = await schedulerDb.backfillTaskWorkspaces(backfillSessionWorkspace)
+        if (version === this.lifecycleVersion) this.taskWorkspacesBackfilled = true
         if (stamped > 0) log.info(`Bound ${stamped} scheduled task(s) to their workspace`)
       } catch (err) {
         log.error("Failed to backfill scheduled-task workspaces on boot:", err)
@@ -1116,9 +1184,9 @@ class TaskSchedulerImpl {
     // Deprecated task types (`sync`, `ai-generation`) have no executor: park
     // them instead of letting them fire into EXECUTOR_NOT_FOUND every slot.
     if (!this.deprecatedTasksSwept) {
-      this.deprecatedTasksSwept = true
       try {
         const paused = await this.pauseDeprecatedTasks()
+        if (version === this.lifecycleVersion) this.deprecatedTasksSwept = true
         if (paused > 0) log.warn(`Paused ${paused} scheduled task(s) with a deprecated type`)
       } catch (err) {
         log.error("Failed to sweep deprecated-type tasks on boot:", err)
@@ -1133,10 +1201,10 @@ class TaskSchedulerImpl {
     // on every retry, forever. Reap it here so orphaned rows written before
     // the adapter-removal cascade existed are cleaned too.
     if (!this.connectionOrphansSwept) {
-      this.connectionOrphansSwept = true
       try {
         const { reapOrphanedConnectionTasks } = await import("./connection-task-orphans")
         const reaped = await reapOrphanedConnectionTasks(this)
+        if (version === this.lifecycleVersion) this.connectionOrphansSwept = true
         if (reaped.length > 0) {
           log.warn(
             `Deleted ${reaped.length} connector task(s) bound to removed adapters: ${reaped.join(", ")}`
@@ -1150,28 +1218,6 @@ class TaskSchedulerImpl {
 
     await reconcileMaintenanceNotifications(this, () => version === this.lifecycleVersion)
     if (version !== this.lifecycleVersion) return
-
-    // Recover accepted slot claims and scheduled retries BEFORE arming/expiring
-    // active tasks: a `once` or `maxRuns: 1` task whose slot was already claimed
-    // has `runCount === maxRuns` while its retry is still pending, so running
-    // `scheduleTask` first would expire the task and discard the promised retry.
-    if (!this.pendingStartsRecovered) {
-      if (!bootReplayAllowed()) {
-        try {
-          await this.holdPendingStarts()
-        } catch (err) {
-          log.error("Failed to hold pending scheduled starts on boot:", err)
-        }
-      } else {
-        this.pendingStartsRecovered = true
-        try {
-          await this.recoverPendingStarts(version)
-        } catch (err) {
-          log.error("Failed to recover pending scheduled starts on boot:", err)
-        }
-      }
-      if (version !== this.lifecycleVersion) return
-    }
 
     const tasks = await schedulerDb.getTasksByStatus("active")
     if (version !== this.lifecycleVersion) return
@@ -1228,20 +1274,23 @@ class TaskSchedulerImpl {
   /**
    * Answer every start the task rows say was accepted and never began
    * (`pending-starts.ts`): a slot claimed with its cursor, a retry scheduled
-   * by a failed attempt. A row in the run history means the start began, so it
-   * is never repeated here; only work that never reached its executor is.
+   * by a failed attempt. A row that actually dispatched to its executor means
+   * the start began, so it is never repeated here; only work that never reached
+   * its executor is. Returns `true` when every entry was handled without error.
    */
-  private async recoverPendingStarts(version: number): Promise<void> {
+  private async recoverPendingStarts(version: number): Promise<boolean> {
     const rows = await schedulerDb.listTasksWithPendingStarts()
+    let allSucceeded = true
     for (const { task, pending } of rows) {
       const queuedStarts: PendingQueuedStart[] = []
       for (const start of pending) {
-        if (version !== this.lifecycleVersion) return
+        if (version !== this.lifecycleVersion) return false
         try {
           if (start.kind === "retry") await this.recoverPendingRetry(task, start, version)
           else if (start.kind === "slot") await this.recoverClaimedSlot(task, start, version)
           else queuedStarts.push(start)
         } catch (error) {
+          allSucceeded = false
           log.error(`Could not recover the pending start ${start.executionId}:`, error)
         }
       }
@@ -1249,10 +1298,12 @@ class TaskSchedulerImpl {
         try {
           await this.recoverQueuedStarts(task, queuedStarts, version)
         } catch (error) {
+          allSucceeded = false
           log.error(`Could not recover queued starts for ${task.name}:`, error)
         }
       }
     }
+    return allSucceeded
   }
 
   /**
@@ -1273,8 +1324,13 @@ class TaskSchedulerImpl {
 
     for (const queued of queuedStarts) {
       if (version !== this.lifecycleVersion || !home.isActive()) return
-      const existing = await home.getExecution(queued.executionId)
-      if (existing && existing.status !== "pending") {
+      const alreadyDispatched =
+        typeof home.hasDispatchedExecution === "function"
+          ? await home.hasDispatchedExecution(queued.executionId)
+          : await home
+              .getExecution(queued.executionId)
+              .then((e) => Boolean(e && e.status !== "pending"))
+      if (alreadyDispatched) {
         await home.removePendingStarts(task.id, (start) => start.executionId === queued.executionId)
         continue
       }
@@ -1396,7 +1452,11 @@ class TaskSchedulerImpl {
     retry: PendingRetry,
     version: number
   ): Promise<void> {
-    if (await schedulerDb.getExecution(retry.executionId)) {
+    const alreadyDispatched =
+      typeof schedulerDb.hasDispatchedExecution === "function"
+        ? await schedulerDb.hasDispatchedExecution(retry.executionId)
+        : Boolean(await schedulerDb.getExecution(retry.executionId))
+    if (alreadyDispatched) {
       await schedulerDb.removePendingStarts(
         task.id,
         (start) => start.executionId === retry.executionId
@@ -1447,8 +1507,12 @@ class TaskSchedulerImpl {
     claim: PendingSlotClaim,
     version: number
   ): Promise<void> {
-    if (await schedulerDb.getExecution(claim.executionId)) {
-      // Its start wrote a row, so it began; the claim only outlived it.
+    const alreadyDispatched =
+      typeof schedulerDb.hasDispatchedExecution === "function"
+        ? await schedulerDb.hasDispatchedExecution(claim.executionId)
+        : Boolean(await schedulerDb.getExecution(claim.executionId))
+    if (alreadyDispatched) {
+      // Its start reached its executor (or settled terminally); the claim only outlived it.
       await schedulerDb.removePendingStarts(
         task.id,
         (start) => start.executionId === claim.executionId
@@ -1494,6 +1558,7 @@ class TaskSchedulerImpl {
     )
     // Dispatch without holding up `initialize()` on long-running executors.
     void this.executeTask(task, 0, {
+      executionId: claim.executionId,
       triggerSource: claim.triggerSource,
       scheduledFor: claim.scheduledFor,
       scheduledSlotClaimed: true,
@@ -1794,6 +1859,12 @@ class TaskSchedulerImpl {
    */
   private async checkMissedTasks(): Promise<void> {
     const version = this.lifecycleVersion
+    if (!this.driverReady) return
+    // Retry any boot recovery scan that hit a transient DB error during init (#6).
+    if (!this.staleExecutionsReconciled || !this.pendingStartsRecovered) {
+      await this.runBootRecoveryIfNeeded(version)
+      if (version !== this.lifecycleVersion || !this.driverReady) return
+    }
     const now = new Date()
     const tasks = await schedulerDb.getOverdueActiveTasks(now)
     for (const task of tasks) {
@@ -2181,6 +2252,10 @@ class TaskSchedulerImpl {
     // A stop → start cycle is a fresh boot; reconcile orphaned executions again.
     this.staleExecutionsReconciled = false
     this.pendingStartsRecovered = false
+    this.staleReconcileAttempts = 0
+    this.pendingStartRecoveryAttempts = 0
+    this.postBootExecutionIds.clear()
+    this.bootRecoveryInFlight = null
     this.heldStartTasks.clear()
     this.heldCatchUpTasks.clear()
     log.info("Task scheduler stopped")
@@ -3914,7 +3989,9 @@ class TaskSchedulerImpl {
       overlapPolicy !== "allow" &&
       !this.isTaskRunning(task.id) &&
       typeof db.listLiveTaskExecutionIds === "function"
-        ? await db.listLiveTaskExecutionIds(task.id, maxLiveAgeMs)
+        ? (await db.listLiveTaskExecutionIds(task.id, maxLiveAgeMs)).filter(
+            (id) => id !== executionId
+          )
         : []
     if (
       overlapPolicy !== "allow" &&
@@ -4136,6 +4213,9 @@ class TaskSchedulerImpl {
 
     const controller = new AbortController()
     this.executionControllers.set(executionId, controller)
+    if (!this.staleExecutionsReconciled) {
+      this.postBootExecutionIds.add(executionId)
+    }
     this.trackRunning(execution)
     let executorWork: Promise<unknown> | undefined
     let executorWorkSettled = false
@@ -4144,10 +4224,16 @@ class TaskSchedulerImpl {
       release = resolve
     })
     this.executionReleases.set(executionId, released)
+    const supportsPreDispatch = typeof db.markExecutionDispatched === "function"
     let createExecutionError: unknown
     try {
       if (overlapPolicy !== "allow" && typeof db.createExclusiveExecution === "function") {
-        await db.createExclusiveExecution(execution, { maxLiveAgeMs })
+        await db.createExclusiveExecution(execution, {
+          maxLiveAgeMs,
+          ...(supportsPreDispatch ? { preDispatch: true } : {}),
+        })
+      } else if (supportsPreDispatch) {
+        await db.createExecution(execution, { preDispatch: true })
       } else {
         await db.createExecution(execution)
       }
@@ -4183,7 +4269,10 @@ class TaskSchedulerImpl {
             : false
           if (stopped && atHome() && executionLifecycleVersion === this.lifecycleVersion) {
             try {
-              await db.createExclusiveExecution(execution, { maxLiveAgeMs })
+              await db.createExclusiveExecution(execution, {
+                maxLiveAgeMs,
+                ...(supportsPreDispatch ? { preDispatch: true } : {}),
+              })
               admittedAfterRetry = true
             } catch (retryErr) {
               if (!isSchedulerOverlapConflictError(retryErr)) {
@@ -4262,7 +4351,10 @@ class TaskSchedulerImpl {
         return execution
       }
       execution.status = "running"
-      if (hasPreRunGate) await db.updateExecution(execution)
+      if (hasPreRunGate) {
+        if (supportsPreDispatch) await db.updateExecution(execution, { preDispatch: true })
+        else await db.updateExecution(execution)
+      }
       this.broadcastExecutionStatus(task, execution)
       context.onAccepted?.(execution)
 
@@ -4333,6 +4425,27 @@ class TaskSchedulerImpl {
       // too means the structured `unsupported-on-host` row cannot be skipped by
       // a future executor, and costs one table lookup per fire.
       const refusedByHost = assertTaskTypeSupportedOnHost(task.type)
+
+      // Commit the dispatch boundary right before invoking the executor so a
+      // crash anywhere above (plugin gate, start notification, executor chunk
+      // load, or boot-registration wait) leaves the claimed slot recoverable
+      // instead of permanently cancelled without ever running (#12).
+      if (!refusedByHost && supportsPreDispatch) {
+        if (
+          !atHome() ||
+          controller.signal.aborted ||
+          executionLifecycleVersion !== this.lifecycleVersion ||
+          taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
+        ) {
+          throw SchedulerError.executionCancelled(
+            task.id,
+            !atHome() || executionLifecycleVersion !== this.lifecycleVersion
+              ? "scheduler-stopped"
+              : "user-cancelled"
+          )
+        }
+        await db.markExecutionDispatched(execution)
+      }
 
       // Execute with timeout (controller is shared with cancel-previous aborts)
       const result =
