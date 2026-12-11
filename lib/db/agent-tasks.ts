@@ -92,14 +92,26 @@ export function listAgentTaskAttempts(taskId: string): Promise<AgentTaskAttempt[
   return getDb().agentTaskAttempts.where("taskId").equals(taskId).sortBy("attemptNo")
 }
 
+/**
+ * Atomically bind a Scheduler task id onto an AgentTask if none is bound yet.
+ * Returns the winning `scheduledTaskId` (the existing one if a concurrent
+ * caller already bound one, otherwise `scheduledTaskId`), so a losing race
+ * never overwrites the binding or orphans the winning schedule.
+ */
 export async function bindAgentTaskSchedule(
   taskId: string,
   scheduledTaskId: string,
   now = Date.now()
-): Promise<void> {
-  await getDb().agentTasks.update(taskId, {
-    scheduledTaskId,
-    updatedAt: now,
+): Promise<string> {
+  return getDb().transaction("rw", getDb().agentTasks, async () => {
+    const task = await getDb().agentTasks.get(taskId)
+    if (!task) throw new Error("Agent task not found")
+    if (task.scheduledTaskId) return task.scheduledTaskId
+    await getDb().agentTasks.update(taskId, {
+      scheduledTaskId,
+      updatedAt: now,
+    })
+    return scheduledTaskId
   })
 }
 

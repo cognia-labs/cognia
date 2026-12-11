@@ -13,6 +13,7 @@ import {
   sessionHref,
   type AgentTaskRunAdapterDeps,
 } from "./agent-task-adapter"
+import { ensureAgentTaskSchedule, type AgentTaskRuntimeDeps } from "@/lib/agent-tasks/runtime"
 import type { IssueRunTarget } from "./types"
 
 const HUMAN = { kind: "human" } as const
@@ -518,5 +519,60 @@ describe("sessionIds", () => {
       }).deps
     )
     expect(await adapter.sessionIds!(run())).toEqual(["s3", "s2"])
+  })
+
+  it("preserves the issue Workspace ID across the Scheduler boundary on plain single-Agent dispatch (P1-06)", async () => {
+    let createdTask: AgentTask | undefined
+    const createScheduledTask = jest.fn(async (input: { id?: string; projectId?: string }) => ({
+      id: input.id ?? "sched-1",
+    }))
+    const runtimeDeps: AgentTaskRuntimeDeps = {
+      now: () => 42,
+      getTask: async (id) => (createdTask?.id === id ? createdTask : undefined),
+      bindSchedule: async (_taskId, scheduledTaskId) => {
+        if (createdTask && !createdTask.scheduledTaskId) {
+          createdTask = { ...createdTask, scheduledTaskId }
+        }
+        return createdTask?.scheduledTaskId ?? scheduledTaskId
+      },
+      moveTask: async () => createdTask,
+      createTask: createScheduledTask,
+      runTaskNow: async () => null,
+      startTaskNow: async () => ({ executionId: "exec-1", status: "running" }),
+      pauseTask: async () => true,
+      pauseTaskIfIdle: async () => true,
+      resumeTask: async () => true,
+      deleteTask: async () => true,
+      getExecution: async () => null,
+      reconcile: async () => ({ interrupted: [], settled: [] }),
+    }
+    const { deps } = makeDeps({
+      createTask: async (input) => {
+        createdTask = task({
+          id: "agent-task:issue-ws",
+          agentId: input.agentId,
+          projectId: input.projectId,
+          title: input.title,
+          description: input.description,
+        })
+        return createdTask
+      },
+      startTaskNow: async (taskId) => {
+        await ensureAgentTaskSchedule(taskId, runtimeDeps)
+        return { status: "running" }
+      },
+    })
+    const adapter = createAgentTaskRunAdapter(deps)
+    await adapter.start(target({ issue: issue({ projectId: "ws-owned-a" }) }), {
+      runId: "run-ws",
+      by: HUMAN,
+      origin: "interactive",
+    })
+    expect(createScheduledTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "ws-owned-a",
+        workspaceResolved: true,
+      })
+    )
   })
 })

@@ -2,6 +2,7 @@ import type { AgentTask } from "@/types/agent/agent-task"
 import type { TaskExecution } from "@/types/scheduler"
 import {
   acceptedStart,
+  agentTaskScheduleId,
   AgentTaskMoveDeniedError,
   applyAgentTaskMove,
   cancelAgentTask,
@@ -56,22 +57,23 @@ function fixture(row = task()) {
     ReturnType<AgentTaskRuntimeDeps["reconcile"]>,
     Parameters<AgentTaskRuntimeDeps["reconcile"]>
   >(async () => ({ interrupted: [], settled: [] }))
+  const deps: AgentTaskRuntimeDeps = {
+    now: () => 100,
+    getTask: async () => row,
+    bindSchedule,
+    moveTask,
+    createTask,
+    runTaskNow: runTaskNowMock,
+    startTaskNow: startTaskNowMock,
+    pauseTask,
+    pauseTaskIfIdle,
+    resumeTask,
+    deleteTask,
+    getExecution,
+    reconcile,
+  }
   return {
-    deps: {
-      now: () => 100,
-      getTask: async () => row,
-      bindSchedule,
-      moveTask,
-      createTask,
-      runTaskNow: runTaskNowMock,
-      startTaskNow: startTaskNowMock,
-      pauseTask,
-      pauseTaskIfIdle,
-      resumeTask,
-      deleteTask,
-      getExecution,
-      reconcile,
-    },
+    deps,
     createTask,
     runTaskNowMock,
     startTaskNowMock,
@@ -410,4 +412,156 @@ it("lets the Scheduler refuse compensation while a newly accepted attempt is not
   await expect(resumeAgentTask("task-1", fx.deps)).rejects.toThrow("handoff failed")
   expect(fx.pauseTaskIfIdle).toHaveBeenCalledWith("scheduled-1")
   expect(fx.pauseTask).not.toHaveBeenCalled()
+})
+
+describe("Workspace ownership & concurrent schedule binding (P1-06, P2-01)", () => {
+  it("forwards task.projectId and workspaceResolved to the Scheduler for plain single-Agent tasks (P1-06)", async () => {
+    const fx = fixture(task({ projectId: "ws-alpha" }))
+    await ensureAgentTaskSchedule("task-1", fx.deps)
+
+    expect(fx.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: agentTaskScheduleId("task-1"),
+        projectId: "ws-alpha",
+        workspaceResolved: true,
+      })
+    )
+  })
+
+  it("falls back to executionContext.projectId when task.projectId is absent (P1-06)", async () => {
+    const fx = fixture(
+      task({
+        executionContext: {
+          location: "managedWorktree",
+          projectId: "ws-bundle",
+          projectRoot: "/worktree",
+        },
+      })
+    )
+    await ensureAgentTaskSchedule("task-1", fx.deps)
+
+    expect(fx.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "ws-bundle",
+        workspaceResolved: true,
+      })
+    )
+  })
+
+  it("deduplicates concurrent startAgentTaskNow calls to a single Scheduler definition (P2-01)", async () => {
+    const row = task({ projectId: "ws-1" })
+    const fx = fixture(row)
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    fx.createTask.mockImplementation(async (input) => {
+      await createGate
+      return { id: input.id ?? "scheduled-1" }
+    })
+    fx.bindSchedule.mockImplementation(async (_taskId, scheduledTaskId) => {
+      if (!row.scheduledTaskId) row.scheduledTaskId = scheduledTaskId
+      return row.scheduledTaskId
+    })
+
+    const p1 = startAgentTaskNow("task-1", fx.deps)
+    const p2 = startAgentTaskNow("task-1", fx.deps)
+    releaseCreate()
+    await Promise.all([p1, p2])
+
+    expect(fx.createTask).toHaveBeenCalledTimes(1)
+    expect(fx.bindSchedule).toHaveBeenCalledTimes(1)
+    expect(fx.startTaskNowMock).toHaveBeenNthCalledWith(1, agentTaskScheduleId("task-1"))
+    expect(fx.startTaskNowMock).toHaveBeenNthCalledWith(2, agentTaskScheduleId("task-1"))
+
+    await cancelAgentTask("task-1", fx.deps)
+    expect(fx.deleteTask).toHaveBeenCalledWith(agentTaskScheduleId("task-1"))
+  })
+
+  it("cleans up the losing orphan schedule when two independent processes race to bind (P2-01)", async () => {
+    const row = task({ projectId: "ws-1" })
+    const fxA = fixture(row)
+    const fxB = fixture(row)
+    let releaseA!: () => void
+    let releaseB!: () => void
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve
+    })
+    const gateB = new Promise<void>((resolve) => {
+      releaseB = resolve
+    })
+    fxA.createTask.mockImplementation(async () => {
+      await gateA
+      return { id: "sched-a" }
+    })
+    fxB.createTask.mockImplementation(async () => {
+      await gateB
+      return { id: "sched-b" }
+    })
+    const casBind = async (_taskId: string, scheduledTaskId: string) => {
+      if (!row.scheduledTaskId) row.scheduledTaskId = scheduledTaskId
+      return row.scheduledTaskId
+    }
+    fxA.bindSchedule.mockImplementation(casBind)
+    fxB.bindSchedule.mockImplementation(casBind)
+
+    const pA = ensureAgentTaskSchedule("task-1", fxA.deps)
+    const pB = ensureAgentTaskSchedule("task-1", fxB.deps)
+    releaseA()
+    await pA
+    releaseB()
+    const idB = await pB
+
+    expect(idB).toBe("sched-a")
+    expect(row.scheduledTaskId).toBe("sched-a")
+    expect(fxB.deleteTask).toHaveBeenCalledWith("sched-b")
+    expect(fxA.deleteTask).not.toHaveBeenCalled()
+  })
+
+  it("recovers a pre-existing deterministic schedule after a crash before bindSchedule (P2-01)", async () => {
+    const row = task({ projectId: "ws-1" })
+    const fx = fixture(row)
+    const getSchedule = jest.fn(async (id: string) =>
+      id === agentTaskScheduleId("task-1") ? { id } : null
+    )
+    fx.deps.getSchedule = getSchedule
+    fx.bindSchedule.mockImplementation(async (_taskId, scheduledTaskId) => {
+      row.scheduledTaskId = scheduledTaskId
+      return scheduledTaskId
+    })
+
+    const id = await ensureAgentTaskSchedule("task-1", fx.deps)
+
+    expect(id).toBe(agentTaskScheduleId("task-1"))
+    expect(fx.createTask).not.toHaveBeenCalled()
+    expect(fx.bindSchedule).toHaveBeenCalledWith("task-1", agentTaskScheduleId("task-1"), 100)
+  })
+
+  it("recovers an already-created deterministic schedule if createTask hits a duplicate race (P2-01)", async () => {
+    const row = task({ projectId: "ws-1" })
+    const fx = fixture(row)
+    let checks = 0
+    fx.deps.getSchedule = jest.fn(async (id: string) => {
+      checks += 1
+      return checks === 1 ? null : { id }
+    })
+    fx.createTask.mockRejectedValueOnce(new Error("ConstraintError"))
+    fx.bindSchedule.mockImplementation(async (_taskId, scheduledTaskId) => {
+      row.scheduledTaskId = scheduledTaskId
+      return scheduledTaskId
+    })
+
+    const id = await ensureAgentTaskSchedule("task-1", fx.deps)
+
+    expect(id).toBe(agentTaskScheduleId("task-1"))
+    expect(fx.bindSchedule).toHaveBeenCalledWith("task-1", agentTaskScheduleId("task-1"), 100)
+  })
+
+  it("deletes a newly created schedule if bindSchedule throws so no orphan survives (P2-01)", async () => {
+    const fx = fixture(task({ projectId: "ws-1" }))
+    fx.bindSchedule.mockRejectedValueOnce(new Error("db write failed"))
+
+    await expect(ensureAgentTaskSchedule("task-1", fx.deps)).rejects.toThrow("db write failed")
+    expect(fx.deleteTask).toHaveBeenCalledWith("scheduled-1")
+  })
 })

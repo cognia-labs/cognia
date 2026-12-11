@@ -2,6 +2,7 @@ import { createDbTestFixture } from "./test-fixture"
 import {
   addAgentTaskComment,
   beginAgentTaskAttempt,
+  bindAgentTaskSchedule,
   createAgentTask,
   getAgentTask,
   linkAgentTaskAttemptExecution,
@@ -304,4 +305,15 @@ it("rejects a stale reorder spanning two status columns without partial writes",
     ])
   ).rejects.toThrow("one column")
   expect(await listAgentTasks("a")).toEqual(before)
+})
+
+it("binds a schedule atomically and preserves the first winner under concurrent calls (P2-01)", async () => {
+  await createAgentTask({ id: "cas-task", agentId: "a", title: "CAS", description: "" })
+  const [first, second] = await Promise.all([
+    bindAgentTaskSchedule("cas-task", "sched-1", 100),
+    bindAgentTaskSchedule("cas-task", "sched-2", 101),
+  ])
+  expect(first).toBe(second)
+  const stored = await getAgentTask("cas-task")
+  expect(stored?.scheduledTaskId).toBe(first)
 })

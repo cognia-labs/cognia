@@ -32,6 +32,8 @@ export interface AgentTaskRuntimeDeps {
     now: number,
     options?: AgentTaskMoveOptions
   ) => Promise<unknown>
+  /** Optional lookup for an already-created deterministic schedule (crash/race recovery). */
+  getSchedule?: (scheduledTaskId: string) => Promise<{ id: string } | null | undefined>
   createTask: (input: CreateScheduledTaskInput) => Promise<{ id: string }>
   runTaskNow: (taskId: string) => Promise<unknown>
   /**
@@ -56,38 +58,123 @@ export interface AgentTaskStart {
   status: "running" | "queued"
 }
 
+/** Deterministic Scheduler task id for an AgentTask so retries/races converge on one row. */
+export function agentTaskScheduleId(taskId: string): string {
+  return `agent-task-schedule:${taskId}`
+}
+
+const defaultInflightScheduleEnsures = new Map<string, Promise<string>>()
+const depsInflightScheduleEnsures = new WeakMap<
+  AgentTaskRuntimeDeps,
+  Map<string, Promise<string>>
+>()
+
+function inflightMapFor(providedDeps?: AgentTaskRuntimeDeps): Map<string, Promise<string>> {
+  if (!providedDeps) return defaultInflightScheduleEnsures
+  let map = depsInflightScheduleEnsures.get(providedDeps)
+  if (!map) {
+    map = new Map<string, Promise<string>>()
+    depsInflightScheduleEnsures.set(providedDeps, map)
+  }
+  return map
+}
+
+async function ensureAgentTaskScheduleInner(
+  taskId: string,
+  deps: AgentTaskRuntimeDeps
+): Promise<string> {
+  const task = await deps.getTask(taskId)
+  if (!task) throw new Error("Agent task not found")
+  if (task.scheduledTaskId) return task.scheduledTaskId
+
+  const deterministicId = agentTaskScheduleId(task.id)
+  let createdId: string | undefined
+  let createdFresh = false
+
+  if (deps.getSchedule) {
+    const existing = await deps.getSchedule(deterministicId)
+    if (existing?.id) createdId = existing.id
+  }
+
+  if (!createdId) {
+    const runAt = new Date(task.scheduledFor ?? deps.now() + 10 * 365 * 24 * 60 * 60 * 1_000)
+    const projectId = task.projectId ?? task.executionContext?.projectId
+    try {
+      const scheduled = await deps.createTask({
+        id: deterministicId,
+        name: task.title,
+        description: task.description,
+        type: "agent",
+        trigger: { type: "once", runAt },
+        ...(projectId ? { projectId } : {}),
+        workspaceResolved: true,
+        payload: {
+          prompt: task.description || task.title,
+          characterId: task.agentId,
+          agentTaskId: task.id,
+          sessionTitle: task.title,
+          ...(task.parentRunId ? { parentRunId: task.parentRunId } : {}),
+          ...(task.executionContext ? { executionContext: task.executionContext } : {}),
+        },
+        config: {
+          overlapPolicy: "skip",
+          allowConcurrent: false,
+          maxRuns: task.scheduledFor ? 1 : undefined,
+        },
+        createdBy: { kind: "agent" },
+        tags: ["agent-task", task.agentId, ...task.tags],
+      })
+      createdId = scheduled.id
+      createdFresh = true
+    } catch (error) {
+      // A racing caller or a prior attempt that died before `bindSchedule`
+      // may already have created the deterministic schedule row.
+      const recovered =
+        (await deps.getTask(taskId))?.scheduledTaskId ??
+        (deps.getSchedule ? (await deps.getSchedule(deterministicId))?.id : undefined)
+      if (!recovered) throw error
+      createdId = recovered
+    }
+  }
+
+  let winningId: string
+  try {
+    const bound = await deps.bindSchedule(task.id, createdId, deps.now())
+    if (typeof bound === "string" && bound.length > 0) {
+      winningId = bound
+    } else {
+      const refreshed = await deps.getTask(taskId)
+      winningId = refreshed?.scheduledTaskId || createdId
+    }
+  } catch (error) {
+    if (createdFresh) {
+      await deps.deleteTask(createdId).catch(() => undefined)
+    }
+    throw error
+  }
+
+  if (createdFresh && winningId !== createdId) {
+    // Lost a cross-process bind race against another schedule id: delete our
+    // orphan so cancel/pause on the task's bound schedule reaches every run.
+    await deps.deleteTask(createdId).catch(() => undefined)
+  }
+
+  return winningId
+}
+
 export async function ensureAgentTaskSchedule(
   taskId: string,
   providedDeps?: AgentTaskRuntimeDeps
 ): Promise<string> {
   const deps = providedDeps ?? defaultDeps()
-  const task = await deps.getTask(taskId)
-  if (!task) throw new Error("Agent task not found")
-  if (task.scheduledTaskId) return task.scheduledTaskId
-  const runAt = new Date(task.scheduledFor ?? deps.now() + 10 * 365 * 24 * 60 * 60 * 1_000)
-  const scheduled = await deps.createTask({
-    name: task.title,
-    description: task.description,
-    type: "agent",
-    trigger: { type: "once", runAt },
-    payload: {
-      prompt: task.description || task.title,
-      characterId: task.agentId,
-      agentTaskId: task.id,
-      sessionTitle: task.title,
-      ...(task.parentRunId ? { parentRunId: task.parentRunId } : {}),
-      ...(task.executionContext ? { executionContext: task.executionContext } : {}),
-    },
-    config: {
-      overlapPolicy: "skip",
-      allowConcurrent: false,
-      maxRuns: task.scheduledFor ? 1 : undefined,
-    },
-    createdBy: { kind: "agent" },
-    tags: ["agent-task", task.agentId, ...task.tags],
+  const inflight = inflightMapFor(providedDeps)
+  const pending = inflight.get(taskId)
+  if (pending) return pending
+  const work = ensureAgentTaskScheduleInner(taskId, deps).finally(() => {
+    if (inflight.get(taskId) === work) inflight.delete(taskId)
   })
-  await deps.bindSchedule(task.id, scheduled.id, deps.now())
-  return scheduled.id
+  inflight.set(taskId, work)
+  return work
 }
 
 export async function runAgentTaskNow(
@@ -287,6 +374,7 @@ function defaultDeps(): AgentTaskRuntimeDeps {
     getTask: getAgentTask,
     bindSchedule: bindAgentTaskSchedule,
     moveTask: moveAgentTask,
+    getSchedule: (scheduledTaskId) => schedulerDb.getTask(scheduledTaskId),
     createTask: (input) => scheduler.createTask(input),
     runTaskNow: (taskId) => scheduler.runTaskNow(taskId),
     startTaskNow: (taskId) => acceptedStart((id, opts) => scheduler.runTaskNow(id, opts), taskId),
