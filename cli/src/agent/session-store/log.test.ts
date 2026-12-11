@@ -246,4 +246,25 @@ describe("materializeSession", () => {
       lastAssistantText: "",
     })
   })
+
+  it("folds thousands of tool calls and results in linear time (A25)", () => {
+    const count = 2_000
+    const events: AgentEventEnvelope[] = []
+    for (let i = 0; i < count; i += 1) {
+      events.push(
+        envelope({ kind: "tool-call", toolCallId: `c${i}`, toolName: "bash", input: { i } }, "t1"),
+        envelope(
+          { kind: "tool-result", toolCallId: `c${i}`, toolName: "bash", result: `r${i}` },
+          "t1"
+        )
+      )
+    }
+    const materialized = materializeSession(events)
+    expect(materialized.turns).toHaveLength(1)
+    expect(materialized.turns[0].toolCalls).toHaveLength(count)
+    expect(materialized.turns[0].toolCalls?.[count - 1]).toMatchObject({
+      callId: `c${count - 1}`,
+      resultText: `r${count - 1}`,
+    })
+  })
 })

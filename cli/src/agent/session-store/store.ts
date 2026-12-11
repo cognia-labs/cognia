@@ -57,6 +57,7 @@ import {
   mergeUsage,
   parseManifest,
   serializeManifest,
+  type SessionCanonicalOverlay,
   type SessionForkKind,
   type SessionLineage,
   type SessionManifest,
@@ -113,6 +114,10 @@ export interface OpenSessionOptions {
   cwd?: string
   name?: string
   runtimeBinding?: SessionRuntimeBinding
+  /** Optional idempotency key recorded on canonical imports (A16). */
+  idempotencyKey?: string
+  /** Internal overlay passed by `importCanonical` to persist lossless metadata (A09). */
+  canonicalOverlay?: SessionCanonicalOverlay
   /**
    * Allow opening a session recorded against a DIFFERENT workspace. `--continue`
    * never sets this (it selects by workspace); an explicit `--session` may,
@@ -301,8 +306,9 @@ export function createSessionStore(options: SessionStoreOptions) {
         }
         // The digest must describe what is ON DISK, so re-derive it from the
         // log rather than from the in-memory turns this handle opened with.
+        const materialized = materialize(current.sessionId).materialized
         current.sequenceDigest = computeSequenceDigest(
-          materialize(current.sessionId).materialized.turns
+          resolveCanonicalTurns(current, materialized.turns)
         )
         writeManifest(current)
       },
@@ -351,6 +357,7 @@ export function createSessionStore(options: SessionStoreOptions) {
         at,
         ...(opts.name ? { name: opts.name } : {}),
         ...(opts.runtimeBinding ? { runtimeBinding: opts.runtimeBinding } : {}),
+        ...(opts.canonicalOverlay ? { canonicalOverlay: opts.canonicalOverlay } : {}),
         sequenceDigest: computeSequenceDigest([]),
       })
       writeManifest(manifest)
@@ -665,6 +672,37 @@ export function createSessionStore(options: SessionStoreOptions) {
           "canonical system turns cannot be represented by the v1 event log"
         )
       }
+      const envelopes = canonicalImportEnvelopes(canonical, sessionId, now())
+      const materializedImported = materializeSession(envelopes)
+      const canonicalOverlay: SessionCanonicalOverlay = {
+        ...(canonical.header.source ? { source: structuredClone(canonical.header.source) } : {}),
+        ...(canonical.header.lineage ? { lineage: structuredClone(canonical.header.lineage) } : {}),
+        ...(canonical.header.lifecycle
+          ? { lifecycle: structuredClone(canonical.header.lifecycle) }
+          : {}),
+        ...(canonical.header.runtimeBinding
+          ? { runtimeBinding: structuredClone(canonical.header.runtimeBinding) }
+          : {}),
+        importFidelity: canonical.header.importFidelity,
+        sourceCanonicalSessionId: canonical.header.canonicalSessionId,
+        sourceSequenceDigest: canonical.header.sequenceDigest,
+        ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
+        importedMaterializedTurnCount: materializedImported.turns.length,
+        ...(canonical.checkpoints?.length
+          ? { checkpoints: structuredClone(canonical.checkpoints) }
+          : {}),
+        ...(canonical.tasks?.length ? { tasks: structuredClone(canonical.tasks) } : {}),
+        ...(canonical.plans?.length ? { plans: structuredClone(canonical.plans) } : {}),
+        ...(canonical.goals?.length ? { goals: structuredClone(canonical.goals) } : {}),
+        ...(canonical.history?.length ? { history: structuredClone(canonical.history) } : {}),
+        ...(canonical.interAgentMessages?.length
+          ? { interAgentMessages: structuredClone(canonical.interAgentMessages) }
+          : {}),
+        ...(canonical.recordedEvents?.length
+          ? { recordedEvents: structuredClone(canonical.recordedEvents) }
+          : {}),
+        importedTurns: structuredClone(canonical.turns),
+      }
       const created = this.create(sessionId, {
         ...opts,
         name: opts.name ?? canonical.header.title,
@@ -675,10 +713,10 @@ export function createSessionStore(options: SessionStoreOptions) {
             : {}),
           ...opts.runtimeBinding,
         },
+        canonicalOverlay,
       })
       if (!created.ok) return created
       try {
-        const envelopes = canonicalImportEnvelopes(canonical, sessionId, now())
         created.value.append(envelopes)
         created.value.commitTurn({
           turnsAdded: canonical.turns.length,
@@ -691,6 +729,31 @@ export function createSessionStore(options: SessionStoreOptions) {
         fsx.removeDir(sessionDir(options.home, sessionId, override))
         return fail("runtime_error", error instanceof Error ? error.message : String(error))
       }
+    },
+
+    findImportedCanonical(query: {
+      idempotencyKey?: string
+      canonicalSessionId?: string
+      sequenceDigest?: string
+    }): string | null {
+      for (const id of listIds()) {
+        const manifest = readManifest(id)
+        const overlay = manifest?.canonicalOverlay
+        if (!manifest || !overlay) continue
+        if (query.idempotencyKey && overlay.idempotencyKey === query.idempotencyKey) {
+          return id
+        }
+        if (
+          query.canonicalSessionId &&
+          query.sequenceDigest &&
+          (id === query.canonicalSessionId ||
+            overlay.sourceCanonicalSessionId === query.canonicalSessionId) &&
+          overlay.sourceSequenceDigest === query.sequenceDigest
+        ) {
+          return id
+        }
+      }
+      return null
     },
 
     /** Delete a canonical session only when no live writer holds its lease. */
@@ -748,7 +811,50 @@ export function createSessionStore(options: SessionStoreOptions) {
     toCanonicalSession(sessionId: string): StoreResult<CanonicalSession> {
       const manifest = readManifest(sessionId)
       if (!manifest) return fail("session_not_found", `no session ${sessionId}`)
-      const { materialized } = materialize(sessionId)
+      const { materialized, invalidLines, truncatedTail } = materialize(sessionId)
+      const overlay = manifest.canonicalOverlay
+      const turns = resolveCanonicalTurns(manifest, materialized.turns)
+      const mergedCheckpoints = mergeCanonicalCheckpoints(
+        overlay?.checkpoints,
+        materialized.checkpoints
+      )
+      const baseFidelity = overlay?.importFidelity ?? manifest.legacy?.fidelity ?? "structured"
+      const corrupted = invalidLines > 0 || truncatedTail
+      // Never mark a session with corrupt lines or an interrupted trailing line
+      // as a clean "structured" / "native-exact" archive (A30).
+      const importFidelity =
+        corrupted && (baseFidelity === "native-exact" || baseFidelity === "structured")
+          ? "contextual"
+          : baseFidelity
+      const recordedEvents = overlay?.recordedEvents ? structuredClone(overlay.recordedEvents) : []
+      if (corrupted) {
+        const nextSequence = recordedEvents.reduce(
+          (max, item) => Math.max(max, item.sequence + 1),
+          0
+        )
+        const parts: string[] = []
+        if (invalidLines > 0) parts.push(`${invalidLines} invalid/unparsable event log line(s)`)
+        if (truncatedTail) parts.push("truncated trailing line")
+        recordedEvents.push({
+          eventId: `${sessionId}:corrupt-log`,
+          sequence: nextSequence,
+          at: manifest.updatedAt,
+          event: {
+            kind: "warning",
+            code: "event_log_corrupt",
+            message: `Event log integrity gap detected during export: ${parts.join(", ")}.`,
+          },
+        })
+      }
+      const runtimeBinding =
+        overlay?.runtimeBinding || manifest.runtimeBinding?.nativeSessionId
+          ? {
+              ...(overlay?.runtimeBinding ? structuredClone(overlay.runtimeBinding) : {}),
+              ...(manifest.runtimeBinding?.nativeSessionId
+                ? { nativeSessionId: manifest.runtimeBinding.nativeSessionId }
+                : {}),
+            }
+          : undefined
       return {
         ok: true,
         value: {
@@ -756,21 +862,28 @@ export function createSessionStore(options: SessionStoreOptions) {
             canonicalVersion: 1,
             canonicalSessionId: sessionId,
             sourceRuntime: manifest.runtimeBinding?.backend ?? "cognia",
-            ...(manifest.runtimeBinding?.nativeSessionId
-              ? {
-                  runtimeBinding: { nativeSessionId: manifest.runtimeBinding.nativeSessionId },
-                }
-              : {}),
+            ...(overlay?.source ? { source: structuredClone(overlay.source) } : {}),
+            ...(runtimeBinding ? { runtimeBinding } : {}),
+            ...(overlay?.lineage ? { lineage: structuredClone(overlay.lineage) } : {}),
+            ...(overlay?.lifecycle ? { lifecycle: structuredClone(overlay.lifecycle) } : {}),
             ...(manifest.name ? { title: manifest.name } : {}),
             createdAt: manifest.createdAt,
             updatedAt: manifest.updatedAt,
-            turnCount: materialized.turns.length,
-            importFidelity: manifest.legacy?.fidelity ?? "structured",
-            sequenceDigest: computeSequenceDigest(materialized.turns),
+            turnCount: turns.length,
+            importFidelity,
+            sequenceDigest: computeSequenceDigest(turns),
           },
-          turns: materialized.turns,
+          turns,
           permissions: withoutReplayedGrants(materialized.permissions),
-          checkpoints: materialized.checkpoints,
+          checkpoints: mergedCheckpoints,
+          ...(overlay?.tasks?.length ? { tasks: structuredClone(overlay.tasks) } : {}),
+          ...(overlay?.plans?.length ? { plans: structuredClone(overlay.plans) } : {}),
+          ...(overlay?.goals?.length ? { goals: structuredClone(overlay.goals) } : {}),
+          ...(overlay?.history?.length ? { history: structuredClone(overlay.history) } : {}),
+          ...(overlay?.interAgentMessages?.length
+            ? { interAgentMessages: structuredClone(overlay.interAgentMessages) }
+            : {}),
+          ...(recordedEvents.length > 0 ? { recordedEvents } : {}),
         },
       }
     },
@@ -822,6 +935,9 @@ function canonicalImportEnvelopes(
     const turnId = turn.turnId.replace(/:(user|assistant)$/, "")
     if (turn.role === "user") append(turnId, { kind: "user-input", text: turn.text }, turn.at)
     if (turn.role === "assistant") {
+      if (turn.reasoning) {
+        append(turnId, { kind: "thinking-delta", delta: turn.reasoning }, turn.at)
+      }
       if (turn.text) append(turnId, { kind: "text-delta", delta: turn.text }, turn.at)
       for (const call of turn.toolCalls ?? []) {
         append(
@@ -880,6 +996,32 @@ function canonicalImportEnvelopes(
     })
   }
   return out
+}
+
+function resolveCanonicalTurns(
+  manifest: SessionManifest,
+  materializedTurns: CanonicalTurn[]
+): CanonicalTurn[] {
+  const importedTurns = manifest.canonicalOverlay?.importedTurns
+  if (!importedTurns) return materializedTurns
+  const importedCount = manifest.canonicalOverlay?.importedMaterializedTurnCount ?? 0
+  const appendedLiveTurns =
+    importedCount < materializedTurns.length ? materializedTurns.slice(importedCount) : []
+  return [...structuredClone(importedTurns), ...appendedLiveTurns]
+}
+
+function mergeCanonicalCheckpoints(
+  overlayCheckpoints:
+    | readonly import("@cognia/agent-config-types/canonical-session").CanonicalCheckpoint[]
+    | undefined,
+  materializedCheckpoints: readonly import("@cognia/agent-config-types/canonical-session").CanonicalCheckpoint[]
+): import("@cognia/agent-config-types/canonical-session").CanonicalCheckpoint[] {
+  if (!overlayCheckpoints?.length) return [...materializedCheckpoints]
+  const byId = new Map(overlayCheckpoints.map((cp) => [cp.checkpointId, structuredClone(cp)]))
+  for (const cp of materializedCheckpoints) {
+    if (!byId.has(cp.checkpointId)) byId.set(cp.checkpointId, { ...cp })
+  }
+  return [...byId.values()]
 }
 
 export type SessionStore = ReturnType<typeof createSessionStore>

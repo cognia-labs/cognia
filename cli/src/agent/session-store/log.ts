@@ -158,9 +158,11 @@ export function materializeSession(envelopes: readonly AgentEventEnvelope[]): Ma
   // Assistant turn under construction, keyed by turnId.
   const assistantText = new Map<string, string>()
   const assistantCalls = new Map<string, CanonicalToolCall[]>()
+  const assistantCallById = new Map<string, Map<string, CanonicalToolCall>>()
   const assistantUsage = new Map<string, AgentRunUsage>()
   const assistantAt = new Map<string, string>()
   const userTurns = new Map<string, CanonicalTurn>()
+  const permissionById = new Map<string, CanonicalPermissionEvent>()
   // First-sight order over ALL turn ids, so a turn whose assistant side never
   // started still lands in conversation order rather than at the end.
   const turnOrder: string[] = []
@@ -170,6 +172,7 @@ export function materializeSession(envelopes: readonly AgentEventEnvelope[]): Ma
     if (!assistantText.has(turnId)) {
       assistantText.set(turnId, "")
       assistantCalls.set(turnId, [])
+      assistantCallById.set(turnId, new Map())
       assistantAt.set(turnId, at)
     }
   }
@@ -197,33 +200,40 @@ export function materializeSession(envelopes: readonly AgentEventEnvelope[]): Ma
       case "tool-call": {
         ensureAssistant(turnId, envelope.timestamp)
         const calls = assistantCalls.get(turnId)
-        if (calls) {
-          calls.push({
-            callId: event.toolCallId ?? `${turnId}:call:${calls.length}`,
+        const callMap = assistantCallById.get(turnId)
+        if (calls && callMap) {
+          const callId = event.toolCallId ?? `${turnId}:call:${calls.length}`
+          const call: CanonicalToolCall = {
+            callId,
             toolName: event.toolName,
             ...(event.input ? { input: event.input } : {}),
-          })
+          }
+          calls.push(call)
+          if (!callMap.has(callId)) callMap.set(callId, call)
         }
         break
       }
       case "tool-result": {
         ensureAssistant(turnId, envelope.timestamp)
         const calls = assistantCalls.get(turnId)
-        const existing = event.toolCallId
-          ? calls?.find((c) => c.callId === event.toolCallId)
-          : undefined
+        const callMap = assistantCallById.get(turnId)
+        // O(1) map lookup avoids quadratic folding on tool-heavy turns (A25).
+        const existing = event.toolCallId ? callMap?.get(event.toolCallId) : undefined
         const resultText =
           typeof event.result === "string" ? event.result : JSON.stringify(event.result ?? null)
         if (existing) {
           existing.resultText = resultText
           if (event.isError) existing.isError = true
-        } else if (calls) {
-          calls.push({
-            callId: event.toolCallId ?? `${turnId}:result:${calls.length}`,
+        } else if (calls && callMap) {
+          const callId = event.toolCallId ?? `${turnId}:result:${calls.length}`
+          const call: CanonicalToolCall = {
+            callId,
             toolName: event.toolName,
             resultText,
             ...(event.isError ? { isError: true } : {}),
-          })
+          }
+          calls.push(call)
+          if (!callMap.has(callId)) callMap.set(callId, call)
         }
         break
       }
@@ -233,16 +243,19 @@ export function materializeSession(envelopes: readonly AgentEventEnvelope[]): Ma
         assistantUsage.set(turnId, accumulateUsage(assistantUsage.get(turnId), event.usage))
         break
       }
-      case "permission-request":
-        permissions.push({
+      case "permission-request": {
+        const entry: CanonicalPermissionEvent = {
           requestId: event.requestId,
           toolName: event.toolName,
           decision: "pending",
           at: envelope.timestamp,
-        })
+        }
+        permissions.push(entry)
+        if (!permissionById.has(event.requestId)) permissionById.set(event.requestId, entry)
         break
+      }
       case "permission-resolved": {
-        const pending = permissions.find((p) => p.requestId === event.requestId)
+        const pending = permissionById.get(event.requestId)
         if (pending) pending.decision = event.behavior === "allow" ? "allow" : "deny"
         break
       }

@@ -115,4 +115,21 @@ describe("exportSession", () => {
       message: expect.stringMatching(/Export failed: disk full/),
     })
   })
+
+  it("disambiguates filenames instead of silently overwriting prior exports unless overwrite is true (A16)", async () => {
+    const existing = new Set<string>(["/work/cognia-export-sess-1.md"])
+    const h = harness(sample)
+    await exportSession("md", {
+      ...h.deps,
+      exists: (p) => existing.has(p.replace(/\\/g, "/")),
+    })
+    expect(h.writes[0].path.replace(/\\/g, "/")).toBe("/work/cognia-export-sess-1-1.md")
+
+    await exportSession("md", {
+      ...h.deps,
+      exists: (p) => existing.has(p.replace(/\\/g, "/")),
+      overwrite: true,
+    })
+    expect(h.writes[1].path.replace(/\\/g, "/")).toBe("/work/cognia-export-sess-1.md")
+  })
 })

@@ -4,7 +4,10 @@ import type {
   AgentEventEnvelope,
   CanonicalAgentEvent,
 } from "@cognia/agent-config-types/agent-execution"
-import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
+import {
+  computeSequenceDigest,
+  validateCanonicalSession,
+} from "@cognia/agent-config-types/canonical-session"
 
 import { legacyTranscriptPath, manifestPath, eventLogPath, workingSetPath } from "./paths"
 import { createSessionStore, withoutReplayedGrants, type SessionStoreOptions } from "./store"
@@ -952,6 +955,102 @@ describe("importCanonical / delete", () => {
       { role: "user", text: "hello" },
       { role: "assistant", text: "hi" },
     ])
+  })
+
+  it("preserves lineage, lifecycle, source, goals, tasks, history, checkpoints, metadata, reasoning, and parts-only turns on canonical round-trip (A09)", () => {
+    const fsx = createMemoryFs()
+    const { store } = makeStore(fsx)
+    const turns = [
+      {
+        turnId: "t1:user",
+        role: "user" as const,
+        text: "inspect architecture",
+        at: "2026-01-01T00:00:01.000Z",
+        metadata: { marker: "portable-metadata" },
+      },
+      {
+        turnId: "t1:assistant",
+        role: "assistant" as const,
+        text: "",
+        reasoning: "internal reasoning trace",
+        parts: [{ type: "file" as const, mediaType: "image/png", url: "file:///chart.png" }],
+        at: "2026-01-01T00:00:02.000Z",
+      },
+    ]
+    const input = {
+      header: {
+        canonicalVersion: 1 as const,
+        canonicalSessionId: "audit-src",
+        sourceRuntime: "codex",
+        source: { format: "codex-rollout", version: "0.172.0", revision: "graph1-11223344" },
+        lineage: { kind: "fork" as const, parentCanonicalSessionId: "audit-parent" },
+        lifecycle: { status: "completed" as const },
+        title: "Rich Canonical",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:05.000Z",
+        turnCount: turns.length,
+        importFidelity: "structured" as const,
+        sequenceDigest: computeSequenceDigest(turns),
+      },
+      turns,
+      goals: [{ goalId: "g1", description: "preserve goals", status: "completed" as const }],
+      tasks: [{ taskId: "task-1", status: "completed" as const, summary: "audited" }],
+      history: [{ historyId: "h1", kind: "compaction" as const, summary: "compacted" }],
+      checkpoints: [{ checkpointId: "cp-1", afterTurnId: "t1:assistant", note: "verified point" }],
+    }
+    expect(validateCanonicalSession(input)).toEqual([])
+
+    const imported = store.importCanonical(input, "audit-copy", { cwd: REPO })
+    expect(imported.ok).toBe(true)
+    if (!imported.ok) return
+    imported.value.close()
+
+    const exported = store.toCanonicalSession("audit-copy")
+    expect(exported.ok).toBe(true)
+    if (!exported.ok) return
+    expect(validateCanonicalSession(exported.value)).toEqual([])
+    expect(exported.value.header.sequenceDigest).toBe(input.header.sequenceDigest)
+    expect(exported.value.header.source).toEqual(input.header.source)
+    expect(exported.value.header.lineage).toEqual(input.header.lineage)
+    expect(exported.value.header.lifecycle).toEqual(input.header.lifecycle)
+    expect(exported.value.goals).toEqual(input.goals)
+    expect(exported.value.tasks).toEqual(input.tasks)
+    expect(exported.value.history).toEqual(input.history)
+    expect(exported.value.checkpoints).toEqual(input.checkpoints)
+    expect(exported.value.turns).toEqual(turns)
+  })
+
+  it("downgrades fidelity and records a corruption warning when exporting a log with invalid lines or truncated tail (A30)", () => {
+    const fsx = createMemoryFs()
+    const { store } = makeStore(fsx)
+    const created = store.create("corrupt-1", { cwd: REPO })
+    if (!created.ok) throw new Error("expected session")
+    created.value.append([
+      envelope({ kind: "user-input", text: "hello" }, "t1", "corrupt-1"),
+      envelope({ kind: "text-delta", delta: "ok" }, "t1", "corrupt-1"),
+    ])
+    created.value.commitTurn({ turnsAdded: 2, lastAssistantText: "ok" })
+    created.value.close()
+
+    // Simulate a crash leaving one bad JSON line and an unterminated trailing line.
+    const logFile = eventLogPath(HOME, "corrupt-1")
+    const existingLog = fsx.files.get(logFile) ?? ""
+    fsx.files.set(logFile, `${existingLog}{"not":"an-envelope"}\n{"partial":true`)
+
+    const exported = store.toCanonicalSession("corrupt-1")
+    expect(exported.ok).toBe(true)
+    if (!exported.ok) return
+    expect(exported.value.header.importFidelity).toBe("contextual")
+    expect(exported.value.recordedEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: expect.objectContaining({
+            kind: "warning",
+            code: "event_log_corrupt",
+          }),
+        }),
+      ])
+    )
   })
 
   it("rejects lossy system-turn imports and deletes only unlocked sessions", () => {

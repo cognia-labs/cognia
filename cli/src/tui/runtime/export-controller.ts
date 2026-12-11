@@ -21,7 +21,26 @@ export interface ExportDeps {
   cwd: string
   read?: (home: string, sessionId: string) => TranscriptEntry[]
   write?: (absPath: string, content: string) => void
+  exists?: (absPath: string) => boolean
+  /** Explicitly allow overwriting an existing export file with the same name (A16). */
+  overwrite?: boolean
   transcriptFs?: TranscriptFs
+}
+
+function resolveNonClobberingTarget(
+  cwd: string,
+  baseName: string,
+  ext: string,
+  exists: (absPath: string) => boolean,
+  overwrite: boolean
+): string {
+  const initial = path.join(cwd, `${baseName}.${ext}`)
+  if (overwrite || !exists(initial)) return initial
+  for (let suffix = 1; suffix < 10_000; suffix += 1) {
+    const candidate = path.join(cwd, `${baseName}-${suffix}.${ext}`)
+    if (!exists(candidate)) return candidate
+  }
+  return path.join(cwd, `${baseName}-${Date.now()}.${ext}`)
 }
 
 export async function exportSession(formatArg: string, deps: ExportDeps): Promise<void> {
@@ -37,7 +56,15 @@ export async function exportSession(formatArg: string, deps: ExportDeps): Promis
     }
     const format = normalizeExportFormat(formatArg)
     const content = formatTranscriptExport(entries, format)
-    const target = path.join(deps.cwd, `cognia-export-${deps.sessionId}.${exportExtension(format)}`)
+    const ext = exportExtension(format)
+    const exists = deps.exists ?? ((p) => (deps.write ? false : fs.existsSync(p)))
+    const target = resolveNonClobberingTarget(
+      deps.cwd,
+      `cognia-export-${deps.sessionId}`,
+      ext,
+      exists,
+      deps.overwrite === true
+    )
     const write = deps.write ?? ((p, c) => fs.writeFileSync(p, c, "utf8"))
     write(target, content)
     deps.dispatch({

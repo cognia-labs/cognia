@@ -13,7 +13,20 @@
  * its log is exactly the case where guessing loses user data.
  */
 
-import type { SessionFidelity } from "@cognia/agent-config-types/canonical-session"
+import type {
+  CanonicalCheckpoint,
+  CanonicalHistoryEvent,
+  CanonicalInterAgentMessage,
+  CanonicalRecordedEvent,
+  CanonicalSessionGoal,
+  CanonicalSessionHeader,
+  CanonicalSessionLifecycle,
+  CanonicalSessionLineage,
+  CanonicalSessionPlan,
+  CanonicalSessionTask,
+  CanonicalTurn,
+  SessionFidelity,
+} from "@cognia/agent-config-types/canonical-session"
 import type { AgentRunUsage } from "@cognia/agent-config-types/agent-run-result"
 
 export const MANIFEST_VERSION = 1
@@ -47,6 +60,33 @@ export interface SessionLegacyImport {
   importedAt: string
 }
 
+/**
+ * Canonical session fields that the streaming v1 event log does not natively
+ * represent (session-level lineage/lifecycle/goals/tasks/plans/history/notes
+ * and turn-level metadata/parts/reasoning/parts-only turns), preserved for
+ * lossless `importCanonical` -> `toCanonicalSession` round-trips (A09) and
+ * idempotent RPC imports (A16).
+ */
+export interface SessionCanonicalOverlay {
+  source?: CanonicalSessionHeader["source"]
+  lineage?: CanonicalSessionLineage
+  lifecycle?: CanonicalSessionLifecycle
+  runtimeBinding?: CanonicalSessionHeader["runtimeBinding"]
+  importFidelity?: SessionFidelity
+  sourceCanonicalSessionId?: string
+  sourceSequenceDigest?: string
+  idempotencyKey?: string
+  importedMaterializedTurnCount?: number
+  checkpoints?: CanonicalCheckpoint[]
+  tasks?: CanonicalSessionTask[]
+  plans?: CanonicalSessionPlan[]
+  goals?: CanonicalSessionGoal[]
+  history?: CanonicalHistoryEvent[]
+  interAgentMessages?: CanonicalInterAgentMessage[]
+  recordedEvents?: CanonicalRecordedEvent[]
+  importedTurns?: CanonicalTurn[]
+}
+
 export interface SessionManifest {
   manifestVersion: 1
   sessionId: string
@@ -67,6 +107,7 @@ export interface SessionManifest {
   usage?: AgentRunUsage
   lineage?: SessionLineage
   legacy?: SessionLegacyImport
+  canonicalOverlay?: SessionCanonicalOverlay
   /** Cheap `getLastAssistantText` without replaying the log. */
   lastAssistantText?: string
   /** Number of envelopes in `events.jsonl` when the manifest was last written. */
@@ -151,6 +192,7 @@ export function createManifest(params: {
   lineage?: SessionLineage
   runtimeBinding?: SessionRuntimeBinding
   legacy?: SessionLegacyImport
+  canonicalOverlay?: SessionCanonicalOverlay
   sequenceDigest: string
   turnCount?: number
   eventCount?: number
@@ -165,6 +207,7 @@ export function createManifest(params: {
     ...(params.runtimeBinding ? { runtimeBinding: params.runtimeBinding } : {}),
     ...(params.lineage ? { lineage: params.lineage } : {}),
     ...(params.legacy ? { legacy: params.legacy } : {}),
+    ...(params.canonicalOverlay ? { canonicalOverlay: params.canonicalOverlay } : {}),
     turnCount: params.turnCount ?? 0,
     sequenceDigest: params.sequenceDigest,
     eventCount: params.eventCount ?? 0,

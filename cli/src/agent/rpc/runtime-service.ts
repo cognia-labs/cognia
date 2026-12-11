@@ -913,16 +913,54 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
         return result(requireStore(store.toCanonicalSession(requireString(params, "sessionId"))))
       case "session/import": {
         const canonical = params.session as Parameters<SessionStore["importCanonical"]>[0]
+        const idempotencyKey =
+          typeof params.idempotencyKey === "string" && params.idempotencyKey.trim().length > 0
+            ? params.idempotencyKey.trim()
+            : undefined
+        const onConflict =
+          params.onConflict === "reuse" ||
+          params.onConflict === "copy" ||
+          params.onConflict === "fail"
+            ? params.onConflict
+            : undefined
         const requestedId = canonical?.header?.canonicalSessionId
-        const sessionId =
+        const sequenceDigest = canonical?.header?.sequenceDigest
+
+        // Explicit idempotency key or `onConflict: "reuse"` returns the
+        // existing receipt instead of creating endless duplicate copies (A16).
+        const existingMatch =
+          idempotencyKey || onConflict === "reuse"
+            ? store.findImportedCanonical({
+                ...(idempotencyKey ? { idempotencyKey } : {}),
+                ...(onConflict === "reuse" && typeof requestedId === "string" && sequenceDigest
+                  ? { canonicalSessionId: requestedId, sequenceDigest }
+                  : {}),
+              })
+            : null
+        if (existingMatch) {
+          const existing = materialize(existingMatch)
+          return result({
+            sessionId: existing.id,
+            spec: existing.spec,
+            deduplicated: true,
+            conflictAction: "reused",
+          })
+        }
+
+        const requestedExists =
           typeof requestedId === "string" &&
-          !store.list().some((entry) => entry.sessionId === requestedId)
-            ? requestedId
-            : uniqueSessionId()
+          store.list().some((entry) => entry.sessionId === requestedId)
+        if (requestedExists && onConflict === "fail") {
+          throw structured("usage_error", `session ${requestedId} already exists`)
+        }
+        const sessionId =
+          typeof requestedId === "string" && !requestedExists ? requestedId : uniqueSessionId()
+        const conflictAction = requestedExists ? "copied" : "created"
         const importSpec = resolveSessionExecutionSpec(options.config)
         const imported = requireStore(
           store.importCanonical(canonical, sessionId, {
             cwd: options.config.cwd,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
             runtimeBinding: {
               backend: options.config.agentBackend ?? "builtin",
               model: importSpec.modelBindings.primary,
@@ -932,7 +970,15 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
         )
         imported.close()
         const session = materialize(sessionId)
-        return result({ sessionId: session.id, spec: session.spec })
+        return result({
+          sessionId: session.id,
+          spec: session.spec,
+          deduplicated: false,
+          conflictAction,
+          ...(requestedExists && typeof requestedId === "string"
+            ? { requestedSessionId: requestedId }
+            : {}),
+        })
       }
       case "session/fork":
       case "session/clone": {

@@ -1378,6 +1378,75 @@ describe("createAgentRuntimeService", () => {
     await service.close()
   })
 
+  it("supports idempotent session/import and explicit conflict semantics (A16)", async () => {
+    const service = createAgentRuntimeService({
+      config: { ...DEFAULT_RESOLVED_CONFIG, cwd: home, model: "test-model" },
+      home,
+    })
+    const turns = [
+      { turnId: "turn-1:user", role: "user" as const, text: "hello" },
+      { turnId: "turn-1:assistant", role: "assistant" as const, text: "hi" },
+    ]
+    const sessionPayload = {
+      header: {
+        canonicalVersion: 1,
+        canonicalSessionId: "idem-session-1",
+        sourceRuntime: "external",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        turnCount: turns.length,
+        importFidelity: "structured",
+        sequenceDigest: computeSequenceDigest(turns),
+      },
+      turns,
+    }
+    const first = await service.handle(
+      "session/import",
+      { session: sessionPayload, idempotencyKey: "import-op-1" },
+      context as never
+    )
+    expect(first).toMatchObject({
+      sessionId: "idem-session-1",
+      deduplicated: false,
+      conflictAction: "created",
+    })
+
+    // Same idempotencyKey reuses the existing session rather than creating a copy.
+    const replay = await service.handle(
+      "session/import",
+      { session: sessionPayload, idempotencyKey: "import-op-1" },
+      context as never
+    )
+    expect(replay).toMatchObject({
+      sessionId: "idem-session-1",
+      deduplicated: true,
+      conflictAction: "reused",
+    })
+
+    // Explicit `onConflict: "fail"` rejects duplicate id.
+    await expect(
+      service.handle(
+        "session/import",
+        { session: sessionPayload, onConflict: "fail" },
+        context as never
+      )
+    ).rejects.toMatchObject({ structuredError: { code: "usage_error" } })
+
+    // Default duplicate without idempotencyKey creates a copy and reports conflictAction: "copied".
+    const copy = await service.handle(
+      "session/import",
+      { session: sessionPayload },
+      context as never
+    )
+    expect(copy.sessionId).not.toBe("idem-session-1")
+    expect(copy).toMatchObject({
+      deduplicated: false,
+      conflictAction: "copied",
+      requestedSessionId: "idem-session-1",
+    })
+    await service.close()
+  })
+
   it("returns a real compaction boundary and restores its live undo snapshot once", async () => {
     let onCompactionEvent: ((payload: unknown) => void) | undefined
     const unsubscribe = jest.fn()

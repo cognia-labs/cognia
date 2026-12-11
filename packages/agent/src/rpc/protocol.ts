@@ -436,7 +436,14 @@ export const rpcMethodSchemas = {
   },
   "session/delete": { params: sessionCommandParams, result: objectResult },
   "session/export": { params: sessionParams, result: objectResult },
-  "session/import": { params: v.object({ session: objectResult }), result: sessionResult },
+  "session/import": {
+    params: v.looseObject({
+      session: objectResult,
+      idempotencyKey: v.optional(nonEmptyString),
+      onConflict: v.optional(v.picklist(["reuse", "copy", "fail"])),
+    }),
+    result: sessionResult,
+  },
   "session/fork": {
     params: v.looseObject({
       sessionId: nonEmptyString,
