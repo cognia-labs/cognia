@@ -1190,4 +1190,25 @@ describe("the turn's images", () => {
       jest.useRealTimers()
     }
   })
+
+  it("cancels the pinned remote runId on the Host when options.signal aborts after dispatch (A10)", async () => {
+    const controller = new AbortController()
+    const pending = executeOnRemoteHostAgent("go", {
+      stamp: STAMP,
+      chatSessionId: "chat-abort",
+      newRunId: () => "run-abort-1",
+      signal: controller.signal,
+    })
+    await flushRunDispatch()
+    expect(started).toHaveLength(1)
+
+    controller.abort()
+    const outcome = await pending
+    expect(outcome).toMatchObject({
+      runId: "run-abort-1",
+      success: false,
+      failureReason: "owner_aborted",
+    })
+    expect(cancelled).toContain("run-abort-1")
+  })
 })

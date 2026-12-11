@@ -16,12 +16,16 @@ import {
   MODEL_REPORT_TIMEOUT_MS,
   activeRemoteExternalRuns,
   cancelRemoteExternalRun,
+  countActiveRemoteExternalRuns,
   defaultForgetPersistedSessionOwner,
+  defaultLoadPersistedRunOutcome,
   defaultLoadSessionOwner,
+  defaultPersistRunOutcome,
   defaultPersistSessionOwner,
   defaultPlaceRemoteRun,
   defaultPrepareRemoteExecution,
   inspectRemoteExternalRuns,
+  isRemoteExternalRunActive,
   remoteDecisionId,
   resolveRemoteDecision,
   startRemoteExternalRun as startRemoteExternalRunImpl,
@@ -2732,6 +2736,227 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
       )
       expect(nonHandoff.workingDirectory).toBe("/host/root-2")
     } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("invokes prepareExecution unconditionally on paired desktop Hosts even when projectId and workingDirectory are absent (F10)", async () => {
+    const prepareExecution = jest.fn(async () => ({ captureAvailable: true }))
+    const undo = __setRemoteRunDepsForTests({
+      placeRun: async () => ({}),
+      prepareExecution,
+    })
+    try {
+      await startRemoteExternalRun({
+        runId: "run-no-proj-desktop",
+        chatSessionId: "chat-no-proj-desktop",
+        stamp: STAMP,
+        prompt: "hi",
+      })
+      expect(prepareExecution).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: "eac_1",
+          chatSessionId: "chat-no-proj-desktop",
+        })
+      )
+    } finally {
+      undo()
+    }
+  })
+})
+
+describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () => {
+  it("A2: passes failed and cancelled outcomes to personalRun.finish instead of completed", async () => {
+    const outcomes: Array<string | undefined> = []
+    const undo = __setRemoteRunDepsForTests({
+      beginPersonalRun: async () => ({
+        context: { personalSources: [] },
+        finish: async (outcome?: "completed" | "failed" | "cancelled") => {
+          outcomes.push(outcome)
+        },
+      }),
+    })
+    try {
+      await startRemoteExternalRun({
+        runId: "a2-fail",
+        chatSessionId: "chat-a2",
+        stamp: STAMP,
+        prompt: "fail me",
+      })
+      h.fail(new Error("boom"))
+      await flush()
+
+      await startRemoteExternalRun({
+        runId: "a2-cancel",
+        chatSessionId: "chat-a2",
+        stamp: STAMP,
+        prompt: "cancel me",
+      })
+      await cancelRemoteExternalRun("a2-cancel")
+      h.fail(new Error("aborted"))
+      await flush()
+
+      expect(outcomes).toEqual(["failed", "cancelled"])
+    } finally {
+      undo()
+    }
+  })
+
+  it("A7: rejects concurrent startRemoteExternalRun with the same runId before admission resolves", async () => {
+    let resolveAdmit!: (v: {
+      ok: true
+      run: {
+        runId: string
+        record: ExternalAgentConfigRecord
+        config: ExternalAgentConfigRecord["config"]
+      }
+    }) => void
+    const undo = __setRemoteRunDepsForTests({
+      admit: () =>
+        new Promise((resolve) => {
+          resolveAdmit = resolve
+        }),
+    })
+    try {
+      const first = startRemoteExternalRunImpl({
+        runId: "a7-dup",
+        chatSessionId: "chat-a7",
+        stamp: STAMP,
+        prompt: "first",
+      })
+      expect(isRemoteExternalRunActive("a7-dup")).toBe(true)
+      expect(countActiveRemoteExternalRuns()).toBe(1)
+
+      await expect(
+        startRemoteExternalRunImpl({
+          runId: "a7-dup",
+          chatSessionId: "chat-a7",
+          stamp: STAMP,
+          prompt: "second",
+        })
+      ).rejects.toThrow(/already active/)
+
+      const rec = record()
+      resolveAdmit({
+        ok: true,
+        run: {
+          runId: "a7-dup",
+          record: rec,
+          config: rec.config,
+        },
+      })
+      const started = await first
+      expect(started.started).toBe(true)
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve()
+      h.finish()
+      await flush()
+      expect(countActiveRemoteExternalRuns()).toBe(0)
+    } finally {
+      undo()
+    }
+  })
+
+  it("A8: releases the admitted config revision lease if getManager rejects before mount", async () => {
+    const undo = __setRemoteRunDepsForTests({
+      getManager: async () => {
+        throw new Error("manager boot failed")
+      },
+    })
+    try {
+      await expect(
+        startRemoteExternalRunImpl({
+          runId: "a8-leak",
+          chatSessionId: "chat-a8",
+          stamp: STAMP,
+          prompt: "hello",
+        })
+      ).rejects.toThrow("manager boot failed")
+      expect(h.released).toContain("a8-leak")
+      expect(isRemoteExternalRunActive("a8-leak")).toBe(false)
+    } finally {
+      undo()
+    }
+  })
+
+  it("F2: persists settled outcome and finalResponse across Host restart for runStatus queries", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const undo = __setRemoteRunDepsForTests({
+      persistRunOutcome: defaultPersistRunOutcome,
+      loadPersistedRunOutcome: defaultLoadPersistedRunOutcome,
+    })
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().sessions.put({
+        id: "chat-f2",
+        title: "F2 restart recovery",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+
+      await startRemoteExternalRun({
+        runId: "run-f2-durable",
+        chatSessionId: "chat-f2",
+        stamp: STAMP,
+        prompt: "summarize",
+        callerDeviceId: "phone-f2",
+      })
+      h.finish({
+        sessionId: "ext-f2",
+        finalResponse: "Recovered answer after restart",
+        tokenUsage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
+      })
+      await flush()
+
+      // Simulate Host restart: wipe all in-memory run maps & recentRunOutcomes.
+      __resetRemoteRunStateForTests()
+      setup()
+      const undo2 = __setRemoteRunDepsForTests({
+        persistRunOutcome: defaultPersistRunOutcome,
+        loadPersistedRunOutcome: defaultLoadPersistedRunOutcome,
+      })
+      try {
+        const res = await executeRemoteSessionOperation(
+          {
+            requestId: "req-f2-1",
+            chatSessionId: "chat-f2",
+            externalSessionId: "ext-f2",
+            stamp: STAMP,
+            callerDeviceId: "phone-f2",
+            action: { operation: "runStatus", runId: "run-f2-durable" },
+          },
+          true
+        )
+        expect(res.value).toMatchObject({
+          run: {
+            runId: "run-f2-durable",
+            state: "completed",
+            externalSessionId: "ext-f2",
+            finalResponse: "Recovered answer after restart",
+            tokenUsage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
+          },
+        })
+
+        // Another device must NOT see this device's persisted outcome.
+        const foreign = await executeRemoteSessionOperation(
+          {
+            requestId: "req-f2-2",
+            chatSessionId: "chat-f2",
+            externalSessionId: "ext-f2",
+            stamp: STAMP,
+            callerDeviceId: "other-device",
+            action: { operation: "runStatus", runId: "run-f2-durable" },
+          },
+          true
+        )
+        expect(foreign.value).toMatchObject({
+          run: { runId: "run-f2-durable", state: "unknown" },
+        })
+      } finally {
+        undo2()
+      }
+    } finally {
+      undo()
       await fixture.dispose()
     }
   })

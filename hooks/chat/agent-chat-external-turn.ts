@@ -1630,7 +1630,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // is shared rather than duplicated per lane.
     if (hostSelection && executeOnRemoteHostAgent && remoteRunId) {
       const [{ captureTaskWorkspaceOrigin }, { cancelRemoteExternalTurn }] = await Promise.all([
-        import("@/lib/task-workspace/host-origin"),
+        import("@/lib/task-workspace/origin"),
         import("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
       ])
       const pinnedOrigin = captureTaskWorkspaceOrigin()

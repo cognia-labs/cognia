@@ -338,6 +338,8 @@ export interface RemoteExternalRunOutcomeSnapshot {
   state: "running" | "completed" | "failed" | "cancelled" | "unknown"
   seq: number
   error?: string
+  finalResponse?: string
+  tokenUsage?: ExternalAgentTokenUsage
   settledAt?: number
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
 }
@@ -379,9 +381,14 @@ interface SettledRunOutcome {
   state: "completed" | "failed" | "cancelled"
   seq: number
   error?: string
+  finalResponse?: string
+  tokenUsage?: ExternalAgentTokenUsage
   settledAt: number
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
 }
+
+const MAX_PERSISTED_OUTCOMES_PER_SESSION = 20
+const MAX_PERSISTED_FINAL_RESPONSE_CHARS = 65_536
 
 const recentRunOutcomes = new Map<string, SettledRunOutcome>()
 
@@ -437,17 +444,26 @@ interface ActiveRun {
   workspacePending?: boolean
   execution?: Promise<void>
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
+  finalResponse?: string
+  finalOutcome?: "completed" | "failed" | "cancelled"
   executorStop?: Promise<void>
   confirmExecutorStop?: () => void
 }
 
 const runs = new Map<string, ActiveRun>()
+/**
+ * Synchronously reserved `runId`s in flight between admission and `runs.set`
+ * so concurrent submissions with the same `runId` cannot race past `runs.has`
+ * and spawn duplicate executions sharing one lease/active slot (A7).
+ */
+const startingRuns = new Set<string>()
 const decisions = new Map<string, PendingDecision>()
 
 /** A remote correlation id is not an execution row. Mint the Host-owned run. */
-export async function beginRemotePersonalRun(
-  sessionId: string
-): Promise<{ context: PersonalEgressContext; finish(): Promise<void> }> {
+export async function beginRemotePersonalRun(sessionId: string): Promise<{
+  context: PersonalEgressContext
+  finish(outcome?: "completed" | "failed" | "cancelled"): Promise<void>
+}> {
   const { startToolExecutionRun, finishToolExecutionRun, resolveExecutingRun } =
     await import("@/lib/execution/acting-authority")
   const parent = await resolveExecutingRun(sessionId)
@@ -461,7 +477,8 @@ export async function beginRemotePersonalRun(
       { personalSources: [{ executionRunId: run.id }, { sessionId, sessionDerived: true }] },
       run.id
     ),
-    finish: () => finishToolExecutionRun(run.id),
+    finish: (outcome = "completed") =>
+      finishToolExecutionRun(run.id, outcome === "cancelled" ? "cancelled" : outcome === "failed"),
   }
 }
 
@@ -547,6 +564,13 @@ export interface RemoteRunDeps {
     sessionId: string,
     chatSessionId: string
   ) => Promise<void>
+  /** Persist a settled paired run outcome across Host restarts (F2). */
+  persistRunOutcome: (entry: SettledRunOutcome) => Promise<void>
+  /** Read a persisted paired run outcome by `runId` after Host restart (F2). */
+  loadPersistedRunOutcome: (
+    chatSessionId: string,
+    runId: string
+  ) => Promise<SettledRunOutcome | null>
 }
 
 /** The slice of `ExternalAgentManager` this module uses. */
@@ -702,10 +726,55 @@ const defaultDeps: RemoteRunDeps = {
   persistSessionOwner: defaultPersistSessionOwner,
   loadSessionOwner: defaultLoadSessionOwner,
   forgetPersistedSessionOwner: defaultForgetPersistedSessionOwner,
+  persistRunOutcome: defaultPersistRunOutcome,
+  loadPersistedRunOutcome: defaultLoadPersistedRunOutcome,
 }
 
 type SessionWithExternalOwners = {
   remoteExternalOwners?: Record<string, { deviceId?: string; revision: string; updatedAt: number }>
+  remoteExternalRunOutcomes?: Record<string, SettledRunOutcome>
+}
+
+export async function defaultPersistRunOutcome(entry: SettledRunOutcome): Promise<void> {
+  const { getDb } = await import("@/lib/db/schema")
+  const db = getDb()
+  const compact: SettledRunOutcome = {
+    ...entry,
+    ...(entry.finalResponse && entry.finalResponse.length > MAX_PERSISTED_FINAL_RESPONSE_CHARS
+      ? { finalResponse: entry.finalResponse.slice(0, MAX_PERSISTED_FINAL_RESPONSE_CHARS) }
+      : {}),
+  }
+  await db.sessions
+    .where("id")
+    .equals(entry.chatSessionId)
+    .modify((session) => {
+      const target = session as unknown as SessionWithExternalOwners
+      const current = target.remoteExternalRunOutcomes ?? {}
+      const next: Record<string, SettledRunOutcome> = { ...current, [entry.runId]: compact }
+      const keys = Object.keys(next)
+      if (keys.length > MAX_PERSISTED_OUTCOMES_PER_SESSION) {
+        keys.sort((a, b) => (next[a]?.settledAt ?? 0) - (next[b]?.settledAt ?? 0))
+        for (const staleKey of keys.slice(0, keys.length - MAX_PERSISTED_OUTCOMES_PER_SESSION)) {
+          delete next[staleKey]
+        }
+      }
+      target.remoteExternalRunOutcomes = next
+    })
+    .catch(() => undefined)
+}
+
+export async function defaultLoadPersistedRunOutcome(
+  chatSessionId: string,
+  runId: string
+): Promise<SettledRunOutcome | null> {
+  const { getDb } = await import("@/lib/db/schema")
+  const session = await getDb()
+    .sessions.get(chatSessionId)
+    .catch(() => undefined)
+  const stored = (session as unknown as SessionWithExternalOwners | undefined)
+    ?.remoteExternalRunOutcomes?.[runId]
+  if (!stored || stored.runId !== runId) return null
+  return stored
 }
 
 export async function defaultPersistSessionOwner(
@@ -830,8 +899,8 @@ export async function defaultPlaceRemoteRun(
   const resolveHostCwd = overrides?.hostWorkingDirectory ?? hostWorkingDirectory
   const cwd = await resolveHostCwd({
     cwd:
-      (isThreadHandoff ? sessionWorkingDir : undefined) ??
       materializedRoot ??
+      (isThreadHandoff ? sessionWorkingDir : undefined) ??
       selectedProjectRoot ??
       contextRoot ??
       sessionWorkingDir ??
@@ -1009,6 +1078,7 @@ export function __resetRemoteRunStateForTests(): void {
   }
   sessionOwners.clear()
   recentRunOutcomes.clear()
+  startingRuns.clear()
   runs.clear()
   decisions.clear()
   resetHostConfigMountsForTests()
@@ -1240,14 +1310,16 @@ async function settle(
   run: ActiveRun,
   terminal: Exclude<RemoteRunFrame["terminal"], undefined>,
   error?: string
-): Promise<void> {
-  if (run.settled) return
+): Promise<"completed" | "failed" | "cancelled"> {
+  if (run.settled) return run.finalOutcome ?? terminal
   run.settled = true
   if (run.heartbeat) clearInterval(run.heartbeat)
   releaseDecisionsForRun(run.runId, "abandoned")
-  runs.delete(run.runId)
+  if (runs.get(run.runId) === run) {
+    runs.delete(run.runId)
+  }
+  let finalTerminal: "completed" | "failed" | "cancelled" = terminal
   try {
-    let finalTerminal = terminal
     let finalError = error
     if (run.workspace) {
       try {
@@ -1262,6 +1334,7 @@ async function settle(
         run.workspaceUnavailable = "capture-failed"
       }
     }
+    run.finalOutcome = finalTerminal
     // A synthesized `session_end` rather than whatever the adapter last said.
     // The adapter emits one only on the paths it knows about — a thrown
     // execute, an abort and a dropped connection all end the turn without it —
@@ -1278,7 +1351,7 @@ async function settle(
       finalTerminal,
       finalError
     )
-    recordSettledOutcome({
+    const outcomeRecord: SettledRunOutcome = {
       runId: run.runId,
       chatSessionId: run.chatSessionId,
       agentId: run.agentId,
@@ -1287,9 +1360,13 @@ async function settle(
       state: finalTerminal,
       seq: frame.seq,
       ...(finalError ? { error: finalError } : {}),
+      ...(run.finalResponse !== undefined ? { finalResponse: run.finalResponse } : {}),
+      ...(run.tokenUsage ? { tokenUsage: run.tokenUsage } : {}),
       settledAt: deps.now(),
       ...(run.workspaceUnavailable ? { workspaceUnavailable: run.workspaceUnavailable } : {}),
-    })
+    }
+    recordSettledOutcome(outcomeRecord)
+    await deps.persistRunOutcome(outcomeRecord).catch(() => undefined)
     const published = publishInOrder(run, frame)
     // After the first attempt has finished, so a copy never overtakes the
     // frames queued ahead of the original.
@@ -1298,6 +1375,7 @@ async function settle(
   } finally {
     await deps.release(run.runId)
   }
+  return finalTerminal
 }
 
 // ---------------------------------------------------------------------------
@@ -1580,54 +1658,71 @@ async function deliverableRunImages(
 }
 
 export async function startRemoteExternalRun(request: RemoteRunRequest): Promise<RemoteRunStart> {
-  if (runs.has(request.runId)) {
+  // Synchronously reserve `runId` before any await so concurrent submissions
+  // cannot pass admission together and clobber each other's run/lease (A7).
+  if (runs.has(request.runId) || startingRuns.has(request.runId)) {
     throw new Error(`external agent run ${request.runId} is already active`)
   }
-  const admission = await deps.admit(request.runId, request.stamp)
-  if (!admission.ok) return { started: false, refusal: admission.refusal }
-
-  const manager = await deps.getManager()
-  const record = admission.run.record
+  startingRuns.add(request.runId)
+  let admittedLease = false
+  let leaseOwnedByRun = false
+  let manager: ExternalRunManager
+  let record: ExternalAgentConfigRecord
   let agentId: string
+  let controller: AbortController
+  let run: ActiveRun
   try {
-    agentId = await mountHostConfigAgent(
-      manager,
-      record.configId,
-      record.revision,
-      admission.run.config as unknown as ExternalAgentConfig
-    )
-  } catch (cause) {
-    // The lease is dropped here rather than left for the settle path: no run
-    // exists to settle, so nothing else would ever release it.
-    await deps.release(request.runId)
-    return {
-      started: false,
-      refusal: {
-        kind: "readiness",
-        status: "blocked",
-        reason: cause instanceof Error ? cause.message : String(cause),
-        current: record,
-      },
+    const admission = await deps.admit(request.runId, request.stamp)
+    if (!admission.ok) return { started: false, refusal: admission.refusal }
+    admittedLease = true
+
+    manager = await deps.getManager()
+    record = admission.run.record
+    try {
+      agentId = await mountHostConfigAgent(
+        manager,
+        record.configId,
+        record.revision,
+        admission.run.config as unknown as ExternalAgentConfig
+      )
+    } catch (cause) {
+      return {
+        started: false,
+        refusal: {
+          kind: "readiness",
+          status: "blocked",
+          reason: cause instanceof Error ? cause.message : String(cause),
+          current: record,
+        },
+      }
+    }
+
+    controller = new AbortController()
+    run = {
+      runId: request.runId,
+      chatSessionId: request.chatSessionId,
+      agentId,
+      revision: record.revision,
+      deviceId: request.callerDeviceId,
+      seq: 0,
+      settled: false,
+      externalSessionId: request.resetExternalSession ? undefined : request.externalSessionId,
+      cogniaBound: !!request.cogniaModel,
+      cancel: () => controller.abort(),
+      publishing: Promise.resolve(),
+      workspacePending: true,
+    }
+    runs.set(run.runId, run)
+    leaseOwnedByRun = true
+    startHeartbeat(run)
+  } finally {
+    startingRuns.delete(request.runId)
+    // Release the admitted lease if getManager(), mount, or any pre-start step
+    // threw or returned before `runs.set` handed ownership to `settle()` (A8).
+    if (admittedLease && !leaseOwnedByRun) {
+      await deps.release(request.runId).catch(() => undefined)
     }
   }
-
-  const controller = new AbortController()
-  const run: ActiveRun = {
-    runId: request.runId,
-    chatSessionId: request.chatSessionId,
-    agentId,
-    revision: record.revision,
-    deviceId: request.callerDeviceId,
-    seq: 0,
-    settled: false,
-    externalSessionId: request.resetExternalSession ? undefined : request.externalSessionId,
-    cogniaBound: !!request.cogniaModel,
-    cancel: () => controller.abort(),
-    publishing: Promise.resolve(),
-    workspacePending: true,
-  }
-  runs.set(run.runId, run)
-  startHeartbeat(run)
 
   // Not awaited: the RPC answers "accepted" and the turn streams.
   //
@@ -1689,16 +1784,16 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       run.workspacePending = false
       if (!run.workspace) run.workspaceUnavailable = placed.captureUnavailable ?? "no-workspace"
       controller.signal.throwIfAborted()
-      const prepared =
-        run.workspace || placed.workingDirectory || placed.projectId || isHeadlessHost()
-          ? await deps.prepareExecution({
-              agentId,
-              chatSessionId: request.chatSessionId,
-              manager,
-              workingDirectory: run.workspace?.workingDirectory ?? placed.workingDirectory,
-              projectPath: placed.workingDirectory,
-            })
-          : { captureAvailable: true }
+      // Always run `prepareExecution` — even when `!projectId && !workingDirectory`
+      // on a paired desktop Host — so a reused connected `agentId` spawned in a
+      // prior project's container/remote sandbox clears placement and respawns (F10).
+      const prepared = await deps.prepareExecution({
+        agentId,
+        chatSessionId: request.chatSessionId,
+        manager,
+        workingDirectory: run.workspace?.workingDirectory ?? placed.workingDirectory,
+        projectPath: placed.workingDirectory,
+      })
       if (!prepared.captureAvailable) {
         // A05: abort and detach any already-opened local lease so remote-filesystem
         // execution never settles a misleading local capture into the Host ledger.
@@ -1827,6 +1922,8 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       // lost a usage frame still books what the turn cost.
       const settledUsage = (result as { tokenUsage?: ExternalAgentTokenUsage } | null)?.tokenUsage
       if (settledUsage) run.tokenUsage = settledUsage
+      const settledFinalResponse = (result as { finalResponse?: string } | null)?.finalResponse
+      if (typeof settledFinalResponse === "string") run.finalResponse = settledFinalResponse
       await reportSessionModels(run, manager)
       // The manager reports a turn the agent could not run (not connected,
       // refused, crashed mid-turn) as a result, not a throw. Settling that as
@@ -1858,7 +1955,11 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       if (staged.length > 0) {
         await deps.consumeAttachments(staged.map((attachment) => attachment.ref)).catch(() => {})
       }
-      await personalRun?.finish()
+      // Record the exact terminal outcome (including capture failure) on the
+      // Host executionRuns row instead of unconditionally completing it (A2).
+      await personalRun?.finish(
+        run.finalOutcome ?? (controller.signal.aborted ? "cancelled" : "failed")
+      )
     }
   })().catch(() => {
     // `settle` itself can reject through the terminal publish. It has already
@@ -1903,6 +2004,16 @@ export function activeRemoteExternalRuns(): Array<{
     agentId,
     seq,
   }))
+}
+
+/** Count of paired external runs streaming or still in admission/mount (A4). */
+export function countActiveRemoteExternalRuns(): number {
+  return runs.size + startingRuns.size
+}
+
+/** True while `runId` is streaming or reserved in admission/mount (A7, Supp-2). */
+export function isRemoteExternalRunActive(runId: string): boolean {
+  return runs.has(runId) || startingRuns.has(runId)
 }
 
 /**
@@ -1976,6 +2087,8 @@ export function inspectRemoteExternalRuns(input: {
           state: settled.state,
           seq: settled.seq,
           ...(settled.error ? { error: settled.error } : {}),
+          ...(settled.finalResponse !== undefined ? { finalResponse: settled.finalResponse } : {}),
+          ...(settled.tokenUsage ? { tokenUsage: settled.tokenUsage } : {}),
           settledAt: settled.settledAt,
           ...(settled.workspaceUnavailable
             ? { workspaceUnavailable: settled.workspaceUnavailable }
@@ -2291,13 +2404,44 @@ export async function executeRemoteSessionOperation(
   // live adapter session exists. Scoped strictly to `callerDeviceId` +
   // `chatSessionId`.
   if (action.operation === "runStatus") {
-    return {
-      value: inspectRemoteExternalRuns({
-        chatSessionId: request.chatSessionId,
-        ...(action.runId ? { runId: action.runId } : {}),
-        callerDeviceId: request.callerDeviceId,
-      }),
+    const inspection = inspectRemoteExternalRuns({
+      chatSessionId: request.chatSessionId,
+      ...(action.runId ? { runId: action.runId } : {}),
+      callerDeviceId: request.callerDeviceId,
+    })
+    // Fall back to durable session-persisted outcomes when the in-memory map
+    // missed (for example after a Host restart, F2).
+    if (action.runId && inspection.run?.state === "unknown") {
+      const persisted = await deps
+        .loadPersistedRunOutcome(request.chatSessionId, action.runId)
+        .catch(() => null)
+      if (
+        persisted &&
+        persisted.chatSessionId === request.chatSessionId &&
+        persisted.deviceId === request.callerDeviceId
+      ) {
+        inspection.run = {
+          runId: persisted.runId,
+          chatSessionId: persisted.chatSessionId,
+          agentId: persisted.agentId,
+          ...(persisted.externalSessionId
+            ? { externalSessionId: persisted.externalSessionId }
+            : {}),
+          state: persisted.state,
+          seq: persisted.seq,
+          ...(persisted.error ? { error: persisted.error } : {}),
+          ...(persisted.finalResponse !== undefined
+            ? { finalResponse: persisted.finalResponse }
+            : {}),
+          ...(persisted.tokenUsage ? { tokenUsage: persisted.tokenUsage } : {}),
+          settledAt: persisted.settledAt,
+          ...(persisted.workspaceUnavailable
+            ? { workspaceUnavailable: persisted.workspaceUnavailable }
+            : {}),
+        }
+      }
     }
+    return { value: inspection }
   }
   const owner = await assertSessionOwnerAsync(
     request.stamp.configId,

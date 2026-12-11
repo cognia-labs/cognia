@@ -429,7 +429,27 @@ export async function executeOnRemoteHostAgent(
     onControlLost: options.onControlLost,
     onReconnected: options.onReconnected,
   })
-  const abort = () => abandon("owner_aborted")
+  let dispatchedOnWire = false
+  let abortedByOwner = false
+  let startRpcPromise: Promise<Awaited<ReturnType<typeof startRemoteExternalTurn>>> | undefined
+  const abort = () => {
+    abortedByOwner = true
+    if (dispatchedOnWire) {
+      // Send cancel to the pinned runId + origin Host (A10). If the start RPC
+      // is still in flight, also cancel once it acknowledges `started: true`.
+      void cancelRemoteExternalTurn(runId, workspaceOrigin).catch(() => undefined)
+      if (startRpcPromise) {
+        void startRpcPromise
+          .then((res) => {
+            if (res?.started) {
+              void cancelRemoteExternalTurn(runId, workspaceOrigin).catch(() => undefined)
+            }
+          })
+          .catch(() => undefined)
+      }
+    }
+    abandon("owner_aborted")
+  }
 
   stop = subscribeRemoteExternalRun(
     runId,
@@ -578,31 +598,30 @@ export async function executeOnRemoteHostAgent(
       startedAt,
     })
     options.onDispatching?.()
+    dispatchedOnWire = true
     let started: Awaited<ReturnType<typeof startRemoteExternalTurn>> | undefined
     try {
-      started = await Promise.race([
-        startRemoteExternalTurn({
-          runId,
-          origin: workspaceOrigin,
-          chatSessionId: options.chatSessionId,
-          stamp: options.stamp,
-          prompt,
-          model: options.model,
-          reasoningEffort: options.reasoningEffort,
-          systemPrompt: options.systemPrompt,
-          allowedTools: options.allowedTools,
-          externalSessionId: options.externalSessionId,
-          ...(options.resetExternalSession === true ? { resetExternalSession: true } : {}),
-          // An explicit `null` ("native") is only sent to a Host that knows the
-          // field. An older Host never took a per-turn selection at all: its own
-          // configuration decides, exactly as it did before this axis existed.
-          ...(options.cogniaModel !== undefined && hostTakesCogniaModel
-            ? { cogniaModel: options.cogniaModel }
-            : {}),
-          ...(attachments.length > 0 ? { attachments } : {}),
-        }),
-        abandoned.then(() => undefined),
-      ])
+      startRpcPromise = startRemoteExternalTurn({
+        runId,
+        origin: workspaceOrigin,
+        chatSessionId: options.chatSessionId,
+        stamp: options.stamp,
+        prompt,
+        model: options.model,
+        reasoningEffort: options.reasoningEffort,
+        systemPrompt: options.systemPrompt,
+        allowedTools: options.allowedTools,
+        externalSessionId: options.externalSessionId,
+        ...(options.resetExternalSession === true ? { resetExternalSession: true } : {}),
+        // An explicit `null` ("native") is only sent to a Host that knows the
+        // field. An older Host never took a per-turn selection at all: its own
+        // configuration decides, exactly as it did before this axis existed.
+        ...(options.cogniaModel !== undefined && hostTakesCogniaModel
+          ? { cogniaModel: options.cogniaModel }
+          : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+      })
+      started = await Promise.race([startRpcPromise, abandoned.then(() => undefined)])
     } catch (error) {
       // Pre-dispatch capability or target-switch refusals never crossed the
       // wire, so clear the pending record instead of marking outcome unknown.
@@ -617,6 +636,12 @@ export async function executeOnRemoteHostAgent(
       throw error
     }
     if (!started) return await finished
+    if (abortedByOwner) {
+      if (started.started) {
+        void cancelRemoteExternalTurn(runId, workspaceOrigin).catch(() => undefined)
+      }
+      return await finished
+    }
     if (!started.started) {
       clearPendingRemoteRun(options.chatSessionId, runId)
       stop()
