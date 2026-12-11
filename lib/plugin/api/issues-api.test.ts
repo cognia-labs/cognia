@@ -36,12 +36,14 @@ jest.mock("@/lib/issues/service", () => {
     applyIssueAction: (...a: Parameters<typeof mockApply>) => mockApply(...a),
     holdIssueCompletionRecord: (...a: unknown[]) => mockHoldRecord(...a),
     releaseIssueCompletionHoldRecord: (...a: unknown[]) => mockReleaseRecord(...a),
+    resetIssueCompletionHoldAcceptanceRecord: (...a: unknown[]) => mockResetAcceptanceRecord(...a),
     acceptIssueCompletionFromDecisionRecord: (...a: unknown[]) => mockAcceptRecord(...a),
     resolveIssueProject: (ref: string) => mockResolveProject(ref),
   }
 })
 const mockHoldRecord = jest.fn(async (..._a: unknown[]) => "held")
 const mockReleaseRecord = jest.fn(async (..._a: unknown[]) => true)
+const mockResetAcceptanceRecord = jest.fn(async (..._a: unknown[]) => true)
 const mockAcceptRecord = jest.fn(async (..._a: unknown[]): Promise<{ at: number } | "no-hold"> => ({
   at: 42,
 }))
@@ -77,6 +79,13 @@ const mockRequireRoot = jest.fn(
   }
 )
 jest.mock("./execution-roots-api", () => ({
+  getOwnedExecutionRoot: async (plugin: string, rootId: string) => {
+    try {
+      return await mockRequireRoot(plugin, rootId)
+    } catch {
+      return undefined
+    }
+  },
   requireOwnedExecutionRoot: (plugin: string, rootId: string) => mockRequireRoot(plugin, rootId),
 }))
 class MockIssueRunRefusedError extends Error {
@@ -912,5 +921,78 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
     expect(await api.getProject("merc")).toBe(project)
     expect(mockResolveProject).toHaveBeenCalledWith("merc")
     expect(await api.getProject("nope")).toBeNull()
+  })
+
+  it("refuses moving a held issue to done and resets hold acceptance when the changeset head moved (P1-01)", async () => {
+    const heldIssue = {
+      id: "i1",
+      identifier: "MERC-1",
+      status: "in_review",
+      completionHold: {
+        rootRunId: "root-1",
+        profile: "pr-reviewed",
+        since: 1,
+        accepted: {
+          at: 10,
+          by: { kind: "human" },
+          runId: "root-1",
+          deliveryId: "dd-1",
+          digest: "head-1",
+        },
+      },
+    }
+    mockResolve.mockResolvedValueOnce(heldIssue)
+    mockListDecisions.mockResolvedValueOnce([
+      decision({
+        deliveryDecision: {
+          ...decision().deliveryDecision,
+          subjectRevision: "head-1",
+        },
+      }),
+    ])
+    mockMatchesRevision.mockResolvedValueOnce(false)
+    mockApply.mockClear()
+    mockResetAcceptanceRecord.mockClear()
+
+    const outcome = await createIssuesAPI("acme").update("MERC-1", { status: "done" })
+    expect(outcome).toEqual({
+      applied: 0,
+      skipped: 1,
+      failed: 0,
+      reason: "acceptance-required",
+    })
+    expect(mockResetAcceptanceRecord).toHaveBeenCalledWith("i1", "root-1")
+    expect(mockApply).not.toHaveBeenCalled()
+  })
+
+  it("refuses moving a held issue to done when its holding root already ended (P1-01)", async () => {
+    const heldIssue = {
+      id: "i1",
+      identifier: "MERC-1",
+      status: "in_review",
+      completionHold: {
+        rootRunId: "root-cancelled",
+        profile: "pr-reviewed",
+        since: 1,
+        accepted: {
+          at: 10,
+          by: { kind: "human" },
+          runId: "root-cancelled",
+          deliveryId: "dd-1",
+          digest: "head-1",
+        },
+      },
+    }
+    mockResolve.mockResolvedValueOnce(heldIssue)
+    mockApply.mockClear()
+
+    const outcome = await createIssuesAPI("acme").update("MERC-1", { status: "done" })
+    expect(outcome).toEqual({
+      applied: 0,
+      skipped: 1,
+      failed: 0,
+      reason: "acceptance-required",
+    })
+    expect(mockApply).not.toHaveBeenCalled()
   })
 })

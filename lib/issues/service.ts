@@ -53,6 +53,7 @@ import {
   listIssues,
   moveIssue,
   releaseIssueCompletionHold,
+  resetIssueCompletionHoldAcceptance,
   reorderIssues,
   type CreateIssueInput,
 } from "@/lib/db/issues"
@@ -482,6 +483,20 @@ export async function releaseIssueCompletionHoldRecord(
     throw new Error("Releasing a completion hold needs its issue and its execution root")
   }
   return releaseIssueCompletionHold(issueId, rootRunId.trim())
+}
+
+/**
+ * Clear a stale acceptance on a completion hold (keeping the hold active)
+ * when the accepted changeset/PR head moved on before completion landed.
+ */
+export async function resetIssueCompletionHoldAcceptanceRecord(
+  issueId: string,
+  rootRunId: string
+): Promise<boolean> {
+  if (!nonEmptyString(issueId) || !nonEmptyString(rootRunId)) {
+    throw new Error("Resetting a completion hold acceptance needs its issue and its execution root")
+  }
+  return resetIssueCompletionHoldAcceptance(issueId, rootRunId.trim())
 }
 
 /**

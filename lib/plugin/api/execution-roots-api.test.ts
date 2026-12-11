@@ -15,6 +15,7 @@ const mockListBundles = jest.fn(async (): Promise<WorkspaceBundle[]> => [])
 const mockAcquire = jest.fn(async (_input: unknown): Promise<WorkspaceBundle> => bundle())
 const mockArchive = jest.fn(async (_workspaceId: string) => ({}))
 jest.mock("@/lib/task-workspace/client", () => ({
+  ...jest.requireActual("@/lib/task-workspace/client"),
   listWorkspaceBundles: () => mockListBundles(),
   getManagedWorkspace: (workspaceId: string) => mockManaged(workspaceId),
   acquireWorkspaceBundle: (input: unknown) => mockAcquire(input),
@@ -34,6 +35,24 @@ jest.mock("@/lib/execution/run-control", () => ({
   stopRunTree: (runId: string, options: unknown) => mockStopTree(runId, options),
 }))
 
+const mockListDecisions = jest.fn(async (_runId: string): Promise<unknown[]> => [])
+jest.mock("@/lib/execution/delivery-decision", () => ({
+  listDeliveryDecisions: (runId: string) => mockListDecisions(runId),
+}))
+const mockMatchesRevision = jest.fn(
+  async (_input: { changesetId: string; rootId: string; expectedRevision: string }) => true
+)
+jest.mock("@/lib/modules/ports", () => {
+  const actual = jest.requireActual("@/lib/modules/ports")
+  return {
+    ...actual,
+    loadPort: async (id: string) =>
+      id === "changeset-acceptance"
+        ? { matchesRevision: mockMatchesRevision }
+        : actual.loadPort(id),
+  }
+})
+
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createExecutionRun, getExecutionRun } from "@/lib/db/execution-runs"
 import { acceptDelegation } from "@/lib/execution/delegation"
@@ -44,6 +63,7 @@ import {
   createExecutionRootsAPI,
   getOwnedExecutionRoot,
   pluginRootSourcePrefix,
+  resolveExecutionSourceRoot,
 } from "./execution-roots-api"
 
 const dbFixture = createDbTestFixture()
@@ -257,6 +277,7 @@ describe("ctx.executionRoots", () => {
         workspaceId: "ws-primary",
         branch: "cognia/delivery/1",
         state: "active",
+        sourceRootId: "r1",
       })
       expect(mockAcquire).toHaveBeenCalledWith({
         ownerType: "user",
@@ -317,6 +338,130 @@ describe("ctx.executionRoots", () => {
       expect(await api().releaseWorkspace(created.id)).toBe(true)
       expect(mockArchive).toHaveBeenCalledWith("ws-primary")
     })
+
+    it("checks out Project-bound repository root B instead of Workspace primary root A (P1-08)", async () => {
+      await withProject([
+        { id: "rA", path: "/repos/repo-a", isPrimary: true },
+        { id: "rB", path: "/repos/repo-b", isPrimary: false },
+      ])
+      await getDb().issueProjects.put({
+        id: "ip-b",
+        projectId: "w1",
+        key: "BETA",
+        name: "Beta",
+        status: "in_progress",
+        priority: "none",
+        resources: [{ kind: "workspace-root", rootId: "rB", addedAt: 1 }],
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      const created = await root("d-repo-b")
+      mockAcquire.mockResolvedValueOnce(bundle({ ownerRef: created.id }))
+
+      const workspace = await api().acquireWorkspace({
+        rootId: created.id,
+        projectId: "w1",
+        issueProjectId: "ip-b",
+        branch: "cognia/delivery/beta-1",
+      })
+
+      expect(workspace.sourceRootId).toBe("rB")
+      expect(mockAcquire).toHaveBeenCalledWith(
+        expect.objectContaining({
+          roots: [{ logicalRootId: "primary", role: "primary", sourceRoot: "/repos/repo-b" }],
+        })
+      )
+    })
+
+    it("refuses when Project's bound workspace root is missing instead of falling back to primary root A (P1-08)", async () => {
+      await withProject([{ id: "rA", path: "/repos/repo-a", isPrimary: true }])
+      await getDb().issueProjects.put({
+        id: "ip-missing",
+        projectId: "w1",
+        key: "MISS",
+        name: "Missing",
+        status: "in_progress",
+        priority: "none",
+        resources: [{ kind: "workspace-root", rootId: "rB-gone", addedAt: 1 }],
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      const created = await root("d-missing")
+      await expect(
+        api().acquireWorkspace({
+          rootId: created.id,
+          projectId: "w1",
+          issueProjectId: "ip-missing",
+          branch: "cognia/delivery/miss-1",
+        })
+      ).rejects.toThrow(/missing workspace root/)
+      expect(mockAcquire).not.toHaveBeenCalled()
+    })
+
+    it("matches a Project's github-repo binding against multi-root checkouts and refuses mismatches (P1-08)", async () => {
+      const roots = [
+        { id: "rA", path: "/repos/repo-a", isPrimary: true },
+        { id: "rB", path: "/repos/repo-b", isPrimary: false },
+      ]
+      const issueProject = {
+        id: "ip-gh",
+        projectId: "w1",
+        key: "GH",
+        name: "GH",
+        status: "in_progress" as const,
+        priority: "none" as const,
+        resources: [{ kind: "github-repo" as const, repoFullName: "acme/repo-b", addedAt: 1 }],
+        createdAt: 1,
+        updatedAt: 1,
+      }
+      const resolved = await resolveExecutionSourceRoot({
+        workspaceId: "w1",
+        roots,
+        issueProject,
+        resolveRepoFullName: async (p) => (p === "/repos/repo-b" ? "acme/repo-b" : "acme/repo-a"),
+      })
+      expect(resolved.id).toBe("rB")
+
+      await expect(
+        resolveExecutionSourceRoot({
+          workspaceId: "w1",
+          roots,
+          issueProject: {
+            ...issueProject,
+            resources: [{ kind: "github-repo", repoFullName: "acme/repo-c", addedAt: 1 }],
+          },
+          resolveRepoFullName: async (p) => (p === "/repos/repo-b" ? "acme/repo-b" : "acme/repo-a"),
+        })
+      ).rejects.toThrow(/does not match any mounted workspace root/)
+    })
+  })
+
+  it("refuses closeObligation as receipt-stale when changeset head moved past accepted decision (P1-01)", async () => {
+    const created = await root("d-stale-head")
+    mockListDecisions.mockResolvedValueOnce([
+      {
+        id: "dd-1",
+        runId: created.id,
+        status: "approved",
+        deliveryDecision: {
+          kind: "acceptance",
+          subject: { kind: "changeset", id: "cs-1" },
+          subjectRevision: "head-1",
+          outcome: { outcome: "approve", at: 1 },
+        },
+      },
+    ])
+    mockMatchesRevision.mockResolvedValueOnce(false)
+
+    const result = await api().closeObligation({
+      rootId: created.id,
+      receipt: { kind: "delivery-acceptance", ref: "dd-1" },
+      expectedRevision: created.revision,
+      expectedHeadSha: "head-1",
+      changesetId: "cs-1",
+    })
+    expect(result).toEqual({ outcome: "receipt-stale", reason: "head-changed" })
+    expect((await api().get(created.id))?.completionObligation?.closed).toBeUndefined()
   })
 })
 

@@ -51,6 +51,7 @@ import {
   isIssueTriageState,
   queryIssues,
   releaseIssueCompletionHoldRecord,
+  resetIssueCompletionHoldAcceptanceRecord,
   resolveIssue,
   resolveIssueProject,
   toIssueWire,
@@ -72,7 +73,7 @@ import type {
   PluginIssueRun,
   PluginIssuesAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/issues-api"
-import { requireOwnedExecutionRoot } from "./execution-roots-api"
+import { getOwnedExecutionRoot, requireOwnedExecutionRoot } from "./execution-roots-api"
 import { assertSyncConnection } from "./sync-api"
 import { getAuthConnection } from "@/lib/db/auth-connections"
 import { getRemoteDocumentConnection } from "@/lib/db/remote-document-connections"
@@ -276,6 +277,50 @@ export function createIssuesAPI(
         actions.push({ kind: "triage", to: patch.triage })
       }
       if (actions.length === 0) throw new Error("Nothing to change")
+      // Re-verify an accepted completion hold against the live changeset/PR head
+      // and root state right before moving the issue to `done` (P1-01 / B01).
+      if (patch.status === "done") {
+        const currentIssue = await requireIssue(ref)
+        const hold = currentIssue.completionHold
+        if (hold?.accepted) {
+          const holdingRoot = await getOwnedExecutionRoot(pluginId, hold.rootRunId)
+          if (
+            holdingRoot &&
+            (isTerminalRunStatus(holdingRoot.status) ||
+              Boolean(holdingRoot.completionObligation?.closed))
+          ) {
+            return { applied: 0, skipped: 1, failed: 0, reason: "acceptance-required" }
+          }
+          const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
+          const row = (await listDeliveryDecisions(hold.rootRunId)).find(
+            (entry) => entry.id === hold.accepted!.deliveryId
+          )
+          const decision = row?.deliveryDecision
+          const decisionValid =
+            Boolean(row) &&
+            row?.status === "approved" &&
+            decision?.kind === "acceptance" &&
+            decision?.outcome?.outcome === "approve"
+          let revisionMatches = decisionValid
+          if (decisionValid && decision?.subject.kind === "changeset") {
+            const verifier = await loadPort("changeset-acceptance")
+            revisionMatches = Boolean(
+              verifier &&
+              (await verifier.matchesRevision({
+                changesetId: decision.subject.id,
+                rootId: hold.rootRunId,
+                expectedRevision: hold.accepted.digest,
+              }))
+            )
+          }
+          if (!revisionMatches) {
+            await resetIssueCompletionHoldAcceptanceRecord(currentIssue.id, hold.rootRunId).catch(
+              () => undefined
+            )
+            return { applied: 0, skipped: 1, failed: 0, reason: "acceptance-required" }
+          }
+        }
+      }
       return apply(ref, actions)
     },
     assign: (ref, assignee) => apply(ref, [{ kind: "assignee", to: assignee }]),

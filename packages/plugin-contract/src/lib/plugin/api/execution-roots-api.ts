@@ -60,6 +60,14 @@ export interface PluginExecutionRootCloseInput {
   receipt: { kind: string; ref: string }
   /** The root's `revision` the decision to close was made on. */
   expectedRevision: number
+  /**
+   * When discharging a changeset-bound receipt (`delivery-acceptance` or
+   * `pull-request-merge`), the Host re-verifies the changeset (and published
+   * PR) still matches this head SHA before closing the obligation.
+   */
+  expectedHeadSha?: string
+  /** Optional changeset id when closing a `pull-request-merge` receipt. */
+  changesetId?: string
 }
 
 export type PluginExecutionRootCloseResult =
@@ -69,6 +77,8 @@ export type PluginExecutionRootCloseResult =
   | { outcome: "already-closed"; receipt: { kind: string; ref: string } }
   /** The root moved past `expectedRevision`: read it again and decide again. */
   | { outcome: "stale"; currentRevision: number }
+  /** The receipt's changeset/PR head moved past what was accepted, or the decision is no longer valid. */
+  | { outcome: "receipt-stale"; reason: string }
   | { outcome: "no-obligation" | "settled" }
 
 export interface PluginExecutionRootStopResult {
@@ -82,11 +92,22 @@ export interface PluginExecutionRootStopResult {
 /** Where a root's isolated workspace comes from (ADR-0264 §5). */
 export interface PluginExecutionRootWorkspaceInput {
   rootId: string
-  /** The Workspace whose primary root is checked out. */
+  /** The Workspace whose mounted root is checked out. */
   projectId: string
+  /**
+   * Optional explicit mounted `WorkspaceRoot.id` within `projectId`. When
+   * omitted, `issueProjectId` (if supplied) resolves the Project's bound
+   * repository/directory root before falling back to the Workspace primary root.
+   */
+  workspaceRootId?: string
+  /**
+   * Optional `IssueProject.id` whose bound `workspace-root` or `github-repo`
+   * resources select (and validate) the target checkout root.
+   */
+  issueProjectId?: string
   /** The branch the worktree is created on; engine runs land their work there. */
   branch: string
-  /** Where the branch starts. Default: the primary root's working state. */
+  /** Where the branch starts. Default: the resolved root's working state. */
   base?: { kind: "workingState" } | { kind: "gitRef"; gitRef: string } | { kind: "remoteDefault" }
 }
 
@@ -100,6 +121,8 @@ export interface PluginExecutionRootWorkspace {
   branch: string | null
   /** `active` while it can take work. */
   state: string
+  /** The mounted `WorkspaceRoot.id` that was checked out, when known. */
+  sourceRootId?: string
 }
 
 export interface PluginExecutionRootsAPI {

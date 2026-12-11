@@ -474,6 +474,28 @@ export async function releaseIssueCompletionHold(
   })
 }
 
+/**
+ * Clear an accepted receipt on a hold (keeping the hold active) when the
+ * Host discovers the accepted changeset/PR head was superseded before the
+ * issue could complete.
+ */
+export async function resetIssueCompletionHoldAcceptance(
+  issueId: string,
+  rootRunId: string,
+  now = Date.now()
+): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.issues, async () => {
+    const existing = await db.issues.get(issueId)
+    const hold = existing?.completionHold
+    if (!existing || !hold || hold.rootRunId !== rootRunId || !hold.accepted) return false
+    const nextHold = { ...hold }
+    delete nextHold.accepted
+    await db.issues.put({ ...existing, completionHold: nextHold, updatedAt: now })
+    return true
+  })
+}
+
 export interface AcceptIssueCompletionHoldInput {
   /** The root that holds the issue. */
   rootRunId: string

@@ -54,6 +54,7 @@ import {
   moveIssue,
   moveIssueToProject,
   releaseIssueCompletionHold,
+  resetIssueCompletionHoldAcceptance,
   removeIssueLabel,
   reorderIssues,
   setIssueAssignee,
@@ -1233,6 +1234,33 @@ describe("external refs (v223)", () => {
 })
 
 describe("schema-level guarantees", () => {
+  it("resets only a stale acceptance while keeping the owning root's hold intact (P1-01)", async () => {
+    const issue = await make()
+    await holdIssueCompletion(issue.id, { rootRunId: "root-1", profile: "pr-reviewed" }, 10)
+    await acceptIssueCompletionHold(
+      issue.id,
+      {
+        rootRunId: "root-1",
+        decisionId: "dd-1",
+        digest: "head-1",
+        label: "Accept",
+        by: HUMAN,
+      },
+      20
+    )
+    expect(await resetIssueCompletionHoldAcceptance(issue.id, "other-root", 30)).toBe(false)
+    expect((await getIssue(issue.id))?.completionHold?.accepted?.digest).toBe("head-1")
+
+    expect(await resetIssueCompletionHoldAcceptance(issue.id, "root-1", 31)).toBe(true)
+    const after = (await getIssue(issue.id))!
+    expect(after.completionHold).toMatchObject({ rootRunId: "root-1", profile: "pr-reviewed" })
+    expect(after.completionHold?.accepted).toBeUndefined()
+    // Automation is blocked again once acceptance is cleared.
+    expect(
+      await moveIssue({ id: issue.id, to: "done", by: { kind: "agent", id: "plugin:delivery" } })
+    ).toBe("acceptance-required")
+  })
+
   it("refuses a duplicate printed identifier at the index level", async () => {
     const issue = await make()
     await expect(
