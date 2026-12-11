@@ -834,13 +834,20 @@ function createCodexRolloutReducer(locator: string, host: HistoryReaderHost): Co
       return
     }
     if (kind === "subagentactivity") {
+      const activityKind = asString(item.kind).toLowerCase()
+      const phase =
+        activityKind.includes("end") ||
+        activityKind.includes("complete") ||
+        activityKind.includes("close")
+          ? "ended"
+          : "started"
       recordedEvents.push({
         eventId: `codex-event-${eventSequence}`,
         sequence: eventSequence++,
         at: recTimestamp,
         event: {
           kind: "subagent",
-          phase: asString(item.kind) || "activity",
+          phase,
           runtimeBinding: asString(item.agent_thread_id) || undefined,
         },
       })

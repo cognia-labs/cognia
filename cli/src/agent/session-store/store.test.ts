@@ -973,7 +973,14 @@ describe("importCanonical / delete", () => {
         role: "assistant" as const,
         text: "",
         reasoning: "internal reasoning trace",
-        parts: [{ type: "file" as const, mediaType: "image/png", url: "file:///chart.png" }],
+        parts: [
+          {
+            type: "file" as const,
+            name: "chart.png",
+            uri: "file:///chart.png",
+            mediaType: "image/png",
+          },
+        ],
         at: "2026-01-01T00:00:02.000Z",
       },
     ]
