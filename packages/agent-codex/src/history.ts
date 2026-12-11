@@ -58,13 +58,14 @@ export const CODEX_HISTORY_FORMAT: HistoryFormatInfo = Object.freeze({
   sourceId: CODEX_SESSION_SOURCE_ID,
   verifiedVersion: "0.150.1",
   verifiedAt: "2026-08-29",
-  acceptedExtensions: Object.freeze([".jsonl"]),
+  acceptedExtensions: Object.freeze([".jsonl", ".jsonl.zst"]),
 })
 
 const FALLBACK_TITLE = "Codex session"
 
 interface RolloutLine {
   timestamp?: string
+  ordinal?: number
   type?: string
   payload?: Record<string, unknown>
 }
@@ -182,19 +183,102 @@ function messageParts(payload: Record<string, unknown>): HistoryPart[] {
 
 /** Extract reasoning text (summary or text arrays / plain string). */
 function reasoningText(payload: Record<string, unknown>): string {
-  for (const key of ["summary", "content", "text"]) {
+  for (const key of ["summary_text", "summary", "content", "raw_content", "text"]) {
     const v = payload[key]
     if (typeof v === "string" && v) return v
     if (Array.isArray(v)) {
       const texts = v
-        .map((b) =>
-          b && typeof b === "object" ? asString((b as Record<string, unknown>).text) : ""
-        )
+        .map((b) => {
+          if (typeof b === "string") return b
+          return b && typeof b === "object" ? asString((b as Record<string, unknown>).text) : ""
+        })
         .filter(Boolean)
       if (texts.length) return texts.join("\n")
     }
   }
   return ""
+}
+
+function normalizeTurnItemKind(raw: unknown): string {
+  return asString(raw).replace(/_/g, "").toLowerCase()
+}
+
+function turnItemUserParts(content: unknown): { text: string; parts: HistoryPart[] } {
+  if (typeof content === "string") {
+    return content ? { text: content, parts: [historyText(content)] } : { text: "", parts: [] }
+  }
+  if (!Array.isArray(content)) return { text: "", parts: [] }
+  const texts: string[] = []
+  const parts: HistoryPart[] = []
+  for (const block of content) {
+    if (typeof block === "string") {
+      if (block) {
+        texts.push(block)
+        parts.push(historyText(block))
+      }
+      continue
+    }
+    if (!block || typeof block !== "object") continue
+    const value = block as Record<string, unknown>
+    if (typeof value.text === "string" && value.text) {
+      texts.push(value.text)
+      parts.push(historyText(value.text))
+    }
+    const imageObj =
+      value.image && typeof value.image === "object"
+        ? (value.image as Record<string, unknown>)
+        : undefined
+    const audioObj =
+      value.audio && typeof value.audio === "object"
+        ? (value.audio as Record<string, unknown>)
+        : undefined
+    const imageUrl =
+      asString(value.image_url) || asString(imageObj?.image_url) || asString(value.path)
+    const audioUrl = asString(value.audio_url) || asString(audioObj?.audio_url)
+    const blockType = normalizeTurnItemKind(value.type)
+    if (audioUrl) {
+      parts.push(historyFile({ mediaType: "audio/*", url: audioUrl }))
+    } else if (
+      imageUrl &&
+      (blockType === "image" ||
+        blockType === "localimage" ||
+        blockType === "inputimage" ||
+        Boolean(value.image_url) ||
+        Boolean(imageObj?.image_url))
+    ) {
+      parts.push(historyFile({ mediaType: "image/*", url: imageUrl }))
+    }
+  }
+  return { text: texts.join("\n"), parts }
+}
+
+function turnItemAgentParts(item: Record<string, unknown>): { text: string; parts: HistoryPart[] } {
+  if (typeof item.text === "string" && item.text) {
+    return { text: item.text, parts: [historyText(item.text)] }
+  }
+  const content = item.content
+  if (typeof content === "string") {
+    return content ? { text: content, parts: [historyText(content)] } : { text: "", parts: [] }
+  }
+  if (!Array.isArray(content)) return { text: "", parts: [] }
+  const texts: string[] = []
+  const parts: HistoryPart[] = []
+  for (const block of content) {
+    if (typeof block === "string") {
+      if (block) {
+        texts.push(block)
+        parts.push(historyText(block))
+      }
+      continue
+    }
+    if (!block || typeof block !== "object") continue
+    const value = block as Record<string, unknown>
+    if (typeof value.text === "string" && value.text) {
+      texts.push(value.text)
+      parts.push(historyText(value.text))
+    }
+  }
+  return { text: texts.join("\n"), parts }
 }
 
 function nestedString(value: unknown, key: string): string {
@@ -273,20 +357,48 @@ function parseRolloutLine(line: string): RolloutLine | null {
   }
 }
 
+interface CodexSessionMetaState {
+  sessionId: string
+  cwd?: string
+  sourceVersion?: string
+  relationKind?: CanonicalSessionRelationKind
+  parentNativeSessionId?: string
+  historyMode?: string
+  historyBaseEndOrdinal?: number
+  historyBaseRef?: string
+  forkedFromOrdinalExclusive?: number
+  subagentHistoryStartOrdinal?: number
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined
+}
+
 /** The session-meta facts both the parser and the summary read. */
-function readSessionMeta(
-  payload: Record<string, unknown>,
-  into: {
-    sessionId: string
-    cwd?: string
-    sourceVersion?: string
-    relationKind?: CanonicalSessionRelationKind
-    parentNativeSessionId?: string
-  }
-): void {
+function readSessionMeta(payload: Record<string, unknown>, into: CodexSessionMetaState): void {
   into.sessionId = asString(payload.id) || asString(payload.session_id) || into.sessionId
   into.cwd = asString(payload.cwd) || into.cwd
   into.sourceVersion = asString(payload.cli_version) || into.sourceVersion
+  const historyMode = asString(payload.history_mode)
+  if (historyMode) into.historyMode = historyMode
+  const historyBase =
+    payload.history_base && typeof payload.history_base === "object"
+      ? (payload.history_base as Record<string, unknown>)
+      : undefined
+  if (historyBase) {
+    const endOrdinal = nonNegativeInt(historyBase.end_ordinal_exclusive)
+    if (endOrdinal !== undefined) into.historyBaseEndOrdinal = endOrdinal
+    const ref =
+      asString(historyBase.thread_id) ||
+      asString(historyBase.rollout_id) ||
+      asString(historyBase.rollout_path)
+    if (ref) into.historyBaseRef = ref
+  }
+  const forkedOrdinal = nonNegativeInt(payload.forked_from_ordinal_exclusive)
+  if (forkedOrdinal !== undefined) into.forkedFromOrdinalExclusive = forkedOrdinal
+  const subagentStart = nonNegativeInt(payload.subagent_history_start_ordinal)
+  if (subagentStart !== undefined) into.subagentHistoryStartOrdinal = subagentStart
+
   const forkedFrom = asString(payload.forked_from_id)
   const parent =
     asString(payload.parent_thread_id) || nestedString(payload.source, "parent_thread_id")
@@ -296,32 +408,32 @@ function readSessionMeta(
   } else if (parent) {
     into.relationKind = "subagent"
     into.parentNativeSessionId = parent
+  } else if (historyBase) {
+    const baseThread = asString(historyBase.thread_id)
+    if (baseThread && baseThread !== into.sessionId) {
+      into.relationKind = "fork"
+      into.parentNativeSessionId = baseThread
+    }
   }
 }
 
-/**
- * Parse one rollout file. `locator` names the file; it stands in for the
- * session id when the rollout records none.
- */
-export function parseCodexRollout(
-  content: string,
-  locator: string,
-  host: HistoryReaderHost
-): ParsedHistorySession {
+interface CodexRolloutReducer {
+  processLine(line: string, lineIndex: number): void
+  finish(): ParsedHistorySession
+}
+
+function createCodexRolloutReducer(locator: string, host: HistoryReaderHost): CodexRolloutReducer {
   const messages: HistoryMessage[] = []
   const toolIndex = new Map<string, { m: number; p: number }>()
-  const meta: {
-    sessionId: string
-    cwd?: string
-    sourceVersion?: string
-    relationKind?: CanonicalSessionRelationKind
-    parentNativeSessionId?: string
-  } = { sessionId: "" }
+  const itemMessageIndex = new Map<string, number>()
+  const meta: CodexSessionMetaState = { sessionId: "" }
   let model: string | undefined
   let firstUserText = ""
   let createdAt = 0
   let updatedAt = 0
   let lifecycle: CanonicalSessionLifecycle | undefined
+  let expectedOrdinal: number | undefined
+  let recordedHistoryBaseLoss = false
   const plans: CanonicalSessionPlan[] = []
   const goals: CanonicalSessionGoal[] = []
   const tasks: CanonicalSessionTask[] = []
@@ -349,22 +461,421 @@ export function parseCodexRollout(
   >()
   const prevTotal: CumulativeTokens = { input: 0, output: 0, cacheRead: 0 }
   const diagnostic = (value: unknown) => boundedDiagnostic(value, host)
-  const push = (message: HistoryMessage) => {
+  const push = (message: HistoryMessage, itemId?: string) => {
+    if (itemId) {
+      const existingIndex = itemMessageIndex.get(itemId)
+      if (existingIndex !== undefined) {
+        messages[existingIndex] = { ...messages[existingIndex], ...message }
+        if (message.role === "assistant") lastAssistantIndex = existingIndex
+        return existingIndex
+      }
+    }
     messages.push(message)
+    const index = messages.length - 1
+    if (itemId) itemMessageIndex.set(itemId, index)
     if (message.role === "assistant") {
-      lastAssistantIndex = messages.length - 1
+      lastAssistantIndex = index
       const indices = assistantTurns.get(currentTurnId) ?? []
       indices.push(lastAssistantIndex)
       assistantTurns.set(currentTurnId, indices)
     }
-    return messages.length - 1
+    return index
   }
-  const pushTool = (part: HistoryToolPart, createdAtMs: number) =>
-    push({ role: "assistant", parts: [part], createdAt: createdAtMs })
+  const pushTool = (part: HistoryToolPart, createdAtMs: number, itemId?: string) =>
+    push({ role: "assistant", parts: [part], createdAt: createdAtMs }, itemId)
 
-  for (const [lineIndex, line] of content.split("\n").entries()) {
+  const handleCompletedTurnItem = (
+    item: Record<string, unknown>,
+    recTimestamp: string | undefined,
+    ms: number
+  ): void => {
+    const kind = normalizeTurnItemKind(item.type)
+    const itemId = asString(item.id) || undefined
+
+    if (kind === "usermessage") {
+      const { text, parts } = turnItemUserParts(item.content)
+      if (parts.length === 0) return
+      if (!firstUserText && text) firstUserText = text
+      push({ role: "user", parts, createdAt: ms }, itemId)
+      return
+    }
+    if (kind === "agentmessage") {
+      const { text, parts } = turnItemAgentParts(item)
+      if (parts.length === 0) return
+      const phase = asString(item.phase)
+      const commentary =
+        phase === "commentary"
+          ? ({
+              type: "commentary",
+              text,
+              ...(itemId ? { messageId: itemId } : {}),
+              source: "codex",
+            } satisfies HistoryPart)
+          : undefined
+      push(
+        {
+          role: "assistant",
+          parts: commentary ? [commentary] : parts,
+          createdAt: ms,
+          ...(phase ? { annotations: { codexMessage: { phase } } } : {}),
+        },
+        itemId
+      )
+      return
+    }
+    if (kind === "reasoning") {
+      const text = reasoningText(item)
+      if (!text) return
+      push({ role: "assistant", parts: [historyReasoning(text)], createdAt: ms }, itemId)
+      return
+    }
+    if (kind === "commandexecution") {
+      const callId = itemId || `command-${messages.length}`
+      const status = asString(item.status) || "completed"
+      const exitCode = typeof item.exit_code === "number" ? item.exit_code : undefined
+      const output = asString(item.aggregated_output)
+      const failed =
+        status === "failed" || status === "declined" || (exitCode !== undefined && exitCode !== 0)
+      const resultPayload = {
+        ...(output ? { output } : {}),
+        ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+        status,
+      }
+      const index = pushTool(
+        historyTool({
+          name: "command_execution",
+          toolCallId: callId,
+          input: {
+            ...(Array.isArray(item.command) ? { command: item.command } : {}),
+            ...(item.cwd !== undefined ? { cwd: item.cwd } : {}),
+            ...(item.source !== undefined ? { source: item.source } : {}),
+          },
+          result: failed
+            ? { ok: false, errorText: output || JSON.stringify(resultPayload) }
+            : { ok: true, output: output || resultPayload },
+          status,
+        }),
+        ms,
+        itemId
+      )
+      toolIndex.set(callId, { m: index, p: 0 })
+      return
+    }
+    if (kind === "mcptoolcall") {
+      const callId = itemId || `mcp-${messages.length}`
+      const server = asString(item.server)
+      const tool = asString(item.tool) || "mcp_tool"
+      const name = server ? `${server}.${tool}` : tool
+      const status = asString(item.status) || "completed"
+      const errorObj =
+        item.error && typeof item.error === "object"
+          ? (item.error as Record<string, unknown>)
+          : undefined
+      const resultObj =
+        item.result && typeof item.result === "object"
+          ? (item.result as Record<string, unknown>)
+          : undefined
+      const failed = status === "failed" || Boolean(errorObj) || resultObj?.is_error === true
+      const index = pushTool(
+        historyTool({
+          name,
+          toolCallId: callId,
+          input: parseMaybeJson(item.arguments),
+          ...(item.result !== undefined || errorObj
+            ? {
+                result: failed
+                  ? {
+                      ok: false,
+                      errorText:
+                        asString(errorObj?.message) ||
+                        stringifyToolResult(item.error ?? item.result),
+                    }
+                  : { ok: true, output: item.result },
+              }
+            : {}),
+          status,
+        }),
+        ms,
+        itemId
+      )
+      toolIndex.set(callId, { m: index, p: 0 })
+      return
+    }
+    if (kind === "dynamictoolcall") {
+      const callId = itemId || `dynamic-tool-${messages.length}`
+      const namespace = asString(item.namespace)
+      const tool = asString(item.tool) || "dynamic_tool"
+      const name = namespace ? `${namespace}.${tool}` : tool
+      const status = asString(item.status) || "completed"
+      const failed = status === "failed" || item.success === false || Boolean(asString(item.error))
+      const index = pushTool(
+        historyTool({
+          name,
+          toolCallId: callId,
+          input: parseMaybeJson(item.arguments),
+          ...(item.content_items !== undefined ||
+          item.error !== undefined ||
+          item.success !== undefined
+            ? {
+                result: failed
+                  ? {
+                      ok: false,
+                      errorText:
+                        asString(item.error) || stringifyToolResult(item.content_items ?? status),
+                    }
+                  : { ok: true, output: item.content_items ?? { status } },
+              }
+            : {}),
+          status,
+        }),
+        ms,
+        itemId
+      )
+      toolIndex.set(callId, { m: index, p: 0 })
+      return
+    }
+    if (kind === "filechange") {
+      const callId = itemId || `file-change-${messages.length}`
+      const status = asString(item.status) || "completed"
+      const failed = status === "failed" || status === "declined"
+      const output = {
+        ...(asString(item.stdout) ? { stdout: asString(item.stdout) } : {}),
+        ...(asString(item.stderr) ? { stderr: asString(item.stderr) } : {}),
+        status,
+      }
+      const index = pushTool(
+        historyTool({
+          name: "file_change",
+          toolCallId: callId,
+          input: item.changes && typeof item.changes === "object" ? { changes: item.changes } : {},
+          result: failed
+            ? { ok: false, errorText: asString(item.stderr) || JSON.stringify(output) }
+            : { ok: true, output },
+          status,
+        }),
+        ms,
+        itemId
+      )
+      toolIndex.set(callId, { m: index, p: 0 })
+      return
+    }
+    if (kind === "websearch") {
+      const callId = itemId || `web-${messages.length}`
+      pushTool(
+        historyTool({
+          name: "web_search",
+          toolCallId: callId,
+          input: {
+            query: asString(item.query),
+            ...(item.action !== undefined ? { action: item.action } : {}),
+          },
+          result: { ok: true, output: item.results ?? { status: "completed" } },
+          status: "completed",
+        }),
+        ms,
+        itemId
+      )
+      return
+    }
+    if (kind === "imagegeneration") {
+      const callId = itemId || `image-${messages.length}`
+      const result = asString(item.result)
+      const status = asString(item.status) || "completed"
+      const output = {
+        ...(result ? { base64: result } : {}),
+        ...(item.saved_path ? { saved_path: item.saved_path } : {}),
+        status,
+      }
+      pushTool(
+        historyTool({
+          name: "image_generation",
+          toolCallId: callId,
+          input: { revisedPrompt: asString(item.revised_prompt) || undefined },
+          result:
+            status === "failed"
+              ? { ok: false, errorText: stringifyToolResult(output) }
+              : { ok: true, output },
+          status,
+        }),
+        ms,
+        itemId
+      )
+      return
+    }
+    if (kind === "imageview") {
+      const callId = itemId || `image-view-${messages.length}`
+      pushTool(
+        historyTool({
+          name: "image_view",
+          toolCallId: callId,
+          input: { path: item.path },
+          result: { ok: true, output: { path: item.path } },
+          status: "completed",
+        }),
+        ms,
+        itemId
+      )
+      return
+    }
+    if (kind === "plan") {
+      const text = asString(item.text)
+      if (!text) return
+      plans.push({
+        planId: itemId || `plan-${plans.length + 1}`,
+        status: "completed",
+        steps: text
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
+        updatedAt: recTimestamp,
+      })
+      push({ role: "assistant", parts: [historyText(text)], createdAt: ms }, itemId)
+      return
+    }
+    if (kind === "contextcompaction") {
+      const note = "Context compacted"
+      push({ role: "system", parts: [historyText(note)], createdAt: ms }, itemId)
+      history.push({
+        historyId: itemId || `compaction-${history.length + 1}`,
+        kind: "compaction",
+        at: recTimestamp,
+        summary: note,
+      })
+      return
+    }
+    if (kind === "collabagenttoolcall") {
+      const callId = itemId || `collab-${tasks.length + 1}`
+      const receivers = Array.isArray(item.receiver_thread_ids)
+        ? item.receiver_thread_ids.map(asString).filter(Boolean)
+        : []
+      const firstChild = receivers[0]
+      const task: CanonicalSessionTask = {
+        taskId: callId,
+        description: asString(item.prompt) || undefined,
+        status: lifecycleStatus(item.status),
+        toolCallId: callId,
+        ...(firstChild
+          ? {
+              childCanonicalSessionId: `canon:${CODEX_SESSION_SOURCE_ID}:${importedSessionId(
+                CODEX_SESSION_SOURCE_ID,
+                firstChild
+              )}`,
+            }
+          : {}),
+        endedAt: recTimestamp,
+      }
+      const existingTask = tasks.findIndex((candidate) => candidate.taskId === callId)
+      if (existingTask >= 0) tasks[existingTask] = task
+      else tasks.push(task)
+      pushTool(
+        historyTool({
+          name: `collab_${asString(item.tool) || "agent"}`,
+          toolCallId: callId,
+          input: {
+            ...(asString(item.prompt) ? { prompt: asString(item.prompt) } : {}),
+            ...(receivers.length > 0 ? { receiver_thread_ids: receivers } : {}),
+          },
+          result:
+            asString(item.status) === "failed"
+              ? { ok: false, errorText: stringifyToolResult(item.agents_states ?? item.status) }
+              : { ok: true, output: item.agents_states ?? { status: item.status } },
+          status: asString(item.status) || "completed",
+        }),
+        ms,
+        itemId
+      )
+      return
+    }
+    if (kind === "functioncalloutput") {
+      const callId = itemId || `fn-output-${messages.length}`
+      const loc = toolIndex.get(callId)
+      const output = extractOutput(item.output)
+      if (loc) {
+        const part = messages[loc.m]?.parts[loc.p]
+        if (part?.type === "tool") {
+          messages[loc.m].parts[loc.p] = {
+            ...part,
+            result: isCodexToolError(item.output)
+              ? {
+                  ok: false,
+                  errorText: typeof output === "string" ? output : JSON.stringify(output),
+                }
+              : { ok: true, output },
+          }
+          return
+        }
+      }
+      pushTool(
+        historyTool({
+          name: asString(item.name) || "tool",
+          toolCallId: callId,
+          input: {},
+          result: isCodexToolError(item.output)
+            ? { ok: false, errorText: typeof output === "string" ? output : JSON.stringify(output) }
+            : { ok: true, output },
+          status: "completed",
+        }),
+        ms,
+        itemId
+      )
+      return
+    }
+    if (kind === "hookprompt") {
+      const fragments = Array.isArray(item.fragments) ? item.fragments : []
+      const text = fragments
+        .map((fragment) =>
+          fragment && typeof fragment === "object"
+            ? asString((fragment as Record<string, unknown>).text)
+            : ""
+        )
+        .filter(Boolean)
+        .join("\n")
+      if (text) push({ role: "system", parts: [historyText(text)], createdAt: ms }, itemId)
+      return
+    }
+    if (kind === "subagentactivity") {
+      recordedEvents.push({
+        eventId: `codex-event-${eventSequence}`,
+        sequence: eventSequence++,
+        at: recTimestamp,
+        event: {
+          kind: "subagent",
+          phase: asString(item.kind) || "activity",
+          runtimeBinding: asString(item.agent_thread_id) || undefined,
+        },
+      })
+      return
+    }
+    if (kind === "enteredreviewmode" || kind === "exitedreviewmode") {
+      const hint =
+        asString(item.user_facing_hint) ||
+        (kind === "enteredreviewmode" ? "Entered review mode" : "Exited review mode")
+      push({ role: "system", parts: [historyText(hint)], createdAt: ms }, itemId)
+      return
+    }
+    recordedEvents.push({
+      eventId: `codex-event-${eventSequence}`,
+      sequence: eventSequence++,
+      at: recTimestamp,
+      event: {
+        kind: "diagnostic",
+        runtime: "codex",
+        payload: {
+          type: `item_completed.${asString(item.type) || "unknown"}`,
+          summary: diagnostic(item),
+        },
+      },
+    })
+    losses.push({
+      path: `event_msg.item_completed.${asString(item.type) || "unknown"}`,
+      kind: "approximated",
+      detail: "Unknown Codex TurnItem retained as a bounded redacted diagnostic.",
+    })
+  }
+
+  const processLine = (line: string, lineIndex: number): void => {
     const trimmed = line.trim()
-    if (!trimmed) continue
+    if (!trimmed) return
     let rec: RolloutLine
     try {
       rec = JSON.parse(trimmed) as RolloutLine
@@ -374,7 +885,7 @@ export function parseCodexRollout(
         kind: "dropped",
         detail: "Unparseable rollout record.",
       })
-      continue
+      return
     }
     const ms = tsToMs(rec.timestamp, updatedAt || Date.now())
     if (!createdAt) createdAt = ms
@@ -384,22 +895,64 @@ export function parseCodexRollout(
     if (rec.type === "session_meta") {
       readSessionMeta(payload, meta)
       model = asString(payload.model) || asString(payload.model_provider) || model
-      continue
+      if (
+        meta.historyBaseEndOrdinal !== undefined &&
+        meta.historyBaseEndOrdinal > 0 &&
+        expectedOrdinal === undefined
+      ) {
+        expectedOrdinal = meta.historyBaseEndOrdinal
+      }
+      if (
+        meta.historyBaseEndOrdinal !== undefined &&
+        meta.historyBaseEndOrdinal > 0 &&
+        !recordedHistoryBaseLoss
+      ) {
+        recordedHistoryBaseLoss = true
+        losses.push({
+          path: "session_meta.history_base",
+          kind: "summarized",
+          detail: `Paginated rollout inherits ordinals 0..${meta.historyBaseEndOrdinal} from ancestor ${meta.historyBaseRef ?? "rollout"}.`,
+        })
+      }
+      return
     }
+
+    const ordinal = nonNegativeInt(rec.ordinal)
+    if (ordinal !== undefined) {
+      if (expectedOrdinal !== undefined && ordinal < expectedOrdinal) {
+        return
+      }
+      if (
+        meta.subagentHistoryStartOrdinal !== undefined &&
+        ordinal < meta.subagentHistoryStartOrdinal
+      ) {
+        expectedOrdinal = ordinal + 1
+        return
+      }
+      if (expectedOrdinal !== undefined && ordinal > expectedOrdinal) {
+        losses.push({
+          path: `rollout.ordinal_gap[${expectedOrdinal}..${ordinal})`,
+          kind: "dropped",
+          detail: `Missing paginated rollout ordinal range ${expectedOrdinal}..${ordinal}.`,
+        })
+      }
+      expectedOrdinal = ordinal + 1
+    }
+
     if (rec.type === "turn_context") {
       const turnId = asString(payload.turn_id) || currentTurnId
       if (turnId !== currentTurnId) lastAssistantIndex = -1
       currentTurnId = turnId
       model = asString(payload.model) || model
       if (model) modelsByTurn.set(currentTurnId, model)
-      continue
+      return
     }
     if (rec.type === "token_usage_record") {
       const threadId = asString(payload.thread_id)
-      if (threadId && meta.sessionId && threadId !== meta.sessionId) continue
+      if (threadId && meta.sessionId && threadId !== meta.sessionId) return
       const turnId = asString(payload.turn_id) || currentTurnId
       const responseId = asString(payload.response_id)
-      if (!responseId || !payload.usage || typeof payload.usage !== "object") continue
+      if (!responseId || !payload.usage || typeof payload.usage !== "object") return
       const key = JSON.stringify([turnId, responseId])
       const previous = responseUsage.get(key)
       if (!previous || ms >= previous.ms) {
@@ -412,10 +965,19 @@ export function parseCodexRollout(
           model,
         })
       }
-      continue
+      return
     }
     if (rec.type === "event_msg") {
       const eventType = asString(payload.type)
+      if (eventType === "item_started") return
+      if (eventType === "item_completed") {
+        const itemTurnId = asString(payload.turn_id)
+        if (itemTurnId) currentTurnId = itemTurnId
+        if (payload.item && typeof payload.item === "object") {
+          handleCompletedTurnItem(payload.item as Record<string, unknown>, rec.timestamp, ms)
+        }
+        return
+      }
       if (eventType === "token_count") {
         const info = (
           payload.info && typeof payload.info === "object" ? payload.info : payload
@@ -434,7 +996,7 @@ export function parseCodexRollout(
           at: rec.timestamp,
           event: { kind: "usage", usage: diagnostic(info) as Record<string, unknown> },
         })
-        continue
+        return
       }
       if (eventType === "turn_started" || eventType === "task_started") {
         currentTurnId = asString(payload.turn_id) || currentTurnId
@@ -447,7 +1009,7 @@ export function parseCodexRollout(
           at: rec.timestamp,
           event: { kind: "lifecycle", phase: "started" },
         })
-        continue
+        return
       }
       if (eventType === "turn_complete" || eventType === "task_complete") {
         const error = payload.error
@@ -467,7 +1029,7 @@ export function parseCodexRollout(
             ? { kind: "failure", code: "turn_complete", message: lifecycle.error ?? "Turn failed" }
             : { kind: "lifecycle", phase: "ended" },
         })
-        continue
+        return
       }
       if (eventType === "turn_aborted") {
         lifecycle = {
@@ -484,7 +1046,7 @@ export function parseCodexRollout(
           at: rec.timestamp,
           event: { kind: "lifecycle", phase: "interrupted", detail: lifecycle.error },
         })
-        continue
+        return
       }
       if (eventType === "plan_update") {
         const entries = Array.isArray(payload.plan) ? payload.plan : []
@@ -508,7 +1070,7 @@ export function parseCodexRollout(
             .filter(Boolean),
           updatedAt: rec.timestamp,
         })
-        continue
+        return
       }
       if (eventType === "goal_update") {
         const description =
@@ -529,7 +1091,7 @@ export function parseCodexRollout(
             updatedAt: rec.timestamp,
           })
         }
-        continue
+        return
       }
       if (eventType === "context_compacted") {
         history.push({
@@ -543,7 +1105,7 @@ export function parseCodexRollout(
           at: rec.timestamp,
           event: { kind: "compact", trigger: "auto" },
         })
-        continue
+        return
       }
       if (eventType === "thread_rolled_back") {
         history.push({
@@ -552,7 +1114,7 @@ export function parseCodexRollout(
           at: rec.timestamp,
           summary: `${numOf(payload.num_turns)} turn(s) removed`,
         })
-        continue
+        return
       }
       if (eventType === "collab_agent_spawn_begin" || eventType === "collab_agent_spawn_end") {
         const taskId = asString(payload.call_id) || `collab-${tasks.length + 1}`
@@ -587,7 +1149,7 @@ export function parseCodexRollout(
             runtimeBinding: asString(payload.new_thread_id) || undefined,
           },
         })
-        continue
+        return
       }
       if (eventType === "warning" || eventType === "error") {
         const text = eventText(payload)
@@ -601,7 +1163,7 @@ export function parseCodexRollout(
               ? { kind: "warning", code: "codex", message: text }
               : { kind: "failure", code: "codex", message: text },
         })
-        continue
+        return
       }
       if (eventType) {
         recordedEvents.push({
@@ -620,7 +1182,7 @@ export function parseCodexRollout(
           detail: "Unknown Codex event retained as a bounded redacted diagnostic.",
         })
       }
-      continue
+      return
     }
     // Context-compaction boundary: a system marker keeps the compacted
     // history visible in the imported transcript.
@@ -633,7 +1195,7 @@ export function parseCodexRollout(
         at: rec.timestamp,
         summary: note,
       })
-      continue
+      return
     }
     if (rec.type !== "response_item") {
       recordedEvents.push({
@@ -651,7 +1213,7 @@ export function parseCodexRollout(
         kind: "approximated",
         detail: "Unknown Codex rollout item retained as a bounded redacted diagnostic.",
       })
-      continue
+      return
     }
 
     const itemType = asString(payload.type)
@@ -671,12 +1233,12 @@ export function parseCodexRollout(
         kind: "approximated",
         detail: "Ghost snapshot retained as a bounded redacted diagnostic.",
       })
-      continue
+      return
     }
 
     if (itemType === "agent_message") {
       const text = messageText(payload)
-      if (!text) continue
+      if (!text) return
       const author = asString(payload.author) || meta.sessionId || "agent"
       const recipient = asString(payload.recipient) || undefined
       interAgentMessages.push({
@@ -692,7 +1254,7 @@ export function parseCodexRollout(
         createdAt: ms,
         annotations: { codexAgentMessage: { author, recipient } },
       })
-      continue
+      return
     }
 
     if (itemType === "message") {
@@ -701,7 +1263,7 @@ export function parseCodexRollout(
       const phase = asString(payload.phase) || asString(payload.channel)
       const text = messageText(payload)
       const contentParts = messageParts(payload)
-      if (contentParts.length === 0) continue
+      if (contentParts.length === 0) return
       if (role === "user" && !firstUserText) firstUserText = text
       const commentary =
         role === "assistant" && phase === "commentary"
@@ -716,20 +1278,26 @@ export function parseCodexRollout(
         ...(role === "system" ? { role: nativeRole } : {}),
         ...(role === "assistant" && phase ? { phase } : {}),
       }
-      push({
-        role,
-        parts: commentary ? [commentary] : contentParts,
-        createdAt: ms,
-        ...(Object.keys(annotation).length ? { annotations: { codexMessage: annotation } } : {}),
-      })
-      continue
+      push(
+        {
+          role,
+          parts: commentary ? [commentary] : contentParts,
+          createdAt: ms,
+          ...(Object.keys(annotation).length ? { annotations: { codexMessage: annotation } } : {}),
+        },
+        asString(payload.id) || undefined
+      )
+      return
     }
 
     if (itemType === "reasoning") {
       const text = reasoningText(payload)
-      if (!text) continue
-      push({ role: "assistant", parts: [historyReasoning(text)], createdAt: ms })
-      continue
+      if (!text) return
+      push(
+        { role: "assistant", parts: [historyReasoning(text)], createdAt: ms },
+        asString(payload.id) || undefined
+      )
+      return
     }
 
     if (itemType === "local_shell_call") {
@@ -747,7 +1315,7 @@ export function parseCodexRollout(
         ms
       )
       toolIndex.set(callId, { m: index, p: 0 })
-      continue
+      return
     }
 
     if (itemType === "web_search_call") {
@@ -767,7 +1335,7 @@ export function parseCodexRollout(
         }),
         ms
       )
-      continue
+      return
     }
 
     if (itemType === "image_generation_call") {
@@ -791,7 +1359,7 @@ export function parseCodexRollout(
         }),
         ms
       )
-      continue
+      return
     }
 
     if (itemType === "tool_search_call") {
@@ -810,7 +1378,7 @@ export function parseCodexRollout(
         ms
       )
       toolIndex.set(callId, { m: index, p: 0 })
-      continue
+      return
     }
 
     if (itemType === "tool_search_output") {
@@ -827,7 +1395,7 @@ export function parseCodexRollout(
           status: asString(payload.status),
         }
       }
-      continue
+      return
     }
 
     if (itemType === "function_call" || itemType === "custom_tool_call") {
@@ -836,15 +1404,15 @@ export function parseCodexRollout(
       const input = parseMaybeJson(payload.arguments ?? payload.input)
       const index = pushTool(historyTool({ name, toolCallId: callId, input }), ms)
       toolIndex.set(callId, { m: index, p: 0 })
-      continue
+      return
     }
 
     if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
       const callId = asString(payload.call_id) || asString(payload.id)
       const loc = callId ? toolIndex.get(callId) : undefined
-      if (!loc) continue
+      if (!loc) return
       const part = messages[loc.m]?.parts[loc.p]
-      if (part?.type !== "tool") continue
+      if (part?.type !== "tool") return
       const output = extractOutput(payload.output)
       messages[loc.m].parts[loc.p] = {
         ...part,
@@ -852,7 +1420,7 @@ export function parseCodexRollout(
           ? { ok: false, errorText: typeof output === "string" ? output : JSON.stringify(output) }
           : { ok: true, output },
       }
-      continue
+      return
     }
 
     recordedEvents.push({
@@ -872,67 +1440,122 @@ export function parseCodexRollout(
     })
   }
 
-  // Canonical receipts supersede token_count fallback for their own turn. A
-  // response may be corrected or repeated; only its latest receipt contributes.
-  const canonicalTurns = new Map<string, HistoryUsage>()
-  const turnModels = new Map<string, string | undefined>()
-  for (const receipt of responseUsage.values()) {
-    const sum = canonicalTurns.get(receipt.turnId) ?? {
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadInputTokens: 0,
-    }
-    sum.inputTokens += receipt.usage.inputTokens
-    sum.outputTokens += receipt.usage.outputTokens
-    sum.cacheReadInputTokens =
-      (sum.cacheReadInputTokens ?? 0) + (receipt.usage.cacheReadInputTokens ?? 0)
-    if (receipt.usage.reasoningTokens)
-      sum.reasoningTokens = (sum.reasoningTokens ?? 0) + receipt.usage.reasoningTokens
-    canonicalTurns.set(receipt.turnId, sum)
-    turnModels.set(receipt.turnId, receipt.model)
-    recordedEvents.push({
-      eventId: `codex-event-${eventSequence}`,
-      sequence: eventSequence++,
-      turnId: receipt.turnId || undefined,
-      at: receipt.at,
-      event: { kind: "usage", usage: { ...receipt.usage, responseId: receipt.responseId } },
-    })
-  }
-  for (const [turnId, usage] of canonicalTurns) {
-    const indices = assistantTurns.get(turnId) ?? []
-    for (const index of indices) {
-      delete messages[index].usage
-      delete messages[index].usageModel
-    }
-    const index = indices.at(-1)
-    if (index !== undefined) {
-      messages[index].usage = usage
-      messages[index].usageModel = modelsByTurn.get(turnId) ?? turnModels.get(turnId)
-    }
-  }
-
-  const now = Date.now()
   return {
-    sourceId: CODEX_SESSION_SOURCE_ID,
-    originalSessionId: meta.sessionId || locator,
-    cwd: meta.cwd,
-    model,
-    title: deriveTitle(firstUserText, FALLBACK_TITLE),
-    messages,
-    createdAt: createdAt || now,
-    updatedAt: updatedAt || now,
-    sourceVersion: meta.sourceVersion,
-    relationKind: meta.relationKind,
-    parentNativeSessionId: meta.parentNativeSessionId,
-    lifecycle,
-    goals,
-    plans,
-    tasks,
-    history,
-    interAgentMessages,
-    recordedEvents,
-    losses,
+    processLine,
+    finish(): ParsedHistorySession {
+      // Canonical receipts supersede token_count fallback for their own turn. A
+      // response may be corrected or repeated; only its latest receipt contributes.
+      const canonicalTurns = new Map<string, HistoryUsage>()
+      const turnModels = new Map<string, string | undefined>()
+      for (const receipt of responseUsage.values()) {
+        const sum = canonicalTurns.get(receipt.turnId) ?? {
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadInputTokens: 0,
+        }
+        sum.inputTokens += receipt.usage.inputTokens
+        sum.outputTokens += receipt.usage.outputTokens
+        sum.cacheReadInputTokens =
+          (sum.cacheReadInputTokens ?? 0) + (receipt.usage.cacheReadInputTokens ?? 0)
+        if (receipt.usage.reasoningTokens)
+          sum.reasoningTokens = (sum.reasoningTokens ?? 0) + receipt.usage.reasoningTokens
+        canonicalTurns.set(receipt.turnId, sum)
+        turnModels.set(receipt.turnId, receipt.model)
+        recordedEvents.push({
+          eventId: `codex-event-${eventSequence}`,
+          sequence: eventSequence++,
+          turnId: receipt.turnId || undefined,
+          at: receipt.at,
+          event: { kind: "usage", usage: { ...receipt.usage, responseId: receipt.responseId } },
+        })
+      }
+      for (const [turnId, usage] of canonicalTurns) {
+        const indices = assistantTurns.get(turnId) ?? []
+        for (const index of indices) {
+          delete messages[index].usage
+          delete messages[index].usageModel
+        }
+        const index = indices.at(-1)
+        if (index !== undefined) {
+          messages[index].usage = usage
+          messages[index].usageModel = modelsByTurn.get(turnId) ?? turnModels.get(turnId)
+        }
+      }
+
+      const now = Date.now()
+      return {
+        sourceId: CODEX_SESSION_SOURCE_ID,
+        originalSessionId: meta.sessionId || locator,
+        cwd: meta.cwd,
+        model,
+        title: deriveTitle(firstUserText, FALLBACK_TITLE),
+        messages,
+        createdAt: createdAt || now,
+        updatedAt: updatedAt || now,
+        sourceVersion: meta.sourceVersion,
+        relationKind: meta.relationKind,
+        parentNativeSessionId: meta.parentNativeSessionId,
+        lifecycle,
+        goals,
+        plans,
+        tasks,
+        history,
+        interAgentMessages,
+        recordedEvents,
+        losses,
+      }
+    },
   }
+}
+
+/**
+ * Parse one rollout file synchronously. `locator` names the file; it stands in
+ * for the session id when the rollout records none.
+ */
+export function parseCodexRollout(
+  content: string,
+  locator: string,
+  host: HistoryReaderHost
+): ParsedHistorySession {
+  const reducer = createCodexRolloutReducer(locator, host)
+  let lineIndex = 0
+  let start = 0
+  while (start <= content.length) {
+    const end = content.indexOf("\n", start)
+    const slice = end === -1 ? content.slice(start) : content.slice(start, end)
+    reducer.processLine(slice, lineIndex++)
+    if (end === -1) break
+    start = end + 1
+  }
+  return reducer.finish()
+}
+
+const ASYNC_PARSE_YIELD_LINES = 512
+
+/**
+ * Async chunked rollout parser that yields via `yieldBudget` every 512 lines,
+ * preventing main-thread stalls on huge multi-megabyte rollouts (A22).
+ */
+export async function parseCodexRolloutAsync(
+  content: string,
+  locator: string,
+  host: HistoryReaderHost,
+  yieldBudget: () => Promise<void>
+): Promise<ParsedHistorySession> {
+  const reducer = createCodexRolloutReducer(locator, host)
+  let lineIndex = 0
+  let start = 0
+  while (start <= content.length) {
+    const end = content.indexOf("\n", start)
+    const slice = end === -1 ? content.slice(start) : content.slice(start, end)
+    reducer.processLine(slice, lineIndex++)
+    if (lineIndex % ASYNC_PARSE_YIELD_LINES === 0) {
+      await yieldBudget()
+    }
+    if (end === -1) break
+    start = end + 1
+  }
+  return reducer.finish()
 }
 
 /** First valid `timestamp` on a head/tail line; rollouts append in order. */
@@ -964,6 +1587,15 @@ export function summarizeCodexRollout(
   locator: string
 ): HistorySessionSummary | null {
   const lines = content.split("\n")
+  // Paginated rollouts (`item_completed`) and subagents with an inherited
+  // prefix need ordinal-aware filtering; fall straight to the exact pass.
+  if (
+    content.includes("subagent_history_start_ordinal") ||
+    content.includes('"type":"item_completed"') ||
+    content.includes('"type": "item_completed"')
+  ) {
+    return summarizeCodexRolloutSlow(lines, locator)
+  }
   // A marker absent from the whole file can never match a line, so its
   // per-line scan is skipped entirely.
   const hasMeta = content.includes('"type":"session_meta"')
@@ -1003,7 +1635,7 @@ export function summarizeCodexRollout(
   }
   if (count === 0) return summarizeCodexRolloutSlow(lines, locator)
 
-  const meta: Parameters<typeof readSessionMeta>[1] = { sessionId: "" }
+  const meta: CodexSessionMetaState = { sessionId: "" }
   for (const line of metaLines) readSessionMeta(parseRolloutLine(line)?.payload ?? {}, meta)
   let firstUserText = ""
   for (const line of messageLines) {
@@ -1020,17 +1652,34 @@ export function summarizeCodexRollout(
   return summaryOf(meta, locator, firstUserText, count, updatedAt || createdAt || Date.now())
 }
 
+const SUMMARY_TURN_ITEM_KINDS = new Set([
+  "usermessage",
+  "agentmessage",
+  "reasoning",
+  "commandexecution",
+  "mcptoolcall",
+  "dynamictoolcall",
+  "filechange",
+  "websearch",
+  "imagegeneration",
+  "imageview",
+  "plan",
+  "contextcompaction",
+  "collabagenttoolcall",
+  "hookprompt",
+])
+
 /**
- * Per-line JSON.parse fallback for files the marker scan reads as empty:
- * spaced or otherwise non-compact serialisation the `"type":"…"` substrings
- * cannot see. Runs only when the fast path counted nothing.
+ * Per-line JSON.parse fallback for files the marker scan reads as empty or
+ * paginated files with `item_completed` / ordinal-filtered subagent prefixes.
  */
 function summarizeCodexRolloutSlow(lines: string[], locator: string): HistorySessionSummary | null {
-  const meta: Parameters<typeof readSessionMeta>[1] = { sessionId: "" }
+  const meta: CodexSessionMetaState = { sessionId: "" }
   let firstUserText = ""
   let createdAt = 0
   let updatedAt = 0
   let count = 0
+  let expectedOrdinal: number | undefined
   for (const line of lines) {
     const rec = parseRolloutLine(line.trim())
     if (!rec) continue
@@ -1044,10 +1693,54 @@ function summarizeCodexRolloutSlow(lines: string[], locator: string): HistorySes
     const payload = rec.payload ?? {}
     if (rec.type === "session_meta") {
       readSessionMeta(payload, meta)
+      if (
+        meta.historyBaseEndOrdinal !== undefined &&
+        meta.historyBaseEndOrdinal > 0 &&
+        expectedOrdinal === undefined
+      ) {
+        expectedOrdinal = meta.historyBaseEndOrdinal
+      }
       continue
+    }
+    const ordinal = nonNegativeInt(rec.ordinal)
+    if (ordinal !== undefined) {
+      if (expectedOrdinal !== undefined && ordinal < expectedOrdinal) continue
+      if (
+        meta.subagentHistoryStartOrdinal !== undefined &&
+        ordinal < meta.subagentHistoryStartOrdinal
+      ) {
+        expectedOrdinal = ordinal + 1
+        continue
+      }
+      expectedOrdinal = ordinal + 1
     }
     if (rec.type === "compacted") {
       count += 1
+      continue
+    }
+    if (rec.type === "event_msg" && asString(payload.type) === "item_completed") {
+      const item =
+        payload.item && typeof payload.item === "object"
+          ? (payload.item as Record<string, unknown>)
+          : undefined
+      if (!item) continue
+      const kind = normalizeTurnItemKind(item.type)
+      if (!SUMMARY_TURN_ITEM_KINDS.has(kind)) continue
+      if (kind === "usermessage") {
+        const { text, parts } = turnItemUserParts(item.content)
+        if (parts.length === 0) continue
+        count += 1
+        if (!firstUserText && text) firstUserText = text
+      } else if (kind === "agentmessage") {
+        const { parts } = turnItemAgentParts(item)
+        if (parts.length === 0) continue
+        count += 1
+      } else if (kind === "reasoning") {
+        if (!reasoningText(item)) continue
+        count += 1
+      } else {
+        count += 1
+      }
       continue
     }
     if (rec.type !== "response_item") continue
@@ -1070,7 +1763,7 @@ function summarizeCodexRolloutSlow(lines: string[], locator: string): HistorySes
 }
 
 function summaryOf(
-  meta: Parameters<typeof readSessionMeta>[1],
+  meta: CodexSessionMetaState,
   locator: string,
   firstUserText: string,
   messageCount: number,
@@ -1089,9 +1782,25 @@ function summaryOf(
   }
 }
 
-/** True for a file name the rollout format uses. */
+/** True for a file name the rollout format uses (plain JSONL or zstd-compressed). */
 export function isCodexRolloutFileName(name: string): boolean {
-  return name.toLowerCase().endsWith(".jsonl")
+  const lower = name.toLowerCase()
+  return lower.endsWith(".jsonl") || lower.endsWith(".jsonl.zst")
+}
+
+/**
+ * Drop `.jsonl.zst` siblings when an uncompressed `.jsonl` file with the same
+ * stem is present (matching upstream `RolloutFile::from_path` precedence, A19).
+ */
+export function dedupeCodexRolloutPaths(paths: readonly string[]): string[] {
+  const plain = new Set(
+    paths.filter((p) => p.toLowerCase().endsWith(".jsonl")).map((p) => p.toLowerCase())
+  )
+  return paths.filter((p) => {
+    const lower = p.toLowerCase()
+    if (!lower.endsWith(".jsonl.zst")) return true
+    return !plain.has(lower.slice(0, -4))
+  })
 }
 
 /** How likely a batch of picked files is a set of Codex rollouts. */
@@ -1099,7 +1808,11 @@ export function detectCodexRollouts(files: readonly HistoryPickedFile[]): Histor
   if (files.length === 0) return "no"
   const hinted = files.filter((f) => {
     const p = f.path.replace(/\\/g, "/")
-    return p.includes(".codex/sessions") || /rollout-.*\.jsonl$/.test(f.name)
+    return (
+      p.includes(".codex/sessions") ||
+      p.includes(".codex/archived_sessions") ||
+      /rollout-.*\.jsonl(\.zst)?$/i.test(f.name)
+    )
   })
   if (hinted.length > 0) return hinted.length === files.length ? "match" : "maybe"
   const looksCodex = files.some((f) => {

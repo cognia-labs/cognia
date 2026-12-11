@@ -35,8 +35,8 @@ import { CLAUDE_CODE_PRESET_ID } from "@cognia/agent-claude-code/manifest"
 import { redactText } from "@cognia/redact"
 import { walkFiles } from "../fs"
 import { everyBudget, mapBounded } from "../pacing"
-import { scanFileSummaries } from "../scan"
-import { buildImportedSessionGraph } from "../graph"
+import { findPickedFile, scanFileSummaries } from "../scan"
+import { buildImportedSessionGraph, refreshImportedSessionGraphRevision } from "../graph"
 import { historyMessagesToStored, historySummaryToSessionSummary } from "../history-to-stored"
 import { buildSubagentSnapshot } from "./claude-code-subagent"
 import { buildSession, importedMessageId, importedSessionId } from "../to-parts"
@@ -352,7 +352,7 @@ async function parseClaudeConversation(
 ): Promise<{ conversation: ImportedConversation; parsed: ParsedSession }> {
   let content: string
   if (input.pickedFiles?.length) {
-    const picked = input.pickedFiles.find((f) => f.path === ref.locator)
+    const picked = findPickedFile(input.pickedFiles, ref.locator)
     content = picked?.content ?? ""
   } else {
     content = await input.fs.readTextFile(ref.locator)
@@ -515,6 +515,6 @@ export const claudeCodeSessionSource: AgentSessionSourceAdapter = {
       if (parsed.recordedEvents.length > 0) root.session.recordedEvents = parsed.recordedEvents
       root.loss.losses.push(...parsed.losses)
     }
-    return graph
+    return refreshImportedSessionGraphRevision(graph)
   },
 }

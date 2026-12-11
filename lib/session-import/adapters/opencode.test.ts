@@ -559,21 +559,33 @@ describe("opencodeSessionSource", () => {
     expect(graph.nodes[0].session.header.source?.version).toBe("1.18.25")
   })
 
-  it("preserves first-match conversations and last-match structured state for duplicate IDs", async () => {
+  it("keeps conversation and structured state consistent for duplicate IDs selected by locator (A02)", async () => {
     setOpencodeReader(async () => [
       { ...SESSION, title: "first conversation", jobs: [{ id: "first-job", status: "pending" }] },
       { ...SESSION, title: "last conversation", jobs: [{ id: "last-job", status: "failed" }] },
     ])
     const input: SessionScanInput = { fs, home: "/home/u" }
-    const ref = { sourceId: "opencode", originalSessionId: SESSION.id, locator: SESSION.id }
-    const graph = await opencodeSessionSource.parseGraph!(ref, input)
-    expect(graph.nodes[0].conversation.session.title).toBe("first conversation")
-    expect(graph.nodes[0].session.tasks).toEqual([
-      expect.objectContaining({ taskId: "last-job", status: "failed" }),
+    const firstRef = { sourceId: "opencode", originalSessionId: SESSION.id, locator: SESSION.id }
+    const secondRef = {
+      sourceId: "opencode",
+      originalSessionId: SESSION.id,
+      locator: `${SESSION.id}#1`,
+    }
+    const firstGraph = await opencodeSessionSource.parseGraph!(firstRef, input)
+    expect(firstGraph.nodes[0].conversation.session.title).toBe("first conversation")
+    expect(firstGraph.nodes[0].session.tasks).toEqual([
+      expect.objectContaining({ taskId: "first-job", status: "pending" }),
     ])
-    expect((await opencodeSessionSource.parseSession(ref, input)).session.title).toBe(
+    expect((await opencodeSessionSource.parseSession(firstRef, input)).session.title).toBe(
       "first conversation"
     )
+
+    const secondGraph = await opencodeSessionSource.parseGraph!(secondRef, input)
+    expect(secondGraph.nodes[0].conversation.session.title).toBe("last conversation")
+    expect(secondGraph.nodes[0].session.tasks).toEqual([
+      expect.objectContaining({ taskId: "last-job", status: "failed" }),
+    ])
+    expect(firstGraph.sourceRevision).not.toBe(secondGraph.sourceRevision)
   })
 
   it("preserves duplicate child order and skips cyclic descendants", async () => {

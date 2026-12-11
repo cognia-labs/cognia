@@ -73,7 +73,11 @@ export async function pickAndReadFiles(opts: PickFilesOptions = {}): Promise<Pic
         const out: PickedFile[] = []
         for (const f of files) {
           const content = await f.text()
-          out.push({ name: f.name, path: "", content })
+          const relPath =
+            "webkitRelativePath" in f && typeof f.webkitRelativePath === "string"
+              ? f.webkitRelativePath
+              : ""
+          out.push({ name: f.name, path: relPath, content })
         }
         resolve(out)
       } catch (err) {
@@ -279,7 +283,11 @@ export async function pickAndReadBinaryFiles(
         const out: PickedBinaryFile[] = []
         for (const f of files) {
           const buf = await f.arrayBuffer()
-          out.push({ name: f.name, path: "", bytes: new Uint8Array(buf) })
+          const relPath =
+            "webkitRelativePath" in f && typeof f.webkitRelativePath === "string"
+              ? f.webkitRelativePath
+              : ""
+          out.push({ name: f.name, path: relPath, bytes: new Uint8Array(buf) })
         }
         resolve(out)
       } catch (err) {
@@ -391,7 +399,10 @@ export async function pickStreamFiles(opts: PickFilesOptions = {}): Promise<Pick
       resolve(
         Array.from(input.files ?? []).map((file) => ({
           name: file.name,
-          path: "",
+          path:
+            "webkitRelativePath" in file && typeof file.webkitRelativePath === "string"
+              ? file.webkitRelativePath
+              : "",
           stream: () => blobFileStream(file),
         }))
       )

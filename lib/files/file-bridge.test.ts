@@ -262,6 +262,36 @@ describe("pickAndReadFiles — browser branch", () => {
     spy.mockRestore()
   })
 
+  it("preserves webkitRelativePath when provided by browser file picker (A01)", async () => {
+    const fakeFile = {
+      name: "rollout-a.jsonl",
+      webkitRelativePath: "2026/08/rollout-a.jsonl",
+      text: jest.fn(async () => "{}"),
+    }
+    const fakeInput = {
+      type: "",
+      multiple: true,
+      accept: "",
+      files: null as FileList | null,
+      onchange: null as null | (() => Promise<void>),
+      oncancel: null as null | (() => void),
+      click() {
+        const list = [fakeFile] as unknown as FileList
+        Object.assign(list, { length: 1 })
+        this.files = list
+        ;(this.onchange as () => Promise<void>)?.()
+      },
+    }
+    const spy = jest
+      .spyOn(document, "createElement")
+      .mockReturnValueOnce(fakeInput as unknown as HTMLElement)
+    const out = await pickAndReadFiles({ multiple: true })
+    expect(out).toEqual([
+      { name: "rollout-a.jsonl", path: "2026/08/rollout-a.jsonl", content: "{}" },
+    ])
+    spy.mockRestore()
+  })
+
   it("rejects instead of hanging when browser File.text() fails (F27)", async () => {
     const fakeFile = {
       name: "broken.json",

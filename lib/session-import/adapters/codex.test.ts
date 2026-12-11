@@ -330,10 +330,14 @@ describe("codexSessionSource", () => {
       continueDir: "",
       cursorDir: "",
     }
-    expect(codexSessionSource.scanRoots("/home/u", roots)).toEqual(["/relocated/codex/sessions"])
+    expect(codexSessionSource.scanRoots("/home/u", roots)).toEqual([
+      "/relocated/codex/sessions",
+      "/relocated/codex/archived_sessions",
+    ])
     // A blank override falls back to the home-relative default.
     expect(codexSessionSource.scanRoots("/home/u", { ...roots, codexHome: "" })).toEqual([
       "/home/u/.codex/sessions",
+      "/home/u/.codex/archived_sessions",
     ])
   })
 
@@ -464,7 +468,7 @@ describe("codexSessionSource", () => {
     const canonical = graph.nodes[0].session
     expect(canonical.header).toMatchObject({
       source: { version: "0.150.1" },
-      runtimeBinding: { nativeSessionId: "thread-child", presetId: "codex" },
+      runtimeBinding: { nativeSessionId: "thread-child", presetId: "codex-app-server" },
       lineage: { kind: "subagent", parentNativeSessionId: "thread-root" },
       lifecycle: { status: "interrupted" },
     })
@@ -579,8 +583,10 @@ describe("Codex corpus indexes", () => {
     const fs = {
       exists: async (path: string) => files.has(path),
       readDir: async () => [],
-      readDirEntries: jest.fn(async () =>
-        [...files.keys()].map((path) => ({ name: path.slice(folder.length + 1), isFile: true }))
+      readDirEntries: jest.fn(async (dir: string) =>
+        dir === folder
+          ? [...files.keys()].map((path) => ({ name: path.slice(folder.length + 1), isFile: true }))
+          : []
       ),
       stat: async () => ({ size: 0, isFile: true }),
       readTextFile: jest.fn(async (path: string) => {
@@ -603,24 +609,116 @@ describe("Codex corpus indexes", () => {
       "import:codex:child",
     ])
     expect(await codexSessionSource.parseGraph!(ref("child"), input)).toEqual(parent)
-    expect(fs.readDirEntries).toHaveBeenCalledTimes(1)
-    expect(fs.readTextFile).toHaveBeenCalledTimes(2)
+    expect(fs.readDirEntries).toHaveBeenCalledTimes(2)
   })
 
-  it("retains last duplicate ID lookup and the original duplicate child order", async () => {
+  it("resolves the exact selected locator when multiple files share a native ID (A02)", async () => {
     const { input } = setup([
-      ["root-old", rollout("root", undefined, "old root")],
-      ["root", rollout("root", undefined, "latest root")],
-      ["child-old", rollout("child", "root", "first child artifact")],
-      ["child", rollout("child", "root", "second child artifact")],
+      ["root-old", rollout("root", undefined, "SELECTED version")],
+      ["root-new", rollout("root", undefined, "OTHER version")],
+      ["child", rollout("child", "root", "child artifact")],
     ])
-    const graph = await codexSessionSource.parseGraph!(ref("root"), input)
-    expect(graph.nodes.map((node) => node.conversation.session.title)).toEqual([
-      "latest root",
-      "first child artifact",
-      "second child artifact",
+    const firstGraph = await codexSessionSource.parseGraph!(ref("root", "root-old"), input)
+    expect(firstGraph.nodes.map((node) => node.conversation.session.title)).toEqual([
+      "SELECTED version",
+      "child artifact",
     ])
-    expect(await codexSessionSource.parseGraph!(ref("child"), input)).toEqual(graph)
+    const secondGraph = await codexSessionSource.parseGraph!(ref("root", "root-new"), input)
+    expect(secondGraph.nodes.map((node) => node.conversation.session.title)).toEqual([
+      "OTHER version",
+      "child artifact",
+    ])
+  })
+
+  it("keeps browser-picked files with empty paths distinct across listing and parsing (A01)", async () => {
+    const { fs } = setup([])
+    const input: SessionScanInput = {
+      fs,
+      home: "",
+      pickedFiles: [
+        {
+          name: "rollout-a.jsonl",
+          path: "",
+          content: rollout("sess-a", undefined, "First session"),
+        },
+        {
+          name: "rollout-b.jsonl",
+          path: "",
+          content: rollout("sess-b", undefined, "Second session"),
+        },
+      ],
+    }
+    const list = await codexSessionSource.listSessions(input)
+    expect(list).toHaveLength(2)
+    expect(new Set(list.map((s) => s.ref.locator)).size).toBe(2)
+    const parsedA = await codexSessionSource.parseGraph!(
+      list.find((s) => s.ref.originalSessionId === "sess-a")!.ref,
+      input
+    )
+    const parsedB = await codexSessionSource.parseGraph!(
+      list.find((s) => s.ref.originalSessionId === "sess-b")!.ref,
+      input
+    )
+    expect(parsedA.nodes[0].conversation.session.title).toBe("First session")
+    expect(parsedB.nodes[0].conversation.session.title).toBe("Second session")
+  })
+
+  it("only parses the selected session's connected component instead of re-reading the entire corpus (A22)", async () => {
+    const entries: Array<[string, string]> = Array.from({ length: 20 }, (_, i) => [
+      `s${i}`,
+      rollout(`s${i}`, undefined, `Session ${i}`),
+    ])
+    const { fs: trackedFs, input } = setup(entries)
+    const list = await codexSessionSource.listSessions(input)
+    expect(list).toHaveLength(20)
+    const readsAfterScan = trackedFs.readTextFile.mock.calls.length
+    expect(readsAfterScan).toBe(20)
+
+    const graph = await codexSessionSource.parseGraph!(list[0].ref, input)
+    expect(graph.nodes).toHaveLength(1)
+    expect(trackedFs.readTextFile.mock.calls.length - readsAfterScan).toBe(1)
+  })
+
+  it("updates sourceRevision when only structured state like goal_update changes (A27)", async () => {
+    const withGoal = (description: string) =>
+      [
+        { timestamp: "2026-08-29T00:00:00Z", type: "session_meta", payload: { id: "goal-cx" } },
+        {
+          timestamp: "2026-08-29T00:00:01Z",
+          type: "event_msg",
+          payload: { type: "goal_update", goal_id: "g1", description, status: "active" },
+        },
+        {
+          timestamp: "2026-08-29T00:00:02Z",
+          type: "response_item",
+          payload: { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
+        },
+      ]
+        .map((line) => JSON.stringify(line))
+        .join("\n")
+
+    const { fs } = setup([])
+    const inputA: SessionScanInput = {
+      fs,
+      home: "",
+      pickedFiles: [{ name: "r.jsonl", path: "/a.jsonl", content: withGoal("ship v1") }],
+    }
+    const inputB: SessionScanInput = {
+      fs,
+      home: "",
+      pickedFiles: [{ name: "r.jsonl", path: "/a.jsonl", content: withGoal("ship v2") }],
+    }
+    const gA = await codexSessionSource.parseGraph!(
+      { sourceId: "codex", originalSessionId: "goal-cx", locator: "/a.jsonl" },
+      inputA
+    )
+    const gB = await codexSessionSource.parseGraph!(
+      { sourceId: "codex", originalSessionId: "goal-cx", locator: "/a.jsonl" },
+      inputB
+    )
+    expect(gA.sourceRevision).not.toBe(gB.sourceRevision)
+    expect(gA.nodes[0].conversation.session.importSourceRevision).toBe(gA.sourceRevision)
+    expect(gB.nodes[0].conversation.session.importSourceRevision).toBe(gB.sourceRevision)
   })
 
   it("keeps parent cycles bounded", async () => {
@@ -642,10 +740,10 @@ describe("Codex corpus indexes", () => {
     files.set(ref("root").locator, rollout("root", undefined, "after"))
     const watched = await codexSessionSource.parseGraph!(ref("root"), input, { singleFile: true })
     expect(watched.nodes[0].conversation.session.title).toBe("after")
-    expect(fs.readDirEntries).toHaveBeenCalledTimes(1)
+    expect(fs.readDirEntries).toHaveBeenCalledTimes(2)
     expect(await codexSessionSource.parseGraph!(ref("root"), input)).toEqual(old)
     expect(await codexSessionSource.parseGraph!(ref("root"), { ...input })).toEqual(watched)
-    expect(fs.readDirEntries).toHaveBeenCalledTimes(2)
+    expect(fs.readDirEntries).toHaveBeenCalledTimes(4)
   })
 
   it("retries a missing selected file without poisoning later refs", async () => {

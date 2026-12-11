@@ -67,6 +67,31 @@ pub enum SessionHistoryFsResult {
 }
 
 const MAX_HISTORY_BLOB_BYTES: u64 = 32 * 1024 * 1024;
+/// Upper bound on text history payloads returned over IPC (plain or decompressed)
+/// to avoid unbounded allocation on corrupted or huge files (A21).
+const MAX_HISTORY_TEXT_BYTES: u64 = 64 * 1024 * 1024;
+
+fn is_compressed_jsonl(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".jsonl.zst"))
+}
+
+fn read_bounded_utf8<R: std::io::Read>(reader: R, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    reader
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read history text: {error}"))?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(format!(
+            "history text exceeds maximum allowed size ({} MiB)",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| format!("history text is not valid utf-8: {error}"))
+}
 
 fn is_sha256_blob_filename(path: &Path) -> bool {
     let parent_ok = path
@@ -160,25 +185,39 @@ pub fn session_history_fs(
     let resolved = resolved.ok_or_else(|| "history path does not exist".to_string())?;
     match operation {
         SessionHistoryFsOperation::ReadText => {
+            let compressed_jsonl = is_compressed_jsonl(path);
             let extension = path
                 .extension()
                 .and_then(|value| value.to_str())
                 .unwrap_or_default();
-            if !["json", "jsonl", "md"]
-                .iter()
-                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+            if !compressed_jsonl
+                && !["json", "jsonl", "md"]
+                    .iter()
+                    .any(|allowed| extension.eq_ignore_ascii_case(allowed))
             {
                 return Err("unsupported history text extension".into());
             }
-            if !std::fs::metadata(&resolved)
-                .map_err(|error| format!("stat history text: {error}"))?
-                .is_file()
-            {
+            let metadata = std::fs::metadata(&resolved)
+                .map_err(|error| format!("stat history text: {error}"))?;
+            if !metadata.is_file() {
                 return Err("history text must be a regular file".into());
             }
-            std::fs::read_to_string(resolved)
-                .map(|content| SessionHistoryFsResult::Text { content })
-                .map_err(|error| format!("read history text: {error}"))
+            if !compressed_jsonl && metadata.len() > MAX_HISTORY_TEXT_BYTES {
+                return Err(format!(
+                    "history text exceeds maximum allowed size ({} MiB)",
+                    MAX_HISTORY_TEXT_BYTES / (1024 * 1024)
+                ));
+            }
+            let file = std::fs::File::open(&resolved)
+                .map_err(|error| format!("read history text: {error}"))?;
+            let content = if compressed_jsonl {
+                let decoder = zstd::stream::read::Decoder::new(file)
+                    .map_err(|error| format!("decompress history text: {error}"))?;
+                read_bounded_utf8(decoder, MAX_HISTORY_TEXT_BYTES)?
+            } else {
+                read_bounded_utf8(file, MAX_HISTORY_TEXT_BYTES)?
+            };
+            Ok(SessionHistoryFsResult::Text { content })
         }
         SessionHistoryFsOperation::ReadBlobBase64 => {
             if !is_sha256_blob_filename(path) {
@@ -2064,5 +2103,40 @@ mod tests {
         let msgs = sessions[0]["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0]["parts"][0]["text"], "real");
+    }
+
+    #[test]
+    fn read_text_decompresses_zstd_codex_rollout_and_enforces_size_limit() {
+        let root = TestRoot::new("codex-zst");
+        let archived_dir = root.0.join(".codex/archived_sessions");
+        std::fs::create_dir_all(&archived_dir).unwrap();
+        let compressed_path = archived_dir.join("rollout-2026-01-01-a.jsonl.zst");
+        let raw_line = r#"{"type":"session_meta","payload":{"id":"cx-zst"}}"#;
+        let encoded = zstd::stream::encode_all(raw_line.as_bytes(), 1).unwrap();
+        std::fs::write(&compressed_path, encoded).unwrap();
+
+        let trusted = vec![archived_dir.clone()];
+        match session_history_fs(
+            SessionHistoryFsOperation::ReadText,
+            &compressed_path,
+            &trusted,
+        )
+        .expect("compressed rollout should read")
+        {
+            SessionHistoryFsResult::Text { content } => assert_eq!(content, raw_line),
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        // Plain `.zst` without `.jsonl.zst` must remain rejected.
+        let other_zst = archived_dir.join("secret.txt.zst");
+        std::fs::write(&other_zst, b"nope").unwrap();
+        assert!(
+            session_history_fs(SessionHistoryFsOperation::ReadText, &other_zst, &trusted).is_err()
+        );
+
+        // Bounded reader rejects payloads exceeding the limit.
+        let oversized = vec![b'x'; 32];
+        let err = read_bounded_utf8(&oversized[..], 16).unwrap_err();
+        assert!(err.contains("exceeds maximum allowed size"));
     }
 }

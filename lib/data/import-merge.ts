@@ -211,7 +211,10 @@ export function mergeImportedSession(
  */
 export function importSourceDigest(
   messages: readonly StoredMessage[],
-  session?: Pick<ChatSession, "importRelation" | "importLifecycle" | "importSourceRevision">
+  session?: Pick<
+    ChatSession,
+    "importRelation" | "importLifecycle" | "importSourceRevision" | "importCanonicalState"
+  >
 ): string {
   let hash = 0x811c9dc5
   const feed = (value: string): void => {
@@ -252,6 +255,16 @@ export function importSourceDigest(
               importRelation: session.importRelation ?? null,
               importLifecycle: session.importLifecycle ?? null,
               importSourceRevision: session.importSourceRevision ?? null,
+              importCanonicalState: session.importCanonicalState
+                ? {
+                    goals: session.importCanonicalState.goals ?? null,
+                    plans: session.importCanonicalState.plans ?? null,
+                    tasks: session.importCanonicalState.tasks ?? null,
+                    checkpoints: session.importCanonicalState.checkpoints ?? null,
+                    history: session.importCanonicalState.history ?? null,
+                    interAgentMessages: session.importCanonicalState.interAgentMessages ?? null,
+                  }
+                : null,
             }
           : null
       )

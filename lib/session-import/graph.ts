@@ -29,6 +29,19 @@ function flatten(
   return out
 }
 
+function normalizeForHash(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (!value || typeof value !== "object") return value
+  if (seen.has(value)) return "[Circular]"
+  seen.add(value)
+  if (Array.isArray(value)) return value.map((item) => normalizeForHash(item, seen))
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => [key, normalizeForHash(item, seen)])
+  )
+}
+
 function graphRevision(nodes: readonly ImportedSessionGraphNode[]): string {
   let hash = 0x811c9dc5
   const feed = (value: string): void => {
@@ -38,17 +51,52 @@ function graphRevision(nodes: readonly ImportedSessionGraphNode[]): string {
     }
   }
   for (const node of nodes) {
-    const { header } = node.session
+    const { session } = node
+    const { header } = session
     feed(header.canonicalSessionId)
     feed("\u001f")
     feed(header.sequenceDigest)
     feed("\u001f")
-    feed(JSON.stringify(header.lineage ?? null))
+    feed(JSON.stringify(normalizeForHash(header.lineage ?? null)))
     feed("\u001f")
-    feed(JSON.stringify(header.lifecycle ?? null))
+    feed(JSON.stringify(normalizeForHash(header.lifecycle ?? null)))
+    feed("\u001f")
+    // Include structured canonical state so goal/plan/task/checkpoint/history
+    // mutations bump the source revision and surface mirror divergence (A27).
+    feed(
+      JSON.stringify(
+        normalizeForHash({
+          goals: session.goals ?? null,
+          plans: session.plans ?? null,
+          tasks: session.tasks ?? null,
+          checkpoints: session.checkpoints ?? null,
+          history: session.history ?? null,
+          interAgentMessages: session.interAgentMessages ?? null,
+        })
+      )
+    )
     feed("\u001e")
   }
   return `graph1-${hash.toString(16).padStart(8, "0")}`
+}
+
+/**
+ * Recompute and stamp `sourceRevision` after an adapter enriches graph nodes
+ * with structured state (`goals`, `plans`, `tasks`, `history`, etc.) (A27).
+ */
+export function refreshImportedSessionGraphRevision(
+  graph: ImportedSessionGraph
+): ImportedSessionGraph {
+  const sourceRevision = graphRevision(graph.nodes)
+  graph.sourceRevision = sourceRevision
+  for (const node of graph.nodes) {
+    node.conversation.session.importSourceRevision = sourceRevision
+    node.session.header.source = {
+      ...(node.session.header.source ?? {}),
+      revision: sourceRevision,
+    }
+  }
+  return graph
 }
 
 /** Convert one legacy conversation tree into the loss-aware canonical graph. */

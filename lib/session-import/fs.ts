@@ -116,7 +116,8 @@ export async function walkFiles(
   fs: SessionFs,
   dir: string,
   predicate: (path: string) => boolean,
-  depth = 0
+  depth = 0,
+  onError?: (path: string, error: unknown) => void
 ): Promise<string[]> {
   const out: string[] = []
   if (depth > MAX_WALK_DEPTH) return out
@@ -129,7 +130,8 @@ export async function walkFiles(
     entries = fs.readDirEntries
       ? await fs.readDirEntries(dir)
       : (await fs.readDir(dir)).map((name) => ({ name }))
-  } catch {
+  } catch (err) {
+    onError?.(dir, err)
     return out
   }
   // Stats and subdirectory descents run over bounded lanes: every stat/readDir
@@ -142,12 +144,13 @@ export async function walkFiles(
     if (isFile === undefined) {
       try {
         isFile = (await fs.stat(full)).isFile
-      } catch {
+      } catch (err) {
+        onError?.(full, err)
         return null
       }
     }
     if (isFile) return predicate(full) ? [full] : null
-    return walkFiles(fs, full, predicate, depth + 1)
+    return walkFiles(fs, full, predicate, depth + 1, onError)
   })
   for (const files of nested) {
     if (files) out.push(...files)

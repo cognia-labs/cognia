@@ -14,6 +14,7 @@ import type { StoredMessage } from "@cognia/agent-config-types"
 import { walkFiles } from "../fs"
 import { mapBounded } from "../pacing"
 import { buildImportedSessionGraph } from "../graph"
+import { findPickedFile, pickedFileLocator } from "../scan"
 import {
   buildMessage,
   buildSession,
@@ -222,9 +223,13 @@ export const continueDevSessionSource: AgentSessionSourceAdapter = {
 
   async listSessions(input: SessionScanInput) {
     if (input.pickedFiles?.length) {
-      return input.pickedFiles
-        .filter((f) => f.name.toLowerCase().endsWith(".json") && f.name !== "sessions.json")
-        .map((f) => summarize(parseContinueSession(f.content, f.name), f.path))
+      const picked = input.pickedFiles
+      return picked
+        .flatMap((f, index) => {
+          if (!f.name.toLowerCase().endsWith(".json") || f.name === "sessions.json") return []
+          const locator = pickedFileLocator(f, index, picked)
+          return [summarize(parseContinueSession(f.content, f.name), locator)]
+        })
         .filter((s) => s.messageCount > 0)
     }
     const summaries: SessionSummary[] = []
@@ -253,7 +258,7 @@ export const continueDevSessionSource: AgentSessionSourceAdapter = {
   async parseSession(ref: SessionRef, input: SessionScanInput) {
     let content: string
     if (input.pickedFiles?.length) {
-      content = input.pickedFiles.find((f) => f.path === ref.locator)?.content ?? ""
+      content = findPickedFile(input.pickedFiles, ref.locator)?.content ?? ""
     } else {
       content = await input.fs.readTextFile(ref.locator)
     }

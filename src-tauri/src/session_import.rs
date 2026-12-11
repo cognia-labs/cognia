@@ -31,7 +31,10 @@ fn history_read_roots(
             base(&roots.claude_config_dir, ".claude"),
             &["projects", "teams", "tasks"][..],
         ),
-        (base(&roots.codex_home, ".codex"), &["sessions"][..]),
+        (
+            base(&roots.codex_home, ".codex"),
+            &["sessions", "archived_sessions"][..],
+        ),
         (base(&roots.gemini_dir, ".gemini"), &["tmp"][..]),
         (base(&roots.continue_dir, ".continue"), &["sessions"][..]),
         (
@@ -221,6 +224,7 @@ mod tests {
             "/relocated/claude[*?]/teams",
             "/relocated/claude[*?]/tasks",
             "/relocated/codex/sessions",
+            "/relocated/codex/archived_sessions",
             "/relocated/pi-history",
             "/home/user/.qwen/projects",
             "/home/user/.copilot/session-state",

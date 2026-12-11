@@ -580,6 +580,25 @@ describe("frozen-source divergence (ADR-0062)", () => {
     await applyImportedMerged([makeConv("import:codex:d6", {}, ["hi", "yo", "more", "later"])])
     expect((await getDb().sessions.get("import:codex:d6"))?.importDiverged).toBe(true)
   })
+
+  it("detects divergence when only structured canonical state (goals) changes (A27)", async () => {
+    const base = makeConv("import:codex:d7")
+    base.session.importCanonicalState = {
+      goals: [{ goalId: "g1", description: "goal alpha", status: "active" }],
+    }
+    await applyImportedMerged([base])
+    await getDb().sessions.update("import:codex:d7", {
+      importFrozen: true,
+      importOwnership: "cognia-owned",
+    })
+
+    const updated = makeConv("import:codex:d7")
+    updated.session.importCanonicalState = {
+      goals: [{ goalId: "g1", description: "goal beta", status: "active" }],
+    }
+    await applyImportedMerged([updated])
+    expect((await getDb().sessions.get("import:codex:d7"))?.importDiverged).toBe(true)
+  })
 })
 
 it("preserves imported personal message marks", async () => {

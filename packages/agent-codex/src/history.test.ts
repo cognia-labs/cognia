@@ -1,8 +1,10 @@
 import {
   CODEX_HISTORY_FORMAT,
+  dedupeCodexRolloutPaths,
   detectCodexRollouts,
   isCodexRolloutFileName,
   parseCodexRollout,
+  parseCodexRolloutAsync,
   summarizeCodexRollout,
 } from "./history"
 
@@ -554,10 +556,23 @@ describe("summarizeCodexRollout", () => {
 describe("format detection", () => {
   it("matches rollout names and paths, and sniffs content otherwise", () => {
     expect(isCodexRolloutFileName("rollout-1.JSONL")).toBe(true)
+    expect(isCodexRolloutFileName("rollout-1.jsonl.zst")).toBe(true)
     expect(isCodexRolloutFileName("notes.md")).toBe(false)
+    expect(
+      dedupeCodexRolloutPaths([
+        "/codex/sessions/rollout-a.jsonl",
+        "/codex/sessions/rollout-a.jsonl.zst",
+        "/codex/archived_sessions/rollout-b.jsonl.zst",
+      ])
+    ).toEqual(["/codex/sessions/rollout-a.jsonl", "/codex/archived_sessions/rollout-b.jsonl.zst"])
     expect(detectCodexRollouts([])).toBe("no")
     expect(
       detectCodexRollouts([{ path: "/h/.codex/sessions/a.jsonl", name: "a.jsonl", content: "" }])
+    ).toBe("match")
+    expect(
+      detectCodexRollouts([
+        { path: "/h/.codex/archived_sessions/a.jsonl.zst", name: "a.jsonl.zst", content: "" },
+      ])
     ).toBe("match")
     expect(
       detectCodexRollouts([
@@ -571,5 +586,201 @@ describe("format detection", () => {
       ])
     ).toBe("maybe")
     expect(detectCodexRollouts([{ path: "/x/a.txt", name: "a.txt", content: "plain" }])).toBe("no")
+  })
+})
+
+describe("paginated Codex rollout format (A03) & async parsing (A22)", () => {
+  it("summarizes and parses paginated rollouts containing only item_completed TurnItems", () => {
+    const paginated = jsonl([
+      {
+        timestamp: "2026-09-01T10:00:00Z",
+        type: "session_meta",
+        payload: {
+          id: "paginated-root",
+          cwd: "/repo",
+          history_mode: "paginated",
+          cli_version: "0.172.0",
+        },
+      },
+      {
+        timestamp: "2026-09-01T10:00:01Z",
+        ordinal: 0,
+        type: "event_msg",
+        payload: { type: "turn_started", turn_id: "turn-1" },
+      },
+      {
+        timestamp: "2026-09-01T10:00:02Z",
+        ordinal: 1,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          thread_id: "paginated-root",
+          turn_id: "turn-1",
+          item: {
+            type: "UserMessage",
+            id: "u1",
+            content: [{ type: "text", text: "audit paginated format" }],
+          },
+        },
+      },
+      {
+        timestamp: "2026-09-01T10:00:03Z",
+        ordinal: 2,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          thread_id: "paginated-root",
+          turn_id: "turn-1",
+          item: {
+            type: "CommandExecution",
+            id: "cmd-1",
+            command: ["git", "status"],
+            cwd: "/repo",
+            status: "completed",
+            aggregated_output: "clean",
+            exit_code: 0,
+          },
+        },
+      },
+      {
+        timestamp: "2026-09-01T10:00:04Z",
+        ordinal: 3,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          thread_id: "paginated-root",
+          turn_id: "turn-1",
+          item: {
+            type: "AgentMessage",
+            id: "a1",
+            content: [{ type: "Text", text: "all clean" }],
+          },
+        },
+      },
+    ])
+
+    const summary = summarizeCodexRollout(paginated, "paginated.jsonl")
+    expect(summary).toMatchObject({
+      originalSessionId: "paginated-root",
+      title: "audit paginated format",
+      messageCount: 3,
+    })
+
+    const parsed = parseCodexRollout(paginated, "paginated.jsonl", host)
+    expect(parsed.messages).toHaveLength(3)
+    expect(parsed.messages[0]).toMatchObject({
+      role: "user",
+      parts: [{ type: "text", text: "audit paginated format" }],
+    })
+    expect(parsed.messages[1].parts[0]).toMatchObject({
+      type: "tool",
+      name: "command_execution",
+      toolCallId: "cmd-1",
+      result: { ok: true, output: "clean" },
+    })
+    expect(parsed.messages[2]).toMatchObject({
+      role: "assistant",
+      parts: [{ type: "text", text: "all clean" }],
+    })
+    expect(parsed.losses).toEqual([])
+  })
+
+  it("filters inherited subagent prefix via subagent_history_start_ordinal and records history_base/ordinal gaps", () => {
+    const subagent = jsonl([
+      {
+        timestamp: "2026-09-01T10:00:00Z",
+        type: "session_meta",
+        payload: {
+          id: "paginated-child",
+          parent_thread_id: "paginated-root",
+          history_mode: "paginated",
+          history_base: { thread_id: "paginated-root", end_ordinal_exclusive: 5 },
+          subagent_history_start_ordinal: 7,
+        },
+      },
+      {
+        timestamp: "2026-09-01T10:00:01Z",
+        ordinal: 5,
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "inherited parent prompt" }],
+        },
+      },
+      {
+        timestamp: "2026-09-01T10:00:02Z",
+        ordinal: 7,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          thread_id: "paginated-child",
+          turn_id: "t1",
+          item: {
+            type: "UserMessage",
+            id: "child-u1",
+            content: [{ type: "text", text: "child task only" }],
+          },
+        },
+      },
+      {
+        timestamp: "2026-09-01T10:00:03Z",
+        ordinal: 10,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          thread_id: "paginated-child",
+          turn_id: "t1",
+          item: {
+            type: "AgentMessage",
+            id: "child-a1",
+            content: [{ type: "Text", text: "child reply" }],
+          },
+        },
+      },
+    ])
+
+    const summary = summarizeCodexRollout(subagent, "child.jsonl")
+    expect(summary).toMatchObject({
+      originalSessionId: "paginated-child",
+      parentNativeSessionId: "paginated-root",
+      title: "child task only",
+      messageCount: 2,
+    })
+
+    const parsed = parseCodexRollout(subagent, "child.jsonl", host)
+    expect(parsed.messages).toHaveLength(2)
+    expect(parsed.messages[0].parts[0]).toMatchObject({ type: "text", text: "child task only" })
+    expect(parsed.messages[1].parts[0]).toMatchObject({ type: "text", text: "child reply" })
+    expect(parsed.losses).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: "session_meta.history_base", kind: "summarized" }),
+        expect.objectContaining({ path: "rollout.ordinal_gap[8..10)", kind: "dropped" }),
+      ])
+    )
+  })
+
+  it("parseCodexRolloutAsync yields during long rollouts and matches synchronous parsing", async () => {
+    const rows = [
+      { type: "session_meta", payload: { id: "long-cx", cwd: "/repo" } },
+      ...Array.from({ length: 1100 }, (_, i) => ({
+        timestamp: "2026-01-01T00:00:00Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: i % 2 === 0 ? "user" : "assistant",
+          content: [{ type: i % 2 === 0 ? "input_text" : "output_text", text: `turn ${i}` }],
+        },
+      })),
+    ]
+    const content = jsonl(rows)
+    let yields = 0
+    const asyncParsed = await parseCodexRolloutAsync(content, "long.jsonl", host, async () => {
+      yields += 1
+    })
+    const syncParsed = parseCodexRollout(content, "long.jsonl", host)
+    expect(yields).toBeGreaterThanOrEqual(2)
+    expect(asyncParsed.messages.length).toBe(syncParsed.messages.length)
+    expect(asyncParsed.title).toBe(syncParsed.title)
   })
 })

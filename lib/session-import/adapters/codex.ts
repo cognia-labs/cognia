@@ -15,16 +15,18 @@ import { redactText } from "@cognia/redact"
 import type { HistoryReaderHost, ParsedHistorySession } from "@cognia/agent-contracts/history"
 import {
   CODEX_HISTORY_FORMAT,
+  dedupeCodexRolloutPaths,
   detectCodexRollouts,
   isCodexRolloutFileName,
   parseCodexRollout as readCodexRollout,
+  parseCodexRolloutAsync as readCodexRolloutAsync,
   summarizeCodexRollout,
 } from "@cognia/agent-codex/history"
 import { codexCodec } from "@/lib/session-import/codecs/codex-codec"
-import { scanFileSummaries } from "../scan"
+import { findPickedFile, pickedFileLocator } from "../scan"
 import { walkFiles } from "../fs"
 import { everyBudget, mapBounded } from "../pacing"
-import { buildImportedSessionGraph } from "../graph"
+import { buildImportedSessionGraph, refreshImportedSessionGraphRevision } from "../graph"
 import { historyMessagesToStored, historySummaryToSessionSummary } from "../history-to-stored"
 import { buildSession, importedSessionId } from "../to-parts"
 import type {
@@ -47,6 +49,22 @@ export function parseCodexRollout(
   projectId?: string
 ): ParsedSession {
   const parsed = readCodexRollout(content, locatorId, readerHost)
+  return {
+    ...parsed,
+    messages: historyMessagesToStored(
+      importedSessionId(parsed.sourceId, parsed.originalSessionId),
+      parsed.messages,
+      projectId
+    ),
+  }
+}
+
+async function parseCodexRolloutYielding(
+  content: string,
+  locatorId: string,
+  projectId?: string
+): Promise<ParsedSession> {
+  const parsed = await readCodexRolloutAsync(content, locatorId, readerHost, everyBudget())
   return {
     ...parsed,
     messages: historyMessagesToStored(
@@ -98,122 +116,132 @@ function toConversation(parsed: ParsedSession, projectId?: string): ImportedConv
 
 async function readRolloutContent(ref: SessionRef, input: SessionScanInput): Promise<string> {
   if (input.pickedFiles?.length) {
-    return input.pickedFiles.find((file) => file.path === ref.locator)?.content ?? ""
+    return findPickedFile(input.pickedFiles, ref.locator)?.content ?? ""
   }
   return input.fs.readTextFile(ref.locator)
 }
 
-async function scanCodexSummaries(input: SessionScanInput): Promise<SessionSummary[]> {
-  return scanFileSummaries(
-    input,
-    codexSessionSource.scanRoots(input.home, input.roots),
-    isCodexRolloutFileName,
-    summarizeCodexFile
-  )
-}
-
 /**
- * Locators of every rollout artifact in scope for `input` — the picked batch
- * when present, else every `.jsonl` under the Codex sessions root.
- */
-async function codexArtifactLocators(input: SessionScanInput): Promise<string[]> {
-  if (input.pickedFiles?.length) {
-    return input.pickedFiles
-      .filter((file) => isCodexRolloutFileName(file.name))
-      .map((file) => file.path)
-  }
-  const locators: string[] = []
-  for (const root of codexSessionSource.scanRoots(input.home, input.roots)) {
-    locators.push(...(await walkFiles(input.fs, root, isCodexRolloutFileName)))
-  }
-  return locators
-}
-
-/**
- * In-flight rollout reads during the corpus pass — same IPC-latency overlap
- * as `SCAN_READ_LANES` in `scan.ts`, still bounded so buffered bodies stay
- * small.
+ * In-flight rollout reads during scanning / connected-component parsing —
+ * same IPC-latency overlap as `SCAN_READ_LANES` in `scan.ts`.
  */
 const CORPUS_READ_LANES = 8
 
-async function collectCodexArtifacts(input: SessionScanInput): Promise<ParsedSession[]> {
-  const locators = await codexArtifactLocators(input)
-  const budget = everyBudget()
-  const parsed = await mapBounded(locators, CORPUS_READ_LANES, async (locator) => {
-    await budget()
-    try {
-      const candidate = parseCodexRollout(
-        await readRolloutContent({ sourceId: "codex", originalSessionId: "", locator }, input),
-        locator
-      )
-      // Mirror the old summarize-then-parse gate: a file with no importable
-      // turns was never part of the artifact set.
-      return candidate.messages.length > 0 ? candidate : null
-    } catch {
-      // One locked or concurrently-written rollout does not sink the graph.
-      return null
-    }
-  })
-  return parsed.filter((item): item is ParsedSession => item !== null)
+interface CodexSummaryIndex {
+  summaries: SessionSummary[]
+  byLocator: Map<string, SessionSummary>
+  byId: Map<string, SessionSummary[]>
+  childrenByParentId: Map<string, SessionSummary[]>
 }
 
-/**
- * Whole-corpus parse, cached on the `SessionScanInput`. One import run reuses
- * the same input for every ref, so this turns the old O(refs × corpus)
- * re-scan+re-parse into a single pass per run — the difference between a
- * bounded import and a hard-frozen renderer on multi-GB histories. Keyed
- * weakly like `collectSessions` in `opencode.ts`: a fresh scan builds a fresh
- * input, so there is no staleness across runs and nothing to invalidate.
- */
-interface CodexArtifactIndex {
-  byId: Map<string, ParsedSession>
-  children: Map<string, ParsedSession[]>
+function addSummaryToIndex(index: CodexSummaryIndex, summary: SessionSummary): void {
+  if (index.byLocator.has(summary.ref.locator)) return
+  index.summaries.push(summary)
+  index.byLocator.set(summary.ref.locator, summary)
+  const idGroup = index.byId.get(summary.ref.originalSessionId) ?? []
+  idGroup.push(summary)
+  index.byId.set(summary.ref.originalSessionId, idGroup)
+  if (summary.parentNativeSessionId) {
+    const children = index.childrenByParentId.get(summary.parentNativeSessionId) ?? []
+    children.push(summary)
+    index.childrenByParentId.set(summary.parentNativeSessionId, children)
+  }
 }
 
-function indexCodexArtifacts(artifacts: ParsedSession[]): CodexArtifactIndex {
-  const index: CodexArtifactIndex = { byId: new Map(), children: new Map() }
-  for (const artifact of artifacts) addCodexArtifact(index, artifact)
+function buildSummaryIndex(summaries: SessionSummary[]): CodexSummaryIndex {
+  const index: CodexSummaryIndex = {
+    summaries: [],
+    byLocator: new Map(),
+    byId: new Map(),
+    childrenByParentId: new Map(),
+  }
+  for (const summary of summaries) addSummaryToIndex(index, summary)
   return index
 }
 
-function addCodexArtifact(index: CodexArtifactIndex, artifact: ParsedSession): void {
-  // Last duplicate ID wins lookup, while every child artifact keeps its
-  // original position. Retain orphan buckets so a late parent can attach them.
-  index.byId.set(artifact.originalSessionId, artifact)
-  if (artifact.parentNativeSessionId) {
-    const siblings = index.children.get(artifact.parentNativeSessionId) ?? []
-    siblings.push(artifact)
-    index.children.set(artifact.parentNativeSessionId, siblings)
+async function scanCodexSummaries(input: SessionScanInput): Promise<SessionSummary[]> {
+  const summaries: SessionSummary[] = []
+  const budget = everyBudget()
+
+  if (input.pickedFiles?.length) {
+    for (let index = 0; index < input.pickedFiles.length; index += 1) {
+      const file = input.pickedFiles[index]!
+      if (!isCodexRolloutFileName(file.name)) continue
+      await budget()
+      const locator = pickedFileLocator(file, index, input.pickedFiles)
+      const summary = summarizeCodexFile(file.content, locator)
+      if (summary) summaries.push(summary)
+    }
+    return summaries.sort((a, b) => b.updatedAt - a.updatedAt)
   }
+
+  const rawPaths: string[] = []
+  for (const root of codexSessionSource.scanRoots(input.home, input.roots)) {
+    rawPaths.push(...(await walkFiles(input.fs, root, isCodexRolloutFileName)))
+  }
+  // Drop `.jsonl.zst` siblings when a plain `.jsonl` copy already exists (A19).
+  const files = dedupeCodexRolloutPaths(rawPaths)
+  const scanned = await mapBounded(files, CORPUS_READ_LANES, async (file) => {
+    await budget()
+    try {
+      const content = await input.fs.readTextFile(file)
+      return summarizeCodexFile(content, file)
+    } catch {
+      return null
+    }
+  })
+  for (const summary of scanned) {
+    if (summary) summaries.push(summary)
+  }
+  return summaries.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-const codexArtifactsCache = new WeakMap<SessionScanInput, Promise<CodexArtifactIndex>>()
+const codexSummaryCache = new WeakMap<SessionScanInput, Promise<CodexSummaryIndex>>()
+const codexParsedLocatorCache = new WeakMap<SessionScanInput, Map<string, Promise<ParsedSession>>>()
 
-function parseCodexArtifacts(input: SessionScanInput): Promise<CodexArtifactIndex> {
-  const cached = codexArtifactsCache.get(input)
+function loadCodexSummaryIndex(input: SessionScanInput): Promise<CodexSummaryIndex> {
+  const cached = codexSummaryCache.get(input)
   if (cached) return cached
-  // Evict a FAILED read so the next attempt actually retries — a rejected
-  // promise left in the cache would poison every later ref on this input.
-  const guarded = collectCodexArtifacts(input)
-    .then(indexCodexArtifacts)
+  const guarded = scanCodexSummaries(input)
+    .then(buildSummaryIndex)
     .catch((error: unknown) => {
-      codexArtifactsCache.delete(input)
+      codexSummaryCache.delete(input)
       throw error
     })
-  codexArtifactsCache.set(input, guarded)
+  codexSummaryCache.set(input, guarded)
   return guarded
 }
 
-function rootOf(selected: ParsedSession, byId: ReadonlyMap<string, ParsedSession>): ParsedSession {
-  let current = selected
-  const visited = new Set<string>()
-  while (current.parentNativeSessionId && !visited.has(current.originalSessionId)) {
-    visited.add(current.originalSessionId)
-    const parent = byId.get(current.parentNativeSessionId)
-    if (!parent) break
-    current = parent
+function parseCodexLocatorCached(locator: string, input: SessionScanInput): Promise<ParsedSession> {
+  let cache = codexParsedLocatorCache.get(input)
+  if (!cache) {
+    cache = new Map()
+    codexParsedLocatorCache.set(input, cache)
   }
-  return current
+  const cached = cache.get(locator)
+  if (cached) return cached
+  const pending = readRolloutContent({ sourceId: "codex", originalSessionId: "", locator }, input)
+    .then((content) => parseCodexRolloutYielding(content, locator))
+    .catch((error: unknown) => {
+      cache.delete(locator)
+      throw error
+    })
+  cache.set(locator, pending)
+  return pending
+}
+
+function chooseSummaryVersion(
+  candidates: readonly SessionSummary[],
+  pinnedLocator?: string
+): SessionSummary | undefined {
+  if (candidates.length === 0) return undefined
+  if (pinnedLocator) {
+    const pinned = candidates.find((candidate) => candidate.ref.locator === pinnedLocator)
+    if (pinned) return pinned
+  }
+  return candidates.reduce((best, candidate) =>
+    candidate.updatedAt > best.updatedAt ? candidate : best
+  )
 }
 
 function conversationTree(
@@ -261,10 +289,11 @@ export const codexSessionSource: AgentSessionSourceAdapter = {
   acceptedExtensions: [...CODEX_HISTORY_FORMAT.acceptedExtensions],
 
   // `$CODEX_HOME` relocates the whole tree; `roots` carries it (the renderer
-  // can't read env vars — see `lib/agent-roots/`).
+  // can't read env vars — see `lib/agent-roots/`). Include both active and
+  // archived Codex rollout directories (A19).
   scanRoots(home, roots) {
     const base = roots?.codexHome || (home ? joinPath(home, ".codex") : "")
-    return base ? [joinPath(base, "sessions")] : []
+    return base ? [joinPath(base, "sessions"), joinPath(base, "archived_sessions")] : []
   },
 
   detect(files: PickedSessionFile[]) {
@@ -274,60 +303,165 @@ export const codexSessionSource: AgentSessionSourceAdapter = {
   summarizeFile: summarizeCodexFile,
 
   async listSessions(input: SessionScanInput) {
-    // The children filter used to `Promise.all` a full `parseCodexRollout`
-    // over every file — a second complete corpus read+parse, all of it in
-    // flight at once — just to learn each file's parent id. `summarizeCodexFile`
-    // now carries `parentNativeSessionId`, so the filter is pure memory.
-    const summaries = await scanCodexSummaries(input)
-    const nativeIds = new Set(summaries.map((summary) => summary.ref.originalSessionId))
-    return summaries.filter(
+    // Cache the lightweight summary index on `input` so a subsequent
+    // `parseGraph` knows parent/child edges without re-reading unrelated files.
+    const index = await loadCodexSummaryIndex(input)
+    const nativeIds = new Set(index.summaries.map((summary) => summary.ref.originalSessionId))
+    return index.summaries.filter(
       (summary) => !summary.parentNativeSessionId || !nativeIds.has(summary.parentNativeSessionId)
     )
   },
 
   async parseSession(ref: SessionRef, input: SessionScanInput) {
     const content = await readRolloutContent(ref, input)
-    return toConversation(parseCodexRollout(content, ref.locator))
+    return toConversation(await parseCodexRolloutYielding(content, ref.locator))
   },
   async parseGraph(ref: SessionRef, input: SessionScanInput, opts?: { singleFile?: boolean }) {
     // `singleFile` (fs-watch path): graph just the changed rollout. Children
     // are skipped — their own file events import them — so one append does
     // not cost a full corpus scan+parse.
-    const singleArtifact = opts?.singleFile
-      ? parseCodexRollout(await readRolloutContent(ref, input), ref.locator)
-      : undefined
-    // Keep ID/child indexes for the same lifetime as the already-cached parse.
-    // Rebuilding them for every selected ref made large batch imports quadratic.
-    const index = singleArtifact
-      ? indexCodexArtifacts([singleArtifact])
-      : await parseCodexArtifacts(input)
-    const { byId: parsedById, children } = index
-    // The selected session is almost always already in the cached artifact
-    // pass — re-reading + re-parsing its file (up to hundreds of MB) per ref
-    // was the second half of the freeze. Only a ref the scan didn't produce
-    // (e.g. a watch event on a file created mid-run) falls back to a direct
-    // read.
-    let selected = ref.originalSessionId ? parsedById.get(ref.originalSessionId) : undefined
-    if (!selected) {
-      // singleFile: singleArtifact is this ref's own parse — reuse it. Corpus
-      // mode: the ref wasn't in the scan (stale summary, or a picked file
-      // outside the roots) — read it directly rather than substitute another
-      // corpus member.
-      selected =
-        singleArtifact ?? parseCodexRollout(await readRolloutContent(ref, input), ref.locator)
-      if (!parsedById.has(selected.originalSessionId)) {
-        addCodexArtifact(index, selected)
+    if (opts?.singleFile) {
+      const singleArtifact = await parseCodexRolloutYielding(
+        await readRolloutContent(ref, input),
+        ref.locator
+      )
+      const parsedById = new Map<string, ParsedSession>([
+        [singleArtifact.originalSessionId, singleArtifact],
+      ])
+      const graph = buildImportedSessionGraph(conversationTree(singleArtifact, new Map()), {
+        sourceRuntime: this.id,
+        sourceVersion: singleArtifact.sourceVersion || this.verifiedVersion,
+        verifiedAt: this.verifiedAt,
+        importFidelity: this.codec?.importFidelity ?? "structured",
+        codec: this.codec,
+      })
+      enrichCodexGraph(graph, parsedById)
+      return refreshImportedSessionGraphRevision(graph)
+    }
+
+    // Use the cached lightweight summary index (built during `listSessions` or
+    // lazily on demand) so selecting 1 session only reads and parses its own
+    // connected component rather than the entire corpus (A22), while always
+    // pinning `ref.locator` so duplicate native IDs never resolve to the wrong
+    // file version (A02).
+    const summaryIndex = await loadCodexSummaryIndex(input)
+    const selectedSummary = summaryIndex.byLocator.get(ref.locator)
+    let directSelected: ParsedSession | undefined
+    if (!selectedSummary) {
+      directSelected = await parseCodexLocatorCached(ref.locator, input)
+      addSummaryToIndex(summaryIndex, {
+        ref: {
+          sourceId: "codex",
+          originalSessionId: directSelected.originalSessionId,
+          locator: ref.locator,
+        },
+        title: directSelected.title,
+        sourceId: "codex",
+        messageCount: directSelected.messages.length,
+        updatedAt: directSelected.updatedAt,
+        cwd: directSelected.cwd,
+        sourceVersion: directSelected.sourceVersion,
+        relationKind: directSelected.relationKind,
+        ...(directSelected.parentNativeSessionId
+          ? { parentNativeSessionId: directSelected.parentNativeSessionId }
+          : {}),
+      })
+    }
+
+    // Walk up to the component root using lightweight summaries.
+    let rootId = selectedSummary?.ref.originalSessionId ?? directSelected!.originalSessionId
+    let rootLocator = selectedSummary?.ref.locator ?? ref.locator
+    let parentId = selectedSummary?.parentNativeSessionId ?? directSelected?.parentNativeSessionId
+    const seenAncestors = new Set<string>([rootId])
+    while (parentId && !seenAncestors.has(parentId)) {
+      const parentSummary = chooseSummaryVersion(summaryIndex.byId.get(parentId) ?? [])
+      if (!parentSummary) break
+      seenAncestors.add(parentSummary.ref.originalSessionId)
+      rootId = parentSummary.ref.originalSessionId
+      rootLocator = parentSummary.ref.locator
+      parentId = parentSummary.parentNativeSessionId
+    }
+
+    // Collect only the locators belonging to this connected component (root +
+    // descendants), keeping `ref.locator` authoritative for its native ID.
+    const componentLocators: string[] = [rootLocator]
+    const visitedIds = new Set<string>([rootId])
+    const frontier: string[] = [rootId]
+    while (frontier.length > 0) {
+      const currentId = frontier.shift()!
+      const rawChildren = summaryIndex.childrenByParentId.get(currentId) ?? []
+      const childGroups = new Map<string, SessionSummary[]>()
+      for (const child of rawChildren) {
+        const list = childGroups.get(child.ref.originalSessionId) ?? []
+        list.push(child)
+        childGroups.set(child.ref.originalSessionId, list)
+      }
+      for (const [childId, candidates] of childGroups) {
+        if (visitedIds.has(childId)) continue
+        visitedIds.add(childId)
+        const chosen = chooseSummaryVersion(candidates, ref.locator)
+        if (!chosen) continue
+        componentLocators.push(chosen.ref.locator)
+        frontier.push(childId)
       }
     }
-    const root = rootOf(selected, parsedById)
+    if (!componentLocators.includes(ref.locator)) {
+      componentLocators.push(ref.locator)
+    }
+
+    const parsedComponent = await mapBounded(
+      componentLocators,
+      CORPUS_READ_LANES,
+      async (locator) => {
+        if (locator === ref.locator && directSelected) return { locator, parsed: directSelected }
+        try {
+          return { locator, parsed: await parseCodexLocatorCached(locator, input) }
+        } catch {
+          return null
+        }
+      }
+    )
+
+    const parsedById = new Map<string, ParsedSession>()
+    const children = new Map<string, ParsedSession[]>()
+    let selectedParsed: ParsedSession | undefined
+    for (const item of parsedComponent) {
+      if (!item) continue
+      if (item.locator === ref.locator) {
+        selectedParsed = item.parsed
+      }
+      if (item.locator === ref.locator || !parsedById.has(item.parsed.originalSessionId)) {
+        parsedById.set(item.parsed.originalSessionId, item.parsed)
+      }
+    }
+    if (!selectedParsed) {
+      selectedParsed = await parseCodexLocatorCached(ref.locator, input)
+      parsedById.set(selectedParsed.originalSessionId, selectedParsed)
+    }
+    for (const artifact of parsedById.values()) {
+      if (!artifact.parentNativeSessionId) continue
+      const siblings = children.get(artifact.parentNativeSessionId) ?? []
+      siblings.push(artifact)
+      children.set(artifact.parentNativeSessionId, siblings)
+    }
+
+    let root = selectedParsed
+    const visitedRoot = new Set<string>()
+    while (root.parentNativeSessionId && !visitedRoot.has(root.originalSessionId)) {
+      visitedRoot.add(root.originalSessionId)
+      const parent = parsedById.get(root.parentNativeSessionId)
+      if (!parent) break
+      root = parent
+    }
+
     const graph = buildImportedSessionGraph(conversationTree(root, children), {
       sourceRuntime: this.id,
-      sourceVersion: root.sourceVersion || selected.sourceVersion || this.verifiedVersion,
+      sourceVersion: root.sourceVersion || selectedParsed.sourceVersion || this.verifiedVersion,
       verifiedAt: this.verifiedAt,
       importFidelity: this.codec?.importFidelity ?? "structured",
       codec: this.codec,
     })
     enrichCodexGraph(graph, parsedById)
-    return graph
+    return refreshImportedSessionGraphRevision(graph)
   },
 }

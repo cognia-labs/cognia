@@ -37,7 +37,7 @@ import { joinPath } from "@/lib/agents/instructions/paths"
 import { conversationToCanonical, type SessionCodec } from "../codec-types"
 import { buildImportedSessionGraph } from "../graph"
 import { historyMessagesToStored, historySummaryToSessionSummary } from "../history-to-stored"
-import { scanFileSummaries } from "../scan"
+import { findPickedFile, scanFileSummaries } from "../scan"
 import { buildSession, importedSessionId } from "../to-parts"
 import type {
   AgentSessionSourceAdapter,
@@ -896,7 +896,7 @@ export function detectOhMyPiSession(files: readonly PickedSessionFile[]): Sessio
 }
 
 async function readFile(input: SessionScanInput, locator: string): Promise<string> {
-  const picked = input.pickedFiles?.find((file) => file.path === locator)
+  const picked = input.pickedFiles ? findPickedFile(input.pickedFiles, locator) : undefined
   if (picked) return picked.content
   return input.fs.readTextFile(locator)
 }

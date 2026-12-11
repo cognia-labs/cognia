@@ -21,7 +21,7 @@ import {
   summarizePiSession,
 } from "@cognia/agent-pi/history"
 import { joinPath } from "@/lib/agents/instructions/paths"
-import { scanFileSummaries } from "../scan"
+import { findPickedFile, scanFileSummaries } from "../scan"
 import { buildImportedSessionGraph } from "../graph"
 import { historyMessagesToStored, historySummaryToSessionSummary } from "../history-to-stored"
 import { buildSession, importedSessionId } from "../to-parts"
@@ -46,7 +46,7 @@ export function summarizePiFile(content: string, locator: string): SessionSummar
 }
 
 async function readFile(input: SessionScanInput, locator: string): Promise<string> {
-  const picked = input.pickedFiles?.find((file) => file.path === locator)
+  const picked = input.pickedFiles ? findPickedFile(input.pickedFiles, locator) : undefined
   if (picked) return picked.content
   return input.fs.readTextFile(locator)
 }

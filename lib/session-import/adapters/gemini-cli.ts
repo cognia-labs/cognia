@@ -18,6 +18,7 @@ import type { StoredMessage } from "@cognia/agent-config-types"
 import { walkFiles } from "../fs"
 import { everyBudget, mapBounded } from "../pacing"
 import { buildImportedSessionGraph } from "../graph"
+import { pickedFileLocator } from "../scan"
 import { importedUsageMetadata } from "../usage"
 import {
   buildMessage,
@@ -627,16 +628,18 @@ function pickedCorpus(input: SessionScanInput): Promise<PickedCorpus> {
     const byPath = new Map<string, ParsedSession>()
     const children: PickedCorpus["children"] = new Map()
     const pace = everyBudget()
-    for (const file of input.pickedFiles ?? []) {
+    const pickedFiles = input.pickedFiles ?? []
+    for (let index = 0; index < pickedFiles.length; index += 1) {
+      const file = pickedFiles[index]!
       if (!isAcceptedFile(file.name)) continue
       await pace()
-      const parsed = parseGeminiChat(file.content, file.path)
-      // The selected-file lookup has always used the first matching path.
-      if (!byPath.has(file.path)) byPath.set(file.path, parsed)
-      const parent = inferParentNativeSessionId(file.path, parsed)
+      const locator = pickedFileLocator(file, index, pickedFiles)
+      const parsed = parseGeminiChat(file.content, locator)
+      if (!byPath.has(locator)) byPath.set(locator, parsed)
+      const parent = inferParentNativeSessionId(locator, parsed)
       if (parent) {
         const siblings = children.get(parent) ?? []
-        siblings.push({ path: file.path, parsed })
+        siblings.push({ path: locator, parsed })
         children.set(parent, siblings)
       }
     }
@@ -724,9 +727,13 @@ export const geminiCliSessionSource: AgentSessionSourceAdapter = {
 
   async listSessions(input: SessionScanInput) {
     if (input.pickedFiles?.length) {
-      return input.pickedFiles
-        .filter((f) => isAcceptedFile(f.name))
-        .map((f) => summarize(parseGeminiChat(f.content, f.name), f.path))
+      const picked = input.pickedFiles
+      return picked
+        .flatMap((f, index) => {
+          if (!isAcceptedFile(f.name)) return []
+          const locator = pickedFileLocator(f, index, picked)
+          return [summarize(parseGeminiChat(f.content, f.name), locator)]
+        })
         .filter((s) => s.messageCount > 0 && s.relationKind !== "subagent")
     }
     const summaries: SessionSummary[] = []
@@ -754,8 +761,12 @@ export const geminiCliSessionSource: AgentSessionSourceAdapter = {
     // and cloning a second complete copy of a long conversation.
     if (input.pickedFiles?.length === 1) {
       const file = input.pickedFiles[0]
+      const locator = pickedFileLocator(file, 0, input.pickedFiles)
       return toConversation(
-        parseGeminiChat(file.path === ref.locator ? file.content : "", ref.locator),
+        parseGeminiChat(
+          locator === ref.locator || file.path === ref.locator ? file.content : "",
+          ref.locator
+        ),
         ref.locator
       )
     }

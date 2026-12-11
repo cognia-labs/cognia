@@ -37,6 +37,8 @@ log.workspace = true
 dirs.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 thiserror.workspace = true
+# Transparent decompression for cold Codex `.jsonl.zst` rollouts (A19).
+zstd = "0.14"
 # Routing-snapshot + credential types and the static-header policy check.
 # `default-features = false`: this crate only reads the gateway's credential,
 # header-policy and routing-snapshot types, and the gateway's default

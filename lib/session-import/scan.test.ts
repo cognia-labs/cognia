@@ -1,4 +1,9 @@
-import { scanFileSummaries } from "./scan"
+import {
+  findPickedFile,
+  normalizePickedSessionFiles,
+  pickedFileLocator,
+  scanFileSummaries,
+} from "./scan"
 import type { SessionFs, SessionScanInput, SessionSummary } from "./types"
 
 function summaryOf(id: string, updatedAt: number): SessionSummary {
@@ -52,6 +57,21 @@ describe("scanFileSummaries — picked files", () => {
       content === "B" ? null : summaryOf(content, content === "A" ? 100 : 0)
     const out = await scanFileSummaries(input, [], accept, summarize)
     expect(out.map((s) => s.title)).toEqual(["A"]) // .txt filtered, B → null
+  })
+
+  it("synthesizes collision-free locators for browser files with empty or duplicate paths (A01)", async () => {
+    const files = [
+      { name: "rollout.jsonl", path: "", content: "first" },
+      { name: "rollout.jsonl", path: "", content: "second" },
+      { name: "same.jsonl", path: "/dup/same.jsonl", content: "dup-1" },
+      { name: "same.jsonl", path: "/dup/same.jsonl", content: "dup-2" },
+    ]
+    const normalized = normalizePickedSessionFiles(files)
+    expect(new Set(normalized.map((f) => f.path)).size).toBe(4)
+    expect(pickedFileLocator(files[0]!, 0, files)).toBe("picked://0/rollout.jsonl")
+    expect(pickedFileLocator(files[1]!, 1, files)).toBe("picked://1/rollout.jsonl")
+    expect(findPickedFile(files, "picked://1/rollout.jsonl")?.content).toBe("second")
+    expect(findPickedFile(files, "/dup/same.jsonl#1")?.content).toBe("dup-2")
   })
 })
 

@@ -19,8 +19,9 @@ import {
   readOpencodeSession,
   type OpencodeSession,
 } from "@cognia/agent-opencode/history"
-import { buildImportedSessionGraph } from "../graph"
+import { buildImportedSessionGraph, refreshImportedSessionGraphRevision } from "../graph"
 import { historyMessagesToStored } from "../history-to-stored"
+import { pickedFileLocator } from "../scan"
 import { buildSession, importedSessionId } from "../to-parts"
 import type {
   AgentSessionSourceAdapter,
@@ -64,11 +65,12 @@ export function opencodeToConversation(
 
 function summarize(
   session: OpencodeSession,
+  locator: string,
   descendants: OpencodeSession[],
   updatedAt = session.updatedAt
 ): SessionSummary {
   return {
-    ref: { sourceId: "opencode", originalSessionId: session.id, locator: session.id },
+    ref: { sourceId: "opencode", originalSessionId: session.id, locator },
     title: session.title,
     sourceId: "opencode",
     messageCount: session.messages.length,
@@ -82,10 +84,18 @@ function summarize(
 // per-input cache turns the previous O(selected sessions × full-DB read) into a
 // single DB read per run. Keyed weakly: a fresh scan builds a fresh input, so
 // there is no staleness across runs and no explicit invalidation needed.
+interface IndexedOpencodeSession {
+  locator: string
+  session: OpencodeSession
+}
+
 interface SessionIndex {
+  entries: IndexedOpencodeSession[]
   sessions: OpencodeSession[]
-  firstById: Map<string, OpencodeSession>
-  lastById: Map<string, OpencodeSession>
+  byLocator: Map<string, OpencodeSession>
+  /** Single coherent winner per native ID so conversation and structured state never mix versions (A02). */
+  byId: Map<string, OpencodeSession>
+  locatorBySession: Map<OpencodeSession, string>
   childrenByParent: Map<string, OpencodeSession[]>
 }
 
@@ -94,32 +104,60 @@ const sessionCache = new WeakMap<SessionScanInput, Promise<SessionIndex>>()
 async function collectSessions(input: SessionScanInput): Promise<SessionIndex> {
   const cached = sessionCache.get(input)
   if (cached) return cached
-  const promise = input.pickedFiles?.length
+  const promise: Promise<IndexedOpencodeSession[]> = input.pickedFiles?.length
     ? Promise.resolve(
-        input.pickedFiles
-          .filter((f) => f.name.toLowerCase().endsWith(".json"))
-          .flatMap((f) => parseOpencodeExport(f.content))
+        (() => {
+          const entries: IndexedOpencodeSession[] = []
+          const seenLocators = new Map<string, number>()
+          const pickedFiles = input.pickedFiles!
+          for (let fileIndex = 0; fileIndex < pickedFiles.length; fileIndex += 1) {
+            const file = pickedFiles[fileIndex]!
+            if (!file.name.toLowerCase().endsWith(".json")) continue
+            const baseLocator = pickedFileLocator(file, fileIndex, pickedFiles)
+            for (const session of parseOpencodeExport(file.content)) {
+              const raw = `${baseLocator}#${session.id}`
+              const count = seenLocators.get(raw) ?? 0
+              seenLocators.set(raw, count + 1)
+              entries.push({
+                locator: count === 0 ? raw : `${raw}#${count}`,
+                session,
+              })
+            }
+          }
+          return entries
+        })()
       )
-    : readOpencodeSessions(input.home)
-  // Evict a FAILED read so the next attempt actually retries. A rejected promise
-  // left in the cache would make one locked-database moment poison every later
-  // scan that happens to reuse this input.
+    : readOpencodeSessions(input.home).then((sessions) => {
+        const seen = new Map<string, number>()
+        return sessions.map((session) => {
+          const count = seen.get(session.id) ?? 0
+          seen.set(session.id, count + 1)
+          return {
+            locator: count === 0 ? session.id : `${session.id}#${count}`,
+            session,
+          }
+        })
+      })
   const guarded = promise
-    .then((sessions): SessionIndex => {
-      const firstById = new Map<string, OpencodeSession>()
-      const lastById = new Map<string, OpencodeSession>()
+    .then((entries): SessionIndex => {
+      const sessions = entries.map((entry) => entry.session)
+      const byLocator = new Map<string, OpencodeSession>()
+      const byId = new Map<string, OpencodeSession>()
+      const locatorBySession = new Map<OpencodeSession, string>()
       const childrenByParent = new Map<string, OpencodeSession[]>()
-      for (const session of sessions) {
-        // Conversation lookup historically uses find (first), while graph
-        // structured state uses Map construction (last). Keep both on duplicates.
-        if (!firstById.has(session.id)) firstById.set(session.id, session)
-        lastById.set(session.id, session)
+      for (const { locator, session } of entries) {
+        byLocator.set(locator, session)
+        locatorBySession.set(session, locator)
+        const existing = byId.get(session.id)
+        if (!existing || session.updatedAt >= existing.updatedAt) {
+          byId.set(session.id, session)
+        }
         if (session.messages.length === 0 || !session.parentId) continue
         const children = childrenByParent.get(session.parentId) ?? []
         children.push(session)
         childrenByParent.set(session.parentId, children)
       }
-      return { sessions, firstById, lastById, childrenByParent }
+      return { entries, sessions, byLocator, byId, locatorBySession, childrenByParent }
     })
     .catch((error: unknown) => {
       sessionCache.delete(input)
@@ -127,6 +165,25 @@ async function collectSessions(input: SessionScanInput): Promise<SessionIndex> {
     })
   sessionCache.set(input, guarded)
   return guarded
+}
+
+function buildOpencodeConversationTree(
+  root: OpencodeSession,
+  childrenByParent: ReadonlyMap<string, OpencodeSession[]>
+): { conversation: ImportedConversation; selectedById: Map<string, OpencodeSession> } {
+  const selectedById = new Map<string, OpencodeSession>()
+  const buildTree = (session: OpencodeSession, seen: Set<string>): ImportedConversation => {
+    const conversation = opencodeToConversation(session)
+    if (!selectedById.has(session.id)) selectedById.set(session.id, session)
+    if (seen.has(session.id)) return conversation
+    const nextSeen = new Set(seen).add(session.id)
+    const nested = (childrenByParent.get(session.id) ?? [])
+      .filter((child) => !nextSeen.has(child.id))
+      .map((child) => buildTree(child, nextSeen))
+    if (nested.length > 0) conversation.nested = nested
+    return conversation
+  }
+  return { conversation: buildTree(root, new Set()), selectedById }
 }
 
 import { opencodeCodec } from "@/lib/session-import/codecs/opencode-codec"
@@ -153,7 +210,7 @@ export const opencodeSessionSource: AgentSessionSourceAdapter = {
   },
 
   async listSessions(input: SessionScanInput) {
-    const { sessions } = await collectSessions(input)
+    const { sessions, locatorBySession } = await collectSessions(input)
     const tree = opencodeSessionTree(sessions)
     return tree.roots
       .map((session) => {
@@ -162,14 +219,19 @@ export const opencodeSessionSource: AgentSessionSourceAdapter = {
           (newest, descendant) => Math.max(newest, descendant.updatedAt),
           session.updatedAt
         )
-        return summarize(session, descendants, updatedAt)
+        return summarize(
+          session,
+          locatorBySession.get(session) ?? session.id,
+          descendants,
+          updatedAt
+        )
       })
       .sort((a, b) => b.updatedAt - a.updatedAt)
   },
 
   async parseSession(ref: SessionRef, input: SessionScanInput) {
-    const { firstById, childrenByParent } = await collectSessions(input)
-    const found = firstById.get(ref.originalSessionId)
+    const { byLocator, byId, childrenByParent } = await collectSessions(input)
+    const found = byLocator.get(ref.locator) ?? byId.get(ref.originalSessionId)
     if (!found) {
       // Empty shell rather than throwing — keeps a multi-import batch resilient.
       return opencodeToConversation({
@@ -180,21 +242,18 @@ export const opencodeSessionSource: AgentSessionSourceAdapter = {
         messages: [],
       })
     }
-    const buildTree = (session: OpencodeSession, seen: Set<string>): ImportedConversation => {
-      const conversation = opencodeToConversation(session)
-      if (seen.has(session.id)) return conversation
-      const nextSeen = new Set(seen).add(session.id)
-      const nested = (childrenByParent.get(session.id) ?? [])
-        .filter((child) => !nextSeen.has(child.id))
-        .map((child) => buildTree(child, nextSeen))
-      if (nested.length > 0) conversation.nested = nested
-      return conversation
-    }
-    return buildTree(found, new Set())
+    return buildOpencodeConversationTree(found, childrenByParent).conversation
   },
   async parseGraph(ref: SessionRef, input: SessionScanInput) {
-    const { lastById } = await collectSessions(input)
-    const graph = buildImportedSessionGraph(await this.parseSession(ref, input), {
+    const { byLocator, byId, childrenByParent } = await collectSessions(input)
+    const found = byLocator.get(ref.locator) ?? byId.get(ref.originalSessionId)
+    const { conversation, selectedById } = found
+      ? buildOpencodeConversationTree(found, childrenByParent)
+      : {
+          conversation: await this.parseSession(ref, input),
+          selectedById: new Map<string, OpencodeSession>(),
+        }
+    const graph = buildImportedSessionGraph(conversation, {
       sourceRuntime: this.id,
       sourceVersion: this.verifiedVersion,
       verifiedAt: this.verifiedAt,
@@ -203,7 +262,7 @@ export const opencodeSessionSource: AgentSessionSourceAdapter = {
     })
     for (const node of graph.nodes) {
       const nativeId = node.conversation.session.id.replace(/^import:opencode:/, "")
-      const native = lastById.get(nativeId)
+      const native = selectedById.get(nativeId) ?? byId.get(nativeId)
       if (!native) continue
       const state = readOpencodeSession(native)
       if (state.tasks.length > 0) node.session.tasks = state.tasks
@@ -211,6 +270,6 @@ export const opencodeSessionSource: AgentSessionSourceAdapter = {
       if (state.recordedEvents.length > 0) node.session.recordedEvents = state.recordedEvents
       node.loss.losses.push(...state.losses.map((loss) => ({ ...loss })))
     }
-    return graph
+    return refreshImportedSessionGraphRevision(graph)
   },
 }

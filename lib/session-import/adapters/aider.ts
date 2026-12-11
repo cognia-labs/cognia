@@ -17,6 +17,7 @@ import {
 } from "@cognia/agent-aider/history"
 import { buildSession, importedSessionId } from "../to-parts"
 import { buildImportedSessionGraph } from "../graph"
+import { findPickedFile, pickedFileLocator } from "../scan"
 import { historyMessagesToStored, historySummaryToSessionSummary } from "../history-to-stored"
 import type {
   AgentSessionSourceAdapter,
@@ -86,16 +87,20 @@ export const aiderSessionSource: AgentSessionSourceAdapter = {
 
   async listSessions(input: SessionScanInput) {
     if (!input.pickedFiles?.length) return [] // no scan root
-    return input.pickedFiles
-      .filter((f) => f.name.toLowerCase().endsWith(".md"))
-      .map((f) => historySummaryToSessionSummary(summarizeAiderHistory(f.content, f.path), f.path))
+    const picked = input.pickedFiles
+    return picked
+      .flatMap((f, index) => {
+        if (!f.name.toLowerCase().endsWith(".md")) return []
+        const locator = pickedFileLocator(f, index, picked)
+        return [historySummaryToSessionSummary(summarizeAiderHistory(f.content, locator), locator)]
+      })
       .filter((s) => s.messageCount > 0)
   },
 
   async parseSession(ref: SessionRef, input: SessionScanInput) {
     let content: string
     if (input.pickedFiles?.length) {
-      content = input.pickedFiles.find((f) => f.path === ref.locator)?.content ?? ""
+      content = findPickedFile(input.pickedFiles, ref.locator)?.content ?? ""
     } else {
       content = await input.fs.readTextFile(ref.locator)
     }

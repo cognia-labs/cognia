@@ -13,7 +13,8 @@ import type {
 
 import { walkFiles } from "../fs"
 import { everyBudget, mapBounded } from "../pacing"
-import { buildImportedSessionGraph } from "../graph"
+import { buildImportedSessionGraph, refreshImportedSessionGraphRevision } from "../graph"
+import { pickedFileLocator } from "../scan"
 import {
   buildMessage,
   buildSession,
@@ -566,9 +567,12 @@ async function collectArtifacts(
   input: SessionScanInput
 ): Promise<Array<{ locator: string; content: string }>> {
   if (input.pickedFiles?.length) {
-    return input.pickedFiles
-      .filter((file) => extensionAccepted(config, file.name))
-      .map((file) => ({ locator: file.path, content: file.content }))
+    const picked = input.pickedFiles
+    return picked.flatMap((file, index) =>
+      extensionAccepted(config, file.name)
+        ? [{ locator: pickedFileLocator(file, index, picked), content: file.content }]
+        : []
+    )
   }
   const artifacts: Array<{ locator: string; content: string }> = []
   if (config.storeSource) {
@@ -820,7 +824,7 @@ export function createPortableAgentSessionSource(
         if (rich.recordedEvents.length > 0) node.session.recordedEvents = rich.recordedEvents
         node.loss.losses.push(...rich.losses)
       }
-      return graph
+      return refreshImportedSessionGraphRevision(graph)
     },
   }
 }

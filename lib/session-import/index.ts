@@ -10,6 +10,7 @@ import { realSessionFs } from "./fs"
 import { everyBudget } from "./pacing"
 import { buildImportedSessionGraph } from "./graph"
 import { getSessionSource, getSessionSources } from "./registry"
+import { normalizePickedSessionFiles } from "./scan"
 import type {
   ImportedSessionGraphNode,
   ImportOptions,
@@ -35,7 +36,9 @@ export const DEFAULT_IMPORT_CHUNK = 25
 const pickedSourceInputs = new WeakMap<SessionScanInput, Map<string, SessionScanInput>>()
 
 export function attributePickedFiles(input: SessionScanInput, sourceIds: string[]): void {
-  if (!input.pickedFiles || sourceIds.length < 2) return
+  if (!input.pickedFiles) return
+  input.pickedFiles = normalizePickedSessionFiles(input.pickedFiles)
+  if (sourceIds.length < 2) return
   const sources = sourceIds.map(getSessionSource).filter((source) => source !== undefined)
   const scoped = new Map<string, SessionScanInput>(
     sourceIds.map((id) => [id, { ...input, pickedFiles: [] }])
@@ -127,7 +130,10 @@ export async function resolveScanInput(
   const fs = partial.fs ?? realSessionFs()
   const home = partial.home ?? (await resolveHome()) ?? ""
   const roots = partial.roots ?? (await resolveVendorRoots())
-  return { fs, home, roots, pickedFiles: partial.pickedFiles }
+  const pickedFiles = partial.pickedFiles
+    ? normalizePickedSessionFiles(partial.pickedFiles)
+    : undefined
+  return { fs, home, roots, pickedFiles }
 }
 
 /** List sessions for one source. Returns [] for an unknown source id. */

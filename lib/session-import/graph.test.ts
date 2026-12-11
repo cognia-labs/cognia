@@ -1,6 +1,6 @@
 import type { ImportedConversation } from "@/lib/data/importers/types"
 
-import { buildImportedSessionGraph } from "./graph"
+import { buildImportedSessionGraph, refreshImportedSessionGraphRevision } from "./graph"
 
 function conversation(
   id: string,
@@ -84,5 +84,22 @@ describe("buildImportedSessionGraph", () => {
       importFidelity: "structured",
     })
     expect(a.sourceRevision).not.toBe(b.sourceRevision)
+  })
+
+  it("changes revision when structured canonical state (goals/tasks) changes after enrichment (A27)", () => {
+    const first = buildImportedSessionGraph(conversation("import:codex:root"), {
+      sourceRuntime: "codex",
+      importFidelity: "structured",
+    })
+    const second = buildImportedSessionGraph(conversation("import:codex:root"), {
+      sourceRuntime: "codex",
+      importFidelity: "structured",
+    })
+    first.nodes[0].session.goals = [{ goalId: "g1", description: "first goal", status: "active" }]
+    second.nodes[0].session.goals = [{ goalId: "g1", description: "second goal", status: "active" }]
+    refreshImportedSessionGraphRevision(first)
+    refreshImportedSessionGraphRevision(second)
+    expect(first.sourceRevision).not.toBe(second.sourceRevision)
+    expect(first.nodes[0].conversation.session.importSourceRevision).toBe(first.sourceRevision)
   })
 })
