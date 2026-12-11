@@ -497,13 +497,18 @@ export function mapA2aResult(
       pushParts(status.message.parts, `status:${taskId}`)
     }
   }
-  // A full Task object may also carry artifacts.
-  if (kind === "task") {
-    for (const [index, art] of ((result as A2aTask).artifacts ?? []).entries())
-      pushArtifact(art, `${taskId}:${art.artifactId ?? index}`, false, true, true)
-  }
-
   const state = normalizeTaskState(status?.state)
+  // A full Task object may also carry artifacts. Only a `completed` task may
+  // mark snapshot artifacts complete; canceled/failed/working snapshots keep
+  // `complete: false` so partial artifacts are never falsely finalized (A07).
+  if (kind === "task") {
+    const snapshotComplete = state === "completed"
+    for (const [index, art] of ((result as A2aTask).artifacts ?? []).entries()) {
+      const artifactId = `${taskId}:${art.artifactId ?? index}`
+      const existingComplete = ctx.artifacts?.get(artifactId)?.complete === true
+      pushArtifact(art, artifactId, false, snapshotComplete || existingComplete, true)
+    }
+  }
   if (TERMINAL_TASK_STATES.has(state)) {
     // A conversation outlives its tasks. Interrupted tasks remain addressable;
     // terminal tasks must never be targeted by the next user message or

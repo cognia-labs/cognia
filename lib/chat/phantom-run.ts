@@ -66,15 +66,26 @@ function interruptedErrorText(cause: string | undefined): string {
   return detail ? `${TOOL_INTERRUPTED_ERROR_TEXT} (${detail})` : TOOL_INTERRUPTED_ERROR_TEXT
 }
 
-/** `message` with its open tool parts closed, or the same object when none were open. */
+function isOpenStreamingTextPart(part: unknown): boolean {
+  if (!part || typeof part !== "object") return false
+  const record = part as PartRecord
+  return record.type === "text" && record.state === "streaming"
+}
+
+/** `message` with its open tool parts and streaming text parts closed, or the same object when none were open. */
 function closeMessage(message: UIMessage, errorText: string): UIMessage {
   if (message.role !== "assistant") return message
   const parts = message.parts ?? []
-  if (!parts.some(isOpenToolPart)) return message
+  if (!parts.some((part) => isOpenToolPart(part) || isOpenStreamingTextPart(part))) return message
   const closed = parts.map((part) => {
-    if (!isOpenToolPart(part)) return part
-    const { output: _output, approval: _approval, ...rest } = part as PartRecord
-    return { ...rest, state: "output-error", errorText }
+    if (isOpenToolPart(part)) {
+      const { output: _output, approval: _approval, ...rest } = part as PartRecord
+      return { ...rest, state: "output-error", errorText }
+    }
+    if (isOpenStreamingTextPart(part)) {
+      return { ...(part as PartRecord), state: "done", interrupted: true }
+    }
+    return part
   })
   return { ...message, parts: closed as UIMessage["parts"] }
 }

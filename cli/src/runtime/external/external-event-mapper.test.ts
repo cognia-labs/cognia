@@ -821,6 +821,27 @@ describe("externalAgentEventToActions", () => {
     expect((secondImage as { partId: string }).partId).not.toBe(
       (firstImage as { partId: string }).partId
     )
+    // A08/F01: thought-channel media and user echoes must not leak as visible assistant content-parts.
+    expect(
+      externalAgentEventToCanonicalFallback(
+        event({
+          type: "content_block_delta",
+          role: "assistant",
+          channel: "thought",
+          block: { type: "image", mimeType: "image/png", data: "AA==" },
+        })
+      )
+    ).toMatchObject({ kind: "diagnostic" })
+    expect(
+      externalAgentEventToCanonicalFallback(
+        event({
+          type: "content_block_delta",
+          role: "user",
+          channel: "message",
+          block: { type: "image", mimeType: "image/png", data: "AA==" },
+        })
+      )
+    ).toMatchObject({ kind: "diagnostic" })
     expect(
       externalAgentEventToCanonicalFallback(
         event({

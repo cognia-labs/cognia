@@ -302,6 +302,32 @@ describe("mapA2aResult", () => {
         complete: true,
       })
     )
+
+    // Task snapshot with `status.state: "canceled"` must NOT promote partial artifacts to complete.
+    const ctxSnap: { contextId: string } = { contextId: "c" }
+    mapA2aResult(
+      {
+        kind: "artifact-update",
+        taskId: "t3",
+        lastChunk: false,
+        artifact: { artifactId: "partial", parts: [{ kind: "text", text: "half" }] },
+      },
+      ctxSnap
+    )
+    const canceledTask = mapA2aResult(
+      {
+        kind: "task",
+        id: "t3",
+        status: { state: "canceled" },
+        artifacts: [{ artifactId: "partial", parts: [{ kind: "text", text: "half" }] }],
+      },
+      ctxSnap
+    )
+    expect(
+      canceledTask.events.some(
+        (e) => e.type === "artifact_update" && (e as { complete?: boolean }).complete === true
+      )
+    ).toBe(false)
   })
 
   it("treats input-required as an end-of-turn done with taskPause metadata (F10)", () => {

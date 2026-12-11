@@ -1549,6 +1549,7 @@
     "kind": {
       "pdf": "PDF document",
       "video": "Video",
+      "audio": "Audio",
       "html": "Web page",
       "markdown": "Markdown document",
       "text": "Text file"

@@ -144,6 +144,20 @@ describe("McpContentBlocksCard", () => {
     expect(screen.getByTestId("tool-input").textContent).toContain('"q":"hi"')
   })
 
+  it("renders resource_link safely for http(s) URLs and plain text for opaque URIs (A08)", () => {
+    const blocks: McpResultBlock[] = [
+      { type: "resource_link", uri: "https://example.com/clip.png", name: "clip.png" },
+      { type: "resource_link", uri: "file:///tmp/local.png", name: "local.png" },
+    ]
+    render(<McpContentBlocksCard part={partWith(blocks)} blocks={blocks} />)
+    const links = screen.getAllByTestId("mcp-block-resource-link")
+    expect(links).toHaveLength(2)
+    expect(links[0].tagName).toBe("A")
+    expect(links[0]).toHaveAttribute("href", "https://example.com/clip.png")
+    expect(links[1].tagName).toBe("P")
+    expect(links[1].textContent).toContain("file:///tmp/local.png")
+  })
+
   it("falls back to JSON for an unknown block type", () => {
     const blocks: McpResultBlock[] = [{ type: "weird", foo: 1 }]
     render(<McpContentBlocksCard part={partWith(blocks)} blocks={blocks} />)

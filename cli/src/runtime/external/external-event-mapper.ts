@@ -46,6 +46,26 @@ function contentBlockEvent(
     { type: "content_block_start" | "content_block_delta" | "compaction_summary_chunk" }
   >
 ): CanonicalAgentEvent {
+  if (event.type !== "compaction_summary_chunk") {
+    if (event.role === "user") {
+      return {
+        kind: "diagnostic",
+        runtime: "external",
+        payload: { type: event.type, role: event.role },
+      }
+    }
+    if (event.channel === "thought") {
+      const thoughtBlock = event.block as unknown as Record<string, unknown>
+      if (thoughtBlock?.type === "text" && typeof thoughtBlock.text === "string") {
+        return { kind: "thinking-delta", delta: thoughtBlock.text }
+      }
+      return {
+        kind: "diagnostic",
+        runtime: "external",
+        payload: { type: event.type, channel: "thought" },
+      }
+    }
+  }
   const block = event.type === "compaction_summary_chunk" ? event.content : event.block
   const value = block as unknown as Record<string, unknown>
   const type = typeof value.type === "string" ? value.type : "unknown"

@@ -128,4 +128,20 @@ describe("closeEndedTurnToolParts", () => {
     const messages = [assistant("greeting", [tool("t", "input-available")])]
     expect(closeEndedTurnToolParts(messages).changed).toEqual([])
   })
+
+  it("settles stuck streaming text parts as done and interrupted on failure/cancel (A07)", () => {
+    const messages = [
+      assistant("a1", [
+        { type: "text", text: "partial artifact", state: "streaming", externalArtifactId: "t1:p" },
+      ]),
+    ]
+    const { messages: next, changed } = closeOpenToolParts(messages, "cancelled")
+    expect(changed).toHaveLength(1)
+    expect(next[0].parts[0]).toMatchObject({
+      type: "text",
+      text: "partial artifact",
+      state: "done",
+      interrupted: true,
+    })
+  })
 })

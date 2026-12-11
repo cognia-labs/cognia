@@ -79,6 +79,30 @@ function ContentBlock({ block, index }: { block: McpResultBlock; index: number }
     }
     case "resource":
       return <ResourceBlock block={block as Extract<McpResultBlock, { type: "resource" }>} />
+    case "resource_link": {
+      const link = block as { uri?: string; name?: string }
+      const uri = typeof link.uri === "string" ? link.uri : ""
+      const label = typeof link.name === "string" && link.name.trim() ? link.name : uri
+      if (/^https?:\/\//i.test(uri)) {
+        return (
+          <a
+            href={uri}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-sm hover:bg-muted"
+            data-testid="mcp-block-resource-link"
+          >
+            <span aria-hidden>🔗</span>
+            {label}
+          </a>
+        )
+      }
+      return (
+        <p className="text-xs text-muted-foreground" data-testid="mcp-block-resource-link">
+          {label} ({uri})
+        </p>
+      )
+    }
     default:
       return (
         <pre

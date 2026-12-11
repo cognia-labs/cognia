@@ -882,5 +882,17 @@ describe("A08 rich MCP tool result projection on external agents", () => {
       { type: "image", mimeType: "image/webp", data: "UklGRg==" },
     ])
     expect(parts[2].mcpContent).toBeUndefined()
+
+    // Malformed media blocks without payload data must not attach empty mcpContent.
+    const malformed = buildPartsFromExternalAgentEvents([
+      ev({ type: "tool_use_start", toolUseId: "bad-1", toolName: "mcp__demo__bad" }),
+      ev({
+        type: "tool_result",
+        toolUseId: "bad-1",
+        isError: false,
+        result: { content: [{ type: "image" }, { type: "audio", data: "  " }] },
+      }),
+    ]) as Array<Record<string, unknown>>
+    expect(malformed[0].mcpContent).toBeUndefined()
   })
 })

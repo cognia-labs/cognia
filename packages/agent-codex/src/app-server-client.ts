@@ -1036,6 +1036,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     this.revokedTurnIds.clear()
     this.lastTokenUsage.clear()
     this.streamedItems.clear()
+    this.startedToolItems.clear()
     this.sentSystemPrompt.clear()
     this.itemPhases.clear()
     this.asyncItems.clear()
@@ -3192,19 +3193,18 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           input,
         })
         const inlineImage = !isError && rawResult ? parseInlineImageResult(rawResult) : null
+        // Keep the tool card lightweight (no duplicate raw base64 copied into
+        // `tool_result.output` / `mcpContent` in IndexedDB); the `artifact_update`
+        // below projects the generated image once as a content-addressed `file` part.
         const toolPayload: Record<string, unknown> = {
           status: readString(item.status) ?? (isError ? "failed" : "completed"),
           ...(revisedPrompt ? { revisedPrompt } : {}),
           ...(savedPath ? { savedPath } : {}),
           ...(fileId ? { fileId } : {}),
-          ...(item.failure != null ? { failure: item.failure } : {}),
           ...(inlineImage
-            ? {
-                content: [
-                  { type: "image", data: inlineImage.data, mimeType: inlineImage.mimeType },
-                ],
-              }
+            ? { artifactId: `codex-image:${id}`, mimeType: inlineImage.mimeType }
             : {}),
+          ...(item.failure != null ? { failure: item.failure } : {}),
         }
         this.emit(sessionId, {
           type: "tool_result",
@@ -5745,9 +5745,12 @@ function hydrateMessagesFromTurns(
       if (item.type === "userMessage") {
         const mediaContent = extractMediaContents(item.content)
         const text = readString(item.text)
+        const hasTextBlock = mediaContent.some((part) => part.type === "text")
         const content: ExternalAgentMessage["content"] =
           mediaContent.length > 0
-            ? mediaContent
+            ? text && !hasTextBlock
+              ? [{ type: "text", text }, ...mediaContent]
+              : mediaContent
             : text
               ? [{ type: "text", text }]
               : (() => {
@@ -5765,13 +5768,16 @@ function hydrateMessagesFromTurns(
       } else if (item.type === "agentMessage") {
         const mediaContent = extractMediaContents(item.content)
         const text = readString(item.text) ?? extractText(item.content)
+        const hasTextBlock = mediaContent.some((part) => part.type === "text")
         const content: ExternalAgentMessage["content"] =
           item.phase === "commentary"
             ? text
               ? [{ type: "commentary", text, source: "codex" }]
               : []
             : mediaContent.length > 0
-              ? mediaContent
+              ? text && !hasTextBlock
+                ? [{ type: "text", text }, ...mediaContent]
+                : mediaContent
               : text
                 ? [{ type: "text", text }]
                 : []

@@ -85,15 +85,21 @@ export async function normalizeMessageMedia(message: UIMessage): Promise<UIMessa
       }
 
       if (isBinaryMediaDataUrl(file.url)) {
-        const ingested = await ingestBinaryMediaDataUrl(file.url)
-        if (!ingested) return part
-        changed = true
-        return {
-          ...part,
-          url: ingested.ref,
-          mediaType: ingested.mediaType,
-          byteSize: ingested.byteSize,
-        } as unknown as typeof part
+        try {
+          const ingested = await ingestBinaryMediaDataUrl(file.url)
+          if (!ingested) return part
+          changed = true
+          return {
+            ...part,
+            url: ingested.ref,
+            mediaType: ingested.mediaType,
+            byteSize: ingested.byteSize,
+          } as unknown as typeof part
+        } catch {
+          // Oversized (>25 MiB) or scope-changed binary payloads must not abort
+          // persisting the rest of the assistant message (F05).
+          return part
+        }
       }
 
       return part

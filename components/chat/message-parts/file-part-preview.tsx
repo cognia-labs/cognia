@@ -27,8 +27,11 @@ import {
 import { FileTypeBadge } from "@/components/shared/file-type-icon"
 import { cn } from "@/lib/utils"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
+import { AudioBlock } from "@/components/chat/renderers/audio-block"
 import { CodeBlock } from "@/components/chat/renderers/code-block"
 import { VideoBlock } from "@/components/chat/renderers/video-block"
+import { useMediaUrl } from "@/hooks/chat/use-media-url"
+import { isMediaRef } from "@/lib/db/message-media"
 import { RendererErrorBoundary } from "@/components/chat/renderers/renderer-error-boundary"
 import { languageFromPath } from "@/components/chat/message-parts/mcp-renderers/common"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -99,6 +102,13 @@ function isPdf(mediaType: string | undefined, filename: string | undefined): boo
 function isVideo(mediaType: string | undefined, filename: string | undefined): boolean {
   if (mediaType) return /^video\/(?:mp4|webm|ogg|quicktime)\b/i.test(mediaType)
   return /\.(?:mp4|m4v|webm|ogv|mov)$/i.test(filename ?? "")
+}
+
+/** An audio container the webview's `<audio>` can play inline. */
+function isAudio(mediaType: string | undefined, filename: string | undefined): boolean {
+  if (mediaType)
+    return /^audio\/(?:mpeg|mp3|wav|x-wav|ogg|webm|mp4|aac|flac|m4a)\b/i.test(mediaType)
+  return /\.(?:mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(filename ?? "")
 }
 
 function isMarkdown(mediaType: string | undefined, filename: string | undefined): boolean {
@@ -192,9 +202,31 @@ function FileCardRow({
 /** Plain downloadable file card — the universal fallback (unknown/binary types). */
 function DownloadLink({ url, displayName }: { url: string; displayName: string }) {
   const t = useTranslations("chat.filePreview")
+  const media = useMediaUrl(url)
+  const resolvedHref = isMediaRef(url) ? (media.url ?? undefined) : url
+  if (!resolvedHref) {
+    return (
+      <div
+        className="my-1 block w-full max-w-md rounded-xl border border-transparent bg-card opacity-75 shadow-(--card-shadow) shadow-xs"
+        data-testid="file-download-link"
+        title={displayName}
+      >
+        <FileCardRow url={url} mediaType={undefined} displayName={displayName}>
+          {media.status === "loading" ? (
+            <Loader2Icon
+              className="me-1 size-4 shrink-0 animate-spin text-muted-foreground"
+              aria-hidden
+            />
+          ) : (
+            <DownloadIcon className="me-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
+          )}
+        </FileCardRow>
+      </div>
+    )
+  }
   return (
     <a
-      href={url}
+      href={resolvedHref}
       download={displayName}
       className="my-1 block w-full max-w-md rounded-xl border border-transparent bg-card shadow-(--card-shadow) shadow-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
       target="_blank"
@@ -238,11 +270,17 @@ function useFileText(url: string, enabled: boolean, messageId?: string): string 
   return result && result.url === url ? result.value : null
 }
 
-function useMediaPreviewUrl(url: string, enabled: boolean, messageId?: string): string | null {
+function useMediaPreviewUrl(
+  url: string,
+  enabled: boolean,
+  messageId?: string
+): { url: string | null; loading: boolean } {
+  const mediaRef = isMediaRef(url)
+  const storedMedia = useMediaUrl(enabled && mediaRef ? url : null)
   const local = /^(?:data|blob):/i.test(url)
   const [result, setResult] = useState<{ url: string; objectUrl: string } | null>(null)
   useEffect(() => {
-    if (!enabled || local || !messageId) return
+    if (!enabled || local || mediaRef || !messageId) return
     let cancelled = false
     let objectUrl: string | undefined
     void (async () => {
@@ -262,8 +300,14 @@ function useMediaPreviewUrl(url: string, enabled: boolean, messageId?: string): 
       cancelled = true
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [url, enabled, messageId, local])
-  return local || !messageId ? url : result?.url === url ? result.objectUrl : null
+  }, [url, enabled, messageId, local, mediaRef])
+  if (mediaRef) {
+    return { url: storedMedia.url, loading: storedMedia.status === "loading" }
+  }
+  return {
+    url: local || !messageId ? url : result?.url === url ? result.objectUrl : null,
+    loading: false,
+  }
 }
 
 export const FilePartPreview = memo(function FilePartPreview({
@@ -280,9 +324,11 @@ export const FilePartPreview = memo(function FilePartPreview({
   const displayName = filename ?? url
   const pdf = isPdf(mediaType, filename)
   const video = !pdf && isVideo(mediaType, filename)
-  const mediaUrl = useMediaPreviewUrl(url, pdf || video, messageId)
+  const audio = !pdf && !video && isAudio(mediaType, filename)
+  const mediaPreview = useMediaPreviewUrl(url, pdf || video || audio, messageId)
+  const mediaUrl = mediaPreview.url
   const viewer = registeredAttachmentViewer(mediaType, filename)
-  const textLike = !pdf && !video && (viewer !== null || isTextLike(mediaType, filename))
+  const textLike = !pdf && !video && !audio && (viewer !== null || isTextLike(mediaType, filename))
   const markdown = textLike && isMarkdown(mediaType, filename)
   const html = textLike && isHtml(mediaType, filename)
   const text = useFileText(url, textLike, messageId)
@@ -300,7 +346,19 @@ export const FilePartPreview = memo(function FilePartPreview({
     [url, viewer?.id, filename, displayName, mediaType, text]
   )
 
-  if ((pdf || video) && !mediaUrl)
+  if ((pdf || video || audio) && mediaPreview.loading) {
+    return (
+      <p
+        className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        data-testid="file-preview-loading"
+      >
+        <Loader2Icon className="size-3.5 animate-spin" aria-hidden />
+        {t("loading", { name: displayName })}
+      </p>
+    )
+  }
+
+  if ((pdf || video || audio) && !mediaUrl)
     return <p className="text-xs text-muted-foreground">{t("previewUnavailable")}</p>
 
   if (pdf) {
@@ -325,6 +383,14 @@ export const FilePartPreview = memo(function FilePartPreview({
     return (
       <div className="my-1" data-testid="file-preview-video">
         <VideoBlock src={mediaUrl ?? ""} title={displayName} />
+      </div>
+    )
+  }
+
+  if (audio) {
+    return (
+      <div className="my-1" data-testid="file-preview-audio">
+        <AudioBlock src={mediaUrl ?? ""} title={displayName} />
       </div>
     )
   }
@@ -438,7 +504,7 @@ export const FilePartPreview = memo(function FilePartPreview({
 })
 
 /** What `FilePartPreview` will draw for a file part. */
-export type FilePreviewKind = "pdf" | "video" | "html" | "markdown" | "text" | "file"
+export type FilePreviewKind = "pdf" | "video" | "audio" | "html" | "markdown" | "text" | "file"
 
 export function filePreviewKind(
   mediaType: string | undefined,
@@ -446,6 +512,7 @@ export function filePreviewKind(
 ): FilePreviewKind {
   if (isPdf(mediaType, filename)) return "pdf"
   if (isVideo(mediaType, filename)) return "video"
+  if (isAudio(mediaType, filename)) return "audio"
   if (!isTextLike(mediaType, filename) && !registeredAttachmentViewer(mediaType, filename))
     return "file"
   if (isHtml(mediaType, filename)) return "html"
@@ -455,7 +522,7 @@ export function filePreviewKind(
 
 /**
  * A file part in the transcript: the shared file card, with its inline
- * preview (PDF, video, page, document or code) under the header, which
+ * preview (PDF, video, audio, page, document or code) under the header, which
  * collapses it, and a download action beside it. A file with no inline
  * preview is the download card alone.
  */
@@ -475,6 +542,8 @@ export const FilePartCard = memo(function FilePartCard({
   const bodyId = useId()
   const displayName = filename ?? url
   const kind = filePreviewKind(mediaType, filename)
+  const resolvedMedia = useMediaUrl(isMediaRef(url) ? url : null)
+  const downloadHref = isMediaRef(url) ? (resolvedMedia.url ?? undefined) : url
   if (kind === "file") return <DownloadLink url={url} displayName={displayName} />
   return (
     <div
@@ -510,18 +579,28 @@ export const FilePartCard = memo(function FilePartCard({
             />
           </FileCardRow>
         </button>
-        <a
-          href={url}
-          download={displayName}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={t("download", { name: displayName })}
-          title={t("download", { name: displayName })}
-          className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-          data-testid="file-part-card-download"
-        >
-          <DownloadIcon className="size-4" aria-hidden />
-        </a>
+        {downloadHref ? (
+          <a
+            href={downloadHref}
+            download={displayName}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={t("download", { name: displayName })}
+            title={t("download", { name: displayName })}
+            className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            data-testid="file-part-card-download"
+          >
+            <DownloadIcon className="size-4" aria-hidden />
+          </a>
+        ) : (
+          <span
+            className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground/50"
+            data-testid="file-part-card-download"
+            aria-label={t("download", { name: displayName })}
+          >
+            <DownloadIcon className="size-4" aria-hidden />
+          </span>
+        )}
       </div>
       {open ? (
         <div id={bodyId} className="border-t p-2 [&>*]:my-0" data-testid="file-part-card-body">

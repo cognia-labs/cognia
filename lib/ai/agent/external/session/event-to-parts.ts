@@ -534,14 +534,37 @@ function normalizeExternalMcpBlock(raw: unknown): McpResultBlock | null {
     if (match) return { type: "image", mimeType: match[1], data: match[2] }
     return { type: "resource_link", uri: record.imageUrl, name: "image", mimeType: "image/png" }
   }
-  if (
-    record.type === "text" ||
-    record.type === "image" ||
-    record.type === "audio" ||
-    record.type === "resource" ||
-    record.type === "resource_link"
-  ) {
+  if (record.type === "text") {
+    return typeof record.text === "string" ? (record as unknown as McpResultBlock) : null
+  }
+  if (record.type === "image" || record.type === "audio") {
+    const hasFlatData = typeof record.data === "string" && record.data.trim().length > 0
+    const source =
+      record.source && typeof record.source === "object"
+        ? (record.source as Record<string, unknown>)
+        : null
+    const hasSourceData = typeof source?.data === "string" && source.data.trim().length > 0
+    return hasFlatData || hasSourceData ? (record as unknown as McpResultBlock) : null
+  }
+  if (record.type === "resource") {
+    const resource =
+      record.resource && typeof record.resource === "object"
+        ? (record.resource as Record<string, unknown>)
+        : null
+    if (
+      !resource ||
+      (typeof resource.uri !== "string" &&
+        typeof resource.text !== "string" &&
+        typeof resource.blob !== "string")
+    ) {
+      return null
+    }
     return record as unknown as McpResultBlock
+  }
+  if (record.type === "resource_link") {
+    return typeof record.uri === "string" && record.uri.trim().length > 0
+      ? (record as unknown as McpResultBlock)
+      : null
   }
   return null
 }

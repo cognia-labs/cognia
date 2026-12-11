@@ -1078,9 +1078,12 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       })
       if (nextParts !== assistantParts) {
         assistantParts = nextParts as UIMessage["parts"]
-        // Only text is a response the user can read; a tool call or a
-        // reasoning part arriving first is not (audit F01).
-        if (chatTurnPerformance.awaitsFirstText(sessionId) && partsHaveText(assistantParts)) {
+        // Only visible user-facing content (text or rendered media file) counts
+        // as response arrival; a tool call or reasoning part does not (audit F01).
+        const hasVisiblePart =
+          partsHaveText(assistantParts) ||
+          assistantParts.some((part) => (part as { type?: string }).type === "file")
+        if (chatTurnPerformance.awaitsFirstText(sessionId) && hasVisiblePart) {
           chatTurnPerformance.markFirstTextArrived(sessionId)
         }
         writeAssistant()
@@ -1775,22 +1778,24 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     const hasVisibleText = assistantParts.some(
       (p) => (p as { type?: string }).type === "text" && (p as { text?: string }).text
     )
+    const hasVisibleMedia = assistantParts.some((p) => (p as { type?: string }).type === "file")
+    const hasVisibleContent = hasVisibleText || hasVisibleMedia
 
     // An agent that reported an error and produced nothing did not
     // complete: it was refused, and the provider's own words are the
     // only useful thing to show. Checked before the `finalResponse`
     // fallback below, which would otherwise paint an empty string over
-    // the reason. Guarded on there being no text so a turn that
-    // recovered and answered is still a success.
-    if (!hasVisibleText && externalErrorDetail && !incompleteReply) {
+    // the reason. Guarded on there being no visible content (text or media)
+    // so a turn that recovered with a media-only reply is still a success (F01).
+    if (!hasVisibleContent && externalErrorDetail && !incompleteReply) {
       await handleExternalFailure(externalErrorDetail)
       return true
     }
 
-    // When the event stream never produced a text track (some agents
-    // only emit a single final response), fall back to the assembled
+    // When the event stream never produced any visible text or media (some
+    // agents only emit a single final response), fall back to the assembled
     // finalResponse to make sure the user always sees something.
-    if (!hasVisibleText) {
+    if (!hasVisibleContent) {
       const hasNonEmptyFinal =
         typeof result.finalResponse === "string" && result.finalResponse.trim().length > 0
       assistantParts = [

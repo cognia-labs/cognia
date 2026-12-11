@@ -240,7 +240,9 @@ async function describeStored(
   assertScope()
   const row = await getMessageMedia(hash)
   assertScope()
-  if (!row) return null
+  // Never short-circuit on a non-canonical stub: let `putMessageMedia` upgrade
+  // it with real canonical bytes so materialization and Thread Handoff succeed.
+  if (!row || row.canonicalAvailable === false) return null
   return {
     ref: mediaRef(row.hash),
     mediaType: row.mediaType,

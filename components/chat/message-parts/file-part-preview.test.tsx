@@ -34,6 +34,33 @@ jest.mock("@/components/chat/renderers/video-block", () => ({
     <video data-testid="video-block" src={src} title={title} />
   ),
 }))
+jest.mock("@/components/chat/renderers/audio-block", () => ({
+  AudioBlock: ({ src, title }: { src: string; title?: string }) => (
+    <audio data-testid="audio-block" src={src} title={title} />
+  ),
+}))
+const mockUseMediaUrl = jest.fn((ref: string | null | undefined) =>
+  ref?.startsWith("cognia-media:")
+    ? {
+        url: `blob:resolved/${ref.slice("cognia-media:".length)}`,
+        width: 0,
+        height: 0,
+        isThumbnail: false,
+        status: "ready" as const,
+        retry: jest.fn(),
+      }
+    : {
+        url: null,
+        width: 0,
+        height: 0,
+        isThumbnail: false,
+        status: "inactive" as const,
+        retry: jest.fn(),
+      }
+)
+jest.mock("@/hooks/chat/use-media-url", () => ({
+  useMediaUrl: (ref: string | null | undefined) => mockUseMediaUrl(ref),
+}))
 jest.mock("@/components/chat/markdown-renderer", () => ({
   MarkdownRenderer: ({ content, rhythm }: { content: string; rhythm?: "chat" | "document" }) => (
     <article data-testid="markdown-preview" data-rhythm={rhythm}>
@@ -408,3 +435,39 @@ it.each(["application/pdf", "video/mp4"])(
     expect(fetchMock).not.toHaveBeenCalled()
   }
 )
+
+describe("F05 cognia-media audio and video playback and downloads", () => {
+  it("resolves cognia-media: refs via useMediaUrl for inline audio/video playback and downloads without calling fetch", () => {
+    const audioRef = `cognia-media:${"a".repeat(64)}`
+    const videoRef = `cognia-media:${"b".repeat(64)}`
+    expect(filePreviewKind("audio/mpeg", "reply.mp3")).toBe("audio")
+
+    const { rerender } = render(
+      <FilePartCard messageId="m1" url={audioRef} mediaType="audio/mpeg" filename="reply.mp3" />
+    )
+    expect(screen.getByTestId("file-preview-audio")).toBeInTheDocument()
+    expect(screen.getByTestId("audio-block")).toHaveAttribute(
+      "src",
+      `blob:resolved/${"a".repeat(64)}`
+    )
+    expect(screen.getByTestId("file-part-card-download")).toHaveAttribute(
+      "href",
+      `blob:resolved/${"a".repeat(64)}`
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    rerender(
+      <FilePartCard messageId="m1" url={videoRef} mediaType="video/mp4" filename="clip.mp4" />
+    )
+    expect(screen.getByTestId("file-preview-video")).toBeInTheDocument()
+    expect(screen.getByTestId("video-block")).toHaveAttribute(
+      "src",
+      `blob:resolved/${"b".repeat(64)}`
+    )
+    expect(screen.getByTestId("file-part-card-download")).toHaveAttribute(
+      "href",
+      `blob:resolved/${"b".repeat(64)}`
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
