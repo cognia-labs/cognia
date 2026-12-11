@@ -16948,11 +16948,16 @@
       "description": "On the machine behind {name}",
       "done": {
         "close": "Done",
+        "degradedBody": "The Host is reachable, but some optional runtimes or plugins did not start normally.",
+        "degradedTitle": "Host started in a degraded state",
         "forget": "Remove {label} from this device",
         "forgotten": "{label} was removed from this device.",
         "pairedAlwaysOn": "It is in this device's hosts as an always-on Host. Move work to it from its page.",
         "pairedBody": "It is in this device's hosts now.",
         "pairedTitle": "{label} is paired",
+        "safeModeReplaysHeld": "The Host is reachable, but automatic boot replays are held until safe mode is cleared.",
+        "safeModeReplaysHeldCount": "The Host is reachable, but {count} boot replay(s) are held until safe mode is cleared.",
+        "safeModeTitle": "Host is running in safe mode",
         "uninstalledDataDeleted": "Its service and its data are gone.",
         "uninstalledDataKept": "Its service is gone. Its data stays on the machine.",
         "uninstalledTitle": "The Host is uninstalled from {hostname}"
@@ -16964,10 +16969,14 @@
         "notInBuild": "Installing a Cognia Host over SSH is not in this build yet."
       },
       "existing": {
+        "degraded": "{version}, running (degraded)",
         "noMasterKey": "Its data key is missing, so its data cannot be read.",
         "none": "Not installed",
         "notReady": "{version}, running but not ready",
+        "replaysHeld": "Automatic boot replays are held until recovery is cleared.",
+        "replaysHeldCount": "{count} boot replay(s) held until recovery is cleared.",
         "running": "{version}, running",
+        "safeMode": "{version}, running in safe mode",
         "stopped": "{version}, stopped",
         "versionUnknown": "unknown version"
       },
@@ -20754,11 +20763,10 @@
           "injectedEnv": "Credentials: injected into the environment — the agent can read these keys",
           "none": "Credentials: none — host provider keys are stripped before the container starts"
         },
-        "egressEnforced": "Network: {tier}, enforced",
-        "egressNotEnforced": "Network: {tier}, recorded but not enforced",
         "diskEnforced": "Root disk: {mib} MiB, enforced",
         "diskNotEnforced": "Root disk: {mib} MiB, not enforced by this host's container storage driver",
-        "workspaceCapacity": "Workspace capacity: {mib} MiB, reported only",
+        "egressEnforced": "Network: {tier}, enforced",
+        "egressNotEnforced": "Network: {tier}, recorded but not enforced",
         "image": "Image: {image}",
         "notReported": "not reported",
         "nothingToPublish": "No changes to push to {branch}",
@@ -20774,6 +20782,7 @@
         "user": "Runs as {user}",
         "userRemapped": "Runs as {user}, remapped onto the workspace owner",
         "workspace": "Cloned {remote} at {base} onto {branch}",
+        "workspaceCapacity": "Workspace capacity: {mib} MiB, reported only",
         "workspaceUnreported": "Cloned the repository onto {branch}"
       },
       "unknown": "Placement not recognized"

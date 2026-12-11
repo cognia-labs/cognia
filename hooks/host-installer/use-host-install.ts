@@ -69,6 +69,13 @@ import type { RemoteHost } from "@/stores/remote-host/remote-host-store"
 export type HostInstallFailure =
   { source: "installer"; failure: InstallerFailure } | { source: "pair"; failure: PairFailure }
 
+export interface PairedReadinessNotice {
+  mode?: string | null
+  replaysHeld: boolean
+  heldReplays?: number | null
+  degraded: boolean
+}
+
 /** What the sheet renders. Every phase after `connecting` keeps what it learned. */
 export type HostInstallPhase =
   | { kind: "idle" }
@@ -90,6 +97,7 @@ export type HostInstallPhase =
       plan: PlanKind
       progress: StageProgress[]
       host: RemoteHost
+      readiness?: PairedReadinessNotice
     }
   | {
       kind: "uninstalled"
@@ -304,7 +312,7 @@ export function useHostInstall(
   }, [allProfiles, client, closeCurrent, commit, fail, inspect, profile, setProgress])
 
   const pairStep = useCallback(
-    async (choice: RunChoice) => {
+    async (choice: RunChoice, readiness?: PairedReadinessNotice) => {
       const sessionId = sessionRef.current
       const opened = openedRef.current
       const inspection = inspectionRef.current
@@ -390,7 +398,15 @@ export function useHostInstall(
       const progress = markStages(progressRef.current, SUCCESS_STAGES.pair, "done")
       setProgress(progress)
       lastRef.current = null
-      commit({ kind: "paired", opened, inspection, plan: choice.plan, progress, host })
+      commit({
+        kind: "paired",
+        opened,
+        inspection,
+        plan: choice.plan,
+        progress,
+        host,
+        ...(readiness ? { readiness } : {}),
+      })
     },
     [
       client,
@@ -451,6 +467,7 @@ export function useHostInstall(
         return
       }
 
+      let readinessNotice: PairedReadinessNotice | undefined
       if (step === "install") {
         if (choice.plan !== "fresh" && choice.plan !== "repair") return
         lastRef.current = { choice, step }
@@ -464,6 +481,20 @@ export function useHostInstall(
           fail({ source: "installer", failure: result.failure }, choice.plan)
           return
         }
+        const installed = result.value
+        if (
+          installed.degraded ||
+          installed.replaysHeld ||
+          installed.mode === "safe" ||
+          installed.mode === "minimal"
+        ) {
+          readinessNotice = {
+            mode: installed.mode,
+            replaysHeld: Boolean(installed.replaysHeld),
+            heldReplays: installed.heldReplays,
+            degraded: Boolean(installed.degraded),
+          }
+        }
         setProgress(markStages(progressRef.current, SUCCESS_STAGES.install, "done"))
         commit({
           kind: "running",
@@ -472,8 +503,21 @@ export function useHostInstall(
           plan: choice.plan,
           progress: progressRef.current,
         })
+      } else if (
+        inspection.existing &&
+        (inspection.existing.degraded ||
+          inspection.existing.replaysHeld ||
+          inspection.existing.mode === "safe" ||
+          inspection.existing.mode === "minimal")
+      ) {
+        readinessNotice = {
+          mode: inspection.existing.mode,
+          replaysHeld: Boolean(inspection.existing.replaysHeld),
+          heldReplays: inspection.existing.heldReplays,
+          degraded: Boolean(inspection.existing.degraded),
+        }
       }
-      await pairStep(choice)
+      await pairStep(choice, readinessNotice)
     },
     [client, commit, fail, pairStep, setProgress]
   )

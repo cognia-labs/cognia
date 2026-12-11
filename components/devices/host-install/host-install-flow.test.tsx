@@ -437,4 +437,46 @@ describe("HostInstallFlow", () => {
     ).toBe("failed")
     expect(mockFileHost).not.toHaveBeenCalled()
   })
+
+  it("surfaces safe mode and held replays on both inspection and post-install completion", async () => {
+    const client = makeClient(
+      inspection({
+        offers: ["repair", "re_pair", "uninstall"],
+        existing: {
+          installed: true,
+          running: true,
+          version: "1.4.0",
+          ready: true,
+          masterKeyPresent: true,
+          mode: "safe",
+          replaysHeld: true,
+          heldReplays: 3,
+          degraded: true,
+        },
+      })
+    )
+    client.installHost.mockResolvedValueOnce(
+      ok({
+        version: "1.4.0",
+        dataDir: "/d",
+        mode: "safe",
+        replaysHeld: true,
+        heldReplays: 3,
+        degraded: true,
+      })
+    )
+    mount(client)
+    await connect()
+
+    expect(screen.getByTestId("host-install-existing")).toHaveTextContent("existing.safeMode")
+    expect(screen.getByTestId("host-install-existing-replays-held")).toHaveTextContent(
+      "existing.replaysHeldCount"
+    )
+
+    await userEvent.click(screen.getByTestId("host-install-run"))
+    await screen.findByTestId("host-install-paired")
+    const degradedAlert = screen.getByTestId("host-install-paired-degraded")
+    expect(degradedAlert).toHaveTextContent("done.safeModeTitle")
+    expect(degradedAlert).toHaveTextContent("done.safeModeReplaysHeldCount")
+  })
 })

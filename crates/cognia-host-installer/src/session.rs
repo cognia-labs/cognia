@@ -34,8 +34,8 @@ use std::time::Duration;
 
 use cognia_host_service::install_home::{CURRENT_LINK, INSTALL_HOME_DIR};
 use cognia_host_service::server::{
-    data_dir_in_home, server_service_identity, InstalledServerService, ServerStatusReport,
-    SERVER_BINARY_IN_INSTALL,
+    data_dir_in_home, server_service_identity, InstalledServerService, Readiness,
+    ServerStatusReport, SERVER_BINARY_IN_INSTALL,
 };
 use cognia_host_service::{parse_definition, user_definition_in_home, ServicePlatform};
 use serde::Deserialize;
@@ -315,6 +315,8 @@ pub struct Installed {
     pub version: String,
     pub data_dir: String,
     pub server_binary: String,
+    /// The readiness snapshot observed when the installed service answered.
+    pub readiness: Readiness,
 }
 
 /// Per-install choices.
@@ -883,69 +885,72 @@ impl<'a> Session<'a> {
             .await?;
 
         let server_binary = installed_binary(&inspection.data_dir);
-        self.stage(StageName::Service, async {
-            let staged_binary = format!("{staged}/{SERVER_BINARY_IN_INSTALL}");
-            if let Some(port) = options.ingress_port {
-                // Read at `serve`, so written before the service (re)starts.
-                let port = port.to_string();
-                let output = self
-                    .exec(
-                        StageName::Service,
-                        ExecRequest::new(
-                            [
-                                staged_binary.as_str(),
-                                "tunnel-ingress",
-                                "enable",
-                                "--port",
-                                port.as_str(),
-                            ],
-                            self.deadlines.service,
+        let readiness = self
+            .stage(StageName::Service, async {
+                let staged_binary = format!("{staged}/{SERVER_BINARY_IN_INSTALL}");
+                if let Some(port) = options.ingress_port {
+                    // Read at `serve`, so written before the service (re)starts.
+                    let port = port.to_string();
+                    let output = self
+                        .exec(
+                            StageName::Service,
+                            ExecRequest::new(
+                                [
+                                    staged_binary.as_str(),
+                                    "tunnel-ingress",
+                                    "enable",
+                                    "--port",
+                                    port.as_str(),
+                                ],
+                                self.deadlines.service,
+                            )
+                            .env("COGNIA_DATA_DIR", inspection.data_dir.as_str()),
                         )
-                        .env("COGNIA_DATA_DIR", inspection.data_dir.as_str()),
-                    )
-                    .await?;
+                        .await?;
+                    if !output.success() {
+                        return Err(failure(
+                            StageName::Service,
+                            "enabling the tunnel ingress",
+                            &output,
+                        ));
+                    }
+                }
+                let request = service_install_request(
+                    &staged_binary,
+                    &staged,
+                    inspection,
+                    options,
+                    self.deadlines.service,
+                );
+                let output = self.exec(StageName::Service, request).await?;
                 if !output.success() {
                     return Err(failure(
                         StageName::Service,
-                        "enabling the tunnel ingress",
+                        "installing the service",
                         &output,
                     ));
                 }
-            }
-            let request = service_install_request(
-                &staged_binary,
-                &staged,
-                inspection,
-                options,
-                self.deadlines.service,
-            );
-            let output = self.exec(StageName::Service, request).await?;
-            if !output.success() {
-                return Err(failure(
-                    StageName::Service,
-                    "installing the service",
-                    &output,
-                ));
-            }
-            self.wait_ready(&inspection.data_dir, &release.version)
-                .await?;
-            // The scratch copy is no longer needed; a failure to remove it
-            // costs disk, not correctness.
-            let _ = self
-                .shell
-                .exec(ExecRequest::new(
-                    ["rm", "-rf", "--", work.as_str()],
-                    self.deadlines.remove,
-                ))
-                .await;
-            Ok(())
-        })
-        .await?;
+                let readiness = self
+                    .wait_ready(&inspection.data_dir, &release.version)
+                    .await?;
+                // The scratch copy is no longer needed; a failure to remove it
+                // costs disk, not correctness.
+                let _ = self
+                    .shell
+                    .exec(ExecRequest::new(
+                        ["rm", "-rf", "--", work.as_str()],
+                        self.deadlines.remove,
+                    ))
+                    .await;
+                Ok(readiness)
+            })
+            .await?;
 
         Ok(Installed {
             version: release.version.clone(),
             data_dir: inspection.data_dir.clone(),
             server_binary,
+            readiness,
         })
     }
 
@@ -986,7 +991,7 @@ impl<'a> Session<'a> {
     /// ready at `version`. A ready answer from another process on the port,
     /// or from this one before it restarted into `version`, is not this
     /// install being ready (F24).
-    async fn wait_ready(&self, data_dir: &str, version: &str) -> Result<(), InstallError> {
+    async fn wait_ready(&self, data_dir: &str, version: &str) -> Result<Readiness, InstallError> {
         let started = tokio::time::Instant::now();
         let mut last_seen: Option<String> = None;
         loop {
@@ -1006,7 +1011,7 @@ impl<'a> Session<'a> {
                         && readiness.same_host == Some(true)
                         && readiness.version.as_deref() == Some(version)
                     {
-                        return Ok(());
+                        return Ok(readiness.clone());
                     }
                     last_seen = readiness.error.clone().or_else(|| {
                         readiness

@@ -16978,11 +16978,16 @@
       "description": "安装到 {name} 所指向的机器",
       "done": {
         "close": "完成",
+        "degradedBody": "Host 服务已可达，但部分可选运行时或插件未能正常启动。",
+        "degradedTitle": "Host 已以降级状态启动",
         "forget": "从本设备移除 {label}",
         "forgotten": "已从本设备移除 {label}。",
         "pairedAlwaysOn": "它已作为常驻 Host 加入本设备的 Host 列表。可在它的页面中把工作移过去。",
         "pairedBody": "它已加入本设备的 Host 列表。",
         "pairedTitle": "{label} 已配对",
+        "safeModeReplaysHeld": "Host 服务已可达，但自动重放任务已被挂起，需解除安全模式后恢复自动化工作。",
+        "safeModeReplaysHeldCount": "Host 服务已可达，但有 {count} 项重放任务已被挂起，需解除安全模式后恢复自动化工作。",
+        "safeModeTitle": "Host 正处于安全模式",
         "uninstalledDataDeleted": "它的服务和数据都已删除。",
         "uninstalledDataKept": "它的服务已删除，数据仍保留在机器上。",
         "uninstalledTitle": "已从 {hostname} 卸载 Host"
@@ -16994,10 +16999,14 @@
         "notInBuild": "此构建暂未提供通过 SSH 安装 Cognia Host。"
       },
       "existing": {
+        "degraded": "{version}，运行中（已降级）",
         "noMasterKey": "它的数据密钥缺失，数据无法读取。",
         "none": "未安装",
         "notReady": "{version}，运行中但未就绪",
+        "replaysHeld": "自动重放任务已挂起，需解除安全模式后恢复。",
+        "replaysHeldCount": "已有 {count} 项重放任务被挂起，需解除安全模式后恢复。",
         "running": "{version}，运行中",
+        "safeMode": "{version}，安全模式运行中",
         "stopped": "{version}，已停止",
         "versionUnknown": "版本未知"
       },
@@ -20784,11 +20793,10 @@
           "injectedEnv": "凭据：注入环境变量 —— 智能体可以读取这些凭据",
           "none": "凭据：无 —— 宿主 provider 凭据在容器启动前即被剥离"
         },
-        "egressEnforced": "网络：{tier}，已强制执行",
-        "egressNotEnforced": "网络：{tier}，仅记录、未强制执行",
         "diskEnforced": "根磁盘：{mib} MiB，已强制执行",
         "diskNotEnforced": "根磁盘：{mib} MiB，此主机的容器存储驱动未强制执行",
-        "workspaceCapacity": "工作区容量：{mib} MiB，仅报告",
+        "egressEnforced": "网络：{tier}，已强制执行",
+        "egressNotEnforced": "网络：{tier}，仅记录、未强制执行",
         "image": "镜像：{image}",
         "notReported": "未报告",
         "nothingToPublish": "没有需要推送到 {branch} 的更改",
@@ -20804,6 +20812,7 @@
         "user": "以 {user} 身份运行",
         "userRemapped": "以 {user} 身份运行（已映射为工作区所有者）",
         "workspace": "已从 {remote} 的 {base} 克隆到 {branch}",
+        "workspaceCapacity": "工作区容量：{mib} MiB，仅报告",
         "workspaceUnreported": "已把仓库克隆到 {branch}"
       },
       "unknown": "无法识别的放置结果"

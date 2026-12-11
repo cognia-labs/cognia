@@ -254,6 +254,8 @@ async fn uninstall_takes_the_typed_name_and_forgets_the_inspection() {
     let existing = inspection.existing.clone().expect("existing install");
     assert_eq!(existing.version.as_deref(), Some("1.4.0"));
     assert!(existing.master_key_present);
+    assert!(!existing.degraded);
+    assert!(!existing.replays_held);
 
     assert!(matches!(
         sessions

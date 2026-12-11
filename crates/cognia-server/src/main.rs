@@ -1068,84 +1068,19 @@ async fn probe_readiness(port: u16) -> (Readiness, Option<String>) {
 
 /// A `/readyz` answer as [`Readiness`].
 fn readiness_from(ok: bool, body: &serde_json::Value) -> Readiness {
-    let mut failing: Vec<String> = body
-        .get("checks")
-        .and_then(serde_json::Value::as_object)
-        .map(|checks| {
-            checks
-                .iter()
-                .filter(|(name, value)| match name.as_str() {
-                    "draining" => value.as_bool() == Some(true),
-                    _ => value.as_bool() == Some(false),
-                })
-                .map(|(name, _)| name.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    failing.sort_unstable();
-    Readiness {
-        answered: true,
-        ready: ok && failing.is_empty(),
-        failing,
-        brain_refusal: describe_brain_refusal(body),
-        error: None,
-        version: None,
-        same_host: None,
-    }
+    Readiness::from_readyz_json(ok, body)
 }
 
-/// One line for `service status`: ready, the checks holding it back, or why
-/// nothing answered.
+/// One line for `service status`: ready (with any safe-boot / degraded notes),
+/// the checks holding it back, or why nothing answered.
 fn describe(readiness: &Readiness) -> String {
-    if !readiness.answered {
-        return match &readiness.error {
-            Some(error) if error.starts_with("no loopback client") => format!("unknown ({error})"),
-            Some(error) => error.clone(),
-            None => "unknown".to_owned(),
-        };
-    }
-    let summary = if readiness.ready {
-        "ready".to_owned()
-    } else if let Some(error) = &readiness.error {
-        format!("not ready ({error})")
-    } else if readiness.failing.is_empty() {
-        "not ready".to_owned()
-    } else {
-        format!("not ready ({})", readiness.failing.join(", "))
-    };
-    match &readiness.brain_refusal {
-        Some(refusal) => format!("{summary}; {refusal}"),
-        None => summary,
-    }
+    readiness.describe()
 }
 
 /// One line for `service status` from a `/readyz` answer.
 #[cfg(test)]
 fn describe_readiness(ok: bool, body: &serde_json::Value) -> String {
     describe(&readiness_from(ok, body))
-}
-
-/// Why the server refused the brain, from `/readyz`'s `brainRefusal`. A
-/// refused brain will not become ready by waiting: the install's server and
-/// brain come from different builds (ADR-0224 A10).
-fn describe_brain_refusal(body: &serde_json::Value) -> Option<String> {
-    let refusal = body.get("brainRefusal")?;
-    let side = |name: &str| {
-        let side = &refusal[name];
-        format!(
-            "{name} {} contract {}",
-            side["version"].as_str().unwrap_or("unknown"),
-            side["contractVersion"]
-                .as_u64()
-                .map_or_else(|| "?".to_owned(), |v| v.to_string()),
-        )
-    };
-    Some(format!(
-        "the server refused the brain ({}: {}, {}); update the host so both come from one build",
-        refusal["reason"].as_str().unwrap_or("mismatch"),
-        side("brain"),
-        side("server"),
-    ))
 }
 
 fn data_dir() -> PathBuf {
@@ -4472,6 +4407,37 @@ mod tests {
             super::describe(&foreign),
             "not ready (the server answering on port 27890 is not the one this data dir runs)"
         );
+
+        // Issue #7: safe-boot mode and held replays survive CLI JSON and text
+        // readiness projection rather than flattening to bare "ready".
+        let safe_body = serde_json::json!({
+            "status": "ready",
+            "checks": { "brain": true, "storage": true },
+            "mode": "safe",
+            "recovery": {
+                "mode": "safe",
+                "reason": "crashLoop",
+                "userPluginsSkipped": true,
+                "skippedPlugins": ["plugin-a"],
+                "heldPlugins": 1,
+                "replaysHeld": true,
+                "heldReplays": 4
+            }
+        });
+        let safe = super::readiness_from(true, &safe_body);
+        assert!(safe.ready);
+        assert_eq!(safe.mode.as_deref(), Some("safe"));
+        assert!(safe.replays_held());
+        assert_eq!(safe.held_replays(), Some(4));
+        assert!(safe.is_degraded());
+        let safe_text = super::describe(&safe);
+        assert!(safe_text.starts_with("ready ("), "{safe_text}");
+        assert!(safe_text.contains("safe mode"), "{safe_text}");
+        assert!(safe_text.contains("replays held: 4"), "{safe_text}");
+        let safe_json = serde_json::to_value(&safe).unwrap();
+        assert_eq!(safe_json["mode"], "safe");
+        assert_eq!(safe_json["recovery"]["replaysHeld"], true);
+        assert_eq!(safe_json["recovery"]["heldReplays"], 4);
     }
 
     #[test]

@@ -205,6 +205,23 @@ function PhaseBody({
               {phase.host.alwaysOn ? t("done.pairedAlwaysOn") : t("done.pairedBody")}
             </AlertDescription>
           </Alert>
+          {phase.readiness ? (
+            <Alert data-testid="host-install-paired-degraded">
+              <TriangleAlertIcon className="size-4" />
+              <AlertTitle>
+                {phase.readiness.mode === "safe" || phase.readiness.mode === "minimal"
+                  ? t("done.safeModeTitle")
+                  : t("done.degradedTitle")}
+              </AlertTitle>
+              <AlertDescription>
+                {phase.readiness.replaysHeld
+                  ? typeof phase.readiness.heldReplays === "number"
+                    ? t("done.safeModeReplaysHeldCount", { count: phase.readiness.heldReplays })
+                    : t("done.safeModeReplaysHeld")
+                  : t("done.degradedBody")}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <Button size="sm" onClick={onClose} data-testid="host-install-close">
             {t("done.close")}
           </Button>
@@ -279,9 +296,23 @@ function MachineFacts({ inspection }: { inspection: InspectionView }) {
                   ? "existing.stopped"
                   : existing.ready === false
                     ? "existing.notReady"
-                    : "existing.running",
+                    : existing.mode === "safe" || existing.mode === "minimal"
+                      ? "existing.safeMode"
+                      : existing.degraded || existing.replaysHeld
+                        ? "existing.degraded"
+                        : "existing.running",
                 { version: existing.version ?? t("existing.versionUnknown") }
               )}
+          {existing?.installed && existing.replaysHeld ? (
+            <span
+              className="block text-[11px] font-normal text-amber-600 dark:text-amber-400"
+              data-testid="host-install-existing-replays-held"
+            >
+              {typeof existing.heldReplays === "number"
+                ? t("existing.replaysHeldCount", { count: existing.heldReplays })
+                : t("existing.replaysHeld")}
+            </span>
+          ) : null}
           {existing?.installed && !existing.masterKeyPresent ? (
             <span className="block text-[11px] font-normal text-muted-foreground">
               {t("existing.noMasterKey")}

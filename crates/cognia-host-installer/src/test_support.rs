@@ -517,6 +517,18 @@ pub fn linux_host() -> Arc<FakeShell> {
                 if let Some(serving) = machine.state.get("serving") {
                     status["readiness"]["version"] = serving.as_str().into();
                 }
+                if let Some(held) = machine.state.get("safe_mode_held_replays") {
+                    let count = held.parse::<u64>().unwrap_or(0);
+                    status["readiness"]["mode"] = "safe".into();
+                    status["readiness"]["recovery"] = serde_json::json!({
+                        "mode": "safe",
+                        "reason": "crashLoop",
+                        "userPluginsSkipped": true,
+                        "skippedPlugins": [],
+                        "replaysHeld": true,
+                        "heldReplays": count,
+                    });
+                }
                 Some(output(0, &status.to_string()))
             }
             [INSTALLED, "service", "uninstall", "--scope", "user"] => {

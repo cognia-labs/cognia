@@ -88,6 +88,14 @@ pub struct ExistingView {
     pub version: Option<String>,
     pub ready: Option<bool>,
     pub master_key_present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub replays_held: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_replays: Option<u64>,
+    #[serde(default)]
+    pub degraded: bool,
 }
 
 /// What an install left behind.
@@ -96,6 +104,14 @@ pub struct ExistingView {
 pub struct InstalledView {
     pub version: String,
     pub data_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub replays_held: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_replays: Option<u64>,
+    #[serde(default)]
+    pub degraded: bool,
 }
 
 /// An owner invitation for the installed Host. The renderer registers it the
@@ -380,6 +396,22 @@ fn view(inspection: &Inspection) -> InspectionView {
             version: status.current_version.clone(),
             ready: status.readiness.as_ref().map(|readiness| readiness.ready),
             master_key_present: status.master_key_present,
+            mode: status
+                .readiness
+                .as_ref()
+                .and_then(|readiness| readiness.effective_mode().map(str::to_owned)),
+            replays_held: status
+                .readiness
+                .as_ref()
+                .is_some_and(|readiness| readiness.replays_held()),
+            held_replays: status
+                .readiness
+                .as_ref()
+                .and_then(|readiness| readiness.held_replays()),
+            degraded: status
+                .readiness
+                .as_ref()
+                .is_some_and(|readiness| readiness.is_degraded()),
         }),
         repair_version: inspection
             .repair_version(PlanKind::Repair)
@@ -523,6 +555,10 @@ impl InstallerSessions {
         Ok(InstalledView {
             version: installed.version,
             data_dir: installed.data_dir,
+            mode: installed.readiness.effective_mode().map(str::to_owned),
+            replays_held: installed.readiness.replays_held(),
+            held_replays: installed.readiness.held_replays(),
+            degraded: installed.readiness.is_degraded(),
         })
     }
 

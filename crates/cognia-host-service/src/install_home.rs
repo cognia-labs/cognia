@@ -202,6 +202,74 @@ pub struct InstallHome {
     root: PathBuf,
 }
 
+/// A version adopted into an [`InstallHome`] whose switch can still be
+/// rolled back if reloading the service fails. Call [`Self::commit`] once the
+/// service is loaded so any set-aside copy of a same-version repair is cleaned
+/// up, or [`Self::rollback`] to restore the previous `current` target and any
+/// replaced version directory.
+#[derive(Debug)]
+pub struct AdoptedInstall<'a> {
+    home: &'a InstallHome,
+    pub version: String,
+    previous_version: Option<String>,
+    /// `(backup_path, destination_path)` when a same-version repair replaced
+    /// an existing directory under `versions/<version>`.
+    replaced_backup: Option<(PathBuf, PathBuf)>,
+}
+
+impl AdoptedInstall<'_> {
+    pub fn commit(mut self) {
+        if let Some((backup, _)) = self.replaced_backup.take() {
+            let _ = std::fs::remove_dir_all(backup);
+        }
+    }
+
+    pub fn rollback(&mut self) -> Result<(), String> {
+        let mut errors = Vec::new();
+        if let Some((backup, destination)) = self.replaced_backup.take() {
+            let failed_dir = self.home.versions_dir().join(format!(
+                ".failed-{}-{}",
+                self.version,
+                rand::random::<u64>()
+            ));
+            let moved_aside = !destination.exists() || std::fs::rename(&destination, &failed_dir).is_ok();
+            if moved_aside {
+                if let Err(error) = std::fs::rename(&backup, &destination) {
+                    let _ = std::fs::rename(&failed_dir, &destination);
+                    errors.push(format!(
+                        "restore {}: {error}",
+                        destination.display()
+                    ));
+                } else {
+                    let _ = std::fs::remove_dir_all(&failed_dir);
+                }
+            } else {
+                errors.push(format!("set aside failed install {}", destination.display()));
+            }
+        }
+        match &self.previous_version {
+            Some(previous) => {
+                if let Err(error) = self.home.point_current_at(previous) {
+                    errors.push(format!("restore current -> {previous}: {error}"));
+                }
+            }
+            None => {
+                let link = self.home.current_link();
+                if link.symlink_metadata().is_ok() {
+                    if let Err(error) = std::fs::remove_file(&link) {
+                        errors.push(format!("remove {}: {error}", link.display()));
+                    }
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+}
+
 impl InstallHome {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -301,6 +369,19 @@ impl InstallHome {
     /// point `current` at it. An install already in the home is only pointed
     /// at. Returns its version.
     pub fn adopt(&self, source_root: &Path) -> Result<String, InstallHomeError> {
+        let adopted = self.adopt_transaction(source_root)?;
+        let version = adopted.version.clone();
+        adopted.commit();
+        Ok(version)
+    }
+
+    /// Like [`Self::adopt`], returning an [`AdoptedInstall`] handle so callers
+    /// that next reload a service can roll `current` (and any replaced
+    /// same-version directory) back before re-loading the prior service.
+    pub fn adopt_transaction(
+        &self,
+        source_root: &Path,
+    ) -> Result<AdoptedInstall<'_>, InstallHomeError> {
         let manifest = HostManifest::read(source_root)?;
         Self::check_version_name(&manifest.version)?;
         let missing = HostLayout::new(source_root).missing(|path| path.exists());
@@ -310,12 +391,14 @@ impl InstallHome {
                 source_root.display()
             )));
         }
+        let previous_version = self.current_version();
         let destination = self.version_dir(&manifest.version);
         let same = |a: &Path, b: &Path| {
             std::fs::canonicalize(a)
                 .ok()
                 .is_some_and(|a| Some(a) == std::fs::canonicalize(b).ok())
         };
+        let mut replaced_backup = None;
         if !same(source_root, &destination) {
             let staging = self.versions_dir().join(format!(
                 ".adopt-{}-{}",
@@ -345,10 +428,26 @@ impl InstallHome {
                 let _ = std::fs::remove_dir_all(&staging);
                 return Err(error);
             }
-            self.replace_version_dir(&staging, &destination)?;
+            if let Some(backup) = self.replace_version_dir_keeping_backup(&staging, &destination)? {
+                replaced_backup = Some((backup, destination));
+            }
         }
-        self.point_current_at(&manifest.version)?;
-        Ok(manifest.version)
+        if let Err(error) = self.point_current_at(&manifest.version) {
+            let mut adopted = AdoptedInstall {
+                home: self,
+                version: manifest.version,
+                previous_version,
+                replaced_backup,
+            };
+            let _ = adopted.rollback();
+            return Err(error);
+        }
+        Ok(AdoptedInstall {
+            home: self,
+            version: manifest.version,
+            previous_version,
+            replaced_backup,
+        })
     }
 
     /// Move a complete, checked `staged` tree to `destination`. An existing
@@ -359,6 +458,18 @@ impl InstallHome {
         staged: &Path,
         destination: &Path,
     ) -> Result<(), InstallHomeError> {
+        if let Some(replaced) = self.replace_version_dir_keeping_backup(staged, destination)? {
+            // Disk, not correctness: the new copy is in place.
+            let _ = std::fs::remove_dir_all(replaced);
+        }
+        Ok(())
+    }
+
+    fn replace_version_dir_keeping_backup(
+        &self,
+        staged: &Path,
+        destination: &Path,
+    ) -> Result<Option<PathBuf>, InstallHomeError> {
         let replaced = destination.exists().then(|| {
             self.versions_dir().join(format!(
                 ".replaced-{}-{}",
@@ -382,11 +493,7 @@ impl InstallHome {
             let _ = std::fs::remove_dir_all(staged);
             return Err(io_error(format!("install {}", destination.display()))(error));
         }
-        if let Some(replaced) = replaced {
-            // Disk, not correctness: the new copy is in place.
-            let _ = std::fs::remove_dir_all(replaced);
-        }
-        Ok(())
+        Ok(replaced)
     }
 
     /// Verify a downloaded archive against the catalog and unpack it as an

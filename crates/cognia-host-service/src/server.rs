@@ -592,15 +592,35 @@ pub fn install_server_service(
     };
     let created = ensure_master_key_file(opts.master_key.path(), key_owner)
         .map_err(ServiceError::Invalid)?;
-    let installed_version = resolved
+    let mut adopted = resolved
         .home
-        .adopt(&resolved.source.root)
+        .adopt_transaction(&resolved.source.root)
         .map_err(|error| ServiceError::Invalid(error.to_string()))?;
+    let installed_version = adopted.version.clone();
     // The service account updates its own install later.
     if let Some((uid, gid)) = resolved.owner {
-        chown_tree(resolved.home.root(), uid, gid).map_err(ServiceError::Invalid)?;
+        if let Err(error) = chown_tree(resolved.home.root(), uid, gid) {
+            let _ = adopted.rollback();
+            return Err(ServiceError::Invalid(error));
+        }
     }
-    let plan = crate::install(&resolved.spec, request.scope, env.platform, env.ctx, io)?;
+    let owner = resolved.owner;
+    let home_root = resolved.home.root().to_path_buf();
+    let plan = crate::install_with_rollback(
+        &resolved.spec,
+        request.scope,
+        env.platform,
+        env.ctx,
+        io,
+        || {
+            let result = adopted.rollback();
+            if let Some((uid, gid)) = owner {
+                let _ = chown_tree(&home_root, uid, gid);
+            }
+            result
+        },
+    )?;
+    adopted.commit();
     Ok(InstallReport {
         definition_path: plan.definition_path,
         data_dir: opts.data_dir.clone(),
@@ -644,6 +664,25 @@ pub struct ServerStatusReport {
     pub readiness: Option<Readiness>,
 }
 
+/// Safe-boot / startup-recovery state reported by `/readyz` (ADR-0260 §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessRecovery {
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub user_plugins_skipped: bool,
+    #[serde(default)]
+    pub skipped_plugins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_plugins: Option<u64>,
+    #[serde(default)]
+    pub replays_held: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_replays: Option<u64>,
+}
+
 /// A loopback `/readyz` answer, as data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -669,6 +708,18 @@ pub struct Readiness {
     /// server has written no marker yet.
     #[serde(default)]
     pub same_host: Option<bool>,
+    /// Startup/recovery mode from `/readyz` (`"normal"`, `"safe"`, `"minimal"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Detailed startup-recovery policy and held work from `/readyz`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<ReadinessRecovery>,
+    /// Whether `/readyz` flagged degraded optional runtimes.
+    #[serde(default)]
+    pub degraded: bool,
+    /// Optional runtimes reported failed by `/readyz`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_runtimes: Vec<String>,
 }
 
 impl Readiness {
@@ -681,8 +732,200 @@ impl Readiness {
             error: Some(error),
             version: None,
             same_host: None,
+            mode: None,
+            recovery: None,
+            degraded: false,
+            failed_runtimes: Vec::new(),
         }
     }
+
+    /// Effective startup mode from `mode` or `recovery.mode`.
+    pub fn effective_mode(&self) -> Option<&str> {
+        self.mode
+            .as_deref()
+            .or_else(|| self.recovery.as_ref().map(|r| r.mode.as_str()))
+    }
+
+    /// Whether the Host booted into a restricted recovery mode (`safe` or
+    /// `minimal`) rather than normal startup.
+    pub fn is_restricted_mode(&self) -> bool {
+        matches!(self.effective_mode(), Some("safe" | "minimal"))
+    }
+
+    /// Whether boot replays are held by startup policy.
+    pub fn replays_held(&self) -> bool {
+        self.recovery.as_ref().is_some_and(|r| {
+            r.replays_held || r.held_replays.is_some_and(|count| count > 0)
+        })
+    }
+
+    /// Count of held replays when reported by `/readyz`.
+    pub fn held_replays(&self) -> Option<u64> {
+        self.recovery.as_ref().and_then(|r| r.held_replays)
+    }
+
+    /// Whether the Host answered ready but with safe/minimal mode, held
+    /// replays/plugins, or failed optional runtimes.
+    pub fn is_degraded(&self) -> bool {
+        self.degraded
+            || !self.failed_runtimes.is_empty()
+            || self.is_restricted_mode()
+            || self.replays_held()
+            || self.recovery.as_ref().is_some_and(|r| {
+                r.user_plugins_skipped
+                    || !r.skipped_plugins.is_empty()
+                    || r.held_plugins.is_some_and(|count| count > 0)
+            })
+    }
+
+    /// Short human-readable breakdown of safe-mode/degraded qualifications.
+    pub fn degraded_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(mode) = self.effective_mode().filter(|m| matches!(*m, "safe" | "minimal")) {
+            notes.push(format!("{mode} mode"));
+        }
+        if let Some(recovery) = &self.recovery {
+            if recovery.replays_held || recovery.held_replays.is_some_and(|n| n > 0) {
+                match recovery.held_replays {
+                    Some(count) => notes.push(format!("replays held: {count}")),
+                    None => notes.push("replays held".to_owned()),
+                }
+            }
+            if recovery.user_plugins_skipped {
+                match recovery.held_plugins {
+                    Some(count) if count > 0 => {
+                        notes.push(format!("user plugins skipped ({count} held)"))
+                    }
+                    _ => notes.push("user plugins skipped".to_owned()),
+                }
+            } else if !recovery.skipped_plugins.is_empty() {
+                notes.push(format!(
+                    "skipped plugins: {}",
+                    recovery.skipped_plugins.join(", ")
+                ));
+            }
+        }
+        if !self.failed_runtimes.is_empty() {
+            notes.push(format!(
+                "failed runtimes: {}",
+                self.failed_runtimes.join(", ")
+            ));
+        } else if self.degraded {
+            notes.push("degraded".to_owned());
+        }
+        notes
+    }
+
+    /// Project a `/readyz` HTTP status + JSON body into [`Readiness`].
+    pub fn from_readyz_json(ok: bool, body: &serde_json::Value) -> Self {
+        let mut failing: Vec<String> = body
+            .get("checks")
+            .and_then(serde_json::Value::as_object)
+            .map(|checks| {
+                checks
+                    .iter()
+                    .filter(|(name, value)| match name.as_str() {
+                        "draining" => value.as_bool() == Some(true),
+                        _ => value.as_bool() == Some(false),
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        failing.sort_unstable();
+        let recovery = body
+            .get("recovery")
+            .and_then(|value| serde_json::from_value::<ReadinessRecovery>(value.clone()).ok());
+        let mode = body
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| recovery.as_ref().map(|r| r.mode.clone()));
+        let mut failed_runtimes: Vec<String> = body
+            .get("failedRuntimes")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        failed_runtimes.sort_unstable();
+        let degraded = body
+            .get("degraded")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+            || !failed_runtimes.is_empty();
+        Self {
+            answered: true,
+            ready: ok && failing.is_empty(),
+            failing,
+            brain_refusal: describe_brain_refusal_json(body),
+            error: None,
+            version: None,
+            same_host: None,
+            mode,
+            recovery,
+            degraded,
+            failed_runtimes,
+        }
+    }
+
+    /// One-line human summary for `service status`: ready (with any safe-boot
+    /// or degraded qualifications), the checks holding it back, or why nothing
+    /// answered.
+    pub fn describe(&self) -> String {
+        if !self.answered {
+            return match &self.error {
+                Some(error) if error.starts_with("no loopback client") => {
+                    format!("unknown ({error})")
+                }
+                Some(error) => error.clone(),
+                None => "unknown".to_owned(),
+            };
+        }
+        let notes = self.degraded_notes();
+        let summary = if self.ready {
+            if notes.is_empty() {
+                "ready".to_owned()
+            } else {
+                format!("ready ({})", notes.join("; "))
+            }
+        } else if let Some(error) = &self.error {
+            format!("not ready ({error})")
+        } else if self.failing.is_empty() {
+            "not ready".to_owned()
+        } else {
+            format!("not ready ({})", self.failing.join(", "))
+        };
+        match &self.brain_refusal {
+            Some(refusal) => format!("{summary}; {refusal}"),
+            None => summary,
+        }
+    }
+}
+
+/// Why the server refused the brain, from `/readyz`'s `brainRefusal`.
+pub fn describe_brain_refusal_json(body: &serde_json::Value) -> Option<String> {
+    let refusal = body.get("brainRefusal")?;
+    let side = |name: &str| {
+        let side = &refusal[name];
+        format!(
+            "{name} {} contract {}",
+            side["version"].as_str().unwrap_or("unknown"),
+            side["contractVersion"]
+                .as_u64()
+                .map_or_else(|| "?".to_owned(), |v| v.to_string()),
+        )
+    };
+    Some(format!(
+        "the server refused the brain ({}: {}, {}); update the host so both come from one build",
+        refusal["reason"].as_str().unwrap_or("mismatch"),
+        side("brain"),
+        side("server"),
+    ))
 }
 
 /// The data dir `install` uses for a scope when none is passed. A system
@@ -920,6 +1163,10 @@ mod tests {
             error: None,
             version: None,
             same_host: None,
+            mode: None,
+            recovery: None,
+            degraded: false,
+            failed_runtimes: Vec::new(),
         };
         let mut ours = answered();
         bind_readiness(&mut ours, Some(&marker), Some("boot-a"));
@@ -1305,11 +1552,16 @@ mod tests {
     #[derive(Default)]
     struct RecordingIo {
         ran: std::cell::RefCell<Vec<Vec<String>>>,
+        fail_once: std::cell::RefCell<Option<&'static str>>,
+        active: std::cell::RefCell<bool>,
     }
 
     impl crate::ServiceIo for RecordingIo {
         fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
             std::fs::create_dir_all(path)
+        }
+        fn read_file(&self, path: &Path) -> std::io::Result<String> {
+            std::fs::read_to_string(path)
         }
         fn write_file(&self, path: &Path, contents: &str, mode: u32) -> std::io::Result<()> {
             std::fs::create_dir_all(path.parent().unwrap())?;
@@ -1323,12 +1575,230 @@ mod tests {
         }
         fn run(&self, argv: &[String]) -> std::io::Result<crate::CommandOutcome> {
             self.ran.borrow_mut().push(argv.to_vec());
+            let has = |word: &str| argv.iter().any(|arg| arg == word);
+            if has("show") {
+                let active = *self.active.borrow();
+                return Ok(crate::CommandOutcome {
+                    success: true,
+                    exit_code: Some(0),
+                    stdout: if active {
+                        "LoadState=loaded\nActiveState=active\nSubState=running\n".into()
+                    } else {
+                        "LoadState=not-found\nActiveState=inactive\nSubState=dead\n".into()
+                    },
+                    stderr: String::new(),
+                });
+            }
+            if has("print") {
+                let active = *self.active.borrow();
+                return Ok(crate::CommandOutcome {
+                    success: active,
+                    exit_code: Some(if active { 0 } else { 113 }),
+                    stdout: String::new(),
+                    stderr: if active {
+                        String::new()
+                    } else {
+                        "Could not find service".into()
+                    },
+                });
+            }
+            let failed = {
+                let mut once = self.fail_once.borrow_mut();
+                if once.is_some_and(has) {
+                    *once = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !failed {
+                if has("restart") || has("bootstrap") {
+                    *self.active.borrow_mut() = true;
+                } else if has("disable") || has("bootout") {
+                    *self.active.borrow_mut() = false;
+                }
+            }
             Ok(crate::CommandOutcome {
-                success: true,
+                success: !failed,
+                exit_code: Some(if failed { 1 } else { 0 }),
                 stdout: String::new(),
-                stderr: String::new(),
+                stderr: if failed { "load failed".into() } else { String::new() },
             })
         }
+    }
+
+    /// Issue #2: failing to start a newly installed version during repair or
+    /// upgrade restores `install/current`, the previous service definition, and
+    /// the previously running service (plus the old version directory on a
+    /// same-version repair).
+    #[test]
+    fn failed_server_service_reinstall_rolls_back_current_link_definition_and_running_service() {
+        for (platform, target, fail_cmd) in [
+            (ServicePlatform::MacOs, "darwin-arm64", "bootstrap"),
+            (ServicePlatform::Linux, "linux-x64", "restart"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let home_dir = dir.path().join("home");
+            let data = dir.path().join("data");
+            let ctx = crate::InstallerContext {
+                home: home_dir,
+                uid: 501,
+            };
+            let io = RecordingIo::default();
+            let everything = |_: &Path| true;
+            let account = |_: &str| None;
+
+            let v1 = dir.path().join("src-1.4.0");
+            crate::test_support::write_install(&v1, "1.4.0", target);
+            let mut req1 = request(ServiceScope::User);
+            req1.data_dir = Some(data.clone());
+            req1.install_root = Some(v1);
+            let mut env1 = env(&ctx, &everything, &account, false);
+            env1.platform = platform;
+            let first = install_server_service(&req1, &env1, &io).unwrap();
+            let old_def = std::fs::read_to_string(&first.definition_path).unwrap();
+            assert!(*io.active.borrow());
+            assert_eq!(
+                InstallHome::in_data_dir(&data).current_version().as_deref(),
+                Some("1.4.0")
+            );
+
+            // Upgrade 1.4.0 -> 1.5.0 fails on service load: `current` and the
+            // old service definition must revert to 1.4.0, and the service must
+            // be running again.
+            let v2 = dir.path().join("src-1.5.0");
+            crate::test_support::write_install(&v2, "1.5.0", target);
+            let mut req2 = request(ServiceScope::User);
+            req2.port = 29999;
+            req2.data_dir = Some(data.clone());
+            req2.install_root = Some(v2);
+            *io.fail_once.borrow_mut() = Some(fail_cmd);
+            let err = install_server_service(&req2, &env1, &io).unwrap_err();
+            assert!(matches!(err, crate::ServiceError::Command { .. }), "{platform:?}: {err}");
+            assert_eq!(
+                InstallHome::in_data_dir(&data).current_version().as_deref(),
+                Some("1.4.0"),
+                "{platform:?}: current must roll back to 1.4.0"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&first.definition_path).unwrap(),
+                old_def,
+                "{platform:?}: definition must roll back"
+            );
+            assert!(
+                *io.active.borrow(),
+                "{platform:?}: previous service must be running again"
+            );
+
+            // Same-version repair failure must also restore the previous
+            // `versions/1.4.0` contents rather than leaving the failed copy.
+            let v1_new = dir.path().join("src-1.4.0-repair");
+            crate::test_support::write_install(&v1_new, "1.4.0", target);
+            std::fs::write(v1_new.join("bin/cognia-server"), "repaired 1.4.0").unwrap();
+            let mut manifest = crate::install_home::HostManifest::read(&v1_new).unwrap();
+            manifest.files.insert(
+                "bin/cognia-server".into(),
+                crate::install_home::sha256_file(&v1_new.join("bin/cognia-server")).unwrap(),
+            );
+            std::fs::write(
+                v1_new.join(crate::install_home::MANIFEST_FILE),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            let mut req_repair = request(ServiceScope::User);
+            req_repair.data_dir = Some(data.clone());
+            req_repair.install_root = Some(v1_new);
+            *io.fail_once.borrow_mut() = Some(fail_cmd);
+            assert!(install_server_service(&req_repair, &env1, &io).is_err());
+            assert_eq!(
+                std::fs::read_to_string(
+                    InstallHome::in_data_dir(&data)
+                        .version_dir("1.4.0")
+                        .join("bin/cognia-server")
+                )
+                .unwrap(),
+                "server 1.4.0"
+            );
+            assert!(*io.active.borrow());
+        }
+    }
+
+    #[test]
+    fn readiness_round_trips_safe_mode_and_held_replays() {
+        let safe = Readiness {
+            answered: true,
+            ready: true,
+            failing: Vec::new(),
+            brain_refusal: None,
+            error: None,
+            version: Some("1.5.0".into()),
+            same_host: Some(true),
+            mode: Some("safe".into()),
+            recovery: Some(ReadinessRecovery {
+                mode: "safe".into(),
+                reason: Some("crashLoop".into()),
+                user_plugins_skipped: true,
+                skipped_plugins: vec!["plug-a".into()],
+                held_plugins: Some(1),
+                replays_held: true,
+                held_replays: Some(3),
+            }),
+            degraded: true,
+            failed_runtimes: vec!["bots".into()],
+        };
+        assert!(safe.is_restricted_mode());
+        assert!(safe.replays_held());
+        assert_eq!(safe.held_replays(), Some(3));
+        assert!(safe.is_degraded());
+        let notes = safe.degraded_notes();
+        assert!(notes.iter().any(|n| n == "safe mode"));
+        assert!(notes.iter().any(|n| n == "replays held: 3"));
+        assert!(notes.iter().any(|n| n.contains("user plugins skipped")));
+        assert!(notes.iter().any(|n| n == "failed runtimes: bots"));
+        let round_trip: Readiness =
+            serde_json::from_value(serde_json::to_value(&safe).unwrap()).unwrap();
+        assert_eq!(round_trip, safe);
+        // Legacy payloads without the new fields still deserialize cleanly.
+        let legacy: Readiness = serde_json::from_value(serde_json::json!({
+            "answered": true,
+            "ready": true
+        }))
+        .unwrap();
+        assert!(!legacy.is_degraded());
+
+        // Projecting `/readyz` JSON directly preserves mode, recovery & held
+        // replays in both data and the CLI text description.
+        let projected = Readiness::from_readyz_json(
+            true,
+            &serde_json::json!({
+                "status": "ready",
+                "checks": { "brain": true, "storage": true },
+                "mode": "safe",
+                "recovery": {
+                    "mode": "safe",
+                    "reason": "crashLoop",
+                    "userPluginsSkipped": true,
+                    "skippedPlugins": ["plug-a"],
+                    "heldPlugins": 1,
+                    "replaysHeld": true,
+                    "heldReplays": 4
+                }
+            }),
+        );
+        assert!(projected.ready);
+        assert_eq!(projected.mode.as_deref(), Some("safe"));
+        assert!(projected.replays_held());
+        assert_eq!(projected.held_replays(), Some(4));
+        let text = projected.describe();
+        assert!(text.starts_with("ready ("), "{text}");
+        assert!(text.contains("safe mode"), "{text}");
+        assert!(text.contains("replays held: 4"), "{text}");
+        assert!(text.contains("user plugins skipped (1 held)"), "{text}");
+        let normal = Readiness::from_readyz_json(
+            true,
+            &serde_json::json!({ "status": "ready", "checks": { "brain": true }, "mode": "normal" }),
+        );
+        assert_eq!(normal.describe(), "ready");
     }
 
     #[cfg(unix)]

@@ -847,3 +847,34 @@ async fn only_this_data_dirs_server_at_the_new_version_counts_as_ready() {
         );
     }
 }
+
+/// Issue #7: when the installed Host answers ready in safe mode with held
+/// replays, `Session::install` preserves the recovery readiness on `Installed`
+/// so callers can surface the degraded automation state instead of treating it
+/// as normal full readiness.
+#[tokio::test]
+async fn install_preserves_safe_mode_and_held_replays_from_readiness() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = linux_host();
+    shell
+        .machine
+        .lock()
+        .state
+        .insert("safe_mode_held_replays".into(), "3".into());
+    let session = Session::new(shell.as_ref(), &NoObserver).with_deadlines(fast());
+    let inspection = session.inspect().await.unwrap();
+    let consent = Consent::grant(&inspection, PlanKind::Fresh).unwrap();
+    let installed = session
+        .install(
+            &inspection,
+            &consent,
+            &local_archive(dir.path()),
+            &InstallOptions::default(),
+        )
+        .await
+        .expect("safe-mode host is reachable");
+    assert_eq!(installed.readiness.mode.as_deref(), Some("safe"));
+    assert!(installed.readiness.replays_held());
+    assert_eq!(installed.readiness.held_replays(), Some(3));
+    assert!(installed.readiness.is_degraded());
+}

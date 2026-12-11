@@ -52,6 +52,10 @@ export interface ExistingView {
   version: string | null
   ready: boolean | null
   masterKeyPresent: boolean
+  mode?: string | null
+  replaysHeld?: boolean
+  heldReplays?: number | null
+  degraded?: boolean
 }
 
 export interface InspectionView {
@@ -77,6 +81,10 @@ export interface InspectionView {
 export interface InstalledView {
   version: string
   dataDir: string
+  mode?: string | null
+  replaysHeld?: boolean
+  heldReplays?: number | null
+  degraded?: boolean
 }
 
 /** An owner invitation. Register it, never show or keep it. */

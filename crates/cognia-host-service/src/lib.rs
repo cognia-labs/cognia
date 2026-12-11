@@ -383,7 +383,15 @@ pub fn uninstall_plan(
     }
 }
 
-/// The one command whose success means "the service manager has it loaded".
+/// The command that queries the service manager's live state for `spec`.
+///
+/// On Linux we ask `systemctl show` for `LoadState`, `ActiveState` and
+/// `SubState` rather than `is-active`: `is-active` exits non-zero both for a
+/// stopped/missing unit (3/4) and for manager/bus communication failures (1),
+/// and treats `activating`/`deactivating` as inactive. `systemctl show` exits
+/// 0 whenever the manager answers (even for `LoadState=not-found`) and fails
+/// non-zero when the manager cannot be reached, so an unknown state is never
+/// mistaken for "stopped".
 pub fn status_command(
     spec: &ServiceSpec,
     scope: ServiceScope,
@@ -399,8 +407,21 @@ pub fn status_command(
         ServicePlatform::Linux => {
             let unit = format!("{}.service", spec.unit);
             match scope {
-                ServiceScope::User => argv(&["systemctl", "--user", "is-active", &unit]),
-                ServiceScope::System => argv(&["systemctl", "is-active", &unit]),
+                ServiceScope::User => argv(&[
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--no-pager",
+                    "--property=LoadState,ActiveState,SubState",
+                    &unit,
+                ]),
+                ServiceScope::System => argv(&[
+                    "systemctl",
+                    "show",
+                    "--no-pager",
+                    "--property=LoadState,ActiveState,SubState",
+                    &unit,
+                ]),
             }
         }
     }
@@ -737,6 +758,7 @@ fn parse_systemd_unit(text: &str) -> Result<ParsedDefinition, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutcome {
     pub success: bool,
+    pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -744,6 +766,7 @@ pub struct CommandOutcome {
 /// Everything [`install`], [`uninstall`] and [`status`] do to the machine.
 pub trait ServiceIo {
     fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    fn read_file(&self, path: &Path) -> std::io::Result<String>;
     fn write_file(&self, path: &Path, contents: &str, mode: u32) -> std::io::Result<()>;
     fn remove_file(&self, path: &Path) -> std::io::Result<()>;
     fn exists(&self, path: &Path) -> bool;
@@ -756,6 +779,10 @@ pub struct SystemIo;
 impl ServiceIo for SystemIo {
     fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(path)
+    }
+
+    fn read_file(&self, path: &Path) -> std::io::Result<String> {
+        std::fs::read_to_string(path)
     }
 
     fn write_file(&self, path: &Path, contents: &str, mode: u32) -> std::io::Result<()> {
@@ -777,6 +804,7 @@ impl ServiceIo for SystemIo {
         let output = std::process::Command::new(program).args(args).output()?;
         Ok(CommandOutcome {
             success: output.status.success(),
+            exit_code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
@@ -819,7 +847,233 @@ fn command_text(argv: &[String]) -> String {
     argv.join(" ")
 }
 
+/// Tri-state result of asking the OS service manager about a service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagerState {
+    /// Confirmed loaded (launchd) or active / transitioning (systemd).
+    Active,
+    /// Confirmed not loaded (launchd exit 113 / not-found) or inactive/dead (systemd).
+    Stopped,
+    /// The manager could not be queried or returned an unrecognized answer.
+    Unknown(String),
+}
+
+fn outcome_detail(outcome: &CommandOutcome) -> String {
+    let stderr = outcome.stderr.trim();
+    if !stderr.is_empty() {
+        return stderr.to_owned();
+    }
+    match outcome.exit_code {
+        Some(code) => format!("exit code {code}"),
+        None => "terminated by signal".to_owned(),
+    }
+}
+
+/// Interpret the output of [`status_command`]. Fails closed to
+/// [`ManagerState::Unknown`] whenever the manager could not confirm that the
+/// service is stopped.
+pub fn classify_status_outcome(
+    platform: ServicePlatform,
+    outcome: &CommandOutcome,
+) -> ManagerState {
+    match platform {
+        ServicePlatform::MacOs => {
+            if outcome.success {
+                return ManagerState::Active;
+            }
+            // launchd reports exit code 113 ("Could not find service ... in domain ...")
+            // or "No such process" (exit 3 on older releases) when the job is not loaded.
+            if outcome.exit_code == Some(113)
+                || outcome.stderr.contains("Could not find service")
+                || outcome.stderr.contains("No such process")
+            {
+                ManagerState::Stopped
+            } else {
+                ManagerState::Unknown(outcome_detail(outcome))
+            }
+        }
+        ServicePlatform::Linux => {
+            if !outcome.success {
+                return ManagerState::Unknown(outcome_detail(outcome));
+            }
+            let mut load_state: Option<&str> = None;
+            let mut active_state: Option<&str> = None;
+            let mut sub_state: Option<&str> = None;
+            for line in outcome.stdout.lines() {
+                let line = line.trim();
+                if let Some(value) = line.strip_prefix("LoadState=") {
+                    load_state = Some(value.trim());
+                } else if let Some(value) = line.strip_prefix("ActiveState=") {
+                    active_state = Some(value.trim());
+                } else if let Some(value) = line.strip_prefix("SubState=") {
+                    sub_state = Some(value.trim());
+                }
+            }
+            let Some(active) = active_state.filter(|s| !s.is_empty()) else {
+                return ManagerState::Unknown(
+                    "systemctl show returned no ActiveState".to_owned(),
+                );
+            };
+            match active {
+                "inactive" | "failed" => {
+                    let sub_stopped = sub_state.is_none_or(|sub| {
+                        sub.is_empty() || matches!(sub, "dead" | "failed" | "exited" | "condition")
+                    });
+                    if sub_stopped || load_state == Some("not-found") {
+                        ManagerState::Stopped
+                    } else {
+                        ManagerState::Active
+                    }
+                }
+                "active" | "reloading" | "activating" | "deactivating" | "maintenance" => {
+                    ManagerState::Active
+                }
+                other => ManagerState::Unknown(format!("unrecognized ActiveState={other}")),
+            }
+        }
+    }
+}
+
+fn query_manager_state(
+    spec: &ServiceSpec,
+    scope: ServiceScope,
+    platform: ServicePlatform,
+    ctx: &InstallerContext,
+    io: &dyn ServiceIo,
+) -> Result<ManagerState, ServiceError> {
+    let status = status_command(spec, scope, platform, ctx);
+    let outcome = io.run(&status).map_err(|error| ServiceError::Io {
+        action: format!("run `{}`", command_text(&status)),
+        detail: error.to_string(),
+    })?;
+    Ok(classify_status_outcome(platform, &outcome))
+}
+
+fn append_rollback_errors(error: ServiceError, rollback_errors: Vec<String>) -> ServiceError {
+    if rollback_errors.is_empty() {
+        return error;
+    }
+    let note = format!(" (rollback also failed: {})", rollback_errors.join("; "));
+    match error {
+        ServiceError::Command { command, stderr } => ServiceError::Command {
+            command,
+            stderr: format!("{stderr}{note}"),
+        },
+        ServiceError::Io { action, detail } => ServiceError::Io {
+            action,
+            detail: format!("{detail}{note}"),
+        },
+        ServiceError::Invalid(detail) => ServiceError::Invalid(format!("{detail}{note}")),
+        other => other,
+    }
+}
+
+fn rollback_install(
+    spec: &ServiceSpec,
+    scope: ServiceScope,
+    platform: ServicePlatform,
+    ctx: &InstallerContext,
+    io: &dyn ServiceIo,
+    plan: &InstallPlan,
+    previous_definition: Option<&str>,
+    wrote_definition: bool,
+    reload_previous: bool,
+    restore_before_reload: impl FnOnce() -> Result<(), String>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Err(detail) = restore_before_reload() {
+        errors.push(detail);
+    }
+    match previous_definition {
+        Some(previous) if wrote_definition => {
+            if let Err(error) = io.write_file(&plan.definition_path, previous, plan.mode) {
+                errors.push(format!(
+                    "restore {}: {error}",
+                    plan.definition_path.display()
+                ));
+            }
+        }
+        None if wrote_definition => {
+            if io.exists(&plan.definition_path) {
+                if let Err(error) = io.remove_file(&plan.definition_path) {
+                    errors.push(format!(
+                        "remove {}: {error}",
+                        plan.definition_path.display()
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    match platform {
+        ServicePlatform::MacOs => {
+            if reload_previous && previous_definition.is_some() {
+                let path_text = plan.definition_path.to_string_lossy().into_owned();
+                let reload = argv(&[
+                    "launchctl",
+                    "bootstrap",
+                    &launchd_domain(scope, ctx),
+                    &path_text,
+                ]);
+                match io.run(&reload) {
+                    Ok(outcome) if outcome.success => {}
+                    Ok(outcome) => errors.push(format!(
+                        "`{}`: {}",
+                        command_text(&reload),
+                        outcome_detail(&outcome)
+                    )),
+                    Err(error) => {
+                        errors.push(format!("`{}`: {error}", command_text(&reload)))
+                    }
+                }
+            }
+        }
+        ServicePlatform::Linux => {
+            let reload = match scope {
+                ServiceScope::User => argv(&["systemctl", "--user", "daemon-reload"]),
+                ServiceScope::System => argv(&["systemctl", "daemon-reload"]),
+            };
+            if wrote_definition {
+                match io.run(&reload) {
+                    Ok(outcome) if outcome.success => {}
+                    Ok(outcome) => errors.push(format!(
+                        "`{}`: {}",
+                        command_text(&reload),
+                        outcome_detail(&outcome)
+                    )),
+                    Err(error) => {
+                        errors.push(format!("`{}`: {error}", command_text(&reload)))
+                    }
+                }
+            }
+            if reload_previous && previous_definition.is_some() {
+                let unit = format!("{}.service", spec.unit);
+                let restart = match scope {
+                    ServiceScope::User => argv(&["systemctl", "--user", "restart", &unit]),
+                    ServiceScope::System => argv(&["systemctl", "restart", &unit]),
+                };
+                match io.run(&restart) {
+                    Ok(outcome) if outcome.success => {}
+                    Ok(outcome) => errors.push(format!(
+                        "`{}`: {}",
+                        command_text(&restart),
+                        outcome_detail(&outcome)
+                    )),
+                    Err(error) => {
+                        errors.push(format!("`{}`: {error}", command_text(&restart)))
+                    }
+                }
+            }
+        }
+    }
+    errors
+}
+
 /// Write the definition and load it. Returns the plan that was applied.
+///
+/// If replacing an existing service fails during write or load, restores the
+/// previous definition and reloads it when it was active before the install,
+/// so a failed repair never leaves a previously running Host stopped.
 pub fn install(
     spec: &ServiceSpec,
     scope: ServiceScope,
@@ -827,42 +1081,138 @@ pub fn install(
     ctx: &InstallerContext,
     io: &dyn ServiceIo,
 ) -> Result<InstallPlan, ServiceError> {
+    install_with_rollback(spec, scope, platform, ctx, io, || Ok(()))
+}
+
+/// Like [`install`], running `restore_before_reload` before re-loading any
+/// previous service definition during rollback (for example, to repoint
+/// `install/current` back to the prior version before launchd/systemd restarts
+/// it).
+pub(crate) fn install_with_rollback(
+    spec: &ServiceSpec,
+    scope: ServiceScope,
+    platform: ServicePlatform,
+    ctx: &InstallerContext,
+    io: &dyn ServiceIo,
+    restore_before_reload: impl FnOnce() -> Result<(), String>,
+) -> Result<InstallPlan, ServiceError> {
     let plan = install_plan(spec, scope, platform, ctx)?;
+    let previous_definition = if io.exists(&plan.definition_path) {
+        Some(
+            io.read_file(&plan.definition_path)
+                .map_err(|error| ServiceError::Io {
+                    action: format!("read existing {}", plan.definition_path.display()),
+                    detail: error.to_string(),
+                })?,
+        )
+    } else {
+        None
+    };
+    let was_active = matches!(
+        query_manager_state(spec, scope, platform, ctx, io),
+        Ok(ManagerState::Active)
+    );
+    let mut reload_previous = was_active;
     for command in &plan.unload {
-        let _ = io.run(command);
+        if let Ok(outcome) = io.run(command) {
+            if outcome.success {
+                reload_previous = true;
+            }
+        }
     }
     if let Some(parent) = plan.definition_path.parent() {
-        io.create_dir_all(parent).map_err(|error| ServiceError::Io {
-            action: format!("create {}", parent.display()),
-            detail: error.to_string(),
-        })?;
+        if let Err(error) = io.create_dir_all(parent) {
+            let err = ServiceError::Io {
+                action: format!("create {}", parent.display()),
+                detail: error.to_string(),
+            };
+            let rb = rollback_install(
+                spec,
+                scope,
+                platform,
+                ctx,
+                io,
+                &plan,
+                previous_definition.as_deref(),
+                false,
+                reload_previous,
+                restore_before_reload,
+            );
+            return Err(append_rollback_errors(err, rb));
+        }
     }
-    io.write_file(&plan.definition_path, &plan.definition, plan.mode)
-        .map_err(|error| ServiceError::Io {
+    if let Err(error) = io.write_file(&plan.definition_path, &plan.definition, plan.mode) {
+        let err = ServiceError::Io {
             action: format!("write {}", plan.definition_path.display()),
             detail: error.to_string(),
-        })?;
+        };
+        let rb = rollback_install(
+            spec,
+            scope,
+            platform,
+            ctx,
+            io,
+            &plan,
+            previous_definition.as_deref(),
+            false,
+            reload_previous,
+            restore_before_reload,
+        );
+        return Err(append_rollback_errors(err, rb));
+    }
     for command in &plan.load {
-        let outcome = io.run(command).map_err(|error| ServiceError::Io {
-            action: format!("run `{}`", command_text(command)),
-            detail: error.to_string(),
-        })?;
+        let outcome = match io.run(command) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let err = ServiceError::Io {
+                    action: format!("run `{}`", command_text(command)),
+                    detail: error.to_string(),
+                };
+                let rb = rollback_install(
+                    spec,
+                    scope,
+                    platform,
+                    ctx,
+                    io,
+                    &plan,
+                    previous_definition.as_deref(),
+                    true,
+                    reload_previous,
+                    restore_before_reload,
+                );
+                return Err(append_rollback_errors(err, rb));
+            }
+        };
         if !outcome.success {
-            return Err(ServiceError::Command {
+            let err = ServiceError::Command {
                 command: command_text(command),
                 stderr: outcome.stderr.trim().to_string(),
-            });
+            };
+            let rb = rollback_install(
+                spec,
+                scope,
+                platform,
+                ctx,
+                io,
+                &plan,
+                previous_definition.as_deref(),
+                true,
+                reload_previous,
+                restore_before_reload,
+            );
+            return Err(append_rollback_errors(err, rb));
         }
     }
     Ok(plan)
 }
 
 /// Unload the service and remove its definition. Removing a service that was
-/// never installed is not an error, but one the service manager still runs
-/// is: an unload command may fail because nothing was loaded, so what counts
-/// is whether the service is still loaded or active afterwards. While it is,
-/// the definition stays, so nothing above deletes the install or data from
-/// under a running server.
+/// never installed is not an error, but one the service manager still runs —
+/// or whose state the service manager cannot confirm stopped — is: an unload
+/// command may fail because nothing was loaded, so what counts is whether the
+/// service manager confirms the service is stopped afterwards. While it is
+/// still active or its state is unknown, the definition stays, so nothing above
+/// deletes the install or data from under a running server.
 pub fn uninstall(
     spec: &ServiceSpec,
     scope: ServiceScope,
@@ -878,33 +1228,35 @@ pub fn uninstall(
             Ok(outcome) => unload_errors.push(format!(
                 "`{}`: {}",
                 command_text(command),
-                outcome.stderr.trim()
+                outcome_detail(&outcome)
             )),
             Err(error) => unload_errors.push(format!("`{}`: {error}", command_text(command))),
         }
     }
     let status = status_command(spec, scope, platform, ctx);
-    let still_running = match io.run(&status) {
-        Ok(outcome) => outcome.success,
-        Err(error) => {
-            return Err(ServiceError::Io {
-                action: format!("run `{}`", command_text(&status)),
-                detail: error.to_string(),
-            })
-        }
+    let unload_note = if unload_errors.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", unload_errors.join("; "))
     };
-    if still_running {
-        return Err(ServiceError::Command {
-            command: command_text(&status),
-            stderr: format!(
-                "the service is still loaded after unloading it, so its definition was kept{}",
-                if unload_errors.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", unload_errors.join("; "))
-                }
-            ),
-        });
+    match query_manager_state(spec, scope, platform, ctx, io)? {
+        ManagerState::Active => {
+            return Err(ServiceError::Command {
+                command: command_text(&status),
+                stderr: format!(
+                    "the service is still loaded after unloading it, so its definition was kept{unload_note}"
+                ),
+            });
+        }
+        ManagerState::Unknown(detail) => {
+            return Err(ServiceError::Command {
+                command: command_text(&status),
+                stderr: format!(
+                    "could not confirm that the service is stopped ({detail}), so its definition was kept{unload_note}"
+                ),
+            });
+        }
+        ManagerState::Stopped => {}
     }
     if io.exists(&plan.definition_path) {
         io.remove_file(&plan.definition_path)
@@ -937,10 +1289,10 @@ pub fn status(
 ) -> ServiceStatus {
     let definition_path = definition_path(spec, scope, platform, ctx);
     let installed = io.exists(&definition_path);
-    let running = io
-        .run(&status_command(spec, scope, platform, ctx))
-        .map(|outcome| outcome.success)
-        .unwrap_or(false);
+    let running = matches!(
+        query_manager_state(spec, scope, platform, ctx, io),
+        Ok(ManagerState::Active)
+    );
     ServiceStatus {
         definition_path,
         installed,
@@ -993,12 +1345,21 @@ mod tests {
         files: RefCell<BTreeMap<PathBuf, (String, u32)>>,
         ran: RefCell<Vec<Vec<String>>>,
         fail: Option<&'static str>,
+        fail_once: RefCell<Option<&'static str>>,
+        status_override: RefCell<Option<CommandOutcome>>,
         active: RefCell<bool>,
     }
 
     impl ServiceIo for FakeIo {
         fn create_dir_all(&self, _path: &Path) -> std::io::Result<()> {
             Ok(())
+        }
+        fn read_file(&self, path: &Path) -> std::io::Result<String> {
+            self.files
+                .borrow()
+                .get(path)
+                .map(|(contents, _)| contents.clone())
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "missing"))
         }
         fn write_file(&self, path: &Path, contents: &str, mode: u32) -> std::io::Result<()> {
             self.files
@@ -1016,14 +1377,44 @@ mod tests {
         fn run(&self, argv: &[String]) -> std::io::Result<CommandOutcome> {
             self.ran.borrow_mut().push(argv.to_vec());
             let has = |word: &str| argv.iter().any(|arg| arg == word);
-            if has("is-active") || has("print") {
+            if has("show") || has("print") {
+                if let Some(overridden) = self.status_override.borrow().clone() {
+                    return Ok(overridden);
+                }
+                let active = *self.active.borrow();
+                if has("show") {
+                    return Ok(CommandOutcome {
+                        success: true,
+                        exit_code: Some(0),
+                        stdout: if active {
+                            "LoadState=loaded\nActiveState=active\nSubState=running\n".into()
+                        } else {
+                            "LoadState=not-found\nActiveState=inactive\nSubState=dead\n".into()
+                        },
+                        stderr: String::new(),
+                    });
+                }
                 return Ok(CommandOutcome {
-                    success: *self.active.borrow(),
+                    success: active,
+                    exit_code: Some(if active { 0 } else { 113 }),
                     stdout: String::new(),
-                    stderr: String::new(),
+                    stderr: if active {
+                        String::new()
+                    } else {
+                        "Could not find service in domain".into()
+                    },
                 });
             }
-            let failed = self.fail.is_some_and(has);
+            let failed_once = {
+                let mut once = self.fail_once.borrow_mut();
+                if once.is_some_and(has) {
+                    *once = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            let failed = failed_once || self.fail.is_some_and(has);
             if !failed {
                 if has("restart") || has("bootstrap") {
                     *self.active.borrow_mut() = true;
@@ -1033,6 +1424,7 @@ mod tests {
             }
             Ok(CommandOutcome {
                 success: !failed,
+                exit_code: Some(if failed { 1 } else { 0 }),
                 stdout: String::new(),
                 stderr: if failed { "boom".into() } else { String::new() },
             })
@@ -1171,7 +1563,8 @@ mod tests {
         let plan = install(&spec(), ServiceScope::User, ServicePlatform::MacOs, &ctx(), &io).unwrap();
         assert!(io.exists(&plan.definition_path));
         let ran = io.ran.borrow().clone();
-        assert_eq!(ran.first().unwrap()[1], "bootout");
+        assert_eq!(ran[0][1], "print");
+        assert_eq!(ran[1][1], "bootout");
         assert_eq!(ran.last().unwrap()[1], "bootstrap");
 
         let failing = FakeIo {
@@ -1181,6 +1574,8 @@ mod tests {
         let error =
             install(&spec(), ServiceScope::User, ServicePlatform::MacOs, &ctx(), &failing).unwrap_err();
         assert!(matches!(error, ServiceError::Command { ref stderr, .. } if stderr == "boom"));
+        // Fresh install rollback removes the definition file it just wrote.
+        assert!(!failing.exists(&plan.definition_path));
     }
 
     #[test]
@@ -1281,5 +1676,138 @@ mod tests {
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Issue #1: when Linux `disable --now` and status query both fail because
+    /// the service manager cannot be reached, `uninstall` must refuse to remove
+    /// the unit and must return an error so callers do not wipe the install dir
+    /// underneath a running process.
+    #[test]
+    fn linux_uninstall_fails_and_keeps_unit_when_service_manager_state_is_unknown() {
+        let io = FakeIo {
+            fail: Some("disable"),
+            ..FakeIo::default()
+        };
+        let plan =
+            install(&spec(), ServiceScope::User, ServicePlatform::Linux, &ctx(), &io).unwrap();
+        *io.status_override.borrow_mut() = Some(CommandOutcome {
+            success: false,
+            exit_code: Some(1),
+            stdout: String::new(),
+            stderr: "Failed to connect to bus: No medium found".into(),
+        });
+        let error =
+            uninstall(&spec(), ServiceScope::User, ServicePlatform::Linux, &ctx(), &io).unwrap_err();
+        assert!(
+            matches!(error, ServiceError::Command { ref stderr, .. }
+                if stderr.contains("could not confirm")
+                    && stderr.contains("Failed to connect to bus")
+                    && stderr.contains("boom")),
+            "{error}"
+        );
+        assert!(io.exists(&plan.definition_path));
+        assert!(*io.active.borrow());
+    }
+
+    /// Issue #1 (transitioning unit & macOS sibling): a unit that is still
+    /// `deactivating`, or a macOS `launchctl print` failure that is not
+    /// not-found (exit 113 / "Could not find service"), must not delete the
+    /// definition.
+    #[test]
+    fn uninstall_refuses_deactivating_linux_unit_and_unknown_macos_status() {
+        let linux_io = FakeIo::default();
+        let linux_plan = install(
+            &spec(),
+            ServiceScope::User,
+            ServicePlatform::Linux,
+            &ctx(),
+            &linux_io,
+        )
+        .unwrap();
+        *linux_io.status_override.borrow_mut() = Some(CommandOutcome {
+            success: true,
+            exit_code: Some(0),
+            stdout: "LoadState=loaded\nActiveState=deactivating\nSubState=stop-sigterm\n".into(),
+            stderr: String::new(),
+        });
+        assert!(uninstall(
+            &spec(),
+            ServiceScope::User,
+            ServicePlatform::Linux,
+            &ctx(),
+            &linux_io
+        )
+        .is_err());
+        assert!(linux_io.exists(&linux_plan.definition_path));
+
+        let mac_io = FakeIo {
+            fail: Some("bootout"),
+            ..FakeIo::default()
+        };
+        let mac_plan = install(
+            &spec(),
+            ServiceScope::User,
+            ServicePlatform::MacOs,
+            &ctx(),
+            &mac_io,
+        )
+        .unwrap();
+        *mac_io.status_override.borrow_mut() = Some(CommandOutcome {
+            success: false,
+            exit_code: Some(1),
+            stdout: String::new(),
+            stderr: "Operation not permitted".into(),
+        });
+        let error = uninstall(
+            &spec(),
+            ServiceScope::User,
+            ServicePlatform::MacOs,
+            &ctx(),
+            &mac_io,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ServiceError::Command { ref stderr, .. }
+                if stderr.contains("could not confirm") && stderr.contains("Operation not permitted")),
+            "{error}"
+        );
+        assert!(mac_io.exists(&mac_plan.definition_path));
+    }
+
+    /// Issue #2: when reinstalling over a running macOS or Linux service and
+    /// loading the new definition fails, the prior definition is restored and
+    /// reloaded so the existing Host does not stay down.
+    #[test]
+    fn failed_reinstall_restores_previous_definition_and_running_service() {
+        for (platform, fail_cmd) in [
+            (ServicePlatform::MacOs, "bootstrap"),
+            (ServicePlatform::Linux, "restart"),
+        ] {
+            let io = FakeIo::default();
+            let old_spec = spec();
+            let old_plan = install(&old_spec, ServiceScope::User, platform, &ctx(), &io).unwrap();
+            let old_text = io.read_file(&old_plan.definition_path).unwrap();
+            assert!(*io.active.borrow());
+
+            let mut new_spec = spec();
+            new_spec.args = vec!["serve".into(), "--port".into(), "29999".into()];
+            *io.fail_once.borrow_mut() = Some(fail_cmd);
+
+            let error =
+                install(&new_spec, ServiceScope::User, platform, &ctx(), &io).unwrap_err();
+            assert!(
+                matches!(error, ServiceError::Command { ref stderr, .. } if stderr == "boom"),
+                "{platform:?}: {error}"
+            );
+            assert_eq!(
+                io.read_file(&old_plan.definition_path).unwrap(),
+                old_text,
+                "{platform:?}: old definition must be restored"
+            );
+            assert!(
+                *io.active.borrow(),
+                "{platform:?}: previous running service must be restored"
+            );
+        }
     }
 }
