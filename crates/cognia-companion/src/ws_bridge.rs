@@ -55,7 +55,7 @@ use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{interval, Duration, Instant};
 
 use super::bridge_transport::{BridgeRequestGuard, BridgeTransport};
@@ -369,6 +369,8 @@ struct BridgeSlot {
     rss_bytes: u64,
     /// This connection's last activity report; `None` until its first pong.
     activity: Option<BrainActivity>,
+    /// Monotonic counter incremented each time this slot receives an activity pong.
+    activity_seq: u64,
     transport: Arc<SocketBridgeTransport>,
     /// Signals the owning socket task to shut down (single-connection
     /// replacement: the new connection closes the old).
@@ -488,6 +490,10 @@ static BRAIN_LAST_FLUSH_AT: AtomicI64 = AtomicI64::new(0);
 static BRAIN_ACTIVE_RUNS: AtomicI64 = AtomicI64::new(-1);
 /// When it last reported them (epoch ms).
 static BRAIN_ACTIVITY_AT: AtomicI64 = AtomicI64::new(0);
+/// Notified whenever any connected brain (operator or person) reports fresh
+/// `active_runs` in a pong, or disconnects, so pre-switch idle gates can await
+/// a live snapshot instead of trusting a stale cached zero (A4).
+static BRAIN_ACTIVITY_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
 /// What the operator brain's current start holds back, from its pongs
 /// (ADR-0260 §6). `None` until a brain started with a decision reports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -648,6 +654,7 @@ fn install_socket_bridge(
             })),
             rss_bytes: 0,
             activity: None,
+            activity_seq: 0,
             transport,
             shutdown,
             hello,
@@ -678,6 +685,7 @@ fn clear_socket_bridge_if(conn_id: u64) {
                 reset_brain_gauges(None);
                 let _ = READY.0.send(false);
             }
+            BRAIN_ACTIVITY_NOTIFY.notify_waiters();
         }
     }
 }
@@ -686,6 +694,7 @@ pub fn disconnect_account(account_id: &str) {
     if let Some(slot) = SOCKET_BRIDGE.write().remove(account_id) {
         slot.transport.mark_disconnected();
         let _ = slot.shutdown.send(true);
+        BRAIN_ACTIVITY_NOTIFY.notify_waiters();
     }
 }
 
@@ -703,6 +712,75 @@ pub fn request_account_activity(account_id: &str) -> bool {
     let Some(slot) = slots.get(account_id).filter(|slot| slot.person.is_some()) else { return false; };
     slot.transport.send_frame(&BridgeFrame::Ping { v: BRIDGE_PROTOCOL_VERSION, ts: now_ms() }).is_ok()
 }
+
+/// Solicit a fresh activity pong from every connected brain (operator + person
+/// brains) and wait up to `timeout` for every still-connected slot to advance
+/// its monotonic `activity_seq` (A4).
+///
+/// Returns `true` when every connected brain reported freshly (or when no
+/// brain is connected), and `false` if any connected brain failed to answer
+/// before `timeout` — preventing an updater from switching on a 75s-old zero.
+pub async fn refresh_brain_activities(timeout: Duration) -> bool {
+    let targets: Vec<(String, u64, u64, Arc<SocketBridgeTransport>)> = {
+        let slots = SOCKET_BRIDGE.read();
+        slots
+            .iter()
+            .map(|(account_id, slot)| {
+                (
+                    account_id.clone(),
+                    slot.transport.conn_id,
+                    slot.activity_seq,
+                    Arc::clone(&slot.transport),
+                )
+            })
+            .collect()
+    };
+    if targets.is_empty() {
+        return true;
+    }
+    let ping = BridgeFrame::Ping {
+        v: BRIDGE_PROTOCOL_VERSION,
+        ts: now_ms(),
+    };
+    for (_, _, _, transport) in &targets {
+        let _ = transport.send_frame(&ping);
+    }
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        let all_fresh = {
+            let slots = SOCKET_BRIDGE.read();
+            targets.iter().all(|(account_id, conn_id, seq_before, _)| {
+                match slots.get(account_id) {
+                    // Disconnected or replaced: handled by `brain_unavailable` / fresh connection.
+                    None => true,
+                    Some(slot) if slot.transport.conn_id != *conn_id => slot.activity_seq > 0,
+                    Some(slot) => slot.activity_seq > *seq_before,
+                }
+            })
+        };
+        if all_fresh {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let notified = BRAIN_ACTIVITY_NOTIFY.notified();
+        if tokio::time::timeout(deadline - now, notified).await.is_err() {
+            // Re-check once after timeout in case the pong landed right at the boundary.
+            let slots = SOCKET_BRIDGE.read();
+            return targets.iter().all(|(account_id, conn_id, seq_before, _)| {
+                match slots.get(account_id) {
+                    None => true,
+                    Some(slot) if slot.transport.conn_id != *conn_id => slot.activity_seq > 0,
+                    Some(slot) => slot.activity_seq > *seq_before,
+                }
+            });
+        }
+    }
+}
+
 /// Every connected person brain's last activity report, `None` for one that
 /// has not reported since it connected.
 pub fn person_activities() -> Vec<Option<BrainActivity>> {
@@ -1345,8 +1423,15 @@ fn dispatch_brain_frame(
             slot.rss_bytes = rss_bytes;
             if let Some(runs) = active_runs {
                 slot.activity = Some(BrainActivity { active_runs: runs, reported_at_ms: now_ms() });
+                slot.activity_seq = slot.activity_seq.wrapping_add(1);
             }
-            if slot.person.is_some() { return; }
+            if slot.person.is_some() {
+                drop(slots);
+                if active_runs.is_some() {
+                    BRAIN_ACTIVITY_NOTIFY.notify_waiters();
+                }
+                return;
+            }
             BRAIN_RSS_BYTES.store(rss_bytes, Ordering::SeqCst);
             BRAIN_LAST_FLUSH_AT.store(last_flush_at, Ordering::SeqCst);
             // Every brain pong carries the full list; absence means none.
@@ -1365,6 +1450,10 @@ fn dispatch_brain_frame(
                     plugins: held_plugins.unwrap_or_default(),
                     replays: held_replays.unwrap_or_default(),
                 });
+            }
+            drop(slots);
+            if active_runs.is_some() {
+                BRAIN_ACTIVITY_NOTIFY.notify_waiters();
             }
         }
         BridgeFrame::Ping { ts, .. } => {

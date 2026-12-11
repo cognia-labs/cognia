@@ -977,15 +977,31 @@ impl HostUpdater {
                 return Err(error);
             }
         };
+        // A4 + A12: solicit a fresh brain activity report after writes are
+        // paused, and re-enforce the automatic-update `brain_unavailable`
+        // refusal before activating so a brain that disconnected or started a
+        // run during image pull cannot be cut off or bypassed.
+        let refreshed = self.deps.idle.refresh_before_switch().await;
         let report = self.deps.idle.report(self.now());
-        if !report.is_idle() || !self.still_wanted(manual) {
+        if !refreshed
+            || !report.is_idle()
+            || (report.brain_unavailable && !manual)
+            || !self.still_wanted(manual)
+        {
             drop(writes);
             cancel_attempt(agent, &prepared.attempt_id).await;
             if !self.still_wanted(manual) {
                 return self.withdrawn();
             }
             let mut inner = self.inner.lock();
-            inner.waiting_for = Some(report);
+            inner.waiting_for = Some(if !refreshed {
+                IdleReport {
+                    active_runs: None,
+                    ..report
+                }
+            } else {
+                report
+            });
             inner.phase = Some(UpdatePhase::WaitingForIdle);
             return Ok(());
         }
@@ -1139,21 +1155,33 @@ impl HostUpdater {
         }
         self.inner.lock().phase = Some(UpdatePhase::Installing);
         let report = self.deps.idle.report(self.now());
-        if !report.is_idle() {
+        if !report.is_idle() || (report.brain_unavailable && !manual) {
             let mut inner = self.inner.lock();
             inner.waiting_for = Some(report);
             inner.phase = Some(UpdatePhase::WaitingForIdle);
             return Ok(());
         }
         let writes = self.deps.writes.pause().await?;
+        let refreshed = self.deps.idle.refresh_before_switch().await;
         let report = self.deps.idle.report(self.now());
-        if !report.is_idle() || !self.still_wanted(manual) {
+        if !refreshed
+            || !report.is_idle()
+            || (report.brain_unavailable && !manual)
+            || !self.still_wanted(manual)
+        {
             drop(writes);
             if !self.still_wanted(manual) {
                 return self.withdrawn();
             }
             let mut inner = self.inner.lock();
-            inner.waiting_for = Some(report);
+            inner.waiting_for = Some(if !refreshed {
+                IdleReport {
+                    active_runs: None,
+                    ..report
+                }
+            } else {
+                report
+            });
             inner.phase = Some(UpdatePhase::WaitingForIdle);
             return Ok(());
         }
@@ -2771,5 +2799,87 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("previous version dir missing"));
+    }
+
+    #[tokio::test]
+    async fn compose_auto_update_aborts_activation_if_brain_disconnects_during_prepare() {
+        // A12: early idle check sees connected & idle brain, then brain drops
+        // while the deploy agent pulls the image (`Prepare`). Final gate must
+        // refuse automatic activation, cancel the prepared attempt, release
+        // writes, and park in `WaitingForIdle`.
+        let h = compose_harness();
+        h.updater.configure(None, Some(true), None).unwrap();
+        h.updater.check(false).await.unwrap();
+        h.updater.inner.lock().install_requested = Some(false);
+        h.idle.set(vec![
+            quiet(),
+            IdleReport {
+                brain_unavailable: true,
+                ..quiet()
+            },
+        ]);
+        h.updater.tick().await;
+
+        assert!(
+            h.agent.activates().is_empty(),
+            "automatic Compose update must not activate when brain became unavailable"
+        );
+        assert!(
+            h.agent
+                .asked
+                .lock()
+                .iter()
+                .any(|req| matches!(req, AgentRequest::Cancel(_))),
+            "prepared attempt must be cancelled when final gate refuses activation"
+        );
+        assert_eq!(h.writes.held(), 0, "writes must be released");
+        assert_eq!(h.updater.status().phase, UpdatePhase::WaitingForIdle);
+    }
+
+    #[tokio::test]
+    async fn compose_update_refuses_activation_when_fresh_brain_refresh_times_out() {
+        // A4: if the pre-switch fresh activity ping fails to elicit a fresh
+        // pong from a connected brain, the updater must not trust a cached zero.
+        struct StaleRefreshIdle;
+        impl IdleProbe for StaleRefreshIdle {
+            fn report(&self, _now_ms: i64) -> IdleReport {
+                quiet()
+            }
+            fn runtime_baseline(&self) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+            fn refresh_before_switch(
+                &self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+                Box::pin(async { false })
+            }
+        }
+
+        let h = compose_harness();
+        let updater = HostUpdater::new(
+            h._tmp.path(),
+            HostInstall {
+                kind: InstallKind::Compose(ComposeAgent(h.agent.clone())),
+                version: "1.4.0".into(),
+                target: Some(IMAGE_TARGET.into()),
+            },
+            Some(root()),
+            HostUpdaterDeps {
+                network: Arc::clone(&h.updater.deps.network),
+                idle: Arc::new(StaleRefreshIdle),
+                writes: h.writes.clone(),
+                clock: Arc::new(|| BASE_MS),
+                restart: Arc::new(|| {}),
+            },
+        );
+        updater.request_install().await.unwrap();
+        updater.tick().await;
+
+        assert!(
+            h.agent.activates().is_empty(),
+            "must not activate when fresh activity refresh failed"
+        );
+        assert_eq!(h.writes.held(), 0);
+        assert_eq!(updater.status().phase, UpdatePhase::WaitingForIdle);
     }
 }

@@ -194,12 +194,29 @@ impl Drop for WritePauseGuard {
     }
 }
 
-struct ActiveMutationGuard;
+pub struct ActiveMutationGuard;
 
 impl Drop for ActiveMutationGuard {
     fn drop(&mut self) {
         ACTIVE_MUTATIONS.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// Acquire a mutation slot against the shared write-pause/drain barrier.
+///
+/// Used by both the HTTP middleware and the transport-agnostic RPC entry point
+/// (`remote_execution`) so connected WebRTC/relay/A2A/ACP writes honor the
+/// exact same backup/upgrade quiesce fence as HTTP requests (F3).
+pub fn try_acquire_mutation_guard() -> Result<ActiveMutationGuard, cognia_problem::Problem> {
+    if !is_accepting_writes() {
+        return Err(draining_problem());
+    }
+    ACTIVE_MUTATIONS.fetch_add(1, Ordering::SeqCst);
+    let guard = ActiveMutationGuard;
+    if !is_accepting_writes() {
+        return Err(draining_problem());
+    }
+    Ok(guard)
 }
 
 pub async fn pause_writes() -> Result<WritePauseGuard, String> {
@@ -1207,14 +1224,10 @@ async fn reject_mutations_while_draining(request: Request, next: Next) -> Respon
     if !mutating || maintenance {
         return next.run(request).await;
     }
-    if !is_accepting_writes() {
-        return draining_problem().into_response();
-    }
-    ACTIVE_MUTATIONS.fetch_add(1, Ordering::SeqCst);
-    let active = ActiveMutationGuard;
-    if !is_accepting_writes() {
-        return draining_problem().into_response();
-    }
+    let active = match try_acquire_mutation_guard() {
+        Ok(guard) => guard,
+        Err(problem) => return problem.into_response(),
+    };
     let response = next.run(request).await;
     drop(active);
     response
@@ -2400,5 +2413,35 @@ mod tests {
         let unauth_res = router.oneshot(unauth_req).await.unwrap();
         assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
         assert!(count_for("401") > before_401);
+    }
+
+    #[tokio::test]
+    async fn shared_mutation_guard_blocks_and_drains_non_http_writes_during_pause() {
+        // F3: transport-agnostic RPCs (WebRTC/relay/A2A/ACP) acquire the same
+        // mutation guard as HTTP middleware so `pause_writes()` waits for them
+        // to finish and refuses new mutations until the pause drops.
+        let guard = try_acquire_mutation_guard().expect("accepts writes before pause");
+        assert!(active_mutations() >= 1);
+
+        let pause_task = tokio::spawn(async { pause_writes().await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            !is_accepting_writes(),
+            "pause_writes immediately blocks new mutations"
+        );
+        let refused = try_acquire_mutation_guard()
+            .err()
+            .expect("new non-HTTP mutation must be rejected while paused");
+        assert_eq!(refused.code, "server_draining");
+        assert_eq!(refused.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Dropping the in-flight guard allows `pause_writes()` to finish.
+        drop(guard);
+        let write_pause = pause_task.await.unwrap().expect("pause completes once drained");
+        assert!(try_acquire_mutation_guard().is_err());
+        drop(write_pause);
+        assert!(is_accepting_writes());
+        let after = try_acquire_mutation_guard().expect("accepts writes after pause drops");
+        drop(after);
     }
 }

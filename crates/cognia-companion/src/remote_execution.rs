@@ -565,6 +565,24 @@ async fn execute_admitted(
         }
     }
 
+    // F3: Enforce the shared write-pause/drain barrier at the single
+    // transport-agnostic RPC chokepoint so connected WebRTC/relay/A2A/ACP
+    // mutating RPCs cannot bypass `pause_writes()` during backup or upgrade.
+    // HTTP requests already hold a guard from `reject_mutations_while_draining`,
+    // so skipping `ExecutionTransport::Http` avoids double-counting them.
+    let _write_guard = if descriptor.operation != CommandOperation::Read
+        && request.transport != ExecutionTransport::Http
+    {
+        Some(
+            super::server::try_acquire_mutation_guard().map_err(|mut problem| {
+                problem.request_id = request.request_id.clone();
+                ExecutionProblem::fresh(problem)
+            })?,
+        )
+    } else {
+        None
+    };
+
     if descriptor.idempotency != CommandIdempotency::Required {
         let result = dispatch(state, &request).await?;
         validate_contract_value(

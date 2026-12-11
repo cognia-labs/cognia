@@ -44,6 +44,15 @@ pub trait IdleProbe: Send + Sync {
     fn report(&self, now_ms: i64) -> IdleReport;
     /// A completed runtime snapshot immediately before replacing this host.
     fn runtime_baseline(&self) -> Result<Vec<String>, String>;
+    /// Solicit a fresh brain activity report after writes are paused and before
+    /// the final switch/activate gate, so the updater never trusts a cached
+    /// zero from an earlier heartbeat (A4). Returns `false` if a connected
+    /// brain did not answer freshly in time.
+    fn refresh_before_switch(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        Box::pin(async { true })
+    }
 }
 
 /// The brain's run count, as the idle check reads it: zero when no brain is
@@ -96,6 +105,14 @@ fn runtime_baseline(health: Option<ws_bridge::BrainRuntimeHealth>) -> Result<Vec
 impl IdleProbe for LiveIdleProbe {
     fn runtime_baseline(&self) -> Result<Vec<String>, String> {
         runtime_baseline(ws_bridge::connected_brain_runtime_health())
+    }
+
+    fn refresh_before_switch(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        Box::pin(async {
+            ws_bridge::refresh_brain_activities(std::time::Duration::from_secs(3)).await
+        })
     }
 
     fn report(&self, now_ms: i64) -> IdleReport {
