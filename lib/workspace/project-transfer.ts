@@ -23,6 +23,7 @@
 
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { repositoryRemoteUrl } from "@/lib/workspace/project-repository"
+import { stripTrailingSep } from "@/lib/agents/instructions/paths"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import type { Project, ProjectRepository } from "@/types"
 import type { WorkspaceRoot } from "@/types/workspace"
@@ -187,8 +188,9 @@ export async function applyProjectMutate(
     return { id: project.id, created: false }
   }
   const primaryPath = (project.roots.find((root) => root.isPrimary) ?? project.roots[0])?.path
-  if (primaryPath && target.findByPrimaryRoot) {
-    const existingByRoot = target.findByPrimaryRoot(primaryPath)
+  const normalizedPrimary = primaryPath ? stripTrailingSep(primaryPath.trim()) : undefined
+  if (normalizedPrimary && target.findByPrimaryRoot) {
+    const existingByRoot = target.findByPrimaryRoot(normalizedPrimary)
     if (existingByRoot && !existingByRoot.isArchived) {
       return { id: existingByRoot.id, created: false }
     }
@@ -211,10 +213,14 @@ export async function loadProjectMutateStore(): Promise<ProjectMutateStore> {
   const { useProjectStore } = await import("@/stores/project/project-store")
   return {
     find: (id) => useProjectStore.getState().projects.find((project) => project.id === id),
-    findByPrimaryRoot: (path) =>
-      useProjectStore
-        .getState()
-        .projects.find((project) => !project.isArchived && primaryRootOf(project)?.path === path),
+    findByPrimaryRoot: (path) => {
+      const normalized = stripTrailingSep(path.trim())
+      return useProjectStore.getState().projects.find((project) => {
+        if (project.isArchived) return false
+        const rootPath = primaryRootOf(project)?.path
+        return rootPath ? stripTrailingSep(rootPath.trim()) === normalized : false
+      })
+    },
     create: (project) => {
       useProjectStore.getState().createProject({
         id: project.id,

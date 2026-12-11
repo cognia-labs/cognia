@@ -147,10 +147,19 @@ export async function registerApprovedWorkspaceOnHost(
   if (!canonicalId) return null
 
   const store = useProjectStore.getState()
-  const synced = store.projects.find((project) => project.id === canonicalId && !project.isArchived)
-  if (synced) {
-    store.setActiveProject(synced.id)
-    return synced
+  const existingRow = store.projects.find((project) => project.id === canonicalId)
+  if (existingRow) {
+    if (existingRow.isArchived) {
+      store.updateProject?.(canonicalId, {
+        isArchived: false,
+        name: displayName,
+        roots: [{ id: "transferred-0", path: trimmedPath, isPrimary: true }],
+      })
+    }
+    const current =
+      useProjectStore.getState().projects.find((p) => p.id === canonicalId) ?? existingRow
+    store.setActiveProject(canonicalId)
+    return current
   }
   // Host confirmed creation and assigned `canonicalId`; mirror that exact row
   // locally until the next table sync pulse catches up so the client can open

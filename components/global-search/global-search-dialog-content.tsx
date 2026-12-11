@@ -284,7 +284,11 @@ export function GlobalSearchDialogContent({
   const lastSettledQueryRef = useRef<string | null>(null)
   const lastOutcomeCountRef = useRef(0)
 
-  const isEmptyQuery = parsed.text.length === 0 && parsed.tokens.length === 0
+  // Derive empty-query state from the live `rawQuery` as well as `parsed` so
+  // typing into an empty input hides & blocks empty-query suggestions/recents
+  // immediately during the 150ms debounce window (U01).
+  const isEmptyQuery =
+    rawQuery.trim().length === 0 && parsed.text.length === 0 && parsed.tokens.length === 0
   const hasFreshResults = !isEmptyQuery && !error && !loading && outcome !== null
   const groups = useMemo(
     () => (hasFreshResults && outcome ? outcome.groups : []),
@@ -383,10 +387,11 @@ export function GlobalSearchDialogContent({
 
   const handleRecent = useCallback(
     (item: RecentItem) => {
+      if (!isEmptyQuery) return
       log.info("global-search recent", { id: item.id })
       runStoredAction(item.action as unknown as { type: string } & Record<string, unknown>)
     },
-    [runStoredAction]
+    [isEmptyQuery, runStoredAction]
   )
 
   const changeScope = useCallback((next: GlobalSearchScope) => {

@@ -58,6 +58,7 @@ import { useKeyboardInsets } from "@/hooks/ui/use-keyboard-insets"
 import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { hasWebCompanionTarget, isHostOutboundQueueEnabled } from "@/lib/platform/web-companion"
+import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { markShareFinished, parseShareId } from "@/lib/capacitor/share-intent"
 import {
@@ -326,6 +327,7 @@ function ShareTargetPageInner() {
       { scope: dbScope }
     )
     scope.assertActive()
+    useChatStore.getState().requestSessionMessagesReload?.(session.id)
   }
 
   /**

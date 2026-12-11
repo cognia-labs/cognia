@@ -81,6 +81,14 @@ jest.mock("@/lib/platform/web-companion", () => ({
   ...jest.requireActual("@/lib/platform/web-companion"),
   hasWebCompanionTarget: () => mockHasWebTarget,
 }))
+const requestSessionMessagesReloadMock = jest.fn()
+jest.mock("@/stores/chat", () => ({
+  useChatStore: {
+    getState: () => ({
+      requestSessionMessagesReload: requestSessionMessagesReloadMock,
+    }),
+  },
+}))
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (sel: (s: { settings: { mobileRuntimeMode?: string } }) => unknown) =>
     sel({ settings: { mobileRuntimeMode: mockMobileRuntimeMode } }),
@@ -160,6 +168,7 @@ beforeEach(() => {
   setDraftMock.mockClear()
   commitMessageDeltaMock.mockClear()
   stampSessionLastMessageMock.mockClear()
+  requestSessionMessagesReloadMock.mockClear()
   mockPlatform = "mobile"
   mockMobileRuntimeMode = "paired"
   mockRuntimeTarget = { kind: "companion" }
@@ -882,6 +891,7 @@ describe("shared files (F6)", () => {
       }),
       expect.objectContaining({ scope: expect.any(Object) })
     )
+    expect(requestSessionMessagesReloadMock).toHaveBeenCalledWith("s1")
     expect(toastSuccessMock).toHaveBeenCalledWith("savedToast")
     expect(routerReplaceMock).toHaveBeenCalledWith("/?session=s1")
 

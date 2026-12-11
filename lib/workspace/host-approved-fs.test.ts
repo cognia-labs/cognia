@@ -29,6 +29,11 @@ const projectStoreState = {
     projectStoreState.projects.push(row)
     return row
   }),
+  updateProject: jest.fn((id: string, patch: { name?: string; isArchived?: boolean }) => {
+    projectStoreState.projects = projectStoreState.projects.map((p) =>
+      p.id === id ? { ...p, ...patch } : p
+    )
+  }),
   setActiveProject: jest.fn(),
 }
 
@@ -194,5 +199,20 @@ describe("registerApprovedWorkspaceOnHost (C05)", () => {
     const result = await registerApprovedWorkspaceOnHost("/srv/workspaces/Alpha", "Alpha")
     expect(result).toBe(existing)
     expect(call).not.toHaveBeenCalled()
+  })
+
+  it("unarchives an existing mirrored row with the same canonical id instead of duplicating it (C05)", async () => {
+    projectStoreState.projects = [{ id: "host-ws-9", name: "Old", isArchived: true }]
+    call.mockResolvedValue({ id: "host-ws-9", created: false })
+    const result = await registerApprovedWorkspaceOnHost("/srv/workspaces/Alpha", "Alpha")
+
+    expect(projectStoreState.createProject).not.toHaveBeenCalled()
+    expect(projectStoreState.updateProject).toHaveBeenCalledWith(
+      "host-ws-9",
+      expect.objectContaining({ isArchived: false, name: "Alpha" })
+    )
+    expect(projectStoreState.projects).toHaveLength(1)
+    expect(result).toMatchObject({ id: "host-ws-9", name: "Alpha", isArchived: false })
+    expect(projectStoreState.setActiveProject).toHaveBeenCalledWith("host-ws-9")
   })
 })

@@ -15,7 +15,10 @@ const searchState: {
   suggestions: GlobalSearchGroup[]
   loading: boolean
   error: Error | null
-} = { outcome: null, suggestions: [], loading: false, error: null }
+  parsedOverride?: ReturnType<
+    typeof import("@/lib/global-search/query-parser").parseGlobalSearchQuery
+  > | null
+} = { outcome: null, suggestions: [], loading: false, error: null, parsedOverride: null }
 const useGlobalSearchSpy = jest.fn()
 const runItem = jest.fn()
 const runStoredAction = jest.fn()
@@ -98,7 +101,7 @@ jest.mock("@/hooks/global-search/use-global-search", () => ({
     // The real hook parses; mirror just enough for the dialog's branches.
     const { parseGlobalSearchQuery } = jest.requireActual("@/lib/global-search/query-parser")
     return {
-      parsed: parseGlobalSearchQuery(rawQuery),
+      parsed: searchState.parsedOverride ?? parseGlobalSearchQuery(rawQuery),
       outcome: searchState.outcome,
       suggestions: searchState.suggestions,
       loading: searchState.loading,
@@ -764,4 +767,25 @@ it("does not read aside history while the palette is closed", async () => {
   renderDialog({ open: false })
   expect(mockLiveQuery).not.toHaveBeenCalled()
   expect(mockAsideRead).not.toHaveBeenCalled()
+})
+
+it("hides empty-query suggestions immediately while a newly typed query is still debouncing (U01)", async () => {
+  const { parseGlobalSearchQuery } = await import("@/lib/global-search/query-parser")
+  searchState.suggestions = [group()]
+  // Simulate the 150ms debounce lag where `parsed` still reflects the prior empty query.
+  searchState.parsedOverride = parseGlobalSearchQuery("")
+  searchState.loading = true
+  try {
+    renderDialog({ open: true })
+    expect(screen.getByText("Deploy notes")).toBeInTheDocument()
+
+    const input = screen.getByTestId("global-search-input")
+    fireEvent.change(input, { target: { value: "settings" } })
+
+    expect(screen.queryByText("Deploy notes")).not.toBeInTheDocument()
+  } finally {
+    searchState.parsedOverride = null
+    searchState.suggestions = []
+    searchState.loading = false
+  }
 })
