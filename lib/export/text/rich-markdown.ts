@@ -27,6 +27,8 @@ export interface RichExportData {
   exportedAt: Date
   labels: ExportLabels
   includeMetadata?: boolean
+  /** Include system prompt and working directory independently of `includeMetadata`. Defaults to `includeMetadata`. */
+  includeSessionConfig?: boolean
   includeTimestamps?: boolean
   includeTokens?: boolean
 }
@@ -39,6 +41,7 @@ export function exportToRichMarkdown(data: RichExportData): string {
     exportedAt,
     labels,
     includeMetadata = true,
+    includeSessionConfig = includeMetadata,
     includeTimestamps = true,
     includeTokens = false,
   } = data
@@ -58,7 +61,7 @@ export function exportToRichMarkdown(data: RichExportData): string {
     }
     lines.push(`| **${labels.kind}** | ${session.kind ?? "direct"} |`)
     if (session.model) lines.push(`| **${labels.model}** | ${session.model} |`)
-    if (session.workingDir) {
+    if (includeSessionConfig && session.workingDir) {
       lines.push(`| **${labels.workingDir}** | \`${session.workingDir}\` |`)
     }
     lines.push(`| **${labels.messages}** | ${messages.length} |`)
@@ -66,16 +69,19 @@ export function exportToRichMarkdown(data: RichExportData): string {
       lines.push(`| **${labels.exported}** | ${exportedAt.toLocaleString()} |`)
     }
     lines.push("")
+  } else if (includeSessionConfig && session.workingDir) {
+    lines.push(`**${labels.workingDir}:** \`${session.workingDir}\``)
+    lines.push("")
+  }
 
-    if (session.systemPrompt) {
-      const fence = markdownFence(session.systemPrompt)
-      lines.push(`## ${labels.systemPrompt}`)
-      lines.push("")
-      lines.push(fence)
-      lines.push(session.systemPrompt)
-      lines.push(fence)
-      lines.push("")
-    }
+  if (includeSessionConfig && session.systemPrompt) {
+    const fence = markdownFence(session.systemPrompt)
+    lines.push(`## ${labels.systemPrompt}`)
+    lines.push("")
+    lines.push(fence)
+    lines.push(session.systemPrompt)
+    lines.push(fence)
+    lines.push("")
   }
 
   lines.push(`## ${labels.conversation}`)
@@ -119,6 +125,8 @@ export interface RichJsonExportData extends Pick<
   "session" | "messages" | "exportedAt"
 > {
   includeMetadata?: boolean
+  /** Include systemPrompt and workingDir in anonymous JSON. Defaults to `false` in anonymous mode. */
+  includeSessionConfig?: boolean
   includeTimestamps?: boolean
   includeTokens?: boolean
   /**
@@ -222,6 +230,7 @@ export function exportToRichJSON(data: RichJsonExportData): string {
     messages,
     exportedAt,
     includeMetadata = true,
+    includeSessionConfig = data.anonymous ? false : includeMetadata,
     includeTimestamps = true,
     includeTokens = true,
     anonymous = false,
@@ -235,10 +244,10 @@ export function exportToRichJSON(data: RichJsonExportData): string {
       title: sessionRest.title,
       ...(includeMetadata && sessionRest.kind !== undefined ? { kind: sessionRest.kind } : {}),
       ...(includeMetadata && sessionRest.model !== undefined ? { model: sessionRest.model } : {}),
-      ...(includeMetadata && sessionRest.systemPrompt !== undefined
+      ...(includeSessionConfig && sessionRest.systemPrompt !== undefined
         ? { systemPrompt: sessionRest.systemPrompt }
         : {}),
-      ...(includeMetadata && sessionRest.workingDir !== undefined
+      ...(includeSessionConfig && sessionRest.workingDir !== undefined
         ? { workingDir: sessionRest.workingDir }
         : {}),
       ...(includeTimestamps
@@ -264,7 +273,7 @@ export function exportToRichJSON(data: RichJsonExportData): string {
     }
   }
 
-  const projectedMessages = projectRemoteDocumentData(messages, true).map((m) =>
+  const projectedMessages = projectRemoteDocumentData(messages, !anonymous).map((m) =>
     sanitizeJsonMessage(m, { includeMetadata, includeTimestamps, includeTokens, anonymous })
   )
 

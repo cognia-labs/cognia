@@ -180,7 +180,7 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
       name: string,
       components: A2UIComponent[],
       dataModel: Record<string, unknown> = {},
-      options: { computed?: A2UIComputedFields } = {}
+      options: { computed?: A2UIComputedFields; publicShareRestricted?: boolean } = {}
     ): string | null => {
       const surfaceId = generateTemplateId("custom")
       a2ui.createQuickSurface(surfaceId, components, dataModel, {
@@ -196,6 +196,7 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
         createdAt: Date.now(),
         lastModified: Date.now(),
         locale,
+        ...(options.publicShareRestricted ? { publicShareRestricted: true } : {}),
       }
       const instances = getAppInstancesCache()
       instances.set(surfaceId, instance)
@@ -242,6 +243,7 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
         thumbnailUpdatedAt: instance?.thumbnailUpdatedAt,
         screenshots: deepClone(instance?.screenshots),
         locale: instance?.locale ?? locale,
+        ...(instance?.publicShareRestricted ? { publicShareRestricted: true } : {}),
       }
       const instances = getAppInstancesCache()
       instances.set(surfaceId, duplicate)
@@ -359,6 +361,7 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
             storeId: row.storeId,
             screenshots: row.screenshots,
             locale: row.locale ?? locale,
+            ...(row.publicShareRestricted ? { publicShareRestricted: true } : {}),
           }
           instances.set(row.id, instance)
           cacheChanged = true
@@ -583,6 +586,9 @@ export function useA2UIAppBuilder(options: UseA2UIAppBuilderOptions = {}) {
       if (!validation.valid) return { ok: false, reason: "invalid", missing: validation.missing }
 
       const instance = getAppInstancesCache().get(appId)
+      if (instance?.publicShareRestricted) {
+        return { ok: false, reason: "invalid", missing: ["public-share-restricted"] }
+      }
       const json = importExport.exportApp(appId)
       if (!instance || !json) return { ok: false, reason: "export-failed" }
 

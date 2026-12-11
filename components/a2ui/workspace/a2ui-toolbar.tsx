@@ -95,6 +95,12 @@ export function A2UIToolbar() {
   }, [saveApp, t])
 
   const buildSharePayload = useCallback(() => {
+    const instance = appBuilder.getAppInstance?.(surfaceId)
+    if (instance?.publicShareRestricted) {
+      throw new Error(
+        "Execution-derived pages must be shared from their source conversation or workflow run"
+      )
+    }
     const json = appBuilder.exportApp(surfaceId)
     if (!json) throw new Error("a2ui export failed")
     let title = t("shareApp")

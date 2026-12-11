@@ -184,10 +184,12 @@ describe("InteractivePageDialog", () => {
     expect(processMessages).toHaveBeenCalled()
   })
 
-  it("saves the page to Mini-Apps and navigates to the hub", async () => {
+  it("saves the page to Mini-Apps as publicShareRestricted and navigates to the hub", async () => {
     await open()
     fireEvent.click(screen.getByText("Save to Mini-Apps"))
-    expect(createCustomApp).toHaveBeenCalledWith("My Run", expect.any(Array), expect.any(Object))
+    expect(createCustomApp).toHaveBeenCalledWith("My Run", expect.any(Array), expect.any(Object), {
+      publicShareRestricted: true,
+    })
     expect(toast.success).toHaveBeenCalled()
     expect(push).toHaveBeenCalledWith("/a2ui?app=custom-123")
   })
@@ -196,7 +198,9 @@ describe("InteractivePageDialog", () => {
     await open()
     fireEvent.change(screen.getByDisplayValue("My Run"), { target: { value: "Renamed" } })
     fireEvent.click(screen.getByText("Save to Mini-Apps"))
-    expect(createCustomApp).toHaveBeenCalledWith("Renamed", expect.any(Array), expect.any(Object))
+    expect(createCustomApp).toHaveBeenCalledWith("Renamed", expect.any(Array), expect.any(Object), {
+      publicShareRestricted: true,
+    })
   })
 
   it("falls back to the app name when the name field is cleared", async () => {
@@ -210,7 +214,9 @@ describe("InteractivePageDialog", () => {
     expect(JSON.parse(built.payload.data).app.title).toBe("My Run")
     // save also falls back to the app name
     fireEvent.click(screen.getByText("Save to Mini-Apps"))
-    expect(createCustomApp).toHaveBeenCalledWith("My Run", expect.any(Array), expect.any(Object))
+    expect(createCustomApp).toHaveBeenCalledWith("My Run", expect.any(Array), expect.any(Object), {
+      publicShareRestricted: true,
+    })
   })
 
   it("surfaces a save failure", async () => {

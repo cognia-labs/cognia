@@ -71,18 +71,16 @@ export async function buildExecutionPageShare(
       { kind: "conversation", session: prepared.session, messages: prepared.messages },
       labels
     )
-    const hasPersonalRedaction = prepared.stamp !== "[[],[]]"
+    const { hasPersonalRedaction } = prepared
     if (enhancement && !hasPersonalRedaction) {
       publicApp = applyEnhancement(publicApp, enhancement, labels)
     }
 
+    // When any personal content or title was withheld, ignore customTitle
+    // (which may contain an LLM-enhanced title or a minor edit of the tainted
+    // original title) so protected title text can never bypass redaction (#4).
     const trimmedCustom = customTitle?.trim()
-    const rawOriginalTitle = source.session.title?.trim() ?? ""
-    const titleWasWithheld = prepared.session.title !== source.session.title
-    const finalName =
-      trimmedCustom && !(titleWasWithheld && trimmedCustom === rawOriginalTitle)
-        ? trimmedCustom
-        : publicApp.name
+    const finalName = hasPersonalRedaction ? publicApp.name : trimmedCustom || publicApp.name
 
     const payload = prepared.bindProof(
       a2uiPayload(serializeA2UIApp(finalName, publicApp.components, publicApp.dataModel), finalName)

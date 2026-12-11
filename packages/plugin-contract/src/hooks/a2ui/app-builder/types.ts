@@ -63,4 +63,11 @@ export interface A2UIAppInstance {
 
   // Screenshots (for app store)
   screenshots?: string[]
+
+  /**
+   * True when saved from a private execution source (conversation or workflow
+   * run). Local Mini-App viewing/editing remains allowed, but public sharing
+   * must go through the source's authorized disclosure flow (#4, #5).
+   */
+  publicShareRestricted?: boolean
 }

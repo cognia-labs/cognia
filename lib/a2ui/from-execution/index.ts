@@ -11,7 +11,7 @@
 import { createAppMessages, type GeneratedApp } from "@/lib/a2ui/app-generator"
 import type { A2UIComponent } from "@/types/a2ui/schema"
 
-import { buildConversationPage, extractMessageText, previewText } from "./conversation"
+import { buildConversationPage, extractPublicMessageText, previewText } from "./conversation"
 import type { ExecutionPageEnhancement } from "./enhance"
 import { buildWorkflowRunPage } from "./workflow-run"
 import type { ExecutionPageLabels, ExecutionPageSource } from "./types"
@@ -74,7 +74,8 @@ export function buildSourceDigest(
   lines.push(`${session.title ?? labels.untitled}`)
   lines.push(`${labels.messages}: ${messages.length}`)
   for (const m of messages) {
-    const text = previewText(extractMessageText(m.parts), 200)
+    // Exclude reasoning blocks and prompt preambles from LLM digest (#4).
+    const text = previewText(extractPublicMessageText(m.parts), 200)
     if (text) lines.push(`${m.role}: ${text}`)
   }
   return lines.join("\n")

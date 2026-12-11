@@ -140,7 +140,8 @@ describe("buildExecutionPageShare — conversation (#4)", () => {
     const build = await buildExecutionPageShare({
       source: { kind: "conversation", session, messages },
       labels,
-      customTitle: "Secret patient record",
+      // Even an edited or LLM-paraphrased custom title must not bypass redaction.
+      customTitle: "Paraphrased patient record!",
       enhancement: {
         title: "Enhanced title",
         summary: "LEAKED_FROM_UNPROJECTED_ENHANCEMENT",
@@ -154,6 +155,7 @@ describe("buildExecutionPageShare — conversation (#4)", () => {
     expect(build.payload.data).not.toContain("TOP_SECRET_PERSONAL_TEXT")
     expect(build.payload.data).not.toContain("PRIVATE_REASONING_BLOCK")
     expect(build.payload.data).not.toContain("Secret patient record")
+    expect(build.payload.data).not.toContain("Paraphrased patient record")
     expect(build.payload.data).not.toContain("LEAKED_FROM_UNPROJECTED_ENHANCEMENT")
     expect(build.payload.data).not.toContain("ou_private_user")
 
@@ -163,6 +165,50 @@ describe("buildExecutionPageShare — conversation (#4)", () => {
     const tampered = build.payload
     tampered.data = tampered.data.replace("Safe public summary", "INJECTED")
     await expect(assertPersonalShareSnapshot(tampered)).rejects.toThrow("payload changed")
+  })
+
+  it("handles branched conversations with personal-marked inactive branches without stamp mismatch (#4)", async () => {
+    const session = {
+      id: "s-branch",
+      title: "Branched chat",
+      activeBranchByGroup: { g1: "m-public-branch" },
+      createdAt: 0,
+      updatedAt: 0,
+    } as unknown as ChatSession
+    const messages = [
+      {
+        id: "m-private-inactive",
+        sessionId: "s-branch",
+        role: "assistant",
+        createdAt: 1,
+        parts: [{ type: "text", text: "INACTIVE_PRIVATE_BRANCH" }],
+        metadata: {
+          branchGroupId: "g1",
+          branchIndex: 0,
+          personalMarkVersion: 1,
+          personalMarks: [{ person: { kind: "local-person" }, source: "lark-user", markedAt: 1 }],
+        },
+      },
+      {
+        id: "m-public-branch",
+        sessionId: "s-branch",
+        role: "assistant",
+        createdAt: 2,
+        parts: [{ type: "text", text: "VISIBLE_PUBLIC_BRANCH" }],
+        metadata: { branchGroupId: "g1", branchIndex: 1 },
+      },
+    ] as unknown as StoredMessage[]
+    mockSessionRows.set(session.id, session)
+    mockMessageRows.set(session.id, messages)
+
+    const build = await buildExecutionPageShare({
+      source: { kind: "conversation", session, messages },
+      labels,
+    })
+
+    expect(build.payload.data).toContain("VISIBLE_PUBLIC_BRANCH")
+    expect(build.payload.data).not.toContain("INACTIVE_PRIVATE_BRANCH")
+    await expect(assertPersonalShareSnapshot(build.payload)).resolves.toBeUndefined()
   })
 })
 

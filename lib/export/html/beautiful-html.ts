@@ -24,6 +24,8 @@ export interface BeautifulHtmlOptions {
   /** Inline custom theme tokens — overrides `theme` when provided. */
   customTheme?: ThemeTokens
   includeMetadata?: boolean
+  /** Include system prompt and working directory independently of `includeMetadata`. Defaults to `includeMetadata`. */
+  includeSessionConfig?: boolean
   includeTimestamps?: boolean
   includeTokens?: boolean
   /** Show <details> blocks for tool calls / reasoning. Default true. */
@@ -45,6 +47,7 @@ export function exportToBeautifulHtml(options: BeautifulHtmlOptions): string {
     theme = "light",
     customTheme,
     includeMetadata = true,
+    includeSessionConfig = includeMetadata,
     includeTimestamps = true,
     includeTokens = false,
     expandDetails = true,
@@ -70,7 +73,7 @@ export function exportToBeautifulHtml(options: BeautifulHtmlOptions): string {
 </head>
 <body>
 <main class="container">
-${banner}${renderHeader(session, exportedAt, includeMetadata, includeTimestamps, labels)}
+${banner}${renderHeader(session, exportedAt, includeMetadata, includeSessionConfig, includeTimestamps, labels)}
 <section class="conversation">
 ${messages.map((m) => renderMessage(m, { includeTimestamps, includeTokens, expandDetails, labels })).join("\n")}
 </section>
@@ -86,22 +89,44 @@ function renderHeader(
   session: ChatSession,
   exportedAt: Date,
   includeMetadata: boolean,
+  includeSessionConfig: boolean,
   includeTimestamps: boolean,
   labels: ExportLabels
 ): string {
-  if (!includeMetadata) {
+  const metaRows: string[] = []
+  if (includeMetadata) {
+    if (includeTimestamps) {
+      metaRows.push(
+        `<dt>${escapeHtml(labels.date)}</dt><dd>${escapeHtml(new Date(session.createdAt).toLocaleDateString())}</dd>`
+      )
+    }
+    if (session.model) {
+      metaRows.push(`<dt>${escapeHtml(labels.model)}</dt><dd>${escapeHtml(session.model)}</dd>`)
+    }
+    if (session.kind) {
+      metaRows.push(`<dt>${escapeHtml(labels.kind)}</dt><dd>${escapeHtml(session.kind)}</dd>`)
+    }
+    if (includeTimestamps) {
+      metaRows.push(
+        `<dt>${escapeHtml(labels.exported)}</dt><dd>${escapeHtml(exportedAt.toLocaleString())}</dd>`
+      )
+    }
+  }
+  if (includeSessionConfig && session.workingDir) {
+    metaRows.push(
+      `<dt>${escapeHtml(labels.workingDir)}</dt><dd><code>${escapeHtml(session.workingDir)}</code></dd>`
+    )
+  }
+  const metaBlock =
+    metaRows.length > 0 ? `\n  <dl class="meta">\n    ${metaRows.join("\n    ")}\n  </dl>` : ""
+  const systemPromptBlock =
+    includeSessionConfig && session.systemPrompt
+      ? `\n  <details><summary>${escapeHtml(labels.systemPrompt)}</summary><pre>${escapeHtml(session.systemPrompt)}</pre></details>`
+      : ""
+  if (!metaBlock && !systemPromptBlock) {
     return `<header><h1>${escapeHtml(session.title)}</h1></header>`
   }
-  return `<header>
-  <h1>${escapeHtml(session.title)}</h1>
-  <dl class="meta">
-    ${includeTimestamps ? `<dt>${escapeHtml(labels.date)}</dt><dd>${escapeHtml(new Date(session.createdAt).toLocaleDateString())}</dd>` : ""}
-    ${session.model ? `<dt>${escapeHtml(labels.model)}</dt><dd>${escapeHtml(session.model)}</dd>` : ""}
-    ${session.kind ? `<dt>${escapeHtml(labels.kind)}</dt><dd>${escapeHtml(session.kind)}</dd>` : ""}
-    ${includeTimestamps ? `<dt>${escapeHtml(labels.exported)}</dt><dd>${escapeHtml(exportedAt.toLocaleString())}</dd>` : ""}
-  </dl>
-  ${session.systemPrompt ? `<details><summary>${escapeHtml(labels.systemPrompt)}</summary><pre>${escapeHtml(session.systemPrompt)}</pre></details>` : ""}
-</header>`
+  return `<header>\n  <h1>${escapeHtml(session.title)}</h1>${metaBlock}${systemPromptBlock}\n</header>`
 }
 
 const ROLE_ICONS: Record<string, string> = { user: "👤", assistant: "🤖", system: "⚙️" }

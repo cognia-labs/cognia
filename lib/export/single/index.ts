@@ -33,6 +33,8 @@ export interface SingleExportOptions {
   theme?: ThemeId
   customTheme?: ThemeTokens
   includeMetadata?: boolean
+  /** Include systemPrompt and workingDir independently of `includeMetadata`. */
+  includeSessionConfig?: boolean
   includeTimestamps?: boolean
   includeTokens?: boolean
   /** HTML / animated formats only — inlined theme wallpaper data-URL backdrop. */
@@ -77,6 +79,7 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
         exportedAt,
         labels: opts.labels,
         includeMetadata: opts.includeMetadata,
+        includeSessionConfig: opts.includeSessionConfig,
         includeTimestamps: opts.includeTimestamps,
         includeTokens: opts.includeTokens,
       } satisfies RichExportData)
@@ -88,6 +91,7 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
         messages: activeMessages,
         exportedAt,
         includeMetadata: opts.includeMetadata,
+        includeSessionConfig: opts.includeSessionConfig,
         includeTimestamps: opts.includeTimestamps,
         includeTokens: opts.includeTokens,
         anonymous: opts.anonymous,
@@ -113,6 +117,7 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
         theme: opts.theme,
         customTheme: opts.customTheme,
         includeMetadata: opts.includeMetadata,
+        includeSessionConfig: opts.includeSessionConfig,
         includeTimestamps: opts.includeTimestamps,
         includeTokens: opts.includeTokens,
         wallpaperDataUrl: opts.wallpaperDataUrl,
@@ -128,6 +133,7 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
         theme: opts.theme,
         customTheme: opts.customTheme,
         includeMetadata: opts.includeMetadata,
+        includeSessionConfig: opts.includeSessionConfig,
         includeTimestamps: opts.includeTimestamps,
         includeTokens: opts.includeTokens,
         wallpaperDataUrl: opts.wallpaperDataUrl,

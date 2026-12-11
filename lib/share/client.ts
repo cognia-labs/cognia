@@ -33,7 +33,11 @@ import {
   getSharedLinkByCode,
   type SharedLinkRow,
 } from "@/lib/db/shared-links"
-import { captureDatabaseScope, DatabaseScopeChangedError } from "@/lib/db/schema"
+import {
+  captureDatabaseScope,
+  DatabaseScopeChangedError,
+  type DatabaseScopeSnapshot,
+} from "@/lib/db/schema"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import type {
   CreateShareRequest,
@@ -179,11 +183,14 @@ function ownerActionHeaders(endpoint: ShareEndpoint, ownerToken?: string): Heade
 /** Resolve an existing link's service, preserving ownership after settings change. */
 export async function resolveShareOwnerRequest(
   code: string,
-  endpoint?: ShareEndpoint
-): Promise<{ baseUrl: string; headers: HeadersInit }> {
+  endpoint?: ShareEndpoint,
+  preloadedRow?: SharedLinkRow | null
+): Promise<{ baseUrl: string; headers: HeadersInit; row?: SharedLinkRow }> {
   const [configured, row] = await Promise.all([
     endpoint ? Promise.resolve(endpoint) : resolveShareEndpoint(),
-    getSharedLinkByCode(code),
+    preloadedRow === undefined
+      ? getSharedLinkByCode(code)
+      : Promise.resolve(preloadedRow ?? undefined),
   ])
   let baseUrl = configured.baseUrl.replace(/\/+$/, "")
   let uploadSecret = configured.uploadSecret
@@ -211,7 +218,7 @@ export async function resolveShareOwnerRequest(
     if (row.ownerToken || new URL(baseUrl).href !== new URL(originalBase).href) uploadSecret = ""
     baseUrl = originalBase
   }
-  return { baseUrl, headers: ownerActionHeaders({ baseUrl, uploadSecret }, row?.ownerToken) }
+  return { baseUrl, headers: ownerActionHeaders({ baseUrl, uploadSecret }, row?.ownerToken), row }
 }
 
 async function hashShareFiles(
@@ -246,18 +253,23 @@ async function hashShareFiles(
   return entries
 }
 
-/** Withdraw a share whose files did not all arrive. True when it is gone. */
+/** Withdraw a share whose files did not all arrive or whose initiating account switched. */
 async function withdrawShare(
   baseUrl: string,
   code: string,
-  ownerToken: string,
-  credentialContext?: PersonalEgressContext
+  ownerToken: string | undefined,
+  credentialContext?: PersonalEgressContext,
+  uploadSecret?: string
 ): Promise<boolean> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" }
+  if (ownerToken) headers["X-Owner-Token"] = ownerToken
+  else if (uploadSecret) headers["Authorization"] = `Bearer ${uploadSecret}`
+  else return false
   try {
     const res = await runPersonalEgressOperation(credentialContext ?? {}, () =>
       proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}`, {
         method: "DELETE",
-        headers: { "X-Owner-Token": ownerToken, "Content-Type": "application/json" },
+        headers,
       })
     )
     return res.ok || res.status === 404
@@ -266,13 +278,31 @@ async function withdrawShare(
   }
 }
 
+let pendingCreateScope: DatabaseScopeSnapshot | null = null
+
+/**
+ * Synchronously pass a pre-captured database scope into `createShareLink`
+ * without altering its public argument arity (#13).
+ */
+export function runWithPinnedShareScope<T>(scope: DatabaseScopeSnapshot, fn: () => T): T {
+  const previous = pendingCreateScope
+  pendingCreateScope = scope
+  try {
+    return fn()
+  } finally {
+    pendingCreateScope = previous
+  }
+}
+
 /** Create a share link and mirror it locally. */
 export async function createShareLink(
   input: CreateShareInput,
   endpoint?: ShareEndpoint,
-  credentialContext?: PersonalEgressContext
+  credentialContext?: PersonalEgressContext,
+  scope?: DatabaseScopeSnapshot
 ): Promise<CreatedShare> {
-  const dbScope = captureDatabaseScope()
+  const dbScope = scope ?? pendingCreateScope ?? captureDatabaseScope()
+  dbScope.assertActive()
   const fetchForProducer: typeof proxyFetch = (url, init) =>
     runPersonalEgressOperation(credentialContext ?? {}, () => proxyFetch(url, init))
   await assertPersonalShareSnapshot(input.payload)
@@ -382,22 +412,22 @@ export async function createShareLink(
     await recordSharedLink(row, dbScope)
   } catch (error) {
     if (error instanceof DatabaseScopeChangedError) {
-      if (ownerToken) {
-        await withdrawShare(ep.baseUrl, code, ownerToken, credentialContext)
-      }
+      await withdrawShare(ep.baseUrl, code, ownerToken, credentialContext, ep.uploadSecret)
     }
     throw error
   }
 
   // Plugin hook — fragment-stripped URL only (the `#k=` decryption key is
   // never exposed to plugin hooks). Best-effort.
-  void getPluginEventHooks().dispatchShareLinkCreate({
-    code,
-    kind: payload.kind,
-    title: payload.title,
-    url: `${ep.baseUrl}/share/view?c=${code}`,
-    expiresAt,
-  })
+  if (dbScope.isActive()) {
+    void getPluginEventHooks().dispatchShareLinkCreate({
+      code,
+      kind: payload.kind,
+      title: payload.title,
+      url: `${ep.baseUrl}/share/view?c=${code}`,
+      expiresAt,
+    })
+  }
 
   return { code, url, expiresAt }
 }
@@ -414,6 +444,7 @@ export async function revokeShareLink(
 ): Promise<void> {
   const dbScope = captureDatabaseScope()
   const { baseUrl, headers } = await resolveShareOwnerRequest(code, endpoint)
+  dbScope.assertActive()
   const res = await runPersonalEgressOperation(credentialContext ?? {}, () =>
     proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}`, {
       method: "DELETE",
@@ -426,8 +457,8 @@ export async function revokeShareLink(
   }
   if (dbScope.isActive()) {
     await markSharedLinkRevoked(code, dbScope)
+    void getPluginEventHooks().dispatchShareLinkRevoke(code)
   }
-  void getPluginEventHooks().dispatchShareLinkRevoke(code)
 }
 
 /** Owner-only live stats (view count / expiry / revoked). Null if not found. */

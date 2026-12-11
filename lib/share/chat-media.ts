@@ -143,11 +143,18 @@ export async function materializeChatShareMedia(
     const parts = []
     for (const part of message.parts) {
       const file = part as FileLikePart
-      const hash =
-        (file.type === "file" || file.type === "image") && typeof file.url === "string"
-          ? parseMediaRef(file.url)
-          : null
+      const isFileOrImage = file.type === "file" || file.type === "image"
+      const hash = isFileOrImage && typeof file.url === "string" ? parseMediaRef(file.url) : null
       if (!hash) {
+        // Pre-existing inline `data:` media URLs (e.g. legacy rows) carry file
+        // bytes inside the transcript too and must honor the same file policy (#6).
+        if (
+          isFileOrImage &&
+          typeof file.url === "string" &&
+          file.url.trim().toLowerCase().startsWith("data:")
+        ) {
+          inlined += 1
+        }
         parts.push(part)
         continue
       }

@@ -73,6 +73,8 @@ const TOOL_DETAIL_PART_TYPES = new Set([
   "agent-team-dispatch",
   "squad-run",
   "squad-gate",
+  "verification-verdict",
+  "grounding",
 ])
 const SAFE_PUBLIC_DATA_PART_TYPES = new Set(["data-commentary", "data-shared-withheld"])
 
@@ -144,36 +146,35 @@ export function projectPublicShareSession(
  */
 export function projectPublicShareMessages(
   messages: readonly StoredMessage[],
-  scope: PublicChatShareScope & { includeTokens?: boolean } = DEFAULT_PUBLIC_CHAT_SHARE_SCOPE
+  scope: PublicChatShareScope & {
+    includeTokens?: boolean
+    forceStripPromptPreamble?: boolean
+  } = DEFAULT_PUBLIC_CHAT_SHARE_SCOPE
 ): StoredMessage[] {
   const includeReasoning = scope.includeReasoning === true
   const includeToolDetails = scope.includeToolDetails === true
   const includeTokens = scope.includeTokens === true
+  const stripPreamble = scope.forceStripPromptPreamble === true || !includeToolDetails
 
   return messages.map((message) => {
     const raw = message as unknown as Record<string, unknown>
-    const {
-      senderId: _senderId,
-      senderKind: _senderKind,
-      collaboration: _collaboration,
-      turnKey: _turnKey,
-      runId: _runId,
-      projectId: _projectId,
-      metadata: rawMetadata,
-      parts: rawParts,
-      ...rest
-    } = raw
-
-    const next: Record<string, unknown> = { ...rest }
+    // Strict whitelist of safe public message fields (never leaks senderId,
+    // senderKind, collaboration, turnKey, runId, projectId, or future actor fields).
+    const next: Record<string, unknown> = {}
+    for (const key of ["id", "sessionId", "role", "createdAt"] as const) {
+      if (key in raw) next[key] = raw[key]
+    }
+    const rawParts = raw.parts
     if (Array.isArray(rawParts)) {
-      const baseParts = includeToolDetails
-        ? rawParts
-        : stripPromptPreambleFromParts(rawParts as StoredMessage["parts"])
+      const baseParts = stripPreamble
+        ? stripPromptPreambleFromParts(rawParts as StoredMessage["parts"])
+        : rawParts
       next.parts = (baseParts as StoredMessage["parts"])
         .map((part) => sanitizePublicPart(part, { includeReasoning, includeToolDetails }))
         .filter((part): part is StoredMessage["parts"][number] => part !== null)
     }
 
+    const rawMetadata = raw.metadata
     if (rawMetadata && typeof rawMetadata === "object") {
       const metaObj = rawMetadata as Record<string, unknown>
       const isWithheld =
@@ -311,6 +312,8 @@ async function anonymousChatSnapshot(session: ChatSession, messages: StoredMessa
     // A generated title can repeat the withheld content.
     session: projected.titleMarks.length ? { ...session, title: "Conversation" } : session,
     stamp: projected.stamp,
+    hasPersonalRedaction:
+      projected.titleMarks.length > 0 || projected.withheldMessageIds.length > 0,
   }
 }
 
@@ -354,6 +357,7 @@ export async function prepareAnonymousChatShare(
   session: ChatSession
   messages: StoredMessage[]
   stamp: string
+  hasPersonalRedaction: boolean
   bindProof: (payload: SharePayload) => SharePayload
 }> {
   await assertSharedSessionExport(session)
@@ -362,6 +366,7 @@ export async function prepareAnonymousChatShare(
     session: projectPublicShareSession(snapshot.session, scope),
     messages: projectPublicShareMessages(snapshot.messages, scope),
     stamp: snapshot.stamp,
+    hasPersonalRedaction: snapshot.hasPersonalRedaction,
     bindProof: (payload) => bindChatSnapshot(payload, [{ session, stamp: snapshot.stamp }]),
   }
 }
@@ -381,8 +386,12 @@ export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBui
     includeTokens: args.includeTokens ?? false,
   }
   const publicSession = projectPublicShareSession(snapshot.session, scope)
-  const publicMessages = projectPublicShareMessages(snapshot.messages, scope)
-  const renderIncludeMetadata = Boolean(scope.includeMetadata || scope.includeSessionConfig)
+  const publicMessages = projectPublicShareMessages(snapshot.messages, {
+    ...scope,
+    forceStripPromptPreamble: args.format === "jsonl-chat",
+  })
+  const renderIncludeMetadata = Boolean(scope.includeMetadata)
+  const renderIncludeSessionConfig = Boolean(scope.includeSessionConfig)
   const renderIncludeTimestamps = args.includeTimestamps ?? scope.includeMetadata ?? false
   const [wallpaperDataUrl, provenance, media, labels] = await Promise.all([
     resolveThemeWallpaper(args.theme, args.withWallpaper ?? false),
@@ -398,6 +407,7 @@ export async function buildChatShare(args: BuildChatShareArgs): Promise<ShareBui
     theme: args.theme,
     customTheme: args.customTheme,
     includeMetadata: renderIncludeMetadata,
+    includeSessionConfig: renderIncludeSessionConfig,
     includeTimestamps: renderIncludeTimestamps,
     includeTokens: scope.includeTokens,
     includeAllBranches: args.includeAllBranches,
@@ -437,7 +447,8 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
     includeMetadata: args.includeMetadata ?? false,
     includeSessionConfig: args.includeSessionConfig ?? false,
   }
-  const renderIncludeMetadata = Boolean(scope.includeMetadata || scope.includeSessionConfig)
+  const renderIncludeMetadata = Boolean(scope.includeMetadata)
+  const renderIncludeSessionConfig = Boolean(scope.includeSessionConfig)
   const renderIncludeTimestamps = args.includeTimestamps ?? scope.includeMetadata ?? false
 
   const db = getDb()
@@ -507,6 +518,7 @@ export async function buildMultiChatShare(args: BuildMultiChatShareArgs): Promis
       theme: args.theme,
       customTheme: args.customTheme,
       includeMetadata: renderIncludeMetadata,
+      includeSessionConfig: renderIncludeSessionConfig,
       includeTimestamps: renderIncludeTimestamps,
       wallpaperDataUrl,
       provenance: provenanceBySession[index],

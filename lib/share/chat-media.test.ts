@@ -148,6 +148,23 @@ describe("materializeChatShareMedia", () => {
     expect(result.inlined).toBe(1)
     expect(result.attachments).toEqual([])
   })
+
+  it("counts pre-existing inline data: image/file URLs so file-sharing policy governs them too (#6)", async () => {
+    const result = await materializeChatShareMedia(
+      [
+        message("m2", [
+          {
+            type: "image",
+            url: "data:image/png;base64,aGVsbG8=",
+            mediaType: "image/png",
+          },
+        ]),
+      ],
+      deps([])
+    )
+    expect(result.inlined).toBe(1)
+    expect(result.attachments).toEqual([])
+  })
 })
 
 const cloudProvenance = {

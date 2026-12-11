@@ -13,6 +13,11 @@ jest.mock("./policy", () => ({
 }))
 
 import { SharedSessionAccessError } from "@/lib/collab/shared-session-access"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  DatabaseScopeChangedError,
+} from "@/lib/db/schema"
 import type { ShareFileCandidate } from "@/lib/share/file-selection"
 import type { FileSpacePath } from "@/types/filespace"
 
@@ -317,6 +322,32 @@ describe("createFileShare", () => {
       personalDeps
     )
     expect(personalDeps.loadPolicy).toHaveBeenCalledWith({ refreshOrg: true })
+  })
+
+  it("aborts before calling createShareLink if active account switches during policy authorization (#13)", async () => {
+    const d = deps({
+      authorizeSharedSession: jest.fn(async () => {
+        activateAccountDatabase("acct-switched-during-file-policy")
+        return { orgId: "org", policyRevision: 2 }
+      }),
+    })
+    try {
+      await expect(
+        createFileShare(
+          {
+            payload: PAYLOAD,
+            files: [candidate("/workspace/a.txt")],
+            ttlSeconds: 3600,
+            session: { id: "s1", collaboration: binding },
+          },
+          undefined,
+          d
+        )
+      ).rejects.toBeInstanceOf(DatabaseScopeChangedError)
+      expect(d.createShareLink).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
   })
 })
 

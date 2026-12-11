@@ -49,6 +49,7 @@ import {
   type CreateShareProgress,
   type ShareBuild,
 } from "@/lib/share/client"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { ShareFileChangedError } from "@/lib/share/blobs"
 import { checkShareSelectionLimits } from "@/lib/share/file-selection"
 import type { ShareFileEntry, SharePayload } from "@/lib/share/types"
@@ -145,6 +146,7 @@ interface Props {
 }
 
 interface ConfirmedPreview {
+  requestId: number
   build: ShareBuild
   /** Shallow copy with preview `files` manifest; never mutates `build.payload`. */
   displayPayload: SharePayload
@@ -175,7 +177,9 @@ async function buildPreviewFileEntries(
   }))
   const fromAttachments: ShareFileEntry[] = await Promise.all(
     attachments.map(async (att, index) => {
-      const opened = await Promise.resolve(att.open?.()).catch(() => undefined)
+      const opened = await Promise.resolve()
+        .then(() => att.open?.())
+        .catch(() => undefined)
       const size = typeof opened?.size === "number" ? opened.size : 0
       return {
         blobId: `preview-attachment-${index}-${att.path}`,
@@ -226,6 +230,7 @@ export function ShareLinkDialog({
   const [revoked, setRevoked] = useState(false)
   const [confirmedPreview, setConfirmedPreview] = useState<ConfirmedPreview | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
   const [unavailableMedia, setUnavailableMedia] = useState(0)
   const [selected, setSelected] = useState<FileSpacePath[]>(() => files?.initialSelection ?? [])
   const [confirmedSensitive, setConfirmedSensitive] = useState<ReadonlySet<string>>(new Set())
@@ -261,12 +266,19 @@ export function ShareLinkDialog({
     (activePreview?.build.attachments.length ?? 0) > 0 ||
     (activePreview?.build.inlinedMediaCount ?? 0) > 0
 
-  // Discard any in-flight preview request whose inputs were superseded;
-  // `activePreview` itself is derived above so stale previews disappear on the
-  // same render without an effect setState.
+  // Discard any in-flight preview request whose inputs were superseded or when
+  // a controlled parent closes the dialog programmatically.
   useEffect(() => {
     previewRequestRef.current += 1
   }, [sourceKey, selectionKey])
+
+  useEffect(() => {
+    if (!isOpen) {
+      previewRequestRef.current += 1
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [isOpen])
 
   // The effective policy decides which lifetimes a file share may ask for.
   // Keyed by the conversation (or by there being picked files / batch sessions),
@@ -302,6 +314,7 @@ export function ShareLinkDialog({
 
   const canCreate =
     !busy &&
+    !previewing &&
     !filesPending &&
     violations.length === 0 &&
     !snapshotsForbidden &&
@@ -321,6 +334,7 @@ export function ShareLinkDialog({
     setPassphrase("")
     setConfirmedPreview(null)
     setPreviewOpen(false)
+    setPreviewing(false)
     setUnavailableMedia(0)
     setProgress(null)
     setSelected(files?.initialSelection ?? [])
@@ -337,18 +351,19 @@ export function ShareLinkDialog({
     const previewConfirmed = new Set(confirmedSensitive)
     const previewSelectionKey = selectionKey
     const previewSourceKey = sourceKey
+    setPreviewing(true)
     setError(null)
     try {
       const build = asBuild(await buildPayload())
       const previewFiles = await buildPreviewFileEntries(previewIncluded, build.attachments)
       if (previewRequestRef.current !== requestId) return
-      const existingFiles = build.payload.files ?? []
-      const mergedFiles =
-        previewFiles.length > 0 ? [...existingFiles, ...previewFiles] : existingFiles
+      // Mirror `createShareLink`: when `previewFiles` is non-empty it replaces
+      // `payload.files` in the encrypted envelope rather than concatenating.
       const displayPayload: SharePayload =
-        mergedFiles.length > 0 ? { ...build.payload, files: mergedFiles } : build.payload
+        previewFiles.length > 0 ? { ...build.payload, files: previewFiles } : build.payload
       setUnavailableMedia(build.unavailableMedia ?? 0)
       setConfirmedPreview({
+        requestId,
         build,
         displayPayload,
         included: previewIncluded,
@@ -363,6 +378,8 @@ export function ShareLinkDialog({
         error: err instanceof Error ? err.message : String(err),
       })
       setError(describeError(err))
+    } finally {
+      if (previewRequestRef.current === requestId) setPreviewing(false)
     }
   }
 
@@ -411,6 +428,12 @@ export function ShareLinkDialog({
 
   const onCreate = async () => {
     if (!effectiveTtl) return
+    const dbScope = captureDatabaseScope()
+    const canReusePreview =
+      activePreview !== null && activePreview.requestId === previewRequestRef.current
+    // Supersede any in-flight preview so it cannot overwrite state mid-publish.
+    previewRequestRef.current += 1
+    setPreviewing(false)
     setBusy(true)
     setError(null)
     setNotConfigured(false)
@@ -420,7 +443,7 @@ export function ShareLinkDialog({
       let build: ShareBuild
       let filesToSend: ShareFileCandidate[]
       let sensitiveToSend: ReadonlySet<string>
-      if (activePreview) {
+      if (canReusePreview && activePreview) {
         await activePreview.build.revalidate?.()
         build = activePreview.build
         filesToSend = activePreview.included
@@ -430,6 +453,7 @@ export function ShareLinkDialog({
         filesToSend = included
         sensitiveToSend = confirmedSensitive
       }
+      dbScope.assertActive()
       setUnavailableMedia(build.unavailableMedia ?? 0)
       const result = await createFileShare({
         payload: build.payload,
@@ -443,6 +467,7 @@ export function ShareLinkDialog({
         attachments: build.attachments,
         inlinedMediaCount: build.inlinedMediaCount,
         confirmedSensitive: sensitiveToSend,
+        databaseScope: dbScope,
         onProgress: setProgress,
         signal: controller.signal,
       })
@@ -450,6 +475,15 @@ export function ShareLinkDialog({
       setCreated(result)
       onCreated?.(result, filesToSend)
     } catch (err) {
+      if (
+        canReusePreview &&
+        err instanceof Error &&
+        /snapshot changed|payload changed|source unavailable/i.test(err.message)
+      ) {
+        // Clear invalidated preview so the user can rebuild & re-preview cleanly.
+        setConfirmedPreview(null)
+        setPreviewOpen(false)
+      }
       if (controller.signal.aborted) {
         // Cancelling withdraws a half-made link like any failed upload; when
         // that withdrawal failed too, the link is live and must be revoked.
@@ -575,6 +609,15 @@ export function ShareLinkDialog({
             <div className="max-h-[50vh] overflow-auto rounded-md border border-border p-3">
               <PayloadView payload={activePreview.displayPayload} />
             </div>
+            {snapshotsForbidden ? (
+              <p className="text-xs text-destructive">
+                {t(
+                  policy?.orgUnavailable
+                    ? "files.policyOrgUnavailable"
+                    : "files.refused.publicSnapshotsDisabled"
+                )}
+              </p>
+            ) : null}
             {progress ? (
               <div className="space-y-1" role="status">
                 <p className="text-xs text-muted-foreground">
@@ -720,7 +763,11 @@ export function ShareLinkDialog({
                 </Button>
               ) : null}
               {!isShowingPreview && !filesRequired && (
-                <Button variant="outline" onClick={() => void onPreview()} disabled={busy}>
+                <Button
+                  variant="outline"
+                  onClick={() => void onPreview()}
+                  disabled={busy || previewing}
+                >
                   {t("view.preview")}
                 </Button>
               )}

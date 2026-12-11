@@ -22,10 +22,11 @@ import { recordLibraryItemsShared, type LibraryItemSource } from "@/lib/db/files
 import { libraryItemKey } from "@/lib/db/files-library-types"
 import { getSessionsByIds } from "@/lib/db/sessions"
 import type { SharedLinkRow } from "@/lib/db/shared-links"
-import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { loadLiveShareCodes } from "@/lib/files-library/sources"
 import {
   createShareLink,
+  runWithPinnedShareScope,
   type CreateShareFile,
   type CreateShareInput,
   type CreatedShare,
@@ -76,6 +77,8 @@ export interface CreateFileShareInput extends Omit<
   inlinedMediaCount?: number
   /** FileSpace paths of sensitive files the person explicitly chose to include. */
   confirmedSensitive?: ReadonlySet<string>
+  /** Optional pre-captured database scope to pin across caller async work before `createFileShare` (#13). */
+  databaseScope?: DatabaseScopeSnapshot
 }
 
 export interface CreateFileShareDeps {
@@ -198,7 +201,6 @@ export async function createFileShare(
   endpoint?: ShareEndpoint,
   deps: CreateFileShareDeps = defaultCreateFileShareDeps
 ): Promise<CreatedShare> {
-  const dbScope = captureDatabaseScope()
   const {
     session,
     sessions,
@@ -206,8 +208,11 @@ export async function createFileShare(
     attachments = [],
     inlinedMediaCount = 0,
     confirmedSensitive,
+    databaseScope,
     ...share
   } = input
+  const dbScope = databaseScope ?? captureDatabaseScope()
+  dbScope.assertActive()
   const sourceSessions = collectSourceSessions(session, sessions)
   const carriesFiles = files.length > 0 || attachments.length > 0 || inlinedMediaCount > 0
   if (carriesFiles) {
@@ -215,6 +220,7 @@ export async function createFileShare(
     if (unconfirmed) throw new FileShareRefusedError("sensitive-not-confirmed")
     await authorizeSessionsAndCheckFilePolicy(sourceSessions, share.ttlSeconds, deps)
   }
+  dbScope.assertActive()
   const uploadedFiles = [
     ...files.map((file) => ({
       path: file.path,
@@ -225,16 +231,17 @@ export async function createFileShare(
     ...attachments,
   ]
   const sourceIds = sourceSessions.map((entry) => entry.id)
-  const created = await deps.createShareLink(
-    {
-      ...share,
-      sessionId: session?.id ?? (sourceIds.length === 1 ? sourceIds[0] : undefined),
-      ...(sourceIds.length > 1 ? { sessionIds: sourceIds } : {}),
-      ...(inlinedMediaCount > 0 && uploadedFiles.length === 0 ? { hasFiles: true } : {}),
-      files: uploadedFiles,
-    },
-    endpoint
-  )
+  const createInput: CreateShareInput = {
+    ...share,
+    sessionId: session?.id ?? (sourceIds.length === 1 ? sourceIds[0] : undefined),
+    ...(sourceIds.length > 1 ? { sessionIds: sourceIds } : {}),
+    ...(inlinedMediaCount > 0 && uploadedFiles.length === 0 ? { hasFiles: true } : {}),
+    files: uploadedFiles,
+  }
+  const invokeCreate = () => deps.createShareLink(createInput, endpoint)
+  const created = await (typeof runWithPinnedShareScope === "function"
+    ? runWithPinnedShareScope(dbScope, invokeCreate)
+    : invokeCreate())
   const sources = files.flatMap((file) => (file.librarySource ? [file.librarySource] : []))
   if (sources.length > 0 && deps.recordSharedItems && dbScope.isActive()) {
     try {

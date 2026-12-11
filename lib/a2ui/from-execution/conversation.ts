@@ -15,6 +15,7 @@ import type { A2UIChartDataPoint, A2UITableColumn } from "@/types/a2ui/schema"
 
 import { PageAssembler } from "./builders"
 import type { ConversationPageSource, ExecutionPageLabels } from "./types"
+import { visibleThread } from "@/lib/chat/branch-visibility"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 
 type MessagePart = StoredMessage["parts"][number]
@@ -25,6 +26,18 @@ export function extractMessageText(parts: StoredMessage["parts"]): string {
   // "Visible" means what the bubble shows, which excludes the context envelope.
   for (const part of stripPromptPreambleFromParts(parts)) {
     if (part.type === "text" || part.type === "reasoning") {
+      const text = (part as { text?: string }).text
+      if (text) chunks.push(text)
+    }
+  }
+  return chunks.join("\n").trim()
+}
+
+/** Concatenate only user-visible text parts (never reasoning or prompt preamble). */
+export function extractPublicMessageText(parts: StoredMessage["parts"]): string {
+  const chunks: string[] = []
+  for (const part of stripPromptPreambleFromParts(parts)) {
+    if (part.type === "text") {
       const text = (part as { text?: string }).text
       if (text) chunks.push(text)
     }
@@ -57,7 +70,8 @@ export function buildConversationPage(
   source: ConversationPageSource,
   labels: ExecutionPageLabels
 ): GeneratedApp {
-  const { session, messages } = source
+  const { session } = source
+  const messages = visibleThread(source.messages, session.activeBranchByGroup ?? {})
   const title = session.title?.trim() || labels.untitled
 
   // Aggregate counts + per-turn rows + tool tallies in one pass.

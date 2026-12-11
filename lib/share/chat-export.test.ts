@@ -541,4 +541,45 @@ describe("public chat share scope & anonymization (#2 / #3)", () => {
     expect(serialized).toContain("VISIBLE_TOOL_OUT")
     expect(serialized).not.toContain("lark:ou_must_never_leak")
   })
+
+  it("always strips prompt preambles for jsonl-chat and keeps includeSessionConfig independent of includeMetadata (#2)", async () => {
+    const richSession = {
+      id: "s-cfg",
+      title: "Config test",
+      systemPrompt: "ONLY_SYSTEM_PROMPT",
+      workingDir: "/workspace/only-dir",
+    } as unknown as ChatSession
+    sortBy.mockResolvedValueOnce([
+      {
+        id: "m-preamble",
+        sessionId: "s-cfg",
+        role: "user",
+        parts: [
+          {
+            type: "text",
+            text: "<cognia_context_abcdef123456>\nContext the app attached to the user's message. The user's own message follows after the closing tag.\n\nHIDDEN_PREAMBLE_DOC\n</cognia_context_abcdef123456>\n\nPlain question",
+          },
+        ],
+        createdAt: 1,
+      },
+    ])
+
+    await buildChatShare({
+      format: "jsonl-chat",
+      session: richSession,
+      includeToolDetails: true,
+      includeMetadata: false,
+      includeSessionConfig: true,
+    })
+
+    const passed = renderSingleExport.mock.calls[0][0] as {
+      messages: Array<Record<string, unknown>>
+      includeMetadata?: boolean
+      includeSessionConfig?: boolean
+    }
+    expect(passed.includeMetadata).toBe(false)
+    expect(passed.includeSessionConfig).toBe(true)
+    expect(JSON.stringify(passed.messages)).toContain("Plain question")
+    expect(JSON.stringify(passed.messages)).not.toContain("HIDDEN_PREAMBLE_DOC")
+  })
 })

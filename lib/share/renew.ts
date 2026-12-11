@@ -6,7 +6,7 @@
 // original endpoint and credential boundary as stats and revocation.
 
 import { captureDatabaseScope } from "@/lib/db/schema"
-import { getSharedLinkByCode, updateSharedLinkExpiry } from "@/lib/db/shared-links"
+import { updateSharedLinkExpiry } from "@/lib/db/shared-links"
 import { assertFileShareRenewalAllowed } from "@/lib/filespace/share-files"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 
@@ -34,14 +34,10 @@ export async function extendShareLink(
   endpoint?: ShareEndpoint
 ): Promise<number | undefined> {
   const dbScope = captureDatabaseScope()
-  const [ownerRequest, row] = await Promise.all([
-    resolveShareOwnerRequest(code, endpoint),
-    getSharedLinkByCode(code),
-  ])
+  const { baseUrl, headers, row } = await resolveShareOwnerRequest(code, endpoint)
   dbScope.assertActive()
   await assertFileShareRenewalAllowed(row, ttlSeconds)
   dbScope.assertActive()
-  const { baseUrl, headers } = ownerRequest
   const res = await proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}`, {
     method: "PATCH",
     headers,

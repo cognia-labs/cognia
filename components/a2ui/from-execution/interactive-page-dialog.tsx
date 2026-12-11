@@ -38,6 +38,7 @@ import { useA2UIStore } from "@/stores/a2ui"
 import { useA2UIAppBuilder } from "@/hooks/a2ui/use-app-builder"
 import { useSettingsStore } from "@/stores/settings"
 import { createA2UISurface } from "@cognia/a2ui-core/parser"
+import { withholdForReaders } from "@cognia/plugin-contract/types/execution/personal-visibility"
 import type { GeneratedApp } from "@/lib/a2ui/app-generator"
 import type { InteractivePageDialogProps } from "@/types/modules/ports/interactive-page"
 import {
@@ -144,7 +145,25 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
     setEnhancing(true)
     try {
       const appSettings = useSettingsStore.getState().settings
-      const digest = buildSourceDigest(resolvedSource, labels)
+      const digestSource: ExecutionPageSource =
+        resolvedSource.kind === "conversation"
+          ? (() => {
+              const projected = withholdForReaders(
+                resolvedSource.messages,
+                [],
+                resolvedSource.session
+              )
+              return {
+                kind: "conversation" as const,
+                session:
+                  projected.withheldMessageIds.length > 0
+                    ? { ...resolvedSource.session, title: "Conversation" }
+                    : resolvedSource.session,
+                messages: projected.messages,
+              }
+            })()
+          : resolvedSource
+      const digest = buildSourceDigest(digestSource, labels)
       const enhancement = await enhanceExecutionPage({ digest, session, appSettings })
       if (!enhancement) {
         toast.error(t("enhanceFailed"))
@@ -163,7 +182,9 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
   const handleSave = useCallback(() => {
     if (!app) return
     const finalName = name.trim() || app.name
-    const id = createCustomApp(finalName, app.components, app.dataModel)
+    const id = createCustomApp(finalName, app.components, app.dataModel, {
+      publicShareRestricted: true,
+    })
     if (!id) {
       toast.error(t("saveFailed"))
       return
@@ -227,7 +248,13 @@ export function InteractivePageDialog({ source, trigger }: InteractivePageDialog
           <div className="flex flex-col gap-2 sm:flex-row">
             <ShareLinkDialog
               buildPayload={buildSharePayload}
-              sourceKey={JSON.stringify([app?.id ?? "", name, enhancement?.title ?? ""])}
+              sourceKey={JSON.stringify([
+                app?.id ?? "",
+                name,
+                enhancement?.title ?? "",
+                enhancement?.summary ?? "",
+                enhancement?.insights ?? [],
+              ])}
               trigger={
                 <Button variant="outline" disabled={!app}>
                   {t("createShareLink")}

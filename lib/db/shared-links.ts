@@ -33,41 +33,52 @@ export async function recordSharedLink(
   const id = partial.id ?? newId()
   const { baseUrl, fragment } = splitShareUrl(partial.url)
   const secretRefs: SharedLinkSecretRefs = {}
-  if (fragment) {
-    secretRefs.urlFragment = `${id}:url-fragment`
-    await secretStore.save(secretRefs.urlFragment, fragment)
+  const savedRefs: string[] = []
+  const rollbackIfSameScope = async () => {
+    if (!activeScope.isActive() || savedRefs.length === 0) return
+    await Promise.all(savedRefs.map((ref) => secretStore.delete(ref).catch(() => undefined)))
   }
-  if (partial.ownerToken) {
-    secretRefs.ownerToken = `${id}:owner-token`
-    await secretStore.save(secretRefs.ownerToken, partial.ownerToken)
-  }
-  const row: SharedLinkRow = {
-    id,
-    code: partial.code,
-    kind: partial.kind,
-    title: partial.title,
-    ownerScope: partial.ownerScope,
-    url: baseUrl,
-    createdAt: partial.createdAt,
-    expiresAt: partial.expiresAt,
-    maxViews: partial.maxViews,
-    burnAfterRead: partial.burnAfterRead,
-    hasPassphrase: partial.hasPassphrase,
-    secretRefs: Object.keys(secretRefs).length > 0 ? secretRefs : undefined,
-    revoked: partial.revoked ?? false,
-    ...(partial.files && partial.files.length > 0 ? { files: partial.files } : {}),
-    ...(partial.hasFiles ? { hasFiles: true } : {}),
-    ...(partial.sessionId ? { sessionId: partial.sessionId } : {}),
-    ...(partial.sessionIds && partial.sessionIds.length > 0
-      ? { sessionIds: [...new Set(partial.sessionIds)] }
-      : {}),
-  }
-  if (!activeScope.isActive()) {
-    await deleteSharedLinkSecrets(row).catch(() => undefined)
+  try {
+    if (fragment) {
+      activeScope.assertActive()
+      secretRefs.urlFragment = `${id}:url-fragment`
+      await secretStore.save(secretRefs.urlFragment, fragment)
+      savedRefs.push(secretRefs.urlFragment)
+    }
+    if (partial.ownerToken) {
+      activeScope.assertActive()
+      secretRefs.ownerToken = `${id}:owner-token`
+      await secretStore.save(secretRefs.ownerToken, partial.ownerToken)
+      savedRefs.push(secretRefs.ownerToken)
+    }
+    const row: SharedLinkRow = {
+      id,
+      code: partial.code,
+      kind: partial.kind,
+      title: partial.title,
+      ownerScope: partial.ownerScope,
+      url: baseUrl,
+      createdAt: partial.createdAt,
+      expiresAt: partial.expiresAt,
+      maxViews: partial.maxViews,
+      burnAfterRead: partial.burnAfterRead,
+      hasPassphrase: partial.hasPassphrase,
+      secretRefs: Object.keys(secretRefs).length > 0 ? secretRefs : undefined,
+      revoked: partial.revoked ?? false,
+      ...(partial.files && partial.files.length > 0 ? { files: partial.files } : {}),
+      ...(partial.hasFiles ? { hasFiles: true } : {}),
+      ...(partial.sessionId ? { sessionId: partial.sessionId } : {}),
+      ...(partial.sessionIds && partial.sessionIds.length > 0
+        ? { sessionIds: [...new Set(partial.sessionIds)] }
+        : {}),
+    }
     activeScope.assertActive()
+    await getDb().sharedLinks.put(row)
+    return publicSharedLink(row, partial.url, partial.ownerToken)
+  } catch (error) {
+    await rollbackIfSameScope()
+    throw error
   }
-  await getDb().sharedLinks.put(row)
-  return publicSharedLink(row, partial.url, partial.ownerToken)
 }
 
 /** Newest-first list, optionally hiding revoked rows. */
@@ -124,7 +135,7 @@ export async function deleteSharedLink(code: string, scope?: DatabaseScopeSnapsh
   const row = await getDb().sharedLinks.where("code").equals(code).first()
   activeScope.assertActive()
   await getDb().sharedLinks.where("code").equals(code).delete()
-  if (row) await deleteSharedLinkSecrets(row)
+  if (row && activeScope.isActive()) await deleteSharedLinkSecrets(row)
 }
 
 /** Drop rows whose `expiresAt` is in the past. Returns the number removed. */
@@ -166,29 +177,42 @@ async function hydrateSharedLink(
       // Durable migration is write-first and idempotent. Until it succeeds the
       // cleartext legacy row remains readable, so interrupted upgrades retry.
       const secretRefs: SharedLinkSecretRefs = {}
-      if (legacy.fragment) {
-        secretRefs.urlFragment = `${row.id}:url-fragment`
-        await secretStore.save(secretRefs.urlFragment, legacy.fragment)
+      const savedRefs: string[] = []
+      try {
+        if (legacy.fragment) {
+          if (!activeScope.isActive()) return publicSharedLink(row, row.url, row.ownerToken)
+          secretRefs.urlFragment = `${row.id}:url-fragment`
+          await secretStore.save(secretRefs.urlFragment, legacy.fragment)
+          savedRefs.push(secretRefs.urlFragment)
+        }
+        if (row.ownerToken) {
+          if (!activeScope.isActive()) return publicSharedLink(row, row.url, row.ownerToken)
+          secretRefs.ownerToken = `${row.id}:owner-token`
+          await secretStore.save(secretRefs.ownerToken, row.ownerToken)
+          savedRefs.push(secretRefs.ownerToken)
+        }
+        const migrated: SharedLinkRow = {
+          ...row,
+          url: legacy.baseUrl,
+          ownerToken: undefined,
+          secretRefs,
+        }
+        if (!activeScope.isActive()) {
+          return publicSharedLink(row, row.url, row.ownerToken)
+        }
+        await getDb().sharedLinks.put(migrated)
+      } catch {
+        if (activeScope.isActive() && savedRefs.length > 0) {
+          await Promise.all(savedRefs.map((ref) => secretStore.delete(ref).catch(() => undefined)))
+        }
       }
-      if (row.ownerToken) {
-        secretRefs.ownerToken = `${row.id}:owner-token`
-        await secretStore.save(secretRefs.ownerToken, row.ownerToken)
-      }
-      const migrated: SharedLinkRow = {
-        ...row,
-        url: legacy.baseUrl,
-        ownerToken: undefined,
-        secretRefs,
-      }
-      if (!activeScope.isActive()) {
-        await deleteSharedLinkSecrets(migrated).catch(() => undefined)
-        return publicSharedLink(row, row.url, row.ownerToken)
-      }
-      await getDb().sharedLinks.put(migrated)
     }
     return publicSharedLink(row, row.url, row.ownerToken)
   }
 
+  if (!activeScope.isActive()) {
+    return publicSharedLink(row, row.url, undefined)
+  }
   const [fragment, ownerToken] = await Promise.all([
     row.secretRefs.urlFragment ? secretStore.load(row.secretRefs.urlFragment) : null,
     row.secretRefs.ownerToken ? secretStore.load(row.secretRefs.ownerToken) : null,

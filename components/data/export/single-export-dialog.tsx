@@ -303,13 +303,13 @@ export function SingleExportDialog({
             source={async () => {
               const database = getDb()
               const resolved = await resolveAuthoritativeSessionMessages(session, { database })
+              // Pass full authoritative messages so public-share privacy
+              // stamping covers all branches (matching `bindChatSnapshot`);
+              // `buildConversationPage` projects the visible thread itself.
               return {
                 kind: "conversation",
                 session: resolved.session,
-                messages: visibleThread(
-                  resolved.messages,
-                  resolved.session.activeBranchByGroup ?? {}
-                ),
+                messages: resolved.messages,
               }
             }}
             trigger={
@@ -320,28 +320,33 @@ export function SingleExportDialog({
             }
           />
           <ShareLinkDialog
-            buildPayload={() =>
-              buildChatShare({
+            buildPayload={() => {
+              const showDetails = format !== "jsonl-chat"
+              return buildChatShare({
                 format,
                 session,
                 theme,
                 customTheme,
-                includeMetadata: publicScope.includeMetadata,
-                includeSessionConfig: publicScope.includeSessionConfig,
-                includeReasoning: publicScope.includeReasoning,
-                includeToolDetails: publicScope.includeToolDetails,
-                includeTimestamps: publicScope.includeMetadata,
+                includeMetadata: supportsMetadata ? publicScope.includeMetadata : false,
+                includeSessionConfig: supportsMetadata ? publicScope.includeSessionConfig : false,
+                includeReasoning: showDetails ? publicScope.includeReasoning : false,
+                includeToolDetails: showDetails ? publicScope.includeToolDetails : false,
+                includeTimestamps: supportsMetadata ? publicScope.includeMetadata : false,
                 includeTokens: false,
                 includeAllBranches,
                 withWallpaper,
               })
-            }
+            }}
             sourceKey={JSON.stringify([
               session.id,
               format,
               theme,
               customThemeId,
-              publicScope,
+              customTheme ?? null,
+              supportsMetadata ? publicScope.includeMetadata : false,
+              supportsMetadata ? publicScope.includeSessionConfig : false,
+              format !== "jsonl-chat" ? publicScope.includeReasoning : false,
+              format !== "jsonl-chat" ? publicScope.includeToolDetails : false,
               includeAllBranches,
               withWallpaper,
             ])}
