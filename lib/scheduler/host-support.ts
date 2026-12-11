@@ -268,3 +268,552 @@ export function assertTaskTypeSupportedOnHost(
   const support = getTaskTypeHostSupport(type, host)
   return support.supported ? null : unsupportedOnHost(type, support, host)
 }
+
+/**
+ * Structured blocker codes for pre-submission scheduled external-agent
+ * diagnostics (F4). Keeps global Host readiness (`/readyz`) distinct from
+ * per-agent, per-account, and per-workspace executability.
+ */
+export type ExternalAgentPreflightCheckCode =
+  | "host-unsupported"
+  | "missing-agent"
+  | "agent-disabled"
+  | "missing-cli"
+  | "version-consent-required"
+  | "missing-credentials"
+  | "missing-sandbox-image"
+  | "workspace-unreachable"
+  | "permission-denied"
+  | "capability-missing"
+  | "readiness-blocked"
+
+export interface ExternalAgentPreflightBlocker {
+  code: ExternalAgentPreflightCheckCode
+  message: string
+  reasonCode?: string
+}
+
+export interface ExternalAgentPreflightReport {
+  ready: boolean
+  agentId: string
+  hostPlatform: Platform
+  blockers: ExternalAgentPreflightBlocker[]
+}
+
+export interface ExternalAgentPreflightDeps {
+  loadConfig: (
+    agentId: string
+  ) => Promise<{ enabled: boolean; config: Record<string, unknown> } | null>
+  assessReadiness: (config: Record<string, unknown>) => Promise<{
+    status: string
+    reasonCode?: string
+    reason?: string
+  }>
+  resolveWorkspace: (input: { projectId?: string; cwd?: string }) => Promise<{
+    ok: boolean
+    workingDirectory?: string
+    reason?: string
+  }>
+  checkPlacement: (input: { agentId: string; projectId?: string; cwd?: string }) => Promise<{
+    ok: boolean
+    code?: "missing-sandbox-image" | "permission-denied" | "workspace-unreachable"
+    reason?: string
+  }>
+}
+
+function classifyReadinessBlocker(verdict: {
+  status: string
+  reasonCode?: string
+  reason?: string
+}): ExternalAgentPreflightBlocker {
+  const code = (verdict.reasonCode ?? "").toLowerCase()
+  const status = verdict.status.toLowerCase()
+  const message =
+    verdict.reason ??
+    `External agent readiness status is "${verdict.status}"${verdict.reasonCode ? ` (${verdict.reasonCode})` : ""}`
+  if (
+    status === "needs-runtime" ||
+    code.includes("binary") ||
+    code.includes("runtime_missing") ||
+    code.includes("command_not_found")
+  ) {
+    return {
+      code: "missing-cli",
+      message,
+      ...(verdict.reasonCode ? { reasonCode: verdict.reasonCode } : {}),
+    }
+  }
+  if (
+    status === "needs-consent" ||
+    code.includes("consent") ||
+    code.includes("uncertified") ||
+    code.includes("version")
+  ) {
+    return {
+      code: "version-consent-required",
+      message,
+      ...(verdict.reasonCode ? { reasonCode: verdict.reasonCode } : {}),
+    }
+  }
+  if (
+    status === "needs-credentials" ||
+    code.includes("credential") ||
+    code.includes("auth") ||
+    code.includes("login")
+  ) {
+    return {
+      code: "missing-credentials",
+      message,
+      ...(verdict.reasonCode ? { reasonCode: verdict.reasonCode } : {}),
+    }
+  }
+  if (code.includes("image") || code.includes("bundle") || code.includes("sandbox")) {
+    return {
+      code: "missing-sandbox-image",
+      message,
+      ...(verdict.reasonCode ? { reasonCode: verdict.reasonCode } : {}),
+    }
+  }
+  if (code.includes("permission") || code.includes("policy") || code.includes("denied")) {
+    return {
+      code: "permission-denied",
+      message,
+      ...(verdict.reasonCode ? { reasonCode: verdict.reasonCode } : {}),
+    }
+  }
+  if (code.includes("capability") || code.includes("handshake") || code.includes("adapter")) {
+    return {
+      code: "capability-missing",
+      message,
+      ...(verdict.reasonCode ? { reasonCode: verdict.reasonCode } : {}),
+    }
+  }
+  return {
+    code: "readiness-blocked",
+    message,
+    ...(verdict.reasonCode ? { reasonCode: verdict.reasonCode } : {}),
+  }
+}
+
+async function defaultPreflightDeps(): Promise<ExternalAgentPreflightDeps> {
+  return {
+    async loadConfig(agentId) {
+      const { getExternalAgentConfig } = await import("@/lib/db/external-agent-configs")
+      const stored = await getExternalAgentConfig(agentId).catch(() => null)
+      if (stored && !stored.tombstonedAt) {
+        return {
+          enabled: stored.enabled,
+          config: stored.config as unknown as Record<string, unknown>,
+        }
+      }
+      const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+      const inst = getExternalAgentManager().getAgent(agentId)
+      if (inst?.config) {
+        return {
+          enabled: inst.config.enabled !== false,
+          config: inst.config as unknown as Record<string, unknown>,
+        }
+      }
+      return null
+    },
+    async assessReadiness(config) {
+      const { defaultReadinessAssessor } =
+        await import("@/lib/ai/agent/external/config/host-config-service")
+      return defaultReadinessAssessor(config as never)
+    },
+    async resolveWorkspace({ projectId, cwd }) {
+      if (!projectId && !cwd) return { ok: true }
+      if (projectId) {
+        const [{ getDb }, { hostWorkingDirectory }] = await Promise.all([
+          import("@/lib/db/schema"),
+          import("@/lib/remote-host/code-supply/host-project-source"),
+        ])
+        const project = await getDb().projects.get(projectId)
+        if (!project && !cwd) {
+          return {
+            ok: false,
+            reason: `Workspace project "${projectId}" was not found on this host`,
+          }
+        }
+        try {
+          const resolved = await hostWorkingDirectory({ cwd, project })
+          return { ok: true, workingDirectory: resolved }
+        } catch (err) {
+          return {
+            ok: false,
+            reason: err instanceof Error ? err.message : String(err),
+          }
+        }
+      }
+      return { ok: true, workingDirectory: cwd }
+    },
+    async checkPlacement({ agentId, projectId, cwd }) {
+      const { ensureHostAgentPlacement } = await import("@/lib/sandbox/host-agent-placement")
+      const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+      try {
+        await ensureHostAgentPlacement(
+          {
+            agentId,
+            ...(projectId ? { projectId } : {}),
+            ...(cwd ? { cwd, projectPath: cwd } : {}),
+          },
+          getExternalAgentManager()
+        )
+        return { ok: true }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        const lower = message.toLowerCase()
+        const code =
+          lower.includes("image") || lower.includes("bundle") || lower.includes("sandbox")
+            ? "missing-sandbox-image"
+            : lower.includes("permission") || lower.includes("denied") || lower.includes("refused")
+              ? "permission-denied"
+              : "workspace-unreachable"
+        return { ok: false, code, reason: message }
+      }
+    },
+  }
+}
+
+/**
+ * Evaluate whether a scheduled `external-agent` task targeting `(agentId,
+ * projectId, cwd)` can actually execute on `host` BEFORE submission (F4).
+ *
+ * Reuses the Host's external-agent readiness assessor and workspace/sandbox
+ * placement checks so callers can diagnose missing CLI, unconsented versions,
+ * missing credentials, missing sandbox images, unreachable workspaces, or
+ * permission refusals ahead of time without conflating them with `/readyz`.
+ */
+export async function assessScheduledExternalAgentReadiness(
+  input: {
+    agentId: string
+    projectId?: string
+    cwd?: string
+    host?: SchedulerHostDescriptor
+  },
+  overrides?: Partial<ExternalAgentPreflightDeps>
+): Promise<ExternalAgentPreflightReport> {
+  const host = input.host ?? describeLocalSchedulerHost()
+  const blockers: ExternalAgentPreflightBlocker[] = []
+
+  const support = getTaskTypeHostSupport("external-agent", host)
+  if (!support.supported) {
+    blockers.push({
+      code: "host-unsupported",
+      message: describeUnsupportedTaskType("external-agent", support, host),
+      ...(support.reason ? { reasonCode: support.reason } : {}),
+    })
+    return { ready: false, agentId: input.agentId, hostPlatform: host.platform, blockers }
+  }
+
+  const defaults = await defaultPreflightDeps()
+  const deps: ExternalAgentPreflightDeps = { ...defaults, ...overrides }
+
+  const agent = await deps.loadConfig(input.agentId)
+  if (!agent) {
+    blockers.push({
+      code: "missing-agent",
+      message: `External agent "${input.agentId}" is not configured on this host`,
+    })
+  } else {
+    if (!agent.enabled) {
+      blockers.push({
+        code: "agent-disabled",
+        message: `External agent "${input.agentId}" is disabled on this host`,
+      })
+    }
+    const verdict = await deps.assessReadiness(agent.config)
+    if (verdict.status !== "ready") {
+      blockers.push(classifyReadinessBlocker(verdict))
+    }
+  }
+
+  let effectiveCwd = input.cwd
+  if (input.projectId || input.cwd) {
+    const workspace = await deps.resolveWorkspace({
+      projectId: input.projectId,
+      cwd: input.cwd,
+    })
+    if (!workspace.ok) {
+      blockers.push({
+        code: "workspace-unreachable",
+        message: workspace.reason ?? "Target workspace is unreachable on this host",
+      })
+    } else {
+      effectiveCwd = workspace.workingDirectory ?? effectiveCwd
+    }
+  }
+
+  if (host.platform === "headless" && agent) {
+    const placement = await deps.checkPlacement({
+      agentId: input.agentId,
+      projectId: input.projectId,
+      cwd: effectiveCwd,
+    })
+    if (!placement.ok) {
+      blockers.push({
+        code: placement.code ?? "missing-sandbox-image",
+        message: placement.reason ?? "Agent placement refused on this host",
+      })
+    }
+  }
+
+  return {
+    ready: blockers.length === 0,
+    agentId: input.agentId,
+    hostPlatform: host.platform,
+    blockers,
+  }
+}
+
+/**
+ * Structured diagnostic codes for per-agent, per-host, per-workspace readiness
+ * before submitting or running a scheduled external-agent task (F4).
+ *
+ * Kept explicitly separate from global Host `/readyz`: the Host control plane
+ * can be healthy (`hostReady: true`) while one specific external agent lacks a
+ * binary, consent, login/credentials, container image, or reachable workspace.
+ */
+export type ScheduledExternalAgentDiagnosticCode =
+  | "missing-host-capability"
+  | "agent-not-configured"
+  | "agent-disabled"
+  | "missing-binary"
+  | "version-consent-required"
+  | "missing-credentials"
+  | "agent-blocked"
+  | "workspace-unreachable"
+  | "missing-image"
+  | "placement-refused"
+
+export interface ScheduledExternalAgentCheck {
+  dimension: "host" | "agent" | "workspace" | "placement"
+  status: "ready" | "degraded" | "blocked"
+  code?: ScheduledExternalAgentDiagnosticCode
+  reason?: string
+}
+
+export interface ScheduledExternalAgentReadiness {
+  ready: boolean
+  /** Distinguishes healthy Host vs single-agent degradation vs hard Host block. */
+  status: "ready" | "degraded" | "blocked"
+  hostReady: boolean
+  agentId: string
+  checks: ScheduledExternalAgentCheck[]
+}
+
+export interface ScheduledExternalAgentReadinessInput {
+  agentId: string
+  projectId?: string
+  cwd?: string
+}
+
+export interface ScheduledExternalAgentReadinessDeps {
+  host?: SchedulerHostDescriptor
+  loadAgentConfig?: (agentId: string) => Promise<{
+    enabled: boolean
+    config: Record<string, unknown>
+  } | null>
+  assessAgentReadiness?: (config: Record<string, unknown>) => Promise<{
+    status: "ready" | "needs-runtime" | "needs-consent" | "needs-credentials" | "blocked"
+    reasonCode?: string
+    reason?: string
+  }>
+  resolveWorkspaceCwd?: (input: { projectId?: string; cwd?: string }) => Promise<string | undefined>
+  checkPlacement?: (input: {
+    agentId: string
+    projectId?: string
+    cwd?: string
+  }) => Promise<
+    { ok: true } | { ok: false; code?: "missing-image" | "placement-refused"; reason: string }
+  >
+}
+
+function mapLifecycleStatusToCode(
+  status: "needs-runtime" | "needs-consent" | "needs-credentials" | "blocked"
+): ScheduledExternalAgentDiagnosticCode {
+  switch (status) {
+    case "needs-runtime":
+      return "missing-binary"
+    case "needs-consent":
+      return "version-consent-required"
+    case "needs-credentials":
+      return "missing-credentials"
+    case "blocked":
+    default:
+      return "agent-blocked"
+  }
+}
+
+/**
+ * Assess whether a scheduled `external-agent` task can actually execute for
+ * `(agentId, host, workspace)` BEFORE task submission or dispatch (F4).
+ *
+ * Uses lazy imports for default Host readers so `host-support.ts` remains a
+ * pure leaf safe to import from UI, executors, and docs generators.
+ */
+export async function assessScheduledExternalAgentReadiness(
+  input: ScheduledExternalAgentReadinessInput,
+  deps: ScheduledExternalAgentReadinessDeps = {}
+): Promise<ScheduledExternalAgentReadiness> {
+  const host = deps.host ?? describeLocalSchedulerHost()
+  const checks: ScheduledExternalAgentCheck[] = []
+
+  const hostSupport = getTaskTypeHostSupport("external-agent", host)
+  if (!hostSupport.supported) {
+    checks.push({
+      dimension: "host",
+      status: "blocked",
+      code: "missing-host-capability",
+      reason: describeUnsupportedTaskType("external-agent", hostSupport, host),
+    })
+    return {
+      ready: false,
+      status: "blocked",
+      hostReady: false,
+      agentId: input.agentId,
+      checks,
+    }
+  }
+  checks.push({ dimension: "host", status: "ready" })
+
+  const loadConfig =
+    deps.loadAgentConfig ??
+    (async (agentId: string) => {
+      const { getExternalAgentConfig } = await import("@/lib/db/external-agent-configs")
+      const record = await getExternalAgentConfig(agentId).catch(() => null)
+      if (record) {
+        return {
+          enabled: record.enabled,
+          config: record.config as unknown as Record<string, unknown>,
+        }
+      }
+      const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+      const runtime = getExternalAgentManager().getAgent(agentId)
+      if (!runtime) return null
+      return {
+        enabled: runtime.config.enabled !== false,
+        config: runtime.config as unknown as Record<string, unknown>,
+      }
+    })
+
+  const loaded = await loadConfig(input.agentId)
+  if (!loaded) {
+    checks.push({
+      dimension: "agent",
+      status: "degraded",
+      code: "agent-not-configured",
+      reason: `External agent "${input.agentId}" is not configured on this host.`,
+    })
+  } else if (!loaded.enabled) {
+    checks.push({
+      dimension: "agent",
+      status: "degraded",
+      code: "agent-disabled",
+      reason: `External agent "${input.agentId}" is disabled on this host.`,
+    })
+  } else {
+    const assess =
+      deps.assessAgentReadiness ??
+      (async (config: Record<string, unknown>) => {
+        const { defaultReadinessAssessor } =
+          await import("@/lib/ai/agent/external/config/host-config-service")
+        const assessor = await defaultReadinessAssessor()
+        return assessor(config as never)
+      })
+    try {
+      const verdict = await assess(loaded.config)
+      if (verdict.status === "ready") {
+        checks.push({ dimension: "agent", status: "ready" })
+      } else {
+        checks.push({
+          dimension: "agent",
+          status: verdict.status === "blocked" ? "blocked" : "degraded",
+          code: mapLifecycleStatusToCode(verdict.status),
+          reason:
+            verdict.reason ?? `External agent "${input.agentId}" is not ready (${verdict.status}).`,
+        })
+      }
+    } catch (error) {
+      checks.push({
+        dimension: "agent",
+        status: "blocked",
+        code: "agent-blocked",
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  let resolvedCwd = input.cwd
+  if (input.projectId || input.cwd) {
+    const resolveCwd =
+      deps.resolveWorkspaceCwd ??
+      (async ({ projectId, cwd }: { projectId?: string; cwd?: string }) => {
+        if (host.platform === "headless" && projectId) {
+          const [{ getDb }, { hostWorkingDirectory }] = await Promise.all([
+            import("@/lib/db/schema"),
+            import("@/lib/remote-host/code-supply/host-project-source"),
+          ])
+          const project = await getDb().projects.get(projectId)
+          return hostWorkingDirectory({ cwd, project })
+        }
+        return cwd
+      })
+    try {
+      resolvedCwd = await resolveCwd({ projectId: input.projectId, cwd: input.cwd })
+      checks.push({ dimension: "workspace", status: "ready" })
+    } catch (error) {
+      checks.push({
+        dimension: "workspace",
+        status: "degraded",
+        code: "workspace-unreachable",
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  if (deps.checkPlacement) {
+    try {
+      const placement = await deps.checkPlacement({
+        agentId: input.agentId,
+        projectId: input.projectId,
+        cwd: resolvedCwd,
+      })
+      if (placement.ok) {
+        checks.push({ dimension: "placement", status: "ready" })
+      } else {
+        checks.push({
+          dimension: "placement",
+          status: "degraded",
+          code: placement.code ?? "placement-refused",
+          reason: placement.reason,
+        })
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const isMissingImage = /image|bundle/i.test(message)
+      checks.push({
+        dimension: "placement",
+        status: "degraded",
+        code: isMissingImage ? "missing-image" : "placement-refused",
+        reason: message,
+      })
+    }
+  }
+
+  const hasBlocked = checks.some((check) => check.status === "blocked")
+  const hasDegraded = checks.some((check) => check.status === "degraded")
+  const status: ScheduledExternalAgentReadiness["status"] = hasBlocked
+    ? "blocked"
+    : hasDegraded
+      ? "degraded"
+      : "ready"
+
+  return {
+    ready: status === "ready",
+    status,
+    hostReady: true,
+    agentId: input.agentId,
+    checks,
+  }
+}

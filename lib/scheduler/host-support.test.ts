@@ -3,6 +3,7 @@ import {
   CARD_AUTHORED_TASK_TYPES,
   DEPRECATED_TASK_TYPES,
   TASK_TYPE_HOST_REQUIREMENTS,
+  assessScheduledExternalAgentReadiness,
   assertTaskTypeSupportedOnHost,
   describeLocalSchedulerHost,
   describeUnsupportedTaskType,
@@ -199,5 +200,206 @@ describe("CARD_AUTHORED_TASK_TYPES covers every subsystem-authored type", () => 
     for (const type of ["chat", "agent", "workflow", "backup", "plugin", "test"] as const) {
       expect(isCardAuthoredTaskType(type)).toBe(false)
     }
+  })
+})
+
+describe("assessScheduledExternalAgentReadiness (F4)", () => {
+  it("reports host-unsupported immediately when the host lacks shell", async () => {
+    const report = await assessScheduledExternalAgentReadiness({
+      agentId: "pi",
+      host: web,
+    })
+    expect(report.ready).toBe(false)
+    expect(report.blockers).toEqual([expect.objectContaining({ code: "host-unsupported" })])
+  })
+
+  it("distinguishes missing CLI, unconsented version, missing credentials, missing sandbox image, and unreachable workspace", async () => {
+    const readyDeps = {
+      loadConfig: async () => ({ enabled: true, config: { id: "pi", protocol: "pi-rpc" } }),
+      assessReadiness: async () => ({ status: "ready" }),
+      resolveWorkspace: async () => ({ ok: true, workingDirectory: "/srv/repo" }),
+      checkPlacement: async () => ({ ok: true }),
+    }
+    expect(
+      await assessScheduledExternalAgentReadiness(
+        { agentId: "pi", projectId: "proj-1", cwd: "/srv/repo", host: headless },
+        readyDeps
+      )
+    ).toEqual({ ready: true, agentId: "pi", hostPlatform: "headless", blockers: [] })
+
+    const cliMissing = await assessScheduledExternalAgentReadiness(
+      { agentId: "pi", host: headless },
+      {
+        ...readyDeps,
+        assessReadiness: async () => ({
+          status: "needs-runtime",
+          reasonCode: "binary_missing",
+          reason: "omp not found on PATH",
+        }),
+      }
+    )
+    expect(cliMissing.blockers).toEqual([
+      expect.objectContaining({ code: "missing-cli", reasonCode: "binary_missing" }),
+    ])
+
+    const needsConsent = await assessScheduledExternalAgentReadiness(
+      { agentId: "omp", host: desktop },
+      {
+        ...readyDeps,
+        assessReadiness: async () => ({
+          status: "needs-consent",
+          reasonCode: "uncertified_version",
+          reason: "19.1.0 requires explicit consent",
+        }),
+      }
+    )
+    expect(needsConsent.blockers).toEqual([
+      expect.objectContaining({ code: "version-consent-required" }),
+    ])
+
+    const multiBlocker = await assessScheduledExternalAgentReadiness(
+      { agentId: "codex", projectId: "proj-1", cwd: "/missing", host: headless },
+      {
+        ...readyDeps,
+        assessReadiness: async () => ({
+          status: "needs-credentials",
+          reasonCode: "login_required",
+          reason: "provider login missing",
+        }),
+        resolveWorkspace: async () => ({
+          ok: false,
+          reason: "repository clone unavailable",
+        }),
+        checkPlacement: async () => ({
+          ok: false,
+          code: "missing-sandbox-image",
+          reason: "T2 agent bundle digest not configured",
+        }),
+      }
+    )
+    expect(multiBlocker.ready).toBe(false)
+    expect(multiBlocker.blockers.map((b) => b.code)).toEqual([
+      "missing-credentials",
+      "workspace-unreachable",
+      "missing-sandbox-image",
+    ])
+  })
+})
+
+describe("assessScheduledExternalAgentReadiness (F4)", () => {
+  const headlessHost = { platform: "headless" as const, capabilities: ["shell" as const] }
+
+  it("reports ready when host, agent readiness, workspace, and placement all pass", async () => {
+    const { assessScheduledExternalAgentReadiness } = await import("./host-support")
+    const result = await assessScheduledExternalAgentReadiness(
+      { agentId: "codex-acp", projectId: "proj-1", cwd: "/repo" },
+      {
+        host: headlessHost,
+        loadAgentConfig: async () => ({ enabled: true, config: { protocol: "acp" } }),
+        assessAgentReadiness: async () => ({ status: "ready" }),
+        resolveWorkspaceCwd: async () => "/repo",
+        checkPlacement: async () => ({ ok: true }),
+      }
+    )
+    expect(result).toEqual({
+      ready: true,
+      status: "ready",
+      hostReady: true,
+      agentId: "codex-acp",
+      checks: [
+        { dimension: "host", status: "ready" },
+        { dimension: "agent", status: "ready" },
+        { dimension: "workspace", status: "ready" },
+        { dimension: "placement", status: "ready" },
+      ],
+    })
+  })
+
+  it("distinguishes healthy Host readiness from single-agent missing binary, consent, credentials, workspace, and image gaps", async () => {
+    const { assessScheduledExternalAgentReadiness } = await import("./host-support")
+
+    const missingBinary = await assessScheduledExternalAgentReadiness(
+      { agentId: "pi-1" },
+      {
+        host: headlessHost,
+        loadAgentConfig: async () => ({ enabled: true, config: {} }),
+        assessAgentReadiness: async () => ({
+          status: "needs-runtime",
+          reason: "omp binary not found on PATH",
+        }),
+      }
+    )
+    expect(missingBinary.hostReady).toBe(true)
+    expect(missingBinary.ready).toBe(false)
+    expect(missingBinary.status).toBe("degraded")
+    expect(missingBinary.checks).toContainEqual({
+      dimension: "agent",
+      status: "degraded",
+      code: "missing-binary",
+      reason: "omp binary not found on PATH",
+    })
+
+    const needsConsent = await assessScheduledExternalAgentReadiness(
+      { agentId: "omp-1" },
+      {
+        host: headlessHost,
+        loadAgentConfig: async () => ({ enabled: true, config: {} }),
+        assessAgentReadiness: async () => ({
+          status: "needs-consent",
+          reason: "Version 19.1.0 requires operator consent",
+        }),
+      }
+    )
+    expect(needsConsent.checks).toContainEqual(
+      expect.objectContaining({ code: "version-consent-required" })
+    )
+
+    const needsLoginAndWorkspaceAndImage = await assessScheduledExternalAgentReadiness(
+      { agentId: "claude-acp", projectId: "proj-missing", cwd: "/missing" },
+      {
+        host: headlessHost,
+        loadAgentConfig: async () => ({ enabled: true, config: {} }),
+        assessAgentReadiness: async () => ({
+          status: "needs-credentials",
+          reason: "Provider login missing",
+        }),
+        resolveWorkspaceCwd: async () => {
+          throw new Error("Repository clone unavailable on this host")
+        },
+        checkPlacement: async () => ({
+          ok: false,
+          code: "missing-image",
+          reason: "T2 sandbox agent bundle digest is unset",
+        }),
+      }
+    )
+    expect(needsLoginAndWorkspaceAndImage.hostReady).toBe(true)
+    expect(needsLoginAndWorkspaceAndImage.ready).toBe(false)
+    expect(needsLoginAndWorkspaceAndImage.checks.map((c) => c.code)).toEqual([
+      undefined,
+      "missing-credentials",
+      "workspace-unreachable",
+      "missing-image",
+    ])
+  })
+
+  it("blocks before agent probes when the host lacks shell capability", async () => {
+    const { assessScheduledExternalAgentReadiness } = await import("./host-support")
+    const loadAgentConfig = jest.fn()
+    const result = await assessScheduledExternalAgentReadiness(
+      { agentId: "codex-acp" },
+      {
+        host: { platform: "web", capabilities: [] },
+        loadAgentConfig,
+      }
+    )
+    expect(result.ready).toBe(false)
+    expect(result.hostReady).toBe(false)
+    expect(result.status).toBe("blocked")
+    expect(result.checks[0]).toMatchObject({
+      dimension: "host",
+      code: "missing-host-capability",
+    })
+    expect(loadAgentConfig).not.toHaveBeenCalled()
   })
 })

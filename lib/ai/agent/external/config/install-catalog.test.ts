@@ -111,7 +111,7 @@ describe("catalog shape", () => {
       systemCommand: preset.process!.command,
       launchArgs: preset.process!.args,
       distributions: [],
-      supportedRange: ">=18.22.2 <19.0.0",
+      supportedRange: ">=18.22.2 <20.0.0",
       certifiedVersions: ["18.22.2"],
       sandbox: { required: true, windowsExceptionEligible: false },
     })

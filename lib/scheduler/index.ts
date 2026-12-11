@@ -81,6 +81,15 @@ export {
 // Database
 export { schedulerDb, SchedulerDatabase } from "./scheduler-db"
 
+// Host & pre-submission readiness
+export {
+  assessScheduledExternalAgentReadiness,
+  type ExternalAgentPreflightBlocker,
+  type ExternalAgentPreflightCheckCode,
+  type ExternalAgentPreflightDeps,
+  type ExternalAgentPreflightReport,
+} from "./host-support"
+
 // Notifications
 export {
   deliverTaskNotification,
@@ -113,6 +122,16 @@ export {
   getScriptTemplate,
   getSupportedLanguages,
 } from "./script-executor"
+
+// Host support & preflight diagnostics
+export {
+  assessScheduledExternalAgentReadiness,
+  type ScheduledExternalAgentCheck,
+  type ScheduledExternalAgentDiagnosticCode,
+  type ScheduledExternalAgentReadiness,
+  type ScheduledExternalAgentReadinessDeps,
+  type ScheduledExternalAgentReadinessInput,
+} from "./host-support"
 
 // Errors
 export { SchedulerError, type SchedulerErrorCode } from "./errors"
