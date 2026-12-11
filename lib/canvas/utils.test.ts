@@ -321,5 +321,21 @@ describe("Canvas Utils", () => {
       })
       expect(result).toBeNull()
     })
+
+    it("deletes lines cleanly without leaving phantom blank lines and supports CRLF documents (W03)", () => {
+      const deleted = applyCanvasSuggestionToContent("line1\nunused()\nline3", {
+        range: { startLine: 2, endLine: 2 },
+        originalText: "unused()",
+        suggestedText: "",
+      })
+      expect(deleted).toBe("line1\nline3")
+
+      const crlf = applyCanvasSuggestionToContent("a\r\nb\r\nc", {
+        range: { startLine: 1, endLine: 2 },
+        originalText: "a\nb",
+        suggestedText: "A\nB",
+      })
+      expect(crlf).toBe("A\r\nB\r\nc")
+    })
   })
 })

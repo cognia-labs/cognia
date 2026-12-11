@@ -6,6 +6,7 @@
 
 import { useTranslations } from "next-intl"
 import { Loader2 } from "lucide-react"
+import { toast } from "sonner"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useArtifactStore } from "@/stores"
 import { flushPendingCanvasEdits } from "@/lib/canvas/pending-edits"
@@ -40,7 +41,10 @@ export function SuggestionsPanel({
       return
     }
     const proposedContent = applyCanvasSuggestionToContent(liveDoc.content, suggestion)
-    if (proposedContent === null) return
+    if (proposedContent === null) {
+      toast.warning(t("suggestionOutdated"))
+      return
+    }
     proposeCanvasReview(documentId, proposedContent, {
       requestId: suggestion.id,
       actionType: "improve",

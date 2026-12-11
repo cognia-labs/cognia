@@ -954,6 +954,15 @@ describe("sessions headed for the plane", () => {
       expect(crdtStore.getDocumentContent(singletonSession.id)).toBe("after")
       crdtStore.closeSession(singletonSession.id)
 
+      // Closing one session must not destroy a document still held by another active session.
+      const docShared = store()
+      const s1 = docShared.createSession("doc-multi", "hello")
+      const s2 = docShared.createSession("doc-multi", "hello")
+      docShared.closeSession(s1.id)
+      expect(docShared.sessionIdForDocument("doc-multi")).toBe(s2.id)
+      expect(docShared.getDocumentContent(s2.id)).toBe("hello")
+      docShared.closeSession(s2.id)
+
       a.closeSession(onA)
       b.closeSession(onB)
     })

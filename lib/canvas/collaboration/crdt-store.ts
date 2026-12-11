@@ -423,6 +423,7 @@ export class CanvasCRDTStore {
    * re-render on every mutation Yjs makes to its participant list.
    */
   sessionIdForDocument(documentId: string): string | null {
+    if (!this.documents.has(documentId)) return null
     for (const session of this.sessions.values()) {
       if (
         session.documentId === documentId &&
@@ -784,18 +785,23 @@ export class CanvasCRDTStore {
       session.isActive = false
       this.sessions.delete(sessionId)
       this.pendingSessions.delete(sessionId)
-      // Destroying the doc releases its observers. Leaving it would keep the
-      // whole history alive for the life of the tab. The awareness goes first
-      // because it runs an interval of its own.
-      const record = this.documents.get(session.documentId)
-      record?.awareness?.destroy()
-      record?.doc.destroy()
-      this.documents.delete(session.documentId)
-      this.externalSyncUnregisters.get(session.documentId)?.()
-      this.externalSyncUnregisters.delete(session.documentId)
       this.listeners.delete(sessionId)
-      this.localUpdateListeners.delete(session.documentId)
-      this.localAwarenessListeners.delete(session.documentId)
+      const stillReferenced = [...this.sessions.values()].some(
+        (other) => other.documentId === session.documentId && other.isActive
+      )
+      if (!stillReferenced) {
+        // Destroying the doc releases its observers. Leaving it would keep the
+        // whole history alive for the life of the tab. The awareness goes first
+        // because it runs an interval of its own.
+        const record = this.documents.get(session.documentId)
+        record?.awareness?.destroy()
+        record?.doc.destroy()
+        this.documents.delete(session.documentId)
+        this.externalSyncUnregisters.get(session.documentId)?.()
+        this.externalSyncUnregisters.delete(session.documentId)
+        this.localUpdateListeners.delete(session.documentId)
+        this.localAwarenessListeners.delete(session.documentId)
+      }
       persistSessionClose(sessionId)
       this.notifySessionsChanged()
     }
@@ -811,7 +817,9 @@ export class CanvasCRDTStore {
       const sessions = await canvasSessionsDb.listRecent(limit)
       for (const s of sessions) {
         if (!this.sessions.has(s.id)) {
-          this.sessions.set(s.id, s)
+          // Restored records have no live Y.Doc or WebSocket; mark inactive so
+          // they never shadow a newly opened session for the same document (A09).
+          this.sessions.set(s.id, { ...s, isActive: false })
         }
       }
       return sessions

@@ -900,6 +900,60 @@ describe("reliable delivery and manual recovery (A03)", () => {
     expect(catchUp).toHaveBeenCalled()
 
     p.disconnect()
+    expect(p.getPendingOperationCount()).toBe(0)
+    crdt.closeSession(session.id)
+  })
+
+  it("keeps presence join ahead of concurrent operations during connect and resumes retries when manual reconnect fails (A03)", async () => {
+    const crdt = new CanvasCRDTStore()
+    const session = crdt.createSession("doc-order", "")
+    let releaseFirstSend!: () => void
+    const firstSendGate = new Promise<void>((resolve) => {
+      releaseFirstSend = resolve
+    })
+    let failOpens = false
+    const slowFactory = jest.fn(async (handlers: Parameters<typeof openSocket>[0]) => {
+      if (failOpens) throw new Error("still offline")
+      const sock = (await openSocket(handlers)) as FakeSocket
+      let first = true
+      sock.send.mockImplementation(async () => {
+        if (first) {
+          first = false
+          await firstSendGate
+        }
+      })
+      return sock
+    })
+
+    const p = new CanvasWebSocketProvider(crdt, {
+      openSocket: slowFactory,
+      reconnectAttempts: 1,
+      reconnectInterval: 50,
+      heartbeatInterval: 60_000,
+    })
+
+    const connectPromise = p.connect(session.id, PARTICIPANT)
+    await Promise.resolve()
+    // Broadcast while presence join is still awaiting socket.send.
+    p.broadcastOperation({ id: "op-during-join", update: "AQ==", origin: "p1", timestamp: 1 })
+    releaseFirstSend()
+    await connectPromise
+
+    const types = sentFrames(last()).map((f) => f.type)
+    expect(types[0]).toBe("presence")
+    expect(types).toContain("operation")
+
+    // If manual reconnect fails while still offline, it resolves false and re-arms automatic retries.
+    failOpens = true
+    last().handlers.onClose?.({ code: 1006, reason: "drop" })
+    await jest.advanceTimersByTimeAsync(150)
+    expect(p.getConnectionState()).toBe("disconnected")
+
+    const ok = await p.reconnect()
+    expect(ok).toBe(false)
+    expect(p.getConnectionState()).toBe("reconnecting")
+
+    p.disconnect()
     crdt.closeSession(session.id)
   })
 })

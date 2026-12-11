@@ -62,6 +62,36 @@ interface RemoteAttemptState {
   failure: JoinFailure | null
 }
 
+const VALID_ARTIFACT_LANGUAGES: ReadonlySet<string> = new Set<ArtifactLanguage>([
+  "javascript",
+  "typescript",
+  "python",
+  "plaintext",
+  "html",
+  "css",
+  "json",
+  "markdown",
+  "jsx",
+  "tsx",
+  "sql",
+  "bash",
+  "yaml",
+  "xml",
+  "svg",
+  "mermaid",
+  "latex",
+])
+
+function toValidArtifactLanguage(language: string): ArtifactLanguage {
+  return VALID_ARTIFACT_LANGUAGES.has(language) ? (language as ArtifactLanguage) : "plaintext"
+}
+
+function toValidDate(timestamp: number): Date {
+  if (!Number.isFinite(timestamp)) return new Date()
+  const parsed = new Date(timestamp)
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed
+}
+
 function CanvasJoinInner() {
   const t = useTranslations("canvas.join")
   const router = useRouter()
@@ -102,8 +132,8 @@ function CanvasJoinInner() {
           projectId: result.document.workspaceId,
           title: result.document.title,
           content: result.document.content,
-          language: result.document.language as ArtifactLanguage,
-          updatedAt: new Date(result.document.updatedAt),
+          language: toValidArtifactLanguage(result.document.language),
+          updatedAt: toValidDate(result.document.updatedAt),
         })
         setRemoteState({
           key: targetKey,
@@ -152,11 +182,18 @@ function CanvasJoinInner() {
   const openCanvas = useCallback(() => {
     if (target?.workspaceId) {
       useProjectStore.getState().setActiveProject?.(target.workspaceId)
+      // Stamp workspace ownership on legacy local copies that had no projectId
+      // so subsequent collaboration transport resolution can address them (W01).
+      if (localDoc && !localDoc.projectId) {
+        useArtifactStore
+          .getState()
+          .updateCanvasDocument?.(localDoc.id, { projectId: target.workspaceId })
+      }
     }
     if (resolvedId) useArtifactStore.getState().setActiveCanvas(resolvedId)
     setGuild({ kind: "canvas" })
     router.push("/")
-  }, [resolvedId, router, setGuild, target])
+  }, [localDoc, resolvedId, router, setGuild, target])
 
   return (
     <div className="flex min-h-svh items-center justify-center p-6">

@@ -235,19 +235,26 @@ export function applyCanvasSuggestionToContent(
   content: string,
   suggestion: Pick<CanvasSuggestion, "range" | "originalText" | "suggestedText">
 ): string | null {
-  const lines = content.split("\n")
+  const usesCrlf = /\r\n/.test(content)
+  const normalized = usesCrlf ? content.replace(/\r\n/g, "\n") : content
+  const original = (suggestion.originalText ?? "").replace(/\r\n/g, "\n")
+  const suggested = suggestion.suggestedText.replace(/\r\n/g, "\n")
+  const restoreEol = (text: string) => (usesCrlf ? text.replace(/\n/g, "\r\n") : text)
+
+  const lines = normalized.split("\n")
   if (lines.length === 0) return null
 
   const rawStartLine = Math.max(1, Math.floor(suggestion.range.startLine))
   const rawEndLine = Math.max(rawStartLine, Math.floor(suggestion.range.endLine))
-  const original = suggestion.originalText ?? ""
 
   const replaceUniqueInDocument = (): string | null => {
     if (!original) return null
-    const first = content.indexOf(original)
+    const first = normalized.indexOf(original)
     if (first === -1) return null
-    if (content.indexOf(original, first + 1) !== -1) return null
-    return `${content.slice(0, first)}${suggestion.suggestedText}${content.slice(first + original.length)}`
+    if (normalized.indexOf(original, first + 1) !== -1) return null
+    return restoreEol(
+      `${normalized.slice(0, first)}${suggested}${normalized.slice(first + original.length)}`
+    )
   }
 
   if (rawStartLine > lines.length) {
@@ -278,9 +285,9 @@ export function applyCanvasSuggestionToContent(
     const from = lineStartOffsets[startIdx] + startColIdx
     const to = lineStartOffsets[endIdx] + endColIdx
     if (to >= from) {
-      const span = content.slice(from, to)
+      const span = normalized.slice(from, to)
       if (!original || span === original) {
-        return `${content.slice(0, from)}${suggestion.suggestedText}${content.slice(to)}`
+        return restoreEol(`${normalized.slice(0, from)}${suggested}${normalized.slice(to)}`)
       }
     }
   }
@@ -288,16 +295,20 @@ export function applyCanvasSuggestionToContent(
   const targetBlock = lines.slice(startIdx, endIdx + 1).join("\n")
 
   if (!original || targetBlock === original) {
-    return [...lines.slice(0, startIdx), suggestion.suggestedText, ...lines.slice(endIdx + 1)].join(
-      "\n"
+    // Pure line deletion: omit removed lines rather than leaving a phantom blank line.
+    const middle = suggested === "" && original.length > 0 ? [] : [suggested]
+    return restoreEol(
+      [...lines.slice(0, startIdx), ...middle, ...lines.slice(endIdx + 1)].join("\n")
     )
   }
 
   // Model quoted an inline fragment within the addressed line(s).
   const inlinePos = targetBlock.indexOf(original)
   if (inlinePos !== -1 && targetBlock.indexOf(original, inlinePos + 1) === -1) {
-    const replacedBlock = `${targetBlock.slice(0, inlinePos)}${suggestion.suggestedText}${targetBlock.slice(inlinePos + original.length)}`
-    return [...lines.slice(0, startIdx), replacedBlock, ...lines.slice(endIdx + 1)].join("\n")
+    const replacedBlock = `${targetBlock.slice(0, inlinePos)}${suggested}${targetBlock.slice(inlinePos + original.length)}`
+    return restoreEol(
+      [...lines.slice(0, startIdx), replacedBlock, ...lines.slice(endIdx + 1)].join("\n")
+    )
   }
 
   // Fallback when edits shifted the anchor: only replace if `originalText` is

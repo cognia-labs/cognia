@@ -54,7 +54,7 @@ import {
 } from "@/hooks/canvas/use-canvas-document-summaries"
 import { useDebouncedCallback } from "@/hooks/workflow/use-debounced-callback"
 import { CANVAS_EDIT_COMMIT_DEBOUNCE_MS } from "@/lib/canvas/constants"
-import { registerCanvasEditFlusher } from "@/lib/canvas/pending-edits"
+import { flushPendingCanvasEdits, registerCanvasEditFlusher } from "@/lib/canvas/pending-edits"
 import { useSharedCanvasActions } from "./canvas-actions-context"
 import { useCanvasSuggestions } from "@/hooks/canvas/use-canvas-suggestions"
 import { useAutoSuggestions } from "@/hooks/canvas/use-auto-suggestions"
@@ -442,16 +442,16 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
     const handler = (ev: Event) => {
       if (!activeId) return
       const mode = (ev as CustomEvent<{ mode?: string }>).detail?.mode
-      // Flush first so the pending debounce cannot land after this write and
-      // re-commit the same content a beat later.
-      flushCommit()
+      // Flush all registered flushers (both local editor debounce and the
+      // 400ms collaborative Yjs projection) so the store holds live text (W04).
+      flushPendingCanvasEdits(activeId)
       const content = editorRef.current?.getValue()
       if (typeof content === "string") updateDoc(activeId, { content, updatedAt: new Date() })
       if (mode === "version") saveVersion(activeId, "manual")
     }
     window.addEventListener("canvas-save", handler as EventListener)
     return () => window.removeEventListener("canvas-save", handler as EventListener)
-  }, [activeId, updateDoc, saveVersion, flushCommit])
+  }, [activeId, updateDoc, saveVersion])
 
   // Lightweight auto-save: every `autoSaveInterval` seconds, push the
   // editor's current value into the artifact store and write a snapshot
@@ -463,8 +463,9 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
     const timer = setInterval(
       () => {
         // Monaco exposes the live buffer; the light editor (mobile) exposes its
-        // live CodeMirror state or falls back to the store copy.
-        flushCommit()
+        // live CodeMirror state; flushPendingCanvasEdits also commits any
+        // pending 400ms collaborative Yjs projection (W04).
+        flushPendingCanvasEdits(activeId)
         const content =
           editorRef.current?.getValue() ??
           lightEditorRef.current?.getValue() ??
@@ -482,7 +483,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
       Math.max(10, autoSaveSeconds) * 1000
     )
     return () => clearInterval(timer)
-  }, [activeId, autoSaveSeconds, saveVersion, updateDoc, flushCommit])
+  }, [activeId, autoSaveSeconds, saveVersion, updateDoc])
 
   // Monaco flex-shrink fix: Monaco's internal div sets a fixed pixel width
   // via JS that prevents the flex container from shrinking (microsoft/monaco-editor#3393).
@@ -546,7 +547,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
           return
         }
         if (!activeDoc) return
-        flushCommit()
+        flushPendingCanvasEdits(activeDoc.id)
         const live = useArtifactStore.getState().canvasDocuments[activeDoc.id] ?? activeDoc
         updateDoc(live.id, {
           content: `${live.content}${mapping.prefix}${mapping.suffix}`,
@@ -559,7 +560,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         sel && !sel.isEmpty() ? (editor.getModel()?.getValueInRange(sel) ?? "") : ""
       insertAtSelection(`${mapping.prefix}${selectionText}${mapping.suffix}`)
     },
-    [insertAtSelection, activeDoc, updateDoc, flushCommit]
+    [insertAtSelection, activeDoc, updateDoc]
   )
   useEffect(() => {
     handleFormatRef.current = handleFormat
@@ -576,9 +577,10 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
       } = {}
     ) => {
       if (!activeDoc) return
-      // Flush pending debounced edits and then read the live store document so
-      // we never send a stale React-closure snapshot to the model (W02).
-      flushCommit()
+      // Flush both local keystroke debounce and any 400ms collaborative Yjs
+      // projection, then read the live store document so we never send a stale
+      // snapshot to the model (W02, W04).
+      flushPendingCanvasEdits(activeDoc.id)
       const liveDoc = useArtifactStore.getState().canvasDocuments[activeDoc.id] ?? activeDoc
       const requestDocId = liveDoc.id
       const editor = editorRef.current
@@ -624,6 +626,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         requestId: historyId,
         actionType: actionType as CanvasWorkbenchActionType,
         prompt: opts.prompt ?? liveDoc.aiWorkbench?.promptDraft ?? "",
+        ...(opts.targetLanguage ? { targetLanguage: opts.targetLanguage } : {}),
         scope: selectionText ? "selection" : "document",
         entryPoint: opts.entryPoint ?? "toolbar",
         createdAt: new Date(),
@@ -680,8 +683,10 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
           promptContext: { sessionId: liveDoc.sessionId, workspaceId: liveDoc.projectId },
         })
       } catch (error) {
+        const isCancelled =
+          error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")
         settleHistory({
-          status: "failed",
+          status: isCancelled ? "invalidated" : "failed",
           error: error instanceof Error ? error.message : String(error),
         })
         return
@@ -722,7 +727,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         )
 
         if (isSameMonacoReady && editor && sel) {
-          saveVersion(requestDocId, t("versionBeforeAiEdit"))
+          const preEditVersion = saveVersion(requestDocId, t("versionBeforeAiEdit"))
           const applied = editor.executeEdits("canvas-action", [
             { range: sel, text: result, forceMoveMarkers: true },
           ])
@@ -730,21 +735,28 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
             settleHistory({ status: "completed" })
             return
           }
+          if (preEditVersion) {
+            useArtifactStore.getState().deleteCanvasVersion(requestDocId, preEditVersion.id)
+          }
         } else if (isSameLightReady && lightEditor) {
-          saveVersion(requestDocId, t("versionBeforeAiEdit"))
+          const preEditVersion = saveVersion(requestDocId, t("versionBeforeAiEdit"))
           const applied = lightEditor.replaceRange(selectionStartOffset, selectionEndOffset, result)
           if (applied) {
             settleHistory({ status: "completed" })
             return
+          }
+          if (preEditVersion) {
+            useArtifactStore.getState().deleteCanvasVersion(requestDocId, preEditVersion.id)
           }
         }
       }
 
       // Whole-document rewrites — and selection edits whose editor switched,
       // drifted, or rejected direct mutation — open a per-hunk diff review
-      // anchored to `requestContent` so manual edits during flight are preserved
-      // via the stale-proposal / Re-diff workflow (W02, A07).
-      flushCommit()
+      // anchored to `requestContent` so manual edits during flight (including
+      // collaborative Yjs edits inside the 400ms debounce) are preserved via
+      // the stale-proposal / Re-diff workflow (W02, A07).
+      flushPendingCanvasEdits(requestDocId)
       const proposal = proposeCanvasReview(requestDocId, proposedFullContent, {
         actionType: actionType as CanvasWorkbenchActionType,
         requestId: historyId,
@@ -759,7 +771,6 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
       activeDoc,
       appendActionHistory,
       proposeCanvasReview,
-      flushCommit,
       saveVersion,
       suggestions,
       t,
@@ -776,7 +787,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
 
   const triggerSuggestions = useCallback(() => {
     if (!activeDoc) return
-    flushCommit()
+    flushPendingCanvasEdits(activeDoc.id)
     const liveDoc = useArtifactStore.getState().canvasDocuments[activeDoc.id] ?? activeDoc
     const editor = editorRef.current
     const pos = editor?.getPosition() ?? null
@@ -791,7 +802,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
       },
       { promptContext: { sessionId: liveDoc.sessionId, workspaceId: liveDoc.projectId } }
     )
-  }, [activeDoc, flushCommit, suggestions])
+  }, [activeDoc, suggestions])
 
   useEffect(() => {
     window.addEventListener("canvas-action-suggest", triggerSuggestions)
@@ -961,7 +972,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         onCreateDocument={onCreate}
         onRenameDocument={(id, title) => updateDoc(id, { title, updatedAt: new Date() })}
         onDuplicateDocument={(id) => {
-          flushCommit()
+          flushPendingCanvasEdits(id)
           // Read the full row from the store: the list this component holds is
           // a summary and deliberately carries no content.
           const src = useArtifactStore.getState().canvasDocuments[id]
@@ -978,7 +989,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
         onDeleteDocument={setDeleteCandidateId}
         onSaveVersion={() => {
           if (!activeDoc) return
-          flushCommit()
+          flushPendingCanvasEdits(activeDoc.id)
           saveVersion(activeDoc.id, "manual")
         }}
         previewable={previewable}
@@ -1030,7 +1041,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
           onAction={(type, options) => void runAction(type, { ...options, entryPoint: "inline" })}
           onSaveVersion={() => {
             if (!activeDoc) return
-            flushCommit()
+            flushPendingCanvasEdits(activeDoc.id)
             saveVersion(activeDoc.id, "manual")
           }}
           onTriggerSuggestions={triggerSuggestions}

@@ -634,6 +634,7 @@ export interface CanvasActionHistoryEntry {
   requestId: string
   actionType: CanvasWorkbenchActionType
   prompt: string
+  targetLanguage?: string
   scope: CanvasActionScope
   entryPoint: CanvasActionEntryPoint
   createdAt: Date

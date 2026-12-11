@@ -49,9 +49,15 @@ jest.mock("next-intl", () => ({
     const translations: Record<string, string> = {
       generatingSuggestions: "Generating suggestions...",
       aiSuggestions: "AI Suggestions",
+      suggestionOutdated: "This suggestion no longer matches the current document.",
     }
     return translations[key] || key
   },
+}))
+
+const mockToastWarning = jest.fn()
+jest.mock("sonner", () => ({
+  toast: { warning: (...args: unknown[]) => mockToastWarning(...args) },
 }))
 
 jest.mock("lucide-react", () => ({
@@ -172,5 +178,15 @@ describe("SuggestionsPanel", () => {
     )
     // Status is only marked accepted when the review is actually applied (A08).
     expect(mockUpdateSuggestionStatus).not.toHaveBeenCalled()
+  })
+
+  it("warns the user when a suggestion no longer matches the live document (W03)", async () => {
+    render(<SuggestionsPanel documentId="doc-1" suggestions={[mockSuggestions[1]]} proposalFirst />)
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }))
+
+    expect(mockProposeCanvasReview).not.toHaveBeenCalled()
+    expect(mockToastWarning).toHaveBeenCalledWith(
+      "This suggestion no longer matches the current document."
+    )
   })
 })

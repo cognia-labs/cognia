@@ -192,6 +192,7 @@
   "filtered": "filtered",
   "filteredSuffix": "(filtered)",
   "generatingSuggestions": "Generating suggestions…",
+  "suggestionOutdated": "This suggestion no longer matches the current document.",
   "hideResolved": "Hide resolved",
   "history": "History",
   "importKeybindings": "Import keybindings",

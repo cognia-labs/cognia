@@ -207,9 +207,21 @@ export function LightCodeEditor({
   const t = useTranslations("editor.diagnostics")
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
+  const handleInstanceRef = useRef<LightCodeEditorHandle | null>(null)
   const editorHandleRefCurrent = useRef(editorHandleRef)
   useEffect(() => {
+    const previousRef = editorHandleRefCurrent.current
+    if (
+      previousRef &&
+      previousRef !== editorHandleRef &&
+      previousRef.current === handleInstanceRef.current
+    ) {
+      previousRef.current = null
+    }
     editorHandleRefCurrent.current = editorHandleRef
+    if (editorHandleRef) {
+      editorHandleRef.current = handleInstanceRef.current
+    }
   }, [editorHandleRef])
   const onChangeRef = useRef(onChange)
   useEffect(() => {
@@ -355,6 +367,7 @@ export function LightCodeEditor({
         }
       },
       wrapSelection: (prefix, suffix) => {
+        if (view.state.readOnly) return false
         const main = view.state.selection.main
         const selected = view.state.sliceDoc(main.from, main.to)
         const insert = `${prefix}${selected}${suffix}`
@@ -369,6 +382,7 @@ export function LightCodeEditor({
         return true
       },
       replaceRange: (from, to, text) => {
+        if (view.state.readOnly) return false
         const docLen = view.state.doc.length
         if (from < 0 || to < from || to > docLen) return false
         view.dispatch({
@@ -388,6 +402,7 @@ export function LightCodeEditor({
         view.focus()
       },
     }
+    handleInstanceRef.current = handle
     if (editorHandleRefCurrent.current) {
       editorHandleRefCurrent.current.current = handle
     }
@@ -395,6 +410,7 @@ export function LightCodeEditor({
       if (editorHandleRefCurrent.current?.current === handle) {
         editorHandleRefCurrent.current.current = null
       }
+      handleInstanceRef.current = null
       view.destroy()
       viewRef.current = null
     }

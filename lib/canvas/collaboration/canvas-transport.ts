@@ -275,13 +275,14 @@ export async function fetchRemoteCanvasDocument(
     return { ok: false, reason: "unavailable" }
   }
 
-  if (remote.workspaceId !== target.workspaceId) {
+  if (remote.orgId !== target.orgId || remote.workspaceId !== target.workspaceId) {
     return { ok: false, reason: "not-found" }
   }
 
   const scratch = new Y.Doc()
   try {
     let cursor = 0
+    let reachedEnd = false
     for (let page = 0; page < MAX_CATCH_UP_PAGES; page++) {
       const caughtUp = await context.client.pullCanvasUpdates(
         target.orgId,
@@ -297,10 +298,16 @@ export async function fetchRemoteCanvasDocument(
         Y.applyUpdate(scratch, fromBase64(update.payload))
         cursor = Math.max(cursor, update.sequence)
       }
-      if (!caughtUp.hasMore) break
+      if (!caughtUp.hasMore) {
+        reachedEnd = true
+        break
+      }
       if (cursor === before) {
         return { ok: false, reason: "unavailable" }
       }
+    }
+    if (!reachedEnd) {
+      return { ok: false, reason: "unavailable" }
     }
     return {
       ok: true,

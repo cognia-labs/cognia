@@ -599,7 +599,7 @@ export function useCollaborativeSession(
       const existingSession = store.getSession(sessionId)
       if (!existingSession) return
 
-      if (providerRef.current) {
+      if (providerRef.current && sessionIdRef.current === sessionId) {
         sessionIdRef.current = sessionId
         setSession(existingSession)
         setParticipants(existingSession.participants)
@@ -608,9 +608,23 @@ export function useCollaborativeSession(
         const state = providerRef.current.getConnectionState?.()
         if (state !== "connected" && state !== "connecting") {
           setConnectionState("connecting")
-          await providerRef.current.reconnect()
+          try {
+            const ok = await providerRef.current.reconnect()
+            if (ok === false) {
+              setConnectionState(providerRef.current.getConnectionState?.() ?? "disconnected")
+            }
+          } catch {
+            setConnectionState(providerRef.current?.getConnectionState?.() ?? "error")
+          }
         }
         return
+      }
+
+      if (providerRef.current) {
+        localUpdateUnsubscribeRef.current?.()
+        localUpdateUnsubscribeRef.current = null
+        providerRef.current.disconnect()
+        providerRef.current = null
       }
 
       const documentId = existingSession.documentId

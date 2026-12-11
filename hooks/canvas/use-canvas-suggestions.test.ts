@@ -532,5 +532,17 @@ describe("toCanvasSuggestions", () => {
       { fullContent, windowStartLine: slice.startLine }
     )
     expect(row.range).toEqual({ startLine: 27, endLine: 27 })
+
+    // Even when an identical line exists before the window (line 2), a slice-relative
+    // line number below windowStartLine must anchor inside the window (line 26), not line 2.
+    const dupLines = Array.from({ length: 40 }, (_, i) =>
+      i === 1 || i === 25 ? "return null" : `line-${i + 1}`
+    )
+    const [dupRow] = toCanvasSuggestions(
+      make({ originalText: "return null", suggestedText: "return ok", startLine: 2, endLine: 2 }),
+      5,
+      { fullContent: dupLines.join("\n"), windowStartLine: 25 }
+    )
+    expect(dupRow.range).toEqual({ startLine: 26, endLine: 26 })
   })
 })

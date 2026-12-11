@@ -192,6 +192,7 @@
   "filtered": "已过滤",
   "filteredSuffix": "（已筛选）",
   "generatingSuggestions": "正在生成建议…",
+  "suggestionOutdated": "此建议与当前文档内容不再匹配。",
   "hideResolved": "隐藏已解决",
   "history": "历史",
   "importKeybindings": "导入快捷键",

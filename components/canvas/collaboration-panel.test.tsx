@@ -466,4 +466,64 @@ describe("CollaborationPanel recovery actions", () => {
     expect(shared.disconnect).not.toHaveBeenCalled()
     expect(mockDisconnect).not.toHaveBeenCalled()
   })
+
+  it("isolates a shell-level collaboration session to its own document when switching documents (A02)", async () => {
+    const shared = {
+      session: {
+        id: "session-doc1",
+        documentId: "doc-1",
+        ownerId: "u1",
+        participants: [
+          {
+            id: "p1",
+            name: "Ada",
+            color: "#3b82f6",
+            isOnline: true,
+            lastActive: new Date(),
+          },
+        ],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        isActive: true,
+        permissions: { canEdit: true, canComment: true, canShare: true, canExport: true },
+      },
+      participants: [
+        {
+          id: "p1",
+          name: "Ada",
+          color: "#3b82f6",
+          isOnline: true,
+          lastActive: new Date(),
+        },
+      ],
+      remoteCursors: [],
+      connectionState: "connected" as const,
+      isConnected: true,
+      isConnecting: false,
+      localParticipant: null,
+      connect: jest.fn(async () => "session-doc2"),
+      disconnect: jest.fn(),
+      updateContent: jest.fn(),
+      updateCursor: jest.fn(),
+      updateSelection: jest.fn(),
+      getContent: jest.fn(),
+      shareTarget: jest.fn(),
+      joinSession: jest.fn(),
+      openDocumentSession: jest.fn(),
+    }
+
+    // Viewing doc-2 while doc-1 holds the active shell session: must NOT show doc-1 connected.
+    render(<CollaborationPanel documentId="doc-2" documentContent="doc 2" collaboration={shared} />)
+    await userEvent.click(screen.getByText("Collaborate"))
+
+    expect(screen.getByText("Disconnected")).toBeInTheDocument()
+    expect(screen.getByTestId("canvas-collab-start-session")).toBeInTheDocument()
+    expect(screen.queryByText("Ada")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "End Session" })).not.toBeInTheDocument()
+
+    // Starting on doc-2 cleanly disconnects doc-1 before connecting doc-2.
+    await userEvent.click(screen.getByTestId("canvas-collab-start-session"))
+    expect(shared.disconnect).toHaveBeenCalledTimes(1)
+    expect(shared.connect).toHaveBeenCalledWith("doc-2", "doc 2")
+  })
 })

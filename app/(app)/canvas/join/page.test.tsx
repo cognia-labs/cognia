@@ -35,7 +35,14 @@ const documents: Record<
 > = {}
 const setActiveCanvas = jest.fn()
 const upsertRemoteCanvasDocument = jest.fn(
-  (doc: { id: string; projectId: string; title: string; content: string; language: string }) => {
+  (doc: {
+    id: string
+    projectId: string
+    title: string
+    content: string
+    language: string
+    updatedAt?: Date
+  }) => {
     documents[doc.id] = doc
     return doc
   }
@@ -170,5 +177,31 @@ describe("CanvasJoinPage", () => {
     renderWith("org=org_1&workspace=ws_2&document=doc_secret")
     expect(await screen.findByTestId("canvas-join-error")).toHaveTextContent(/do not have access/i)
     expect(screen.queryByTestId("canvas-join-open")).not.toBeInTheDocument()
+  })
+
+  it("sanitizes invalid remote updatedAt and unknown language values before upsert (W01)", async () => {
+    mockFetchRemote.mockResolvedValue({
+      ok: true,
+      document: {
+        id: "doc_weird",
+        orgId: "org_1",
+        workspaceId: "ws_2",
+        title: "Odd Meta",
+        language: "cobol-99",
+        content: "hello",
+        updatedAt: Number.NaN,
+      },
+    })
+    renderWith("org=org_1&workspace=ws_2&document=doc_weird")
+    await screen.findByTestId("canvas-join-open")
+    expect(upsertRemoteCanvasDocument).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "doc_weird",
+        language: "plaintext",
+        updatedAt: expect.any(Date),
+      })
+    )
+    const passedDate = upsertRemoteCanvasDocument.mock.calls[0][0].updatedAt as Date
+    expect(Number.isNaN(passedDate.getTime())).toBe(false)
   })
 })

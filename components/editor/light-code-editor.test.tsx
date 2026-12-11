@@ -388,5 +388,25 @@ describe("LightCodeEditor", () => {
       expect(handleRef.current!.wrapSelection("_", "_")).toBe(true)
       expect(latest).toBe("**hello**__ world")
     })
+
+    it("refuses programmatic handle mutations when readOnly is true (W07)", async () => {
+      const handleRef = createRef<LightCodeEditorHandle | null>()
+      let latest = "locked text"
+      render(
+        <LightCodeEditor
+          value={latest}
+          onChange={(next) => {
+            latest = next
+          }}
+          language="markdown"
+          readOnly
+          editorHandleRef={handleRef}
+        />
+      )
+      await waitFor(() => expect(handleRef.current).not.toBeNull())
+      expect(handleRef.current!.wrapSelection("**", "**")).toBe(false)
+      expect(handleRef.current!.replaceRange(0, 6, "edited")).toBe(false)
+      expect(latest).toBe("locked text")
+    })
   })
 })

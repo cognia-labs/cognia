@@ -165,14 +165,23 @@ export function toCanvasSuggestions(
     // If the document was windowed and the model answered with slice-relative
     // line numbers instead of full-document numbers, shift them using the
     // slice offset whenever `originalText` matches at the shifted range (W03).
+    // When the reported `startLine` lies BEFORE the window the model was shown,
+    // prefer the shifted range first so an identical line outside the window
+    // can never hijack the anchor.
     if (offset > 0 && lines && s.originalText) {
-      const directBlock = lines.slice(startLine - 1, endLine).join("\n")
-      const shiftedStart = startLine + offset
-      const shiftedEnd = endLine + offset
+      const windowStart = options?.windowStartLine ?? 1
+      const shiftedStart = Math.min(lines.length, startLine + offset)
+      const shiftedEnd = Math.min(lines.length, endLine + offset)
       const shiftedBlock = lines.slice(shiftedStart - 1, shiftedEnd).join("\n")
-      if (!directBlock.includes(s.originalText) && shiftedBlock.includes(s.originalText)) {
+      if (startLine < windowStart && shiftedBlock.includes(s.originalText)) {
         startLine = shiftedStart
         endLine = shiftedEnd
+      } else {
+        const directBlock = lines.slice(startLine - 1, endLine).join("\n")
+        if (!directBlock.includes(s.originalText) && shiftedBlock.includes(s.originalText)) {
+          startLine = shiftedStart
+          endLine = shiftedEnd
+        }
       }
     }
 

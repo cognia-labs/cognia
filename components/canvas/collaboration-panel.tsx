@@ -80,15 +80,26 @@ function CollaborationPanelView({
 
   const { session, participants, connectionState, connect, disconnect, shareTarget, joinSession } =
     sessionApi
-  const effectiveSessionId = collaborationState?.sessionId || session?.id || null
-  const effectiveParticipants = collaborationState?.participants?.length
-    ? collaborationState.participants
-    : participants
-  const effectiveConnectionState =
-    (collaborationState?.connectionState as CollaborationConnectionState | undefined) ||
-    (connectionState as CollaborationConnectionState)
-  const recoveryState = collaborationState?.recoveryState || null
-  const recoveryReason = collaborationState?.recoveryReason || null
+  // Scope shell-level collaboration state to the currently displayed document
+  // so switching to another Canvas document never bleeds the first document's
+  // session status, share link, or End Session target (A02).
+  const sessionBelongsToOtherDoc = Boolean(session?.documentId && session.documentId !== documentId)
+  const stateBelongsToOtherDoc = Boolean(
+    collaborationState?.documentId && collaborationState.documentId !== documentId
+  )
+  const scopedState = stateBelongsToOtherDoc ? null : collaborationState
+  const scopedSession = sessionBelongsToOtherDoc ? null : session
+  const effectiveSessionId = scopedState?.sessionId || scopedSession?.id || null
+  const effectiveParticipants = scopedState?.participants?.length
+    ? scopedState.participants
+    : sessionBelongsToOtherDoc
+      ? []
+      : participants
+  const effectiveConnectionState: CollaborationConnectionState =
+    (scopedState?.connectionState as CollaborationConnectionState | undefined) ||
+    (sessionBelongsToOtherDoc ? "disconnected" : (connectionState as CollaborationConnectionState))
+  const recoveryState = scopedState?.recoveryState || null
+  const recoveryReason = scopedState?.recoveryReason || null
   const canReconnect =
     Boolean(effectiveSessionId) &&
     (effectiveConnectionState === "reconnecting" ||
@@ -114,13 +125,20 @@ function CollaborationPanelView({
     effectiveConnectionState === "reconnecting"
 
   const handleStartSession = useCallback(async () => {
+    // Switching collaboration to this document cleanly ends any session held
+    // for another document first so the shell provider stays single-homed (A02).
+    if (session && session.documentId !== documentId) {
+      disconnect()
+    }
     await connect(documentId, documentContent)
-  }, [connect, documentId, documentContent])
+  }, [connect, disconnect, documentContent, documentId, session])
 
   const handleEndSession = useCallback(() => {
     onEndSession?.()
-    disconnect()
-  }, [disconnect, onEndSession])
+    if (!sessionBelongsToOtherDoc) {
+      disconnect()
+    }
+  }, [disconnect, onEndSession, sessionBelongsToOtherDoc])
 
   const handleReconnectSession = useCallback(async () => {
     if (onReconnect) {
@@ -129,7 +147,11 @@ function CollaborationPanelView({
     }
 
     if (effectiveSessionId) {
-      await joinSession(effectiveSessionId)
+      try {
+        await joinSession(effectiveSessionId)
+      } catch {
+        // Error state is published by the session hook; keep UI event handler safe.
+      }
     }
   }, [effectiveSessionId, joinSession, onReconnect])
 

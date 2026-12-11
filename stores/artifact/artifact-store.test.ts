@@ -3674,4 +3674,79 @@ describe("artifact store write-amplification and version-leak guards", () => {
     }
     expect(store.getCanvasVersions(id).length).toBeLessThanOrEqual(50)
   })
+
+  it("flushes pending collaborative edits before applyCanvasReview staleness check and settles suggestion/history on rediff (A08, A09)", async () => {
+    const { registerCanvasEditFlusher } = await import("@/lib/canvas/pending-edits")
+    const store = useArtifactStore.getState()
+    const id = store.createCanvasDocument({
+      createdBy: "user",
+      title: "Collab",
+      content: "line 1\nline 2",
+      language: "markdown",
+      type: "text",
+    })
+    store.addSuggestion(id, {
+      type: "improve",
+      explanation: "Polish line 1",
+      originalText: "line 1",
+      suggestedText: "LINE ONE",
+      range: { startLine: 1, endLine: 1 },
+      status: "pending",
+    })
+    const suggId = useArtifactStore.getState().canvasDocuments[id]!.aiSuggestions![0]!.id
+    store.appendCanvasActionHistory(id, {
+      id: "h-rediff",
+      requestId: suggId,
+      actionType: "improve",
+      prompt: "",
+      scope: "document",
+      entryPoint: "toolbar",
+      createdAt: new Date(),
+      status: "pending-review",
+      attachmentSummary: [],
+    })
+    const proposal = store.proposeCanvasReview(id, "LINE ONE\nline 2", {
+      requestId: suggId,
+      actionType: "improve",
+      sourceSuggestionId: suggId,
+    })!
+    for (const item of proposal.items) store.setReviewItemStatus(id, item.id, "accepted")
+
+    // Simulate an unflushed collaborative Y.Text edit from a peer inside the 400ms window.
+    const unregister = registerCanvasEditFlusher(id, () => {
+      useArtifactStore
+        .getState()
+        .updateCanvasDocument(id, { content: "line 1\nline 2\npeer addition" })
+    })
+    try {
+      store.applyCanvasReview(id)
+    } finally {
+      unregister()
+    }
+
+    // Must detect staleness AFTER flushing, preserving the peer's addition.
+    expect(useArtifactStore.getState().canvasDocuments[id]?.content).toBe(
+      "line 1\nline 2\npeer addition"
+    )
+    expect(useArtifactStore.getState().pendingReviews[id]?.isStale).toBe(true)
+
+    // Re-diff rebases AND preserves sourceSuggestionId.
+    const rebasedOutcome = store.rediffCanvasReview(id)
+    expect(rebasedOutcome).toEqual({ kind: "rebased", conflicts: 0 })
+    expect(useArtifactStore.getState().pendingReviews[id]?.sourceSuggestionId).toBe(suggId)
+
+    // If the user then applies the exact same edit manually, rediff settles suggestion + history.
+    store.updateCanvasDocument(id, { content: "LINE ONE\nline 2\npeer addition" })
+    const alreadyOutcome = store.rediffCanvasReview(id)
+    expect(alreadyOutcome).toEqual({ kind: "already-applied" })
+    expect(useArtifactStore.getState().pendingReviews[id]).toBeUndefined()
+    expect(useArtifactStore.getState().canvasDocuments[id]?.aiSuggestions?.[0]?.status).toBe(
+      "accepted"
+    )
+    expect(
+      useArtifactStore
+        .getState()
+        .canvasDocuments[id]?.aiWorkbench?.actionHistory.find((e) => e.id === "h-rediff")?.status
+    ).toBe("completed")
+  })
 })

@@ -1921,6 +1921,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
       // Canvas AI-revision review (shares the pendingReviews map + engine)
       proposeCanvasReview: (documentId, proposedContent, meta) => {
+        flushPendingCanvasEdits(documentId)
         const doc = get().canvasDocuments[documentId]
         if (!doc) return null
         const baseline = meta?.baselineContent ?? doc.content
@@ -1979,6 +1980,10 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       },
 
       applyCanvasReview: (documentId, changeDescription) => {
+        // Flush pending local/collaborative edits BEFORE evaluating staleness
+        // so concurrent Yjs edits inside the 400ms projection window are never
+        // overwritten by a stale proposal (A09).
+        flushPendingCanvasEdits(documentId)
         const state = get()
         const review = state.pendingReviews[documentId]
         const doc = state.canvasDocuments[documentId]
@@ -2090,6 +2095,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       },
 
       rediffCanvasReview: (documentId) => {
+        flushPendingCanvasEdits(documentId)
         const state = get()
         const review = state.pendingReviews[documentId]
         const doc = state.canvasDocuments[documentId]
@@ -2097,9 +2103,42 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         const { outcome, next } = rediffReview(review, doc.content)
         if (outcome.kind === "conflicted") return outcome
         set((s) => {
-          if (next) return { pendingReviews: { ...s.pendingReviews, [documentId]: next } }
+          if (next) {
+            const rebased: CanvasPendingReview = review.sourceSuggestionId
+              ? { ...next, sourceSuggestionId: review.sourceSuggestionId }
+              : next
+            return { pendingReviews: { ...s.pendingReviews, [documentId]: rebased } }
+          }
           const { [documentId]: _resolved, ...pendingReviews } = s.pendingReviews
-          return { pendingReviews }
+          const currentDoc = s.canvasDocuments[documentId]
+          if (!currentDoc) return { pendingReviews }
+          const aiSuggestions = review.sourceSuggestionId
+            ? currentDoc.aiSuggestions?.map((sg) =>
+                sg.id === review.sourceSuggestionId ? { ...sg, status: "accepted" as const } : sg
+              )
+            : currentDoc.aiSuggestions
+          const aiWorkbench = currentDoc.aiWorkbench
+            ? {
+                ...currentDoc.aiWorkbench,
+                actionHistory: currentDoc.aiWorkbench.actionHistory.map((entry) =>
+                  (entry.reviewId === review.id || entry.requestId === review.requestId) &&
+                  entry.status === "pending-review"
+                    ? { ...entry, status: "completed" as const }
+                    : entry
+                ),
+              }
+            : currentDoc.aiWorkbench
+          return {
+            pendingReviews,
+            canvasDocuments: {
+              ...s.canvasDocuments,
+              [documentId]: {
+                ...currentDoc,
+                aiSuggestions,
+                aiWorkbench,
+              },
+            },
+          }
         })
         loggers.store.info("canvas.review.rediff", { documentId, outcome: outcome.kind })
         return outcome
@@ -2558,11 +2597,19 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         if (!doc) return null
 
         // Skip redundant auto-save snapshots when content and title have not
-        // changed since the latest saved version (W05).
+        // changed since the latest saved version (W05). Ties on identical
+        // millisecond timestamps favor the later-appended version.
         if (isAutoSave && doc.versions && doc.versions.length > 0) {
-          const latest = [...doc.versions].sort(
-            (a, b) => ensureDate(b.createdAt).getTime() - ensureDate(a.createdAt).getTime()
-          )[0]
+          let latest = doc.versions[0]
+          let latestMs = ensureDate(latest.createdAt).getTime()
+          for (let i = 1; i < doc.versions.length; i += 1) {
+            const candidate = doc.versions[i]
+            const candidateMs = ensureDate(candidate.createdAt).getTime()
+            if (candidateMs >= latestMs) {
+              latest = candidate
+              latestMs = candidateMs
+            }
+          }
           if (latest && latest.content === doc.content && latest.title === doc.title) {
             return null
           }

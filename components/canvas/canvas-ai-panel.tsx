@@ -100,15 +100,30 @@ export function CanvasAiPanel({ documentId }: CanvasAiPanelProps) {
   }, [dispatchAction, workbench.promptDraft, workbench.selectedPresetAction])
 
   const retryLastAction = useCallback(() => {
-    const failedEntry = workbench.actionHistory.find((entry) => entry.status === "failed")
+    // Prefer the most recent history entry when it failed (or match the active
+    // error's actionType) so switching documents cannot replay an unrelated
+    // historical failure, and preserve targetLanguage + original prompt (A08).
+    const latest = workbench.actionHistory[0]
+    const failedEntry =
+      latest?.status === "failed"
+        ? latest
+        : workbench.actionHistory.find(
+            (entry) =>
+              entry.status === "failed" &&
+              (!actions.actionType || entry.actionType === actions.actionType)
+          )
     const retryType =
       failedEntry?.actionType ?? actions.actionType ?? workbench.selectedPresetAction
     if (retryType) {
+      const prompt = failedEntry
+        ? failedEntry.prompt.trim() || undefined
+        : workbench.promptDraft.trim() || undefined
       window.dispatchEvent(
         new CustomEvent("canvas-action", {
           detail: {
             type: retryType,
-            prompt: (failedEntry?.prompt || workbench.promptDraft).trim() || undefined,
+            targetLanguage: failedEntry?.targetLanguage,
+            prompt,
             proposalFirst: true,
           },
         })

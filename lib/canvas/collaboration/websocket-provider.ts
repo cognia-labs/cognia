@@ -187,14 +187,12 @@ export class CanvasWebSocketProvider {
       return
     }
     this.socket = socket
-
-    this.connectionState = "connected"
     this.reconnectAttempts = 0
-    this.startHeartbeat()
 
-    // Announced before the queue drains, so a peer sees who is typing rather
-    // than edits from a participant it has never heard of.
-    await this.dispatch({
+    // Stay in `"connecting"` while sending presence join and draining queued /
+    // unacked frames via `sendNow` so concurrent `broadcastOperation` calls
+    // queue behind them instead of overtaking presence join or older edits (A03).
+    await this.sendNow({
       type: "presence",
       sessionId: this.outboundSessionId(sessionId),
       participantId: participant.id,
@@ -202,6 +200,10 @@ export class CanvasWebSocketProvider {
       timestamp: Date.now(),
     })
     await this.flushMessageQueue()
+    if (this.closing || this.socket !== socket) return
+
+    this.connectionState = "connected"
+    this.startHeartbeat()
     this.announceLocalAwareness()
     this.emitEvent({ type: "connected", timestamp: new Date() })
   }
@@ -210,16 +212,22 @@ export class CanvasWebSocketProvider {
    * Manually recover a disconnected or errored transport, resetting the
    * automatic retry budget so recovery works even after retries were exhausted (A03).
    */
-  async reconnect(): Promise<void> {
-    if (!this.sessionId || !this.participant) return
+  async reconnect(): Promise<boolean> {
+    if (!this.sessionId || !this.participant) return false
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
     this.reconnectAttempts = 0
     this.closing = false
-    await this.connect(this.sessionId, this.participant)
-    await this.resume()
+    try {
+      await this.connect(this.sessionId, this.participant)
+      await this.resume()
+      return true
+    } catch {
+      this.handleDisconnect()
+      return false
+    }
   }
 
   private outboundSessionId(fallback = this.sessionId ?? ""): string {
@@ -235,7 +243,7 @@ export class CanvasWebSocketProvider {
     }
 
     if (this.socket && this.sessionId && this.participantId) {
-      void this.dispatch({
+      void this.sendNow({
         type: "presence",
         sessionId: this.outboundSessionId(),
         participantId: this.participantId,
@@ -248,6 +256,8 @@ export class CanvasWebSocketProvider {
     this.socket = null
     void socket?.close()
 
+    this.messageQueue = []
+    this.unackedOperations.clear()
     this.connectionState = "disconnected"
     this.emitEvent({ type: "disconnected", timestamp: new Date() })
   }
@@ -382,25 +392,36 @@ export class CanvasWebSocketProvider {
     return this.connectionState
   }
 
-  private async dispatch(message: WebSocketMessage): Promise<void> {
+  private async sendNow(message: WebSocketMessage): Promise<boolean> {
     const volatile = VOLATILE_FRAMES.has(message.type)
     const opId = message.type === "operation" ? operationIdOf(message.data) : null
-    if (!this.socket || this.connectionState !== "connected") {
+    if (!this.socket) {
       if (!volatile) this.messageQueue.push(message)
-      return
+      return false
     }
     if (opId) {
       this.unackedOperations.set(opId, message)
     }
     try {
       await this.socket.send(JSON.stringify(message))
+      return true
     } catch (error) {
       // A send that fails means the socket is already gone. Queue the frame so
       // the reconnect delivers it rather than dropping the edit.
       if (opId) this.unackedOperations.delete(opId)
       if (!volatile) this.messageQueue.push(message)
       log.warn("canvas frame not sent", { error: String(error) })
+      return false
     }
+  }
+
+  private async dispatch(message: WebSocketMessage): Promise<void> {
+    const volatile = VOLATILE_FRAMES.has(message.type)
+    if (!this.socket || this.connectionState !== "connected") {
+      if (!volatile) this.messageQueue.push(message)
+      return
+    }
+    await this.sendNow(message)
   }
 
   /** Tell a peer that just arrived where this client is, if it is anywhere. */
@@ -427,14 +448,23 @@ export class CanvasWebSocketProvider {
   private async flushMessageQueue(): Promise<void> {
     const unacked = [...this.unackedOperations.values()]
     const seenOpIds = new Set<string>(this.unackedOperations.keys())
-    const queued = this.messageQueue.filter((message) => {
-      if (message.type !== "operation") return true
-      const opId = operationIdOf(message.data)
-      return !opId || !seenOpIds.has(opId)
-    })
-    this.messageQueue = []
-    for (const message of [...unacked, ...queued]) {
-      await this.dispatch(message)
+    for (const message of unacked) {
+      if (this.closing || !this.socket) return
+      const ok = await this.sendNow(message)
+      if (!ok) return
+    }
+    while (this.messageQueue.length > 0 && !this.closing && this.socket) {
+      const pending = this.messageQueue
+      this.messageQueue = []
+      for (const message of pending) {
+        if (message.type === "operation") {
+          const opId = operationIdOf(message.data)
+          if (opId && seenOpIds.has(opId)) continue
+          if (opId) seenOpIds.add(opId)
+        }
+        const ok = await this.sendNow(message)
+        if (!ok) return
+      }
     }
   }
 

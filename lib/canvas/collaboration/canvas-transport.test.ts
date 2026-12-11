@@ -439,8 +439,29 @@ describe("catching up from the plane", () => {
   describe("fetchRemoteCanvasDocument (W01)", () => {
     it("hydrates metadata and Yjs content for an authorized member on a cold device", async () => {
       const plane = fakePlane()
-      await pushText(plane, "Shared ", "op-1")
-      await pushText(plane, "doc", "op-2")
+      const author = new CanvasCRDTStore()
+      const authorSession = author.createSession("doc-remote", "", { pending: true })
+      const updates: CRDTOperation[] = []
+      author.onLocalUpdate(authorSession.id, (op) => updates.push(op))
+      author.applyLocalUpdate(authorSession.id, {
+        type: "insert",
+        position: 0,
+        text: "Shared ",
+        origin: "author",
+      })
+      author.applyLocalUpdate(authorSession.id, {
+        type: "insert",
+        position: 7,
+        text: "doc",
+        origin: "author",
+      })
+      for (const [index, op] of updates.entries()) {
+        await plane.client.pushCanvasUpdate("org-1", "doc-remote", {
+          update: op.update,
+          operationId: `op-${index + 1}`,
+        })
+      }
+      author.closeSession(authorSession.id)
       const client = {
         ...plane.client,
         getCanvasDocument: jest.fn(async () => ({

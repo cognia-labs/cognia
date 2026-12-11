@@ -272,4 +272,48 @@ describe("CanvasAiPanel", () => {
     ])
     expect(actionsRef.current.retry).not.toHaveBeenCalled()
   })
+
+  it("preserves targetLanguage on translate retry without injecting unrelated promptDraft (A08)", async () => {
+    const user = userEvent.setup()
+    const id = seedDoc()
+    act(() => {
+      useArtifactStore.getState().updateCanvasWorkbench(id, { promptDraft: "unrelated draft" })
+      useArtifactStore.getState().appendCanvasActionHistory(id, {
+        id: "h-translate-fail",
+        requestId: "h-translate-fail",
+        actionType: "translate",
+        targetLanguage: "Japanese",
+        prompt: "",
+        scope: "document",
+        entryPoint: "toolbar",
+        createdAt: new Date(),
+        status: "failed",
+        error: "503",
+        attachmentSummary: [],
+      })
+    })
+    actionsRef.current.actionType = "translate"
+    actionsRef.current.error = "503"
+    actionsRef.current.errorKind = "failed"
+    actionsRef.current.retryable = true
+
+    const dispatched: Array<Record<string, unknown>> = []
+    const handler = (event: Event) => {
+      dispatched.push((event as CustomEvent<Record<string, unknown>>).detail)
+    }
+    window.addEventListener("canvas-action", handler)
+    render(<CanvasAiPanel documentId={id} />)
+
+    await user.click(screen.getByTestId("canvas-ai-retry"))
+    window.removeEventListener("canvas-action", handler)
+
+    expect(dispatched).toEqual([
+      expect.objectContaining({
+        type: "translate",
+        targetLanguage: "Japanese",
+        prompt: undefined,
+        proposalFirst: true,
+      }),
+    ])
+  })
 })

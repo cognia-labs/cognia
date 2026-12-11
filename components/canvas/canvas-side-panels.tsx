@@ -42,6 +42,7 @@ import {
   InfoIcon,
 } from "lucide-react"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
+import { flushPendingCanvasEdits } from "@/lib/canvas/pending-edits"
 import {
   CANVAS_RIGHT_MODE_PERCENT,
   useCanvasLayoutStore,
@@ -136,9 +137,17 @@ function CanvasAiActionsRenderer({ inputs }: CanvasInputs) {
 }
 
 function CanvasResourceChatRenderer({ inputs }: CanvasInputs) {
-  // Read at call time so the chat always quotes the newest buffer without the
-  // panel depending on (and re-rendering for) every keystroke.
-  const getResourceContext = useCallback(() => inputs.getState().document?.content ?? "", [inputs])
+  // Flush pending editor/collaborative buffers and read at call time so the
+  // chat always quotes the newest text without re-rendering per keystroke (W04).
+  const getResourceContext = useCallback(() => {
+    const id = inputs.getState().activeId
+    if (id) {
+      flushPendingCanvasEdits(id)
+      const latest = useArtifactStore.getState().canvasDocuments[id]
+      if (latest) return latest.content
+    }
+    return inputs.getState().document?.content ?? ""
+  }, [inputs])
   return <ResourceWorkbenchChatPanel getResourceContext={getResourceContext} />
 }
 
@@ -730,6 +739,7 @@ function ExecutionHost({ documentId }: { documentId: string }) {
   const availability = availabilityFor(language)
 
   const run = useCallback(() => {
+    flushPendingCanvasEdits(documentId)
     const current = useArtifactStore.getState().canvasDocuments[documentId]
     if (!current) return
     void execute(current.content, current.language)
