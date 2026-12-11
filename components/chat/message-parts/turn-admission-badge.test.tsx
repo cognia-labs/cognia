@@ -29,7 +29,9 @@ jest.mock("@/lib/db/messages", () => ({
 const mockQueryRunStatus = jest.fn()
 const mockRehydrateDecisions = jest.fn<Promise<number>, unknown[]>(async () => 0)
 const mockClearPendingRun = jest.fn()
+const mockApplyRecoveredOutcome = jest.fn<Promise<boolean>, unknown[]>(async () => true)
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
+  applyRecoveredRemoteRunOutcome: (...args: unknown[]) => mockApplyRecoveredOutcome(...args),
   queryRemoteExternalRunStatus: (...args: unknown[]) => mockQueryRunStatus(...args),
   rehydrateRemotePendingDecisions: (...args: unknown[]) => mockRehydrateDecisions(...args),
   clearPendingRemoteRun: (...args: unknown[]) => mockClearPendingRun(...args),
@@ -241,6 +243,7 @@ describe("TurnAdmissionBadge", () => {
     rerender(<TurnAdmissionBadge message={completedMsg} sessionId={SID} />)
     // Switching message.id/runId resets previous outcomeProbe state automatically.
     expect(screen.queryByTestId("turn-admission-retry-anyway")).not.toBeInTheDocument()
+    mockApplyRecoveredOutcome.mockClear()
     mockQueryRunStatus.mockResolvedValueOnce({
       run: {
         runId: "rer_orig_2",
@@ -248,12 +251,17 @@ describe("TurnAdmissionBadge", () => {
         agentId: "eac_1",
         state: "completed",
         seq: 9,
+        finalResponse: "Recovered answer",
       },
       activeRuns: [],
       pendingDecisions: [],
     })
     fireEvent.click(screen.getByTestId("turn-admission-check-status"))
     await waitFor(() => expect(mockClearPendingRun).toHaveBeenCalledWith(SID, "rer_orig_2"))
+    expect(mockApplyRecoveredOutcome).toHaveBeenCalledWith(
+      SID,
+      expect.objectContaining({ runId: "rer_orig_2", finalResponse: "Recovered answer" })
+    )
     const storedAfterComplete = useChatStore.getState().sessions[SID].messages[0]
     expect(storedAfterComplete.metadata).not.toHaveProperty("turnAdmission")
     expect(retryMock).not.toHaveBeenCalled()

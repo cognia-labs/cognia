@@ -943,15 +943,17 @@ export async function reconcileHostExternalAgentConfigs(
   // `runId` pins in `externalAgentConfigRevisions.leaseRuns` that would block
   // GC forever, and every changed verdict above appended a revision.
   try {
-    const [
-      { activeRemoteExternalRuns },
-      { listAdmittedExternalAgentLeaseRunIds, reconcileExternalAgentRunLeases },
-    ] = await Promise.all([
-      import("../runtimes/remote/remote-run-service"),
-      import("../policy/run-admission"),
-    ])
+    const [remoteRuns, { listAdmittedExternalAgentLeaseRunIds, reconcileExternalAgentRunLeases }] =
+      await Promise.all([
+        import("../runtimes/remote/remote-run-service"),
+        import("../policy/run-admission"),
+      ])
+    const activeServiceIds =
+      typeof remoteRuns.listActiveExternalAgentLeaseRunIds === "function"
+        ? remoteRuns.listActiveExternalAgentLeaseRunIds()
+        : remoteRuns.activeRemoteExternalRuns().map((run) => run.runId)
     const liveRunIds = new Set<string>([
-      ...activeRemoteExternalRuns().map((run) => run.runId),
+      ...activeServiceIds,
       ...listAdmittedExternalAgentLeaseRunIds(),
     ])
     await reconcileExternalAgentRunLeases(liveRunIds, deps.now?.())

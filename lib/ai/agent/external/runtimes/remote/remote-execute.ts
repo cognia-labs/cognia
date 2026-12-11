@@ -108,6 +108,12 @@ export interface RemoteExecuteOptions {
   onDispatching?: () => void
   /** Admission acknowledged by the Host; a refusal never consumes a reset. */
   onStarted?: () => void
+  /**
+   * Registers the run's pinned cancel function once subscribed so Stop /
+   * closeSession can await cancellation on the live pinned target without
+   * double-sending or firing before dispatch (R-09, P2-5).
+   */
+  onCancelHandle?: (cancel: () => Promise<void>) => void
   /** The model this conversation picked, replayed onto the host's session. */
   model?: string
   /** The composer's thinking level, in the app's vocabulary. */
@@ -380,11 +386,48 @@ export async function executeOnRemoteHostAgent(
   })
   let ended = false
   let stop = () => {}
+  let dispatchedOnWire = false
+  let abortedByOwner = false
+  let startRpcPromise: Promise<Awaited<ReturnType<typeof startRemoteExternalTurn>>> | undefined
+  let pendingCancelDelivery: Promise<void> | undefined
+
+  const releaseSubscriptionOnce = () => {
+    const fn = stop
+    stop = () => {}
+    fn()
+  }
+
+  /**
+   * Cancel on the pinned `(runId, workspaceOrigin)` while the origin pin is
+   * still alive (`pin.refs > 0`), sharing one in-flight promise between
+   * `onCancelHandle` and `options.signal` abort (R-09, P2-5).
+   */
+  const sendPinnedCancel = (): Promise<void> => {
+    if (!dispatchedOnWire) return Promise.resolve()
+    if (pendingCancelDelivery) return pendingCancelDelivery
+    pendingCancelDelivery = (async () => {
+      const cancelled = await cancelRemoteExternalTurn(runId, workspaceOrigin)
+      if (!cancelled && startRpcPromise) {
+        const res = await startRpcPromise.catch(() => undefined)
+        if (res?.started) {
+          await cancelRemoteExternalTurn(runId, workspaceOrigin)
+        }
+      }
+    })()
+    return pendingCancelDelivery
+  }
+
   const abandon = (reason: "control_lost" | "owner_aborted") => {
     if (ended) return
     ended = true
     controlLoss.dispose()
-    stop()
+    if (reason === "owner_aborted" && pendingCancelDelivery) {
+      // Keep `runOrigins` pinned until the cancel RPC finishes reading its
+      // pinned target (`assertCurrent()`), then tear down the subscription (R-09).
+      void pendingCancelDelivery.catch(() => undefined).finally(releaseSubscriptionOnce)
+    } else {
+      releaseSubscriptionOnce()
+    }
     if (reason === "control_lost") {
       markPendingRemoteRunUnknown(options.chatSessionId, runId)
     } else {
@@ -429,24 +472,10 @@ export async function executeOnRemoteHostAgent(
     onControlLost: options.onControlLost,
     onReconnected: options.onReconnected,
   })
-  let dispatchedOnWire = false
-  let abortedByOwner = false
-  let startRpcPromise: Promise<Awaited<ReturnType<typeof startRemoteExternalTurn>>> | undefined
   const abort = () => {
     abortedByOwner = true
     if (dispatchedOnWire) {
-      // Send cancel to the pinned runId + origin Host (A10). If the start RPC
-      // is still in flight, also cancel once it acknowledges `started: true`.
-      void cancelRemoteExternalTurn(runId, workspaceOrigin).catch(() => undefined)
-      if (startRpcPromise) {
-        void startRpcPromise
-          .then((res) => {
-            if (res?.started) {
-              void cancelRemoteExternalTurn(runId, workspaceOrigin).catch(() => undefined)
-            }
-          })
-          .catch(() => undefined)
-      }
+      void sendPinnedCancel().catch(() => undefined)
     }
     abandon("owner_aborted")
   }
@@ -558,6 +587,7 @@ export async function executeOnRemoteHostAgent(
     workspaceOrigin
   )
 
+  options.onCancelHandle?.(sendPinnedCancel)
   options.signal?.addEventListener("abort", abort, { once: true })
   try {
     if (options.signal?.aborted) abort()
@@ -638,13 +668,13 @@ export async function executeOnRemoteHostAgent(
     if (!started) return await finished
     if (abortedByOwner) {
       if (started.started) {
-        void cancelRemoteExternalTurn(runId, workspaceOrigin).catch(() => undefined)
+        void sendPinnedCancel().catch(() => undefined)
       }
       return await finished
     }
     if (!started.started) {
       clearPendingRemoteRun(options.chatSessionId, runId)
-      stop()
+      releaseSubscriptionOnce()
       return null
     }
     options.onStarted?.()
@@ -653,7 +683,11 @@ export async function executeOnRemoteHostAgent(
     ended = true
     controlLoss.dispose()
     options.signal?.removeEventListener("abort", abort)
-    stop()
+    if (pendingCancelDelivery) {
+      void pendingCancelDelivery.catch(() => undefined).finally(releaseSubscriptionOnce)
+    } else {
+      releaseSubscriptionOnce()
+    }
   }
 }
 

@@ -41,6 +41,17 @@ export function DesktopMessageSourceProvider({ children }: { children: React.Rea
     install(() =>
       import("@/lib/companion/desktop-write-source").then((m) => m.installDesktopWriteSource())
     )
+    // R-11 (A6): reconcile persisted external-agent config revision leases
+    // orphaned by a previous Desktop Host hard exit / crash.
+    void Promise.all([
+      import("@/lib/ai/agent/external/policy/run-admission"),
+      import("@/lib/ai/agent/external/runtimes/remote/remote-run-service"),
+    ])
+      .then(([{ reconcileExternalAgentRunLeases }, { listActiveExternalAgentLeaseRunIds }]) => {
+        if (cancelled) return
+        return reconcileExternalAgentRunLeases(new Set(listActiveExternalAgentLeaseRunIds()))
+      })
+      .catch(() => undefined)
     // CLI bridge renderer round-trips (twin context / agent teams) ride the
     // same provider lifecycle — Tauri-only, torn down with the others.
     install(() =>

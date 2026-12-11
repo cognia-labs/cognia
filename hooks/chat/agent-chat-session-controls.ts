@@ -106,10 +106,12 @@ export async function abortRunningChatTurn(
     // Durable HostState action owns the interrupt; the runner retries it
     // with the same action id after reconnect.
   } else if (pairedStop) {
-    // Paired external turn: abort local signal first so late frames are ignored,
-    // then await the pinned runId + origin Host cancel RPC (A10).
+    // R-09 (A10): start the pinned cancel RPC BEFORE aborting `gatewayController`
+    // so the shared `pendingCancelDelivery` promise captures the live `runOrigins`
+    // pin (`pin.refs > 0`) and avoids duplicate or broken cancel calls.
+    const cancelling = pairedStop.cancel()
     gatewayController?.abort()
-    await pairedStop.cancel()
+    await cancelling
   } else if (gatewayController) {
     gatewayController.abort()
   } else if (
@@ -386,9 +388,15 @@ export async function closeChatSession(
   try {
     const localController = standaloneAbortRef.current.get(sessionId)
     const gatewayController = externalGatewayAbortRef.current.get(sessionId)
+    const pairedStop = pairedExternalRunStops.get(sessionId)
     if (localController) {
       localController.abort()
       standaloneAbortRef.current.delete(sessionId)
+    } else if (pairedStop) {
+      // P2-5 (A10): closing a paired external chat tab cancels the pinned Host run.
+      const cancelling = pairedStop.cancel()
+      gatewayController?.abort()
+      await cancelling
     } else if (gatewayController) gatewayController.abort()
     else if (handle) await handle.cancel()
     else await closeSession(sessionId)

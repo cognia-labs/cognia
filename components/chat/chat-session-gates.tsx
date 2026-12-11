@@ -107,6 +107,19 @@ export function ChatSessionGates({
         return
       }
       if (outcome?.status !== "running") {
+        if (outcome?.status === "completed" && outcome.inspection?.run) {
+          const { applyRecoveredRemoteRunOutcome } =
+            await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+          if (
+            !cancelled &&
+            gen === recoveryGen &&
+            typeof applyRecoveredRemoteRunOutcome === "function"
+          ) {
+            await applyRecoveredRemoteRunOutcome(sessionId, outcome.inspection.run).catch(
+              () => undefined
+            )
+          }
+        }
         stopLive?.()
         stopLive = undefined
       } else if (outcome.stop) {

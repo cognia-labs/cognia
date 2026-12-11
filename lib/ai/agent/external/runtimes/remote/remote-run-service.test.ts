@@ -2960,4 +2960,138 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
       await fixture.dispose()
     }
   })
+
+  it("R-07: keeps runStatus as running instead of unknown while workspace.settle is in flight", async () => {
+    let releaseWorkspace!: () => void
+    const settleStarted = new Promise<void>((resolve) => {
+      // resolved when workspace.settle enters
+      h.workspaceSettle = async () => {
+        resolve()
+        await new Promise<void>((done) => {
+          releaseWorkspace = done
+        })
+      }
+    })
+    const undo = __setRemoteRunDepsForTests({
+      openWorkspace: async () => ({
+        workingDirectory: "/tmp/ws",
+        settle: async () => {
+          await h.workspaceSettle?.()
+        },
+      }),
+      placeRun: async () => ({ workingDirectory: "/tmp/ws" }),
+    })
+    try {
+      await startRemoteExternalRun({
+        runId: "r07-settling",
+        chatSessionId: "chat-r07",
+        stamp: STAMP,
+        prompt: "build",
+        callerDeviceId: "phone-r07",
+      })
+      h.finish({ finalResponse: "built ok" })
+      await settleStarted
+
+      // During workspace.settle(), runStatus must still report `running`, never `unknown`.
+      const during = inspectRemoteExternalRuns({
+        chatSessionId: "chat-r07",
+        runId: "r07-settling",
+        callerDeviceId: "phone-r07",
+      })
+      expect(during.run?.state).toBe("running")
+
+      releaseWorkspace()
+      await flush()
+
+      const after = inspectRemoteExternalRuns({
+        chatSessionId: "chat-r07",
+        runId: "r07-settling",
+        callerDeviceId: "phone-r07",
+      })
+      expect(after.run?.state).toBe("completed")
+      expect(after.run?.finalResponse).toBe("built ok")
+    } finally {
+      undo()
+    }
+  })
+
+  it("R-08: cancelRemoteExternalRun honours cancellation while startRemoteExternalRun is still in startingRuns", async () => {
+    let resolveAdmit!: (v: Awaited<ReturnType<typeof h.admit>>) => void
+    const undo = __setRemoteRunDepsForTests({
+      admit: () =>
+        new Promise((resolve) => {
+          resolveAdmit = resolve
+        }),
+    })
+    try {
+      const startPromise = startRemoteExternalRunImpl({
+        runId: "r08-starting-cancel",
+        chatSessionId: "chat-r08",
+        stamp: STAMP,
+        prompt: "slow admit",
+        callerDeviceId: "phone-r08",
+      })
+      expect(isRemoteExternalRunActive("r08-starting-cancel")).toBe(true)
+
+      // Foreign device cannot cancel it.
+      await expect(cancelRemoteExternalRun("r08-starting-cancel", "other-phone")).resolves.toBe(
+        false
+      )
+      // Owning device cancels while still in `startingRuns`.
+      await expect(cancelRemoteExternalRun("r08-starting-cancel", "phone-r08")).resolves.toBe(true)
+
+      const rec = record()
+      resolveAdmit({
+        ok: true,
+        run: { runId: "r08-starting-cancel", record: rec, config: rec.config },
+      })
+      const started = await startPromise
+      expect(started.started).toBe(false)
+      expect(h.released).toContain("r08-starting-cancel")
+      expect(isRemoteExternalRunActive("r08-starting-cancel")).toBe(false)
+      expect(
+        inspectRemoteExternalRuns({
+          chatSessionId: "chat-r08",
+          runId: "r08-starting-cancel",
+          callerDeviceId: "phone-r08",
+        }).run?.state
+      ).toBe("cancelled")
+    } finally {
+      undo()
+    }
+  })
+
+  it("P2-4: preserves streamed text deltas into finalResponse when a run fails mid-turn", async () => {
+    await startRemoteExternalRun({
+      runId: "p2-4-partial",
+      chatSessionId: "chat-p2-4",
+      stamp: STAMP,
+      prompt: "stream",
+      callerDeviceId: "phone-p2-4",
+    })
+    h.emit({
+      type: "message_delta",
+      sessionId: "ext-p2-4",
+      timestamp: new Date(),
+      delta: "partial ",
+    } as never)
+    h.emit({
+      type: "message_delta",
+      sessionId: "ext-p2-4",
+      timestamp: new Date(),
+      delta: "answer",
+    } as never)
+    h.fail(new Error("boom mid-stream"))
+    await flush()
+
+    const view = inspectRemoteExternalRuns({
+      chatSessionId: "chat-p2-4",
+      runId: "p2-4-partial",
+      callerDeviceId: "phone-p2-4",
+    })
+    expect(view.run).toMatchObject({
+      state: "failed",
+      finalResponse: "partial answer",
+    })
+  })
 })

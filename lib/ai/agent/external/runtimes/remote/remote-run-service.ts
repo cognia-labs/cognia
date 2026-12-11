@@ -457,9 +457,16 @@ const runs = new Map<string, ActiveRun>()
 /**
  * Synchronously reserved `runId`s in flight between admission and `runs.set`
  * so concurrent submissions with the same `runId` cannot race past `runs.has`
- * and spawn duplicate executions sharing one lease/active slot (A7).
+ * and spawn duplicate executions sharing one lease/active slot (A7), and so a
+ * `cancelRemoteExternalRun` arriving during admission/mount cancels cleanly (R-08).
  */
-const startingRuns = new Set<string>()
+interface StartingRunEntry {
+  chatSessionId: string
+  agentId: string
+  deviceId?: string
+  cancelled: boolean
+}
+const startingRuns = new Map<string, StartingRunEntry>()
 const decisions = new Map<string, PendingDecision>()
 
 /** A remote correlation id is not an execution row. Mint the Host-owned run. */
@@ -1318,9 +1325,9 @@ async function settle(
   run.settled = true
   if (run.heartbeat) clearInterval(run.heartbeat)
   releaseDecisionsForRun(run.runId, "abandoned")
-  if (runs.get(run.runId) === run) {
-    runs.delete(run.runId)
-  }
+  // R-07: keep `run` in `runs` while `workspace.settle(...)` runs so `runStatus`
+  // queries never observe a transient `"unknown"` window that unlocks blind Retry.
+  // `run.settled = true` already fences duplicate settles and late frames.
   let finalTerminal: "completed" | "failed" | "cancelled" = terminal
   try {
     let finalError = error
@@ -1369,6 +1376,9 @@ async function settle(
       ...(run.workspaceUnavailable ? { workspaceUnavailable: run.workspaceUnavailable } : {}),
     }
     recordSettledOutcome(outcomeRecord)
+    if (runs.get(run.runId) === run) {
+      runs.delete(run.runId)
+    }
     await deps.persistRunOutcome(outcomeRecord).catch(() => undefined)
     const published = publishInOrder(run, frame)
     // After the first attempt has finished, so a copy never overtakes the
@@ -1376,6 +1386,9 @@ async function settle(
     void published.catch(() => undefined).finally(() => retransmitTerminal(frame))
     await published
   } finally {
+    if (runs.get(run.runId) === run) {
+      runs.delete(run.runId)
+    }
     await deps.release(run.runId)
   }
   return finalTerminal
@@ -1666,7 +1679,13 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
   if (runs.has(request.runId) || startingRuns.has(request.runId)) {
     throw new Error(`external agent run ${request.runId} is already active`)
   }
-  startingRuns.add(request.runId)
+  const startingEntry: StartingRunEntry = {
+    chatSessionId: request.chatSessionId,
+    agentId: request.stamp.configId,
+    ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
+    cancelled: false,
+  }
+  startingRuns.set(request.runId, startingEntry)
   let admittedLease = false
   let leaseOwnedByRun = false
   let manager: ExternalRunManager
@@ -1678,9 +1697,55 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
     const admission = await deps.admit(request.runId, request.stamp)
     if (!admission.ok) return { started: false, refusal: admission.refusal }
     admittedLease = true
+    if (startingEntry.cancelled) {
+      const cancelledOutcome: SettledRunOutcome = {
+        runId: request.runId,
+        chatSessionId: request.chatSessionId,
+        agentId: admission.run.record.configId,
+        ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
+        state: "cancelled",
+        seq: 0,
+        error: "Cancelled before start",
+        settledAt: deps.now(),
+      }
+      recordSettledOutcome(cancelledOutcome)
+      await deps.persistRunOutcome(cancelledOutcome).catch(() => undefined)
+      return {
+        started: false,
+        refusal: {
+          kind: "readiness",
+          status: "blocked",
+          reason: "Cancelled before start",
+          current: admission.run.record,
+        },
+      }
+    }
 
     manager = await deps.getManager()
     record = admission.run.record
+    if (startingEntry.cancelled) {
+      const cancelledOutcome: SettledRunOutcome = {
+        runId: request.runId,
+        chatSessionId: request.chatSessionId,
+        agentId: record.configId,
+        ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
+        state: "cancelled",
+        seq: 0,
+        error: "Cancelled before start",
+        settledAt: deps.now(),
+      }
+      recordSettledOutcome(cancelledOutcome)
+      await deps.persistRunOutcome(cancelledOutcome).catch(() => undefined)
+      return {
+        started: false,
+        refusal: {
+          kind: "readiness",
+          status: "blocked",
+          reason: "Cancelled before start",
+          current: record,
+        },
+      }
+    }
     try {
       agentId = await mountHostConfigAgent(
         manager,
@@ -1695,6 +1760,30 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
           kind: "readiness",
           status: "blocked",
           reason: cause instanceof Error ? cause.message : String(cause),
+          current: record,
+        },
+      }
+    }
+
+    if (startingEntry.cancelled) {
+      const cancelledOutcome: SettledRunOutcome = {
+        runId: request.runId,
+        chatSessionId: request.chatSessionId,
+        agentId,
+        ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
+        state: "cancelled",
+        seq: 0,
+        error: "Cancelled before start",
+        settledAt: deps.now(),
+      }
+      recordSettledOutcome(cancelledOutcome)
+      await deps.persistRunOutcome(cancelledOutcome).catch(() => undefined)
+      return {
+        started: false,
+        refusal: {
+          kind: "readiness",
+          status: "blocked",
+          reason: "Cancelled before start",
           current: record,
         },
       }
@@ -1901,6 +1990,26 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
               } else if (event.type === "elicitation_complete" && event.elicitationId) {
                 forget(remoteDecisionId(run.runId, event.elicitationId))
               }
+              // P2-4: accumulate streamed text deltas so mid-turn cancel/throw
+              // still preserves partial output in the persisted run outcome.
+              if (
+                event.type === "message_delta" ||
+                event.type === "text_delta" ||
+                event.type === "content_block_delta"
+              ) {
+                const chunk =
+                  typeof (event as { delta?: unknown }).delta === "string"
+                    ? (event as { delta: string }).delta
+                    : typeof (event as { text?: unknown }).text === "string"
+                      ? (event as { text: string }).text
+                      : ""
+                if (chunk) {
+                  const prev = run.finalResponse ?? ""
+                  if (prev.length < MAX_PERSISTED_FINAL_RESPONSE_CHARS) {
+                    run.finalResponse = (prev + chunk).slice(0, MAX_PERSISTED_FINAL_RESPONSE_CHARS)
+                  }
+                }
+              }
               // A dropped frame is a hole the client can see (its `seq` gap) and
               // recover from; a crashed host is neither.
               void emit(run, event).catch(() => undefined)
@@ -1926,7 +2035,9 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       const settledUsage = (result as { tokenUsage?: ExternalAgentTokenUsage } | null)?.tokenUsage
       if (settledUsage) run.tokenUsage = settledUsage
       const settledFinalResponse = (result as { finalResponse?: string } | null)?.finalResponse
-      if (typeof settledFinalResponse === "string") run.finalResponse = settledFinalResponse
+      if (typeof settledFinalResponse === "string" && settledFinalResponse.length > 0) {
+        run.finalResponse = settledFinalResponse
+      }
       await reportSessionModels(run, manager)
       // The manager reports a turn the agent could not run (not connected,
       // refused, crashed mid-turn) as a result, not a throw. Settling that as
@@ -1986,7 +2097,15 @@ export async function cancelRemoteExternalRun(
   callerDeviceId?: string
 ): Promise<boolean> {
   const run = runs.get(runId)
-  if (!run) return false
+  if (!run) {
+    // R-08: honour cancellation while `startRemoteExternalRun` is still in
+    // admission/mount so an early Stop cannot be silently dropped.
+    const starting = startingRuns.get(runId)
+    if (!starting) return false
+    if (starting.deviceId && callerDeviceId !== starting.deviceId) return false
+    starting.cancelled = true
+    return true
+  }
   if (run.deviceId && callerDeviceId !== run.deviceId) return false
   run.cancel?.()
   if (run.workspace || run.workspacePending) await run.execution
@@ -2014,9 +2133,14 @@ export function countActiveRemoteExternalRuns(): number {
   return runs.size + startingRuns.size
 }
 
-/** True while `runId` is streaming or reserved in admission/mount (A7, Supp-2). */
+/** True while `runId` holds a live Host run, admission reservation, or session watch (A7, R-10, Supp-2). */
 export function isRemoteExternalRunActive(runId: string): boolean {
-  return runs.has(runId) || startingRuns.has(runId)
+  return runs.has(runId) || startingRuns.has(runId) || sessionWatches.has(runId)
+}
+
+/** All run/watch IDs currently holding config-revision leases in this Host process (A6, R-10). */
+export function listActiveExternalAgentLeaseRunIds(): string[] {
+  return [...new Set([...runs.keys(), ...startingRuns.keys(), ...sessionWatches.keys()])]
 }
 
 /**

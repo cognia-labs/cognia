@@ -1628,21 +1628,15 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // shape over the companion plane, so everything downstream of this
     // call — the coalescer, the parts, the failure and fallback paths —
     // is shared rather than duplicated per lane.
-    if (hostSelection && executeOnRemoteHostAgent && remoteRunId) {
-      const [{ captureTaskWorkspaceOrigin }, { cancelRemoteExternalTurn }] = await Promise.all([
-        import("@/lib/task-workspace/origin"),
-        import("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
-      ])
-      const pinnedOrigin = captureTaskWorkspaceOrigin()
-      unregisterPairedStop = registerPairedExternalRunStop(sessionId, remoteRunId, async () => {
-        await cancelRemoteExternalTurn(remoteRunId, pinnedOrigin)
-      })
-    }
     const result =
       hostSelection && executeOnRemoteHostAgent && remoteRunId
         ? await executeOnRemoteHostAgent(externalExecutionPrompt, {
             contentSafety: sendOptions.contentSafety,
             signal: gatewayController.signal,
+            onCancelHandle: (cancel) => {
+              unregisterPairedStop?.()
+              unregisterPairedStop = registerPairedExternalRunStop(sessionId, remoteRunId, cancel)
+            },
             // The host's closed turn protocol has no permission override.
             // Read-only asides fall back before here; unlocked asides use
             // the same config stamp/default authority as their main chat.

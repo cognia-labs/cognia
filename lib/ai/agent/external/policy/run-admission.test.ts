@@ -217,6 +217,16 @@ describe("releaseExternalAgentRun", () => {
     })
     const [revision] = await listExternalAgentConfigRevisions(created.configId)
     expect(revision.leaseRuns).toEqual([])
+
+    // R-10: a Host-local admitted lease (no ownerDeviceId) cannot be released by a paired device.
+    await admitExternalAgentRun("host-local-run", stampOf(created), live)
+    await expect(
+      releaseExternalAgentRun("host-local-run", {
+        callerDeviceId: "device-b",
+        isActiveRun: () => false,
+      })
+    ).rejects.toThrow(/does not belong/)
+    await releaseExternalAgentRun("host-local-run")
   })
 
   it("reconciles orphaned leases left after hard exit and sweeps superseded revisions (A6)", async () => {

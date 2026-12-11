@@ -1211,4 +1211,24 @@ describe("the turn's images", () => {
     })
     expect(cancelled).toContain("run-abort-1")
   })
+
+  it("R-09 / P2-5: keeps subscription pin alive until cancel resolves and skips cancel RPC before dispatch", async () => {
+    let cancelHandle: (() => Promise<void>) | undefined
+    const controller = new AbortController()
+    // Pre-dispatch abort (before startRemoteExternalTurn hits wire) sends no cancel RPC.
+    const preDispatch = executeOnRemoteHostAgent("go", {
+      stamp: STAMP,
+      chatSessionId: "chat-pre-abort",
+      newRunId: () => "run-pre-abort",
+      signal: controller.signal,
+      onCancelHandle: (fn) => {
+        cancelHandle = fn
+      },
+    })
+    expect(cancelHandle).toBeDefined()
+    await cancelHandle!()
+    controller.abort()
+    await preDispatch
+    expect(cancelled).not.toContain("run-pre-abort")
+  })
 })

@@ -100,11 +100,12 @@ async function resolveDeps(deps?: Partial<RunAdmissionDeps>): Promise<RunAdmissi
  * terminal state, or the revision is pinned forever and never collected.
  */
 /**
- * In-process ownership table for standalone leases admitted via
- * `external_agent_admit_run` (补充 2). Maps `runId -> ownerDeviceId` so a
- * paired device cannot drop another device's live lease.
+ * In-process ownership table for leases admitted in this Host process (补充 2, R-10).
+ * Maps `runId -> ownerDeviceId` (`null` for Host-local runs, `string` for a
+ * paired device) so a paired device can neither release another device's lease
+ * nor a Host-local lease.
  */
-const admittedLeaseOwners = new Map<string, string>()
+const admittedLeaseOwners = new Map<string, string | null>()
 
 /** Standalone admitted run IDs still held in this Host process (A6). */
 export function listAdmittedExternalAgentLeaseRunIds(): string[] {
@@ -146,9 +147,7 @@ export async function admitExternalAgentRun(
   }
 
   await leaseExternalAgentConfigRevision(record.revision, runId)
-  if (options?.ownerDeviceId) {
-    admittedLeaseOwners.set(runId, options.ownerDeviceId)
-  }
+  admittedLeaseOwners.set(runId, options?.ownerDeviceId ?? null)
   return { ok: true, run: { runId, record, config: record.config } }
 }
 
@@ -161,7 +160,7 @@ export async function admitExternalAgentRun(
  *
  * When invoked via an external RPC, callers pass `callerDeviceId` and
  * `isActiveRun` so an explicit release cannot drop the revision pin of a still-
- * running Host turn or another paired device's lease (补充 2).
+ * running Host turn, a Host-local run, or another paired device's lease (补充 2, R-10).
  */
 export async function releaseExternalAgentRun(
   runId: string,
@@ -173,9 +172,14 @@ export async function releaseExternalAgentRun(
   if (options?.isActiveRun?.(runId)) {
     throw new Error(`Cannot release config lease while external agent run ${runId} is active`)
   }
-  const owner = admittedLeaseOwners.get(runId)
-  if (owner && options?.callerDeviceId !== owner) {
-    throw new Error(`External agent run lease ${runId} does not belong to this caller`)
+  if (admittedLeaseOwners.has(runId)) {
+    const owner = admittedLeaseOwners.get(runId)
+    if (owner === null && options?.callerDeviceId !== undefined) {
+      throw new Error(`External agent run lease ${runId} does not belong to this caller`)
+    }
+    if (typeof owner === "string" && options?.callerDeviceId !== owner) {
+      throw new Error(`External agent run lease ${runId} does not belong to this caller`)
+    }
   }
   admittedLeaseOwners.delete(runId)
   await releaseExternalAgentConfigLeases(runId)

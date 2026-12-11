@@ -4126,13 +4126,16 @@ async function externalAgentReleaseRun(
     typeof payload.callerDeviceId === "string" && payload.callerDeviceId.length > 0
       ? payload.callerDeviceId
       : undefined
-  const [{ releaseExternalAgentRun }, { activeRemoteExternalRuns }] = await Promise.all([
+  const [{ releaseExternalAgentRun }, remoteRuns] = await Promise.all([
     import("@/lib/ai/agent/external/policy/run-admission"),
     import("@/lib/ai/agent/external/runtimes/remote/remote-run-service"),
   ])
   await releaseExternalAgentRun(runId, {
     callerDeviceId,
-    isActiveRun: (id) => activeRemoteExternalRuns().some((run) => run.runId === id),
+    isActiveRun: (id) =>
+      typeof remoteRuns.isRemoteExternalRunActive === "function"
+        ? remoteRuns.isRemoteExternalRunActive(id)
+        : remoteRuns.activeRemoteExternalRuns().some((run) => run.runId === id),
   })
   return { released: true }
 }

@@ -835,6 +835,88 @@ function attachRecoveredRunningStream(input: {
  * Reconcile a persisted in-flight or unknown-outcome remote external run after
  * mobile cold start or reopening from a needs-input push (F3, F8, F9).
  */
+/**
+ * Surface a recovered completed run's persisted `finalResponse` and `tokenUsage`
+ * into the conversation transcript if the assistant reply was lost during
+ * disconnect or Host restart (R-06 / F2). Idempotent when the reply is already
+ * present after the last user message.
+ */
+export async function applyRecoveredRemoteRunOutcome(
+  chatSessionId: string,
+  run:
+    | {
+        runId: string
+        state: string
+        finalResponse?: string
+        tokenUsage?: import("@/types/agent/external-agent").ExternalAgentTokenUsage
+      }
+    | undefined
+): Promise<boolean> {
+  if (!run || run.state !== "completed") return false
+  const text = run.finalResponse?.trim()
+  if (!text) return false
+
+  const [
+    { useChatStore },
+    { persistMessages },
+    { attachUsageToLastAssistant },
+    { externalTokenUsageToUsageInfo },
+  ] = await Promise.all([
+    import("@/stores/chat"),
+    import("@/lib/db/messages"),
+    import("@/lib/chat/message-run-metadata"),
+    import("@/lib/usage/usage-info"),
+  ])
+
+  const slice = useChatStore.getState().sessions[chatSessionId]
+  const messages = slice?.messages ?? []
+  let lastUserIdx = -1
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === "user") {
+      lastUserIdx = i
+      break
+    }
+  }
+  const trailingAssistant =
+    lastUserIdx >= 0
+      ? messages.slice(lastUserIdx + 1).find((m) => m.role === "assistant")
+      : messages.length > 0 && messages[messages.length - 1]?.role === "assistant"
+        ? messages[messages.length - 1]
+        : undefined
+  const alreadyHasText =
+    trailingAssistant?.parts?.some(
+      (part) =>
+        (part as { type?: string; text?: string }).type === "text" &&
+        Boolean((part as { text?: string }).text?.trim())
+    ) ?? false
+  if (alreadyHasText) return false
+
+  const recoveredPart = { type: "text", text, state: "done" } as const
+  let nextMessages = trailingAssistant
+    ? messages.map((msg) =>
+        msg.id === trailingAssistant.id
+          ? { ...msg, parts: [...(msg.parts ?? []), recoveredPart] }
+          : msg
+      )
+    : [
+        ...messages,
+        {
+          id: `assistant-recovered-${run.runId}`,
+          role: "assistant" as const,
+          parts: [recoveredPart],
+        } as (typeof messages)[number],
+      ]
+  if (run.tokenUsage) {
+    nextMessages = attachUsageToLastAssistant(
+      nextMessages as Parameters<typeof attachUsageToLastAssistant>[0],
+      externalTokenUsageToUsageInfo(run.tokenUsage) as unknown as Record<string, unknown>
+    ) as typeof nextMessages
+  }
+  useChatStore.getState().replaceSessionMessages(chatSessionId, nextMessages)
+  await persistMessages(chatSessionId, nextMessages).catch(() => undefined)
+  return true
+}
+
 export async function recoverRemoteExternalRun(
   chatSessionId: string,
   options?: {

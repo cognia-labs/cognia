@@ -1,6 +1,7 @@
 import type { AgentExecutionHandle } from "@/lib/ai/agent/execution/agent-execution-handle"
 import {
   abortRunningChatTurn,
+  closeChatSession,
   compactChatSession,
   registerPairedExternalRunStop,
   resetChatRuntime,
@@ -111,6 +112,36 @@ it("routes Stop to the pinned paired external runId/origin before native session
     )
     expect(gatewayController.signal.aborted).toBe(true)
     expect(cancelPinned).toHaveBeenCalledTimes(1)
+  } finally {
+    unregister()
+  }
+})
+
+it("routes closeChatSession through pairedExternalRunStops before aborting gatewayController (P2-5)", async () => {
+  const order: string[] = []
+  const gatewayController = new AbortController()
+  gatewayController.signal.addEventListener("abort", () => order.push("abort"))
+  const cancelPinned = jest.fn(async () => {
+    order.push("cancel")
+  })
+  const unregister = registerPairedExternalRunStop("chat-close-paired", "rer_close_1", cancelPinned)
+  try {
+    await closeChatSession(
+      {
+        messagesMirrorRef: { current: new Map() },
+        standaloneAbortRef: { current: new Map() },
+        externalGatewayAbortRef: { current: new Map([["chat-close-paired", gatewayController]]) },
+        releaseExternalToolHost: jest.fn(async () => undefined),
+        executionHandlesRef: { current: new Map() },
+        executionHandleDirectory: { unregister: jest.fn() } as never,
+        getExecutionHandle: () => undefined,
+        registry: { release: jest.fn() } as never,
+      },
+      "chat-close-paired"
+    )
+    expect(cancelPinned).toHaveBeenCalledTimes(1)
+    expect(gatewayController.signal.aborted).toBe(true)
+    expect(order).toEqual(["cancel", "abort"])
   } finally {
     unregister()
   }

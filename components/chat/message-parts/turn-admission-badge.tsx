@@ -129,6 +129,7 @@ export function TurnAdmissionBadge({
     setCheckingStatus(true)
     try {
       const {
+        applyRecoveredRemoteRunOutcome,
         clearPendingRemoteRun,
         queryRemoteExternalRunStatus,
         rehydrateRemotePendingDecisions,
@@ -151,6 +152,10 @@ export function TurnAdmissionBadge({
       if (state === "running") {
         setOutcomeProbe("running")
       } else if (state === "completed") {
+        // R-06 (F2): restore any missed finalResponse / tokenUsage before clearing badge.
+        if (inspection.run && typeof applyRecoveredRemoteRunOutcome === "function") {
+          await applyRecoveredRemoteRunOutcome(sessionId, inspection.run).catch(() => undefined)
+        }
         clearPendingRemoteRun(sessionId, meta.runId)
         await updateRowAdmission(null)
       } else if (state === "failed" || state === "cancelled") {
