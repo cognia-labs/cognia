@@ -14,8 +14,10 @@ import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-st
 
 import {
   admitExternalAgentRun,
+  reconcileExternalAgentRunLeases,
   releaseExternalAgentRun,
   revocationEffect,
+  __resetAdmittedLeaseOwnersForTests,
   type RunAdmissionDeps,
 } from "./run-admission"
 
@@ -44,7 +46,9 @@ function stampOf(record: ExternalAgentConfigRecord) {
 }
 
 beforeEach(async () => {
-  await __resetDbForTesting()
+  await getDb().delete()
+  __resetDbForTesting()
+  __resetAdmittedLeaseOwnersForTests()
 })
 
 describe("admitExternalAgentRun", () => {
@@ -184,6 +188,52 @@ describe("releaseExternalAgentRun", () => {
 
   it("is safe for a run that was never admitted", async () => {
     await expect(releaseExternalAgentRun("never")).resolves.toBeUndefined()
+  })
+
+  it("refuses releasing an active Host run or another device's lease (补充 2)", async () => {
+    __resetAdmittedLeaseOwnersForTests()
+    const created = await createExternalAgentConfig({ config: config() })
+    await admitExternalAgentRun("run-active", stampOf(created), live, {
+      ownerDeviceId: "device-a",
+    })
+
+    await expect(
+      releaseExternalAgentRun("run-active", {
+        callerDeviceId: "device-a",
+        isActiveRun: (id) => id === "run-active",
+      })
+    ).rejects.toThrow(/active/)
+
+    await expect(
+      releaseExternalAgentRun("run-active", {
+        callerDeviceId: "device-b",
+        isActiveRun: () => false,
+      })
+    ).rejects.toThrow(/does not belong/)
+
+    await releaseExternalAgentRun("run-active", {
+      callerDeviceId: "device-a",
+      isActiveRun: () => false,
+    })
+    const [revision] = await listExternalAgentConfigRevisions(created.configId)
+    expect(revision.leaseRuns).toEqual([])
+  })
+
+  it("reconciles orphaned leases left after hard exit and sweeps superseded revisions (A6)", async () => {
+    __resetAdmittedLeaseOwnersForTests()
+    const created = await createExternalAgentConfig({ config: config(), now: 0 })
+    await admitExternalAgentRun("orphaned-run", stampOf(created), live)
+    const { updateExternalAgentConfig } = await import("@/lib/db/external-agent-configs")
+    await updateExternalAgentConfig({
+      configId: created.configId,
+      expectedRevision: created.revision,
+      mutate: (c) => ({ ...c, name: "Updated" }),
+      now: 1000,
+    })
+
+    const result = await reconcileExternalAgentRunLeases(new Set(), 1e12)
+    expect(result).toEqual({ clearedLeases: 1, collectedRevisions: 1 })
+    expect(await listExternalAgentConfigRevisions(created.configId)).toHaveLength(1)
   })
 })
 

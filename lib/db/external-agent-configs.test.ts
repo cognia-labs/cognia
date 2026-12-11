@@ -16,6 +16,7 @@ import {
   leaseExternalAgentConfigRevision,
   listExternalAgentConfigRevisions,
   listExternalAgentConfigs,
+  reconcileStaleExternalAgentConfigLeases,
   releaseExternalAgentConfigLeases,
   updateExternalAgentConfig,
 } from "./external-agent-configs"
@@ -385,5 +386,22 @@ describe("leases and collection", () => {
 
   it("ignores a lease on a revision that no longer exists", async () => {
     await expect(leaseExternalAgentConfigRevision("eacr_missing", "run-1")).resolves.toBeUndefined()
+  })
+
+  it("reconciles stale leases from hard exits while keeping live runs pinned (A6)", async () => {
+    const created = await createExternalAgentConfig({ config: config(), now: 0 })
+    await leaseExternalAgentConfigRevision(created.revision, "dead-run-1")
+    await leaseExternalAgentConfigRevision(created.revision, "live-run-2")
+    await supersede(created.configId, created.revision, 1000)
+
+    const cleared = await reconcileStaleExternalAgentConfigLeases(new Set(["live-run-2"]))
+    expect(cleared).toBe(1)
+    const afterKeep = await getDb().externalAgentConfigRevisions.get(created.revision)
+    expect(afterKeep?.leaseRuns).toEqual(["live-run-2"])
+    expect(await collectExternalAgentConfigRevisions(1e12)).toBe(0)
+
+    const clearedAll = await reconcileStaleExternalAgentConfigLeases(new Set())
+    expect(clearedAll).toBe(1)
+    expect(await collectExternalAgentConfigRevisions(1e12)).toBe(1)
   })
 })

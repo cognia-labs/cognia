@@ -51,7 +51,6 @@ import { gatewayModelSlots } from "./model-slots"
 import {
   ExternalAgentConfigConflictError,
   ExternalAgentConfigNotFoundError,
-  collectExternalAgentConfigRevisions,
   createExternalAgentConfig,
   deleteExternalAgentConfig,
   getExternalAgentConfig,
@@ -939,12 +938,23 @@ export async function reconcileHostExternalAgentConfigs(
     outcomes.push({ configId: record.configId, from, to: verdict.status, changed: true })
   }
 
-  // Reconciliation is the maintenance pass, so it is also where the retention
-  // sweep belongs: every changed verdict above appended a revision, and
-  // without a caller `collectExternalAgentConfigRevisions` never runs for a
-  // host whose configurations are edited but rarely executed.
+  // Reconciliation is the maintenance pass, so it is also where stale lease
+  // recovery (A6) and the retention sweep belong: hard exits can leave dead
+  // `runId` pins in `externalAgentConfigRevisions.leaseRuns` that would block
+  // GC forever, and every changed verdict above appended a revision.
   try {
-    await collectExternalAgentConfigRevisions()
+    const [
+      { activeRemoteExternalRuns },
+      { listAdmittedExternalAgentLeaseRunIds, reconcileExternalAgentRunLeases },
+    ] = await Promise.all([
+      import("../runtimes/remote/remote-run-service"),
+      import("../policy/run-admission"),
+    ])
+    const liveRunIds = new Set<string>([
+      ...activeRemoteExternalRuns().map((run) => run.runId),
+      ...listAdmittedExternalAgentLeaseRunIds(),
+    ])
+    await reconcileExternalAgentRunLeases(liveRunIds, deps.now?.())
   } catch {
     // Best effort — the next reconciliation (or run release) sweeps again.
   }

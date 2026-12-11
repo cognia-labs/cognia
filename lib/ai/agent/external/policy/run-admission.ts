@@ -33,6 +33,7 @@ import {
   admitExternalAgentConfig,
   collectExternalAgentConfigRevisions,
   leaseExternalAgentConfigRevision,
+  reconcileStaleExternalAgentConfigLeases,
   releaseExternalAgentConfigLeases,
 } from "@/lib/db/external-agent-configs"
 import type {
@@ -98,10 +99,27 @@ async function resolveDeps(deps?: Partial<RunAdmissionDeps>): Promise<RunAdmissi
  * owes exactly one `releaseExternalAgentRun(runId)` when the run reaches a
  * terminal state, or the revision is pinned forever and never collected.
  */
+/**
+ * In-process ownership table for standalone leases admitted via
+ * `external_agent_admit_run` (补充 2). Maps `runId -> ownerDeviceId` so a
+ * paired device cannot drop another device's live lease.
+ */
+const admittedLeaseOwners = new Map<string, string>()
+
+/** Standalone admitted run IDs still held in this Host process (A6). */
+export function listAdmittedExternalAgentLeaseRunIds(): string[] {
+  return [...admittedLeaseOwners.keys()]
+}
+
+export function __resetAdmittedLeaseOwnersForTests(): void {
+  admittedLeaseOwners.clear()
+}
+
 export async function admitExternalAgentRun(
   runId: string,
   stamp: ExternalAgentConfigStamp,
-  deps?: Partial<RunAdmissionDeps>
+  deps?: Partial<RunAdmissionDeps>,
+  options?: { ownerDeviceId?: string }
 ): Promise<RunAdmission> {
   const admission = await admitExternalAgentConfig(stamp)
   if (!admission.ok) {
@@ -128,6 +146,9 @@ export async function admitExternalAgentRun(
   }
 
   await leaseExternalAgentConfigRevision(record.revision, runId)
+  if (options?.ownerDeviceId) {
+    admittedLeaseOwners.set(runId, options.ownerDeviceId)
+  }
   return { ok: true, run: { runId, record, config: record.config } }
 }
 
@@ -138,22 +159,53 @@ export async function admitExternalAgentRun(
  * whether admission succeeded — a run that failed between ACK and spawn must
  * still be releasable without the caller tracking which half happened.
  *
- * The sweep runs here because this is the moment a revision can become
- * collectable: `collectExternalAgentConfigRevisions` only takes revisions that
- * are unleased, superseded and past retention, and the lease is what just
- * changed. Nothing else schedules it, and without a caller the retention
- * window is a comment rather than a policy — superseded revisions, each
- * holding a full configuration, would accumulate for the life of the database.
- * A failure is swallowed: a sweep that could not run is a deferred cleanup,
- * not a reason to fail the release its caller actually asked for.
+ * When invoked via an external RPC, callers pass `callerDeviceId` and
+ * `isActiveRun` so an explicit release cannot drop the revision pin of a still-
+ * running Host turn or another paired device's lease (补充 2).
  */
-export async function releaseExternalAgentRun(runId: string): Promise<void> {
+export async function releaseExternalAgentRun(
+  runId: string,
+  options?: {
+    callerDeviceId?: string
+    isActiveRun?: (runId: string) => boolean
+  }
+): Promise<void> {
+  if (options?.isActiveRun?.(runId)) {
+    throw new Error(`Cannot release config lease while external agent run ${runId} is active`)
+  }
+  const owner = admittedLeaseOwners.get(runId)
+  if (owner && options?.callerDeviceId !== owner) {
+    throw new Error(`External agent run lease ${runId} does not belong to this caller`)
+  }
+  admittedLeaseOwners.delete(runId)
   await releaseExternalAgentConfigLeases(runId)
   try {
     await collectExternalAgentConfigRevisions()
   } catch {
     // Best effort — the next release (or reconciliation) sweeps again.
   }
+}
+
+/**
+ * Reconcile persisted revision leases against the Host's live in-memory runs
+ * (clearing any orphaned leases left behind by a hard process exit, A6) and
+ * sweep superseded unleased revisions past retention.
+ */
+export async function reconcileExternalAgentRunLeases(
+  activeRunIds: ReadonlySet<string>,
+  now?: number
+): Promise<{ clearedLeases: number; collectedRevisions: number }> {
+  const clearedLeases = await reconcileStaleExternalAgentConfigLeases(activeRunIds)
+  for (const runId of [...admittedLeaseOwners.keys()]) {
+    if (!activeRunIds.has(runId)) admittedLeaseOwners.delete(runId)
+  }
+  let collectedRevisions = 0
+  try {
+    collectedRevisions = await collectExternalAgentConfigRevisions(now)
+  } catch {
+    // Best effort — the next release or reconciliation pass sweeps again.
+  }
+  return { clearedLeases, collectedRevisions }
 }
 
 /**

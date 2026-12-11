@@ -4079,12 +4079,21 @@ async function externalAgentAdmitRun(payload: Record<string, unknown>): Promise<
       "external_agent_admit_run.stamp requires configId, revision and lifecycleGeneration"
     )
   }
+  const callerDeviceId =
+    typeof payload.callerDeviceId === "string" && payload.callerDeviceId.length > 0
+      ? payload.callerDeviceId
+      : undefined
   const { admitExternalAgentRun } = await import("@/lib/ai/agent/external/policy/run-admission")
-  const result = await admitExternalAgentRun(runId, {
-    configId: stamp.configId,
-    revision: stamp.revision,
-    lifecycleGeneration: stamp.lifecycleGeneration,
-  })
+  const result = await admitExternalAgentRun(
+    runId,
+    {
+      configId: stamp.configId,
+      revision: stamp.revision,
+      lifecycleGeneration: stamp.lifecycleGeneration,
+    },
+    undefined,
+    callerDeviceId ? { ownerDeviceId: callerDeviceId } : undefined
+  )
   if (!result.ok) {
     const refusal = result.refusal
     return {
@@ -4113,8 +4122,18 @@ async function externalAgentReleaseRun(
 ): Promise<{ released: boolean }> {
   const runId = payload.runId as string | undefined
   if (!runId) throw new Error("external_agent_release_run.runId is required")
-  const { releaseExternalAgentRun } = await import("@/lib/ai/agent/external/policy/run-admission")
-  await releaseExternalAgentRun(runId)
+  const callerDeviceId =
+    typeof payload.callerDeviceId === "string" && payload.callerDeviceId.length > 0
+      ? payload.callerDeviceId
+      : undefined
+  const [{ releaseExternalAgentRun }, { activeRemoteExternalRuns }] = await Promise.all([
+    import("@/lib/ai/agent/external/policy/run-admission"),
+    import("@/lib/ai/agent/external/runtimes/remote/remote-run-service"),
+  ])
+  await releaseExternalAgentRun(runId, {
+    callerDeviceId,
+    isActiveRun: (id) => activeRemoteExternalRuns().some((run) => run.runId === id),
+  })
   return { released: true }
 }
 

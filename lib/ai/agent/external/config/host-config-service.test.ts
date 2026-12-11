@@ -761,6 +761,19 @@ describe("reconcile", () => {
     await deleteHostExternalAgentConfig(created.configId, deleteDeps)
     expect(await reconcileHostExternalAgentConfigs(notReady("blocked"))).toEqual([])
   })
+
+  it("reconciles stale revision leases from hard exits during startup reconciliation (A6)", async () => {
+    const { leaseExternalAgentConfigRevision, listExternalAgentConfigRevisions } =
+      await import("@/lib/db/external-agent-configs")
+    const created = await createHostExternalAgentConfig(
+      { config: config() },
+      { ...ready, now: () => 0 }
+    )
+    await leaseExternalAgentConfigRevision(created.revision, "crashed-host-run")
+    await reconcileHostExternalAgentConfigs({ ...notReady("needs-credentials"), now: () => 1e12 })
+    const revisions = await listExternalAgentConfigRevisions(created.configId)
+    expect(revisions.flatMap((r) => r.leaseRuns)).toEqual([])
+  })
 })
 
 describe("importedConfigCredentialGaps", () => {

@@ -55,7 +55,11 @@ const remoteRunStartMock = jest.fn(async (_request: unknown) => ({
   agentId: "agent",
 }))
 const remoteSessionOperationMock = jest.fn(async (..._args: unknown[]) => ({ value: null }))
+const activeRemoteRunsMock = jest.fn(
+  (): Array<{ runId: string; chatSessionId: string; agentId: string; seq: number }> => []
+)
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-service", () => ({
+  activeRemoteExternalRuns: () => activeRemoteRunsMock(),
   executeRemoteSessionOperation: (...args: unknown[]) => remoteSessionOperationMock(...args),
   startRemoteExternalRun: (...args: unknown[]) => remoteRunStartMock(args[0]),
   // The real wire parser: what the handler refuses is part of its contract.
@@ -3968,3 +3972,15 @@ it.each(["transcript.edit", "transcript.truncate", "session.delete"])(
     ])
   }
 )
+
+it("refuses external_agent_release_run for an active Host run (补充 2)", async () => {
+  activeRemoteRunsMock.mockReturnValueOnce([
+    { runId: "live-host-run", chatSessionId: "chat-1", agentId: "agent-1", seq: 1 },
+  ])
+  await expect(
+    dispatchCommand("external_agent_release_run", {
+      runId: "live-host-run",
+      callerDeviceId: "device-a",
+    })
+  ).rejects.toThrow(/active/)
+})

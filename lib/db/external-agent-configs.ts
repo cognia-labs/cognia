@@ -374,6 +374,34 @@ export async function releaseExternalAgentConfigLeases(runId: string): Promise<v
 }
 
 /**
+ * Remove persisted revision leases whose owning run is no longer alive on this
+ * Host (for example after a hard crash / SIGKILL that skipped `settle()`).
+ * Keeps every `runId` present in `activeRunIds`. Returns the number of stale
+ * lease entries removed (A6).
+ */
+export async function reconcileStaleExternalAgentConfigLeases(
+  activeRunIds: ReadonlySet<string>
+): Promise<number> {
+  const db = getDb()
+  return db.transaction("rw", db.externalAgentConfigRevisions, async () => {
+    const all = await db.externalAgentConfigRevisions.toArray()
+    let cleared = 0
+    for (const revision of all) {
+      if (revision.leaseRuns.length === 0) continue
+      const remaining = revision.leaseRuns.filter((runId) => activeRunIds.has(runId))
+      const removed = revision.leaseRuns.length - remaining.length
+      if (removed === 0) continue
+      cleared += removed
+      await db.externalAgentConfigRevisions.put({
+        ...revision,
+        leaseRuns: remaining,
+      })
+    }
+    return cleared
+  })
+}
+
+/**
  * Drop superseded revisions that nothing references and that are past
  * retention. Returns how many were removed.
  *

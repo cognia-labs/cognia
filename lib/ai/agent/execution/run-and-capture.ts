@@ -1901,6 +1901,7 @@ async function captureHostExternalReply(
   const owned = !executionRunId
   if (!executionRunId)
     executionRunId = (await startToolExecutionRun(sessionId, { title: "Host external capture" })).id
+  let outcome: boolean | "cancelled" = true
   try {
     if (owned) {
       const { readSessionPersonalTaint } = await import("@/lib/execution/personal-sink")
@@ -1908,12 +1909,20 @@ async function captureHostExternalReply(
       const taint = await readSessionPersonalTaint(sessionId)
       if (taint.marks.length) await addPersonalMarksToRun({ executionRunId }, taint.marks)
     }
-    return await captureBoundHostExternalReply(sessionId, prompt, options, cap, {
+    const result = await captureBoundHostExternalReply(sessionId, prompt, options, cap, {
       sessionId,
       executionRunId,
     })
+    outcome = false
+    return result
+  } catch (error) {
+    outcome =
+      cap?.signal?.aborted || (error instanceof RunAndCaptureError && error.code === "aborted")
+        ? "cancelled"
+        : true
+    throw error
   } finally {
-    if (owned) await finishToolExecutionRun(executionRunId)
+    if (owned) await finishToolExecutionRun(executionRunId, outcome)
   }
 }
 
