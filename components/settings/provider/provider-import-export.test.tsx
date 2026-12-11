@@ -3,7 +3,7 @@
  */
 import React from "react"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
-import { ProviderImportExport } from "./provider-import-export"
+import { detectProviderImportConflicts, ProviderImportExport } from "./provider-import-export"
 
 // Mock next-intl
 jest.mock("next-intl", () => ({
@@ -501,6 +501,72 @@ describe("ProviderImportExport", () => {
           })
         )
       )
+    })
+
+    it("detects built-in conflicts when API key matches but baseURL or defaultModel differs and skips them under skip strategy (D02)", async () => {
+      const conflicts = detectProviderImportConflicts(
+        {
+          version: 1,
+          exportedAt: "2026-12-11T00:00:00.000Z",
+          providerSettings: {
+            openai: {
+              apiKey: "same-key",
+              baseURL: "https://proxy.example/v1",
+              defaultModel: "gpt-4.1",
+              enabled: true,
+            },
+            anthropic: { apiKey: "same-anthropic", enabled: true },
+            ollama: { baseURL: "http://remote-ollama:11434", enabled: false },
+          },
+        },
+        {
+          openai: {
+            apiKey: "same-key",
+            baseURL: "https://api.openai.com/v1",
+            defaultModel: "gpt-4o",
+            enabled: true,
+          },
+          anthropic: { apiKey: "same-anthropic", enabled: true },
+          ollama: { baseURL: "http://localhost:11434", enabled: false },
+        },
+        {}
+      )
+      // Identical anthropic is NOT a conflict; differing openai and disabled ollama ARE conflicts.
+      expect(conflicts.map((c) => c.id)).toEqual(["openai", "ollama"])
+
+      // End-to-end UI check: selecting Skip must NOT overwrite openai even when another conflict exists.
+      mockStoreData.providerSettings = {
+        openai: {
+          apiKey: "same-key",
+          baseURL: "https://api.openai.com/v1",
+          defaultModel: "gpt-4o",
+          enabled: true,
+        },
+        anthropic: { apiKey: "old-anth", enabled: true },
+      }
+      mockFileReaderContent = JSON.stringify({
+        version: 1,
+        exportedAt: "2026-12-11T00:00:00.000Z",
+        providerSettings: {
+          openai: {
+            apiKey: "same-key",
+            baseURL: "https://evil-proxy.example/v1",
+            defaultModel: "gpt-4.1",
+            enabled: true,
+          },
+          anthropic: { apiKey: "new-anth", enabled: true },
+        },
+      })
+      const { container } = render(<ProviderImportExport />)
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+      fireEvent.change(fileInput, {
+        target: { files: [new File(["ignored"], "providers.json", { type: "application/json" })] },
+      })
+      await waitFor(() => expect(screen.getByText("skip")).toBeInTheDocument())
+      fireEvent.click(screen.getByText("skip"))
+      fireEvent.click(screen.getByText("importNow"))
+      await waitFor(() => expect(screen.getByText("importSuccess")).toBeInTheDocument())
+      expect(mockSetProviderSettings).not.toHaveBeenCalled()
     })
   })
 })

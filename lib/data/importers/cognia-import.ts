@@ -123,6 +123,10 @@ export async function parseCogniaJson(
       ...(opts.projectId ? { projectId: opts.projectId } : {}),
       role,
       parts,
+      metadata: {
+        ...((raw as StoredMessage).metadata ?? {}),
+        importSourceOwned: true,
+      },
       createdAt: msgCreatedAt,
     })
   }
@@ -237,7 +241,7 @@ export async function parseCogniaJsonl(
       `${opts.sourceFileName ?? baseTitle}:${firstId}:${firstTs}:${archivalRows.length}`
     )
     const messages: StoredMessage[] = archivalRows.map((row, idx) => {
-      const metadata: Record<string, unknown> = {}
+      const metadata: Record<string, unknown> = { importSourceOwned: true }
       if (typeof row.branchGroupId === "string") metadata.branchGroupId = row.branchGroupId
       if (typeof row.branchIndex === "number") metadata.branchIndex = row.branchIndex
       if (typeof row.branchOwnerId === "string") metadata.branchOwnerId = row.branchOwnerId
@@ -251,7 +255,7 @@ export async function parseCogniaJsonl(
         role: normalizeRole(row.role),
         parts: row.parts,
         ...(row.senderId ? { senderId: row.senderId } : {}),
-        ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+        metadata,
         createdAt:
           typeof row.createdAt === "number" && Number.isFinite(row.createdAt)
             ? row.createdAt
@@ -297,6 +301,7 @@ export async function parseCogniaJsonl(
       ...(opts.projectId ? { projectId: opts.projectId } : {}),
       role: normalizeRole(m.role),
       parts: [{ type: "text", text: m.content }],
+      metadata: { importSourceOwned: true },
       createdAt: now + lineIdx * 1000 + idx,
     }))
     const session: ChatSession = {

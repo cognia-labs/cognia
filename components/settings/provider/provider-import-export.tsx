@@ -201,6 +201,114 @@ function validateImportData(raw: unknown): ImportValidationResult {
   }
 }
 
+function canonicalStableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(canonicalStableJson).join(",")}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalStableJson(v)}`).join(",")}}`
+}
+
+function hasExistingBuiltinConfig(current: Record<string, unknown> | undefined): boolean {
+  if (!current) return false
+  for (const [key, value] of Object.entries(current)) {
+    if (key === "providerId" || value === undefined || value === null || value === "") continue
+    if (value === false) continue
+    if (Array.isArray(value) && value.length === 0) continue
+    if (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0) {
+      continue
+    }
+    return true
+  }
+  return false
+}
+
+function listChangedBuiltinFields(
+  current: Record<string, unknown>,
+  incoming: Record<string, unknown>
+): string[] {
+  const changed: string[] = []
+  for (const [key, nextVal] of Object.entries(incoming)) {
+    if (key === "providerId" || nextVal === undefined) continue
+    if (canonicalStableJson(current[key]) !== canonicalStableJson(nextVal)) {
+      changed.push(key)
+    }
+  }
+  return changed
+}
+
+/**
+ * Pure conflict detector shared by preview and apply time so every built-in
+ * field difference (baseURL, defaultModel, enabledModels, key pool, disabled
+ * rows with config, etc.) is surfaced consistently and respected by Skip (D02).
+ */
+export function detectProviderImportConflicts(
+  data: ExportData,
+  providerSettings: Record<string, Record<string, unknown> | undefined>,
+  customProviders: Record<string, { customName?: string; baseURL?: string } | undefined>
+): ImportConflict[] {
+  const conflicts: ImportConflict[] = []
+
+  if (data.providerSettings) {
+    Object.entries(data.providerSettings).forEach(([id, importSettings]) => {
+      const currentSettings = providerSettings[id]
+      if (!currentSettings || !hasExistingBuiltinConfig(currentSettings)) return
+      const incoming = (importSettings ?? {}) as Record<string, unknown>
+      const changedFields = listChangedBuiltinFields(currentSettings, incoming)
+      if (changedFields.length === 0) return
+
+      const currentApiKey = typeof currentSettings.apiKey === "string" ? currentSettings.apiKey : ""
+      const importApiKey = typeof incoming.apiKey === "string" ? incoming.apiKey : ""
+      if (changedFields.includes("apiKey") && currentApiKey && importApiKey) {
+        conflicts.push({
+          id,
+          name: PROVIDERS[id]?.name || id,
+          type: "builtin",
+          conflictType: "different_settings",
+          currentValue: `API Key: ***${currentApiKey.slice(-4)}`,
+          importValue: `API Key: ***${importApiKey.slice(-4)}`,
+        })
+      } else if (changedFields.includes("baseURL")) {
+        conflicts.push({
+          id,
+          name: PROVIDERS[id]?.name || id,
+          type: "builtin",
+          conflictType: "different_settings",
+          currentValue: String(currentSettings.baseURL || "(default)"),
+          importValue: String(incoming.baseURL || "(default)"),
+        })
+      } else {
+        conflicts.push({
+          id,
+          name: PROVIDERS[id]?.name || id,
+          type: "builtin",
+          conflictType: "different_settings",
+        })
+      }
+    })
+  }
+
+  if (data.customProviders) {
+    Object.entries(data.customProviders).forEach(([id, importProvider]) => {
+      const currentProvider = customProviders[id]
+      if (currentProvider) {
+        const importName = (importProvider as Record<string, unknown>)?.customName as string
+        conflicts.push({
+          id,
+          name: currentProvider.customName || importName || id,
+          type: "custom",
+          conflictType: "exists",
+          currentValue: currentProvider.baseURL,
+          importValue: (importProvider as Record<string, unknown>)?.baseURL as string,
+        })
+      }
+    })
+  }
+
+  return conflicts
+}
+
 export function ProviderImportExport({ onClose, compact = false }: ProviderImportExportProps) {
   const t = useTranslations("providers")
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -364,60 +472,17 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
     onClose?.()
   }
 
-  // Detect conflicts between import data and existing settings
+  // Detect conflicts between import data and existing settings (D02)
   const detectImportConflicts = useCallback(
-    (data: ExportData): ImportConflict[] => {
-      const conflicts: ImportConflict[] = []
-
-      // Check built-in provider conflicts
-      if (data.providerSettings) {
-        Object.entries(data.providerSettings).forEach(([id, importSettings]) => {
-          const currentSettings = providerSettings[id]
-          if (currentSettings?.apiKey || currentSettings?.enabled) {
-            const importApiKey = (importSettings as Record<string, unknown>)?.apiKey as string
-            const currentApiKey = currentSettings.apiKey || ""
-
-            if (currentApiKey && importApiKey && currentApiKey !== importApiKey) {
-              conflicts.push({
-                id,
-                name: PROVIDERS[id]?.name || id,
-                type: "builtin",
-                conflictType: "different_settings",
-                currentValue: `API Key: ***${currentApiKey.slice(-4)}`,
-                importValue: `API Key: ***${importApiKey.slice(-4)}`,
-              })
-            } else if (currentSettings.enabled && !importApiKey) {
-              conflicts.push({
-                id,
-                name: PROVIDERS[id]?.name || id,
-                type: "builtin",
-                conflictType: "exists",
-              })
-            }
-          }
-        })
-      }
-
-      // Check custom provider conflicts
-      if (data.customProviders) {
-        Object.entries(data.customProviders).forEach(([id, importProvider]) => {
-          const currentProvider = customProviders[id]
-          if (currentProvider) {
-            const importName = (importProvider as Record<string, unknown>)?.customName as string
-            conflicts.push({
-              id,
-              name: currentProvider.customName || importName || id,
-              type: "custom",
-              conflictType: "exists",
-              currentValue: currentProvider.baseURL,
-              importValue: (importProvider as Record<string, unknown>)?.baseURL as string,
-            })
-          }
-        })
-      }
-
-      return conflicts
-    },
+    (data: ExportData): ImportConflict[] =>
+      detectProviderImportConflicts(
+        data,
+        providerSettings as unknown as Record<string, Record<string, unknown> | undefined>,
+        customProviders as unknown as Record<
+          string,
+          { customName?: string; baseURL?: string } | undefined
+        >
+      ),
     [providerSettings, customProviders]
   )
 
@@ -512,9 +577,6 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
   const handleImport = async () => {
     if (!importData) return
 
-    // Build set of conflicting IDs to check resolution strategy
-    const conflictIds = new Set(importConflicts.map((c) => c.id))
-
     try {
       setIsImporting(true)
       setImportError(null)
@@ -525,32 +587,51 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
       }
 
       const safeData = validation.data
+      // Recompute live conflicts at apply time, namespaced by bucket (`builtin:` /
+      // `custom:`) so built-in and custom providers cannot cross-collide and
+      // concurrent settings edits cannot bypass Skip (D02).
+      const liveConflicts = detectImportConflicts(safeData)
+      const conflictKeys = new Set([
+        ...importConflicts.map((c) => `${c.type}:${c.id}`),
+        ...liveConflicts.map((c) => `${c.type}:${c.id}`),
+      ])
       const mutations: Promise<unknown>[] = []
 
       // Import provider settings based on resolution strategy
       if (safeData.providerSettings) {
         Object.entries(safeData.providerSettings).forEach(([id, settings]) => {
-          const hasConflict = conflictIds.has(id)
+          const hasConflict = conflictKeys.has(`builtin:${id}`)
 
           // Skip if conflict and resolution is 'skip'
           if (hasConflict && importResolution === "skip") {
             return
           }
 
-          // Merge: only update non-API-key settings if conflict
+          // Merge: preserve existing secrets/credentials while updating other settings
           if (hasConflict && importResolution === "merge") {
-            const currentSettings = providerSettings[id]
-            const importSettings = settings as Record<
-              string,
-              string | string[] | boolean | undefined
-            >
-            // Keep current API key, merge other settings
+            const currentSettings = providerSettings[id] as Record<string, unknown> | undefined
+            const importSettings = settings as Record<string, unknown>
             mutations.push(
               Promise.resolve(
                 setProviderSettings(id, {
                   ...importSettings,
-                  apiKey: currentSettings?.apiKey || (importSettings.apiKey as string),
-                  apiKeys: currentSettings?.apiKeys || (importSettings.apiKeys as string[]),
+                  ...(currentSettings?.apiKey ? { apiKey: currentSettings.apiKey } : {}),
+                  ...(Array.isArray(currentSettings?.apiKeys) && currentSettings.apiKeys.length > 0
+                    ? { apiKeys: currentSettings.apiKeys }
+                    : {}),
+                  ...(currentSettings?.oauthRefreshToken
+                    ? { oauthRefreshToken: currentSettings.oauthRefreshToken }
+                    : {}),
+                  ...(currentSettings?.bedrock ? { bedrock: currentSettings.bedrock } : {}),
+                  ...(currentSettings?.openRouterSettings
+                    ? { openRouterSettings: currentSettings.openRouterSettings }
+                    : {}),
+                  ...(currentSettings?.cliProxyAPISettings
+                    ? { cliProxyAPISettings: currentSettings.cliProxyAPISettings }
+                    : {}),
+                  ...(currentSettings?.customHeaders
+                    ? { customHeaders: currentSettings.customHeaders }
+                    : {}),
                 })
               )
             )
@@ -566,7 +647,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
       // Import custom providers based on resolution strategy
       if (safeData.customProviders) {
         Object.entries(safeData.customProviders).forEach(([id, provider]) => {
-          const hasConflict = conflictIds.has(id)
+          const hasConflict = conflictKeys.has(`custom:${id}`)
 
           // Skip if conflict and resolution is 'skip'
           if (hasConflict && importResolution === "skip") {

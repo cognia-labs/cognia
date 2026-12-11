@@ -212,6 +212,7 @@ function toStoredMessage(
     ...(projectId ? { projectId } : {}),
     role: role === "user" || role === "assistant" || role === "system" ? role : "assistant",
     parts: [{ type: "text", text }],
+    metadata: { importSourceOwned: true },
     createdAt,
   }
 }

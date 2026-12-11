@@ -95,6 +95,7 @@ describe("cognia-import (F4)", () => {
       branchGroupId: "g1",
       branchIndex: 1,
       branchOwnerId: "u1",
+      importSourceOwned: true,
     })
     // Deterministic across re-imports.
     const again = await parseCogniaJsonl(raw, { sourceFileName: "my-chat.jsonl" })

@@ -110,6 +110,7 @@ function toStoredMessage(
       ...(projectId ? { projectId } : {}),
       role,
       parts,
+      metadata: { importSourceOwned: true },
       createdAt,
     },
     omittedNonText,

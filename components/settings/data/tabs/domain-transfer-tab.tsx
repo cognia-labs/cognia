@@ -87,15 +87,18 @@ function ExternalImportsCard() {
             key={p.id}
             defaultPlatform={p.id}
             trigger={
-              <Card className="flex cursor-pointer flex-col items-start gap-1 p-3 transition hover:border-primary/50 hover:bg-muted/50">
-                <p.icon className="size-5" />
+              <button
+                type="button"
+                className="flex cursor-pointer flex-col items-start gap-1 rounded-xl border bg-card p-3 text-left text-card-foreground shadow-sm transition hover:border-primary/50 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <p.icon className="size-5" aria-hidden="true" />
                 <span className="text-sm font-medium">
                   {t(`domain.platform.${p.id}.title` as never)}
                 </span>
                 <span className="text-[11px] text-muted-foreground">
                   {t(`domain.platform.${p.id}.body` as never)}
                 </span>
-              </Card>
+              </button>
             }
           />
         ))}

@@ -118,6 +118,7 @@ export async function parseGemini(
         ...(opts.projectId ? { projectId: opts.projectId } : {}),
         role,
         parts: [{ type: "text", text }],
+        metadata: { importSourceOwned: true },
         createdAt: t,
       })
     }

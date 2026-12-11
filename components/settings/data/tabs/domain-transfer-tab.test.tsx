@@ -73,6 +73,12 @@ describe("DomainTransferTab", () => {
     expect(screen.getByText("ChatGPT")).toBeInTheDocument()
     expect(screen.getByText("Claude.ai")).toBeInTheDocument()
     expect(screen.getByText("Gemini / Bard")).toBeInTheDocument()
+    // U03: All three third-party import cards must render as keyboard-accessible native buttons.
+    for (const label of [/ChatGPT/, /Claude\.ai/, /Gemini \/ Bard/]) {
+      const btn = screen.getByRole("button", { name: label })
+      expect(btn.tagName).toBe("BUTTON")
+      expect(btn).toHaveAttribute("type", "button")
+    }
     expect(screen.getByText("Coding-agent migration")).toBeInTheDocument()
 
     expect(screen.getByText("Skills")).toBeInTheDocument()

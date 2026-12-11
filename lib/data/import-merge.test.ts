@@ -228,6 +228,80 @@ describe("applyImportedMerged", () => {
     expect(await db.chatSearchText.get("import:gemini-cli:rewind:m2")).toBeUndefined()
   })
 
+  it("prunes stale ChatGPT branch replies and search text on overwrite re-import including legacy rows (D01)", async () => {
+    const { parseChatGPT } = await import("./importers/chatgpt-import")
+    const db = getDb()
+    const makeBranchExport = (currentNode: "a1" | "a2") => [
+      {
+        id: "conv-branch-1",
+        title: "Branching chat",
+        create_time: 1_700_000_000,
+        current_node: currentNode,
+        mapping: {
+          root: { id: "root", parent: null, children: ["u1"] },
+          u1: {
+            id: "u1",
+            parent: "root",
+            children: ["a1", "a2"],
+            message: {
+              id: "u1",
+              author: { role: "user" },
+              create_time: 1_700_000_001,
+              content: { content_type: "text", parts: ["Question?"] },
+            },
+          },
+          a1: {
+            id: "a1",
+            parent: "u1",
+            children: [],
+            message: {
+              id: "a1",
+              author: { role: "assistant" },
+              create_time: 1_700_000_002,
+              content: { content_type: "text", parts: ["First answer"] },
+            },
+          },
+          a2: {
+            id: "a2",
+            parent: "u1",
+            children: [],
+            message: {
+              id: "a2",
+              author: { role: "assistant" },
+              create_time: 1_700_000_003,
+              content: { content_type: "text", parts: ["Revised answer"] },
+            },
+          },
+        },
+      },
+    ]
+
+    const first = await parseChatGPT(makeBranchExport("a1"), {})
+    await applyImportedMerged(first, { conflictStrategy: "overwrite" })
+    const sessionId = first[0]!.session.id
+    const staleMsgId = first[0]!.messages[1]!.id
+    // Simulate a legacy pre-marker row (no metadata.importSourceOwned) AND a local note.
+    await db.messages.update(staleMsgId, { metadata: undefined })
+    await db.messages.put({
+      id: "local-user-note",
+      sessionId,
+      role: "user",
+      parts: [{ type: "text", text: "Keep local note" }] as never,
+      createdAt: 1_700_000_099_000,
+    })
+
+    const second = await parseChatGPT(makeBranchExport("a2"), {})
+    await applyImportedMerged(second, { conflictStrategy: "overwrite" })
+
+    const remaining = await db.messages.where("sessionId").equals(sessionId).toArray()
+    const texts = remaining.map((m) => (m.parts[0] as { text?: string })?.text)
+    expect(texts).toContain("Question?")
+    expect(texts).toContain("Revised answer")
+    expect(texts).toContain("Keep local note")
+    expect(texts).not.toContain("First answer")
+    expect(await db.chatSearchText.get(staleMsgId)).toBeUndefined()
+  })
+
   it("does not duplicate live runtime turns from a native-bound watch echo", async () => {
     const id = "import:codex:live-native"
     const db = getDb()

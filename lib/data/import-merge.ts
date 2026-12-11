@@ -266,10 +266,31 @@ function isFrozenImport(session: ChatSession): boolean {
   return session.importFrozen === true && session.importOwnership === undefined
 }
 
+/**
+ * Deterministic `(sessionId prefix, messageId prefix)` pairs emitted by the
+ * built-in chat-export importers before `metadata.importSourceOwned` was added.
+ * Keeps legacy already-imported rows cleanable on `"overwrite"` re-import
+ * without ever deleting locally authored messages (which use random ids) (D01).
+ */
+const LEGACY_SOURCE_ID_PREFIXES: ReadonlyArray<
+  readonly [sessionPrefix: string, msgPrefix: string]
+> = [
+  ["s_cgpt_", "m_cgpt_"],
+  ["s_clde_", "m_clde_"],
+  ["s_gem_", "m_gem_"],
+  ["s_cog_", "m_cog_"],
+  ["s_jsonl_", "m_jsonl_"],
+  ["s_cjsonl_", "m_cjsonl_"],
+]
+
 function isSourceOwnedMessage(message: StoredMessage, sessionId: string): boolean {
   if (message.metadata?.importSourceOwned === true) return true
   // Backwards compatibility for rows imported before the explicit marker.
-  return message.id.startsWith(`${sessionId}:m`)
+  if (message.id.startsWith(`${sessionId}:m`)) return true
+  return LEGACY_SOURCE_ID_PREFIXES.some(
+    ([sessionPrefix, msgPrefix]) =>
+      sessionId.startsWith(sessionPrefix) && message.id.startsWith(msgPrefix)
+  )
 }
 
 /**
