@@ -756,7 +756,8 @@ async function captureAssistantReplyCore(
       finishErr(
         new RunAndCaptureError(
           `session ${sessionId} did not end within ${timeoutMs}ms`,
-          "session_error"
+          "session_error",
+          { timedOut: true }
         )
       )
     }
@@ -1022,7 +1023,8 @@ async function captureAssistantReplyCore(
         finishErr(
           new RunAndCaptureError(
             `session ${sessionId} stream idle for ${idleTimeoutMs}ms`,
-            "session_error"
+            "session_error",
+            { timedOut: true }
           )
         )
       }, idleTimeoutMs)

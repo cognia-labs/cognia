@@ -83,24 +83,30 @@ export async function openHostTaskWorkspaceTurn(
       settle(state: "ready" | "failed" | "cancelled", executorStop?: Promise<void>) {
         completion ??= executorStop
           ? waitForExecutorStopProof(executorStop).then((stopped) => {
+              const settlePromise = target.call<ResourceChange[]>("task_workspace_settle", {
+                runId: run.runId,
+                finalState: state,
+                executorStopUnproven: !stopped,
+              })
               if (!stopped) {
+                // R2A-3 / R2B-4: wait for the initial unproven settle RPC to
+                // finish before sending the late stop confirmation so the two
+                // RPCs never race on the Host.
                 void executorStop.then(
-                  () =>
-                    target
+                  async () => {
+                    await settlePromise.catch(() => undefined)
+                    await target
                       .call("task_workspace_settle", {
                         runId: run.runId,
                         finalState: state,
                         executorStopUnproven: false,
                       })
-                      .catch(() => undefined),
+                      .catch(() => undefined)
+                  },
                   () => undefined
                 )
               }
-              return target.call<ResourceChange[]>("task_workspace_settle", {
-                runId: run.runId,
-                finalState: state,
-                executorStopUnproven: !stopped,
-              })
+              return settlePromise
             })
           : target.call<ResourceChange[]>("task_workspace_settle", {
               runId: run.runId,
@@ -170,26 +176,32 @@ export async function openHostTaskWorkspaceTurn(
       completion ??= executorStop
         ? waitForExecutorStopProof(executorStop)
             .then((stopped) => {
+              const settlePromise = target.call<WorkspaceBundleTurnOutcome>(
+                "task_workspace_bundle_turn_settle",
+                {
+                  bundleTurnId: lease.bundleTurnId,
+                  finalState: state,
+                  executorStopUnproven: !stopped,
+                }
+              )
               if (!stopped) {
-                // R2-P1 #3: clear `in_app_executor_stop_pending` once a late
-                // stop proof arrives so future turns on this root are not tainted.
+                // R2-P1 #3 + R2A-3 / R2B-4: chain late stop confirmation strictly
+                // after the unproven settle finishes so they never race.
                 void executorStop.then(
-                  () =>
-                    target
+                  async () => {
+                    await settlePromise.catch(() => undefined)
+                    await target
                       .call("task_workspace_bundle_turn_settle", {
                         bundleTurnId: lease.bundleTurnId,
                         finalState: state,
                         executorStopUnproven: false,
                       })
-                      .catch(() => undefined),
+                      .catch(() => undefined)
+                  },
                   () => undefined
                 )
               }
-              return target.call<WorkspaceBundleTurnOutcome>("task_workspace_bundle_turn_settle", {
-                bundleTurnId: lease.bundleTurnId,
-                finalState: state,
-                executorStopUnproven: !stopped,
-              })
+              return settlePromise
             })
             .then((outcome) => outcome.resources)
         : target

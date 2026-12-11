@@ -636,6 +636,7 @@ export async function runPluginAgentTurn(
           ...(request.signal ? { signal: request.signal } : {}),
         })
         const effectiveSendOptions = workspaceTurn?.options ?? sendOptions
+        let settledSuccess = false
         try {
           result = await runner.runAndCaptureAssistantReply(
             sessionId,
@@ -693,14 +694,29 @@ export async function runPluginAgentTurn(
             }
           )
           workspaceTurn?.confirmStop()
+          settledSuccess = true
           if (workspaceTurn) {
             await workspaceTurn.lease.settle("ready", workspaceTurn.executorStop)
           }
         } catch (turnError) {
-          if (workspaceTurn) {
-            if (!engineDispatched) workspaceTurn.confirmStop()
+          if (workspaceTurn && !settledSuccess) {
+            const captureErr =
+              turnError && typeof turnError === "object" && "code" in turnError
+                ? (turnError as { code?: unknown; timedOut?: boolean })
+                : null
+            const isAbortOrTimeout =
+              Boolean(request.signal?.aborted) ||
+              captureErr?.code === "aborted" ||
+              captureErr?.timedOut === true
+            const isDeterministicStop =
+              !engineDispatched ||
+              (captureErr !== null &&
+                !captureErr.timedOut &&
+                captureErr.code !== "aborted" &&
+                captureErr.code !== "control_lost")
+            if (isDeterministicStop) workspaceTurn.confirmStop()
             await workspaceTurn.lease
-              .settle(request.signal?.aborted ? "cancelled" : "failed", workspaceTurn.executorStop)
+              .settle(isAbortOrTimeout ? "cancelled" : "failed", workspaceTurn.executorStop)
               .catch(() => undefined)
           }
           throw turnError

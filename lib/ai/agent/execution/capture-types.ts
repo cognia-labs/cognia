@@ -108,6 +108,8 @@ export class RunAndCaptureError extends Error {
    * resume continues from the interrupted work instead of losing it.
    */
   readonly partial?: RunAndCapturePartial
+  /** True when the turn ended on wall-clock or idle watchdog timeout (R2B-1). */
+  readonly timedOut?: boolean
 
   constructor(
     message: string,
@@ -119,13 +121,19 @@ export class RunAndCaptureError extends Error {
       | "send_failed"
       | "control_lost"
       | "sidecar_exited",
-    meta?: { httpStatus?: number; retryAfterMs?: number; partial?: RunAndCapturePartial }
+    meta?: {
+      httpStatus?: number
+      retryAfterMs?: number
+      partial?: RunAndCapturePartial
+      timedOut?: boolean
+    }
   ) {
     super(message)
     this.name = "RunAndCaptureError"
     if (typeof meta?.httpStatus === "number") this.httpStatus = meta.httpStatus
     if (typeof meta?.retryAfterMs === "number") this.retryAfterMs = meta.retryAfterMs
     if (meta?.partial) this.partial = meta.partial
+    if (meta?.timedOut) this.timedOut = true
   }
 }
 

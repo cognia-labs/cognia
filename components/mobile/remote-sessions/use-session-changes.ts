@@ -86,7 +86,11 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
   const [diffs, setDiffs] = useState<Record<string, DiffLoad>>({})
   const [loadingRuns, setLoadingRuns] = useState(true)
   const [loadingPatch, setLoadingPatch] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
+  // R2C-4: keep runs-listing errors separate from selected-run patch errors so
+  // a succeeding 4s background discovery poll never wipes a failed patch error.
+  const [runsError, setRunsError] = useState<string | undefined>(undefined)
+  const [patchError, setPatchError] = useState<string | undefined>(undefined)
+  const error = runsError ?? patchError
   const [untracked, setUntracked] = useState(false)
   // Read inside `loadDiff` so the callback does not re-create per patch load
   // and drop the in-flight map it is closing over.
@@ -106,7 +110,8 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
     diffGeneration.current += 1
     requested.current = new Set()
     setLoadingRuns(true)
-    setError(undefined)
+    setRunsError(undefined)
+    setPatchError(undefined)
     setUntracked(false)
     setRuns([])
     setTaskIds([])
@@ -127,7 +132,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
         setUntracked(options.length === 0)
         setSelectedRunId(options[0]?.runId)
       } catch (cause) {
-        if (!cancelled) setError(message(cause))
+        if (!cancelled) setRunsError(message(cause))
       } finally {
         if (!cancelled) setLoadingRuns(false)
       }
@@ -174,13 +179,13 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
             current && options.some((run) => run.runId === current) ? current : options[0]?.runId
           )
         }
-        setError(undefined)
+        setRunsError(undefined)
       } catch (cause) {
         // R3-P1 #5: never wipe an already-loaded diff view on a transient
         // background discovery poll failure; only surface blocking error when
         // nothing has loaded yet.
         if (!cancelled && runsSigRef.current === "" && !changesRef.current) {
-          setError(message(cause))
+          setRunsError(message(cause))
         }
       }
       if (!cancelled) timer = setTimeout(poll, nextInterval(unsettled))
@@ -200,7 +205,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
     let cancelled = false
     diffGeneration.current += 1
     setLoadingPatch(true)
-    setError(undefined)
+    setPatchError(undefined)
     setChanges(undefined)
     setDiffs({})
     requested.current = new Set()
@@ -212,7 +217,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
         // is "no changes", which is a different answer from "not tracked".
         setChanges(patch ? projectPatchSetChanges(patch) : undefined)
       } catch (cause) {
-        if (!cancelled) setError(message(cause))
+        if (!cancelled) setPatchError(message(cause))
       } finally {
         if (!cancelled) setLoadingPatch(false)
       }

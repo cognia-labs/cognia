@@ -1507,15 +1507,16 @@ export async function resolveTaskWorkspaceConflict(
       : transport.call<ApplyOutcome>("task_workspace_resolve_conflict", args)
   )
   if (outcome.state === "applied" || outcome.state === "reverted") {
-    // R1-P2 #5: keepCurrent on an Undo conflict keeps the patch Applied (not
-    // declined), and resolving an Undo conflict (including partial undo) never
-    // projects as forward Apply.
+    // R1-P2 #5 + R2A-5: only project "undo" when the whole patch is reverted
+    // (consistent with `undoTaskWorkspace`); partial undo returning "applied"
+    // or `keepCurrent` on an Undo conflict keeps the turn row applied.
+    void conflictOperation
     const projectedOutcome =
       resolution === "keepCurrent"
         ? outcome.state === "reverted"
           ? "keepCurrent"
           : "apply"
-        : conflictOperation === "undo" || outcome.state === "reverted"
+        : outcome.state === "reverted"
           ? "undo"
           : "apply"
     await projectAdoptionOutcome(runId, projectedOutcome, databaseScope, origin)

@@ -477,9 +477,18 @@ export async function openSendOptionsWorkspaceTurn<T extends WritableTurnSendOpt
   if (!lease) return null
 
   const aliases = [lease.primaryAlias, ...lease.additionalAliases]
+  // R2B-6: fail closed if the Host returned fewer aliases than requested roots,
+  // and bind `RUN_PRIMARY_ROOT_ID` explicitly rather than assuming index 0.
+  if (!lease.primaryAlias || aliases.length !== roots.length) {
+    await lease.abort().catch(() => undefined)
+    throw new Error("Workspace Bundle Turn returned an incomplete root alias mapping")
+  }
   const aliasesBySource = new Map<string, string>()
-  roots.forEach((root, index) => {
-    const alias = aliases[index]
+  const primaryEntry = roots.find((r) => r.logicalRootId === RUN_PRIMARY_ROOT_ID) ?? roots[0]
+  aliasesBySource.set(primaryEntry.sourceRoot, lease.primaryAlias)
+  const extraRoots = roots.filter((r) => r !== primaryEntry)
+  extraRoots.forEach((root, index) => {
+    const alias = lease.additionalAliases[index]
     if (alias) aliasesBySource.set(root.sourceRoot, alias)
   })
   const remappedAdditional =

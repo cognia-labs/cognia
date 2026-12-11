@@ -4851,16 +4851,22 @@ impl TaskWorkspaceService {
                 if change.origin != ContributionOrigin::Unknown {
                     continue;
                 }
-                let before_ch = change
-                    .before_hash
-                    .as_deref()
-                    .and_then(|h| store.get_blob(h, now).ok())
-                    .map(|b| crate::provenance::content_hash(&b));
-                let after_ch = change
-                    .hash
-                    .as_deref()
-                    .and_then(|h| store.get_blob(h, now).ok())
-                    .map(|b| crate::provenance::content_hash(&b));
+                // R2A-6: distinguish absent hash (`None`) from a blob read error
+                // (`Some(h)` failing) so an error never binds SQL NULL and false-matches.
+                let before_ch = match change.before_hash.as_deref() {
+                    None => None,
+                    Some(h) => match store.get_blob(h, now) {
+                        Ok(bytes) => Some(crate::provenance::content_hash(&bytes)),
+                        Err(_) => continue,
+                    },
+                };
+                let after_ch = match change.hash.as_deref() {
+                    None => None,
+                    Some(h) => match store.get_blob(h, now) {
+                        Ok(bytes) => Some(crate::provenance::content_hash(&bytes)),
+                        Err(_) => continue,
+                    },
+                };
                 if store
                     .provenance()
                     .matching_tool_mutation_receipt(
@@ -5098,6 +5104,19 @@ impl TaskWorkspaceService {
                     }
                     store
                         .mark_overlapping_runs(Path::new(&run.execution_root), Some(&run.run_id))?;
+                }
+            }
+        }
+        // R2A-3: a late stop confirmation on an already-settled run clears
+        // `in_app_executor_stop_pending` above and returns its existing
+        // resources without re-running settle or overwriting terminal `run.state`.
+        {
+            let store = self.store.lock();
+            if let Some((run, _)) = store.get_run::<WorkspaceSnapshot>(run_id)? {
+                if run.settled_at.is_some()
+                    || !matches!(run.state, RunState::Running | RunState::Settling)
+                {
+                    return store.list_run_resources(run_id);
                 }
             }
         }
@@ -21472,19 +21491,152 @@ gamma
         fs::write(workspace.path().join("tampered.txt"), b"human-v2\n").unwrap();
         drop(service);
         let reopened = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
-        let settled = reopened
+        // `TaskWorkspaceService::open` runs `recover_incomplete_runs`, which
+        // already settles the reopened observed run as `Failed` while verifying
+        // persisted SQLite receipts across restarts (R1-4).
+        let obs_resources = reopened
             .settle_run_with_stop_status(&r_obs.run_id, RunState::Cancelled, Some(true))
             .unwrap();
-        let verified = settled.iter().find(|c| c.path == "verified.txt").unwrap();
-        let tampered = settled.iter().find(|c| c.path == "tampered.txt").unwrap();
+        let verified = obs_resources.iter().find(|c| c.path == "verified.txt").unwrap();
+        let tampered = obs_resources.iter().find(|c| c.path == "tampered.txt").unwrap();
         assert_eq!(verified.origin, ContributionOrigin::Agent);
         assert_eq!(tampered.origin, ContributionOrigin::Unknown);
-        // R2-P1 #2: non-bundle settle with executor_stop_unproven=true marks StopUnproven.
         let obs_patch = reopened.get_patch_set(&r_obs.run_id).unwrap().unwrap();
         assert!(!obs_patch.reversible);
         assert_eq!(
             obs_patch.irreversible_reason,
             Some(crate::IrreversibleReason::StopUnproven)
         );
+        // Clear `r_obs`'s pending stop first so the directory is un-tainted,
+        // then verify a fresh live run records `StopUnproven` on Cancelled and
+        // preserves `Cancelled` when a late stop confirmation arrives (R2A-3).
+        reopened
+            .settle_run_with_stop_status(&r_obs.run_id, RunState::Ready, Some(false))
+            .unwrap();
+        let r_stop = reopened
+            .begin_run(session_net_input(
+                workspace.path(),
+                "sess-r2-stop",
+                "task-r2-stop",
+                "run-r2-stop",
+                true,
+            ))
+            .unwrap();
+        fs::write(workspace.path().join("stop.txt"), b"partial\n").unwrap();
+        reopened
+            .settle_run_with_stop_status(&r_stop.run_id, RunState::Cancelled, Some(true))
+            .unwrap();
+        let stop_patch = reopened.get_patch_set(&r_stop.run_id).unwrap().unwrap();
+        assert_eq!(
+            stop_patch.irreversible_reason,
+            Some(crate::IrreversibleReason::StopUnproven)
+        );
+        reopened
+            .settle_run_with_stop_status(&r_stop.run_id, RunState::Ready, Some(false))
+            .unwrap();
+        let (settled_run, _) = reopened
+            .store
+            .lock()
+            .get_run::<crate::snapshot::WorkspaceSnapshot>(&r_stop.run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled_run.state, RunState::Cancelled);
+        assert!(!reopened
+            .store
+            .lock()
+            .in_app_executor_stop_pending(&r_stop.run_id)
+            .unwrap());
+
+        // R2A-1: dual EOF append + earlier line edit must conflict, not concatenate.
+        let base_big = (1..=10)
+            .map(|n| format!("row-{n:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(workspace.path().join("dual.txt"), &base_big).unwrap();
+        let r_dual = reopened
+            .begin_run(input(&workspace, "task-dual", "run-dual"))
+            .unwrap();
+        let agent_dual = format!(
+            "{}agent-eof\n",
+            base_big.replacen("row-02", "row-02-agent", 1)
+        );
+        fs::write(Path::new(&r_dual.execution_root).join("dual.txt"), &agent_dual).unwrap();
+        fs::write(
+            workspace.path().join("dual.txt"),
+            format!("{base_big}user-eof\n"),
+        )
+        .unwrap();
+        reopened.settle_run("run-dual").unwrap();
+        let dual_out = reopened.apply_patch_set("run-dual", &[]).unwrap();
+        assert_eq!(dual_out.state, crate::PatchState::Conflict);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wave1_r2_interleaved_chmod_survives_sequential_hunk_apply_and_undo() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let initial = (1..=20)
+            .map(|n| format!("line-{n:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let target = workspace.path().join("script.sh");
+        fs::write(&target, &initial).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+        let run = service
+            .begin_run(input(&workspace, "task-r2-mode", "run-r2-mode"))
+            .unwrap();
+        let edited = initial
+            .replacen("line-02", "line-02-agent", 1)
+            .replacen("line-19", "line-19-agent", 1);
+        let exec_target = Path::new(&run.execution_root).join("script.sh");
+        fs::write(&exec_target, &edited).unwrap();
+        fs::set_permissions(&exec_target, fs::Permissions::from_mode(0o644)).unwrap();
+        service.settle_run("run-r2-mode").unwrap();
+
+        let patch = service.get_patch_set("run-r2-mode").unwrap().unwrap();
+        let h1 = patch.files[0].hunks[0].id.clone();
+        let h2 = patch.files[0].hunks[1].id.clone();
+
+        // Apply h1 -> user chmods 0755 -> apply h2 -> full Undo must preserve 0755!
+        assert_eq!(
+            service
+                .apply_patch_set(
+                    "run-r2-mode",
+                    &[crate::PatchSelection {
+                        path: "script.sh".into(),
+                        hunk_ids: vec![h1],
+                    }],
+                )
+                .unwrap()
+                .state,
+            crate::PatchState::Applied
+        );
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            service
+                .apply_patch_set(
+                    "run-r2-mode",
+                    &[crate::PatchSelection {
+                        path: "script.sh".into(),
+                        hunk_ids: vec![h2],
+                    }],
+                )
+                .unwrap()
+                .state,
+            crate::PatchState::Applied
+        );
+        assert_eq!(
+            service.undo_patch_set("run-r2-mode").unwrap().state,
+            crate::PatchState::Reverted
+        );
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "interleaved user chmod 0755 must survive Undo");
     }
 }

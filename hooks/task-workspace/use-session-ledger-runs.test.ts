@@ -147,18 +147,42 @@ describe("useSessionLedgerRuns", () => {
     expect(listTaskWorkspacesMock).toHaveBeenCalledWith("s1")
     expect(result.current.error).toBeNull()
     expect(result.current.runs.map((entry) => entry.run.runId)).toEqual(["run-1", "run-2", "run-3"])
-    expect(result.current.runs[0].origin).toEqual({ kind: "local" })
+    // R2C-3: browser shells without a local Host must not stamp `{ kind: "local" }`.
+    expect(result.current.runs[0].origin).toBeUndefined()
   })
 
-  it("ignores resource events owned by another session to avoid cross-session refetch storms (R3-P1 #3)", async () => {
+  it("ignores resource events owned by another session even after own events (R2C-1)", async () => {
     const taskA = makeTask("task-a")
     listTaskWorkspacesMock.mockResolvedValue([taskA])
     listTaskRunsMock.mockResolvedValue([makeRun("run-1", "task-a", 100)])
 
     const { result } = renderHook(() => useSessionLedgerRuns("s1"))
     await waitFor(() => expect(result.current.loading).toBe(false))
+
+    // First emit an event for s1 (advancing s1's counter from 0 -> 1).
+    act(() => {
+      useTaskWorkspaceStore.getState().activate({
+        taskId: "task-a",
+        runId: "run-1",
+        sessionId: "s1",
+        workspaceRoot: "/repo",
+        executionRoot: "/repo",
+        state: "running",
+      })
+      useTaskWorkspaceStore.getState().ingestEvent({
+        taskId: "task-a",
+        runId: "run-1",
+        revision: 1,
+        changes: [],
+        overflow: false,
+        resyncRequired: false,
+      })
+    })
+    await waitFor(() => expect(result.current.loading).toBe(false))
     listTaskWorkspacesMock.mockClear()
 
+    // Now emit an event on another session s-other: s1's counter must stay
+    // monotonic (not drop back to 0) and must NOT trigger a refetch.
     act(() => {
       useTaskWorkspaceStore.getState().activate({
         taskId: "task-other",

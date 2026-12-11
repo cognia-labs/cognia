@@ -4245,6 +4245,18 @@ export class ExternalAgentManager {
         try {
           session = await resumeSession.call(adapter, preferredSessionId, sessionOptions)
           this.detachSessionEvents(instance.config.id, preferredSessionId)
+          // R2B-5: verify the resumed session's cwd matches `requestedWorkingDir`
+          // on non-per-turn-cwd protocols; otherwise fall through to createSession.
+          if (
+            session &&
+            requestedWorkingDir &&
+            !perTurnCwdProtocols.has(instance.config.protocol)
+          ) {
+            const resumedCwd = normalizeDir(session.metadata?.cwd)
+            if (resumedCwd && resumedCwd !== requestedWorkingDir) {
+              session = undefined
+            }
+          }
         } catch (error) {
           if (
             isExternalAgentMethodNotFoundError(error) ||
@@ -5821,6 +5833,9 @@ export class ExternalAgentManager {
       }
     } catch (error) {
       this.recordExecutionFailure(instance, agentId, error)
+      // R2B-3: no adapter attempt was started before session prep threw;
+      // confirm stop immediately so the Host does not stall or taint the root.
+      onExecutorStopped?.()
       throw error
     }
 

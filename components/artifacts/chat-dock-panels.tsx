@@ -467,7 +467,6 @@ function DockSourceControlPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>
   )
 
   const processedRequest = useRef<string | null>(null)
-  const hydratedRootRequest = useRef<string | null>(null)
   const restored = useDockTabsStore((state) =>
     targetSessionId ? (state.bySession[targetSessionId]?.gitDestination ?? null) : null
   )
@@ -494,52 +493,56 @@ function DockSourceControlPanel<T extends DockPanelInputs>({ inputs }: Inputs<T>
     )
   }
 
-  // R3-P1 #2: hydrate `useGitStore` when a `git` reveal names a different repo
-  // root or cold store, and defer `resolveReviewSide` + `clearRequest` until
-  // the matching repository root and status have loaded.
+  // R3-P1 #2 + R2C-2: drive git hydration explicitly per `request.id` so cold
+  // stores, cross-repo switches, non-git roots, and nested subdirectories all
+  // resolve `resolveReviewSide` against fresh status and always clear `request`.
   useEffect(() => {
     if (!request || request.kind !== "git" || request.id === processedRequest.current) return
     if (!targetSessionId || request.sessionId !== targetSessionId) return
-    if (request.rootPath && request.rootPath !== gitRootDir) {
-      if (hydratedRootRequest.current !== `${request.id}:${request.rootPath}`) {
-        hydratedRootRequest.current = `${request.id}:${request.rootPath}`
-        useGitStore.getState().setRootDir(request.rootPath)
-        void refreshGitStatus(request.rootPath).catch(() => undefined)
-      }
-      return
-    }
-    const snapshotReveal = request.scope ? isSnapshotSelection(request.scope) : false
-    if (request.relPath && !snapshotReveal && repoState?.isRepo === true && status === null) {
-      return
-    }
-    processedRequest.current = request.id
-    const side =
-      request.relPath && !snapshotReveal ? resolveReviewSide(status, request.relPath) : null
-    if (side) selectFile(side.path, side.staged)
-    queueMicrotask(() => {
-      if (processedRequest.current === request.id) {
-        setGitDestination(targetSessionId, { ...request, focus: side })
-        if (side) setReviewFocus({ id: request.id, file: side })
-        if (request.scope) {
+    let cancelled = false
+    const activeRequest = request
+    const activeSession = targetSessionId
+    processedRequest.current = activeRequest.id
+    void (async () => {
+      try {
+        const snapshotReveal = activeRequest.scope
+          ? isSnapshotSelection(activeRequest.scope)
+          : false
+        const storeNow = useGitStore.getState()
+        const targetRoot = activeRequest.rootPath || storeNow.rootDir
+        const needsHydration = Boolean(
+          targetRoot &&
+          (storeNow.rootDir !== targetRoot ||
+            storeNow.repoState === null ||
+            (storeNow.repoState.isRepo && storeNow.status === null))
+        )
+        if (needsHydration && targetRoot) {
+          await refreshGitStatus(targetRoot).catch(() => undefined)
+        }
+        if (cancelled) return
+        const freshStatus = useGitStore.getState().status
+        const side =
+          activeRequest.relPath && !snapshotReveal
+            ? resolveReviewSide(freshStatus, activeRequest.relPath)
+            : null
+        if (side) selectFile(side.path, side.staged)
+        setGitDestination(activeSession, { ...activeRequest, focus: side })
+        if (side) setReviewFocus({ id: activeRequest.id, file: side })
+        if (activeRequest.scope) {
           setReviewScopeRequest({
-            id: request.id,
-            choice: request.scope,
-            ...(request.relPath ? { relPath: request.relPath } : {}),
+            id: activeRequest.id,
+            choice: activeRequest.scope,
+            ...(activeRequest.relPath ? { relPath: activeRequest.relPath } : {}),
           })
         }
+      } finally {
+        clearRequest(activeRequest.id)
       }
-      clearRequest(request.id)
-    })
-  }, [
-    request,
-    targetSessionId,
-    gitRootDir,
-    repoState?.isRepo,
-    status,
-    selectFile,
-    setGitDestination,
-    clearRequest,
-  ])
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [request, targetSessionId, selectFile, setGitDestination, clearRequest])
 
   const rememberReviewScope = useCallback(
     (choice: ReviewScopeChoice) => {

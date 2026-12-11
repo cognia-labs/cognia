@@ -85,13 +85,11 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
     const active = sessionId ? store.activeBySession[sessionId] : undefined
     return active ? (store.provisionalByRun[active.runId]?.revision ?? 0) : 0
   })
-  const hostEventVersion = useTaskWorkspaceStore((store) => {
-    const last = store.lastEvent
-    if (!last || !sessionId) return 0
-    const owner = store.activeByRun[last.runId]
-    if (owner && owner.sessionId !== sessionId) return 0
-    return last.version
-  })
+  // R2C-1: strictly monotonic per-session + unowned Host counter so an event on
+  // another local session never flips this session's counter back to 0.
+  const hostEventVersion = useTaskWorkspaceStore((store) =>
+    sessionId ? (store.eventVersionBySession[sessionId] ?? 0) + store.unownedEventVersion : 0
+  )
 
   useEffect(() => onTaskWorkspaceLedgerChange(refresh), [refresh])
 
@@ -134,9 +132,8 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
     // transport is unavailable; pass `origin` only when remote or local Host is present.
     const explicitOrigin =
       origin && (origin.kind === "remote" || isTauri() || isHeadlessHost()) ? origin : undefined
-    void (explicitOrigin
-      ? listTaskWorkspaces(sessionId, explicitOrigin)
-      : listTaskWorkspaces(sessionId)
+    void (
+      explicitOrigin ? listTaskWorkspaces(sessionId, explicitOrigin) : listTaskWorkspaces(sessionId)
     )
       .then(async (tasks) => {
         const entries = await Promise.all(
@@ -145,7 +142,9 @@ export function useSessionLedgerRuns(sessionId: string | null): SessionLedgerRun
             runs: explicitOrigin
               ? await listTaskRuns(task.taskId, explicitOrigin)
               : await listTaskRuns(task.taskId),
-            ...(origin ? { origin } : {}),
+            // R2C-3: attach `explicitOrigin` only (never `{ kind: "local" }` on
+            // browser shells without a local Host, where downstream RPCs fail).
+            ...(explicitOrigin ? { origin: explicitOrigin } : {}),
           }))
         )
         if (cancelled) return

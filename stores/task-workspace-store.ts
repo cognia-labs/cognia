@@ -40,8 +40,10 @@ interface TaskWorkspaceStore {
   provisionalByRun: Record<string, TaskWorkspaceResourceEvent>
   /** Monotonic counter bumped on every ingested Host resource event or run completion (F01). */
   eventVersion: number
-  /** Most recent resource event identity so session hooks ignore unrelated sessions (R3-P1 #3). */
-  lastEvent: { taskId: string; runId: string; version: number } | null
+  /** Strictly monotonic per-session resource event counters (R2C-1). */
+  eventVersionBySession: Record<string, number>
+  /** Monotonic counter for Host-only resource events with no local session owner (R2C-1). */
+  unownedEventVersion: number
   activate: (run: ActiveTaskRun) => void
   bindTrace: (sessionId: string, traceId: string, traceSpanId: string) => void
   reconcile: (sessionId: string, resources: ResourceChange[]) => void
@@ -58,7 +60,8 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
   resourcesByTask: {},
   provisionalByRun: {},
   eventVersion: 0,
-  lastEvent: null,
+  eventVersionBySession: {},
+  unownedEventVersion: 0,
   activate: (run) =>
     set((state) => {
       const ownedRunBySession = { ...state.ownedRunBySession }
@@ -99,7 +102,10 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
         resourcesByTask: { ...state.resourcesByTask, [active.taskId]: resources },
         provisionalByRun,
         eventVersion: nextVersion,
-        lastEvent: { taskId: active.taskId, runId: active.runId, version: nextVersion },
+        eventVersionBySession: {
+          ...state.eventVersionBySession,
+          [active.sessionId]: (state.eventVersionBySession[active.sessionId] ?? 0) + 1,
+        },
       }
     }),
   reconcileRun: (runId, resources) =>
@@ -115,7 +121,10 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
         resourcesByTask: { ...state.resourcesByTask, [active.taskId]: resources },
         provisionalByRun,
         eventVersion: nextVersion,
-        lastEvent: { taskId: active.taskId, runId, version: nextVersion },
+        eventVersionBySession: {
+          ...state.eventVersionBySession,
+          [active.sessionId]: (state.eventVersionBySession[active.sessionId] ?? 0) + 1,
+        },
       }
     }),
   completeRun: (runId, finalState, resources) =>
@@ -151,7 +160,10 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
           : { ...state.resourcesByTask, [active.taskId]: resources },
         provisionalByRun,
         eventVersion: nextVersion,
-        lastEvent: { taskId: active.taskId, runId, version: nextVersion },
+        eventVersionBySession: {
+          ...state.eventVersionBySession,
+          [active.sessionId]: (state.eventVersionBySession[active.sessionId] ?? 0) + 1,
+        },
       }
     }),
   ingestEvent: (event) =>
@@ -159,10 +171,18 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
       const previous = state.provisionalByRun[event.runId]
       if (previous && previous.revision >= event.revision) return state
       const nextVersion = state.eventVersion + 1
+      const ownerSessionId = state.activeByRun[event.runId]?.sessionId
       return {
         provisionalByRun: { ...state.provisionalByRun, [event.runId]: event },
         eventVersion: nextVersion,
-        lastEvent: { taskId: event.taskId, runId: event.runId, version: nextVersion },
+        ...(ownerSessionId
+          ? {
+              eventVersionBySession: {
+                ...state.eventVersionBySession,
+                [ownerSessionId]: (state.eventVersionBySession[ownerSessionId] ?? 0) + 1,
+              },
+            }
+          : { unownedEventVersion: state.unownedEventVersion + 1 }),
       }
     }),
   clear: () =>
@@ -173,6 +193,7 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
       resourcesByTask: {},
       provisionalByRun: {},
       eventVersion: 0,
-      lastEvent: null,
+      eventVersionBySession: {},
+      unownedEventVersion: 0,
     }),
 }))

@@ -469,6 +469,7 @@ async function driveGoalLoop(
       let workspaceTurn:
         import("@/lib/task-workspace/run-lease").SendOptionsWorkspaceTurn<typeof resolved> | null =
         null
+      let settledSuccess = false
       try {
         const { openSendOptionsWorkspaceTurn } = await import("@/lib/task-workspace/run-lease")
         workspaceTurn = await openSendOptionsWorkspaceTurn(resolved, {
@@ -496,6 +497,7 @@ async function driveGoalLoop(
           outboundPolicy: { unattended: !input.onPermissionRequest, executionRunId: turnRun.id },
         })
         workspaceTurn?.confirmStop()
+        settledSuccess = true
         if (workspaceTurn) {
           await workspaceTurn.lease.settle("ready", workspaceTurn.executorStop)
         }
@@ -505,9 +507,18 @@ async function driveGoalLoop(
         tokensDelta = (capture.usage?.inputTokens ?? 0) + (capture.usage?.outputTokens ?? 0)
         budgetExceeded = capture.resultSubtype === "error_max_budget_usd"
       } catch (err) {
-        if (workspaceTurn) {
+        if (workspaceTurn && !settledSuccess) {
+          const isAbortOrTimeout =
+            combinedSignal.aborted ||
+            (err instanceof RunAndCaptureError && (err.code === "aborted" || err.timedOut === true))
+          const isDeterministicStop =
+            err instanceof RunAndCaptureError &&
+            !err.timedOut &&
+            err.code !== "aborted" &&
+            err.code !== "control_lost"
+          if (isDeterministicStop) workspaceTurn.confirmStop()
           await workspaceTurn.lease
-            .settle(combinedSignal.aborted ? "cancelled" : "failed", workspaceTurn.executorStop)
+            .settle(isAbortOrTimeout ? "cancelled" : "failed", workspaceTurn.executorStop)
             .catch(() => undefined)
         }
         bookTurn()

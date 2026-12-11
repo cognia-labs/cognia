@@ -1055,7 +1055,15 @@ fn apply_reverted_units(
                             .is_some_and(|v| detect_binary(&v.bytes));
                     }
                     af.after_kind = plan.after.as_ref().map(|v| v.kind);
-                    af.after_mode = plan.after.as_ref().and_then(|v| v.mode);
+                    // R2A-2: keep `after_mode` pure (never absorb an interleaved user `chmod`).
+                    af.after_mode = if let Some(file) = patch_file {
+                        merge_mode(af.before_mode, file.before_mode, file.after_mode)
+                            .ok()
+                            .flatten()
+                            .or(file.after_mode)
+                    } else {
+                        af.after_mode
+                    };
                 }
             }
             coverage_by_path.insert(
@@ -1355,7 +1363,16 @@ fn fill_applied_patch(
             }
             existing.after_apply_hash = after_apply_hash;
             existing.after_kind = after_kind;
-            existing.after_mode = after_mode;
+            // R2A-2: keep `after_mode` pure from stored modes so an interleaved
+            // user `chmod` is never absorbed into the inverse baseline.
+            existing.after_mode = if let Some(file) = patch.files.iter().find(|f| f.path == plan.path) {
+                merge_mode(existing.before_mode, file.before_mode, file.after_mode)
+                    .ok()
+                    .flatten()
+                    .or(file.after_mode)
+            } else {
+                after_mode
+            };
             existing.binary = binary;
         } else {
             patch.applied_files.push(AppliedFile {
@@ -2241,24 +2258,12 @@ fn merge_entry(
                 return Ok(MergeResult::Conflict(
                     "binary or symbolic-link resource changed on both sides".into(),
                 ));
-            } else if !base.bytes.is_empty()
-                && base.bytes.ends_with(b"\n")
-                && desired.bytes.ends_with(b"\n")
-                && current.bytes.starts_with(&base.bytes)
-                && !desired.bytes.starts_with(&base.bytes)
-            {
-                let mut bytes = desired.bytes;
-                bytes.extend_from_slice(&current.bytes[base.bytes.len()..]);
-                bytes
-            } else if !base.bytes.is_empty()
-                && current.bytes.ends_with(&base.bytes)
-                && current.bytes[..current.bytes.len() - base.bytes.len()].ends_with(b"\n")
-                && !desired.bytes.ends_with(&base.bytes)
-            {
-                let mut bytes = current.bytes[..current.bytes.len() - base.bytes.len()].to_vec();
-                bytes.extend_from_slice(&desired.bytes);
-                bytes
             } else {
+                // R2A-1: always try `git merge-file` first. Only fall back to
+                // pure line-boundary EOF-append / BOF-prepend when `desired`
+                // edited strictly within `base`'s line count (no dual append/prepend
+                // and no whole-file clear), preserving adjacent line-2 edit +
+                // line-3 user append cleanly without masking dual-side conflicts.
                 match merge_text(
                     scratch_root,
                     rel_path,
@@ -2268,9 +2273,36 @@ fn merge_entry(
                 )? {
                     Some(bytes) => bytes,
                     None => {
-                        return Ok(MergeResult::Conflict(
-                            "text changed in overlapping hunks".into(),
-                        ));
+                        let base_lines = base.bytes.iter().filter(|&&b| b == b'\n').count();
+                        let desired_lines = desired.bytes.iter().filter(|&&b| b == b'\n').count();
+                        if !base.bytes.is_empty()
+                            && !desired.bytes.is_empty()
+                            && base.bytes.ends_with(b"\n")
+                            && desired.bytes.ends_with(b"\n")
+                            && desired_lines == base_lines
+                            && current.bytes.starts_with(&base.bytes)
+                            && !desired.bytes.starts_with(&base.bytes)
+                        {
+                            let mut bytes = desired.bytes;
+                            bytes.extend_from_slice(&current.bytes[base.bytes.len()..]);
+                            bytes
+                        } else if !base.bytes.is_empty()
+                            && !desired.bytes.is_empty()
+                            && desired_lines == base_lines
+                            && current.bytes.ends_with(&base.bytes)
+                            && current.bytes[..current.bytes.len() - base.bytes.len()]
+                                .ends_with(b"\n")
+                            && !desired.bytes.ends_with(&base.bytes)
+                        {
+                            let mut bytes =
+                                current.bytes[..current.bytes.len() - base.bytes.len()].to_vec();
+                            bytes.extend_from_slice(&desired.bytes);
+                            bytes
+                        } else {
+                            return Ok(MergeResult::Conflict(
+                                "text changed in overlapping hunks".into(),
+                            ));
+                        }
                     }
                 }
             };

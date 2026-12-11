@@ -355,4 +355,21 @@ describe("useSessionChanges", () => {
     expect(result.current.error).toBeUndefined()
     expect(result.current.changes?.runId).toBe("run:1")
   })
+
+  it("preserves a getTaskPatchSet failure across subsequent idle discovery polls (R2C-4)", async () => {
+    jest.useFakeTimers()
+    listTaskWorkspaces.mockResolvedValue([workspace("task:1")])
+    listTaskRuns.mockResolvedValue([taskRun("run:1", 10, "ready")])
+    getTaskPatchSet.mockRejectedValue(new Error("patch read failed"))
+
+    const { result } = renderHook(() => useSessionChanges("s1"))
+    await waitFor(() => expect(result.current.error).toBe("patch read failed"))
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(4_000)
+    })
+
+    expect(result.current.error).toBe("patch read failed")
+    expect(result.current.changes).toBeUndefined()
+  })
 })

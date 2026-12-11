@@ -1642,6 +1642,7 @@ async function executeExternalAgentTask(
     agentId: payload.agentId,
   })
 
+  let dispatched = false
   let confirmExecutorStop!: () => void
   const executorStop = new Promise<void>((resolve) => {
     confirmExecutorStop = resolve
@@ -1724,6 +1725,7 @@ async function executeExternalAgentTask(
     })
     hostRunId = hostRun.id
 
+    dispatched = true
     const result = await executeOnExternalAgent(
       payload.prompt,
       bindPersonalEgressOptions(
@@ -1797,6 +1799,9 @@ async function executeExternalAgentTask(
     }
   } catch (err) {
     hostRunOutcome = signal.aborted ? "cancelled" : true
+    // R2B-3: pre-dispatch rejections never started an executor; confirm stop so
+    // they do not stall 2s or permanently taint `in_app_executor_stop_pending`.
+    if (!dispatched) confirmExecutorStop()
     await workspaceLease
       ?.settle(signal.aborted ? "cancelled" : "failed", executorStop)
       .catch(() => undefined)

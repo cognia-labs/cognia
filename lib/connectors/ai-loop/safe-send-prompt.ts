@@ -384,6 +384,7 @@ export async function safeSendPrompt(
     confirmExecutorStop = resolve
   })
   let result: RunAndCaptureResult | undefined
+  let settledSuccess = false
   try {
     result = await runAndCaptureAssistantReply(sessionId, prompt, turnOptions, {
       beforeSend: opts.beforeSend,
@@ -425,14 +426,23 @@ export async function safeSendPrompt(
       })
       throw new GroundingGateBlocked(opts.adapterId, opts.conversationKey, grounding.supportRatio)
     }
+    settledSuccess = true
     if (workspaceTurn) await workspaceTurn.lease.settle("ready", executorStop)
   } catch (error) {
-    // A11 + R2-P2 #9: settle abort/timeout as "cancelled" (marking unproven
-    // stop if no stop confirmation fired) and non-abort failures as "failed".
-    if (workspaceTurn) {
+    // R2B-1: never re-settle an already-attempted post-success `settle("ready")`;
+    // classify timeouts & aborts as "cancelled" (keeping stop unproven), and
+    // confirm stop on deterministic non-timeout errors so roots are not tainted.
+    if (workspaceTurn && !settledSuccess) {
       const isAbortOrTimeout =
         Boolean(opts.signal?.aborted) ||
-        (error instanceof RunAndCaptureError && error.code === "aborted")
+        (error instanceof RunAndCaptureError &&
+          (error.code === "aborted" || error.timedOut === true))
+      const isDeterministicStop =
+        error instanceof RunAndCaptureError &&
+        !error.timedOut &&
+        error.code !== "aborted" &&
+        error.code !== "control_lost"
+      if (isDeterministicStop) confirmExecutorStop()
       await workspaceTurn.lease
         .settle(isAbortOrTimeout ? "cancelled" : "failed", executorStop)
         .catch(() => undefined)

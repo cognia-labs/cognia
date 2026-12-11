@@ -444,39 +444,59 @@ pub(crate) fn applied_intent_for_path(
     root_id: &str,
     path: &str,
 ) -> std::result::Result<Option<MutationIntent>, String> {
+    // R2A-4: resolve the earliest `apply`/`force` intent in the current
+    // contiguous applied span for `path` (stopping at any prior full-revert
+    // `undo` of `path`), so sequential hunk applies recover the true original
+    // pre-apply line provenance (`V0`) instead of an intermediate hunk state.
     let mut statement = store
         .connection
         .prepare(
-            "SELECT operation_key FROM provenance_mutations \
-             WHERE root_id=?1 AND kind IN ('apply','force') AND commit_state='committed' \
+            "SELECT operation_key, kind FROM provenance_mutations \
+             WHERE root_id=?1 AND kind IN ('apply','force','undo') AND commit_state='committed' \
                AND json_extract(manifest_json,'$.patch.runId')=?2 \
              ORDER BY seq DESC",
         )
         .map_err(|e| e.to_string())?;
-    let keys: Vec<String> = statement
-        .query_map(params![root_id, patch.run_id], |r| r.get(0))
+    let rows: Vec<(String, String)> = statement
+        .query_map(params![root_id, patch.run_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(|e| e.to_string())?
         .collect::<std::result::Result<_, _>>()
         .map_err(|e| e.to_string())?;
     drop(statement);
-    for key in keys {
-        if let Some(intent) = store
+    let mut earliest_in_span: Option<MutationIntent> = None;
+    for (key, kind) in rows {
+        let Some(intent) = store
             .provenance()
             .mutation_intent(&key)
             .map_err(|e| e.to_string())?
-        {
-            if let Ok(manifest) = serde_json::from_value::<Manifest>(intent.manifest.clone()) {
-                if manifest
-                    .paths
-                    .iter()
-                    .any(|p| p.path == path || p.old_path.as_deref() == Some(path))
-                {
-                    return Ok(Some(intent));
-                }
-            }
+        else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_value::<Manifest>(intent.manifest.clone()) else {
+            continue;
+        };
+        let touches_path = manifest
+            .paths
+            .iter()
+            .any(|p| p.path == path || p.old_path.as_deref() == Some(path));
+        if !touches_path {
+            continue;
         }
+        if kind == "undo" {
+            // Stop walking backwards once we pass a full revert of `path`
+            // (where `path` is no longer in `applied_files`).
+            let still_applied = manifest
+                .patch
+                .as_ref()
+                .is_some_and(|p| p.applied_files.iter().any(|af| af.path == path));
+            if !still_applied && earliest_in_span.is_some() {
+                break;
+            }
+            continue;
+        }
+        earliest_in_span = Some(intent);
     }
-    Ok(None)
+    Ok(earliest_in_span)
 }
 
 /// Carry the current map across undo; only restored lines consult the saved
