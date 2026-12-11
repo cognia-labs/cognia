@@ -13,10 +13,13 @@ const mockRelease = jest.fn(async (_id: string, _root: string) => true)
 const mockAcceptHold = jest.fn(
   async (_id: string, _input: unknown): Promise<{ at: number } | "no-hold"> => ({ at: 7 })
 )
+const mockResetHoldAcceptance = jest.fn(async (_id: string, _root: string) => true)
 jest.mock("@/lib/db/issues", () => ({
   acceptIssueCompletionHold: (id: string, input: unknown) => mockAcceptHold(id, input),
   holdIssueCompletion: (id: string, input: unknown) => mockHold(id, input),
   releaseIssueCompletionHold: (id: string, root: string) => mockRelease(id, root),
+  resetIssueCompletionHoldAcceptance: (id: string, root: string) =>
+    mockResetHoldAcceptance(id, root),
   getIssue: (id: string) => mockGetIssue(id),
   getIssueByIdentifier: (id: string) => mockGetByIdentifier(id),
   createIssue: (input: unknown) => mockCreateIssue(input),
@@ -31,8 +34,26 @@ jest.mock("@/lib/db/issue-projects", () => ({
   listIssueProjects: (q: unknown) => mockListProjects(q),
 }))
 const mockRunning = jest.fn(async (_p: string) => new Set<string>())
+const mockGetIssueRun = jest.fn(async (_id: string): Promise<unknown> => undefined)
 jest.mock("@/lib/db/issue-runs", () => ({
   listActiveIssueRunIssueIds: (p: string) => mockRunning(p),
+  getIssueRun: (id: string) => mockGetIssueRun(id),
+}))
+const mockGetExecutionRun = jest.fn(async (_id: string): Promise<unknown> => ({
+  id: "root-1",
+  status: "running",
+}))
+jest.mock("@/lib/db/execution-runs", () => ({
+  getExecutionRun: (id: string) => mockGetExecutionRun(id),
+}))
+const mockListDeliveryDecisions = jest.fn(async (_runId: string): Promise<unknown[]> => [])
+jest.mock("@/lib/execution/delivery-decision", () => ({
+  listDeliveryDecisions: (runId: string) => mockListDeliveryDecisions(runId),
+}))
+const mockMatchesRevision = jest.fn(async () => true)
+jest.mock("@/lib/modules/ports", () => ({
+  loadPort: async (id: string) =>
+    id === "changeset-acceptance" ? { matchesRevision: mockMatchesRevision } : null,
 }))
 const mockEnsureLabels = jest.fn(async (names: readonly string[]) =>
   names.map((name) => ({ id: `l:${name}`, name }))
@@ -304,5 +325,111 @@ describe("guards and wire shape", () => {
     const wire = toIssueWire(issue({ externalKeys: ["github:o/r#1"] }))
     expect("externalKeys" in wire).toBe(false)
     expect(wire.identifier).toBe("MERC-1")
+  })
+})
+
+describe("applyIssueAction accepted completion-hold verification (P1-01, R2-H1/H2/H4)", () => {
+  const heldIssue = (deliveryId = "dd-1", runId = "root-1"): Issue =>
+    issue({
+      status: "in_review",
+      completionHold: {
+        rootRunId: "root-1",
+        profile: "pr-reviewed",
+        since: 1,
+        accepted: {
+          at: 10,
+          by: { kind: "human" },
+          runId,
+          deliveryId,
+          digest: "head-1",
+        },
+      },
+    })
+
+  beforeEach(() => {
+    mockApplyBulk.mockClear()
+    mockResetHoldAcceptance.mockClear()
+    mockGetIssue.mockReset()
+    mockGetExecutionRun.mockReset().mockResolvedValue({ id: "root-1", status: "running" })
+    mockListDeliveryDecisions.mockReset()
+    mockMatchesRevision.mockReset().mockResolvedValue(true)
+    mockGetIssueRun.mockReset()
+  })
+
+  it("refuses automation moving to done and resets hold when changeset head drifted (R2-H4)", async () => {
+    const row = heldIssue("dd-1", "root-1")
+    mockGetIssue.mockResolvedValueOnce(row)
+    mockListDeliveryDecisions.mockResolvedValueOnce([
+      {
+        id: "dd-1",
+        status: "approved",
+        deliveryDecision: {
+          kind: "acceptance",
+          subject: { kind: "changeset", id: "cs-1" },
+          subjectRevision: "head-1",
+          outcome: { outcome: "approve", at: 10 },
+        },
+      },
+    ])
+    mockMatchesRevision.mockResolvedValueOnce(false)
+
+    const out = await applyIssueAction(
+      row,
+      { kind: "status", to: "done" },
+      { kind: "agent", id: "wf" }
+    )
+    expect(out).toEqual({ applied: 0, skipped: 1, failed: 0, reason: "acceptance-required" })
+    expect(mockResetHoldAcceptance).toHaveBeenCalledWith("i1", "root-1")
+    expect(mockApplyBulk).not.toHaveBeenCalled()
+  })
+
+  it("fails closed when the holding root is missing, terminal, or closed regardless of caller (R2-H2)", async () => {
+    const row = heldIssue("dd-1", "root-1")
+    mockGetIssue.mockResolvedValueOnce(row)
+    mockGetExecutionRun.mockResolvedValueOnce(undefined)
+    expect(
+      await applyIssueAction(
+        row,
+        { kind: "status", to: "done" },
+        { kind: "agent", id: "other-plugin" }
+      )
+    ).toEqual({ applied: 0, skipped: 1, failed: 0, reason: "acceptance-required" })
+
+    mockGetIssue.mockResolvedValueOnce(row)
+    mockGetExecutionRun.mockResolvedValueOnce({ id: "root-1", status: "cancelled" })
+    expect(
+      await applyIssueAction(
+        row,
+        { kind: "status", to: "done" },
+        { kind: "agent", id: "other-plugin" }
+      )
+    ).toEqual({ applied: 0, skipped: 1, failed: 0, reason: "acceptance-required" })
+    expect(mockApplyBulk).not.toHaveBeenCalled()
+  })
+
+  it("preserves direct human artifact deliverable acceptances (`delivery:<digest>`) instead of wiping them (R2-H1)", async () => {
+    const row = heldIssue("delivery:head-1", "irun-1")
+    mockGetIssue.mockResolvedValueOnce(row)
+    mockGetIssueRun.mockResolvedValueOnce({
+      id: "irun-1",
+      issueId: "i1",
+      artifacts: [
+        {
+          label: "Report",
+          href: "artifact:a1",
+          delivery: { id: "delivery:head-1", digest: "head-1", acceptedAt: 10 },
+        },
+      ],
+    })
+
+    const out = await applyIssueAction(
+      row,
+      { kind: "status", to: "done" },
+      { kind: "agent", id: "plugin:p" }
+    )
+    expect(out).toEqual({ applied: 1, skipped: 0, failed: 0 })
+    expect(mockResetHoldAcceptance).not.toHaveBeenCalled()
+    expect(mockListDeliveryDecisions).not.toHaveBeenCalled()
+    expect(mockApplyBulk).toHaveBeenCalledTimes(1)
   })
 })

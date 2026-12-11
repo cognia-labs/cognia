@@ -158,6 +158,12 @@ export function createDeliveryDecisionsAPI(pluginId: string): PluginDeliveryDeci
         ? { opened: true }
         : { opened: false, reason: "no_surface" }
     },
+    expire: async (rootId, requestKey) => {
+      const root = await requireOwnedExecutionRoot(pluginId, rootId)
+      if (typeof requestKey !== "string" || !requestKey.trim()) return false
+      const { expireDeliveryDecision } = await import("@/lib/execution/delivery-decision")
+      return expireDeliveryDecision(root.id, requestKey.trim())
+    },
   }
 
   return createGuardedAPI(pluginId, api, {
@@ -165,5 +171,6 @@ export function createDeliveryDecisionsAPI(pluginId: string): PluginDeliveryDeci
     get: "agent:control",
     list: "agent:control",
     open: ["agent:control", "extension:ui"],
+    expire: "agent:control",
   })
 }

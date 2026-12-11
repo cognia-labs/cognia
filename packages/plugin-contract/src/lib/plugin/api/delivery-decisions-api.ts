@@ -107,4 +107,10 @@ export interface PluginDeliveryDecisionsAPI {
    * (its `notify` event, or `get`); the dialog answers as the person.
    */
   open(rootId: string, requestKey: string): Promise<PluginDeliveryDecisionOpenResult>
+  /**
+   * Explicitly retire a still-pending decision when the stage moves away
+   * from its subject without issuing a replacement of the same kind/subject.
+   * Returns `true` when a pending decision was expired.
+   */
+  expire?(rootId: string, requestKey: string): Promise<boolean>
 }

@@ -108,4 +108,53 @@ describe("createChangesetAcceptancePort", () => {
     await expect(port.resolveRepositoryFullName!("/repos/b")).resolves.toBe("acme/repo-b")
     await expect(port.resolveRepositoryFullName!("/repos/other")).resolves.toBeNull()
   })
+
+  it("verifies merged state, receiptId, and headSha for pull-request-merge receipts (R2-H3)", async () => {
+    const merged = changeset({
+      state: "merged",
+      pullRequest: {
+        ...changeset().pullRequest!,
+        merge: {
+          receiptId: "rcpt-1",
+          mergeSha: "merge-sha",
+          mergedBy: "ada",
+          mergedAt: 10,
+          method: "squash",
+        },
+      },
+    })
+    const port = createChangesetAcceptancePort({ getChangeset: async () => merged })
+    await expect(
+      port.matchesMergedReceipt!({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        receiptId: "rcpt-1",
+        expectedHeadSha: "head-1",
+      })
+    ).resolves.toBe(true)
+    await expect(
+      port.matchesMergedReceipt!({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        receiptId: "wrong-rcpt",
+      })
+    ).resolves.toBe(false)
+    await expect(
+      port.matchesMergedReceipt!({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        receiptId: "rcpt-1",
+        expectedHeadSha: "head-2",
+      })
+    ).resolves.toBe(false)
+
+    const unmerged = createChangesetAcceptancePort({ getChangeset: async () => changeset() })
+    await expect(
+      unmerged.matchesMergedReceipt!({
+        changesetId: "cs-1",
+        rootId: "root-1",
+        receiptId: "rcpt-1",
+      })
+    ).resolves.toBe(false)
+  })
 })

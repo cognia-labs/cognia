@@ -42,7 +42,11 @@ import {
   type CreateIssueProjectInput,
   type IssueProjectUpdatePatch,
 } from "@/lib/db/issue-projects"
-import { acceptIssueDeliverable, listActiveIssueRunIssueIds } from "@/lib/db/issue-runs"
+import {
+  acceptIssueDeliverable,
+  getIssueRun,
+  listActiveIssueRunIssueIds,
+} from "@/lib/db/issue-runs"
 import {
   acceptIssueCompletionHold,
   createIssue,
@@ -359,6 +363,86 @@ export async function createIssueRecord(request: CreateIssueRequest): Promise<Is
 }
 
 /**
+ * Re-verify an accepted completion hold right before any non-human caller
+ * moves a held issue to `done` (P1-01 / R2-H1, H2, H4).
+ *
+ * - Reads the holding execution root directly (`getExecutionRun`, never scoped
+ *   to one plugin) and fails closed if missing, terminal, or already closed.
+ * - Preserves direct human deliverable acceptances (`delivery:<digest>`)
+ *   recorded via `acceptIssueDeliverable` on an `IssueRun`.
+ * - For `delivery_decision` acceptances bound to a changeset, re-verifies the
+ *   approved decision and `changeset-acceptance.matchesRevision`; if the head
+ *   moved, clears the stale `hold.accepted` and refuses.
+ */
+async function verifyAcceptedCompletionHoldForAutomation(issue: Issue): Promise<boolean> {
+  const live = (await getIssue(issue.id)) ?? issue
+  const hold = live.completionHold
+  if (!hold?.accepted) return true
+
+  const [{ getExecutionRun }, { isTerminalRunStatus }] = await Promise.all([
+    import("@/lib/db/execution-runs"),
+    import("@/types/execution/run"),
+  ])
+  const holdingRoot = await getExecutionRun(hold.rootRunId)
+  if (
+    !holdingRoot ||
+    isTerminalRunStatus(holdingRoot.status) ||
+    Boolean(holdingRoot.completionObligation?.closed)
+  ) {
+    return false
+  }
+
+  // Human artifact deliverable acceptance (`acceptIssueDeliverable`, R2-H1).
+  if (hold.accepted.deliveryId.startsWith("delivery:")) {
+    const acceptedRun = await getIssueRun(hold.accepted.runId)
+    const valid = Boolean(
+      acceptedRun &&
+      acceptedRun.issueId === live.id &&
+      acceptedRun.artifacts.some(
+        (artifact) =>
+          artifact.delivery?.id === hold.accepted!.deliveryId &&
+          artifact.delivery.digest === hold.accepted!.digest &&
+          artifact.delivery.acceptedAt !== undefined
+      )
+    )
+    if (!valid) {
+      await resetIssueCompletionHoldAcceptance(live.id, hold.rootRunId).catch(() => undefined)
+    }
+    return valid
+  }
+
+  // Delivery-decision acceptance (`acceptIssueCompletionHold`).
+  const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
+  const row = (await listDeliveryDecisions(hold.rootRunId)).find(
+    (entry) => entry.id === hold.accepted!.deliveryId
+  )
+  const decision = row?.deliveryDecision
+  const decisionValid =
+    Boolean(row) &&
+    row?.status === "approved" &&
+    decision?.kind === "acceptance" &&
+    decision?.outcome?.outcome === "approve"
+  let revisionMatches = decisionValid
+  if (decisionValid && decision?.subject.kind === "changeset") {
+    const { loadPort } = await import("@/lib/modules/ports")
+    const verifier = await loadPort("changeset-acceptance")
+    revisionMatches = Boolean(
+      verifier &&
+      (await verifier.matchesRevision({
+        changesetId: decision.subject.id,
+        rootId: hold.rootRunId,
+        expectedRevision: hold.accepted.digest,
+      }))
+    )
+  }
+  if (!revisionMatches) {
+    await resetIssueCompletionHoldAcceptance(live.id, hold.rootRunId).catch(() => undefined)
+    return false
+  }
+  return true
+}
+
+/**
  * One board action on one local issue, through the board's own gate. The
  * outcome says whether it applied, was skipped (and why) or failed, exactly
  * as a bulk selection would report it.
@@ -368,6 +452,12 @@ export async function applyIssueAction(
   action: IssueBulkAction,
   by: IssueActor
 ): Promise<IssueBulkOutcome> {
+  if (action.kind === "status" && action.to === "done" && by.kind !== "human") {
+    const valid = await verifyAcceptedCompletionHoldForAutomation(issue)
+    if (!valid) {
+      return { applied: 0, skipped: 1, failed: 0, reason: "acceptance-required" }
+    }
+  }
   const running = await listActiveIssueRunIssueIds(issue.projectId)
   const runningUnified = new Set([...running].map((id) => makeUnifiedIssueId("local", id)))
   return applyIssueBulkAction([toUnifiedIssue(issue)], action, by, runningUnified)

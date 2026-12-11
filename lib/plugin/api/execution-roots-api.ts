@@ -148,20 +148,37 @@ export async function rootWorkspaceBundle(rootId: string): Promise<WorkspaceBund
  * the request. Whether the worktree is still on it, and clean, is checked
  * where it matters: before a run that lands work into it starts.
  */
+function normalizeRootPath(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === "/" || trimmed === "\\") return trimmed
+  return trimmed.replace(/[\\/]+$/, "")
+}
+
 async function workspaceView(
   bundle: WorkspaceBundle,
-  sourceRootId?: string
+  options: {
+    sourceRootId?: string
+    record?: Awaited<
+      ReturnType<(typeof import("@/lib/task-workspace/client"))["getManagedWorkspace"]>
+    >
+  } = {}
 ): Promise<PluginExecutionRootWorkspace> {
   const primary = bundle.leases.find((lease) => lease.role === "primary")
   if (!primary) throw new Error(`Workspace bundle ${bundle.bundleId} has no primary root`)
-  const { getManagedWorkspace } = await import("@/lib/task-workspace/client")
-  const record = bundle.state === "active" ? await getManagedWorkspace(primary.workspaceId) : null
+  let record = options.record
+  if (record === undefined) {
+    const { getManagedWorkspace } = await import("@/lib/task-workspace/client")
+    record =
+      bundle.state === "active"
+        ? await getManagedWorkspace(primary.workspaceId)
+        : await getManagedWorkspace(primary.workspaceId).catch(() => null)
+  }
   return {
     bundleId: bundle.bundleId,
     workspaceId: primary.workspaceId,
     branch: record?.branch ?? null,
     state: bundle.state,
-    ...(sourceRootId ? { sourceRootId } : {}),
+    ...(options.sourceRootId ? { sourceRootId: options.sourceRootId } : {}),
   }
 }
 
@@ -230,18 +247,28 @@ export async function resolveExecutionSourceRoot(
         `Workspace root '${workspaceRootId}' is not bound to Project '${issueProject!.key}'`
       )
     }
+    if (boundGithubRepos.length > 0) {
+      const wanted = new Set(boundGithubRepos.map((repo) => repo.toLowerCase()))
+      const fullName = await resolveRepo(chosen.path.trim())
+      if (fullName && !wanted.has(fullName.toLowerCase())) {
+        throw new Error(
+          `Workspace root '${workspaceRootId}' points to '${fullName}', which does not match Project '${issueProject!.key}' repository binding '${boundGithubRepos.join(", ")}'`
+        )
+      }
+    }
     return chosen
   }
 
   if (boundRootIds.length > 0) {
+    const missingIds = boundRootIds.filter((id) => !mounted.some((root) => root.id === id))
+    if (missingIds.length > 0) {
+      throw new Error(
+        `Project '${issueProject!.key}' references missing workspace root(s): ${missingIds.join(", ")}`
+      )
+    }
     const boundMounted = boundRootIds
       .map((id) => mounted.find((root) => root.id === id))
       .filter((root): root is WorkspaceRoot => Boolean(root))
-    if (boundMounted.length === 0) {
-      throw new Error(
-        `Project '${issueProject!.key}' references missing workspace root(s): ${boundRootIds.join(", ")}`
-      )
-    }
     if (boundMounted.length === 1) return boundMounted[0]!
     if (boundGithubRepos.length > 0) {
       const wanted = new Set(boundGithubRepos.map((repo) => repo.toLowerCase()))
@@ -260,12 +287,12 @@ export async function resolveExecutionSourceRoot(
   if (boundGithubRepos.length > 0) {
     const wanted = new Set(boundGithubRepos.map((repo) => repo.toLowerCase()))
     const matched: WorkspaceRoot[] = []
-    let sawDifferentRepo = false
+    let resolvedAnyRepo = false
     for (const root of mounted) {
       const fullName = await resolveRepo(root.path.trim())
       if (!fullName) continue
+      resolvedAnyRepo = true
       if (wanted.has(fullName.toLowerCase())) matched.push(root)
-      else sawDifferentRepo = true
     }
     if (matched.length === 1) return matched[0]!
     if (matched.length > 1) {
@@ -273,11 +300,14 @@ export async function resolveExecutionSourceRoot(
         `Multiple workspace roots match Project '${issueProject!.key}' repositories; specify workspaceRootId`
       )
     }
-    if (sawDifferentRepo || mounted.length > 1) {
+    if (!resolvedAnyRepo) {
       throw new Error(
-        `Project '${issueProject!.key}' is bound to GitHub repository '${boundGithubRepos.join(", ")}', which does not match any mounted workspace root`
+        `Could not verify GitHub repository binding '${boundGithubRepos.join(", ")}' for Project '${issueProject!.key}' against mounted workspace roots`
       )
     }
+    throw new Error(
+      `Project '${issueProject!.key}' is bound to GitHub repository '${boundGithubRepos.join(", ")}', which does not match any mounted workspace root`
+    )
   }
 
   const { primaryRootOf } = await import("@/lib/workspace/roots")
@@ -374,20 +404,42 @@ export function createExecutionRootsAPI(pluginId: string): PluginExecutionRootsA
             return { outcome: "receipt-stale", reason: "head-changed" }
           }
         }
-      } else if (receipt.kind === "pull-request-merge" && expectedHeadSha !== undefined) {
-        const changesetId = explicitChangesetId ?? receipt.ref.split("/")[0]?.trim()
-        const { loadPort } = await import("@/lib/modules/ports")
-        const verifier = await loadPort("changeset-acceptance")
+      } else if (receipt.kind === "pull-request-merge") {
+        // Always verify merge state and receipt identity (even when
+        // expectedHeadSha is omitted) so an unmerged or forged receipt cannot
+        // discharge a merged-profile obligation (R2-H3).
+        const slash = receipt.ref.indexOf("/")
+        const parsedChangesetId = slash > 0 ? receipt.ref.slice(0, slash).trim() : ""
+        const receiptId = slash > 0 ? receipt.ref.slice(slash + 1).trim() : ""
+        const changesetId = explicitChangesetId ?? parsedChangesetId
         if (
           !changesetId ||
-          !verifier ||
-          !(await verifier.matchesRevision({
-            changesetId,
-            rootId: root.id,
-            expectedRevision: expectedHeadSha,
-          }))
+          !receiptId ||
+          (explicitChangesetId && parsedChangesetId && explicitChangesetId !== parsedChangesetId)
         ) {
-          return { outcome: "receipt-stale", reason: "head-changed" }
+          return { outcome: "receipt-stale", reason: "invalid-merge-receipt" }
+        }
+        const { loadPort } = await import("@/lib/modules/ports")
+        const verifier = await loadPort("changeset-acceptance")
+        if (!verifier) {
+          return { outcome: "receipt-stale", reason: "verifier-unavailable" }
+        }
+        const verified = verifier.matchesMergedReceipt
+          ? await verifier.matchesMergedReceipt({
+              changesetId,
+              rootId: root.id,
+              receiptId,
+              ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
+            })
+          : expectedHeadSha !== undefined
+            ? await verifier.matchesRevision({
+                changesetId,
+                rootId: root.id,
+                expectedRevision: expectedHeadSha,
+              })
+            : false
+        if (!verified) {
+          return { outcome: "receipt-stale", reason: "not-merged" }
         }
       }
 
@@ -473,10 +525,22 @@ export function createExecutionRootsAPI(pluginId: string): PluginExecutionRootsA
         }
       }
       if (existing) {
-        const view = await workspaceView(existing)
+        const primaryLease = existing.leases.find((lease) => lease.role === "primary")
+        if (!primaryLease) {
+          throw new Error(`Workspace bundle ${existing.bundleId} has no primary root`)
+        }
+        const record =
+          existing.state === "active"
+            ? await getManagedWorkspace(primaryLease.workspaceId)
+            : await getManagedWorkspace(primaryLease.workspaceId).catch(() => null)
+        const view = await workspaceView(existing, { record })
         if (view.branch && view.branch !== branch) {
           throw new Error(`Execution root ${root.id} already works on branch '${view.branch}'`)
         }
+        const recordSourceRoot =
+          record && "sourceRoot" in record && typeof record.sourceRoot === "string"
+            ? normalizeRootPath(record.sourceRoot)
+            : undefined
         if (workspaceRootId !== undefined || issueProject !== undefined) {
           const target = await resolveExecutionSourceRoot({
             workspaceId: projectId,
@@ -484,20 +548,21 @@ export function createExecutionRootsAPI(pluginId: string): PluginExecutionRootsA
             ...(workspaceRootId !== undefined ? { workspaceRootId } : {}),
             ...(issueProject ? { issueProject } : {}),
           })
-          const record =
-            existing.state === "active" ? await getManagedWorkspace(view.workspaceId) : null
-          const recordSourceRoot =
-            record && "sourceRoot" in record && typeof record.sourceRoot === "string"
-              ? record.sourceRoot.trim()
-              : undefined
-          if (recordSourceRoot && recordSourceRoot !== target.path.trim()) {
+          const normalizedTarget = normalizeRootPath(target.path)
+          if (recordSourceRoot && recordSourceRoot !== normalizedTarget) {
             throw new Error(
-              `Execution root ${root.id} already works in '${recordSourceRoot}', not '${target.path.trim()}'`
+              `Execution root ${root.id} already works in '${recordSourceRoot}', not '${normalizedTarget}'`
             )
           }
-          return { ...view, sourceRootId: target.id }
+          if (recordSourceRoot || existing.state === "active") {
+            return { ...view, sourceRootId: target.id }
+          }
+          return view
         }
-        return view
+        const matchedExistingRoot = recordSourceRoot
+          ? (project.roots ?? []).find((r) => normalizeRootPath(r.path) === recordSourceRoot)
+          : undefined
+        return matchedExistingRoot ? { ...view, sourceRootId: matchedExistingRoot.id } : view
       }
       const resolvedRoot = await resolveExecutionSourceRoot({
         workspaceId: projectId,
@@ -521,7 +586,7 @@ export function createExecutionRootsAPI(pluginId: string): PluginExecutionRootsA
         requestedName: branch,
         ...provisioning,
       })
-      return workspaceView(bundle, resolvedRoot.id)
+      return workspaceView(bundle, { sourceRootId: resolvedRoot.id })
     },
     releaseWorkspace: async (rootId) => {
       const root = await requireOwnedExecutionRoot(pluginId, rootId)

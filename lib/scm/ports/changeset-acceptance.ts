@@ -18,6 +18,18 @@ export function createChangesetAcceptancePort(
       }
       return true
     },
+    async matchesMergedReceipt({ changesetId, rootId, receiptId, expectedHeadSha }) {
+      const changeset = await host.getChangeset(changesetId)
+      if (!changeset || changeset.ownerRef !== rootId) return false
+      if (changeset.state !== "merged") return false
+      const merge = changeset.pullRequest?.merge
+      if (!merge || merge.receiptId !== receiptId) return false
+      if (expectedHeadSha !== undefined) {
+        if (changeset.headSha !== expectedHeadSha) return false
+        if (changeset.pullRequest?.headSha !== expectedHeadSha) return false
+      }
+      return true
+    },
     async resolveRepositoryFullName(repoPath) {
       const resolved = await resolveRepo(repoPath).catch(() => null)
       return resolved?.fullName ?? null

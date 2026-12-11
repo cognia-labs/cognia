@@ -17,6 +17,17 @@ export interface ChangesetAcceptancePort {
     expectedRevision: string
   }): Promise<boolean>
   /**
+   * True only when `changesetId` belongs to `rootId`, is actually `merged`,
+   * its pull request carries `merge.receiptId === receiptId`, and (when given)
+   * its head and PR head match `expectedHeadSha`.
+   */
+  matchesMergedReceipt?(input: {
+    changesetId: string
+    rootId: string
+    receiptId: string
+    expectedHeadSha?: string
+  }): Promise<boolean>
+  /**
    * Resolve the `owner/repo` full name for a local Git checkout path so
    * kernel execution-root selection can match a Project's `github-repo`
    * binding without importing `lib/github/` or `lib/git/`.

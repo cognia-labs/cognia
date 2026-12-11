@@ -191,6 +191,27 @@ export async function requestDeliveryDecision(
   return { outcome: "requested", interrupt }
 }
 
+/**
+ * Retire a still-pending delivery decision (e.g. when a revision-bound plan
+ * decision is superseded and the delivery transitions back to readiness
+ * instead of issuing another plan decision immediately, R3-M5).
+ */
+export async function expireDeliveryDecision(
+  runId: string,
+  requestKey: string,
+  now = Date.now()
+): Promise<boolean> {
+  const key = requestKey.trim()
+  if (!key) return false
+  const id = deliveryDecisionInterruptId(runId, key)
+  const existing = await getDb().executionRunInterrupts.get(id)
+  if (!existing || existing.type !== "delivery_decision" || existing.status !== "pending") {
+    return false
+  }
+  await finishExecutionRunInterrupt(runId, id, "expired", now)
+  return true
+}
+
 /** The decision with its answer filled in; the text is redacted and cut. */
 export function answeredDeliveryDecision(
   decision: DeliveryDecision,

@@ -42,13 +42,24 @@ jest.mock("@/lib/execution/delivery-decision", () => ({
 const mockMatchesRevision = jest.fn(
   async (_input: { changesetId: string; rootId: string; expectedRevision: string }) => true
 )
+const mockMatchesMergedReceipt = jest.fn(
+  async (_input: {
+    changesetId: string
+    rootId: string
+    receiptId: string
+    expectedHeadSha?: string
+  }) => true
+)
 jest.mock("@/lib/modules/ports", () => {
   const actual = jest.requireActual("@/lib/modules/ports")
   return {
     ...actual,
     loadPort: async (id: string) =>
       id === "changeset-acceptance"
-        ? { matchesRevision: mockMatchesRevision }
+        ? {
+            matchesRevision: mockMatchesRevision,
+            matchesMergedReceipt: mockMatchesMergedReceipt,
+          }
         : actual.loadPort(id),
   }
 })
@@ -433,7 +444,92 @@ describe("ctx.executionRoots", () => {
           resolveRepoFullName: async (p) => (p === "/repos/repo-b" ? "acme/repo-b" : "acme/repo-a"),
         })
       ).rejects.toThrow(/does not match any mounted workspace root/)
+
+      // R2-M5a: explicit workspaceRootId is also validated against Project github-repo bindings.
+      await expect(
+        resolveExecutionSourceRoot({
+          workspaceId: "w1",
+          roots,
+          workspaceRootId: "rA",
+          issueProject,
+          resolveRepoFullName: async (p) => (p === "/repos/repo-b" ? "acme/repo-b" : "acme/repo-a"),
+        })
+      ).rejects.toThrow(/points to 'acme\/repo-a'/)
+
+      // R2-M5b: partial missing workspace-root binding throws instead of silently picking surviving root.
+      await expect(
+        resolveExecutionSourceRoot({
+          workspaceId: "w1",
+          roots,
+          issueProject: {
+            ...issueProject,
+            resources: [
+              { kind: "workspace-root", rootId: "rA", addedAt: 1 },
+              { kind: "workspace-root", rootId: "rGone", addedAt: 2 },
+            ],
+          },
+        })
+      ).rejects.toThrow(/missing workspace root\(s\): rGone/)
+
+      // R2-M6: single-root workspace fails closed with clear message when repo resolution is unavailable.
+      await expect(
+        resolveExecutionSourceRoot({
+          workspaceId: "w1",
+          roots: [roots[0]!],
+          issueProject,
+          resolveRepoFullName: async () => null,
+        })
+      ).rejects.toThrow(/Could not verify GitHub repository binding/)
     })
+
+    it("checks existing bundle sourceRoot with trailing-slash normalization and refuses mismatches (R2-M8)", async () => {
+      await withProject([
+        { id: "rA", path: "/repos/repo-a/", isPrimary: true },
+        { id: "rB", path: "/repos/repo-b", isPrimary: false },
+      ])
+      const created = await root("d-reuse")
+      mockListBundles.mockResolvedValue([bundle({ ownerRef: created.id })])
+      mockManaged.mockResolvedValue({
+        branch: "cognia/delivery/1",
+        sourceRoot: "/repos/repo-a",
+      } as never)
+
+      // Trailing slash normalizes cleanly.
+      const reused = await api().acquireWorkspace({
+        rootId: created.id,
+        projectId: "w1",
+        workspaceRootId: "rA",
+        branch: "cognia/delivery/1",
+      })
+      expect(reused.sourceRootId).toBe("rA")
+
+      // Asking for repo-b against an existing repo-a bundle throws.
+      await expect(
+        api().acquireWorkspace({
+          rootId: created.id,
+          projectId: "w1",
+          workspaceRootId: "rB",
+          branch: "cognia/delivery/1",
+        })
+      ).rejects.toThrow(/already works in '\/repos\/repo-a', not '\/repos\/repo-b'/)
+    })
+  })
+
+  it("refuses closeObligation for unmerged pull-request-merge receipts even when expectedHeadSha is omitted (R2-H3)", async () => {
+    const created = await root("d-unmerged")
+    mockMatchesMergedReceipt.mockResolvedValueOnce(false)
+    const result = await api().closeObligation({
+      rootId: created.id,
+      receipt: { kind: "pull-request-merge", ref: "cs-1/forged" },
+      expectedRevision: created.revision,
+    })
+    expect(result).toEqual({ outcome: "receipt-stale", reason: "not-merged" })
+    expect(mockMatchesMergedReceipt).toHaveBeenCalledWith({
+      changesetId: "cs-1",
+      rootId: created.id,
+      receiptId: "forged",
+    })
+    expect((await api().get(created.id))?.completionObligation?.closed).toBeUndefined()
   })
 
   it("refuses closeObligation as receipt-stale when changeset head moved past accepted decision (P1-01)", async () => {

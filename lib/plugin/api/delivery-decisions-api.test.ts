@@ -27,10 +27,12 @@ jest.mock("@/lib/db/bot-installations", () => ({
 const mockRequest = jest.fn(async (_input: unknown): Promise<unknown> => undefined)
 const mockGet = jest.fn(async (_runId: string, _key: string): Promise<unknown> => undefined)
 const mockList = jest.fn(async (_runId: string): Promise<unknown[]> => [])
+const mockExpire = jest.fn(async (_runId: string, _key: string): Promise<boolean> => true)
 jest.mock("@/lib/execution/delivery-decision", () => ({
   requestDeliveryDecision: (input: unknown) => mockRequest(input),
   getDeliveryDecision: (runId: string, key: string) => mockGet(runId, key),
   listDeliveryDecisions: (runId: string) => mockList(runId),
+  expireDeliveryDecision: (runId: string, key: string) => mockExpire(runId, key),
 }))
 
 const mockShow = jest.fn((_request: unknown) => true)
@@ -155,6 +157,14 @@ describe("createDeliveryDecisionsAPI", () => {
       notify: NOTIFY,
     })
     expect(result).toMatchObject({ outcome: "requested", decision: { requestKey: "plan-1" } })
+  })
+
+  it("expires a pending decision on the plugin's own root (R3-M5)", async () => {
+    const api = createDeliveryDecisionsAPI("acme")
+    expect(await api.expire!("root-1", " plan-1 ")).toBe(true)
+    expect(mockExpire).toHaveBeenCalledWith("root-1", "plan-1")
+    expect(await api.expire!("root-1", "  ")).toBe(false)
+    await expect(api.expire!("foreign", "plan-1")).rejects.toThrow(/execution roots/)
   })
 
   it("answers a settled root as a refusal", async () => {

@@ -5146,6 +5146,7 @@
     },
     "chartNoticeSummary": "{count, plural, other {有 # 项未绘制}}",
     "chartSeriesFallbackName": "数据",
+    "dismissRuntimeError": "关闭运行时错误提示",
     "failedToParseChart": "图表数据解析失败",
     "iframeLoadError": "加载预览 iframe 失败",
     "interactiveDroppedScripts": "{count, plural, =1 {已移除 1 个来自其他站点的脚本} other {已移除 # 个来自其他站点的脚本}}——artifact 预览无法访问网络。",
@@ -5161,6 +5162,9 @@
     "previewError": "预览错误",
     "previewFailed": "预览渲染失败",
     "previewTitle": "预览：{title}",
+    "reloadPreview": "重新加载预览",
+    "runtimeError": "运行时错误：{message}",
+    "runtimeErrorFallback": "发生意外的运行时错误。",
     "runtimeInitFailed": "Artifact 运行时初始化失败。执行 `pnpm artifact-runtime:build` 可重新生成。"
   },
   "artifacts": {
@@ -5384,6 +5388,7 @@
         "applied": "已应用对 {count} 个文件的改动",
         "appliedPath": "已应用 {path}",
         "applyChange": "应用改动",
+        "applyRemaining": "应用其余改动",
         "changeset": "更改集（{state}）：{title}",
         "conflicted": "{count} 个文件存在冲突",
         "deletedNoSource": "此文件已被删除，没有可用的源码预览。",
@@ -5391,11 +5396,23 @@
           "description": "本对话中 Agent 运行产生的文件改动将显示在这里。",
           "title": "暂无对话改动"
         },
+        "forceRevert": "强制撤销",
+        "loadError": {
+          "description": "无法加载对话改动：{error}",
+          "retry": "重试",
+          "title": "无法加载改动"
+        },
+        "missingBaselines": "有 {count} 个文件因基线快照不可用而未包含在对比中",
         "netNote": "本次对话中所有已应用运行的净改动（与当前磁盘内容对比）。选择某一轮或某次运行以应用或撤销。",
         "openChangeset": "在源代码管理中打开",
         "operationFailed": "操作失败：{error}",
+        "reapplyAll": "重新应用全部",
+        "reapplyFile": "重新应用文件",
         "resolved": "冲突已解决",
         "retryMerge": "重试合并",
+        "revertChange": "撤销改动",
+        "revertFile": "撤销文件",
+        "revertedPath": "已撤销 {path}",
         "source": {
           "aRun": "某次运行",
           "conversation": "本次对话",
@@ -5420,7 +5437,11 @@
         "undoConfirmAction": "撤销改动",
         "undoConfirmDescription": "这会撤销下方列出的 {count} 个文件已应用的改动。之后对相同行的编辑会保留；如有冲突，不会覆盖任何内容。",
         "undoConfirmTitle": "撤销本次运行的改动？",
+        "undoOriginAgent": "Agent",
+        "undoOriginUnknown": "来源未知",
+        "undoOriginUser": "用户",
         "undoRun": "撤销",
+        "undoSelectFiles": "选择要撤销的文件",
         "undoUnattributedFiles": "其中包含 {count} 个修改来源未知的文件。",
         "undoUserFiles": "其中包含 {count} 个含用户编辑的文件。",
         "undone": "已撤销对 {count} 个文件的改动",
@@ -5453,6 +5474,10 @@
         "title": "未选择对话"
       },
       "mobileTitle": "工作区",
+      "proIdeOpenDismiss": "关闭",
+      "proIdeOpenFailed": "无法在 Pro IDE 中打开 {path}。",
+      "proIdeOpenFallback": "在内置编辑器中打开",
+      "proIdeOpenRetry": "重试",
       "review": "审阅",
       "reviewBack": "返回改动文件列表",
       "reviewChanges": "改动",
@@ -9837,6 +9862,7 @@
       "download": "下载 {name}",
       "extractedChars": "已提取 {count} 字符",
       "kind": {
+        "audio": "音频",
         "html": "网页",
         "markdown": "Markdown 文档",
         "pdf": "PDF 文档",
@@ -11223,7 +11249,8 @@
       "summarize": "总结",
       "toolbarLabel": "选中文本的操作",
       "translate": "翻译",
-      "translateInto": "译为{language}"
+      "translateInto": "译为{language}",
+      "waitingForStream": "回复生成完成后可用"
     },
     "sessionCommunication": {
       "acceptHeld": "接受",
@@ -11636,8 +11663,11 @@
     },
     "turnAdmission": {
       "ariaCancel": "取消这条排队中的消息，并放回输入框",
+      "ariaCheckStatus": "重试前先向 Host 查询原任务状态",
       "ariaRetry": "重新运行这条消息",
+      "ariaRetryAnyway": "即使无法确认原任务结果，仍在 Host 上重新发起新运行",
       "cancel": "取消",
+      "checkStatus": "查询状态",
       "detail": "详情：{detail}",
       "failed": "未运行 — {reason}",
       "failedGeneric": "智能体无法运行这个回合",
@@ -26707,6 +26737,7 @@
       "description": "选择执行引擎。这一步就是确认 —— 按下「运行」后引擎立即启动。",
       "dispatchFailed": "执行引擎没有接受这次运行：{error}",
       "engineLabel": "执行引擎",
+      "forceRelease": "强制释放",
       "loading": "正在检查哪些引擎可以运行这个议题…",
       "noAdapters": "尚未注册任何执行引擎。",
       "refusal": {
@@ -26754,7 +26785,12 @@
       "steerSend": "发送给智能体",
       "steerSent": "已发送给运行中的智能体",
       "steerUnavailable": "这次运行的引擎在工作时不接受输入。请留言，或取消后重新运行。",
+      "stopUnconfirmedHint": "未能确认底层引擎已停止，因此运行锁继续保持以防并发重跑。请重试取消，或填写原因后强制释放并接管。",
+      "stopUnconfirmedTitle": "尚未确认引擎停止",
       "submit": "运行",
+      "takenOver": "已通过人工接管释放运行锁",
+      "takeoverReasonLabel": "接管原因",
+      "takeoverReasonPlaceholder": "说明为何可以安全释放运行锁",
       "timeline": "运行历史",
       "timelineEntry": "{engine}：{status}，开始于 {at}",
       "title": "运行 {identifier}",
@@ -28293,6 +28329,16 @@
         "on": "已开启",
         "optIn": "共享行为事件",
         "optInDesc": "默认关闭。工程链路追踪与行为事件使用相互独立的开关。",
+        "preview": {
+          "activeDestinations": "当前已生效目的地",
+          "description": "查看当前运行时实际生效的已保存策略，以及最近未过期的本地行为事件明细。",
+          "empty": "当前没有未过期的本地行为事件。",
+          "none": "无",
+          "refresh": "刷新预览",
+          "savedPolicy": "当前生效策略",
+          "title": "最近本地事件预览",
+          "unsavedNotice": "表单存在未保存修改；运行时仍按上述已保存策略执行。"
+        },
         "retentionDays": "本地保留天数",
         "sampleRate": "采样率",
         "title": "行为遥测"
@@ -28430,14 +28476,33 @@
           "title": "Cognia 托管项目",
           "unavailable": "当前构建未提供托管 PostHog 地址与项目 Token；BYO 仍可使用。"
         },
-        "privacyDescription": "允许发送：事件名、运行时/版本、模型/提供商、用量、延迟、成本、工具名、状态以及 trace/session 标识。绝不发送 prompt、回复、工具参数/结果、文件、URL 或异常正文。产品事件和 AI trace 使用同一个稳定、按安装隔离的 pseudonymous installation ID；产品事件关闭用户画像和 GeoIP enrichment，AI 则用它关联 renderer 与 sidecar span。源 IP 是否丢弃由各 PostHog 项目的隐私设置决定，BYO 项目由其 operator 负责。自动采集、会话回放、问卷、功能开关和自动异常采集始终关闭。",
+        "privacyDescription": "允许发送：事件名、运行时/版本、模型/提供商、用量、延迟、成本、工具名、状态以及 trace/session 标识。绝不发送 prompt、回复、工具参数/结果、文件、URL 或异常正文。产品事件和 AI trace 分别使用独立的稳定匿名按安装隔离 ID：产品事件使用专用 distinct ID 并关闭用户画像与 GeoIP enrichment，AI trace 使用单独的 installation ID 关联 renderer 与 sidecar span。源 IP 是否丢弃由各 PostHog 项目的隐私设置决定，BYO 项目由其 operator 负责。自动采集、会话回放、问卷、功能开关和自动异常采集始终关闭。",
         "privacyTitle": "远程隐私白名单",
         "productAnalytics": "产品分析",
         "productAnalyticsDesc": "仅在行为遥测也已开启时发送经过采样的注册事件。",
         "sendTest": "发送测试事件",
+        "testDestinationStatus": {
+          "accepted": "已接收",
+          "failed": "已拒绝",
+          "labels": {
+            "local": "本地存储",
+            "otlp": "OTLP",
+            "posthog-byo": "PostHog BYO",
+            "posthog-managed": "PostHog 托管项目"
+          }
+        },
         "testStatus": {
           "blocked": "未发送。请开启行为遥测、系统分类和有效的产品目的地并保存。",
-          "sent": "至少一个已启用的遥测目的地已接受测试事件。"
+          "categoryDisabled": "未发送。系统（System）遥测分类当前已关闭。",
+          "disabled": "未发送。行为遥测主开关当前已关闭。",
+          "failed": "未发送。已启用的 PostHog 目的地拒绝了测试事件。",
+          "noDestinations": "未发送。当前已保存配置没有可用的活动目的地。",
+          "noProductDestination": "未发送。请配置并开启有效的 PostHog 产品分析目的地后保存。",
+          "partial": "部分未发送。有其他目的地接收了测试事件，但 PostHog 目的地未接收。",
+          "piiBlocked": "未发送。被隐私检查拦截。",
+          "running": "正在发送测试事件…",
+          "sent": "已发送。全部已启用的 PostHog 产品分析目的地均已接收测试事件。",
+          "unsaved": "未发送。请先保存未提交的修改，再发送测试事件。"
         },
         "title": "PostHog",
         "unavailableBadge": "此构建不包含"
@@ -32659,8 +32724,9 @@
       "reconnectThrottled": "操作过于频繁，请稍等几秒再试。",
       "reduceMotion": "减弱动效",
       "reduceMotionHelp": "在整个应用中减少动画与过渡效果。",
-      "telemetry": "共享使用遥测",
-      "telemetryHelp": "发送匿名诊断数据以帮助改进应用。",
+      "telemetry": "启用行为遥测",
+      "telemetryHelp": "默认关闭。开启后默认仅保存在本地，需在「日志」中单独配置远程目的地才会外发。",
+      "telemetrySaveError": "保存遥测偏好失败，请重试。",
       "theme": "主题",
       "themeDark": "深色",
       "themeLight": "浅色",
@@ -47636,7 +47702,20 @@
       "captureRegionBusy": "已经有一个框选正在进行",
       "captureRegionPermission": "需要屏幕录制权限，请在 Cognia 中查看",
       "generic": "该操作未能完成",
-      "piiBlocked": "含敏感信息，未存入记忆"
+      "invalidResult": "该动作返回了不可用的结果",
+      "memoryDenied": "受记忆策略限制，未保存此选区",
+      "memoryDisabled": "记忆功能已在设置中关闭",
+      "memoryTemporary": "当前处于临时记忆模式，未保存此选区",
+      "noModel": "请先在设置中配置可用模型后再改写",
+      "noOutput": "未生成可用的改写结果",
+      "permissionDenied": "该划词动作的权限已被拒绝",
+      "piiBlocked": "含敏感信息，未存入记忆",
+      "rewritePiiBlocked": "含敏感信息，未发送至改写模型",
+      "speechDisabled": "朗读功能已在语音设置中关闭",
+      "speechFailed": "未能朗读此段选区",
+      "speechNoKey": "请先在设置中配置语音服务密钥",
+      "speechPiiBlocked": "含敏感信息，未发送至语音服务",
+      "stale": "选区已变化或失效"
     },
     "explain": "解释",
     "languages": {
@@ -47660,6 +47739,11 @@
       "translateDetected": "这段选区主要使用 {script} 文字。请翻译成{language}，并保留名称、代码和格式。"
     },
     "remember": "记忆",
+    "rememberStatus": {
+      "conflict": "已保存并标记冲突待确认",
+      "unchanged": "记忆中已存在，未新增",
+      "updated": "已合并更新既有记忆"
+    },
     "result": {
       "attribution": "由 {name} 生成",
       "cancel": "取消",
@@ -48678,6 +48762,7 @@
       "resetAll": "全部恢复默认…",
       "resetConfirm": "恢复",
       "resetDescription": "这会将每一项偏好恢复为默认值。你的 API 密钥与凭据会被保留。此操作无法撤销。",
+      "resetError": "重置设置失败，请重试。",
       "resetTitle": "恢复全部设置？",
       "resetToast": "设置已恢复默认。",
       "reviewChanged": "查看已修改的设置…",
@@ -50755,6 +50840,7 @@
       "empty": "所有设置均为默认值。",
       "otherSection": "其他",
       "resetAll": "重置全部已显示项",
+      "resetError": "恢复默认失败，请重试。",
       "resetGroup": "重置该组",
       "resetRow": "重置",
       "resetRowAria": "将 {name} 恢复为默认",
@@ -55463,6 +55549,7 @@
       },
       "telemetryHint": "默认关闭。请在「设置 → 日志」中配置行为遥测的分类、写入目标、采样率和保留策略。",
       "telemetryLabel": "启用行为遥测",
+      "telemetrySaveError": "保存遥测偏好失败，请重试。",
       "title": "数据与隐私",
       "typeToConfirm": "输入 DELETE 以确认",
       "webdav": {
@@ -55869,6 +55956,7 @@
           "unknown": "无法检查"
         },
         "refreshStatus": "刷新",
+        "rememberScopeHint": "当已配置实用模型时，「记忆」可能会将选区与相似旧记忆比对，按你的记忆策略去重或更新既有记录，并在浮窗中提示已新增、已更新或未变更。",
         "saveDisabledApps": "保存应用列表",
         "saveDisabledSites": "保存网站列表",
         "searchEngine": "搜索引擎",
@@ -61244,6 +61332,7 @@
       "cancel": "取消",
       "confirm": "重置",
       "description": "将此分区的设置恢复为默认值。此操作无法撤销。",
+      "errorToast": "重置该分区失败，请重试。",
       "title": "重置此分区？",
       "toast": "分区已恢复默认。"
     },
@@ -66782,7 +66871,8 @@
       "resetsAt": "{at} 重置",
       "resetsInHm": "{hours} 小时 {minutes} 分后重置",
       "resetsInM": "{minutes} 分后重置",
-      "unavailable": "该提供商不支持限额查询。"
+      "unavailable": "该提供商不支持限额查询。",
+      "windowAmountUsed": "{used} / {total} · 已用 {pct}%"
     },
     "login": {
       "actions": {
@@ -66854,6 +66944,9 @@
       "inferenceDestination": "推理端点",
       "invalidBaseUrl": "请输入有效的 HTTP(S) URL，不能包含用户名、密码或片段。",
       "invalidKey": "API 密钥不能包含空白字符。",
+      "keepUsageCredentials": "保留已保存的用量查询凭证",
+      "keepUsageCredentialsGenericHint": "留空密钥字段可保留已保存的用量凭证，取消勾选则清除。",
+      "keepUsageCredentialsHint": "取消勾选以清除已保存的 AccessKey 凭证，或在下方输入新凭证覆盖。",
       "labelField": "名称（可选）",
       "modelContext": "上下文 Token 数",
       "modelCredentialsRequired": "请输入有效 API Key 或启用账号以获取模型。",
@@ -66891,7 +66984,16 @@
       "unavailableTitle": "订阅来源不可用",
       "unsupported": "不支持",
       "updateTitle": "更新 {provider} 凭证",
-      "usageDestination": "用量查询目标地址"
+      "usageAccessKeyIdField": "AccessKey ID（可选）",
+      "usageCredentialsHint": "火山方舟套餐额度需使用 IAM AccessKey ID 与 SecretAccessKey 签名调用 OpenAPI 查询。留空则跳过自动额度查询；该凭证不会随对话请求发送。",
+      "usageCredentialsIncomplete": "请同时填写不含空白字符的 AccessKey ID 与 SecretAccessKey，或同时留空。",
+      "usageCredentialsReplaceHint": "更新凭证时如留空，将清除已保存的用量查询凭证。",
+      "usageCredentialsTitle": "用量查询凭证（可选）",
+      "usageDestination": "用量查询目标地址",
+      "usageExtraCredentialsInvalid": "请检查用量查询凭证字段并完整填写不含非法字符的必填项。",
+      "usageSeatIdField": "企业席位 ID（可选）",
+      "usageSeatIdPlaceholder": "留空时自动识别当前账号绑定的席位",
+      "usageSecretAccessKeyField": "SecretAccessKey（可选）"
     },
     "managedProvider": {
       "accountCount": "已保存 {count} 个账户",
@@ -66915,7 +67017,10 @@
       "subscriptionDescription": "此连接仅使用对应订阅账户及声明的套餐端点。按量 API 账户独立管理，Cognia 不会自动复制密钥或切换计费来源。",
       "unnamedAccount": "订阅账户",
       "usageConsole": "用量控制台",
-      "usageDestination": "用量查询目标地址"
+      "usageDestination": "用量查询目标地址",
+      "variantLabel": "端点变体",
+      "volcengineMissingCredentials": "当前激活账号尚未配置火山 IAM AccessKey ID / SecretAccessKey。请在账户管理中更新此账号凭证，以启用自动额度查询。",
+      "volcengineUsageHint": "额度查询会使用此账号可选保存的 AccessKey ID 与 SecretAccessKey 对火山 OpenAPI 签名，不会消耗推理额度。"
     },
     "nav": {
       "groups": {
