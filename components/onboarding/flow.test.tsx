@@ -259,6 +259,61 @@ describe("OnboardingFlow", () => {
     expect(replace).not.toHaveBeenCalled()
   })
 
+  it("surfaces partial migration failures on the express ready screen and retries only failed items (C03)", async () => {
+    scan.result = {
+      runtimes: [{ id: "claude-code", label: "Claude Code", authenticated: true }],
+      migratable: [{ vendor: "claude-code", installed: true, configPath: "~/.claude" }],
+      capabilities: ["fs", "web"],
+    } as typeof scan.result
+    modelAccess.value = true
+    modelAccess.resolved = true
+    settings = {
+      id: "singleton",
+      onboardingProgress: {
+        version: 2,
+        path: "runtime_skipped",
+        lastStep: "express",
+        mode: "express",
+      },
+    } as AppSettings
+    buildMigrationPreview.mockResolvedValue({
+      vendor: "claude-code",
+      artifacts: {
+        settings: { status: "ready", count: 1, warnings: [], items: [] },
+        skills: { status: "ready", count: 1, warnings: [], items: [] },
+      },
+    })
+    applyMigration
+      .mockResolvedValueOnce({
+        vendor: "claude-code",
+        aborted: false,
+        artifacts: {
+          settings: { imported: 1, warnings: [] },
+          skills: { imported: 0, warnings: [], error: "EACCES" },
+        },
+      })
+      .mockResolvedValueOnce({
+        vendor: "claude-code",
+        aborted: false,
+        artifacts: {
+          settings: { imported: 1, warnings: [] },
+          skills: { imported: 1, warnings: [] },
+        },
+      })
+
+    render(<OnboardingFlow />)
+    fireEvent.click(screen.getByTestId("onboarding-express-apply"))
+
+    // Partial failure must surface on the ready screen with a retry button.
+    await waitFor(() => expect(screen.getByTestId("onboarding-express-issues")).toBeInTheDocument())
+    expect(screen.getByTestId("onboarding-express-issue-migrate-claude-code")).toBeInTheDocument()
+
+    // Retrying clears the issue banner once all artifacts succeed.
+    fireEvent.click(screen.getByTestId("onboarding-express-retry"))
+    await waitFor(() => expect(screen.queryByTestId("onboarding-express-issues")).toBeNull())
+    expect(applyMigration).toHaveBeenCalledTimes(2)
+  })
+
   it("blames the sign-in line when the recommended screen is abandoned", async () => {
     // The recommended screen carries the sign-in line, so bailing out of it is
     // the same omission the step-by-step path records as `provider_skipped` —

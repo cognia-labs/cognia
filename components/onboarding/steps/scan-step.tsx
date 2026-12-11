@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  AlertTriangleIcon,
   CheckCircle2Icon,
   DownloadIcon,
   MessagesSquareIcon,
@@ -19,13 +20,19 @@ import type { MachineScan } from "@/hooks/onboarding/use-machine-scan"
 import { vendorLabel } from "@/lib/onboarding/scan"
 import type { MigrationVendor } from "@/lib/agent-migration/types"
 
+export interface ScanMigrationOutcome {
+  status: "done" | "partial" | "failed"
+  imported?: number
+  failed?: number
+}
+
 interface ScanStepProps {
   shell: OnboardingShell
   scan: MachineScan
   /** Conversations found on this machine, across every session source. */
   history: HistoryImport
   /** Runs the ADR-0107 preview → apply for one vendor, inline. */
-  onImport: (vendor: MigrationVendor) => Promise<void>
+  onImport: (vendor: MigrationVendor) => Promise<void | ScanMigrationOutcome>
   /** Brings every discovered conversation across. */
   onImportHistory: () => Promise<void>
   /** Paired phones hand off to the existing pairing route. */
@@ -56,6 +63,7 @@ export function ScanStep({
   const t = useTranslations("onboarding")
   const [importing, setImporting] = useState<MigrationVendor | null>(null)
   const [done, setDone] = useState<MigrationVendor[]>([])
+  const [partialVendors, setPartialVendors] = useState<MigrationVendor[]>([])
   const [failed, setFailed] = useState<MigrationVendor[]>([])
 
   if (shell === "mobile-paired") {
@@ -72,9 +80,17 @@ export function ScanStep({
   const runImport = async (vendor: MigrationVendor) => {
     if (importing) return
     setImporting(vendor)
+    setFailed((f) => f.filter((v) => v !== vendor))
+    setPartialVendors((p) => p.filter((v) => v !== vendor))
     try {
-      await onImport(vendor)
-      setDone((d) => [...d, vendor])
+      const outcome = await onImport(vendor)
+      if (outcome && outcome.status === "failed") {
+        setFailed((f) => [...f, vendor])
+      } else if (outcome && outcome.status === "partial") {
+        setPartialVendors((p) => [...p, vendor])
+      } else {
+        setDone((d) => (d.includes(vendor) ? d : [...d, vendor]))
+      }
     } catch {
       // Surfaced inline rather than thrown: a failed import must not block the
       // user from reaching a first output, which is the point of the flow.
@@ -150,6 +166,7 @@ export function ScanStep({
               <ul className="flex flex-col gap-2">
                 {scan.result.migratable.map((probe) => {
                   const isDone = done.includes(probe.vendor)
+                  const isPartial = partialVendors.includes(probe.vendor)
                   const isFailed = failed.includes(probe.vendor)
                   return (
                     <li
@@ -160,9 +177,11 @@ export function ScanStep({
                       <span className="min-w-0 flex-1 text-sm text-muted-foreground">
                         {isFailed
                           ? t("scan.migrateFailed")
-                          : t("scan.migrateDescription", {
-                              vendor: vendorLabel(scan.result, probe.vendor),
-                            })}
+                          : isPartial
+                            ? t("scan.migratePartial")
+                            : t("scan.migrateDescription", {
+                                vendor: vendorLabel(scan.result, probe.vendor),
+                              })}
                       </span>
                       {isDone ? (
                         <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
@@ -242,24 +261,43 @@ function ChatHistoryBlock({
 
   const running = busy || history.phase === "importing"
   const done = history.phase === "done"
+  const partialImport = history.phase === "partial"
+  const failedImport = history.phase === "error"
 
   return (
     <div className="flex flex-col gap-2" data-testid="onboarding-history">
       <p className="text-sm font-medium">{t("scan.historyTitle")}</p>
       <div className="flex items-start gap-3 rounded-xl border border-transparent bg-card shadow-(--card-shadow) px-4 py-3">
-        <MessagesSquareIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+        {partialImport || failedImport ? (
+          <AlertTriangleIcon
+            className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+            aria-hidden
+          />
+        ) : (
+          <MessagesSquareIcon
+            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+        )}
         <div className="min-w-0 flex-1">
           <p className="text-sm">
             {done
               ? t("scan.historyImported", { count: history.imported })
-              : t("scan.historyFound", { count: history.total })}
+              : partialImport
+                ? t("scan.historyImportPartial", {
+                    imported: history.imported,
+                    failed: history.failed,
+                  })
+                : failedImport
+                  ? t("scan.historyImportFailed")
+                  : t("scan.historyFound", { count: history.total })}
           </p>
-          {!done && history.sources.length > 0 && (
+          {!done && !partialImport && !failedImport && history.sources.length > 0 && (
             <p className="mt-1 truncate text-xs text-muted-foreground">
               {history.sources.map((s) => `${s.label} (${s.sessions})`).join(" · ")}
             </p>
           )}
-          {history.partial && !done && (
+          {history.partial && !done && !partialImport && !failedImport && (
             <p className="mt-1 text-xs text-muted-foreground">{t("scan.historyPartial")}</p>
           )}
         </div>
@@ -267,6 +305,13 @@ function ChatHistoryBlock({
           <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
             <CheckCircle2Icon className="size-3.5" aria-hidden />
             {t("scan.migrateDone")}
+          </span>
+        ) : partialImport || failedImport ? (
+          <span
+            className="flex shrink-0 items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
+            data-testid="onboarding-history-failed-badge"
+          >
+            {partialImport ? t("express.statusPartial") : t("express.statusFailed")}
           </span>
         ) : (
           <Button

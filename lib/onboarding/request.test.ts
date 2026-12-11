@@ -5,8 +5,11 @@ import type { UIMessage } from "ai"
 import {
   beginOnboardingRequestAttempt,
   createOnboardingRequest,
+  failOnboardingRequest,
+  hasActiveOnboardingHandoff,
   readOnboardingRequest,
   reconcileOnboardingRequestMessages,
+  subscribeOnboardingRequests,
 } from "./request"
 
 const user = (id: string, text: string): UIMessage => ({
@@ -209,5 +212,25 @@ describe("durable onboarding request", () => {
         { now: 1_200 }
       )
     ).toEqual(expect.objectContaining({ state: "failed", clarificationUsed: false }))
+  })
+
+  it("tracks active handoff lifecycle and notifies subscribers for OnboardingGate (C01)", () => {
+    const listener = jest.fn()
+    const unsubscribe = subscribeOnboardingRequests(listener)
+    expect(hasActiveOnboardingHandoff()).toBe(false)
+
+    createOnboardingRequest({
+      cardId: "summarize-web",
+      sessionId: "s-handoff",
+      skillId: "skill_builtin_cognia_onboarding",
+      prompt: "Summarize a web page.",
+      now: 1_000,
+    })
+    expect(hasActiveOnboardingHandoff()).toBe(true)
+    expect(listener).toHaveBeenCalled()
+
+    failOnboardingRequest("s-handoff", "boom", { now: 1_100 })
+    expect(hasActiveOnboardingHandoff()).toBe(false)
+    unsubscribe()
   })
 })

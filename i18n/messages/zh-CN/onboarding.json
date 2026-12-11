@@ -69,7 +69,12 @@
       "collapse": "回到快捷方式",
       "save": "连接"
     },
-    "freshDescription": "这台机器上没有可以带过来的东西，所以设置很短：接上一个模型，Cognia 就可以开始干活了。"
+    "freshDescription": "这台机器上没有可以带过来的东西，所以设置很短：接上一个模型，Cognia 就可以开始干活了。",
+    "issuesTitle": "部分设置项未完全迁移",
+    "issuesDescription": "你可以在下方重试失败项，或者先继续首个任务，稍后在「设置 → 数据」中重试。",
+    "retryFailed": "重试失败项",
+    "statusFailed": "失败",
+    "statusPartial": "部分导入"
   },
   "finishBar": {
     "gap": {
@@ -213,6 +218,8 @@
     "emptyDescription": "没关系 —— 你可以在下一步改用 Cognia 订阅登录。",
     "historyCta": "全部导入",
     "historyFound": "在这台设备上找到 {count} 个历史对话",
+    "historyImportFailed": "历史对话导入失败。可以在「设置 → 数据」里重试。",
+    "historyImportPartial": "已导入 {imported} 个对话，{failed} 个未能导入。",
     "historyImported": "已导入 {count} 个对话",
     "historyImporting": "导入中… {percent}%",
     "historyPartial": "部分来源无法读取，已跳过。",
@@ -222,6 +229,7 @@
     "migrateDescription": "从 {vendor} 导入命令、设置和历史会话。",
     "migrateDone": "已导入",
     "migrateFailed": "导入失败。可以在「设置 → 数据」里重试。",
+    "migratePartial": "部分导入成功，仍有部分配置失败。可在此或「设置 → 数据」中重试。",
     "migrateRunning": "正在导入…",
     "migrateTitle": "把你的配置带过来",
     "needsAuth": "未登录",

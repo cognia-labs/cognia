@@ -19,7 +19,7 @@
  * registers, including one contributed by a plugin.
  */
 
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { getSessionSource } from "@/lib/session-import"
 import { shellRunsMachineScan } from "@/lib/onboarding/scan"
@@ -40,7 +40,15 @@ export interface HistorySourceCount {
 
 const NO_SUMMARIES: readonly SessionSummary[] = []
 
-export type HistoryImportPhase = "idle" | "scanning" | "found" | "empty" | "importing" | "done"
+export type HistoryImportPhase =
+  "idle" | "scanning" | "found" | "empty" | "importing" | "done" | "partial" | "error"
+
+export interface HistoryImportOutcome {
+  status: "done" | "partial" | "failed"
+  imported: number
+  failed: number
+  error?: string
+}
 
 export interface HistoryImport {
   phase: HistoryImportPhase
@@ -48,14 +56,16 @@ export interface HistoryImport {
   total: number
   /** Per-source breakdown, largest first. */
   sources: HistorySourceCount[]
-  /** Conversations actually written, once `phase === "done"`. */
+  /** Conversations actually written, once `phase === "done" | "partial"`. */
   imported: number
+  /** Conversations that failed to import (C03). */
+  failed: number
   /** 0…1 while importing; drives the inline progress label. */
   progress: number
   /** True when the scan finished but at least one source failed to be read. */
   partial: boolean
   /** Import everything found into `projectId` (the active workspace). */
-  importAll: (projectId?: string) => Promise<void>
+  importAll: (projectId?: string) => Promise<HistoryImportOutcome>
 }
 
 /** Group summaries by source, resolving each adapter's display name. */
@@ -85,6 +95,7 @@ export function useHistoryImport({ shell, deps }: UseHistoryImportOptions): Hist
   const { state, scan, importSelected } = useSessionImport(deps)
   const runs = shellRunsMachineScan(shell)
   const scanned = useRef(false)
+  const [attemptedImport, setAttemptedImport] = useState(false)
 
   useEffect(() => {
     // Only the desktop has agent trees to walk, and only once per mount — the
@@ -107,11 +118,38 @@ export function useHistoryImport({ shell, deps }: UseHistoryImportOptions): Hist
   const sources = useMemo(() => summarizeHistory(summaries), [summaries])
 
   const importAll = useCallback(
-    async (projectId?: string) => {
-      await importSelected(projectId)
+    async (projectId?: string): Promise<HistoryImportOutcome> => {
+      setAttemptedImport(true)
+      const outcome = await importSelected(projectId)
+      if (!outcome) {
+        return { status: "failed", imported: 0, failed: summaries.length }
+      }
+      if (outcome.error || (outcome.failedCount > 0 && outcome.sessionsAdded === 0)) {
+        return {
+          status: "failed",
+          imported: outcome.sessionsAdded,
+          failed: outcome.failedCount,
+          ...(outcome.error ? { error: outcome.error } : {}),
+        }
+      }
+      if (outcome.failedCount > 0) {
+        return {
+          status: "partial",
+          imported: outcome.sessionsAdded,
+          failed: outcome.failedCount,
+        }
+      }
+      return { status: "done", imported: outcome.sessionsAdded, failed: 0 }
     },
-    [importSelected]
+    [importSelected, summaries.length]
   )
+
+  const failed =
+    state.status === "done"
+      ? (state.failures?.length ?? 0)
+      : state.status === "error" && attemptedImport
+        ? Math.max(1, summaries.length)
+        : 0
 
   const phase: HistoryImportPhase =
     state.status === "scanning"
@@ -119,29 +157,44 @@ export function useHistoryImport({ shell, deps }: UseHistoryImportOptions): Hist
       : state.status === "importing"
         ? "importing"
         : state.status === "done"
-          ? "done"
+          ? failed > 0
+            ? state.sessionsAdded > 0
+              ? "partial"
+              : "error"
+            : "done"
           : state.status === "list"
             ? summaries.length > 0
               ? "found"
               : "empty"
-            : // `error` collapses into `empty`: a first-run user cannot act on
-              // "the OpenCode database could not be read", and the step must
-              // never block the path to a first output.
-              state.status === "error"
-              ? "empty"
+            : state.status === "error"
+              ? // Scan failures stay silent (`empty`) so an unreadable local DB
+                // never blocks onboarding, whereas an explicit import error
+                // surfaces honestly as `"error"` (C03).
+                attemptedImport
+                ? "error"
+                : "empty"
               : "idle"
 
   const imported = state.status === "done" ? state.sessionsAdded : 0
   const progress =
     state.status === "importing" && state.total > 0
       ? Math.min(1, state.done / state.total)
-      : phase === "done"
+      : phase === "done" || phase === "partial"
         ? 1
         : 0
   const partial = state.status === "list" && (state.warnings?.length ?? 0) > 0
 
   return useMemo(
-    () => ({ phase, total: summaries.length, sources, imported, progress, partial, importAll }),
-    [phase, summaries, sources, imported, progress, partial, importAll]
+    () => ({
+      phase,
+      total: summaries.length,
+      sources,
+      imported,
+      failed,
+      progress,
+      partial,
+      importAll,
+    }),
+    [phase, summaries, sources, imported, failed, progress, partial, importAll]
   )
 }

@@ -316,52 +316,85 @@ export function OnboardingFlow() {
     const wanted = MIGRATION_CONFIG_ARTIFACTS
     const preview = await buildMigrationPreview(vendor, wanted)
     const artifacts = wanted.filter((a) => preview.artifacts[a]?.status === "ready")
-    if (artifacts.length === 0) return
-    await applyMigration({ vendor, artifacts, strategy: "skip", preview })
-    log.info("onboarding migration done", { vendor, artifacts })
+    if (artifacts.length === 0) {
+      return { status: "done" as const, imported: 0, failed: 0, failedArtifacts: [] as string[] }
+    }
+    const result = await applyMigration({ vendor, artifacts, strategy: "skip", preview })
+    const failedArtifacts = artifacts.filter((a) => Boolean(result.artifacts[a]?.error))
+    const imported = artifacts.reduce((sum, a) => sum + (result.artifacts[a]?.imported ?? 0), 0)
+    log.info("onboarding migration done", { vendor, artifacts, failedArtifacts })
+    if (result.aborted || failedArtifacts.length > 0) {
+      const succeededArtifacts = artifacts.length - failedArtifacts.length
+      return {
+        status: succeededArtifacts > 0 ? ("partial" as const) : ("failed" as const),
+        imported,
+        failed: Math.max(1, failedArtifacts.length),
+        failedArtifacts,
+      }
+    }
+    return { status: "done" as const, imported, failed: 0, failedArtifacts: [] as string[] }
   }, [])
 
   const handleImportHistory = useCallback(async () => {
     log.info("onboarding history import start", { total: history.total })
-    await history.importAll(activeProjectId ?? undefined)
-    log.info("onboarding history import done")
+    const outcome = await history.importAll(activeProjectId ?? undefined)
+    log.info("onboarding history import done", outcome)
+    return outcome
   }, [history, activeProjectId])
 
   /**
-   * Run the plan the user confirmed.
+   * Run the plan the user confirmed (or retry only failed/partial items).
    *
    * Sequential rather than concurrent, and in the plan's own order: the config
    * migration writes the skills and subagents a transcript may reference, so a
    * history import racing ahead of it can land conversations pointing at
    * things that do not exist yet.
    *
-   * A failed line is recorded and the run continues. The point of the flow is
-   * to reach a first output, and a vendor whose config could not be read is
-   * not a reason to deny the user that — the step-by-step path makes the same
-   * call, and Settings → Data can retry.
+   * Partial and total failures are recorded honestly on `expressStatus` so the
+   * ready screen surfaces what did not land and offers a targeted retry (C03).
    */
-  const runPlan = useCallback(async () => {
-    const chosen = selectedActions(plan)
-    log.info("onboarding express apply", { items: chosen.map((item) => item.id) })
-    setExpressPhase("applying")
-    setBusy(true)
-    try {
-      for (const item of chosen) {
-        setExpressStatus((prev) => ({ ...prev, [item.id]: "running" }))
-        try {
-          if (item.kind === "migrate-config" && item.vendor) await handleImport(item.vendor)
-          else if (item.kind === "import-history") await handleImportHistory()
-          setExpressStatus((prev) => ({ ...prev, [item.id]: "done" }))
-        } catch (err) {
-          log.error("onboarding express item failed", err)
-          setExpressStatus((prev) => ({ ...prev, [item.id]: "failed" }))
+  const runPlan = useCallback(
+    async (onlyIds?: ReadonlySet<string>) => {
+      const chosen = selectedActions(plan).filter((item) => !onlyIds || onlyIds.has(item.id))
+      if (onlyIds && chosen.length === 0) return
+      log.info("onboarding express apply", { items: chosen.map((item) => item.id) })
+      setExpressPhase("applying")
+      setBusy(true)
+      try {
+        for (const item of chosen) {
+          setExpressStatus((prev) => ({ ...prev, [item.id]: "running" }))
+          try {
+            if (item.kind === "migrate-config" && item.vendor) {
+              const outcome = await handleImport(item.vendor)
+              setExpressStatus((prev) => ({ ...prev, [item.id]: outcome.status }))
+            } else if (item.kind === "import-history") {
+              const outcome = await handleImportHistory()
+              setExpressStatus((prev) => ({ ...prev, [item.id]: outcome.status }))
+            } else {
+              setExpressStatus((prev) => ({ ...prev, [item.id]: "done" }))
+            }
+          } catch (err) {
+            log.error("onboarding express item failed", err)
+            setExpressStatus((prev) => ({ ...prev, [item.id]: "failed" }))
+          }
         }
+      } finally {
+        setBusy(false)
+        setExpressPhase("ready")
       }
-    } finally {
-      setBusy(false)
-      setExpressPhase("ready")
-    }
-  }, [plan, handleImport, handleImportHistory])
+    },
+    [plan, handleImport, handleImportHistory]
+  )
+
+  const retryFailedExpressItems = useCallback(async () => {
+    const failedIds = new Set(
+      Object.entries(expressStatus)
+        .filter(([, state]) => state === "failed" || state === "partial")
+        .map(([id]) => id)
+    )
+    if (failedIds.size === 0) return
+    await runPlan(failedIds)
+  }, [expressStatus, runPlan])
 
   const handlePickCard = useCallback(
     async (card: StarterCard) => {
@@ -508,7 +541,8 @@ export function OnboardingFlow() {
           paired={companionLoading ? null : companionPaired}
           dropped={dropped}
           onToggle={toggleExpressItem}
-          onApply={runPlan}
+          onApply={() => runPlan()}
+          onRetryFailed={retryFailedExpressItems}
           signIn={
             plan.some((item) => item.kind === "pair") ? (
               <Button
@@ -533,11 +567,13 @@ export function OnboardingFlow() {
           shell={shell}
           scan={scan}
           history={history}
-          onImportHistory={handleImportHistory}
+          onImportHistory={async () => {
+            await handleImportHistory()
+          }}
           onImport={async (vendor) => {
             setBusy(true)
             try {
-              await handleImport(vendor)
+              return await handleImport(vendor)
             } finally {
               setBusy(false)
             }
@@ -569,9 +605,9 @@ function sceneItemState(
   const state = status[item.id]
   if (state === "done") return "done"
   if (state === "running") return "running"
-  // A failed line is drawn as skipped rather than done: the picture must not
-  // claim something landed that did not.
-  if (state === "failed") return "skipped"
+  // A failed or partial line is drawn as skipped rather than done: the picture
+  // must not claim something landed that did not (C03).
+  if (state === "failed" || state === "partial") return "skipped"
   return phase === "applying" ? "queued" : item.selected ? "queued" : "skipped"
 }
 

@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import type { AppSettings } from "@cognia/agent-config-types"
+import { createOnboardingRequest, failOnboardingRequest } from "@/lib/onboarding/request"
 
 const countSessions = jest.fn()
 jest.mock("@/lib/db/sessions", () => ({ countSessions: () => countSessions() }))
@@ -25,6 +26,7 @@ const settingsOf = (patch: Partial<AppSettings> = {}): AppSettings =>
   ({ id: "singleton", ...patch }) as AppSettings
 
 beforeEach(() => {
+  window.localStorage.clear()
   countSessions.mockReset().mockResolvedValue(0)
   detectPlatform.mockReturnValue("tauri")
   storeState = { loaded: false, settings: null }
@@ -103,6 +105,31 @@ describe("useOnboardingGate", () => {
     }
     rerender()
     expect(result.current.status).toBe("skip")
+  })
+
+  it("releases a latched enter verdict as soon as a starter card queues an active handoff (C01)", async () => {
+    storeState = { loaded: true, settings: settingsOf() }
+    const { result } = renderHook(() => useOnboardingGate())
+    await waitFor(() => expect(result.current.status).toBe("enter"))
+
+    // Picking a starter card creates an awaiting-input request BEFORE onboardingProgress
+    // settles; the gate must release so ChatView can mount and send the first prompt.
+    act(() => {
+      createOnboardingRequest({
+        cardId: "summarize-web",
+        sessionId: "s1",
+        skillId: "skill_builtin_cognia_onboarding",
+        prompt: "Summarize a web page.",
+      })
+    })
+    expect(result.current.status).toBe("skip")
+
+    // Once the request reaches a terminal failed state with no settled progress,
+    // the active handoff ends (ChatView settles onboardingProgress alongside it).
+    act(() => {
+      failOnboardingRequest("s1", "model unavailable")
+    })
+    expect(result.current.status).toBe("enter")
   })
 
   it("does not let a settled record pre-empt the resolving state", () => {

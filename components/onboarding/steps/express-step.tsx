@@ -1,12 +1,14 @@
 "use client"
 
 import {
+  AlertTriangleIcon,
   ArrowRightIcon,
   CheckIcon,
   DownloadIcon,
   KeyRoundIcon,
   MessagesSquareIcon,
   MonitorSmartphoneIcon,
+  RefreshCwIcon,
   SparklesIcon,
   TerminalIcon,
   type LucideIcon,
@@ -26,7 +28,7 @@ import {
 } from "@/lib/onboarding/express-plan"
 
 /** How far one plan line has got. Mirrors the scene's tone ladder. */
-export type ExpressItemStatus = "queued" | "running" | "done" | "failed"
+export type ExpressItemStatus = "queued" | "running" | "done" | "partial" | "failed"
 
 /** Which half of the recommended step is showing. */
 export type ExpressPhase = "plan" | "applying" | "ready"
@@ -61,6 +63,8 @@ export interface ExpressStepProps {
   onToggle: (id: string) => void
   /** Runs the plan against the current selection. */
   onApply: () => void | Promise<void>
+  /** Retries only the items that finished with partial or full failure (C03). */
+  onRetryFailed?: () => void | Promise<void>
   /**
    * The inline minimal sign-in (or pairing) surface, supplied by the flow
    * because it mounts the production `AddAccountDialog`s. Rendered under
@@ -111,6 +115,7 @@ export function ExpressStep({
   dropped,
   onToggle,
   onApply,
+  onRetryFailed,
   signIn,
   children,
 }: ExpressStepProps) {
@@ -123,8 +128,58 @@ export function ExpressStep({
       : null
 
   if (phase === "ready") {
+    const issueItems = items.filter((item) => {
+      const state = status[item.id]
+      return state === "failed" || state === "partial"
+    })
     return (
       <div className="flex flex-col gap-6" data-testid="onboarding-express-ready">
+        {issueItems.length > 0 && (
+          <div
+            role="status"
+            className="flex flex-col gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm"
+            data-testid="onboarding-express-issues"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangleIcon
+                className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                aria-hidden
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="font-medium">{t("express.issuesTitle")}</p>
+                <p className="text-xs text-muted-foreground">{t("express.issuesDescription")}</p>
+                <ul className="mt-1.5 space-y-1 text-xs">
+                  {issueItems.map((item) => (
+                    <li
+                      key={item.id}
+                      data-testid={`onboarding-express-issue-${item.id}`}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate font-medium">{itemTitle(t, item)}</span>
+                      <span className="shrink-0 text-amber-700 dark:text-amber-300">
+                        {status[item.id] === "partial"
+                          ? t("express.statusPartial")
+                          : t("express.statusFailed")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+            {onRetryFailed && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="self-start"
+                onClick={() => void onRetryFailed()}
+                data-testid="onboarding-express-retry"
+              >
+                <RefreshCwIcon className="size-3.5" />
+                {t("express.retryFailed")}
+              </Button>
+            )}
+          </div>
+        )}
         {children}
       </div>
     )

@@ -1,12 +1,13 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { isOnboardingSettled } from "@cognia/agent-config-types"
 
 import { countSessions } from "@/lib/db/sessions"
 import { detectPlatform } from "@/lib/platform/detect"
 import { resolveOnboardingShell } from "@/lib/onboarding/shell"
 import { shouldEnterOnboarding } from "@/lib/onboarding/gate"
+import { hasActiveOnboardingHandoff, subscribeOnboardingRequests } from "@/lib/onboarding/request"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { loggers } from "@cognia/logging"
 import type { OnboardingShell } from "@cognia/agent-config-types"
@@ -68,8 +69,15 @@ export function useOnboardingGate(): OnboardingGateResult {
 
   const [status, setStatus] = useState<OnboardingGateStatus>("resolving")
 
-  // Live, unlike the count above — see the docblock.
+  // Live, unlike the count above — see the docblock. A verifiable pending
+  // first-run handoff also releases the latched `enter` verdict so `ChatView`
+  // can mount and execute the chosen starter card before settling progress (C01).
   const settled = !!settings && isOnboardingSettled(settings.onboardingProgress)
+  const hasPendingHandoff = useSyncExternalStore(
+    subscribeOnboardingRequests,
+    hasActiveOnboardingHandoff,
+    () => false
+  )
 
   useEffect(() => {
     if (!loaded) return
@@ -106,8 +114,11 @@ export function useOnboardingGate(): OnboardingGateResult {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded])
 
-  // A settled record outranks the boot verdict, but never pre-empts
-  // `"resolving"`: hydration is still what protects a long-time user with no
-  // record, and the migration write in the effect must still get to run.
-  return { status: settled && status === "enter" ? "skip" : status, shell }
+  // A settled record or an active first-run handoff outranks the boot verdict,
+  // but never pre-empts `"resolving"`: hydration is still what protects a
+  // long-time user with no record.
+  return {
+    status: (settled || hasPendingHandoff) && status === "enter" ? "skip" : status,
+    shell,
+  }
 }

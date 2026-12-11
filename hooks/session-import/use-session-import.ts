@@ -55,6 +55,14 @@ export function summaryKey(ref: SessionRef): string {
   return `${ref.sourceId}::${ref.locator}`
 }
 
+export interface SessionImportOutcome {
+  sessionsAdded: number
+  messagesAdded: number
+  failedCount: number
+  cancelled?: boolean
+  error?: string
+}
+
 export interface UseSessionImportDeps {
   resolveScanInput?: typeof resolveScanInputDefault
   scanAllSources?: typeof scanAllSourcesDefault
@@ -190,11 +198,11 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
 
   /** Import the currently-selected sessions into the given workspace. */
   const importSelected = useCallback(
-    async (projectId?: string) => {
+    async (projectId?: string): Promise<SessionImportOutcome | null> => {
       const input = inputRef.current
-      if (!input || state.status !== "list") return
+      if (!input || state.status !== "list") return null
       const refs = state.summaries.filter((s) => selected.has(summaryKey(s.ref))).map((s) => s.ref)
-      if (refs.length === 0) return
+      if (refs.length === 0) return { sessionsAdded: 0, messagesAdded: 0, failedCount: 0 }
       const controller = new AbortController()
       abortRef.current = controller
       setState({ status: "importing", phase: "parsing", done: 0, total: refs.length })
@@ -203,6 +211,7 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
           signal: controller.signal,
           onProgress: (p) => setState({ status: "importing", ...p }),
         })
+        const failedCount = counts.failures?.length ?? 0
         setState({
           status: "done",
           sessionsAdded: counts.sessions,
@@ -214,9 +223,22 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
           ...(counts.failures?.length ? { failures: counts.failures } : {}),
           ...(controller.signal.aborted ? { cancelled: true } : {}),
         })
+        return {
+          sessionsAdded: counts.sessions,
+          messagesAdded: counts.messages,
+          failedCount,
+          ...(controller.signal.aborted ? { cancelled: true } : {}),
+        }
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
         log.error("session-import-apply-failed", { error: err })
-        setState({ status: "error", message: err instanceof Error ? err.message : String(err) })
+        setState({ status: "error", message })
+        return {
+          sessionsAdded: 0,
+          messagesAdded: 0,
+          failedCount: refs.length,
+          error: message,
+        }
       } finally {
         abortRef.current = null
       }

@@ -4,6 +4,30 @@ import type { UIMessage } from "ai"
 import { resolveToolPartName } from "@/lib/chat/tool-summary"
 
 const STORAGE_KEY = "cognia:onboarding-requests:v1"
+const listeners = new Set<() => void>()
+
+function notifyOnboardingRequestListeners(): void {
+  for (const listener of listeners) listener()
+}
+
+/** Subscribe to durable onboarding request state transitions (C01). */
+export function subscribeOnboardingRequests(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/**
+ * True while a verifiable first-run starter-card handoff is waiting for or
+ * executing in `ChatView`. Allows `OnboardingGate` to release a latched `enter`
+ * verdict so the chat pane can mount, send the first message, and settle
+ * `onboardingProgress` (C01).
+ */
+export function hasActiveOnboardingHandoff(): boolean {
+  const requests = Object.values(readBook().requests)
+  return requests.some((row) => row.state === "awaiting-input" || row.state === "in-flight")
+}
 
 export type OnboardingRequestState = "awaiting-input" | "in-flight" | "failed" | "succeeded"
 
@@ -108,6 +132,7 @@ function readBook(): RequestBook {
 
 function writeBook(book: RequestBook): void {
   if (hasStorage()) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(book))
+  notifyOnboardingRequestListeners()
 }
 
 function save(record: OnboardingRequestRecord): OnboardingRequestRecord {

@@ -69,7 +69,12 @@
       "collapse": "Back to the quick option",
       "save": "Connect"
     },
-    "freshDescription": "Nothing to bring over from this machine, so setup is short: connect a model, and Cognia is ready to do something with it."
+    "freshDescription": "Nothing to bring over from this machine, so setup is short: connect a model, and Cognia is ready to do something with it.",
+    "issuesTitle": "Some setup items did not finish",
+    "issuesDescription": "You can retry the failed items below, or continue to your first task and retry later in Settings → Data.",
+    "retryFailed": "Retry failed items",
+    "statusFailed": "Failed",
+    "statusPartial": "Partially imported"
   },
   "finishBar": {
     "gap": {
@@ -213,6 +218,8 @@
     "emptyDescription": "That's fine — you can sign in with a Cognia subscription on the next step instead.",
     "historyCta": "Import all",
     "historyFound": "{count, plural, one {# past conversation found on this machine} other {# past conversations found on this machine}}",
+    "historyImportFailed": "Conversation import failed. You can retry from Settings → Data.",
+    "historyImportPartial": "Imported {imported} conversations; {failed} could not be imported.",
     "historyImported": "{count, plural, one {# conversation imported} other {# conversations imported}}",
     "historyImporting": "Importing… {percent}%",
     "historyPartial": "Some sources could not be read and were skipped.",
@@ -222,6 +229,7 @@
     "migrateDescription": "Import commands, settings and past sessions from {vendor}.",
     "migrateDone": "Imported",
     "migrateFailed": "Import failed. You can retry from Settings → Data.",
+    "migratePartial": "Partially imported — some items failed. Retry here or in Settings → Data.",
     "migrateRunning": "Importing…",
     "migrateTitle": "Bring over your setup",
     "needsAuth": "Not signed in",

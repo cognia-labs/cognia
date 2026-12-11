@@ -161,4 +161,46 @@ describe("useHistoryImport", () => {
     // and the step must never block the path to a first output.
     await waitFor(() => expect(failed.result.current.phase).toBe("empty"))
   })
+
+  it("surfaces partial and total history import failures honestly instead of reporting done (C03)", async () => {
+    const partial = renderHook(() =>
+      useHistoryImport({
+        shell: "tauri",
+        deps: deps({
+          importSessions: async () => ({
+            sessions: 2,
+            messages: 8,
+            failures: [{ sourceId: "claude-code", locator: "/tmp/a", message: "corrupt" }],
+          }),
+        }),
+      })
+    )
+    await waitFor(() => expect(partial.result.current.phase).toBe("found"))
+    let outcome: Awaited<ReturnType<typeof partial.result.current.importAll>> | undefined
+    await act(async () => {
+      outcome = await partial.result.current.importAll("w1")
+    })
+    expect(outcome).toEqual({ status: "partial", imported: 2, failed: 1 })
+    expect(partial.result.current.phase).toBe("partial")
+    expect(partial.result.current.imported).toBe(2)
+    expect(partial.result.current.failed).toBe(1)
+
+    const errored = renderHook(() =>
+      useHistoryImport({
+        shell: "tauri",
+        deps: deps({
+          importSessions: async () => {
+            throw new Error("disk full")
+          },
+        }),
+      })
+    )
+    await waitFor(() => expect(errored.result.current.phase).toBe("found"))
+    let errOutcome: Awaited<ReturnType<typeof errored.result.current.importAll>> | undefined
+    await act(async () => {
+      errOutcome = await errored.result.current.importAll("w1")
+    })
+    expect(errOutcome).toMatchObject({ status: "failed", imported: 0, error: "disk full" })
+    expect(errored.result.current.phase).toBe("error")
+  })
 })
