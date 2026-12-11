@@ -132,8 +132,38 @@ export function createMobileAdapter(
       if (!((await deps.playAvailable?.()) ?? true)) return null
       const info = await deps.playCore.getAppUpdateInfo()
       if (info.kind !== "ok") return null
-      if (snapshot.targetVersion && info.value.currentVersionName === snapshot.targetVersion) {
+      const target = snapshot.targetVersion?.trim()
+      const currentName = info.value.currentVersionName?.trim()
+      const currentCode = info.value.currentVersionCode?.trim()
+      const targetInstalled = Boolean(target && (currentName === target || currentCode === target))
+      if (targetInstalled) {
         return { state: "verified" }
+      }
+      if (snapshot.state === "awaiting-restart") {
+        // P03: Reconcile persisted `awaiting-restart` against live Play state:
+        // - If Play reports a different (newer) running version than `fromVersion`
+        //   with no update pending, the OS completed the update.
+        // - If Play still has a downloaded flexible update, keep `awaiting-restart`.
+        // - Otherwise the pending restart is no longer active; return to `current`
+        //   so the user isn't stuck on "awaiting restart" forever.
+        if (info.value.downloaded) {
+          return { state: "awaiting-restart" }
+        }
+        if (
+          info.value.availability === "not-available" &&
+          currentName &&
+          snapshot.fromVersion &&
+          currentName !== snapshot.fromVersion
+        ) {
+          return { state: "verified" }
+        }
+        if (
+          info.value.availability === "not-available" ||
+          info.value.availability === "available"
+        ) {
+          return { state: "current" }
+        }
+        return { state: "awaiting-restart" }
       }
       if (info.value.downloaded || info.value.availability === "in-progress") {
         return {

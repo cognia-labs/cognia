@@ -345,10 +345,8 @@ export class UpdateCoordinator {
       if (!unfinished) continue
 
       if (snapshot.kind !== "desktop") {
-        // Non-desktop `awaiting-restart` (e.g. mobile flexible complete) waits for
-        // the OS restart; interrupted `installing`/`downloading` attempts cannot
-        // survive a renderer restart and must be reconciled or marked retryable (HU-17).
-        if (snapshot.state === "awaiting-restart") continue
+        // Reconcile non-desktop interrupted attempts AND `awaiting-restart` rows
+        // (e.g. Android flexible update after Play restarted the app, P03).
         let settled: { state: UpdateState; failure?: UpdateFailure } | null = null
         if (adapter?.reconcileInterrupted) {
           try {
@@ -357,6 +355,11 @@ export class UpdateCoordinator {
             this.deps.onError?.(`restore:${snapshot.kind}`, error)
           }
           if (this.disposed) return
+        }
+        // For `awaiting-restart`, if the platform cannot be reached (`null`) or
+        // confirms the restart is still pending, keep `awaiting-restart`.
+        if (snapshot.state === "awaiting-restart") {
+          if (!settled || settled.state === "awaiting-restart") continue
         }
         const nextState: UpdateState = settled?.state ?? "failed"
         const failure: UpdateFailure | undefined =
@@ -512,7 +515,7 @@ export class UpdateCoordinator {
             ? await adapter.checkDetailed(checkContext)
             : { candidates: await adapter.check(checkContext) }
           if (this.disposed) return
-          this.absorb(adapter, result.candidates, {
+          await this.absorb(adapter, result.candidates, {
             manual,
             bucket,
             now: this.now(),
@@ -532,7 +535,7 @@ export class UpdateCoordinator {
     return this.getItems()
   }
 
-  private absorb(
+  private async absorb(
     adapter: UpdateAdapter,
     candidates: readonly UpdateCandidate[],
     context: {
@@ -543,7 +546,7 @@ export class UpdateCoordinator {
       failedAssets?: readonly AssetCheckFailure[]
       retryAfterMs?: number
     }
-  ): void {
+  ): Promise<void> {
     if (this.disposed) return
     const { manual, bucket, now, settings, failedAssets, retryAfterMs } = context
     const seen = new Set<string>()
@@ -652,6 +655,38 @@ export class UpdateCoordinator {
     for (const row of this.rows.values()) {
       if (row.kind !== adapter.kind || this.isApplying(row)) continue
       if (this.isAwaitingRestart(row)) {
+        // P03: Non-desktop adapters (e.g. Android Play) can settle an
+        // `awaiting-restart` row on manual/periodic check once the OS installed
+        // the target version.
+        if (adapter.kind !== "desktop" && adapter.reconcileInterrupted) {
+          let settled: { state: UpdateState; failure?: UpdateFailure } | null = null
+          try {
+            settled = await adapter.reconcileInterrupted(row.snapshot)
+          } catch (error) {
+            this.deps.onError?.(`check:${adapter.kind}`, error)
+          }
+          if (this.disposed) return
+          if (settled && settled.state !== "awaiting-restart") {
+            row.candidate = null
+            row.action = null
+            row.lastCheckedAt = now
+            row.failure = settled.failure
+            if (settled.state === "verified" && row.snapshot.targetVersion) {
+              row.currentVersion = row.snapshot.targetVersion
+            }
+            row.snapshot = {
+              ...row.snapshot,
+              state: settled.state,
+              attemptId: undefined,
+              lastCheckedAt: now,
+              consecutiveFailures: 0,
+              nextCheckAt: now + this.intervalMs(),
+              failure: settled.failure,
+            }
+            this.setState(row, settled.state)
+            continue
+          }
+        }
         row.lastCheckedAt = now
         row.snapshot = {
           ...row.snapshot,

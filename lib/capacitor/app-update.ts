@@ -23,6 +23,8 @@ export type AppUpdateAvailability = "unknown" | "available" | "not-available" | 
 export interface AppUpdateInfo {
   availability: AppUpdateAvailability
   currentVersionName?: string
+  /** Installed Android build code when reported by Play Core (P03). */
+  currentVersionCode?: string
   availableVersionName?: string
   /** Android exposes the available build code, not a version name. */
   availableVersionCode?: string
@@ -48,6 +50,7 @@ interface AppUpdateShape {
   getAppUpdateInfo(): Promise<{
     updateAvailability: number
     currentVersionName?: string
+    currentVersionCode?: string
     availableVersionName?: string
     availableVersionCode?: string
     flexibleUpdateAllowed?: boolean
@@ -80,6 +83,9 @@ export async function getAppUpdateInfo(
     const info: AppUpdateInfo = {
       availability: AVAILABILITY_BY_CODE[raw.updateAvailability] ?? "unknown",
       currentVersionName: raw.currentVersionName,
+      ...(raw.currentVersionCode !== undefined
+        ? { currentVersionCode: String(raw.currentVersionCode) }
+        : {}),
       availableVersionName: raw.availableVersionName,
       availableVersionCode: raw.availableVersionCode,
       flexibleAllowed: raw.flexibleUpdateAllowed === true,

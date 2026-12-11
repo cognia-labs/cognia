@@ -7,13 +7,17 @@ const isTauriMock = jest.fn(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))
 
 const setAutostartMock = jest.fn().mockResolvedValue(undefined)
+const isAutostartEnabledMock = jest.fn().mockResolvedValue(false)
 jest.mock("@/lib/tauri/autostart", () => ({
   setAutostart: (...args: unknown[]) => setAutostartMock(...args),
+  isAutostartEnabled: () => isAutostartEnabledMock(),
 }))
 
 const setCloseBehaviorMock = jest.fn().mockResolvedValue(undefined)
+const getCloseBehaviorMock = jest.fn().mockResolvedValue("ask")
 jest.mock("@/lib/tauri/close-behavior", () => ({
   setCloseBehavior: (...args: unknown[]) => setCloseBehaviorMock(...args),
+  getCloseBehavior: () => getCloseBehaviorMock(),
 }))
 
 import {
@@ -99,5 +103,37 @@ describe("setHostMode", () => {
     isTauriMock.mockReturnValue(false)
     await expect(setHostMode(true)).resolves.toEqual(HOST_MODE_OFF)
     expect(invokeMock).not.toHaveBeenCalled()
+  })
+
+  it("rolls back host_mode_set on Rust and keeps enabled=false when OS rejects autostart (P04)", async () => {
+    const listener = jest.fn()
+    subscribeHostMode(listener)
+    invokeMock
+      .mockResolvedValueOnce({ enabled: true, bootHidden: false }) // initial host_mode_set(true)
+      .mockResolvedValueOnce({ enabled: false, bootHidden: false }) // rollback host_mode_set(false)
+    setAutostartMock.mockRejectedValueOnce(new Error("OS denied login item"))
+
+    await expect(setHostMode(true)).rejects.toThrow("OS denied login item")
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "host_mode_set", { enabled: true })
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "host_mode_set", { enabled: false })
+    expect(setCloseBehaviorMock).not.toHaveBeenCalled()
+    expect(readHostMode().enabled).toBe(false)
+    // Never published an enabled=true state while autostart failed.
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it("compensates autostart and host_mode_set if setCloseBehavior fails after autostart succeeded (P04)", async () => {
+    isAutostartEnabledMock.mockResolvedValueOnce(false)
+    getCloseBehaviorMock.mockResolvedValueOnce("ask")
+    invokeMock
+      .mockResolvedValueOnce({ enabled: true, bootHidden: false })
+      .mockResolvedValueOnce({ enabled: false, bootHidden: false })
+    setCloseBehaviorMock.mockRejectedValueOnce(new Error("tray store failed"))
+
+    await expect(setHostMode(true)).rejects.toThrow("tray store failed")
+    expect(setAutostartMock).toHaveBeenNthCalledWith(1, true)
+    expect(setAutostartMock).toHaveBeenNthCalledWith(2, false)
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "host_mode_set", { enabled: false })
+    expect(readHostMode().enabled).toBe(false)
   })
 })

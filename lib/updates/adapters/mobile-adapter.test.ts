@@ -517,4 +517,52 @@ describe("current Play capability and download readiness", () => {
       failure: { kind: "store", code: "install_interrupted", recoveryActionKey: "retryInstall" },
     })
   })
+
+  it("reconciles awaiting-restart Android updates once Play reports the target version or build code installed (P03)", async () => {
+    const byName = setup({
+      availability: "not-available",
+      currentVersionName: "2.0.0",
+      downloaded: false,
+    })
+    await expect(
+      byName.adapter.reconcileInterrupted?.({
+        assetId: "app",
+        kind: "mobile-android",
+        state: "awaiting-restart",
+        fromVersion: "1.0.0",
+        targetVersion: "2.0.0",
+      })
+    ).resolves.toEqual({ state: "verified" })
+
+    const byCode = setup({
+      availability: "not-available",
+      currentVersionName: "2.0.0",
+      currentVersionCode: "200",
+      downloaded: false,
+    })
+    await expect(
+      byCode.adapter.reconcileInterrupted?.({
+        assetId: "app",
+        kind: "mobile-android",
+        state: "awaiting-restart",
+        fromVersion: "1.0.0",
+        targetVersion: "200",
+      })
+    ).resolves.toEqual({ state: "verified" })
+
+    const stillDownloaded = setup({
+      availability: "in-progress",
+      currentVersionName: "1.0.0",
+      downloaded: true,
+    })
+    await expect(
+      stillDownloaded.adapter.reconcileInterrupted?.({
+        assetId: "app",
+        kind: "mobile-android",
+        state: "awaiting-restart",
+        fromVersion: "1.0.0",
+        targetVersion: "2.0.0",
+      })
+    ).resolves.toEqual({ state: "awaiting-restart" })
+  })
 })

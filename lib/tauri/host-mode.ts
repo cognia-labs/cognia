@@ -3,8 +3,8 @@
 import { localTransport } from "@/lib/tauri/transport-instance"
 
 import { isTauri } from "@/lib/tauri"
-import { setAutostart } from "@/lib/tauri/autostart"
-import { setCloseBehavior } from "@/lib/tauri/close-behavior"
+import { isAutostartEnabled, setAutostart } from "@/lib/tauri/autostart"
+import { getCloseBehavior, setCloseBehavior, type CloseBehavior } from "@/lib/tauri/close-behavior"
 
 /**
  * The desktop's always-on host mode (ADR-0224 A3).
@@ -37,7 +37,14 @@ export const HOST_MODE_OFF: HostModeStatus = Object.freeze({ enabled: false, boo
 let snapshot: HostModeStatus = HOST_MODE_OFF
 let loaded = false
 let pending: Promise<HostModeStatus> | null = null
+let toggleQueue: Promise<unknown> = Promise.resolve()
 const listeners = new Set<() => void>()
+
+function enqueueHostModeWrite<T>(operation: () => Promise<T>): Promise<T> {
+  const result = toggleQueue.then(operation)
+  toggleQueue = result.catch(() => undefined)
+  return result
+}
 
 function publish(next: HostModeStatus): HostModeStatus {
   const firstRead = !loaded
@@ -86,16 +93,64 @@ export function refreshHostMode(): Promise<HostModeStatus> {
  * Turn the mode on or off. Turning it on also registers launch at login and
  * sets the close button to the tray, so the stored preference matches what the
  * host does; turning it off leaves both as they are, since the user may still
- * want them. Throws when Rust could not persist the mode.
+ * want them.
+ *
+ * P04: Enabling is serialized and compensating — if OS login-item registration
+ * or close-behavior persistence fails, Host Mode is rolled back on Rust and
+ * never published as enabled, keeping the switch truthful to actual OS state.
  */
 export async function setHostMode(enabled: boolean): Promise<HostModeStatus> {
   if (!isTauri()) return publish(HOST_MODE_OFF)
-  const next = publish(await localTransport.call<HostModeStatus>("host_mode_set", { enabled }))
-  if (enabled) {
-    await setAutostart(true)
-    await setCloseBehavior("tray")
-  }
-  return next
+  return enqueueHostModeWrite(async () => {
+    const previousStatus = loaded ? snapshot : null
+    const wasAutostart = enabled
+      ? await (typeof isAutostartEnabled === "function"
+          ? isAutostartEnabled().catch(() => null)
+          : Promise.resolve(null))
+      : null
+    const previousCloseBehavior: CloseBehavior | null = enabled
+      ? await (typeof getCloseBehavior === "function"
+          ? getCloseBehavior().catch(() => null)
+          : Promise.resolve(null))
+      : null
+
+    const next = await localTransport.call<HostModeStatus>("host_mode_set", { enabled })
+    if (!enabled) {
+      return publish(next)
+    }
+
+    let autostartApplied = false
+    try {
+      await setAutostart(true)
+      autostartApplied = true
+      await setCloseBehavior("tray")
+      return publish(next)
+    } catch (err) {
+      // Compensate partial writes so Rust `host-mode.json` and the UI switch do
+      // not stay enabled when the OS rejected autostart or tray configuration.
+      if (autostartApplied && wasAutostart === false) {
+        await setAutostart(false).catch(() => undefined)
+      }
+      if (autostartApplied && previousCloseBehavior && previousCloseBehavior !== "tray") {
+        await setCloseBehavior(previousCloseBehavior).catch(() => undefined)
+      }
+      const restoreEnabled = previousStatus?.enabled ?? false
+      try {
+        const rolledBack = await localTransport.call<HostModeStatus>("host_mode_set", {
+          enabled: restoreEnabled,
+        })
+        publish(rolledBack)
+      } catch {
+        // If compensation itself fails, re-read Rust's authoritative flag so
+        // listeners reflect what is actually persisted rather than guessing.
+        await localTransport
+          .call<HostModeStatus>("host_mode_get")
+          .then(publish)
+          .catch(() => undefined)
+      }
+      throw err
+    }
+  })
 }
 
 /** Test-only: forget the cached status. */
@@ -103,5 +158,6 @@ export function __resetHostModeForTests(): void {
   snapshot = HOST_MODE_OFF
   loaded = false
   pending = null
+  toggleQueue = Promise.resolve()
   listeners.clear()
 }

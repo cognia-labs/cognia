@@ -1382,4 +1382,55 @@ describe("disposed account scope (U10)", () => {
     expect(retried.candidate?.targetVersion).toBe("2.0.0")
     expect(applyCalls).toEqual([])
   })
+
+  it("reconciles Android awaiting-restart rows on restore and manual check once installed (P03)", async () => {
+    const reconcileInterrupted = jest.fn(async () => ({ state: "verified" as const }))
+    const adapter = stubAdapter({
+      kind: "mobile-android",
+      executor: "google-play",
+      candidates: [],
+      reconcileInterrupted,
+    })
+    const { coordinator, settings } = makeCoordinator([adapter])
+    settings.snapshots = {
+      "mobile-android:app": {
+        assetId: "app",
+        kind: "mobile-android",
+        state: "awaiting-restart",
+        fromVersion: "1.0.0",
+        targetVersion: "2.0.0",
+      },
+    }
+
+    await coordinator.restore()
+    expect(reconcileInterrupted).toHaveBeenCalledTimes(1)
+    expect(coordinator.getItem("mobile-android:app")?.state).toBe("verified")
+    expect(settings.snapshots?.["mobile-android:app"]?.state).toBe("verified")
+
+    // Also reconciles on manual check when a row transitions from awaiting-restart -> verified.
+    let installed = false
+    const liveAdapter = stubAdapter({
+      kind: "mobile-android",
+      executor: "google-play",
+      candidates: [],
+      reconcileInterrupted: async () => ({
+        state: installed ? ("verified" as const) : ("awaiting-restart" as const),
+      }),
+    })
+    const live = makeCoordinator([liveAdapter])
+    live.settings.snapshots = {
+      "mobile-android:app": {
+        assetId: "app",
+        kind: "mobile-android",
+        state: "awaiting-restart",
+        fromVersion: "1.0.0",
+        targetVersion: "2.0.0",
+      },
+    }
+    await live.coordinator.restore()
+    expect(live.coordinator.getItem("mobile-android:app")?.state).toBe("awaiting-restart")
+    installed = true
+    await live.coordinator.check({ manual: true })
+    expect(live.coordinator.getItem("mobile-android:app")?.state).toBe("verified")
+  })
 })
