@@ -56,6 +56,34 @@ export interface AgentChatSessionControlContext {
   abortRunningTurn: (sessionId: string, hostStateAbortQueued: boolean) => Promise<void>
 }
 
+/**
+ * Pinned cancel handle for an in-flight paired-Host external turn (A10).
+ * Registered before the start RPC leaves the client so clicking Stop before
+ * `session_start` establishes a native session link — or after the user
+ * switches active Hosts — still routes `external_agent_cancel_run` to the
+ * original `runId` and original Host.
+ */
+interface PairedExternalRunStopEntry {
+  runId: string
+  cancel: () => Promise<void>
+}
+
+const pairedExternalRunStops = new Map<string, PairedExternalRunStopEntry>()
+
+export function registerPairedExternalRunStop(
+  sessionId: string,
+  runId: string,
+  cancel: () => Promise<void>
+): () => void {
+  const entry: PairedExternalRunStopEntry = { runId, cancel }
+  pairedExternalRunStops.set(sessionId, entry)
+  return () => {
+    if (pairedExternalRunStops.get(sessionId) === entry) {
+      pairedExternalRunStops.delete(sessionId)
+    }
+  }
+}
+
 /** Aborts whatever runs a session's turn — the sidecar, an external agent's handle, a standalone or gateway request, a working-copy checkout — and drops its stream state. */
 export async function abortRunningChatTurn(
   ctx: Pick<
@@ -73,9 +101,15 @@ export async function abortRunningChatTurn(
   // `session_ended` remains idempotent with the optimistic local seal.
   const standaloneController = standaloneAbortRef.current.get(sessionId)
   const gatewayController = externalGatewayAbortRef.current.get(sessionId)
+  const pairedStop = pairedExternalRunStops.get(sessionId)
   if (hostStateAbortQueued) {
     // Durable HostState action owns the interrupt; the runner retries it
     // with the same action id after reconnect.
+  } else if (pairedStop) {
+    // Paired external turn: abort local signal first so late frames are ignored,
+    // then await the pinned runId + origin Host cancel RPC (A10).
+    gatewayController?.abort()
+    await pairedStop.cancel()
   } else if (gatewayController) {
     gatewayController.abort()
   } else if (

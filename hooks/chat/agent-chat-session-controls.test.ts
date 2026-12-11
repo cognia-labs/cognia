@@ -1,6 +1,8 @@
 import type { AgentExecutionHandle } from "@/lib/ai/agent/execution/agent-execution-handle"
 import {
+  abortRunningChatTurn,
   compactChatSession,
+  registerPairedExternalRunStop,
   resetChatRuntime,
   rewindChatFiles,
   setChatSessionModel,
@@ -91,4 +93,25 @@ it("refuses a rewind when no execution handle holds the checkpoints", async () =
   await expect(
     rewindChatFiles({ getExecutionHandle: () => undefined }, "chat", "cp-1", false)
   ).rejects.toThrow("checkpoint execution handle is unavailable")
+})
+
+it("routes Stop to the pinned paired external runId/origin before native session_start (A10)", async () => {
+  const gatewayController = new AbortController()
+  const cancelPinned = jest.fn(async () => undefined)
+  const unregister = registerPairedExternalRunStop("chat-paired", "rer_pinned_1", cancelPinned)
+  try {
+    await abortRunningChatTurn(
+      {
+        standaloneAbortRef: { current: new Map() },
+        externalGatewayAbortRef: { current: new Map([["chat-paired", gatewayController]]) },
+        getExecutionHandle: () => undefined,
+      },
+      "chat-paired",
+      false
+    )
+    expect(gatewayController.signal.aborted).toBe(true)
+    expect(cancelPinned).toHaveBeenCalledTimes(1)
+  } finally {
+    unregister()
+  }
 })
