@@ -194,6 +194,7 @@ export interface UploadShareBlobInput extends RetryOptions {
  * file has no blob and uploads nothing.
  */
 export async function uploadShareBlob(input: UploadShareBlobInput): Promise<void> {
+  throwIfAborted(input.signal)
   const { entry, source } = input
   if (source.size !== entry.size) throw new ShareFileChangedError(entry.path)
   if (entry.chunkCount === 0) {
@@ -201,10 +202,15 @@ export async function uploadShareBlob(input: UploadShareBlobInput): Promise<void
     return
   }
   const key = await deriveShareBlobKey(input.material, entry.blobId)
+  throwIfAborted(input.signal)
   const hasher = sha256.create()
   const controller = new AbortController()
   const onOuterAbort = () => controller.abort()
-  input.signal?.addEventListener("abort", onOuterAbort, { once: true })
+  if (input.signal?.aborted) {
+    controller.abort()
+  } else {
+    input.signal?.addEventListener("abort", onOuterAbort, { once: true })
+  }
   const signal = controller.signal
   const concurrency = Math.max(1, input.concurrency ?? SHARE_BLOB_UPLOAD_CONCURRENCY)
   const inflight = new Set<Promise<void>>()
@@ -266,6 +272,7 @@ export async function uploadShareBlob(input: UploadShareBlobInput): Promise<void
     }
     await Promise.all(inflight)
     if (failure) throw failure
+    throwIfAborted(signal)
     if (bytesToHex(hasher.digest()) !== entry.sha256) throw new ShareFileChangedError(entry.path)
 
     const res = await withRetry(
@@ -306,6 +313,7 @@ export interface DownloadShareBlobInput extends RetryOptions {
 
 /** Download, decrypt and verify one file. */
 export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<Blob> {
+  throwIfAborted(input.signal)
   const { entry, fetchImpl } = input
   const type = entry.mime || "application/octet-stream"
   if (entry.chunkCount !== shareBlobChunkCount(entry.size)) {
@@ -317,9 +325,14 @@ export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<
     return new Blob([], { type })
   }
   const key = await deriveShareBlobKey(input.material, entry.blobId)
+  throwIfAborted(input.signal)
   const controller = new AbortController()
   const onOuterAbort = () => controller.abort()
-  input.signal?.addEventListener("abort", onOuterAbort, { once: true })
+  if (input.signal?.aborted) {
+    controller.abort()
+  } else {
+    input.signal?.addEventListener("abort", onOuterAbort, { once: true })
+  }
   const signal = controller.signal
 
   const fetchChunk = async (index: number): Promise<Uint8Array> => {
@@ -356,6 +369,7 @@ export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<
   let done = 0
   try {
     for (let index = 0; index < entry.chunkCount; index++) {
+      throwIfAborted(signal)
       for (let ahead = 0; ahead <= SHARE_BLOB_DOWNLOAD_PREFETCH; ahead++) schedule(index + ahead)
       const ciphertext = await pending.get(index)!
       pending.delete(index)

@@ -14,6 +14,7 @@
 // files and nothing else, under the same checks.
 
 import { useEffect, useMemo, useRef, useState } from "react"
+import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { QRCodeSVG } from "qrcode.react"
 import { ExternalLinkIcon, Link2Icon, ShieldOffIcon } from "lucide-react"
@@ -43,6 +44,7 @@ import {
   revokeShareLink,
   ShareFilesTooLargeError,
   ShareFilesUploadError,
+  ShareLocalRecordError,
   ShareNotConfiguredError,
   SharePayloadTooLargeError,
   ShareRequestError,
@@ -446,6 +448,9 @@ export function ShareLinkDialog({
       }
       return err.revoked ? t("files.errorUploadWithdrawn") : t("files.errorUploadNotWithdrawn")
     }
+    if (err instanceof ShareLocalRecordError) {
+      return err.revoked ? t("errorRecordWithdrawn") : t("errorRecordNotWithdrawn")
+    }
     if (
       err instanceof SharePayloadTooLargeError ||
       (err instanceof ShareRequestError && err.status === 413)
@@ -546,6 +551,7 @@ export function ShareLinkDialog({
   const onRevoke = async () => {
     if (!created) return
     setRevoking(true)
+    setError(null)
     try {
       await revokeShareLink(created.code)
       setRevoked(true)
@@ -577,9 +583,18 @@ export function ShareLinkDialog({
             <ShieldOffIcon className="mx-auto size-8 text-muted-foreground" />
             <p className="font-medium">{t("notConfiguredTitle")}</p>
             <p className="text-sm text-muted-foreground">{t("notConfiguredBody")}</p>
-            {onConfigure && (
+            {onConfigure ? (
               <Button variant="outline" onClick={onConfigure}>
                 {t("notConfiguredCta")}
+              </Button>
+            ) : (
+              <Button variant="outline" asChild>
+                <Link
+                  href="/settings?section=data&dataTab=backup"
+                  onClick={() => handleOpenChange(false)}
+                >
+                  {t("notConfiguredCta")}
+                </Link>
               </Button>
             )}
           </div>
@@ -611,6 +626,11 @@ export function ShareLinkDialog({
             {createdFiles > 0 ? (
               <p className="text-xs text-muted-foreground">
                 {t("files.createdCount", { count: createdFiles })}
+              </p>
+            ) : null}
+            {unavailableMedia > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {t("files.unavailableMedia", { count: unavailableMedia })}
               </p>
             ) : null}
             <div className="flex flex-col items-center gap-1">

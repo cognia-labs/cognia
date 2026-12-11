@@ -28,6 +28,16 @@ jest.mock("@/lib/share/client", () => {
       super("upload failed")
     }
   }
+  class ShareLocalRecordError extends Error {
+    constructor(
+      readonly revoked: boolean,
+      readonly code: string,
+      readonly url: string,
+      readonly cause: unknown
+    ) {
+      super("record failed")
+    }
+  }
   return {
     createShareLink: (...a: unknown[]) => mockCreate(...a),
     revokeShareLink: (...a: unknown[]) => mockRevoke(...a),
@@ -36,6 +46,7 @@ jest.mock("@/lib/share/client", () => {
     ShareRequestError,
     ShareFilesTooLargeError,
     ShareFilesUploadError,
+    ShareLocalRecordError,
   }
 })
 
@@ -56,6 +67,7 @@ jest.mock("@/lib/collab/shared-session-access", () => ({
 
 import {
   ShareFilesUploadError,
+  ShareLocalRecordError,
   ShareNotConfiguredError,
   SharePayloadTooLargeError,
   ShareRequestError,
@@ -685,5 +697,38 @@ describe("ShareLinkDialog", () => {
       ).toBeInTheDocument()
       expect(mockCreate).not.toHaveBeenCalled()
     })
+  })
+
+  it("shows unavailable media count on the created screen when publishing directly without preview (S03)", async () => {
+    mockCreate.mockResolvedValue({ code: "DIR1", url: "https://share.test/share/view?c=DIR1#k=K" })
+    open({
+      buildPayload: () => ({ payload: PAYLOAD, attachments: [], unavailableMedia: 2 }),
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    await screen.findByText("Your share link is ready")
+    expect(
+      screen.getByText(/2 images are no longer stored on this device and are shared by name only/)
+    ).toBeInTheDocument()
+  })
+
+  it("surfaces ShareLocalRecordError withdrawal status and offers a default settings link when unconfigured (S05)", async () => {
+    mockCreate.mockRejectedValueOnce(
+      new ShareLocalRecordError(
+        true,
+        "X1",
+        "https://share.test/share/view?c=X1#k=K",
+        new Error("db")
+      )
+    )
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    expect(
+      await screen.findByText(/Could not save this link on this device, so the link was withdrawn/)
+    ).toBeInTheDocument()
+
+    mockCreate.mockRejectedValueOnce(new ShareNotConfiguredError())
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    const cta = await screen.findByRole("link", { name: "Open settings" })
+    expect(cta).toHaveAttribute("href", "/settings?section=data&dataTab=backup")
   })
 })

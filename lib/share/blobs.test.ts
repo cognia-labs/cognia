@@ -350,4 +350,48 @@ describe("download refusals", () => {
       ShareFileIntegrityError
     )
   })
+
+  it("refuses an already-aborted signal before uploading or committing any chunks (A05)", async () => {
+    const server = new FakeServer()
+    const data = bytes(128)
+    const entry = await prepareShareFileEntry(
+      { path: "/aborted.bin", name: "aborted.bin", mime: "application/octet-stream" },
+      memorySource(data)
+    )
+    const controller = new AbortController()
+    controller.abort()
+    const source = memorySource(data)
+
+    await expect(
+      uploadShareBlob({
+        baseUrl: BASE,
+        code: CODE,
+        ownerToken: OWNER,
+        material: MATERIAL,
+        entry,
+        source,
+        fetchImpl: server.fetch,
+        signal: controller.signal,
+        retryDelayMs: 0,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" })
+
+    expect(source.reads).toBe(0)
+    expect(server.requests).toEqual([])
+    expect(server.chunks.size).toBe(0)
+    expect(server.committed.size).toBe(0)
+  })
+
+  it("refuses an already-aborted signal before downloading any chunks (A05)", async () => {
+    const server = new FakeServer()
+    const entry = await share(bytes(128), server)
+    server.requests.length = 0
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(download(entry, server, { signal: controller.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(server.requests).toEqual([])
+  })
 })

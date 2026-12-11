@@ -9,6 +9,8 @@
   "dialogTitle": "生成分享链接",
   "done": "完成",
   "errorGeneric": "创建分享链接失败。",
+  "errorRecordNotWithdrawn": "在本地保存分享链接失败，且已发布的链接未能撤回。",
+  "errorRecordWithdrawn": "在本地保存分享链接失败，链接已撤回，请重试。",
   "errorTooLarge": "分享内容过大，请移除部分图片或导出到本地。",
   "limit": {
     "burn": "阅后即焚",

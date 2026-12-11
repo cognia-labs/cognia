@@ -2008,6 +2008,8 @@ function MessageRendererInner({
           <QuoteCardDialog
             open={cardOpen}
             onOpenChange={setCardOpen}
+            sessionId={branchSessionId ?? undefined}
+            messageId={message.id}
             role={message.role}
             authorName={speakerName}
             text={messageShareContent.plainText}

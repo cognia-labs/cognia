@@ -12,7 +12,8 @@ import { loadExportLabels } from "@/lib/export/labels"
 import { renderSingleExport, type SingleExportFormat } from "@/lib/export/single"
 import { getDb } from "@/lib/db/schema"
 import { resolveThemeWallpaper } from "@/lib/export/html/theme-wallpaper"
-import { chatExportPayload } from "./payload"
+import { buildQuoteCardHtml } from "@/lib/export/html/quote-card"
+import { chatExportPayload, quoteCardPayload } from "./payload"
 import { materializeChatShareMedia } from "./chat-media"
 import type { ShareBuild } from "./client"
 import type { SharePayload } from "./types"
@@ -312,6 +313,8 @@ async function anonymousChatSnapshot(session: ChatSession, messages: StoredMessa
     // A generated title can repeat the withheld content.
     session: projected.titleMarks.length ? { ...session, title: "Conversation" } : session,
     stamp: projected.stamp,
+    withheldMessageIds: projected.withheldMessageIds,
+    titleRedacted: projected.titleMarks.length > 0,
     hasPersonalRedaction:
       projected.titleMarks.length > 0 || projected.withheldMessageIds.length > 0,
   }
@@ -384,6 +387,91 @@ export async function prepareAnonymousChatShare(
     stamp: snapshot.stamp,
     hasPersonalRedaction: snapshot.hasPersonalRedaction,
     bindProof: (payload) => bindChatSnapshot(payload, [{ session, stamp: snapshot.stamp }]),
+  }
+}
+
+export interface BuildQuoteCardShareArgs {
+  sessionId: string
+  messageId?: string
+  role: string
+  authorName?: string
+  text: string
+  model?: string
+  timestamp: Date
+  sessionTitle?: string
+  fallbackTitle?: string
+  theme?: ThemeId
+  wallpaperDataUrl?: string
+}
+
+function extractProjectedMessageText(message: StoredMessage | undefined): string | undefined {
+  if (!message || !Array.isArray(message.parts)) return undefined
+  const parts = message.parts
+    .map((part) => {
+      if (part && typeof part === "object" && (part as { type?: unknown }).type === "text") {
+        const value = (part as { text?: unknown }).text
+        return typeof value === "string" ? value : ""
+      }
+      return ""
+    })
+    .filter((segment) => segment.length > 0)
+  return parts.length > 0 ? parts.join("\n") : undefined
+}
+
+/**
+ * Build an authorized, privacy-projected single-message quote card share
+ * payload with Host projection proof (S02).
+ */
+export async function buildQuoteCardShare(args: BuildQuoteCardShareArgs): Promise<ShareBuild> {
+  const db = getDb()
+  const session = await db.sessions.get(args.sessionId)
+  if (!session) {
+    throw new Error("Personal share snapshot source unavailable")
+  }
+  await assertSharedSessionExport(session)
+  const { resolveAuthoritativeSessionMessages } =
+    await import("@/lib/export/resolve-session-messages")
+  const resolved = await resolveAuthoritativeSessionMessages(session, { database: db })
+  const snapshot = await anonymousChatSnapshot(resolved.session, resolved.messages)
+  const withheld = new Set(snapshot.withheldMessageIds)
+
+  let safeText = args.text
+  let safeAuthorName = args.authorName
+  if (args.messageId) {
+    const matched = snapshot.messages.find((message) => message.id === args.messageId)
+    if (withheld.has(args.messageId)) {
+      safeText = extractProjectedMessageText(matched) ?? "[Withheld: personal content]"
+      safeAuthorName = undefined
+    } else if (!matched && snapshot.hasPersonalRedaction) {
+      throw new Error("Quoted message is not available in the authorized conversation snapshot")
+    }
+  } else if (snapshot.hasPersonalRedaction) {
+    throw new Error("Cannot quote a message without message identity when personal marks apply")
+  }
+
+  if (snapshot.hasPersonalRedaction) {
+    safeAuthorName = undefined
+  }
+
+  const safeSessionTitle = snapshot.titleRedacted
+    ? snapshot.session.title
+    : args.sessionTitle || snapshot.session.title || undefined
+
+  const html = buildQuoteCardHtml({
+    role: args.role,
+    authorName: safeAuthorName,
+    text: safeText,
+    model: args.model,
+    timestamp: args.timestamp,
+    sessionTitle: safeSessionTitle,
+    theme: args.theme,
+    wallpaperDataUrl: args.wallpaperDataUrl,
+  })
+  const title = safeSessionTitle || args.fallbackTitle || "Cognia message card"
+  return {
+    payload: bindChatSnapshot(quoteCardPayload(html, title), [{ session, stamp: snapshot.stamp }]),
+    attachments: [],
+    revalidate: () => assertSharedSessionExport(session),
   }
 }
 

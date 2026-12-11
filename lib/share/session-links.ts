@@ -22,8 +22,8 @@ export async function listLiveShareLinksForSessions(
   const rows = await listSharedLinks()
   return rows.filter(
     (row) =>
-      row.sessionId !== undefined &&
-      wanted.has(row.sessionId) &&
+      ((row.sessionId !== undefined && wanted.has(row.sessionId)) ||
+        (row.sessionIds?.some((id) => wanted.has(id)) ?? false)) &&
       (row.expiresAt === undefined || row.expiresAt > now)
   )
 }

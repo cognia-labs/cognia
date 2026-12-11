@@ -9,6 +9,8 @@
   "dialogTitle": "Share via link",
   "done": "Done",
   "errorGeneric": "Could not create the share link.",
+  "errorRecordNotWithdrawn": "Could not save this link on this device, and the published link could not be withdrawn.",
+  "errorRecordWithdrawn": "Could not save this link on this device, so the link was withdrawn. Try again.",
   "errorTooLarge": "This share is too large. Remove some images or export it locally.",
   "limit": {
     "burn": "Burn after reading",

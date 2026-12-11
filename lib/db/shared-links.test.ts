@@ -155,3 +155,63 @@ describe("pruneExpiredSharedLinks", () => {
     expect((await listSharedLinks()).map((r) => r.code).sort()).toEqual(["FOREVER", "LIVE"])
   })
 })
+
+describe("legacy secret migration concurrency (A05)", () => {
+  it("preserves a concurrent revocation landed while migrating legacy secrets", async () => {
+    const saved = new Map<string, string>()
+    let releaseSave!: () => void
+    const saveStarted = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    let allowContinue!: () => void
+    const gate = new Promise<void>((resolve) => {
+      allowContinue = resolve
+    })
+
+    const actualSchema = await import("./schema")
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("./schema", () => actualSchema)
+      jest.doMock("@/lib/credentials/keyring-store", () => ({
+        createKeyringStore: () => ({
+          isPersistent: () => true,
+          save: async (k: string, v: string) => {
+            saved.set(k, v)
+            releaseSave()
+            await gate
+          },
+          load: async (k: string) => saved.get(k) ?? null,
+          delete: async (k: string) => {
+            saved.delete(k)
+          },
+        }),
+      }))
+
+      const mod = await import("./shared-links")
+      await actualSchema.getDb().sharedLinks.put({
+        id: "sl_legacy_race",
+        code: "LEGRACE",
+        kind: "chat-html",
+        url: "https://share.example/share/view?c=LEGRACE#k=secret",
+        createdAt: 1000,
+        burnAfterRead: false,
+        hasPassphrase: false,
+        ownerToken: "tok-legacy",
+        revoked: false,
+      })
+
+      const hydratePromise = mod.getSharedLinkByCode("LEGRACE")
+      await saveStarted
+      await mod.markSharedLinkRevoked("LEGRACE")
+      allowContinue()
+      await hydratePromise
+
+      const stored = await actualSchema.getDb().sharedLinks.get("sl_legacy_race")
+      expect(stored?.revoked).toBe(true)
+      expect(stored?.url).toBe("https://share.example/share/view?c=LEGRACE")
+      expect(stored?.ownerToken).toBeUndefined()
+      expect(stored?.secretRefs?.urlFragment).toBe("sl_legacy_race:url-fragment")
+      jest.dontMock("@/lib/credentials/keyring-store")
+      jest.dontMock("./schema")
+    })
+  })
+})

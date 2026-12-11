@@ -1,4 +1,9 @@
-import { assertChatShareAccess, buildChatShare, buildMultiChatShare } from "./chat-export"
+import {
+  assertChatShareAccess,
+  buildChatShare,
+  buildMultiChatShare,
+  buildQuoteCardShare,
+} from "./chat-export"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { assertPersonalShareSnapshot } from "./personal-snapshot"
 
@@ -581,5 +586,68 @@ describe("public chat share scope & anonymization (#2 / #3)", () => {
     expect(passed.includeSessionConfig).toBe(true)
     expect(JSON.stringify(passed.messages)).toContain("Plain question")
     expect(JSON.stringify(passed.messages)).not.toContain("HIDDEN_PREAMBLE_DOC")
+  })
+})
+
+describe("buildQuoteCardShare (S02)", () => {
+  it("produces a chat-quote payload with valid Host projection proof", async () => {
+    sortBy.mockResolvedValue([
+      {
+        id: "m-quote",
+        sessionId: "s1",
+        role: "assistant",
+        parts: [{ type: "text", text: "Hello quoted world" }],
+        createdAt: 100,
+      },
+    ])
+
+    const build = await buildQuoteCardShare({
+      sessionId: "s1",
+      messageId: "m-quote",
+      role: "assistant",
+      authorName: "Amiya",
+      text: "Hello quoted world",
+      model: "opus",
+      timestamp: new Date("2026-01-10T12:00:00Z"),
+      sessionTitle: "My chat",
+    })
+
+    expect(build.payload.kind).toBe("chat-quote")
+    expect(build.payload.data).toContain("Hello quoted world")
+    await expect(assertPersonalShareSnapshot(build.payload)).resolves.toBeUndefined()
+    expect(assertSharedSessionExport).toHaveBeenCalledWith(session)
+  })
+
+  it("withholds personal-marked message body, author, and tainted title on quote cards", async () => {
+    const personalMsg = {
+      id: "m-secret",
+      sessionId: "s1",
+      role: "user",
+      metadata: {
+        personalMarkVersion: 1,
+        personalMarks: [{ person: { kind: "local-person" }, source: "lark-user", markedAt: 1 }],
+      },
+      parts: [{ type: "text", text: "TOP SECRET QUOTE" }],
+      createdAt: 100,
+    }
+    sortBy.mockResolvedValue([personalMsg])
+    getSession.mockResolvedValue({ ...session, title: "Secret Topic" })
+
+    const build = await buildQuoteCardShare({
+      sessionId: "s1",
+      messageId: "m-secret",
+      role: "user",
+      authorName: "Alice",
+      text: "TOP SECRET QUOTE",
+      timestamp: new Date("2026-01-10T12:00:00Z"),
+      sessionTitle: "Secret Topic",
+    })
+
+    expect(build.payload.title).toBe("Conversation")
+    expect(build.payload.data).not.toContain("TOP SECRET QUOTE")
+    expect(build.payload.data).not.toContain("Secret Topic")
+    expect(build.payload.data).not.toContain("Alice")
+    expect(build.payload.data).toContain("Withheld:")
+    await expect(assertPersonalShareSnapshot(build.payload)).resolves.toBeUndefined()
   })
 })

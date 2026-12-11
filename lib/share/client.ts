@@ -133,6 +133,27 @@ export class ShareFilesUploadError extends Error {
 }
 
 /**
+ * Recording a newly published share link locally failed after the remote share
+ * was created. `revoked` says whether the remote link was withdrawn to avoid
+ * leaving an unmanageable orphan live on the server (S05).
+ */
+export class ShareLocalRecordError extends Error {
+  constructor(
+    readonly revoked: boolean,
+    readonly code: string,
+    readonly url: string,
+    readonly cause: unknown
+  ) {
+    super(
+      revoked
+        ? "Saving the share link locally failed; the link was withdrawn"
+        : "Saving the share link locally failed and the link could not be withdrawn"
+    )
+    this.name = "ShareLocalRecordError"
+  }
+}
+
+/**
  * What an entry point hands the share dialog: the payload, and any files it
  * produced itself (media a transcript could not inline).
  */
@@ -415,10 +436,17 @@ export async function createShareLink(
   try {
     await recordSharedLink(row, dbScope)
   } catch (error) {
+    const revoked = await withdrawShare(
+      ep.baseUrl,
+      code,
+      ownerToken,
+      credentialContext,
+      ep.uploadSecret
+    )
     if (error instanceof DatabaseScopeChangedError) {
-      await withdrawShare(ep.baseUrl, code, ownerToken, credentialContext, ep.uploadSecret)
+      throw error
     }
-    throw error
+    throw new ShareLocalRecordError(revoked, code, url, error)
   }
 
   // Plugin hook — fragment-stripped URL only (the `#k=` decryption key is

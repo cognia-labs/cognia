@@ -8,6 +8,7 @@ import {
   getShareStats,
   ShareFilesTooLargeError,
   ShareFilesUploadError,
+  ShareLocalRecordError,
   ShareNotConfiguredError,
   SharePayloadTooLargeError,
   ShareRequestError,
@@ -537,5 +538,44 @@ it("withdraws remote share and writes nothing to the switched account when accou
     expect(fetchMock.mock.calls[1][1].method).toBe("DELETE")
   } finally {
     clearAccountDatabaseSelection()
+  }
+})
+
+it("withdraws remote share and throws ShareLocalRecordError when local recording fails (S05)", async () => {
+  mockFetchOnce(200, { code: "LOC1", ownerToken: "tok-loc1", expiresAt: 12345 })
+  mockFetchOnce(204, {})
+  const putSpy = jest
+    .spyOn(getDb().sharedLinks, "put")
+    .mockRejectedValueOnce(new Error("QuotaExceededError"))
+
+  try {
+    const caught = await createShareLink({ payload: PAYLOAD }, ENDPOINT).catch((e: unknown) => e)
+    expect(caught).toBeInstanceOf(ShareLocalRecordError)
+    expect((caught as ShareLocalRecordError).revoked).toBe(true)
+    expect((caught as ShareLocalRecordError).code).toBe("LOC1")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][0]).toBe("https://share.test/v1/share/LOC1")
+    expect(fetchMock.mock.calls[1][1].method).toBe("DELETE")
+  } finally {
+    putSpy.mockRestore()
+  }
+})
+
+it("reports revoked=false on ShareLocalRecordError when withdrawal also fails (S05)", async () => {
+  mockFetchOnce(200, { code: "LOC2", ownerToken: "tok-loc2", expiresAt: 12345 })
+  mockFetchOnce(500, { error: "server down" })
+  const putSpy = jest
+    .spyOn(getDb().sharedLinks, "put")
+    .mockRejectedValueOnce(new Error("QuotaExceededError"))
+
+  try {
+    const caught = await createShareLink({ payload: PAYLOAD }, ENDPOINT).catch((e: unknown) => e)
+    expect(caught).toBeInstanceOf(ShareLocalRecordError)
+    expect((caught as ShareLocalRecordError).revoked).toBe(false)
+    expect((caught as ShareLocalRecordError).url).toMatch(
+      /^https:\/\/share\.test\/share\/view\?c=LOC2#k=/
+    )
+  } finally {
+    putSpy.mockRestore()
   }
 })

@@ -861,6 +861,8 @@ export function MessageActionSheet({
         <QuoteCardDialog
           open
           onOpenChange={setCardOpen}
+          sessionId={branchSessionId}
+          messageId={message.id}
           role={message.role}
           text={text}
           model={messageModelIdOf(message)}

@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog"
 import { ShareLinkDialog } from "@/components/share/share-link-dialog"
 import { ThemeGallery } from "@/components/share/theme-gallery"
+import { buildQuoteCardShare } from "@/lib/share/chat-export"
 import { quoteCardPayload } from "@/lib/share/payload"
 import { buildQuoteCardHtml, renderQuoteCardFragment } from "@/lib/export/html/quote-card"
 import { THEMES, type ThemeId } from "@/lib/export/html/syntax-themes"
@@ -33,6 +34,8 @@ import { createLogger } from "@cognia/logging"
 const log = createLogger("quote-card-share")
 
 interface Props {
+  sessionId?: string
+  messageId?: string
   role: string
   authorName?: string
   text: string
@@ -45,6 +48,8 @@ interface Props {
 }
 
 export function QuoteCardDialog({
+  sessionId,
+  messageId,
   role,
   authorName,
   text,
@@ -169,7 +174,35 @@ export function QuoteCardDialog({
             {downloading ? t("downloading") : t("downloadPng")}
           </Button>
           <ShareLinkDialog
-            buildPayload={() => quoteCardPayload(html, sessionTitle || t("cardTitle"))}
+            buildPayload={() =>
+              sessionId
+                ? buildQuoteCardShare({
+                    sessionId,
+                    messageId,
+                    role,
+                    authorName,
+                    text,
+                    model,
+                    timestamp,
+                    sessionTitle,
+                    fallbackTitle: t("cardTitle"),
+                    theme,
+                    wallpaperDataUrl,
+                  })
+                : quoteCardPayload(html, sessionTitle || t("cardTitle"))
+            }
+            sourceKey={JSON.stringify([
+              sessionId ?? null,
+              messageId ?? null,
+              theme,
+              withWallpaper,
+              wallpaperDataUrl ?? null,
+              role,
+              authorName ?? null,
+              text,
+              model ?? null,
+              sessionTitle ?? null,
+            ])}
             trigger={
               <Button data-testid="quote-card-share-link">
                 <Link2Icon className="mr-1.5 size-4" />

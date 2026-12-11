@@ -13,16 +13,25 @@ jest.mock("@/lib/files/save-export", () => ({
   saveExport: (...a: unknown[]) => mockSaveExport(...a),
 }))
 
+const mockBuildQuoteCardShare = jest.fn()
+jest.mock("@/lib/share/chat-export", () => ({
+  buildQuoteCardShare: (...a: unknown[]) => mockBuildQuoteCardShare(...a),
+}))
+
 let capturedBuildPayload: (() => SharePayload | Promise<SharePayload>) | null = null
+let capturedSourceKey: string | undefined
 jest.mock("@/components/share/share-link-dialog", () => ({
   ShareLinkDialog: ({
     buildPayload,
+    sourceKey,
     trigger,
   }: {
     buildPayload: () => SharePayload | Promise<SharePayload>
+    sourceKey?: string
     trigger?: React.ReactNode
   }) => {
     capturedBuildPayload = buildPayload
+    capturedSourceKey = sourceKey
     return <div data-testid="share-link-dialog">{trigger}</div>
   },
 }))
@@ -42,6 +51,7 @@ function fakeCanvas(blob: Blob | null = new Blob(["png"], { type: "image/png" })
 beforeEach(() => {
   jest.clearAllMocks()
   capturedBuildPayload = null
+  capturedSourceKey = undefined
   mockSaveExport.mockResolvedValue({
     kind: "saved",
     platform: "web",
@@ -152,5 +162,31 @@ describe("QuoteCardDialog", () => {
     open({ sessionTitle: undefined })
     const payload = await capturedBuildPayload!()
     expect(payload.title).toBe("Cognia message card")
+  })
+
+  it("delegates to buildQuoteCardShare with sessionId and messageId when available (S02)", async () => {
+    const built = {
+      payload: {
+        kind: "chat-quote" as const,
+        mime: "text/html",
+        data: "<html>authorized</html>",
+        encoding: "utf8" as const,
+        title: "My chat",
+      },
+      attachments: [],
+    }
+    mockBuildQuoteCardShare.mockResolvedValue(built)
+    open({ sessionId: "sess-1", messageId: "msg-1" })
+    expect(capturedSourceKey).toContain("sess-1")
+    const result = await capturedBuildPayload!()
+    expect(mockBuildQuoteCardShare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "sess-1",
+        messageId: "msg-1",
+        role: "assistant",
+        text: "Hello world",
+      })
+    )
+    expect(result).toBe(built)
   })
 })

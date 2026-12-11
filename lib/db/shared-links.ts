@@ -193,16 +193,37 @@ async function hydrateSharedLink(
           await secretStore.save(secretRefs.ownerToken, row.ownerToken)
           savedRefs.push(secretRefs.ownerToken)
         }
-        const migrated: SharedLinkRow = {
-          ...row,
-          url: legacy.baseUrl,
-          ownerToken: undefined,
-          secretRefs,
-        }
         if (!activeScope.isActive()) {
           return publicSharedLink(row, row.url, row.ownerToken)
         }
-        await getDb().sharedLinks.put(migrated)
+        // Patch only secret-storage columns on rows that still have no
+        // `secretRefs`. Using `put(migrated)` with the pre-await `row` snapshot
+        // would clobber concurrent `revoked` / `expiresAt` updates or resurrect
+        // a concurrently deleted row (A05).
+        const modified = await getDb()
+          .sharedLinks.where("id")
+          .equals(row.id)
+          .and((current) => !current.secretRefs)
+          .modify((current) => {
+            current.url = legacy.baseUrl
+            delete current.ownerToken
+            current.secretRefs = secretRefs
+          })
+        if (modified === 0 && activeScope.isActive() && savedRefs.length > 0) {
+          // Row was deleted or migrated by another caller while we awaited
+          // keyring writes; only remove refs if no row now references them.
+          const latest = await getDb().sharedLinks.get(row.id)
+          const stillReferenced = new Set(
+            [latest?.secretRefs?.urlFragment, latest?.secretRefs?.ownerToken].filter(
+              (ref): ref is string => Boolean(ref)
+            )
+          )
+          await Promise.all(
+            savedRefs
+              .filter((ref) => !stillReferenced.has(ref))
+              .map((ref) => secretStore.delete(ref).catch(() => undefined))
+          )
+        }
       } catch {
         if (activeScope.isActive() && savedRefs.length > 0) {
           await Promise.all(savedRefs.map((ref) => secretStore.delete(ref).catch(() => undefined)))

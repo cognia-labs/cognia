@@ -43,6 +43,20 @@ describe("listLiveShareLinksForSessions", () => {
     expect(codes.sort()).toEqual(["A", "B"])
     expect(await listLiveShareLinksForSessions([])).toEqual([])
   })
+  it("includes multi-conversation links matched via sessionIds (S04)", async () => {
+    await link("SINGLE", { sessionId: "s1" })
+    await link("BATCH", { sessionIds: ["s2", "s3"] })
+    await link("BATCH_EXPIRED", { sessionIds: ["s2", "s4"], expiresAt: 1_000 })
+    await link("BATCH_REVOKED", { sessionIds: ["s2", "s5"] })
+    await markSharedLinkRevoked("BATCH_REVOKED")
+
+    const codes = (await listLiveShareLinksForSessions(["s2"], 2_000)).map((row) => row.code)
+    expect(codes).toEqual(["BATCH"])
+
+    const revoke = jest.fn(async () => {})
+    expect(await revokeShareLinksForSessions(["s3"], revoke)).toEqual({ revoked: 1, failed: 0 })
+    expect(revoke).toHaveBeenCalledWith("BATCH")
+  })
 })
 
 describe("revokeShareLinksForSessions", () => {
