@@ -25,6 +25,7 @@
     "firstRunTitle": "Create local account",
     "firstRunDescription": "Step 1 of 2 — create an encrypted profile on this device. Optional Cognia cloud sign-in comes next.",
     "hidePassword": "Hide password",
+    "hostPausedWhileLocked": "Always-on host mode is enabled, but background bots and scheduled tasks stay paused until you unlock this account.",
     "loading": "Loading accounts...",
     "localWorkspaceReset": "Reset this workspace",
     "localWorkspaceResetConfirm": "The local data that can no longer be opened is deleted and a new workspace is created. This cannot be undone.",

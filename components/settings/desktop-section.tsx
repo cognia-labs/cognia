@@ -12,9 +12,11 @@ import { useTranslations } from "next-intl"
 import { isTauri } from "@/lib/tauri"
 import {
   AutostartStateMismatchError,
+  getAutostartDiagnostics,
   isAutostartEnabled,
   onAutostartChanged,
   setAutostart,
+  type AutostartDiagnostics,
 } from "@/lib/tauri/autostart"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
 import { openExternal, revealInExplorer } from "@/lib/tauri/opener"
@@ -45,6 +47,9 @@ export function DesktopSection() {
   const [autostartPending, setAutostartPending] = useState(false)
   const [hostModePending, setHostModePending] = useState(false)
   const [autostartReadError, setAutostartReadError] = useState<string | null>(null)
+  const [autostartDiagnostics, setAutostartDiagnostics] = useState<AutostartDiagnostics | null>(
+    null
+  )
   const [closeBehavior, setCloseBehaviorState] = useState<CloseBehavior>("ask")
   const [loaded, setLoaded] = useState(false)
   const [appDataDir, setAppDataDir] = useState<string | null>(null)
@@ -65,11 +70,12 @@ export function DesktopSection() {
     let autostartRevision = 0
     const refreshAutostart = () => {
       const revision = ++autostartRevision
-      void isAutostartEnabled()
-        .then((on) => {
+      void Promise.all([isAutostartEnabled(), getAutostartDiagnostics().catch(() => null)])
+        .then(([on, diagnostics]) => {
           if (cancelled || revision !== autostartRevision) return
           setAutostartState(on)
           setAutostartReadError(null)
+          setAutostartDiagnostics(diagnostics)
         })
         .catch((err: unknown) => {
           if (cancelled || revision !== autostartRevision) return
@@ -82,6 +88,11 @@ export function DesktopSection() {
       autostartRevision++
       setAutostartState(on)
       setAutostartReadError(null)
+      void getAutostartDiagnostics()
+        .then((diagnostics) => {
+          if (!cancelled && diagnostics) setAutostartDiagnostics(diagnostics)
+        })
+        .catch(() => undefined)
     })
     refreshAutostart()
     window.addEventListener("focus", refreshAutostart)
@@ -286,13 +297,32 @@ export function DesktopSection() {
           />
         </div>
         {hosting.loaded && hosting.state !== "unsupported" && (
-          <p
-            className="border-t pt-3 text-xs text-muted-foreground"
-            data-testid="desktop-host-mode-status"
-            data-state={hosting.state}
-          >
-            {t(`hostMode.status.${hosting.state}`)}
-          </p>
+          <div className="space-y-1.5 border-t pt-3">
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="desktop-host-mode-status"
+              data-state={hosting.state}
+              data-effective-status={hosting.effectiveStatus ?? hosting.state}
+            >
+              {t(`hostMode.status.${hosting.effectiveStatus ?? hosting.state}`)}
+            </p>
+            {(hosting.blockers ?? []).length > 0 && (
+              <ul
+                className="space-y-1 text-xs text-amber-600 dark:text-amber-400"
+                data-testid="desktop-host-mode-blockers"
+              >
+                {(hosting.blockers ?? []).map((blocker) => (
+                  <li key={blocker.kind} data-blocker={blocker.kind}>
+                    {blocker.kind === "wake-assertion-unavailable" && blocker.detail
+                      ? t("hostMode.blocker.wakeAssertionUnavailableDetail", {
+                          error: blocker.detail,
+                        })
+                      : t(`hostMode.blocker.${blocker.kind}`)}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
       </section>
 
@@ -318,6 +348,43 @@ export function DesktopSection() {
           <p className="text-xs text-destructive" role="status">
             {t("launchStateUnavailable", { error: autostartReadError })}
           </p>
+        )}
+
+        {autostartReadError === null && autostartDiagnostics !== null && (
+          <div
+            className="space-y-1 text-xs text-muted-foreground"
+            data-testid="desktop-autostart-diagnostics"
+            data-effective-state={autostartDiagnostics.effectiveState}
+          >
+            {autostart === true &&
+              autostartDiagnostics.effectiveState === "unverified-by-os" &&
+              autostartDiagnostics.reasonCode && (
+                <p
+                  className="text-amber-600 dark:text-amber-400"
+                  data-testid="desktop-autostart-reason"
+                >
+                  {autostartDiagnostics.reasonCode === "macos_launch_agent_file_only"
+                    ? t("launchEffectiveReason.macosFileOnly")
+                    : autostartDiagnostics.reasonCode === "linux_xdg_autostart_file_only"
+                      ? t("launchEffectiveReason.linuxXdgFileOnly")
+                      : t("launchEffectiveReason.unverified")}
+                </p>
+              )}
+            {autostartDiagnostics.effectiveState === "disabled-by-os" && (
+              <p className="text-destructive" data-testid="desktop-autostart-reason">
+                {t("launchEffectiveReason.disabledByOs")}
+              </p>
+            )}
+            <p data-testid="desktop-autostart-last-launch">
+              {autostartDiagnostics.lastLoginLaunch
+                ? t("launchLastObserved", {
+                    time: new Date(
+                      autostartDiagnostics.lastLoginLaunch.timestampMs
+                    ).toLocaleString(),
+                  })
+                : t("launchLastObservedNone")}
+            </p>
+          </div>
         )}
 
         <div className="space-y-2 border-t pt-3">

@@ -74,6 +74,7 @@ import {
   reportHeldBootReplays,
   whenBootReplayAllowed,
 } from "@/lib/runtime/boot-replay"
+import { publishTopic } from "@/lib/runtime/topics"
 import {
   advancePastExcludedDates,
   applyJitter,
@@ -1064,6 +1065,7 @@ class TaskSchedulerImpl {
       }
 
       this.isInitialized = true
+      publishTopic("scheduler.readiness", { initialized: true })
       log.info("Task scheduler initialized successfully")
     } catch (error) {
       if (version !== this.lifecycleVersion) {
@@ -2248,6 +2250,7 @@ class TaskSchedulerImpl {
     this.executionChannel = null
 
     this.isInitialized = false
+    publishTopic("scheduler.readiness", { initialized: false })
     this.driverReady = false
     // A stop → start cycle is a fresh boot; reconcile orphaned executions again.
     this.staleExecutionsReconciled = false

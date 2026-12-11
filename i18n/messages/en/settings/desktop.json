@@ -25,6 +25,14 @@
   "launchOnToast": "Cognia will launch at login.",
   "launchStateMismatch": "The system did not apply the requested launch-at-login setting.",
   "launchStateUnavailable": "Could not read launch-at-login status: {error}. Return to this window to retry.",
+  "launchEffectiveReason": {
+    "macosFileOnly": "LaunchAgent plist is present, but macOS Login Items / Background Activity permissions can still block it. Check System Settings if it does not launch on sign-in.",
+    "linuxXdgFileOnly": "XDG autostart entry is present; whether it runs depends on your desktop session honoring XDG autostart.",
+    "disabledByOs": "Launch at login is registered, but the operating system currently disables this startup item.",
+    "unverified": "Registration file exists, but the operating system does not report effective startup approval."
+  },
+  "launchLastObserved": "Last verified login launch: {time}",
+  "launchLastObservedNone": "No automatic login launch recorded on this device yet.",
   "loadFailed": "Failed to load desktop info.",
   "locale": "Locale",
   "notificationBody": "Test notification — your desktop integration is wired up.",
@@ -125,8 +133,17 @@
     "toggle": "Toggle always-on host mode",
     "status": {
       "hosting": "Hosting: this computer runs your always-on work.",
+      "hosting-blocked": "Blocked: host mode is on, but background work cannot run yet.",
+      "hosting-degraded": "Hosting (degraded): background work is running with limitations.",
       "standing-by": "Standing by: you are driving another host, which runs the work while you do.",
       "off": "Off: bots and scheduled tasks run only while Cognia is open."
+    },
+    "blocker": {
+      "account-locked": "Account is locked: background runtimes stay paused until you unlock your local account.",
+      "execution-not-ready": "Background scheduler is not initialized yet.",
+      "recovery-safe-mode": "Recovery safe mode is active: automatic boot replays are held until cleared.",
+      "wake-assertion-unavailable": "Sleep prevention is unavailable: the operating system did not grant a keep-awake assertion, so this computer may sleep while idle.",
+      "wakeAssertionUnavailableDetail": "Sleep prevention failed ({error}): this computer may sleep while idle."
     },
     "closeLocked": "Always-on host mode keeps this on Minimize to tray.",
     "enabledToast": "This computer is now an always-on host.",

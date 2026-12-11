@@ -105,11 +105,15 @@
     "alwaysOn": "Always-on host",
     "alwaysOnValue": {
       "hosting": "Hosting",
+      "hosting-blocked": "Blocked",
+      "hosting-degraded": "Degraded",
       "standing-by": "Standing by",
       "off": "Off"
     },
     "alwaysOnHint": {
       "hosting": "This computer stays awake and runs bots and scheduled tasks while you are away.",
+      "hosting-blocked": "Host mode is enabled, but background work is paused until the account is unlocked and the scheduler is ready.",
+      "hosting-degraded": "Host mode is enabled, but sleep prevention failed or recovery safe mode is holding replays. Check Desktop settings.",
       "standing-by": "Host mode is on, but the host you are driving runs the work right now.",
       "off": "Turn on always-on host mode in Desktop settings to keep work running while you are away."
     }

@@ -21,7 +21,9 @@ jest.mock("@/lib/tauri/close-behavior", () => ({
   setCloseBehavior: jest.fn().mockResolvedValue(undefined),
 }))
 
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 import { __resetHostModeForTests } from "@/lib/tauri/host-mode"
+import { useAccountStore } from "@/stores/account/account-store"
 
 import { useHostingState } from "./use-hosting-state"
 
@@ -30,6 +32,8 @@ beforeEach(() => {
   hasCapabilityMock.mockReturnValue(true)
   remoteActiveMock.mockReturnValue(false)
   __resetHostModeForTests()
+  __resetTopicsForTesting()
+  useAccountStore.setState({ locked: false })
 })
 
 describe("useHostingState", () => {
@@ -70,5 +74,45 @@ describe("useHostingState", () => {
     expect(result.current.state).toBe("unsupported")
     expect(result.current.loaded).toBe(true)
     expect(invokeMock).not.toHaveBeenCalled()
+  })
+
+  it("surfaces account lock, scheduler readiness, safe mode, and wake assertion failure (#9, #10)", async () => {
+    invokeMock.mockResolvedValue({
+      enabled: true,
+      bootHidden: false,
+      wakeAssertionActive: false,
+      wakeAssertionError: "IOPMAssertionCreateWithName failed: -536870212",
+    })
+    useAccountStore.setState({ locked: true })
+    const { result } = renderHook(() => useHostingState())
+
+    await waitFor(() => expect(result.current.effectiveStatus).toBe("hosting-blocked"))
+    expect(result.current.blockers).toEqual([
+      { kind: "account-locked" },
+      {
+        kind: "wake-assertion-unavailable",
+        detail: "IOPMAssertionCreateWithName failed: -536870212",
+      },
+    ])
+
+    act(() => {
+      useAccountStore.setState({ locked: false })
+      publishTopic("scheduler.readiness", { initialized: false })
+    })
+    expect(result.current.effectiveStatus).toBe("hosting-blocked")
+    expect(result.current.blockers.map((b) => b.kind)).toEqual([
+      "execution-not-ready",
+      "wake-assertion-unavailable",
+    ])
+
+    act(() => {
+      publishTopic("scheduler.readiness", { initialized: true })
+      publishTopic("recovery.boot", { allowed: false })
+    })
+    expect(result.current.effectiveStatus).toBe("hosting-degraded")
+    expect(result.current.blockers.map((b) => b.kind)).toEqual([
+      "recovery-safe-mode",
+      "wake-assertion-unavailable",
+    ])
   })
 })

@@ -1,12 +1,18 @@
 /** @jest-environment jsdom */
 import {
   AutostartStateMismatchError,
+  getAutostartDiagnostics,
   isAutostartEnabled,
   enableAutostart,
   disableAutostart,
   setAutostart,
 } from "./autostart"
 import { onAutostartChanged, toggleTrayAutostart } from "@/lib/tray/autostart-control"
+
+const transportCallMock = jest.fn()
+jest.mock("@/lib/tauri/transport-instance", () => ({
+  localTransport: { call: (...args: unknown[]) => transportCallMock(...args) },
+}))
 
 jest.mock("@tauri-apps/plugin-autostart", () => ({
   enable: jest.fn(),
@@ -201,6 +207,21 @@ describe("lib/tauri/autostart", () => {
       await expect(toggleTrayAutostart()).rejects.toThrow("permission denied")
       expect(mockedEnable).not.toHaveBeenCalled()
       expect(mockedDisable).not.toHaveBeenCalled()
+    })
+
+    it("returns effective autostart diagnostics under Tauri and null off Tauri (#11)", async () => {
+      const diag = {
+        registered: true,
+        effectiveState: "unverified-by-os" as const,
+        reasonCode: "macos_launch_agent_file_only",
+        lastLoginLaunch: { timestampMs: 1_760_000_000_000, bootHidden: true, hostMode: true },
+      }
+      transportCallMock.mockResolvedValueOnce(diag)
+      await expect(getAutostartDiagnostics()).resolves.toEqual(diag)
+      expect(transportCallMock).toHaveBeenCalledWith("autostart_effective_status")
+
+      setTauri(false)
+      await expect(getAutostartDiagnostics()).resolves.toBeNull()
     })
   })
 })

@@ -1,7 +1,7 @@
 "use client"
 
 import type { FormEvent, ReactNode } from "react"
-import { useId, useMemo, useState } from "react"
+import { useId, useMemo, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { CheckIcon, CopyIcon, DownloadIcon, UserRoundPlusIcon } from "lucide-react"
 
@@ -32,6 +32,7 @@ import {
   useLockedAccountTheme,
   useLockedShellChrome,
 } from "@/hooks/account/use-locked-shell-chrome"
+import { HOST_MODE_OFF, readHostMode, subscribeHostMode } from "@/lib/tauri/host-mode"
 import { AccountLockScreen } from "./account-lock-screen"
 import { PasswordStrengthMeter } from "./password-strength-meter"
 
@@ -63,6 +64,7 @@ export function AccountGate({ children }: AccountGateProps) {
   const resetDeviceWorkspace = useAccountStore((state) => state.resetDeviceWorkspace)
   const { confirm: confirmWorkspaceReset, dialog: workspaceResetDialog } = useConfirmDialog()
   const activeAccount = useAccountStore(selectActiveAccount)
+  const hostMode = useSyncExternalStore(subscribeHostMode, readHostMode, () => HOST_MODE_OFF)
 
   const displayNameId = useId()
   const passwordId = useId()
@@ -446,6 +448,15 @@ export function AccountGate({ children }: AccountGateProps) {
     // belong to the first-run and recovery-key-handover forms above.
     return (
       <GateShell>
+        {hostMode.enabled && (
+          <p
+            role="status"
+            data-testid="account-gate-host-paused"
+            className="w-full max-w-sm rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+          >
+            {t("hostPausedWhileLocked")}
+          </p>
+        )}
         <AccountLockScreen
           accounts={accounts}
           activeAccountId={targetAccount?.id ?? activeAccountId}

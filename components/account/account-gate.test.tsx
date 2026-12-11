@@ -1086,4 +1086,34 @@ describe("lock screen preferences", () => {
 
     expect(screen.getByTestId("lock-screen-greeting")).toHaveTextContent("Fresh Session Greeting")
   })
+
+  it("announces that desktop Host background work is paused while locked when Host Mode is enabled (#9)", async () => {
+    const { __resetHostModeForTests, refreshHostMode } = await import("@/lib/tauri/host-mode")
+    const { localTransport } = await import("@/lib/tauri/transport-instance")
+    mockIsTauri = true
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    __resetHostModeForTests()
+    const spy = jest
+      .spyOn(localTransport, "call")
+      .mockResolvedValueOnce({ enabled: true, bootHidden: false })
+    try {
+      await refreshHostMode()
+      setGateState({
+        accounts: [alpha],
+        activeAccountId: alpha.id,
+        locked: true,
+      })
+      render(
+        <AccountGate>
+          <div>child</div>
+        </AccountGate>
+      )
+      expect(screen.getByTestId("account-gate-host-paused")).toHaveTextContent(
+        "hostPausedWhileLocked"
+      )
+    } finally {
+      spy.mockRestore()
+      __resetHostModeForTests()
+    }
+  })
 })

@@ -1675,6 +1675,7 @@
       "firstRunForm": "Create local account",
       "firstRunTitle": "Create local account",
       "hidePassword": "Hide password",
+      "hostPausedWhileLocked": "Always-on host mode is enabled, but background bots and scheduled tasks stay paused until you unlock this account.",
       "loading": "Loading accounts...",
       "localWorkspaceLocked": "The local workspace is locked.",
       "localWorkspaceReset": "Reset this workspace",
@@ -54129,11 +54130,15 @@
         "alwaysOn": "Always-on host",
         "alwaysOnHint": {
           "hosting": "This computer stays awake and runs bots and scheduled tasks while you are away.",
+          "hosting-blocked": "Host mode is enabled, but background work is paused until the account is unlocked and the scheduler is ready.",
+          "hosting-degraded": "Host mode is enabled, but sleep prevention failed or recovery safe mode is holding replays. Check Desktop settings.",
           "off": "Turn on always-on host mode in Desktop settings to keep work running while you are away.",
           "standing-by": "Host mode is on, but the host you are driving runs the work right now."
         },
         "alwaysOnValue": {
           "hosting": "Hosting",
+          "hosting-blocked": "Blocked",
+          "hosting-degraded": "Degraded",
           "off": "Off",
           "standing-by": "Standing by"
         },
@@ -55794,6 +55799,13 @@
       "dataDir": "Data dir",
       "family": "Family",
       "hostMode": {
+        "blocker": {
+          "account-locked": "Account is locked: background runtimes stay paused until you unlock your local account.",
+          "execution-not-ready": "Background scheduler is not initialized yet.",
+          "recovery-safe-mode": "Recovery safe mode is active: automatic boot replays are held until cleared.",
+          "wake-assertion-unavailable": "Sleep prevention is unavailable: the operating system did not grant a keep-awake assertion, so this computer may sleep while idle.",
+          "wakeAssertionUnavailableDetail": "Sleep prevention failed ({error}): this computer may sleep while idle."
+        },
         "closeLocked": "Always-on host mode keeps this on Minimize to tray.",
         "description": "Make this computer the machine your bots, connectors and scheduled tasks run on while you are away.",
         "details": "Keeps the computer from sleeping while idle (closing a laptop lid still puts it to sleep), starts Cognia hidden when you sign in, and makes the close button minimize to the tray. Quit from the tray still exits.",
@@ -55802,6 +55814,8 @@
         "failed": "Could not change always-on host mode: {error}",
         "status": {
           "hosting": "Hosting: this computer runs your always-on work.",
+          "hosting-blocked": "Blocked: host mode is on, but background work cannot run yet.",
+          "hosting-degraded": "Hosting (degraded): background work is running with limitations.",
           "off": "Off: bots and scheduled tasks run only while Cognia is open.",
           "standing-by": "Standing by: you are driving another host, which runs the work while you do."
         },
@@ -55812,6 +55826,14 @@
       "launchAtLoginHint": "Start Cognia automatically when you sign in to your computer.",
       "launchAtLoginToggle": "Toggle launch at login",
       "launchAutostartFailed": "Could not change autostart: {error}",
+      "launchEffectiveReason": {
+        "disabledByOs": "Launch at login is registered, but the operating system currently disables this startup item.",
+        "linuxXdgFileOnly": "XDG autostart entry is present; whether it runs depends on your desktop session honoring XDG autostart.",
+        "macosFileOnly": "LaunchAgent plist is present, but macOS Login Items / Background Activity permissions can still block it. Check System Settings if it does not launch on sign-in.",
+        "unverified": "Registration file exists, but the operating system does not report effective startup approval."
+      },
+      "launchLastObserved": "Last verified login launch: {time}",
+      "launchLastObservedNone": "No automatic login launch recorded on this device yet.",
       "launchOffToast": "Launch-at-login disabled.",
       "launchOnToast": "Cognia will launch at login.",
       "launchStateMismatch": "The system did not apply the requested launch-at-login setting.",
@@ -55882,6 +55904,7 @@
           "unknown": "Could not check"
         },
         "refreshStatus": "Refresh",
+        "rememberScopeHint": "When a utility model is configured, Remember may compare your selection with similar memories to deduplicate or update existing records according to your memory policy, and reports whether a memory was added, updated, or unchanged.",
         "saveDisabledApps": "Save app list",
         "saveDisabledSites": "Save website list",
         "searchEngine": "Search engine",

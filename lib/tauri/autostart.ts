@@ -6,8 +6,25 @@ import {
   isEnabled as isEnabledNative,
 } from "@tauri-apps/plugin-autostart"
 import { isTauri } from "@/lib/platform/detect"
+import { localTransport } from "@/lib/tauri/transport-instance"
 
 export const AUTOSTART_CHANGED_EVENT = "cognia:tray-autostart-changed"
+
+/** Recorded receipt of an actual `--autostart` OS login launch (#11). */
+export interface LastAutostartLaunch {
+  timestampMs: number
+  bootHidden: boolean
+  hostMode: boolean
+}
+
+/** Effective login-item diagnostics returned by Rust `autostart_effective_status` (#11). */
+export interface AutostartDiagnostics {
+  registered: boolean
+  effectiveState: "verified" | "unverified-by-os" | "disabled-by-os" | "read-error"
+  reasonCode?: string | null
+  error?: string | null
+  lastLoginLaunch?: LastAutostartLaunch | null
+}
 
 /** Registration returned successfully, but the OS reported another state. */
 export class AutostartStateMismatchError extends Error {
@@ -31,6 +48,21 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
 export function isAutostartEnabled(): Promise<boolean> {
   if (!isTauri()) return Promise.resolve(false)
   return enqueue(isEnabledNative)
+}
+
+/**
+ * Query effective login-item diagnostics (registration, OS approval
+ * confidence/reason, and last observed `--autostart` login launch) (#11).
+ * Returns `null` outside Tauri or if the native command is unavailable.
+ */
+export function getAutostartDiagnostics(): Promise<AutostartDiagnostics | null> {
+  if (!isTauri()) return Promise.resolve(null)
+  return enqueue(() =>
+    localTransport
+      .call<AutostartDiagnostics>("autostart_effective_status")
+      .then((value) => (value && typeof value === "object" ? value : null))
+      .catch(() => null)
+  )
 }
 
 async function writeAutostart(on: boolean): Promise<boolean> {

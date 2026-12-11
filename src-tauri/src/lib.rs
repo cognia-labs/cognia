@@ -841,6 +841,7 @@ pub fn run() {
             window_behavior::resolve_close_request,
             window_behavior::host_mode_get,
             window_behavior::host_mode_set,
+            window_behavior::autostart_effective_status,
             webview_watchdog::webview_heartbeat,
             webview_watchdog::webview_acknowledge_boot_reveal,
             webview_watchdog::webview_take_recovery_notice,

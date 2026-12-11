@@ -25,6 +25,14 @@
   "launchOnToast": "Cognia 将在登录时自动启动。",
   "launchStateMismatch": "系统未应用所请求的登录时启动设置。",
   "launchStateUnavailable": "无法读取登录时启动状态：{error}。返回此窗口时将重试。",
+  "launchEffectiveReason": {
+    "macosFileOnly": "LaunchAgent 配置文件已存在，但 macOS「登录项与后台活动」授权仍可能阻止自启；若登录未自动拉起，请前往系统设置确认。",
+    "linuxXdgFileOnly": "XDG 自启动项已存在，实际生效取决于当前桌面会话是否执行 XDG 自启动。",
+    "disabledByOs": "登录启动项已登记，但当前被操作系统禁用。",
+    "unverified": "注册文件已存在，但当前操作系统无法直接回报有效启动授权状态。"
+  },
+  "launchLastObserved": "最近一次实际登录自启：{time}",
+  "launchLastObservedNone": "本设备尚未记录到自动登录启动。",
   "loadFailed": "加载桌面信息失败。",
   "locale": "区域",
   "notificationBody": "测试通知——你的桌面集成已经接通。",
@@ -125,8 +133,17 @@
     "toggle": "切换常驻 host 模式",
     "status": {
       "hosting": "正在托管：这台电脑运行你的常驻任务。",
+      "hosting-blocked": "托管受阻：常驻 host 模式已开启，但后台执行面尚未就绪。",
+      "hosting-degraded": "正在托管（已降级）：后台任务在受限条件下运行。",
       "standing-by": "待命：你正在使用另一台 host，期间由它运行任务。",
       "off": "已关闭：bot 和定时任务仅在 Cognia 打开时运行。"
+    },
+    "blocker": {
+      "account-locked": "账户已锁定：在解锁本地账户前，后台运行时会保持暂停。",
+      "execution-not-ready": "后台任务调度器尚未完成初始化。",
+      "recovery-safe-mode": "安全恢复模式已启用：自动重放任务已被挂起，需解除后恢复。",
+      "wake-assertion-unavailable": "防休眠未生效：系统未授予防休眠断言，空闲时电脑仍可能进入休眠。",
+      "wakeAssertionUnavailableDetail": "防休眠请求失败（{error}）：空闲时电脑仍可能进入休眠。"
     },
     "closeLocked": "常驻 host 模式下，关闭按钮固定为最小化到托盘。",
     "enabledToast": "这台电脑现在是常驻 host。",

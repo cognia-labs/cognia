@@ -40,10 +40,12 @@ jest.mock("@/lib/tauri/close-behavior", () => ({
 
 const isAutostartEnabledMock = jest.fn().mockResolvedValue(false)
 const setAutostartMock = jest.fn().mockResolvedValue(undefined)
+const getAutostartDiagnosticsMock = jest.fn().mockResolvedValue(null)
 jest.mock("@/lib/tauri/autostart", () => ({
   ...jest.requireActual("@/lib/tauri/autostart"),
   isAutostartEnabled: () => isAutostartEnabledMock(),
   setAutostart: (...args: unknown[]) => setAutostartMock(...args),
+  getAutostartDiagnostics: () => getAutostartDiagnosticsMock(),
 }))
 const writeClipboardTextMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/tauri/clipboard", () => ({
@@ -128,7 +130,13 @@ jest.mock("./region-picker-switches", () => ({
 // `lib/tauri/host-mode.test.ts`); here only the block's behaviour is pinned,
 // and a real hook would put `host_mode_get` into the shared `invoke` queue.
 type HostingStateValue = "hosting" | "standing-by" | "off" | "unsupported"
-let hosting = {
+let hosting: {
+  hostMode: { enabled: boolean; bootHidden: boolean }
+  loaded: boolean
+  state: HostingStateValue
+  effectiveStatus?: HostingStateValue | "hosting-blocked" | "hosting-degraded"
+  blockers?: Array<{ kind: string; detail?: string }>
+} = {
   hostMode: { enabled: false, bootHidden: false },
   loaded: true,
   state: "off" as HostingStateValue,
@@ -158,6 +166,7 @@ beforeEach(() => {
   setCloseBehaviorMock.mockResolvedValue(undefined)
   isAutostartEnabledMock.mockResolvedValue(false)
   setAutostartMock.mockResolvedValue(undefined)
+  getAutostartDiagnosticsMock.mockResolvedValue(null)
   writeClipboardTextMock.mockResolvedValue(undefined)
   openExternalMock.mockResolvedValue(undefined)
   revealInExplorerMock.mockResolvedValue(undefined)
@@ -266,6 +275,51 @@ describe("always-on host mode", () => {
       await screen.findByRole("switch", { name: "settings.desktop.hostMode.toggle" })
     ).toBeDisabled()
     expect(screen.queryByTestId("desktop-host-mode-status")).not.toBeInTheDocument()
+  })
+
+  it("renders hosting blockers including sleep-prevention failures (#9, #10)", async () => {
+    hosting = {
+      hostMode: { enabled: true, bootHidden: false },
+      loaded: true,
+      state: "hosting",
+      effectiveStatus: "hosting-blocked",
+      blockers: [
+        { kind: "account-locked" },
+        { kind: "wake-assertion-unavailable", detail: "systemd-inhibit failed" },
+      ],
+    }
+    render(<DesktopSection />)
+    const status = await screen.findByTestId("desktop-host-mode-status")
+    expect(status).toHaveAttribute("data-effective-status", "hosting-blocked")
+    expect(status).toHaveTextContent("settings.desktop.hostMode.status.hosting-blocked")
+    const blockers = screen.getByTestId("desktop-host-mode-blockers")
+    expect(blockers).toHaveTextContent("settings.desktop.hostMode.blocker.account-locked")
+    expect(blockers).toHaveTextContent(
+      "settings.desktop.hostMode.blocker.wakeAssertionUnavailableDetail"
+    )
+  })
+
+  it("renders login-item effective approval reason and last login launch receipt (#11)", async () => {
+    isAutostartEnabledMock.mockResolvedValue(true)
+    getAutostartDiagnosticsMock.mockResolvedValue({
+      registered: true,
+      effectiveState: "unverified-by-os",
+      reasonCode: "macos_launch_agent_file_only",
+      lastLoginLaunch: {
+        timestampMs: 1_760_000_000_000,
+        bootHidden: true,
+        hostMode: true,
+      },
+    })
+    render(<DesktopSection />)
+    const diag = await screen.findByTestId("desktop-autostart-diagnostics")
+    expect(diag).toHaveAttribute("data-effective-state", "unverified-by-os")
+    expect(screen.getByTestId("desktop-autostart-reason")).toHaveTextContent(
+      "settings.desktop.launchEffectiveReason.macosFileOnly"
+    )
+    expect(screen.getByTestId("desktop-autostart-last-launch")).toHaveTextContent(
+      "settings.desktop.launchLastObserved"
+    )
   })
 })
 

@@ -30,6 +30,10 @@ export interface HostModeStatus {
    * window at boot. Fixed for the life of the process.
    */
   bootHidden: boolean
+  /** Whether the OS keep-awake assertion is currently active (#10). */
+  wakeAssertionActive?: boolean
+  /** Platform error when OS sleep prevention failed to install or dropped (#10). */
+  wakeAssertionError?: string | null
 }
 
 export const HOST_MODE_OFF: HostModeStatus = Object.freeze({ enabled: false, bootHidden: false })
@@ -51,7 +55,11 @@ function enqueueHostModeWrite<T>(operation: () => Promise<T>): Promise<T> {
 function publish(next: HostModeStatus): HostModeStatus {
   const firstRead = !loaded
   loaded = true
-  const changed = next.enabled !== snapshot.enabled || next.bootHidden !== snapshot.bootHidden
+  const changed =
+    next.enabled !== snapshot.enabled ||
+    next.bootHidden !== snapshot.bootHidden ||
+    next.wakeAssertionActive !== snapshot.wakeAssertionActive ||
+    next.wakeAssertionError !== snapshot.wakeAssertionError
   if (changed) snapshot = next
   // The first read is news even when it says "off": readers waiting on
   // `hostModeLoaded` must hear it.

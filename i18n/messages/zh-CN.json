@@ -1675,6 +1675,7 @@
       "firstRunForm": "创建本地账户",
       "firstRunTitle": "创建本地账户",
       "hidePassword": "隐藏密码",
+      "hostPausedWhileLocked": "常驻 host 模式已开启，但在解锁此本地账户之前，后台 bot 和定时任务会保持暂停。",
       "loading": "正在加载账户...",
       "localWorkspaceLocked": "本地工作空间已锁定。",
       "localWorkspaceReset": "重置此工作空间",
@@ -54215,11 +54216,15 @@
         "alwaysOn": "常驻 host",
         "alwaysOnHint": {
           "hosting": "这台电脑保持唤醒，在你离开时运行 bot 和定时任务。",
+          "hosting-blocked": "常驻 host 模式已开启，但账户未解锁或调度器未就绪，后台任务当前暂停。",
+          "hosting-degraded": "常驻 host 模式已开启，但防休眠未生效或正处于安全恢复模式，请前往桌面设置查看。",
           "off": "在桌面设置中开启常驻 host 模式，即可在你离开时继续运行任务。",
           "standing-by": "常驻 host 模式已开启，但当前由你正在使用的 host 运行任务。"
         },
         "alwaysOnValue": {
           "hosting": "正在托管",
+          "hosting-blocked": "已受阻",
+          "hosting-degraded": "已降级",
           "off": "已关闭",
           "standing-by": "待命"
         },
@@ -55881,6 +55886,13 @@
       "dataDir": "数据目录",
       "family": "家族",
       "hostMode": {
+        "blocker": {
+          "account-locked": "账户已锁定：在解锁本地账户前，后台运行时会保持暂停。",
+          "execution-not-ready": "后台任务调度器尚未完成初始化。",
+          "recovery-safe-mode": "安全恢复模式已启用：自动重放任务已被挂起，需解除后恢复。",
+          "wake-assertion-unavailable": "防休眠未生效：系统未授予防休眠断言，空闲时电脑仍可能进入休眠。",
+          "wakeAssertionUnavailableDetail": "防休眠请求失败（{error}）：空闲时电脑仍可能进入休眠。"
+        },
         "closeLocked": "常驻 host 模式下，关闭按钮固定为最小化到托盘。",
         "description": "让这台电脑在你离开时继续运行你的 bot、连接器和定时任务。",
         "details": "阻止电脑空闲休眠（合上笔记本盖子仍会休眠），登录时在后台启动 Cognia，并让关闭按钮最小化到托盘。从托盘选择退出仍会退出应用。",
@@ -55889,6 +55901,8 @@
         "failed": "无法更改常驻 host 模式：{error}",
         "status": {
           "hosting": "正在托管：这台电脑运行你的常驻任务。",
+          "hosting-blocked": "托管受阻：常驻 host 模式已开启，但后台执行面尚未就绪。",
+          "hosting-degraded": "正在托管（已降级）：后台任务在受限条件下运行。",
           "off": "已关闭：bot 和定时任务仅在 Cognia 打开时运行。",
           "standing-by": "待命：你正在使用另一台 host，期间由它运行任务。"
         },
@@ -55899,6 +55913,14 @@
       "launchAtLoginHint": "登录电脑后自动启动 Cognia。",
       "launchAtLoginToggle": "切换登录时启动",
       "launchAutostartFailed": "无法修改自启动：{error}",
+      "launchEffectiveReason": {
+        "disabledByOs": "登录启动项已登记，但当前被操作系统禁用。",
+        "linuxXdgFileOnly": "XDG 自启动项已存在，实际生效取决于当前桌面会话是否执行 XDG 自启动。",
+        "macosFileOnly": "LaunchAgent 配置文件已存在，但 macOS「登录项与后台活动」授权仍可能阻止自启；若登录未自动拉起，请前往系统设置确认。",
+        "unverified": "注册文件已存在，但当前操作系统无法直接回报有效启动授权状态。"
+      },
+      "launchLastObserved": "最近一次实际登录自启：{time}",
+      "launchLastObservedNone": "本设备尚未记录到自动登录启动。",
       "launchOffToast": "已关闭登录时启动。",
       "launchOnToast": "Cognia 将在登录时自动启动。",
       "launchStateMismatch": "系统未应用所请求的登录时启动设置。",

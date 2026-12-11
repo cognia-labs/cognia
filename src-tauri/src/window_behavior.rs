@@ -30,6 +30,9 @@ pub const AUTOSTART_ARG: &str = "--autostart";
 /// The host mode's file under the app config dir.
 pub const HOST_MODE_FILE: &str = "host-mode.json";
 
+/// Receipt of the most recent actual `--autostart` login launch under the app config dir (#11).
+pub const LAST_AUTOSTART_LAUNCH_FILE: &str = "autostart-last-launch.json";
+
 /// What to do when the main window's close button is pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CloseBehavior {
@@ -150,6 +153,108 @@ fn host_mode_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBu
         .map(|dir| dir.join(HOST_MODE_FILE))
 }
 
+fn last_autostart_launch_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join(LAST_AUTOSTART_LAUNCH_FILE))
+}
+
+/// Receipt recorded whenever this process actually starts with `--autostart` (#11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastAutostartLaunch {
+    pub timestamp_ms: u64,
+    pub boot_hidden: bool,
+    pub host_mode: bool,
+}
+
+pub fn read_last_autostart_launch(path: &Path) -> Option<LastAutostartLaunch> {
+    let raw = std::fs::read(path).ok()?;
+    serde_json::from_slice::<LastAutostartLaunch>(&raw).ok()
+}
+
+pub fn write_last_autostart_launch(
+    path: &Path,
+    receipt: &LastAutostartLaunch,
+) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let body = serde_json::to_vec(receipt).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Effective login-item diagnostics returned to the Desktop settings UI (#11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutostartDiagnostics {
+    /// Whether the OS plugin reports the login entry as registered/enabled.
+    pub registered: bool,
+    /// `"verified"`, `"unverified-by-os"`, `"disabled-by-os"`, or `"read-error"`.
+    pub effective_state: String,
+    /// Platform-specific reason code explaining why effective approval is
+    /// unverified or restricted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
+    /// Raw error string when `effective_state == "read-error"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Last observed actual `--autostart` login launch recorded by `init_host_mode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_login_launch: Option<LastAutostartLaunch>,
+}
+
+/// Pure classifier mapping OS plugin readback into effective login-item status (#11).
+pub fn classify_autostart_diagnostics(
+    platform: &str,
+    read_result: Result<bool, String>,
+    last_login_launch: Option<LastAutostartLaunch>,
+) -> AutostartDiagnostics {
+    match read_result {
+        Err(error) => AutostartDiagnostics {
+            registered: false,
+            effective_state: "read-error".to_owned(),
+            reason_code: Some("os_read_failed".to_owned()),
+            error: Some(error),
+            last_login_launch,
+        },
+        Ok(false) => AutostartDiagnostics {
+            registered: false,
+            effective_state: "verified".to_owned(),
+            reason_code: None,
+            error: None,
+            last_login_launch,
+        },
+        Ok(true) => {
+            let (effective_state, reason_code) = match platform {
+                "macos" => (
+                    "unverified-by-os".to_owned(),
+                    Some("macos_launch_agent_file_only".to_owned()),
+                ),
+                "linux" => (
+                    "unverified-by-os".to_owned(),
+                    Some("linux_xdg_autostart_file_only".to_owned()),
+                ),
+                "windows" => ("verified".to_owned(), None),
+                _ => (
+                    "unverified-by-os".to_owned(),
+                    Some("platform_unverified".to_owned()),
+                ),
+            };
+            AutostartDiagnostics {
+                registered: true,
+                effective_state,
+                reason_code,
+                error: None,
+                last_login_launch,
+            }
+        }
+    }
+}
+
 /// What the renderer learns about the host mode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,8 +331,25 @@ pub(crate) fn init_host_mode(app: &tauri::App) {
     let enabled = host_mode_path(app.handle()).is_some_and(|path| read_host_mode(&path));
     let state = app.state::<WindowBehavior>();
     state.set_host_mode(enabled);
-    let hidden = boot_hidden(launched_at_login(std::env::args()), enabled);
+    let at_login = launched_at_login(std::env::args());
+    let hidden = boot_hidden(at_login, enabled);
     state.set_boot_hidden(hidden);
+    if at_login {
+        if let Some(path) = last_autostart_launch_path(app.handle()) {
+            let timestamp_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let receipt = LastAutostartLaunch {
+                timestamp_ms,
+                boot_hidden: hidden,
+                host_mode: enabled,
+            };
+            if let Err(error) = write_last_autostart_launch(&path, &receipt) {
+                log::warn!("autostart: could not record last login launch receipt: {error}");
+            }
+        }
+    }
     if hidden {
         // The renderer skips its reveal; the force-show safety net must too,
         // or the host pops its window up eight seconds after every login.
@@ -264,6 +386,24 @@ pub(crate) fn handle_run_event<R: tauri::Runtime>(
 #[tauri::command]
 pub fn host_mode_get(state: tauri::State<'_, WindowBehavior>) -> HostModeStatus {
     state.host_mode_status()
+}
+
+/// Inspect effective login-item diagnostics (registration, OS approval
+/// confidence/reason, and the most recent observed `--autostart` launch) (#11).
+#[tauri::command]
+pub fn autostart_effective_status(app: tauri::AppHandle) -> AutostartDiagnostics {
+    let last_login_launch = last_autostart_launch_path(&app)
+        .and_then(|path| read_last_autostart_launch(&path));
+    #[cfg(desktop)]
+    let read_result = {
+        use tauri_plugin_autostart::ManagerExt as _;
+        app.autolaunch()
+            .is_enabled()
+            .map_err(|error| error.to_string())
+    };
+    #[cfg(not(desktop))]
+    let read_result: Result<bool, String> = Ok(false);
+    classify_autostart_diagnostics(std::env::consts::OS, read_result, last_login_launch)
 }
 
 /// Persist the host mode, apply it to the close handler and take or drop its
@@ -434,6 +574,7 @@ mod tests {
         for needle in [
             "window_behavior::host_mode_get,",
             "window_behavior::host_mode_set,",
+            "window_behavior::autostart_effective_status,",
             "window_behavior::handle_run_event(",
             ".args([window_behavior::AUTOSTART_ARG])",
         ] {
@@ -453,5 +594,44 @@ mod tests {
         assert_eq!(wb.close_behavior(), CloseBehavior::Tray);
         wb.set_close_behavior(CloseBehavior::Quit);
         assert_eq!(wb.close_behavior(), CloseBehavior::Quit);
+    }
+
+    #[test]
+    fn autostart_diagnostics_distinguish_file_only_os_checks_errors_and_last_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipt_path = dir.path().join(LAST_AUTOSTART_LAUNCH_FILE);
+        assert_eq!(read_last_autostart_launch(&receipt_path), None);
+        let receipt = LastAutostartLaunch {
+            timestamp_ms: 1_760_000_000_000,
+            boot_hidden: true,
+            host_mode: true,
+        };
+        write_last_autostart_launch(&receipt_path, &receipt).unwrap();
+        assert_eq!(read_last_autostart_launch(&receipt_path), Some(receipt.clone()));
+
+        let mac = classify_autostart_diagnostics("macos", Ok(true), Some(receipt.clone()));
+        assert!(mac.registered);
+        assert_eq!(mac.effective_state, "unverified-by-os");
+        assert_eq!(
+            mac.reason_code.as_deref(),
+            Some("macos_launch_agent_file_only")
+        );
+        assert_eq!(mac.last_login_launch, Some(receipt.clone()));
+
+        let linux = classify_autostart_diagnostics("linux", Ok(true), None);
+        assert_eq!(linux.effective_state, "unverified-by-os");
+        assert_eq!(
+            linux.reason_code.as_deref(),
+            Some("linux_xdg_autostart_file_only")
+        );
+
+        let win = classify_autostart_diagnostics("windows", Ok(true), Some(receipt.clone()));
+        assert_eq!(win.effective_state, "verified");
+        assert_eq!(win.reason_code, None);
+
+        let err = classify_autostart_diagnostics("macos", Err("io denied".into()), None);
+        assert!(!err.registered);
+        assert_eq!(err.effective_state, "read-error");
+        assert_eq!(err.error.as_deref(), Some("io denied"));
     }
 }

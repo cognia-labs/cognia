@@ -3,3 +3,14 @@
  * This re-export keeps host imports of `@/types/scheduler` working.
  */
 export * from "@cognia/plugin-contract/types/scheduler/index"
+
+/** Published by `TaskSchedulerImpl` on initialize/stop so UI readiness hooks do not import scheduler code. */
+export interface SchedulerReadinessTopic {
+  initialized: boolean
+}
+
+declare module "@/lib/runtime/topics" {
+  interface TopicMap {
+    "scheduler.readiness": SchedulerReadinessTopic
+  }
+}
