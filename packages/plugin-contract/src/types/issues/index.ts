@@ -909,6 +909,20 @@ export interface IssueRun {
     at: number
     reason: string
     failedPolls?: number
+    /**
+     * Present when the run was told to stop rather than given up on: a
+     * cancel whose engine did not confirm it, or a dispatch refused (issue
+     * finished, blocked, paused or in triage) after its engine had already
+     * accepted. Every reconcile pass retries the stop and, once the engine
+     * confirms it, settles the run cancelled with `reason`; an engine that
+     * answers polls again does not clear it. A `dispatchRefused` run never
+     * moved its issue, so settling it hands no column back.
+     */
+    stopRequested?: {
+      reason?: string
+      releaseRequestKey?: boolean
+      dispatchRefused?: boolean
+    }
   }
   /**
    * Recorded when a person explicitly took over an active run whose stop could

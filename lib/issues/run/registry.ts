@@ -62,6 +62,7 @@ import {
   recordIssueRunExecution,
   settleIssueRun,
   type IssueRunDispatch,
+  type IssueRunStopRequest,
   type SettleIssueRunInput,
 } from "@/lib/db/issue-runs"
 import type {
@@ -445,9 +446,17 @@ export async function startIssueRun(
 
   const accepted = await acceptIssueRunDispatch(claim.id, dispatch, input.by, input.origin)
   if (accepted.outcome === "bound") return accepted.run
-  // The claim was settled while the engine accepted (a run-level cancel, the
-  // issue was finished, or a derived run's project/triage closed meanwhile), or
-  // its row is gone. Either way the engine item has no tracker left: stop it.
+  if (accepted.outcome === "stop") {
+    // The claim still holds the lock: it is released only once the engine
+    // confirms the stop, so a retry cannot overlap work that kept running.
+    const stopped = await stopAcceptedRun(accepted.run, adapter, accepted.stop)
+    if (accepted.refusal) {
+      throw new IssueRunRefusedError(accepted.refusal.reason, accepted.refusal.detail)
+    }
+    return stopped
+  }
+  // A person cancelled the claim while the engine accepted, or its row is
+  // gone. The engine item has no tracker left: stop it.
   const settled = await getIssueRun(claim.id)
   if (adapter.cancel) {
     await adapter.cancel({
@@ -456,11 +465,61 @@ export async function startIssueRun(
       ...targetRefOf(dispatch),
     })
   }
-  if (accepted.outcome === "refused") {
-    throw new IssueRunRefusedError(accepted.reason, accepted.detail)
-  }
   if (!settled) throw new Error(`Issue run ${claim.id} vanished during dispatch`)
   return settled
+}
+
+/**
+ * Stop an engine item a refused dispatch got back, then settle its claim. If
+ * the engine does not confirm the stop, the claim stays active with the stop
+ * recorded (`stopUnconfirmed.stopRequested`): the lock holds, every reconcile
+ * pass retries the stop, and a person can take over.
+ */
+async function stopAcceptedRun(
+  run: IssueRun,
+  adapter: IssueRunAdapter,
+  stop: IssueRunStopRequest,
+  now = Date.now()
+): Promise<IssueRun> {
+  if (adapter.cancel) {
+    try {
+      await adapter.cancel(run)
+    } catch (error) {
+      const reason = `${stop.reason ?? "run stopped"}; stopping the engine failed: ${errorText(error)}`
+      return (
+        (await markIssueRunStopUnconfirmed(
+          run.id,
+          { at: now, reason, stopRequested: stop },
+          now
+        )) ??
+        (await getIssueRun(run.id)) ??
+        run
+      )
+    }
+  }
+  return (await settleRequestedStop(run.id, stop, now)) ?? (await getIssueRun(run.id)) ?? run
+}
+
+/**
+ * Settle a run whose requested stop the engine confirmed: cancelled, with the
+ * request's reason. A refused dispatch never moved its issue, so only the row
+ * settles; any other run hands its issue back like a cancel.
+ */
+function settleRequestedStop(
+  runId: string,
+  stop: IssueRunStopRequest,
+  now: number,
+  extra: Pick<Extract<SettleIssueRunInput, { status: "cancelled" }>, "by" | "takeover"> = {}
+): Promise<IssueRun | undefined> {
+  const settlement: SettleIssueRunInput = {
+    status: "cancelled",
+    ...(stop.reason ? { reason: stop.reason } : {}),
+    ...(stop.releaseRequestKey ? { releaseRequestKey: true } : {}),
+    ...extra,
+  }
+  return stop.dispatchRefused
+    ? settleIssueRun(runId, settlement, now)
+    : settleIssueRunAndIssue(runId, settlement, now)
 }
 
 export interface StartIssueRunOnceResult {
@@ -530,13 +589,22 @@ function dispatchErrorText(error: unknown): string {
   return text.trim() || "dispatch failed"
 }
 
+type DispatchRefusalReason = "project-paused" | "project-closed" | "issue-in-triage" | "blocked"
+
 type AcceptDispatchOutcome =
   | { outcome: "bound"; run: IssueRun }
-  | { outcome: "cancelled" }
+  /** The claim was settled (a person cancelled it) or deleted before the engine answered. */
+  | { outcome: "gone" }
+  /**
+   * The engine accepted work that must not go on (the issue finished, or a
+   * policy now refuses it). The claim is bound to the engine item and stays
+   * active, holding the issue's run lock, until that item is confirmed stopped.
+   */
   | {
-      outcome: "refused"
-      reason: "project-paused" | "project-closed" | "issue-in-triage" | "blocked"
-      detail?: string
+      outcome: "stop"
+      run: IssueRun
+      stop: IssueRunStopRequest
+      refusal?: { reason: DispatchRefusalReason; detail?: string }
     }
 
 /**
@@ -548,9 +616,11 @@ type AcceptDispatchOutcome =
  * The issue, its blockers, and its project are re-checked here, in the same
  * transaction: a person may have marked the issue Done or Canceled, added an
  * open blocker, moved it into triage, or paused/closed the project while the
- * engine was accepting. Binding then would leave an engine running against
- * finished, blocked, or paused work, so the claim is settled as cancelled
- * instead and the caller stops the engine item it got.
+ * engine was accepting. Running on would leave an engine working on finished,
+ * blocked, or paused work, so the claim is bound to the engine item without
+ * moving the issue and the caller stops that item (`stopAcceptedRun`). The
+ * claim is not settled here: it holds the run lock until the stop is
+ * confirmed.
  */
 async function acceptIssueRunDispatch(
   runId: string,
@@ -567,11 +637,23 @@ async function acceptIssueRunDispatch(
     db.issueEvents,
     async (): Promise<AcceptDispatchOutcome> => {
       const claim = await db.issueRuns.get(runId)
-      if (!claim || !isActiveIssueRunStatus(claim.status)) return { outcome: "cancelled" }
+      if (!claim || !isActiveIssueRunStatus(claim.status)) return { outcome: "gone" }
       const issue = await db.issues.get(claim.issueId)
+      const hold = async (
+        stop: Omit<IssueRunStopRequest, "dispatchRefused">,
+        refusal?: { reason: DispatchRefusalReason; detail?: string }
+      ): Promise<AcceptDispatchOutcome> => {
+        const held = await bindIssueRunDispatch(runId, dispatch, issue?.status)
+        if (!held) return { outcome: "gone" }
+        return {
+          outcome: "stop",
+          run: held,
+          stop: { ...stop, dispatchRefused: true },
+          ...(refusal ? { refusal } : {}),
+        }
+      }
       if (!issue || issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
-        await settleIssueRun(runId, { status: "cancelled", reason: ISSUE_FINISHED_DURING_DISPATCH })
-        return { outcome: "cancelled" }
+        return hold({ reason: ISSUE_FINISHED_DURING_DISPATCH })
       }
       if (issue.blockedBy?.length) {
         const blockerRows = await db.issues.bulkGet(issue.blockedBy)
@@ -580,16 +662,10 @@ async function acceptIssueRunDispatch(
         )
         const blockers = openBlockers(issue, blockerMap)
         if (blockers.length > 0) {
-          await settleIssueRun(runId, {
-            status: "cancelled",
-            reason: DERIVED_DISPATCH_REFUSAL_REASONS.blocked,
-            releaseRequestKey: true,
-          })
-          return {
-            outcome: "refused",
-            reason: "blocked",
-            detail: blockers.map((blocker) => blocker.identifier).join(", "),
-          }
+          return hold(
+            { reason: DERIVED_DISPATCH_REFUSAL_REASONS.blocked, releaseRequestKey: true },
+            { reason: "blocked", detail: blockers.map((blocker) => blocker.identifier).join(", ") }
+          )
         }
       }
       if (!isNamedRunOrigin(origin)) {
@@ -603,16 +679,14 @@ async function acceptIssueRunDispatch(
                 : ("project-closed" as const)
               : null
         if (refusal) {
-          await settleIssueRun(runId, {
-            status: "cancelled",
-            reason: DERIVED_DISPATCH_REFUSAL_REASONS[refusal],
-            releaseRequestKey: true,
-          })
-          return { outcome: "refused", reason: refusal }
+          return hold(
+            { reason: DERIVED_DISPATCH_REFUSAL_REASONS[refusal], releaseRequestKey: true },
+            { reason: refusal }
+          )
         }
       }
       const bound = await bindIssueRunDispatch(runId, dispatch, issue.status)
-      if (!bound) return { outcome: "cancelled" }
+      if (!bound) return { outcome: "gone" }
       await applyRuntimeIssueStatus(claim.issueId, "in_progress", by)
       return { outcome: "bound", run: bound }
     }
@@ -774,12 +848,20 @@ export async function reconcileIssueRuns(
       result.settled.push(run.id)
       continue
     }
+    const stopRequested = run.stopUnconfirmed?.stopRequested
+    if (stopRequested && (await retryRequestedStop(run, adapter, stopRequested, now))) {
+      registry.clearPollFailure(run.id)
+      result.settled.push(run.id)
+      continue
+    }
     let outcome: IssueRunPollResult
     try {
       outcome = await adapter.poll(run)
     } catch (error) {
       result.errored.push({ runId: run.id, error })
       const streak = registry.notePollFailure(run.id, now)
+      // A requested stop was just retried above; it is not a give-up.
+      if (stopRequested) continue
       if (!run.stopUnconfirmed && !pollFailureExhausted(streak, now)) continue
       const settled = await settleUnobservableRun(run, adapter, streak, error, now)
       if (settled) {
@@ -789,7 +871,9 @@ export async function reconcileIssueRuns(
       continue
     }
     registry.clearPollFailure(run.id)
-    if (run.stopUnconfirmed) {
+    // An engine answering again ends a give-up; a requested stop stays until
+    // the engine confirms it (or finishes on its own, settled below).
+    if (run.stopUnconfirmed && !stopRequested) {
       await clearIssueRunStopUnconfirmed(run.id, now)
     }
     if (!outcome) continue
@@ -812,10 +896,39 @@ export async function reconcileIssueRuns(
 }
 
 /**
+ * Retry a stop someone asked for (`stopUnconfirmed.stopRequested`). Resolves
+ * the settled run once the engine confirms it; otherwise records the latest
+ * failure and resolves `undefined`, keeping the run (and its lock) active.
+ */
+async function retryRequestedStop(
+  run: IssueRun,
+  adapter: IssueRunAdapter,
+  stop: IssueRunStopRequest,
+  now: number
+): Promise<IssueRun | undefined> {
+  if (adapter.cancel) {
+    try {
+      await adapter.cancel(run)
+    } catch (error) {
+      const reason = `${stop.reason ?? "stop requested"}; stopping the engine failed: ${errorText(error)}`
+      await markIssueRunStopUnconfirmed(run.id, { at: now, reason, stopRequested: stop }, now)
+      return undefined
+    }
+  }
+  return settleRequestedStop(run.id, stop, now)
+}
+
+/**
  * User-initiated cancel: engine cancel, then settle as cancelled (which hands
  * the issue back to the column the run took it from). A claim whose engine
  * has not accepted yet has nothing to cancel engine-side; `startIssueRun`
  * finds it settled when the engine answers and cancels the item it got.
+ *
+ * When the engine does not confirm the cancel, the run stays active with the
+ * stop recorded (`stopUnconfirmed.stopRequested`) and the error is rethrown:
+ * reconcile retries the stop on every pass, so the request is not lost when
+ * the engine answers polls again.
+ *
  * Returns the settled run, or `undefined` if it was already terminal/missing.
  */
 export async function cancelIssueRun(
@@ -825,6 +938,8 @@ export async function cancelIssueRun(
 ): Promise<IssueRun | undefined> {
   const run = await getIssueRun(runId)
   if (!run || !isActiveIssueRunStatus(run.status)) return undefined
+  // A stop already requested (a refused dispatch) keeps its own settlement.
+  const stop: IssueRunStopRequest = run.stopUnconfirmed?.stopRequested ?? {}
   const adapter = registry.get(run.adapterId)
   if (adapter?.cancel && !isUnboundIssueRun(run)) {
     try {
@@ -832,13 +947,17 @@ export async function cancelIssueRun(
     } catch (error) {
       await markIssueRunStopUnconfirmed(
         run.id,
-        { at: now, reason: `stopping the engine failed: ${errorText(error)}` },
+        {
+          at: now,
+          reason: `stopping the engine failed: ${errorText(error)}`,
+          stopRequested: stop,
+        },
         now
       )
       throw error
     }
   }
-  return settleIssueRunAndIssue(runId, { status: "cancelled" }, now)
+  return settleRequestedStop(runId, stop, now)
 }
 
 export interface TakeOverUnconfirmedIssueRunInput {
@@ -870,15 +989,11 @@ export async function takeOverUnconfirmedIssueRun(
     throw new Error("Run stop has not failed; cancel the run normally instead")
   }
   const now = input.now ?? Date.now()
-  return settleIssueRunAndIssue(
+  return settleRequestedStop(
     runId,
-    {
-      status: "cancelled",
-      reason: `Manual takeover: ${reason}`,
-      by: input.by,
-      takeover: { by: input.by, reason, at: now },
-    },
-    now
+    { ...run.stopUnconfirmed.stopRequested, reason: `Manual takeover: ${reason}` },
+    now,
+    { by: input.by, takeover: { by: input.by, reason, at: now } }
   )
 }
 

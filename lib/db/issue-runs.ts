@@ -332,13 +332,21 @@ export async function markIssueRunRunning(id: string, now = Date.now()): Promise
  */
 export async function markIssueRunStopUnconfirmed(
   id: string,
-  input: { at: number; reason: string; failedPolls?: number },
+  input: {
+    at: number
+    reason: string
+    failedPolls?: number
+    stopRequested?: IssueRunStopRequest
+  },
   now = Date.now()
 ): Promise<IssueRun | undefined> {
   const db = getDb()
   return db.transaction("rw", db.issueRuns, async () => {
     const existing = await db.issueRuns.get(id)
     if (!existing || !isActiveIssueRunStatus(existing.status)) return undefined
+    // A stop someone asked for outlives a later failed attempt at it: the
+    // retry that fails again must not turn it back into a give-up.
+    const stopRequested = input.stopRequested ?? existing.stopUnconfirmed?.stopRequested
     const next: IssueRun = {
       ...existing,
       error: input.reason,
@@ -346,6 +354,7 @@ export async function markIssueRunStopUnconfirmed(
         at: input.at,
         reason: input.reason,
         ...(input.failedPolls !== undefined ? { failedPolls: input.failedPolls } : {}),
+        ...(stopRequested ? { stopRequested } : {}),
       },
       updatedAt: now,
     }
@@ -354,12 +363,21 @@ export async function markIssueRunStopUnconfirmed(
   })
 }
 
-/** Clear an unconfirmed-stop marker once the engine answers polls again. */
+/** What a requested stop settles with once the engine confirms it. */
+export type IssueRunStopRequest = NonNullable<
+  NonNullable<IssueRun["stopUnconfirmed"]>["stopRequested"]
+>
+
+/**
+ * Clear an unconfirmed-stop marker once the engine answers polls again. Only
+ * a give-up clears this way: a stop someone requested stays until the engine
+ * confirms it.
+ */
 export async function clearIssueRunStopUnconfirmed(id: string, now = Date.now()): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.issueRuns, async () => {
     const existing = await db.issueRuns.get(id)
-    if (!existing || !existing.stopUnconfirmed) return
+    if (!existing || !existing.stopUnconfirmed || existing.stopUnconfirmed.stopRequested) return
     const next: IssueRun = { ...existing, updatedAt: now }
     delete next.stopUnconfirmed
     delete next.error

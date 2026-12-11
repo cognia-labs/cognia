@@ -1128,6 +1128,142 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect(retry.run.status).toBe("running")
   })
 
+  it("keeps a refused dispatch holding the lock until its engine confirms the stop (P1-03, P1-07)", async () => {
+    const issue = await makeIssue()
+    const blocker = await makeIssue({ title: "Must land first" })
+    const registry = new IssueRunRegistry()
+    let cancelShouldFail = true
+    let startCalls = 0
+    const adapter = fakeAdapter({
+      start: async () => {
+        startCalls += 1
+        if (startCalls === 1) await addIssueBlocker(issue.id, blocker.id, HUMAN)
+        return { targetId: `t-${startCalls}`, targetRef: { taskId: "tk" }, status: "running" }
+      },
+      poll: async () => ({ status: "running" }),
+      cancel: async (run) => {
+        if (cancelShouldFail) throw new Error("engine unreachable")
+        adapter.cancels.push(run)
+      },
+    })
+    registry.register(adapter)
+    const start = () =>
+      startIssueRunOnce(
+        {
+          issueId: issue.id,
+          adapterId: "fake",
+          by: HUMAN,
+          origin: "plugin",
+          requestKey: "req-held",
+        },
+        registry
+      )
+
+    await expect(start()).rejects.toMatchObject({ reason: "blocked" })
+    const [held] = await listIssueRuns({ issueId: issue.id, activeOnly: true })
+    expect(held).toMatchObject({ status: "running", targetId: "t-1", targetRef: { taskId: "tk" } })
+    expect(held!.stopUnconfirmed?.stopRequested).toEqual({
+      reason: "issue became blocked while its engine was accepting the run",
+      releaseRequestKey: true,
+      dispatchRefused: true,
+    })
+    // The refused run never took the issue's column.
+    expect((await getIssue(issue.id))!.status).toBe("todo")
+
+    // The engine may still be working: no second run starts, even unblocked.
+    await removeIssueBlocker(issue.id, blocker.id, HUMAN)
+    await expect(
+      startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+        registry
+      )
+    ).rejects.toMatchObject({ reason: "run-active" })
+    expect(startCalls).toBe(1)
+
+    // An engine that answers polls is not a confirmed stop.
+    await reconcileIssueRuns(registry)
+    expect((await getIssueRun(held!.id))!.stopUnconfirmed?.stopRequested).toBeDefined()
+    expect((await getIssueRun(held!.id))!.status).toBe("running")
+
+    cancelShouldFail = false
+    expect((await reconcileIssueRuns(registry)).settled).toEqual([held!.id])
+    const stopped = (await getIssueRun(held!.id))!
+    expect(stopped.status).toBe("cancelled")
+    expect(stopped.error).toBe("issue became blocked while its engine was accepting the run")
+    expect(stopped.requestKey).toBeUndefined()
+    expect(stopped.stopUnconfirmed).toBeUndefined()
+    expect(adapter.cancels.map((r) => r.targetId)).toEqual(["t-1"])
+    expect((await getIssue(issue.id))!.status).toBe("todo")
+
+    // Confirmed stopped and the key released: the same request starts cleanly.
+    const retry = await start()
+    expect(retry.created).toBe(true)
+    expect(retry.run.status).toBe("running")
+  })
+
+  it("keeps a person's cancel requested when the engine answers polls again (P1-03)", async () => {
+    const registry = new IssueRunRegistry()
+    let cancelShouldFail = true
+    let pollFails = true
+    const adapter = fakeAdapter({
+      poll: async () => {
+        if (pollFails) throw new Error("poll boom")
+        return { status: "running" }
+      },
+      cancel: async (run) => {
+        if (cancelShouldFail) throw new Error("engine unreachable")
+        adapter.cancels.push(run)
+      },
+    })
+    registry.register(adapter)
+    const { run, issue } = await running(registry)
+
+    await expect(cancelIssueRun(run.id, registry)).rejects.toThrow("engine unreachable")
+    expect((await getIssueRun(run.id))!.stopUnconfirmed).toMatchObject({
+      reason: "stopping the engine failed: engine unreachable",
+      stopRequested: {},
+    })
+
+    // Polls failing past the give-up window do not turn the request into a
+    // `failed` give-up, and polls answering again do not drop it.
+    const t0 = Date.now()
+    for (let i = 0; i <= ISSUE_RUN_POLL_FAILURE_LIMIT; i += 1) {
+      await reconcileIssueRuns(registry, t0 + i * ISSUE_RUN_POLL_FAILURE_WINDOW_MS)
+    }
+    pollFails = false
+    await reconcileIssueRuns(registry, t0 + 10 * ISSUE_RUN_POLL_FAILURE_WINDOW_MS)
+    const pending = (await getIssueRun(run.id))!
+    expect(pending.status).toBe("running")
+    expect(pending.stopUnconfirmed?.stopRequested).toEqual({})
+    expect((await getIssue(issue.id))!.status).toBe("in_progress")
+
+    cancelShouldFail = false
+    expect((await reconcileIssueRuns(registry)).settled).toEqual([run.id])
+    expect((await getIssueRun(run.id))!.status).toBe("cancelled")
+    expect((await getIssue(issue.id))!.status).toBe("todo")
+  })
+
+  it("settles a stop-requested run with the engine's own outcome when it finishes first", async () => {
+    const registry = new IssueRunRegistry()
+    let outcome: IssueRunPollResult = { status: "running" }
+    registry.register(
+      fakeAdapter({
+        poll: async () => outcome,
+        cancel: async () => {
+          throw new Error("engine unreachable")
+        },
+      })
+    )
+    const { run, issue } = await running(registry)
+    await expect(cancelIssueRun(run.id, registry)).rejects.toThrow("engine unreachable")
+    outcome = { status: "succeeded", summary: "done before the stop landed" }
+    expect((await reconcileIssueRuns(registry)).settled).toEqual([run.id])
+    const settled = (await getIssueRun(run.id))!
+    expect(settled.status).toBe("succeeded")
+    expect(settled.stopUnconfirmed).toBeUndefined()
+    expect((await getIssue(issue.id))!.status).toBe("in_review")
+  })
+
   it("reconcile skips a claim in flight and fails one left unbound past the stale window", async () => {
     const registry = new IssueRunRegistry()
     const adapter = fakeAdapter({ pollResult: { status: "failed", error: "never asked" } })
