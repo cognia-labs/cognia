@@ -65,7 +65,10 @@ jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
   syncWorkflowTriggers: jest.fn(),
   unsyncWorkflowTriggers: jest.fn(),
 }))
-jest.mock("@/lib/workflow/runtime/resume-controller", () => ({ resumeInFlightRuns: jest.fn() }))
+jest.mock("@/lib/workflow/runtime/resume-controller", () => ({
+  resumeInFlightRuns: jest.fn(),
+  registerRunRecoveryOwner: jest.fn(() => jest.fn()),
+}))
 jest.mock("@/lib/templates/runtime", () => ({
   getTemplateRuntime: () => ({ service: { hydrateCatalog: mockHydrateCatalog } }),
 }))

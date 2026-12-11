@@ -93,7 +93,7 @@ function isBrowserBuiltinAvailable(entry: BrowserBuiltinRegistryEntry): boolean 
   if (
     process.env.NEXT_PUBLIC_E2E === "1" &&
     typeof window !== "undefined" &&
-    window.location.pathname === "/e2e/plugin-ui-surfaces"
+    window.location?.pathname === "/e2e/plugin-ui-surfaces"
   ) {
     return entry.manifest.id === "ui-surface-reference"
   }

@@ -94,6 +94,7 @@ export function registerThreadHandoffDelivery(
     runSweep,
     dependencies.sweepIntervalMs ?? THREAD_HANDOFF_SWEEP_INTERVAL_MS
   )
+  ;(timer as { unref?: () => void }).unref?.()
   return () => {
     clearInterval(timer)
     unregister()

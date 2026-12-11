@@ -107,7 +107,9 @@ const DEFAULT_DEPENDENCIES: ViewReadinessDependencies = {
   isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
   lastHiddenAt: () => documentHiddenAt,
   route: () =>
-    typeof window === "undefined" ? "other" : toReportableRoute(window.location.pathname),
+    typeof window === "undefined" || typeof window.location?.pathname !== "string"
+      ? "other"
+      : toReportableRoute(window.location.pathname),
   runtime: currentRuntime,
   report: defaultReport,
 }

@@ -118,101 +118,109 @@ describe("initializer batch headless smoke", () => {
     const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
     expect(useExternalAgentStore.getState().getAllAgents()).toEqual([])
     const result = await bootstrapHeadlessRuntimes(makeCtx())
-    expect(reconcileWorkflowTriggerRegistrations).toHaveBeenCalled()
-    expect(result.status()).toContainEqual(
-      expect.objectContaining({
-        name: "external-agent",
-        criticality: "required",
-        state: "running",
+    let stopped = false
+    let leasedRunId: string | undefined
+    try {
+      expect(reconcileWorkflowTriggerRegistrations).toHaveBeenCalled()
+      expect(result.status()).toContainEqual(
+        expect.objectContaining({
+          name: "external-agent",
+          criticality: "required",
+          state: "running",
+        })
+      )
+      expect(result.status()).toContainEqual(
+        expect.objectContaining({
+          name: "desktop-network-runtime",
+          criticality: "optional",
+          state: "running",
+        })
+      )
+      expect(mockStartBackgroundRecovery).toHaveBeenCalledTimes(1)
+      const failures = result.failed.map(
+        (f) => `${f.name}: ${f.error instanceof Error ? f.error.message : String(f.error)}`
+      )
+      expect(failures).toEqual([])
+      for (const name of EXPECTED) {
+        expect(result.started).toContain(name)
+      }
+      // The brain runs the full squad bootstrap (recovery included), not just the
+      // runtime adapters, and installs the team's workflow nodes (ADR-0217).
+      const { awaitSquadRuntimeReady, getSquadRuntimeState } =
+        await import("@/lib/squads/bootstrap")
+      await expect(awaitSquadRuntimeReady()).resolves.toBe(true)
+      expect(getSquadRuntimeState()).toBe("ready")
+      const { hasTeamWorkflowNodes } = await import("@/lib/workflow/nodes/teams/team-runtime-port")
+      expect(hasTeamWorkflowNodes()).toBe(true)
+      const workflow = await createWorkflow({
+        name: "Headless plugin trigger",
+        nodes: [
+          {
+            id: "plugin-root",
+            type: "trigger.headless.watch" as never,
+            typeVersion: 1,
+            position: { x: 0, y: 0 },
+            data: { label: "Watch", params: { scope: "all" } },
+          },
+        ],
       })
-    )
-    expect(result.status()).toContainEqual(
-      expect.objectContaining({
-        name: "desktop-network-runtime",
-        criticality: "optional",
-        state: "running",
-      })
-    )
-    expect(mockStartBackgroundRecovery).toHaveBeenCalledTimes(1)
-    const failures = result.failed.map(
-      (f) => `${f.name}: ${f.error instanceof Error ? f.error.message : String(f.error)}`
-    )
-    expect(failures).toEqual([])
-    for (const name of EXPECTED) {
-      expect(result.started).toContain(name)
-    }
-    // The brain runs the full squad bootstrap (recovery included), not just the
-    // runtime adapters, and installs the team's workflow nodes (ADR-0217).
-    const { awaitSquadRuntimeReady, getSquadRuntimeState } = await import("@/lib/squads/bootstrap")
-    await expect(awaitSquadRuntimeReady()).resolves.toBe(true)
-    expect(getSquadRuntimeState()).toBe("ready")
-    const { hasTeamWorkflowNodes } = await import("@/lib/workflow/nodes/teams/team-runtime-port")
-    expect(hasTeamWorkflowNodes()).toBe(true)
-    const workflow = await createWorkflow({
-      name: "Headless plugin trigger",
-      nodes: [
-        {
-          id: "plugin-root",
-          type: "trigger.headless.watch" as never,
-          typeVersion: 1,
-          position: { x: 0, y: 0 },
-          data: { label: "Watch", params: { scope: "all" } },
-        },
-      ],
-    })
-    expect(workflow.id).toMatch(/^wf_/)
-    await publishWorkflow(workflow.id, Date.now())
-    const leasedRunId = "headless_shutdown_run"
-    await getDb().workflowRuns.put({
-      id: leasedRunId,
-      workflowId: workflow.id,
-      status: "running",
-      triggerKind: "trigger.manual",
-      triggerPayload: {},
-      startedAt: Date.now(),
-      workflowSnapshot: workflow,
-    } as never)
-    await expect(claimRunLease(leasedRunId)).resolves.toBe("claimed")
-    startLeaseHeartbeat(leasedRunId)
-    const stop = jest.fn(async () => undefined)
-    const start = jest.fn(async () => ({ stop }))
-    const registration: TriggerRegistration = {
-      kind: "trigger.headless.watch",
-      typeVersion: 1,
-      pluginId: "headless",
-      def: {
-        kind: "trigger.watch",
+      expect(workflow.id).toMatch(/^wf_/)
+      await publishWorkflow(workflow.id, Date.now())
+      leasedRunId = "headless_shutdown_run"
+      await getDb().workflowRuns.put({
+        id: leasedRunId,
+        workflowId: workflow.id,
+        status: "running",
+        triggerKind: "trigger.manual",
+        triggerPayload: {},
+        startedAt: Date.now(),
+        workflowSnapshot: workflow,
+      } as never)
+      await expect(claimRunLease(leasedRunId)).resolves.toBe("claimed")
+      startLeaseHeartbeat(leasedRunId)
+      const stop = jest.fn(async () => undefined)
+      const start = jest.fn(async () => ({ stop }))
+      const registration: TriggerRegistration = {
+        kind: "trigger.headless.watch",
         typeVersion: 1,
-        label: "Watch",
-        description: "",
-        iconName: "Radio",
-        paramsSchema: { type: "object" },
-        start,
-      } as unknown as PluginTriggerDef,
-      instances: new Map(),
+        pluginId: "headless",
+        def: {
+          kind: "trigger.watch",
+          typeVersion: 1,
+          label: "Watch",
+          description: "",
+          iconName: "Radio",
+          paramsSchema: { type: "object" },
+          start,
+        } as unknown as PluginTriggerDef,
+        instances: new Map(),
+      }
+
+      registerPluginTrigger(registration)
+      await Promise.resolve()
+      await _waitForPluginTriggerReconciliationForTest()
+      expect(start).toHaveBeenCalledWith(
+        expect.objectContaining({ workflowId: workflow.id, triggerId: "plugin-root" })
+      )
+
+      await result.stop()
+      stopped = true
+      // The central boot sweep prunes once; the cost mirror must not launch a
+      // second independent prune outside the coordinated usage transaction.
+      expect(pruneCost).toHaveBeenCalledTimes(1)
+      pruneCost.mockClear()
+      expect(mockStopBackgroundRecovery).toHaveBeenCalledTimes(1)
+      expect(stop).toHaveBeenCalledTimes(1)
+      expect(getPluginTrigger("trigger.headless.watch", 1)?.instances.size).toBe(0)
+      const releasedRun = await getDb().workflowRuns.get(leasedRunId)
+      expect(releasedRun?.lease).toBeUndefined()
+      expect(releasedRun?.releasedForHandoffAt).toEqual(expect.any(Number))
+    } finally {
+      if (!stopped) await result.stop().catch(() => undefined)
+      if (leasedRunId) stopLeaseHeartbeat(leasedRunId)
+      getDb().close()
+      __resetDbForTesting()
     }
-
-    registerPluginTrigger(registration)
-    await Promise.resolve()
-    await _waitForPluginTriggerReconciliationForTest()
-    expect(start).toHaveBeenCalledWith(
-      expect.objectContaining({ workflowId: workflow.id, triggerId: "plugin-root" })
-    )
-
-    await result.stop()
-    // The central boot sweep prunes once; the cost mirror must not launch a
-    // second independent prune outside the coordinated usage transaction.
-    expect(pruneCost).toHaveBeenCalledTimes(1)
-    pruneCost.mockClear()
-    expect(mockStopBackgroundRecovery).toHaveBeenCalledTimes(1)
-    expect(stop).toHaveBeenCalledTimes(1)
-    expect(getPluginTrigger("trigger.headless.watch", 1)?.instances.size).toBe(0)
-    const releasedRun = await getDb().workflowRuns.get(leasedRunId)
-    expect(releasedRun?.lease).toBeUndefined()
-    expect(releasedRun?.releasedForHandoffAt).toEqual(expect.any(Number))
-    stopLeaseHeartbeat(leasedRunId)
-    getDb().close()
-    __resetDbForTesting()
   }, 60_000)
 })
 

@@ -110,4 +110,17 @@ describe("app timing", () => {
       performance.getEntriesByName(appTimingEntryName(APP_TIMING_MEASURES.composerReady))
     ).toEqual([])
   })
+
+  it("handles a headless Node globalThis.window shim whose location is undefined (#18)", () => {
+    const g = globalThis as unknown as { window?: unknown }
+    const hadWindow = "window" in g
+    const originalWindow = g.window
+    try {
+      g.window = {}
+      expect(() => __resetAppTimingForTesting()).not.toThrow()
+    } finally {
+      if (hadWindow) g.window = originalWindow
+      else delete g.window
+    }
+  })
 })

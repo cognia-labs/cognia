@@ -245,7 +245,10 @@ function settingsFrom(value: unknown): WebVitalsSettings {
 function documentContext(): Pick<WebVitalRecord, "route" | "runtime" | "appVersion"> {
   const platform = detectPlatform()
   return {
-    route: typeof window === "undefined" ? "other" : window.location.pathname,
+    route:
+      typeof window === "undefined" || typeof window.location?.pathname !== "string"
+        ? "other"
+        : window.location.pathname,
     runtime:
       platform === "mobile"
         ? /android/i.test(navigator.userAgent)

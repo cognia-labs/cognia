@@ -103,7 +103,9 @@ export function timeDispatchSegment<T>(segment: string, step: () => Promise<T>):
 let composerReadyMarked = false
 let bootMeasuredEmitted = false
 let initialLandingRoute: string | null =
-  typeof window !== "undefined" ? toReportableRoute(window.location.pathname) : null
+  typeof window !== "undefined" && typeof window.location?.pathname === "string"
+    ? toReportableRoute(window.location.pathname)
+    : null
 let hiddenDuringBoot = typeof document !== "undefined" && document.visibilityState === "hidden"
 
 if (typeof document !== "undefined") {
@@ -190,7 +192,7 @@ export function __resetAppTimingForTesting(options?: {
   initialLandingRoute =
     options && "initialRoute" in options
       ? (options.initialRoute ?? null)
-      : typeof window !== "undefined"
+      : typeof window !== "undefined" && typeof window.location?.pathname === "string"
         ? toReportableRoute(window.location.pathname)
         : null
   hiddenDuringBoot = options?.hiddenDuringBoot ?? false
