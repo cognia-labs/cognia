@@ -4,13 +4,12 @@
  * One shell nav item's right-click menu — a pinned feature or a workspace
  * mode (Canvas, a plugin view container).
  *
- * The icon rail (`guild-rail.tsx`) and the expanded sidebar's hosted rows
- * (`sidebar-nav-section.tsx`) draw the same destinations, so they offer the
- * same menu: one item list (`NavItemMenuItems`) rendered through a menu kit
- * (`components/shared/menu-kit.tsx`), and one trigger
- * (`NavItemContextMenu`) that doubles as the drag handle. The actions arrive
- * already bound to the item from `useShellNavModel` (`modeMenu` /
- * `pinnedMenu`), so neither surface wires a handler of its own:
+ * Drawn by the icon rail (`guild-rail.tsx`): one item list
+ * (`NavItemMenuItems`) rendered through a menu kit
+ * (`components/shared/menu-kit.tsx`), and one trigger (`NavItemContextMenu`)
+ * that doubles as the drag handle. The actions arrive already bound to the
+ * item from `useShellNavModel` (`modeMenu` / `pinnedMenu`), so the rail wires
+ * no handler of its own:
  *
  *   Move up · Move down        ← the keyboard path for a drag; ends disabled
  *   ─────

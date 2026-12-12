@@ -3,7 +3,6 @@ import { StrictMode, useState } from "react"
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { getBarCatalog, resolveBarLayout } from "@/lib/shell/bar-items"
 import { useUIStore } from "@/stores/ui/ui-store"
-import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import {
@@ -36,14 +35,12 @@ beforeEach(() => {
   hidden = []
   selfHide = false
   useUIStore.setState({ guildRailCollapsed: false, statusBarCollapsed: false })
-  useShellColumnsStore.setState({ sidebarHostsNav: false })
   useTerminalStore.setState({ panelOpen: false, panelPosition: "bottom", maximized: false })
   useSettingsStore.setState({ settings: undefined })
 })
 
 function Hosts({ context = true, composer = true, header = true, enabled = true } = {}) {
   const collapsed = useUIStore((s) => s.guildRailCollapsed)
-  const sidebarHostsNav = useShellColumnsStore((s) => s.sidebarHostsNav)
   return (
     <WebStatusProvider enabled={enabled}>
       {header && (
@@ -61,7 +58,7 @@ function Hosts({ context = true, composer = true, header = true, enabled = true 
           <WebSessionStatus host="context" />
         </div>
       )}
-      <WebGlobalStatusRail collapsed={collapsed || sidebarHostsNav} />
+      <WebGlobalStatusRail collapsed={collapsed} />
       <WebGlobalStatusPill />
     </WebStatusProvider>
   )
@@ -92,8 +89,6 @@ it("gives every rail segment the nav's 36px target and 18px glyph", () => {
     // The account initial is a round chip, not a bare letter.
     "[&_[data-testid=account-bar-button]>span]:size-5",
     "[&_[data-testid=account-bar-button]>span]:rounded-full",
-    // The run-state dot is grown so it does not read as a speck.
-    "[&_[data-testid=status-status]>span:first-child]:size-2",
   ])
     expect(rail.className.split(" ")).toContain(token)
 })
@@ -111,7 +106,7 @@ it("moves session items context → composer → header → nowhere without dupl
     expect(screen.getAllByRole("button", { name: id })).toHaveLength(1)
   }
   expect(
-    within(screen.getByTestId("web-status-rail")).getByRole("button", { name: "runStatus" })
+    within(screen.getByTestId("web-status-rail")).getByRole("button", { name: "notifications" })
   ).toBeInTheDocument()
   rerender(
     <StrictMode>
@@ -137,7 +132,7 @@ it("moves session items context → composer → header → nowhere without dupl
     </StrictMode>
   )
   expect(screen.queryByRole("button", { name: "connectivity" })).toBeNull()
-  expect(screen.getByRole("button", { name: "runStatus" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "notifications" })).toBeInTheDocument()
   rerender(
     <StrictMode>
       <Hosts />
@@ -209,42 +204,31 @@ it("suspends status hosts without remounting route state", () => {
   expect(input).toHaveValue("Unsaved draft")
 })
 
-it.each(["guildRailCollapsed", "sidebarHostsNav"])(
-  "uses the opposite corner while %s is true",
-  (flag) => {
-    useSettingsStore.setState({ settings: { sidebarSide: "right" } as never })
-    render(<Hosts />)
-    act(() =>
-      flag === "guildRailCollapsed"
-        ? useUIStore.setState({ guildRailCollapsed: true })
-        : useShellColumnsStore.setState({ sidebarHostsNav: true })
-    )
-    expect(screen.queryByTestId("web-status-rail")).toBeNull()
-    expect(screen.getByTestId("web-status-corner-pill")).toHaveClass(
-      "left-3",
-      "empty:hidden",
-      "rounded-pill",
-      "[&_button]:rounded-pill"
-    )
-    act(() => useSettingsStore.setState({ settings: { sidebarSide: "left" } as never }))
-    expect(screen.getByTestId("web-status-corner-pill")).toHaveClass("right-3")
-    act(() => useUIStore.setState({ statusBarCollapsed: true }))
-    expect(screen.queryByTestId("web-status-corner-pill")).toBeNull()
-    expect(screen.getByTestId("web-status-context")).toBeInTheDocument()
-    act(() => {
-      useUIStore.setState({ guildRailCollapsed: false })
-      useShellColumnsStore.setState({ sidebarHostsNav: false })
-    })
-    expect(screen.getByTestId("web-status-rail")).toBeInTheDocument()
-  }
-)
+it("uses the opposite corner while the rail is turned off", () => {
+  useSettingsStore.setState({ settings: { sidebarSide: "right" } as never })
+  render(<Hosts />)
+  act(() => useUIStore.setState({ guildRailCollapsed: true }))
+  expect(screen.queryByTestId("web-status-rail")).toBeNull()
+  expect(screen.getByTestId("web-status-corner-pill")).toHaveClass(
+    "left-3",
+    "empty:hidden",
+    "rounded-pill",
+    "[&_button]:rounded-pill"
+  )
+  act(() => useSettingsStore.setState({ settings: { sidebarSide: "left" } as never }))
+  expect(screen.getByTestId("web-status-corner-pill")).toHaveClass("right-3")
+  act(() => useUIStore.setState({ statusBarCollapsed: true }))
+  expect(screen.queryByTestId("web-status-corner-pill")).toBeNull()
+  expect(screen.getByTestId("web-status-context")).toBeInTheDocument()
+  act(() => useUIStore.setState({ guildRailCollapsed: false }))
+  expect(screen.getByTestId("web-status-rail")).toBeInTheDocument()
+})
 
 // The pill is fixed to the corner a docked composer's toolbar puts its "⋯"
 // in, and sat on top of it. A composer takes the global items instead.
 describe("an inline host for the global scope", () => {
   function Shell({ inline = true, second = false }: { inline?: boolean; second?: boolean }) {
     const collapsed = useUIStore((s) => s.guildRailCollapsed)
-    const sidebarHostsNav = useShellColumnsStore((s) => s.sidebarHostsNav)
     return (
       <WebStatusProvider enabled>
         {inline && (
@@ -257,33 +241,33 @@ describe("an inline host for the global scope", () => {
             <WebGlobalStatusInline />
           </div>
         )}
-        <WebGlobalStatusRail collapsed={collapsed || sidebarHostsNav} />
+        <WebGlobalStatusRail collapsed={collapsed} />
         <WebGlobalStatusPill />
       </WebStatusProvider>
     )
   }
 
   it("takes the global items off the corner pill while it is mounted", () => {
-    useShellColumnsStore.setState({ sidebarHostsNav: true })
+    useUIStore.setState({ guildRailCollapsed: true })
     const { rerender } = render(<Shell />)
     expect(screen.queryByTestId("web-status-corner-pill")).toBeNull()
     expect(
-      within(screen.getByTestId("composer-a")).getByRole("button", { name: "runStatus" })
+      within(screen.getByTestId("composer-a")).getByRole("button", { name: "notifications" })
     ).toBeInTheDocument()
-    expect(screen.getAllByRole("button", { name: "runStatus" })).toHaveLength(1)
+    expect(screen.getAllByRole("button", { name: "notifications" })).toHaveLength(1)
 
     rerender(<Shell inline={false} />)
     expect(
       within(screen.getByTestId("web-status-corner-pill")).getByRole("button", {
-        name: "runStatus",
+        name: "notifications",
       })
     ).toBeInTheDocument()
   })
 
   it("renders in one place only, with two composers mounted", () => {
-    useShellColumnsStore.setState({ sidebarHostsNav: true })
+    useUIStore.setState({ guildRailCollapsed: true })
     render(<Shell second />)
-    expect(screen.getAllByRole("button", { name: "runStatus" })).toHaveLength(1)
+    expect(screen.getAllByRole("button", { name: "notifications" })).toHaveLength(1)
     expect(screen.getByTestId("composer-b")).toBeEmptyDOMElement()
   })
 
@@ -291,7 +275,7 @@ describe("an inline host for the global scope", () => {
     render(<Shell />)
     expect(screen.getByTestId("composer-a")).toBeEmptyDOMElement()
     expect(
-      within(screen.getByTestId("web-status-rail")).getByRole("button", { name: "runStatus" })
+      within(screen.getByTestId("web-status-rail")).getByRole("button", { name: "notifications" })
     ).toBeInTheDocument()
 
     act(() => {
@@ -302,7 +286,7 @@ describe("an inline host for the global scope", () => {
   })
 
   it("drops to glyph-only chips when the composer asks for the compact form", () => {
-    useShellColumnsStore.setState({ sidebarHostsNav: true })
+    useUIStore.setState({ guildRailCollapsed: true })
     const { rerender } = render(
       <WebStatusProvider enabled>
         <WebGlobalStatusInline />
@@ -321,7 +305,7 @@ describe("an inline host for the global scope", () => {
     expect(compact).toHaveAttribute("data-compact", "true")
     // Labels collapse to zero size; the accessible name stays on the button.
     expect(compact.className).toContain("[&_button]:text-[0px]")
-    expect(within(compact).getByRole("button", { name: "runStatus" })).toBeInTheDocument()
+    expect(within(compact).getByRole("button", { name: "notifications" })).toBeInTheDocument()
   })
 
   it("renders nothing outside the web provider", () => {
@@ -338,10 +322,10 @@ it("keeps the pill empty when all segments self-hide", () => {
 })
 
 it("honors hidden layout items in both scopes", () => {
-  hidden = ["connectivity", "runStatus"]
+  hidden = ["connectivity", "notifications"]
   render(<Hosts />)
   expect(screen.queryByRole("button", { name: "connectivity" })).toBeNull()
-  expect(screen.queryByRole("button", { name: "runStatus" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "notifications" })).toBeNull()
 })
 
 it("tracks actual bottom dock height, resizes, close, moves, and maximization", () => {

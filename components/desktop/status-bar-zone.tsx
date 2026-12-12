@@ -28,7 +28,6 @@ import {
 } from "@/components/desktop/status-bar-next-run"
 import { StatusBarExecutionHost } from "@/components/devices/execution-host-switcher"
 import { StatusBarPerf } from "@/components/desktop/status-bar-perf"
-import { StatusBarRunState } from "@/components/desktop/status-bar-run-state"
 import { StatusBarSync } from "@/components/desktop/status-bar-sync"
 import { StatusBarTerminal } from "@/components/desktop/status-bar-terminal"
 import { StatusBarToday } from "@/components/desktop/status-bar-today"
@@ -91,8 +90,6 @@ function StatusBarSegment({ id, variant }: { id: string; variant: StatusBarZoneV
       return <StatusBarUsage />
     case "accountStatus":
       return <AccountBarButton />
-    case "runStatus":
-      return <StatusBarRunState />
     default:
       // Unreachable for catalog ids — `status-bar-zone.test.tsx` pins that every
       // entry in `STATUS_BAR_ITEMS` has a case above.

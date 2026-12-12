@@ -240,9 +240,6 @@ jest.mock("@/stores/ui/ui-store", () => {
 
 // New title-bar segments — covered by their own suites; stub to keep this test
 // focused on the title-bar shell + gating.
-jest.mock("@/components/desktop/title-bar-workspace", () => ({
-  TitleBarWorkspace: () => <div data-testid="title-bar-workspace-seg" />,
-}))
 jest.mock("@/components/desktop/title-bar-quick-actions", () => ({
   TitleBarQuickActions: () => <div data-testid="title-bar-quick-actions" />,
 }))
@@ -703,60 +700,35 @@ test("renders the nav arrows and layout controls", async () => {
   expect(screen.getByTestId("title-bar-nav-back")).toBeDisabled()
 })
 
-test("mounts the optional workspace / quick-actions / account segments by default", async () => {
+test("mounts the optional quick-actions / account segments when the layout shows them", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   render(<TitleBar />)
-  await waitFor(() => expect(screen.getByTestId("title-bar-workspace-seg")).toBeInTheDocument())
-  expect(screen.getByTestId("title-bar-quick-actions")).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByTestId("title-bar-quick-actions")).toBeInTheDocument())
   expect(screen.getByTestId("account-bar-button")).toBeInTheDocument()
 })
 
 test("drops the segments the stored layout hides", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  for (const id of ["workspace", "quickActions", "accountTop"]) barHidden.add(id)
+  for (const id of ["quickActions", "accountTop"]) barHidden.add(id)
   render(<TitleBar />)
   await waitFor(() => expect(screen.getByTestId("title-bar-nav-arrows")).toBeInTheDocument())
-  expect(screen.queryByTestId("title-bar-workspace-seg")).toBeNull()
   expect(screen.queryByTestId("title-bar-quick-actions")).toBeNull()
   expect(screen.queryByTestId("account-bar-button")).toBeNull()
 })
 
-test("command-center caret menu surfaces quick targets", async () => {
+// ADR-0270 §2 and §9: the icon rail's switcher is the desktop's only one, and
+// the search pill has no caret menu beside it — it opens ⌘K.
+test("draws no workspace switcher and no caret menu beside the search pill", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  const user = userEvent.setup()
   render(<TitleBar />)
-  await waitFor(() =>
-    expect(screen.getByTestId("title-bar-command-center-menu")).toBeInTheDocument()
-  )
-  await user.click(screen.getByTestId("title-bar-command-center-menu"))
-  expect(await screen.findByTestId("cc-command-palette")).toBeInTheDocument()
-})
-
-// The command centre is a customizable segment now, so its handlers arrive via
-// the zone's item context rather than as inline JSX props. These two pin that
-// the wiring survived the move.
-test("command-center Go item routes through the shared menu action", async () => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("Win32")
-  const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByTestId("title-bar-command-center-menu"))
-  await user.click(await screen.findByTestId("cc-go-go-inbox"))
-  expect(routerPush).toHaveBeenCalledWith("/inbox/all")
-})
-
-test("command-center recent session opens that conversation", async () => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("Win32")
-  listSessionsMock.mockResolvedValue([{ id: "s-1", title: "Refactor the parser" }])
-  const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByTestId("title-bar-command-center-menu"))
-  await user.click(await screen.findByTestId("cc-recent-s-1"))
-  expect(setActiveSession).toHaveBeenCalledWith("s-1")
+  const group = await screen.findByTestId("title-bar-command-center")
+  expect(group.children).toHaveLength(1)
+  expect(group).toContainElement(screen.getByTestId("title-bar-search-pill"))
+  expect(screen.queryByTestId("title-bar-command-center-menu")).toBeNull()
+  expect(screen.queryByTestId("workspace-switcher")).toBeNull()
 })
 
 // Delegates to newChatAction so this menu and the native menu bar stay in
@@ -1182,15 +1154,15 @@ test("hamburger > Command Palette dispatches the shortcut", async () => {
 // One folding rule (`lib/desktop/title-bar-density.ts`): a segment below its
 // floor moves into its zone's "…" menu. It used to vanish through a Tailwind
 // `hidden lg:flex`, leaving the workspace switcher unreachable from the bar.
-test("a narrow window folds the workspace switcher into the overflow menu", async () => {
+test("a narrow window folds a segment below its floor into its zone's overflow menu", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   narrowState.matches = true
   render(<TitleBar />)
   await screen.findByTestId("title-bar-nav-arrows")
-  expect(screen.queryByTestId("title-bar-workspace-seg")).toBeNull()
-  fireEvent.click(screen.getByTestId("title-bar-navigation-menu"))
-  expect(await screen.findByTestId("title-bar-workspace-seg")).toBeInTheDocument()
+  expect(screen.queryByTestId("title-bar-quick-actions")).toBeNull()
+  fireEvent.click(screen.getByTestId("title-bar-end-overflow-menu"))
+  expect(await screen.findByTestId("title-bar-quick-actions")).toBeInTheDocument()
 })
 
 test("a viewport crossing the narrow breakpoint swaps the menubar for the hamburger", async () => {
@@ -1723,7 +1695,14 @@ test("View > Reduce Motion flips the persisted boolean", async () => {
   render(<TitleBar />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.reduceMotion"))
-  await waitFor(() => expect(settingsSave).toHaveBeenCalledWith({ reduceMotion: true }))
+  await waitFor(() =>
+    expect(settingsSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        motion: expect.objectContaining({ reduce: true }),
+        reduceMotion: true,
+      })
+    )
+  )
 })
 
 // ---------------------------------------------------------------------------
@@ -2093,7 +2072,6 @@ describe("column-header projection", () => {
     act(() =>
       useShellColumnsStore.setState({
         widths: { rail: 0, sidebar: 0, dock: 0 },
-        sidebarHostsNav: false,
       })
     )
   })
@@ -2124,7 +2102,7 @@ describe("column-header projection", () => {
     // The bar's own segments are untouched.
     expect(screen.getByTestId("title-bar-search-pill")).toBeInTheDocument()
     expect(screen.getByTestId("title-bar-search-pill")).not.toHaveAttribute("data-compact")
-    expect(screen.getByTestId("title-bar-workspace-seg")).toBeInTheDocument()
+    expect(screen.getByTestId("title-bar-nav-arrows")).toBeInTheDocument()
     expect(screen.getByTestId("title-bar-toggle-sidebar")).toBeInTheDocument()
     expect(screen.getByTestId("title-bar-toggle-panel")).toBeInTheDocument()
   })
@@ -2148,11 +2126,11 @@ describe("column-header projection", () => {
     expect(screen.getByTestId("title-bar-hamburger")).toBeInTheDocument()
     expect(screen.queryByText("desktop.menu.file.label")).toBeNull()
     // The bar's own segments are constant: projection sizes the outlet and
-    // folds the menubar, it does not delete the workspace pill.
-    expect(screen.getByTestId("title-bar-workspace-seg")).toBeInTheDocument()
+    // folds the menubar, it does not delete the search pill.
+    expect(screen.getByTestId("title-bar-search-pill")).toBeInTheDocument()
   })
 
-  test("with the rail hidden (sidebar hosting the navigation) the start outlet spans the sidebar alone", async () => {
+  test("with the rail turned off the start outlet spans the sidebar alone", async () => {
     isTauriMock.mockReturnValue(true)
     setPlatform("Win32")
     // The rail reports 0 while unmounted; the outlet is offset by what it draws.
@@ -2174,9 +2152,8 @@ describe("column-header projection", () => {
     expect(center.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(search).toHaveAttribute("data-compact", "true")
     expect(screen.queryByTestId("title-bar-title")).not.toBeInTheDocument()
-    expect(screen.queryByTestId("title-bar-workspace-seg")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("title-bar-nav-arrows")).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId("title-bar-navigation-menu"))
-    expect(screen.getByTestId("title-bar-workspace-seg")).toBeInTheDocument()
     expect(screen.getByTestId("title-bar-nav-arrows")).toBeInTheDocument()
     // Every end-zone toggle stays. The projected chat header drops its own
     // copies of the two the bar owns (`components/chat/chat-header.tsx`).
@@ -2197,27 +2174,9 @@ describe("column-header projection", () => {
     const rightChrome = screen.getByTestId("title-bar-right-chrome")
     expect(rightChrome).toContainElement(screen.getByTestId("title-bar-search-pill"))
     expect(screen.queryByTestId("title-bar-navigation-menu")).not.toBeInTheDocument()
-    expect(center).toContainElement(screen.getByTestId("title-bar-workspace-seg"))
     expect(center).toContainElement(screen.getByTestId("title-bar-nav-arrows"))
     expect(center.parentElement).not.toContainElement(screen.getByTestId("title-bar-search-pill"))
     expect(screen.queryByTestId("title-bar-center-counterweight")).not.toBeInTheDocument()
-  })
-
-  // The caret is the pill's right half. It used to be a segment of its own, so
-  // projection moved the pill to the right chrome and left the half-rounded
-  // caret behind in the centre, beside the workspace button.
-  test("the command-centre caret travels with the search pill", async () => {
-    isTauriMock.mockReturnValue(true)
-    setPlatform("Win32")
-    renderProjecting(["center"])
-    const center = await screen.findByTestId("title-bar-outlet-center")
-    await waitFor(() => expect(center).toContainElement(screen.getByTestId("projected-center")))
-    const group = screen.getByTestId("title-bar-command-center")
-    expect(screen.getByTestId("title-bar-right-chrome")).toContainElement(group)
-    expect(group).toContainElement(screen.getByTestId("title-bar-search-pill"))
-    expect(group).toContainElement(screen.getByTestId("title-bar-command-center-menu"))
-    expect(screen.getAllByTestId("title-bar-command-center-menu")).toHaveLength(1)
-    expect(center).not.toContainElement(screen.getByTestId("title-bar-command-center-menu"))
   })
 
   test("with nothing projected the centre zone has no counterweight", async () => {

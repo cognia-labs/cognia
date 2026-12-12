@@ -244,9 +244,10 @@ interface UIState {
    * "reserve the leftmost column" API that was never built, and nothing else
    * ever called it.)
    *
-   * The preference is not the same as visibility: while the expanded
-   * conversation sidebar hosts the navigation rows the icon column is folded
-   * into it (`shell-columns-store.sidebarHostsNav`), and the menu says so.
+   * The preference is the visibility: the rail stays on screen on every
+   * route, home included (ADR-0270 §2). Nothing else draws the navigation,
+   * so a user who turns it off reaches destinations through ⌘K, the Go menu
+   * and the new-conversation shortcut.
    */
   guildRailCollapsed: boolean
   toggleGuildRail: () => void

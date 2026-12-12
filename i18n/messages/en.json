@@ -15481,14 +15481,12 @@
         "perf": "Performance monitor",
         "primarySidebarToggle": "Primary Side Bar toggle",
         "quickActions": "Quick actions",
-        "runStatus": "Run state",
         "search": "Search & title",
         "secondarySidebarToggle": "Secondary Side Bar toggle",
         "sync": "Sync status",
         "terminal": "Terminal",
         "todayUsage": "Today's usage",
-        "usage": "Usage & limits",
-        "workspace": "Workspace"
+        "usage": "Usage & limits"
       },
       "restoreDefaults": "Restore defaults",
       "showItem": "Add back to bar",
@@ -15733,7 +15731,8 @@
         "system": "System",
         "you": "You"
       },
-      "conversations": "Conversations",
+      "chatHome": "Conversations",
+      "conversations": "Manage conversations",
       "createTeam": "Create team",
       "customize": {
         "behaviour": "Behaviour",
@@ -16077,7 +16076,6 @@
       },
       "view": {
         "commandPalette": "Command Palette…",
-        "guildRailFolded": "folded into the sidebar",
         "label": "View",
         "language": "Language",
         "languageChinese": "简体中文",
@@ -16216,23 +16214,19 @@
         "switched": "Now working in {org}",
         "switching": "Switching to {org}…"
       },
-      "petFailed": "The desktop pet could not be opened.",
-      "settings": "Settings",
-      "showPet": "Desktop pet",
       "signIn": "Sign in to Cognia Cloud",
       "standingCloud": "Cognia Cloud",
       "standingLocal": "On this device",
       "standingOrg": "Organization member",
+      "theme": "Theme",
       "themeAria": "Switch theme",
       "themeDark": "Dark",
       "themeLight": "Light",
-      "themeNow": "Theme: {theme}",
       "themeSystem": "System",
       "usage": "Usage",
       "usageLeft": "{percent}% left"
     },
     "statusBar": {
-      "awaitingApproval": "Awaiting approval",
       "connOffline": "Offline",
       "connOnline": "Online",
       "connReconnecting": "Reconnecting…",
@@ -16303,8 +16297,6 @@
         "title": "Runtime connection",
         "transport": "Transport"
       },
-      "error": "Error",
-      "idle": "Idle",
       "network": {
         "average": "Average",
         "best": "Best",
@@ -16335,7 +16327,6 @@
       "perfCpu": "CPU",
       "perfMem": "Memory",
       "runningCount": "{count, plural, one {# conversation running} other {# conversations running}}",
-      "streaming": "Streaming",
       "syncCenter": {
         "chip": {
           "error": "Sync status unavailable",
@@ -16397,19 +16388,11 @@
       "appName": "Cognia",
       "back": "Go back",
       "close": "Close",
-      "commandCenter": {
-        "goToView": "Go to View",
-        "menuLabel": "Command center menu",
-        "noRecent": "No recent sessions",
-        "recentSessions": "Recent Sessions",
-        "untitled": "Untitled"
-      },
       "forward": "Go forward",
       "layout": {
         "appearanceGroup": "Appearance",
         "customize": "Customize layout",
         "customizeBars": "Customize layout…",
-        "guildRailFolded": "folded into the sidebar",
         "localeEn": "English",
         "localeZh": "简体中文",
         "openBrowser": "Open browser panel",
@@ -16445,9 +16428,7 @@
       "separator": " — ",
       "terminalSpawnDenied": "Terminal blocked by a plugin",
       "terminalSpawnError": "Couldn't open terminal: {message}",
-      "titleWithCount": "({count}) {title}",
-      "workspace": "Workspace",
-      "workspaceUntitled": "Untitled workspace"
+      "titleWithCount": "({count}) {title}"
     }
   },
   "devices": {

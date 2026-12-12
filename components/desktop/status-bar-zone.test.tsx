@@ -32,9 +32,6 @@ jest.mock("@/components/desktop/status-bar-next-run", () => ({
     <div data-testid="seg-nextRun" data-variant={variant} />
   ),
 }))
-jest.mock("@/components/desktop/status-bar-run-state", () => ({
-  StatusBarRunState: () => <div data-testid="seg-runStatus" />,
-}))
 jest.mock("@/components/shell/job-center-panel", () => ({
   JobCenterPanel: () => <div data-testid="seg-jobs" />,
 }))
@@ -73,11 +70,11 @@ describe("StatusBarZone", () => {
   })
 
   it("renders in the order it is given, not catalog order", () => {
-    const { container } = render(<StatusBarZone items={pick("runStatus", "connectivity")} />)
+    const { container } = render(<StatusBarZone items={pick("jobs", "connectivity")} />)
     const ids = Array.from(container.querySelectorAll("[data-testid]")).map((el) =>
       el.getAttribute("data-testid")
     )
-    expect(ids).toEqual(["seg-runStatus", "seg-connectivity"])
+    expect(ids).toEqual(["seg-jobs", "seg-connectivity"])
   })
 
   it("unmounts a segment that is absent rather than hiding it", () => {

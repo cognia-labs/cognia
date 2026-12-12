@@ -11,11 +11,6 @@ jest.mock("@/components/desktop/title-bar-nav-arrows", () => ({
     <div data-testid="seg-navArrows" className={className} />
   ),
 }))
-let mockWorkspaceVisible = true
-jest.mock("@/components/desktop/title-bar-workspace", () => ({
-  TitleBarWorkspace: ({ className }: { className?: string }) =>
-    mockWorkspaceVisible ? <div data-testid="seg-workspace" className={className} /> : null,
-}))
 jest.mock("@/components/desktop/title-bar-search-pill", () => ({
   TitleBarSearchPill: ({
     appName,
@@ -34,11 +29,6 @@ jest.mock("@/components/desktop/title-bar-search-pill", () => ({
     >
       {appName}
     </button>
-  ),
-}))
-jest.mock("@/components/desktop/title-bar-command-center-menu", () => ({
-  TitleBarCommandCenterMenu: ({ compact }: { compact?: boolean }) => (
-    <div data-testid="seg-commandCenterCaret" data-compact={compact || undefined} />
   ),
 }))
 jest.mock("@/components/desktop/title-bar-quick-actions", () => ({
@@ -86,15 +76,11 @@ const ctx: TitleBarItemContext = {
   appName: "Cognia",
   separator: " — ",
   searchPlaceholder: "Search",
-  recentSessions: [],
   onCommandPalette,
-  onOpenRecentSession: jest.fn(),
-  onGo: jest.fn(),
 }
 
 beforeEach(() => {
   onCommandPalette.mockClear()
-  mockWorkspaceVisible = true
 })
 
 describe("TitleBarZone", () => {
@@ -111,27 +97,20 @@ describe("TitleBarZone", () => {
     const ids = Array.from(container.querySelectorAll("[data-testid]")).map((el) =>
       el.getAttribute("data-testid")
     )
-    expect(ids).toEqual([
-      "title-bar-command-center",
-      "seg-search",
-      "seg-commandCenterCaret",
-      "seg-navArrows",
-    ])
+    expect(ids).toEqual(["title-bar-command-center", "seg-search", "seg-navArrows"])
   })
 
-  it("draws the search pill and the command-centre caret as one group", () => {
-    render(<TitleBarZone items={pick("search")} ctx={ctx} />)
-    const group = screen.getByTestId("title-bar-command-center")
-    expect(group).toContainElement(screen.getByTestId("seg-search"))
-    expect(group).toContainElement(screen.getByTestId("seg-commandCenterCaret"))
+  // ADR-0270 §9: the pill opens ⌘K; the caret menu that repeated the rail's
+  // destinations beside it is gone.
+  it("draws the search pill alone, wide on the bar and shrunk when compact", () => {
+    const { unmount } = render(<TitleBarZone items={pick("search")} ctx={ctx} />)
+    let group = screen.getByTestId("title-bar-command-center")
+    expect(Array.from(group.children)).toEqual([screen.getByTestId("seg-search")])
     expect(group.className).toContain("flex-1")
-  })
-
-  it("keeps the caret beside the compact pill", () => {
+    unmount()
     render(<TitleBarZone items={pick("search")} ctx={ctx} compact />)
-    const group = screen.getByTestId("title-bar-command-center")
-    expect(group).toContainElement(screen.getByTestId("seg-commandCenterCaret"))
-    expect(screen.getByTestId("seg-commandCenterCaret")).toHaveAttribute("data-compact", "true")
+    group = screen.getByTestId("title-bar-command-center")
+    expect(Array.from(group.children)).toEqual([screen.getByTestId("seg-search")])
     expect(group.className).toContain("shrink-0")
   })
 
@@ -145,16 +124,16 @@ describe("TitleBarZone", () => {
   // One rule for every zone: a segment whose floor the tier does not reach
   // moves into the zone's "…" menu instead of vanishing.
   it("moves a segment below its floor into the zone's overflow menu", () => {
-    render(<TitleBarZone items={pick("navArrows", "workspace")} ctx={ctx} tier="medium" />)
+    render(<TitleBarZone items={pick("navArrows", "quickActions")} ctx={ctx} tier="medium" />)
     expect(screen.getByTestId("seg-navArrows")).toBeInTheDocument()
-    expect(screen.queryByTestId("seg-workspace")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("seg-quickActions")).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId("title-bar-navigation-menu"))
-    expect(screen.getByTestId("seg-workspace")).toBeInTheDocument()
+    expect(screen.getByTestId("seg-quickActions")).toBeInTheDocument()
   })
 
   it("keeps every segment on the bar once the tier reaches its floor", () => {
-    render(<TitleBarZone items={pick("workspace", "quickActions")} ctx={ctx} tier="wide" />)
-    expect(screen.getByTestId("seg-workspace")).toBeInTheDocument()
+    render(<TitleBarZone items={pick("navArrows", "quickActions")} ctx={ctx} tier="wide" />)
+    expect(screen.getByTestId("seg-navArrows")).toBeInTheDocument()
     expect(screen.getByTestId("seg-quickActions")).toBeInTheDocument()
     expect(screen.queryByTestId("title-bar-navigation-menu")).not.toBeInTheDocument()
   })
@@ -197,24 +176,15 @@ describe("TitleBarZone", () => {
 })
 
 it("folds secondary chat navigation while preserving its existing controls and hidden preferences", () => {
-  render(<TitleBarZone items={pick("search", "navArrows", "workspace")} ctx={ctx} compact />)
+  render(<TitleBarZone items={pick("search", "navArrows", "quickActions")} ctx={ctx} compact />)
   expect(screen.getByTestId("seg-search")).toHaveAttribute("data-compact", "true")
-  expect(screen.queryByTestId("seg-workspace")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("seg-navArrows")).not.toBeInTheDocument()
   fireEvent.click(screen.getByTestId("title-bar-navigation-menu"))
   expect(screen.getByTestId("seg-navArrows")).toBeInTheDocument()
-  expect(screen.getByTestId("seg-workspace")).not.toHaveClass("hidden")
-  // The caret never folds away from the pill.
-  expect(screen.getAllByTestId("seg-commandCenterCaret")).toHaveLength(1)
+  expect(screen.getByTestId("seg-quickActions")).not.toHaveClass("hidden")
   expect(screen.queryByTestId("seg-accountTop")).not.toBeInTheDocument()
 })
 it("does not add an empty navigation menu when the user keeps only search", () => {
   render(<TitleBarZone items={pick("search")} ctx={ctx} compact />)
   expect(screen.queryByTestId("title-bar-navigation-menu")).not.toBeInTheDocument()
-})
-
-it("does not leave a workspace heading when the shared switcher hides itself", () => {
-  mockWorkspaceVisible = false
-  render(<TitleBarZone items={pick("navArrows", "workspace")} ctx={ctx} compact />)
-  fireEvent.click(screen.getByTestId("title-bar-navigation-menu"))
-  expect(screen.queryByText("Workspace")).not.toBeInTheDocument()
 })

@@ -9,7 +9,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
-import { SidebarRow } from "./sidebar-nav-section"
+import { SidebarRow } from "./sidebar-row"
 import { SidebarRovingGroup, SidebarRowsScope } from "./sidebar-row-roving"
 
 /** Three rows in one scope; `activeId` claims the tab stop. */

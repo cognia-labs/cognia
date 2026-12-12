@@ -1,22 +1,22 @@
 "use client"
 
 /**
- * Where you are: the workspace, and the branch inside it.
+ * Where you are inside the workspace: the branch.
  *
- * The shell knew both facts and put them on opposite ends of the app. The
- * workspace switcher headed the sidebar, and the branch lived on the Source
- * Control page, so from a conversation you could not read which branch the
- * agent was about to commit on, and changing it meant leaving the conversation.
- * Zed, VS Code and Warp all keep this pair adjacent, and the reason is not
- * aesthetic: they are one answer to one question, and splitting them is how a
- * user ends up running a task against the wrong tree.
+ * The branch used to live only on the Source Control page, so from a
+ * conversation you could not read which branch the agent was about to commit
+ * on, and changing it meant leaving the conversation. This bar heads the
+ * conversation sidebar (projected into the title bar) and the phone's
+ * workspace sheet with it.
  *
- * Both segments are EXISTING components. `WorkspaceSwitcher` is the same
- * popover the rail and the phone drawer open, and `BranchHeader` is the same
- * chip the Source Control panel and the phone's git screen open, carrying the
- * same `BranchPicker` with checkout, create, delete and rename. This is a
- * second door onto one editor, which is fine. It is deliberately NOT a second
- * editor.
+ * It used to lead with the workspace switcher too. ADR-0270 §2 makes the icon
+ * rail's switcher the desktop's only one, so the bar keeps the branch alone;
+ * the rail sits right beside it.
+ *
+ * `BranchHeader` is the EXISTING chip the Source Control panel and the phone's
+ * git screen open, carrying the same `BranchPicker` with checkout, create,
+ * delete and rename. This is a second door onto one editor, which is fine. It
+ * is deliberately NOT a second editor.
  *
  * The execution environment is deliberately absent. `SessionEnvironmentChip`
  * already sits in the chat header with the only route to the Local versus
@@ -31,9 +31,7 @@
  */
 
 import { useCallback } from "react"
-import { ChevronRightIcon } from "lucide-react"
 
-import { WorkspaceSwitcher } from "@/components/shell/workspace-switcher"
 import { BranchHeader } from "@/components/source-control/branch-header"
 import { useGitActions } from "@/hooks/git/use-git-actions"
 import { isSourceControlUiAvailable } from "@/lib/git/commands"
@@ -51,11 +49,7 @@ export interface WorkspaceContextBarProps {
   className?: string
 }
 
-/**
- * The branch half, split out because it subscribes to the git store and the
- * workspace half does not. Keeping them in one component would re-render the
- * switcher on every status refresh.
- */
+/** The branch chip, or nothing where Source Control cannot run here. */
 function BranchSegment({ layout }: { layout: "bar" | "stacked" }) {
   // Observe only. The fs watcher and the status subscription are owned by the
   // always-mounted `useGitBranchIndicator` in the status bar, and `useGitRepo`
@@ -71,33 +65,19 @@ function BranchSegment({ layout }: { layout: "bar" | "stacked" }) {
   if (!available || !rootDir || !status) return null
 
   return (
-    <>
-      {/*
-        The separator belongs to the branch, not to the row. Drawn by the parent
-        it would need to know whether this segment rendered, which is a fact
-        only this component holds. Two chips with only whitespace between them
-        also read as two unrelated controls, and the point of the bar is that
-        the second one is INSIDE the first.
-      */}
-      {layout === "bar" ? (
-        <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/50" />
-      ) : null}
-      <BranchHeader
-        branch={status.branch ?? null}
-        ahead={status.ahead ?? 0}
-        behind={status.behind ?? 0}
-        branches={branches}
-        actions={actions}
-        side={layout === "stacked" ? "top" : "bottom"}
-        className={cn(
-          // Give up width before the workspace name does. The workspace is the
-          // coarser fact and the one a user orients by.
-          layout === "bar"
-            ? "min-w-0 max-w-[45%] shrink text-muted-foreground"
-            : "w-full max-w-full justify-start"
-        )}
-      />
-    </>
+    <BranchHeader
+      branch={status.branch ?? null}
+      ahead={status.ahead ?? 0}
+      behind={status.behind ?? 0}
+      branches={branches}
+      actions={actions}
+      side={layout === "stacked" ? "top" : "bottom"}
+      className={cn(
+        layout === "bar"
+          ? "min-w-0 max-w-full shrink text-muted-foreground"
+          : "w-full max-w-full justify-start"
+      )}
+    />
   )
 }
 
@@ -120,7 +100,6 @@ export function WorkspaceContextBar({ layout = "bar", className }: WorkspaceCont
       data-testid="workspace-context-bar"
       data-layout="bar"
     >
-      <WorkspaceSwitcher variant="wide" className="min-w-0" />
       <BranchSegment layout="bar" />
     </div>
   )

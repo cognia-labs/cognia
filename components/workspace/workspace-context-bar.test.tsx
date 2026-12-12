@@ -5,15 +5,8 @@ import { render, screen } from "@testing-library/react"
 
 import { WorkspaceContextBar } from "./workspace-context-bar"
 
-// The workspace half is exercised by workspace-picker-list's own suite. Here it
-// only has to be present, so the switcher is stubbed rather than seeded with a
-// project store, a Dexie trust read and a set of dialogs.
-jest.mock("@/components/shell/workspace-switcher", () => ({
-  WorkspaceSwitcher: () => <div data-testid="workspace-switcher" />,
-}))
-
-// Same reasoning for the branch picker: the chip's own suite covers checkout,
-// create, delete and rename. This one is about whether the chip is reachable.
+// The branch picker's own suite covers checkout, create, delete and rename.
+// This one is about whether the chip is reachable.
 jest.mock("@/components/source-control/branch-header", () => ({
   BranchHeader: ({ branch, className }: { branch: string | null; className?: string }) => (
     <div data-testid="branch-header" data-class={className}>
@@ -55,20 +48,21 @@ beforeEach(() => {
 })
 
 describe("WorkspaceContextBar", () => {
-  it("puts the branch next to the workspace it is inside", () => {
-    render(<WorkspaceContextBar />)
-    expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument()
+  // ADR-0270 §2: the icon rail's switcher is the desktop's only one, so the
+  // bar the sidebar projects into the title bar carries the branch alone.
+  it("carries the branch and no workspace switcher", () => {
+    const { container } = render(<WorkspaceContextBar />)
     expect(screen.getByTestId("branch-header")).toHaveTextContent("feature/auth")
+    expect(container.querySelector("[data-testid='workspace-switcher']")).toBeNull()
+    // No separator: nothing sits before the branch any more.
+    expect(container.querySelector("svg")).toBeNull()
   })
 
-  it("drops the branch and its separator where Source Control cannot run", () => {
+  it("drops the branch where Source Control cannot run, leaving an empty bar", () => {
     available = false
-    const { container } = render(<WorkspaceContextBar />)
-    expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument()
+    render(<WorkspaceContextBar />)
     expect(screen.queryByTestId("branch-header")).toBeNull()
-    // No chevron pointing at nothing. A dead slot in permanent chrome teaches
-    // the user to stop reading the bar.
-    expect(container.querySelector("svg")).toBeNull()
+    expect(screen.getByTestId("workspace-context-bar")).toBeEmptyDOMElement()
   })
 
   it("drops the branch when no repository is bound yet", () => {
@@ -83,9 +77,11 @@ describe("WorkspaceContextBar", () => {
     expect(screen.queryByTestId("branch-header")).toBeNull()
   })
 
-  it("lets the branch give up width before the workspace name does", () => {
+  it("lets the branch shrink and truncate inside the bar", () => {
     render(<WorkspaceContextBar />)
-    expect(screen.getByTestId("branch-header").getAttribute("data-class")).toContain("shrink")
+    const cls = screen.getByTestId("branch-header").getAttribute("data-class") ?? ""
+    expect(cls).toContain("shrink")
+    expect(cls).toContain("min-w-0")
   })
 
   it("stacks into full-width rows on a phone, without repeating the switcher", () => {

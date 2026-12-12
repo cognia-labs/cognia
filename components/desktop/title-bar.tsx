@@ -13,12 +13,11 @@ import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { DEFAULT_SIDEBAR_SIDE } from "@/types/shell/sidebar"
 import { computeTitleBarGeometry } from "@/lib/desktop/title-bar-geometry"
 import { menubarFolds, navigationFolds } from "@/lib/desktop/title-bar-density"
-import { goAction } from "@/lib/desktop/menu-actions"
 import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
 import { MaximizeIcon, MinimizeIcon, MinusIcon, XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { TitleBarZone, type TitleBarItemContext } from "@/components/desktop/title-bar-zone"
@@ -64,7 +63,6 @@ function onControl(target: EventTarget): boolean {
  */
 export function TitleBar() {
   const t = useTranslations("desktop.titleBar")
-  const router = useRouter()
   const pathname = usePathname()
   const [mounted, setMounted] = useState(false)
   const [systemMenuAt, setSystemMenuAt] = useState<{ x: number; y: number } | null>(null)
@@ -207,10 +205,7 @@ export function TitleBar() {
     appName: t("appName"),
     separator: t("separator"),
     searchPlaceholder: t("searchPlaceholder"),
-    recentSessions,
     onCommandPalette: () => menu.run("command-palette"),
-    onOpenRecentSession: menu.openRecentSession,
-    onGo: (id) => goAction(router, id),
   }
 
   return (

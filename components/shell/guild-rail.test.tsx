@@ -8,7 +8,7 @@ jest.mock("@/components/shell/use-bar-layout", () => ({
     resolved: {
       zones: {
         start: [{ id: "connectivity" }],
-        center: [{ id: "runStatus" }],
+        center: [{ id: "jobs" }],
         end: [{ id: "notifications" }],
       },
     },
@@ -103,6 +103,28 @@ jest.mock("@/components/plugins/plugin-extension-slot", () => ({
 jest.mock("./workspace-switcher", () => ({
   WorkspaceSwitcher: () => <div data-testid="workspace-switcher" />,
 }))
+// The avatar has its own suite (`rail-account-menu.test.tsx`). The stub keeps
+// the one thing this suite checks about it: a rail button in the roving order.
+jest.mock("./rail-account-menu", () => {
+  const { useSidebarRowRoving } = jest.requireActual("./sidebar-row-roving")
+  return {
+    RailAccountMenu: () => {
+      const roving = useSidebarRowRoving("guild-account", false)
+      return (
+        <button
+          type="button"
+          data-testid="rail-account"
+          {...roving.rowProps}
+          tabIndex={roving.tabIndex}
+          onKeyDown={roving.onKeyDown}
+          onFocus={roving.onFocus}
+        >
+          account
+        </button>
+      )
+    },
+  }
+})
 
 const teamsRef: { current: Team[] } = { current: [] }
 jest.mock("@/hooks/data", () => ({
@@ -117,10 +139,6 @@ jest.mock("@/hooks/shell/use-guild-unread", () => ({
   useGuildUnreadScope: () => ({ kind: "workspace", projectId: "p-test" }),
   markGuildRead: (target: unknown, scope: unknown) =>
     markGuildRead(target as never, scope as never),
-}))
-const startGuildConversation = jest.fn(async (_options: unknown) => ({}) as never)
-jest.mock("@/lib/shell/start-guild-conversation", () => ({
-  startGuildConversation: (options: unknown) => startGuildConversation(options as never),
 }))
 
 let selectedGuild: SelectedGuild = { kind: "dm" }
@@ -178,7 +196,6 @@ beforeEach(() => {
   teamsRef.current = []
   guildUnread = { dm: 0, teams: new Map(), total: 0 }
   markGuildRead.mockClear()
-  startGuildConversation.mockClear()
   pathname = "/"
   platformValue = "tauri"
   // Default layout: 9 features pinned, 5 auxiliary items in "More".
@@ -190,13 +207,17 @@ beforeEach(() => {
   })
 })
 
-test("renders the DM, Canvas, and Settings rail buttons", () => {
-  const { container } = render(
-    withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-  )
-  expect(screen.getByLabelText("directMessages")).toBeInTheDocument()
+test("renders the Conversations, Canvas, avatar and Settings rail buttons", () => {
+  const { container } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  expect(screen.getByLabelText("chatHome")).toBeInTheDocument()
   expect(screen.getByLabelText("canvas")).toBeInTheDocument()
   expect(screen.getByLabelText("openSettings")).toBeInTheDocument()
+  // ADR-0270 §2: the avatar and the gear close the rail, in that order.
+  const avatar = screen.getByTestId("rail-account")
+  expect(
+    avatar.compareDocumentPosition(screen.getByTestId("guild-open-settings")) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
   expect(container.querySelector('[data-slot="scroll-area"]')).toHaveClass(
     "[&_[data-slot=scroll-area-scrollbar]]:hidden"
   )
@@ -204,9 +225,9 @@ test("renders the DM, Canvas, and Settings rail buttons", () => {
 
 test("uses anime navigation by default and restores every ordinary icon live", async () => {
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   const buttons = [
-    "guild-dm",
+    "guild-conversations",
     "guild-canvas",
     "guild-open-settings",
     "guild-more",
@@ -234,26 +255,21 @@ test("uses anime navigation by default and restores every ordinary icon live", a
   for (const button of buttons) expect(button.querySelector("img")).not.toBeNull()
 })
 
-test("themes team avatars in the collapsed rail and restores the saved emoji", () => {
+// ADR-0270 §2: group chats live in the sidebar's tree, not as rail icons, and
+// a new group chat is created where group chats are managed.
+test("draws no group-chat icons and no create-team entry", () => {
   teamsRef.current = [
-    { id: "team_builtin_brainstorm", name: "Brainstorm", avatarEmoji: "🧠" } as Team,
-  ]
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  const button = screen.getByRole("button", { name: "Brainstorm" })
-  expect(button.querySelector("img")).toHaveAttribute(
-    "src",
-    "/icons/cognia-mobile-spots/webp/skills.webp"
-  )
-  act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never }))
-  expect(button.querySelector("img")).toBeNull()
-  expect(button).toHaveTextContent("🧠")
+    { id: "t-1", name: "Alpha", members: [], createdAt: 0, updatedAt: 0 },
+  ] as unknown as Team[]
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  expect(screen.queryByLabelText("Alpha")).toBeNull()
+  expect(screen.queryByTestId("guild-team-t-1")).toBeNull()
+  expect(screen.queryByLabelText("createTeam")).toBeNull()
 })
 
 test("restores the collapsed home sidebar from directly below Settings", () => {
   sidebarCollapsed = true
-  const { rerender } = render(
-    withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-  )
+  const { rerender } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   const button = screen.getByRole("button", { name: "expandSidebar" })
   const settings = screen.getByTestId("guild-open-settings")
   expect(settings.parentElement?.nextElementSibling).toBe(button)
@@ -261,14 +277,14 @@ test("restores the collapsed home sidebar from directly below Settings", () => {
   expect(button).toHaveAttribute("aria-expanded", "false")
   fireEvent.click(button)
   expect(setSidebarCollapsed).toHaveBeenCalledWith(false)
-  rerender(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  rerender(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(screen.queryByRole("button", { name: "expandSidebar" })).toBeNull()
 })
 
 test("the expand control joins the rail's arrow-key order after Settings", async () => {
   sidebarCollapsed = true
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   const settings = screen.getByTestId("guild-open-settings")
   act(() => settings.focus())
   await user.keyboard("{ArrowDown}")
@@ -284,7 +300,7 @@ test("uses a right-facing icon when the sidebar is on the right", () => {
       settings: { sidebarLayout: { ...DEFAULT_SIDEBAR_LAYOUT }, sidebarSide: "right" } as never,
     })
   })
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(screen.getByRole("button", { name: "expandSidebar" }).querySelector("svg")).toHaveClass(
     "lucide-panel-right-open"
   )
@@ -293,24 +309,20 @@ test("uses a right-facing icon when the sidebar is on the right", () => {
 test.each(["/settings", "/inbox"])("does not show a home-sidebar control on %s", (route) => {
   sidebarCollapsed = true
   pathname = route
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(screen.queryByRole("button", { name: "expandSidebar" })).toBeNull()
 })
 
 test("keeps the mobile drawer free of desktop sidebar controls", () => {
   sidebarCollapsed = true
-  render(
-    withTooltipProvider(
-      <GuildRail variant="sheet" onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
-    )
-  )
+  render(withTooltipProvider(<GuildRail variant="sheet" onOpenSettings={jest.fn()} />))
   expect(screen.queryByRole("button", { name: "expandSidebar" })).toBeNull()
 })
 
 test("does not offer a conversation-sidebar action in the Canvas workspace", () => {
   sidebarCollapsed = true
   selectedGuild = { kind: "canvas" }
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(screen.queryByRole("button", { name: "expandSidebar" })).toBeNull()
 })
 
@@ -345,7 +357,7 @@ test.each([
       routerPush.mockImplementation(setRoute)
       return (
         <>
-          <GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
+          <GuildRail onOpenSettings={jest.fn()} />
           <Suspense fallback={null}>
             <Route route={route} />
           </Suspense>
@@ -385,12 +397,12 @@ test.each([
 )
 
 test("does not render the account switcher in the rail", () => {
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(screen.queryByTestId("account-switcher")).not.toBeInTheDocument()
 })
 
 test("renders a pinned rail button for every default-pinned feature", () => {
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   // Four pins by default: scheduler, plugins, squads, and inbox.
   for (const key of ["scheduler", "plugins", "squads", "inbox"]) {
     expect(screen.getByLabelText(key)).toBeInTheDocument()
@@ -405,7 +417,7 @@ test("renders a pinned rail button for every default-pinned feature", () => {
 test("the More popover still reaches an unpinned feature", async () => {
   // Unpinning must not equal hiding — every demoted feature is one click away.
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   await user.click(screen.getByTestId("guild-more"))
   expect(screen.getByTestId("guild-more-item-skills")).toBeInTheDocument()
   await user.click(screen.getByTestId("guild-more-item-skills"))
@@ -414,7 +426,7 @@ test("the More popover still reaches an unpinned feature", async () => {
 
 test("the More popover can pin an item directly without navigating", async () => {
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
 
   await user.click(screen.getByTestId("guild-more"))
   await user.click(screen.getByTestId("guild-more-pin-skills"))
@@ -425,7 +437,7 @@ test("the More popover can pin an item directly without navigating", async () =>
 
 test("the More popover lists the overflow (auxiliary) items + Customize", async () => {
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   await user.click(screen.getByTestId("guild-more"))
   expect(screen.getByTestId("guild-more-item-logs")).toBeInTheDocument()
   expect(screen.getByTestId("guild-more-item-me")).toBeInTheDocument()
@@ -435,7 +447,7 @@ test("the More popover lists the overflow (auxiliary) items + Customize", async 
 
 test("clicking an overflow item navigates to its route", async () => {
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   await user.click(screen.getByTestId("guild-more"))
   await user.click(screen.getByTestId("guild-more-item-logs"))
   expect(routerPush).toHaveBeenCalledWith("/logs")
@@ -452,13 +464,13 @@ test("the More button is hidden when every catalog item is pinned", () => {
       } as never,
     })
   })
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(screen.queryByTestId("guild-more")).not.toBeInTheDocument()
 })
 
 test("opening Customize from the More popover mounts the customizer dialog", async () => {
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   await user.click(screen.getByTestId("guild-more"))
   await user.click(screen.getByTestId("guild-more-customize"))
   expect(screen.getByTestId("shell-layout-dialog")).toBeInTheDocument()
@@ -469,7 +481,7 @@ test("opening Customize from the More popover mounts the customizer dialog", asy
 // and the menu's own (`nav-item-menu.test.tsx`); the rail's tests only prove
 // each button mounts that menu bound to the right item.
 test("right-click context menu can hide a pinned item", () => {
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   fireEvent.contextMenu(screen.getByLabelText("scheduler"))
   // Context menu item label keys are returned verbatim by the i18n mock.
   fireEvent.click(screen.getByText("customize.hideItem"))
@@ -479,7 +491,7 @@ test("right-click context menu can hide a pinned item", () => {
 })
 
 test("right-click context menu can move a pinned item to More", () => {
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   fireEvent.contextMenu(screen.getByLabelText("inbox"))
   fireEvent.click(screen.getByText("customize.moveToMore"))
   const saved = lastSavedLayout()
@@ -488,7 +500,7 @@ test("right-click context menu can move a pinned item to More", () => {
 })
 
 test("right-click context menu can open the full customizer", () => {
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   fireEvent.contextMenu(screen.getByLabelText("scheduler"))
   fireEvent.click(screen.getByText("customize.title"))
   expect(screen.getByTestId("shell-layout-dialog")).toBeInTheDocument()
@@ -496,7 +508,7 @@ test("right-click context menu can open the full customizer", () => {
 
 test("the More button reflects the active state when on an overflow route", () => {
   pathname = "/logs"
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   // The tint is a shared-layout indicator layer now, not a class on the button
   // — that is what lets it slide between rail buttons instead of blinking.
   const indicator = screen.getByTestId("guild-more").querySelector("span[aria-hidden]")
@@ -505,7 +517,7 @@ test("the More button reflects the active state when on an overflow route", () =
 
 test("only the active rail button carries the selection indicator", () => {
   pathname = "/scheduler"
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(
     screen.getByLabelText("scheduler").querySelector(":scope > span[aria-hidden]")
   ).not.toBeNull()
@@ -514,7 +526,7 @@ test("only the active rail button carries the selection indicator", () => {
 
 test("the active rail button also draws the edge bar on the window edge", () => {
   pathname = "/scheduler"
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   const bar = [...screen.getByLabelText("scheduler").querySelectorAll("span[aria-hidden]")].find(
     (el) => el.className.includes("w-[3px]")
   )
@@ -526,48 +538,26 @@ test("the active rail button also draws the edge bar on the window edge", () => 
   expect(screen.getByLabelText("inbox").querySelector(":scope > span[aria-hidden]")).toBeNull()
 })
 
-test("a selected team button shows the active boxShadow when on the home route", () => {
-  teamsRef.current = [
-    {
-      id: "t-1",
-      name: "Alpha",
-      members: [],
-      orchestration: "round_robin",
-      createdAt: 0,
-      updatedAt: 0,
-    },
-  ] as unknown as Team[]
+test("Conversations stays lit while a group chat is open on `/`", () => {
   selectedGuild = { kind: "team", teamId: "t-1" }
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  expect(screen.getByLabelText("Alpha")).toHaveAttribute("aria-current", "page")
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  expect(screen.getByLabelText("chatHome")).toHaveAttribute("aria-current", "page")
 })
 
-test("clicking DM/team from a feature route routes back to /", async () => {
+test("Conversations from a feature route goes back to / and keeps the open group chat", async () => {
   pathname = "/workflows"
-  teamsRef.current = [
-    {
-      id: "t-1",
-      name: "Alpha",
-      members: [],
-      orchestration: "round_robin",
-      createdAt: 0,
-      updatedAt: 0,
-    },
-  ] as unknown as Team[]
+  selectedGuild = { kind: "team", teamId: "t-1" }
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  await user.click(screen.getByLabelText("directMessages"))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  await user.click(screen.getByLabelText("chatHome"))
   expect(routerPush).toHaveBeenCalledWith("/")
-  routerPush.mockClear()
-  await user.click(screen.getByLabelText("Alpha"))
-  expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "team", teamId: "t-1" })
-  expect(routerPush).toHaveBeenCalledWith("/")
+  expect(setSelectedGuild).not.toHaveBeenCalled()
 })
 
 test("keeps renderer performance in mobile More while hiding desktop-only features", async () => {
   platformValue = "mobile"
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   await user.click(screen.getByTestId("guild-more"))
   expect(screen.getByTestId("guild-more-item-performance")).toBeInTheDocument()
   expect(screen.queryByTestId("guild-more-item-source-control")).not.toBeInTheDocument()
@@ -575,20 +565,27 @@ test("keeps renderer performance in mobile More while hiding desktop-only featur
   expect(screen.getByTestId("guild-more-item-me")).toBeInTheDocument()
 })
 
-test("clicking DM/Canvas updates the guild selection and logs", async () => {
+test("clicking Canvas updates the guild selection and logs", async () => {
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   await user.click(screen.getByLabelText("canvas"))
   expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "canvas" })
   expect(logInfo).toHaveBeenCalledWith("guild switch canvas")
-  await user.click(screen.getByLabelText("directMessages"))
+})
+
+test("clicking Conversations from Canvas goes to the direct scope and logs", async () => {
+  selectedGuild = { kind: "canvas" }
+  const user = userEvent.setup()
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  await user.click(screen.getByLabelText("chatHome"))
   expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "dm" })
+  expect(logInfo).toHaveBeenCalledWith("guild switch conversations")
 })
 
 test("clicking a chat guild while on a feature route also pushes back to /", async () => {
   pathname = "/workflows"
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   await user.click(screen.getByLabelText("canvas"))
   expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "canvas" })
   expect(routerPush).toHaveBeenCalledWith("/")
@@ -596,7 +593,7 @@ test("clicking a chat guild while on a feature route also pushes back to /", asy
 
 test("clicking a feature button routes to its top-level path", async () => {
   const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   await user.click(screen.getByLabelText("scheduler"))
   expect(routerPush).toHaveBeenCalledWith("/scheduler")
   expect(logInfo).toHaveBeenCalledWith(
@@ -609,35 +606,9 @@ test("clicking a feature button routes to its top-level path", async () => {
 
 test("active state highlights the current route", () => {
   pathname = "/scheduler/task-1"
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(screen.getByLabelText("scheduler")).toHaveAttribute("aria-current", "page")
   expect(screen.getByLabelText("inbox")).not.toHaveAttribute("aria-current")
-})
-
-test("renders one button per team and selecting one switches guild", async () => {
-  teamsRef.current = [
-    {
-      id: "t-1",
-      name: "Alpha",
-      members: [],
-      orchestration: "round_robin",
-      createdAt: 0,
-      updatedAt: 0,
-    },
-    {
-      id: "t-2",
-      name: "Beta",
-      members: [],
-      orchestration: "round_robin",
-      createdAt: 0,
-      updatedAt: 0,
-    },
-  ] as unknown as Team[]
-  const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  await user.click(screen.getByLabelText("Alpha"))
-  expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "team", teamId: "t-1" })
-  expect(logInfo).toHaveBeenCalledWith("guild switch team", { teamId: "t-1" })
 })
 
 const TWO_TEAMS = [
@@ -659,74 +630,46 @@ const TWO_TEAMS = [
   },
 ] as unknown as Team[]
 
-test("guild buttons carry their unread count, in the badge and in the accessible name", () => {
+test("Conversations carries every scope's unread, in the badge and in the accessible name", () => {
   teamsRef.current = TWO_TEAMS
   guildUnread = { dm: 3, teams: new Map([["t-1", 120]]), total: 123 }
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  expect(screen.getByTestId("guild-dm-unread")).toHaveTextContent("3")
-  expect(screen.getByTestId("guild-team-t-1-unread")).toHaveTextContent("99+")
-  // Beta has nothing unread — no badge at all, not a zero.
-  expect(screen.queryByTestId("guild-team-t-2-unread")).toBeNull()
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  expect(screen.getByTestId("guild-conversations-unread")).toHaveTextContent("99+")
   // A screen reader gets the count too; the pill itself is aria-hidden.
-  expect(screen.getByTestId("guild-dm")).toHaveAttribute(
+  expect(screen.getByTestId("guild-conversations")).toHaveAttribute(
     "aria-label",
-    "directMessages, unreadCount"
+    "chatHome, unreadCount"
   )
-  expect(screen.getByTestId("guild-team-t-2")).toHaveAttribute("aria-label", "Beta")
-  expect(screen.getByTestId("guild-dm-unread")).toHaveAttribute("aria-hidden")
+  expect(screen.getByTestId("guild-conversations-unread")).toHaveAttribute("aria-hidden")
 })
 
-test("right-click on a team button starts a conversation, marks read, or manages teams", () => {
-  teamsRef.current = TWO_TEAMS
-  guildUnread = { dm: 0, teams: new Map([["t-1", 2]]), total: 2 }
-  pathname = "/inbox"
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-
-  fireEvent.contextMenu(screen.getByTestId("guild-team-t-1"))
-  fireEvent.click(screen.getByTestId("guild-menu-new-t-1"))
-  // The rail is mounted on every route, so it starts the conversation through
-  // the shared starter (which selects the guild and brings the user home).
-  expect(startGuildConversation).toHaveBeenCalledWith(
-    expect.objectContaining({
-      teamId: "t-1",
-      teamTitle: "newConversation",
-      pathname: "/inbox",
+test("a muted group chat's unread stays off the Conversations badge", () => {
+  guildUnread = { dm: 0, teams: new Map([["t-1", 3]]), total: 3 }
+  act(() => {
+    useSettingsStore.setState({
+      settings: {
+        sidebarLayout: { ...DEFAULT_SIDEBAR_LAYOUT },
+        conversationSidebar: { mutedTeamIds: ["t-1"] },
+      } as never,
     })
-  )
-
-  fireEvent.contextMenu(screen.getByTestId("guild-team-t-1"))
-  fireEvent.click(screen.getByTestId("guild-menu-mark-read-t-1"))
-  // Clears within the badge's own workspace reach, never beyond it.
-  expect(markGuildRead).toHaveBeenCalledWith(
-    { kind: "team", teamId: "t-1" },
-    { kind: "workspace", projectId: "p-test" }
-  )
-
-  fireEvent.contextMenu(screen.getByTestId("guild-team-t-2"))
-  // Nothing unread there — the item is present but inert.
-  expect(screen.getByTestId("guild-menu-mark-read-t-2")).toHaveAttribute("data-disabled")
-  fireEvent.click(screen.getByTestId("guild-menu-manage-t-2"))
-  expect(routerPush).toHaveBeenCalledWith("/settings?section=teams")
+  })
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  expect(screen.queryByTestId("guild-conversations-unread")).toBeNull()
+  expect(screen.getByTestId("guild-conversations")).toHaveAttribute("aria-label", "chatHome")
 })
 
-test("right-click on Direct Messages starts a direct conversation and offers no team management", () => {
-  render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-  fireEvent.contextMenu(screen.getByTestId("guild-dm"))
-  expect(screen.queryByTestId("guild-menu-manage-dm")).toBeNull()
-  fireEvent.click(screen.getByTestId("guild-menu-new-dm"))
-  expect(startGuildConversation).toHaveBeenCalledWith(expect.objectContaining({ teamId: null }))
+// ADR-0270 §5: a new conversation has three doors, none of them on the rail.
+test("Conversations has no right-click menu", () => {
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  fireEvent.contextMenu(screen.getByTestId("guild-conversations"))
+  expect(screen.queryByTestId("guild-menu-dm")).toBeNull()
+  expect(screen.queryByRole("menu")).toBeNull()
 })
 
-test("clicking Create team and Settings invoke the props and log", async () => {
-  const onCreateTeam = jest.fn()
+test("clicking Settings invokes the prop and logs", async () => {
   const onOpenSettings = jest.fn()
   const user = userEvent.setup()
-  render(
-    withTooltipProvider(<GuildRail onCreateTeam={onCreateTeam} onOpenSettings={onOpenSettings} />)
-  )
-  await user.click(screen.getByLabelText("createTeam"))
-  expect(onCreateTeam).toHaveBeenCalled()
-  expect(logInfo).toHaveBeenCalledWith("guild create team click")
+  render(withTooltipProvider(<GuildRail onOpenSettings={onOpenSettings} />))
   await user.click(screen.getByLabelText("openSettings"))
   expect(onOpenSettings).toHaveBeenCalled()
   expect(logInfo).toHaveBeenCalledWith("guild open settings")
@@ -735,9 +678,7 @@ test("clicking Create team and Settings invoke the props and log", async () => {
 test("stays within the guild-rail chrome control budget", () => {
   // Default state: no teams, no plugin view containers — the floor every user
   // sees on first launch. Ratchet, not a target (lib/ui/chrome-budget.ts).
-  const { container } = render(
-    withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-  )
+  const { container } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(
     countControls(container.querySelector('nav[data-testid="guild-rail"]'))
   ).toBeLessThanOrEqual(CHROME_BUDGET.guildRail)
@@ -751,9 +692,7 @@ test("stays within the guild-rail chrome control budget", () => {
 // opposite case — a phone viewport is never `md`, so the gate blanked the rail.
 
 test("the default rail variant keeps the md breakpoint gate", () => {
-  const { container } = render(
-    withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-  )
+  const { container } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   const aside = container.querySelector('nav[data-testid="guild-rail"]')!
   expect(aside).toHaveAttribute("data-variant", "rail")
   expect(aside.className).toContain("hidden")
@@ -767,7 +706,7 @@ test("the default rail variant keeps the md breakpoint gate", () => {
 
 test("collapses to zero width instead of unmounting", () => {
   const { container } = render(
-    withTooltipProvider(<GuildRail collapsed onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
+    withTooltipProvider(<GuildRail collapsed onOpenSettings={jest.fn()} />)
   )
   const aside = container.querySelector('nav[data-testid="guild-rail"]')!
   expect(aside).toHaveStyle({ width: "0px" })
@@ -779,9 +718,7 @@ test("expands to the width the shell's own constant names", () => {
   // The title bar sizes its outlets from the rail's *measured* width, so the
   // animating box has to be the `<aside>` this reports — see
   // `stores/ui/shell-columns-store.ts`.
-  const { container } = render(
-    withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-  )
+  const { container } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   const aside = container.querySelector('nav[data-testid="guild-rail"]')!
   expect(aside).toHaveStyle({ width: `${GUILD_RAIL_WIDTH_PX}px` })
   expect(aside).not.toHaveAttribute("data-collapsed")
@@ -790,11 +727,9 @@ test("expands to the width the shell's own constant names", () => {
 
 test("keeps the icons at full width behind the clip while it animates", () => {
   const { container, rerender } = render(
-    withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
+    withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />)
   )
-  rerender(
-    withTooltipProvider(<GuildRail collapsed onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-  )
+  rerender(withTooltipProvider(<GuildRail collapsed onOpenSettings={jest.fn()} />))
   const aside = container.querySelector('nav[data-testid="guild-rail"]')!
   expect(aside.className).toContain("transition-[width]")
   expect(aside.className).toContain(SHELL_DOCK_TIMING_CLASS)
@@ -816,17 +751,13 @@ test.each([
       save: saveMock as never,
     })
   })
-  const { container } = render(
-    withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-  )
+  const { container } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(container.querySelector('nav[data-testid="guild-rail"]')!.className).toContain(expected)
 })
 
 test("never collapses the sheet variant, where the rail is the drawer's column", () => {
   const { container } = render(
-    withTooltipProvider(
-      <GuildRail variant="sheet" collapsed onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
-    )
+    withTooltipProvider(<GuildRail variant="sheet" collapsed onOpenSettings={jest.fn()} />)
   )
   const aside = container.querySelector<HTMLElement>('nav[data-testid="guild-rail"]')!
   expect(aside).not.toHaveAttribute("data-collapsed")
@@ -835,9 +766,7 @@ test("never collapses the sheet variant, where the rail is the drawer's column",
 
 test("the sheet variant renders unconditionally on a phone viewport", () => {
   const { container } = render(
-    withTooltipProvider(
-      <GuildRail variant="sheet" onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
-    )
+    withTooltipProvider(<GuildRail variant="sheet" onOpenSettings={jest.fn()} />)
   )
   const aside = container.querySelector('nav[data-testid="guild-rail"]')!
   expect(aside).toHaveAttribute("data-variant", "sheet")
@@ -851,14 +780,12 @@ test("the sheet variant still reaches every navigation destination", async () =>
   // destinations, not just the container.
   const user = userEvent.setup()
   const onOpenSettings = jest.fn()
-  render(
-    withTooltipProvider(
-      <GuildRail variant="sheet" onCreateTeam={jest.fn()} onOpenSettings={onOpenSettings} />
-    )
-  )
+  render(withTooltipProvider(<GuildRail variant="sheet" onOpenSettings={onOpenSettings} />))
   expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument()
-  expect(screen.getByLabelText("directMessages")).toBeInTheDocument()
+  expect(screen.getByLabelText("chatHome")).toBeInTheDocument()
   expect(screen.getByLabelText("canvas")).toBeInTheDocument()
+  // The phone's account page is the Me tab; the drawer's rail adds no avatar.
+  expect(screen.queryByTestId("rail-account")).toBeNull()
   for (const key of ["scheduler", "plugins", "squads", "inbox"]) {
     expect(screen.getByLabelText(key)).toBeInTheDocument()
   }
@@ -879,9 +806,7 @@ describe("which edge the rail occupies", () => {
     })
 
   test("defaults to the shipped edge and marks it on the container", () => {
-    const { container } = render(
-      withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-    )
+    const { container } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     expect(container.querySelector('nav[data-testid="guild-rail"]')).toHaveAttribute(
       "data-side",
       DEFAULT_SIDEBAR_SIDE
@@ -891,7 +816,7 @@ describe("which edge the rail occupies", () => {
   test("borders against the workbench on the right, but not on the left", () => {
     setSide("right")
     const { container, rerender } = render(
-      withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
+      withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />)
     )
     // Both this rail and ContextWorkbench declare data-bg-target="sidebar", so
     // with a wallpaper on, tone alone leaves no seam between them.
@@ -900,7 +825,7 @@ describe("which edge the rail occupies", () => {
     )
 
     setSide("left")
-    rerender(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    rerender(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     // Nothing to its left but the window edge — a border would draw the seam twice.
     expect(container.querySelector('nav[data-testid="guild-rail"]')!.className).not.toContain(
       "border-l"
@@ -916,7 +841,7 @@ describe("which edge the rail occupies", () => {
   test("on the right edge the More popover opens inward", async () => {
     setSide("right")
     const user = userEvent.setup()
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     await user.click(screen.getByTestId("guild-more"))
     expect(screen.getByTestId("guild-more-item-skills").closest("[data-side]")).toHaveAttribute(
       "data-side",
@@ -927,8 +852,8 @@ describe("which edge the rail occupies", () => {
   test("on the right edge tooltips open inward", async () => {
     setSide("right")
     const user = userEvent.setup()
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-    await user.hover(screen.getByLabelText("directMessages"))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+    await user.hover(screen.getByLabelText("chatHome"))
     const tip = await screen.findByRole("tooltip")
     expect(tip.closest("[data-side]")).toHaveAttribute("data-side", "left")
   })
@@ -938,9 +863,7 @@ describe("which edge the rail occupies", () => {
     // beside it — not a window edge, so the desktop preference must not reach it.
     setSide("right")
     const { container } = render(
-      withTooltipProvider(
-        <GuildRail variant="sheet" onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
-      )
+      withTooltipProvider(<GuildRail variant="sheet" onOpenSettings={jest.fn()} />)
     )
     expect(container.querySelector('nav[data-testid="guild-rail"]')).toHaveAttribute(
       "data-side",
@@ -956,13 +879,13 @@ test("mounts global status above Settings outside the squads scroll area", () =>
   const { rerender } = render(
     withTooltipProvider(
       <WebStatusProvider enabled>
-        <GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
+        <GuildRail onOpenSettings={jest.fn()} />
       </WebStatusProvider>
     )
   )
   const status = screen.getByTestId("web-status-rail")
   const settings = screen.getByTestId("guild-open-settings")
-  expect(status).toContainElement(screen.getByTestId("segment-runStatus"))
+  expect(status).toContainElement(screen.getByTestId("segment-jobs"))
   // Settings sits in its context-menu trigger (the "Customize navigation"
   // menu), which is the status rail's sibling in the column — the status
   // rail inside the roving group that enrols its segments.
@@ -974,7 +897,7 @@ test("mounts global status above Settings outside the squads scroll area", () =>
   rerender(
     withTooltipProvider(
       <WebStatusProvider enabled>
-        <GuildRail collapsed onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
+        <GuildRail collapsed onOpenSettings={jest.fn()} />
       </WebStatusProvider>
     )
   )
@@ -983,7 +906,7 @@ test("mounts global status above Settings outside the squads scroll area", () =>
 
 describe("feature badges", () => {
   test("a pinned feature draws its live count and says it in its name", () => {
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     act(() => {
       setNavBadgeSourceCount("inbox.drafts", 2)
       setNavBadgeSourceCount("inbox.approvals", 1)
@@ -998,7 +921,7 @@ describe("feature badges", () => {
 
   test("a count behind More puts a dot on More and a number on the entry", async () => {
     const user = userEvent.setup()
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     expect(screen.queryByTestId("guild-more-badge")).toBeNull()
     act(() => setNavBadgeSourceCount("agent-runs.attention", 4))
     expect(screen.getByTestId("guild-more-badge")).toBeInTheDocument()
@@ -1015,7 +938,7 @@ describe("feature badges", () => {
         } as never,
       })
     })
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     act(() => setNavBadgeSourceCount("agent-runs.attention", 4))
     expect(screen.queryByTestId("guild-feature-inbox")).toBeNull()
     expect(screen.queryByTestId("guild-more-badge")).toBeNull()
@@ -1024,7 +947,7 @@ describe("feature badges", () => {
 
 describe("pinned shortcuts", () => {
   test("⌥N opens the Nth pinned item, and an empty slot does nothing", () => {
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     const event = new KeyboardEvent("keydown", { key: "1", altKey: true, cancelable: true })
     act(() => getAppRegistration("shell.nav.pinned1")!.handler(event))
     expect(routerPush).toHaveBeenCalledWith(`/${DEFAULT_SIDEBAR_LAYOUT.pinned[0]}`)
@@ -1040,7 +963,7 @@ describe("pinned shortcuts", () => {
   })
 
   test("stands down on a keystroke something else already consumed", () => {
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     const event = new KeyboardEvent("keydown", { key: "1", altKey: true, cancelable: true })
     event.preventDefault()
     act(() => getAppRegistration("shell.nav.pinned1")!.handler(event))
@@ -1048,7 +971,7 @@ describe("pinned shortcuts", () => {
   })
 
   test("announces the chord on the pinned buttons, in order", () => {
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     DEFAULT_SIDEBAR_LAYOUT.pinned.forEach((id, index) => {
       expect(screen.getByTestId(`guild-feature-${id}`)).toHaveAttribute(
         "aria-keyshortcuts",
@@ -1059,9 +982,7 @@ describe("pinned shortcuts", () => {
 
   test("registers ⌘, for Settings in the web shell's rail", () => {
     const onOpenSettings = jest.fn()
-    render(
-      withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={onOpenSettings} />)
-    )
+    render(withTooltipProvider(<GuildRail onOpenSettings={onOpenSettings} />))
     const registration = getAppRegistration("shell.settings.open")!
     expect(registration.when).toBe("!platform.tauri")
     act(() => registration.handler(new KeyboardEvent("keydown", { key: ",", ctrlKey: true })))
@@ -1069,11 +990,7 @@ describe("pinned shortcuts", () => {
   })
 
   test("the mobile drawer's copy binds nothing", () => {
-    render(
-      withTooltipProvider(
-        <GuildRail variant="sheet" onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
-      )
-    )
+    render(withTooltipProvider(<GuildRail variant="sheet" onOpenSettings={jest.fn()} />))
     expect(getAppRegistration("shell.nav.pinned1")).toBeUndefined()
     expect(getAppRegistration("shell.settings.open")).toBeUndefined()
   })
@@ -1081,34 +998,15 @@ describe("pinned shortcuts", () => {
 
 describe("reordering from the context menus", () => {
   test("a pinned item moves down from its own menu", () => {
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     const [first, second] = DEFAULT_SIDEBAR_LAYOUT.pinned
     fireEvent.contextMenu(screen.getByTestId(`guild-feature-${first}`))
     fireEvent.click(screen.getByTestId(`guild-feature-menu-${first}-move-down`))
     expect(lastSavedLayout().pinned.slice(0, 2)).toEqual([second, first])
   })
 
-  test("teams move up and down, with both ends disabled", async () => {
-    teamsRef.current = TWO_TEAMS
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-    fireEvent.contextMenu(screen.getByTestId("guild-team-t-1"))
-    expect(screen.getByTestId("guild-menu-move-up-t-1")).toHaveAttribute("data-disabled")
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("guild-menu-move-down-t-1"))
-    })
-    const patch = saveMock.mock.calls[saveMock.mock.calls.length - 1]?.[0] as {
-      conversationSidebar?: { teamOrder?: string[] }
-    }
-    expect(patch.conversationSidebar?.teamOrder).toEqual(["t-2", "t-1"])
-
-    fireEvent.contextMenu(screen.getByTestId("guild-team-t-2"))
-    expect(screen.getByTestId("guild-menu-move-down-t-2")).toHaveAttribute("data-disabled")
-  })
-
   test("Canvas can be hidden from its own menu, and stays gone once hidden", () => {
-    const { unmount } = render(
-      withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />)
-    )
+    const { unmount } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     fireEvent.contextMenu(screen.getByTestId("guild-canvas"))
     fireEvent.click(screen.getByTestId("guild-canvas-menu-hide"))
     const saved = saveMock.mock.calls[saveMock.mock.calls.length - 1]?.[0] as {
@@ -1124,70 +1022,27 @@ describe("reordering from the context menus", () => {
         } as never,
       })
     })
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     expect(screen.queryByTestId("guild-canvas")).toBeNull()
-  })
-})
-
-describe("team menu additions", () => {
-  test("Edit team deep-links to that team's editor", () => {
-    teamsRef.current = TWO_TEAMS
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-    fireEvent.contextMenu(screen.getByTestId("guild-team-t-2"))
-    fireEvent.click(screen.getByTestId("guild-menu-edit-t-2"))
-    expect(routerPush).toHaveBeenCalledWith("/settings?section=teams&team=t-2")
-  })
-
-  test("muting persists the team and swaps its badge for a muted glyph", async () => {
-    teamsRef.current = TWO_TEAMS
-    guildUnread = { dm: 0, teams: new Map([["t-1", 3]]), total: 3 }
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-    expect(screen.getByTestId("guild-team-t-1-unread")).toHaveTextContent("3")
-
-    fireEvent.contextMenu(screen.getByTestId("guild-team-t-1"))
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("guild-menu-mute-t-1"))
-    })
-    const patch = saveMock.mock.calls[saveMock.mock.calls.length - 1]?.[0] as {
-      conversationSidebar?: { mutedTeamIds?: string[] }
-    }
-    expect(patch.conversationSidebar?.mutedTeamIds).toEqual(["t-1"])
-
-    act(() => {
-      useSettingsStore.setState({
-        settings: {
-          sidebarLayout: { ...DEFAULT_SIDEBAR_LAYOUT },
-          conversationSidebar: { mutedTeamIds: ["t-1"] },
-        } as never,
-      })
-    })
-    expect(screen.queryByTestId("guild-team-t-1-unread")).toBeNull()
-    expect(screen.getByTestId("guild-team-t-1-muted")).toBeInTheDocument()
-    expect(screen.getByTestId("guild-team-t-1")).toHaveAttribute("aria-label", "teamMuted")
-
-    fireEvent.contextMenu(screen.getByTestId("guild-team-t-1"))
-    expect(screen.getByTestId("guild-menu-mute-t-1")).toHaveTextContent("unmuteTeam")
   })
 })
 
 describe("accessibility", () => {
   test("is a labelled navigation landmark with labelled groups", () => {
     teamsRef.current = TWO_TEAMS
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     const nav = screen.getByRole("navigation", { name: "navigation" })
     expect(nav.tagName).toBe("NAV")
-    for (const name of ["workspacesGroup", "featuresGroup", "teamsGroup"]) {
+    for (const name of ["workspacesGroup", "featuresGroup"]) {
       expect(screen.getByRole("group", { name })).toBeInTheDocument()
     }
-    expect(screen.getByRole("group", { name: "teamsGroup" })).toContainElement(
-      screen.getByTestId("guild-team-t-1")
-    )
+    expect(screen.queryByRole("group", { name: "teamsGroup" })).toBeNull()
   })
 
   test("takes one tab stop and moves between buttons with the arrow keys", () => {
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
-    const dm = screen.getByTestId("guild-dm")
-    // DM is the active destination on `/`, so it holds the tab stop.
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+    const dm = screen.getByTestId("guild-conversations")
+    // Conversations is the active destination on `/`, so it holds the tab stop.
     expect(dm).toHaveAttribute("tabindex", "0")
     const canvas = screen.getByTestId("guild-canvas")
     expect(canvas).toHaveAttribute("tabindex", "-1")
@@ -1205,32 +1060,36 @@ describe("accessibility", () => {
     render(
       withTooltipProvider(
         <WebStatusProvider enabled>
-          <GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />
+          <GuildRail onOpenSettings={jest.fn()} />
         </WebStatusProvider>
       )
     )
-    const runStatus = screen.getByTestId("segment-runStatus")
+    const jobs = screen.getByTestId("segment-jobs")
     const notifications = screen.getByTestId("segment-notifications")
+    const avatar = screen.getByTestId("rail-account")
     const settings = screen.getByTestId("guild-open-settings")
-    // Rows of the rail, but not tab stops: DM still holds the only one.
-    expect(runStatus).toHaveAttribute("tabindex", "-1")
+    // Rows of the rail, but not tab stops: Conversations still holds the only one.
+    expect(jobs).toHaveAttribute("tabindex", "-1")
     expect(notifications).toHaveAttribute("tabindex", "-1")
-    expect(screen.getByTestId("guild-dm")).toHaveAttribute("tabindex", "0")
+    expect(screen.getByTestId("guild-conversations")).toHaveAttribute("tabindex", "0")
 
     act(() => settings.focus())
+    // The avatar sits between the status stack and the gear.
     fireEvent.keyDown(settings, { key: "ArrowUp" })
+    expect(avatar).toHaveFocus()
+    fireEvent.keyDown(avatar, { key: "ArrowUp" })
     expect(notifications).toHaveFocus()
     // Arrowing onto a segment hands it the tab stop.
     expect(notifications).toHaveAttribute("tabindex", "0")
-    expect(screen.getByTestId("guild-dm")).toHaveAttribute("tabindex", "-1")
+    expect(screen.getByTestId("guild-conversations")).toHaveAttribute("tabindex", "-1")
     fireEvent.keyDown(notifications, { key: "ArrowUp" })
-    expect(runStatus).toHaveFocus()
+    expect(jobs).toHaveFocus()
     // The rail takes the arrow before the segment's own handler sees it.
     expect(mockSegmentKeyDown).not.toHaveBeenCalled()
-    fireEvent.keyDown(runStatus, { key: "End" })
+    fireEvent.keyDown(jobs, { key: "End" })
     expect(settings).toHaveFocus()
     // Other keys stay the segment's.
-    fireEvent.keyDown(runStatus, { key: "Enter" })
+    fireEvent.keyDown(jobs, { key: "Enter" })
     expect(mockSegmentKeyDown).toHaveBeenCalledWith("Enter")
   })
 
@@ -1242,7 +1101,7 @@ describe("accessibility", () => {
         } as never,
       })
     })
-    render(withTooltipProvider(<GuildRail onCreateTeam={jest.fn()} onOpenSettings={jest.fn()} />))
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
     expect(screen.queryByTestId("guild-more")).toBeNull()
     fireEvent.contextMenu(screen.getByTestId("guild-open-settings"))
     fireEvent.click(screen.getByTestId("guild-settings-menu-customize"))

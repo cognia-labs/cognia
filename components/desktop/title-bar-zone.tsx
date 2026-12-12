@@ -4,9 +4,9 @@
  * Renders one zone of the title bar from the user's resolved layout.
  *
  * Counterpart to `status-bar-zone.tsx`. The title bar's segments need a little
- * state that only `TitleBar` has (the app name strings, the command-palette
- * handler, the recent-session list), so the bar passes it down as `ctx` rather
- * than each segment re-deriving it.
+ * state that only `TitleBar` has (the app name strings and the command-palette
+ * handler), so the bar passes it down as `ctx` rather than each segment
+ * re-deriving it.
  *
  * Not routed through here, because they are structural rather than
  * customizable: the Tauri drag regions, the Windows/Linux menubar, the
@@ -19,14 +19,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { EllipsisIcon, SparklesIcon } from "lucide-react"
 
 import { AccountBarButton } from "@/components/account/account-bar-button"
-import { TitleBarCommandCenterMenu } from "@/components/desktop/title-bar-command-center-menu"
-import type { RecentSessionEntry } from "@/hooks/desktop/use-app-menu-controller"
 import { TitleBarLayoutControls } from "@/components/desktop/title-bar-layout-controls"
 import { TitleBarNavArrows } from "@/components/desktop/title-bar-nav-arrows"
 import { TitleBarQuickActions } from "@/components/desktop/title-bar-quick-actions"
 import { TitleBarSearchPill } from "@/components/desktop/title-bar-search-pill"
-import { TitleBarWorkspace } from "@/components/desktop/title-bar-workspace"
-import type { MenuActionId } from "@/lib/desktop/menu-actions"
 import type { BarCatalogItem } from "@/lib/shell/bar-items"
 import { fitsTier, type TitleBarTier } from "@/lib/desktop/title-bar-density"
 import { cn } from "@/lib/utils"
@@ -37,10 +33,7 @@ export interface TitleBarItemContext {
   appName: string
   separator: string
   searchPlaceholder: string
-  recentSessions: RecentSessionEntry[]
   onCommandPalette: () => void
-  onOpenRecentSession: (sessionId: string) => void
-  onGo: (id: MenuActionId) => void
 }
 
 /**
@@ -104,25 +97,19 @@ export function TitleBarZone({
             className="flex max-h-[var(--radix-popover-content-available-height)] w-64 max-w-[calc(100vw-1rem)] flex-col gap-1 overflow-y-auto p-2"
             aria-label={t(overflow.labelKey)}
           >
-            {folded.map((item) =>
-              item.id === "workspace" ? (
-                <div key={item.id} className="min-w-0 empty:hidden">
-                  <TitleBarSegment item={item} ctx={ctx} inMenu />
+            {folded.map((item) => (
+              <div
+                key={item.id}
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1"
+              >
+                <p className="text-xs text-muted-foreground break-words">
+                  {t(`barCustomize.items.${item.i18nKey}`)}
+                </p>
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  <TitleBarSegment item={item} ctx={ctx} />
                 </div>
-              ) : (
-                <div
-                  key={item.id}
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1"
-                >
-                  <p className="text-xs text-muted-foreground break-words">
-                    {t(`barCustomize.items.${item.i18nKey}`)}
-                  </p>
-                  <div className="flex min-w-0 flex-wrap items-center gap-1">
-                    <TitleBarSegment item={item} ctx={ctx} />
-                  </div>
-                </div>
-              )
-            )}
+              </div>
+            ))}
           </PopoverContent>
         </Popover>
       )}
@@ -134,12 +121,10 @@ function TitleBarSegment({
   item,
   ctx,
   compact = false,
-  inMenu = false,
 }: {
   item: BarCatalogItem
   ctx: TitleBarItemContext
   compact?: boolean
-  inMenu?: boolean
 }) {
   switch (item.id) {
     case "appIcon":
@@ -152,12 +137,10 @@ function TitleBarSegment({
       )
     case "navArrows":
       return <TitleBarNavArrows className="shrink-0" />
-    case "workspace":
-      return <TitleBarWorkspace className={inMenu ? "w-full min-w-0" : "shrink-0"} />
     case "search":
-      // The pill and the command-centre caret are one control: the caret is
-      // the pill's right half (VS Code's command centre), so they render as a
-      // group and fold, hide and reorder together.
+      // The pill opens ⌘K, which finds conversations and pages alike. It had a
+      // caret beside it with a go-to menu that repeated eight rail
+      // destinations; ADR-0270 §9 removed it.
       return (
         <div
           data-testid="title-bar-command-center"
@@ -169,14 +152,6 @@ function TitleBarSegment({
             separator={ctx.separator}
             placeholder={ctx.searchPlaceholder}
             onClick={ctx.onCommandPalette}
-            className={compact ? undefined : "rounded-r-none"}
-          />
-          <TitleBarCommandCenterMenu
-            compact={compact}
-            recentSessions={ctx.recentSessions}
-            onCommandPalette={ctx.onCommandPalette}
-            onOpenRecentSession={ctx.onOpenRecentSession}
-            onGo={ctx.onGo}
           />
         </div>
       )

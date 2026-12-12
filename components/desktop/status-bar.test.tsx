@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { CHROME_BUDGET, countControls } from "@/lib/ui/chrome-budget"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 
@@ -173,8 +173,8 @@ jest.mock("@/stores/ui/ui-store", () => ({
 let mockPlatform: "tauri" | "web" = "tauri"
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => mockPlatform }))
 
-// Mirrors DEFAULT_STATUS_BAR_LAYOUT.hidden — both segments are opt-in.
-const barHidden = new Set<string>(["perf", "terminal"])
+// Mirrors DEFAULT_STATUS_BAR_LAYOUT.hidden — all three segments are opt-in.
+const barHidden = new Set<string>(["perf", "terminal", "accountStatus"])
 let barOrder: string[] | null = null
 
 // The dialog opened from the bar's context menu has its own suite.
@@ -242,6 +242,7 @@ beforeEach(() => {
   barHidden.clear()
   barHidden.add("perf")
   barHidden.add("terminal")
+  barHidden.add("accountStatus")
   barOrder = null
   settingsRef.webviewZoom = 1.0
   settingsRef.language = "en"
@@ -270,12 +271,10 @@ test("no longer carries the relocated or duplicated segments", () => {
 test("renders all top-level segments", () => {
   render(<StatusBar />)
   expect(screen.getByTestId("status-bar")).toBeInTheDocument()
-  expect(screen.getByTestId("status-status")).toBeInTheDocument()
   expect(screen.getByTestId("status-notifications")).toBeInTheDocument()
   expect(screen.getByTestId("status-job-center")).toBeInTheDocument()
   // Default-visible optional segments.
   expect(screen.getByTestId("status-connectivity")).toBeInTheDocument()
-  expect(screen.getByTestId("account-bar-button")).toBeInTheDocument()
   // Desktop-only segments (isTauri mocked true) with their flags on.
   expect(screen.getByTestId("status-sync")).toBeInTheDocument()
   expect(screen.getByTestId("status-usage")).toBeInTheDocument()
@@ -298,15 +297,15 @@ test("mounts exactly the segments the stored layout leaves visible", () => {
 
 test("renders the segments in the user's stored order", () => {
   barHidden.clear()
-  barOrder = ["runStatus", "connectivity", "branch"]
+  barOrder = ["jobs", "connectivity", "branch"]
   const { container } = render(<StatusBar />)
   const rendered = Array.from(container.querySelectorAll("[data-testid]"))
     .map((el) => el.getAttribute("data-testid"))
     .filter((id) => id && id !== "status-bar")
-  // `runStatus` is an end-zone segment, so it cannot outrank the start zone —
+  // `jobs` is an end-zone segment, so it cannot outrank the start zone —
   // but it does lead its own zone, and the start zone keeps the stored order.
   expect(rendered.indexOf("status-connectivity")).toBeLessThan(rendered.indexOf("status-branch"))
-  expect(rendered.indexOf("status-branch")).toBeLessThan(rendered.indexOf("status-status"))
+  expect(rendered.indexOf("status-branch")).toBeLessThan(rendered.indexOf("status-job-center"))
 })
 
 test("does not mount desktop-only segments in web mode", () => {
@@ -346,20 +345,14 @@ test("carries neither a sidebar toggle nor a permission picker", () => {
 // `session-settings-sheet.test.tsx` ("offers every permission mode …"), which is
 // now the only per-session picker for those modes.
 
-test("status indicator turns into the streaming state with animate-pulse", async () => {
+// ADR-0270 §9: the run-state readout is gone — the sidebar's live band and the
+// rail's Conversations badge carry it — and the account lives on the rail's
+// avatar, so the default bar draws neither.
+test("draws no run-state readout and no account segment by default", () => {
   chatRef.status = "streaming"
-  const { container } = render(<StatusBar />)
-  await waitFor(() => expect(container.querySelector(".animate-pulse")).toBeTruthy())
-})
-
-test.each([
-  ["awaiting_approval" as const, "desktop.statusBar.awaitingApproval"],
-  ["error" as const, "desktop.statusBar.error"],
-  ["idle" as const, "desktop.statusBar.idle"],
-])("status %s renders %s label", (status, label) => {
-  chatRef.status = status
   render(<StatusBar />)
-  expect(screen.getByText(label)).toBeInTheDocument()
+  expect(screen.queryByTestId("status-status")).toBeNull()
+  expect(screen.queryByTestId("account-bar-button")).toBeNull()
 })
 
 // Quiet line: the bar dropped its `bg-muted/40` fill band for a hairline top

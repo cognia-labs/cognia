@@ -3,10 +3,8 @@
 /**
  * The "More" overflow popover body — a filter field over category sections.
  *
- * Shared by the expanded sidebar (`sidebar-nav-section.tsx`) and the
- * collapsed icon rail (`guild-rail.tsx`): one menu, two hosts. The query
- * lives and dies inside — Radix unmounts the popover on close, so the
- * field resets itself.
+ * Hosted by the icon rail (`guild-rail.tsx`). The query lives and dies
+ * inside — Radix unmounts the popover on close, so the field resets itself.
  *
  * Keyboard: the filter keeps focus when the menu opens; Enter opens the first
  * match, ↓ moves into the list, and ↑ / ↓ / Home / End walk the entries (↑ on

@@ -3,15 +3,16 @@ import { fn } from "storybook/test"
 
 import { GuildRail } from "./guild-rail"
 
-// 64px Discord-style left rail: account/workspace switchers, DM + Canvas, the
-// user-customizable pinned features, dynamic teams (from Dexie), and Settings.
+// 56px left rail, the shell's one navigation (ADR-0270 §2): the workspace
+// switcher, Conversations + Canvas, the user-customizable pinned features, the
+// avatar and Settings.
 // Hidden below `md`, so the story uses a wide, full-height container. Routing
 // reads next/navigation (App Router mocks supplied by the preview).
 const meta = {
   title: "Shell/GuildRail",
   component: GuildRail,
   parameters: { layout: "fullscreen" },
-  args: { onCreateTeam: fn(), onOpenSettings: fn() },
+  args: { onOpenSettings: fn() },
   decorators: [
     (Story) => (
       <div className="flex h-[640px] w-[200px]">

@@ -120,16 +120,13 @@ jest.mock("@/components/desktop/command-palette", () => ({
 }))
 jest.mock("@/components/shell/guild-rail", () => ({
   GuildRail: ({
-    onCreateTeam,
     onOpenSettings,
     collapsed,
   }: {
-    onCreateTeam: () => void
     onOpenSettings: () => void
     collapsed?: boolean
   }) => (
     <div data-testid="guild-rail-stub" data-collapsed={collapsed ? "true" : "false"}>
-      <button data-testid="guild-create-team" onClick={onCreateTeam} />
       <button data-testid="guild-open-settings" onClick={onOpenSettings} />
     </div>
   ),
@@ -170,7 +167,6 @@ jest.mock("@/lib/desktop/sidebar-edge-transition", () => ({
 }))
 import { runSidebarGesture as runSidebarTransition } from "@/lib/desktop/sidebar-edge-transition"
 import { runSidebarGesture } from "@/stores/ui/sidebar-gesture"
-import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { getAppRegistration, __resetAppRuntimeForTesting } from "@/lib/shortcuts/app-runtime"
 import { DesktopAppShell, isShellBypassRoute } from "./desktop-app-shell"
 import { PlatformShell } from "@/components/shell/platform-shell"
@@ -187,7 +183,6 @@ beforeEach(() => {
   uiStateRef.guildRailCollapsed = false
   uiStateRef.statusBarCollapsed = false
   uiStateRef.webTitleBarEnabled = false
-  act(() => useShellColumnsStore.setState({ sidebarHostsNav: false }))
   settingsStateRef.settings = undefined
   toggleSidebarAction.mockReset()
   __resetAppRuntimeForTesting()
@@ -348,7 +343,7 @@ test("renders GuildRail, CommandPalette, and resize edges without StatusBar — 
   // browser tab already has chrome, so the columns draw their own headers.
   expect(screen.queryByTestId("title-bar")).toBeNull()
   expect(screen.queryByTestId("status-bar")).toBeNull()
-  expect(screen.getByTestId("guild-create-team")).toBeInTheDocument()
+  expect(screen.getByTestId("guild-rail-stub")).toBeInTheDocument()
   expect(screen.getByTestId("command-palette")).toBeInTheDocument()
   expect(screen.getByTestId("resize-edges")).toBeInTheDocument()
   expect(screen.getByTestId("route-content")).toBeInTheDocument()
@@ -373,19 +368,6 @@ test("mounts the TitleBar on web when the setting is on, and always on Tauri", (
     </DesktopAppShell>
   )
   expect(screen.getByTestId("title-bar")).toBeInTheDocument()
-})
-
-test("clicking the rail's Create-team button routes to Settings → Teams", async () => {
-  render(
-    <DesktopAppShell>
-      <div />
-    </DesktopAppShell>
-  )
-  await act(async () => {
-    screen.getByTestId("guild-create-team").click()
-  })
-  await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/settings?section=teams"))
-  expect(logInfo).toHaveBeenCalledWith("guild create-team via shell")
 })
 
 test("clicking guild settings button routes to /settings", async () => {
@@ -454,7 +436,7 @@ test("returns children passthrough on mobile (no chrome)", () => {
     </DesktopAppShell>
   )
   expect(screen.queryByTestId("title-bar")).toBeNull()
-  expect(screen.queryByTestId("guild-create-team")).toBeNull()
+  expect(screen.queryByTestId("guild-rail-stub")).toBeNull()
   expect(screen.getByTestId("route-content")).toBeInTheDocument()
 })
 
@@ -485,7 +467,7 @@ test("renders the first-run takeover bare — setup is not a page inside the app
     </DesktopAppShell>
   )
   expect(screen.queryByTestId("title-bar")).toBeNull()
-  expect(screen.queryByTestId("guild-create-team")).toBeNull()
+  expect(screen.queryByTestId("guild-rail-stub")).toBeNull()
   expect(screen.queryByTestId("finish-setup-bar-stub")).toBeNull()
   expect(screen.getByTestId("route-content")).toBeInTheDocument()
 })
@@ -580,20 +562,11 @@ describe("collapse toggles from ui-store", () => {
     expect(screen.getByTestId("route-content")).toBeInTheDocument()
   })
 
-  test("collapses the guild rail while the expanded sidebar hosts the navigation, and brings it back", () => {
-    // This flag flips *with* the conversation sidebar's own width animation, so
-    // it is the case that most needs to collapse rather than disappear: a
-    // smooth 260px collapse used to end on an instant 56px jolt the other way.
-    act(() => useShellColumnsStore.setState({ sidebarHostsNav: true }))
-    const { rerender } = render(
-      <DesktopAppShell>
-        <div data-testid="route-content" />
-      </DesktopAppShell>
-    )
-    expect(screen.getByTestId("guild-rail-stub")).toHaveAttribute("data-collapsed", "true")
-    // Sidebar collapsed / left `/`: the rows are gone, the icon column returns.
-    act(() => useShellColumnsStore.setState({ sidebarHostsNav: false }))
-    rerender(
+  test("keeps the guild rail on screen on `/`, whatever the sidebar does (ADR-0270 §2)", () => {
+    // The expanded sidebar used to claim the navigation and fold this column
+    // to zero on `/`. Only the View menu's own preference takes it away now.
+    pathname = "/"
+    render(
       <DesktopAppShell>
         <div data-testid="route-content" />
       </DesktopAppShell>

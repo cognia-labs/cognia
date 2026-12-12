@@ -14,8 +14,6 @@ import {
   BotIcon,
   CalendarClockIcon,
   ChevronsLeftRightIcon,
-  CircleDotIcon,
-  FolderIcon,
   GaugeIcon,
   GitBranchIcon,
   LayoutDashboardIcon,
@@ -51,7 +49,6 @@ export const BAR_ITEM_ICONS: Record<string, LucideIcon> = {
   // Title bar
   appIcon: SparklesIcon,
   navArrows: ChevronsLeftRightIcon,
-  workspace: FolderIcon,
   search: SearchIcon,
   quickActions: ZapIcon,
   accountTop: UserRoundIcon,
@@ -75,7 +72,6 @@ export const BAR_ITEM_ICONS: Record<string, LucideIcon> = {
   perf: GaugeIcon,
   usage: ActivityIcon,
   accountStatus: UserRoundIcon,
-  runStatus: CircleDotIcon,
 }
 
 /** A catalog entry with its resolved icon. */
@@ -110,7 +106,7 @@ export interface ResolvedBar {
   zones: Record<BarZone, BarCatalogItem[]>
 }
 
-/** Where this turn runs. runStatus aggregates all sessions and remains global. */
+/** Where this turn runs. Everything else is app-wide and stays global. */
 export const SESSION_IDS: ReadonlySet<string> = new Set([
   "connectivity",
   "executionHost",

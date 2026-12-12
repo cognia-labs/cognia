@@ -615,8 +615,6 @@ export function AppShellMobile() {
     clearActiveSession()
   }, [requestChatHome, clearActiveSession])
 
-  const handleCreateTeam = () => openSettings("teams")
-
   const switchToSession = (id: string, { closeNav }: { closeNav: boolean }) => {
     const target = sessions.find((s) => s.id === id)
     // Follow the conversation into its workspace before focusing it — see the
@@ -742,13 +740,12 @@ export function AppShellMobile() {
                 <div className="flex flex-1 overflow-hidden">
                   {/* `variant="sheet"` drops the rail's `md:` breakpoint gate. A
                   phone viewport never reaches `md`, so the default rail variant
-                  rendered this whole column — workspace switcher, DM/Canvas,
-                  pinned destinations, "More", teams, Settings — as
+                  rendered this whole column — workspace switcher,
+                  Conversations/Canvas, pinned destinations, "More", Settings — as
                   `display:none`, leaving the drawer with only the session
                   list. */}
                   <GuildRail
                     variant="sheet"
-                    onCreateTeam={handleCreateTeam}
                     onOpenSettings={() => {
                       setNavOpen(false)
                       openSettings()

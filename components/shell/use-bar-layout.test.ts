@@ -42,7 +42,7 @@ describe("useBarLayout — resolution", () => {
       "branch",
       "sync",
     ])
-    expect(ids(result.current.resolved.hidden)).toEqual(["terminal", "perf"])
+    expect(ids(result.current.resolved.hidden)).toEqual(["terminal", "perf", "accountStatus"])
     expect(result.current.isDefault).toBe(true)
   })
 
@@ -84,7 +84,11 @@ describe("useBarLayout — resolution", () => {
     expect(ids(title.result.current.resolved.hidden)).toContain("search")
     // The status bar is untouched by the title bar's layout.
     const status = renderHook(() => useBarLayout("status"))
-    expect(ids(status.result.current.resolved.hidden)).toEqual(["terminal", "perf"])
+    expect(ids(status.result.current.resolved.hidden)).toEqual([
+      "terminal",
+      "perf",
+      "accountStatus",
+    ])
   })
 
   it("does not recompute layout/callbacks when an unrelated setting changes", () => {
@@ -152,7 +156,7 @@ describe("useBarLayout — mutations", () => {
     await act(async () => {
       await result.current.hide("perf")
     })
-    expect(lastSaved("statusBarLayout").hidden).toEqual(["terminal", "perf"])
+    expect(lastSaved("statusBarLayout").hidden).toEqual(["terminal", "perf", "accountStatus"])
   })
 
   it("shows a hidden item", async () => {
@@ -160,7 +164,7 @@ describe("useBarLayout — mutations", () => {
     await act(async () => {
       await result.current.show("perf")
     })
-    expect(lastSaved("statusBarLayout").hidden).toEqual(["terminal"])
+    expect(lastSaved("statusBarLayout").hidden).toEqual(["terminal", "accountStatus"])
   })
 
   it("reorders, dropping ids that are not in the catalog", async () => {

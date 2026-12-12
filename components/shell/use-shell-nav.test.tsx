@@ -154,19 +154,41 @@ describe("useShellNav", () => {
     expect(screen.getByRole("status")).toHaveTextContent("idle")
   })
 
-  it("lights the selected chat guild only on the home route", () => {
+  it("lights Conversations for either chat scope, and only on the home route", () => {
     const { result, rerender } = renderHook(() => useShellNav())
-    expect(result.current.isDmActive).toBe(true)
+    expect(result.current.isConversationsActive).toBe(true)
     expect(result.current.isCanvasActive).toBe(false)
     selectedGuild = { kind: "team", teamId: "t-1" }
     rerender()
-    expect(result.current.isDmActive).toBe(false)
-    expect(result.current.isTeamActive("t-1")).toBe(true)
-    expect(result.current.isTeamActive("t-2")).toBe(false)
+    expect(result.current.isConversationsActive).toBe(true)
+    selectedGuild = { kind: "canvas" }
+    rerender()
+    expect(result.current.isConversationsActive).toBe(false)
+    expect(result.current.isCanvasActive).toBe(true)
+    selectedGuild = { kind: "dm" }
     pathname = "/inbox"
     rerender()
     expect(result.current.onHomeRoute).toBe(false)
-    expect(result.current.isTeamActive("t-1")).toBe(false)
+    expect(result.current.isConversationsActive).toBe(false)
+  })
+
+  it("Conversations keeps an open group chat and leaves Canvas for the direct scope", () => {
+    selectedGuild = { kind: "team", teamId: "t-1" }
+    pathname = "/inbox"
+    const { result, rerender } = renderHook(() => useShellNav())
+    act(() => result.current.switchToConversations())
+    expect(setSelectedGuild).not.toHaveBeenCalled()
+    expect(routerPush).toHaveBeenCalledWith("/")
+    expect(logInfo).toHaveBeenCalledWith("guild switch conversations")
+
+    selectedGuild = { kind: "canvas" }
+    pathname = "/"
+    rerender()
+    routerPush.mockClear()
+    act(() => result.current.switchToConversations())
+    expect(setSelectedGuild).toHaveBeenLastCalledWith({ kind: "dm" })
+    // Already home: the scope changes in place.
+    expect(routerPush).not.toHaveBeenCalled()
   })
 
   it("matches feature routes by prefix and reports overflow activity", () => {

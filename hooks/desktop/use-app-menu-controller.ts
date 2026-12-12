@@ -55,7 +55,6 @@ import { useChatStore } from "@/stores/chat/chat-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
-import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { useUIStore } from "@/stores/ui/ui-store"
 
 const log = loggers.ui
@@ -73,8 +72,6 @@ export interface AppMenuCommandState {
   disabled?: boolean
   /** Replaces the item's label key (Window → Maximize reads Restore while maximized). */
   labelKey?: string
-  /** Key under `desktop.menu.*` drawn as the item's trailing note. */
-  noteKey?: string
 }
 
 export interface AppMenuController {
@@ -148,10 +145,6 @@ export function useAppMenuController({
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
   const guildRailCollapsed = useUIStore((s) => s.guildRailCollapsed)
   const statusBarCollapsed = useUIStore((s) => s.statusBarCollapsed)
-  // The icon column folds into the expanded conversation sidebar while that
-  // hosts the navigation rows; the checkbox keeps reporting the preference
-  // and says so, instead of claiming a rail that is not drawn.
-  const sidebarHostsNav = useShellColumnsStore((s) => s.sidebarHostsNav)
 
   const persistedZoom = useSettingsStore((s) => s.settings?.webviewZoom)
   const persistedLanguage = useSettingsStore((s) => s.settings?.language)
@@ -409,10 +402,7 @@ export function useAppMenuController({
         case "toggle-sidebar":
           return { checked: !sidebarCollapsed }
         case "toggle-guild-rail":
-          return {
-            checked: !guildRailCollapsed,
-            noteKey: sidebarHostsNav ? "view.guildRailFolded" : undefined,
-          }
+          return { checked: !guildRailCollapsed }
         case "toggle-status-bar":
           return { checked: !statusBarCollapsed }
         case "toggle-reduce-motion":
@@ -434,7 +424,6 @@ export function useAppMenuController({
       guildRailCollapsed,
       reduceMotion,
       sidebarCollapsed,
-      sidebarHostsNav,
       statusBarCollapsed,
       terminalOpen,
       win.alwaysOnTop,

@@ -18,26 +18,21 @@ import {
 import { cn } from "@/lib/utils"
 import { CountPill } from "@/components/shared/count-pill"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
-import { avatarColor } from "@/lib/ui/avatar"
 import { loggers } from "@cognia/logging"
-import { useOrderedTeams } from "@/hooks/shell/use-ordered-teams"
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { useReportShellColumn } from "@/hooks/shell/use-report-shell-column"
-import { useTeamMute, useVisibleGuildUnread } from "@/hooks/shell/use-team-mute"
+import { useVisibleGuildUnread } from "@/hooks/shell/use-team-mute"
 import {
   useAppShortcutLabels,
   type AppShortcutLabel,
 } from "@/hooks/shortcuts/use-app-shortcut-label"
 import { navBadgeCount } from "@/lib/shell/nav-badges"
-import type { Team } from "@cognia/agent-config-types"
 import {
-  BellOffIcon,
   EllipsisIcon,
   MessagesSquareIcon,
   PanelLeftOpenIcon,
   PanelRightOpenIcon,
   PencilRulerIcon,
-  PlusIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
 } from "lucide-react"
@@ -46,18 +41,16 @@ import { useUIStore } from "@/stores/ui"
 import { MotionSelectionIndicator } from "@/components/chat/motion/motion-reveal"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { ResolvedRailIcon } from "@/components/shell/plugin-view-container-panel"
-import { useRouter } from "next/navigation"
 import { useShellNavModel } from "./use-shell-nav"
 import { MoreMenuContent } from "./more-menu"
-import { NavigationIcon, TeamNavigationIcon } from "./navigation-icon"
+import { NavigationIcon } from "./navigation-icon"
 import { NavItemContextMenu } from "./nav-item-menu"
 import { NavSortableItem, NavSortableList } from "./nav-sortable"
 import { OverlaySideContext, overlaySideFor, useOverlaySide } from "./rail-overlay-side"
+import { RailAccountMenu } from "./rail-account-menu"
 import { ShellLayoutDialog } from "./shell-layout-dialog"
-import { GuildScopeMenuItems } from "./sidebar-guild-sections"
 import { SidebarRovingGroup, SidebarRowsScope, useSidebarRowRoving } from "./sidebar-row-roving"
 import { useShellNavShortcuts } from "./use-shell-nav-shortcuts"
-import { startGuildConversation } from "@/lib/shell/start-guild-conversation"
 import { WorkspaceSwitcher } from "./workspace-switcher"
 import { GUILD_RAIL_WIDTH_PX, type SidebarSide } from "@/types/shell/sidebar"
 
@@ -88,7 +81,6 @@ function railEdgeStyle(overlaySide: "left" | "right") {
 }
 
 interface Props {
-  onCreateTeam: () => void
   onOpenSettings: () => void
   /**
    * Where the rail is mounted.
@@ -105,15 +97,9 @@ interface Props {
    */
   variant?: "rail" | "sheet"
   /**
-   * Collapse the rail to zero width instead of unmounting it.
-   *
-   * The shell used to render `null` for both of the reasons this column goes
-   * away — the View menu's toggle, and the expanded sidebar taking over the
-   * navigation — which dropped 56px out of the window in a single frame. The
-   * second case is the worse of the two: it fires *with* the sidebar's own
-   * width animation, so a smooth 260px collapse ended on an instant 56px jolt
-   * in the opposite direction. Collapsing on the shared edge-panel clock puts
-   * both columns on one gesture.
+   * Collapse the rail to zero width instead of unmounting it: the View menu's
+   * toggle is the one thing that takes this column away (ADR-0270 §2), and
+   * rendering `null` for it dropped 56px out of the window in a single frame.
    *
    * Only meaningful for `variant="rail"`; inside the mobile Sheet the rail is
    * the drawer's leading column and is never collapsed.
@@ -122,69 +108,57 @@ interface Props {
 }
 
 /**
- * The 56px-wide navigation rail. Discord-style top-level navigation extended
- * with route-aware feature buttons.
+ * The 56px-wide navigation rail: the shell's one navigation, on every route
+ * (ADR-0270 §2). The conversation sidebar beside it holds conversations only,
+ * and never takes these destinations over.
  *
- * It is also the *collapsed* form of the workspace sidebar: while the
- * conversation rail is expanded on `/` it hosts these same destinations as
- * labelled rows (`sidebar-nav-section.tsx`) and the shell hides this column
- * (`sidebarHostsNav`); collapse the sidebar, or leave `/`, and the icon
- * column is back. Both render from `useShellNavModel` — labels, counts,
- * chords, every reorder / hide / pin handler — and share each item's
- * right-click menu (`nav-item-menu.tsx`), so they cannot drift.
- *
- *   ┌── Workspace switcher ──┐
- *   ├─ DM · Canvas · plugins ┤ ← chat guilds; Canvas + plugin modes are
- *   │                        │   user-ordered / hideable (`SidebarLayout.modes`)
+ *   ┌── Workspace switcher ──┐ ← the desktop's only one
+ *   ├ Conversations · Canvas ┤ ← chat scope + workspace modes; Canvas and
+ *   │       · plugins        │   plugin modes are user-ordered / hideable
  *   ├──── Pinned features ───┤ ← user-customizable; router.push to routes
  *   ├──── ⋯ More ───────────┤ ← overflow popover (non-pinned items + Customize)
- *   ├──── Teams (dynamic) ───┤ ← chat guilds (per-team conversation list)
+ *   ├──── status (web) ─────┤
+ *   ├──── Avatar ───────────┤ ← account, theme, lock
  *   └────── Settings ────────┘
+ *
+ * Group chats have no icons here: the sidebar draws them in one tree with
+ * the direct conversations, so the one Conversations entry carries their
+ * unread count too.
  *
  * Which items are pinned vs. in "More" (vs. hidden) is user customization
  * persisted on `settings.sidebarLayout` and resolved via `useSidebarLayout`.
  * Active state is computed from `usePathname()` for feature buttons and from
  * `selectedGuild` for chat buttons (when on `/`). Every ordered block —
- * modes, pins, teams — can be dragged in place or moved from its item's
- * context menu.
+ * modes, pins — can be dragged in place or moved from its item's context
+ * menu.
  *
  * It is a `<nav>` landmark with one tab stop: arrow keys / Home / End move
  * between its buttons (`sidebar-row-roving.tsx`, the same roving the expanded
  * sidebar's rows use) — the workspace switcher, the web shell's status
- * segments and plugin contributions included — and each block is a labelled
- * `role="group"`.
+ * segments, the avatar and plugin contributions included — and each block is
+ * a labelled `role="group"`.
  *
  * Which edge it occupies is `settings.sidebarSide`. Everything that opens
  * sideways — tooltips, the "More" popover, the workspace switcher — has to
  * open *inward*, so the side is provided through `OverlaySideContext` rather
  * than hard-coded.
  */
-export function GuildRail({
-  onCreateTeam,
-  onOpenSettings,
-  variant = "rail",
-  collapsed = false,
-}: Props) {
+export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false }: Props) {
   const t = useTranslations("desktop.guildRail")
   const listT = useTranslations("desktop.channelList")
   const commonT = useTranslations("common")
   const sidebarCollapsed = useUIStore((state) => state.sidebarCollapsed)
   const setSidebarCollapsed = useUIStore((state) => state.setSidebarCollapsed)
-  // Same order the expanded sidebar's accordion shows — the rail is that
-  // sidebar folded up, so a team dragged there is in the same slot here.
-  const { teams, teamIds, reorderTeams, moveTeam } = useOrderedTeams()
   const {
     pathname,
     pendingRoute,
     selected,
-    isDmActive,
-    isTeamActive,
+    isConversationsActive,
     isFeatureActive,
     overflowActive,
     modes,
     layout: { resolved, side },
-    switchToDm,
-    switchToTeam,
+    switchToConversations,
     goToFeature,
     badges,
     overflowBadge,
@@ -212,35 +186,17 @@ export function GuildRail({
     pinItem,
     hideItem,
   } = useShellNavModel()
-  // An icon column has no room for the conversation rows, so each guild button
-  // carries the count its section holds — the same aggregate the expanded
-  // sidebar's closed rows show (`hooks/shell/use-guild-unread.ts`), minus the
-  // teams the user muted.
-  const unread = useVisibleGuildUnread()
-  const { isMuted } = useTeamMute()
-  const router = useRouter()
-  /** "3 unread" — folded into each guild button's accessible name. */
+  // The Conversations entry stands for every chat scope at once, so it carries
+  // the whole aggregate the sidebar's guild rows split up
+  // (`hooks/shell/use-guild-unread.ts`), minus the group chats the user muted.
+  const conversationsUnread = useVisibleGuildUnread().total
+  /** "3 unread" — folded into the Conversations button's accessible name. */
   const unreadLabel = (count: number) => t("unreadCount", { count })
   /** "3 waiting" — the same for a feature's badge. */
   const badgeLabel = (count: number) => t("badgeCount", { count })
-  // The rail is mounted on every route, where no chat workspace exists to
-  // hand it creation handlers — so its menus go through the shared starter,
-  // which selects the guild, creates the session and brings the user home.
-  const startConversation = (teamId: string | null) => {
-    if (teamId) {
-      void startGuildConversation({
-        teamId,
-        teamTitle: listT("newConversation"),
-        navigate: router.push,
-        pathname,
-      })
-      return
-    }
-    void startGuildConversation({ teamId: null, navigate: router.push, pathname })
-  }
   // The title bar sizes its start / end outlets from the rail's rendered
-  // width — measured, not assumed, so a hidden rail (below `md`, or while the
-  // sidebar hosts the navigation) counts as 0 without a second flag.
+  // width — measured, not assumed, so a hidden rail (below `md`, or switched
+  // off in the View menu) counts as 0 without a second flag.
   const navRef = useRef<HTMLElement | null>(null)
   // Never collapse the Sheet's copy — there it is the drawer's leading column.
   const railCollapsed = variant === "rail" && collapsed
@@ -264,10 +220,6 @@ export function GuildRail({
   /** Where tooltips and the "More" popover open: inward, away from the edge. */
   const overlaySide = overlaySideFor(effectiveSide)
 
-  const handleCreateTeam = () => {
-    log.info("guild create team click")
-    onCreateTeam()
-  }
   const handleOpenSettings = useCallback(() => {
     log.info("guild open settings")
     onOpenSettings()
@@ -281,11 +233,6 @@ export function GuildRail({
     goToFeature,
     openSettings: handleOpenSettings,
   })
-
-  const teamLabelById = useCallback(
-    (id: string) => teams?.find((team) => team.id === id)?.name ?? id,
-    [teams]
-  )
 
   return (
     <OverlaySideContext.Provider value={overlaySide}>
@@ -356,28 +303,24 @@ export function GuildRail({
                 aria-label={t("workspacesGroup")}
                 className="flex flex-col items-center gap-1.5"
               >
-                <GuildContextMenu
-                  target={{ kind: "dm" }}
-                  unread={unread.dm}
-                  onNewConversation={startConversation}
+                <RailButton
+                  active={isConversationsActive}
+                  pending={
+                    pendingRoute === "/" && (selected.kind === "dm" || selected.kind === "team")
+                  }
+                  ariaLabel={t("chatHome")}
+                  tooltip={t("chatHome")}
+                  onClick={switchToConversations}
+                  badge={conversationsUnread}
+                  badgeLabel={unreadLabel}
+                  testId="guild-conversations"
                 >
-                  <RailButton
-                    active={isDmActive}
-                    pending={pendingRoute === "/" && selected.kind === "dm"}
-                    ariaLabel={t("directMessages")}
-                    tooltip={t("directMessages")}
-                    onClick={switchToDm}
-                    badge={unread.dm}
-                    badgeLabel={unreadLabel}
-                    testId="guild-dm"
-                  >
-                    <NavigationIcon
-                      id="chat"
-                      fallback={MessagesSquareIcon}
-                      className={RAIL_ICON_CLASS}
-                    />
-                  </RailButton>
-                </GuildContextMenu>
+                  <NavigationIcon
+                    id="chat"
+                    fallback={MessagesSquareIcon}
+                    className={RAIL_ICON_CLASS}
+                  />
+                </RailButton>
 
                 <NavSortableList
                   ids={visibleModeIds}
@@ -512,62 +455,6 @@ export function GuildRail({
                   </Popover>
                 )}
               </div>
-
-              <Separator className="my-1.5 w-4" />
-
-              <div
-                role="group"
-                aria-label={t("teamsGroup")}
-                className="flex flex-col items-center gap-1.5"
-              >
-                <NavSortableList ids={teamIds} onReorder={reorderTeams} labelOf={teamLabelById}>
-                  <ul className="flex flex-col items-center gap-1.5">
-                    {(teams ?? []).map((team, index) => (
-                      <NavSortableItem key={team.id} id={team.id}>
-                        {(drag) => (
-                          <li
-                            ref={drag.setNodeRef}
-                            style={drag.style}
-                            className={cn(drag.dragging && "z-10 opacity-50")}
-                          >
-                            <GuildContextMenu
-                              target={{ kind: "team", teamId: team.id }}
-                              unread={unread.teams.get(team.id) ?? 0}
-                              onNewConversation={startConversation}
-                              onMoveTeam={moveTeam}
-                              teamPosition={{ index, count: teamIds.length }}
-                              handleProps={drag.handleProps}
-                            >
-                              <TeamButton
-                                team={team}
-                                active={isTeamActive(team.id)}
-                                pending={
-                                  pendingRoute === "/" &&
-                                  selected.kind === "team" &&
-                                  selected.teamId === team.id
-                                }
-                                onSelect={() => switchToTeam(team.id)}
-                                unread={unread.teams.get(team.id) ?? 0}
-                                unreadLabel={unreadLabel}
-                                muted={isMuted(team.id)}
-                                mutedLabel={t("teamMuted", { name: team.name })}
-                              />
-                            </GuildContextMenu>
-                          </li>
-                        )}
-                      </NavSortableItem>
-                    ))}
-                  </ul>
-                </NavSortableList>
-                <RailButton
-                  ariaLabel={t("createTeam")}
-                  tooltip={t("createTeam")}
-                  onClick={handleCreateTeam}
-                  testId="guild-create-team"
-                >
-                  <PlusIcon className={RAIL_ICON_CLASS} />
-                </RailButton>
-              </div>
             </div>
           </ScrollArea>
 
@@ -577,9 +464,14 @@ export function GuildRail({
             <WebGlobalStatusRail collapsed={collapsed} />
           </SidebarRovingGroup>
 
+          {/* The account's one door on the desktop (ADR-0270 §2). The phone's
+              drawer leaves it out: the Me tab is the phone's account page. */}
+          {variant === "rail" ? <RailAccountMenu className="mb-1.5" /> : null}
+
           {/* The Settings gear also carries "Customize navigation": it is the
               one control on the rail that can never be hidden, so the way back
-              to a navigation the user emptied is always one right-click away. */}
+              to a navigation the user emptied is always one right-click away.
+              With ⌘, it is one of Settings' two doors (ADR-0270 §2). */}
           <ContextMenu>
             <ContextMenuTrigger asChild>
               <div>
@@ -730,19 +622,16 @@ interface RailButtonProps {
   onClick: () => void
   children: React.ReactNode
   className?: string
-  style?: React.CSSProperties
   /** Also the button's key in the rail's roving focus order. */
   testId: string
   /**
-   * What is waiting behind this button — unread conversations for a guild,
-   * the feature's count for a pin. Drawn as a corner badge, and folded into
+   * What is waiting behind this button — unread conversations for
+   * Conversations, the feature's count for a pin. Drawn as a corner badge, and folded into
    * the accessible name: a screen reader gets "Alpha, 3 unread", not a
    * decorative pill it cannot see.
    */
   badge?: number
   badgeLabel?: (count: number) => string
-  /** A muted team: a quiet glyph instead of a badge, with its own name. */
-  muted?: boolean
   /** Keyboard shortcut to print in the tooltip and announce. */
   shortcut?: AppShortcutLabel
   /** Or: an `app` shortcut id whose live chord is printed (see `RailShortcutButton`). */
@@ -770,18 +659,16 @@ function RailButtonBase({
   onClick,
   children,
   className,
-  style,
   testId,
   badge = 0,
   badgeLabel,
-  muted = false,
   shortcut,
 }: RailButtonProps) {
   const overlaySide = useOverlaySide()
   // One tab stop for the whole rail; the active destination holds it so
   // tabbing in lands where the user already is.
   const roving = useSidebarRowRoving(testId, active)
-  const showBadge = badge > 0 && !muted
+  const showBadge = badge > 0
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
@@ -799,7 +686,6 @@ function RailButtonBase({
           aria-busy={pending}
           aria-keyshortcuts={shortcut?.aria}
           onClick={onClick}
-          style={style}
           data-testid={testId}
           className={cn(
             "relative",
@@ -838,15 +724,6 @@ function RailButtonBase({
             // in the button's accessible name above.
             <CountPill count={badge} placement="corner" decorative testId={`${testId}-unread`} />
           ) : null}
-          {muted ? (
-            <span
-              aria-hidden
-              data-testid={`${testId}-muted`}
-              className="absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-muted text-muted-foreground"
-            >
-              <BellOffIcon className="size-2.5" />
-            </span>
-          ) : null}
         </Button>
       </TooltipTrigger>
       <TooltipContent side={overlaySide}>
@@ -858,92 +735,5 @@ function RailButtonBase({
         ) : null}
       </TooltipContent>
     </Tooltip>
-  )
-}
-
-function TeamButton({
-  team,
-  active,
-  pending,
-  onSelect,
-  unread = 0,
-  unreadLabel,
-  muted,
-  mutedLabel,
-}: {
-  team: Team
-  active: boolean
-  pending?: boolean
-  onSelect: () => void
-  unread?: number
-  unreadLabel?: (count: number) => string
-  muted: boolean
-  /** "Alpha (muted)" — the name the button carries while muted. */
-  mutedLabel: string
-}) {
-  return (
-    <RailButton
-      active={active}
-      pending={pending}
-      ariaLabel={muted ? mutedLabel : team.name}
-      tooltip={muted ? mutedLabel : team.name}
-      onClick={onSelect}
-      badge={unread}
-      badgeLabel={unreadLabel}
-      muted={muted}
-      testId={`guild-team-${team.id}`}
-      className="text-base"
-      style={active ? { boxShadow: `inset 0 0 0 2px ${avatarColor(team)}` } : undefined}
-    >
-      <TeamNavigationIcon team={team} size={28} textClassName="text-sm" />
-    </RailButton>
-  )
-}
-
-/**
- * Right-click menu for a guild button — the icon column's equivalent of the
- * expanded sidebar's guild-row menu. The items are that menu's own
- * (`GuildScopeMenuItems`), so "new conversation", "mark all read", "mute",
- * "move up / down", "edit team" and "manage teams" are one implementation in
- * either state of the sidebar.
- *
- * Wrapped in a `div` so the trigger has one ref-forwarding child around the
- * tooltip-wrapped button, the same shape `NavRailButton` uses. For a team the
- * same `div` carries the drag listeners (`handleProps`).
- */
-function GuildContextMenu({
-  target,
-  unread,
-  onNewConversation,
-  onMoveTeam,
-  teamPosition,
-  handleProps,
-  children,
-}: {
-  target: { kind: "dm" } | { kind: "team"; teamId: string }
-  unread: number
-  onNewConversation: (teamId: string | null) => void
-  onMoveTeam?: (teamId: string, delta: number) => void
-  teamPosition?: { index: number; count: number }
-  handleProps?: Record<string, unknown>
-  children: React.ReactNode
-}) {
-  const teamId = target.kind === "team" ? target.teamId : null
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <div {...handleProps}>{children}</div>
-      </ContextMenuTrigger>
-      <ContextMenuContent data-testid={`guild-menu-${teamId ?? "dm"}`}>
-        <GuildScopeMenuItems
-          teamId={teamId}
-          unreadCount={unread}
-          onNewConversation={onNewConversation}
-          onMoveTeam={onMoveTeam}
-          teamPosition={teamPosition}
-          testIdPrefix="guild-menu"
-        />
-      </ContextMenuContent>
-    </ContextMenu>
   )
 }

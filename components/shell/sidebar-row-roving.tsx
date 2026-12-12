@@ -3,18 +3,17 @@
 /**
  * Roving focus for the expanded sidebar's rows.
  *
- * The sidebar stacks four independent row groups — the shell navigation
- * (`sidebar-nav-section.tsx`), the guild accordion above and below the
- * conversation list (`sidebar-guild-sections.tsx`), the create-team row, and
- * the footer (`sidebar-footer.tsx`). Left alone that is fifteen-plus tab stops
- * between the window chrome and the conversation you came for, and the arrow
- * keys do nothing on any of them — while the list *below* them binds arrows to
- * its own focus ring (`channel-list.tsx`), so ArrowDown on "Canvas" moved a
- * highlight the user could not see.
+ * The sidebar stacks independent row groups — the guild accordion above and
+ * below the conversation list (`sidebar-guild-sections.tsx`) and the
+ * create-team row. Left alone that is a tab stop per row between the window
+ * chrome and the conversation you came for, and the arrow keys do nothing on
+ * any of them — while the list *below* them binds arrows to its own focus ring
+ * (`channel-list.tsx`), so ArrowDown on a guild row moved a highlight the user
+ * could not see.
  *
  * So: one tab stop for the whole stack, arrows / Home / End move between rows,
  * and the keystroke stops there rather than reaching the list's handler. Order
- * is read from the DOM at keydown time, which is what makes it work across four
+ * is read from the DOM at keydown time, which is what makes it work across
  * components that do not know about each other (and keeps working when the
  * accordion moves a section from above the list to below it).
  *

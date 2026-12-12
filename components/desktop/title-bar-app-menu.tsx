@@ -151,7 +151,7 @@ function AppMenuNodes({
             data-testid={`app-menu-${surface}-${node.command}`}
           >
             {tMenu(state.labelKey ?? node.labelKey)}
-            {hint(state.noteKey ? tMenu(state.noteKey) : shortcutText(node.shortcut))}
+            {hint(shortcutText(node.shortcut))}
           </CheckboxItem>
         )
       }
@@ -166,7 +166,7 @@ function AppMenuNodes({
             data-testid={`app-menu-${surface}-${node.command}`}
           >
             {tMenu(state.labelKey ?? node.labelKey)}
-            {hint(state.noteKey ? tMenu(state.noteKey) : shortcutText(node.shortcut))}
+            {hint(shortcutText(node.shortcut))}
           </Item>
         )
       }

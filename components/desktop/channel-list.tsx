@@ -106,10 +106,10 @@ import type { Chord } from "@/lib/shortcuts/types"
 import { useSidebarPeek } from "@/hooks/shell/use-sidebar-peek"
 import { SidebarPeekEdge, SidebarPeekFrame } from "@/components/shell/sidebar-peek-panel"
 import { useReportShellColumn } from "@/hooks/shell/use-report-shell-column"
-import { useSidebarNavHost } from "@/hooks/shell/use-sidebar-nav-host"
 import { useMutedTeamIds } from "@/hooks/shell/use-team-mute"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
-import { SidebarNavSection, SidebarRow } from "@/components/shell/sidebar-nav-section"
+import { useAppShortcutLabel } from "@/hooks/shortcuts/use-app-shortcut-label"
+import { SidebarRow } from "@/components/shell/sidebar-row"
 import { ConversationCreateMenu } from "@/components/chat/conversation-create-menu"
 import { SidebarRowsScope } from "@/components/shell/sidebar-row-roving"
 import {
@@ -127,7 +127,6 @@ import {
   type GuildUnreadScope,
 } from "@/hooks/shell/use-guild-unread"
 import { NavigationIcon, TeamNavigationIcon } from "@/components/shell/navigation-icon"
-import { SidebarFooter } from "@/components/shell/sidebar-footer"
 import { WorkspaceContextBar } from "@/components/workspace/workspace-context-bar"
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { densitySurfaceProps } from "@/lib/appearance/density-applier"
@@ -247,6 +246,7 @@ import {
   MenuIcon,
   MessagesSquareIcon,
   MoreHorizontalIcon,
+  PanelLeftCloseIcon,
   PencilIcon,
   PinIcon,
   PlusIcon,
@@ -767,10 +767,10 @@ export function ChannelList(props: Props) {
   // Mirrors the app shell's mount decision (`desktop-app-shell.tsx`): the bar
   // exists on Tauri unconditionally and on the web only when enabled.
   const shellHasTitleBar = platform === "tauri" || (platform === "web" && webTitleBarEnabled)
-  // The expanded desktop rail is the workspace sidebar: it also hosts the
-  // shell navigation as rows and the guild accordion, so the 56px icon column
-  // can step aside (`sidebarHostsNav`). Its title projects into the bar when
-  // there is one; on the bar-less web shell it draws the same header inline.
+  // The expanded desktop rail is the workspace sidebar: it draws every chat
+  // scope as one tree, beside the 56px icon column that carries the shell
+  // navigation on every route (ADR-0270 §2). Its title projects into the bar
+  // when there is one; on the bar-less web shell it draws no header row.
   // The scope check keeps the invariant the outlet used to imply: a rail
   // mounted outside the chat workspace (or with the scope turned off, like
   // the mobile Sheet) keeps the compact reading on every platform.
@@ -929,7 +929,6 @@ export function ChannelList(props: Props) {
           onSelect={handleSelect}
           headerOutlet={headerOutlet}
           merged={merged}
-          collapsed={sidebarCollapsed}
         />
       </SidebarPeekFrame>
       {!sidebarCollapsed && (
@@ -1029,7 +1028,6 @@ const ChannelListBody = memo(ChannelListBodyImpl)
 function ChannelListBodyImpl({
   headerOutlet = null,
   merged = false,
-  collapsed = false,
   surface = "rail",
   sessions,
   loading,
@@ -1073,22 +1071,13 @@ function ChannelListBodyImpl({
    */
   headerOutlet?: HTMLElement | null
   /**
-   * "This rail is the expanded desktop workspace sidebar" — it hosts the
-   * shell navigation as rows and the guild accordion, and its header is the
-   * workspace row (projected into the bar when one exists, inline on the
-   * bar-less web shell). Computed by the outer `ChannelList`, which owns the
-   * collapse animation and the platform read; the Sheet never passes it.
+   * "This rail is the expanded desktop workspace sidebar" — it draws every
+   * chat scope as one tree, and its header is the branch row (projected into
+   * the bar when one exists, absent on the bar-less web shell). Computed by
+   * the outer `ChannelList`, which owns the collapse animation and the
+   * platform read; the Sheet never passes it.
    */
   merged?: boolean
-  /**
-   * The desktop aside's collapse flag. The body needs it separately from
-   * `headerOutlet` because the header now stays projected through the collapse
-   * animation — `merged` is still true while the rail slides out — so the
-   * navigation-host claim can no longer read "collapsed" off `merged` going
-   * false. The Sheet never passes it: a drawer has no collapse state to
-   * release the icon rail over.
-   */
-  collapsed?: boolean
   /**
    * `rail` (default) — the desktop aside, which can be collapsed to a 0-width
    * column and is what the app-wide focus-search shortcut expands. `sheet` —
@@ -1207,16 +1196,6 @@ function ChannelListBodyImpl({
   const { teams, teamIds, reorderTeams, moveTeam } = useOrderedTeams()
   const teamById = useMemo(() => new Map((teams ?? []).map((item) => [item.id, item])), [teams])
   const team = chatGuild.kind === "team" ? teamById.get(chatGuild.teamId) : undefined
-
-  // `merged` deliberately survives the collapse animation — the projected
-  // header stays in the bar while the outlet clips it — so the nav claim has
-  // to release on `sidebarCollapsed` itself, not on `merged` going false.
-  // Releasing at the gesture's start is what lets the icon rail grow beside
-  // the sidebar on the same clock; waiting for `merged` would pop a 56px
-  // column in one frame at the end of the motion.
-  useSidebarNavHost(
-    !collapsed && merged && selectedGuild.kind !== "canvas" && selectedGuild.kind !== "plugin-view"
-  )
 
   // Filter the session list by the selected guild — but only on the compact
   // surfaces. The merged rail draws the *scope tree*: every scope at once,
@@ -2916,13 +2895,12 @@ function ChannelListBodyImpl({
           {...headerActionProps}
         />
         {merged ? (
-          // Fixed upper chrome above the conversation list: New chat,
-          // navigation rows, and the search/filter bar stay outside the list
-          // viewport so scrolling moves only the conversation / team list
-          // below. On short windows the nav block caps within this pinned
-          // region and scrolls on demand so the list and footer always keep
-          // usable room. Once the list is off the top, a hairline marks the
-          // divide.
+          // Fixed upper chrome above the conversation list: New conversation
+          // and the search/filter bar stay outside the list viewport so
+          // scrolling moves only the conversation / team list below. The
+          // shell navigation is never here (ADR-0270 §2): the icon rail
+          // carries it on every route. Once the list is off the top, a
+          // hairline marks the divide.
           <div
             className={cn(
               "relative z-20 flex max-h-[55%] min-h-0 shrink-0 flex-col transition-shadow duration-150",
@@ -2934,13 +2912,13 @@ function ChannelListBodyImpl({
             data-testid="channel-list-pinned-strip"
             data-scrolled={listScrolled || undefined}
           >
-            <SidebarNewConversationButton onNewDirect={handleNewDirect} />
-            <div
-              className="min-h-0 shrink overflow-y-auto overscroll-contain [scrollbar-width:thin]"
-              data-testid="channel-list-pinned-nav"
-            >
-              <SidebarNavSection className="pt-1" />
-            </div>
+            <SidebarNewConversationButton
+              onNewDirect={handleNewDirect}
+              // No title bar above the rail (the web shell's default): nothing
+              // else on screen folds it, so the row it heads carries the
+              // collapse button. With a bar, its own toggle segment does it.
+              collapseToggle={headerOutlet === null}
+            />
             {/* The search row heads the conversation list it narrows; the
                 secondary chrome it can surface (archived chip, filter chips,
                 the bulk bar, status hints) slides open right under it instead
@@ -3134,11 +3112,6 @@ function ChannelListBodyImpl({
             </SortableContext>
           </DndContext>
         ) : null}
-        {/* No title bar above the rail (the web shell's default): nothing
-            else up there folds it, so the footer carries the collapse button
-            — at the bottom of the column it acts on, beside the rail's other
-            utilities. With a bar, its own toggle segment does the job. */}
-        {merged ? <SidebarFooter collapseToggle={headerOutlet === null} /> : null}
         <ConversationExportDialog session={exportSession} onClose={closeExport} />
         <NewFolderNameDialog
           count={folderNameRequest?.ids.length ?? 0}
@@ -3439,12 +3412,26 @@ const NEW_CHAT_ACCELERATOR: Chord = "ctrl+n"
  * no selected scope for the button to inherit — squad conversations start
  * from the "+" on their group header instead.
  */
-function SidebarNewConversationButton({ onNewDirect }: { onNewDirect: () => void }) {
+function SidebarNewConversationButton({
+  onNewDirect,
+  collapseToggle = false,
+}: {
+  onNewDirect: () => void
+  /**
+   * Carry the sidebar's collapse button at the row's end (the bar-less web
+   * shell). Only the left-docked expanded sidebar draws this row, so the
+   * glyph always folds leftward.
+   */
+  collapseToggle?: boolean
+}) {
   const t = useTranslations("desktop.channelList")
   const tRail = useTranslations("desktop.guildRail")
   const desktop = usePlatform() === "tauri"
   const label = t("newChat")
   const shortcut = desktop ? formatKeybinding(NEW_CHAT_ACCELERATOR) : ""
+  const setSidebarCollapsed = useUIStore((s) => s.setSidebarCollapsed)
+  const sidebarShortcut = useAppShortcutLabel("shell.sidebar.toggle")
+  const collapseLabel = t("collapseSidebar")
   return (
     <div className="flex shrink-0 items-center gap-0.5 px-2 pt-1.5 pb-0.5">
       <SidebarRow
@@ -3482,6 +3469,27 @@ function SidebarNewConversationButton({ onNewDirect }: { onNewDirect: () => void
           <PlusIcon className="size-3.5" aria-hidden />
         </Button>
       </ConversationCreateMenu>
+      {collapseToggle ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+          onClick={() => setSidebarCollapsed(true)}
+          aria-label={collapseLabel}
+          aria-controls="conversation-sidebar"
+          aria-expanded
+          title={
+            sidebarShortcut.label
+              ? tRail("shortcutHint", { label: collapseLabel, shortcut: sidebarShortcut.label })
+              : collapseLabel
+          }
+          aria-keyshortcuts={sidebarShortcut.aria}
+          data-testid="sidebar-collapse"
+        >
+          <PanelLeftCloseIcon className="size-4" aria-hidden />
+        </Button>
+      ) : null}
     </div>
   )
 }
@@ -3504,7 +3512,7 @@ function Header({
   /**
    * The expanded rail is the workspace sidebar but there is no title bar to
    * project into — the web shell's default (`webTitleBarEnabled` off). The
-   * header then draws nothing: the workspace is chosen in the home composer.
+   * header then draws nothing: the workspace is switched from the icon rail.
    */
   workspaceChrome: boolean
 } & HeaderActionsProps) {
@@ -3537,13 +3545,12 @@ function Header({
       ) : null}
     </div>
   )
-  // What the bar's start outlet carries when it exists — the *sidebar's*
-  // identity, not the guild title: the workspace switcher (initial · name ·
-  // chevron), the way a Slack/Claude sidebar is headed by its workspace, plus
-  // the branch chip the workspace is on. The guild accordion inside the rail
-  // already names the open section. Search and the list's ⋯ actions are not
-  // here — they head the conversation list itself, next to the rows they act
-  // on.
+  // What the bar's start outlet carries when it exists: the branch chip the
+  // workspace is on. The workspace itself is switched from the icon rail, the
+  // desktop's only switcher (ADR-0270 §2), and the guild accordion inside the
+  // rail already names the open section. Search and the list's ⋯ actions are
+  // not here — they head the conversation list itself, next to the rows they
+  // act on.
   const workspaceRow = (
     <div
       data-testid="channel-list-workspace-chrome"
@@ -3558,11 +3565,8 @@ function Header({
   // plain guild title with its actions beside it, 40px tall with the bottom
   // rule the chat and workbench headers draw.
   //
-  // No bar above (the web shell): no header row at all. The home composer's
-  // context bar leads with the same workspace switcher ("workspace › folder ·
-  // worktree", `components/chat/composer/context-bar.tsx`), which is where a
-  // new conversation's workspace is chosen, so a second copy heading the rail
-  // was one control drawn twice. The rail starts at New chat instead.
+  // No bar above (the web shell): no header row at all. The rail starts at New
+  // conversation; the workspace is switched from the icon rail.
   if (!outlet && workspaceChrome) return null
   return outlet ? (
     createPortal(

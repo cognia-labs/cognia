@@ -1,29 +1,26 @@
 "use client"
 
 /**
- * The shell's top-level navigation model — one hook behind two renderings.
+ * The shell's top-level navigation model.
  *
  * Two layers: `useShellNav` is the routing model (what is active, where a
  * click goes), and `useShellNavModel` adds everything a *rendering* of it
  * needs on top — labels, live counts, ⌥N chords, the reorder / hide / pin
  * handlers each item's context menu offers, and the "More" / customizer
- * open state. `GuildRail` and `SidebarNavSection` both render from
- * `useShellNavModel`, so neither re-derives any of it.
+ * open state. `GuildRail` renders from `useShellNavModel`.
  *
- * `GuildRail` (the 56px icon column) and the expanded sidebar's nav section
- * (`sidebar-nav-section.tsx`, rows with labels) show the same destinations:
- * the chat guilds (DM · Canvas · plugin view containers · teams), the pinned
- * feature routes, the "More" overflow, and the customization actions. Which
- * of the two is on screen is a layout choice (`sidebarHostsNav` in
- * `stores/ui/shell-columns-store.ts`); what they navigate to must not drift,
- * so the switch / active-state logic lives here and both call it.
+ * The 56px icon column is the one rendering of the navigation, on every route
+ * (ADR-0270 §2): Conversations · Canvas · plugin view containers, the pinned
+ * feature routes, the "More" overflow, and the customization actions. Other
+ * surfaces that switch the chat scope (the sidebar's guild accordion, the
+ * phone drawer) call the same switches, so the active-state logic lives here.
  *
  * The workspace modes — Canvas and the plugin view containers — are resolved
  * here too (`modes`), against `SidebarLayout.modes`: the plugin containers
- * come from a registry this hook already subscribes to, and both renderings
- * must agree on which modes are shown and in what order.
+ * come from a registry this hook already subscribes to, and the rail and the
+ * customizer must agree on which modes are shown and in what order.
  *
- * Log lines are stable strings — tests on both surfaces pin them.
+ * Log lines are stable strings — tests pin them.
  */
 
 import { useCallback, useMemo, useState, useSyncExternalStore, useTransition } from "react"
@@ -76,9 +73,13 @@ export interface ShellNav {
   /** `/` — the only route where a chat guild counts as "where you are". */
   onHomeRoute: boolean
   selected: SelectedGuild
-  isDmActive: boolean
+  /**
+   * On `/` with a chat scope (direct or a group chat): the rail's one
+   * Conversations entry is lit for either, because the sidebar draws both as
+   * one tree (ADR-0270 §2–3).
+   */
+  isConversationsActive: boolean
   isCanvasActive: boolean
-  isTeamActive: (teamId: string) => boolean
   isViewContainerActive: (fullId: string) => boolean
   /** Route-prefix match, so `/inbox/123` lights the Inbox entry. */
   isFeatureActive: (route: string) => boolean
@@ -97,6 +98,12 @@ export interface ShellNav {
    */
   modes: ResolvedOrderedCatalog<ShellMode>
   layout: UseSidebarLayout
+  /**
+   * The rail's Conversations entry: back to `/`, keeping a chat scope that is
+   * already selected (so a group chat the user was in stays open) and leaving
+   * Canvas or a plugin view for the direct scope.
+   */
+  switchToConversations: () => void
   switchToDm: () => void
   switchToCanvas: () => void
   switchToTeam: (teamId: string) => void
@@ -155,12 +162,8 @@ export function useShellNav(): ShellNav {
   const { railContainers, modes } = useShellModes(layout.modes)
 
   const onHomeRoute = pathname === "/"
-  const isDmActive = onHomeRoute && selected.kind === "dm"
+  const isConversationsActive = onHomeRoute && (selected.kind === "dm" || selected.kind === "team")
   const isCanvasActive = onHomeRoute && selected.kind === "canvas"
-  const isTeamActive = useCallback(
-    (teamId: string) => onHomeRoute && selected.kind === "team" && selected.teamId === teamId,
-    [onHomeRoute, selected]
-  )
   const isViewContainerActive = useCallback(
     (fullId: string) =>
       onHomeRoute && selected.kind === "plugin-view" && selected.containerId === fullId,
@@ -184,6 +187,11 @@ export function useShellNav(): ShellNav {
     if (!onHomeRoute) navigate("/")
   }, [onHomeRoute, navigate])
 
+  const switchToConversations = useCallback(() => {
+    log.info("guild switch conversations")
+    if (selected.kind !== "dm" && selected.kind !== "team") setSelected({ kind: "dm" })
+    goHome()
+  }, [selected.kind, setSelected, goHome])
   const switchToDm = useCallback(() => {
     log.info("guild switch dm")
     setSelected({ kind: "dm" })
@@ -223,15 +231,15 @@ export function useShellNav(): ShellNav {
     pendingRoute: isPending ? requestedRoute : null,
     onHomeRoute,
     selected,
-    isDmActive,
+    isConversationsActive,
     isCanvasActive,
-    isTeamActive,
     isViewContainerActive,
     isFeatureActive,
     overflowActive,
     railContainers,
     modes,
     layout,
+    switchToConversations,
     switchToDm,
     switchToCanvas,
     switchToTeam,

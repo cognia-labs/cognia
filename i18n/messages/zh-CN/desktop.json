@@ -25,14 +25,12 @@
       "perf": "性能监视",
       "primarySidebarToggle": "左侧栏开关",
       "quickActions": "快捷开关",
-      "runStatus": "运行状态",
       "search": "搜索与标题",
       "secondarySidebarToggle": "右侧栏开关",
       "sync": "同步状态",
       "terminal": "终端",
       "todayUsage": "今日用量",
-      "usage": "用量与额度",
-      "workspace": "工作区"
+      "usage": "用量与额度"
     },
     "restoreDefaults": "恢复默认",
     "showItem": "加回栏中",
@@ -354,7 +352,8 @@
     "unreadCount": "{count} 条未读",
     "workflows": "工作流",
     "workspace": "工作区",
-    "workspacesGroup": "工作区"
+    "workspacesGroup": "工作区",
+    "chatHome": "对话"
   },
   "jobCenter": {
     "actions": {
@@ -622,7 +621,6 @@
     "view": {
       "toggleSidechat": "切换侧聊与主对话焦点",
       "commandPalette": "命令面板…",
-      "guildRailFolded": "已并入侧栏",
       "label": "视图",
       "language": "语言",
       "languageChinese": "简体中文",
@@ -760,9 +758,6 @@
       "switchFailed": "无法切换组织",
       "listFailed": "无法列出其他组织"
     },
-    "petFailed": "无法打开桌面宠物。",
-    "settings": "设置",
-    "showPet": "桌面宠物",
     "signIn": "登录 Cognia 云",
     "standingCloud": "Cognia 云",
     "standingLocal": "仅本机",
@@ -770,13 +765,12 @@
     "themeAria": "切换主题",
     "themeDark": "深色",
     "themeLight": "浅色",
-    "themeNow": "主题：{theme}",
     "themeSystem": "跟随系统",
     "usage": "用量",
-    "usageLeft": "剩余 {percent}%"
+    "usageLeft": "剩余 {percent}%",
+    "theme": "主题"
   },
   "statusBar": {
-    "awaitingApproval": "等待批准",
     "connOffline": "离线",
     "connOnline": "在线",
     "connReconnecting": "重新连接中…",
@@ -847,13 +841,10 @@
       },
       "eventPlaneDegradedHint": "请求能应答但没有事件到达。在别处做的更改要等事件流重连后才会出现。"
     },
-    "error": "错误",
-    "idle": "空闲",
     "perf": "性能",
     "perfCpu": "CPU",
     "perfMem": "内存",
     "runningCount": "{count, plural, other {# 个会话进行中}}",
-    "streaming": "流式响应中",
     "syncCenter": {
       "chip": {
         "error": "无法获取同步状态",
@@ -941,19 +932,11 @@
     "appName": "Cognia",
     "back": "后退",
     "close": "关闭",
-    "commandCenter": {
-      "goToView": "前往视图",
-      "menuLabel": "命令中心菜单",
-      "noRecent": "暂无最近会话",
-      "recentSessions": "最近会话",
-      "untitled": "未命名"
-    },
     "forward": "前进",
     "layout": {
       "appearanceGroup": "外观",
       "customize": "自定义布局",
       "customizeBars": "自定义布局…",
-      "guildRailFolded": "已并入侧栏",
       "localeEn": "English",
       "localeZh": "简体中文",
       "openBrowser": "打开浏览器面板",
@@ -988,8 +971,6 @@
     "separator": " — ",
     "terminalSpawnDenied": "终端被插件拦截",
     "terminalSpawnError": "无法打开终端：{message}",
-    "workspace": "工作区",
-    "workspaceUntitled": "未命名工作区",
     "navigationMenu": "导航",
     "titleWithCount": "({count}) {title}"
   }

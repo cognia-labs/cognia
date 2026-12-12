@@ -37,7 +37,6 @@ import { usePathname, useRouter } from "next/navigation"
 import { useEffect, useState } from "react"
 import { CommandPalette } from "@/components/desktop/command-palette"
 import { GuildRail } from "@/components/shell/guild-rail"
-import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { TitleBarOutletsProvider } from "@/components/shell/title-bar-outlets"
 import { WebStatusProvider, WebGlobalStatusPill } from "@/components/shell/web-status"
 import { StatusBar } from "@/components/desktop/status-bar"
@@ -106,11 +105,9 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
 
   // View menu collapse toggles. Both default to `false` (visible). Persisted
   // by the ui-store so the choice sticks across reloads.
+  // The rail is on screen on every route, `/` included (ADR-0270 §2); only
+  // this explicit preference takes it away.
   const guildRailCollapsed = useUIStore((s) => s.guildRailCollapsed)
-  // The expanded workspace sidebar hosts the shell navigation as rows
-  // (`components/shell/sidebar-nav-section.tsx`); while it does, the 56px
-  // icon column is its collapsed twin and stays off screen.
-  const sidebarHostsNav = useShellColumnsStore((s) => s.sidebarHostsNav)
   const statusBarCollapsed = useUIStore((s) => s.statusBarCollapsed)
   // The top bar is a setting on the web shell (default off): a browser tab
   // already has chrome, so the bar duplicates it and the column headers draw
@@ -197,10 +194,6 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
   if (platform === "mobile" || bypass) return <>{children}</>
   const desktopChrome = !compactShell
 
-  const handleCreateTeam = () => {
-    log.info("guild create-team via shell")
-    router.push("/settings?section=teams")
-  }
   const handleOpenSettings = (tab?: string) => {
     log.info("open settings via shell", { tab: tab ?? "general" })
     router.push(tab ? `/settings?section=${tab}` : "/settings")
@@ -211,17 +204,10 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
   // plugin-driven) extension host bar appears beside it.
   //
   // Always mounted, and told to collapse rather than being swapped for `null`:
-  // both reasons the column goes away are gestures the user watches, and a CSS
-  // transition needs the element on both sides of the change. `sidebarHostsNav`
-  // matters most — it flips *with* the conversation sidebar's own width
-  // animation, so unmounting here ended a smooth collapse on a 56px jolt in the
-  // opposite direction.
+  // hiding it is a gesture the user watches, and a CSS transition needs the
+  // element on both sides of the change.
   const guildRail = (
-    <GuildRail
-      collapsed={guildRailCollapsed || sidebarHostsNav}
-      onCreateTeam={handleCreateTeam}
-      onOpenSettings={() => handleOpenSettings()}
-    />
+    <GuildRail collapsed={guildRailCollapsed} onOpenSettings={() => handleOpenSettings()} />
   )
 
   return (

@@ -68,11 +68,6 @@ const ui = {
 }
 jest.mock("@/stores/ui/ui-store", () => ({ useUIStore: selectorStore(() => ui) }))
 
-const shellColumns = { sidebarHostsNav: false }
-jest.mock("@/stores/ui/shell-columns-store", () => ({
-  useShellColumnsStore: selectorStore(() => shellColumns),
-}))
-
 const saveSettings = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: selectorStore(() => ({
@@ -128,7 +123,6 @@ function setup(win = makeWindow()) {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  shellColumns.sidebarHostsNav = false
   terminal.panelOpen = false
   terminal.activeSessionIdByProject = {}
   terminal.sessions = {}
@@ -191,12 +185,6 @@ test("reports checkbox state from the stores", () => {
   expect(result.current.state("toggle-terminal")).toEqual({ checked: true })
   expect(result.current.state("toggle-always-on-top")).toEqual({ checked: true })
   expect(result.current.state("about")).toEqual({})
-})
-
-test("notes the guild rail as folded while the sidebar hosts the navigation", () => {
-  shellColumns.sidebarHostsNav = true
-  const { result } = setup()
-  expect(result.current.state("toggle-guild-rail").noteKey).toBe("view.guildRailFolded")
 })
 
 test("Maximize reads Restore while the window is maximized", () => {

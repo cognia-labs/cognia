@@ -429,17 +429,8 @@ jest.mock("@/components/chat/tool-approval-dialog", () => ({
   ToolApprovalDialog: () => null,
 }))
 jest.mock("@/components/shell/guild-rail", () => ({
-  GuildRail: ({
-    onCreateTeam,
-    onOpenSettings,
-    variant,
-  }: {
-    onCreateTeam: () => void
-    onOpenSettings: () => void
-    variant?: string
-  }) => (
+  GuildRail: ({ onOpenSettings, variant }: { onOpenSettings: () => void; variant?: string }) => (
     <div data-testid="guild-rail" data-variant={variant ?? "rail"}>
-      <button data-testid="guild-create-team" onClick={onCreateTeam} />
       <button data-testid="guild-open-settings" onClick={onOpenSettings} />
     </div>
   ),
@@ -1077,7 +1068,7 @@ describe("<AppShellMobile />", () => {
     render(<AppShellMobile />)
     await user.click(screen.getByTestId("mobile-nav-trigger"))
     await waitFor(() => expect(screen.getByTestId("mobile-nav-sheet")).toBeInTheDocument())
-    expect(screen.getByTestId("guild-create-team")).toBeInTheDocument()
+    expect(screen.getByTestId("guild-rail")).toHaveAttribute("data-variant", "sheet")
   })
 
   it("leaves joining shared conversations to the list's create menu", async () => {

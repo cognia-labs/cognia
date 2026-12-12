@@ -11,12 +11,6 @@ jest.mock("next-intl", () => ({
 
 // The nav rows have their own suite; here they are a marker, so this file
 // tests only when the flyout decides to carry them.
-jest.mock("./sidebar-nav-section", () => ({
-  SidebarNavSection: ({ className }: { className?: string }) => (
-    <nav data-testid="sidebar-nav" className={className} />
-  ),
-}))
-
 import { act } from "@testing-library/react"
 import { useUIStore } from "@/stores/ui"
 import {
@@ -269,12 +263,14 @@ describe("SidebarPeekFrame", () => {
   })
 })
 
-describe("SidebarPeekFrame — navigation when the rail is off", () => {
+// ADR-0270 §2: the sidebar never hosts the navigation. The flyout used to lead
+// with nav rows while the icon rail was switched off; it shows the list only.
+describe("SidebarPeekFrame — the list and nothing else", () => {
   afterEach(() => {
     act(() => useUIStore.setState({ guildRailCollapsed: false }))
   })
 
-  it("leads the flyout with the nav rows while the icon rail is switched off", () => {
+  it("draws no navigation even while the icon rail is switched off", () => {
     act(() => useUIStore.setState({ guildRailCollapsed: true }))
     render(
       <SidebarPeekFrame {...frameProps} armed open>
@@ -282,30 +278,8 @@ describe("SidebarPeekFrame — navigation when the rail is off", () => {
       </SidebarPeekFrame>
     )
     const panel = screen.getByTestId("sidebar-peek-panel")
-    const nav = screen.getByTestId("sidebar-nav")
-    expect(panel).toContainElement(nav)
-    expect(
-      nav.compareDocumentPosition(screen.getByTestId("list")) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy()
-  })
-
-  it("does not repeat the nav while the icon rail is on screen", () => {
-    render(
-      <SidebarPeekFrame {...frameProps} armed open>
-        <div />
-      </SidebarPeekFrame>
-    )
-    expect(screen.queryByTestId("sidebar-nav")).toBeNull()
-  })
-
-  it("never adds the nav to the expanded (unarmed) rail, which hosts its own", () => {
-    act(() => useUIStore.setState({ guildRailCollapsed: true }))
-    render(
-      <SidebarPeekFrame {...frameProps} armed={false} open={false}>
-        <div />
-      </SidebarPeekFrame>
-    )
-    expect(screen.queryByTestId("sidebar-nav")).toBeNull()
+    expect(panel).toContainElement(screen.getByTestId("list"))
+    expect(panel.querySelector("nav")).toBeNull()
   })
 
   it("switching the rail off does not remount the list", () => {
@@ -320,7 +294,6 @@ describe("SidebarPeekFrame — navigation when the rail is off", () => {
       </SidebarPeekFrame>
     )
     act(() => useUIStore.setState({ guildRailCollapsed: true }))
-    expect(screen.getByTestId("sidebar-nav")).toBeInTheDocument()
     expect(mounts).toHaveBeenCalledTimes(1)
   })
 })

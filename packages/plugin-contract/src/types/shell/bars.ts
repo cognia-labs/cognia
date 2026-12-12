@@ -90,7 +90,9 @@ export interface BarItemMeta {
 export const TITLE_BAR_ITEMS: readonly BarItemMeta[] = [
   { id: "appIcon", bar: "title", zone: "start", i18nKey: "appIcon" },
   { id: "navArrows", bar: "title", zone: "center", i18nKey: "navArrows" },
-  { id: "workspace", bar: "title", zone: "center", i18nKey: "workspace", minWidth: "lg" },
+  // No `workspace` segment: the icon rail's switcher is the only one on the
+  // desktop (ADR-0270 §2). A stored layout that still names the id resolves
+  // without it.
   // The search pill and its command-centre caret are one segment. The caret
   // was its own `commandCenter` id once, which let it be reordered or folded
   // away from the pill it is drawn as the right half of; a stored layout that
@@ -192,8 +194,16 @@ export const STATUS_BAR_ITEMS: readonly BarItemMeta[] = [
   // "how much" from opposite ends; renders nothing until today has a turn.
   { id: "todayUsage", bar: "status", zone: "end", i18nKey: "todayUsage" },
   { id: "usage", bar: "status", zone: "end", i18nKey: "usage", desktopOnly: true },
-  { id: "accountStatus", bar: "status", zone: "end", i18nKey: "accountStatus" },
-  { id: "runStatus", bar: "status", zone: "end", i18nKey: "runStatus" },
+  // Hidden by default: the account lives on the icon rail's avatar (ADR-0270
+  // §2). There is no run-state segment — the sidebar's live band and the
+  // rail's Conversations badge carry it (§9).
+  {
+    id: "accountStatus",
+    bar: "status",
+    zone: "end",
+    i18nKey: "accountStatus",
+    defaultHidden: true,
+  },
 ] as const
 
 /** The catalog for a bar, before the platform filter. */
@@ -224,8 +234,8 @@ export function defaultBarLayout(bar: BarId): BarLayout {
  * Shipped title-bar layout: everything in canonical order, with the account
  * button and the quick-action cluster hidden.
  *
- * The account button renders in the status bar by default — having it in both
- * bars at once was the same control twice on one screen. Quick actions (pet /
+ * The account lives on the icon rail's avatar (ADR-0270 §2); both bars' account
+ * segments stay available as opt-ins. Quick actions (pet /
  * OCR / clipboard) are one-off launches that live in the Views menu rather
  * than in permanent 32px chrome.
  */
@@ -234,7 +244,8 @@ export const DEFAULT_TITLE_BAR_LAYOUT: BarLayout = defaultBarLayout("title")
 /**
  * Shipped status-bar layout: everything in canonical order, with the
  * performance monitor hidden — mounting it starts native CPU/memory sampling,
- * so it is strictly opt-in.
+ * so it is strictly opt-in — and the account segment hidden, because the
+ * rail's avatar is the account's one door.
  */
 export const DEFAULT_STATUS_BAR_LAYOUT: BarLayout = defaultBarLayout("status")
 

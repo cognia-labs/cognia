@@ -59,7 +59,7 @@ describe("getBarCatalog", () => {
 describe("resolveBarLayout", () => {
   const catalog = getBarCatalog("status", "tauri")
 
-  it("buckets the shipped default into zones, perf hidden", () => {
+  it("buckets the shipped default into zones, perf and the account hidden", () => {
     const resolved = resolveBarLayout(catalog, DEFAULT_STATUS_BAR_LAYOUT)
     expect(ids(resolved.zones.start)).toEqual([
       "connectivity",
@@ -76,11 +76,11 @@ describe("resolveBarLayout", () => {
       "agentThreads",
       "todayUsage",
       "usage",
-      "accountStatus",
-      "runStatus",
     ])
     expect(ids(resolved.zones.center)).toEqual([])
-    expect(ids(resolved.hidden)).toEqual(["terminal", "perf"])
+    // The rail's avatar is the account's door (ADR-0270 §2); the segment is
+    // an opt-in.
+    expect(ids(resolved.hidden)).toEqual(["terminal", "perf", "accountStatus"])
   })
 
   it("moves an existing layout's next run into the end cluster without losing customization", () => {
@@ -114,10 +114,10 @@ describe("resolveBarLayout", () => {
   })
 
   it("normalises a cross-zone drag back into the item's own zone", () => {
-    // "runStatus" is an end-zone item dragged to the very front. It must not
+    // "jobs" is an end-zone item dragged to the very front. It must not
     // render before the start-zone segments — it lands at its own zone's head.
     const resolved = resolveBarLayout(catalog, {
-      order: ["runStatus", ...DEFAULT_STATUS_BAR_LAYOUT.order.filter((id) => id !== "runStatus")],
+      order: ["jobs", ...DEFAULT_STATUS_BAR_LAYOUT.order.filter((id) => id !== "jobs")],
       hidden: [],
     })
     expect(ids(resolved.zones.start)).toEqual([
@@ -128,7 +128,7 @@ describe("resolveBarLayout", () => {
       "sync",
       "terminal",
     ])
-    expect(ids(resolved.zones.end)[0]).toBe("runStatus")
+    expect(ids(resolved.zones.end)[0]).toBe("jobs")
     // …and the customizer list reads in exactly the render sequence.
     expect(ids(resolved.order)).toEqual([
       ...ids(resolved.zones.start),
@@ -153,7 +153,7 @@ describe("resolveBarLayout", () => {
   })
 
   it("surfaces a catalog item the stored order never mentioned", () => {
-    const resolved = resolveBarLayout(catalog, { order: ["runStatus"], hidden: [] })
+    const resolved = resolveBarLayout(catalog, { order: ["jobs"], hidden: [] })
     expect(ids(resolved.visible)).toContain("connectivity")
   })
 })
@@ -219,17 +219,17 @@ describe("isDefaultBarLayout", () => {
 })
 
 describe("splitStatusBarScopes", () => {
-  it("keeps app-wide runStatus global and respects hidden items and order", () => {
+  it("keeps app-wide segments global and respects hidden items and order", () => {
     const catalog = getBarCatalog("status", "tauri")
     const resolved = resolveBarLayout(catalog, {
-      order: ["sync", "connectivity", "branch", "executionHost", "runStatus", "jobs"],
+      order: ["sync", "connectivity", "branch", "executionHost", "notifications", "jobs"],
       hidden: ["branch"],
     })
     const scopes = splitStatusBarScopes(resolved)
     expect(ids(scopes.session)).toEqual(
       ids(resolved.visible).filter((id) => ["sync", "connectivity", "executionHost"].includes(id))
     )
-    expect(ids(scopes.global)).toContain("runStatus")
+    expect(ids(scopes.global)).toContain("notifications")
     expect(ids(scopes.global)).not.toContain("branch")
     expect([...scopes.session, ...scopes.global]).toHaveLength(resolved.visible.length)
   })

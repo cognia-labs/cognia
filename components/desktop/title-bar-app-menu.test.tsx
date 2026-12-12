@@ -91,7 +91,7 @@ test("toggles reflect the controller's state and run on change", async () => {
       command === "toggle-sidebar"
         ? { checked: true }
         : command === "toggle-guild-rail"
-          ? { checked: false, noteKey: "view.guildRailFolded" }
+          ? { checked: false }
           : {},
   })
   const user = userEvent.setup()
@@ -101,7 +101,6 @@ test("toggles reflect the controller's state and run on change", async () => {
   expect(sidebar).toHaveAttribute("aria-checked", "true")
   const rail = screen.getByTestId("app-menu-menubar-toggle-guild-rail")
   expect(rail).toHaveAttribute("aria-checked", "false")
-  expect(rail).toHaveTextContent("desktop.menu.view.guildRailFolded")
   await user.click(sidebar)
   expect(controller.run).toHaveBeenCalledWith("toggle-sidebar")
 })

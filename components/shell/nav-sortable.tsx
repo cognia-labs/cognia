@@ -2,8 +2,8 @@
 
 /**
  * Drag-to-reorder for the navigation's own lists — the rail's pinned
- * features, workspace modes and teams, and the same lists as rows in the
- * expanded sidebar (`sidebar-nav-section.tsx`).
+ * features and workspace modes, and the teams in the expanded sidebar's guild
+ * accordion.
  *
  * Deliberately thinner than the customizer's dnd plumbing
  * (`customizer-list.tsx`): these items are live navigation, so the whole

@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -134,11 +134,9 @@ jest.mock("@/lib/tauri/webview-zoom", () => {
   return { ...actual, applyZoom: (n: number) => mockApplyZoom(n) }
 })
 
-import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { TitleBarLayoutControls } from "./title-bar-layout-controls"
 
 beforeEach(() => {
-  act(() => useShellColumnsStore.setState({ sidebarHostsNav: false, sidebarNavHostCount: 0 }))
   mockUiState.sidebarCollapsed = false
   mockUiState.guildRailCollapsed = false
   mockUiState.statusBarCollapsed = false
@@ -240,16 +238,11 @@ describe("TitleBarLayoutControls", () => {
     expect(sidebarItem).toHaveAttribute("aria-checked", "true")
   })
 
-  it("says the rail is folded into the sidebar while that hosts the navigation", () => {
-    act(() => useShellColumnsStore.setState({ sidebarHostsNav: true }))
+  it("toggles the rail with no folded hint: the rail is never folded into the sidebar", () => {
     render(<TitleBarLayoutControls />)
-    // The checkbox still reports the preference (rail on)…
     const railItem = screen.getByTestId("views-toggle-guild-rail")
     expect(railItem).toHaveAttribute("aria-checked", "true")
-    // …and says why no rail is drawn right now.
-    expect(screen.getByTestId("views-guild-rail-folded")).toHaveTextContent("guildRailFolded")
-    // The toggle keeps working — it is the preference for when the rail is
-    // back (sidebar collapsed, or any other route).
+    expect(screen.queryByTestId("views-guild-rail-folded")).toBeNull()
     fireEvent.click(railItem)
     expect(mockToggleGuildRail).toHaveBeenCalled()
   })
