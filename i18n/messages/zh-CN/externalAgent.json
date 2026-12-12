@@ -523,7 +523,21 @@
       "publishHeld": "沙箱会保留到截止时间，并持续重试推送",
       "publishDiscarded": "沙箱在工作推送或保存之前到达截止时间，这些更改已丢失"
     },
-    "unknown": "无法识别的放置结果"
+    "unknown": "无法识别的放置结果",
+    "waiting": "等待容量",
+    "waitingTooltip": {
+      "ledger": "在 {provider} 的队列中排第 {position} 位：{dimension}不足。",
+      "queued": "在 {provider} 的队列中排第 {position} 位，前面还有更早的启动。",
+      "providerFull": "{provider} 报告已满，本次启动会一直重试，直到排队截止。",
+      "person": "由人工发起，排在自动任务之前。"
+    },
+    "dimension": {
+      "cpuMillis": "CPU",
+      "memoryMib": "内存",
+      "ephemeralStorageMib": "磁盘",
+      "volumeMib": "工作区卷",
+      "instances": "实例数"
+    }
   },
   "runCommand": "运行 /{name}",
   "runtimes": {

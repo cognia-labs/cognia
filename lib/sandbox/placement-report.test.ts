@@ -144,6 +144,44 @@ describe("readPlacementEvent", () => {
     expect(readPlacementEvent({ agentId: "a1" })?.kind).toBe("unknown")
   })
 
+  it("reads a start waiting for capacity, keeping only what the Host sent", () => {
+    expect(
+      readPlacementEvent({
+        agentId: "a1",
+        placement: {
+          kind: "waiting",
+          provider: "cloud",
+          reason: "ledger",
+          wait: { position: 2, dimension: "memoryMib", band: "derived" },
+        },
+      })
+    ).toEqual({
+      agentId: "a1",
+      kind: "waiting",
+      provider: "cloud",
+      wait: {
+        provider: "cloud",
+        reason: "ledger",
+        position: 2,
+        dimension: "memoryMib",
+        band: "derived",
+      },
+    })
+    // A dimension or reason this build does not know is dropped, not guessed.
+    expect(
+      readPlacementEvent({
+        agentId: "a1",
+        placement: {
+          kind: "waiting",
+          provider: "cloud",
+          reason: "provider_full",
+          detail: "429",
+          wait: { position: 1, dimension: "gpus", band: "robots" },
+        },
+      })?.wait
+    ).toEqual({ provider: "cloud", reason: "provider_full", position: 1, detail: "429" })
+  })
+
   it("rejects an event with no agent to attribute it to", () => {
     expect(readPlacementEvent(null)).toBeNull()
     expect(readPlacementEvent("sandbox")).toBeNull()

@@ -45,7 +45,6 @@
       "unknown": "主机无法为本次运行创建沙箱（{code}），已在沙箱外继续。",
       "volumeUnavailable": "沙箱数据卷不可用，本次运行已在沙箱外继续。",
       "providerUnreachable": "无法连接沙箱提供方，因此本次运行在沙箱外继续。",
-      "providerCapacity": "沙箱提供方已达到并发沙箱上限，因此本次运行在沙箱外继续。",
       "providerRejected": "沙箱提供方拒绝启动沙箱，因此本次运行在沙箱外继续。",
       "workspaceCloneFailed": "远程沙箱无法克隆仓库，因此本次运行在沙箱外继续。",
       "serviceUnavailable": "沙箱无法访问所需的主机服务，因此本次运行在沙箱外继续。",

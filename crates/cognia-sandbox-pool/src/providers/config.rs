@@ -114,6 +114,14 @@ pub struct ProviderLimitsConfig {
     pub max_lifetime_secs: u64,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
+    /// This Host's share of the provider's CPU, memory and ephemeral storage
+    /// (ADR-0269). Absent: only `maxConcurrent` bounds them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cpu_millis: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_memory_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_storage_mib: Option<u64>,
 }
 
 fn default_max_concurrent() -> u32 {
@@ -132,6 +140,9 @@ impl Default for ProviderLimitsConfig {
             max_concurrent: DEFAULT_MAX_CONCURRENT,
             max_lifetime_secs: DEFAULT_MAX_LIFETIME_SECS,
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+            max_cpu_millis: None,
+            max_memory_mib: None,
+            max_storage_mib: None,
         }
     }
 }
@@ -142,6 +153,11 @@ impl ProviderLimitsConfig {
             max_concurrent: self.max_concurrent,
             max_lifetime: Duration::from_secs(self.max_lifetime_secs),
             idle_timeout: Duration::from_secs(self.idle_timeout_secs),
+            totals: crate::remote::ResourceTotals {
+                cpu_millis: self.max_cpu_millis,
+                memory_mib: self.max_memory_mib,
+                storage_mib: self.max_storage_mib,
+            },
         }
     }
 }
@@ -225,6 +241,18 @@ impl SandboxProvidersFile {
                 return Err(error(
                     "provider_limits_invalid",
                     format!("{}: maxConcurrent is 1-256", provider.id),
+                ));
+            }
+            if [limits.max_cpu_millis, limits.max_memory_mib, limits.max_storage_mib]
+                .into_iter()
+                .any(|total| total == Some(0))
+            {
+                return Err(error(
+                    "provider_limits_invalid",
+                    format!(
+                        "{}: maxCpuMillis, maxMemoryMib and maxStorageMib must be positive",
+                        provider.id
+                    ),
                 ));
             }
             if !(300..=86_400).contains(&limits.max_lifetime_secs) {
@@ -372,6 +400,31 @@ mod tests {
     }
 
     #[test]
+    fn a_hosts_share_of_a_provider_becomes_its_capacity_budget() {
+        let parsed = file(json!({
+            "version": 1,
+            "providers": [{ "id": "cluster", "kind": "kubernetes", "credential": { "file": "/k" },
+                "limits": { "maxConcurrent": 4, "maxCpuMillis": 16000, "maxMemoryMib": 32768,
+                            "maxStorageMib": 102400 } }]
+        }))
+        .unwrap();
+        let budget = parsed.providers[0].limits.limits().budget();
+        assert_eq!(budget.cpu_millis, Some(16000));
+        assert_eq!(budget.memory_mib, Some(32768));
+        assert_eq!(budget.ephemeral_storage_mib, Some(102400));
+        assert_eq!(budget.volume_mib, None);
+        assert_eq!(budget.instances, Some(4));
+
+        let zero = file(json!({
+            "version": 1,
+            "providers": [{ "id": "cluster", "kind": "kubernetes", "credential": { "file": "/k" },
+                "limits": { "maxMemoryMib": 0 } }]
+        }))
+        .unwrap_err();
+        assert_eq!(zero.code, "provider_limits_invalid");
+    }
+
+    #[test]
     fn a_file_names_providers_with_defaults_for_their_limits() {
         let parsed = file(json!({
             "version": 1,
@@ -390,6 +443,8 @@ mod tests {
         let limits = parsed.providers[1].limits.limits();
         assert_eq!(limits.idle_timeout, Duration::from_secs(600));
         assert_eq!(parsed.providers[1].settings["namespace"], "sbx");
+        assert_eq!(limits.budget().cpu_millis, None, "totals are unbudgeted unless set");
+        assert_eq!(limits.budget().instances, Some(8));
     }
 
     #[test]

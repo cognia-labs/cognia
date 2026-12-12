@@ -1066,6 +1066,7 @@ mod tests {
                     max_concurrent: 4,
                     max_lifetime: Duration::from_secs(7200),
                     idle_timeout: Duration::from_secs(600),
+                    totals: Default::default(),
                 }),
             },
             backend,
@@ -1291,6 +1292,7 @@ mod tests {
                 max_concurrent: 2,
                 max_lifetime: Duration::from_secs(3600),
                 idle_timeout: Duration::from_secs(300),
+                totals: Default::default(),
             }),
         };
         let set = ProviderSet::new(vec![local, cluster], Some("cluster".into())).unwrap();

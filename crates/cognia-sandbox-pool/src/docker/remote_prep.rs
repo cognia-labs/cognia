@@ -7,7 +7,8 @@
 //! 1. admit the spec against the tiers the provider attests;
 //! 2. refuse an egress tier the provider cannot enforce when isolation is
 //!    mandatory;
-//! 3. take a provider slot ([`RemoteLimits::max_concurrent`]);
+//! 3. take a capacity lease on the provider's ledger (ADR-0269), waiting in
+//!    its queue when the provider is full;
 //! 4. reuse a retained persistent instance by runtime key, or provision one
 //!    with the bundle injected natively and the lifetime written into the
 //!    provider's own TTL;
@@ -34,6 +35,7 @@ use super::persistent::{
 };
 use super::services::{pump_bridge, BridgeGuard, BridgeTarget};
 use super::*;
+use crate::capacity::{CapacityLedger, Lease, LeaseRequest, Origin, Resources, WaitReport};
 use crate::delivery::{CleanupState, DeliveryStore, TaskDeliveryRecord};
 use crate::git_proxy::{is_valid_branch, GitProxy, GitProxyConfig};
 use crate::remote::{
@@ -49,6 +51,83 @@ pub const PROVIDER_LABEL: &str = "cognia.provider";
 /// Unix seconds after which the instance is destroyed, on every instance, so
 /// a Host that restarts still knows the deadline of what it adopts.
 pub const EXPIRES_AT_LABEL: &str = "cognia.expires-at";
+/// What the instance was charged (`cpu-memory-storage-volume`, millicores and
+/// MiB), so a Host that adopts it after a restart charges it the same.
+pub const SIZE_LABEL: &str = "cognia.size";
+
+fn size_label(size: &Resources) -> String {
+    format!(
+        "{}-{}-{}-{}",
+        size.cpu_millis, size.memory_mib, size.ephemeral_storage_mib, size.volume_mib
+    )
+}
+
+/// What an adopted instance holds: its [`SIZE_LABEL`], or one instance and no
+/// resources for one created before the label existed.
+fn adopted_size(labels: &BTreeMap<String, String>) -> Resources {
+    let parts: Vec<u64> = labels
+        .get(SIZE_LABEL)
+        .map(|value| {
+            value
+                .split('-')
+                .filter_map(|part| part.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    match parts.as_slice() {
+        [cpu, memory, storage, volume] => Resources {
+            cpu_millis: *cpu,
+            memory_mib: *memory,
+            ephemeral_storage_mib: *storage,
+            volume_mib: *volume,
+            instances: 1,
+        },
+        _ => Resources {
+            instances: 1,
+            ..Resources::default()
+        },
+    }
+}
+
+/// Who asks the ledger for a new instance, and where its wait is reported.
+pub(super) struct LeaseAsk {
+    request: Resources,
+    origin: Origin,
+    owner: String,
+    agent_id: String,
+    sink: Arc<dyn ExternalAgentEventSink>,
+}
+
+/// The placement a start reports while it waits for capacity (ADR-0269):
+/// the final placement replaces it once the start gets its lease. `reason`
+/// is `ledger` when this Host's share is full, `provider_full` when the
+/// provider itself refused for quota (its message in `detail`).
+fn waiting_placement(
+    provider: &str,
+    report: &WaitReport,
+    reason: &str,
+    detail: Option<&str>,
+) -> Value {
+    let mut placement = json!({
+        "kind": "waiting",
+        "provider": provider,
+        "reason": reason,
+        "wait": report,
+    });
+    if let Some(detail) = detail {
+        placement["detail"] = json!(detail);
+    }
+    placement
+}
+
+/// The provider's own answer that it is full (an E2B 429, a Kubernetes quota
+/// refusal, a Pod evicted or unschedulable while starting). It is a wait, not
+/// a fault (ADR-0269): the start retries until its queue deadline.
+const PROVIDER_FULL: &str = "sandbox_provider_capacity";
+/// First retry after the provider said it is full; doubles up to
+/// [`PROVIDER_FULL_RETRY_MAX`].
+const PROVIDER_FULL_RETRY: Duration = Duration::from_secs(30);
+const PROVIDER_FULL_RETRY_MAX: Duration = Duration::from_secs(300);
 
 /// The bundled, static git (ADR-0183 `common/`).
 fn git_binary() -> String {
@@ -105,7 +184,9 @@ pub(crate) struct RemoteParts {
     pub(super) provider_id: String,
     pub(super) provisioner: Arc<dyn RemoteProvisioner>,
     pub(super) limits: RemoteLimits,
-    slots: Arc<tokio::sync::Semaphore>,
+    /// Every instance this process tracks holds a lease on it until the
+    /// provider confirms the instance is gone.
+    pub(super) ledger: CapacityLedger,
     instances: Mutex<HashMap<String, Instance>>,
     reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Where a workspace that could not be pushed is exported to; unset, a
@@ -123,9 +204,9 @@ impl Drop for RemoteParts {
     }
 }
 
-/// One instance this process holds a slot for.
+/// One instance this process holds a capacity lease for.
 struct Instance {
-    _slot: tokio::sync::OwnedSemaphorePermit,
+    _lease: Lease,
     persistent: bool,
     deadline: tokio::time::Instant,
     /// Agent ids with a live session in it.
@@ -214,13 +295,13 @@ impl HeldPublish {
 
 impl Instance {
     fn new(
-        slot: tokio::sync::OwnedSemaphorePermit,
+        lease: Lease,
         persistent: bool,
         deadline: tokio::time::Instant,
         idle_since: Option<tokio::time::Instant>,
     ) -> Self {
         Self {
-            _slot: slot,
+            _lease: lease,
             persistent,
             deadline,
             sessions: BTreeSet::new(),
@@ -446,9 +527,9 @@ impl RemoteParts {
             provider_id,
             provisioner,
             limits,
-            slots: Arc::new(tokio::sync::Semaphore::new(
-                limits.max_concurrent.max(1) as usize,
-            )),
+            // No share is reserved for a person until a placement carries its
+            // origin (ADR-0269 C4); until then every start is derived.
+            ledger: CapacityLedger::new(limits.budget(), Resources::default()),
             instances: Mutex::new(HashMap::new()),
             reaper: Mutex::new(None),
             recovery_dir: std::sync::OnceLock::new(),
@@ -632,7 +713,7 @@ impl DockerSandboxBackend {
         config: ExternalAgentSpawnConfig,
         sink: Arc<dyn ExternalAgentEventSink>,
         // Held through preparation: the slot, the cancellation reservation.
-        _leases: OperationLeases,
+        mut leases: OperationLeases,
         gateway: Option<cognia_external_agent::spawn_authority::GatewayAuthority>,
         tool_hosts: Vec<crate::runtime::ToolHostService>,
         nonce: String,
@@ -708,6 +789,16 @@ impl DockerSandboxBackend {
         let bundle_registry_auth = self.delegated_auth(remote, &bundle.registry)?;
         let (user, _) = target_user(&admitted.spec.user, admitted.admission.actual_tier);
         let persistent = admitted.spec.lifecycle == SandboxLifecycleKind::Persistent;
+        let ask = LeaseAsk {
+            request: Resources::instance_of(&admitted.admission.size_class),
+            origin: Origin::Derived,
+            owner: placement
+                .binding()
+                .map(|binding| binding.actor_user_id.clone())
+                .unwrap_or_else(|| "host".to_string()),
+            agent_id: id.clone(),
+            sink: Arc::clone(&sink),
+        };
         let ephemeral_identity = format!("{id}:{}", uuid::Uuid::new_v4());
         let profile = runtime_profile(
             &admitted.admission.size_class,
@@ -778,6 +869,7 @@ impl DockerSandboxBackend {
         labels.insert("cognia.spec-digest".into(), admitted.spec.spec_digest.clone());
         labels.insert(PROVIDER_LABEL.into(), remote.provider_id.clone());
         labels.insert(EXPIRES_AT_LABEL.into(), expires_at.to_string());
+        labels.insert(SIZE_LABEL.into(), size_label(&ask.request));
         let request = ProvisionRequest {
             name: instance_name(&self.config.deployment_id, &key),
             labels,
@@ -801,11 +893,24 @@ impl DockerSandboxBackend {
         let lock = self.stage_lock(&format!("remote:{key}"));
         let _guard = lock.lock().await;
         let (instance, fresh, claim) = match persistent {
-            true => match self.retained_remote_instance(&key, &id).await? {
+            true => match self
+                .retained_remote_instance(&key, &id, &ask, &mut leases._prepare)
+                .await?
+            {
                 Some((instance, claim)) => (instance, false, Some(claim)),
-                None => (self.provision_instance(&request, persistent).await?, true, None),
+                None => (
+                    self.provision_instance(&request, persistent, &ask, &mut leases._prepare)
+                        .await?,
+                    true,
+                    None,
+                ),
             },
-            false => (self.provision_instance(&request, persistent).await?, true, None),
+            false => (
+                self.provision_instance(&request, persistent, &ask, &mut leases._prepare)
+                    .await?,
+                true,
+                None,
+            ),
         };
         // Until the session owns it, a failure destroys what was created.
         let mut teardown = InstanceTeardown {
@@ -956,6 +1061,8 @@ impl DockerSandboxBackend {
         &self,
         key: &str,
         agent_id: &str,
+        ask: &LeaseAsk,
+        prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<Option<(String, RemoteClaim)>, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
         let owned = self
@@ -1003,10 +1110,11 @@ impl DockerSandboxBackend {
             };
         }
         // An instance this process does not track yet (adopted after a
-        // restart) takes a capacity slot before anything restarts it: at
+        // restart) takes a capacity lease before anything restarts it: at
         // capacity it stays as it is, instead of running untracked.
         if !remote.instances.lock().contains_key(&existing.id) {
-            let slot = self.remote_slot().await?;
+            let queue = tokio::time::Instant::now() + ask.origin.queue_deadline();
+            let slot = self.remote_lease(ask, queue, prepare).await?;
             let deadline = deadline_from_labels(&existing.labels, remote.limits.max_lifetime);
             remote
                 .instances
@@ -1093,40 +1201,114 @@ impl DockerSandboxBackend {
         }
     }
 
-    async fn remote_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, SandboxSpawnError> {
+    /// A lease for one new instance on the provider's ledger (ADR-0269).
+    ///
+    /// A full ledger queues the start: each change of its place is reported
+    /// as a `waiting` placement, and while it waits it gives its preparation
+    /// slot back, so a long wait never holds up preparations elsewhere. At the
+    /// queue deadline it is refused, never a fault, so a busy provider cannot
+    /// send the agent to the unsandboxed path.
+    async fn remote_lease(
+        &self,
+        ask: &LeaseAsk,
+        deadline: tokio::time::Instant,
+        prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Result<Lease, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
-        if remote.instances.lock().len() >= remote.limits.max_concurrent.max(1) as usize {
-            return Err(fault(
-                "sandbox_provider_capacity",
-                "the remote provider is at capacity",
+        let mut gave_back = false;
+        let leased = remote
+            .ledger
+            .acquire(
+                LeaseRequest {
+                    op_id: format!("{}:{}", ask.agent_id, uuid::Uuid::new_v4()),
+                    request: ask.request,
+                    origin: ask.origin,
+                    owner: ask.owner.clone(),
+                },
+                deadline.saturating_duration_since(tokio::time::Instant::now()),
+                |report| {
+                    gave_back |= prepare.take().is_some();
+                    ask.sink.sandbox_placement(
+                        &ask.agent_id,
+                        &waiting_placement(&remote.provider_id, report, "ledger", None),
+                    );
+                },
+            )
+            .await
+            .map_err(|refusal| {
+                refused(
+                    refusal.code(),
+                    format!("the {} provider: {refusal}", remote.provider_id),
+                )
+            })?;
+        if gave_back {
+            *prepare = Some(Arc::new(
+                self.prepare_slots
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("preparation semaphore stays open"),
             ));
         }
-        tokio::time::timeout(CAPACITY_WAIT, remote.slots.clone().acquire_owned())
-            .await
-            .map_err(|_| {
-                fault(
-                    "sandbox_provider_capacity",
-                    format!(
-                        "the {} provider is at its limit of {} instances",
-                        remote.provider_id, remote.limits.max_concurrent
-                    ),
-                )
-            })?
-            .map_err(|_| fault("sandbox_provider_capacity", "the provider is shutting down"))
+        Ok(leased)
     }
 
     async fn provision_instance(
         &self,
         request: &ProvisionRequest,
         persistent: bool,
+        ask: &LeaseAsk,
+        prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<String, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
-        let slot = self.remote_slot().await?;
-        let instance = match remote.provisioner.provision(request).await {
-            Ok(instance) => instance,
-            Err(error) => {
-                self.track_provision_leftovers(request, slot).await;
-                return Err(error);
+        let queue = tokio::time::Instant::now() + ask.origin.queue_deadline();
+        let mut retry = PROVIDER_FULL_RETRY;
+        let (slot, instance) = loop {
+            let slot = self.remote_lease(ask, queue, prepare).await?;
+            match remote.provisioner.provision(request).await {
+                Ok(instance) => break (slot, instance),
+                Err(error) if error.code == PROVIDER_FULL => {
+                    // Whatever the refused attempt left keeps its lease.
+                    self.track_provision_leftovers(request, slot).await;
+                    if tokio::time::Instant::now() + retry > queue {
+                        return Err(refused(
+                            "sandbox_capacity_timeout",
+                            format!(
+                                "the {} provider stayed full: {}",
+                                remote.provider_id, error.message
+                            ),
+                        ));
+                    }
+                    ask.sink.sandbox_placement(
+                        &ask.agent_id,
+                        &waiting_placement(
+                            &remote.provider_id,
+                            &WaitReport {
+                                position: 1,
+                                dimension: None,
+                                band: ask.origin,
+                            },
+                            "provider_full",
+                            Some(&error.message),
+                        ),
+                    );
+                    let gave_back = prepare.take().is_some();
+                    tokio::time::sleep(retry).await;
+                    retry = (retry * 2).min(PROVIDER_FULL_RETRY_MAX);
+                    if gave_back {
+                        *prepare = Some(Arc::new(
+                            self.prepare_slots
+                                .clone()
+                                .acquire_owned()
+                                .await
+                                .expect("preparation semaphore stays open"),
+                        ));
+                    }
+                }
+                Err(error) => {
+                    self.track_provision_leftovers(request, slot).await;
+                    return Err(error);
+                }
             }
         };
         remote.instances.lock().insert(
@@ -1145,13 +1327,9 @@ impl DockerSandboxBackend {
     /// confirm removed: a Kubernetes Pod still terminating on an unreachable
     /// node, or a create that landed after its answer timed out. Track each
     /// one carrying this request's runtime key as a removal to retry, holding
-    /// the slot, so the capacity is not handed out again until the provider
+    /// a lease, so the capacity is not handed out again until the provider
     /// confirms the instance is gone.
-    async fn track_provision_leftovers(
-        &self,
-        request: &ProvisionRequest,
-        slot: tokio::sync::OwnedSemaphorePermit,
-    ) {
+    async fn track_provision_leftovers(&self, request: &ProvisionRequest, slot: Lease) {
         let Some(remote) = self.remote.as_ref() else {
             return;
         };
@@ -1179,10 +1357,14 @@ impl DockerSandboxBackend {
             if instances.contains_key(&item.id) {
                 continue;
             }
+            // The first leftover keeps the failed start's lease; any other
+            // one is there all the same, so it is charged as it stands.
             let permit = slot.take().unwrap_or_else(|| {
-                Arc::new(tokio::sync::Semaphore::new(1))
-                    .try_acquire_owned()
-                    .expect("the leftover slot")
+                remote.ledger.charge_existing(
+                    &format!("leftover:{}", item.id),
+                    adopted_size(&item.labels),
+                    "host",
+                )
             });
             let mut entry = Instance::new(
                 permit,
@@ -2438,12 +2620,13 @@ impl DockerSandboxBackend {
             // Adopt even an orphan being removed so failed removal remains
             // tracked and retries, including when boot found more instances
             // than the newly configured capacity.
-            let slot = match remote.slots.clone().try_acquire_owned() {
-                Ok(slot) => slot,
-                Err(_) => {
-                    Arc::new(tokio::sync::Semaphore::new(1)).try_acquire_owned().expect("the orphan slot")
-                }
-            };
+            // It runs and may be billed, so it is charged even past the
+            // budget; new starts wait until enough of it is released.
+            let slot = remote.ledger.charge_existing(
+                &format!("adopted:{}", item.id),
+                adopted_size(&item.labels),
+                "host",
+            );
             let mut adopted = Instance::new(
                 slot,
                 persistent,
@@ -2693,6 +2876,7 @@ mod tests {
             max_concurrent,
             max_lifetime: Duration::from_secs(3600),
             idle_timeout: Duration::from_secs(600),
+            totals: Default::default(),
         }
     }
 
@@ -2771,6 +2955,20 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             panic!("timed out waiting for {what}");
+        }
+    }
+
+    /// What a test spawn asks the ledger for: one instance, as derived work.
+    fn ask(remote: &Remote, agent_id: &str) -> LeaseAsk {
+        LeaseAsk {
+            request: Resources {
+                instances: 1,
+                ..Resources::default()
+            },
+            origin: Origin::Derived,
+            owner: "host".into(),
+            agent_id: agent_id.into(),
+            sink: EmitterEventSink::new(remote.emitter.clone()),
         }
     }
 
@@ -3556,7 +3754,11 @@ mod tests {
             .await;
         let parts = remote.backend.remote.as_ref().unwrap();
         assert_eq!(parts.snapshot(), (1, 0), "still tracked: it may still be billed");
-        assert_eq!(parts.slots.available_permits(), 0, "its slot stays taken");
+        assert_eq!(
+            parts.ledger.view().held.instances,
+            1,
+            "its lease stays taken"
+        );
         assert!(remote.fake.instances.lock().contains_key("instance-1"));
 
         tokio::time::advance(DESTROY_RETRY_BASE + Duration::from_secs(1)).await;
@@ -3579,7 +3781,7 @@ mod tests {
             })
             .await;
         assert_eq!(parts.snapshot(), (0, 0));
-        assert_eq!(parts.slots.available_permits(), 1);
+        assert_eq!(parts.ledger.view().held, Resources::default());
     }
 
     #[tokio::test(start_paused = true)]
@@ -3698,7 +3900,12 @@ mod tests {
         // A spawn has chosen the idle instance and is still attaching.
         let (instance, claim) = remote
             .backend
-            .retained_remote_instance(&provisioned_key(&remote), "agent-2")
+            .retained_remote_instance(
+                &provisioned_key(&remote),
+                "agent-2",
+                &ask(&remote, "agent-2"),
+                &mut None,
+            )
             .await
             .unwrap()
             .expect("the retained instance");
@@ -3735,7 +3942,12 @@ mod tests {
 
         let reused = remote
             .backend
-            .retained_remote_instance(&provisioned_key(&remote), "agent-2")
+            .retained_remote_instance(
+                &provisioned_key(&remote),
+                "agent-2",
+                &ask(&remote, "agent-2"),
+                &mut None,
+            )
             .await
             .unwrap();
 
@@ -3749,21 +3961,38 @@ mod tests {
         let (remote, environment) = persistent_idle_instance(1).await;
         let remote_parts = remote.backend.remote.as_ref().unwrap();
         // After a restart this process no longer tracks it, it has stopped,
-        // and other work holds the only slot.
+        // and other work holds the only instance.
         remote_parts.instances.lock().remove("instance-1");
         remote.fake.stop_runtime("instance-1").await.unwrap();
-        let permit = remote_parts.slots.clone().try_acquire_owned().unwrap();
+        let other = remote_parts.ledger.charge_existing(
+            "other",
+            Resources {
+                instances: 1,
+                ..Resources::default()
+            },
+            "host",
+        );
         remote_parts.instances.lock().insert(
             "other".into(),
-            Instance::new(permit, false, tokio::time::Instant::now() + Duration::from_secs(3600), None),
+            Instance::new(
+                other,
+                false,
+                tokio::time::Instant::now() + Duration::from_secs(36_000),
+                None,
+            ),
         );
 
+        // It waits for capacity, then is refused at the queue deadline: a
+        // refusal, so a busy provider never sends it to the unsandboxed path.
         let error = remote
             .spawn(remote_config("agent-2", &environment))
             .await
             .unwrap_err();
 
-        assert_eq!(error.code, "sandbox_provider_capacity");
+        assert_eq!(error.code, "sandbox_capacity_timeout");
+        assert_eq!(error.kind, SandboxErrorKind::Refused);
+        let waited = remote.events(PLACEMENT_CHANNEL);
+        assert_eq!(waited.last().unwrap()["placement"]["kind"], "waiting");
         assert!(!remote.fake.instances.lock()["instance-1"].1, "never restarted");
         assert!(!remote_parts.instances.lock().contains_key("instance-1"));
     }
@@ -3788,19 +4017,48 @@ mod tests {
             .get("instance-1")
             .is_some_and(|entry| entry.destroy_retry.is_some()));
 
-        // Its slot is not handed out while the provider has not confirmed.
+        // Its lease is not handed out while the provider has not confirmed:
+        // the next start waits for it.
         *remote.fake.provision_error.lock() = None;
-        let error = remote.spawn(remote_config("b", &environment)).await.unwrap_err();
-        assert_eq!(error.code, "sandbox_provider_capacity");
+        let waiting = {
+            let backend = remote.backend.clone();
+            let emitter = remote.emitter.clone();
+            let config = remote_config("b", &environment);
+            tokio::spawn(async move {
+                backend
+                    .spawn_sandboxed(config, EmitterEventSink::new(emitter))
+                    .await
+            })
+        };
+        remote
+            .until("the start to wait", |remote| {
+                remote
+                    .events(PLACEMENT_CHANNEL)
+                    .iter()
+                    .any(|event| event["placement"]["kind"] == "waiting")
+            })
+            .await;
+        let wait = remote.events(PLACEMENT_CHANNEL)[0]["placement"].clone();
+        assert_eq!(wait["provider"], "cloud");
+        assert_eq!(wait["wait"]["position"], 1);
+        assert_eq!(wait["wait"]["dimension"], "instances");
+        assert_eq!(wait["wait"]["band"], "derived");
+        assert_eq!(
+            remote.backend.prepare_slots.available_permits(),
+            MAX_CONCURRENT_PREPARES,
+            "a waiting start gives its preparation slot back"
+        );
 
-        // The first retried removal is refused; the next one confirms.
+        // The first retried removal is refused; the next one confirms, and
+        // the waiting start goes ahead.
         tokio::time::advance(Duration::from_secs(16)).await;
         remote.backend.sweep_remote_instances().await;
         assert!(remote.fake.removed.lock().is_empty());
+        assert!(!waiting.is_finished());
         tokio::time::advance(Duration::from_secs(31)).await;
         remote.backend.sweep_remote_instances().await;
         assert_eq!(remote.fake.removed.lock().clone(), vec!["instance-1".to_string()]);
-        remote.spawn(remote_config("c", &environment)).await.unwrap();
+        waiting.await.unwrap().unwrap();
         remote.backend.kill_all().await.unwrap();
     }
 
@@ -3820,18 +4078,133 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_provider_at_its_limit_is_a_capacity_fault() {
+    async fn a_provider_at_its_limit_queues_the_start_until_an_instance_is_gone() {
         let environment = spec(EgressTier::Off, None);
         let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), 1);
         remote.spawn(remote_config("agent-1", &environment)).await.unwrap();
+        let waiting = {
+            let backend = remote.backend.clone();
+            let emitter = remote.emitter.clone();
+            let config = remote_config("agent-2", &environment);
+            tokio::spawn(async move {
+                backend
+                    .spawn_sandboxed(config, EmitterEventSink::new(emitter))
+                    .await
+            })
+        };
+        remote
+            .until("agent-2 to wait", |remote| {
+                remote.events(PLACEMENT_CHANNEL).iter().any(|event| {
+                    event["agentId"] == "agent-2" && event["placement"]["kind"] == "waiting"
+                })
+            })
+            .await;
+        assert_eq!(
+            remote.fake.provisions.lock().len(),
+            1,
+            "nothing provisioned while it waits"
+        );
+
+        // agent-1's ephemeral instance is destroyed when its session ends,
+        // which releases its lease.
+        remote.exit_session();
+        waiting.await.unwrap().unwrap();
+        assert_eq!(remote.fake.provisions.lock().len(), 2);
+        let last = remote.events(PLACEMENT_CHANNEL).last().unwrap().clone();
+        assert_eq!(last["agentId"], "agent-2");
+        assert_eq!(
+            last["placement"]["kind"], "sandbox",
+            "the final placement replaces the wait"
+        );
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_that_says_it_is_full_is_waited_out_not_fallen_back_from() {
+        let environment = spec(EgressTier::Off, None);
+        let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), 4);
+        *remote.fake.provision_error.lock() = Some(SandboxSpawnError::fault(
+            "sandbox_provider_capacity",
+            "429: concurrency limit",
+        ));
+        let waiting = {
+            let backend = remote.backend.clone();
+            let emitter = remote.emitter.clone();
+            let config = remote_config("agent-1", &environment);
+            tokio::spawn(async move {
+                backend
+                    .spawn_sandboxed(config, EmitterEventSink::new(emitter))
+                    .await
+            })
+        };
+        remote
+            .until("the provider-full wait", |remote| {
+                remote
+                    .events(PLACEMENT_CHANNEL)
+                    .iter()
+                    .any(|event| event["placement"]["reason"] == "provider_full")
+            })
+            .await;
+        let wait = remote.events(PLACEMENT_CHANNEL)[0]["placement"].clone();
+        assert_eq!(wait["kind"], "waiting");
+        assert_eq!(wait["detail"], "429: concurrency limit");
+        assert_eq!(
+            remote.backend.remote.as_ref().unwrap().ledger.view().held,
+            Resources::default(),
+            "a refused attempt leaves no lease behind"
+        );
+
+        *remote.fake.provision_error.lock() = None;
+        waiting.await.unwrap().unwrap();
+        assert_eq!(
+            remote.fake.provisions.lock().len(),
+            2,
+            "one refused, one retried"
+        );
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_that_stays_full_is_refused_at_the_queue_deadline() {
+        let environment = spec(EgressTier::Off, None);
+        let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), 4);
+        *remote.fake.provision_error.lock() = Some(SandboxSpawnError::fault(
+            "sandbox_provider_capacity",
+            "exceeded quota",
+        ));
         let error = remote
-            .spawn(remote_config("agent-2", &environment))
+            .spawn(remote_config("agent-1", &environment))
             .await
             .unwrap_err();
-        assert_eq!(error.kind, SandboxErrorKind::Fault);
-        assert_eq!(error.code, "sandbox_provider_capacity");
-        assert_eq!(remote.fake.provisions.lock().len(), 1);
-        remote.backend.kill_all().await.unwrap();
+        assert_eq!(error.kind, SandboxErrorKind::Refused);
+        assert_eq!(error.code, "sandbox_capacity_timeout");
+        assert!(error.message.contains("exceeded quota"));
+        assert!(
+            remote.fake.provisions.lock().len() > 2,
+            "it retried before giving up"
+        );
+    }
+
+    #[test]
+    fn an_adopted_instance_is_charged_the_size_its_label_records() {
+        let size = Resources {
+            cpu_millis: 2000,
+            memory_mib: 4096,
+            ephemeral_storage_mib: 10240,
+            volume_mib: 20480,
+            instances: 1,
+        };
+        let labels = BTreeMap::from([(SIZE_LABEL.to_string(), size_label(&size))]);
+        assert_eq!(size_label(&size), "2000-4096-10240-20480");
+        assert_eq!(adopted_size(&labels), size);
+        // One created before the label existed counts as an instance.
+        assert_eq!(
+            adopted_size(&BTreeMap::new()),
+            Resources {
+                instances: 1,
+                ..Resources::default()
+            }
+        );
     }
 
     #[tokio::test]

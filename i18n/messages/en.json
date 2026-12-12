@@ -20782,6 +20782,13 @@
       "searchPlaceholder": "Search presets…"
     },
     "placement": {
+      "dimension": {
+        "cpuMillis": "CPU",
+        "ephemeralStorageMib": "disk",
+        "instances": "instance capacity",
+        "memoryMib": "memory",
+        "volumeMib": "workspace volume"
+      },
       "fallback": "Not sandboxed",
       "pending": "Sandbox requested",
       "pendingTooltip": "This run asked for a runtime environment; the host has not reported where it started yet.",
@@ -20819,7 +20826,14 @@
         "workspaceCapacity": "Workspace capacity: {mib} MiB, reported only",
         "workspaceUnreported": "Cloned the repository onto {branch}"
       },
-      "unknown": "Placement not recognized"
+      "unknown": "Placement not recognized",
+      "waiting": "Waiting for capacity",
+      "waitingTooltip": {
+        "ledger": "Position {position} in {provider}'s queue: not enough {dimension} is free.",
+        "person": "Started by a person, so it goes ahead of automated work.",
+        "providerFull": "{provider} reported it is full; the start retries until its queue deadline.",
+        "queued": "Position {position} in {provider}'s queue, behind earlier starts."
+      }
     },
     "prerequisiteStatus": {
       "action-required": "Action needed",
@@ -41434,7 +41448,6 @@
         "driverUnavailable": "No sandbox driver was available on the host, so the run continued outside the sandbox.",
         "persistentRuntimeFailed": "The persistent sandbox could not be resumed, so the run continued outside the sandbox.",
         "poolDisabled": "The host has the sandbox pool switched off, so the run continued outside the sandbox.",
-        "providerCapacity": "The sandbox provider is at its limit of concurrent sandboxes, so the run continued outside the sandbox.",
         "providerRejected": "The sandbox provider refused to start the sandbox, so the run continued outside the sandbox.",
         "providerUnreachable": "The sandbox provider could not be reached, so the run continued outside the sandbox.",
         "serviceUnavailable": "The sandbox could not reach a host service it needs, so the run continued outside the sandbox.",

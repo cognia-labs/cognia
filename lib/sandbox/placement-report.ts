@@ -52,6 +52,34 @@ const EGRESS_TIERS: readonly EgressTier[] = ["off", "allowlist", "on"]
  */
 export type CredentialDelivery = "brokered" | "injected-env" | "none" | "gateway-lease"
 
+/** A capacity dimension a start can wait on (ADR-0269). */
+export type CapacityDimension =
+  "cpuMillis" | "memoryMib" | "ephemeralStorageMib" | "volumeMib" | "instances"
+
+const CAPACITY_DIMENSIONS: readonly CapacityDimension[] = [
+  "cpuMillis",
+  "memoryMib",
+  "ephemeralStorageMib",
+  "volumeMib",
+  "instances",
+]
+
+/**
+ * Why a start is waiting for capacity (ADR-0269). `ledger`: this Host's share
+ * of the provider is full; `provider_full`: the provider itself said so.
+ */
+export interface CapacityWait {
+  provider?: string
+  reason?: "ledger" | "provider_full"
+  /** 1-based place among the starts still waiting. */
+  position?: number
+  /** What does not fit; absent when it only waits behind earlier starts. */
+  dimension?: CapacityDimension
+  band?: "person" | "derived"
+  /** The provider's own message, for `provider_full`. */
+  detail?: string
+}
+
 /** Identity resolved and stamped by Host admission. */
 export interface PlacementBinding {
   orgId: string
@@ -65,9 +93,12 @@ export interface SandboxPlacementReport {
   agentId: string
   /**
    * `sandbox` when it ran in one, `fallback` when the placement was stripped,
-   * `unknown` for a kind this build does not recognize.
+   * `waiting` while the start waits for capacity (the final placement then
+   * replaces it), `unknown` for a kind this build does not recognize.
    */
-  kind: "sandbox" | "fallback" | "unknown"
+  kind: "sandbox" | "fallback" | "waiting" | "unknown"
+  /** What a `waiting` start waits for. */
+  wait?: CapacityWait
   /** The `sandbox_fallback_*` reason, on a fallback. */
   code?: string
   message?: string
@@ -161,7 +192,7 @@ export function readPlacementEvent(payload: unknown): SandboxPlacementReport | n
   if (!agentId) return null
   const placement = object(event.placement)
   const kind =
-    placement.kind === "sandbox" || placement.kind === "fallback"
+    placement.kind === "sandbox" || placement.kind === "fallback" || placement.kind === "waiting"
       ? placement.kind
       : ("unknown" as const)
 
@@ -176,6 +207,25 @@ export function readPlacementEvent(payload: unknown): SandboxPlacementReport | n
   if (kind === "fallback") {
     set("code", text(placement.code))
     set("message", text(placement.message))
+    return report
+  }
+  if (kind === "waiting") {
+    const wait = object(placement.wait)
+    const read: CapacityWait = {}
+    const provider = text(placement.provider)
+    const reason = oneOf(["ledger", "provider_full"] as const, placement.reason)
+    const position = count(wait.position)
+    const dimension = oneOf(CAPACITY_DIMENSIONS, wait.dimension)
+    const band = oneOf(["person", "derived"] as const, wait.band)
+    const detail = text(placement.detail)
+    if (provider) read.provider = provider
+    if (reason) read.reason = reason
+    if (position !== undefined) read.position = position
+    if (dimension) read.dimension = dimension
+    if (band) read.band = band
+    if (detail) read.detail = detail
+    set("provider", provider)
+    report.wait = read
     return report
   }
   if (kind !== "sandbox") return report

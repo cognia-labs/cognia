@@ -88,7 +88,6 @@ export const HOST_FALLBACK_KEYS: Record<string, string> = {
   sandbox_fallback_volume_unavailable: "hostFallback.volumeUnavailable",
   // Remote providers (ADR-0221).
   sandbox_fallback_provider_unreachable: "hostFallback.providerUnreachable",
-  sandbox_fallback_provider_capacity: "hostFallback.providerCapacity",
   sandbox_fallback_provider_rejected: "hostFallback.providerRejected",
   sandbox_fallback_workspace_clone_failed: "hostFallback.workspaceCloneFailed",
   sandbox_fallback_service_unavailable: "hostFallback.serviceUnavailable",

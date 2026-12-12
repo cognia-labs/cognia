@@ -20782,6 +20782,13 @@
       "searchPlaceholder": "搜索预设…"
     },
     "placement": {
+      "dimension": {
+        "cpuMillis": "CPU",
+        "ephemeralStorageMib": "磁盘",
+        "instances": "实例数",
+        "memoryMib": "内存",
+        "volumeMib": "工作区卷"
+      },
       "fallback": "未使用沙箱",
       "pending": "已请求沙箱",
       "pendingTooltip": "本次运行请求了运行环境，主机尚未报告实际启动位置。",
@@ -20819,7 +20826,14 @@
         "workspaceCapacity": "工作区容量：{mib} MiB，仅报告",
         "workspaceUnreported": "已把仓库克隆到 {branch}"
       },
-      "unknown": "无法识别的放置结果"
+      "unknown": "无法识别的放置结果",
+      "waiting": "等待容量",
+      "waitingTooltip": {
+        "ledger": "在 {provider} 的队列中排第 {position} 位：{dimension}不足。",
+        "person": "由人工发起，排在自动任务之前。",
+        "providerFull": "{provider} 报告已满，本次启动会一直重试，直到排队截止。",
+        "queued": "在 {provider} 的队列中排第 {position} 位，前面还有更早的启动。"
+      }
     },
     "prerequisiteStatus": {
       "action-required": "需要处理",
@@ -41434,7 +41448,6 @@
         "driverUnavailable": "主机上没有可用的沙箱驱动，本次运行已在沙箱外继续。",
         "persistentRuntimeFailed": "无法恢复持久沙箱，因此本次运行在沙箱外继续。",
         "poolDisabled": "主机已关闭沙箱池，本次运行已在沙箱外继续。",
-        "providerCapacity": "沙箱提供方已达到并发沙箱上限，因此本次运行在沙箱外继续。",
         "providerRejected": "沙箱提供方拒绝启动沙箱，因此本次运行在沙箱外继续。",
         "providerUnreachable": "无法连接沙箱提供方，因此本次运行在沙箱外继续。",
         "serviceUnavailable": "沙箱无法访问所需的主机服务，因此本次运行在沙箱外继续。",

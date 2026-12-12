@@ -130,6 +130,58 @@ describe("SandboxPlacementBadge", () => {
     if (mode !== "none") expect(text).not.toContain("stripped")
   })
 
+  // ADR-0269: a full provider is a wait with a reason, not a failure.
+  it("says where a start waits for capacity and on what", async () => {
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "waiting",
+        provider: "cloud",
+        wait: {
+          provider: "cloud",
+          reason: "ledger",
+          position: 2,
+          dimension: "memoryMib",
+          band: "person",
+        },
+      })
+    )
+    renderBadge()
+    expect(screen.getByTestId("sandbox-placement-waiting")).toHaveTextContent(en.placement.waiting)
+    const text = await tooltipText("sandbox-placement-waiting")
+    expect(text).toContain("Position 2 in cloud's queue: not enough memory is free.")
+    expect(text).toContain(en.placement.waitingTooltip.person)
+  })
+
+  it("says when the provider itself is full, with its own words", async () => {
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "waiting",
+        wait: { provider: "cloud", reason: "provider_full", detail: "429: concurrency limit" },
+      })
+    )
+    renderBadge()
+    const text = await tooltipText("sandbox-placement-waiting")
+    expect(text).toContain("cloud reported it is full; the start retries until its queue deadline.")
+    expect(text).toContain("429: concurrency limit")
+    expect(text).not.toContain(en.placement.waitingTooltip.person)
+  })
+
+  it("says a start waits behind earlier ones when nothing is short", async () => {
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "waiting",
+        wait: { provider: "cloud", reason: "ledger", position: 3, band: "derived" },
+      })
+    )
+    renderBadge()
+    expect(await tooltipText("sandbox-placement-waiting")).toContain(
+      "Position 3 in cloud's queue, behind earlier starts."
+    )
+  })
+
   // A Host that did not say whether egress is enforced has not said it is
   // unenforced either.
   it("says nothing about egress when the Host said nothing", async () => {

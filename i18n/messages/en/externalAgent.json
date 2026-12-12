@@ -523,7 +523,21 @@
       "publishHeld": "The sandbox is kept and the push retried until its deadline",
       "publishDiscarded": "The sandbox reached its deadline before the work could be pushed or saved; those changes are lost"
     },
-    "unknown": "Placement not recognized"
+    "unknown": "Placement not recognized",
+    "waiting": "Waiting for capacity",
+    "waitingTooltip": {
+      "ledger": "Position {position} in {provider}'s queue: not enough {dimension} is free.",
+      "queued": "Position {position} in {provider}'s queue, behind earlier starts.",
+      "providerFull": "{provider} reported it is full; the start retries until its queue deadline.",
+      "person": "Started by a person, so it goes ahead of automated work."
+    },
+    "dimension": {
+      "cpuMillis": "CPU",
+      "memoryMib": "memory",
+      "ephemeralStorageMib": "disk",
+      "volumeMib": "workspace volume",
+      "instances": "instance capacity"
+    }
   },
   "runCommand": "Run /{name}",
   "runtimes": {

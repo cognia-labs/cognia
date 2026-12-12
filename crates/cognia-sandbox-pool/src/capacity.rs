@@ -158,6 +158,23 @@ pub enum Origin {
     Derived,
 }
 
+impl Origin {
+    /// How long a start waits for capacity before it is refused (ADR-0269
+    /// defaults, confirmed 2026-12-12): a person is told within minutes,
+    /// derived work may wait out a busy hour.
+    pub fn queue_deadline(self) -> Duration {
+        match self {
+            Origin::Person => PERSON_QUEUE_DEADLINE,
+            Origin::Derived => DERIVED_QUEUE_DEADLINE,
+        }
+    }
+}
+
+/// See [`Origin::queue_deadline`].
+pub const PERSON_QUEUE_DEADLINE: Duration = Duration::from_secs(10 * 60);
+/// See [`Origin::queue_deadline`].
+pub const DERIVED_QUEUE_DEADLINE: Duration = Duration::from_secs(60 * 60);
+
 /// One start's claim on a ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseRequest {
@@ -559,6 +576,34 @@ impl CapacityLedger {
 
     pub fn view(&self) -> LedgerView {
         self.shared.state.lock().view()
+    }
+
+    /// Charge what already runs (an instance found at boot, a leftover a
+    /// failed provisioning could not remove), even past the budget: it is
+    /// there and may be billed, so the capacity is taken whether it fits or
+    /// not. New starts then wait until enough of it is released.
+    pub fn charge_existing(&self, op_id: &str, request: Resources, owner: &str) -> Lease {
+        let mut state = self.shared.state.lock();
+        if let Some(held) = state.leases.get(op_id) {
+            if let Some(inner) = held.handle.upgrade() {
+                return Lease { inner };
+            }
+            let generation = held.generation;
+            state.uncharge(op_id, generation);
+        }
+        let generation = state.charge(op_id, request, owner);
+        let inner = Arc::new(LeaseInner {
+            shared: Arc::clone(&self.shared),
+            op_id: op_id.to_string(),
+            request,
+            generation,
+        });
+        if let Some(held) = state.leases.get_mut(op_id) {
+            held.handle = Arc::downgrade(&inner);
+        }
+        // Nothing new fits, but places and blocking dimensions may change.
+        state.pump();
+        Lease { inner }
     }
 
     /// Take a lease for `request`, waiting up to `deadline` for room.
@@ -1015,6 +1060,43 @@ mod tests {
             )
             .await
             .is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_already_runs_is_charged_past_the_budget_and_holds_new_starts() {
+        let ledger = CapacityLedger::new(budget(2000, 8192, 1), Resources::default());
+        let found = ledger.charge_existing("adopted:a", size(2000, 1024), "host");
+        let extra = ledger.charge_existing("adopted:b", size(2000, 1024), "host");
+        assert_eq!(ledger.view().held.instances, 2, "over the budget of one");
+        assert_eq!(
+            ledger
+                .charge_existing("adopted:a", size(2000, 1024), "host")
+                .op_id(),
+            "adopted:a",
+            "charging the same instance twice shares its lease"
+        );
+        assert_eq!(ledger.view().held.instances, 2);
+
+        let waiting = spawn_acquire(
+            &ledger,
+            start("new", size(1000, 1024), Origin::Derived, "o"),
+        );
+        settle().await;
+        drop(found);
+        settle().await;
+        assert!(
+            !waiting.is_finished(),
+            "one instance still runs, the budget is one"
+        );
+        drop(extra);
+        assert!(waiting.await.unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_person_is_told_sooner_than_derived_work() {
+        assert_eq!(Origin::Person.queue_deadline(), Duration::from_secs(600));
+        assert_eq!(Origin::Derived.queue_deadline(), Duration::from_secs(3600));
+        assert_eq!(Origin::default(), Origin::Derived);
     }
 
     #[tokio::test(start_paused = true)]

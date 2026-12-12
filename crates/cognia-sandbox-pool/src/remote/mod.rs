@@ -48,16 +48,43 @@ pub const START_MARKER: &str = "/tmp/cognia-sandboxd/start";
 /// What one provider may spend (ADR-0221 "Bounded by construction").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemoteLimits {
-    /// Live instances at once. A spawn that cannot get one within
-    /// [`CAPACITY_WAIT`] is a fault, and the ADR-0182 fault rule decides.
+    /// Live instances at once. A start that finds none free waits in the
+    /// provider's capacity queue (ADR-0269), never falls back.
     pub max_concurrent: u32,
     /// Hard lifetime of an instance, also written into the provider's TTL.
     pub max_lifetime: Duration,
     /// How long a persistent instance with no session is kept.
     pub idle_timeout: Duration,
+    /// This Host's share of the provider's resources. Unset totals are not
+    /// budgeted: the instance count alone bounds them.
+    pub totals: ResourceTotals,
 }
 
-/// How long a spawn waits for a provider slot before it is a capacity fault.
+/// Resource totals a provider member may hold at once (ADR-0269). When
+/// several Hosts share one provider, each one's totals are its share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourceTotals {
+    pub cpu_millis: Option<u64>,
+    pub memory_mib: Option<u64>,
+    /// Ephemeral storage across instances.
+    pub storage_mib: Option<u64>,
+}
+
+impl RemoteLimits {
+    /// The capacity ledger budget these limits describe.
+    pub fn budget(&self) -> crate::capacity::Budget {
+        crate::capacity::Budget {
+            cpu_millis: self.totals.cpu_millis,
+            memory_mib: self.totals.memory_mib,
+            ephemeral_storage_mib: self.totals.storage_mib,
+            volume_mib: None,
+            instances: Some(u64::from(self.max_concurrent.max(1))),
+        }
+    }
+}
+
+/// How long a start waits for an instance of its workspace that is still
+/// being removed before it gives up on reusing it.
 pub const CAPACITY_WAIT: Duration = Duration::from_secs(30);
 
 /// The egress a provider must enforce for one instance.

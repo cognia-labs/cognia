@@ -45,7 +45,6 @@
       "unknown": "The host could not sandbox this run ({code}), so it continued outside the sandbox.",
       "volumeUnavailable": "The sandbox volume was unavailable, so the run continued outside the sandbox.",
       "providerUnreachable": "The sandbox provider could not be reached, so the run continued outside the sandbox.",
-      "providerCapacity": "The sandbox provider is at its limit of concurrent sandboxes, so the run continued outside the sandbox.",
       "providerRejected": "The sandbox provider refused to start the sandbox, so the run continued outside the sandbox.",
       "workspaceCloneFailed": "The remote sandbox could not clone the repository, so the run continued outside the sandbox.",
       "serviceUnavailable": "The sandbox could not reach a host service it needs, so the run continued outside the sandbox.",

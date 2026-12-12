@@ -76,6 +76,10 @@ export function SandboxPlacementBadge({ agentId, className }: SandboxPlacementBa
     )
   }
 
+  if (report?.kind === "waiting") {
+    return <Waiting report={report} className={className} />
+  }
+
   if (report?.kind === "unknown") {
     return (
       <Labeled
@@ -125,6 +129,40 @@ export function SandboxPlacementBadge({ agentId, className }: SandboxPlacementBa
       label={t("pending")}
       className={className}
       lines={[t("pendingTooltip")]}
+    />
+  )
+}
+
+/**
+ * A start waiting for capacity (ADR-0269): where it stands and what it waits
+ * on. It is a wait, not a failure, so it reads as pending, never as a warning.
+ */
+function Waiting({ report, className }: { report: SandboxPlacementReport; className?: string }) {
+  const t = useTranslations("externalAgent.placement")
+  const wait = report.wait ?? {}
+  const provider = wait.provider ?? t("tooltip.notReported")
+  const position = wait.position ?? 1
+  const lines = [
+    wait.reason === "provider_full"
+      ? t("waitingTooltip.providerFull", { provider })
+      : wait.dimension
+        ? t("waitingTooltip.ledger", {
+            provider,
+            position,
+            dimension: t(`dimension.${wait.dimension}`),
+          })
+        : t("waitingTooltip.queued", { provider, position }),
+    wait.detail,
+    wait.band === "person" ? t("waitingTooltip.person") : undefined,
+  ].filter((line): line is string => Boolean(line))
+  return (
+    <Labeled
+      testId="sandbox-placement-waiting"
+      variant="outline"
+      icon={<HourglassIcon className="size-3" aria-hidden="true" />}
+      label={t("waiting")}
+      className={className}
+      lines={lines}
     />
   )
 }
