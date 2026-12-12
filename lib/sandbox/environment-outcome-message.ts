@@ -95,6 +95,17 @@ export const HOST_FALLBACK_KEYS: Record<string, string> = {
   sandbox_fallback_template_build_timeout: "hostFallback.templateBuildTimeout",
 }
 
+/**
+ * Why a start the Host had already reported on — one `waiting` for capacity
+ * (ADR-0269) — ended without running anywhere. Only the codes that can follow
+ * a wait are here; any other arrives with its own message and reads as the
+ * generic sentence, like {@link HOST_FALLBACK_KEYS}.
+ */
+export const HOST_NOT_STARTED_KEYS: Record<string, string> = {
+  sandbox_capacity_timeout: "hostNotStarted.capacityTimeout",
+  sandbox_spawn_cancelled: "hostNotStarted.cancelled",
+}
+
 /** The message key for one outcome, or `undefined` for `off` and `placed`. */
 export function outcomeMessageKey(outcome: SandboxPlacementOutcome): string | undefined {
   switch (outcome.kind) {

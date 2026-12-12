@@ -35,6 +35,7 @@ import {
   ENVIRONMENT_MESSAGE_NAMESPACE,
   FALLBACK_KEYS,
   HOST_FALLBACK_KEYS,
+  HOST_NOT_STARTED_KEYS,
   hostFallbackMessage,
   NOTICE_KEYS,
   noticeMessages,
@@ -53,6 +54,7 @@ describe("the message table", () => {
     ["fallbacks", FALLBACK_KEYS],
     ["notices", NOTICE_KEYS],
     ["host fallbacks", HOST_FALLBACK_KEYS],
+    ["starts that did not start", HOST_NOT_STARTED_KEYS],
   ])("has an en and a zh-CN message for every %s key", (_label, table) => {
     for (const key of Object.values(table as Record<string, string>)) {
       expect(typeof messageAt(en.outcome, key)).toBe("string")
@@ -63,6 +65,11 @@ describe("the message table", () => {
   it("has a message for a host fallback code it does not recognize", () => {
     expect(typeof messageAt(en.outcome, "hostFallback.unknown")).toBe("string")
     expect(typeof messageAt(zh.outcome, "hostFallback.unknown")).toBe("string")
+  })
+
+  it("has a message for a start that did not start for a reason it does not recognize", () => {
+    expect(typeof messageAt(en.outcome, "hostNotStarted.unknown")).toBe("string")
+    expect(typeof messageAt(zh.outcome, "hostNotStarted.unknown")).toBe("string")
   })
 
   it("names the namespace the keys are relative to", () => {

@@ -19,6 +19,7 @@ import {
   TimeoutRetryEditor,
   WebSearchEditor,
 } from "@/components/agent/external-agent/detail/editors/agent-field-editors"
+import { SandboxPlacementBadge } from "@/components/agent/external-agent/sandbox-placement-badge"
 import { UnsandboxedConsentAction } from "@/components/agent/external-agent/unsandboxed-consent-action"
 import { MeRow } from "@/components/mobile/me/me-row"
 import { MeSection } from "@/components/mobile/me/me-section"
@@ -409,6 +410,10 @@ function MobileDetail({
         }
       />
       <AgentDetailStatus {...status} />
+      {/* ADR-0182 / ADR-0269: where the last run landed, or that it is queued
+          for sandbox capacity and why. Written out, since a phone never opens
+          the desktop badge's tooltip; nothing when the agent asked for none. */}
+      <SandboxPlacementBadge agentId={agent.id} detail="inline" />
       <MeSection title={t("mobileDetailGeneral")} withSeparators>
         <MeRow
           label={t("inspectorEnabled")}

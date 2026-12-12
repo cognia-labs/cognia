@@ -51,6 +51,11 @@
       "persistentRuntimeFailed": "The persistent sandbox could not be resumed, so the run continued outside the sandbox.",
       "templateBuildTimeout": "Preparing the remote sandbox image took too long, so the run continued outside the sandbox."
     },
+    "hostNotStarted": {
+      "capacityTimeout": "No sandbox capacity freed up before the queue deadline, so the run was not started, here or anywhere else.",
+      "cancelled": "The start was cancelled while it waited for sandbox capacity.",
+      "unknown": "The sandbox did not start ({code}) and the run was not started anywhere else: {message}"
+    },
     "notice": {
       "approvalPending": "This repository declares a runtime environment that nobody has approved yet, so the deployment default is being used.",
       "declarationInvalid": "This repository's runtime-environment declaration could not be read, so the deployment default is being used.",

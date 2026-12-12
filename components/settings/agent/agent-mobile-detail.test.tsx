@@ -45,6 +45,11 @@ jest.mock("./kimi-management-card", () => ({
 jest.mock("./omp-status-card", () => ({
   OhMyPiStatusCard: () => <div data-testid="omp-diagnostic" />,
 }))
+jest.mock("@/components/agent/external-agent/sandbox-placement-badge", () => ({
+  SandboxPlacementBadge: ({ agentId, detail }: { agentId: string; detail?: string }) => (
+    <div data-testid="placement-badge" data-agent={agentId} data-detail={detail} />
+  ),
+}))
 jest.mock("@/components/agent/external-agent/unsandboxed-consent-action", () => ({
   UnsandboxedConsentAction: () => <button data-testid="consent-action">Review permission</button>,
 }))
@@ -119,6 +124,15 @@ beforeEach(() => {
   toastError.mockClear()
   clearFailure.mockClear()
   failures = {}
+})
+
+// A queued start (ADR-0269) has to be visible on the phone too, and its
+// position and reason written out: a touch screen never opens a tooltip.
+it("shows where the last run landed, with the detail written out", () => {
+  setup()
+  const badge = screen.getByTestId("placement-badge")
+  expect(badge).toHaveAttribute("data-agent", "a1")
+  expect(badge).toHaveAttribute("data-detail", "inline")
 })
 
 it("renders the exact sections, read-only header, truncated values and no global draft controls", () => {

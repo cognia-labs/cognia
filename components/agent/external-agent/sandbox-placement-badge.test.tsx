@@ -29,10 +29,10 @@ beforeEach(() => {
   __resetRunEnvironmentForTests()
 })
 
-function renderBadge(agentId = "a1") {
+function renderBadge(agentId = "a1", detail?: "tooltip" | "inline") {
   return render(
     <TooltipProvider delayDuration={0}>
-      <SandboxPlacementBadge agentId={agentId} />
+      <SandboxPlacementBadge agentId={agentId} detail={detail} />
     </TooltipProvider>
   )
 }
@@ -180,6 +180,75 @@ describe("SandboxPlacementBadge", () => {
     expect(await tooltipText("sandbox-placement-waiting")).toContain(
       "Position 3 in cloud's queue, behind earlier starts."
     )
+  })
+
+  // ADR-0269: a queued start that is refused at its deadline or cancelled
+  // must not keep reading as "waiting".
+  it("replaces a waiting start that never started with why", async () => {
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "waiting",
+        wait: { provider: "cloud", reason: "ledger", position: 1, band: "derived" },
+      })
+    )
+    renderBadge()
+    expect(screen.getByTestId("sandbox-placement-waiting")).toBeInTheDocument()
+
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "not_started",
+        code: "sandbox_capacity_timeout",
+        message: "no capacity freed in time (MemoryMib)",
+      })
+    )
+    expect(screen.queryByTestId("sandbox-placement-waiting")).not.toBeInTheDocument()
+    expect(screen.getByTestId("sandbox-placement-not-started")).toHaveTextContent(
+      en.placement.notStarted
+    )
+    expect(await tooltipText("sandbox-placement-not-started")).toContain(
+      pe.outcome.hostNotStarted.capacityTimeout
+    )
+  })
+
+  it("names the code and the Host's words for a start that ended some other way", async () => {
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "not_started",
+        code: "probe_glibc_too_old",
+        message: "glibc 2.17 is older than the required 2.28",
+      })
+    )
+    renderBadge()
+    expect(await tooltipText("sandbox-placement-not-started")).toContain(
+      "The sandbox did not start (probe_glibc_too_old) and the run was not started anywhere else: glibc 2.17 is older than the required 2.28"
+    )
+  })
+
+  // A touch screen never opens a tooltip: the position and the reason are
+  // written out under the badge instead.
+  it("writes the detail out under the badge on a touch layout", () => {
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "waiting",
+        wait: {
+          provider: "cloud",
+          reason: "ledger",
+          position: 2,
+          dimension: "memoryMib",
+          band: "derived",
+        },
+      })
+    )
+    renderBadge("a1", "inline")
+    expect(screen.getByTestId("sandbox-placement-waiting")).toHaveTextContent(en.placement.waiting)
+    expect(screen.getByTestId("sandbox-placement-waiting-detail")).toHaveTextContent(
+      "Position 2 in cloud's queue: not enough memory is free."
+    )
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument()
   })
 
   // A Host that did not say whether egress is enforced has not said it is

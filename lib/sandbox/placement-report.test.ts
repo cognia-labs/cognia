@@ -144,6 +144,26 @@ describe("readPlacementEvent", () => {
     expect(readPlacementEvent({ agentId: "a1" })?.kind).toBe("unknown")
   })
 
+  // `not_started_placement(error)` in `sandbox_routing_backend.rs`: what
+  // replaces a `waiting` report when the start ends without running.
+  it("reads a start that ended without running, with the Host's code and words", () => {
+    expect(
+      readPlacementEvent({
+        agentId: "a1",
+        placement: {
+          kind: "not_started",
+          code: "sandbox_capacity_timeout",
+          message: "no capacity freed in time (MemoryMib)",
+        },
+      })
+    ).toEqual({
+      agentId: "a1",
+      kind: "not_started",
+      code: "sandbox_capacity_timeout",
+      message: "no capacity freed in time (MemoryMib)",
+    })
+  })
+
   it("reads a start waiting for capacity, keeping only what the Host sent", () => {
     expect(
       readPlacementEvent({

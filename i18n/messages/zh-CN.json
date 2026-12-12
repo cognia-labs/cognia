@@ -20790,6 +20790,7 @@
         "volumeMib": "工作区卷"
       },
       "fallback": "未使用沙箱",
+      "notStarted": "未启动",
       "pending": "已请求沙箱",
       "pendingTooltip": "本次运行请求了运行环境，主机尚未报告实际启动位置。",
       "refused": "运行环境被拒绝",
@@ -41456,6 +41457,11 @@
         "unknown": "主机无法为本次运行创建沙箱（{code}），已在沙箱外继续。",
         "volumeUnavailable": "沙箱数据卷不可用，本次运行已在沙箱外继续。",
         "workspaceCloneFailed": "远程沙箱无法克隆仓库，因此本次运行在沙箱外继续。"
+      },
+      "hostNotStarted": {
+        "cancelled": "等待沙箱容量时启动已取消。",
+        "capacityTimeout": "排队截止前没有空出沙箱容量，本次运行未启动，也没有在别处运行。",
+        "unknown": "沙箱未能启动（{code}），本次运行也没有在别处启动：{message}"
       },
       "notice": {
         "approvalPending": "该仓库声明了运行环境，但尚无人批准，因此使用部署默认镜像。",

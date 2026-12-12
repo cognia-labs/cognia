@@ -94,12 +94,18 @@ export interface SandboxPlacementReport {
   /**
    * `sandbox` when it ran in one, `fallback` when the placement was stripped,
    * `waiting` while the start waits for capacity (the final placement then
-   * replaces it), `unknown` for a kind this build does not recognize.
+   * replaces it), `not_started` when a start the Host had reported on ended
+   * without running anywhere (refused at its queue deadline, cancelled while
+   * it waited), `unknown` for a kind this build does not recognize.
    */
-  kind: "sandbox" | "fallback" | "waiting" | "unknown"
+  kind: "sandbox" | "fallback" | "waiting" | "not_started" | "unknown"
   /** What a `waiting` start waits for. */
   wait?: CapacityWait
-  /** The `sandbox_fallback_*` reason, on a fallback. */
+  /**
+   * The `sandbox_fallback_*` reason on a fallback; the Host's refusal or fault
+   * code (`sandbox_capacity_timeout`, `sandbox_spawn_cancelled`, …) on a start
+   * that did not start.
+   */
   code?: string
   message?: string
   driver?: string
@@ -192,9 +198,8 @@ export function readPlacementEvent(payload: unknown): SandboxPlacementReport | n
   if (!agentId) return null
   const placement = object(event.placement)
   const kind =
-    placement.kind === "sandbox" || placement.kind === "fallback" || placement.kind === "waiting"
-      ? placement.kind
-      : ("unknown" as const)
+    oneOf(["sandbox", "fallback", "waiting", "not_started"] as const, placement.kind) ??
+    ("unknown" as const)
 
   const report: SandboxPlacementReport = { agentId, kind }
   const set = <K extends keyof SandboxPlacementReport>(
@@ -204,7 +209,7 @@ export function readPlacementEvent(payload: unknown): SandboxPlacementReport | n
     if (value !== undefined) report[key] = value
   }
 
-  if (kind === "fallback") {
+  if (kind === "fallback" || kind === "not_started") {
     set("code", text(placement.code))
     set("message", text(placement.message))
     return report

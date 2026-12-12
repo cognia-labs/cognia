@@ -490,6 +490,7 @@
     "pending": "Sandbox requested",
     "pendingTooltip": "This run asked for a runtime environment; the host has not reported where it started yet.",
     "refused": "Environment refused",
+    "notStarted": "Not started",
     "sandboxed": "Sandbox · {tier}",
     "sandboxedUntiered": "Sandbox",
     "sandboxedOn": "Sandbox on {provider} · {tier}",

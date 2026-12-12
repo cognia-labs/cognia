@@ -20790,6 +20790,7 @@
         "volumeMib": "workspace volume"
       },
       "fallback": "Not sandboxed",
+      "notStarted": "Not started",
       "pending": "Sandbox requested",
       "pendingTooltip": "This run asked for a runtime environment; the host has not reported where it started yet.",
       "refused": "Environment refused",
@@ -41456,6 +41457,11 @@
         "unknown": "The host could not sandbox this run ({code}), so it continued outside the sandbox.",
         "volumeUnavailable": "The sandbox volume was unavailable, so the run continued outside the sandbox.",
         "workspaceCloneFailed": "The remote sandbox could not clone the repository, so the run continued outside the sandbox."
+      },
+      "hostNotStarted": {
+        "cancelled": "The start was cancelled while it waited for sandbox capacity.",
+        "capacityTimeout": "No sandbox capacity freed up before the queue deadline, so the run was not started, here or anywhere else.",
+        "unknown": "The sandbox did not start ({code}) and the run was not started anywhere else: {message}"
       },
       "notice": {
         "approvalPending": "This repository declares a runtime environment that nobody has approved yet, so the deployment default is being used.",

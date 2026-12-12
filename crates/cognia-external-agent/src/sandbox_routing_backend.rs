@@ -24,7 +24,10 @@
 //!   asked for it, or the Host is multi-tenant), in which case it is refused.
 //!
 //! The router emits where each agent ended up on `external-agent://placement`
-//! and repeats it in `get_info`, so the UI can say what actually ran.
+//! and repeats it in `get_info`, so the UI can say what actually ran. A start
+//! the sandbox had already reported on (one `waiting` for capacity, ADR-0269)
+//! that then ends without running anywhere is closed with a `not_started`
+//! placement, so the client never keeps showing it as queued.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -306,6 +309,57 @@ impl std::fmt::Display for SandboxSpawnError {
 /// The `external-agent://placement` payload for an agent that fell back.
 pub fn fallback_placement(code: &str, message: &str) -> Value {
     json!({ "kind": "fallback", "code": code, "message": message })
+}
+
+/// The `external-agent://placement` payload for a start that ended without
+/// running anywhere — refused at its capacity deadline, cancelled while it
+/// waited, or a fault that may not fall back — after the sandbox had already
+/// reported something about it (a `waiting` placement, ADR-0269). It replaces
+/// what the client showed, which would otherwise say "waiting" forever.
+pub fn not_started_placement(error: &SandboxSpawnError) -> Value {
+    json!({ "kind": "not_started", "code": error.code, "message": error.message })
+}
+
+/// Forwards every event and remembers whether the sandbox reported a
+/// placement for this start, so a start that then fails replaces it, while a
+/// start refused before it said anything (an id that is already running, a
+/// spec that was never admitted) leaves the client's report alone.
+struct PlacementSeen {
+    inner: Arc<dyn ExternalAgentEventSink>,
+    seen: std::sync::atomic::AtomicBool,
+}
+
+impl PlacementSeen {
+    fn seen(&self) -> bool {
+        self.seen.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl ExternalAgentEventSink for PlacementSeen {
+    fn stdout_line(&self, agent_id: &str, line: &str) {
+        self.inner.stdout_line(agent_id, line);
+    }
+
+    fn stdout_raw(&self, agent_id: &str, base64: &str) {
+        self.inner.stdout_raw(agent_id, base64);
+    }
+
+    fn stderr_line(&self, agent_id: &str, line: &str) {
+        self.inner.stderr_line(agent_id, line);
+    }
+
+    fn exited(&self, agent_id: &str, code: Option<i32>, signal: Option<String>) {
+        self.inner.exited(agent_id, code, signal);
+    }
+
+    fn sandbox_placement(&self, agent_id: &str, placement: &Value) {
+        self.seen.store(true, std::sync::atomic::Ordering::Release);
+        self.inner.sandbox_placement(agent_id, placement);
+    }
+
+    fn workspace_published(&self, agent_id: &str, publish: &Value) {
+        self.inner.workspace_published(agent_id, publish);
+    }
 }
 
 /// An execution backend that can start agents in sandboxes. The Docker driver
@@ -643,7 +697,18 @@ impl SandboxRoutingBackend {
         // can reach; the key stays on `config` for a fallback that runs here.
         let mut boxed = config.clone();
         crate::state_isolation::strip_state_key(&mut boxed);
-        match self.sandbox.spawn_sandboxed(boxed, Arc::clone(&sink)).await {
+        let reported = Arc::new(PlacementSeen {
+            inner: Arc::clone(&sink),
+            seen: std::sync::atomic::AtomicBool::new(false),
+        });
+        match self
+            .sandbox
+            .spawn_sandboxed(
+                boxed,
+                Arc::clone(&reported) as Arc<dyn ExternalAgentEventSink>,
+            )
+            .await
+        {
             Ok(spawned) => {
                 self.owners.lock().insert(spawned.clone(), Owner::Sandbox);
                 Ok(spawned)
@@ -670,7 +735,12 @@ impl SandboxRoutingBackend {
                 self.owners.lock().insert(spawned.clone(), Owner::Existing);
                 Ok(spawned)
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => {
+                if reported.seen() {
+                    sink.sandbox_placement(&id, &not_started_placement(&error));
+                }
+                Err(error.to_string())
+            }
         }
     }
 }
@@ -714,6 +784,9 @@ mod tests {
         start_entered: tokio::sync::Notify,
         status_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
         status_entered: tokio::sync::Notify,
+        /// Report a `waiting` placement before answering, as a start queued
+        /// on capacity does (ADR-0269).
+        waits_first: bool,
     }
 
     impl Recording {
@@ -790,6 +863,9 @@ mod tests {
             if let Some(gate) = gate {
                 self.start_entered.notify_one();
                 gate.acquire().await.unwrap().forget();
+            }
+            if self.waits_first {
+                sink.sandbox_placement(&config.id, &json!({ "kind": "waiting" }));
             }
             if let Some(error) = self.sandbox_result.lock().clone() {
                 return Err(error);
@@ -1166,6 +1242,81 @@ mod tests {
         assert!(error.starts_with("probe_glibc_too_old: "), "{error}");
         assert!(existing.spawned.lock().is_empty());
         assert!(placements(&emitter).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_start_that_waited_and_then_did_not_start_replaces_its_waiting_report() {
+        for (error, mandatory) in [
+            (
+                SandboxSpawnError::refused(
+                    "sandbox_capacity_timeout",
+                    "no capacity freed in time (MemoryMib)",
+                ),
+                false,
+            ),
+            (
+                SandboxSpawnError::refused(
+                    "sandbox_spawn_cancelled",
+                    "the sandbox start was cancelled",
+                ),
+                false,
+            ),
+            // A fault that may not fall back ends the start just the same.
+            (
+                SandboxSpawnError::fault("sandbox_provider_unreachable", "connect refused"),
+                true,
+            ),
+        ] {
+            let sandbox = Arc::new(Recording {
+                kind: "sandbox",
+                waits_first: true,
+                ..Default::default()
+            });
+            *sandbox.sandbox_result.lock() = Some(error.clone());
+            let (existing, router, emitter) = router(sandbox);
+            let failed = router
+                .spawn(
+                    config("queued", Some(placement(mandatory))),
+                    EmitterEventSink::new(emitter.clone()),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(failed, error.to_string());
+            assert!(existing.spawned.lock().is_empty(), "nothing ran elsewhere");
+            let reported = placements(&emitter);
+            assert_eq!(reported.len(), 2, "{reported:?}");
+            assert_eq!(reported[0]["placement"]["kind"], "waiting");
+            assert_eq!(
+                reported[1]["placement"],
+                json!({ "kind": "not_started", "code": error.code, "message": error.message })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_that_waited_and_then_fell_back_reports_only_the_fallback_after_it() {
+        let sandbox = Arc::new(Recording {
+            kind: "sandbox",
+            waits_first: true,
+            ..Default::default()
+        });
+        *sandbox.sandbox_result.lock() = Some(SandboxSpawnError::fault(
+            "sandbox_provider_unreachable",
+            "connect refused",
+        ));
+        let (_, router, emitter) = router(sandbox);
+        router
+            .spawn(
+                config("queued", Some(placement(false))),
+                EmitterEventSink::new(emitter.clone()),
+            )
+            .await
+            .unwrap();
+        let kinds: Vec<_> = placements(&emitter)
+            .iter()
+            .map(|event| event["placement"]["kind"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(kinds, ["waiting", "fallback"]);
     }
 
     #[tokio::test]

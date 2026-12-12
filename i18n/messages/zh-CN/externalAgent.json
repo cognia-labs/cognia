@@ -490,6 +490,7 @@
     "pending": "已请求沙箱",
     "pendingTooltip": "本次运行请求了运行环境，主机尚未报告实际启动位置。",
     "refused": "运行环境被拒绝",
+    "notStarted": "未启动",
     "sandboxed": "沙箱 · {tier}",
     "sandboxedUntiered": "沙箱",
     "sandboxedOn": "沙箱位于 {provider} · {tier}",

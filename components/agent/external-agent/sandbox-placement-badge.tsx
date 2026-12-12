@@ -18,6 +18,7 @@
  * mount it unconditionally.
  */
 
+import { createContext, useContext } from "react"
 import { useTranslations } from "next-intl"
 import { BanIcon, BoxIcon, CloudIcon, HourglassIcon, TriangleAlertIcon } from "lucide-react"
 
@@ -27,6 +28,7 @@ import { useSandboxPlacement } from "@/hooks/sandbox/use-sandbox-placement"
 import {
   FALLBACK_KEYS,
   HOST_FALLBACK_KEYS,
+  HOST_NOT_STARTED_KEYS,
   outcomeMessageValues,
   REFUSAL_KEYS,
 } from "@/lib/sandbox/environment-outcome-message"
@@ -45,12 +47,35 @@ const CREDENTIAL_KEYS: Record<CredentialDelivery, "brokered" | "injectedEnv" | "
   none: "none",
 }
 
+/**
+ * Where the badge's detail lines go: a tooltip on a pointer, or written out
+ * under the badge on a touch screen, where a tooltip never opens and a queued
+ * start would show only "Waiting" with no position or reason.
+ */
+type DetailMode = "tooltip" | "inline"
+
+const DetailModeContext = createContext<DetailMode>("tooltip")
+
 export interface SandboxPlacementBadgeProps {
   agentId: string
   className?: string
+  /** `inline` on touch layouts; defaults to `tooltip`. */
+  detail?: DetailMode
 }
 
-export function SandboxPlacementBadge({ agentId, className }: SandboxPlacementBadgeProps) {
+export function SandboxPlacementBadge({
+  agentId,
+  className,
+  detail = "tooltip",
+}: SandboxPlacementBadgeProps) {
+  return (
+    <DetailModeContext.Provider value={detail}>
+      <PlacementBadge agentId={agentId} className={className} />
+    </DetailModeContext.Provider>
+  )
+}
+
+function PlacementBadge({ agentId, className }: { agentId: string; className?: string }) {
   const t = useTranslations("externalAgent.placement")
   const tOutcome = useTranslations("projectEnvironment.outcome")
   const { requested, report } = useSandboxPlacement(agentId)
@@ -78,6 +103,29 @@ export function SandboxPlacementBadge({ agentId, className }: SandboxPlacementBa
 
   if (report?.kind === "waiting") {
     return <Waiting report={report} className={className} />
+  }
+
+  // A start that waited and then ended without running anywhere: it was not
+  // moved outside the sandbox, so this is never the fallback's amber.
+  if (report?.kind === "not_started") {
+    const key = report.code ? HOST_NOT_STARTED_KEYS[report.code] : undefined
+    return (
+      <Labeled
+        testId="sandbox-placement-not-started"
+        variant="destructive"
+        icon={<BanIcon className="size-3" aria-hidden="true" />}
+        label={t("notStarted")}
+        className={className}
+        lines={[
+          key
+            ? tOutcome(key)
+            : tOutcome("hostNotStarted.unknown", {
+                code: report.code ?? "",
+                message: report.message ?? "",
+              }),
+        ]}
+      />
+    )
   }
 
   if (report?.kind === "unknown") {
@@ -316,6 +364,7 @@ function Labeled({
   className?: string
   lines: string[]
 }) {
+  const mode = useContext(DetailModeContext)
   const badge = (
     <Badge variant={variant} className={cn("gap-1", className)} data-testid={testId}>
       {icon}
@@ -323,6 +372,20 @@ function Labeled({
     </Badge>
   )
   if (lines.length === 0) return badge
+  if (mode === "inline") {
+    return (
+      <div className="min-w-0 space-y-1">
+        {badge}
+        <div className="space-y-0.5" data-testid={`${testId}-detail`}>
+          {lines.map((line) => (
+            <p key={line} className="break-words text-xs text-muted-foreground">
+              {line}
+            </p>
+          ))}
+        </div>
+      </div>
+    )
+  }
   return (
     <Tooltip>
       <TooltipTrigger asChild>{badge}</TooltipTrigger>

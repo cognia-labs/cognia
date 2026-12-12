@@ -51,6 +51,11 @@
       "persistentRuntimeFailed": "无法恢复持久沙箱，因此本次运行在沙箱外继续。",
       "templateBuildTimeout": "准备远程沙箱镜像耗时过长，因此本次运行在沙箱外继续。"
     },
+    "hostNotStarted": {
+      "capacityTimeout": "排队截止前没有空出沙箱容量，本次运行未启动，也没有在别处运行。",
+      "cancelled": "等待沙箱容量时启动已取消。",
+      "unknown": "沙箱未能启动（{code}），本次运行也没有在别处启动：{message}"
+    },
     "notice": {
       "approvalPending": "该仓库声明了运行环境，但尚无人批准，因此使用部署默认镜像。",
       "declarationInvalid": "无法读取该仓库的运行环境声明，因此使用部署默认镜像。",
