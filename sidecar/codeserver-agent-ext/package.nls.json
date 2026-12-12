@@ -1,7 +1,7 @@
 {
   "category.cognia": "Cognia",
   "command.chat.addFile.title": "Add File to Cognia Context",
-  "command.chat.addSelection.title": "Add Selection to Cognia Chat",
+  "command.chat.addSelection.title": "Add Selection to Cognia Conversation",
   "command.chat.customAction.title": "Run a Cognia Template…",
   "command.chat.explain.title": "Explain This Code",
   "command.chat.fix.title": "Fix This Code",
