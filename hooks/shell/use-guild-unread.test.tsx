@@ -5,8 +5,14 @@ import { render, screen } from "@testing-library/react"
 const listSessionStates = jest.fn()
 const markSessionRead = jest.fn()
 const bulkGet = jest.fn()
+// `listSessionStates` stands for the whole table; the reader asks the
+// `unreadCount` index (`listUnreadSessionStates`), which returns only the rows
+// with something unread.
 jest.mock("@/lib/db/session-state", () => ({
-  listSessionStates: () => listSessionStates(),
+  listUnreadSessionStates: async () =>
+    ((await listSessionStates()) as Array<{ unreadCount: number }> | undefined)?.filter(
+      (row) => row.unreadCount > 0
+    ) ?? [],
   markSessionRead: (id: string) => markSessionRead(id),
 }))
 jest.mock("@/lib/db/schema", () => ({
@@ -267,9 +273,17 @@ function seedRead(): void {
 describe("useGuildUnread", () => {
   it("aggregates the shared read", () => {
     seedRead()
+    sidebarExtras = { groupBy: "workspace" }
     render(<Probe />)
-    // Default grouping spans every workspace.
+    // The workspace axis spans every workspace.
     expect(screen.getByTestId("probe")).toHaveTextContent("3/2/5")
+  })
+
+  // ADR-0270 §3: the default groups by group chat, which reads one workspace.
+  it("scopes the default grouping to the active workspace", () => {
+    seedRead()
+    render(<Probe />)
+    expect(screen.getByTestId("probe")).toHaveTextContent("2/1/3")
   })
 
   it("is empty before the first read lands", () => {

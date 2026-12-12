@@ -37,6 +37,9 @@ const markSessionUnread = jest.fn(async (_id: string) => {})
 jest.mock("@/lib/db/session-state", () => ({
   markSessionRead: (id: string) => markSessionRead(id),
   markSessionUnread: (id: string) => markSessionUnread(id),
+  // The live band's row actions ask whether this device can store a snooze.
+  sessionAttentionWritableIn: () => true,
+  setSessionAttention: jest.fn(),
 }))
 const writeClipboardText = jest.fn(async (_text: string) => {})
 jest.mock("@/lib/tauri/clipboard", () => ({
