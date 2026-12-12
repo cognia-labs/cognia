@@ -153,7 +153,6 @@ jest.mock("@/components/chat/chat-view", () => ({
     onStop,
     onRegenerate,
     onEditResend,
-    onUseSample,
     onCreate,
     onOpenSettings,
     runtimeStrip,
@@ -167,7 +166,6 @@ jest.mock("@/components/chat/chat-view", () => ({
     onStop: () => void
     onRegenerate: () => void
     onEditResend: (messageId: string, content: string) => void
-    onUseSample: (content: string) => void
     onCreate: () => void
     onOpenSettings: () => void
     runtimeStrip?: import("react").ReactNode
@@ -204,9 +202,6 @@ jest.mock("@/components/chat/chat-view", () => ({
       </button>
       <button type="button" onClick={() => onEditResend("m1", "edited")}>
         edit
-      </button>
-      <button type="button" onClick={() => onUseSample("sample")}>
-        sample
       </button>
       <button type="button" onClick={onCreate}>
         create
@@ -381,36 +376,15 @@ describe("ResourceWorkbenchChatPanel", () => {
     await user.click(screen.getByRole("button", { name: "stop" }))
     await user.click(screen.getByRole("button", { name: "regenerate" }))
     await user.click(screen.getByRole("button", { name: "edit" }))
-    await user.click(screen.getByRole("button", { name: "sample" }))
     await user.click(screen.getByRole("button", { name: "create" }))
     await user.click(screen.getByRole("button", { name: "settings" }))
     await user.click(screen.getByRole("button", { name: "exportResourceSession" }))
     expect(stop).toHaveBeenCalledWith("resource-session")
     expect(regenerate).toHaveBeenCalledWith("resource-session", "")
     expect(editAndResend).toHaveBeenCalledWith("m1", "edited", "resource-session", "")
-    expect(send).toHaveBeenCalledWith("sample", undefined, {
-      sessionId: "resource-session",
-      resourceContext: "",
-    })
     expect(exportRun).toHaveBeenCalledWith(
       expect.objectContaining({ format: "markdown", session: expect.any(Object) })
     )
-  })
-
-  it("settles a busy-refused sample send without an unhandled rejection", async () => {
-    const user = userEvent.setup()
-    const unhandled = jest.fn()
-    process.on("unhandledRejection", unhandled)
-    send.mockRejectedValueOnce(new Error("session_turn_busy"))
-    try {
-      render(<ResourceWorkbenchChatPanel />)
-      await user.click(screen.getByRole("button", { name: "sample" }))
-      await new Promise((resolve) => setImmediate(resolve))
-      expect(send).toHaveBeenCalledWith("sample", undefined, expect.any(Object))
-      expect(unhandled).not.toHaveBeenCalled()
-    } finally {
-      process.off("unhandledRejection", unhandled)
-    }
   })
 
   it("clears a pending artifact target when context assembly fails", async () => {

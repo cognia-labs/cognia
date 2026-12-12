@@ -302,6 +302,12 @@ export interface ComposerHandle {
   /** Move keyboard focus to the textarea. The chat pane calls this after the
    *  empty→chat layout swap remounts the composer so focus isn't dropped. */
   focus: () => void
+  /**
+   * Put a picked starter into the box, caret at its end, without sending
+   * (ADR-0270 §6). Words the user typed stay, with the starter on a new line
+   * after them; a starter picked right after another replaces that one.
+   */
+  fill: (text: string) => void
 }
 
 // --- Helpers ---------------------------------------------------------------

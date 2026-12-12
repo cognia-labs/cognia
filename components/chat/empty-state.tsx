@@ -8,10 +8,15 @@ import { Suggestion } from "@/components/ai-elements/suggestion"
 import { Button } from "@/components/ui/button"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
+  AtSignIcon,
   CodeIcon,
   FileTextIcon,
   FolderTreeIcon,
+  LayersIcon,
+  ListChecksIcon,
+  PenLineIcon,
   PlusIcon,
+  SearchIcon,
   SparklesIcon,
   TerminalIcon,
   XIcon,
@@ -47,38 +52,51 @@ export type WelcomeStyle = "rich" | "minimal"
 /** Dismissable welcome sections (persisted in `AppSettings.welcomeHidden`). */
 export type WelcomeSection = "tryPrompt"
 
-interface SampleId {
-  id: "explore" | "review" | "draft" | "tests"
-  icon: LucideIcon
-  /**
-   * The prompt only makes sense against a working directory the agent can run
-   * shell commands in ("list the files in the working directory", `git diff`,
-   * "run the tests"). Offered on a device with none, it is a prompt that is
-   * guaranteed to fail.
-   */
-  needsWorkspace: boolean
-}
+/**
+ * The coding starters. Each one drives a shell in the working directory ("list
+ * the files", `git diff`, "run the tests"), so they are offered only where the
+ * conversation has one; elsewhere each is a prompt guaranteed to fail.
+ */
+export const CODING_STARTERS = [
+  { id: "explore", icon: FolderTreeIcon },
+  { id: "review", icon: CodeIcon },
+  { id: "draft", icon: FileTextIcon },
+  { id: "tests", icon: TerminalIcon },
+] as const satisfies readonly { id: string; icon: LucideIcon }[]
 
-const SAMPLE_IDS: SampleId[] = [
-  { id: "explore", icon: FolderTreeIcon, needsWorkspace: true },
-  { id: "review", icon: CodeIcon, needsWorkspace: true },
-  { id: "draft", icon: FileTextIcon, needsWorkspace: true },
-  { id: "tests", icon: TerminalIcon, needsWorkspace: true },
-]
+/**
+ * The general starters, for a conversation with no working directory: draft a
+ * document, organise material, research, plan (ADR-0270 §6).
+ */
+export const GENERAL_STARTERS = [
+  { id: "write", icon: PenLineIcon },
+  { id: "organize", icon: LayersIcon },
+  { id: "research", icon: SearchIcon },
+  { id: "plan", icon: ListChecksIcon },
+] as const satisfies readonly { id: string; icon: LucideIcon }[]
+
+/** A group chat's @-mention examples, each addressed to a member in turn. */
+const ROOM_STARTER_KEYS = ["approach", "review", "research"] as const
 
 interface Props {
   onCreate: () => void
   /**
-   * Send `prompt` as a turn. Hosts must tolerate being called with no session
-   * open (the fullscreen welcome) — starting one is the host's job.
+   * A starter was picked. The chat welcome puts it in its composer and never
+   * sends (ADR-0270 §6); a surface with no composer of its own may send it.
    */
   onUseSample: (prompt: string) => void
   /**
    * Exemplar prompts from the active character (ADR-0030 `persona.exemplarPrompts`).
-   * Rendered as quick-start chips above the generic dev-tool starters. Hidden
-   * when empty/omitted (e.g. the no-session welcome).
+   * A chosen character brings its own examples, so they take the place of the
+   * built-in starters (ADR-0270 §6). Hidden when empty/omitted.
    */
   characterSamples?: readonly string[]
+  /**
+   * Member names of the group chat this welcome starts in. The starter row
+   * becomes @-mention examples addressed to them, ahead of a character's or
+   * the built-in ones (ADR-0270 §6). Hidden when empty/omitted.
+   */
+  roomMembers?: readonly string[]
   /**
    * AI-generated starter prompts (ADR — composer assistance). Rendered as
    * quick-start chips above the character / dev-tool starters. Hidden when
@@ -92,17 +110,16 @@ interface Props {
    */
   override?: EmptyStateOverride
   /**
-   * Suppress the generic dev-tool "Try a prompt" starter cards. The mobile home
-   * welcome sets this to keep the screen minimal (the desktop welcome leaves it
-   * unset, so nothing changes there).
+   * Suppress the built-in starters. The mobile home welcome sets this to keep
+   * the screen minimal (the desktop welcome leaves it unset).
    */
   hideSamples?: boolean
   /**
-   * Whether the conversation has a working directory with a shell to run in.
-   * `false` drops the built-in starters that need one (all of today's
-   * dev-tool samples), so a host-less phone is not offered `git diff`. Custom
-   * `override.samples` are the caller's own and are never filtered. Defaults
-   * to `true`.
+   * Whether the conversation has a working directory with a shell to run in:
+   * the built-in starters are the coding set when it does and the general set
+   * when it does not, so a host-less phone is offered a document to draft, not
+   * `git diff`. Custom `override.samples` are the caller's own and are used
+   * either way. Defaults to `true`.
    */
   workspaceAvailable?: boolean
   /**
@@ -245,6 +262,7 @@ export function EmptyChatState({
   onCreate,
   onUseSample,
   characterSamples,
+  roomMembers,
   aiSamples,
   override,
   hideSamples,
@@ -314,17 +332,27 @@ export function EmptyChatState({
     ? t("greeting.named", { greeting: baseGreeting, name: trimmedName })
     : baseGreeting
   const heading = override?.title ?? greeting
+  // The row follows the context (ADR-0270 §6): a group chat's @-examples, else
+  // the chosen character's own examples, else the built-in set for this
+  // workspace — coding with a working directory, general without one.
+  const roomNames = (roomMembers ?? []).map((n) => n.trim()).filter((n) => n.length > 0)
+  const roomPrompts =
+    roomNames.length > 0
+      ? ROOM_STARTER_KEYS.map((key, i) =>
+          t(`roomSamples.${key}`, { name: roomNames[i % roomNames.length] })
+        )
+      : []
+  const contextPrompts = roomPrompts.length > 0 ? roomPrompts : charPrompts
   const starters: readonly StarterSample[] =
     override?.samples ??
-    SAMPLE_IDS.filter((sample) => workspaceAvailable || !sample.needsWorkspace).map(
-      ({ id, icon }) => ({
-        key: id,
-        icon,
-        title: t(`samples.${id}Title`),
-        prompt: t(`samples.${id}Prompt`),
-      })
-    )
-  const showStarters = !hideSamples && !hiddenSections?.tryPrompt && starters.length > 0
+    (workspaceAvailable ? CODING_STARTERS : GENERAL_STARTERS).map(({ id, icon }) => ({
+      key: id,
+      icon,
+      title: t(`samples.${id}Title`),
+      prompt: t(`samples.${id}Prompt`),
+    }))
+  const showStarters =
+    contextPrompts.length === 0 && !hideSamples && !hiddenSections?.tryPrompt && starters.length > 0
 
   // Where the "New chat" action lives. A live composer already creates the
   // conversation on first send — a second, louder button for the same outcome
@@ -339,7 +367,7 @@ export function EmptyChatState({
   // sits in a band below the fold, peeking in at the bottom of the first
   // screen. An existing empty conversation draws this same layout with no
   // composer of its own (its conversation composer sits below).
-  const showChips = aiPrompts.length > 0 || charPrompts.length > 0 || showStarters
+  const showChips = aiPrompts.length > 0 || contextPrompts.length > 0 || showStarters
   const dashboard = Boolean(statsSlot)
   // Docked, the composer leaves the column (see `composerDock`): the rest
   // sits on 1:2 spacers, a third of the way down the space above the box,
@@ -512,8 +540,9 @@ export function EmptyChatState({
           ) : null}
 
           {/* Every prompt surface compressed into one wrapped chip row: AI
-            starters and character exemplars first, then the generic
-            starters, then the ✕ that dismisses the starter group. */}
+            starters first, then the context's own (a group chat's
+            @-examples or the character's), else the built-in set and the ✕
+            that dismisses it. */}
           {showChips ? (
             <motion.div
               className="flex flex-wrap items-center justify-center gap-2"
@@ -532,15 +561,19 @@ export function EmptyChatState({
                   <span className="truncate">{prompt}</span>
                 </Suggestion>
               ))}
-              {charPrompts.map((prompt, i) => (
+              {contextPrompts.map((prompt, i) => (
                 <Suggestion
-                  key={`char-${i}-${prompt.slice(0, 24)}`}
+                  key={`${roomPrompts.length > 0 ? "room" : "char"}-${i}-${prompt.slice(0, 24)}`}
                   suggestion={prompt}
                   onClick={onUseSample}
                   aria-label={prompt}
                   className="max-w-[20rem] gap-2"
                 >
-                  <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  {roomPrompts.length > 0 ? (
+                    <AtSignIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  ) : (
+                    <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  )}
                   <span className="truncate">{prompt}</span>
                 </Suggestion>
               ))}

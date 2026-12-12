@@ -10,7 +10,7 @@ import { type ParamSegment } from "@/lib/slash-commands/parse-segments"
 import { type CommandError } from "@/lib/slash-commands/run-segments"
 import { openExternal } from "@/lib/tauri/opener"
 import { noteComposerTyping } from "@/stores/chat/composer-typing-store"
-import { type ChangeEvent, useCallback, useEffect, useImperativeHandle } from "react"
+import { type ChangeEvent, useCallback, useEffect, useImperativeHandle, useRef } from "react"
 
 // Max composer textarea height before it scrolls. Single source of truth so the
 // CSS cap (`maxHeight`) and the JS auto-resize fallback can't drift apart. The
@@ -40,7 +40,8 @@ export interface ComposerTextareaInput {
 /**
  * The textarea's own wiring: change, blur, select and pointer handlers, the
  * auto-resize fallback, and the imperative handle the desktop shell uses to
- * mention a teammate or focus the box.
+ * mention a teammate or focus the box, and the welcome uses to fill in a
+ * starter.
  */
 export function useComposerTextarea(input: ComposerTextareaInput) {
   const {
@@ -178,6 +179,11 @@ export function useComposerTextarea(input: ComposerTextareaInput) {
     ta.style.height = `${Math.min(ta.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`
   }, [textValue, isComposing, textareaRef])
 
+  // The last starter `fill` wrote: the user's own words it kept in front, and
+  // the whole text it left. While the box still holds exactly that text, the
+  // next starter swaps only its own part.
+  const lastFillRef = useRef<{ kept: string; result: string } | null>(null)
+
   // Imperative handle: insert `@name ` at the caret. Used by the desktop
   // shell's member list to mention a teammate without going through any
   // intermediate draft store.
@@ -205,8 +211,28 @@ export function useComposerTextarea(input: ComposerTextareaInput) {
       focus: () => {
         textareaRef.current?.focus()
       },
+      fill: (text: string) => {
+        const cur = textInput.value
+        const prior = lastFillRef.current
+        const own = prior && cur === prior.result ? prior.kept : cur
+        // A half-written message is not the starter's to discard: it stays,
+        // and the starter goes on the line after it.
+        const kept = own.trim().length > 0 ? `${own.replace(/\s+$/, "")}\n` : ""
+        const next = `${kept}${text}`
+        lastFillRef.current = { kept, result: next }
+        acceptedPredictionRef.current = null
+        textInput.setInput(next)
+        setCaret(next.length)
+        requestAnimationFrame(() => {
+          const ta = textareaRef.current
+          if (ta) {
+            ta.setSelectionRange(next.length, next.length)
+            ta.focus()
+          }
+        })
+      },
     }),
-    [textInput, setCaret, textareaRef]
+    [textInput, setCaret, textareaRef, acceptedPredictionRef]
   )
   return { onChange, onSelect, onTextareaMouseUp, onBlur }
 }

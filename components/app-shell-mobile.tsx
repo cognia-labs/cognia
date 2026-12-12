@@ -1183,7 +1183,6 @@ export function AppShellMobile() {
                 }
                 onEditResend={isTeamSession ? teamChat.editAndResend : directChat.editAndResend}
                 onCreate={handleNewDirect}
-                onUseSample={(text) => void handleFirstTurn(text)}
                 onHeroSend={handleFirstTurn}
                 // `handleFirstTurn` sends into an active team room through its
                 // own router, which carries no runtime route; with no session it

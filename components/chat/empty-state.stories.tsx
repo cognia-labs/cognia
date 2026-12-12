@@ -46,6 +46,17 @@ function ExecutionControlsFixture() {
   )
 }
 
+/** Stands in for the shell's missing-model card, with its copy. */
+function NoticeFixture() {
+  const t = useTranslations("onboarding.welcomeModel")
+  return (
+    <div className="rounded-lg border border-dashed p-3 text-sm">
+      <p className="font-medium">{t("title")}</p>
+      <p className="text-muted-foreground">{t("description")}</p>
+    </div>
+  )
+}
+
 export const Minimal: Story = {
   parameters: { layout: "fullscreen" },
 }
@@ -76,6 +87,28 @@ export const WithComposer: Story = {
     userName: "Max",
     composerSlot: <ComposerFixture />,
     executionControlsSlot: <ExecutionControlsFixture />,
+  },
+  parameters: { layout: "fullscreen" },
+}
+
+/** No working directory: the general starters instead of the coding ones. */
+export const NoWorkspace: Story = {
+  args: { aiSamples: [], workspaceAvailable: false, composerSlot: <ComposerFixture /> },
+  parameters: { layout: "fullscreen" },
+}
+
+/** A group chat's welcome: @-examples addressed to its members. */
+export const GroupChat: Story = {
+  args: { aiSamples: [], roomMembers: ["Coder", "Reviewer"], composerSlot: <ComposerFixture /> },
+  parameters: { layout: "fullscreen" },
+}
+
+/** The missing-model notice above the composer (ADR-0270 §8). */
+export const NoModel: Story = {
+  args: {
+    aiSamples: [],
+    composerSlot: <ComposerFixture />,
+    noticeSlot: <NoticeFixture />,
   },
   parameters: { layout: "fullscreen" },
 }

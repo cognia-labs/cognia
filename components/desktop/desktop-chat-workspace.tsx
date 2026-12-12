@@ -580,12 +580,6 @@ export function DesktopChatWorkspace() {
     ]
   )
 
-  /** Starter cards / follow-up chips — plain text, no attachments. */
-  const handleUseSample = useCallback(
-    (text: string) => void handleFirstTurn(text),
-    [handleFirstTurn]
-  )
-
   // The pane's "new conversation" action (composer /clear, welcome CTA) goes
   // home in the current scope: a DM guild lands on the direct-chat welcome,
   // a team guild on its own welcome whose first send creates that team's
@@ -705,7 +699,6 @@ export function DesktopChatWorkspace() {
                     resetRuntime={directChat.resetRuntime}
                     onCreate={handleCreate}
                     onPickCharacter={() => setCharacterPickerOpen(true)}
-                    onUseSample={handleUseSample}
                     onHeroSend={handleFirstTurn}
                     // Where `handleFirstTurn` delivers: into the active
                     // session, or — with none — a new conversation in the
@@ -720,6 +713,9 @@ export function DesktopChatWorkspace() {
                     onOpenSettings={openSettings}
                     welcomeNotice={noModel ? <WelcomeNoModelCard /> : undefined}
                     welcomeSendBlocked={noModel}
+                    welcomeRoomTeamId={
+                      selectedGuild.kind === "team" ? selectedGuild.teamId : undefined
+                    }
                     welcomeContextBarSlot={
                       <ContextBar
                         execution={newChatExecution}

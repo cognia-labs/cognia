@@ -35,11 +35,14 @@ import { ArchivedConversationBanner } from "./archived-conversation-banner"
 import { HandedOffBanner } from "@/components/thread-handoff/handed-off-banner"
 import { useUnarchiveOnUserTurn } from "@/hooks/chat/use-unarchive-on-user-turn"
 import {
+  CODING_STARTERS,
   EmptyChatState,
+  GENERAL_STARTERS,
   type WelcomeStyle,
   type EmptyStateOverride,
   type WelcomeSection,
 } from "./empty-state"
+import { useTeamMembers } from "@/hooks/use-team-members"
 import { WelcomeStats } from "./welcome/welcome-stats"
 import { DiagnosticCard, InlineError } from "@/components/error/diagnostic-card"
 import type { SettingsSectionId } from "@/components/settings/settings-nav-config"
@@ -280,7 +283,6 @@ interface ChatPaneProps {
    * banner uses it for its "pick another" button. Defaults to `onCreate`.
    */
   onPickCharacter?: () => void
-  onUseSample: (text: string) => void
   /**
    * Open settings on `tab`. `params` are that section's own URL params
    * (`settingsHref`), e.g. `{ provider }` to land on the provider a failure
@@ -311,11 +313,17 @@ interface ChatPaneProps {
    */
   welcomeSendBlocked?: boolean
   /**
+   * The group chat the no-session welcome starts in (its team id), when the
+   * shell's scope is one. Its starters become @-mention examples addressed to
+   * the members (ADR-0270 §6); an existing room conversation uses its own.
+   */
+  welcomeRoomTeamId?: string
+  /**
    * Dispatch a first turn from the welcome screen's hero composer: create the
-   * session, then send into it. Mirrors `onUseSample` but takes full
-   * `SendContent` + a manifest, so attachments staged before any session
-   * existed survive the transition. Omit to render the welcome screen without a
-   * composer (the workflow-editor chat tab does).
+   * session, then send into it. Takes full `SendContent` + a manifest, so
+   * attachments staged before any session existed survive the transition.
+   * Omit to render the welcome screen without a composer. A picked starter
+   * fills this composer (or an empty conversation's) and never sends.
    */
   onHeroSend?: (
     content: SendContent,
@@ -494,13 +502,13 @@ function ChatPaneContent({
   onResetRuntime,
   onCreate,
   onPickCharacter,
-  onUseSample,
   onOpenSettings,
   newChatExecutionControls,
   welcomeContextBarSlot,
   welcomeComposerToolbar,
   welcomeNotice,
   welcomeSendBlocked,
+  welcomeRoomTeamId,
   composerRef,
   composerDisabled,
   runtimeNotice,
@@ -612,6 +620,15 @@ function ChatPaneContent({
   const canRunShell = useCapability("shell")
   const workspaceAvailable = projectRoot !== null && canRunShell
   const characterSamples = activeCharacter?.persona?.exemplarPrompts
+  // A group chat's welcome offers @-examples addressed to its members: the
+  // room the no-session welcome starts in, or this room conversation.
+  const roomTeamId = activeSession
+    ? activeSession.kind === "team"
+      ? (activeSession.teamId ?? null)
+      : null
+    : (welcomeRoomTeamId ?? null)
+  const roomMembers = useTeamMembers(roomTeamId)
+  const roomMemberNames = useMemo(() => roomMembers.map((m) => m.name), [roomMembers])
   const aiStarters = useStarterSuggestions(activeSession, {
     name: activeCharacter?.name,
     description: activeCharacter?.description,
@@ -630,6 +647,16 @@ function ChatPaneContent({
       attachRef(composerRef, node)
     },
     [composerRef]
+  )
+  // The home's hero composer, which a picked starter fills.
+  const heroComposerRef = useRef<ComposerHandle | null>(null)
+  // A picked starter goes into the welcome's composer and is never sent
+  // (ADR-0270 §6): the home's hero box, or an empty conversation's own.
+  const fillWelcomeComposer = useCallback(
+    (text: string) => {
+      ;(activeSession ? internalComposerRef : heroComposerRef).current?.fill(text)
+    },
+    [activeSession]
   )
 
   // After a swap that remounts the composer — the centered→docked swap inside
@@ -922,8 +949,9 @@ function ChatPaneContent({
   // Appearance → Personalization) replaces the generated pool entirely — a
   // custom list that still mixed in generic prompts would read as noise the
   // user explicitly removed. Otherwise: AI starters and character exemplars
-  // first (they personalise), then the curated hint list, with the dev-tool
-  // samples as the floor so the carousel never runs empty.
+  // first (they personalise), then the curated hint list, with the built-in
+  // starters the welcome offers here (coding or general) as the floor so the
+  // carousel never runs empty.
   const heroHints = useMemo(() => {
     const custom = (customHints ?? []).map((p) => p.trim()).filter((p) => p.length > 0)
     if (custom.length > 0) return Array.from(new Set(custom)).slice(0, 10)
@@ -933,13 +961,11 @@ function ChatPaneContent({
     const curated = Array.from({ length: 8 }, (_, i) => i + 1)
       .filter((n) => workspaceAvailable || !WORKSPACE_HINT_NUMBERS.has(n))
       .map((n) => tEmpty(`hints.h${n}`))
-    // Every dev-tool sample drives the shell in the working directory (the
-    // same set `EmptyChatState` marks `needsWorkspace`).
-    const samples = workspaceAvailable
-      ? (["explore", "review", "draft", "tests"] as const).map((id) =>
-          tEmpty(`samples.${id}Prompt`)
-        )
-      : []
+    // The same built-in set `EmptyChatState` offers: the coding starters
+    // drive a shell in the working directory, the general ones need none.
+    const samples = (workspaceAvailable ? CODING_STARTERS : GENERAL_STARTERS).map(({ id }) =>
+      tEmpty(`samples.${id}Prompt`)
+    )
     return Array.from(
       new Set([...dynamic, ...curated, ...samples].map((p) => p.trim()).filter((p) => p.length > 0))
     ).slice(0, 10)
@@ -995,14 +1021,22 @@ function ChatPaneContent({
     )
   }
 
+  // The home's hero composer sends through this: the shell dispatches a first
+  // turn, and the surface keeps the generic welcome.
+  const heroSend = emptyState ? undefined : onHeroSend
+  const heroComposer = heroSend !== undefined
+
   if (!activeSession) {
     return (
       <ChatSurfaceTransition surface="home" sessionId={null} onExitComplete={restoreComposerFocus}>
         <EmptyChatState
           onCreate={onCreate}
-          onUseSample={(text) => onUseSample(text)}
+          onUseSample={fillWelcomeComposer}
           override={emptyState}
-          hideSamples={welcomeExtras?.hideSamples}
+          // Starters fill the hero composer, so with none there is nothing
+          // for them to do.
+          hideSamples={welcomeExtras?.hideSamples || !heroComposer}
+          roomMembers={heroComposer ? roomMemberNames : undefined}
           workspaceAvailable={workspaceAvailable}
           hideCreateAction={welcomeExtras?.hideNewChatAction}
           headerExtraSlot={welcomeExtras?.header}
@@ -1027,7 +1061,7 @@ function ChatPaneContent({
           // attachments, slash commands and @-mentions like any other turn.
           // `onHeroSend` creates the session, then sends into it.
           composerSlot={
-            onHeroSend && !emptyState ? (
+            heroSend ? (
               <div className="flex w-full flex-col" data-ctxbar-scope>
                 {/* Context bar fused onto the hero composer's top edge, wrapped
                   in the same reading-column geometry (`max-w-[52rem]` +
@@ -1040,6 +1074,7 @@ function ChatPaneContent({
                   </div>
                 ) : null}
                 <Composer
+                  ref={heroComposerRef}
                   placement={isMobileShell ? "docked" : "hero"}
                   // The mono `dense` box is the desktop welcome's look. A phone
                   // keeps the one composer it uses in every conversation, so the
@@ -1049,7 +1084,7 @@ function ChatPaneContent({
                   session={null}
                   onStartNewSession={composerStartNewSession}
                   onOpenSettings={composerOpenSettings}
-                  onSend={onHeroSend}
+                  onSend={heroSend}
                   onStop={composerStop}
                   disabled={composerDisabled}
                   sendBlocked={welcomeSendBlocked}
@@ -1347,10 +1382,11 @@ function ChatPaneContent({
                     // below, and it already exists, so no New chat action.
                     <EmptyChatState
                       onCreate={onCreate}
-                      onUseSample={(text) => onUseSample(text)}
+                      onUseSample={fillWelcomeComposer}
                       hideCreateAction
                       noticeSlot={welcomeNotice}
                       characterSamples={characterSamples}
+                      roomMembers={roomMemberNames}
                       aiSamples={aiStarters}
                       override={emptyState}
                       workspaceAvailable={workspaceAvailable}

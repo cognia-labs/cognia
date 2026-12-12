@@ -9802,15 +9802,28 @@
         "h8": "搭一个每天早上汇总新 issue 的工作流。"
       },
       "newChat": "新建会话",
+      "roomSamples": {
+        "approach": "@{name} 这件事你会怎么做？开始前先列一下步骤。",
+        "research": "@{name} 调研一下这件事，把要点整理出来。",
+        "review": "@{name} 审一下最新的改动，指出有风险的地方。"
+      },
       "samples": {
         "draftPrompt": "查看暂存区改动（`git diff --cached`），按 Conventional Commits 提一条提交信息。",
         "draftTitle": "起草提交信息",
         "explorePrompt": "列出工作目录里的顶层文件，并用 3 句话总结这个项目是做什么的。",
         "exploreTitle": "探索项目",
+        "organizePrompt": "我会贴一些零散的笔记，请按主题分段、加上标题，并整理出待办事项。",
+        "organizeTitle": "整理材料",
+        "planPrompt": "帮我规划这周：列出目标，拆成任务，再按优先级排序。",
+        "planTitle": "制定计划",
+        "researchPrompt": "调研这个主题，总结主要观点并附上来源：",
+        "researchTitle": "调研主题",
         "reviewPrompt": "执行 `git diff HEAD~3..HEAD`，告诉我改了什么、是否有风险。",
         "reviewTitle": "查看最近改动",
         "testsPrompt": "运行项目测试。失败的用例请按一句话假设根因列出。",
-        "testsTitle": "跑测试并定位问题"
+        "testsTitle": "跑测试并定位问题",
+        "writePrompt": "帮我起草一份一页纸的方案。先问我目标和读者是谁。",
+        "writeTitle": "起草文档"
       },
       "stats": {
         "customize": "自定义统计项",

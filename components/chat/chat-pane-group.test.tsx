@@ -51,7 +51,6 @@ function makeProps(over: Partial<Parameters<typeof ChatPaneGroup>[0]> = {}) {
     regenerate: jest.fn(),
     editResend: jest.fn(),
     onCreate: jest.fn(),
-    onUseSample: jest.fn(),
     onOpenSettings: jest.fn(),
     ...over,
   }
@@ -105,6 +104,11 @@ describe("ChatPaneGroup", () => {
       expect(pane.welcomeNotice).toBe(welcomeNotice)
       expect(pane.welcomeSendBlocked).toBe(true)
     }
+  })
+
+  it("relays the group chat the welcome starts in (ADR-0270 §6 @-examples)", () => {
+    render(<ChatPaneGroup {...makeProps({ welcomeRoomTeamId: "team-x" })} />)
+    expect(paneRenders.at(-1)?.welcomeRoomTeamId).toBe("team-x")
   })
 
   it("disables the composer in every pane while keeping conversation panes mounted", () => {

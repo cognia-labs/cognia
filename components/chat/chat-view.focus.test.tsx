@@ -40,7 +40,7 @@ jest.mock("./composer", () => {
     Composer: react.forwardRef(function Composer(_props: unknown, ref: React.Ref<unknown>) {
       react.useImperativeHandle(
         ref,
-        () => ({ insertMention: () => {}, focus: mockComposerFocus }),
+        () => ({ insertMention: () => {}, focus: mockComposerFocus, fill: () => {} }),
         []
       )
       return null
@@ -69,7 +69,10 @@ jest.mock("@/hooks/chat/use-chat-pane-runtime", () => ({
   }),
 }))
 jest.mock("./character-missing-banner", () => ({ CharacterMissingBanner: () => null }))
-jest.mock("./empty-state", () => ({ EmptyChatState: () => null }))
+jest.mock("./empty-state", () => ({
+  ...jest.requireActual<typeof import("./empty-state")>("./empty-state"),
+  EmptyChatState: () => null,
+}))
 jest.mock("@/components/error/diagnostic-card", () => ({ InlineError: () => null }))
 jest.mock("./message-list", () => ({ MessageList: () => null }))
 jest.mock("@/components/agent/external-agent/session-panel", () => ({
@@ -129,11 +132,14 @@ jest.mock("@/stores/settings", () => {
   const state = { settings: null, save: jest.fn() }
   const useSettingsStore = Object.assign((sel: (s: typeof state) => unknown) => sel(state), {
     getState: () => state,
+    // `useEffectiveCwd` follows the default working directory through it.
+    subscribe: () => () => {},
   })
   return { useSettingsStore }
 })
 
 import { ChatPane } from "./chat-view"
+import type { ComposerHandle } from "./composer"
 import type { ChatSession, SendContent } from "@cognia/agent-config-types"
 
 const mockSession = { id: "s1", title: "Test" } as unknown as ChatSession
@@ -146,7 +152,6 @@ function makeProps() {
     onRegenerate: jest.fn(async () => {}),
     onEditResend: jest.fn(async (_id: string, _content: SendContent) => {}),
     onCreate: jest.fn(),
-    onUseSample: jest.fn(),
     onOpenSettings: jest.fn(),
   }
 }
@@ -178,7 +183,7 @@ describe("ChatPane focus-on-transition", () => {
 
   it("forwards the live composer handle to the external composerRef", () => {
     storeState.messages = [{ id: "m1" }]
-    const externalRef = React.createRef<{ insertMention: (n: string) => void; focus: () => void }>()
+    const externalRef = React.createRef<ComposerHandle>()
     render(<ChatPane {...makeProps()} composerRef={externalRef} />)
     // The merged callback ref must populate the external ref with the handle.
     expect(externalRef.current).not.toBeNull()

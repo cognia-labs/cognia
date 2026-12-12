@@ -63,7 +63,6 @@ export interface ChatPaneGroupProps {
    * banner uses it to offer a replacement pick. Defaults to `onCreate`.
    */
   onPickCharacter?: () => void
-  onUseSample: (text: string) => void
   /** First turn from the welcome hero composer — creates the session, then sends. */
   onHeroSend?: (
     content: SendContent,
@@ -84,6 +83,8 @@ export interface ChatPaneGroupProps {
   welcomeNotice?: ReactNode
   /** See `ChatView`'s `welcomeSendBlocked`. */
   welcomeSendBlocked?: boolean
+  /** See `ChatView`'s `welcomeRoomTeamId`. */
+  welcomeRoomTeamId?: string
   composerRef?: Ref<ComposerHandle>
   /** Disable every pane composer without hiding cached conversation data. */
   composerDisabled?: boolean
@@ -118,7 +119,6 @@ export function ChatPaneGroup({
   resetRuntime,
   onCreate,
   onPickCharacter,
-  onUseSample,
   onHeroSend,
   heroRouting,
   onOpenSettings,
@@ -127,6 +127,7 @@ export function ChatPaneGroup({
   welcomeComposerToolbar,
   welcomeNotice,
   welcomeSendBlocked,
+  welcomeRoomTeamId,
   composerRef,
   composerDisabled,
   runtimeNotice,
@@ -205,7 +206,6 @@ export function ChatPaneGroup({
         onResetRuntime={sessionId && resetRuntime ? () => resetRuntime(sessionId) : undefined}
         onCreate={onCreate}
         onPickCharacter={onPickCharacter}
-        onUseSample={onUseSample}
         onHeroSend={onHeroSend}
         heroRouting={heroRouting}
         onOpenSettings={onOpenSettings}
@@ -214,6 +214,7 @@ export function ChatPaneGroup({
         welcomeComposerToolbar={welcomeComposerToolbar}
         welcomeNotice={welcomeNotice}
         welcomeSendBlocked={welcomeSendBlocked}
+        welcomeRoomTeamId={welcomeRoomTeamId}
         onSplitView={onSplitView}
         onExitSplit={onExitSplit}
         composerRef={withComposerRef ? composerRef : undefined}

@@ -155,3 +155,56 @@ it("exposes insertMention and focus through the handle", () => {
   handleRef.current?.focus()
   expect(document.activeElement).toBe(textarea)
 })
+
+describe("fill (a picked starter, ADR-0270 §6)", () => {
+  function setupFill(initial: string) {
+    const handleRef = createRef<ComposerHandle>()
+    const { deps, textarea } = setup({
+      textInput: textInputWith(initial),
+      props: { session: null, handleRef },
+    })
+    return { handle: () => handleRef.current!, deps, textarea }
+  }
+
+  it("puts the starter in an empty box with the caret at its end, and focuses it", () => {
+    const raf = jest
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(0)
+        return 0
+      })
+    const { handle, deps, textarea } = setupFill("")
+    handle().fill("Review recent changes")
+    expect(deps.textInput.value).toBe("Review recent changes")
+    expect(deps.setCaret).toHaveBeenCalledWith(21)
+    expect(deps.acceptedPredictionRef.current).toBeNull()
+    expect(document.activeElement).toBe(textarea)
+    raf.mockRestore()
+  })
+
+  it("keeps what the user typed and adds the starter on the next line", () => {
+    const { handle, deps } = setupFill("context: the login form  ")
+    handle().fill("Run the tests")
+    expect(deps.textInput.value).toBe("context: the login form\nRun the tests")
+  })
+
+  it("swaps a starter picked right after another, keeping the user's words", () => {
+    const { handle, deps } = setupFill("")
+    handle().fill("Explore the project")
+    handle().fill("Run the tests")
+    expect(deps.textInput.value).toBe("Run the tests")
+
+    const typed = setupFill("my note")
+    typed.handle().fill("Explore the project")
+    typed.handle().fill("Run the tests")
+    expect(typed.deps.textInput.value).toBe("my note\nRun the tests")
+  })
+
+  it("treats an edited starter as the user's own words", () => {
+    const { handle, deps } = setupFill("")
+    handle().fill("Explore the project")
+    deps.textInput.setInput("Explore the project, then the docs")
+    handle().fill("Run the tests")
+    expect(deps.textInput.value).toBe("Explore the project, then the docs\nRun the tests")
+  })
+})

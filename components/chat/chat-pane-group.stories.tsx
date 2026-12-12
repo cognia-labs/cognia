@@ -64,7 +64,6 @@ const meta = {
     regenerate: fn(),
     editResend: fn(),
     onCreate: fn(),
-    onUseSample: fn(),
     onOpenSettings: fn(),
   },
   beforeEach: seedOpen(["s1", "s2"]),

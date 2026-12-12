@@ -141,7 +141,6 @@ const meta = {
     onRegenerate: fn(),
     onEditResend: fn(),
     onCreate: fn(),
-    onUseSample: fn(),
     onOpenSettings: fn(),
     showHeader: false,
   },

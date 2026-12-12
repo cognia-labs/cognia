@@ -8,12 +8,14 @@ import { SparklesIcon } from "lucide-react"
 
 import { EmptyChatState, SectionHeading, type StarterSample } from "./empty-state"
 
-// next-intl: echo the key so assertions can target stable strings; stub the
-// locale-aware date formatter used under the rich greeting.
+// next-intl: echo the key (and any values, in order) so assertions can target
+// stable strings; stub the locale-aware date formatter used under the rich
+// greeting.
 const MOCK_NOW = new Date("2026-05-25T00:00:00Z")
 const mockDateTime = jest.fn((value: number | Date) => `date:${Number(value)}`)
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key}(${Object.values(values).join(", ")})` : key,
   useFormatter: () => ({ dateTime: mockDateTime }),
   // A stable render-time "now" (mirrors the component's useNow() usage).
   useNow: () => MOCK_NOW,
@@ -276,6 +278,20 @@ describe("<EmptyChatState />", () => {
     expect(props.onUseSample).toHaveBeenCalledWith("Draft a haiku")
   })
 
+  it("lets a chosen character's examples take the built-in starters' place", () => {
+    render(
+      <EmptyChatState
+        {...baseProps()}
+        characterSamples={["Explain recursion"]}
+        onDismissSection={jest.fn()}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Explain recursion" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /samples.exploreTitle/ })).not.toBeInTheDocument()
+    // The ✕ dismisses the built-in set, which is not on screen.
+    expect(screen.queryByRole("button", { name: "dismiss" })).not.toBeInTheDocument()
+  })
+
   it("hides the character chips when characterSamples is empty or only blanks", () => {
     const { rerender } = render(<EmptyChatState {...baseProps()} characterSamples={[]} />)
     expect(screen.queryByRole("button", { name: /Explain recursion/ })).not.toBeInTheDocument()
@@ -293,6 +309,38 @@ describe("<EmptyChatState />", () => {
     await user.keyboard(" ")
     expect(props.onUseSample).toHaveBeenCalledTimes(2)
     expect(props.onUseSample).toHaveBeenCalledWith("Summarize this")
+  })
+
+  // ── A group chat's @-examples (ADR-0270 §6) ───────────────────────────
+  it("turns the row into @-examples addressed to the group chat's members", async () => {
+    const props = baseProps()
+    const user = userEvent.setup()
+    render(<EmptyChatState {...props} roomMembers={["Coder", " ", "Critic"]} />)
+    const chips = screen.getByTestId("welcome-chips")
+    // Three examples, one per template, addressed to the members in turn.
+    expect(chips).toContainElement(
+      screen.getByRole("button", { name: "roomSamples.approach(Coder)" })
+    )
+    expect(chips).toContainElement(
+      screen.getByRole("button", { name: "roomSamples.review(Critic)" })
+    )
+    expect(chips).toContainElement(
+      screen.getByRole("button", { name: "roomSamples.research(Coder)" })
+    )
+    expect(screen.queryByRole("button", { name: /samples.exploreTitle/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "roomSamples.review(Critic)" }))
+    expect(props.onUseSample).toHaveBeenCalledWith("roomSamples.review(Critic)")
+  })
+
+  it("prefers a group chat's @-examples to a character's own", () => {
+    render(<EmptyChatState {...baseProps()} roomMembers={["Ana"]} characterSamples={["Explain"]} />)
+    expect(screen.getByRole("button", { name: "roomSamples.approach(Ana)" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Explain" })).not.toBeInTheDocument()
+  })
+
+  it("falls back to the built-in starters while a group chat has no member names", () => {
+    render(<EmptyChatState {...baseProps()} roomMembers={["", "  "]} />)
+    expect(screen.getByRole("button", { name: /samples.exploreTitle/ })).toBeInTheDocument()
   })
 
   it("keeps New chat as the primary action when the surface has no composer", async () => {
@@ -471,15 +519,30 @@ describe("<EmptyChatState />", () => {
     expect(screen.queryByTestId("welcome-chips")).not.toBeInTheDocument()
   })
 
-  it("drops the starters that need a working directory when there is none", () => {
+  it("offers general starters instead of the coding ones when there is no working directory", async () => {
     // A host-less phone was offered "run `git diff HEAD~3..HEAD`" and "list the
-    // files in the working directory": prompts that can only fail there.
-    render(<EmptyChatState {...baseProps()} workspaceAvailable={false} />)
+    // files in the working directory": prompts that can only fail there. It
+    // gets a document to draft, material to organise, research and a plan
+    // instead (ADR-0270 §6), so the row is never empty.
+    const props = baseProps()
+    const user = userEvent.setup()
+    render(<EmptyChatState {...props} workspaceAvailable={false} />)
     for (const id of ["explore", "review", "draft", "tests"]) {
       expect(
         screen.queryByRole("button", { name: new RegExp(`samples.${id}Title`) })
       ).not.toBeInTheDocument()
     }
+    for (const id of ["write", "organize", "research", "plan"]) {
+      expect(screen.getByRole("button", { name: `samples.${id}Title` })).toBeInTheDocument()
+    }
+    await user.click(screen.getByRole("button", { name: "samples.planTitle" }))
+    expect(props.onUseSample).toHaveBeenCalledWith("samples.planPrompt")
+  })
+
+  it("offers only the coding starters where there is a working directory", () => {
+    render(<EmptyChatState {...baseProps()} />)
+    expect(screen.getByRole("button", { name: "samples.testsTitle" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "samples.writeTitle" })).not.toBeInTheDocument()
   })
 
   it("never filters a caller's own starters by workspace", () => {

@@ -130,7 +130,6 @@ export function AgentBuilderChat({
           }}
           onEditResend={(messageId, content) => claude.editAndResend(messageId, content, sessionId)}
           onCreate={() => undefined}
-          onUseSample={(text) => void handleSend(text)}
           onOpenSettings={(tab) => onOpenSettings?.(tab)}
           showHeader={false}
           emptyState={emptyState}

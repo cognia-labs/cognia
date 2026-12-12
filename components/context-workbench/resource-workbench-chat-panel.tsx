@@ -552,7 +552,6 @@ export function ResourceWorkbenchChatPanel({
             onResumeInterrupted={resumeInterrupted}
             onEditResend={editAndResend}
             onCreate={() => undefined}
-            onUseSample={(text) => void send(text).catch(() => undefined)}
             onOpenSettings={() => undefined}
             showHeader={false}
             runtimeStrip={

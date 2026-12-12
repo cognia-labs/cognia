@@ -45,7 +45,6 @@ interface PaneProps {
   onRegenerate: () => void
   onEditResend: (messageId: string, content: string) => void
   onCreate: () => unknown
-  onUseSample: (text: string) => void
   onOpenSettings: (tab?: string) => void
   showHeader: boolean
   emptyState: {
@@ -247,17 +246,6 @@ describe("AgentBuilderChat", () => {
     })
     expect(outcome).toBe(expected)
     expect(toastError).not.toHaveBeenCalled()
-  })
-
-  it("sends a starter's prompt as a message", async () => {
-    render(<AgentBuilderChat session={session} />)
-    act(() => paneProps.onUseSample("Build a reviewer"))
-    await waitFor(() =>
-      expect(claude.send).toHaveBeenCalledWith("Build a reviewer", undefined, {
-        sessionId: "s1",
-        attachmentManifest: undefined,
-      })
-    )
   })
 
   it("routes stop, regenerate and edit-resend to the builder session", async () => {

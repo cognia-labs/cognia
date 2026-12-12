@@ -37,6 +37,7 @@ jest.mock("@/components/agent/plan/plan-approval-dock", () => ({
 }))
 
 const mockComposerFocus = jest.fn()
+const mockComposerFill = jest.fn()
 const mockComposerProps: Array<Record<string, unknown>> = []
 jest.mock("./composer", () => {
   const react = jest.requireActual<typeof import("react")>("react")
@@ -49,7 +50,7 @@ jest.mock("./composer", () => {
       mockComposerProps.push(props)
       react.useImperativeHandle(
         ref,
-        () => ({ insertMention: () => {}, focus: mockComposerFocus }),
+        () => ({ insertMention: () => {}, focus: mockComposerFocus, fill: mockComposerFill }),
         []
       )
       return react.createElement("div", { "data-testid": "composer" })
@@ -106,7 +107,16 @@ jest.mock("@/hooks/chat/use-session-archive-actions", () => {
   const archive = jest.fn(async () => true)
   return { useSessionArchiveActions: () => ({ archive, unarchive }), __unarchive: unarchive }
 })
-jest.mock("./empty-state", () => ({ EmptyChatState: jest.fn(() => null) }))
+jest.mock("./empty-state", () => ({
+  // The starter lists are data the pane reads for its hint carousel.
+  ...jest.requireActual<typeof import("./empty-state")>("./empty-state"),
+  EmptyChatState: jest.fn(() => null),
+}))
+// A group chat's members, by team id (ADR-0270 §6 @-examples).
+const mockTeamMembers = jest.fn((_teamId: string | null | undefined) => [] as { name: string }[])
+jest.mock("@/hooks/use-team-members", () => ({
+  useTeamMembers: (teamId: string | null | undefined) => mockTeamMembers(teamId),
+}))
 jest.mock("@/components/error/diagnostic-card", () => ({
   InlineError: jest.fn(() => null),
   DiagnosticCard: jest.fn(() => null),
@@ -360,7 +370,6 @@ function makeProps() {
     onRegenerate: jest.fn(async () => {}),
     onEditResend: jest.fn(async (_id: string, _content: SendContent) => {}),
     onCreate: jest.fn(),
-    onUseSample: jest.fn(),
     onOpenSettings: jest.fn(),
   }
 }
@@ -1507,6 +1516,42 @@ describe("ChatPane", () => {
       }
     })
 
+    it("puts a picked starter into the conversation's own composer", () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      EmptyChatState.mockClear()
+      mockComposerFill.mockClear()
+      try {
+        const props = makeProps()
+        render(<ChatPane {...props} />)
+        act(() => EmptyChatState.mock.calls.at(-1)?.[0]?.onUseSample("Explain recursion"))
+        expect(mockComposerFill).toHaveBeenCalledWith("Explain recursion")
+        expect(props.onSend).not.toHaveBeenCalled()
+      } finally {
+        storeState.messages = saved
+      }
+    })
+
+    it("gives an empty room conversation @-examples for its members", () => {
+      const saved = storeState.messages
+      const savedSession = mockSession
+      storeState.messages = []
+      EmptyChatState.mockClear()
+      mockTeamMembers.mockImplementation((teamId) => (teamId === "t-9" ? [{ name: "Ana" }] : []))
+      try {
+        render(
+          <ChatPane
+            {...makeProps()}
+            activeSession={{ ...savedSession, kind: "team", teamId: "t-9" } as ChatSession}
+          />
+        )
+        expect(EmptyChatState.mock.calls.at(-1)?.[0]?.roomMembers).toEqual(["Ana"])
+      } finally {
+        mockTeamMembers.mockImplementation(() => [])
+        storeState.messages = saved
+      }
+    })
+
     it("leaves a conversation with history free to send", () => {
       mockComposerProps.length = 0
       render(<ChatPane {...makeProps()} welcomeSendBlocked />)
@@ -1956,6 +2001,65 @@ describe("ChatPane — welcome personalization reaches the welcome page", () => 
     render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
     expect(mockComposerProps.at(-1)).toMatchObject({ placement: "hero", sendBlocked: true })
   })
+
+  // ADR-0270 §6: a starter fills the box and never sends.
+  it("puts a picked starter into the hero composer instead of sending it", () => {
+    const onHeroSend = jest.fn()
+    render(<ChatPane {...makeProps()} activeSession={null} onHeroSend={onHeroSend} />)
+    const props = emptyStateMock.mock.calls.at(-1)?.[0]
+    // EmptyChatState is mocked: mount the slot it would draw so the hero's
+    // handle attaches.
+    render(<>{props?.composerSlot}</>)
+    mockComposerFill.mockClear()
+    act(() => props?.onUseSample("Run the tests"))
+    expect(mockComposerFill).toHaveBeenCalledWith("Run the tests")
+    expect(onHeroSend).not.toHaveBeenCalled()
+  })
+
+  it("offers no starters when the home has no composer to fill", () => {
+    const props = renderWelcome()
+    expect(props.composerSlot).toBeUndefined()
+    expect(props.hideSamples).toBe(true)
+  })
+
+  it("turns the starters of a group chat's welcome into @-examples for its members", () => {
+    mockTeamMembers.mockImplementation((teamId) =>
+      teamId === "team-x" ? [{ name: "Coder" }, { name: "Critic" }] : []
+    )
+    try {
+      render(
+        <ChatPane
+          {...makeProps()}
+          activeSession={null}
+          onHeroSend={jest.fn()}
+          welcomeRoomTeamId="team-x"
+        />
+      )
+      expect(emptyStateMock.mock.calls.at(-1)?.[0].roomMembers).toEqual(["Coder", "Critic"])
+    } finally {
+      mockTeamMembers.mockImplementation(() => [])
+    }
+  })
+
+  it.each([
+    ["coding", true, "samples.explorePrompt"],
+    ["general", false, "samples.writePrompt"],
+  ] as const)(
+    "floors the hint carousel with the %s starters the welcome offers",
+    (_label, shell, prompt) => {
+      mockCanRunShell = shell
+      try {
+        render(<ChatPane {...makeProps()} activeSession={null} onHeroSend={jest.fn()} />)
+        mockComposerProps.length = 0
+        render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
+        expect(mockComposerProps.at(-1)?.placeholderHints).toEqual(
+          expect.arrayContaining([expect.stringContaining(prompt)])
+        )
+      } finally {
+        mockCanRunShell = true
+      }
+    }
+  )
 })
 
 describe("ChatPane — a user turn restores an archived conversation (ADR-0213 D2)", () => {

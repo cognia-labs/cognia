@@ -1468,15 +1468,28 @@
       "h8": "Sketch a workflow that summarizes new issues every morning."
     },
     "newChat": "New chat",
+    "roomSamples": {
+      "approach": "@{name} How would you approach this? List the steps before you start.",
+      "research": "@{name} Look into this and pull the key points together.",
+      "review": "@{name} Review the latest changes and point out anything risky."
+    },
     "samples": {
       "draftPrompt": "Look at the staged changes (`git diff --cached`) and propose a conventional-commits message.",
       "draftTitle": "Draft a commit message",
       "explorePrompt": "List the top-level files in the working directory and summarize what this project does in 3 sentences.",
       "exploreTitle": "Explore the project",
+      "organizePrompt": "I'll paste some scattered notes. Sort them into sections with headings and pull out the action items.",
+      "organizeTitle": "Organise material",
+      "planPrompt": "Help me plan this week: list my goals, break each into tasks and order them by priority.",
+      "planTitle": "Make a plan",
+      "researchPrompt": "Research this topic and summarise the main viewpoints, with sources: ",
+      "researchTitle": "Research a topic",
       "reviewPrompt": "Run `git diff HEAD~3..HEAD` and tell me what's changed and whether anything looks risky.",
       "reviewTitle": "Review recent changes",
       "testsPrompt": "Run the project's tests. If anything fails, list each failure with one-sentence root-cause hypotheses.",
-      "testsTitle": "Run tests and triage"
+      "testsTitle": "Run tests and triage",
+      "writePrompt": "Help me draft a one-page proposal. Ask me about the goal and the audience first.",
+      "writeTitle": "Draft a document"
     },
     "stats": {
       "customize": "Customize stats",

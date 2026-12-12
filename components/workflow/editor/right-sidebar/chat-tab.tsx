@@ -373,7 +373,6 @@ export function WorkflowEditorChatTab({
               onResumeInterrupted={handleResumeInterrupted}
               onEditResend={handleEditResend}
               onCreate={() => void handleCreateSession()}
-              onUseSample={(text) => void handleSend(text)}
               onOpenSettings={(tab) => onOpenWorkflowSettings?.(tab)}
               showHeader={false}
               emptyState={emptyState}

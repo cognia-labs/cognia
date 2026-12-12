@@ -25,7 +25,6 @@ jest.mock("@/components/chat/chat-view", () => ({
   ChatPane: (props: {
     activeSession: { id: string } | null
     onCreate: () => void
-    onUseSample: (text: string) => void
     onSend: (
       content: string,
       manifest?: readonly AttachmentManifestEntry[],
@@ -42,13 +41,6 @@ jest.mock("@/components/chat/chat-view", () => ({
       </button>
       <button type="button" data-testid="chatpane-create" onClick={() => props.onCreate()}>
         create
-      </button>
-      <button
-        type="button"
-        data-testid="chatpane-use-sample"
-        onClick={() => props.onUseSample("add a webhook trigger")}
-      >
-        use sample
       </button>
       <button
         type="button"
@@ -254,21 +246,6 @@ describe("WorkflowEditorChatTab session wiring", () => {
       expect(useChatStore.getState().sessions["workflow:wf_a"]?.messages).toEqual([{ id: "m1" }])
     )
     expect(mListMessages).toHaveBeenCalledWith("workflow:wf_a")
-  })
-
-  // A starter card must reach `claude.send` as a `SendContent` (string | blocks).
-  // Passing a bare `{type,text}` object threw inside the mention-expansion
-  // `.map` and the throw was swallowed into an opaque toast — nothing was sent.
-  it("sends a starter prompt as SendContent when ChatPane's onUseSample fires", async () => {
-    const user = userEvent.setup()
-    harness()
-    await user.click(screen.getByTestId("chatpane-use-sample"))
-    await waitFor(() =>
-      expect(claudeSend).toHaveBeenCalledWith("add a webhook trigger", undefined, {
-        sessionId: "workflow:wf_a",
-        attachmentManifest: undefined,
-      })
-    )
   })
 
   it("preserves template provenance on the scoped user turn", async () => {

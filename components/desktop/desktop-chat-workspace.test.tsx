@@ -471,6 +471,23 @@ test("gives the welcome context bar no project while none is active", () => {
   expect(slot?.props?.project).toBeUndefined()
 })
 
+// ADR-0270 §6: a starter fills the composer inside the pane and never sends,
+// so the workspace hands the pane no starter action of its own.
+test("hands the pane no starter action: a picked starter only fills the composer", () => {
+  render(<DesktopChatWorkspace />)
+  expect(paneGroupPropsLog.at(-1)).not.toHaveProperty("onUseSample")
+})
+
+test.each([
+  ["a group chat", { kind: "team", teamId: "team-x" } as SelectedGuild, "team-x"],
+  ["direct conversations", { kind: "dm" } as SelectedGuild, undefined],
+])("tells the welcome which group chat it starts in when the scope is %s", (_l, guild, id) => {
+  selectedGuild = guild
+  selectedGuildEpoch = 3
+  render(<DesktopChatWorkspace />)
+  expect(paneGroupPropsLog.at(-1)?.welcomeRoomTeamId).toBe(id)
+})
+
 describe("the welcome with no model reachable (ADR-0270 §8)", () => {
   test("shows the missing-model card and holds the send", () => {
     mockLiveModelAccess = false
@@ -1014,10 +1031,9 @@ test("pane callbacks dispatch by session kind (team → useTeamChat, direct → 
   expect(props.respondToApproval).toBeUndefined()
 })
 
-// The welcome page has no session yet, so a starter card must create one before
-// it can send — otherwise the send guard drops the prompt and the click reads as
-// a dead button.
-test("welcome starter card creates a session, then sends the prompt into it", async () => {
+// The welcome page has no session yet, so its first send must create one —
+// otherwise the send guard drops the prompt and the box reads as dead.
+test("the welcome's first send creates a session, then sends the prompt into it", async () => {
   sessionsRef.current = []
   activeSessionId = null
   create.mockResolvedValue({ id: "new-1" } as ChatSession)
@@ -1026,11 +1042,11 @@ test("welcome starter card creates a session, then sends the prompt into it", as
     render(<DesktopChatWorkspace />)
   })
   const props = paneGroupPropsLog[paneGroupPropsLog.length - 1] as {
-    onUseSample: (text: string) => void
+    onHeroSend: (text: string) => Promise<boolean | void>
   }
 
   await act(async () => {
-    props.onUseSample("draft a commit message")
+    await props.onHeroSend("draft a commit message")
   })
 
   expect(create).toHaveBeenCalledTimes(1)
@@ -1150,7 +1166,7 @@ test.each([false, true])("new-room hero preserves team send outcome: %s", async 
   }
 })
 
-test("welcome starter card starts a team conversation when a team guild is selected", async () => {
+test("the welcome's first send starts a team conversation when a team guild is selected", async () => {
   sessionsRef.current = []
   activeSessionId = null
   selectedGuild = { kind: "team", teamId: "team-x" }
@@ -1161,11 +1177,11 @@ test("welcome starter card starts a team conversation when a team guild is selec
     render(<DesktopChatWorkspace />)
   })
   const props = paneGroupPropsLog[paneGroupPropsLog.length - 1] as {
-    onUseSample: (text: string) => void
+    onHeroSend: (text: string) => Promise<boolean | void>
   }
 
   await act(async () => {
-    props.onUseSample("plan the sprint")
+    await props.onHeroSend("plan the sprint")
   })
 
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ kind: "team", teamId: "team-x" }))
@@ -1173,7 +1189,7 @@ test("welcome starter card starts a team conversation when a team guild is selec
   expect(directChatMock.send).not.toHaveBeenCalled()
 })
 
-test("starter card sends into the existing session without creating a new one", async () => {
+test("the first-turn handler sends into the existing session without creating a new one", async () => {
   sessionsRef.current = [
     {
       id: "d-1",
@@ -1189,18 +1205,18 @@ test("starter card sends into the existing session without creating a new one", 
     render(<DesktopChatWorkspace />)
   })
   const props = paneGroupPropsLog[paneGroupPropsLog.length - 1] as {
-    onUseSample: (text: string) => void
+    onHeroSend: (text: string) => Promise<boolean | void>
   }
 
   await act(async () => {
-    props.onUseSample("review this")
+    await props.onHeroSend("review this")
   })
 
   expect(create).not.toHaveBeenCalled()
   expect(directChatMock.send).toHaveBeenCalledWith("review this", undefined, { sessionId: "d-1" })
 })
 
-test("starter card routes to the team hook for an active team session", async () => {
+test("the first-turn handler routes to the team hook for an active team session", async () => {
   sessionsRef.current = [
     {
       id: "t-1",
@@ -1220,11 +1236,11 @@ test("starter card routes to the team hook for an active team session", async ()
     render(<DesktopChatWorkspace />)
   })
   const props = paneGroupPropsLog[paneGroupPropsLog.length - 1] as {
-    onUseSample: (text: string) => void
+    onHeroSend: (text: string) => Promise<boolean | void>
   }
 
   await act(async () => {
-    props.onUseSample("summarize the thread")
+    await props.onHeroSend("summarize the thread")
   })
 
   expect(create).not.toHaveBeenCalled()
