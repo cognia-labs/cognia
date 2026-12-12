@@ -2861,6 +2861,17 @@ mod tests {
 
     impl Remote {
         fn new(fake: Arc<FakeRemote>, environment: EnvironmentSpec, max_concurrent: u32) -> Self {
+            Self::on_host(fake, environment, max_concurrent, driver_config())
+        }
+
+        /// A Host of its own on `fake`: two Hosts sharing a provider differ
+        /// in deployment, so neither sweeps the other's instances.
+        fn on_host(
+            fake: Arc<FakeRemote>,
+            environment: EnvironmentSpec,
+            max_concurrent: u32,
+            config: DockerSandboxConfig,
+        ) -> Self {
             // The workspace's git proxy builds its upstream client under the
             // Host's network policy, as a running Host has it.
             cognia_net::proxy_config::apply_current(
@@ -2877,7 +2888,7 @@ mod tests {
                 fake.clone(),
                 limits(max_concurrent),
                 admission.clone(),
-                driver_config(),
+                config,
             );
             Self {
                 fake,
@@ -2900,6 +2911,33 @@ mod tests {
                 .filter(|(name, _)| name == channel)
                 .map(|(_, payload)| payload)
                 .collect()
+        }
+
+        /// Make one agent's session exit: the session its placement named.
+        fn exit_session_of(&self, agent_id: &str) {
+            let session = self
+                .events(PLACEMENT_CHANNEL)
+                .into_iter()
+                .rev()
+                .find(|event| event["agentId"] == agent_id)
+                .and_then(|event| {
+                    event["placement"]["deliveryRecordId"]
+                        .as_str()
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| panic!("{agent_id} has no session"));
+            let _ = self.fake.sessions.lock()[&session]
+                .events
+                .send(RunnerEvent::Exited { code: Some(0) });
+        }
+
+        /// The last placement `agent_id` reported.
+        fn placement_of(&self, agent_id: &str) -> Option<Value> {
+            self.events(PLACEMENT_CHANNEL)
+                .into_iter()
+                .rev()
+                .find(|event| event["agentId"] == agent_id)
+                .map(|event| event["placement"].clone())
         }
 
         /// Make the agent's session exit, as the agent process would.
@@ -4233,6 +4271,144 @@ mod tests {
             "one refused, one retried"
         );
         remote.backend.kill_all().await.unwrap();
+    }
+
+    /// A start charged to `owner`, as a multi-user Host's admission stamps it.
+    fn owned(id: &str, owner: &str, environment: &EnvironmentSpec) -> ExternalAgentSpawnConfig {
+        use cognia_external_agent::spawn_authority::{
+            ExecutionAdmission, ExecutionOrigin, PlacementBinding,
+        };
+        let mut config = remote_config(id, environment);
+        config
+            .sandbox
+            .as_mut()
+            .unwrap()
+            .stamp(
+                ExecutionAdmission {
+                    binding: PlacementBinding {
+                        org_id: "org".into(),
+                        workspace_id: "w".into(),
+                        actor_user_id: owner.into(),
+                        run_id: id.into(),
+                    },
+                    actions: vec![
+                        "execution.request".into(),
+                        "workspace.write".into(),
+                        "credential.use".into(),
+                    ],
+                },
+                ExecutionOrigin::Derived,
+            )
+            .unwrap();
+        config
+    }
+
+    fn background(
+        remote: &Remote,
+        config: ExternalAgentSpawnConfig,
+    ) -> tokio::task::JoinHandle<Result<String, SandboxSpawnError>> {
+        let backend = remote.backend.clone();
+        let emitter = remote.emitter.clone();
+        tokio::spawn(async move {
+            backend
+                .spawn_sandboxed(config, EmitterEventSink::new(emitter))
+                .await
+        })
+    }
+
+    /// ADR-0269 C9: two Hosts share one provider whose quota (two instances)
+    /// is less than their shares (two each) add up to, and one of them
+    /// serves two owners.
+    #[tokio::test(start_paused = true)]
+    async fn two_hosts_and_two_owners_share_one_provider_by_share_then_quota() {
+        let environment = spec(EgressTier::Off, None);
+        let fake = FakeRemote::new("fake");
+        *fake.quota.lock() = Some(2);
+        let host_a = Remote::new(fake.clone(), environment.clone(), 2);
+        let host_b = Remote::on_host(
+            fake.clone(),
+            environment.clone(),
+            2,
+            DockerSandboxConfig {
+                deployment_id: "dep2".into(),
+                instance_id: "inst2".into(),
+                ..driver_config()
+            },
+        );
+        let waiting = |remote: &Remote, agent: &str| {
+            remote
+                .placement_of(agent)
+                .is_some_and(|placement| placement["kind"] == "waiting")
+        };
+
+        // Owner X fills Host A's share, and with it the provider.
+        host_a
+            .spawn(owned("x-1", "usr_x", &environment))
+            .await
+            .unwrap();
+        host_a
+            .spawn(owned("x-2", "usr_x", &environment))
+            .await
+            .unwrap();
+
+        // Host A queues further starts on its own share, never on Host B's:
+        // X's third, then Y's first, which goes ahead because Y holds none.
+        let x3 = background(&host_a, owned("x-3", "usr_x", &environment));
+        host_a
+            .until("x-3 to wait", |host| waiting(host, "x-3"))
+            .await;
+        let y1 = background(&host_a, owned("y-1", "usr_y", &environment));
+        host_a
+            .until("y-1 to go ahead of x-3", |host| {
+                host.placement_of("y-1")
+                    .is_some_and(|placement| placement["wait"]["position"] == 1)
+                    && host
+                        .placement_of("x-3")
+                        .is_some_and(|placement| placement["wait"]["position"] == 2)
+            })
+            .await;
+        for agent in ["x-3", "y-1"] {
+            assert_ne!(
+                host_a.placement_of(agent).unwrap()["reason"],
+                "provider_full",
+                "{agent} waits on Host A's own share"
+            );
+        }
+        assert_eq!(
+            fake.provisions.lock().len(),
+            2,
+            "Host A asked the provider for no more than its share"
+        );
+
+        // Host B's share is free but the provider is not: its start waits
+        // the quota out instead of failing.
+        let b1 = background(&host_b, remote_config("b-1", &environment));
+        host_b
+            .until("b-1 to wait on the provider", |host| {
+                host.placement_of("b-1")
+                    .is_some_and(|placement| placement["reason"] == "provider_full")
+            })
+            .await;
+
+        // X's first session ends and its instance goes: Y's start takes the
+        // share, and the room at the provider, before X's earlier one.
+        host_a.exit_session_of("x-1");
+        y1.await.unwrap().unwrap();
+        assert_eq!(host_a.placement_of("y-1").unwrap()["kind"], "sandbox");
+        assert!(waiting(&host_a, "x-3"), "X still holds Host A's other slot");
+
+        // As Host A's sessions end, X's last start and Host B's both run.
+        host_a.exit_session_of("x-2");
+        x3.await.unwrap().unwrap();
+        host_a.exit_session_of("y-1");
+        b1.await.unwrap().unwrap();
+        assert_eq!(host_b.placement_of("b-1").unwrap()["kind"], "sandbox");
+        assert!(
+            fake.instances.lock().len() <= 2,
+            "the provider never held more than its quota"
+        );
+        host_a.backend.kill_all().await.unwrap();
+        host_b.backend.kill_all().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

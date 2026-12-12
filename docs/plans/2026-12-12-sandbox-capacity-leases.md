@@ -262,4 +262,13 @@
   - 结束：沙箱还在（running 或 paused）说明只是进程结束，不写 provider 原因。沙箱已不存在时读 killed 事件：事件是异步写入的，最多读 3 次，间隔 2 秒，都在回执 10 秒的读取上限内。`request` 记 `stopped`，`timeout` 记 `deadline`，其余（含以后新增的取值）记 `provider_lost`，原值写在 `kill_reason=…`。读不到事件就是 `provider_lost`（`instance_gone`）。
   - E2B 的 OOM 发生在微虚拟机里，只杀进程，不会结束沙箱，所以 E2B 回执不会出现 `oom_killed`（模块文档已写明）。
   - 测试：kill_reason 映射、样本换算、模拟 E2B 上的样本窗口和最新样本、延迟写入的 killed 事件（两次空读后读到）、没有事件的消失沙箱。
-- 待做：C4 剩余入口、C9。
+- C9 验收（fake 部分）：
+  - 测试 `two_hosts_and_two_owners_share_one_provider_by_share_then_quota`：两个 Host（部署 id 不同，互不清理对方的实例）共用一个 fake provider。provider 配额 2 个实例，两个 Host 各配了 2 个份额，合计超出配额（ADR 第 6 条的配错情形）。
+  - 显式份额：Host A 的 owner X 占满自己的 2 份额后，后续启动在 A 自己的账本上排队，不去占 B 的份额；A 向 provider 只申请过 2 次。
+  - 按份额公平：X 的第 3 个启动先到，Y 的第 1 个后到；Y 当前持有 0，排到第 1 位，X 排第 2 位。X 的一个会话结束后，Y 先拿到份额和 provider 的空位。
+  - 配额拒绝变成等待：B 的份额是空的但 provider 已满，B 的启动显示 `provider_full` 等待，A 的会话陆续结束后按退避重试成功，不报故障。
+  - fake provider 新增全账户配额（`quota`），不区分是哪个 Host 申请的；测试工具新增按 Host 配置部署 id、按智能体结束会话。
+  - 连跑 6 次结果一致（暂停时间，确定性）。
+- 待做：
+  - C4 剩余入口：Host 通道和 IM 走远程运行服务，用户点名的 issue 运行经 squads 派发。这些文件（`remote-run-service.ts` 等，`lib/squads/`、`hooks/chat/`）另有会话的大量未提交改动，等它们落地后再接。
+  - C9 真实环境：被 derived 占满的 Docker Host 上人工启动的等待；Docker、Kubernetes、E2B 回执里的 OOM 和驱逐原因；队列 P95、冷启动 P95、OOM 和驱逐率交给 ADR-0259。需要真实集群和 E2B 账号。

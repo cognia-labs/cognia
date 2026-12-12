@@ -47,6 +47,10 @@ pub(crate) struct FakeRemote {
     /// A failing provision still creates its instance first (a Kubernetes
     /// Pod whose removal the node never confirmed).
     pub provision_leaves_instance: Mutex<bool>,
+    /// How many instances the account holds at once, whichever Host asks
+    /// (ADR-0269 §6); a provision past it is refused as the provider being
+    /// full.
+    pub quota: Mutex<Option<usize>>,
     /// Whether `start_runtime` works (E2B resumes; a Kubernetes pod cannot).
     pub restartable: bool,
     /// What the provider declares it can preserve (E2B: pause and memory).
@@ -82,6 +86,7 @@ impl FakeRemote {
             delegated: Vec::new(),
             provision_error: Mutex::new(None),
             provision_leaves_instance: Mutex::new(false),
+            quota: Mutex::new(None),
             restartable: true,
             snapshot: Mutex::new(crate::runtime::SnapshotCapabilities {
                 pause_resume: kind == "e2b",
@@ -214,6 +219,14 @@ impl RemoteProvisioner for FakeRemote {
         let error = self.provision_error.lock().clone();
         if error.is_some() && !*self.provision_leaves_instance.lock() {
             return Err(error.expect("checked"));
+        }
+        if let Some(quota) = *self.quota.lock() {
+            if self.instances.lock().len() >= quota {
+                return Err(SandboxSpawnError::fault(
+                    "sandbox_provider_capacity",
+                    format!("quota exceeded: {quota} instances"),
+                ));
+            }
         }
         let id = {
             let mut counter = self.counter.lock();
