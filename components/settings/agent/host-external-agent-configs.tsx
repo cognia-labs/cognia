@@ -272,6 +272,7 @@ export function HostExternalAgentConfigs({ title }: { title?: string } = {}) {
   const traitLine = useInstanceTraitLine()
   const {
     configs,
+    pendingCleanups = [],
     loading,
     loaded,
     unavailable,
@@ -281,6 +282,7 @@ export function HostExternalAgentConfigs({ title }: { title?: string } = {}) {
     setEnabled,
     update,
     remove,
+    retryCleanup,
     copyLocal,
     duplicate,
     busy,
@@ -486,6 +488,56 @@ export function HostExternalAgentConfigs({ title }: { title?: string } = {}) {
                 ))}
               </div>
             )}
+            {pendingCleanups.length > 0 ? (
+              <div
+                className="mt-4 space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3"
+                data-testid="host-pending-cleanups"
+              >
+                <p className="text-xs font-medium text-amber-900 dark:text-amber-200">
+                  {tManage("pendingCleanupTitle")}
+                </p>
+                <ul className="space-y-2">
+                  {pendingCleanups.map((record) => {
+                    const name = displayName(record)
+                    const isDeferred = record.cleanupStatus === "deferred"
+                    return (
+                      <li
+                        key={record.configId}
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                        data-testid={`host-pending-cleanup-${record.configId}`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-medium">{name}</p>
+                          <p className="break-words text-muted-foreground">
+                            {isDeferred
+                              ? tManage("pendingCleanupDeferred")
+                              : tManage("pendingCleanupFailed", {
+                                  detail: record.cleanupFailures?.join("; ") ?? "",
+                                })}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() =>
+                            void retryCleanup?.(record, {
+                              activeRuns: isDeferred ? "cancel" : undefined,
+                            })
+                          }
+                          data-testid={`host-retry-cleanup-${record.configId}`}
+                        >
+                          <RefreshCw className="size-3.5" />
+                          {isDeferred
+                            ? tManage("pendingCleanupCancelAndRetry")
+                            : tManage("pendingCleanupRetry")}
+                        </Button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ) : null}
           </SettingsBlock>
         )}
       </SettingsStack>

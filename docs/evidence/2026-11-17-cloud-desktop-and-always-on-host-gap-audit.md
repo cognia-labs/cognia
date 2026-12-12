@@ -3,8 +3,10 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-11-17
-- Updated: 2026-11-17
+- Updated: 2026-12-11
 - Related: [托管桌面历史证据](2026-10-29-managed-desktop-completion.md)、[Mesh 停止与恢复证据](2026-10-31-mesh-cross-device-workspace.md)、[ADR-0224](../content/docs/en/adr/0224-an-always-on-host-is-a-peer-the-user-brings.md)、[ADR-0233](../content/docs/en/adr/0233-a-managed-desktop-accepts-a-delivered-commit.md)、[ADR-0234](../content/docs/en/adr/0234-a-remote-desktop-is-a-provider-binding-brokered-by-the-host.md)
+
+**本次结果见 [2026-12-11 复查](#2026-12-11-复查)。** 其余章节保留 2026-11-17 的记录。当前状态、优先级和验证范围以复查为准。
 
 ## Original request
 
@@ -182,3 +184,127 @@ E2B guest 固定为 `linux/amd64`。Host 与客户端可使用其他平台或架
 | --- | ---------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------- | ------- |
 | M1  | 按可用场景列出缺口和优先级，每个高风险点有代码或探针。                 | 2026-11-17 对照用户请求、现场调用链和一手资料。 | 当前审计交付，覆盖 E2B、外部桌面代理、Host 和双 Worker 边界。 | met     |
 | M2  | 真实客户端在断网或切换中仍能知道谁持有控制和任务状态，销毁后资源清零。 | V7–V9 的发布前演练及 provider readback。        | -                                                             | pending |
+
+## 2026-12-11 复查
+
+### 范围与判定
+
+以 macOS arm64 的 `dev` 工作树为依据。初始 HEAD 为 `efcc2e1db049784f12bfe0d830c0753cc7757acb`，工作树已有并行改动，包括 Workspace Runtime supervisor 和部分 Host/Brain 接线。首轮按云桌面、常驻 Host、工作项与执行运行时三条路径检查，随后交给一位新上下文 subagent 搜索反例。采用 Deep lane，本轮检查围绕四个结果展开。启用的云桌面能开通且可回收，Host 更新和恢复能读回业务数据，迁移保持唯一执行方，产品能定位延迟发生在哪一段。复查只更新证据台账。
+
+| 场景 | 当前源码支持 | 运行前提和边界 |
+| --- | --- | --- |
+| 托管云电脑 | Host 代理创建 E2B Linux/amd64 桌面、资格、控制、文件、清理及限时验收。 | 当前默认资源目录无发布 pin。运营方可为 Host 配置受信任清单。正式包、真实 E2B 账户的资格与合规需要独立读回。 [Host 读取](../../crates/cognia-companion-rpc/src/managed_desktop_release.rs#L37) |
+| 客户端 | Tauri 可以操作本机 Host 或已配对目标。Web、Android、iOS 共用配对 Host 管理路径，具有原生帧查看器和移动触控。 | 远程受 Host 权限、资格与连接路由约束。设备页要求可附着查看器的链路。沙箱管理页提供单帧 RPC 回退，完整 Agent 验收另有本地限制。 [设备接线](../../components/devices/sections/runtime-section.tsx#L480) · [流客户端](../../lib/remote-desktop/native-stream.ts#L92) |
+| 外部远程桌面 | 支持 VNC、外部 Web 远程控制台及 RustDesk 打开流程。 | 外部资源由对应提供方运营。VNC 查看权限和 Cognia 原生帧控制租约是不同实现。 [Host Provider binding](../content/docs/en/adr/0234-a-remote-desktop-is-a-provider-binding-brokered-by-the-host.md) |
+| 常驻 Host | macOS LaunchDaemon、Linux systemd、Docker/Compose、桌面登录常驻。另有设备配对、版本管理、更新、备份和手动工作迁移。 | 要区分外层监听、Brain 就绪、某个运行时就绪，以及任务真的在执行。Docker/Compose 与 native 归档发布内容不同。 [常驻部署](../content/docs/zh/companion/always-on-host.mdx) · [就绪检查](../../crates/cognia-companion/src/healthz.rs#L59) |
+| Workspace Runtime | 独立承担浏览器和 Agent 子进程，提供本机/部署形态、进程级清理和可选 Chromium 预热。 | 预热池结论属于浏览器进程池，不能据此推断 E2B VM 冷启动时长。 [Runtime 入口](../../services/workspace-runtime/src/main.mjs#L48) |
+
+**证据等级。** “运行”表示本轮用真实代码加本地 fixture 得到结果。“源码”表示已定位接线和分支，未在目标环境触发。“历史+源码”表示旧反例与当前生产分支仍吻合。“缺口”表示当前产品路径没有涵盖该能力。P0 是对应发布或数据/权限边界的阻断候选，按表中适用条件处理。P1 是主要流程可靠性、体验或扩容风险。P2 是管理与扩展能力。各项的优先级为本轮审计判断。
+
+### 完整问题清单
+
+#### 云电脑、远程桌面及验收
+
+| ID | 级别 / 证据 | 发现与影响 | 依据 |
+| --- | --- | --- | --- |
+| C01 | P0 · 运行 | 当前默认构建没有 Recipe 8 pin，检查退出 0 并明确显示休眠。宣称启用的构件缺少强制验收。已配置外部清单的 Host 需按实例判断。 | [Release 检查](../../scripts/build/managed-desktop-release.mjs#L143) · [运营清单优先](../../crates/cognia-companion-rpc/src/managed_desktop_release.rs#L37) |
+| C02 | P1 · 源码 | 发布流程生成 OCI digest 和 pin artifact，独立原生 Host 归档只组装 server、Node/Brain 等内容。即便未来补齐仓库 pin，原生包仍需要独立分发接线。当前 GHCR 匿名可读性未复查。 | [镜像发布](../../.github/workflows/images.yml#L455) · [原生归档](../../scripts/build/package-host-archive.mjs#L209) · [服务镜像复制](../../deploy/docker/Dockerfile.cognia-server#L386) |
+| C03 | P0 · 历史+源码 | 外部 VNC View 连接的只读约束委托给上游。Host 转发输入字节，配置不匹配或上游未实施只读时，Cognia 的 View 模式自己不能保证只读。应在代理层强制观测权限。 | [会话模式](../../crates/cognia-remote-desktop/src/host.rs#L709) · [桥接](../../crates/cognia-remote-desktop/src/bridge.rs#L539) |
+| C04 | P1 · 源码 | 活动实例的一次短暂环境边界探测故障可进入销毁。另一些供应商探测错误将既有实例标成 `Creating`。暂时无法证明隔离时应停止交互，并将有界复验和确认损坏后的回收区分开。 | [边界检查](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L995) · [状态回写](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L1375) |
+| C05 | P1 · 源码 | 老资源按创建配置代际保留旧 API key。供应商先吊销旧 key 后，清理可能长期停滞并继续占配额，应提供能证明同一账户归属的安全处置。 | [配置轮换](../../crates/cognia-automation/src/cua_sandbox/managed/config_admin.rs#L192) · [旧代际对账](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L1216) |
+| C06 | P1 · 源码 | 主动取消验收时先读证据，存储失败能阻止取消意图落库。正常到期及已落库终态另有处理。验收 worker 显式删除 VM 时绕过常规回收退避，供应商故障下重复施压。 | [取消](../../crates/cognia-companion-rpc/src/managed_desktop_acceptance.rs#L226) · [后台回收](../../crates/cognia-companion-rpc/src/managed_desktop_acceptance.rs#L545) · [普通退避](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L1127) |
+| C07 | P1 · 历史+源码 | 重开面板后首条 Agent 消息可能丢掉验收标准。两个客户端竞争 attach 时，失败方会尝试取消同一验收，影响成功方。验收规范和唯一绑定应由 Host 持久化。 | [面板](../../components/settings/automation/managed-desktop-handoff.tsx#L146) · [Host 单次绑定](../../crates/cognia-automation/src/cua_sandbox/managed/acceptance.rs#L527) |
+| C08 | P1 · 缺口 | 配对端能管理及查看桌面，完整验收子会话绑定和证据工具仍依赖本地。验收中断后缺少可继续原运行的稳定入口。 | [面板](../../components/settings/automation/managed-desktop-handoff.tsx#L156) · [验收工具限制](../../crates/cognia-companion-rpc/src/managed_desktop_acceptance.rs#L641) · [恢复状态](../../crates/cognia-automation/src/cua_sandbox/managed/acceptance.rs#L193) |
+| C09 | P1 · 历史+源码 | Recipe 8 目标文件随分块写入直接变化，中断可留下新旧混合内容。逐块读取会重开路径，期间被替换可能继续读取另一个版本。 | [Guest 文件操作](../../crates/cognia-desktop-guest/src/operations.rs#L442) · [历史 V12](#verification-obligations) |
+| C10 | P2 · 源码 | 云电脑资源列表没有订阅同 Host 上的资源变化。其他客户端创建、删除或 TTL 回收后，监控卡片可以更新，实例清单仍需刷新。 | [资源刷新触发](../../components/settings/automation/managed-desktop-settings.tsx#L96) · [监控订阅](../../components/settings/automation/managed-desktop-monitor.tsx#L15) |
+| C11 | P2 · 缺口 | 预装系统基础已存在，Host 只有单一可信镜像。缺用户按用途选镜像、软件清单、项目级预构建、版本停售及区域/规格兼容说明。 | [Guest 镜像](../../crates/cognia-automation/src/cua_sandbox/image/Dockerfile#L20) · [可信版本](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L298) · [模板页](../../components/settings/automation/managed-desktop-templates.tsx) |
+| C12 | P2 · 缺口 | 生产资格围绕离线验收。真实网页登录、依赖下载、私有端口预览、按任务短期身份和限定出网尚未形成同一受管桌面流程。 | [准入](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L1409) · [验收产品约束](../content/docs/en/adr/0233-a-managed-desktop-accepts-a-delivered-commit.md) |
+| C13 | P2 · 缺口 | 当前面向有截止时间的桌面。若用于长时间工作，仍缺暂停与恢复、可选持久盘、恢复点、跨 Host 重连和保留承诺。 | [供应商接口](../../crates/cognia-automation/src/cua_sandbox/managed/provider.rs#L196) · [生命周期约束](../content/docs/en/adr/0233-a-managed-desktop-accepts-a-delivered-commit.md) |
+| C14 | P2 · 缺口 | 已有最大费用敞口、实例数及待清理告警，缺同一 E2B 账户跨 Host 的容量视图、实际账单、利用率和外部清理告警的联动。 | [监控视图](../../components/settings/automation/managed-desktop-monitor.tsx#L27) · [客户端告警入口](../../components/providers/initializers/managed-desktop-alerts-initializer.tsx#L13) |
+| C15 | P2 · 缺口 | 手动文件入口限单文件和定长分块，剪贴板以文本为主。批量传输、目录、断点续传、下载版本标识和按方向启用的策略尚缺。 | [传输入口](../../components/settings/automation/sandbox-file-transfer.tsx#L53) · [Guest 剪贴板](../../crates/cognia-desktop-guest/src/operations.rs#L486) |
+| C16 | P1 · 源码 | 配对目标的管理和状态 RPC 用所选 Host，管理页开原生流时却固定请求本机 Host。Web/Capacitor 和通常的远程 Tauri 情况会回落至约 1 秒一次的串行状态加截图。本机匹配同 ID 的情况需另查目标一致性，设备页使用独立 viewer。 | [管理目标](../../components/settings/automation/managed-desktop-settings.tsx#L554) · [固定本机](../../hooks/automation/use-sandbox-desktop.ts#L235) · [回退](../../hooks/automation/use-sandbox-desktop.ts#L346) |
+| C17 | P1 · 运行 | Rust 托管桌面全组并行时有两条 Git 来源交付检查失败，串行重跑都通过，根因待查。发布/结果契约检查另有两项落后于生产代码的文本断言。发布验证仍有缺口。 | [Git 来源用例](../../crates/cognia-automation/src/cua_sandbox/managed/handoff.rs#L1051) · [结果契约](../../protocol/managed-desktop-results-contract.test.mjs#L23) |
+
+#### 常驻 Host 安装、权限与运维
+
+| ID | 级别 / 证据 | 发现与影响 | 依据 |
+| --- | --- | --- | --- |
+| H01 | P0 · 历史+运行 | 对仍持有旧 `durability_rows` 的安装，新 SQLite 只读取 codec1 表。旧行留在盘上，但应用和验证器可读出空业务集。当前单测明确断言忽略旧表，缺升级前识别和可行动的兼容诊断。 | [启动](../../cli/src/serve/persistence/sqlite.ts#L139) · [只读验证](../../cli/src/serve/persistence/sqlite.ts#L443) · [本轮测试](../../cli/src/serve/persistence/sqlite.test.ts#L561) |
+| H02 | P0 · 源码 | 单用户 Host 通过独立 CLI 撤销设备时，如果已连接 RTC/relay 事件通道未收到进程内关闭通知，受众刷新仍有把失去 active principal 的设备映射为 Host audience 的分支。普通 RPC 有单独拒绝。真实余留时长和受影响事件待测。 | [CLI 撤销](../../crates/cognia-server/src/main.rs#L1825) · [受众刷新](../../crates/cognia-companion/src/signaling/dispatch.rs#L398) · [受众解析](../../crates/cognia-companion/src/signaling/dispatch.rs#L1130) |
+| H03 | P1 · 历史+源码 | 备份目录验证以残留文件发现账户。整个账户的 Brain SQLite 被移除、仅剩空目录或锁文件时，该账户可能被当成未初始化，SQLite 检查仍返回成功。 | [账户库发现](../../crates/cognia-companion/src/backup.rs#L1122) · [历史 V11](#verification-obligations) |
+| H04 | P2 · 源码 | 旧 Brain 不可用时，自动 Native 更新等待 owner。手动 Native 更新已支持在无基线时执行严格试运行。仍需验证远程诊断能否完成手动修复、重连及数据读回。 | [切换条件](../../crates/cognia-companion/src/host_update/updater.rs#L1158) · [手动修复用例](../../crates/cognia-companion/src/host_update/updater.rs#L1751) |
+| H05 | P1 · 源码 | 更新试运行验证 Brain 和必需 runtime。外层 `/readyz` 另有 Sidecar、Gateway 和存储检查，提交条件未复用。新 Host 的某个用户关键入口可能坏着仍完成切换。 | [试运行](../../crates/cognia-companion/src/host_update/updater.rs#L329) · [关键 readiness](../../crates/cognia-companion/src/healthz.rs#L59) |
+| H06 | P2 · 源码 | `always-on` 默认目标选择未重新检查探测时效。窗口隐藏时探测暂停，故障退避可达 10 分钟。恢复网络后缺直接刷新触发，界面可持有过期的默认目标。 | [选目标](../../lib/remote-host/always-on-target.ts#L14) · [探测循环](../../lib/remote-host/liveness.ts#L135) |
+| H07 | P2 · 缺口 | 设备页具备远端版本、系统和 runtime 管理，但上线、可达路径、服务就绪、特定任务可运行、正在排空、上次验证恢复等信息缺同一诊断入口。 | [远端 Host 面板](../../components/settings/connectivity/panels/remote-hosts-panel.tsx) · [服务就绪](../../crates/cognia-companion/src/healthz.rs#L59) |
+| H08 | P2 · 缺口 | Windows 可作为客户端。Native 常驻 Host 无对应原生安装服务，桌面登录常驻仍依赖用户态会话。基础 Kubernetes 部署为单副本，跨 Host 自动接管仍需解决所有权和数据面就绪。 | [系统服务边界](../../crates/cognia-host-service/src/lib.rs#L14) · [常驻安装](../content/docs/zh/companion/always-on-host.mdx) · [基础部署](../../deploy/k8s/base/cognia-server.yaml#L11) |
+| H09 | P2 · 缺口 | Host 更新已经有签名、试运行、回滚及版本解释。多 Host 批量分组、逐批排空、健康失败自动暂停及跨机器恢复状态集中查看未在此流程找到。 | [设备更新 Hook](../../hooks/remote-host/use-host-update.ts) · [更新执行](../../crates/cognia-companion/src/host_update/updater.rs) |
+
+#### 常驻工作、迁移和远端执行
+
+| ID | 级别 / 证据 | 发现与影响 | 依据 |
+| --- | --- | --- | --- |
+| W01 | P1 · 运行+源码 | 工作项迁移的读取、领用和 owner 写入分开，两次并发可生成不同 operation ID。用实际 journal 和 fake IndexedDB 验证得到 `fenced → completed → failed`，迟到结果能回退最终状态。两台真实 Host 重复激活待演练。 | [操作领取](../../lib/remote-host/migration/service.ts#L275) · [状态更新](../../lib/db/item-migrations.ts#L105) |
+| W02 | P1 · 源码 | 常规迁出解除本地任务计时、清队列后即启动目标，源端已有运行没有停止确认。正常收回发出 abort 后也可在旧任务结算前恢复本地。 | [目标 arm](../../lib/remote-host/migration/service.ts#L188) · [本地 fence](../../lib/scheduler/task-scheduler.ts#L3010) · [删除任务](../../lib/scheduler/task-scheduler.ts#L2584) |
+| W03 | P1 · 历史+源码 | 强制收回会恢复本地，可能与失联 Host 的副本重叠。当前 catch 将权限拒绝等错误也带入这一分支。应根据原所有权代际、可区分的错误和停止证明决定是否恢复带副作用的事项。 | [强制收回](../../lib/remote-host/migration/service.ts#L433) · [确认 UI](../../components/devices/always-on/always-on-section.tsx#L119) |
+| W04 | P1 · 源码 | 迁移保留 `maxRuns` 配置，却在目的端把 run 计数和运行游标初始化。收回读取远端状态但不合并完整运行账本，旧预算可再次使用。 | [迁移数据](../../lib/remote-host/migration/items.ts#L542) · [远端导入](../../lib/scheduler/task-scheduler.ts#L6380) · [收回读回](../../lib/remote-host/migration/service.ts#L456) |
+| W05 | P1 · 源码 | 同批依赖只在预检决定是否放行。Connector 实际迁移失败后，数个依赖它的事项仍沿 ready 路径处理，可能出现目标不能工作、源端被停用。 | [依赖预检](../../lib/remote-host/migration/preflight.ts#L146) · [执行循环](../../lib/remote-host/migration/service.ts#L259) |
+| W06 | P2 · 源码 | 常驻页枚举当前客户端的本地事项和迁移记录。远端原生创建、其他设备迁入、停用和恢复详情缺少真实 Host 目录订阅，运维时可能漏看工作。 | [候选清单](../../lib/remote-host/migration/candidates.ts#L94) · [刷新 Hook](../../hooks/remote-host/use-always-on-work.ts#L31) |
+| W07 | P2 · 源码 | 代码快照已远端 checkout、随后线程接力失败时，客户端主要清本地快照。远端残留可随每次新快照增长，需要能协调 project、checkout、thread 和结果的完成状态。 | [客户端顺序](../../lib/remote-host/code-supply/snapshot-handoff.ts#L219) · [按快照幂等](../../crates/cognia-task-workspace/src/service.rs#L953) |
+| W08 | P2 · 缺口 | 当前策略以人工固定 Host 为主。跨 Host 自动择主、按等待和运行时容量放置、共享配额及全离线消息缓冲仍无完整交付。Workflow 已有独立 headless 入口和恢复路径。 | [产品阶段](../content/docs/en/adr/0224-an-always-on-host-is-a-peer-the-user-brings.md#L123) · [消息责任](../content/docs/en/adr/0224-an-always-on-host-is-a-peer-the-user-brings.md#L68) · [Workflow 运行时](../../lib/headless/runtimes/initializers.ts#L57) |
+| W09 | P1 · 源码 | 后台审批先持久化可见中断，再等待异步发布，之后才注册 live waiter。此间手机可看到待审项，点批准却被拒绝。重启已有过期及 recovery-required 路径，缺口集中在发布、接收与 TTL 的时序。 | [持久化和注册顺序](../../lib/ai/agent/execution/permissions/unattended-park.ts#L248) · [审批目录](../../lib/execution/run-approvals.ts#L134) · [处理入口](../../lib/execution/control-handlers.ts#L325) |
+
+#### 性能瓶颈与测量边界
+
+| ID | 级别 / 证据 | 发现与影响 | 依据 |
+| --- | --- | --- | --- |
+| P01 | P1 · 源码 | 托管画面在同一控制锁内执行两次完整边界证明和截图。流采集限时 3 秒，而 envd 单次观察预算更长。输入优先保护只覆盖采集申请锁时，已在进行的采集仍能挡住输入。Host 还重复解码截图。 | [采集锁](../../crates/cognia-automation/src/cua_sandbox/managed/control.rs#L1894) · [锁竞争](../../crates/cognia-automation/src/cua_sandbox/managed/control.rs#L2244) · [超时](../../crates/cognia-remote-desktop/src/frames.rs#L21) · [截图解码](../../crates/cognia-automation/src/cua_sandbox/desktop_session.rs#L244) · [像素转换](../../crates/cognia-automation/src/cua_sandbox/frame_source.rs#L390) |
+| P02 | P1 · 源码 | 原生流每份输入证明只发送一条输入，客户端队列最多 32 条。采样目标约为控制 7 Hz、观察 2 Hz，静态后 0.5 Hz，真实上限还受 P01 影响。每次托管输入还要截图、验证、持久化、等待执行及再次验证。后置检查失败时，已确认执行的输入仍可收到失败。 | [采样](../../crates/cognia-remote-desktop/src/frames.rs#L21) · [客户端队列](../../lib/remote-desktop/native-stream.ts#L202) · [Guest 结果后复验](../../crates/cognia-automation/src/cua_sandbox/managed/control.rs#L2454) |
+| P03 | P1 · 源码 | 托管云资源对账在线程内串行等待供应商，全局 operation lock 与创建、健康检查、删除共用。慢实例会推迟无关桌面管理和清理。模板检查已有独立锁及时间限制。 | [全局对账](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L1451) · [供应商健康调用](../../crates/cognia-automation/src/cua_sandbox/managed/provider.rs#L739) · [后台循环](../../crates/cognia-companion-rpc/src/managed_desktops.rs#L395) |
+| P04 | P1 · 源码 | 托管 desktop journal 每次修改复制、比较并持久化整份状态，文件及目录同步位于锁内。已销毁记录保留且列表无分页。32 MiB 状态上限会使长期运行达到整库写入失败的边缘，实际容量取决于状态形状。 | [状态事务](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L176) · [全量列表](../../crates/cognia-automation/src/cua_sandbox/managed/service.rs#L462) · [写入上限](../../crates/cognia-automation/src/cua_sandbox/managed/journal.rs#L265) |
+| P05 | P2 · 运行 | 原生帧解析器为每个片段重新分配并复制之前的未完成数据。512 KiB 合成帧、120 样本下，16 KiB 分片时 p50/p95 为 0.544/2.258 ms，整帧为 0.061/0.082 ms。按代码估算的 typed-array 数据复制量为 16.50/1.00 MiB 每帧。该实验只测 Node 解析，实际移动端、解码、网络和绘制待测。 | [解析器](../../lib/remote-desktop/frames.ts#L103) · [配对通道分片和背压](../../crates/cognia-companion/src/ws_remote_desktop.rs#L526) |
+| P06 | P1 · 源码 | 在线备份的全量归档、本地复验和可选对象存储上传与回读均处在写暂停内。文件打包、加解密缓冲随体积增加，停写窗口包含对象存储服务时间。缺大库暂停时长和峰值内存验收。 | [维护屏障](../../crates/cognia-companion/src/maintenance.rs#L29) · [备份流水线](../../crates/cognia-companion/src/backup.rs#L401) |
+| P07 | P2 · 源码 | 代码快照发送与结果返回串行请求 64 KiB。100 MiB 需要 1,600 次往返，80 ms RTT 的传输时间理论下限为 128 秒。失败路径从零重开。该估算未计压缩、签名和服务处理，按线上实际压缩包大小测量。 | [发送](../../lib/remote-host/code-supply/snapshot-handoff.ts#L264) · [返回](../../lib/remote-host/code-supply/result-return.ts#L265) · [分块协议](../../crates/cognia-task-workspace/src/transfer.rs#L15) |
+| P08 | P2 · 运行+源码 | Workspace Runtime 的健康 warm hit 会等一个无关过期浏览器 `close()` 完成，本地 fixture 复现。该池默认关闭，启用时启动单个默认 standby，持久 profile 走另一条链路，需按各类 workload 测冷/热启动。 | [过期清理](../../services/workspace-runtime/src/warm-pool.mjs#L43) · [获取](../../services/workspace-runtime/src/warm-pool.mjs#L119) · [默认配置](../../services/workspace-runtime/src/main.mjs#L48) |
+| P09 | P2 · 源码 | 所有到期 Host 同 tick 发探测，缺全局并发预算和抖动。20 秒计时在取得管理连接后才开始，超时也未取消底层请求。多 Host 与重连时的资源占用待量化。 | [探测超时范围](../../lib/remote-host/liveness.ts#L55) · [探测调度](../../lib/remote-host/liveness.ts#L142) |
+| P10 | P2 · 缺口 | 现有 metrics 和审计能看部分状态，缺跨 provider、Host、传输与显示的延迟分段，以及每条连接可见的路径、帧率、输入排队和失败原因。公开发布前应观测冷启动、首帧、输入到绘制、重连和清理滞留的 p50/p95/p99。 | [帧时间戳](../../lib/remote-desktop/frames.ts#L32) · [管理指标](../../components/settings/automation/managed-desktop-monitor.tsx#L27) · [E2B 指标](https://docs.e2b.dev/sandbox/metrics) · [DCV 流指标](https://docs.aws.amazon.com/dcv/latest/userguide/using-streaming-web.html) |
+| P11 | P1 · 源码 | 管理页 RPC 截图回退路径，同一帧证明只接收一条用户动作。快速连续键盘事件会被拒绝，UI 事件处理器未给用户反馈。已有 Hook 测试覆盖同帧丢弃。 | [同帧消费](../../hooks/automation/use-sandbox-desktop.ts#L522) · [既有测试](../../hooks/automation/use-sandbox-desktop.test.ts#L939) · [UI 输入](../../components/settings/automation/sandbox-desktop-viewer.tsx#L286) |
+| P12 | P2 · 源码 | 原生观察流已连接后发生永久拒绝时，仍会无限按有上限的退避重连，且重连中打开失败会被吞掉。应给出可操作的权限或配置错误。控制连接丢失时已有停止，保持显式再次接管。 | [观察重连](../../lib/remote-desktop/native-stream.ts#L303) · [控制连接处理](../../lib/remote-desktop/native-stream.ts#L311) |
+
+### 对照一手行业实践
+
+| 实践 | Cognia 可采用的验收条件 | 对应问题 |
+| --- | --- | --- |
+| WorkSpaces 自定义镜像和 bundle 分离软件、计算和存储。Codespaces 按仓库、分支和 devcontainer 配置预构建。Coder 的预建环境等 Agent ready 才可领取，并监控可用数量。 [WorkSpaces 镜像](https://docs.aws.amazon.com/workspaces/latest/adminguide/create-custom-bundle.html) · [Codespaces 预构建](https://docs.github.com/en/codespaces/prebuilding-your-codespaces/about-github-codespaces-prebuilds) · [Coder 预构建](https://coder.com/docs/templates/extending-templates/prebuilt-workspaces/) | 共享版本化镜像目录，预构建按不可变项目输入缓存。分别测等待、命中、启动和资格耗时，只把通过就绪检查的资源计入可用容量。 | C01、C02、C11、P08、P10 |
+| WorkSpaces 提供 AutoStop 和持续运行。E2B 的暂停有可选保留期，另有每个 sandbox 的 CPU、内存及磁盘指标。 [WorkSpaces 运行模式](https://docs.aws.amazon.com/workspaces/latest/adminguide/running-mode.html) · [E2B 持久化](https://docs.e2b.dev/sandbox/persistence) · [E2B 资源指标](https://docs.e2b.dev/sandbox/metrics) | 界面说明断开、暂停、结束、删除分别保留什么、何时收费。按资源归属和配置代际关联实际用量和待回收资源。临时验收可继续采用短期销毁。 | C04–C06、C10、C13、C14、P03、P04 |
+| Guacamole 可在连接层拒绝只读输入。Azure Virtual Desktop 用网络和图形数据定位掉帧、RTT 与交互延迟。Amazon DCV 展示会话 FPS、RTT、吞吐。Tailscale 提供直连或中继诊断。 [Guacamole VNC](https://guacamole.apache.org/doc/gug/configuring-guacamole.html#vnc) · [Azure 连接质量](https://learn.microsoft.com/en-us/azure/virtual-desktop/connection-latency) · [DCV 流指标](https://docs.aws.amazon.com/dcv/latest/userguide/using-streaming-web.html) · [Tailscale 连接类型](https://tailscale.com/docs/reference/connection-types) | 数据面保证 View 权限和撤销。记录链路、输入队列、采集/编码/解码和输入到绘制延迟。沿用现有 latest-only 背压和共享采集，对高变化桌面用相同负载比较媒体方案。 | C03、C16、H02、H06、P01、P02、P05、P09–P11 |
+| Azure VDI 用 drain mode 和容量阈值协调维护。Kubernetes 分开 startup、readiness、liveness 并用 Lease 支持心跳和选主。 [Azure Autoscale](https://learn.microsoft.com/en-us/azure/virtual-desktop/autoscale-create-assign-scaling-plan) · [Kubernetes Probes](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/) · [Kubernetes Leases](https://kubernetes.io/docs/concepts/architecture/leases/) | 区分可达、可接单、排空和已停止。以真实业务入口就绪为准提交升级。所有权代际和副作用入口共同阻止旧拥有者接新工作。 | H04–H09、W01–W03、W08 |
+| Temporal 分开 Activity 重试、运行心跳和外部副作用幂等，支持重叠控制、漏跑补偿和回填。 [Activity 定义](https://docs.temporal.io/activity-definition) · [Schedule](https://docs.temporal.io/schedule) | 按稳定执行键记录调度时隙、已用预算、执行尝试和外部回执，迁移时保存并读回。结果不确定的 GUI、脚本和外发进入人工消歧。 | C07、C08、W01–W05、W09 |
+| AWS 要求实际恢复并查询原数据，测 RTO/RPO。SQLite 支持从活库创建一致快照。tus 以服务端偏移描述恢复点，S3 分段上传保存分块及摘要。 [AWS 恢复演练](https://docs.aws.amazon.com/wellarchitected/2023-04-10/framework/rel_backing_up_data_periodic_recovery_testing_data.html) · [SQLite Backup API](https://www.sqlite.org/backup.html) · [tus 协议](https://tus.io/protocols/resumable-upload) · [S3 Multipart](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html) | 冻结点记录账户和关键业务记录，异目录恢复并核对。确立跨库快照后流式归档与外送。上传完整校验后原子发布，下载绑定同一文件版本。 | C09、C15、H01、H03、W07、P06、P07 |
+
+### 首轮基线与对抗审查
+
+- 对抗 reviewer 从新上下文独立阅读当前源码。复核新增的 C16 管理页跨 Host 流接线、P11 回退输入反馈和 W09 手机审批时序，确认 W01/W02 的独立失败窗口。双目标并发可各自通过所有权预检，写入本地 owner 时互相覆盖，三处操作之间没有原子领用。 [所有权预检](../../lib/remote-host/migration/preflight.ts#L104) · [无条件 owner 更新](../../lib/scheduler/task-scheduler.ts#L3017)
+- RPC 写暂停已从 HTTP 扩展至统一远端执行入口，ACP 写入口也有围栏。旧 O8 的整体 WebRTC 缺口撤回。写暂停与排空已有测试覆盖，备份中恢复配对写入仍需真机验收。 [远端入口](../../crates/cognia-companion/src/remote_execution.rs#L568) · [ACP](../../crates/cognia-companion/src/acp/handler.rs#L309) · [写暂停测试](../../crates/cognia-companion/src/server.rs#L2429)
+- systemd 已使用 notify/watchdog。旧 Brain 不可用时已有 owner 手动严格更新，调度和外部运行计数与启动对账也已接上。H05 的更新提交条件仍需补齐关键就绪检查。 [systemd 规格](../../crates/cognia-host-service/src/server.rs#L208) · [手动更新用例](../../crates/cognia-companion/src/host_update/updater.rs#L1755) · [Brain 接线](../../cli/src/serve/serve-command.ts#L459)
+- 受限设备邀请、工作区授权及到期、撤销和提升已接线，旧 O12 的整体缺失结论撤回。H02 专指 Companion 的旧 RTC/relay 事件流。原生桌面帧另有独立实时准入，观察会话关闭上行控制面。 [邀请及权限](../../crates/cognia-companion-rpc/src/rpc/host_admin.rs#L278) · [工作区操作](../../crates/cognia-companion-rpc/src/rpc/host_admin.rs#L588) · [原生帧桥](../../crates/cognia-remote-desktop/src/bridge.rs#L445) · [会话复验](../../crates/cognia-remote-desktop/src/session.rs#L568)
+- Workspace Runtime 的启动预留、关停中拒绝新启动及清理子进程组已有回归验证。P08 命中等待清理是独立问题。原生帧已有最新帧槽、相同画面去重和断连释放控制。 [浏览器预留](../../services/workspace-runtime/src/browser-service.mjs#L1019) · [运行时测试](../../services/workspace-runtime/src/supervisor.test.mjs) · [最新帧槽](../../crates/cognia-remote-desktop/src/frames.rs#L494)
+
+### 本轮验证与待验收结果
+
+| 验证义务 | 本轮证据 | 仍待读回 |
+| --- | --- | --- |
+| 声明启用的构件可获取正确镜像、取得资格并开通。 | `node scripts/build/managed-desktop-release.mjs --check-pin` 退出 0，输出 `No managed desktop release is pinned; managed desktops stay dormant in this build.`。镜像、上下文及结果契约测试 15/17，两个失败发生在契约脚本的旧常量和旧代码形态断言。当前 `receipt_policy` 仍将该资源的所需幂等变更归入 Host semantic。 [契约断言](../../protocol/managed-desktop-results-contract.test.mjs#L23) · [当前策略](../../crates/cognia-companion-contract/src/command_manifest.rs#L141) | 正式构件、registry 和已配置 Host 未读回。 |
+| 托管桌面可验证原始 Git tree、验收证据和回收。 | `cargo test --locked --offline -p cognia-automation --lib cua_sandbox::managed` 编译成功。允许本地回环后 179/181，失败为 `source_proof_uses_raw_objects_even_when_committed_attributes_transform_checkout` 返回 `managed_handoff_special_file`，`host_preparation_missing_sha_refuses_and_cancelled_fetch_cleans_staging` 在本地 Git HTTP fixture 失败并超时。用同一个测试二进制对 handoff 模块串行重跑，16/16，含原两项。 [用例](../../crates/cognia-automation/src/cua_sandbox/managed/handoff.rs#L1051) | 并行失败的原因未定位，真实 E2B 开通、控制、证据提交和销毁未验收。 |
+| 组件、原生帧及进程管理基本路径。 | 主审两轮 Jest 共 13 套 194/194，设置页有 React `act` 警告。首轮成员另做 75/75、83/83、59/59，套件有重叠。`cargo test --locked --offline -p cognia-remote-desktop --lib frames::tests` 27/27。允许回环后 Workspace Runtime 的 supervisor、warm pool、runtime server 合计 40/40，首轮另一组 68 通过、2 项因缺 Chromium 跳过。 | 实际手机、Tauri 和已配对 Web 验收、Chromium 实浏览器用例保留。 |
+| 迁移后的状态只向前推进，旧任务停止后才启动新任务。 | 用 fake IndexedDB 调用生产 `advanceItemMigration`，结果为 `{"state":"failed","history":["fenced","completed","failed"]}`。两侧移交及竞态由两个审查视角分别追踪。 | 双 Host 分区、重连和外部动作次数未测。 |
+| 性能可归因，单个慢任务不会让无关用户一起等待。 | 合成帧解析见 P05。使用生产 `NativeFrameDecoder`、512 KiB 帧、整帧和 16 KiB 分片两组，各预热 30 次、测 120 次，验证每组均解出一帧。warm pool fixture 保留健康匹配 standby，挂起无关过期项的 close，并验证释放后才返回命中。 | 线上画面、输入、管理操作、实际 CPU/MEM/IO、费用与长尾未测。 |
+| 撤销设备停止收到事件，更新和备份可恢复关键业务数据。 | 独立追踪撤销受众、试运行 readiness、备份发现账户和旧 SQLite。当前旧 SQLite 的定向用例执行通过，断言是旧行不进入新格式视图。 | 至少用两个进程回读撤销后事件，更新前后查询会话/任务/审批，测备份暂停及异地恢复。 |
+
+本轮完成复查清单与对抗证据归并。线上部署的构件、真实 E2B 与 GHCR、正式客户端跨端接管、无人登录后 Host 生存、双 Host 工作移交、S3 恢复和端到端延迟仍为未验证结果。
+
+### 建议处理顺序
+
+1. 先处理正式发行、设备权限和旧库升级问题。把启用的 recipe pin 检查接到声明启用的正式制品，强制 View 数据面边界，验证已连接设备撤销后没有新私有事件，升级前识别旧格式并读回关键记录。
+2. 再处理一样容易出现误回收或重复执行的状态机。优先证明 E2B 失败后可重证、清理、对账，验收只有一个绑定者，常驻事项在两台 Host 上始终只有一个可执行 owner，备用方案能停在待人工确认的状态。
+3. 然后修复管理页 Host 路由和输入反馈并测延迟。冷启测创建、guest-ready、首帧，交互测输入入队、Guest 确认、下一帧绘制。分别跑静态、滚动、打字、断线重连和多桌面同时对账。每轮记录活跃桌面数、Host 路由、RTT、p50/p95/p99 与资源占用。
+4. 根据目标补齐产品能力。临时验收优先统一镜像、受控出网、跨端继续和证据。持久化工作区需要明确暂停、保留、恢复和成本。多 Host 运维需要可观测的执行目录、排空及可验证的所有权转移。

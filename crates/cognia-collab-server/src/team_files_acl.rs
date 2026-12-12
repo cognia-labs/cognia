@@ -3414,6 +3414,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn org_search_continues_past_the_initial_candidate_window() {
+        let mut mem = MemoryTeamFiles::default();
+        for i in 0..103 {
+            let path = normalize_path(&format!("Folder{i:03}/note.txt")).unwrap();
+            ensure_folder_chain_memory(&mut mem, "org_1", "ws_1", &path, Some("usr_lead"), 100);
+        }
+        let query = SearchOrgQuery {
+            org_id: "org_1".into(), query: "Folder".into(), actor_user_id: "usr_lead".into(),
+            workspace_caps: HashMap::from([("ws_1".into(), ("ws".into(), WorkspaceCapability::Read))]),
+            workspace_names: HashMap::new(), now: 101, cursor: Some("f:ws_1:folder101".into()), limit: 1,
+        };
+        let page = mem_search_org(&mem, &query).unwrap();
+        assert_eq!(page.items[0].folder.as_ref().unwrap().path_key, "folder102");
+        assert!(page.next_cursor.is_none());
+    }
+
+    #[test]
     fn parent_path_key_extracts_parent_or_root() {
         assert_eq!(parent_path_key("finance"), None);
         assert_eq!(parent_path_key("finance/q4"), Some("finance"));

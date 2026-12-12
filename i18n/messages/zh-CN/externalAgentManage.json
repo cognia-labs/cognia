@@ -92,7 +92,12 @@
     "deleteDescription": "主机会删除此配置及其已存储的凭据，并结束它正在运行的会话。此操作无法撤销。",
     "duplicateLabel": "复制 {name}",
     "duplicated": "已复制为“{name}”",
-    "duplicateFailed": "主机无法复制：{error}"
+    "duplicateFailed": "主机无法复制：{error}",
+    "pendingCleanupTitle": "待完成清理的已删除配置",
+    "pendingCleanupDeferred": "仍有运行中的会话正在收尾；会话退场后将自动清理已存储的凭据和私有状态。",
+    "pendingCleanupFailed": "清理未完成：{detail}",
+    "pendingCleanupRetry": "重试清理",
+    "pendingCleanupCancelAndRetry": "终止会话并重试清理"
   },
   "manager": {
     "manageInSettings": "在设置中管理",

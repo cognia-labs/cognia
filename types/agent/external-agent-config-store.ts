@@ -69,6 +69,18 @@ export interface ExternalAgentConfigRevisionRow {
   leaseRuns: string[]
 }
 
+/**
+ * Cleanup state of a tombstoned configuration's host-owned credentials and
+ * private state root (A14, A40).
+ *
+ * - `"deferred"`: admitted runs still hold a lease on this configuration;
+ *   credentials and private state stay intact until the last lease exits.
+ * - `"failed"`: cleanup ran after leases cleared, but keyring or state-root
+ *   removal failed and can be retried.
+ * - `"completed"`: credentials and private state have been removed.
+ */
+export type ExternalAgentConfigCleanupStatus = "deferred" | "failed" | "completed"
+
 /** The current state of one configuration. */
 export interface ExternalAgentConfigHeadRow {
   configId: ExternalAgentConfigId
@@ -78,6 +90,10 @@ export interface ExternalAgentConfigHeadRow {
   lifecycleGeneration: number
   /** Set by a delete. A tombstoned head is never resolved for a new run. */
   tombstonedAt?: number
+  /** Post-tombstone host data cleanup state (non-indexed; no schema bump). */
+  cleanupStatus?: ExternalAgentConfigCleanupStatus
+  /** Per-resource error details when `cleanupStatus === "failed"`. */
+  cleanupFailures?: string[]
   createdAt: number
   updatedAt: number
 }
@@ -93,6 +109,8 @@ export interface ExternalAgentConfigRecord {
   enabled: boolean
   lifecycleStatus: ExternalAgentLifecycleStatus
   tombstonedAt?: number
+  cleanupStatus?: ExternalAgentConfigCleanupStatus
+  cleanupFailures?: string[]
   createdAt: number
   updatedAt: number
 }

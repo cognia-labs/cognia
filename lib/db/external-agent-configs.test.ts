@@ -404,4 +404,41 @@ describe("leases and collection", () => {
     expect(clearedAll).toBe(1)
     expect(await collectExternalAgentConfigRevisions(1e12)).toBe(1)
   })
+
+  it("enforces expectedRevision on delete and tracks pending cleanup status (A14)", async () => {
+    const { listPendingCleanupExternalAgentConfigs, updateExternalAgentConfigCleanupStatus } =
+      await import("./external-agent-configs")
+    const created = await createExternalAgentConfig({ config: config(), now: 100 })
+    const updated = await updateExternalAgentConfig({
+      configId: created.configId,
+      expectedRevision: created.revision,
+      mutate: (c) => ({ ...c, name: "Edited" }),
+      now: 200,
+    })
+
+    // Stale expectedRevision must be refused without tombstoning.
+    await expect(
+      deleteExternalAgentConfig(created.configId, { expectedRevision: created.revision, now: 300 })
+    ).rejects.toBeInstanceOf(ExternalAgentConfigConflictError)
+    expect((await getExternalAgentConfig(created.configId))?.tombstonedAt).toBeUndefined()
+
+    // Matching expectedRevision tombstones with deferred cleanup status.
+    const deleted = await deleteExternalAgentConfig(created.configId, {
+      expectedRevision: updated.revision,
+      now: 400,
+    })
+    expect(deleted.tombstonedAt).toBe(400)
+    expect(deleted.cleanupStatus).toBe("deferred")
+    expect((await listPendingCleanupExternalAgentConfigs()).map((r) => r.configId)).toEqual([
+      created.configId,
+    ])
+
+    await updateExternalAgentConfigCleanupStatus(created.configId, "failed", ["state root: busy"])
+    const failed = await listPendingCleanupExternalAgentConfigs()
+    expect(failed[0]?.cleanupStatus).toBe("failed")
+    expect(failed[0]?.cleanupFailures).toEqual(["state root: busy"])
+
+    await updateExternalAgentConfigCleanupStatus(created.configId, "completed")
+    expect(await listPendingCleanupExternalAgentConfigs()).toEqual([])
+  })
 })

@@ -568,6 +568,20 @@ export async function listRemoteHostConfigs(): Promise<ExternalAgentConfigRecord
   return result.configs ?? []
 }
 
+export async function listRemoteHostConfigsSnapshot(): Promise<{
+  configs: ExternalAgentConfigRecord[]
+  pendingCleanups: ExternalAgentConfigRecord[]
+}> {
+  const result = await call<{
+    configs: ExternalAgentConfigRecord[]
+    pendingCleanups?: ExternalAgentConfigRecord[]
+  }>(HOST_CONFIG_COMMANDS.list)
+  return {
+    configs: result.configs ?? [],
+    pendingCleanups: result.pendingCleanups ?? [],
+  }
+}
+
 export async function getRemoteHostConfig(
   configId: string
 ): Promise<ExternalAgentConfigRecord | null> {
@@ -632,10 +646,29 @@ export async function updateRemoteHostConfig(input: {
   return result.config
 }
 
-export async function deleteRemoteHostConfig(configId: string): Promise<ExternalAgentConfigRecord> {
+export interface RemoteHostConfigDeleteOptions {
+  /** CAS revision guard against stale delete confirmations (A14). */
+  expectedRevision?: string
+  /** `"cancel"` stops active runs and waits for leases before cleanup; `"drain"` defers cleanup (A40). */
+  activeRuns?: "cancel" | "drain"
+  /** Retry deferred/failed cleanup on a tombstoned configuration (A14). */
+  retryCleanup?: boolean
+}
+
+export async function deleteRemoteHostConfig(
+  configId: string,
+  options: RemoteHostConfigDeleteOptions = {}
+): Promise<ExternalAgentConfigRecord> {
   const result = await callApprovedHostConfigCommand<{ config: ExternalAgentConfigRecord }>(
     HOST_CONFIG_COMMANDS.delete,
-    { configId }
+    {
+      configId,
+      ...(options.expectedRevision !== undefined
+        ? { expectedRevision: options.expectedRevision }
+        : {}),
+      ...(options.activeRuns !== undefined ? { activeRuns: options.activeRuns } : {}),
+      ...(options.retryCleanup ? { retryCleanup: true } : {}),
+    }
   )
   return result.config
 }

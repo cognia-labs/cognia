@@ -34,7 +34,7 @@ import {
   collectExternalAgentConfigRevisions,
   leaseExternalAgentConfigRevision,
   reconcileStaleExternalAgentConfigLeases,
-  releaseExternalAgentConfigLeases,
+  releaseExternalAgentConfigLeasesWithTargets,
 } from "@/lib/db/external-agent-configs"
 import type {
   ExternalAgentConfigRecord,
@@ -106,6 +106,36 @@ async function resolveDeps(deps?: Partial<RunAdmissionDeps>): Promise<RunAdmissi
  * nor a Host-local lease.
  */
 const admittedLeaseOwners = new Map<string, string | null>()
+const leaseReleaseListeners = new Map<string, Set<() => void>>()
+
+/** Subscribe to lease-release notifications for `configId` (used while awaiting cancel drain, A40). */
+export function subscribeExternalAgentConfigLeaseRelease(
+  configId: string,
+  listener: () => void
+): () => void {
+  let set = leaseReleaseListeners.get(configId)
+  if (!set) {
+    set = new Set()
+    leaseReleaseListeners.set(configId, set)
+  }
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+    if (set.size === 0) leaseReleaseListeners.delete(configId)
+  }
+}
+
+function notifyLeaseReleased(configId: string): void {
+  const set = leaseReleaseListeners.get(configId)
+  if (!set) return
+  for (const listener of [...set]) {
+    try {
+      listener()
+    } catch {
+      // Listener errors must never block lease release.
+    }
+  }
+}
 
 /** Standalone admitted run IDs still held in this Host process (A6). */
 export function listAdmittedExternalAgentLeaseRunIds(): string[] {
@@ -114,6 +144,7 @@ export function listAdmittedExternalAgentLeaseRunIds(): string[] {
 
 export function __resetAdmittedLeaseOwnersForTests(): void {
   admittedLeaseOwners.clear()
+  leaseReleaseListeners.clear()
 }
 
 export async function admitExternalAgentRun(
@@ -182,7 +213,23 @@ export async function releaseExternalAgentRun(
     }
   }
   admittedLeaseOwners.delete(runId)
-  await releaseExternalAgentConfigLeases(runId)
+  const touchedConfigIds = await releaseExternalAgentConfigLeasesWithTargets(runId)
+  for (const configId of touchedConfigIds) {
+    notifyLeaseReleased(configId)
+  }
+  // If any released lease belonged to a tombstoned configuration waiting for
+  // draining runs to exit, finish its deferred credential/state cleanup now (A40).
+  if (touchedConfigIds.length > 0) {
+    try {
+      const { cleanupDeferredHostConfigAfterLeaseExit } =
+        await import("../config/host-config-service")
+      for (const configId of touchedConfigIds) {
+        await cleanupDeferredHostConfigAfterLeaseExit(configId).catch(() => undefined)
+      }
+    } catch {
+      // Best effort — reconciliation or user-triggered retry covers failures.
+    }
+  }
   try {
     await collectExternalAgentConfigRevisions()
   } catch {

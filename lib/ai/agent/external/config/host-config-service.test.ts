@@ -578,6 +578,78 @@ describe("update", () => {
     ).rejects.toBeInstanceOf(ExternalAgentConfigConflictError)
     expect(keyring.entries.get(`${created.configId}:apiKey`)).toBe("first")
   })
+
+  it("serializes concurrent secret updates with the same expectedRevision so the CAS loser never overwrites the winner's secret (A11)", async () => {
+    const created = await createHostExternalAgentConfig(
+      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "initial" } }) },
+      ready
+    )
+    let releaseFirstAssess!: () => void
+    const firstAssessGate = new Promise<void>((resolve) => {
+      releaseFirstAssess = resolve
+    })
+    let assessCalls = 0
+    const slowDeps = {
+      ...ready,
+      assessReadiness: async () => {
+        assessCalls += 1
+        if (assessCalls === 1) await firstAssessGate
+        return { status: "ready" as const }
+      },
+    }
+
+    const first = updateHostExternalAgentConfig(
+      {
+        configId: created.configId,
+        expectedRevision: created.revision,
+        patch: { name: "Winner", network: { endpoint: "https://x.invalid", apiKey: "winner-key" } },
+      },
+      slowDeps
+    )
+    const second = updateHostExternalAgentConfig(
+      {
+        configId: created.configId,
+        expectedRevision: created.revision,
+        patch: { name: "Loser", network: { endpoint: "https://x.invalid", apiKey: "loser-key" } },
+      },
+      slowDeps
+    )
+
+    // Let first complete; second was queued on the per-config lock and must lose cleanly.
+    releaseFirstAssess()
+    const [r1, r2] = await Promise.allSettled([first, second])
+    expect(r1.status).toBe("fulfilled")
+    expect(r2.status).toBe("rejected")
+    if (r2.status === "rejected") {
+      expect(r2.reason).toBeInstanceOf(ExternalAgentConfigConflictError)
+    }
+    expect((await getHostExternalAgentConfig(created.configId))?.config.name).toBe("Winner")
+    expect(keyring.entries.get(`${created.configId}:apiKey`)).toBe("winner-key")
+  })
+
+  it("restores previous keyring secrets if readiness assessment or DB commit fails after keyring write (A11)", async () => {
+    const created = await createHostExternalAgentConfig(
+      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "original-key" } }) },
+      ready
+    )
+    await expect(
+      updateHostExternalAgentConfig(
+        {
+          configId: created.configId,
+          expectedRevision: created.revision,
+          patch: { network: { endpoint: "https://x.invalid", apiKey: "transient-key" } },
+        },
+        {
+          ...ready,
+          assessReadiness: async () => {
+            throw new Error("assessor crashed")
+          },
+        }
+      )
+    ).rejects.toThrow("assessor crashed")
+    expect(keyring.entries.get(`${created.configId}:apiKey`)).toBe("original-key")
+    expect((await getHostExternalAgentConfig(created.configId))?.revision).toBe(created.revision)
+  })
 })
 
 describe("delete", () => {
@@ -599,8 +671,13 @@ describe("delete", () => {
     expect(removedStateRoots).toEqual([created.configId])
   })
 
-  it("reports a failed cleanup after the tombstone stands", async () => {
-    const created = await createHostExternalAgentConfig({ config: config() }, ready)
+  it("reports a failed cleanup after the tombstone stands and allows retry recovery (A14)", async () => {
+    const { cleanupTombstonedHostConfig, listPendingCleanupHostConfigs } =
+      await import("./host-config-service")
+    const created = await createHostExternalAgentConfig(
+      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "k" } }) },
+      ready
+    )
     await expect(
       deleteHostExternalAgentConfig(created.configId, {
         ...deleteDeps,
@@ -610,6 +687,151 @@ describe("delete", () => {
       })
     ).rejects.toBeInstanceOf(HostConfigCleanupError)
     expect(await listHostExternalAgentConfigs()).toEqual([])
+
+    const pending = await listPendingCleanupHostConfigs()
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?.configId).toBe(created.configId)
+    expect(pending[0]?.cleanupStatus).toBe("failed")
+    expect(pending[0]?.cleanupFailures?.[0]).toContain("busy")
+
+    // Retry cleanup succeeds and clears the pending list.
+    const cleaned = await cleanupTombstonedHostConfig(created.configId, deleteDeps)
+    expect(cleaned.cleanupStatus).toBe("completed")
+    expect(await listPendingCleanupHostConfigs()).toEqual([])
+    expect(removedStateRoots).toEqual([created.configId])
+  })
+
+  it("rejects stale expectedRevision on delete without deleting config, secrets, or state root (A14)", async () => {
+    const created = await createHostExternalAgentConfig(
+      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "k" } }) },
+      ready
+    )
+    await updateHostExternalAgentConfig(
+      {
+        configId: created.configId,
+        expectedRevision: created.revision,
+        patch: { name: "Updated" },
+      },
+      ready
+    )
+
+    await expect(
+      deleteHostExternalAgentConfig(created.configId, {
+        ...deleteDeps,
+        expectedRevision: created.revision,
+      })
+    ).rejects.toBeInstanceOf(ExternalAgentConfigConflictError)
+
+    expect((await getHostExternalAgentConfig(created.configId))?.tombstonedAt).toBeUndefined()
+    expect(keyring.entries.get(`${created.configId}:apiKey`)).toBe("k")
+    expect(removedStateRoots).toEqual([])
+  })
+
+  it("defers credential and state-root cleanup while an admitted run holds a lease, then cleans up on lease exit (A40)", async () => {
+    const { admitExternalAgentRun, releaseExternalAgentRun } =
+      await import("../policy/run-admission")
+    const { listPendingCleanupHostConfigs } = await import("./host-config-service")
+    const created = await createHostExternalAgentConfig(
+      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "k-drain" } }) },
+      ready
+    )
+    const admission = await admitExternalAgentRun(
+      "run-drain-1",
+      {
+        configId: created.configId,
+        revision: created.revision,
+        lifecycleGeneration: created.lifecycleGeneration,
+      },
+      { assessReadiness: ready.assessReadiness }
+    )
+    expect(admission.ok).toBe(true)
+
+    // Default drain delete tombstones config but preserves secrets and state root while run drains.
+    const tombstoned = await deleteHostExternalAgentConfig(created.configId, {
+      ...deleteDeps,
+      expectedRevision: created.revision,
+      activeRuns: "drain",
+    })
+    expect(tombstoned.tombstonedAt).toBeDefined()
+    expect(tombstoned.cleanupStatus).toBe("deferred")
+    expect(keyring.entries.get(`${created.configId}:apiKey`)).toBe("k-drain")
+    expect(removedStateRoots).toEqual([])
+    expect((await listPendingCleanupHostConfigs()).map((r) => r.configId)).toEqual([
+      created.configId,
+    ])
+
+    // Once the lease is released, releaseExternalAgentRun triggers deferred cleanup automatically.
+    await releaseExternalAgentRun("run-drain-1")
+    expect(keyring.entries.get(`${created.configId}:apiKey`)).toBeUndefined()
+    expect(removedStateRoots).toEqual([created.configId])
+    expect(await listPendingCleanupHostConfigs()).toEqual([])
+  })
+
+  it("waits for cancelled runs to release leases before wiping secrets/state, and defers if lease stays held (A40)", async () => {
+    const { admitExternalAgentRun, releaseExternalAgentRun } =
+      await import("../policy/run-admission")
+    const created = await createHostExternalAgentConfig(
+      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "k-cancel" } }) },
+      ready
+    )
+    await admitExternalAgentRun(
+      "run-cancel-1",
+      {
+        configId: created.configId,
+        revision: created.revision,
+        lifecycleGeneration: created.lifecycleGeneration,
+      },
+      { assessReadiness: ready.assessReadiness }
+    )
+
+    const order: string[] = []
+    const result = await deleteHostExternalAgentConfig(created.configId, {
+      ...deleteDeps,
+      expectedRevision: created.revision,
+      activeRuns: "cancel",
+      cancelWaitTimeoutMs: 1000,
+      cancelActiveRuns: async () => {
+        order.push("cancel-requested")
+        setTimeout(() => {
+          order.push("lease-released")
+          void releaseExternalAgentRun("run-cancel-1")
+        }, 15)
+      },
+      removeStateRoot: async (id) => {
+        order.push("state-root-removed")
+        removedStateRoots.push(id)
+      },
+    })
+    expect(result.cleanupStatus).toBe("completed")
+    expect(order).toEqual(["cancel-requested", "lease-released", "state-root-removed"])
+    expect(keyring.entries.get(`${created.configId}:apiKey`)).toBeUndefined()
+
+    // If a lease does NOT release before cancelWaitTimeoutMs, state stays intact and deferred!
+    const created2 = await createHostExternalAgentConfig(
+      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "k-stuck" } }) },
+      ready
+    )
+    await admitExternalAgentRun(
+      "run-stuck-1",
+      {
+        configId: created2.configId,
+        revision: created2.revision,
+        lifecycleGeneration: created2.lifecycleGeneration,
+      },
+      { assessReadiness: ready.assessReadiness }
+    )
+    const deferred = await deleteHostExternalAgentConfig(created2.configId, {
+      ...deleteDeps,
+      activeRuns: "cancel",
+      cancelWaitTimeoutMs: 30,
+      cancelActiveRuns: async () => {
+        // Run refuses to exit within timeout.
+      },
+    })
+    expect(deferred.cleanupStatus).toBe("deferred")
+    expect(keyring.entries.get(`${created2.configId}:apiKey`)).toBe("k-stuck")
+    expect(removedStateRoots).not.toContain(created2.configId)
+    await releaseExternalAgentRun("run-stuck-1")
   })
 })
 

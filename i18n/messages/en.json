@@ -21814,6 +21814,11 @@
       "deleteDescription": "The host removes this configuration and its stored credentials. Sessions it is running are ended. This cannot be undone.",
       "deleteTitle": "Delete \"{name}\" from the host?",
       "duplicateFailed": "The host could not duplicate it: {error}",
+      "pendingCleanupTitle": "Deleted configurations awaiting cleanup",
+      "pendingCleanupDeferred": "Active sessions are still draining; stored credentials and private state will be removed once they exit.",
+      "pendingCleanupFailed": "Cleanup could not finish: {detail}",
+      "pendingCleanupRetry": "Retry cleanup",
+      "pendingCleanupCancelAndRetry": "Cancel sessions & retry cleanup",
       "duplicateLabel": "Duplicate {name}",
       "duplicated": "Duplicated as \"{name}\""
     },

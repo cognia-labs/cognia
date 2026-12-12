@@ -48,7 +48,10 @@ function record(over: Partial<ExternalAgentConfigRecord> = {}): ExternalAgentCon
 let restore: (() => void) | undefined
 let calls: Array<{ command: string; payload?: Record<string, unknown> }>
 
-function setup(over: Partial<RemoteHostConfigDeps> = {}, reply: (command: string) => unknown) {
+function setup(
+  over: Partial<RemoteHostConfigDeps> = {},
+  reply: (command: string, payload?: Record<string, unknown>) => unknown
+) {
   calls = []
   restore?.()
   restore = __setRemoteHostConfigDepsForTests({
@@ -58,7 +61,7 @@ function setup(over: Partial<RemoteHostConfigDeps> = {}, reply: (command: string
     getRuntimeSnapshot: () => ({ host: { compatible: true, operations: ALL_OPS } }) as never,
     call: async (command, payload) => {
       calls.push({ command, payload })
-      return reply(command) as never
+      return reply(command, payload) as never
     },
     ...over,
   })
@@ -448,6 +451,8 @@ describe("create / update / remove outcomes", () => {
     expect(removed).toBe(true)
     expect(calls.find((c) => c.command === HOST_CONFIG_COMMANDS.delete)?.payload).toEqual({
       configId: "eac_1",
+      expectedRevision: "eacr_1",
+      activeRuns: "cancel",
     })
 
     refuse = true
@@ -456,6 +461,40 @@ describe("create / update / remove outcomes", () => {
     })
     expect(removed).toBe(false)
     expect(result.current.error).toBe("in use")
+  })
+
+  it("exposes pendingCleanups from list and invokes retryCleanup with retryCleanup: true (A14)", async () => {
+    const pendingRecord = record({
+      configId: "eac_dead",
+      tombstonedAt: 1000,
+      cleanupStatus: "failed",
+      cleanupFailures: ["state root: busy"],
+    })
+    let pendingList = [pendingRecord]
+    setup({}, (command, payload) => {
+      if (command === HOST_CONFIG_COMMANDS.list) {
+        return { configs: [], pendingCleanups: pendingList }
+      }
+      if (command === HOST_CONFIG_COMMANDS.delete && payload?.retryCleanup === true) {
+        pendingList = []
+        return { config: { ...pendingRecord, cleanupStatus: "completed" } }
+      }
+      return {}
+    })
+    const { result } = renderHook(() => useHostExternalAgentConfigs())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.pendingCleanups).toEqual([pendingRecord])
+
+    let ok = false
+    await act(async () => {
+      ok = await result.current.retryCleanup(pendingRecord)
+    })
+    expect(ok).toBe(true)
+    expect(calls.find((c) => c.command === HOST_CONFIG_COMMANDS.delete)?.payload).toEqual({
+      configId: "eac_dead",
+      retryCleanup: true,
+    })
+    expect(result.current.pendingCleanups).toEqual([])
   })
 })
 

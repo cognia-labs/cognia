@@ -25,10 +25,11 @@ import {
   duplicateRemoteHostConfig,
   hostConfigsAvailability,
   hostSupportsModelRoles,
-  listRemoteHostConfigs,
+  listRemoteHostConfigsSnapshot,
   reconcileRemoteHostConfigs,
   updateRemoteHostConfig,
   type HostConfigsUnavailableReason,
+  type RemoteHostConfigDeleteOptions,
   type RemoteHostConfigDuplicateOptions,
 } from "@/lib/ai/agent/external/runtimes/remote/remote-host-configs"
 import {
@@ -40,6 +41,8 @@ import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-st
 
 export interface HostExternalAgentConfigsState {
   configs: ExternalAgentConfigRecord[]
+  /** Tombstoned configurations waiting on draining runs or retryable cleanup (A14, A40). */
+  pendingCleanups: ExternalAgentConfigRecord[]
   loading: boolean
   /** True after a successful list read for the current host. */
   loaded: boolean
@@ -58,8 +61,19 @@ export interface HostExternalAgentConfigsState {
     record: ExternalAgentConfigRecord,
     patch: Partial<StoredExternalAgentConfig>
   ) => Promise<boolean>
-  /** Resolves `false` when the host refused; the reason is in `error`. */
-  remove: (record: ExternalAgentConfigRecord) => Promise<boolean>
+  /**
+   * Delete a configuration compare-and-swapped on `record.revision` (A14, A40).
+   * Defaults to `activeRuns: "cancel"` so confirmation matches ending active sessions.
+   */
+  remove: (
+    record: ExternalAgentConfigRecord,
+    options?: Pick<RemoteHostConfigDeleteOptions, "activeRuns">
+  ) => Promise<boolean>
+  /** Retry deferred/failed cleanup for a tombstoned configuration (A14). */
+  retryCleanup: (
+    record: ExternalAgentConfigRecord,
+    options?: Pick<RemoteHostConfigDeleteOptions, "activeRuns">
+  ) => Promise<boolean>
   /**
    * Copy a locally-configured agent onto the host.
    *
@@ -127,6 +141,7 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
   const request = useRef(0)
   const requestScope = useRef(scope)
   const [configs, setConfigs] = useState<ExternalAgentConfigRecord[]>([])
+  const [pendingCleanups, setPendingCleanups] = useState<ExternalAgentConfigRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [unavailable, setUnavailable] = useState<HostConfigsUnavailableReason | null>(null)
@@ -140,6 +155,7 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
       setLoadedScope(currentScope)
       setLoaded(false)
       setConfigs([])
+      setPendingCleanups([])
       setError(null)
     }
     const isCurrent = () => request.current === currentRequest && hostLoadKey() === hostKey
@@ -147,6 +163,7 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
     if (!availability.ok) {
       setUnavailable(availability.reason)
       setConfigs([])
+      setPendingCleanups([])
       setError(null)
       setLoading(false)
       return
@@ -154,9 +171,10 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
     setUnavailable(null)
     setLoading(true)
     try {
-      const nextConfigs = await listRemoteHostConfigs()
+      const snapshot = await listRemoteHostConfigsSnapshot()
       if (!isCurrent()) return
-      setConfigs(nextConfigs)
+      setConfigs(snapshot.configs)
+      setPendingCleanups(snapshot.pendingCleanups)
       setLoaded(true)
       setError(null)
     } catch (cause) {
@@ -241,8 +259,34 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
   )
 
   const remove = useCallback(
-    async (record: ExternalAgentConfigRecord) =>
-      (await mutate(() => deleteRemoteHostConfig(record.configId))).ok,
+    async (
+      record: ExternalAgentConfigRecord,
+      options: Pick<RemoteHostConfigDeleteOptions, "activeRuns"> = {}
+    ) =>
+      (
+        await mutate(() =>
+          deleteRemoteHostConfig(record.configId, {
+            expectedRevision: record.revision,
+            activeRuns: options.activeRuns ?? "cancel",
+          })
+        )
+      ).ok,
+    [mutate]
+  )
+
+  const retryCleanup = useCallback(
+    async (
+      record: ExternalAgentConfigRecord,
+      options: Pick<RemoteHostConfigDeleteOptions, "activeRuns"> = {}
+    ) =>
+      (
+        await mutate(() =>
+          deleteRemoteHostConfig(record.configId, {
+            retryCleanup: true,
+            ...(options.activeRuns ? { activeRuns: options.activeRuns } : {}),
+          })
+        )
+      ).ok,
     [mutate]
   )
 
@@ -280,6 +324,7 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
   return useMemo(
     () => ({
       configs: loadedScope === scope ? configs : EMPTY_CONFIGS,
+      pendingCleanups: loadedScope === scope ? pendingCleanups : EMPTY_CONFIGS,
       loading: loadedScope !== scope || loading,
       loaded: loadedScope === scope && loaded,
       unavailable: loadedScope === scope ? unavailable : null,
@@ -289,6 +334,7 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
       setEnabled,
       update,
       remove,
+      retryCleanup,
       copyLocal,
       create,
       duplicate,
@@ -299,6 +345,7 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
       scope,
       loaded,
       configs,
+      pendingCleanups,
       loading,
       unavailable,
       error,
@@ -307,6 +354,7 @@ export function useHostExternalAgentConfigs(): HostExternalAgentConfigsState {
       setEnabled,
       update,
       remove,
+      retryCleanup,
       copyLocal,
       create,
       duplicate,

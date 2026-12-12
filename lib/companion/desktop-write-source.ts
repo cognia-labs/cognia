@@ -3842,6 +3842,8 @@ interface ExternalAgentConfigWire {
   enabled: boolean
   lifecycleStatus: string
   tombstonedAt?: number
+  cleanupStatus?: "deferred" | "failed" | "completed"
+  cleanupFailures?: string[]
   createdAt: number
   updatedAt: number
   config: Record<string, unknown>
@@ -3855,6 +3857,8 @@ function toConfigWire(record: {
   enabled: boolean
   lifecycleStatus: string
   tombstonedAt?: number
+  cleanupStatus?: "deferred" | "failed" | "completed"
+  cleanupFailures?: string[]
   createdAt: number
   updatedAt: number
   config: unknown
@@ -3867,6 +3871,10 @@ function toConfigWire(record: {
     enabled: record.enabled,
     lifecycleStatus: record.lifecycleStatus,
     tombstonedAt: record.tombstonedAt,
+    ...(record.cleanupStatus !== undefined ? { cleanupStatus: record.cleanupStatus } : {}),
+    ...(record.cleanupFailures && record.cleanupFailures.length > 0
+      ? { cleanupFailures: record.cleanupFailures }
+      : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     config: record.config as Record<string, unknown>,
@@ -3880,10 +3888,20 @@ async function hostConfigDeps() {
   return { assessReadiness: await defaultReadinessAssessor() }
 }
 
-async function externalAgentConfigList(): Promise<{ configs: ExternalAgentConfigWire[] }> {
-  const { listHostExternalAgentConfigs } =
+async function externalAgentConfigList(): Promise<{
+  configs: ExternalAgentConfigWire[]
+  pendingCleanups?: ExternalAgentConfigWire[]
+}> {
+  const { listHostExternalAgentConfigs, listPendingCleanupHostConfigs } =
     await import("@/lib/ai/agent/external/config/host-config-service")
-  return { configs: (await listHostExternalAgentConfigs()).map(toConfigWire) }
+  const [configs, pendingCleanups] = await Promise.all([
+    listHostExternalAgentConfigs(),
+    listPendingCleanupHostConfigs(),
+  ])
+  return {
+    configs: configs.map(toConfigWire),
+    ...(pendingCleanups.length > 0 ? { pendingCleanups: pendingCleanups.map(toConfigWire) } : {}),
+  }
 }
 
 async function externalAgentConfigGet(
@@ -3977,13 +3995,30 @@ async function externalAgentConfigDelete(
 ): Promise<{ config: ExternalAgentConfigWire }> {
   const configId = payload.configId as string | undefined
   if (!configId) throw new Error("external_agent_config_delete.configId is required")
+  const expectedRevision =
+    typeof payload.expectedRevision === "string" && payload.expectedRevision
+      ? payload.expectedRevision
+      : undefined
+  const activeRuns =
+    payload.activeRuns === "cancel" || payload.activeRuns === "drain"
+      ? payload.activeRuns
+      : undefined
+  const retryCleanup = payload.retryCleanup === true
   const { deleteHostExternalAgentConfig } =
     await import("@/lib/ai/agent/external/config/host-config-service")
   // No `hostConfigDeps()`: a tombstone assesses nothing, and resolving the
   // readiness assessor here would boot the manager and the adapter registry
   // for a write that only needs the clock, the keyring slots it clears and
   // the state root it removes (both resolved by the service itself).
-  return { config: toConfigWire(await deleteHostExternalAgentConfig(configId)) }
+  return {
+    config: toConfigWire(
+      await deleteHostExternalAgentConfig(configId, {
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        ...(activeRuns !== undefined ? { activeRuns } : {}),
+        ...(retryCleanup ? { retryCleanup: true } : {}),
+      })
+    ),
+  }
 }
 
 /**

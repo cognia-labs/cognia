@@ -19,6 +19,7 @@
 import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-store/types"
 import type {
   ExternalAgentConfigAdmission,
+  ExternalAgentConfigCleanupStatus,
   ExternalAgentConfigHeadRow,
   ExternalAgentConfigId,
   ExternalAgentConfigRecord,
@@ -88,6 +89,10 @@ function toRecord(
     enabled: revision.config.enabled === true,
     lifecycleStatus: revision.config.lifecycleStatus ?? "ready",
     tombstonedAt: head.tombstonedAt,
+    ...(head.cleanupStatus !== undefined ? { cleanupStatus: head.cleanupStatus } : {}),
+    ...(head.cleanupFailures && head.cleanupFailures.length > 0
+      ? { cleanupFailures: head.cleanupFailures }
+      : {}),
     createdAt: head.createdAt,
     updatedAt: head.updatedAt,
   }
@@ -278,6 +283,14 @@ export async function updateExternalAgentConfig(
   )
 }
 
+export interface DeleteExternalAgentConfigOptions {
+  /** Optional CAS revision check: refuses deleting a config modified since confirmation (A14). */
+  expectedRevision?: string
+  now?: number
+  cleanupStatus?: ExternalAgentConfigCleanupStatus
+  cleanupFailures?: string[]
+}
+
 /**
  * Tombstone a configuration.
  *
@@ -288,6 +301,50 @@ export async function updateExternalAgentConfig(
  */
 export async function deleteExternalAgentConfig(
   configId: string,
+  nowOrOptions: number | DeleteExternalAgentConfigOptions = Date.now()
+): Promise<ExternalAgentConfigRecord> {
+  const options: DeleteExternalAgentConfigOptions =
+    typeof nowOrOptions === "number" ? { now: nowOrOptions } : nowOrOptions
+  const now = options.now ?? Date.now()
+  const db = getDb()
+  return db.transaction(
+    "rw",
+    db.externalAgentConfigHeads,
+    db.externalAgentConfigRevisions,
+    async () => {
+      const head = await db.externalAgentConfigHeads.get(configId)
+      if (!head) throw new ExternalAgentConfigNotFoundError(configId)
+      const revision = await db.externalAgentConfigRevisions.get(head.revision)
+      if (!revision) throw new ExternalAgentConfigNotFoundError(configId)
+      if (head.tombstonedAt !== undefined) return toRecord(head, revision)
+      if (options.expectedRevision !== undefined && head.revision !== options.expectedRevision) {
+        throw new ExternalAgentConfigConflictError(
+          toRecord(head, revision),
+          options.expectedRevision
+        )
+      }
+
+      const nextHead: ExternalAgentConfigHeadRow = {
+        ...head,
+        tombstonedAt: now,
+        lifecycleGeneration: head.lifecycleGeneration + 1,
+        cleanupStatus: options.cleanupStatus ?? "deferred",
+        ...(options.cleanupFailures && options.cleanupFailures.length > 0
+          ? { cleanupFailures: options.cleanupFailures }
+          : { cleanupFailures: undefined }),
+        updatedAt: now,
+      }
+      await db.externalAgentConfigHeads.put(nextHead)
+      return toRecord(nextHead, revision)
+    }
+  )
+}
+
+/** Record host-side cleanup progress on a tombstoned configuration (A14, A40). */
+export async function updateExternalAgentConfigCleanupStatus(
+  configId: string,
+  cleanupStatus: ExternalAgentConfigCleanupStatus,
+  cleanupFailures?: string[],
   now: number = Date.now()
 ): Promise<ExternalAgentConfigRecord> {
   const db = getDb()
@@ -300,17 +357,38 @@ export async function deleteExternalAgentConfig(
       if (!head) throw new ExternalAgentConfigNotFoundError(configId)
       const revision = await db.externalAgentConfigRevisions.get(head.revision)
       if (!revision) throw new ExternalAgentConfigNotFoundError(configId)
-      if (head.tombstonedAt !== undefined) return toRecord(head, revision)
-
       const nextHead: ExternalAgentConfigHeadRow = {
         ...head,
-        tombstonedAt: now,
-        lifecycleGeneration: head.lifecycleGeneration + 1,
+        cleanupStatus,
+        cleanupFailures:
+          cleanupFailures && cleanupFailures.length > 0 ? [...cleanupFailures] : undefined,
         updatedAt: now,
       }
       await db.externalAgentConfigHeads.put(nextHead)
       return toRecord(nextHead, revision)
     }
+  )
+}
+
+/** Active run IDs currently pinning any revision of `configId`. */
+export async function listActiveExternalAgentConfigLeases(configId: string): Promise<string[]> {
+  const revisions = await listExternalAgentConfigRevisions(configId)
+  const runIds = new Set<string>()
+  for (const revision of revisions) {
+    for (const runId of revision.leaseRuns) runIds.add(runId)
+  }
+  return [...runIds]
+}
+
+/** Tombstoned configurations whose host data cleanup is deferred or failed. */
+export async function listPendingCleanupExternalAgentConfigs(): Promise<
+  ExternalAgentConfigRecord[]
+> {
+  const all = await listExternalAgentConfigs({ includeDeleted: true })
+  return all.filter(
+    (record) =>
+      record.tombstonedAt !== undefined &&
+      (record.cleanupStatus === "deferred" || record.cleanupStatus === "failed")
   )
 }
 
@@ -359,18 +437,28 @@ export async function leaseExternalAgentConfigRevision(
   })
 }
 
-/** Release every revision this run pinned. Safe to call for an unknown run. */
-export async function releaseExternalAgentConfigLeases(runId: string): Promise<void> {
+/** Release every revision this run pinned and return affected configIds. Safe for an unknown run. */
+export async function releaseExternalAgentConfigLeasesWithTargets(
+  runId: string
+): Promise<string[]> {
   const db = getDb()
-  await db.transaction("rw", db.externalAgentConfigRevisions, async () => {
+  return db.transaction("rw", db.externalAgentConfigRevisions, async () => {
     const held = await db.externalAgentConfigRevisions.where("leaseRuns").equals(runId).toArray()
+    const touched = new Set<string>()
     for (const revision of held) {
+      touched.add(revision.configId)
       await db.externalAgentConfigRevisions.put({
         ...revision,
         leaseRuns: revision.leaseRuns.filter((id) => id !== runId),
       })
     }
+    return [...touched]
   })
+}
+
+/** Release every revision this run pinned. Safe to call for an unknown run. */
+export async function releaseExternalAgentConfigLeases(runId: string): Promise<void> {
+  await releaseExternalAgentConfigLeasesWithTargets(runId)
 }
 
 /**

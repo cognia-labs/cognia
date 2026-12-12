@@ -539,4 +539,37 @@ describe("instances on the host (ADR-0216)", () => {
     expect(screen.getByTestId("copy-local-traits-local-1")).toHaveTextContent("Plan")
     expect(screen.getByTestId("copy-local-traits-local-2")).toHaveTextContent("Accept edits")
   })
+
+  it("renders tombstoned pending cleanups and lets the user trigger retry cleanup (A14, A40)", async () => {
+    const retryCleanup = jest.fn(async () => true)
+    const failed = record({
+      configId: "eac_failed",
+      tombstonedAt: 1000,
+      cleanupStatus: "failed",
+      cleanupFailures: ["state root: busy"],
+      config: codex({ name: "Failed Agent" }),
+    })
+    const deferred = record({
+      configId: "eac_deferred",
+      tombstonedAt: 2000,
+      cleanupStatus: "deferred",
+      config: codex({ name: "Draining Agent" }),
+    })
+    setState({ configs: [], pendingCleanups: [failed, deferred], retryCleanup })
+    renderInShell()
+
+    expect(screen.getByTestId("host-pending-cleanups")).toBeInTheDocument()
+    expect(screen.getByTestId("host-pending-cleanup-eac_failed")).toHaveTextContent(
+      "state root: busy"
+    )
+    expect(screen.getByTestId("host-pending-cleanup-eac_deferred")).toHaveTextContent(
+      "Draining Agent"
+    )
+
+    await userEvent.click(screen.getByTestId("host-retry-cleanup-eac_failed"))
+    expect(retryCleanup).toHaveBeenCalledWith(failed, { activeRuns: undefined })
+
+    await userEvent.click(screen.getByTestId("host-retry-cleanup-eac_deferred"))
+    expect(retryCleanup).toHaveBeenCalledWith(deferred, { activeRuns: "cancel" })
+  })
 })
