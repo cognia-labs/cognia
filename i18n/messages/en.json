@@ -15601,11 +15601,10 @@
           "agent": "Agent",
           "date": "Date",
           "none": "No grouping",
-          "team": "Chats / Team",
+          "team": "Group chat",
           "workspace": "Workspace"
         },
-        "scopeTreeNote": "The expanded sidebar always groups by team first. The options below apply to the list in the collapsed sidebar and the narrow-window drawer.",
-        "teamDateHeadings": "Date headings in each team",
+        "teamDateHeadings": "Date headings in each group chat",
         "teamDateHeadingsSortNote": "Title and unread sorts have no date to split by."
       },
       "groupEmpty": "No conversations yet",
@@ -31385,7 +31384,7 @@
         "agent": "Agent",
         "date": "Date",
         "none": "No grouping",
-        "team": "Chats / Team",
+        "team": "Group chat",
         "workspace": "Workspace"
       },
       "sidebarPreview": "Message preview",

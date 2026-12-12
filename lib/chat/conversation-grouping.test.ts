@@ -9,11 +9,13 @@ import {
 } from "./conversation-grouping"
 
 describe("resolveConversationGroupBy", () => {
-  it("defaults to the workspace axis when nothing is stored", () => {
-    expect(resolveConversationGroupBy(undefined)).toBe("workspace")
-    expect(resolveConversationGroupBy(null)).toBe("workspace")
-    expect(resolveConversationGroupBy({})).toBe("workspace")
-    expect(DEFAULT_CONVERSATION_GROUP_BY).toBe("workspace")
+  // ADR-0270 §3: by group chat, listed first in the selector.
+  it("defaults to the group-chat axis when nothing is stored", () => {
+    expect(resolveConversationGroupBy(undefined)).toBe("team")
+    expect(resolveConversationGroupBy(null)).toBe("team")
+    expect(resolveConversationGroupBy({})).toBe("team")
+    expect(DEFAULT_CONVERSATION_GROUP_BY).toBe("team")
+    expect(CONVERSATION_GROUP_BY_OPTIONS[0]).toBe("team")
   })
 
   it("returns an explicitly chosen axis", () => {
@@ -30,7 +32,7 @@ describe("resolveConversationGroupBy", () => {
   it("does not pin groupByDate=true users to date buckets", () => {
     // `true` was the default nobody chose — treating it as a decision would
     // deny every existing install the new default forever.
-    expect(resolveConversationGroupBy({ groupByDate: true })).toBe("workspace")
+    expect(resolveConversationGroupBy({ groupByDate: true })).toBe("team")
   })
 
   it("lets the current field win over the retired one", () => {
@@ -40,7 +42,7 @@ describe("resolveConversationGroupBy", () => {
   it("ignores a corrupt persisted value", () => {
     expect(
       resolveConversationGroupBy({ groupBy: "bogus" } as unknown as { groupBy: undefined })
-    ).toBe("workspace")
+    ).toBe("team")
   })
 })
 

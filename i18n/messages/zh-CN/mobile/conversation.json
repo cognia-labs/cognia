@@ -30,7 +30,7 @@
     "agent": "角色",
     "date": "日期",
     "none": "不分组",
-    "team": "对话 / 团队",
+    "team": "按群聊",
     "workspace": "工作区"
   },
   "sidebarPreview": "消息预览",

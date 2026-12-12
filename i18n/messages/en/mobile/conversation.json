@@ -30,7 +30,7 @@
     "agent": "Agent",
     "date": "Date",
     "none": "No grouping",
-    "team": "Chats / Team",
+    "team": "Group chat",
     "workspace": "Workspace"
   },
   "sidebarPreview": "Message preview",

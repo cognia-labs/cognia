@@ -282,7 +282,7 @@ export const DEFAULTS: AppSettings = {
     showPreview: false,
     showCustomIcons: true,
     showTimestamps: true,
-    groupBy: "workspace",
+    groupBy: "team",
     teamDateHeadings: true,
     sortBy: "recent",
     showUnreadBadges: true,

@@ -98,7 +98,7 @@ describe("useConversationFilterController", () => {
     expect(result.current.filters).toEqual(EMPTY_CONVERSATION_FILTERS)
     expect(result.current.activeFilters).toBe(0)
     expect(result.current.sortBy).toBe("recent")
-    expect(result.current.groupBy).toBe("workspace")
+    expect(result.current.groupBy).toBe("team")
     expect(result.current.search).toEqual({
       workspace: "current",
       includeArchived: false,

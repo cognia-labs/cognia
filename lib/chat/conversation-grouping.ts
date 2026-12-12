@@ -5,18 +5,17 @@ import type {
 } from "@cognia/agent-config-types"
 
 /**
- * What the conversation list groups by when settings say nothing.
- *
- * Workspaces are the axis users actually organize work along, and the sidebar
- * already stamps every conversation with one (`ChatSession.projectId`, Dexie
- * v86). Date buckets stay one selection away.
+ * What the conversation list groups by when settings say nothing: by group
+ * chat (ADR-0270 §3) — direct conversations in one group and each group chat
+ * in its own. The sidebar already shows one workspace at a time (the rail
+ * switches it), so the workspace axis is one selection away, not the default.
  */
-export const DEFAULT_CONVERSATION_GROUP_BY: ConversationGroupBy = "workspace"
+export const DEFAULT_CONVERSATION_GROUP_BY: ConversationGroupBy = "team"
 
 /** Render order for the grouping selector; also the exhaustiveness list. */
 export const CONVERSATION_GROUP_BY_OPTIONS: readonly ConversationGroupBy[] = [
-  "workspace",
   "team",
+  "workspace",
   "date",
   "agent",
   "none",

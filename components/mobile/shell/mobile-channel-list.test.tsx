@@ -480,7 +480,20 @@ describe("<MobileChannelList />", () => {
       expect(screen.getByTestId("mobile-channel-recent")).toHaveTextContent("Recent")
     })
 
-    it("groups by workspace by default, folding every workspace but the active one", async () => {
+    it("groups by group chat by default (ADR-0270 §3)", () => {
+      teamsRef.value = [{ id: "t1", name: "Squad" }]
+      renderList({
+        sessions: [
+          baseSession("s1", { title: "Standup", kind: "team", teamId: "t1", updatedAt: 100 }),
+          baseSession("s2", { title: "Solo", updatedAt: 50 }),
+        ],
+      })
+      expect(sectionOf("s1")).toBe("team:t1")
+      expect(sectionOf("s2")).toBe("team:__ungrouped__")
+    })
+
+    it("groups by workspace when chosen, folding every workspace but the active one", async () => {
+      conversationSidebar = { groupBy: "workspace" }
       useProjectStore.setState({
         projects: [
           { id: "w1", name: "Alpha" },

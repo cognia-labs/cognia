@@ -1515,7 +1515,7 @@ test("Team guild renders only that team's sessions", () => {
   expect(within(squadSection).queryByText("Hi Alice")).toBeNull()
 })
 
-describe("workspace grouping (the default axis)", () => {
+describe("workspace grouping", () => {
   // Only `id` and `name` are read by the grouping path.
   const projects = [
     { id: "w1", name: "Alpha" },
@@ -1529,6 +1529,7 @@ describe("workspace grouping (the default axis)", () => {
   ]
 
   beforeEach(() => {
+    conversationSidebar = { groupBy: "workspace" }
     useProjectStore.setState({ projects, activeProjectId: "w1", loaded: true })
   })
 
@@ -4893,15 +4894,31 @@ describe("scope tree (merged rail)", () => {
     })
   })
 
-  it("keeps the group-by choice reachable and says where it applies", async () => {
+  // ADR-0270 §3: the expanded sidebar draws the chosen grouping too.
+  it("groups by group chat by default and offers date headings inside each one", async () => {
     const user = userEvent.setup()
     renderMerged([dmSession])
+    expect(screen.getByTestId("sidebar-scope-t-1")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "listActions" }))
     await openMenuSection("group")
-    expect(await screen.findByTestId("channel-list-group-compact-note")).toHaveTextContent(
-      "groupBy.scopeTreeNote"
-    )
-    expect(screen.getByTestId("channel-list-group-date")).toBeInTheDocument()
+    expect(await screen.findByTestId("channel-list-group-date-headings")).toBeInTheDocument()
+    expect(screen.getByTestId("channel-list-group-team")).toBeInTheDocument()
+  })
+
+  it("draws another grouping when one is chosen, with no scope tree", async () => {
+    conversationSidebar = { groupBy: "date" }
+    const user = userEvent.setup()
+    renderMerged([
+      dmSession,
+      baseSession("s-a", { kind: "team", teamId: "t-1", title: "Alpha work" }),
+    ])
+    expect(screen.queryByTestId("sidebar-scope-t-1")).toBeNull()
+    expect(screen.getByText("Alpha work")).toBeInTheDocument()
+    expect(screen.getByText("bucketOlder")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "listActions" }))
+    await openMenuSection("group")
+    expect(await screen.findByTestId("channel-list-group-date")).toBeInTheDocument()
+    expect(screen.queryByTestId("channel-list-group-date-headings")).toBeNull()
   })
 
   it("shows the tail instead of an expander when only a row or two would hide", () => {
@@ -5541,27 +5558,6 @@ describe("sidebar audit: render cost and wiring", () => {
     expect(header.className).toContain("sticky")
     expect(header).toContainElement(screen.getByRole("button", { name: "Work" }))
     expect(header).not.toContainElement(screen.getByText("Inside work"))
-  })
-
-  test("reports the grouping it draws with, and lets go on unmount", () => {
-    conversationSidebar = { groupBy: "workspace" }
-    const onEffectiveGroupByChange = jest.fn()
-    seed()
-    const compact = render(
-      <ChannelList
-        sessions={[dmSession]}
-        {...handlers}
-        onEffectiveGroupByChange={onEffectiveGroupByChange}
-      />
-    )
-    expect(onEffectiveGroupByChange).toHaveBeenLastCalledWith("workspace")
-    compact.unmount()
-    expect(onEffectiveGroupByChange).toHaveBeenLastCalledWith(null)
-
-    // The merged rail is the scope tree — the team axis — whatever is stored.
-    onEffectiveGroupByChange.mockClear()
-    renderMergedRail([dmSession], { onEffectiveGroupByChange })
-    expect(onEffectiveGroupByChange).toHaveBeenLastCalledWith("team")
   })
 
   test("scope headers count the unread conversations under them, from the list's own read", () => {

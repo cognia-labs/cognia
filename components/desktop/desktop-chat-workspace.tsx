@@ -41,7 +41,7 @@ import { WorkspaceTrustGate } from "@/components/chat/workspace-trust-gate"
 import type { ComposerHandle, ComposerTurnMetadata } from "@/components/chat/composer"
 import { turnMetadataSendOptions } from "@/lib/chat/turn-metadata"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
-import type { Character, ConversationGroupBy, SendContent } from "@cognia/agent-config-types"
+import type { Character, SendContent } from "@cognia/agent-config-types"
 import { onComposerMentionRequest } from "@/lib/chat/composer-mention-request"
 import { useAgentChat, useSessions, useTeamChat } from "@/hooks/chat"
 import { useChatStore } from "@/stores/chat"
@@ -111,17 +111,10 @@ export function DesktopChatWorkspace() {
   // Two independent reasons to load every workspace's conversations: grouping
   // BY workspace, and a search told to reach them. Binding the second to the
   // first is what used to make "can I find this chat?" depend on how the list
-  // happened to be grouped.
-  //
-  // "Grouping" is the one the list is drawn with, which the list reports
-  // (`onEffectiveGroupByChange`): the merged rail is always the team-axis scope
-  // tree, so a stored `groupBy: "workspace"` there used to pull every other
-  // workspace's chats into a tree that never shows workspaces — and made title
-  // search (all workspaces) disagree with content search (this one). Until a
-  // list reports (and once none is mounted) the stored preference stands.
+  // happened to be grouped. The stored preference is what every list draws
+  // with (ADR-0270 §3), so it is the grouping read here.
   const sidebarSettings = useSettingsStore((s) => s.settings?.conversationSidebar)
-  const [listGroupBy, setListGroupBy] = useState<ConversationGroupBy | null>(null)
-  const sidebarGroupBy = listGroupBy ?? resolveConversationGroupBy(sidebarSettings)
+  const sidebarGroupBy = resolveConversationGroupBy(sidebarSettings)
   const sidebarSearch = resolveConversationSearchOptions(sidebarSettings)
   const {
     sessions,
@@ -750,7 +743,6 @@ export function DesktopChatWorkspace() {
       onAssignToFolder={assignToFolder}
       onBulkAssignToFolder={handleChannelBulkAssignToFolder}
       onReorderSessions={handleReorderSessions}
-      onEffectiveGroupByChange={setListGroupBy}
       onBranch={handleChannelBranch}
       runStatusById={runStatusById}
     />

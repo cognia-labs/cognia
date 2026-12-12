@@ -1833,25 +1833,21 @@ test.each([false, true])(
 describe("sidebar wiring", () => {
   const latestListProps = () => channelListPropsLog[channelListPropsLog.length - 1]!
 
-  test("loads every workspace only for the grouping the list actually draws", () => {
-    // Stored `groupBy: "workspace"` (the default) used to load every
-    // workspace's chats into the merged rail — a team-axis scope tree.
+  // ADR-0270 §3: the stored grouping is what every list draws with.
+  test("loads every workspace only while the list groups by workspace", () => {
     mockConversationSidebar = { groupBy: "workspace" }
+    const { unmount } = render(<DesktopChatWorkspace />)
+    expect(useSessionsCrossWorkspace.at(-1)).toBe(true)
+    expect(latestListProps()).not.toHaveProperty("onEffectiveGroupByChange")
+    unmount()
+    mockConversationSidebar = { groupBy: "team" }
     render(<DesktopChatWorkspace />)
-    expect(useSessionsCrossWorkspace.at(-1)).toBe(true)
-    const report = latestListProps().onEffectiveGroupByChange as (g: string | null) => void
-    act(() => report("team"))
     expect(useSessionsCrossWorkspace.at(-1)).toBe(false)
-    // No list mounted any more (the Sheet closed): the stored preference again.
-    act(() => report(null))
-    expect(useSessionsCrossWorkspace.at(-1)).toBe(true)
   })
 
   test("still loads every workspace when search is told to reach them", () => {
-    mockConversationSidebar = { groupBy: "workspace", search: { workspace: "all" } }
+    mockConversationSidebar = { groupBy: "team", search: { workspace: "all" } }
     render(<DesktopChatWorkspace />)
-    const report = latestListProps().onEffectiveGroupByChange as (g: string | null) => void
-    act(() => report("team"))
     expect(useSessionsCrossWorkspace.at(-1)).toBe(true)
   })
 

@@ -669,15 +669,6 @@ interface Props {
    */
   onReorderSessions?: (ids: string[], sectionKey: string) => void | Promise<unknown>
   /**
-   * Reports the grouping the list is actually drawn with — the merged rail is
-   * always the team axis (the scope tree), whatever the stored preference says
-   * — and `null` once no list is mounted. The owner of the session query reads
-   * it to decide whether every workspace's conversations need loading: the
-   * stored `groupBy: "workspace"` alone used to pull them into a scope tree
-   * that never groups by workspace.
-   */
-  onEffectiveGroupByChange?: (groupBy: ConversationGroupBy | null) => void
-  /**
    * Branch a whole conversation into a new, linked one and resolve with it
    * (`null` when there is nothing to branch). The row menus' "Branch
    * conversation"; the list opens the branch and confirms it. Absent, the item
@@ -1055,7 +1046,6 @@ function ChannelListBodyImpl({
   onAssignToFolder,
   onBulkAssignToFolder,
   onReorderSessions,
-  onEffectiveGroupByChange,
   onBranch,
   runStatusById,
 }: Props & {
@@ -1286,35 +1276,29 @@ function ChannelListBodyImpl({
   // display names come from here.
   const projects = useProjectStore((s) => s.projects)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
-  // The merged rail's grouping *is* the scope tree — Chats, then one
-  // collapsible group per squad — so it always groups on the team axis
-  // (`applyTeamGroupPreviewCaps` caps each one). The `groupBy` preference stays
-  // meaningful on the compact surfaces, whose scoped list keeps its own
-  // grouping; the merged rail's ⋯ menu still offers it, with a note saying
-  // that is where it applies.
-  const effectiveGroupBy: ConversationGroupBy = merged ? "team" : groupBy
-  const dateRunsOn = merged && teamDateHeadings
+  // The `groupBy` preference applies on every surface (ADR-0270 §3). Grouped
+  // by group chat, the merged rail draws it as the scope tree — Direct, then
+  // one collapsible header per group chat, each dated inside
+  // (`applyTeamGroupPreviewCaps` caps each one); on any other axis it draws
+  // plain group or date sections like the compact surfaces.
+  const drawsScopeTree = merged && groupBy === "team"
+  const dateRunsOn = drawsScopeTree && teamDateHeadings
   // The order the date headers run in — where a held (hovered) group slots a
   // run the live list only just grew. A module constant per sort.
   const dateBucketOrder = dateBucketOrderFor(sortBy)
-  // Tell the session query's owner which grouping is on screen (see the prop).
-  // A layout effect, so a switch to or from the merged rail re-scopes the
-  // query before the frame that would show the other scope's rows.
-  useLayoutEffect(() => {
-    if (!onEffectiveGroupByChange) return
-    onEffectiveGroupByChange(effectiveGroupBy)
-    return () => onEffectiveGroupByChange(null)
-  }, [effectiveGroupBy, onEffectiveGroupByChange])
   // Which workspaces the *content* index is asked about — the same reach the
   // session list is loaded with, so title hits and message hits never disagree
   // about which conversations exist.
-  const crossWorkspaceReach = needsCrossWorkspaceSessions(effectiveGroupBy, searchOptions)
+  const crossWorkspaceReach = useMemo(
+    () => needsCrossWorkspaceSessions(groupBy, searchOptions),
+    [groupBy, searchOptions]
+  )
   const scopeProjectId = crossWorkspaceReach ? undefined : (activeProjectId ?? undefined)
   // What the list *browses*: the active workspace, unless the grouping is by
   // workspace. A search told to reach every workspace loads them all, but that
   // reach is the query's — with nothing typed the list, its counts, "mark all
   // read" and "Empty archive…" stay in this workspace.
-  const browseWorkspaceId = effectiveGroupBy === "workspace" ? null : (activeProjectId ?? null)
+  const browseWorkspaceId = groupBy === "workspace" ? null : (activeProjectId ?? null)
   const browsed = useMemo(
     () =>
       browseWorkspaceId
@@ -1458,7 +1442,7 @@ function ChannelListBodyImpl({
       timeZone,
       view,
       collapsedFolderIds,
-      groupBy: effectiveGroupBy,
+      groupBy,
       sortBy,
       filters,
       unreadIds,
@@ -1473,10 +1457,9 @@ function ChannelListBodyImpl({
       // even with nothing under it (its context menu and "+" still work), and
       // the Chats group is always drawn. Archived browsing only lists what the
       // archive holds, so there empty headers would be noise.
-      emitEmptyGroups: merged && view === "active",
-      // The scope tree's second level: each team group split by date. Only
-      // the merged rail draws the tree; the compact surfaces' grouping is the
-      // `groupBy` preference alone.
+      emitEmptyGroups: drawsScopeTree && view === "active",
+      // The scope tree's second level: each group chat split by date. Only
+      // the merged rail draws the tree.
       dateRunsInGroups: dateRunsOn,
       contentMatchIds: searchOptions.content ? contentMatchIds : undefined,
       searchIncludesArchived: searchOptions.includeArchived,
@@ -2266,7 +2249,7 @@ function ChannelListBodyImpl({
     preserveEmptyGroups: merged,
     // Picking a grouping or sort from the menu inside this list is the reader
     // re-arranging it on purpose; the hold must follow, not pin the old order.
-    orderKey: `${effectiveGroupBy}:${sortBy}:${dateRunsOn ? "dated" : "flat"}`,
+    orderKey: `${groupBy}:${sortBy}:${dateRunsOn ? "dated" : "flat"}`,
     dateBucketOrder,
   })
   // Drop the projection the moment it stops being needed: `settled` means the
@@ -2512,14 +2495,14 @@ function ChannelListBodyImpl({
   // a header now counts exactly the unread conversations that sit under it,
   // never one from a workspace the tree is not showing.
   const scopeUnread = useMemo(
-    () => (merged ? aggregateGuildUnread(browsed, unreadById) : null),
-    [merged, browsed, unreadById]
+    () => (drawsScopeTree ? aggregateGuildUnread(browsed, unreadById) : null),
+    [drawsScopeTree, browsed, unreadById]
   )
   const mutedTeamIds = useMutedTeamIds()
   // One object per change, not per render — it is a prop of the memoized list.
   const scopeTree = useMemo<ScopeTreeConfig | undefined>(
     () =>
-      merged && scopeUnread
+      drawsScopeTree && scopeUnread
         ? {
             archived: view === "archived",
             teamById,
@@ -2537,7 +2520,7 @@ function ChannelListBodyImpl({
           }
         : undefined,
     [
-      merged,
+      drawsScopeTree,
       scopeUnread,
       mutedTeamIds,
       view,
@@ -3615,7 +3598,7 @@ interface HeaderActionsProps {
   showCustomIcons: boolean
   showTimestamps: boolean
   groupBy: ConversationGroupBy
-  /** Date headings inside the expanded sidebar's team groups. */
+  /** Date headings inside the expanded sidebar's group chats. */
   teamDateHeadings: boolean
   sortBy: ConversationSortBy
   showUnreadBadges: boolean
@@ -3863,13 +3846,9 @@ function HeaderActions({
             ))}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
-        {/* The merged rail's first level is not a preference — it is the scope
-            tree itself, always the team axis; its second level, date headings
-            inside each group, is the switch at the top of this submenu. The
-            axis choice is still live on the surfaces that draw a scoped list
-            (the collapsed rail's peek, the narrow-window drawer), so it stays
-            reachable here and says where it applies instead of disappearing
-            without a word. */}
+        {/* Grouped by group chat, the merged rail's second level — date
+            headings inside each group chat — is the switch at the top of this
+            submenu; the axis itself applies on every surface (ADR-0270 §3). */}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger className="gap-2" data-testid="channel-list-menu-group">
             <ListTreeIcon className="size-4 text-muted-foreground" aria-hidden />
@@ -3879,7 +3858,7 @@ function HeaderActions({
             </span>
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="w-56">
-            {compact ? (
+            {compact && groupBy === "team" ? (
               <>
                 <DropdownMenuCheckboxItem
                   checked={teamDateHeadings}
@@ -3901,12 +3880,6 @@ function HeaderActions({
                   </DropdownMenuLabel>
                 )}
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel
-                  className="text-[11px] font-normal text-muted-foreground"
-                  data-testid="channel-list-group-compact-note"
-                >
-                  {t("groupBy.scopeTreeNote")}
-                </DropdownMenuLabel>
               </>
             ) : null}
             <DropdownMenuRadioGroup
