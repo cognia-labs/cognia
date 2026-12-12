@@ -406,6 +406,48 @@ describe("project environments persistence", () => {
     ).rejects.toThrow(/keyring/)
   })
 
+  it("reads a row saved with the retired browserSidecar toggle without it, so it saves again", async () => {
+    const runtime = { source: { kind: "auto" as const }, updatedAt: 1 }
+    for (const [id, retired] of [
+      ["env-on", true],
+      ["env-off", undefined],
+    ] as const) {
+      // Written straight to Dexie, as a row from before the field was deleted.
+      await getDb().projectEnvironments.put(
+        environment({
+          id,
+          runtime: { ...runtime, browserSidecar: retired } as ProjectEnvironment["runtime"],
+        })
+      )
+      const read = await getProjectEnvironment(id)
+      expect(read?.runtime).toEqual(runtime)
+      expect(Object.hasOwn(read?.runtime ?? {}, "browserSidecar")).toBe(false)
+      await expect(putProjectEnvironment({ ...read!, updatedAt: 2 })).resolves.toBeUndefined()
+    }
+    const [listed] = await listProjectEnvironments("project-1")
+    expect(Object.hasOwn(listed.runtime ?? {}, "browserSidecar")).toBe(false)
+
+    // A version snapshotted while the field existed rolls back without it.
+    await getDb().projectEnvironmentVersions.put({
+      id: "env-on:v1",
+      environmentId: "env-on",
+      projectId: "project-1",
+      version: 1,
+      name: "Development",
+      setupScript: { default: "" },
+      actions: [],
+      variables: {},
+      keyringReferences: [],
+      policy: { requiredRuntimeCapabilities: ["filesystem"] },
+      runtime: { ...runtime, browserSidecar: true } as ProjectEnvironment["runtime"],
+      createdAt: 1,
+    })
+    expect((await getProjectEnvironmentVersion("env-on:v1"))?.runtime).toEqual(runtime)
+    expect((await listProjectEnvironmentVersions("env-on"))[0]?.runtime).toEqual(runtime)
+    const restored = await rollbackProjectEnvironmentVersion("env-on:v1", 30)
+    expect(restored.runtime).toEqual(runtime)
+  })
+
   it("hydrates them on read so a reader cannot throw on an absent array", async () => {
     // The type itself notes that legacy desktop definitions omit fields, and
     // rows come back from Dexie unvalidated. `Object.keys(undefined)` and

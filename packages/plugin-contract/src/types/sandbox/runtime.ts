@@ -60,6 +60,8 @@ export interface MicrovmConfinement {
   maxMemoryMb?: number | null
   maxCpuSeconds?: number | null
   maxProcesses?: number | null
+  /** The root disk cap in MB; null when the runtime's disk is not capped. */
+  maxDiskMb?: number | null
   platform?: string | null
 }
 

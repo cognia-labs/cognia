@@ -21,9 +21,6 @@
  *   presets are recorded and said to be unenforced; credentials are said to
  *   be the host's own.
  *
- * The browser sidecar is a fourth: the spec carries it, and the Docker driver
- * does not start one yet.
- *
  * # Where it runs (ADR-0221)
  *
  * "Runs on" picks among the Host's drivers as its driver status lists them:
@@ -571,18 +568,6 @@ export function ProjectEnvironmentRuntime({
               </p>
             )}
           </div>
-
-          {/* Dormant toggle cleanup (Wave 3 / D3.1): hide browserSidecar unless already enabled on a legacy project so users can turn it off without seeing a dead switch by default. */}
-          {draft.browserSidecar === true ? (
-            <Toggle
-              id={`${environment.id}-runtime-sidecar`}
-              label={t("sidecar")}
-              hint={t("sidecarDormant")}
-              dormant="sidecar"
-              checked
-              onChange={(checked) => update({ browserSidecar: checked || undefined })}
-            />
-          ) : null}
 
           {driverSupportsLocalContainers(driver) ? (
             <div

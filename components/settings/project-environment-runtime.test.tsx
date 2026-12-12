@@ -444,24 +444,6 @@ describe("ProjectEnvironmentRuntime", () => {
       expect(toggle).toHaveTextContent(en.runtime.localContainerDormant)
     })
 
-    it("hides the dormant browser sidecar toggle by default and shows it only if already enabled (D3.1)", () => {
-      const { container, unmount } = renderPanel()
-      expect(container.querySelector('[data-dormant="sidecar"]')).toBeNull()
-      unmount()
-
-      hookState = state({
-        draft: {
-          source: { kind: "auto" },
-          browserSidecar: true,
-          updatedAt: 1,
-        },
-      })
-      const enabled = renderPanel()
-      expect(enabled.container.querySelector('[data-dormant="sidecar"]')).toHaveTextContent(
-        en.runtime.sidecarDormant
-      )
-    })
-
     // Listed so the size model does not change when GPU sandboxes land, and
     // not selectable, because admission refuses `gpu_not_supported`.
     it("lists a GPU size as unavailable and does not let it be chosen", async () => {
@@ -611,9 +593,9 @@ describe("compactSelection", () => {
       compactSelection({
         source: { kind: "auto" },
         sizeClassId: undefined,
-        browserSidecar: false,
+        localContainer: false,
         updatedAt: 3,
       })
-    ).toEqual({ source: { kind: "auto" }, browserSidecar: false, updatedAt: 3 })
+    ).toEqual({ source: { kind: "auto" }, localContainer: false, updatedAt: 3 })
   })
 })

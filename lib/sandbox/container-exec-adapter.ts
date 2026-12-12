@@ -290,6 +290,9 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           ...(cpuBudgetMs !== undefined && result.cpuMillis > 0
             ? { maxCpuSeconds: cpuBudgetMs / 1000 }
             : {}),
+          // Only a cap the Host saw the container runtime apply; a driver that
+          // accepts the size and ignores it answers null.
+          ...(result.diskMib !== null && result.diskMib > 0 ? { maxDiskMb: result.diskMib } : {}),
         },
       }
     },

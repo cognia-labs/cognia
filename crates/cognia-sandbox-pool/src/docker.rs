@@ -2712,7 +2712,6 @@ pub(crate) mod tests {
                 preset_ids: Vec::new(),
                 approved_domains: Vec::new(),
             },
-            browser_sidecar: false,
             workspace_config_digest: None,
             explain: None,
         }

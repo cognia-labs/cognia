@@ -174,7 +174,6 @@ describe("runtime-environment placement through the app process host", () => {
       lifecycleCommands: {},
       forwardPorts: [],
       egress: { tier: "off", presetIds: [], approvedDomains: [] },
-      browserSidecar: false,
     },
   }
 

@@ -25,7 +25,6 @@ function spec(): EnvironmentSpec {
     lifecycleCommands: {},
     forwardPorts: [],
     egress: { tier: "allowlist", presetIds: [], approvedDomains: [] },
-    browserSidecar: false,
   }
 }
 

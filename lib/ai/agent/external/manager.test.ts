@@ -4527,7 +4527,6 @@ describe("Cognia gateway task lifecycle", () => {
       lifecycleCommands: {},
       forwardPorts: [],
       egress: { tier: "allowlist", presetIds: [], approvedDomains: [] },
-      browserSidecar: false,
     },
   })
   afterEach(() => __resetSpawnPlacementsForTests())

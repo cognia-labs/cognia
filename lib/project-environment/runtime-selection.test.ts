@@ -15,7 +15,6 @@ const full: ProjectRuntimeSelection = {
   isolationMinimum: "gvisor",
   bundlePin: { digest: `sha256:${"a".repeat(64)}`, releaseTag: "v1.2.0" },
   egressPresetIds: ["npm-mirror", "github"],
-  browserSidecar: true,
   localContainer: false,
   hostProcess: true,
   updatedAt: 1_700_000_000_000,
@@ -51,7 +50,6 @@ describe("runtimeSelectionProblems", () => {
         isolationMinimum: "kata",
         bundlePin: { digest: "v1", releaseTag: " " },
         egressPresetIds: ["github", "github", "Bad"],
-        browserSidecar: "yes",
         localContainer: 1,
         hostProcess: "yes",
         updatedAt: Number.NaN,
@@ -67,10 +65,15 @@ describe("runtimeSelectionProblems", () => {
       "bundlePin.releaseTag",
       "egressPresetIds[1]",
       "egressPresetIds[2]",
-      "browserSidecar",
       "localContainer",
       "hostProcess",
       "updatedAt",
+    ])
+  })
+
+  it("refuses the deleted browserSidecar toggle like any other unknown field", () => {
+    expect(fields({ source: { kind: "auto" }, browserSidecar: false, updatedAt: 1 })).toEqual([
+      "browserSidecar",
     ])
   })
 

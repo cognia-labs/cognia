@@ -267,7 +267,6 @@ export async function resolveEnvironmentSpec(
       lifecycleCommands: structuredClone(declaration?.lifecycleCommands ?? {}),
       forwardPorts: structuredClone(declaration?.forwardPorts ?? []),
       egress,
-      browserSidecar: runtime.browserSidecar ?? false,
       ...(input.workspaceConfigDigest
         ? { workspaceConfigDigest: input.workspaceConfigDigest }
         : {}),

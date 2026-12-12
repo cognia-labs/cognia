@@ -184,7 +184,7 @@ pub fn person_environment_spec(admission: &cognia_sandbox_pool::admission::Envir
         remote_env: Default::default(), workspace_folder: None, lifecycle_timeout_ms: None,
         lifecycle_commands: LifecycleCommands::default(), forward_ports: vec![],
         egress: EgressSpec { tier: EgressTier::Off, preset_ids: vec![], approved_domains: vec![] },
-        browser_sidecar: false, workspace_config_digest: None, explain: None,
+        workspace_config_digest: None, explain: None,
     };
     spec.spec_digest = spec.compute_digest().map_err(|error| error.to_string())?;
     serde_json::to_value(spec).map_err(|error| error.to_string())
@@ -1000,7 +1000,7 @@ mod tests {
         assert!(spec.egress.preset_ids.is_empty());
         assert!(spec.egress.approved_domains.is_empty());
         assert!(spec.container_env.is_empty() && spec.remote_env.is_empty());
-        assert!(spec.forward_ports.is_empty() && !spec.browser_sidecar);
+        assert!(spec.forward_ports.is_empty());
         assert_eq!(spec.lifecycle, cognia_environment::spec::SandboxLifecycleKind::Ephemeral);
         assert_eq!(spec.size_class_id, baseline.entries.iter().find(|entry| Some(&entry.id) == baseline.default_entry_id.as_ref()).unwrap().size_class_ids[0]);
         let mut stronger = baseline.clone(); stronger.isolation_floor = IsolationTier::Vm;

@@ -41611,8 +41611,6 @@
       "save": "Save runtime environment",
       "saved": "Runtime environment saved.",
       "savedSeparately": "Saved separately",
-      "sidecar": "Browser sidecar",
-      "sidecarDormant": "Not started by this host yet; the setting is kept for when it is.",
       "size": "Size",
       "sizeDefault": "The image's default size",
       "sizeGpuDormant": "{label} — GPU sandboxes are not available yet",

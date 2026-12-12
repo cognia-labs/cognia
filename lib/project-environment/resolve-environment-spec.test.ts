@@ -271,8 +271,8 @@ describe("resolveEnvironmentSpec: precedence", () => {
       lifecycleCommands: {},
       forwardPorts: [],
       egress: { tier: "allowlist", presetIds: ["github", "npm-mirror"], approvedDomains: [] },
-      browserSidecar: false,
     })
+    expect(spec).not.toHaveProperty("browserSidecar")
     expect(spec).not.toHaveProperty("workspaceConfigDigest")
     await expect(computeEnvironmentSpecDigest(spec)).resolves.toBe(spec.specDigest)
     expect(spec.explain?.steps).toContainEqual({
@@ -585,11 +585,9 @@ describe("resolveEnvironmentSpec: size class, bundle, isolation, egress", () => 
     ).toEqual({ minimum: "vm" })
   })
 
-  it("carries lifecycle and sidecar choices", async () => {
-    const { spec } = resolved(
-      await resolveEnvironmentSpec(onPython({ lifecycle: "ephemeral", browserSidecar: true }))
-    )
-    expect(spec).toMatchObject({ lifecycle: "ephemeral", browserSidecar: true })
+  it("carries the lifecycle choice", async () => {
+    const { spec } = resolved(await resolveEnvironmentSpec(onPython({ lifecycle: "ephemeral" })))
+    expect(spec).toMatchObject({ lifecycle: "ephemeral" })
   })
 
   it("lists nothing when egress is off and refuses unknown presets or bad domains", async () => {

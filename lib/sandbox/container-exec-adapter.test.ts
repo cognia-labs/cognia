@@ -373,6 +373,12 @@ describe("createContainerExecAdapter", () => {
     await expect(
       adapter.execute("ref-1", { ...base, request: { ...base.request, maxCpuSeconds: 3 } })
     ).rejects.toMatchObject({ code: "policy-not-attested" })
+
+    // The receipt names a root disk cap only when the Host saw it enforced.
+    expect(unbudgeted.confinement).not.toHaveProperty("maxDiskMb")
+    call.mockImplementationOnce(async () => wire({ diskMib: 20_480 }))
+    const capped = await adapter.execute("ref-1", base)
+    expect(capped.confinement).toMatchObject({ maxDiskMb: 20_480 })
   })
 })
 

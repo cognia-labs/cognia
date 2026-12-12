@@ -195,7 +195,6 @@ export interface EnvironmentSpec {
   lifecycleCommands: LifecycleCommands
   forwardPorts: ForwardPort[]
   egress: EgressSpec
-  browserSidecar: boolean
   /** ADR-0147 digest of the workspace.json whose setup/actions run inside the sandbox. */
   workspaceConfigDigest?: string
   /** Resolution trace. Excluded from the digest. */

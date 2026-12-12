@@ -329,7 +329,6 @@ pub struct EnvironmentSpec {
     pub lifecycle_commands: LifecycleCommands,
     pub forward_ports: Vec<ForwardPort>,
     pub egress: EgressSpec,
-    pub browser_sidecar: bool,
     /// ADR-0147 digest of the workspace.json whose setup/actions run inside
     /// the sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -979,7 +978,6 @@ pub(crate) mod tests {
                 preset_ids: vec!["pypi".into()],
                 approved_domains: vec!["files.pythonhosted.org".into()],
             },
-            browser_sidecar: false,
             workspace_config_digest: None,
             explain: None,
         };
@@ -1081,7 +1079,7 @@ pub(crate) mod tests {
         assert_eq!(value["lifecycleCommands"]["postCreate"]["kind"], "shell");
         assert_eq!(value["egress"]["tier"], "allowlist");
         assert_eq!(value["egress"]["presetIds"][0], "pypi");
-        assert_eq!(value["browserSidecar"], false);
+        assert!(!value.as_object().unwrap().contains_key("browserSidecar"));
     }
 
     #[test]

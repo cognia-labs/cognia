@@ -28,7 +28,6 @@ function placement(projectId = "prj1", specDigest = "b".repeat(64)): SandboxPlac
     lifecycleCommands: {},
     forwardPorts: [],
     egress: { tier: "allowlist", presetIds: [], approvedDomains: [] },
-    browserSidecar: false,
   }
   return { kind: "container", spec, isolationMandatory: false }
 }

@@ -284,8 +284,6 @@
     },
     "save": "保存运行环境",
     "saved": "运行环境已保存。",
-    "sidecar": "浏览器边车",
-    "sidecarDormant": "该主机暂不启动浏览器边车；此设置会保留，待支持后生效。",
     "size": "规格",
     "sizeDefault": "镜像的默认规格",
     "sizeGpuDormant": "{label} — 暂不支持 GPU 沙箱",

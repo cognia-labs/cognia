@@ -5,6 +5,7 @@ import type {
   ProjectEnvironment,
   ProjectEnvironmentPolicy,
   ProjectEnvironmentVersion,
+  ProjectRuntimeSelection,
 } from "@/types/project-environment"
 import { getDb } from "./schema"
 
@@ -23,12 +24,26 @@ import { getDb } from "./schema"
  */
 export function hydrateProjectEnvironment(environment: ProjectEnvironment): ProjectEnvironment {
   return {
-    ...environment,
+    ...withoutRetiredRuntimeFields(environment),
     setupScript: environment.setupScript ?? { default: "" },
     actions: environment.actions ?? [],
     variables: environment.variables ?? {},
     keyringReferences: environment.keyringReferences ?? [],
   }
+}
+
+/**
+ * `browserSidecar` was a runtime toggle no driver ever honoured, and it is gone
+ * from the selection and the spec. A row saved while it existed still carries
+ * the key (`true`, or `undefined` once switched off), and the strict selection
+ * check would refuse that row's next save or rollback, so reads drop it.
+ */
+function withoutRetiredRuntimeFields<T extends { runtime?: ProjectRuntimeSelection }>(row: T): T {
+  if (!row.runtime || !Object.hasOwn(row.runtime, "browserSidecar")) return row
+  const { browserSidecar: _retired, ...runtime } = row.runtime as ProjectRuntimeSelection & {
+    browserSidecar?: unknown
+  }
+  return { ...row, runtime }
 }
 
 function assertEnvironmentBoundary(environment: ProjectEnvironment): void {
@@ -133,7 +148,7 @@ export async function createProjectEnvironmentVersion(
       : undefined
     if (materializedId) {
       const existing = await db.projectEnvironmentVersions.get(materializedId)
-      if (existing) return existing
+      if (existing) return withoutRetiredRuntimeFields(existing)
     }
     const last = await db.projectEnvironmentVersions
       .where("[environmentId+version]")
@@ -167,7 +182,8 @@ export async function createProjectEnvironmentVersion(
 export async function getProjectEnvironmentVersion(
   id: string
 ): Promise<ProjectEnvironmentVersion | undefined> {
-  return getDb().projectEnvironmentVersions.get(id)
+  const row = await getDb().projectEnvironmentVersions.get(id)
+  return row ? withoutRetiredRuntimeFields(row) : undefined
 }
 
 export async function listProjectEnvironmentVersions(
@@ -177,7 +193,7 @@ export async function listProjectEnvironmentVersions(
     .projectEnvironmentVersions.where("environmentId")
     .equals(environmentId)
     .toArray()
-  return rows.sort((a, b) => b.version - a.version)
+  return rows.map(withoutRetiredRuntimeFields).sort((a, b) => b.version - a.version)
 }
 
 export function compareProjectEnvironmentVersions(

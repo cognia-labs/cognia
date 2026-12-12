@@ -181,7 +181,6 @@ export function smokeSpec({ projectId, source, image, catalogEntryId, bundle, si
     lifecycle: "ephemeral",
     ...EMPTY_RUNTIME_FIELDS,
     egress: { tier: "off", presetIds: [], approvedDomains: [] },
-    browserSidecar: false,
   })
 }
 

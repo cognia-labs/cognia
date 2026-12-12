@@ -232,8 +232,6 @@ export interface ProjectRuntimeSelection {
   bundlePin?: { digest: string; releaseTag: string }
   /** Baseline egress preset ids. Absent: every preset the baseline defines. */
   egressPresetIds?: string[]
-  /** Run the browser sidecar beside the sandbox. Absent: off. */
-  browserSidecar?: boolean
   /**
    * Desktop only: run agents in a local container. Absent: off. Local
    * containers keep the user's own credentials (ADR-0182 desktop exception).

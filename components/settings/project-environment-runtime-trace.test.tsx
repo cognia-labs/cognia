@@ -24,7 +24,6 @@ function spec(over: Partial<EnvironmentSpec> = {}): EnvironmentSpec {
     lifecycleCommands: {},
     forwardPorts: [],
     egress: { tier: "allowlist", presetIds: [], approvedDomains: [] },
-    browserSidecar: false,
     explain: {
       steps: [
         { layer: "repo-declaration", outcome: "skipped", code: "environment_approval_pending" },
