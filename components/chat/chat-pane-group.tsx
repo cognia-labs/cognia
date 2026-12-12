@@ -12,7 +12,6 @@ import { useCallback, type ReactNode, type Ref } from "react"
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable"
 import { ChatPane } from "./chat-view"
 import type { ComposerHandle, ComposerTurnMetadata } from "./composer"
-import type { RecentSessionEntry } from "./empty-state"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { useChatStore } from "@/stores/chat"
 import type { ChatSession, SendContent } from "@cognia/agent-config-types"
@@ -81,8 +80,6 @@ export interface ChatPaneGroupProps {
   welcomeContextBarSlot?: ReactNode
   /** Extra controls prepended into the welcome hero composer's toolbar row. */
   welcomeComposerToolbar?: ReactNode
-  recentSessions?: readonly RecentSessionEntry[]
-  onResumeSession?: (id: string) => void
   composerRef?: Ref<ComposerHandle>
   /** Disable every pane composer without hiding cached conversation data. */
   composerDisabled?: boolean
@@ -124,8 +121,6 @@ export function ChatPaneGroup({
   newChatExecutionControls,
   welcomeContextBarSlot,
   welcomeComposerToolbar,
-  recentSessions,
-  onResumeSession,
   composerRef,
   composerDisabled,
   runtimeNotice,
@@ -213,8 +208,6 @@ export function ChatPaneGroup({
         welcomeComposerToolbar={welcomeComposerToolbar}
         onSplitView={onSplitView}
         onExitSplit={onExitSplit}
-        recentSessions={recentSessions}
-        onResumeSession={onResumeSession}
         composerRef={withComposerRef ? composerRef : undefined}
         composerDisabled={composerDisabled}
         runtimeNotice={runtimeNotice}

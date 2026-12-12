@@ -38,7 +38,6 @@ import {
   EmptyChatState,
   type WelcomeStyle,
   type EmptyStateOverride,
-  type RecentSessionEntry,
   type WelcomeSection,
 } from "./empty-state"
 import { WelcomeStats } from "./welcome/welcome-stats"
@@ -319,10 +318,6 @@ interface ChatPaneProps {
    * false when that is a team room. Defaults to on.
    */
   heroRouting?: boolean
-  /** Recent sessions for the welcome page "Continue" group. */
-  recentSessions?: readonly RecentSessionEntry[]
-  /** Resume a recent session by id from the welcome page. */
-  onResumeSession?: (id: string) => void
   /**
    * Imperative handle on the Composer. Both shells hold it to insert
    * `@CharacterName` mentions on behalf of the workbench's team-members panel
@@ -493,8 +488,6 @@ function ChatPaneContent({
   newChatExecutionControls,
   welcomeContextBarSlot,
   welcomeComposerToolbar,
-  recentSessions,
-  onResumeSession,
   composerRef,
   composerDisabled,
   runtimeNotice,
@@ -907,7 +900,7 @@ function ChatPaneContent({
   const storedWelcomeStyle = useSettingsStore((s) => s.settings?.welcomeStyle)
   const userName = useSettingsStore((s) => s.settings?.userName)
   const customHints = useSettingsStore((s) => s.settings?.welcomeHints)
-  const welcomeStyle: WelcomeStyle = isMobileShell ? "minimal" : (storedWelcomeStyle ?? "rich")
+  const welcomeStyle: WelcomeStyle = isMobileShell ? "minimal" : (storedWelcomeStyle ?? "minimal")
   const handleToggleWelcomeStyle = useCallback((next: WelcomeStyle) => {
     void useSettingsStore.getState().save({ welcomeStyle: next })
   }, [])
@@ -995,8 +988,6 @@ function ChatPaneContent({
         <EmptyChatState
           onCreate={onCreate}
           onUseSample={(text) => onUseSample(text)}
-          recentSessions={recentSessions}
-          onResumeSession={onResumeSession}
           override={emptyState}
           hideSamples={welcomeExtras?.hideSamples}
           workspaceAvailable={workspaceAvailable}
@@ -1334,12 +1325,13 @@ function ChatPaneContent({
                     // anti-flicker threshold, the animated indicator replaces this.
                     <div className="min-h-0 flex-1" aria-busy="true" />
                   ) : (
+                    // The same welcome as the home (ADR-0270 §6), without a
+                    // composer of its own: this conversation's composer sits
+                    // below, and it already exists, so no New chat action.
                     <EmptyChatState
                       onCreate={onCreate}
                       onUseSample={(text) => onUseSample(text)}
-                      variant="inline"
-                      recentSessions={recentSessions}
-                      onResumeSession={onResumeSession}
+                      hideCreateAction
                       characterSamples={characterSamples}
                       aiSamples={aiStarters}
                       override={emptyState}
@@ -1347,9 +1339,7 @@ function ChatPaneContent({
                       statsSlot={statsSlot}
                       hiddenSections={welcomeHidden}
                       onDismissSection={handleDismissSection}
-                      // Same density and name as the no-session welcome: without
-                      // them an empty conversation on a phone fell back to the rich
-                      // desktop hero and ignored the name set in Personalization.
+                      // Same density and name as the no-session welcome.
                       welcomeStyle={welcomeStyle}
                       userName={userName}
                     />

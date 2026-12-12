@@ -4725,7 +4725,6 @@
       "panelDescription": "随对话实时更新，也可以直接编辑草稿。",
       "panelTitle": "智能体配置",
       "starters": {
-        "heading": "从示例开始",
         "planPrompt": "构建一个帮助团队把想法整理成清晰的项目简报、可执行计划和项目文档的智能体。",
         "planTitle": "帮助团队规划和撰写项目",
         "researchPrompt": "构建一个调研竞品的智能体，总结它们的定位、功能、定价、优势与不足，并引用最新来源。",
@@ -9802,7 +9801,6 @@
         "h7": "把收件箱未读消息整理成优先级清单。",
         "h8": "搭一个每天早上汇总新 issue 的工作流。"
       },
-      "illustrationAlt": "连接对话、代码、文档与自动化的智能工作台",
       "newChat": "新建会话",
       "samples": {
         "draftPrompt": "查看暂存区改动（`git diff --cached`），按 Conventional Commits 提一条提交信息。",
@@ -9813,12 +9811,6 @@
         "reviewTitle": "查看最近改动",
         "testsPrompt": "运行项目测试。失败的用例请按一句话假设根因列出。",
         "testsTitle": "跑测试并定位问题"
-      },
-      "sections": {
-        "aiPrompts": "为你推荐",
-        "characterPrompts": "用该角色试试",
-        "continue": "最近",
-        "tryPrompt": "试试这些"
       },
       "stats": {
         "customize": "自定义统计项",
@@ -9858,9 +9850,7 @@
         "minimal": "精简",
         "rich": "丰富",
         "toggleLabel": "切换欢迎页布局"
-      },
-      "subtitle": "随便问、直接进入某个能力，或接着上次继续。",
-      "title": "今天想完成点什么？"
+      }
     },
     "filePreview": {
       "download": "下载 {name}",
@@ -50252,7 +50242,7 @@
         "nameLabel": "你的称呼",
         "namePlaceholder": "例如 Max",
         "restoreSections": "恢复已隐藏的欢迎区块",
-        "styleHint": "丰富版带动态背景与能力卡片；精简版更紧凑。移动端始终使用精简版。",
+        "styleHint": "精简版只有问候、输入框和起手建议；丰富版加上日期、更大的问候和使用概览。移动端始终使用精简版。",
         "styleLabel": "欢迎页布局",
         "styleMinimal": "精简",
         "styleRich": "丰富",
@@ -70534,7 +70524,6 @@
         "buildTitle": "搭建工作流",
         "explainPrompt": "逐个节点讲解当前工作流在做什么，以及数据如何在节点间流动。",
         "explainTitle": "解释当前流程",
-        "heading": "工作流流程",
         "subtitle": "描述你想构建的流程，或让我解释、校验、修复当前的图。",
         "suggestPrompt": "根据当前的工作流图，建议接下来应该添加哪些节点。",
         "suggestTitle": "建议下一步",

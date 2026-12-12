@@ -6,23 +6,16 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { SparklesIcon } from "lucide-react"
 
-import {
-  EmptyChatState,
-  SectionHeading,
-  type RecentSessionEntry,
-  type StarterSample,
-} from "./empty-state"
+import { EmptyChatState, SectionHeading, type StarterSample } from "./empty-state"
 
 // next-intl: echo the key so assertions can target stable strings; stub the
-// locale-aware relative-time formatter used by the "Continue" group.
-const mockRelativeTime = jest.fn((value: number | Date) => `rel:${Number(value)}`)
+// locale-aware date formatter used under the rich greeting.
 const MOCK_NOW = new Date("2026-05-25T00:00:00Z")
 const mockDateTime = jest.fn((value: number | Date) => `date:${Number(value)}`)
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
-  useFormatter: () => ({ relativeTime: mockRelativeTime, dateTime: mockDateTime }),
-  // Provide a stable render-time "now" so relativeTime gets an explicit
-  // anchor (mirrors the component's useNow() usage).
+  useFormatter: () => ({ dateTime: mockDateTime }),
+  // A stable render-time "now" (mirrors the component's useNow() usage).
   useNow: () => MOCK_NOW,
 }))
 
@@ -65,7 +58,7 @@ describe("<EmptyChatState />", () => {
 
   // ── Welcome style (rich vs minimal) ───────────────────────────────────
   it("renders the ambient bloom in the rich style, as decoration", () => {
-    render(<EmptyChatState {...baseProps()} />)
+    render(<EmptyChatState {...baseProps()} welcomeStyle="rich" />)
     const bloom = screen.getByTestId("welcome-bloom")
     // Texture only — it repeats nothing the copy says, so it is aria-hidden
     // and absent from the accessibility tree entirely.
@@ -77,7 +70,7 @@ describe("<EmptyChatState />", () => {
     // A primary-tinted bloom shifts the backdrop behind the greeting by an
     // amount the wallpaper legibility guard cannot see; globals.css hides
     // `[data-ambient-glow]` inside an active wallpaper scope.
-    const { container } = render(<EmptyChatState {...baseProps()} />)
+    const { container } = render(<EmptyChatState {...baseProps()} welcomeStyle="rich" />)
     expect(screen.getByTestId("welcome-bloom")).toHaveAttribute("data-ambient-glow")
     const glows = container.querySelectorAll("[data-ambient-glow]")
     expect(glows.length).toBeGreaterThanOrEqual(1)
@@ -85,7 +78,7 @@ describe("<EmptyChatState />", () => {
   })
 
   it("adapts the welcome to its pane width instead of the viewport width", () => {
-    const { container } = render(<EmptyChatState {...baseProps()} />)
+    const { container } = render(<EmptyChatState {...baseProps()} welcomeStyle="rich" />)
     const scroller = container.firstElementChild
 
     // Split view keeps the browser viewport wide while each ChatPane is narrow.
@@ -110,7 +103,7 @@ describe("<EmptyChatState />", () => {
   })
 
   it("states today's date under the rich greeting", () => {
-    render(<EmptyChatState {...baseProps()} />)
+    render(<EmptyChatState {...baseProps()} welcomeStyle="rich" />)
     expect(screen.getByTestId("welcome-date")).toHaveTextContent(`date:${MOCK_NOW.getTime()}`)
     expect(mockDateTime).toHaveBeenCalledWith(MOCK_NOW, {
       weekday: "long",
@@ -129,27 +122,34 @@ describe("<EmptyChatState />", () => {
     expect(screen.queryByTestId("welcome-bloom")).not.toBeInTheDocument()
   })
 
-  it("shows the style toggle only when onToggleStyle is provided and fires the opposite style", async () => {
-    const onToggleStyle = jest.fn()
-    const user = userEvent.setup()
-    const { rerender } = render(<EmptyChatState {...baseProps()} />)
-    expect(screen.queryByRole("button", { name: /^style.toggleLabel/ })).not.toBeInTheDocument()
-    rerender(<EmptyChatState {...baseProps()} onToggleStyle={onToggleStyle} />)
-    await user.click(screen.getByRole("button", { name: /^style.toggleLabel/ }))
-    expect(screen.getByRole("button", { name: /^style.toggleLabel/ })).toHaveAccessibleName(
-      "style.toggleLabel: style.minimal"
-    )
-    // Default style is "rich" → toggling targets "minimal".
-    expect(onToggleStyle).toHaveBeenCalledWith("minimal")
+  it("is minimal by default: no date, no bloom, the smaller greeting (ADR-0270 §6)", () => {
+    render(<EmptyChatState {...baseProps()} />)
+    expect(screen.queryByTestId("welcome-date")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("welcome-bloom")).not.toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 2 }).className).toContain("@lg:text-3xl")
   })
 
-  it("toggles back to rich from the minimal style", async () => {
+  it("shows the style switch only when onToggleStyle is provided, with the current style on", () => {
+    const { rerender } = render(<EmptyChatState {...baseProps()} />)
+    expect(screen.queryByTestId("welcome-style-switch")).not.toBeInTheDocument()
+    rerender(<EmptyChatState {...baseProps()} onToggleStyle={jest.fn()} />)
+    const group = screen.getByRole("radiogroup", { name: "style.toggleLabel" })
+    expect(group).toBe(screen.getByTestId("welcome-style-switch"))
+    // Both states are named, and the one in effect is the checked one — the
+    // switch says what the page is, not what it would become.
+    expect(screen.getByRole("radio", { name: "style.minimal" })).toBeChecked()
+    expect(screen.getByRole("radio", { name: "style.rich" })).not.toBeChecked()
+  })
+
+  it("switches to the other style and ignores a click on the current one", async () => {
     const onToggleStyle = jest.fn()
     const user = userEvent.setup()
-    render(<EmptyChatState {...baseProps()} welcomeStyle="minimal" onToggleStyle={onToggleStyle} />)
-    expect(screen.getByText("style.rich")).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: /^style.toggleLabel/ }))
-    expect(onToggleStyle).toHaveBeenCalledWith("rich")
+    render(<EmptyChatState {...baseProps()} welcomeStyle="rich" onToggleStyle={onToggleStyle} />)
+    expect(screen.getByTestId("welcome-style-rich")).toHaveAttribute("data-state", "on")
+    await user.click(screen.getByTestId("welcome-style-rich"))
+    expect(onToggleStyle).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId("welcome-style-minimal"))
+    expect(onToggleStyle).toHaveBeenCalledWith("minimal")
   })
 
   it("renders the full minimal layout (brand, quick actions, outline New chat)", () => {
@@ -157,7 +157,6 @@ describe("<EmptyChatState />", () => {
       <EmptyChatState
         {...baseProps()}
         welcomeStyle="minimal"
-        variant="fullscreen"
         quickActionsSlot={<div data-testid="quick-actions" />}
       />
     )
@@ -241,7 +240,6 @@ describe("<EmptyChatState />", () => {
         override={{
           title: "Build or refine this workflow",
           subtitle: "Describe a flow to scaffold",
-          samplesHeading: "Workflow starters",
           samples,
         }}
       />
@@ -297,105 +295,10 @@ describe("<EmptyChatState />", () => {
     expect(props.onUseSample).toHaveBeenCalledWith("Summarize this")
   })
 
-  // ── Recent sessions ───────────────────────────────────────────────────
-  it("renders recent sessions and resumes the picked one", async () => {
-    const onResumeSession = jest.fn()
-    const user = userEvent.setup()
-    const recentSessions: RecentSessionEntry[] = [
-      { id: "s1", title: "Refactor auth", updatedAt: Date.now() - 60_000 },
-      { id: "s2", title: "Triage bug", updatedAt: Date.now() - 3_600_000 },
-    ]
-    render(
-      <EmptyChatState
-        {...baseProps()}
-        welcomeStyle="minimal"
-        recentSessions={recentSessions}
-        onResumeSession={onResumeSession}
-      />
-    )
-    expect(screen.getByText("sections.continue:")).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: /Refactor auth/ }))
-    expect(onResumeSession).toHaveBeenCalledWith("s1")
-  })
-
-  it("caps the quiet recent line at three entries", () => {
-    const recentSessions: RecentSessionEntry[] = Array.from({ length: 7 }, (_, i) => ({
-      id: `s${i}`,
-      title: `Session ${i}`,
-      updatedAt: i,
-    }))
-    render(
-      <EmptyChatState
-        {...baseProps()}
-        welcomeStyle="minimal"
-        recentSessions={recentSessions}
-        onResumeSession={jest.fn()}
-      />
-    )
-    expect(screen.getByRole("button", { name: /Session 0/ })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /Session 2/ })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Session 3/ })).not.toBeInTheDocument()
-  })
-
-  it("gives recents a section with timestamps in the rich style", async () => {
-    const onResumeSession = jest.fn()
-    const user = userEvent.setup()
-    const recentSessions: RecentSessionEntry[] = Array.from({ length: 6 }, (_, i) => ({
-      id: `s${i}`,
-      title: `Session ${i}`,
-      updatedAt: 1000 + i,
-    }))
-    render(
-      <EmptyChatState
-        {...baseProps()}
-        recentSessions={recentSessions}
-        onResumeSession={onResumeSession}
-      />
-    )
-    const recents = screen.getByTestId("welcome-recents")
-    expect(recents).toHaveAttribute("data-style", "rich")
-    // A section heading rather than the inline "Continue:" label.
-    expect(screen.getByRole("heading", { level: 3, name: "sections.continue" })).toBeInTheDocument()
-    expect(screen.queryByText("sections.continue:")).not.toBeInTheDocument()
-    // Four rows (MAX_RECENT), each with its relative time.
-    expect(screen.getByRole("button", { name: "Session 3" })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Session 4" })).not.toBeInTheDocument()
-    expect(screen.getByText("rel:1000")).toBeInTheDocument()
-    expect(mockRelativeTime).toHaveBeenCalledWith(1003, MOCK_NOW)
-    await user.click(screen.getByRole("button", { name: "Session 1" }))
-    expect(onResumeSession).toHaveBeenCalledWith("s1")
-  })
-
-  it("keeps the minimal recent line free of timestamps", () => {
-    render(
-      <EmptyChatState
-        {...baseProps()}
-        welcomeStyle="minimal"
-        recentSessions={[{ id: "s1", title: "X", updatedAt: 42 }]}
-        onResumeSession={jest.fn()}
-      />
-    )
-    expect(screen.getByTestId("welcome-recents")).toHaveAttribute("data-style", "minimal")
-    expect(mockRelativeTime).not.toHaveBeenCalled()
-  })
-
-  it("hides the continue line when the recent list is empty", () => {
-    render(<EmptyChatState {...baseProps()} recentSessions={[]} onResumeSession={jest.fn()} />)
-    expect(screen.queryByTestId("welcome-recents")).not.toBeInTheDocument()
-  })
-
-  it("hides the continue line when onResumeSession is absent", () => {
-    render(
-      <EmptyChatState {...baseProps()} recentSessions={[{ id: "s1", title: "X", updatedAt: 1 }]} />
-    )
-    expect(screen.queryByTestId("welcome-recents")).not.toBeInTheDocument()
-  })
-
-  // ── New chat button ───────────────────────────────────────────────────
   it("keeps New chat as the primary action when the surface has no composer", async () => {
     const props = baseProps()
     const user = userEvent.setup()
-    render(<EmptyChatState {...props} variant="fullscreen" />)
+    render(<EmptyChatState {...props} />)
     // No composer (the workflow-editor chat tab) — creating a session is the
     // only way in, so the button holds the composer's slot.
     const button = screen.getByRole("button", { name: /newChat/ })
@@ -405,13 +308,7 @@ describe("<EmptyChatState />", () => {
   })
 
   it("renders NO New chat button when a composer is present — the first send creates the session", () => {
-    render(
-      <EmptyChatState
-        {...baseProps()}
-        variant="fullscreen"
-        composerSlot={<div data-testid="hero-composer" />}
-      />
-    )
+    render(<EmptyChatState {...baseProps()} composerSlot={<div data-testid="hero-composer" />} />)
     // The composer already creates a session on its first send, so a second
     // button doing the same thing is redundant (and discards the draft).
     expect(screen.queryByRole("button", { name: /newChat/ })).not.toBeInTheDocument()
@@ -422,7 +319,6 @@ describe("<EmptyChatState />", () => {
     render(
       <EmptyChatState
         {...baseProps()}
-        variant="fullscreen"
         composerSlot={<div data-testid="hero-composer" />}
         executionControlsSlot={<div data-testid="exec-controls" />}
       />
@@ -439,7 +335,6 @@ describe("<EmptyChatState />", () => {
       return render(
         <EmptyChatState
           {...baseProps()}
-          variant="fullscreen"
           welcomeStyle="minimal"
           composerDock
           composerSlot={<div data-testid="hero-composer" />}
@@ -509,68 +404,11 @@ describe("<EmptyChatState />", () => {
     render(
       <EmptyChatState
         {...baseProps()}
-        variant="fullscreen"
         executionControlsSlot={<div data-testid="exec-controls" />}
       />
     )
     expect(screen.getByTestId("exec-controls")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /newChat/ })).toBeInTheDocument()
-  })
-
-  it("keeps the generic subtitle under the rich inline hero", () => {
-    render(<EmptyChatState {...baseProps()} variant="inline" />)
-    expect(screen.getByText("subtitle")).toBeInTheDocument()
-  })
-
-  it("drops the generic subtitle from the minimal inline hero (the phone welcome)", () => {
-    render(<EmptyChatState {...baseProps()} variant="inline" welcomeStyle="minimal" />)
-    expect(screen.getByRole("heading", { level: 2 })).toBeInTheDocument()
-    expect(screen.queryByText("subtitle")).not.toBeInTheDocument()
-  })
-
-  it("still renders an override subtitle under the minimal inline hero", () => {
-    render(
-      <EmptyChatState
-        {...baseProps()}
-        variant="inline"
-        welcomeStyle="minimal"
-        override={{ subtitle: "Describe a flow" }}
-      />
-    )
-    expect(screen.getByText("Describe a flow")).toBeInTheDocument()
-  })
-
-  it("hides the New chat button in the inline variant", () => {
-    render(<EmptyChatState {...baseProps()} variant="inline" />)
-    expect(screen.queryByRole("button", { name: /newChat/ })).not.toBeInTheDocument()
-  })
-
-  it("hides it in the inline variant even when a composer is present", () => {
-    render(
-      <EmptyChatState
-        {...baseProps()}
-        variant="inline"
-        composerSlot={<div data-testid="hero-composer" />}
-      />
-    )
-    expect(screen.queryByRole("button", { name: /newChat/ })).not.toBeInTheDocument()
-    expect(screen.queryByTestId("welcome-actions")).not.toBeInTheDocument()
-  })
-
-  // The row's second reason to exist (housing the execution picker) must carry
-  // the `fullscreen` guard too. Without it this case renders a secondary action
-  // row on a surface that has never had one, and the test above stays green
-  // only because it omits the slot.
-  it("hides the actions row in the inline variant even with execution controls", () => {
-    render(
-      <EmptyChatState
-        {...baseProps()}
-        variant="inline"
-        composerSlot={<div data-testid="hero-composer" />}
-        executionControlsSlot={<div data-testid="exec-controls" />}
-      />
-    )
-    expect(screen.queryByTestId("welcome-actions")).not.toBeInTheDocument()
   })
 
   // `hideCreateAction` drops the demoted ghost. The mobile shell sets it: a
@@ -609,6 +447,18 @@ describe("<EmptyChatState />", () => {
 
   // The hero's own primary action answers to the same flag on surfaces that
   // render no composer at all.
+  it("draws an existing empty conversation as the same welcome, with no composer and no New chat", () => {
+    // ADR-0270 §6: one empty layout. The conversation's own composer sits
+    // below it, and the conversation already exists.
+    render(<EmptyChatState {...baseProps()} hideCreateAction characterSamples={["Explain"]} />)
+    expect(screen.getByTestId("welcome-first-screen")).toBeInTheDocument()
+    expect(screen.getByTestId("welcome-chips")).toContainElement(
+      screen.getByRole("button", { name: "Explain" })
+    )
+    expect(screen.queryByTestId("welcome-composer")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /newChat/ })).not.toBeInTheDocument()
+  })
+
   it("drops the hero New chat button when hideCreateAction is set with no composer", () => {
     render(<EmptyChatState {...baseProps()} hideCreateAction />)
     expect(screen.queryByRole("button", { name: /newChat/ })).not.toBeInTheDocument()
@@ -663,25 +513,18 @@ describe("<EmptyChatState />", () => {
     expect(chips.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it("hangs the rich recents and the stats on one band under the first screen", () => {
-    const recentSessions = Array.from({ length: 2 }, (_, i) => ({
-      id: `s${i}`,
-      title: `Session ${i}`,
-      updatedAt: 1000 + i,
-    }))
+  it("hangs the usage overview on a band under the first screen", () => {
     render(
       <EmptyChatState
         {...baseProps()}
-        recentSessions={recentSessions}
-        onResumeSession={jest.fn()}
+        welcomeStyle="rich"
         statsSlot={<div data-testid="stats" />}
       />
     )
     const band = screen.getByTestId("welcome-dashboard")
     const firstScreen = screen.getByTestId("welcome-first-screen")
-    expect(band).toContainElement(screen.getByTestId("welcome-recents"))
     expect(band).toContainElement(screen.getByTestId("welcome-stats-slot"))
-    expect(firstScreen).not.toContainElement(screen.getByTestId("welcome-recents"))
+    expect(firstScreen).not.toContainElement(screen.getByTestId("welcome-stats-slot"))
     // The band shares the composer column's measure, so every section below
     // the fold starts on the composer's left edge.
     expect(band.className).toContain("max-w-[46rem]")
@@ -697,8 +540,8 @@ describe("<EmptyChatState />", () => {
     expect(upper.map((spacer) => spacer.className)).toEqual(["min-h-0 flex-[2_1_0%]"])
     expect(upper[0].compareDocumentPosition(firstScreen)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     // The band rides inside the lower 3/5 share, which is never shorter than
-    // the band: its height (a loading usage panel, recents arriving late) no
-    // longer moves the composer until it outgrows that share.
+    // the band: its height (a loading usage panel) no longer moves the
+    // composer until it outgrows that share.
     const lower = screen.getByTestId("welcome-lower")
     expect(lower).toHaveClass("flex-[3_1_0%]")
     expect(lower.className).not.toContain("min-h-0")
@@ -747,7 +590,7 @@ describe("<EmptyChatState />", () => {
       try {
         render(<Harness />)
         placeComposer(403)
-        await userEvent.click(screen.getByRole("button", { name: /^style.toggleLabel/ }))
+        await userEvent.click(screen.getByTestId("welcome-style-rich"))
         expect(animate).toHaveBeenCalledTimes(1)
         expect(animate.mock.contexts[0]).toBe(screen.getByTestId("welcome-first-screen"))
         expect(animate.mock.calls[0][0]).toEqual([
@@ -766,7 +609,7 @@ describe("<EmptyChatState />", () => {
       try {
         render(<Harness />)
         placeComposer(403)
-        await userEvent.click(screen.getByRole("button", { name: /^style.toggleLabel/ }))
+        await userEvent.click(screen.getByTestId("welcome-style-rich"))
         expect(animate).not.toHaveBeenCalled()
       } finally {
         delete (HTMLElement.prototype as { animate?: unknown }).animate
@@ -800,8 +643,8 @@ describe("<SectionHeading />", () => {
   })
 
   it("renders bare when neither actions nor a dismiss handler is given", () => {
-    render(<SectionHeading label="Continue" />)
-    expect(screen.getByRole("heading", { level: 3, name: "Continue" })).toBeInTheDocument()
+    render(<SectionHeading label="Your activity" />)
+    expect(screen.getByRole("heading", { level: 3, name: "Your activity" })).toBeInTheDocument()
     expect(screen.queryByRole("button")).not.toBeInTheDocument()
   })
 

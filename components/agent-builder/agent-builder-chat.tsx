@@ -111,7 +111,6 @@ export function AgentBuilderChat({
     () => ({
       title: t("emptyTitle"),
       subtitle: t("emptySubtitle"),
-      samplesHeading: t("starters.heading"),
       samples: buildAgentBuilderStarters(t),
     }),
     [t]

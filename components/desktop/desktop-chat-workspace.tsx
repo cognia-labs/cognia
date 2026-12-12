@@ -19,7 +19,7 @@
  * fills the shell's content slot.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
@@ -221,19 +221,6 @@ export function DesktopChatWorkspace() {
       setLastErrorShown(null)
     }
   }, [errorMessage, lastErrorShown, chatPaneHidden])
-
-  // Recent sessions for the welcome-page "Continue" group (newest first,
-  // excluding the one already open and anything archived: "Continue" offers
-  // the conversations still in the list, ADR-0213).
-  const recentSessions = useMemo(
-    () =>
-      [...sessions]
-        .filter((s) => s.id !== activeSessionId && s.archivedAt == null)
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, 4)
-        .map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })),
-    [sessions, activeSessionId]
-  )
 
   const openSettings = useCallback(
     (tab?: string, params?: Readonly<Record<string, string>>) => {
@@ -752,8 +739,6 @@ export function DesktopChatWorkspace() {
                         <TooltipContent side="top">{tChat("empty.characterEntry")}</TooltipContent>
                       </Tooltip>
                     }
-                    recentSessions={recentSessions}
-                    onResumeSession={handleSwitchToSession}
                     composerRef={composerRef}
                     runtimeNotice={
                       composerDisabled ? (

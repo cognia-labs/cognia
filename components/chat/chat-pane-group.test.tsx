@@ -199,7 +199,7 @@ describe("ChatPaneGroup", () => {
     const paneA = paneRenders.find((p) => p.sessionId === "a")!
     await (paneA.onRegenerate as () => Promise<void>)()
     await (paneA.onEditResend as (id: string, c: unknown) => Promise<void>)("m1", "edited")
-    expect(regenerate).toHaveBeenCalledWith("a")
+    expect(regenerate).toHaveBeenCalledWith("a", undefined)
     expect(editResend).toHaveBeenCalledWith("m1", "edited", "a")
   })
 

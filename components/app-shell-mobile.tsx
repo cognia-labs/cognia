@@ -1186,10 +1186,6 @@ export function AppShellMobile() {
                 // always creates a direct chat, which does.
                 heroRouting={!isTeamSession}
                 onOpenSettings={openSettings}
-                // Recent conversations are the glance recents module on this
-                // shell (home screen and drawer), not a welcome section.
-                recentSessions={undefined}
-                onResumeSession={handleSwitchToSession}
                 composerRef={composerRef}
                 runtimeNotice={
                   chatRuntime.composerDisabled ? (

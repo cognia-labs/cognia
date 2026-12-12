@@ -789,7 +789,7 @@
     "nameLabel": "你的称呼",
     "namePlaceholder": "例如 Max",
     "restoreSections": "恢复已隐藏的欢迎区块",
-    "styleHint": "丰富版带动态背景与能力卡片；精简版更紧凑。移动端始终使用精简版。",
+    "styleHint": "精简版只有问候、输入框和起手建议；丰富版加上日期、更大的问候和使用概览。移动端始终使用精简版。",
     "styleLabel": "欢迎页布局",
     "styleMinimal": "精简",
     "styleRich": "丰富",

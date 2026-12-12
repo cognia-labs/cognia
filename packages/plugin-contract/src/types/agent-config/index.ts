@@ -5625,9 +5625,10 @@ export interface AppSettings {
    *
    *  - `userName`: optional display name woven into the time-of-day greeting
    *    ("Good evening, {name}"). Empty → greeting shows without a name.
-   *  - `welcomeStyle`: `"rich"` (default — aurora + bento cards) vs `"minimal"`
-   *    (flat, compact). Toggled inline on the welcome page and from Settings →
-   *    General. Mobile/narrow viewports force `"minimal"` regardless.
+   *  - `welcomeStyle`: `"minimal"` (default — greeting, composer, starters) vs
+   *    `"rich"` (adds the date, a larger greeting and the usage overview;
+   *    ADR-0270 §6). Switched on the welcome page and in Settings →
+   *    Appearance. Mobile/narrow viewports force `"minimal"` regardless.
    *  - `welcomeHidden`: per-section dismissals. Once the user closes the
    *    "Try a prompt" starters, the flag keeps it hidden across reloads.
    *    (Stale `quickStart` flags from before the capability grid was removed

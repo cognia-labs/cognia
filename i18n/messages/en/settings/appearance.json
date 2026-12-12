@@ -789,7 +789,7 @@
     "nameLabel": "Your name",
     "namePlaceholder": "e.g. Max",
     "restoreSections": "Restore hidden welcome sections",
-    "styleHint": "Rich shows an animated backdrop and capability cards; minimal keeps it compact. Mobile always uses minimal.",
+    "styleHint": "Minimal shows the greeting, the composer and starters; rich adds the date, a larger greeting and the usage overview. Mobile always uses minimal.",
     "styleLabel": "Welcome layout",
     "styleMinimal": "Minimal",
     "styleRich": "Rich",

@@ -51,7 +51,6 @@ interface PaneProps {
   emptyState: {
     title: string
     subtitle: string
-    samplesHeading: string
     samples: { key: string; title: string; prompt: string }[]
   }
 }
@@ -136,7 +135,6 @@ describe("AgentBuilderChat", () => {
     render(<AgentBuilderChat session={session} />)
     expect(paneProps.emptyState.title).toBe("What should this agent do?")
     expect(paneProps.emptyState.subtitle).toMatch(/^Describe what this agent should do/)
-    expect(paneProps.emptyState.samplesHeading).toBe("Start from an example")
     expect(paneProps.emptyState.samples.map((s) => s.title)).toEqual([
       "Review frontend pull requests",
       "Research competitors and summarize findings",

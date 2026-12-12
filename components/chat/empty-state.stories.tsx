@@ -46,28 +46,33 @@ function ExecutionControlsFixture() {
   )
 }
 
-export const Fullscreen: Story = {
-  args: { variant: "fullscreen" },
+export const Minimal: Story = {
   parameters: { layout: "fullscreen" },
 }
 
-export const Inline: Story = {
-  args: { variant: "inline" },
+export const Rich: Story = {
+  args: { welcomeStyle: "rich", onToggleStyle: () => {} },
+  parameters: { layout: "fullscreen" },
+}
+
+/** An existing empty conversation: the same welcome, its composer below. */
+export const EmptyConversation: Story = {
+  args: { hideCreateAction: true },
+  parameters: { layout: "fullscreen" },
 }
 
 export const WithUserName: Story = {
-  args: { variant: "fullscreen", userName: "Max" },
+  args: { userName: "Max" },
   parameters: { layout: "fullscreen" },
 }
 
 /**
  * The production shape of the no-session welcome: a live composer under the
- * greeting, which is what actually starts the chat. `New chat` demotes to a
- * ghost beside the execution picker below the box.
+ * greeting, which is what actually starts the chat, with the execution
+ * picker below the box. No New chat button: the first send creates it.
  */
 export const WithComposer: Story = {
   args: {
-    variant: "fullscreen",
     userName: "Max",
     composerSlot: <ComposerFixture />,
     executionControlsSlot: <ExecutionControlsFixture />,

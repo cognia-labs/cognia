@@ -83,7 +83,6 @@
       "buildTitle": "Scaffold a workflow",
       "explainPrompt": "Walk me through what the current workflow does, node by node, and how data flows between them.",
       "explainTitle": "Explain this workflow",
-      "heading": "Workflow starters",
       "subtitle": "Describe a flow to scaffold, or ask me to explain, validate, or fix the current graph.",
       "suggestPrompt": "Based on the current graph, suggest which nodes I should add next.",
       "suggestTitle": "Suggest next steps",

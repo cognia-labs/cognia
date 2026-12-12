@@ -1467,7 +1467,6 @@
       "h7": "把收件箱未读消息整理成优先级清单。",
       "h8": "搭一个每天早上汇总新 issue 的工作流。"
     },
-    "illustrationAlt": "连接对话、代码、文档与自动化的智能工作台",
     "newChat": "新建会话",
     "samples": {
       "draftPrompt": "查看暂存区改动（`git diff --cached`），按 Conventional Commits 提一条提交信息。",
@@ -1478,12 +1477,6 @@
       "reviewTitle": "查看最近改动",
       "testsPrompt": "运行项目测试。失败的用例请按一句话假设根因列出。",
       "testsTitle": "跑测试并定位问题"
-    },
-    "sections": {
-      "aiPrompts": "为你推荐",
-      "characterPrompts": "用该角色试试",
-      "continue": "最近",
-      "tryPrompt": "试试这些"
     },
     "stats": {
       "customize": "自定义统计项",
@@ -1523,9 +1516,7 @@
       "minimal": "精简",
       "rich": "丰富",
       "toggleLabel": "切换欢迎页布局"
-    },
-    "subtitle": "随便问、直接进入某个能力，或接着上次继续。",
-    "title": "今天想完成点什么？"
+    }
   },
   "filePreview": {
     "extractedChars": "已提取 {count} 字符",

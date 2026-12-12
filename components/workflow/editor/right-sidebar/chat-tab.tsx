@@ -303,7 +303,6 @@ export function WorkflowEditorChatTab({
     () => ({
       title: t("starters.title"),
       subtitle: t("starters.subtitle"),
-      samplesHeading: t("starters.heading"),
       samples: buildWorkflowChatStarters(t),
     }),
     [t]

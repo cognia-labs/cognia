@@ -1490,8 +1490,8 @@ describe("ChatPane", () => {
       EmptyChatState: jest.Mock
     }
 
-    // An empty conversation used to get neither: on a phone it fell back to
-    // the rich desktop hero and ignored the name set in Personalization.
+    // ADR-0270 §6: an empty conversation draws the home's welcome — same
+    // density and name — without a composer or a New chat action of its own.
     it("gives an empty conversation the same welcome density and name", () => {
       const saved = storeState.messages
       storeState.messages = []
@@ -1501,7 +1501,8 @@ describe("ChatPane", () => {
       try {
         render(<ChatPane {...makeProps()} />)
         const props = EmptyChatState.mock.calls.at(-1)?.[0]
-        expect(props?.variant).toBe("inline")
+        expect(props).not.toHaveProperty("variant")
+        expect(props?.hideCreateAction).toBe(true)
         expect(props?.welcomeStyle).toBe("minimal")
         expect(props?.userName).toBe("Max")
         // The phone has no welcome dashboard: its usage and activity are the
@@ -1524,7 +1525,7 @@ describe("ChatPane", () => {
       render(<ChatPane {...makeProps()} />)
       const props = EmptyChatState.mock.calls.at(-1)?.[0]
       expect(props?.composerSlot).toBeUndefined()
-      expect(props?.variant).toBe("inline")
+      expect(props?.hideCreateAction).toBe(true)
       // Welcome content renders above, the live composer below it.
       const empty = document.querySelector("[data-testid='empty-state']")
       const composer = document.querySelector("[data-testid='composer']")
@@ -1570,26 +1571,6 @@ describe("ChatPane", () => {
       storeState.messages = saved
     })
 
-    it("forwards recentSessions / onResumeSession to the empty state", () => {
-      const saved = storeState.messages
-      storeState.messages = []
-      EmptyChatState.mockClear()
-      EmptyChatState.mockReturnValue(null)
-      const onResumeSession = jest.fn()
-      const recentSessions = [{ id: "a", title: "A", updatedAt: 1 }]
-      render(
-        <ChatPane
-          {...makeProps()}
-          recentSessions={recentSessions}
-          onResumeSession={onResumeSession}
-        />
-      )
-      const props = EmptyChatState.mock.calls.at(-1)?.[0]
-      expect(props?.recentSessions).toBe(recentSessions)
-      expect(props?.onResumeSession).toBe(onResumeSession)
-      storeState.messages = saved
-    })
-
     it("forwards the emptyState override to the empty state", () => {
       const saved = storeState.messages
       storeState.messages = []
@@ -1597,7 +1578,6 @@ describe("ChatPane", () => {
       EmptyChatState.mockReturnValue(null)
       const emptyState = {
         title: "Build or refine this workflow",
-        samplesHeading: "Workflow starters",
         samples: [{ key: "build", icon: SparklesIcon, title: "Scaffold", prompt: "Build it" }],
       }
       render(<ChatPane {...makeProps()} emptyState={emptyState} />)
@@ -1606,13 +1586,13 @@ describe("ChatPane", () => {
       storeState.messages = saved
     })
 
-    it("passes the usage dashboard to the generic welcome", () => {
+    it("leaves the usage overview out of the default (minimal) welcome", () => {
       const saved = storeState.messages
       storeState.messages = []
       EmptyChatState.mockClear()
       EmptyChatState.mockReturnValue(null)
       render(<ChatPane {...makeProps()} />)
-      expect(EmptyChatState.mock.calls.at(-1)?.[0]?.statsSlot).toBeTruthy()
+      expect(EmptyChatState.mock.calls.at(-1)?.[0]?.statsSlot).toBeUndefined()
       storeState.messages = saved
     })
 
@@ -1869,8 +1849,8 @@ describe("ChatPane — welcome personalization reaches the welcome page", () => 
     expect(renderWelcome().welcomeStyle).toBe("minimal")
   })
 
-  it("defaults to rich when nothing is stored", () => {
-    expect(renderWelcome().welcomeStyle).toBe("rich")
+  it("defaults to minimal when nothing is stored (ADR-0270 §6)", () => {
+    expect(renderWelcome().welcomeStyle).toBe("minimal")
   })
 
   it("offers the inline style toggle on desktop", () => {

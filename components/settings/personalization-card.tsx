@@ -16,9 +16,11 @@ import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
 import type { WelcomeStyle } from "@/components/chat/empty-state"
 
+// Minimal first: it is the default (ADR-0270 §6), and the welcome's own
+// switch reads in the same order.
 const STYLES: { value: WelcomeStyle; labelKey: string }[] = [
-  { value: "rich", labelKey: "personalization.styleRich" },
   { value: "minimal", labelKey: "personalization.styleMinimal" },
+  { value: "rich", labelKey: "personalization.styleRich" },
 ]
 
 export function PersonalizationCard() {
@@ -26,7 +28,7 @@ export function PersonalizationCard() {
   const settings = useSettingsStore((s) => s.settings)
   const save = useSettingsStore((s) => s.save)
 
-  const welcomeStyle: WelcomeStyle = settings?.welcomeStyle ?? "rich"
+  const welcomeStyle: WelcomeStyle = settings?.welcomeStyle ?? "minimal"
   const hidden = settings?.welcomeHidden ?? {}
   // The usage dashboard is dismissed through its own `enabled` flag rather than
   // `welcomeHidden`, but from the user's side it is the same ✕ on the same page

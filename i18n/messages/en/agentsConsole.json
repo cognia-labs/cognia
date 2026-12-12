@@ -32,7 +32,6 @@
     "panelDescription": "Updated as you talk. You can edit the draft directly.",
     "panelTitle": "Agent configuration",
     "starters": {
-      "heading": "Start from an example",
       "planPrompt": "Build an agent that helps our team turn ideas into clear project briefs, actionable plans and written project docs.",
       "planTitle": "Help our team plan and write projects",
       "researchPrompt": "Build an agent that researches competitors and summarizes their positioning, features, pricing, strengths and gaps, citing current sources.",

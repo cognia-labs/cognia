@@ -76,11 +76,18 @@ describe("PersonalizationCard", () => {
     expect(save).not.toHaveBeenCalled()
   })
 
-  it("switches the welcome style on click", async () => {
+  it("starts on minimal, listed first, and switches the welcome style on click", async () => {
     const user = userEvent.setup()
     render(<PersonalizationCard />)
-    await user.click(screen.getByRole("button", { name: "personalization.styleMinimal" }))
-    expect(save).toHaveBeenCalledWith({ welcomeStyle: "minimal" })
+    const minimal = screen.getByRole("button", { name: "personalization.styleMinimal" })
+    const rich = screen.getByRole("button", { name: "personalization.styleRich" })
+    // ADR-0270 §6: minimal is the default, and reads first like the welcome's switch.
+    expect(minimal).toHaveAttribute("aria-pressed", "true")
+    expect(minimal.compareDocumentPosition(rich) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await user.click(minimal)
+    expect(save).not.toHaveBeenCalled()
+    await user.click(rich)
+    expect(save).toHaveBeenCalledWith({ welcomeStyle: "rich" })
   })
 
   it("shows the restore button only when sections are hidden and clears them", async () => {

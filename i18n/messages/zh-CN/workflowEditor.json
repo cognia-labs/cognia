@@ -83,7 +83,6 @@
       "buildTitle": "搭建工作流",
       "explainPrompt": "逐个节点讲解当前工作流在做什么，以及数据如何在节点间流动。",
       "explainTitle": "解释当前流程",
-      "heading": "工作流流程",
       "subtitle": "描述你想构建的流程，或让我解释、校验、修复当前的图。",
       "suggestPrompt": "根据当前的工作流图，建议接下来应该添加哪些节点。",
       "suggestTitle": "建议下一步",
