@@ -214,7 +214,7 @@
   "scan": {
     "authenticated": "Already signed in",
     "description": "We look for agent CLIs you have installed, and for settings worth bringing over. Nothing leaves your computer.",
-    "empty": "No agent runtimes found",
+    "empty": "No agent engines found",
     "emptyDescription": "That's fine — you can sign in with a Cognia subscription on the next step instead.",
     "historyCta": "Import all",
     "historyFound": "{count, plural, one {# past conversation found on this machine} other {# past conversations found on this machine}}",
@@ -237,7 +237,7 @@
     "pairedDescription": "Your desktop does the work. Pair it now and this phone becomes a remote for it.",
     "pairedTitle": "Pair with your desktop",
     "rescan": "Scan again",
-    "runtimesFound": "{count, plural, one {# agent runtime} other {# agent runtimes}}",
+    "runtimesFound": "{count, plural, one {# agent engine} other {# agent engines}}",
     "scanning": "Looking around…",
     "title": "What's already on this machine"
   },

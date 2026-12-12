@@ -155,7 +155,7 @@
   "activeWorkDialog": {
     "title": "Active work is still running",
     "description": "Installing or restarting now may interrupt ongoing work: {details}. You can wait until it finishes, or continue anyway.",
-    "activeChats": "{count, plural, one {# active chat} other {# active chats}}",
+    "activeChats": "{count, plural, one {# active conversation} other {# active conversations}}",
     "runningTerminals": "{count, plural, one {# running terminal} other {# running terminals}}",
     "runningWorkflows": "{count, plural, one {# running workflow} other {# running workflows}}",
     "unsavedDrafts": "{count, plural, one {# unsaved draft} other {# unsaved drafts}}",

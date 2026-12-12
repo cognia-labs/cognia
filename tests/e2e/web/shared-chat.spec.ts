@@ -46,7 +46,7 @@ async function openTaskSummary(page: Page) {
 }
 
 async function openPrivateConversation(page: Page) {
-  await page.getByRole("button", { name: "New chat", exact: true }).first().click()
+  await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
   const composer = page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })
   await expect(composer).toBeVisible()
   await composer.fill("Private history before sharing")

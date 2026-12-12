@@ -71,7 +71,7 @@ describe("MemorySection", () => {
 
     fireEvent.click(screen.getByTestId("memory-nav-item-learning"))
     expect(screen.getByRole("heading", { name: "Learning" })).toBeInTheDocument()
-    expect(screen.getByRole("switch", { name: "Learn from chats" })).toBeInTheDocument()
+    expect(screen.getByRole("switch", { name: "Learn from conversations" })).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("memory-nav-item-retrieval"))
     expect(screen.getByRole("heading", { name: "Retrieval" })).toBeInTheDocument()

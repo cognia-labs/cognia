@@ -22,8 +22,8 @@
     },
     "fidelityHint": {
       "contextual": "A new session is seeded with a replay of the transcript.",
-      "native-exact": "The runtime resumes this session exactly as its own.",
-      "structured": "Text and tool history carry over; runtime-private state does not.",
+      "native-exact": "The engine resumes this session exactly as its own.",
+      "structured": "Text and tool history carry over; engine-private state does not.",
       "summary-only": "Only a summary of the conversation carries over.",
       "unsupported": "This direction is not supported for this source."
     },

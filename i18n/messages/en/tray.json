@@ -11,7 +11,7 @@
   "automationKill": "🛑 Engage automation kill switch",
   "autostart": "Launch at login",
   "categories": {
-    "chat": "Chat",
+    "chat": "Conversations",
     "diagnostics": "Diagnostics",
     "goal": "Goal",
     "help": "Help",
@@ -27,7 +27,7 @@
     "muted": "Muted"
   },
   "islandToggle": "Toggle agent island",
-  "newChat": "Quick Chat",
+  "newChat": "New Conversation",
   "openLogs": "Open Log Panel",
   "pet": {
     "clean": "Clean",

@@ -336,7 +336,7 @@ describe("<GoalsMobileBody />", () => {
     await renderBody()
     await user.click(screen.getByTestId("mobile-goals-section-history"))
     expect(screen.getByTestId("empty-state")).toHaveTextContent(
-      "No goals yet. Use the /goal command in a chat to start one."
+      "No goals yet. Use the /goal command in a conversation to start one."
     )
     expect(screen.queryByTestId("mobile-goals-search")).not.toBeInTheDocument()
   })

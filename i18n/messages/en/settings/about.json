@@ -158,7 +158,7 @@
     "dismiss": "Dismiss",
     "fullChangelog": "View full changelog",
     "highlights": {
-      "claudeCodeClient": "Full Claude Code desktop client with chat, agents, and workflows",
+      "claudeCodeClient": "Full Claude Code desktop client with conversations, agents, and workflows",
       "crossPlatform": "One codebase across desktop (Tauri), web, and mobile (Capacitor)",
       "foundation": "Initial public foundation release",
       "pluginSystem": "Extensible plugin system with an in-app marketplace"

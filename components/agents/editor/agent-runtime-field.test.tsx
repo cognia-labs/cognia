@@ -81,7 +81,7 @@ beforeEach(() => {
 describe("AgentRuntimeField", () => {
   it("labels the field and reads the catalog without a provider or session", () => {
     renderField(undefined)
-    expect(screen.getByText("Default runtime")).toBeInTheDocument()
+    expect(screen.getByText("Default engine")).toBeInTheDocument()
     expect(
       screen.getByText(
         "Where a new conversation with this agent runs. You can still switch it in the composer."
@@ -96,7 +96,7 @@ describe("AgentRuntimeField", () => {
     expect(mockSelectorProps?.controlled?.selectedKey).toBeUndefined()
     expect(mockSelectorProps?.controlled?.defaultOption).toMatchObject({
       label: "Follow the app default",
-      description: "Whatever runtime new chats use",
+      description: "Whatever engine new conversations use",
       active: true,
     })
     expect(mockSelectorProps?.controlled?.unavailableLabel).toBeUndefined()
@@ -130,7 +130,7 @@ describe("AgentRuntimeField", () => {
     expect(mockSelectorProps?.controlled?.selectedKey).toBe("external:gone")
     expect(mockSelectorProps?.controlled?.unavailableLabel).toBe("gone (unavailable)")
     expect(screen.getByRole("status")).toHaveTextContent(
-      "This runtime isn't available on this device. New conversations will use the app default until you pick another."
+      "This engine isn't available on this device. New conversations will use the app default until you pick another."
     )
   })
 

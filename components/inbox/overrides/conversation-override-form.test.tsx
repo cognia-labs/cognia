@@ -402,7 +402,7 @@ describe("ConversationOverrideForm", () => {
     await user.click(screen.getByTestId("conv-override-character"))
     await user.click(await screen.findByRole("option", { name: "Bravo" }))
     await user.click(screen.getByTestId("conv-override-target"))
-    await user.click(screen.getByRole("option", { name: "Agent Team" }))
+    await user.click(screen.getByRole("option", { name: "Squad" }))
     await user.click(screen.getByTestId("team-picker-trigger"))
     await user.click(await screen.findByRole("option", { name: "Research Team" }))
     fireEvent.click(screen.getByTestId("conv-override-proactive"))

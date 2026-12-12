@@ -11,7 +11,7 @@
     "tooltip": "{count, plural, =1 {# provider span was} other {# provider spans were}} not recorded because no trace context was threaded through the call. The waterfall below is missing them."
   },
   "empty": {
-    "hint": "Agent runs, tool calls, chats and workflows record spans here. Start a conversation or run an agent, or widen the time range to see older telemetry.",
+    "hint": "Agent runs, tool calls, conversations and workflows record spans here. Start a conversation or run an agent, or widen the time range to see older telemetry.",
     "title": "No telemetry in this window",
     "widen": "Widen to last 30d"
   },
@@ -31,8 +31,8 @@
     },
     "surface": {
       "agent-rpc": "Agent RPC",
-      "agent-team": "Agent team",
-      "chat": "Chat",
+      "agent-team": "Squad",
+      "chat": "Conversation",
       "connector": "Connector",
       "embedding": "Embedding",
       "mcp": "MCP",
@@ -65,7 +65,7 @@
       "operation": "Operation",
       "project": "Project",
       "provider": "Provider",
-      "session": "Session",
+      "session": "Conversation",
       "surface": "Surface",
       "tool": "Tool"
     },

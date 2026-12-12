@@ -1,5 +1,5 @@
 {
-  "backToChat": "Back to chat",
+  "backToChat": "Back to conversation",
   "close": "Close",
   "customModes": "Custom Agent Modes",
   "customModesDesc": "Create and manage custom agent modes with specific tools, prompts, and behaviors.",
@@ -13,7 +13,7 @@
   "groupAppearance": "Appearance",
   "groupAuthoring": "Authoring",
   "groupCapabilities": "Tools & Capabilities",
-  "groupChat": "Chat",
+  "groupChat": "Conversation",
   "groupIntegrations": "Integrations",
   "groupModels": "Models & Providers",
   "groupPrivacy": "Data & Security",

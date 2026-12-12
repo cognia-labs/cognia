@@ -1,5 +1,5 @@
 {
-  "alwaysAllowTool": "Always allow this tool for the current session",
+  "alwaysAllowTool": "Always allow this tool for the current conversation",
   "approvalDescription": "An external agent is requesting permission to run this tool.",
   "approvalRequired": "Tool approval required",
   "approve": "Approve",

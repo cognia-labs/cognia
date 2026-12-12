@@ -732,7 +732,7 @@
       "label": "会话标识"
     },
     "sessionId": {
-      "label": "会话 ID"
+      "label": "对话 ID"
     },
     "sourceMessageId": {
       "label": "源消息 ID（可选）"
@@ -2797,13 +2797,13 @@
     },
     "members": {
       "add": "添加成员",
-      "empty": "还没有成员。小队至少需要一名。",
+      "empty": "还没有成员。群聊至少需要一名。",
       "hint": "['{ \"characterId\": \"...\", \"role\": \"researcher\" }']",
       "label": "成员（JSON 数组）",
       "rolePlaceholder": "角色（可选）"
     },
     "name": {
-      "label": "小队名称"
+      "label": "群聊名称"
     },
     "orchestration": {
       "label": "编排方式",
@@ -3006,7 +3006,7 @@
       "label": "Patch（JSON）"
     },
     "teamId": {
-      "label": "小队"
+      "label": "群聊"
     }
   },
   "template": {

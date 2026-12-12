@@ -101,7 +101,7 @@ describe("BrowserDownloadsPanel", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Open file" }))
       fireEvent.click(screen.getByRole("button", { name: "Show in folder" }))
-      fireEvent.click(screen.getByRole("button", { name: "Attach to chat" }))
+      fireEvent.click(screen.getByRole("button", { name: "Attach to conversation" }))
       fireEvent.click(screen.getByRole("button", { name: "Remove from list" }))
       fireEvent.click(screen.getByRole("button", { name: "Clear list" }))
     })
@@ -110,7 +110,7 @@ describe("BrowserDownloadsPanel", () => {
     expect(actions.attach).toHaveBeenCalled()
     expect(actions.remove).toHaveBeenCalled()
     expect(actions.clear).toHaveBeenCalled()
-    expect(toast.success).toHaveBeenCalledWith("Attached to the chat")
+    expect(toast.success).toHaveBeenCalledWith("Attached to the conversation")
   })
 
   it("explains failures", async () => {
@@ -120,10 +120,10 @@ describe("BrowserDownloadsPanel", () => {
     renderPanel(<BrowserDownloadsPanel downloads={[row()]} actions={actions} />)
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Open file" }))
-      fireEvent.click(screen.getByRole("button", { name: "Attach to chat" }))
+      fireEvent.click(screen.getByRole("button", { name: "Attach to conversation" }))
     })
     expect(toast.error).toHaveBeenCalledWith("Could not open the file")
-    expect(toast.error).toHaveBeenCalledWith("Open a chat session first")
+    expect(toast.error).toHaveBeenCalledWith("Open a conversation first")
     // A type Rust will not open offers "show in folder" instead.
     actions.open.mockResolvedValue("blocked")
     ;(toast.error as jest.Mock).mockClear()
@@ -143,10 +143,10 @@ describe("BrowserDownloadsPanel", () => {
     expect(actions.reveal).toHaveBeenCalled()
     actions.attach.mockResolvedValue("too-large")
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Attach to chat" }))
+      fireEvent.click(screen.getByRole("button", { name: "Attach to conversation" }))
     })
     expect(toast.error).toHaveBeenCalledWith(
-      "This file is larger than 64 MB and can't be attached to the chat."
+      "This file is larger than 64 MB and can't be attached to the conversation."
     )
   })
 

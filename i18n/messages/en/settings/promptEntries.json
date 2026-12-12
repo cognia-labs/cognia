@@ -9,7 +9,7 @@
   },
   "agent__browser-companion__grant": {
     "title": "Browser Companion access",
-    "description": "Tells the agent it may act in your real, signed-in browser tabs in a chat started from the extension."
+    "description": "Tells the agent it may act in your real, signed-in browser tabs in a conversation started from the extension."
   },
   "agent__builtin__Explore__identity": {
     "title": "Explore subagent",
@@ -153,7 +153,7 @@
   },
   "chat__a2ui__protocol": {
     "title": "A2UI protocol",
-    "description": "Protocol text read by the A2UI parser: teaches the model to build interactive UI blocks in chat replies."
+    "description": "Protocol text read by the A2UI parser: teaches the model to build interactive UI blocks in conversation replies."
   },
   "chat__brief-mode": {
     "title": "Brief mode",
@@ -177,7 +177,7 @@
   },
   "chat__compaction__handoff": {
     "title": "Compaction readiness",
-    "description": "Warns the agent that the chat may be compacted, so it restates key facts before long tool runs."
+    "description": "Warns the agent that the conversation may be compacted, so it restates key facts before long tool runs."
   },
   "chat__compaction__recovery": {
     "title": "Post-compaction recovery",
@@ -189,7 +189,7 @@
   },
   "chat__connector-capability__header": {
     "title": "IM channel: capability intro",
-    "description": "Tells the model which messaging platform carries the chat and that it supports only part of A2UI."
+    "description": "Tells the model which messaging platform carries the conversation and that it supports only part of A2UI."
   },
   "chat__connector-capability__native": {
     "title": "IM channel: native kinds",
@@ -212,8 +212,8 @@
     "description": "Inspect-only text sent when the app continues a reply that was cut off: pick up where it stopped and check state before repeating an action."
   },
   "chat__peer-delivery__frame": {
-    "title": "Message from another session",
-    "description": "Protocol text read by the host: wraps a message from another session as untrusted, never as your consent."
+    "title": "Message from another conversation",
+    "description": "Protocol text read by the host: wraps a message from another conversation as untrusted, never as your consent."
   },
   "chat__pet__history": {
     "title": "Pet recent history",
@@ -325,11 +325,11 @@
   },
   "chat__selection__explain": {
     "title": "Explain selected text",
-    "description": "Explains a passage you selected in a chat, defining jargon and unpacking code, in the selection panel."
+    "description": "Explains a passage you selected in a conversation, defining jargon and unpacking code, in the selection panel."
   },
   "chat__selection__translate": {
     "title": "Translate selected text",
-    "description": "Translates a passage you selected in a chat into your chosen language, keeping code and formatting."
+    "description": "Translates a passage you selected in a conversation into your chosen language, keeping code and formatting."
   },
   "chat__side-chat__contract": {
     "title": "Side chat contract",
@@ -417,7 +417,7 @@
   },
   "completion__suggestions__starter": {
     "title": "Starter suggestions",
-    "description": "Suggests opening messages you could send to start a new chat."
+    "description": "Suggests opening messages you could send to start a new conversation."
   },
   "completion__terminal": {
     "title": "Terminal command completion",
@@ -561,7 +561,7 @@
   },
   "developer__workflow__copilot": {
     "title": "Workflow Copilot",
-    "description": "The Workflow Copilot's role in the workflow editor chat: read first, propose changes, never edit directly."
+    "description": "The Workflow Copilot's role in the workflow editor conversation: read first, propose changes, never edit directly."
   },
   "developer__workflow__extract__system": {
     "title": "Extract node",
@@ -585,7 +585,7 @@
   },
   "developer__workflow__quick-action__selection-reference": {
     "title": "Copilot: work on selection",
-    "description": "Sent when you limit the Copilot chat to the workflow nodes you selected."
+    "description": "Sent when you limit the Copilot conversation to the workflow nodes you selected."
   },
   "developer__workflow__quick-action__suggest": {
     "title": "Copilot: suggest next node",
@@ -637,7 +637,7 @@
   },
   "generation__a2ui__enhance-execution": {
     "title": "Run summary card",
-    "description": "Writes a short summary and insights for a workflow run or chat, shown on its interactive page."
+    "description": "Writes a short summary and insights for a workflow run or conversation, shown on its interactive page."
   },
   "generation__canvas-suggestions__assist": {
     "title": "Canvas inline suggestions",
@@ -693,7 +693,7 @@
   },
   "generation__pet__hatch-sprite": {
     "title": "Pet sprite hatch draft",
-    "description": "Drafts a new chat asking an agent to create an animated pet sprite that you can then import."
+    "description": "Drafts a new conversation asking an agent to create an animated pet sprite that you can then import."
   },
   "generation__summary__conversation": {
     "title": "Conversation summary",
@@ -701,7 +701,7 @@
   },
   "generation__summary__selection": {
     "title": "Selection summary",
-    "description": "Summarizes material you selected in a chat, to show you or to seed a handoff."
+    "description": "Summarizes material you selected in a conversation, to show you or to seed a handoff."
   },
   "generation__template-assist__generate": {
     "title": "Template draft",
@@ -716,7 +716,7 @@
     "description": "Suggests a label and a short hint for each parameter slot in a message template."
   },
   "generation__title__chat": {
-    "title": "Chat title",
+    "title": "Conversation title",
     "description": "Names a conversation from its first exchange."
   },
   "generation__title__work": {
@@ -725,7 +725,7 @@
   },
   "generation__turn-label": {
     "title": "Turn label",
-    "description": "Labels a single chat turn in five words or fewer for the conversation timeline."
+    "description": "Labels a single conversation turn in five words or fewer for the conversation timeline."
   },
   "goal__continuation": {
     "title": "Goal continuation turn",
@@ -757,7 +757,7 @@
   },
   "knowledge__memory__episodic-distill": {
     "title": "Episodic memory distill",
-    "description": "After a chat goes idle, picks out decisions and events worth recalling in later sessions."
+    "description": "After a conversation goes idle, picks out decisions and events worth recalling in later conversations."
   },
   "knowledge__memory__episodic-distill__request": {
     "title": "Episodic memory request",
@@ -840,39 +840,39 @@
     "description": "Has a worker carry out one approved subtask in an isolated workspace and report honestly."
   },
   "team__auto__assess-routing": {
-    "title": "Team: routing assessment",
-    "description": "Recommends how to orchestrate an objective, from a single agent up to a full team."
+    "title": "Squad: routing assessment",
+    "description": "Recommends how to orchestrate an objective, from a single agent up to a full Squad."
   },
   "team__auto__clarify": {
-    "title": "Team: clarifying questions",
-    "description": "Decides whether an Agent Team objective needs a few clarifying questions before planning."
+    "title": "Squad: clarifying questions",
+    "description": "Decides whether a Squad objective needs a few clarifying questions before planning."
   },
   "team__auto__compose-roster": {
-    "title": "Team: roster composition",
-    "description": "Proposes a small team of specialists for an objective, with the lead first."
+    "title": "Squad: roster composition",
+    "description": "Proposes a small Squad of specialists for an objective, with the lead first."
   },
   "team__auto__decompose-tasks": {
-    "title": "Team: task breakdown",
+    "title": "Squad: task breakdown",
     "description": "Breaks an objective into up to 16 ordered tasks with assignees and dependencies."
   },
   "team__lead-review": {
-    "title": "Team: lead review",
-    "description": "Has the team lead approve a teammate's finished work or request changes."
+    "title": "Squad: lead review",
+    "description": "Has the Squad lead approve a teammate's finished work or request changes."
   },
   "team__lead__planning": {
-    "title": "Team: lead plan request",
-    "description": "Asks the team lead for a plan of 3 to 6 steps assigned to teammates."
+    "title": "Squad: lead plan request",
+    "description": "Asks the Squad lead for a plan of 3 to 6 steps assigned to teammates."
   },
   "team__lead__planning-system": {
-    "title": "Team: lead planning system prompt",
-    "description": "The default system prompt for a team lead's planning, requiring a single JSON plan block."
+    "title": "Squad: lead planning system prompt",
+    "description": "The default system prompt for a Squad lead's planning, requiring a single JSON plan block."
   },
   "team__ledger__judge": {
-    "title": "Team: stall judge",
-    "description": "Works out why an Agent Team has stalled and recommends one next action."
+    "title": "Squad: stall judge",
+    "description": "Works out why a Squad has stalled and recommends one next action."
   },
   "team__ledger__schema-hint": {
-    "title": "Team: stall verdict schema",
+    "title": "Squad: stall verdict schema",
     "description": "Protocol text read by the parser: the JSON shape the stall judge must return."
   },
   "team__pattern__adversarial-verify__lens-correctness": {
@@ -944,43 +944,43 @@
     "description": "Protocol text read by the parser: the JSON shape the final report must return."
   },
   "team__pr-feedback__reviewer": {
-    "title": "Team: PR reviewer",
-    "description": "The internal reviewer's role for an Agent Team: review only the pull request's changes."
+    "title": "Squad: PR reviewer",
+    "description": "The internal reviewer's role for a Squad: review only the pull request's changes."
   },
   "team__pr-feedback__reviewer-task": {
-    "title": "Team: PR review request",
+    "title": "Squad: PR review request",
     "description": "Names the pull request to review and asks the internal reviewer for a JSON verdict."
   },
   "team__rate-limit__nudge": {
-    "title": "Team: rate limit resume",
-    "description": "Posted to the team after a rate-limit cooldown, telling members to pick up where they stopped."
+    "title": "Squad: rate limit resume",
+    "description": "Posted to the Squad after a rate-limit cooldown, telling members to pick up where they stopped."
   },
   "team__replan__lead": {
-    "title": "Team: replan checkpoint",
+    "title": "Squad: replan checkpoint",
     "description": "Has the lead decide after each wave whether to continue, add, cancel, or change tasks."
   },
   "team__review__revision-request": {
-    "title": "Team: revision request",
+    "title": "Squad: revision request",
     "description": "The request sent back to a teammate with the lead's feedback, asking for a revision."
   },
   "team__structured__json-instruction": {
-    "title": "Team: JSON reply rule",
+    "title": "Squad: JSON reply rule",
     "description": "Protocol text read by the parser: tells a teammate to reply with one JSON block matching the schema."
   },
   "team__structured__retry-note": {
-    "title": "Team: JSON retry note",
+    "title": "Squad: JSON retry note",
     "description": "Protocol text read by the parser: asks a teammate for corrected JSON after an invalid reply."
   },
   "team__teammate__default-identity": {
-    "title": "Team: default teammate identity",
+    "title": "Squad: default teammate identity",
     "description": "The teammate system prompt used when nothing else sets one."
   },
   "team__teammate__task": {
-    "title": "Team: teammate task",
-    "description": "Hands a teammate its assigned task, its role, and the team goal."
+    "title": "Squad: teammate task",
+    "description": "Hands a teammate its assigned task, its role, and the Squad goal."
   },
   "team__teammate__upstream-results": {
-    "title": "Team: upstream results",
+    "title": "Squad: upstream results",
     "description": "Introduces the results of tasks a teammate depends on, placed before its own task."
   },
   "team__ultracode__plan-hint": {
@@ -1068,11 +1068,11 @@
     "description": "Protocol text for a coordinated thread: do the brief, verify it and end each turn with a result the coordinator receives."
   },
   "team__room__transcript-guide": {
-    "title": "Room transcript guide",
-    "description": "Protocol text above a team room's transcript: how speaker labels and indented continuation lines are read."
+    "title": "Group chat transcript guide",
+    "description": "Protocol text above a group chat's transcript: how speaker labels and indented continuation lines are read."
   },
   "team__room__handoff-protocol": {
-    "title": "Room hand-off protocol",
-    "description": "Protocol text for autonomous rooms: how a member hands the floor with @Name and ends the rounds with the stop tag."
+    "title": "Group chat hand-off protocol",
+    "description": "Protocol text for autonomous group chats: how a member hands the floor with @Name and ends the rounds with the stop tag."
   }
 }

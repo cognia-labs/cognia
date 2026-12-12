@@ -1,8 +1,8 @@
 {
   "action": {
-    "addFileToChat": "Add File to Chat",
-    "addSelectionToChat": "Add Selection to Chat",
-    "addToChat": "Add to Chat",
+    "addFileToChat": "Add File to Conversation",
+    "addSelectionToChat": "Add Selection to Conversation",
+    "addToChat": "Add to Conversation",
     "copy": "Copy",
     "copyConversationLink": "Copy Conversation Link",
     "copyPath": "Copy Path",
@@ -19,8 +19,8 @@
     "searchProject": "Search in Project"
   },
   "agent": {
-    "addedToChat": "Added {name} to chat context",
-    "addToChatFailed": "Couldn't add {name} to the chat"
+    "addedToChat": "Added {name} to conversation context",
+    "addToChatFailed": "Couldn't add {name} to the conversation"
   },
   "breadcrumbs": {
     "empty": "Empty folder",
@@ -78,17 +78,17 @@
     "brokerDisabled": {
       "label": "Agent drive off",
       "reason": {
-        "admin-disabled": "Your administrator turned off Cognia's managed IDE features. VS Code works normally, but Cognia can't drive it or send its context to chat.",
-        "install-failed": "The Cognia extension couldn't be installed in VS Code, so Cognia can't drive it or send its context to chat. Restart the Pro IDE to try again.",
+        "admin-disabled": "Your administrator turned off Cognia's managed IDE features. VS Code works normally, but Cognia can't drive it or send its context to the conversation.",
+        "install-failed": "The Cognia extension couldn't be installed in VS Code, so Cognia can't drive it or send its context to the conversation. Restart the Pro IDE to try again.",
         "protocol-incompatible": "The Cognia extension in VS Code is from a different version of Cognia and can't connect. Restart the Pro IDE to reinstall the matching one.",
-        "registration-failed": "Cognia couldn't create the connection key for this VS Code, so it can't drive it or send its context to chat. Restart the Pro IDE to try again."
+        "registration-failed": "Cognia couldn't create the connection key for this VS Code, so it can't drive it or send its context to the conversation. Restart the Pro IDE to try again."
       }
     },
     "brokerIssue": {
       "credential-replayed": "Cognia's Pro IDE connection key was used by something else in this workspace, so Cognia revoked it and issued a new one. If you didn't expect this, check what is running in the VS Code terminals and tasks.",
-      "install-failed": "The Cognia extension for VS Code failed its integrity check or couldn't be installed. VS Code is running, but Cognia can't drive the editor or send its context to chat. Restart the Pro IDE to try again.",
+      "install-failed": "The Cognia extension for VS Code failed its integrity check or couldn't be installed. VS Code is running, but Cognia can't drive the editor or send its context to the conversation. Restart the Pro IDE to try again.",
       "protocol-incompatible": "The Cognia extension in VS Code is from a different version of Cognia and can't connect. VS Code is running, but Cognia can't drive the editor. Restart the Pro IDE to reinstall the matching extension.",
-      "registration-failed": "Cognia couldn't create the Pro IDE connection key. VS Code is running, but Cognia can't drive the editor or send its context to chat. Restart the Pro IDE to try again."
+      "registration-failed": "Cognia couldn't create the Pro IDE connection key. VS Code is running, but Cognia can't drive the editor or send its context to the conversation. Restart the Pro IDE to try again."
     },
     "brokerProgress": {
       "applyEdit": "Applying agent edit",
@@ -183,9 +183,9 @@
     "openLocalVsCode": "Open in VS Code",
     "profileLabel": "Extension profile",
     "profileManaged": "Managed",
-    "profileManagedTooltip": "Pinned built-ins and Cognia plugins, including agent drive, chat context, and plugin IDE capabilities.",
+    "profileManagedTooltip": "Pinned built-ins and Cognia plugins, including agent drive, conversation context, and plugin IDE capabilities.",
     "profileNative": "Extensions",
-    "profileNativeTooltip": "Cognia plugins and your Open VSX extensions, including agent drive and chat context. Uses separate settings and extension directories from the managed profile.",
+    "profileNativeTooltip": "Cognia plugins and your Open VSX extensions, including agent drive and conversation context. Uses separate settings and extension directories from the managed profile.",
     "profileSwitchRestarts": "Switching profile starts a separate VS Code. Open editors and terminals stay in the other profile.",
     "relayGrant": {
       "approve": "Allow",
@@ -199,7 +199,7 @@
       "title": "Allow a paired device into VS Code?"
     },
     "remoteWorkbenchLabel": "Remote workbench",
-    "remoteWorkbenchTooltip": "The editor runs on the selected host. File operations, settings, workspace panels and Managed profile editor-to-chat actions use the paired host connection.",
+    "remoteWorkbenchTooltip": "The editor runs on the selected host. File operations, settings, workspace panels and Managed profile editor-to-conversation actions use the paired host connection.",
     "retry": "Retry",
     "revokedToMonaco": "Switched back to Monaco — the VS Code pane was taken by another editor or stopped.",
     "starting": "Starting VS Code…",
@@ -354,7 +354,7 @@
     "reopenClosed": "Reopen Closed Editor",
     "revert": "Revert File",
     "moveToOtherGroup": "Move Editor into Other Group",
-    "addToChat": "Add to Chat",
+    "addToChat": "Add to Conversation",
     "revealInExplorer": "Reveal in Explorer View"
   },
   "templates": {
@@ -449,7 +449,7 @@
   },
   "selectionToolbar": {
     "aria": "Selection actions",
-    "addToChat": "Add to chat",
+    "addToChat": "Add to conversation",
     "askAi": "Ask AI",
     "comment": "Comment"
   }

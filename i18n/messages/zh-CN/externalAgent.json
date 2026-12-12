@@ -103,7 +103,7 @@
   "detectionInstalled": "已安装",
   "detectionInstalledWithVersion": "已安装 v{version}",
   "detectionMissing": "未找到",
-  "detectionNotLocal": "远程运行时",
+  "detectionNotLocal": "远程引擎",
   "detectionPackageRunner": "启动时下载",
   "disabled": "外部 Agent 已禁用",
   "elicitation": {
@@ -571,7 +571,7 @@
       "unavailable": "CPU 时间未测量：{reason}"
     },
     "unmeasured": {
-      "shared_runtime": "引擎由多个会话共用",
+      "shared_runtime": "运行时由多个会话共用",
       "no_samples": "没有采到样本",
       "not_reported": "Host 没有报告",
       "other": "{reason}"
@@ -580,14 +580,14 @@
       "ledger": "等待本 Host 的{dimension}份额 {seconds} 秒",
       "ledgerAny": "排在更早的启动之后，等待 {seconds} 秒",
       "provider_full": "等待提供方腾出容量 {seconds} 秒",
-      "sessions": "等待引擎空出会话 {seconds} 秒",
+      "sessions": "等待运行时空出会话 {seconds} 秒",
       "unknown": "等待容量 {seconds} 秒",
       "person": "它在个人队列中等待"
     },
     "start": {
       "new": "新建沙箱，用时 {seconds} 秒",
-      "warm_runtime": "加入运行中的引擎，用时 {seconds} 秒",
-      "resumed_runtime": "重新启动已停止的引擎，用时 {seconds} 秒",
+      "warm_runtime": "加入运行中的运行时，用时 {seconds} 秒",
+      "resumed_runtime": "重新启动已停止的运行时，用时 {seconds} 秒",
       "restored_snapshot": "从快照恢复，用时 {seconds} 秒",
       "unknown": "启动用时 {seconds} 秒"
     },

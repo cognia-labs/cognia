@@ -54,7 +54,7 @@ const messages = {
       workspaceLabel: "Workspace",
       workspaceShared: "Share parent workspace",
       workspaceIndependent: "Independent workspace",
-      createAttached: "Create attached session",
+      createAttached: "Create attached conversation",
       attachedCreated: "Attached session created.",
       attachedCreateError: "Couldn't create attached session.",
       noAttached: "No attached sessions yet.",
@@ -128,7 +128,7 @@ describe("SessionCommunicationSheet", () => {
     fireEvent.change(screen.getByLabelText("Initial prompt"), {
       target: { value: "Check schema v155" },
     })
-    fireEvent.click(screen.getByRole("button", { name: "Create attached session" }))
+    fireEvent.click(screen.getByRole("button", { name: "Create attached conversation" }))
 
     await waitFor(() =>
       expect(createAttachedSession).toHaveBeenCalledWith({

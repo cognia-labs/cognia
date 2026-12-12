@@ -253,7 +253,7 @@ describe("ExternalAgentRail", () => {
     expect(codex).toContainElement(screen.getByTestId("agent-row-c2"))
     expect(codex).not.toContainElement(screen.getByTestId("agent-row-q1"))
     await user.click(screen.getByTestId("agent-rail-group-by"))
-    expect(screen.getByRole("menuitemradio", { name: "By runtime" })).toHaveAttribute(
+    expect(screen.getByRole("menuitemradio", { name: "By engine" })).toHaveAttribute(
       "aria-checked",
       "true"
     )

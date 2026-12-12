@@ -53,10 +53,10 @@ describe("MobileShortcutsEditor", () => {
     expect(screen.getByText("Drag to reorder")).toBeInTheDocument()
     const handle = screen.getByTestId("mobile-shortcuts-handle-workflows")
     expect(handle).toHaveAccessibleName("Reorder Workflows")
-    expect(screen.getByRole("button", { name: "Reorder New chat" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Reorder New conversation" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Reorder Me" })).toBeInTheDocument()
     expect(
-      within(screen.getByTestId("mobile-shortcuts-active-newChat")).getByText("New chat")
+      within(screen.getByTestId("mobile-shortcuts-active-newChat")).getByText("New conversation")
     ).toBeInTheDocument()
   })
 
@@ -162,7 +162,7 @@ describe("MobileShortcutsEditor", () => {
     it("moves a shortcut down with Space, ArrowDown, Space on its handle", async () => {
       const user = userEvent.setup()
       const { onChange } = renderEditor(["newChat", "search", "workflows"])
-      screen.getByRole("button", { name: "Reorder New chat" }).focus()
+      screen.getByRole("button", { name: "Reorder New conversation" }).focus()
       await user.keyboard(" ")
       await user.keyboard("{ArrowDown}")
       await user.keyboard(" ")

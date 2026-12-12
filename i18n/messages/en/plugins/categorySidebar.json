@@ -23,7 +23,7 @@
   },
   "capabilityName": {
     "a2ui": "A2UI",
-    "agent-team-template": "Agent team templates",
+    "agent-team-template": "Squad templates",
     "ai-provider": "AI providers",
     "auth-provider": "Auth providers",
     "automation": "Automation",
@@ -31,7 +31,7 @@
     "bot": "Bots",
     "canvas": "Canvas",
     "character-pack": "Character packs",
-    "chat-middleware": "Chat middleware",
+    "chat-middleware": "Conversation middleware",
     "cli-tools": "CLI tools",
     "command-hooks": "Command hooks",
     "commands": "Commands",

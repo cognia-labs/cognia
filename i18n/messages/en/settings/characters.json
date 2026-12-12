@@ -8,7 +8,7 @@
   },
   "addedToast": "Added \"{name}\".",
   "agentsEntry": {
-    "description": "{count, plural, one {Manage # agent — its detail, runtime, work, and AI-assisted creation — on the Agents page.} other {Manage # agents — their detail, runtime, work, and AI-assisted creation — on the Agents page.}}",
+    "description": "{count, plural, one {Manage # agent — its detail, engine, work, and AI-assisted creation — on the Agents page.} other {Manage # agents — their detail, engine, work, and AI-assisted creation — on the Agents page.}}",
     "open": "Open Agents",
     "title": "Agents moved to their own page"
   },
@@ -52,7 +52,7 @@
   "edit": "Edit",
   "editor": {
     "account": {
-      "description": "Pin sends from this character to a specific provider account. Inherit uses the session / settings default.",
+      "description": "Pin sends from this character to a specific provider account. Inherit uses the conversation / settings default.",
       "inherit": "Inherit",
       "label": "Account override",
       "optionLabel": "{provider}: {label}"
@@ -60,7 +60,7 @@
     "advanced": {
       "title": "Advanced overrides",
       "count": "{count, plural, one {# override} other {# overrides}}",
-      "description": "Per-agent overrides of app-level defaults. Anything left on “Inherit” follows Settings, and a session can still override most of these.",
+      "description": "Per-agent overrides of app-level defaults. Anything left on “Inherit” follows Settings, and a conversation can still override most of these.",
       "inherit": "Inherit app default",
       "inheritPlaceholder": "Inherit",
       "on": "On",
@@ -75,7 +75,7 @@
       },
       "provider": {
         "label": "Provider",
-        "description": "Provider this agent sends through. A session's provider choice still wins."
+        "description": "Provider this agent sends through. A conversation's provider choice still wins."
       },
       "thinking": {
         "label": "Extended thinking budget",
@@ -90,7 +90,7 @@
       },
       "a2ui": {
         "label": "A2UI surfaces",
-        "description": "Whether this agent may render interactive A2UI surfaces. A session or agent mode can still override it."
+        "description": "Whether this agent may render interactive A2UI surfaces. A conversation or agent mode can still override it."
       },
       "a2uiCatalog": {
         "label": "A2UI catalog",
@@ -102,8 +102,8 @@
         "default": "Default (on)"
       },
       "builtInSkills": {
-        "label": "Built-in skills in app chats",
-        "description": "Expose built-in skills (calendar, IM and similar) in desktop chats. Messaging-platform chats always get them.",
+        "label": "Built-in skills in app conversations",
+        "description": "Expose built-in skills (calendar, IM and similar) in desktop conversations. Messaging-platform chats always get them.",
         "default": "Default (off)"
       },
       "ocr": {
@@ -113,11 +113,11 @@
       },
       "workspaceConfinement": {
         "label": "Workspace confinement",
-        "description": "Confine built-in file and shell tools to the active workspace. A session override still wins."
+        "description": "Confine built-in file and shell tools to the active workspace. A conversation override still wins."
       },
       "toolFilter": {
         "label": "Tool filter",
-        "description": "Replaces the app-wide tool filter for this agent. A session filter replaces this one in turn."
+        "description": "Replaces the app-wide tool filter for this agent. A conversation filter replaces this one in turn."
       },
       "toolSearch": {
         "label": "Deferred tool loading",
@@ -187,12 +187,12 @@
         "label": "Allowed native tools"
       },
       "chatConsentMode": {
-        "description": "How the in-chat canUseTool modal behaves. Independent of the Rust gate — both can prompt.",
-        "label": "Chat-side prompt behaviour",
+        "description": "How the in-conversation canUseTool modal behaves. Independent of the Rust gate — both can prompt.",
+        "label": "Conversation-side prompt behaviour",
         "options": {
           "always-ask": "Always ask",
           "auto": "Auto (Rust gate decides)",
-          "session-grant": "Remember for session"
+          "session-grant": "Remember for conversation"
         }
       },
       "requireConsent": {
@@ -257,7 +257,7 @@
     "mcpServersHint": "Leave all unselected to mean \"use every enabled server\".",
     "memoryPolicy": {
       "description": "Choose which long-term memory actions this Agent may perform and which scopes it may access.",
-      "globalCeiling": "App-wide memory and privacy settings remain the upper bound. This policy can restrict access, but cannot grant access disabled globally or for the current session.",
+      "globalCeiling": "App-wide memory and privacy settings remain the upper bound. This policy can restrict access, but cannot grant access disabled globally or for the current conversation.",
       "operations": {
         "autoLearn": "Automatic learning",
         "create": "Create memories",
@@ -283,7 +283,7 @@
     "persona": {
       "description": "Optional tone and personality woven into the system prompt, plus a greeting and starter prompts.",
       "exemplarPrompts": "Starter prompts",
-      "exemplarPromptsHint": "One prompt per line — shown as quick-start chips on a new chat.",
+      "exemplarPromptsHint": "One prompt per line — shown as quick-start chips on a new conversation.",
       "exemplarPromptsPlaceholder": "Review my pull request\nDraft release notes",
       "openingMessage": "Opening message",
       "openingMessagePlaceholder": "Hi! What are we working on today?",
@@ -302,7 +302,7 @@
       "title": "Available on"
     },
     "pluginSkills": "Plugin skills",
-    "pluginSkillsHint": "Skills contributed by enabled plugins. They join this character's turns alongside its chat skills.",
+    "pluginSkillsHint": "Skills contributed by enabled plugins. They join this character's turns alongside its conversation skills.",
     "routing": {
       "description": "Choose separate targets for planning, execution, and lightweight utility work. Model aliases and Auto are supported by the existing router.",
       "execute": "Execute model",
@@ -475,7 +475,7 @@
       "unsupportedFormat": "Choose a source format for this file.",
       "reading": {
         "title": "Agent knowledge reading defaults",
-        "description": "Global defaults for all Agents. Character and session settings can override these values. How many excerpts a message takes from the knowledge bases is the shared budget in the retrieval settings.",
+        "description": "Global defaults for all Agents. Character and conversation settings can override these values. How many excerpts a message takes from the knowledge bases is the shared budget in the retrieval settings.",
         "enabled": "Enable progressive document reading",
         "maxCalls": "Maximum reading tool calls",
         "maxReadChars": "Characters per read",

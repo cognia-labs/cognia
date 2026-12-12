@@ -1475,8 +1475,8 @@
         "label": "按目标自动组建小队"
       },
       "create": {
-        "description": "新建一个小队。",
-        "label": "创建小队"
+        "description": "新建一个群聊。",
+        "label": "创建群聊"
       },
       "delegate": {
         "description": "以小队名义把子问题委派给数字孪生、后台 Agent、外部 Agent 或另一个小队，可选择等待结果。",
@@ -1509,8 +1509,8 @@
         }
       },
       "update": {
-        "description": "更新现有小队的成员或编排模式。",
-        "label": "更新小队"
+        "description": "更新现有群聊的成员或编排模式。",
+        "label": "更新群聊"
       }
     },
     "terminal": {
@@ -2103,7 +2103,7 @@
     },
     "terminal": {
       "command": {
-        "description": "当用户自己打开的终端 dock 标签页中有命令结束时触发。可按对话、项目、退出状态或命令子串过滤。",
+        "description": "当用户自己打开的终端 dock 标签页中有命令结束时触发。可按会话、项目、退出状态或命令子串过滤。",
         "label": "终端命令结束时"
       }
     },

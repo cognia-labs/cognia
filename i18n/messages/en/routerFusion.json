@@ -43,7 +43,7 @@
     "RESTRICTED_NOT_GRANTED": "Restricted data may not be sent to this provider.",
     "REVOKED": "Access to this model was revoked during the turn.",
     "ROLE_UNRESOLVABLE": "No model is available for one of the roles this mode needs, so the run could not start.",
-    "ROUTER_FUSION_DISABLED": "Router + Fusion for chat was switched off during the turn.",
+    "ROUTER_FUSION_DISABLED": "Router + Fusion for conversations was switched off during the turn.",
     "ROUTER_FUSION_UNAVAILABLE": "Router + Fusion is unavailable right now, so this cascade or panel turn did not run.",
     "ROUTE_EXPIRED": "The route chosen for this message expired before it was sent. Send it again.",
     "ROUTE_NO_SOLUTION": "No model fits this turn's budget, limits and data rules.",
@@ -73,7 +73,7 @@
     "label": "Router + Fusion",
     "notLedgered": "Not ledgered",
     "bypassed": "Router + Fusion was unavailable ({code}), so this turn used the original path and was not ledgered.",
-    "bypassedTripped": "Router + Fusion was unavailable ({code}) and is now paused for chat. Turns use the original path until you re-arm it in Settings.",
+    "bypassedTripped": "Router + Fusion was unavailable ({code}) and is now paused for conversations. Turns use the original path until you re-arm it in Settings.",
     "details": "Run details",
     "action": "Action",
     "mode": "Mode",
@@ -204,8 +204,8 @@
     "surfaceNeedsMaster": "Turn on the master switch first.",
     "surface": {
       "chat": {
-        "label": "Chat",
-        "desc": "Ordinary chat turns in the desktop app run as direct runs: capped, ledgered, rerouted only visibly, and refused rather than silently downgraded. Auto may also pick a Cascade or Panel rule you approved. Claude Code and Codex threads keep their own turns."
+        "label": "Conversations",
+        "desc": "Ordinary conversation turns in the desktop app run as direct runs: capped, ledgered, rerouted only visibly, and refused rather than silently downgraded. Auto may also pick a Cascade or Panel rule you approved. Claude Code and Codex threads keep their own turns."
       },
       "gatewayRuns": {
         "label": "Gateway runs",
@@ -241,7 +241,7 @@
       "trackedDesc": "Every call is reserved and settled. A model without an audited price is held at a conservative estimate and may overspend it.",
       "strict": "Strict",
       "strictDesc": "Only models with an audited price and per-call accounting may run; any other model is refused.",
-      "directCap": "Run cap per chat turn (USD)",
+      "directCap": "Run cap per conversation turn (USD)",
       "directCapDesc": "A turn is refused rather than exceed this cap.",
       "unknownReserve": "Hold per call without a price (USD)",
       "unknownReserveDesc": "In tracked mode, each call to a model without an audited price reserves this much.",
@@ -279,7 +279,7 @@
         },
         "cascade_verifiable": {
           "label": "Cascade for verifiable output",
-          "desc": "Requests that must match a JSON schema — through the Run API or the cognia/auto model — start on a cheap model and escalate if the check fails. A chat turn runs as a cascade only when you pick Cascade."
+          "desc": "Requests that must match a JSON schema — through the Run API or the cognia/auto model — start on a cheap model and escalate if the check fails. A conversation turn runs as a cascade only when you pick Cascade."
         },
         "panel_research": {
           "label": "Panel for research synthesis",
@@ -292,11 +292,11 @@
       }
     },
     "migration": {
-      "notice": "Your Auto routing was carried over: the economy rule is approved and your per-request cost limit became the chat run cap.",
+      "notice": "Your Auto routing was carried over: the economy rule is approved and your per-request cost limit became the conversation run cap.",
       "dismiss": "Got it",
       "restore": "Restore legacy Auto",
-      "restoreDesc": "Switch chat routing off and put Auto back exactly as it was before you turned chat routing on.",
-      "restored": "Legacy Auto restored and chat routing switched off."
+      "restoreDesc": "Switch conversation routing off and put Auto back exactly as it was before you turned conversation routing on.",
+      "restored": "Legacy Auto restored and conversation routing switched off."
     },
     "saveFailed": "Could not save the Router + Fusion settings.",
     "actions": {
@@ -415,10 +415,10 @@
     "panel": "Panel",
     "panelDesc": "Independent models answer, a judge compares them against evidence, and one answer is written. Text only, no agent tools.",
     "buffered": "Cascade and panel answers appear once they are verified.",
-    "paused": "Router + Fusion is paused for chat after repeated failures. Cascade and Panel turns are refused until you re-arm it in Settings → AI connections → Routing.",
+    "paused": "Router + Fusion is paused for conversations after repeated failures. Cascade and Panel turns are refused until you re-arm it in Settings → AI connections → Routing.",
     "engineNoteClaudeCode": "A Cascade or Panel you pick runs each role as one read-only Claude Code turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
     "engineNoteCodex": "A Cascade or Panel you pick runs each role as one read-only Codex turn: it can read this workspace but not change it, and a panel's judge decides on the answers themselves rather than run evidence.",
-    "autoDescOrdinary": "An ordinary turn. Router + Fusion routes ordinary chat turns only while chat routing is on in Settings.",
+    "autoDescOrdinary": "An ordinary turn. Router + Fusion routes ordinary conversation turns only while conversation routing is on in Settings.",
     "autoDescClaudeCode": "Claude Code's own turn, with its own retries and fallback model.",
     "autoDescCodex": "The Codex configuration's own turn."
   }

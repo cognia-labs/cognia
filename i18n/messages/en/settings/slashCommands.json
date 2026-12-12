@@ -4,7 +4,7 @@
     "localLacks": "This build cannot reach the command directories.",
     "needsDesktop": "User-scope commands live in ~/.claude/commands, outside every workspace, so they can only be created or edited from the desktop app.",
     "noHost": "Nothing is paired, so there is no filesystem to write commands to. Pair this browser with a host to author project commands.",
-    "projectNeedsWorkspace": "Open a workspace, or start a session with a working directory, to author project commands."
+    "projectNeedsWorkspace": "Open a workspace, or start a conversation with a working directory, to author project commands."
   },
   "builtin": "Built-in ({count})",
   "cancel": "Cancel",
@@ -38,7 +38,7 @@
     "nameLabel": "Name",
     "namePlaceholder": "e.g. refactor",
     "previewLabel": "Preview",
-    "projectNeedsCwd": "Project scope needs the active session to have a working directory set.",
+    "projectNeedsCwd": "Project scope needs the active conversation to have a working directory set.",
     "projectNotWritable": "Project commands need a host that can write this repository.",
     "removeTool": "Remove {tool}",
     "save": "Save",
@@ -46,9 +46,9 @@
     "saving": "Saving…",
     "scopeLabel": "Scope",
     "scopeProject": "Project (./.claude/commands)",
-    "scopeProjectHint": "Saved in the active session's working directory.",
+    "scopeProjectHint": "Saved in the active conversation's working directory.",
     "scopeUser": "User (~/.claude/commands)",
-    "scopeUserHint": "Available across every chat on this machine.",
+    "scopeUserHint": "Available across every conversation on this machine.",
     "titleCreate": "New custom command",
     "titleEdit": "Edit custom command",
     "webModeBanner": "Read-only preview. Saving needs the desktop app, or a paired host with a workspace open.",
@@ -71,6 +71,6 @@
   },
   "title": "Slash commands",
   "try": "Copy to clipboard",
-  "typeIntoComposer": "Type `/{name}` into the chat composer to run it.",
+  "typeIntoComposer": "Type `/{name}` into the conversation composer to run it.",
   "webModeBanner": "Custom command create / edit / delete needs the desktop build — file system writes are not available in web mode."
 }

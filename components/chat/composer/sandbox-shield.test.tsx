@@ -227,7 +227,7 @@ describe("SandboxShield component", () => {
     withIntl(<SandboxShield session={{ ...session, sandboxTier: "os" }} />)
     const shield = screen.getByTestId("sandbox-shield")
     expect(shield).toHaveAttribute("data-state", "external")
-    expect(shield).toHaveAttribute("aria-label", "Agent sandbox — external runtime")
+    expect(shield).toHaveAttribute("aria-label", "Agent sandbox — external engine")
     expect(shield).toHaveAttribute("data-pinned", "false")
     expect(screen.queryByTestId("sandbox-shield-unpin")).not.toBeInTheDocument()
     expect(screen.getByText(/built-in sandbox setting does not apply here/)).toBeInTheDocument()

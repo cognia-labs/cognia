@@ -991,7 +991,7 @@ it("sends a screenshot to the chat", async () => {
   sendScreenshotBytes.mockResolvedValue(true)
   renderPreview(makeSession())
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Send screenshot to chat" }))
+    fireEvent.click(screen.getByRole("button", { name: "Send screenshot to conversation" }))
   })
   expect(sendScreenshotBytes).toHaveBeenCalledWith("AAAA", {
     sessionId: "chat-1",

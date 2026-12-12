@@ -7,7 +7,7 @@
     "more": "More browser actions",
     "openExternal": "Open in external browser",
     "reload": "Reload",
-    "screenshot": "Send screenshot to chat",
+    "screenshot": "Send screenshot to conversation",
     "selectElement": "Select element",
     "stop": "Stop loading"
   },
@@ -37,10 +37,10 @@
     "cancel": "Cancel",
     "failed": "Could not send the comment",
     "hint": "Esc to dismiss · Ctrl+Enter to send",
-    "noSession": "Open a chat session first",
+    "noSession": "Open a conversation first",
     "placeholder": "Describe the change you want…",
-    "send": "Send to chat",
-    "sent": "Sent to chat",
+    "send": "Send to conversation",
+    "sent": "Sent to conversation",
     "title": "Comment on this element"
   },
   "cookieImport": {
@@ -134,7 +134,7 @@
     "downloaded": "Flow saved to disk",
     "empty": "Interact with the page — your clicks, typing and key presses are captured here.",
     "export": "Export",
-    "exportAgent": "Send to chat",
+    "exportAgent": "Send to conversation",
     "exportJson": "Flow JSON",
     "exportPlaywright": "Playwright test",
     "exported": "Copied to clipboard",
@@ -235,7 +235,7 @@
   },
   "screenshot": {
     "failed": "Could not capture the preview",
-    "sent": "Screenshot sent to chat"
+    "sent": "Screenshot sent to conversation"
   },
   "title": "Browser",
   "tools": {

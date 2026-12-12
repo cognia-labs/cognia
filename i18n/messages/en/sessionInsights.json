@@ -28,7 +28,7 @@
       },
       "costPerCommit": {
         "healthy": "${cost} per commit across {commits} commit(s).",
-        "info": "No commits this session.",
+        "info": "No commits in this conversation.",
         "warning": "${cost} per commit across {commits} commit(s) — expensive iterations."
       },
       "overhead": {
@@ -80,7 +80,7 @@
     "tools": "Tool calls",
     "turns": "Turns"
   },
-  "loading": "Analyzing session…",
+  "loading": "Analyzing conversation…",
   "models": {
     "title": "Per-model usage",
     "turns": "{count} turns"
@@ -108,7 +108,7 @@
     "snapshot": "Test snapshot {index}",
     "title": "Test results"
   },
-  "title": "Session insights",
+  "title": "Conversation insights",
   "units": {
     "tokPerSec": "{value} tok/s"
   },

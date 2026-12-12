@@ -113,7 +113,7 @@ it("previews an upload through the chat file preview and lists details and conve
   await user.click(screen.getByRole("button", { name: "Design chat" }))
   expect(goToSession).toHaveBeenCalledWith("s1", expect.anything())
   await user.click(screen.getByRole("button", { name: "Open" }))
-  await user.click(screen.getByRole("button", { name: "Use in chat" }))
+  await user.click(screen.getByRole("button", { name: "Use in a conversation" }))
   await user.click(screen.getByRole("button", { name: "Download" }))
   await user.click(screen.getByRole("button", { name: "Add to favorites" }))
   expect(a.open).toHaveBeenCalledWith(e)

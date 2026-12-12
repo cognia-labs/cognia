@@ -41,8 +41,8 @@
     "label": "Conversation type",
     "options": {
       "all": "All types",
-      "dm": "Chats",
-      "team": "Team"
+      "dm": "Conversations",
+      "team": "Group chat"
     }
   },
   "label": "Filter and sort",
@@ -74,7 +74,7 @@
   },
   "sections": {
     "location": "Workspace & folder",
-    "agent": "Agent & team",
+    "agent": "Agent & group chat",
     "model": "Model & provider"
   },
   "selectedSummary": "{count, plural, one {# selected} other {# selected}}",
@@ -91,9 +91,9 @@
     }
   },
   "team": {
-    "label": "Team",
-    "any": "Any team",
-    "unassigned": "No team"
+    "label": "Group chat",
+    "any": "Any group chat",
+    "unassigned": "No group chat"
   },
   "views": {
     "label": "Views",

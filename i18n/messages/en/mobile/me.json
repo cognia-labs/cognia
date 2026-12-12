@@ -228,9 +228,9 @@
     "cleanupDeepTitle": "Deep clean",
     "cleanupDescription": "Free up space by removing cached and old data.",
     "cleanupFreedToast": "Freed {freed}.",
-    "cleanupQuickDescription": "Clear caches and temporary data. Safe — keeps your chats.",
+    "cleanupQuickDescription": "Clear caches and temporary data. Safe — keeps your conversations.",
     "cleanupQuickTitle": "Quick clean",
-    "cleanupRowDescription": "Quick clean keeps your chats. Deep clean also drops old data.",
+    "cleanupRowDescription": "Quick clean keeps your conversations. Deep clean also drops old data.",
     "cleanupTitle": "Clean up storage",
     "clearCategory": "Clear {category}",
     "clearConfirmAction": "Clear",
@@ -316,7 +316,7 @@
     "toastNoHost": "No host is paired, so there is nothing to sync from. Pair a host first."
   },
   "syncRow": "Sync status",
-  "teamsRow": "Teams",
+  "teamsRow": "Group chats",
   "terminalRow": "Terminal",
   "title": "Me",
   "todayStats": {
@@ -325,7 +325,7 @@
     "backupNever": "Never",
     "backupStale": "Backup overdue",
     "drafts": "Drafts",
-    "sessions": "Sessions",
+    "sessions": "Conversations",
     "storage": "Storage",
     "usageCost": "Spend",
     "usageTokens": "Tokens"
@@ -335,7 +335,7 @@
   "webSearchRow": "Web search",
   "workflowsSettingsRow": "Workflow settings",
   "workspaceRow": "Workspace",
-  "chatTemplatesRow": "Chat templates",
+  "chatTemplatesRow": "Conversation templates",
   "templatesRow": "Template catalog",
   "petRow": "Pet",
   "searchProviders": {

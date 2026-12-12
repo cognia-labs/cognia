@@ -80,5 +80,5 @@
     "recursive_provider": "A plugin cannot route decisions through its own provider.",
     "provider_error": "The provider failed to answer."
   },
-  "privacy": "Chat text sent for a decision has emails, phone numbers, IDs and keys replaced with placeholders first. Remote endpoints receive only that redacted text."
+  "privacy": "Conversation text sent for a decision has emails, phone numbers, IDs and keys replaced with placeholders first. Remote endpoints receive only that redacted text."
 }

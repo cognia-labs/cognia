@@ -56,7 +56,7 @@ describe("WorkspaceContextSummary", () => {
       />
     )
     expect(screen.getByTestId("workspace-context-knowledge")).toHaveTextContent(
-      "not injected into chat"
+      "not injected into conversations"
     )
   })
 

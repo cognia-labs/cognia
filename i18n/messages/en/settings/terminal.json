@@ -80,7 +80,7 @@
     "label": "Custom terminal glyphs"
   },
   "exposeDockToAgents": {
-    "helper": "Lets the chat agent drive your visible terminal tabs via the synthetic terminal_dock_* MCP tools. The agent shares the same PTY you see — one shell, one cwd, one history. Each tab requires per-session consent. Off by default.",
+    "helper": "Lets the conversation agent drive your visible terminal tabs via the synthetic terminal_dock_* MCP tools. The agent shares the same PTY you see — one shell, one cwd, one history. Each tab requires per-conversation consent. Off by default.",
     "label": "Expose dock to agents"
   },
   "fontFamily": {
@@ -223,7 +223,7 @@
     "label": "Rescale overlapping glyphs"
   },
   "runInDockTimeout": {
-    "helper": "How long the chat 'Run in dock' affordance and the agent's terminal_dock_write tool wait for a command_end OSC 633 event before timing out. Per-call overrides win; this is the floor. Range 5–600, default 60.",
+    "helper": "How long the conversation 'Run in dock' affordance and the agent's terminal_dock_write tool wait for a command_end OSC 633 event before timing out. Per-call overrides win; this is the floor. Range 5–600, default 60.",
     "label": "Run-in-dock timeout (seconds)"
   },
   "sandboxed": {

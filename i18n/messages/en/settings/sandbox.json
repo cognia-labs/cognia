@@ -9,10 +9,10 @@
     "title": "Canvas code sandbox"
   },
   "claudeCodeRuntime": {
-    "title": "Claude Code runtime",
-    "description": "Run mode, sandbox capabilities and bounded unattended retry for the Claude Agent SDK runtime.",
+    "title": "Claude Code engine",
+    "description": "Run mode, sandbox capabilities and bounded unattended retry for the Claude Agent SDK engine.",
     "engineMode": {
-      "label": "Default mode for chat threads",
+      "label": "Default mode for conversations",
       "description": "Enhanced runs Claude Code on its own system prompt with Cognia's context appended, loads a trusted project's CLAUDE.md, skills and agents natively, and leaves out Cognia tools Claude Code already has. Pure adds nothing of Cognia's and also loads your ~/.claude settings, so it behaves as the CLI does. A thread can pick its own mode from the composer's More menu."
     },
     "namespaces": {
@@ -35,11 +35,11 @@
       "description": "How often to check whether a supported subscription usage limit has cleared. Enter 1–180 minutes."
     },
     "invalidMinutes": "Enter a whole number from 1 to 180.",
-    "saveError": "Could not save Claude Code runtime preferences. Try again."
+    "saveError": "Could not save Claude Code engine preferences. Try again."
   },
   "description": "Per-platform OS sandbox for high-risk tools (Bash / Edit / Write / text_editor). When unavailable, strict mode refuses these tool calls instead of bypassing isolation.",
   "enable": {
-    "description": "Run high-risk tools through the OS sandbox by default in every session. Individual sessions and characters can still override this.",
+    "description": "Run high-risk tools through the OS sandbox by default in every conversation. Individual conversations and characters can still override this.",
     "label": "Enable sandbox by default",
     "note": "Strict mode: when the sandbox backend is unavailable, sandboxed tool calls are refused rather than run unconfined.",
     "title": "Default sandbox"
@@ -74,7 +74,7 @@
     },
     "title": "Resource & network ceiling",
     "readableRoots": {
-      "description": "One absolute directory per line. Shell read requests are limited to these directories, writable roots, session workspace roots and the command's working directory. Requests for a parent directory narrow to allowed roots; other paths are refused. Native Computer Use also uses these roots. macOS keeps global reads with secret hiding.",
+      "description": "One absolute directory per line. Shell read requests are limited to these directories, writable roots, conversation workspace roots and the command's working directory. Requests for a parent directory narrow to allowed roots; other paths are refused. Native Computer Use also uses these roots. macOS keeps global reads with secret hiding.",
       "label": "Readable roots",
       "errorAbsolute": "{path} must be an absolute directory path without control characters.",
       "placeholder": "/opt/toolchain\n/shared/reference"
@@ -105,10 +105,10 @@
       "adapterMissing": "Enable the E2B Sandbox plugin before selecting this tier.",
       "probeFailed": "The active OS confinement check failed. Review the probe diagnostic above, then retry verification.",
       "probeRequired": "Run Verify confinement successfully before selecting this tier.",
-      "workspaceRequired": "Execution also requires a session backed by an existing E2B workspace.",
+      "workspaceRequired": "Execution also requires a conversation backed by an existing E2B workspace.",
       "windowsFilesystemInert": "Windows filesystem enforcement is inactive: requests carrying roots are refused. Network Off and Allowlist are also unavailable."
     },
-    "description": "Which sandbox layer runs Bash / Edit / Write when a session has sandbox enabled. Characters can override.",
+    "description": "Which sandbox layer runs Bash / Edit / Write when a conversation has sandbox enabled. Characters can override.",
     "microvm": {
       "description": "Routes calls to an ephemeral Firecracker microVM via the cognia-e2b-sandbox plugin. Requires @e2b/sdk + E2B_API_KEY.",
       "label": "microVM (e2b Firecracker)"

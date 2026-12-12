@@ -94,7 +94,7 @@ test("@smoke entering a conversation from home preserves the expanded sidebar", 
   if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click()
   await expect(toggle).toHaveAttribute("aria-pressed", "true")
 
-  await page.getByRole("button", { name: "New chat", exact: true }).first().click()
+  await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
   await expect(page.getByTestId("welcome-composer")).toBeVisible()
   await page.setViewportSize({ width: 1024, height: 900 })
   const conversation = page.getByRole("button", { name: "Narrow window task", exact: true })

@@ -80,7 +80,7 @@ describe("WorkspaceAgentsWorking", () => {
       `Agent task · started ${new Date(NOW.getTime() - 5 * 60_000).toISOString()}`
     )
     expect(first).toHaveTextContent("Running")
-    const openSession = within(first).getByRole("link", { name: "Open session" })
+    const openSession = within(first).getByRole("link", { name: "Open conversation" })
     expect(openSession).toHaveAttribute("href", "/?session=s-1")
 
     const second = screen.getByTestId("workspace-agent-run-r2")

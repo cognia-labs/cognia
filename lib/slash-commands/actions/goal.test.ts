@@ -125,7 +125,7 @@ afterEach(() => {
 describe("dispatchGoalSubcommand — guards", () => {
   it("requires an active session", async () => {
     const out = await dispatchGoalSubcommand(ctx({ activeSessionId: null }))
-    expect(out?.system).toMatch(/Start a chat session first/)
+    expect(out?.system).toMatch(/Start a conversation first/)
   })
 
   it("refuses while a turn is streaming", async () => {
@@ -349,7 +349,7 @@ describe("dispatchGoalSubcommand — localized replies", () => {
 
   it("en: guard and usage replies render the full copy", async () => {
     expect((await dispatchGoalSubcommand(ctx({ activeSessionId: null })))?.system).toBe(
-      "Start a chat session first — `/goal` operates inside an active session."
+      "Start a conversation first — `/goal` operates inside an active conversation."
     )
     expect((await dispatchGoalSubcommand(ctx({ chatStatus: "streaming" })))?.system).toBe(
       "The current turn is still streaming — `/goal` waits for the response to finish before changing the active goal."
@@ -358,7 +358,7 @@ describe("dispatchGoalSubcommand — localized replies", () => {
       "Usage: `/goal <what you want to accomplish>`. Example: `/goal write a haiku about winter`."
     )
     expect((await dispatchGoalSubcommand(ctx({ args: "status" })))?.system).toBe(
-      "No active goal in this session. Start one with `/goal <what you want to accomplish>`."
+      "No active goal in this conversation. Start one with `/goal <what you want to accomplish>`."
     )
     expect((await dispatchGoalSubcommand(ctx({ args: "update" })))?.system).toBe(
       "Usage: `/goal update <new objective>`."

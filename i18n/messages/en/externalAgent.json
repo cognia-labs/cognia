@@ -2,7 +2,7 @@
   "availableCommands": "Available Commands",
   "builtIn": "Built-in",
   "builtInAgent": "Built-in Agent",
-  "builtInAgentDesc": "Use Cognia's bundled Claude SDK runtime",
+  "builtInAgentDesc": "Use Cognia's bundled Claude SDK engine",
   "capabilities": {
     "notNegotiated": "No capability profile yet — connect the agent to negotiate one.",
     "protocol": "Protocol: {protocol}",
@@ -41,10 +41,10 @@
       "oneWorkspacePerSession": "one workspace per session, so it works in the primary repository only",
       "oneSessionLocation": "one location per session, so it works in the primary repository only",
       "noLocalRoots": "a remote agent has no access to local folders",
-      "cancelKillsRuntime": "cancelling ends the whole runtime, not just the turn",
+      "cancelKillsRuntime": "cancelling ends the whole engine, not just the turn",
       "notNegotiated": "the agent did not advertise it during initialize",
       "committedRepliesOnly": "this channel reports committed replies only",
-      "attachmentStoreUnavailable": "this runtime has no attachment store to hand the bytes to",
+      "attachmentStoreUnavailable": "this engine has no attachment store to hand the bytes to",
       "nativeSummarizeRoute": "served by the provider's own summarize route",
       "noManifestRow": "nothing describes this protocol's capabilities",
       "adapterMethodMissing": "Cognia's adapter does not implement it",
@@ -103,7 +103,7 @@
   "detectionInstalled": "Installed",
   "detectionInstalledWithVersion": "Installed v{version}",
   "detectionMissing": "Not found",
-  "detectionNotLocal": "Remote runtime",
+  "detectionNotLocal": "Remote engine",
   "detectionPackageRunner": "Fetched on launch",
   "disabled": "External Agents Disabled",
   "elicitation": {
@@ -156,13 +156,13 @@
     "editLabel": "Edit {name}",
     "actionsLabel": "Actions for {name}",
     "editTitle": "Edit host configuration",
-    "createDescription": "Choose a runtime, then configure it on the paired host."
+    "createDescription": "Choose an engine, then configure it on the paired host."
   },
   "lifecycle": {
     "statusLabel": {
       "needsCredentials": "Needs credentials",
       "needsConsent": "Needs your permission",
-      "needsRuntime": "Runtime not installed",
+      "needsRuntime": "Engine not installed",
       "blocked": "Cannot start"
     },
     "noReason": "Cognia stopped this agent and did not record why. Re-check its settings."
@@ -174,13 +174,13 @@
     "credentialMissing": "A required credential is missing. Re-enter it in this agent's settings.",
     "integrityFailed": "The download did not match its expected checksum, so it was not installed.",
     "platformUnsupported": "This agent cannot run on this device.",
-    "runtimeMissing": "This agent's runtime is not installed. Install it, then try again.",
-    "runtimeReferenced": "Another agent still uses this runtime, so it was not removed.",
+    "runtimeMissing": "This agent's engine is not installed. Install it, then try again.",
+    "runtimeReferenced": "Another agent still uses this engine, so it was not removed.",
     "sessionLimitReached": "This agent already has as many sessions open as it allows. Close one, or raise its session limit.",
-    "stateIsolationUnsupported": "This agent's runtime cannot keep its state separate. Switch the agent to share the runtime's own state, then try again.",
+    "stateIsolationUnsupported": "This agent's engine cannot keep its state separate. Switch the agent to share the engine's own state, then try again.",
     "unknown": "Something went wrong. Nothing was changed.",
     "versionUncertified": "This version has not been certified. Review the details and confirm before running it.",
-    "versionUnsupported": "The installed version is not supported. Update the runtime and try again."
+    "versionUnsupported": "The installed version is not supported. Update the engine and try again."
   },
   "manage": "Manage",
   "manageAgents": "Manage Agents",
@@ -188,7 +188,7 @@
     "terminalAgents": {
       "title": "Terminal agents",
       "terminalOnly": "Native terminal",
-      "limitations": "These agents run as user-operated terminal sessions using their native accounts, network access and tool permissions. Cognia chat approvals, prompt filtering, structured events and chat resume/fork do not apply. Interact and sign in directly in the terminal.",
+      "limitations": "These agents run as user-operated terminal sessions using their native accounts, network access and tool permissions. Cognia conversation approvals, prompt filtering, structured events and conversation resume/fork do not apply. Interact and sign in directly in the terminal.",
       "workspace": "Workspace",
       "currentWorkspace": "Current workspace",
       "directory": "Working directory on the terminal host",
@@ -271,7 +271,7 @@
       "unknown": "unknown",
       "yes": "yes",
       "sectionStatus": "Status",
-      "sectionRuntime": "Runtime",
+      "sectionRuntime": "Engine",
       "sectionContract": "Contract",
       "sectionNextSteps": "What to do next",
       "sectionLatestRun": "Latest run",
@@ -405,9 +405,9 @@
     "tabSessions": "Sessions",
     "tabDiagnostics": "Diagnostics",
     "tabCompatibility": "Compatibility",
-    "sessionsHint": "Sessions this agent keeps on its own side. Open one to continue it as a chat — the agent keeps its earlier context.",
-    "openInChat": "Open in chat",
-    "openInChatFailed": "Couldn't open this session in a chat.",
+    "sessionsHint": "Sessions this agent keeps on its own side. Open one to continue it as a conversation — the agent keeps its earlier context.",
+    "openInChat": "Open in a conversation",
+    "openInChatFailed": "Couldn't open this session in a conversation.",
     "untitledSession": "Untitled session",
     "archivedSession": "Archived",
     "updatedAt": "Updated {time}",
@@ -445,7 +445,7 @@
       },
       "hermes-agent": {
         "setup": "Install Hermes with its ACP extra, configure the native provider with hermes model, and verify hermes acp --check. Cognia uses the daemon-aware ACP cancellation path.",
-        "environment": "HERMES_HOME selects native state; default ~/.hermes. Configure the native provider rather than placing credentials in chat prompts."
+        "environment": "HERMES_HOME selects native state; default ~/.hermes. Configure the native provider rather than placing credentials in conversation prompts."
       },
       "oh-my-pi": {
         "setup": "Install @oh-my-pi/pi-coding-agent or the official omp binary and configure its native provider. Cognia launches omp acp with guarded client file and terminal ports inside the host sandbox.",
@@ -616,12 +616,12 @@
   },
   "runCommand": "Run /{name}",
   "runtimes": {
-    "title": "Installed runtimes",
+    "title": "Installed engines",
     "description": "What your configured agents actually run, and whether Cognia has certified that version.",
     "refresh": "Re-check",
-    "hostCannotInspect": "This device cannot see installed runtimes. Open Cognia on your desktop to check them.",
-    "emptyTitle": "No runtimes to check yet",
-    "emptyDescription": "Runtimes appear here once you configure an agent that uses one.",
+    "hostCannotInspect": "This device cannot see installed engines. Open Cognia on your desktop to check them.",
+    "emptyTitle": "No engines to check yet",
+    "emptyDescription": "Engines appear here once you configure an agent that uses one.",
     "detectedVersion": "Installed version",
     "versionUnknown": "Not detected",
     "supportedRange": "Supported versions",
@@ -630,7 +630,7 @@
     "usedBy": "Used by agents",
     "activeSessions": "Sessions running now",
     "openDocs": "Installation and update instructions",
-    "unpinnedLaunch": "This runtime is fetched fresh from the package registry every time it starts, so the version above describes the last run and can change without asking you.",
+    "unpinnedLaunch": "This engine is fetched fresh from the package registry every time it starts, so the version above describes the last run and can change without asking you.",
     "ownership": {
       "managed": "Installed by Cognia",
       "system": "Installed by you",
@@ -647,8 +647,8 @@
       "certified": "Cognia has tested this exact version with this agent.",
       "supportedUncertified": "Cognia has not tested this version. It will run, but problems with it are not covered.",
       "unsupported": "This version is outside the range this agent supports. Update it before relying on it.",
-      "unparseable": "The runtime did not report a version Cognia could read, so it cannot be checked.",
-      "missing": "Cognia could not find this runtime on this device. Install it, then re-check."
+      "unparseable": "The engine did not report a version Cognia could read, so it cannot be checked.",
+      "missing": "Cognia could not find this engine on this device. Install it, then re-check."
     }
   },
   "selectAgent": "Select Agent",
@@ -691,8 +691,8 @@
     "backoffFixed": "Fixed",
     "backoffFixedDelay": "Fixed Delay",
     "backoffStrategy": "Backoff Strategy",
-    "chatFailurePolicy": "Chat Failure Policy",
-    "chatFailurePolicyDesc": "Behavior when external agent execution fails in chat mode",
+    "chatFailurePolicy": "Conversation Failure Policy",
+    "chatFailurePolicyDesc": "Behavior when external agent execution fails in conversation mode",
     "chatFailurePolicyFallback": "Fallback to built-in agent",
     "chatFailurePolicyStrict": "Strict failure (no fallback)",
     "codexAppServer": {
@@ -745,7 +745,7 @@
     "codexNetworkAccess": "Network access",
     "codexNetworkAccessDesc": "Allow sandboxed commands to reach the network.",
     "codexReasoningSummary": "Reasoning summary",
-    "codexEngineMode": "Default mode for chat threads",
+    "codexEngineMode": "Default mode for conversations",
     "codexEngineModeDescription": "Enhanced keeps Codex on its own instructions and ~/.codex configuration and adds a short note about Cognia. Pure adds nothing. A thread can pick its own mode from the composer's More menu.",
     "codexSandboxDangerFullAccess": "Full access (dangerous)",
     "codexSandboxMode": "Sandbox mode",
@@ -769,7 +769,7 @@
     "cwdPlaceholder": "Leave empty for current directory",
     "deepseekHarness": {
       "approvalNotice": "Native SDK tools cannot request approval during a turn, so their authority is fixed at startup. Cognia tools follow the host permission policy.",
-      "cancelNotice": "Cancelling a turn closes the runtime: this transport has no mid-turn cancel.",
+      "cancelNotice": "Cancelling a turn closes the engine: this transport has no mid-turn cancel.",
       "capabilities": "Transport observations and controls",
       "capabilityApproval": "Mid-turn approval",
       "capabilityCancel": "Cancel a single turn",
@@ -782,25 +782,25 @@
       "capabilityUsage": "Token usage",
       "channel": "Channel",
       "checking": "Checking…",
-      "description": "Cognia installs a pinned version of the official DeepSeek Harness runtime in an isolated directory and verifies its packages and launch profiles before use.",
+      "description": "Cognia installs a pinned version of the official DeepSeek Harness engine in an isolated directory and verifies its packages and launch profiles before use.",
       "doctor": "Check",
       "experimentalBadge": "Experimental",
       "experimentalNotice": "Upstream is a developer preview and warns of compatibility-breaking changes. Cognia pins an exact version and refuses to start on drift.",
       "findings": {
-        "channelMalformed": "No runtime is installed, or its manifest is unreadable.",
-        "compositionDigestMismatch": "The runtime composition on disk was modified after certification.",
+        "channelMalformed": "No engine is installed, or its manifest is unreadable.",
+        "compositionDigestMismatch": "The engine composition on disk was modified after certification.",
         "dependenciesMissing": "Required DeepSeek Harness packages or entrypoint are missing from node_modules.",
         "lockfileDigestMismatch": "Installed packages no longer match the certified lockfile.",
         "nativeToolchainMissing": "This profile needs a C/C++ toolchain that is not available.",
-        "nodeVersionUnsupported": "The available Node.js version is older than this runtime requires.",
-        "platformUnsupported": "This runtime was not certified for the current platform.",
+        "nodeVersionUnsupported": "The available Node.js version is older than this engine requires.",
+        "platformUnsupported": "This engine was not certified for the current platform.",
         "startupCheckFailed": "The managed DeepSeek Harness launcher failed its credential-free startup check.",
         "strayPatchLayer": "An unmanaged patch layer was found; it can add tools the certified profile does not include."
       },
-      "healthy": "Runtime is healthy.",
+      "healthy": "Engine is healthy.",
       "install": "Install",
-      "installFailed": "Install failed. The previous runtime was left in place.",
-      "installSucceeded": "DeepSeek Harness runtime installed.",
+      "installFailed": "Install failed. The previous engine was left in place.",
+      "installSucceeded": "DeepSeek Harness engine installed.",
       "installed": "Installed",
       "installing": "Installing…",
       "notInstalled": "Not installed",
@@ -812,7 +812,7 @@
       "reinstall": "Reinstall",
       "rollback": "Roll back to previous",
       "recoveryConflictTitle": "Interrupted upgrade recovery required",
-      "recoveryConflictDesc": "Both the live runtime and a previous backup exist on disk. Inspect the verified slots below and choose which copy to keep.",
+      "recoveryConflictDesc": "Both the live engine and a previous backup exist on disk. Inspect the verified slots below and choose which copy to keep.",
       "recoverySlotLive": "Current copy",
       "recoverySlotPrevious": "Previous backup",
       "recoveryVerified": "Verified",
@@ -821,18 +821,18 @@
       "recoverUseLive": "Keep current version",
       "remove": "Remove",
       "removeCancel": "Cancel",
-      "removeConfirm": "Remove runtime (keep local data)",
-      "removeConfirmKeepData": "Remove the installed DeepSeek Harness runtime files? Local sessions and private runtime data (sessions, dsh-home) will be kept for future reinstalls.",
-      "removeConfirmPurgeData": "Remove the DeepSeek Harness runtime AND permanently delete all local native sessions and private runtime data (sessions, dsh-home)? This cannot be undone.",
+      "removeConfirm": "Remove engine (keep local data)",
+      "removeConfirmKeepData": "Remove the installed DeepSeek Harness engine files? Local sessions and private runtime data (sessions, dsh-home) will be kept for future reinstalls.",
+      "removeConfirmPurgeData": "Remove the DeepSeek Harness engine AND permanently delete all local native sessions and private runtime data (sessions, dsh-home)? This cannot be undone.",
       "removeImpactAgents": "{count} configured DeepSeek Harness agent(s) will stop working until you reinstall.",
       "removeImpactDataPresent": "Local native sessions or private runtime files are present on disk.",
-      "removePurgeConfirm": "Remove runtime and delete local data",
+      "removePurgeConfirm": "Remove engine and delete local data",
       "removePurgeDataLabel": "Also permanently delete local sessions and private runtime data",
-      "removeSucceeded": "DeepSeek Harness runtime removed.",
+      "removeSucceeded": "DeepSeek Harness engine removed.",
       "title": "DeepSeek Harness",
-      "unhealthy": "Runtime has problems.",
+      "unhealthy": "Engine has problems.",
       "upstreamVersion": "Upstream version",
-      "managedLaunchNotice": "Install the managed runtime, then save this profile. Cognia resolves its executable and composition at launch.",
+      "managedLaunchNotice": "Install the managed engine, then save this profile. Cognia resolves its executable and composition at launch.",
       "credentialNotice": "The API key is stored in the local keyring. Leave this field blank when editing to keep the existing key.",
       "committedEventsNotice": "Both transports report committed text, reasoning and tool events rather than live token deltas. SDK can observe usage and subagent events, but these profiles compose no native subagent producer. ACP supports per-tool approval and persisted session resume.",
       "capabilityMcp": "Cognia and MCP tools",
@@ -880,12 +880,12 @@
         "tool-needed": "Tool needed"
       },
       "conditionLabel": "Condition",
-      "description": "Automatically route matching chat turns to an external agent. Rules are checked top-first; the first match with a connected target wins.",
+      "description": "Automatically route matching conversation turns to an external agent. Rules are checked top-first; the first match with a connected target wins.",
       "editRule": "Edit Rule",
       "emptyDescription": "Add a rule to auto-route matching prompts to an external agent.",
       "emptyNoAgents": "Configure an external agent first, then add delegation rules.",
       "emptyTitle": "No delegation rules",
-      "formDescription": "Define when a chat turn should be delegated to an external agent.",
+      "formDescription": "Define when a conversation turn should be delegated to an external agent.",
       "matcherHint": {
         "capability": "An advertised agent capability flag (e.g. codeExecution).",
         "custom": "Treated as a case-insensitive regular expression.",
@@ -1014,14 +1014,14 @@
     "piExtensionPolicyTrustedProjectWarning": "Project-local Pi files can execute arbitrary code from the repository you open. Only use this for repositories you trust.",
     "piManagePackages": "Manage Pi packages",
     "piSandboxNote": "Pi always runs inside the strict sandbox, on macOS and Linux only. There is no unsandboxed fallback.",
-    "piSectionTitle": "Pi runtime",
+    "piSectionTitle": "Pi engine",
     "presetGalleryEmpty": "No presets available.",
     "protocol": "Protocol",
     "providerUndoWarningReset": "Restore warning",
     "providerUndoWarningSetting": "Provider Undo warning",
     "providerUndoWarningSettingDescription": "The first-use warning is currently acknowledged for this agent.",
     "acpFeatureSettingsTitle": "ACP capabilities",
-    "acpFeatureSettingsDescription": "Stable elicitation follows host support. Preview capabilities remain off until enabled individually and are advertised only when this runtime can provide them.",
+    "acpFeatureSettingsDescription": "Stable elicitation follows host support. Preview capabilities remain off until enabled individually and are advertised only when this engine can provide them.",
     "acpStableElicitation": "Stable elicitation",
     "acpPreviewFeatures": "Preview capabilities",
     "acpPreview": {
@@ -1105,7 +1105,7 @@
     "railLabel": "External agents",
     "railGroupByLabel": "Group agents",
     "railGroupByReadiness": "By status",
-    "railGroupByRuntime": "By runtime",
+    "railGroupByRuntime": "By engine",
     "fleetBannerConnected": "{connected} of {total} agents connected",
     "fleetBannerCollapsed": "{connected}/{total} connected",
     "fleetHideSummary": "Hide summary",
@@ -1149,7 +1149,7 @@
     "inspectorEditAll": "Edit all settings",
     "inspectorKeySaved": "Saved — leave empty to keep",
     "remedies": {
-      "open-runtimes": "Open runtimes",
+      "open-runtimes": "Open engines",
       "open-plugins": "Open plugins",
       "edit-credentials": "Edit credentials",
       "use-shared-state": "Use shared state",
@@ -1309,7 +1309,7 @@
   "cogniaModel": {
     "enable": "Use Cognia models",
     "description": "Each task uses isolated agent configuration and a temporary gateway credential. Provider keys stay in Cognia. Filesystem and network access follow the selected sandbox. Model and account changes require a new task.",
-    "unsupported": "This runtime cannot use task-isolated Cognia models. Choose a supported local runtime.",
+    "unsupported": "This engine cannot use task-isolated Cognia models. Choose a supported local engine.",
     "model": "Cognia model",
     "choose": "Choose a model",
     "search": "Search configured models…",
@@ -1321,7 +1321,7 @@
     "context": "Context: {tokens, number}",
     "input": "Maximum input: {tokens, number}",
     "output": "Maximum output: {tokens, number}",
-    "invalid": "Choose a model and a supported local agent runtime.",
+    "invalid": "Choose a model and a supported local agent engine.",
     "manualAccount": "Manual API key in provider settings",
     "capability": "{name}: {status}",
     "supportsTools": "Tools",
@@ -1416,24 +1416,24 @@
     "documentedOnly": "Docs only"
   },
   "stateIsolationField": {
-    "isolatedHint": "Its own sign-in, settings and history, kept apart from this runtime's other configurations.",
+    "isolatedHint": "Its own sign-in, settings and history, kept apart from this engine's other configurations.",
     "isolatedLabel": "Own state",
     "legend": "Agent state",
     "notApplicable": "This agent runs elsewhere, so there is no local state to keep apart.",
-    "sharedHint": "Uses the runtime's default home folder: the same sign-in, settings and history as running the CLI yourself.",
+    "sharedHint": "Uses the engine's default home folder: the same sign-in, settings and history as running the CLI yourself.",
     "sharedLabel": "Shared state",
     "signInWarning": "It will start with an empty state of its own, so you'll need to sign in to the agent again inside it.",
     "unsupported": "{command} has no separate home folder Cognia can isolate, so it always uses the shared state."
   },
   "instances": {
     "copyOf": "Copy of {name}",
-    "isolatedHint": "This agent keeps its runtime's login, settings and session history in its own folder. Other agents of the same runtime can't see or change them.",
-    "sharedHint": "This agent uses the runtime's own folder, the one its CLI uses on this computer. Every agent of this runtime that shares it shares its login, settings and session history.",
+    "isolatedHint": "This agent keeps its engine's login, settings and session history in its own folder. Other agents of the same engine can't see or change them.",
+    "sharedHint": "This agent uses the engine's own folder, the one its CLI uses on this computer. Every agent of this engine that shares it shares its login, settings and session history.",
     "traits": {
       "isolated": "Own state",
       "shared": "Shared state",
       "model": "Model {value}",
-      "ownModel": "Runtime's model",
+      "ownModel": "Engine's model",
       "account": "Bound account",
       "activeAccount": "Active account",
       "workingDirectory": "In {value}",
@@ -1454,7 +1454,7 @@
   },
   "instanceSection": {
     "title": "This configuration",
-    "description": "What sets it apart from the other configurations of the same runtime, and what it shares with them.",
+    "description": "What sets it apart from the other configurations of the same engine, and what it shares with them.",
     "remoteState": "This agent runs on a server, which keeps its state. There is nothing on this computer to separate.",
     "sharedWith": "{count, plural, one {Shares its login, settings and session history with {names}. Choose “Own state” to keep them apart.} other {Shares its login, settings and session history with {names}. Choose “Own state” to keep them apart.}}",
     "folderLabel": "State folder",
@@ -1469,7 +1469,7 @@
     "sessionLimit": "Session limit",
     "sessionLimitUnlimited": "Unlimited",
     "sessionLimitHint": "Opening one more closes the least recently used idle session first. Leave empty for no limit.",
-    "siblings": "{count, plural, one {Other configuration of this runtime} other {Other configurations of this runtime (#)}}",
+    "siblings": "{count, plural, one {Other configuration of this engine} other {Other configurations of this engine (#)}}",
     "siblingSame": "Same settings"
   },
   "prerequisiteStatus": {
@@ -1480,7 +1480,7 @@
   },
   "duplicateDialog": {
     "title": "Duplicate “{name}”",
-    "description": "Make another configuration of the same runtime, with its own settings from here on.",
+    "description": "Make another configuration of the same engine, with its own settings from here on.",
     "numberedName": "{name} (copy {index})",
     "nameLabel": "Name",
     "nameHint": "Name it by what will make it different, so you can tell the two apart.",
@@ -1490,14 +1490,14 @@
     "enabledHint": "The copy is never connected automatically. Connect it when you are ready.",
     "carriesOver": "Settings and saved credentials are copied into the new agent's own keychain entries, so deleting either agent never breaks the other.",
     "leftBehind": "Approval to run outside the sandbox, history and the last connection's results stay with the original.",
-    "signInAgain": "With its own state, the copy starts signed out of its runtime. Sign in once when it first connects.",
+    "signInAgain": "With its own state, the copy starts signed out of its engine. Sign in once when it first connects.",
     "droppedEnv": "These variables pointed at the original's state folder and are not copied: {keys}.",
     "submit": "Duplicate"
   },
   "sessionOperations": {
     "title": "Session controls",
     "loading": "Loading capabilities…",
-    "unsupported": "This runtime has no additional session controls.",
+    "unsupported": "This engine has no additional session controls.",
     "refreshCommands": "Refresh commands",
     "queuedInput": "Queued instruction",
     "images": "Attach images",
@@ -1540,7 +1540,7 @@
     "unarchive": "Restore archived session",
     "nativeTitle": "Native subagents",
     "nativeUnknown": "Unknown",
-    "nativeBackend": "Backend: {backend} ({confidence}, {evidence}); runtime: {version}",
+    "nativeBackend": "Backend: {backend} ({confidence}, {evidence}); engine: {version}",
     "nativeModelEvidence": "Thread models describe settings. Accepted changes await a subsequent sampling step; they are not inference telemetry.",
     "nativeRefresh": "Refresh native threads",
     "nativeTruncated": "Thread discovery reached its limit. Unseen threads cannot be controlled.",
@@ -1563,7 +1563,7 @@
       "outcome-unknown": "The result is unknown. Reconnect and refresh before submitting another change."
     },
     "nativeReasons": {
-      "stale-process-generation": "The runtime connection changed. Refresh the native threads.",
+      "stale-process-generation": "The engine connection changed. Refresh the native threads.",
       "invalid-operation-id": "The operation identity is invalid.",
       "operation-id-conflict": "This operation identity was already used for another request.",
       "child-not-owned": "This child does not belong to the current root session.",
@@ -1576,10 +1576,10 @@
       "step-model-switching-disabled": "Enable experimental current-turn model switching and reconnect first.",
       "stale-child-turn": "The child turn changed or ended. Refresh the native threads.",
       "child-settings-busy": "A settings change is already pending for this child.",
-      "model-change-operation-limit": "The runtime reached its settings operation limit.",
+      "model-change-operation-limit": "The engine reached its settings operation limit.",
       "connection-changed": "The connection changed; the result is unknown.",
-      "unknown-settings-response": "The runtime returned an unrecognized settings result.",
-      "native-settings-unsupported": "This runtime does not support the requested settings method."
+      "unknown-settings-response": "The engine returned an unrecognized settings result.",
+      "native-settings-unsupported": "This engine does not support the requested settings method."
     },
     "nativeConfidence": {
       "inferred": "Inferred",
@@ -1604,7 +1604,7 @@
     },
     "nativeRequested": "Spawn request: {model}; effort: {effort}",
     "nativeHostUpdateRequired": "Update the Host to configure or control native subagent models.",
-    "nativeUncertain": "This child has a settings change with an unknown outcome. Reconnect the runtime before sending another change.",
+    "nativeUncertain": "This child has a settings change with an unknown outcome. Reconnect the engine before sending another change.",
     "nativeFlags": {
       "enabled": "Enabled",
       "disabled": "Disabled",
@@ -1643,7 +1643,7 @@
   },
   "rail": {
     "automaticRouting": "Automatic routing",
-    "runtimesAndInstalls": "Runtimes & installs",
+    "runtimesAndInstalls": "Engines & installs",
     "showing": "Showing: {filter}",
     "clearFilter": "Clear state filter",
     "off": "Off",
@@ -1679,7 +1679,7 @@
     "title": "Sub-task models",
     "description": "Choose models and provider accounts for native subagents, model aliases and helper calls. Unset slots keep the primary model. A turn moved to another provider or account runs on its primary model alone.",
     "needsPrimary": "Turn on Cognia models and choose a primary model to set sub-task models.",
-    "noSlots": "This runtime runs every call on the primary model.",
+    "noSlots": "This engine runs every call on the primary model.",
     "hostOutdated": "The paired Host must be updated before sub-task models can be set.",
     "slots": {
       "subagentDefault": "Default subagent model",
@@ -1691,7 +1691,7 @@
     },
     "hints": {
       "childDefault": "Used when a subagent's own definition and the spawning call name no model.",
-      "tier": "The model this runtime's alias resolves to.",
+      "tier": "The model this engine's alias resolves to.",
       "auxiliary": "Helper calls such as titles and summaries; not a subagent."
     },
     "modes": {
@@ -1717,12 +1717,12 @@
     "remove": "Remove",
     "removeStale": "Remove the unsupported sub-task model setting",
     "refusals": {
-      "unsupportedSlot": "This runtime does not support this sub-task model setting. Remove it to save.",
+      "unsupportedSlot": "This engine does not support this sub-task model setting. Remove it to save.",
       "crossProvider": "Choose a model from {provider}. Sub-task models must use the primary model's provider.",
       "crossAccount": "Sub-task models must use the primary model's account.",
       "effortUnsupported": "This model does not accept the selected reasoning effort.",
       "tooManyModels": "Too many different models for one task. Use fewer sub-task models.",
-      "spawnModelsUnsupported": "This runtime does not support native spawn model candidates.",
+      "spawnModelsUnsupported": "This engine does not support native spawn model candidates.",
       "defaultSpawnModelNotAllowed": "Include the default child model in the candidate set."
     },
     "invalid": "Fix the sub-task models before saving.",
@@ -1741,10 +1741,10 @@
     "reloadProgress": "Load latest progress",
     "resumeChild": "Resume through parent",
     "operationFailed": "Unable to complete this operation. Refresh the parent and try again.",
-    "runtimeTitle": "Goose runtime",
+    "runtimeTitle": "Goose engine",
     "concurrency": "Concurrent subagents per parent",
-    "concurrencyHint": "Default: 5. Extra subagents wait for a slot. This is separate from Cognia session and Team limits.",
+    "concurrencyHint": "Default: 5. Extra subagents wait for a slot. This is separate from Cognia conversation and Squad limits.",
     "codeMode": "Enable Goose Code Mode",
-    "codeModeHint": "Uses the installed Goose runtime. Version 1.56 uses Boa JavaScript with fresh contexts; TypeScript generation and Code Mode execute_bash are unavailable. Approval covers the whole batch; nested tools do not prompt separately. In 1.56, children inheriting Code Mode cannot expose their final-output tool. Delegate with extensions: [\"developer\"] to keep child completion and recovery available."
+    "codeModeHint": "Uses the installed Goose engine. Version 1.56 uses Boa JavaScript with fresh contexts; TypeScript generation and Code Mode execute_bash are unavailable. Approval covers the whole batch; nested tools do not prompt separately. In 1.56, children inheriting Code Mode cannot expose their final-output tool. Delegate with extensions: [\"developer\"] to keep child completion and recovery available."
   }
 }

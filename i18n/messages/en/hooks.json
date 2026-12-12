@@ -36,11 +36,11 @@
       "label": "Instructions loaded"
     },
     "MessageDisplay": {
-      "desc": "Fires when the runtime displays a message to the user.",
+      "desc": "Fires when the engine displays a message to the user.",
       "label": "Message displayed"
     },
     "Notification": {
-      "desc": "Fires on a runtime notification (idle, awaiting input).",
+      "desc": "Fires on an engine notification (idle, awaiting input).",
       "label": "Notification"
     },
     "PermissionDenied": {

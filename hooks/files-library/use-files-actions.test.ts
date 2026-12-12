@@ -612,7 +612,7 @@ describe("useInChat / goToConversation", () => {
       new FilesUseInChatError("files_not_attachable")
     )
     await hook().useInChat(file)
-    expect(error).toHaveBeenLastCalledWith("This item can’t be used in a chat.")
+    expect(error).toHaveBeenLastCalledWith("This item can’t be used in a conversation.")
     expect(goToSession).not.toHaveBeenCalled()
   })
 

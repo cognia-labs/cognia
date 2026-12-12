@@ -5,7 +5,7 @@
   "command": {
     "chat": {
       "addSelection": {
-        "title": "Add Selection to Cognia Chat"
+        "title": "Add Selection to Cognia Conversation"
       },
       "addFile": {
         "title": "Add File to Cognia Context"

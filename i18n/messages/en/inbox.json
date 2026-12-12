@@ -64,13 +64,13 @@
       "pluginTransformPiiBlocked": "Plugin transform blocked — PII",
       "siblingBotBudgetExhausted": "Sibling bot reply budget exhausted",
       "siblingBotIgnored": "Sibling bot message ignored",
-      "personaVoiceHeld": "Not answered: this bot is a member's voice in another bot's room",
+      "personaVoiceHeld": "Not answered: this bot is a member's voice in another bot's group chat",
       "respondViaEcho": "Own reply echoed back by a sibling bot, not handled again",
       "slaEscalated": "SLA escalated",
       "slaEscalationActionFailed": "SLA escalation action failed",
       "taskDispatched": "Task dispatched",
-      "teamDispatched": "Routed to team",
-      "teamPostedAsBot": "Team posted as bot",
+      "teamDispatched": "Routed to Squad",
+      "teamPostedAsBot": "Squad posted as bot",
       "workflowDispatched": "Routed to workflow"
     },
     "title": "Activity",
@@ -80,8 +80,8 @@
     "aria": "Assignee: {assignee}",
     "character": "Character",
     "me": "Me",
-    "routingSynced": "Assigning also syncs routing: a character or team takes over replies, \"Me\" switches the conversation to manual mode, and Unassign restores the previous routing.",
-    "team": "Team",
+    "routingSynced": "Assigning also syncs routing: a character or Squad takes over replies, \"Me\" switches the conversation to manual mode, and Unassign restores the previous routing.",
+    "team": "Squad",
     "unassign": "Unassign",
     "unassigned": "Unassigned",
     "unknownCharacter": "Character"
@@ -93,7 +93,7 @@
     "label": "Reply",
     "mention_activates": "@mention, then follow-ups",
     "mention_each": "@mention each time",
-    "off": "Not answering in this chat",
+    "off": "Not answering in this conversation",
     "tooltip": {
       "adapter": "This bot answers in a group when: {strategy}",
       "conversation": "This conversation overrides the bot: {strategy}"
@@ -258,7 +258,7 @@
     "more": "More",
     "moreAttention": "More — needs attention",
     "openContact": "Contact profile",
-    "openInChat": "Open in chat",
+    "openInChat": "Open in conversation",
     "openOverrides": "Conversation settings",
     "openOverridesAria": "Open per-conversation settings",
     "openSidebar": "Open sidebar",
@@ -319,8 +319,8 @@
         "skills_whitelist_empty": "Built-in skills: whitelist is empty — no built-in skills are allowed.",
         "target_direct_missing_model": "Execution target: no model or provider configured for direct runs.",
         "target_direct_ready": "Execution target: direct agent ({model}).",
-        "target_team_missing": "Execution target: bound Agent Team not found — pick a team in Routing.",
-        "target_team_ready": "Execution target: Agent Team ({name}).",
+        "target_team_missing": "Execution target: bound Squad not found — pick a Squad in Routing.",
+        "target_team_ready": "Execution target: Squad ({name}).",
         "target_workflow_missing": "Execution target: bound Workflow has no active production deployment.",
         "target_workflow_ready": "Execution target: Workflow ({name}).",
         "vendor_auth_disabled": "Skill credentials ({name}): connection is disabled.",
@@ -347,7 +347,7 @@
         "reassignHuman": "Me (human — switches the conversation to manual)",
         "reassignNone": "No reassignment",
         "reassignPickCharacter": "Pick a character…",
-        "reassignTeam": "Agent Team",
+        "reassignTeam": "Squad",
         "referenceMissing": "{id} (missing)",
         "switchMode": "Switch mode",
         "switchModeDraft": "Draft (AI drafts for approval)",
@@ -426,7 +426,7 @@
         "label": "Dispatch mode"
       },
       "liveActivity": "Live activity card",
-      "liveActivityHint": "Show a live progress card in chat while the assistant is working (tool count, elapsed time, current action, file edits). On by default; turn off for noisy channels.",
+      "liveActivityHint": "Show a live progress card in the conversation while the assistant is working (tool count, elapsed time, current action, file edits). On by default; turn off for noisy channels.",
       "mode": "Mode",
       "modeOptions": {
         "auto": "Auto-reply",
@@ -434,7 +434,7 @@
         "manual": "Manual review",
         "unset": "Use adapter default"
       },
-      "modelManagedByTarget": "Provider and model are managed by the selected Agent Team or Workflow.",
+      "modelManagedByTarget": "Provider and model are managed by the selected Squad or Workflow.",
       "modelOverride": "Model override",
       "modelOverridePlaceholder": "claude-opus-4-7",
       "muted": "Muted",
@@ -458,7 +458,7 @@
         "provider": "Provider",
         "quietHours": "Quiet hours",
         "requireHitlForWrites": "Write-skill HITL",
-        "team": "Agent Team",
+        "team": "Squad",
         "workflow": "Workflow"
       },
       "providerModelDefault": "Use Adapter default",
@@ -499,11 +499,11 @@
         "label": "Execution target",
         "none": "None",
         "specificCharacter": "Specific Character",
-        "team": "Agent Team",
+        "team": "Squad",
         "workflow": "Workflow"
       },
-      "characterTeamBinding": "Character team in a group",
-      "characterTeamBindingHelp": "In a group chat, this team answers member by member, each reply signed with its name, and it outranks the Agent Team and workflow above; a member can still hand work to the Agent Team, once someone in the group confirms. Leave it empty for one voice. A one-to-one chat always keeps its single character.",
+      "characterTeamBinding": "Group chat in an IM group",
+      "characterTeamBindingHelp": "In an IM group, this group chat answers member by member, each reply signed with its name, and it outranks the Squad and workflow above; a member can still hand work to the Squad, once someone in the group confirms. Leave it empty for one voice. A one-to-one chat always keeps its single character.",
       "memberVoices": {
         "label": "Member voices",
         "help": "Each member answers through this bot with its name leading the reply, or through another bot of this platform that is in the group, as the member's own voice. A bot used as a voice no longer answers the group by itself.",
@@ -513,11 +513,11 @@
         "missing": "Missing bot ({id})"
       },
       "characterTeamBindingPlaceholder": "(none — one voice answers)",
-      "teamBinding": "Agent Team (id)",
-      "teamBindingHelp": "When set, inbound messages dispatch to this Agent Team instead of a single character; progress streams back to the conversation.",
+      "teamBinding": "Squad (id)",
+      "teamBindingHelp": "When set, inbound messages dispatch to this Squad instead of a single character; progress streams back to the conversation.",
       "teamBindingPlaceholder": "(none — replies use the character)",
       "workflowBinding": "Visual Workflow (name or id)",
-      "workflowBindingHelp": "When set (and no team is bound — a team wins), inbound messages run this Visual Workflow instead of a single character; the message text is the trigger payload and progress streams back to the conversation.",
+      "workflowBindingHelp": "When set (and no Squad is bound — a Squad wins), inbound messages run this Visual Workflow instead of a single character; the message text is the trigger payload and progress streams back to the conversation.",
       "workflowBindingPlaceholder": "(none — replies use the character)",
       "workflowProduction": "Production",
       "promoteConfirmTitle": "Promote to adapter defaults?",
@@ -574,7 +574,7 @@
     },
     "mediaGrantUnavailable": {
       "nextStep": "Reopen this dialog once the conversation's bot is available.",
-      "reason": "This chat's bot could not be read, so a grant here could not name a provider."
+      "reason": "This conversation's bot could not be read, so a grant here could not name a provider."
     },
     "noOverrideYet": "No override yet — defaults are inherited from the adapter.",
     "reset": "Cancel",
@@ -582,21 +582,21 @@
     "saving": "Saving…",
     "sections": {
       "behaviour": "Behaviour",
-      "behaviourHelp": "Whether this chat gets an answer, and which messages reach the bot.",
+      "behaviourHelp": "Whether this conversation gets an answer, and which messages reach the bot.",
       "routing": "Who runs it",
-      "routingHelp": "The persona, and whether a team or a workflow takes the turn instead of a single agent.",
+      "routingHelp": "The persona, and whether a Squad or a workflow takes the turn instead of a single agent.",
       "model": "Model",
-      "modelHelp": "Provider and model for this chat. Managed by the target when a team or workflow runs it.",
+      "modelHelp": "Provider and model for this conversation. Managed by the target when a Squad or workflow runs it.",
       "reach": "When it may speak",
       "reachHelp": "Response deadline, escalation ladder, proactive pushes, quiet hours and mute.",
       "grants": "What it may touch",
       "grantsHelp": "Computer use, self-driving goals, media the model may see, and scheduling tools.",
       "skills": "Skills and approvals",
-      "skillsHelp": "Which built-in skills this chat may use, and whether write-tier ones need a human."
+      "skillsHelp": "Which built-in skills this conversation may use, and whether write-tier ones need a human."
     },
     "triggerUnavailable": {
       "nextStep": "Reopen this dialog once the conversation's bot is available.",
-      "reason": "This chat's bot could not be read, so there is no policy to override from.",
+      "reason": "This conversation's bot could not be read, so there is no policy to override from.",
       "title": "When this conversation answers"
     }
   },
@@ -711,12 +711,12 @@
       "assistant": "Answers in the thread, acting on its own.",
       "delegate": "Runs the work in the background and reports back.",
       "draft": "Writes a reply and holds it for you to send.",
-      "draft_team": "Generates a team plan and waits for confirmation before running.",
+      "draft_team": "Generates a Squad plan and waits for confirmation before running.",
       "draft_workflow": "Asks for confirmation before starting the bound workflow.",
       "silent": "Records the conversation; a person answers it. Bound Workflow/Bot subscriptions run separately (More → Automations or /automation)."
     },
     "unavailable": {
-      "assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline."
+      "assistant_inline_only": "Bound Squad or workflow runs in background as Delegate; unbind it first to answer inline."
     },
     "customHelp": "These axes match no named mode. Open conversation settings to edit them."
   },
@@ -905,7 +905,7 @@
       "approve": "Approve",
       "deny": "Deny",
       "open": "Open",
-      "openConversation": "Open chat",
+      "openConversation": "Open conversation",
       "replyNow": "Reply",
       "markResolved": "Resolve",
       "openGoal": "Open goal",
@@ -1038,7 +1038,7 @@
     "loading": "Loading conversation",
     "header": {
       "contact": "Contact profile",
-      "replyInChat": "Reply in chat",
+      "replyInChat": "Reply in conversation",
       "close": "Close preview"
     },
     "controls": {
@@ -1071,7 +1071,7 @@
     },
     "empty": {
       "title": "Triage without leaving the inbox",
-      "description": "Pick a conversation to see its latest messages, pending drafts, status and owner. Replies happen in the full chat.",
+      "description": "Pick a conversation to see its latest messages, pending drafts, status and owner. Replies happen in the full conversation.",
       "countsAria": "{total, plural, =1 {1 open conversation} other {# open conversations}}",
       "counts": {
         "unread": "Unread",
@@ -1082,7 +1082,7 @@
       "hintsAria": "How to use the list",
       "hints": {
         "preview": "Preview a conversation",
-        "open": "Open it in chat"
+        "open": "Open it in conversation"
       },
       "keys": {
         "click": "Click",
@@ -1098,8 +1098,8 @@
     "drawer": {
       "title": "Preview: {name}",
       "titleFallback": "Conversation preview",
-      "description": "Latest messages, drafts, status and owner. Replies happen in the chat.",
-      "reply": "Reply in chat"
+      "description": "Latest messages, drafts, status and owner. Replies happen in the conversation.",
+      "reply": "Reply in conversation"
     }
   },
   "triageMenu": {
@@ -1161,7 +1161,7 @@
       "prev": "Previous conversation",
       "edges": "First / last conversation",
       "extend": "Extend the selection",
-      "open": "Open in chat",
+      "open": "Open in conversation",
       "focusSearch": "Search conversations",
       "help": "Show these shortcuts",
       "toggleCheck": "Check or uncheck",

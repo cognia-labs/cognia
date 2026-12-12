@@ -185,7 +185,7 @@
     "description": "调整对话侧边栏列出和搜索对话的方式。",
     "metadata": {
       "agent": {
-        "description": "显示负责该会话的角色或团队。",
+        "description": "显示负责该对话的角色或群聊。",
         "heading": "Agent",
         "label": "显示 Agent"
       },

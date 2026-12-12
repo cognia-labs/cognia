@@ -112,7 +112,7 @@
       "label": "任务创建"
     },
     "TeammateIdle": {
-      "desc": "小队成员进入空闲时触发。",
+      "desc": "Agent Teams 成员进入空闲时触发。",
       "label": "队友空闲"
     },
     "UserPromptExpansion": {

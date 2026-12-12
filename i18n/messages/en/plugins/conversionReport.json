@@ -50,7 +50,7 @@
     },
     "unverified": "Native execution has not been verified against your installed agent version.",
     "hosted": {
-      "requires-cognia": "Hosted tools: enable the plugin in Cognia and use it in a Cognia session with this agent. Cognia must remain running; tool permissions and availability are checked each turn.",
+      "requires-cognia": "Hosted tools: enable the plugin in Cognia and use it in a Cognia conversation with this agent. Cognia must remain running; tool permissions and availability are checked each turn.",
       "unverified": "Hosted use on this platform or cloud surface is unverified. A local Cognia endpoint must not be assumed reachable."
     },
     "tools": "Hosted tool contributions: {capabilities}",

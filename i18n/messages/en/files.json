@@ -18,7 +18,7 @@
     "share": "Share…",
     "trash": "Move to Trash",
     "unfavorite": "Remove from favorites",
-    "useInChat": "Use in chat"
+    "useInChat": "Use in a conversation"
   },
   "bulk": {
     "aria": "Selected items",
@@ -187,7 +187,7 @@
     "files_export_empty": "None of the selected items could be exported.",
     "files_export_too_large": "The selection is larger than 512 MB. Download fewer items at a time.",
     "files_name_required": "Enter a name.",
-    "files_not_attachable": "This item can’t be used in a chat.",
+    "files_not_attachable": "This item can’t be used in a conversation.",
     "files_remote_busy": "The desktop’s library kept changing while it was being read. Try again.",
     "files_remote_integrity_failed": "The file arrived different from what the desktop read, twice. Try again.",
     "files_remote_invalid_answer": "The desktop answered with something Files can’t read. Update both apps.",

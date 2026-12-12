@@ -275,7 +275,7 @@ describe("scoped layout controls", () => {
       "en",
       "workspace",
       "Workspace layout",
-      "Resize the entire right workspace relative to the chat.",
+      "Resize the entire right workspace relative to the conversation.",
       "Narrow workspace",
     ],
     [

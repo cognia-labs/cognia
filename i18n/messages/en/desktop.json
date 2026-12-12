@@ -89,21 +89,21 @@
     "chatsEmpty": "No direct conversations yet",
     "clearSearch": "Clear search",
     "collapseSidebar": "Collapse conversation list",
-    "collapseTeams": "Collapse teams",
+    "collapseTeams": "Collapse group chats",
     "compactDensity": "Compact rows",
     "conversationsTitle": "Conversations",
     "deleteFolder": "Delete folder",
     "deleteFolderConfirmBody": "The folder is removed; its conversations stay and move back into the list, where they were before you filed them. This cannot be undone.",
     "deleteFolderConfirmTitle": "Delete the folder “{name}”?",
-    "directMessages": "Chats",
+    "directMessages": "Conversations",
     "displayOptions": "Display options",
-    "emptyDm": "No chats yet. Pick a character to begin.",
+    "emptyDm": "No conversations yet. Pick a character to begin.",
     "emptyFiltered": "{count, plural, one {No conversations match the active filter.} other {No conversations match the active filters.}}",
     "emptyFolder": "Empty — move conversations here.",
     "emptySearch": "No conversations match “{query}”.",
     "emptyTeam": "No conversations yet. Start one above.",
     "expandSidebar": "Expand conversation list",
-    "expandTeams": "Expand teams",
+    "expandTeams": "Expand group chats",
     "folderActions": "Folder actions",
     "globalSearch": "Search everywhere",
     "globalSearchHint": "Search every conversation, command and file with these words (⌘/Ctrl+Enter)",
@@ -134,7 +134,7 @@
     },
     "moveFolderDown": "Move folder down",
     "moveFolderUp": "Move folder up",
-    "newChat": "New chat",
+    "newChat": "New conversation",
     "newConversation": "New conversation",
     "newConversationIn": "New conversation in {name}",
     "newFolder": "New folder",
@@ -145,7 +145,7 @@
       "nameLabel": "Folder name",
       "confirm": "Create and move"
     },
-    "openSessions": "Open sessions",
+    "openSessions": "Open conversations",
     "pinDropZone": "Drop here to pin",
     "pinSidebar": "Keep open",
     "renameFolder": "Rename folder",
@@ -161,7 +161,7 @@
     "searchContentFailed": "Couldn't search message content. Showing title matches only.",
     "searchContentMinQuery": "Type {count} characters to search message content",
     "searchMessageContent": "Search message content",
-    "searchPlaceholder": "Search chats…",
+    "searchPlaceholder": "Search conversations…",
     "searchShortcutHint": "Press / to search",
     "searchTruncated": "Some results may be hidden — refine your search.",
     "searchingMessages": "Searching messages…",
@@ -170,7 +170,7 @@
     "sectionRecent": "Recent",
     "sectionResults": "Results",
     "sectionWorking": "Working",
-    "showCustomIcons": "Show custom Agent and Team icons",
+    "showCustomIcons": "Show custom Agent and group chat icons",
     "showPreview": "Show message previews",
     "showTimestamps": "Show activity time",
     "showUnreadBadges": "Show unread badges",
@@ -186,10 +186,10 @@
         "unread": "Unread first"
       }
     },
-    "teamFallback": "Team",
+    "teamFallback": "Group chat",
     "titleMotion": "Scroll long titles on hover",
     "ungroupedAgent": "No agent",
-    "ungroupedTeam": "Chats",
+    "ungroupedTeam": "Conversations",
     "ungroupedWorkspace": "No workspace",
     "viewActive": "Show active conversations",
     "viewArchived": "Show archived conversations",
@@ -230,7 +230,7 @@
     "title": "Chat is read-only right now",
     "strip": {
       "connecting": "Reconnecting",
-      "cacheOnly": "Cached chats only",
+      "cacheOnly": "Cached conversations only",
       "placeholder": "You can send once the host reconnects",
       "states": {
         "available": "Chat available",
@@ -280,7 +280,7 @@
       "you": "You"
     },
     "conversations": "Manage conversations",
-    "createTeam": "Create team",
+    "createTeam": "Create group chat",
     "customize": {
       "behaviour": "Behaviour",
       "dragHint": "Drag to reorder",
@@ -316,9 +316,9 @@
       "widthValue": "{width}px"
     },
     "devices": "Devices",
-    "directMessages": "Chats",
+    "directMessages": "Conversations",
     "discover": "Discover",
-    "editTeam": "Edit team",
+    "editTeam": "Edit group chat",
     "featuresGroup": "Features",
     "files": "Files",
     "goals": "Goals",
@@ -326,7 +326,7 @@
     "integrations": "Integrations",
     "issues": "Issues",
     "logs": "Logs",
-    "manageTeams": "Manage teams",
+    "manageTeams": "Manage group chats",
     "markAllRead": "Mark all as read",
     "me": "Me",
     "memory": "Memory",
@@ -336,7 +336,7 @@
     "moreFilterPlaceholder": "Filter features…",
     "moveTeamDown": "Move down",
     "moveTeamUp": "Move up",
-    "muteTeam": "Mute team",
+    "muteTeam": "Mute group chat",
     "navigation": "Navigation",
     "needsYouCount": "{count, plural, one {# needs you} other {# need you}}",
     "openSettings": "Open settings",
@@ -350,10 +350,10 @@
     "skills": "Skills",
     "sourceControl": "Source Control",
     "teamMuted": "{name} (muted)",
-    "teamsGroup": "Teams",
+    "teamsGroup": "Group chats",
     "templates": "Templates",
     "twin": "Digital twin",
-    "unmuteTeam": "Unmute team",
+    "unmuteTeam": "Unmute group chat",
     "unreadCount": "{count, plural, one {# unread} other {# unread}}",
     "workflows": "Workflows",
     "workspace": "Workspace",
@@ -375,7 +375,7 @@
     },
     "delivery": {
       "pending": "Pending delivery",
-      "pendingHint": "Delivered when the originating chat is open and idle."
+      "pendingHint": "Delivered when the originating conversation is open and idle."
     },
     "description": "Agent runs, supervised background processes, and durable monitors on the active host.",
     "duration": {
@@ -399,7 +399,7 @@
     "kind": {
       "pluginAgent": "Plugin agent",
       "subagent": "Subagent",
-      "teamDelegation": "Team delegation"
+      "teamDelegation": "Squad delegation"
     },
     "mode": {
       "background": "Background",
@@ -442,7 +442,7 @@
       "owner": {
         "app": "App",
         "scheduledTask": "Task {id}",
-        "session": "Session {id}"
+        "session": "Conversation {id}"
       }
     },
     "tabs": {
@@ -473,18 +473,18 @@
   "memberList": {
     "activityLabel": "Working: {activity}",
     "charsCount": "{count} chars",
-    "chatTitle": "Chat with {name}",
-    "defaultModel": "Session default model",
+    "chatTitle": "Conversation with {name}",
+    "defaultModel": "Conversation default model",
     "empty": "No members.",
     "heading": "Members — {count}",
     "hide": "Hide members",
-    "label": "Team members",
+    "label": "Group chat members",
     "mentionTitle": "Mention {name}",
-    "noTeamSession": "Open a team conversation to see its members.",
+    "noTeamSession": "Open a group chat to see its members.",
     "notesPlaceholder": "Notes injected into every member's transcript on each turn…",
-    "openChat": "Open chat with {name}",
+    "openChat": "Open conversation with {name}",
     "roomSettings": {
-      "title": "Room settings",
+      "title": "Group chat settings",
       "summary": "{replyMode} · {memory}",
       "replyMode": "Reply mode",
       "replyModes": {
@@ -492,20 +492,20 @@
         "mention_only": "Replies only when mentioned",
         "asleep": "Asleep"
       },
-      "instructions": "Room instructions",
+      "instructions": "Group chat instructions",
       "instructionsPlaceholder": "Guidance every member reads at the top of each turn…",
       "memory": "Long-term memory",
       "memoryOn": "Memory on",
       "memoryOff": "Memory off",
-      "memoryHint": "Members recall and save long-term memories in this room.",
+      "memoryHint": "Members recall and save long-term memories in this group chat.",
       "memoryOffHint": "Members neither recall nor save long-term memories here.",
       "mutedMembers": "Muted members",
       "noMuted": "Nobody is muted.",
-      "mute": "Mute {name} in this room",
+      "mute": "Mute {name} in this group chat",
       "unmute": "Unmute {name}",
       "muted": "Muted",
       "replyModeHints": {
-        "auto": "Members reply as the team's orchestration says, and keep talking for the configured auto rounds.",
+        "auto": "Members reply as the group chat's orchestration says, and keep talking for the configured auto rounds.",
         "mention_only": "Members reply only to a message that @mentions one of them, and never continue on their own.",
         "asleep": "Messages are kept and nobody replies until the mode changes."
       },
@@ -521,7 +521,7 @@
         "auto": "Starts at once"
       },
       "squadHandoffHints": {
-        "confirm": "When a member proposes handing work to a Squad, the room shows a card and nothing starts until someone in the room confirms it.",
+        "confirm": "When a member proposes handing work to a Squad, the group chat shows a card and nothing starts until someone in the group chat confirms it.",
         "auto": "A member's hand-off starts the Squad run right away, without a card to confirm. The Squad run still asks for its own approvals and follows the risk policy."
       },
       "imSquadHandoffHints": {
@@ -530,7 +530,7 @@
       },
       "mutedHint": "Muted members never reply on their own. An @mention or a pick in the composer still reaches them.",
       "imMutedHint": "Muted members never reply on their own. A message that @mentions one still reaches them.",
-      "noRoom": "Open a group chat or a shared conversation to see its room settings.",
+      "noRoom": "Open a group chat or a shared conversation to see its group chat settings.",
       "sharedReplyModeHints": {
         "auto": "The assistant answers every message a person posts here. A message written while it is answering steers that answer instead.",
         "mention_only": "The assistant answers only when somebody presses Request AI on a message.",
@@ -566,16 +566,16 @@
     "file": {
       "label": "File",
       "newAgent": "New Agent",
-      "newAgentTeam": "New Agent Team",
-      "newChat": "Quick Chat",
+      "newAgentTeam": "New Squad",
+      "newChat": "New Conversation",
       "joinInvite": "Join Conversation by Invitation…",
       "newWorkflow": "New Workflow",
       "openLogs": "Open Logs",
       "openSettings": "Settings…",
       "openWorkspace": "Open Workspace…",
       "quit": "Quit Cognia",
-      "recentSessions": "Recent Sessions",
-      "recentSessionsEmpty": "No recent sessions"
+      "recentSessions": "Recent Conversations",
+      "recentSessionsEmpty": "No recent conversations"
     },
     "go": {
       "label": "Go"
@@ -666,7 +666,7 @@
   },
   "sessionRow": {
     "archived": "Archived",
-    "actionsMenu": "Session actions",
+    "actionsMenu": "Conversation actions",
     "archive": "Archive",
     "branchedFrom": "Branched conversation — open parent",
     "cancel": "Cancel",
@@ -705,14 +705,14 @@
     "codexHandoffUnsupported": "Some content cannot be transferred. Save browser-only attachments as files and retry.",
     "codexHandoffPending": "The Codex import outcome is pending. Check Codex App before retrying; your source task is preserved.",
     "codexHandoffTargetMissing": "The linked Codex task is not available locally. Open it in Codex App and retry importing.",
-    "placeholderTitle": "New chat",
+    "placeholderTitle": "New conversation",
     "renameInput": "Rename “{title}”",
     "returnFromCodexApp": "Bring back from Codex App",
     "returnedFromCodexApp": "Imported the latest Codex snapshot as a linked conversation.",
     "returnFromCodexAppFailed": "Could not import the linked Codex task.",
     "openInCodexAppFailed": "Couldn't open this task in the Codex app.",
     "openInTerminal": "Open in terminal",
-    "openInTerminalFailed": "Could not export this session for the terminal",
+    "openInTerminalFailed": "Could not export this conversation for the terminal",
     "openedInCodexApp": "Opened in the Codex app.",
     "openedInTerminal": "Run in your terminal: {command}",
     "pin": "Pin",
@@ -730,7 +730,7 @@
   },
   "shell": {
     "desktopOnlyBodyMiddle": " rather than ",
-    "desktopOnlyBodyPrefix": "The Claude Code agent runs in a Node sidecar that ships with the desktop build. To use the chat, launch the app with ",
+    "desktopOnlyBodyPrefix": "The Claude Code agent runs in a Node sidecar that ships with the desktop build. To use conversations, launch the app with ",
     "desktopOnlyBodySuffix": ".",
     "desktopOnlyTitle": "Run inside Tauri",
     "emptyTitle": "Cognia"
@@ -831,7 +831,7 @@
       "remoteRuntime": "Remote Host",
       "runtimeTarget": "Execution",
       "serverVersion": "Host version",
-      "standaloneScope": "This browser runs chat and its own local data. Source control, the embedded browser and remote sessions need a connected Host.",
+      "standaloneScope": "This browser runs conversations and its own local data. Source control, the embedded browser and remote sessions need a connected Host.",
       "thisBrowser": "This browser",
       "thisDesktop": "This desktop",
       "tier": {

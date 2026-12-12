@@ -434,7 +434,7 @@
         "manual": "人工审核",
         "unset": "继承适配器默认"
       },
-      "modelManagedByTarget": "Provider 和 Model 由所选 Agent Team 或 Workflow 管理。",
+      "modelManagedByTarget": "Provider 和 Model 由所选小队或  Workflow 管理。",
       "modelOverride": "Model 覆盖",
       "modelOverridePlaceholder": "claude-opus-4-7",
       "muted": "静音",
@@ -458,7 +458,7 @@
         "provider": "Provider",
         "quietHours": "免打扰时段",
         "requireHitlForWrites": "写入类 Skill 二次确认",
-        "team": "Agent Team",
+        "team": "小队",
         "workflow": "Workflow"
       },
       "providerModelDefault": "使用 Adapter 默认值",
@@ -499,11 +499,11 @@
         "label": "执行目标",
         "none": "无",
         "specificCharacter": "指定 Character",
-        "team": "Agent Team",
+        "team": "小队",
         "workflow": "Workflow"
       },
-      "characterTeamBinding": "群聊中的角色团队",
-      "characterTeamBindingHelp": "在群聊中，由这个团队的成员逐个回答，每条回复都署上成员的名字，并且优先于上面的小队和工作流；成员仍可在群里有人确认后把工作交给该小队。留空则由一个角色回答。一对一对话始终使用其单一角色。",
+      "characterTeamBinding": "IM 群里的群聊",
+      "characterTeamBindingHelp": "在 IM 群中，由这个群聊的成员逐个回答，每条回复都署上成员的名字，并且优先于上面的小队和工作流；成员仍可在群里有人确认后把工作交给该小队。留空则由一个角色回答。一对一对话始终使用其单一角色。",
       "memberVoices": {
         "label": "成员的声音",
         "help": "每个成员可以通过这个机器人回答（回复开头署上成员名字），也可以通过同平台、已在群里的另一个机器人回答，作为该成员自己的声音。被用作声音的机器人不再独自回答这个群。",

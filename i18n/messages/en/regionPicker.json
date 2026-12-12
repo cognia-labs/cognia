@@ -52,7 +52,7 @@
   },
   "settings": {
     "title": "Screen region capture",
-    "description": "Freeze the screen, then snap to a window or control or drag an area, and add it to a chat as an image or a control reference.",
+    "description": "Freeze the screen, then snap to a window or control or drag an area, and add it to a conversation as an image or a control reference.",
     "defaultOffNote": "Off by default on {platform} until it has been tested on real hardware.",
     "enabled": "Turn on screen region capture",
     "elementSnap": "Snap to individual controls",

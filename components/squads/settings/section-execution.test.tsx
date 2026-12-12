@@ -44,7 +44,7 @@ describe("ExecutionSection", () => {
     renderSection(makeTeam())
     expect(screen.getByTestId("execution-section")).toBeInTheDocument()
     expect(screen.getByTestId("execution-binding-mode")).toBeInTheDocument()
-    expect(screen.getByLabelText("Max team delegation depth")).toHaveValue(2)
+    expect(screen.getByLabelText("Max Squad delegation depth")).toHaveValue(2)
   })
 
   it("saves the TEAM defaultExecution through the full-config update (no field loss)", async () => {
@@ -59,7 +59,7 @@ describe("ExecutionSection", () => {
 
   it("saves maxTeamDelegationDepth on blur and falls back to the default for garbage", () => {
     renderSection(makeTeam({ maxTeamDelegationDepth: 1 }))
-    const input = screen.getByLabelText("Max team delegation depth")
+    const input = screen.getByLabelText("Max Squad delegation depth")
     expect(input).toHaveValue(1)
 
     fireEvent.change(input, { target: { value: "3" } })

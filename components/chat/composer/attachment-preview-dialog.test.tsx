@@ -613,7 +613,7 @@ describe("AttachmentPreviewDialog — videos and GIFs", () => {
     await user().click(screen.getByRole("tab", { name: "Processed" }))
     expect(screen.getByRole("radio", { name: "Original video" })).toBeDisabled()
     expect(screen.getByTestId("native-blocked")).toHaveTextContent(
-      "this model's runtime doesn't accept video files"
+      "this model's engine doesn't accept video files"
     )
   })
 

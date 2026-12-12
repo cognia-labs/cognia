@@ -38,7 +38,7 @@
   "conflict": "This file changed somewhere else since it was opened, so nothing was saved. Reload to see the current version; unsaved edits here are discarded.",
   "coverage": {
     "title": "Not covered by lifecycle hooks",
-    "description": "Every other agent surface — chat, teammates, connector replies, scheduled runs, workflow agent nodes, plan steps and issue runs — passes through the hook runtime. These three call the model provider directly from the renderer, so no hook fires for them.",
+    "description": "Every other agent surface — conversation, teammates, connector replies, scheduled runs, workflow agent nodes, plan steps and issue runs — passes through the hook runtime. These three call the model provider directly from the renderer, so no hook fires for them.",
     "surfaces": {
       "petProactive": {
         "label": "Desktop pet proactive messages",
@@ -87,7 +87,7 @@
     "hookIdPlaceholder": "onPreToolUse",
     "hookIdRequired": "Hook name is required",
     "httpCapability": "HTTP requests require the network capability.",
-    "inertFields": "Ignored by every runtime: {fields}. These keys round-trip in settings.json but no hook runner acts on them.",
+    "inertFields": "Ignored by every engine: {fields}. These keys round-trip in settings.json but no hook runner acts on them.",
     "inputLabel": "Input JSON",
     "modelLabel": "Model (optional)",
     "pluginHint": "Runs the installed plugin's own hook handler. Desktop and CLI only — the plugin must be enabled, and gating a tool or prompt also requires it to declare hooks:chat-intercept.",

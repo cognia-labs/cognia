@@ -233,7 +233,7 @@
     "not_offered": "协作服务器未提供共享对话。"
   },
   "roomAsleep": "这个对话处于休眠状态：在所有者或维护者更改回复模式之前，“请求 AI”不可用。",
-  "roomAsleepRefused": "这个对话处于休眠状态，助手没有回复。所有者或维护者可以在房间设置中更改回复模式。",
+  "roomAsleepRefused": "这个对话处于休眠状态，助手没有回复。所有者或维护者可以在群聊设置中更改回复模式。",
   "silenceVerdict": "静默",
   "silenceVerdictMessage": "{user} 的消息没有得到回复：对话处于休眠状态。",
   "silenceVerdictRequest": "{user} 请求了回复但被拒绝：对话处于休眠状态。",

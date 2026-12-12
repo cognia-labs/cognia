@@ -450,7 +450,10 @@ describe("PetConsole remote care", () => {
       "The pet console opens in Cognia's main window. Switch to it to look after your pet."
     )
     expect(screen.queryByTestId("pet-console-pair")).not.toBeInTheDocument()
-    expect(within(page).getByRole("link", { name: "Back to chat" })).toHaveAttribute("href", "/")
+    expect(within(page).getByRole("link", { name: "Back to conversations" })).toHaveAttribute(
+      "href",
+      "/"
+    )
     // Only the outdated-host page owns the connection report.
     expect(isConnectionNoticeClaimed()).toBe(false)
   })

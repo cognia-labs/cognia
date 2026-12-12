@@ -215,7 +215,7 @@
       "settings": {
         "captureContent": "Capture prompt / output previews",
         "captureContentHint": "Off by default. When on, the first {bytes} bytes of each preview pass through the PII redactor; fields with leaks are dropped before persistence.",
-        "description": "Record one span per chat turn, tool call, and teammate handoff. Spans persist to local Dexie; opt-in content capture passes previews through the project PII gate.",
+        "description": "Record one span per conversation turn, tool call, and teammate handoff. Spans persist to local Dexie; opt-in content capture passes previews through the project PII gate.",
         "enabled": "Persist agent trace spans",
         "enabledHint": "When off, span emission is dropped at the transport boundary — instrumented code still calls the emitter but no row is written.",
         "retentionNote": "How long traces are kept is set once, under Settings → Data → Trace retention.",
@@ -575,9 +575,9 @@
     },
     "behaviorTelemetry": {
       "categories": {
-        "agentTeam": "Agent Team execution",
+        "agentTeam": "Squad execution",
         "app": "App usage",
-        "chat": "Chat lifecycle",
+        "chat": "Conversation lifecycle",
         "connector": "Connector messages",
         "description": "Disable any product area you do not want included.",
         "system": "Telemetry preferences",
@@ -815,7 +815,7 @@
     "saveError": "Failed to save settings",
     "transports": {
       "agentTrace": "Agent trace",
-      "agentTraceDesc": "Persist one span per chat turn, tool call, and teammate handoff to local Dexie. Powers the /logs Agent Trace tab.",
+      "agentTraceDesc": "Persist one span per conversation turn, tool call, and teammate handoff to local Dexie. Powers the /logs Agent Trace tab.",
       "agentTraceOtlp": "OTLP exporter (Grafana)",
       "agentTraceOtlpDesc": "Push agent-trace spans to an OTel-compatible backend (Grafana Cloud, Tempo, Honeycomb, Datadog, or a self-hosted collector).",
       "clearStoredSecret": "Clear stored secret",
@@ -1178,7 +1178,7 @@
       "counts": "{matched} / {total}",
       "detailDescription": "Span waterfall and the selected span's full record.",
       "detailTitle": "Trace detail",
-      "emptyDescription": "Spans are recorded as agents run. Start a chat, a team run, or a workflow and they will appear here.",
+      "emptyDescription": "Spans are recorded as agents run. Start a conversation, a Squad run, or a workflow and they will appear here.",
       "emptyTitle": "No agent traces yet",
       "errorsOnly": "Errors only",
       "failedTurnsOnly": "Failed turns only",

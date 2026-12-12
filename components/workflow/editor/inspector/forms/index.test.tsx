@@ -243,7 +243,7 @@ const messages = {
           },
         },
         twinId: { label: "Digital twin" },
-        targetTeamId: { label: "Target team" },
+        targetTeamId: { label: "Target Squad" },
         targetAgentId: { label: "External agent id", hint: "e.g. claude-code" },
         prompt: { label: "Prompt" },
         systemPrompt: { label: "System prompt (optional)" },
@@ -259,7 +259,7 @@ const messages = {
         taskId: { label: "Attach to task id (optional)" },
       },
       teamReconcile: {
-        inherit: "Inherit from team config",
+        inherit: "Inherit from Squad config",
         intro: "Reconciles the per-dispatch agent branches produced so far in this run.",
         mode: {
           label: "Mode",
@@ -457,7 +457,11 @@ const messages = {
         goalId: { label: "Goal id", hint: "Target goal id.", placeholder: "goal_" },
       },
       goalCreate: {
-        sessionId: { label: "Session id", hint: "Chat session to drive.", placeholder: "ses_" },
+        sessionId: {
+          label: "Conversation id",
+          hint: "Chat session to drive.",
+          placeholder: "ses_",
+        },
         rawObjective: {
           label: "Objective",
           hint: "Original objective; runtime redacts it before prompting.",
@@ -477,7 +481,7 @@ const messages = {
             openForSession: "Open for session",
           },
         },
-        sessionId: { label: "Session id", hint: "Required for session modes." },
+        sessionId: { label: "Conversation id", hint: "Required for session modes." },
         limit: { label: "Limit", hint: "Maximum rows." },
       },
       goalEvents: {
@@ -497,7 +501,7 @@ const messages = {
           label: "Scope",
           options: { all: "All goals", session: "Goals by session" },
         },
-        sessionId: { label: "Session id", hint: "Required for session scope." },
+        sessionId: { label: "Conversation id", hint: "Required for session scope." },
         limit: { label: "Limit", hint: "Maximum rows." },
         windowDays: { label: "Window (days)", hint: "Timeline look-back window." },
       },
@@ -511,7 +515,11 @@ const messages = {
         limit: { label: "Limit", hint: "Maximum rows." },
       },
       goalTemplateCreateGoal: {
-        sessionId: { label: "Session id", hint: "Chat session to drive.", placeholder: "ses_" },
+        sessionId: {
+          label: "Conversation id",
+          hint: "Chat session to drive.",
+          placeholder: "ses_",
+        },
         characterId: { label: "Character (optional)" },
       },
       goalTemplateUpsert: {
@@ -532,7 +540,7 @@ const messages = {
         planId: { label: "Plan id", hint: "Target plan id.", placeholder: "plan_" },
       },
       planCreate: {
-        sessionId: { label: "Session id", hint: "Chat session.", placeholder: "ses_" },
+        sessionId: { label: "Conversation id", hint: "Chat session.", placeholder: "ses_" },
         title: { label: "Title", hint: "Plan title.", placeholder: "Ship feature" },
         description: { label: "Description", hint: "Optional context." },
         characterId: { label: "Character (optional)" },
@@ -565,7 +573,7 @@ const messages = {
             executingForSession: "Executing for session",
           },
         },
-        sessionId: { label: "Session id", hint: "Required for session modes." },
+        sessionId: { label: "Conversation id", hint: "Required for session modes." },
         status: {
           label: "Status filter",
           options: {
@@ -796,7 +804,7 @@ describe("TeamTriggerConfig", () => {
     const onChange = jest.fn()
     wrap(<TeamTriggerConfig params={{}} onChange={onChange} />)
     expect(screen.getByText(/finishes/i)).toBeInTheDocument()
-    expect(screen.getByLabelText(/^Team/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/^Squad/i)).toBeInTheDocument()
     expect(screen.getByLabelText(/^Status/i)).toBeInTheDocument()
     // Unscoped default shows the any-status option in the closed trigger.
     expect(screen.getByText(/Any terminal status/i)).toBeInTheDocument()
@@ -1054,7 +1062,7 @@ describe("goal action configs", () => {
   it("GoalCreateConfig edits objective fields and the paused toggle", () => {
     const onChange = jest.fn()
     const { container } = wrap(<GoalCreateConfig params={{}} onChange={onChange} />)
-    fireEvent.change(screen.getByLabelText(/^Session id/i), { target: { value: "ses_42" } })
+    fireEvent.change(screen.getByLabelText(/^Conversation id/i), { target: { value: "ses_42" } })
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "ses_42" }))
     fireEvent.change(screen.getByLabelText(/^Objective/i), { target: { value: "Ship it" } })
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ rawObjective: "Ship it" }))
@@ -1506,7 +1514,7 @@ describe("TeamComposeConfig", () => {
     wrap(<TeamComposeConfig params={{}} onChange={onChange} />)
     expect(screen.getAllByText(/Objective/i).length).toBeGreaterThan(0)
     expect(screen.getByText(/Auto \(routing decides\)/i)).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText(/Team name/i), { target: { value: "Alpha" } })
+    fireEvent.change(screen.getByLabelText(/Squad name/i), { target: { value: "Alpha" } })
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ name: "Alpha" }))
   })
 
@@ -1560,7 +1568,7 @@ describe("TeamDelegateConfig", () => {
     )
     // team target hides the prompt fields
     expect(screen.queryByText(/System prompt/i)).not.toBeInTheDocument()
-    expect(screen.getByText(/Target team/i)).toBeInTheDocument()
+    expect(screen.getByText(/Target Squad/i)).toBeInTheDocument()
   })
 
   it("propagates reason and awaitCompletion edits", () => {
@@ -1589,7 +1597,7 @@ describe("TeamReconcileConfig", () => {
   it("renders the three enum selects defaulting to inherit", () => {
     wrap(<TeamReconcileConfig params={{}} onChange={jest.fn()} />)
     expect(screen.getByText(/Reconciles the per-dispatch/i)).toBeInTheDocument()
-    expect(screen.getAllByText(/Inherit from team config/i)).toHaveLength(3)
+    expect(screen.getAllByText(/Inherit from Squad config/i)).toHaveLength(3)
   })
 
   it("shows persisted values", () => {

@@ -353,7 +353,7 @@
     "skill": "Skills",
     "workspace-instructions": "工作区指令",
     "subagent-template": "子 Agent 模板",
-    "team-template": "Agent Team 模板"
+    "team-template": "小队模板"
   },
   "status": {
     "hasDraft": "有未发布的草稿。",

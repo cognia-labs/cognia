@@ -20,7 +20,7 @@ describe("PerfRendererTimingsTable", () => {
   it("lists renderer measures with their category", () => {
     const { read, clear } = store()
     render(<PerfRendererTimingsTable readMeasurements={read} onClear={clear} version={1} />)
-    expect(screen.getByTestId("perf-renderer-timing-chat:turn")).toHaveTextContent("Chat")
+    expect(screen.getByTestId("perf-renderer-timing-chat:turn")).toHaveTextContent("Conversation")
     expect(screen.getByTestId("perf-renderer-timing-chat:turn")).toHaveTextContent("1.20 s")
     expect(screen.getByTestId("perf-renderer-timing-react:chat:list")).toHaveTextContent("Render")
   })

@@ -43,7 +43,7 @@
       "label": "Loading your preferences"
     },
     "sync": {
-      "detail": "Pulling recent sessions and messages",
+      "detail": "Pulling recent conversations and messages",
       "label": "Syncing conversations"
     },
     "workspace": {

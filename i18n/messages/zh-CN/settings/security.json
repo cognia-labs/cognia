@@ -80,7 +80,7 @@
       "plugin": "插件：{id}",
       "chat": "对话回合",
       "other": "其他：{id}",
-      "team": "Agent Team：{name}",
+      "team": "小队：{name}",
       "bridge": "外部桥接客户端：{id}"
     },
     "kind": {

@@ -31,7 +31,9 @@ test("@critical sidebar preserves natural title order across a large history", a
   })
   await page.goto("/")
   await waitForTestGlobals(page, 30_000)
-  await expect(page.getByRole("button", { name: "New chat", exact: true }).first()).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: "New conversation", exact: true }).first()
+  ).toBeVisible()
   await page.evaluate(async () => {
     // Go through the app repository: raw IndexedDB writes would bypass the
     // encrypted account database and its live-query notifications.
@@ -266,7 +268,9 @@ test("@critical paired web sidebar receives complete recent-first history over H
     })
     await page.goto("/")
     await waitForTestGlobals(page, 30_000)
-    await expect(page.getByRole("button", { name: "New chat", exact: true }).first()).toBeVisible()
+    await expect(
+      page.getByRole("button", { name: "New conversation", exact: true }).first()
+    ).toBeVisible()
     await page.evaluate(
       async (payload) => window.__cogniaE2ECompanion!.pair(payload),
       createOwnerPairPayload(host.baseUrl)

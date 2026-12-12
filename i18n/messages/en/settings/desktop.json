@@ -45,7 +45,7 @@
   "platform": "Platform",
   "revealDataDir": "Reveal data directory",
   "revealFailed": "Could not open data directory: {error}",
-  "schedulerBackgroundHint": "Scheduled tasks (chat, agent, scripts) only run while Cognia is running. Enable launch-at-login and set the close button to “Minimize to tray” so they keep firing in the background.",
+  "schedulerBackgroundHint": "Scheduled tasks (conversation, agent, scripts) only run while Cognia is running. Enable launch-at-login and set the close button to “Minimize to tray” so they keep firing in the background.",
   "selectionToolbar": {
     "description": "Show a compact toolbar after selecting text in supported macOS and Windows apps.",
     "rememberScopeHint": "When a utility model is configured, Remember may compare your selection with similar memories to deduplicate or update existing records according to your memory policy, and reports whether a memory was added, updated, or unchanged.",

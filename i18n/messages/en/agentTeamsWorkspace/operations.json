@@ -73,7 +73,7 @@
     "failed": "Failed",
     "cancelled": "Cancelled"
   },
-  "empty": "No durable run exists for this team yet.",
+  "empty": "No durable run exists for this Squad yet.",
   "environment": {
     "blocked": "Blocked: missing {capabilities}",
     "missing": "No immutable environment version selected.",

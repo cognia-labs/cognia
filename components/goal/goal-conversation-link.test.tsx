@@ -36,7 +36,7 @@ describe("GoalConversationLink", () => {
     )
     expect(screen.getByRole("link")).toHaveTextContent("(untitled)")
     rerender(<GoalConversationLink sessionId="ses_1" session={{ id: "ses_1", title: "新对话" }} />)
-    expect(screen.getByRole("link")).toHaveTextContent("New chat")
+    expect(screen.getByRole("link")).toHaveTextContent("New conversation")
   })
 
   it("reads as deleted, without a link, once the session is known to be gone", () => {

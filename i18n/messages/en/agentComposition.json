@@ -16,7 +16,7 @@
       "options": {
         "direct": "Single agent",
         "subagent": "Delegate to subagents",
-        "team": "Agent team",
+        "team": "Squad",
         "verified-fresh-agent": "Independent reviewer",
         "workflow": "Workflow"
       },
@@ -70,7 +70,7 @@
   "inherit": "Preset default · {preset}",
   "inheritGeneric": "Preset default",
   "overrides": "{count, plural, one {# override} other {# overrides}}",
-  "pinned": "Pinned for this session",
+  "pinned": "Pinned for this conversation",
   "presetLabel": "Preset",
   "summary": {
     "cappedByCeiling": "Limited by the parent agent",
@@ -81,10 +81,10 @@
   "verification": {
     "failed": "Verification could not run",
     "noPoints": "The reviewer raised no specific points.",
-    "openSession": "Open reviewer session",
+    "openSession": "Open reviewer conversation",
     "points": "Findings",
     "running": "An independent reviewer is checking this reply",
-    "sessionMissing": "The reviewer session is not on this device.",
+    "sessionMissing": "The reviewer conversation is not on this device.",
     "title": "Independent review",
     "verdict": {
       "fail": "Did not pass",

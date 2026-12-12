@@ -161,7 +161,7 @@
       "default": "Default"
     },
     "groups": {
-      "chat": "Chat surfaces",
+      "chat": "Conversation surfaces",
       "modals": "Modals & sheets",
       "overlays": "Overlays",
       "surfaces": "Surfaces"
@@ -476,7 +476,7 @@
       "sectionLabel": "Density",
       "spacious": "Spacious",
       "surface": {
-        "chat": "Chat",
+        "chat": "Conversation",
         "sidebar": "Sidebar",
         "table": "Tables"
       }
@@ -495,7 +495,7 @@
       "serifLabel": "Serif font"
     },
     "messageDisplay": {
-      "sectionLabel": "Chat message presentation"
+      "sectionLabel": "Conversation message presentation"
     },
     "motion": {
       "sectionLabel": "Motion speed",
@@ -782,7 +782,7 @@
     "title": "Appearance"
   },
   "personalization": {
-    "description": "How the chat welcome page greets you and how much it shows.",
+    "description": "How the conversation welcome page greets you and how much it shows.",
     "hintsHelp": "Typed out one by one inside the welcome input, Tab fills one in. Leave empty for generated suggestions.",
     "hintsLabel": "Welcome input hints",
     "hintsPlaceholder": "One prompt per line…",
@@ -900,9 +900,9 @@
   },
   "usageDisplay": {
     "hint": {
-      "detailed": "Every section expanded with extra columns, per-session detail, and raw snapshots.",
+      "detailed": "Every section expanded with extra columns, per-conversation detail, and raw snapshots.",
       "simplified": "Headline stat tiles and current-window gauges only — charts collapse to a summary.",
-      "standard": "The full dashboard with charts and the model and session tables."
+      "standard": "The full dashboard with charts and the model and conversation tables."
     },
     "label": "Usage display mode",
     "mode": {
@@ -1231,8 +1231,8 @@
         "label": "Canvas"
       },
       "chat": {
-        "desc": "Only the chat panel",
-        "label": "Chat area"
+        "desc": "Only the conversation panel",
+        "label": "Conversation area"
       },
       "global": {
         "desc": "Excludes sidebar",
@@ -1246,7 +1246,7 @@
     },
     "scopeAll": "Whole app",
     "scopeCanvas": "Canvas panel",
-    "scopeChat": "Chat panel",
+    "scopeChat": "Conversation panel",
     "scopeGlobal": "Global",
     "scopeLabel": "Apply to",
     "scopeSidebar": "Sidebar",

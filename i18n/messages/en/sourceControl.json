@@ -353,8 +353,8 @@
     "taskCopies": "Task copies",
     "originals": "Original checkouts"
   },
-  "sendDiffToChat": "Add to chat",
-  "sendHunkToChat": "Add this change to chat",
+  "sendDiffToChat": "Add to conversation",
+  "sendHunkToChat": "Add this change to the conversation",
   "sequencer": {
     "abort": "Abort",
     "cherryPick": "Cherry-pick this commit",

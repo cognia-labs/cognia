@@ -1,7 +1,7 @@
 {
   "surfaceBoundary": {
     "back": "返回",
-    "backToChat": "返回聊天",
+    "backToChat": "返回对话",
     "band": {
       "cacheOnly": "仅可查看缓存数据",
       "hostOffline": "主机离线",

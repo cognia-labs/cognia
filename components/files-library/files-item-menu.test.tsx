@@ -155,7 +155,7 @@ it("runs each action for a conversation item", async () => {
   expect(a.open).toHaveBeenCalledWith(e)
   for (const [name, fn] of [
     ["Preview", a.preview],
-    ["Use in chat", a.useInChat],
+    ["Use in a conversation", a.useInChat],
     ["Add to favorites", a.toggleFavorite],
     ["Duplicate", a.duplicate],
     ["Download", a.download],
@@ -227,7 +227,7 @@ it("opens the same entries on right-click", async () => {
   expect(items.map((item) => item.textContent?.replace(/F2|Coming soon/, ""))).toEqual([
     "Open",
     "Preview",
-    "Use in chat",
+    "Use in a conversation",
     "Add to favorites",
     "Edit tags…",
     "Move to folder…",
@@ -238,7 +238,7 @@ it("opens the same entries on right-click", async () => {
     "Share…",
     "Move to Trash",
   ])
-  await userEvent.setup().click(screen.getByRole("menuitem", { name: "Use in chat" }))
+  await userEvent.setup().click(screen.getByRole("menuitem", { name: "Use in a conversation" }))
   expect(a.useInChat).toHaveBeenCalledWith(e)
 })
 
@@ -324,7 +324,7 @@ it("labels what a team file's first version holds back, and offers no way out of
   expect(screen.queryByRole("menuitem", { name: /Save to team files/ })).toBeNull()
   // "Use in chat" stages its current version for the next message (S6).
   for (const name of [
-    /^Use in chat/,
+    /^Use in a conversation/,
     /^Rename…/,
     /^Move to folder…/,
     /^Move to Trash/,

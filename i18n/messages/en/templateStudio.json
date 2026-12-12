@@ -25,14 +25,14 @@
     "title": "Create template draft"
   },
   "defaults": {
-    "teamLead": "Team lead"
+    "teamLead": "Squad lead"
   },
   "description": "Search, inspect, publish, import, and instantiate reusable Cognia templates.",
   "domains": {
     "a2ui": "Mini App",
     "agentTeam": "Squad",
     "character": "Character",
-    "chatTemplate": "Chat template",
+    "chatTemplate": "Conversation template",
     "customMode": "Custom mode",
     "document": "Document",
     "goal": "Goal",
@@ -182,7 +182,7 @@
   },
   "issues": {
     "agent-team": {
-      "task-cycle": "The team task graph contains a dependency cycle."
+      "task-cycle": "The Squad task graph contains a dependency cycle."
     },
     "binding": {
       "required": "A required binding has not been selected."

@@ -125,7 +125,7 @@
     "unavailable": "The startup policy could not be read, so plugins cannot be skipped from here. Run cognia recovery skip --all, or start Cognia with --disable-plugins.",
     "unknownCause": "No subsystem or plugin was found to be the cause, so Cognia waits for you. Starting the same way may fail again; skipping user plugins is the safer choice.",
     "untrusted": "The startup policy file cannot be trusted, so every start skips plugins that are not built in. Move it aside to start from a fresh policy; the old file is kept beside it.",
-    "skipHint": "Skips third-party plugins for this launch only so you can reach chat, settings and backup right away."
+    "skipHint": "Skips third-party plugins for this launch only so you can reach conversations, settings and backup right away."
   },
   "status": {
     "checkSkipped": "Check skipped",
@@ -204,15 +204,15 @@
       "title": "Renderer reload limit reached"
     },
     "sidecarNotReady": {
-      "hint": "The local agent runtime did not report ready in time. Check proxy or keychain status, then retry.",
+      "hint": "The local agent engine did not report ready in time. Check proxy or keychain status, then retry.",
       "title": "Agent sidecar is not ready"
     },
     "sidecarProbeThrew": {
-      "hint": "An unexpected error occurred while querying the local agent runtime status. Retry, or keep it off to inspect logs.",
+      "hint": "An unexpected error occurred while querying the local agent engine status. Retry, or keep it off to inspect logs.",
       "title": "Agent sidecar check threw an error"
     },
     "sidecarStartFailed": {
-      "hint": "The local agent runtime failed to start. Open the log folder to inspect sidecar output, or keep it off temporarily.",
+      "hint": "The local agent engine failed to start. Open the log folder to inspect sidecar output, or keep it off temporarily.",
       "title": "Agent sidecar failed to start"
     },
     "workflowDefinitionUnreadable": {

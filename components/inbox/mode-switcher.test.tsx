@@ -129,11 +129,11 @@ describe("ModeSwitcher", () => {
     expect(assistantOption).toBeDisabled()
     expect(
       screen.getByText(
-        "Bound team or workflow runs in background as Delegate; unbind it first to answer inline."
+        "Bound Squad or workflow runs in background as Delegate; unbind it first to answer inline."
       )
     ).toBeInTheDocument()
     expect(
-      screen.getByText("Generates a team plan and waits for confirmation before running.")
+      screen.getByText("Generates a Squad plan and waits for confirmation before running.")
     ).toBeInTheDocument()
 
     fireEvent.click(assistantOption)

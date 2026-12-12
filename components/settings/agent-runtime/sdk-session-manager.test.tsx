@@ -375,7 +375,7 @@ describe("SdkSessionManager", () => {
     render(<SdkSessionManager />)
     expect(await screen.findByText("Fix auth")).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Continue in Chat" }))
+    await user.click(screen.getByRole("button", { name: "Continue in Conversation" }))
 
     // Navigates through the session link, which switches to the chat's
     // workspace before focusing it; a store-only switch left Settings on screen.
@@ -411,7 +411,7 @@ describe("SdkSessionManager", () => {
     render(<SdkSessionManager />)
     expect(await screen.findByText("Fix auth")).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Continue in Chat" }))
+    await user.click(screen.getByRole("button", { name: "Continue in Conversation" }))
 
     await waitFor(() =>
       expect(startNewSession).toHaveBeenCalledWith({
@@ -595,7 +595,9 @@ describe("SdkSessionManager", () => {
       },
     ])
     render(<SdkSessionManager />)
-    const badge = await screen.findByRole("button", { name: "Open the linked chat “Auth chat”" })
+    const badge = await screen.findByRole("button", {
+      name: "Open the linked conversation “Auth chat”",
+    })
     expect(badge).toHaveTextContent(/Linked to/)
     await user.click(badge)
     expect(routerPush).toHaveBeenCalledWith("/?session=chat-1")
@@ -643,12 +645,12 @@ describe("SdkSessionManager", () => {
     ])
     render(<SdkSessionManager />)
     expect(
-      await screen.findByRole("button", { name: "Open the linked chat “Auth chat”" })
+      await screen.findByRole("button", { name: "Open the linked conversation “Auth chat”" })
     ).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Delete SDK session" }))
     expect(
-      screen.getByText(/2 linked Cognia chats keep their messages/, { exact: false })
+      screen.getByText(/2 linked Cognia conversations keep their messages/, { exact: false })
     ).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Delete permanently" }))
 
@@ -687,7 +689,7 @@ describe("SdkSessionManager", () => {
     await user.click(screen.getByRole("button", { name: "Delete permanently" }))
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(
-        "The SDK session was deleted, but a linked chat could not be unlinked. Unlink it from the SDK-bound conversations list."
+        "The SDK session was deleted, but a linked conversation could not be unlinked. Unlink it from the SDK-bound conversations list."
       )
     )
     expect(toastSuccess).not.toHaveBeenCalledWith("SDK session deleted.")

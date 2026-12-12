@@ -67,7 +67,7 @@ describe("TriagePreviewHeader", () => {
         onClose={onClose}
       />
     )
-    fireEvent.click(screen.getByRole("button", { name: "Reply in chat" }))
+    fireEvent.click(screen.getByRole("button", { name: "Reply in conversation" }))
     fireEvent.click(screen.getByRole("button", { name: "Contact profile" }))
     fireEvent.click(screen.getByRole("button", { name: "Close preview" }))
     expect(onOpenInChat).toHaveBeenCalledTimes(1)

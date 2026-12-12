@@ -81,7 +81,7 @@ const messages = {
   workflows: {
     forms: {
       pickers: {
-        team: "Select a team",
+        team: "Select a Squad",
         none: "None",
         noResults: "No matches",
         useExpression: "Use expression",
@@ -186,7 +186,7 @@ describe("EntityPicker", () => {
 describe("entity wrappers", () => {
   it("TeamPicker loads teams from Dexie and renders the picker", async () => {
     wrap(<TeamPicker id="tp" value="" onChange={jest.fn()} />)
-    expect(await screen.findByLabelText("Select a team")).toBeInTheDocument()
+    expect(await screen.findByLabelText("Select a Squad")).toBeInTheDocument()
   })
 
   it("McpServerMultiPicker labels selected servers by name, falling back to the id", async () => {

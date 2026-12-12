@@ -165,7 +165,7 @@
       "kind": {
         "character": "角色",
         "skill": "技能",
-        "team": "团队",
+        "team": "群聊",
         "workflowTemplate": "工作流模板"
       },
       "memberRole": "成员 {index}",

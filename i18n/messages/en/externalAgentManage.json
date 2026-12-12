@@ -50,7 +50,7 @@
     "approvalAdd": "Add",
     "approvalRemove": "Remove",
     "approvalInvalid": "Use a tool name or Tool(pattern), with the closing parenthesis.",
-    "approvalBypassNote": "In Bypass mode some runtimes (Codex among them) never ask, so there is nothing for these rules to govern.",
+    "approvalBypassNote": "In Bypass mode some engines (Codex among them) never ask, so there is nothing for these rules to govern.",
     "account": "Subscription account",
     "accountFollowActive": "Follow the active account",
     "accountHint": "The Codex account this configuration signs in with. Following the active account uses whichever one is active in Subscriptions when the agent starts.",
@@ -71,7 +71,7 @@
     "deleteLabel": "Delete rule {name}",
     "editLabel": "Edit rule {name}",
     "deleteTitle": "Delete rule \"{name}\"?",
-    "deleteDescription": "Chat turns will no longer be routed by this rule. This cannot be undone.",
+    "deleteDescription": "Conversation turns will no longer be routed by this rule. This cannot be undone.",
     "missingTarget": "Unavailable agent",
     "noAgentsTitle": "No agents configured",
     "noEnabledTitle": "All agents are disabled",
@@ -101,6 +101,6 @@
   },
   "manager": {
     "manageInSettings": "Manage in Settings",
-    "sharedHistoryNotice": "This agent shares its runtime state with {names}: one sign-in, one settings file and one session history, so sessions started from any of them are listed here."
+    "sharedHistoryNotice": "This agent shares its engine state with {names}: one sign-in, one settings file and one session history, so sessions started from any of them are listed here."
   }
 }

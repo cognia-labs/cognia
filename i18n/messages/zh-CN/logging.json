@@ -575,7 +575,7 @@
     },
     "behaviorTelemetry": {
       "categories": {
-        "agentTeam": "Agent Team 执行",
+        "agentTeam": "小队执行",
         "app": "应用使用",
         "chat": "对话生命周期",
         "connector": "连接器消息",

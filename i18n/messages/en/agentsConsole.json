@@ -39,23 +39,23 @@
       "reviewPrompt": "Build an agent that reviews frontend pull requests for actionable bugs, accessibility issues and maintainability problems.",
       "reviewTitle": "Review frontend pull requests"
     },
-    "tabChat": "Chat",
+    "tabChat": "Conversation",
     "tabDraft": "Draft",
     "title": "Agent Builder",
-    "toolsUnsupported": "This runtime can't edit the draft — fill it in yourself",
+    "toolsUnsupported": "This engine can't edit the draft — fill it in yourself",
     "updatedByBuilder": "Updated by the builder (revision {revision})"
   },
   "builderSetup": {
-    "description": "This runtime powers the builder conversation and becomes the new agent's default runtime.",
+    "description": "This engine powers the builder conversation and becomes the new agent's default engine.",
     "failed": "Couldn't prepare the builder: {reason}",
     "model": "Model",
-    "noToolsWarning": "This runtime can't call Cognia's tools, so the builder can only suggest a configuration in chat. You'll fill in the draft yourself.",
+    "noToolsWarning": "This engine can't call Cognia's tools, so the builder can only suggest a configuration in the conversation. You'll fill in the draft yourself.",
     "preparing": "Preparing…",
-    "runtime": "Runtime",
+    "runtime": "Engine",
     "runtimeHint": "Any configured external agent can run the builder; the built-in Cognia agent always can.",
     "sessionTitle": "Agent Builder",
     "start": "Start conversation",
-    "title": "Choose a runtime for Agent Builder"
+    "title": "Choose an engine for Agent Builder"
   },
   "capabilities": {
     "allEnabledServers": "Every enabled MCP server",
@@ -94,11 +94,11 @@
   "chooser": {
     "aiDescription": "Describe what it should do; the builder fills in an editable configuration as you talk.",
     "aiTitle": "Build with AI",
-    "blankDescription": "Set the name, instructions, runtime and capabilities yourself.",
+    "blankDescription": "Set the name, instructions, engine and capabilities yourself.",
     "blankTitle": "Start blank",
     "createDescription": "Describe it and let the agent builder set it up, or fill in the form yourself.",
     "createTitle": "New agent",
-    "emptyDescription": "An agent is a reusable assistant with its own instructions, runtime, skills and tools.",
+    "emptyDescription": "An agent is a reusable assistant with its own instructions, engine, skills and tools.",
     "emptyTitle": "No agents yet",
     "homeDescription": "{count, plural, one {Open the agent in the list to chat with it, assign it work or change how it behaves.} other {Open any of the # agents in the list to chat with it, assign it work or change how it behaves.}}",
     "homeTitle": "Pick an agent, or make a new one",
@@ -145,7 +145,7 @@
     "buildWithAi": "Build with AI",
     "count": "{count, plural, one {# agent} other {# agents}}",
     "createTitle": "Create an agent",
-    "description": "Reusable agents with their own instructions, runtime, skills and tools. Chat with one, or assign it work.",
+    "description": "Reusable agents with their own instructions, engine, skills and tools. Chat with one, or assign it work.",
     "new": "New agent",
     "packs": "Agent packs",
     "summary": "{total, plural, one {# agent} other {# agents}}{live, plural, =0 {} other { · # working}}",
@@ -208,7 +208,7 @@
       "modelDefault": "Default",
       "permission": "Permission",
       "planModel": "Plan model",
-      "runtime": "Runtime",
+      "runtime": "Engine",
       "source": "Source",
       "title": "About",
       "updated": "Updated",
@@ -249,10 +249,10 @@
   },
   "runtimeField": {
     "appDefault": "Follow the app default",
-    "appDefaultDescription": "Whatever runtime new chats use",
+    "appDefaultDescription": "Whatever engine new conversations use",
     "description": "Where a new conversation with this agent runs. You can still switch it in the composer.",
-    "label": "Default runtime",
-    "unavailableHint": "This runtime isn't available on this device. New conversations will use the app default until you pick another.",
+    "label": "Default engine",
+    "unavailableHint": "This engine isn't available on this device. New conversations will use the app default until you pick another.",
     "unavailableLabel": "{name} (unavailable)"
   },
   "status": {

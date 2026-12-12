@@ -32,7 +32,7 @@
       "args": "One argument per line.  substitution is supported.",
       "command": "Absolute path or a path relative to your cognia install.  substitution is supported.",
       "env": "One KEY=VALUE per line, merged onto the spawned process environment.",
-      "extensions": "Comma-separated, with or without the leading dot. Used by the agent runtime to match files.",
+      "extensions": "Comma-separated, with or without the leading dot. Used by the agent engine to match files.",
       "languages": "Comma-separated list of Monaco language ids.",
       "rootMarkers": "Comma-separated marker files — the agent starts the server at the nearest directory containing one (e.g. Cargo.toml).",
       "settings": "Server-specific configuration served for workspace/configuration pulls."

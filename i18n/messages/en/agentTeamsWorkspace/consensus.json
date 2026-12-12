@@ -1,7 +1,7 @@
 {
   "cancel": "Cancel",
   "description": "Active and recently resolved votes among teammates.",
-  "empty": "No consensus requests in this team.",
+  "empty": "No consensus requests in this Squad.",
   "forceResolve": "Resolve as lead",
   "status": {
     "cancelled": "Cancelled",
@@ -13,6 +13,6 @@
   "type": "Type: {type}",
   "vote": "Vote",
   "voteAs": "Vote as",
-  "voteAsEmpty": "This team has no members to vote as",
+  "voteAsEmpty": "This Squad has no members to vote as",
   "voteCount": "{count} votes"
 }

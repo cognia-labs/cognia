@@ -69,7 +69,7 @@ describe("RouterFusionClassifierSection", () => {
     harness({ surfaces: { utilityLedger: false } })
     expect(
       screen.getByText(
-        "Takes effect once chat routing, the Run API or the utility-call ledger is on."
+        "Takes effect once conversation routing, the Run API or the utility-call ledger is on."
       )
     ).toBeInTheDocument()
   })

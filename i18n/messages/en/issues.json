@@ -33,7 +33,7 @@
   "source": {
     "local": "Local",
     "github": "GitHub",
-    "agent-team": "Agent Team",
+    "agent-team": "Squad",
     "agent-task": "Agent Task",
     "collab": "Shared",
     "readOnly": "Read-only — managed by {source}",
@@ -353,7 +353,7 @@
     "projectV2Number": "Projects v2 board (optional)",
     "projectV2Hint": "The number in the project's URL. Its iterations become cycles here.",
     "triageNewIssues": "File new open issues into triage",
-    "triageNewIssuesHint": "A newly imported issue that is open and unassigned waits in triage. Agents do not start on it from a chat or a wakeup until someone accepts it.",
+    "triageNewIssuesHint": "A newly imported issue that is open and unassigned waits in triage. Agents do not start on it from a conversation or a wakeup until someone accepts it.",
     "projectV2Invalid": "Use the whole number from the project's URL.",
     "larkAccount": "Lark account",
     "noLarkAccounts": "No Lark account is connected. Connect one in Settings, Connections first.",
@@ -409,7 +409,7 @@
     "agentsWorkingMissingIssue": "Issue no longer available",
     "agentsWorkingMeta": "{engine} · started {time}",
     "agentsWorkingOpen": {
-      "session": "Open session",
+      "session": "Open conversation",
       "squad": "Open squad",
       "agentBoard": "Open task board",
       "issue": "Open issue"
@@ -532,7 +532,7 @@
     "sharedRefusal": {
       "anonymous-human": "Sign in to assign yourself on a shared board.",
       "not-a-user-id": "This person has no member account the shared board can name.",
-      "missing-id": "This agent or team has no id, so the shared board cannot name it."
+      "missing-id": "This agent or Squad has no id, so the shared board cannot name it."
     }
   },
   "run": {
@@ -563,8 +563,8 @@
         "description": "Creates a task for the assigned agent and runs it now through the scheduler."
       },
       "agent-team": {
-        "name": "Agent Team",
-        "description": "Adds a task to the assigned squad and starts a team run."
+        "name": "Squad",
+        "description": "Adds a task to the assigned Squad and starts a Squad run."
       },
       "github-loop": {
         "name": "GitHub issue loop",
@@ -780,7 +780,7 @@
   "triage": {
     "badge": "Triage",
     "cardHint": "Waiting in triage: agents do not start on it until someone accepts it.",
-    "pendingHint": "Waiting in triage. Its status and assignee are a proposal; chats and wakeups will not start an agent on it until it is accepted.",
+    "pendingHint": "Waiting in triage. Its status and assignee are a proposal; conversations and wakeups will not start an agent on it until it is accepted.",
     "accept": "Accept",
     "send": "Send to triage"
   },

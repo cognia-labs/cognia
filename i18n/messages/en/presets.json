@@ -19,13 +19,13 @@
     "unfavorite": "Remove from favorites"
   },
   "applyDialog": {
-    "description": "This preset would overwrite the following session field(s): {fields}.",
+    "description": "This preset would overwrite the following conversation field(s): {fields}.",
     "fillEmpty": "Only fill empty fields",
-    "fillEmptyDescription": "Keep your existing values; only apply preset fields where the session is currently empty. Safest default.",
+    "fillEmptyDescription": "Keep your existing values; only apply preset fields where the conversation is currently empty. Safest default.",
     "merge": "Merge",
     "mergeDescription": "Same as \"fill empty\" for scalar fields. Useful when applying through the section editor where array fields are unioned.",
     "overwriteAll": "Overwrite everything",
-    "overwriteAllDescription": "Every preset field replaces the session value, even when the session already has one set.",
+    "overwriteAllDescription": "Every preset field replaces the conversation value, even when the conversation already has one set.",
     "title": "Apply preset \"{name}\"?"
   },
   "bulk": {
@@ -59,7 +59,7 @@
     "uncategorized": "Uncategorized",
     "writing": "Writing"
   },
-  "deleteConfirmDescription": "\"{name}\" will be removed from your library. Sessions currently using it keep their copy of the system prompt.",
+  "deleteConfirmDescription": "\"{name}\" will be removed from your library. Conversations currently using it keep their copy of the system prompt.",
   "deleteConfirmTitle": "Delete preset?",
   "editor": {
     "agentMode": "Agent mode",
@@ -89,7 +89,7 @@
         "title": "Advanced"
       },
       "capability": {
-        "description": "System prompt and the model / permission / effort overrides applied to sessions using this preset.",
+        "description": "System prompt and the model / permission / effort overrides applied to conversations using this preset.",
         "title": "Capability"
       },
       "character": {
@@ -123,7 +123,7 @@
       },
       "teamCapabilityOverlay": {
         "addedLabel": "Added",
-        "description": "Shows which capability ids come from the team default, which were added on this teammate, and which were removed.",
+        "description": "Shows which capability ids come from the Squad default, which were added on this teammate, and which were removed.",
         "inheritedLabel": "Inherited",
         "mcpServers": "MCP servers",
         "nativeTools": "Native tools",
@@ -140,7 +140,7 @@
       }
     },
     "setDefault": "Set as default",
-    "setDefaultHelp": "Auto-applied to new sessions without a character.",
+    "setDefaultHelp": "Auto-applied to new conversations without a character.",
     "skills": "Skills",
     "skillsEmptyHint": "(no skills selected)",
     "skillsHelp": "Order matters — earlier skills are appended first to the system prompt.",
@@ -169,7 +169,7 @@
   "resetConfirmDescription": "Every preset — including custom ones you created — is removed and the built-ins are restored. This can't be undone.",
   "resetConfirmTitle": "Reset to built-in presets?",
   "searchPlaceholder": "Search presets…",
-  "subtitle": "Reusable session configurations — system prompt plus model, tool, MCP, and skill overrides. Apply per session or set one as the default for new chats.",
+  "subtitle": "Reusable conversation configurations — system prompt plus model, tool, MCP, and skill overrides. Apply per conversation or set one as the default for new conversations.",
   "title": "Presets",
   "toast": {
     "created": "Preset \"{name}\" created.",

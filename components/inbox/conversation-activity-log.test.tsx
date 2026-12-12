@@ -142,7 +142,7 @@ describe("ConversationActivityNotice", () => {
     expect(screen.getByTestId("activity-row-w2")).toHaveTextContent(
       "Sibling bot reply budget exhausted"
     )
-    expect(screen.getByTestId("activity-row-w3")).toHaveTextContent("Team posted as bot")
+    expect(screen.getByTestId("activity-row-w3")).toHaveTextContent("Squad posted as bot")
   })
 
   it("appends the routing-sync detail recorded on assignment events (slice 1A)", () => {

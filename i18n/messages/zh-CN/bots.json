@@ -285,7 +285,7 @@
     "kind": {
       "derivedState": "状态变化",
       "event": "事件",
-      "interaction": "对话中被点名",
+      "interaction": "会话中被点名",
       "manual": "手动运行",
       "poll": "轮询",
       "schedule": "定时"

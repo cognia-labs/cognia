@@ -13,7 +13,7 @@
       "title": "Debuggers."
     },
     "editorGrammars": {
-      "description": "Its syntax coloring applies to code in chat and previews, not in the code editor.",
+      "description": "Its syntax coloring applies to code in conversations and previews, not in the code editor.",
       "title": "Syntax grammars."
     },
     "esmBundle": {

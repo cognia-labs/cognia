@@ -9,12 +9,12 @@
     "progress": "Exporting {completed}/{total} — {current}",
     "selectAll": "Select all",
     "selectedCount": "{count} of {total} selected",
-    "sessionsLabel": "Sessions",
+    "sessionsLabel": "Conversations",
     "skippedWarning": "{count, plural, =1 {# conversation was skipped (empty or unavailable)} other {# conversations were skipped (empty or unavailable)}}.",
     "someSelected": "partial selection",
-    "success": "{count, plural, =1 {# session} other {# sessions}} exported."
+    "success": "{count, plural, =1 {# conversation} other {# conversations}} exported."
   },
-  "batchDescription": "Pick the sessions to bundle into a single ZIP archive.",
+  "batchDescription": "Pick the conversations to bundle into a single ZIP archive.",
   "batchTitle": "Bulk export",
   "branchPathsTruncated": "Exported the first {emitted} branch paths (limit: {limit}).",
   "document": {

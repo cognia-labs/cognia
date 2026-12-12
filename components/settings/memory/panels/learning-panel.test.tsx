@@ -16,7 +16,7 @@ describe("LearningPanel", () => {
     const update = jest.fn()
     render(<LearningPanel config={DEFAULT_MEMORY_CONFIG} update={update} />)
 
-    fireEvent.click(screen.getByRole("switch", { name: "Learn from chats" }))
+    fireEvent.click(screen.getByRole("switch", { name: "Learn from conversations" }))
     expect(update).toHaveBeenCalledWith({ learnFromChats: false })
   })
 
@@ -29,7 +29,7 @@ describe("LearningPanel", () => {
     )
 
     expect(screen.getByTestId("memory-gate-reason")).toHaveTextContent(
-      "Turn on learning from chats"
+      "Turn on learning from conversations"
     )
     expect(
       screen.getByRole("switch", { name: "Extract automatically" }).closest("[inert]")

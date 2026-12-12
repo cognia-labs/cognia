@@ -58,7 +58,7 @@ describe("ScheduledTaskApprovalPreview", () => {
     )
     expect(screen.getByText("Add to your schedule")).toBeInTheDocument()
     expect(screen.getByTestId("schedule-approval-name")).toHaveTextContent("Summarise my PRs")
-    expect(screen.getByText("Chat")).toBeInTheDocument()
+    expect(screen.getByText("Conversation")).toBeInTheDocument()
     expect(screen.getByText("Summarise the PRs waiting on me")).toBeInTheDocument()
     expect(screen.getByText(/0 9 \* \* 1-5 · UTC/)).toBeInTheDocument()
     expect(screen.getByTestId("trigger-preview")).toHaveAttribute("data-state", "dates")

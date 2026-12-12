@@ -46,12 +46,12 @@ async function configureStandaloneChat(page: Page): Promise<void> {
 }
 
 /**
- * Every "New chat" door lands on the welcome surface, whose live composer
+ * Every "New conversation" door lands on the welcome surface, whose live composer
  * creates the conversation on its first send — there is no picker step in
  * between (the character door moved into the welcome composer's toolbar).
  */
 async function openNewChat(page: Page) {
-  await page.getByRole("button", { name: "New chat", exact: true }).first().click()
+  await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
   await expect(
     page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })
   ).toBeVisible({ timeout: 30_000 })

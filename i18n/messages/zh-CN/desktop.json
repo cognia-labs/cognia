@@ -262,7 +262,7 @@
     "agentRuns": "Agent 运行",
     "agents": "Agent",
     "aliases": {
-      "conversations": "历史, 聊天记录, 对话记录, 对话, 归档, 已归档对话, conversations, history",
+      "conversations": "历史, 聊天记录, 会话记录, 会话, 对话记录, 对话, 归档, 已归档对话, 已归档会话, conversations, history",
       "devices": "配对设备, 远程主机, 手机, 机队, 配对, 沙盒, worker, devices, paired devices, remote hosts",
       "files": "资源库, 素材, 附件, 上传, 文档, 图片, 产物, 收藏, library, files",
       "logs": "可观测性, 追踪, trace, 遥测, span, 仪表盘, 成本"
@@ -567,7 +567,7 @@
       "label": "文件",
       "newAgent": "新建 Agent",
       "newAgentTeam": "新建小队",
-      "newChat": "快速对话",
+      "newChat": "新建对话",
       "joinInvite": "通过邀请加入对话…",
       "newWorkflow": "新建工作流",
       "openLogs": "打开日志",

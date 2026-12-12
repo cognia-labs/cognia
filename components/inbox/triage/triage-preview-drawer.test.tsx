@@ -50,7 +50,7 @@ describe("TriagePreviewDrawer", () => {
     const onOpenInChat = jest.fn()
     render(<TriagePreviewDrawer target={TARGET} onClose={jest.fn()} onOpenInChat={onOpenInChat} />)
     const reply = screen.getByTestId("triage-drawer-reply")
-    expect(reply).toHaveTextContent("Reply in chat")
+    expect(reply).toHaveTextContent("Reply in conversation")
     // Clear of the home indicator.
     expect(reply.parentElement?.className).toContain("env(safe-area-inset-bottom)")
     fireEvent.click(reply)

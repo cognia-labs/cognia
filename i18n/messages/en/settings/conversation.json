@@ -1,6 +1,6 @@
 {
   "autoTitle": {
-    "description": "After the first reply, name the chat with a model.",
+    "description": "After the first reply, name the conversation with a model.",
     "heading": "Auto-generate titles",
     "label": "Generate conversation titles"
   },
@@ -104,7 +104,7 @@
   "effortPreferences": {
     "defaultLevel": {
       "hint": "The depth every new conversation starts on. \"Auto\" leaves each model at its own default.",
-      "label": "Default for new chats"
+      "label": "Default for new conversations"
     },
     "description": "Defaults for the composer's reasoning-depth control.",
     "importedDefault": {
@@ -144,7 +144,7 @@
       "label": "Show context usage"
     },
     "cost": {
-      "description": "Estimated session cost so far.",
+      "description": "Estimated conversation cost so far.",
       "heading": "Cost",
       "label": "Show cost"
     },
@@ -155,7 +155,7 @@
       "label": "Show elapsed time"
     },
     "outputTokens": {
-      "description": "Total output tokens generated this session.",
+      "description": "Total output tokens generated in this conversation.",
       "heading": "Output tokens",
       "label": "Show output tokens"
     },
@@ -173,8 +173,8 @@
   },
   "sidebar": {
     "customIcons": {
-      "description": "Show each conversation's character or team avatar in the list. Off falls back to a neutral glyph.",
-      "heading": "Character and team icons",
+      "description": "Show each conversation's character or group chat avatar in the list. Off falls back to a neutral glyph.",
+      "heading": "Character and group chat icons",
       "label": "Show custom icons"
     },
     "density": {
@@ -182,17 +182,17 @@
       "heading": "Compact rows",
       "label": "Use compact conversation rows"
     },
-    "description": "Tune how the chat sidebar lists and searches conversations.",
+    "description": "Tune how the conversation sidebar lists and searches conversations.",
     "metadata": {
       "agent": {
-        "description": "Show the character or team responsible for the conversation.",
+        "description": "Show the character or group chat responsible for the conversation.",
         "heading": "Agent",
         "label": "Show agent"
       },
       "description": "Choose the context shown beneath each conversation title. The selected order is preserved.",
       "heading": "Row details",
       "model": {
-        "description": "Show the effective model after session, agent, and app defaults are resolved.",
+        "description": "Show the effective model after conversation, agent, and app defaults are resolved.",
         "heading": "Model",
         "label": "Show model"
       },
@@ -240,14 +240,14 @@
     "label": "Stream replies token-by-token"
   },
   "timeline": {
-    "description": "Show a timeline minimap on the right of long chats.",
+    "description": "Show a timeline minimap on the right of long conversations.",
     "heading": "Conversation timeline",
     "label": "Show conversation timeline"
   },
   "title": "Conversation",
   "titleModel": {
-    "description": "Background model used to generate titles. Defaults to the chat model.",
+    "description": "Background model used to generate titles. Defaults to the conversation model.",
     "heading": "Title model"
   },
-  "useDefault": "Use chat default"
+  "useDefault": "Use conversation default"
 }

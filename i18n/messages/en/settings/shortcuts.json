@@ -64,7 +64,7 @@
     "workbenchActivityTemplates": "Workbench: templates",
     "workbenchActivityWorkspace": "Workbench: workspace",
     "workbenchQuickSwitch": "Workbench: quick switch panel",
-    "sessionSummaryToggle": "Chat: toggle task summary",
+    "sessionSummaryToggle": "Conversation: toggle task summary",
     "workflowCommandPaletteToggle": "Workflow editor: command palette",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
@@ -74,7 +74,7 @@
   "categories": {
     "a2ui": "A2UI workspace",
     "canvasLayout": "Canvas layout",
-    "chat": "Chat",
+    "chat": "Conversation",
     "dock": "Dock",
     "navigation": "Navigation",
     "observability": "Observability",
@@ -85,7 +85,7 @@
     "zoom": "Zoom"
   },
   "chatCopilotCapture": "Chat copilot: read the chat in front",
-  "chatCaptureDesktopRegion": "Capture a screen region into the chat",
+  "chatCaptureDesktopRegion": "Capture a screen region into the conversation",
   "clear": "Clear",
   "conflictBlocked": "Chord already bound",
   "conflictWith": "Conflicts with",

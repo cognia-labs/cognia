@@ -18,9 +18,9 @@
   "empty": "Nothing is running right now.",
   "filteredEmpty": "No executions match your filters.",
   "kind": {
-    "agentTurn": "Chat",
+    "agentTurn": "Conversation",
     "bot": "Bot",
-    "chat": "Chat",
+    "chat": "Conversation",
     "connector": "Connector",
     "delegation": "Delegation",
     "fusion": "Routed run",
@@ -30,7 +30,7 @@
     "scheduled": "Scheduled",
     "securityScan": "Security scan",
     "subagent": "Sub-agent",
-    "team": "Team",
+    "team": "Squad",
     "workflow": "Workflow",
     "workflowStep": "Workflow step"
   },

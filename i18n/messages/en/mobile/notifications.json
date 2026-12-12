@@ -62,13 +62,13 @@
     "sound": "Sound",
     "soundHelp": "Play a sound for new notifications.",
     "source": {
-      "agent-team": "Agent teams",
+      "agent-team": "Squads",
       "collab": "Collaboration",
       "connector": "Connectors",
       "issue": "Issues",
       "plugin": "Plugins",
       "scheduler": "Scheduler",
-      "session": "Sessions",
+      "session": "Conversations",
       "site": "Sites",
       "system": "System",
       "workflow": "Workflows"

@@ -1,6 +1,6 @@
 {
   "empty": "No memories yet",
-  "emptyDescription": "As you chat, facts worth keeping about you are saved here. You can also type /remember in a chat.",
+  "emptyDescription": "As you chat, facts worth keeping about you are saved here. You can also type /remember in a conversation.",
   "noMatches": "No memories match",
   "noMatchesDescription": "Try other words or filters."
 }

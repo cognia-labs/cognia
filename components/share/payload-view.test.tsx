@@ -417,7 +417,7 @@ describe("PayloadView", () => {
       members: [{ role: "Lead", systemPromptOverride: "Coordinate." }, {}],
     })
     render(<PayloadView payload={payload({ kind: "discover-item", data })} />)
-    expect(screen.getByText("Team")).toBeInTheDocument()
+    expect(screen.getByText("Group chat")).toBeInTheDocument()
     expect(screen.getByText("Coordinate.")).toBeInTheDocument()
     expect(
       screen.getByText("This is a descriptive snapshot — member links are not importable.")
@@ -521,7 +521,9 @@ describe("PayloadView", () => {
 
   it("shows the fallback when the chat-template payload is malformed", () => {
     render(<PayloadView payload={payload({ kind: "chat-template", data: "not json" })} />)
-    expect(screen.getByText("This shared chat template could not be loaded.")).toBeInTheDocument()
+    expect(
+      screen.getByText("This shared conversation template could not be loaded.")
+    ).toBeInTheDocument()
   })
 
   describe("files (ADR-0222)", () => {

@@ -9,9 +9,9 @@
     "validate": "Run local validation and ask the agent to fix any issues"
   },
   "sessions": {
-    "listFailed": "Could not list sessions: {reason}",
-    "empty": "No sessions yet. Type a message to start one.",
-    "heading": "**Sessions** (most recently updated first)",
+    "listFailed": "Could not list conversations: {reason}",
+    "empty": "No conversations yet. Type a message to start one.",
+    "heading": "**Conversations** (most recently updated first)",
     "columnTitle": "Title",
     "columnKind": "Kind",
     "columnUpdated": "Updated",
@@ -23,10 +23,10 @@
     "hoursAgo": "{count}h ago",
     "daysAgo": "{count}d ago",
     "resumeUsage": "Usage: `/resume '<'id or title>` — try `/sessions` to see what is available.",
-    "resumeNoSessions": "No sessions yet.",
+    "resumeNoSessions": "No conversations yet.",
     "resumed": "Resumed {title}",
-    "resumedFallbackTitle": "session",
-    "resumeNoMatch": "No session matched `{query}`. Try `/sessions`.",
-    "resumeAmbiguous": "`{query}` matches multiple sessions; resolve by id:"
+    "resumedFallbackTitle": "conversation",
+    "resumeNoMatch": "No conversation matched `{query}`. Try `/sessions`.",
+    "resumeAmbiguous": "`{query}` matches multiple conversations; resolve by id:"
   }
 }

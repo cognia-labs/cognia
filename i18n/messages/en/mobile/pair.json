@@ -127,7 +127,7 @@
   },
   "health": {
     "checking": "Checking",
-    "continueToChat": "Continue to chat",
+    "continueToChat": "Continue to conversations",
     "device": "Device",
     "lastHeartbeat": "Last heartbeat",
     "latency": "Latency",

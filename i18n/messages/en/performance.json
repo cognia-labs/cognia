@@ -327,13 +327,13 @@
     "operationErrors": "Operation errors",
     "operationCancelled": "Cancelled operations",
     "operationInFlight": "Operations in progress",
-    "chatAdmissionP95": "Chat admission wait (p95)",
-    "chatDispatchP95": "Chat dispatch (p95)",
-    "chatFirstChunkP95": "Chat first text received (p95)",
-    "chatFirstVisibleTextP95": "Chat time to first visible text (p95)",
-    "chatResponseStreamP95": "Chat response stream (p95)",
-    "chatPersistenceP95": "Chat final save (p95)",
-    "chatTurnP95": "Chat turn (p95)",
+    "chatAdmissionP95": "Conversation admission wait (p95)",
+    "chatDispatchP95": "Conversation dispatch (p95)",
+    "chatFirstChunkP95": "Conversation first text received (p95)",
+    "chatFirstVisibleTextP95": "Conversation time to first visible text (p95)",
+    "chatResponseStreamP95": "Conversation response stream (p95)",
+    "chatPersistenceP95": "Conversation final save (p95)",
+    "chatTurnP95": "Conversation turn (p95)",
     "operationDropped": "Dropped operation timings",
     "operationNetworkDurationP95": "Network operation duration (p95)",
     "operationTransportDurationP95": "Host call duration (p95)",
@@ -638,17 +638,17 @@
   },
   "rendererTimings": {
     "title": "Renderer timings",
-    "description": "User-visible latency measured in this window: chat turns, React commits and other instrumented work. Last 60 entries per name.",
+    "description": "User-visible latency measured in this window: conversation turns, React commits and other instrumented work. Last 60 entries per name.",
     "filterLabel": "Filter by category",
     "categories": {
       "all": "All",
-      "chat": "Chat",
+      "chat": "Conversation",
       "react": "Render",
       "other": "Other"
     },
     "clear": "Clear",
     "empty": "No timings recorded yet.",
-    "hint": "Send a chat message or open a heavy view to record timings.",
+    "hint": "Send a message in a conversation or open a heavy view to record timings.",
     "columns": {
       "name": "Measure",
       "count": "Count",
@@ -725,7 +725,7 @@
       "title": "New budget",
       "description": "Budgets are immutable once saved. To change a threshold, create a new budget.",
       "name": "Name",
-      "namePlaceholder": "e.g. Chat stays smooth",
+      "namePlaceholder": "e.g. Conversation stays smooth",
       "source": "Source",
       "metric": "Metric",
       "aggregation": "Aggregation",
@@ -903,7 +903,7 @@
       },
       "storage": {
         "label": "Storage",
-        "description": "Chat history reads and writes, and session lists. Write duration includes queue waiting and the write call, not outer transaction commit."
+        "description": "Conversation history reads and writes, and conversation lists. Write duration includes queue waiting and the write call, not outer transaction commit."
       },
       "transport": {
         "label": "Host calls",
@@ -941,11 +941,11 @@
       },
       "storage": {
         "messages": {
-          "load": "Load chat history",
-          "write": "Write chat history"
+          "load": "Load conversation history",
+          "write": "Write conversation history"
         },
         "sessions": {
-          "list": "List sessions"
+          "list": "List conversations"
         }
       },
       "transport": {

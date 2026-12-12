@@ -164,7 +164,7 @@
   "resetConfirm": "Reset all parameters to their default values?",
   "sourceGlobal": "Global default",
   "sourceProvider": "Provider default",
-  "sourceSession": "Session override",
+  "sourceSession": "Conversation override",
   "tabDescription": "Configure inference and provider-specific parameters",
   "tabTitle": "Parameters",
   "temperature": {

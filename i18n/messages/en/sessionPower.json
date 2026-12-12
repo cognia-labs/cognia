@@ -25,7 +25,7 @@
     "title": "Screen & power"
   },
   "settings": {
-    "description": "What every conversation asks of the device while a turn is running. Any chat can override it from its own settings sheet.",
+    "description": "What every conversation asks of the device while a turn is running. Any conversation can override it from its own settings sheet.",
     "title": "Screen & power during a run"
   }
 }

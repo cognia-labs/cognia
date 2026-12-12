@@ -51,7 +51,7 @@
   "duplicate": "Duplicate",
   "editInCanvas": "Edit in Canvas",
   "elementPick": {
-    "hint": "Click an element in the preview to reference it. Hold {modifier} to send it straight to chat.",
+    "hint": "Click an element in the preview to reference it. Hold {modifier} to send it straight to the conversation.",
     "label": "Select element",
     "labelActive": "Stop selecting",
     "queueEmpty": "Pick an element to start a review note.",
@@ -111,7 +111,7 @@
   "review": {
     "accept": "Accept",
     "acceptedCount": "{accepted}/{total} accepted",
-    "addToChat": "Add to chat",
+    "addToChat": "Add to conversation",
     "applyAccepted": "Apply accepted",
     "commentOnSelection": "Comment on selection",
     "discard": "Discard",
@@ -181,7 +181,7 @@
   "scopeLabel": "Scope",
   "scopes": {
     "recent": "Recent",
-    "session": "This chat"
+    "session": "This conversation"
   },
   "search": "Search artifacts...",
   "sheetTitle": "Artifact Panel",

@@ -18,7 +18,7 @@
     "showDocument": "Plan document",
     "historyTitle": "Earlier plans",
     "empty": "No tasks yet. The agent's task list and this conversation's plans appear here.",
-    "decisionsElsewhere": "This plan is approved from the chat pane that owns this conversation."
+    "decisionsElsewhere": "This plan is approved from the pane that owns this conversation."
   },
   "progress": "{done}/{total}",
   "progressLabel": "{done} of {total} done",

@@ -693,7 +693,7 @@ it("keeps every toolbar action inline on a wide pane", () => {
   expect(toolbar()).toHaveAttribute("data-tier", "wide")
   for (const name of [
     "History",
-    "Send screenshot to chat",
+    "Send screenshot to conversation",
     "Select element",
     "Find",
     "Open in external browser",
@@ -727,7 +727,7 @@ it("leaves only navigation and the address bar inline on a narrow rail", () => {
   }
   for (const name of [
     "History",
-    "Send screenshot to chat",
+    "Send screenshot to conversation",
     "Select element",
     "Find",
     "Open in external browser",
@@ -904,7 +904,7 @@ it("disables navigation chrome until a URL is committed", () => {
   expect(screen.getByRole("button", { name: "Back" })).toBeDisabled()
   expect(screen.getByRole("button", { name: "Forward" })).toBeDisabled()
   expect(screen.getByRole("button", { name: "Reload" })).toBeDisabled()
-  expect(screen.getByRole("button", { name: "Send screenshot to chat" })).toBeDisabled()
+  expect(screen.getByRole("button", { name: "Send screenshot to conversation" })).toBeDisabled()
   expect(screen.getByRole("button", { name: "Open in external browser" })).toBeDisabled()
 })
 
@@ -928,7 +928,7 @@ it("wires the current page into the Chromium cookie import action", () => {
 it("sends a screenshot of the preview to chat", async () => {
   renderPane(<BrowserPreviewPane />)
   commitUrl("http://localhost:3000/")
-  fireEvent.click(screen.getByRole("button", { name: "Send screenshot to chat" }))
+  fireEvent.click(screen.getByRole("button", { name: "Send screenshot to conversation" }))
   await waitFor(() =>
     expect(mockSendScreenshot).toHaveBeenCalledWith(
       { x: 0, y: 0, width: 100, height: 100 },
@@ -944,7 +944,7 @@ it("surfaces a no-session toast when the screenshot is undeliverable", async () 
   mockSendScreenshot.mockResolvedValueOnce(false)
   renderPane(<BrowserPreviewPane />)
   commitUrl("http://localhost:3000/")
-  fireEvent.click(screen.getByRole("button", { name: "Send screenshot to chat" }))
+  fireEvent.click(screen.getByRole("button", { name: "Send screenshot to conversation" }))
   await waitFor(() => expect(toast.error).toHaveBeenCalled())
 })
 
@@ -952,7 +952,7 @@ it("surfaces an error toast when the screenshot capture fails", async () => {
   mockSendScreenshot.mockRejectedValueOnce(new Error("boom"))
   renderPane(<BrowserPreviewPane />)
   commitUrl("http://localhost:3000/")
-  fireEvent.click(screen.getByRole("button", { name: "Send screenshot to chat" }))
+  fireEvent.click(screen.getByRole("button", { name: "Send screenshot to conversation" }))
   await waitFor(() => expect(toast.error).toHaveBeenCalled())
 })
 
@@ -964,7 +964,7 @@ it("sends a selection comment to chat and clears on success", async () => {
   fireEvent.change(screen.getByPlaceholderText(/Describe the change/i), {
     target: { value: "make it blue" },
   })
-  fireEvent.click(screen.getByRole("button", { name: /Send to chat/i }))
+  fireEvent.click(screen.getByRole("button", { name: /Send to conversation/i }))
   await waitFor(() =>
     expect(mockSendComment).toHaveBeenCalledWith([SELECTION], "make it blue", {
       sessionId: "active-chat",
@@ -1034,7 +1034,7 @@ it("shows the no-session toast when the bridge reports no delivery", async () =>
   fireEvent.change(screen.getByPlaceholderText(/Describe the change/i), {
     target: { value: "x" },
   })
-  fireEvent.click(screen.getByRole("button", { name: /Send to chat/i }))
+  fireEvent.click(screen.getByRole("button", { name: /Send to conversation/i }))
   await waitFor(() => expect(toast.error).toHaveBeenCalled())
   expect(mockClearSelection).not.toHaveBeenCalled()
 })
@@ -1054,7 +1054,7 @@ it("surfaces an error toast when the send throws", async () => {
   fireEvent.change(screen.getByPlaceholderText(/Describe the change/i), {
     target: { value: "x" },
   })
-  fireEvent.click(screen.getByRole("button", { name: /Send to chat/i }))
+  fireEvent.click(screen.getByRole("button", { name: /Send to conversation/i }))
   await waitFor(() => expect(toast.error).toHaveBeenCalled())
 })
 
@@ -1544,7 +1544,7 @@ describe("session binding without a sessionId prop", () => {
       target: { value: "increase contrast" },
     })
     fireEvent.click(screen.getByRole("button", { name: "Add to queue" }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Open a chat session first"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Open a conversation first"))
     expect(mockQueueAnnotation).toHaveBeenCalledWith(
       SELECTION,
       "increase contrast",
@@ -1617,7 +1617,7 @@ describe("lease ownership", () => {
     mockContended = true
     renderPane(<BrowserPreviewPane initialUrl="http://localhost:3000/" />)
     for (const name of [
-      "Send screenshot to chat",
+      "Send screenshot to conversation",
       "Select element",
       "Find",
       "Back",
@@ -1632,7 +1632,7 @@ describe("lease ownership", () => {
 
   it("keeps those controls usable for the owning pane", () => {
     renderPane(<BrowserPreviewPane initialUrl="http://localhost:3000/" />)
-    for (const name of ["Send screenshot to chat", "Select element", "Find", "Reload"]) {
+    for (const name of ["Send screenshot to conversation", "Select element", "Find", "Reload"]) {
       expect(screen.getByRole("button", { name })).toBeEnabled()
     }
     expect(screen.queryByTestId("browser-lease-busy")).toBeNull()

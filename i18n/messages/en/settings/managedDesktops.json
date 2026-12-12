@@ -78,7 +78,7 @@
     "enablementTitle": "What this configuration may do",
     "enablementHint": "Each switch can turn on only while this configuration's qualification receipts are current. Changing the configuration or its template makes them stale.",
     "enablementMissing": "Needs: {categories}",
-    "agentControlDormant": "Chat agents cannot reach managed desktops yet; this switch only records consent."
+    "agentControlDormant": "Conversation agents cannot reach managed desktops yet; this switch only records consent."
   },
   "costs": "Subscription, template setup, taxes and other provider charges are additional. This estimate is not a total invoice cap.",
   "create": "Create temporary desktop",

@@ -126,7 +126,7 @@ describe("preparing the setup session", () => {
     let resolve: (s: ChatSession) => void = () => undefined
     ensureMock.mockImplementation(() => new Promise<ChatSession>((r) => (resolve = r)))
     render(<AgentBuilderSetup onStart={jest.fn()} />)
-    expect(screen.getByText("Choose a runtime for Agent Builder")).toBeInTheDocument()
+    expect(screen.getByText("Choose an engine for Agent Builder")).toBeInTheDocument()
     expect(screen.getByText("Preparing…")).toBeInTheDocument()
     expect(screen.getByTestId("agent-builder-start")).toBeDisabled()
     expect(screen.queryByTestId("runtime-selector")).not.toBeInTheDocument()
@@ -197,7 +197,7 @@ describe("fields", () => {
     expect(selector).toHaveAttribute("data-variant", "field")
     expect(selector).toHaveAttribute("data-session", "s1")
     expect(screen.getByTestId("model-picker")).toHaveAttribute("data-session", "s1")
-    expect(screen.getByText("Runtime")).toBeInTheDocument()
+    expect(screen.getByText("Engine")).toBeInTheDocument()
     expect(screen.getByText("Model")).toBeInTheDocument()
     expect(useRuntimeRefMock).toHaveBeenLastCalledWith("s1")
     expect(useCatalogMock).toHaveBeenLastCalledWith("s1")

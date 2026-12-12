@@ -8,9 +8,9 @@
       "sliding-window": "Sliding window (drop oldest)"
     }
   },
-  "description": "Summarise older turns so long chats stay within the model's context window.",
+  "description": "Summarise older turns so long conversations stay within the model's context window.",
   "enableUndo": {
-    "description": "Capture a snapshot so a compaction can be undone while the session is live.",
+    "description": "Capture a snapshot so a compaction can be undone while the conversation is live.",
     "heading": "Allow undo",
     "label": "Enable compaction undo"
   },

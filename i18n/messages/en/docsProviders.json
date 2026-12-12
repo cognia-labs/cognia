@@ -62,7 +62,7 @@
     "connectSucceeded": "Google Workspace connected.",
     "connectedAs": "Connected as {email}",
     "connecting": "Waiting for authorization…",
-    "description": "Reference Feishu and Google documents with @ in chat.",
+    "description": "Reference Feishu and Google documents with @ in conversations.",
     "desktopOnly": "Desktop app only.",
     "disconnect": "Disconnect",
     "disconnectFailed": "Could not finish disconnecting: {reason}",

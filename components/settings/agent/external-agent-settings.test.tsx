@@ -354,7 +354,7 @@ describe("ExternalAgentSettings — preset onboarding", () => {
     const grid = pane.querySelector<HTMLElement>("[style*='--settings-rail-w']")
     expect(grid?.style.getPropertyValue("--settings-rail-w")).toBe("240px")
     expect(screen.getByRole("button", { name: "Host-owned agents" })).toBeVisible()
-    expect(screen.getByRole("button", { name: "Runtimes & installs" })).toBeVisible()
+    expect(screen.getByRole("button", { name: "Engines & installs" })).toBeVisible()
     expect(screen.getByRole("textbox", { name: "Search agents…" })).toBeVisible()
   })
 
@@ -1140,7 +1140,7 @@ describe("ExternalAgentSettings — preset onboarding", () => {
     const detail = screen.getByTestId("agent-detail-slot")
     expect(within(detail).getByTestId("runtime-governance-panel")).toBeInTheDocument()
     expect(within(detail).getByTestId("deepseek-harness-card")).toBeInTheDocument()
-    expect(within(detail).getByRole("heading", { name: "Runtimes & installs" })).toBeInTheDocument()
+    expect(within(detail).getByRole("heading", { name: "Engines & installs" })).toBeInTheDocument()
     expect(screen.queryByTestId("nav-quick-start")).not.toBeInTheDocument()
   })
 

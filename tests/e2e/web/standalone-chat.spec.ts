@@ -76,9 +76,9 @@ test.describe("web — standalone chat", () => {
         await page.goto("about:blank")
         await page.goto("/", { waitUntil: "domcontentloaded" })
 
-        // "New chat" lands on the welcome surface, whose live composer creates the
+        // "New conversation" lands on the welcome surface, whose live composer creates the
         // conversation on its first send — no character pick in between.
-        await page.getByRole("button", { name: "New chat", exact: true }).first().click()
+        await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
         await expect(
           page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })
         ).toBeVisible({ timeout: 30_000 })

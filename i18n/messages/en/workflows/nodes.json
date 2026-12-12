@@ -208,7 +208,7 @@
         "label": "Create character"
       },
       "send": {
-        "description": "Sends a message as a chosen character into a session.",
+        "description": "Sends a message as a chosen character into a conversation.",
         "label": "Send as character"
       },
       "update": {
@@ -575,7 +575,7 @@
         "label": "Clear subgoals"
       },
       "create": {
-        "description": "Create a self-driving /goal for a chat session through the GoalRuntime.",
+        "description": "Create a self-driving /goal for a conversation through the GoalRuntime.",
         "label": "Create goal"
       },
       "decomposeSubgoals": {
@@ -595,7 +595,7 @@
         "label": "Get goal"
       },
       "list": {
-        "description": "List goals globally, by session, or the active/open goal for a session.",
+        "description": "List goals globally, by conversation, or the active/open goal for a conversation.",
         "label": "List goals"
       },
       "pause": {
@@ -616,7 +616,7 @@
       },
       "template": {
         "createGoal": {
-          "description": "Resolve a goal template and create a GoalRuntime-backed goal for a session.",
+          "description": "Resolve a goal template and create a GoalRuntime-backed goal for a conversation.",
           "label": "Create goal from template"
         },
         "delete": {
@@ -973,7 +973,7 @@
             "label": "Only this source",
             "options": {
               "scheduler": "Scheduler",
-              "agent-team": "Agent team",
+              "agent-team": "Squad",
               "plugin": "Plugin",
               "connector": "Connector",
               "session": "Conversation",
@@ -1080,7 +1080,7 @@
         "label": "Cancel plan"
       },
       "create": {
-        "description": "Create an AgentPlan for a session through the PlanRuntime lifecycle.",
+        "description": "Create an AgentPlan for a conversation through the PlanRuntime lifecycle.",
         "label": "Create plan"
       },
       "delete": {
@@ -1096,7 +1096,7 @@
         "label": "Get plan"
       },
       "list": {
-        "description": "List plans by workspace or session, with optional status filtering.",
+        "description": "List plans by workspace or conversation, with optional status filtering.",
         "label": "List plans"
       },
       "pause": {
@@ -1225,7 +1225,7 @@
     "search": {
       "messages": {
         "description": "Search message text across conversations, with the excerpt around each hit. Says when older history was never scanned.",
-        "label": "Search chat history",
+        "label": "Search conversation history",
         "fields": {
           "query": {
             "label": "Query"
@@ -1471,46 +1471,46 @@
     },
     "team": {
       "compose": {
-        "description": "Auto-orchestrates an agent team from a single objective: routing assessment, roster composition, and task decomposition (PII-gated). Optionally starts the team immediately.",
-        "label": "Compose team from objective"
+        "description": "Auto-orchestrates a Squad from a single objective: routing assessment, roster composition, and task decomposition (PII-gated). Optionally starts the Squad immediately.",
+        "label": "Compose Squad from objective"
       },
       "create": {
-        "description": "Creates a new agent team row.",
-        "label": "Create team"
+        "description": "Creates a new group chat row.",
+        "label": "Create group chat"
       },
       "delegate": {
-        "description": "Delegates a sub-problem on behalf of a team to a digital twin, a background agent, an external agent, or another team — optionally awaiting the result.",
-        "label": "Delegate from team"
+        "description": "Delegates a sub-problem on behalf of a Squad to a digital twin, a background agent, an external agent, or another Squad — optionally awaiting the result.",
+        "label": "Delegate from Squad"
       },
       "message": {
-        "description": "Posts a message into an agent team's shared chat/blackboard, optionally addressed to a specific teammate or attached to a task.",
-        "label": "Post team message"
+        "description": "Posts a message into a Squad's shared chat/blackboard, optionally addressed to a specific teammate or attached to a task.",
+        "label": "Post Squad message"
       },
       "reconcile": {
         "description": "Under workspace isolation, reconcile the per-dispatch agent branches produced so far in this run — merge-all / select / pipeline.",
         "label": "Reconcile agent worktrees"
       },
       "run": {
-        "description": "Starts an agent team's lifecycle and waits for completion.",
-        "label": "Run team"
+        "description": "Starts a Squad's lifecycle and waits for completion.",
+        "label": "Run Squad"
       },
       "status": {
-        "description": "Reads an agent team's live state mid-workflow: status, final result, and optionally its tasks, teammates, and delegations.",
-        "label": "Get team status"
+        "description": "Reads a Squad's live state mid-workflow: status, final result, and optionally its tasks, teammates, and delegations.",
+        "label": "Get Squad status"
       },
       "task": {
         "dispatch": {
-          "description": "Internal node emitted by the agent-team synthesizer. One node per team task. Not hand-authored.",
-          "label": "Dispatch team task"
+          "description": "Internal node emitted by the Squad synthesizer. One node per Squad task. Not hand-authored.",
+          "label": "Dispatch Squad task"
         },
         "review": {
-          "description": "Blocking lead review of a teammate's output. Emitted by the agent-team synthesizer when task review is enabled.",
-          "label": "Review team task"
+          "description": "Blocking lead review of a teammate's output. Emitted by the Squad synthesizer when task review is enabled.",
+          "label": "Review Squad task"
         }
       },
       "update": {
-        "description": "Patches an existing team's roster or orchestration mode.",
-        "label": "Update team"
+        "description": "Patches an existing group chat's roster or orchestration mode.",
+        "label": "Update group chat"
       }
     },
     "terminal": {
@@ -1634,7 +1634,7 @@
       "label": "Eval gate"
     },
     "run": {
-      "description": "Run an eval dataset against a chat / team / workflow target and output pass rates.",
+      "description": "Run an eval dataset against a conversation / Squad / workflow target and output pass rates.",
       "label": "Run eval"
     }
   },
@@ -1872,8 +1872,8 @@
   "trigger": {
     "chat": {
       "message": {
-        "description": "Fires when a user sends a message in a bound character session.",
-        "label": "On chat message"
+        "description": "Fires when a user sends a message in a bound character conversation.",
+        "label": "On conversation message"
       }
     },
     "connector": {
@@ -2086,7 +2086,7 @@
               "exit_plan_mode": "Plan mode",
               "agent_tool": "Agent tool",
               "planner_llm": "Planner model",
-              "team_projection": "Agent team",
+              "team_projection": "Squad",
               "goal_projection": "Goal",
               "manual": "Manual"
             }
@@ -2098,8 +2098,8 @@
       }
     },
     "team": {
-      "description": "Internal trigger fired by the agent-team synthesizer when a team run starts. Not hand-authored.",
-      "label": "On team run start"
+      "description": "Internal trigger fired by the Squad synthesizer when a Squad run starts. Not hand-authored.",
+      "label": "On Squad run start"
     },
     "terminal": {
       "command": {

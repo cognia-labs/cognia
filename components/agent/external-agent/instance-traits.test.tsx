@@ -30,7 +30,7 @@ describe("useInstanceTraitFormatter", () => {
       [{ key: "stateIsolation", value: "isolated" }, "Own state"],
       [{ key: "stateIsolation", value: "shared" }, "Shared state"],
       [{ key: "model", value: "openai/gpt-5.6" }, "Model openai/gpt-5.6"],
-      [{ key: "model", value: null }, "Runtime's model"],
+      [{ key: "model", value: null }, "Engine's model"],
       [{ key: "account", value: "acct-1" }, "Bound account"],
       [{ key: "account", value: null }, "Active account"],
       [{ key: "workingDirectory", value: "/repos/app/" }, "In app"],

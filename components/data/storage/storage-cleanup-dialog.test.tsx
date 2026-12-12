@@ -142,7 +142,7 @@ it("renders Host-managed categories as inert labelled controls", async () => {
     await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
     const dialog = within(screen.getByRole("dialog"))
     await user.click(dialog.getByRole("tab", { name: /custom/i }))
-    expect(dialog.getByRole("checkbox", { name: /^Sessions/ })).toBeDisabled()
+    expect(dialog.getByRole("checkbox", { name: /^Conversations/ })).toBeDisabled()
     expect(dialog.getByText("Managed by the Host")).toBeInTheDocument()
     expect(dialog.getByRole("checkbox", { name: /^Backup history$/ })).toBeEnabled()
   } finally {
@@ -160,7 +160,7 @@ it("labels paired categories with local-only data and keeps their controls enabl
     await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
     const dialog = within(screen.getByRole("dialog"))
     await user.click(dialog.getByRole("tab", { name: /custom/i }))
-    const sessions = dialog.getByRole("checkbox", { name: /^Sessions/ })
+    const sessions = dialog.getByRole("checkbox", { name: /^Conversations/ })
     expect(sessions).toBeEnabled()
     expect(
       within(sessions.parentElement!).getByText(
@@ -193,8 +193,8 @@ it("freezes the selection during preview and confirms its exact categories", asy
   await user.click(dialog.getByRole("tab", { name: /custom/i }))
   await user.click(dialog.getByRole("checkbox", { name: /^backup history$/i }))
   await user.click(dialog.getByRole("button", { name: /^preview$/i }))
-  expect(dialog.getByRole("checkbox", { name: /^sessions/i })).toBeDisabled()
-  await user.click(dialog.getByRole("checkbox", { name: /^sessions/i }))
+  expect(dialog.getByRole("checkbox", { name: /^conversations/i })).toBeDisabled()
+  await user.click(dialog.getByRole("checkbox", { name: /^conversations/i }))
   await act(async () => release())
   await user.click(await dialog.findByRole("button", { name: /^confirm cleanup$/i }))
   await dialog.findByText("Cleanup complete!")

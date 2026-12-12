@@ -34,14 +34,14 @@
       "active": "当前激活",
       "default": "默认"
     },
-    "defaultHelp": "“默认”是新会话解析账号时的回退选择，不会立即激活该账号。",
+    "defaultHelp": "“默认”是新对话解析账号时的回退选择，不会立即激活该账号。",
     "description": "统一管理内置、自定义和插件服务的订阅账号。外部 CLI 凭证保持只读。",
     "empty": "当前筛选条件下没有账号。",
     "emptyDetail": "选择账号后查看状态与可用操作。",
     "fields": {
       "active": "当前激活",
       "authMode": "认证方式",
-      "default": "新会话默认",
+      "default": "新对话默认",
       "email": "邮箱",
       "expiry": "到期时间",
       "lastRotation": "上次凭据轮换",
@@ -232,10 +232,10 @@
       "expiryValid": "令牌有效期至 {at}",
       "finalAccountReferencesCleared": "移除最后一个账号将清除这些引用。",
       "inUseByCharacter": "角色：{name}",
-      "inUseBySession": "会话：{name}",
+      "inUseBySession": "对话：{name}",
       "inUseMore": "另有 {count} 项",
       "referenceNames": "引用方：{names}",
-      "referenceSummary": "由 {sessions} 个会话和 {characters} 个角色使用。",
+      "referenceSummary": "由 {sessions} 个对话和 {characters} 个角色使用。",
       "remove": "删除",
       "removeConfirm": "删除",
       "removeDialogBody": "只会从 Cognia 凭据仓移除该凭据，不会改变远端会话或任何外部 CLI 登录。",
@@ -766,7 +766,7 @@
       "title": "哪些因素在推高你的用量？",
       "spike": {
         "headline": "{date} 花费 {cost}，是平常一天的 {ratio} 倍",
-        "advice": "该范围内活跃日的典型花费为 {median}。查看当天花费最高的会话，排查失控循环或过大的上下文。"
+        "advice": "该范围内活跃日的典型花费为 {median}。查看当天花费最高的对话，排查失控循环或过大的上下文。"
       }
     },
     "loading": "加载中…",
@@ -845,14 +845,14 @@
       "colCost": "成本",
       "colInput": "输入",
       "colOutput": "输出",
-      "colSession": "会话",
+      "colSession": "对话",
       "colTokens": "Token",
       "colTurns": "轮次",
       "description": "汇总自每次 SDK result 写入的 sessionUsage 行，便于快速看出哪些会话在持续消耗预算。",
       "empty": "尚无持久化用量记录，开始对话后会出现在这里。",
       "loading": "加载中…",
       "resume": "切换",
-      "title": "成本最高的会话",
+      "title": "成本最高的对话",
       "untitled": "（未命名）"
     },
     "trend": {

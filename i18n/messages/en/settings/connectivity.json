@@ -125,8 +125,8 @@
     "reachDirectHint": "This invitation has no relay room: the device must reach the address above directly. Turn the relay on under Cloud & relay to pair from anywhere.",
     "ownerWarning": "Whoever redeems this invitation becomes an owner of this Host: it can open terminals, run commands, manage secrets and administer the Host. Show it only to your own device and don't share it. You can narrow a device's grants afterwards in the device console.",
     "restrictedToggle": "Restricted device (zero initial grants)",
-    "restrictedDescription": "Enrols with no capabilities. Grant per-workspace file or session access afterwards in the Device Console (ADR-0245).",
-    "restrictedWarning": "This invitation enrols a restricted device with zero capabilities. Add per-workspace file/session grants in the Device Console; avoid granting Host-level shell or agent access unless the workspace runs inside a container sandbox."
+    "restrictedDescription": "Enrols with no capabilities. Grant per-workspace file or conversation access afterwards in the Device Console (ADR-0245).",
+    "restrictedWarning": "This invitation enrols a restricted device with zero capabilities. Add per-workspace file/conversation grants in the Device Console; avoid granting Host-level shell or agent access unless the workspace runs inside a container sandbox."
   },
   "remoteHosts": {
     "registryTitle": "Registered hosts",
@@ -400,7 +400,7 @@
       "repository": "Enter owner/repo or paste its https://github.com/owner/repo URL. Use a repository where you can run Actions.",
       "workflowRef": "The branch containing the five matching template files, for example main. Use a branch, not a tag.",
       "hostImage": "Published Cognia Host image. Use runtime-full if you need preinstalled Agent CLIs on the Host.",
-      "agentBundleImage": "Published Agent bundle image containing the pinned Agent runtimes and sandbox helper.",
+      "agentBundleImage": "Published Agent bundle image containing the pinned Agent engines and sandbox helper.",
       "developmentImage": "Published development image with your project tools and a libc compatible with the Agent bundle.",
       "signalingUrl": "Reachable Cognia signaling relay using wss://. Do not include credentials, query parameters or a fragment.",
       "lifetimeMinutes": "Choose 60, 120 or 240 minutes, or enter a whole number from 10 to 330. Export your work before the lease ends."

@@ -34,14 +34,14 @@
       "active": "Active now",
       "default": "Default"
     },
-    "defaultHelp": "Default is the fallback selected for newly resolved sessions; it does not activate the account immediately.",
+    "defaultHelp": "Default is the fallback selected for newly resolved conversations; it does not activate the account immediately.",
     "description": "Manage subscription accounts for built-in, custom, and plugin providers. External CLI credentials remain read-only.",
     "empty": "No accounts match this filter.",
     "emptyDetail": "Select an account to inspect its status and supported actions.",
     "fields": {
       "active": "Active now",
       "authMode": "Authentication",
-      "default": "Default for new sessions",
+      "default": "Default for new conversations",
       "email": "Email",
       "expiry": "Expiry",
       "lastRotation": "Last credential rotation",
@@ -232,10 +232,10 @@
       "expiryValid": "Token valid until {at}",
       "finalAccountReferencesCleared": "Removing the final account will clear these references.",
       "inUseByCharacter": "Char: {name}",
-      "inUseBySession": "Session: {name}",
+      "inUseBySession": "Conversation: {name}",
       "inUseMore": "+{count} more",
       "referenceNames": "Referenced by: {names}",
-      "referenceSummary": "Used by {sessions} session(s) and {characters} character(s).",
+      "referenceSummary": "Used by {sessions} conversation(s) and {characters} character(s).",
       "remove": "Remove",
       "removeConfirm": "Remove",
       "removeDialogBody": "Removes this credential only from Cognia's vault. Remote sessions and external CLI logins are not changed.",
@@ -632,7 +632,7 @@
   },
   "overview": {
     "loading": "Loading quota…",
-    "noDataBody": "Fetch your quota straight from Anthropic's free usage endpoint — no token cost, no chat message needed.",
+    "noDataBody": "Fetch your quota straight from Anthropic's free usage endpoint — no token cost, no conversation message needed.",
     "noDataTitle": "No usage data yet",
     "officialQuotaDisabledBody": "Enable it in Subscription settings only if you accept the upstream compatibility and network-path risk. Passive usage from normal work remains available.",
     "officialQuotaDisabledTitle": "Official quota query is off",
@@ -744,7 +744,7 @@
       "simplified": "Simplified",
       "standard": "Standard"
     },
-    "emptyBody": "Send a chat message or enable the active probe to populate this table.",
+    "emptyBody": "Send a message in a conversation or enable the active probe to populate this table.",
     "emptyTitle": "No usage samples yet",
     "expandAll": "Expand all",
     "export": {
@@ -754,19 +754,19 @@
     },
     "insights": {
       "automatedSurface": {
-        "advice": "Agent teams, workflows and connectors each run their own requests. Be deliberate about what runs unattended, and consider a cheaper model for simple jobs.",
+        "advice": "Squads, workflows and connectors each run their own requests. Be deliberate about what runs unattended, and consider a cheaper model for simple jobs.",
         "headline": "{pct}% of cost came from automated surfaces"
       },
       "description": "Independent characteristics of your usage in this range — from local sessions on this machine, not a breakdown that sums to 100%.",
       "empty": "No notable usage characteristics in this range.",
       "highContext": {
-        "advice": "Longer sessions cost more even when cached. Compact mid-task, or start a new chat when switching to a new task.",
+        "advice": "Longer conversations cost more even when cached. Compact mid-task, or start a new conversation when switching to a new task.",
         "headline": "{pct}% of turns ran at >150k context"
       },
       "title": "What's contributing to your usage?",
       "spike": {
         "headline": "{date} cost {cost}, {ratio}× a typical day",
-        "advice": "Your typical active day in this range costs {median}. Check that day’s top sessions for a runaway loop or an oversized context."
+        "advice": "Your typical active day in this range costs {median}. Check that day’s top conversations for a runaway loop or an oversized context."
       }
     },
     "loading": "Loading…",
@@ -818,9 +818,9 @@
       "wallpaperLabel": "Theme wallpaper"
     },
     "surface": {
-      "agentTeam": "Agent Team",
+      "agentTeam": "Squad",
       "all": "All",
-      "chat": "Chat",
+      "chat": "Conversation",
       "label": "Surface",
       "workflow": "Workflow",
       "connector": "Connector",
@@ -845,14 +845,14 @@
       "colCost": "Cost",
       "colInput": "Input",
       "colOutput": "Output",
-      "colSession": "Session",
+      "colSession": "Conversation",
       "colTokens": "Tokens",
       "colTurns": "Turns",
       "description": "Aggregated from sessionUsage rows persisted on each SDK result event. Helps spot which conversations are running up the bill.",
-      "empty": "No persisted usage rows yet. Run a chat to populate.",
+      "empty": "No persisted usage rows yet. Run a conversation to populate.",
       "loading": "Loading…",
       "resume": "Resume",
-      "title": "Top sessions by cost",
+      "title": "Top conversations by cost",
       "untitled": "(untitled)"
     },
     "trend": {
@@ -872,7 +872,7 @@
         "warn": "Approaching limit"
       },
       "noData": "not reported",
-      "noSnapshot": "No quota snapshot yet. Send a chat message or enable the active probe.",
+      "noSnapshot": "No quota snapshot yet. Send a message in a conversation or enable the active probe.",
       "overageDisabled": "Overage disabled: {reason}.",
       "refresh": "Refresh",
       "representative": "Representative",

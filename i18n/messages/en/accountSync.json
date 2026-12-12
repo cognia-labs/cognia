@@ -2,7 +2,7 @@
   "section": {
     "title": "Sync devices",
     "preview": "Preview",
-    "previewHint": "Sync is in preview. Chats, characters, skills, memories and shared settings sync between your devices, end-to-end encrypted. API keys and device-specific settings stay on each device.",
+    "previewHint": "Sync is in preview. Conversations, characters, skills, memories and shared settings sync between your devices, end-to-end encrypted. API keys and device-specific settings stay on each device.",
     "loading": "Checking sync…",
     "locked": "Unlock this profile to use sync.",
     "signedOut": "Sign in to your Cognia account to use sync.",
@@ -175,7 +175,7 @@
     "tooLarge": "{count, plural, one {# item is} other {# items are}} too large to sync and stay on this device.",
     "classes": {
       "title": "What syncs",
-      "content": "Chats, projects, folders, presets, templates, characters, skills and memories",
+      "content": "Conversations, projects, folders, presets, templates, characters, skills and memories",
       "contentHint": "Built-in items and machine-specific folder paths stay on this device.",
       "settings": "Shared settings",
       "settingsHint": "Preferences meant for every device, such as your profile. Device-specific settings and API keys stay here.",
@@ -189,7 +189,7 @@
     "descriptionOtherAccount": "This device's data last synced with a different Cognia account. Nothing from it is sent to this account until you choose. Merge sends it to this account too; using the account's data removes it from this device. A backup of this device is saved first, so you can restore it if needed.",
     "onDevice": "On this device",
     "counts": {
-      "sessions": "{count, plural, one {# chat} other {# chats}}",
+      "sessions": "{count, plural, one {# conversation} other {# conversations}}",
       "messages": "{count, plural, one {# message} other {# messages}}",
       "projects": "{count, plural, one {# project} other {# projects}}",
       "sessionFolders": "{count, plural, one {# folder} other {# folders}}",
@@ -204,7 +204,7 @@
     "merge": "Merge",
     "mergeHint": "Keep both. Where the same item was changed on both sides, the newer change wins.",
     "replace": "Use the account's data",
-    "replaceHint": "Remove this device's chats, projects, folders, presets, templates, characters, skills and memories, then download the account's. Built-ins stay. Shared settings take the account's values where it has them.",
+    "replaceHint": "Remove this device's conversations, projects, folders, presets, templates, characters, skills and memories, then download the account's. Built-ins stay. Shared settings take the account's values where it has them.",
     "continue": "Back up and continue",
     "backingUp": "Backing up…",
     "later": "Later",

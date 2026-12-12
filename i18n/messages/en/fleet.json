@@ -55,18 +55,18 @@
     "listLabel": "Active tasks and pending items",
     "more": "+{count}",
     "openOwner": {
-      "chat": "Open the chat that owns this",
+      "chat": "Open the conversation that owns this",
       "external": "Open the owning session",
       "run": "Open the run cockpit",
-      "team": "Open the team workspace",
+      "team": "Open the Squad workspace",
       "gate": "Open approval"
     },
     "openTranscript": "Reveal transcript",
     "source": {
-      "chat": "Chat",
+      "chat": "Conversation",
       "external": "Agent",
       "run": "Run",
-      "team": "Team",
+      "team": "Squad",
       "gate": "Approval"
     },
     "state": {

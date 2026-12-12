@@ -66,9 +66,9 @@
   "repoHint": "Templates in {path} travel with the repository — edit them there and they reach the whole team. They are only offered in workspaces you trust.",
   "repoReadOnly": "Read-only",
   "requiredLeft": "{count} required left",
-  "resourceAgent": "Team member",
+  "resourceAgent": "Agent",
   "resourceFile": "Workspace file",
-  "resourceMember": "Team room member",
+  "resourceMember": "Group chat member",
   "resourceSubagent": "Subagent",
   "save": "Save",
   "saveToRepo": "Save to repository",
@@ -81,7 +81,7 @@
   "searchPlaceholder": "Search templates…",
   "suggestsSetup": "Suggests: {summary}",
   "useHint": "Type / in the composer and pick “{name}”",
-  "useInChat": "Use in chat",
-  "useInChatFailed": "Could not start a chat with this template — try again.",
+  "useInChat": "Use in conversation",
+  "useInChatFailed": "Could not start a conversation with this template — try again.",
   "used": "{count, plural, =0 {never used} =1 {used once} other {used # times}}"
 }

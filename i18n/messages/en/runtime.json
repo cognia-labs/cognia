@@ -1,7 +1,7 @@
 {
   "surfaceBoundary": {
     "back": "Back",
-    "backToChat": "Back to chat",
+    "backToChat": "Back to conversation",
     "band": {
       "cacheOnly": "cached data only",
       "hostOffline": "Host offline",

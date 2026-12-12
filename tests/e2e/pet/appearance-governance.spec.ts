@@ -12,6 +12,6 @@ test("browser Pet settings explain their local-desktop boundary", async ({ page 
   await expect(page.getByText("Desktop app only", { exact: true })).toBeVisible()
   await expect(page.getByText(/Pairing a host does not open it/)).toBeVisible()
   await expect(page.getByRole("switch", { name: "Follow pointer" })).toHaveCount(0)
-  await page.getByRole("button", { name: "Back to chat", exact: true }).click()
+  await page.getByRole("button", { name: "Back to conversation", exact: true }).click()
   await expect(page).toHaveURL(/\/$/)
 })

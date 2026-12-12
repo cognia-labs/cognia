@@ -17,11 +17,11 @@
     "browse": "Browse…",
     "cacheOptDesc": "Experimental. Re-layers the prompt so per-turn context (memory recall, twin chunks, goal/plan state) lands at the end, keeping the leading prefix stable across turns to maximize provider prompt-cache hits and cut input cost.",
     "cacheOptTitle": "Cache optimization (experimental)",
-    "modelAgentOwned": "The app-wide default is currently a model from the external agent {agent}. The built-in runtime cannot run it, so it falls back to the SDK default until you pick one here.",
-    "modelAgentOwnedUnnamed": "The app-wide default is currently a model from an external agent. The built-in runtime cannot run it, so it falls back to the SDK default until you pick one here.",
+    "modelAgentOwned": "The app-wide default is currently a model from the external agent {agent}. The built-in engine cannot run it, so it falls back to the SDK default until you pick one here.",
+    "modelAgentOwnedUnnamed": "The app-wide default is currently a model from an external agent. The built-in engine cannot run it, so it falls back to the SDK default until you pick one here.",
     "modelClear": "Clear default",
     "modelClearAgentOwned": "Clear the external agent default",
-    "modelDesc": "Used when neither the character nor the session pins a model.",
+    "modelDesc": "Used when neither the character nor the conversation pins a model.",
     "modelEmpty": "No providers configured. Add one in Settings → Providers.",
     "modelLabel": "Default model picker",
     "modelSearch": "Search models…",
@@ -43,7 +43,7 @@
     "permDefault": "Default — ask before edits",
     "permDontAsk": "Don't ask — only pre-approved and read-only tools",
     "permPlan": "Plan — read-only, propose changes",
-    "permissionDesc": "Default for new sessions — characters and individual sessions can still override.",
+    "permissionDesc": "Default for new conversations — characters and individual conversations can still override.",
     "permissionMode": "Mode",
     "permissionTitle": "Permission mode",
     "planAgentAuthoring": "Let the agent write plans",
@@ -73,15 +73,15 @@
     "thinkingNumberLabel": "Thinking budget tokens",
     "thinkingReset": "Reset",
     "thinkingTitle": "Thinking budget",
-    "workingDirDesc": "Sent to the sidecar as cwd. Useful when most chats target the same project.",
+    "workingDirDesc": "Sent to the sidecar as cwd. Useful when most conversations target the same project.",
     "workingDirPlaceholder": "/path/to/project",
     "workingDirTitle": "Default working directory"
   },
-  "description": "Set defaults for the built-in agent, manage tool permissions and sessions, and check runtime health. Agents and conversations can override these defaults.",
+  "description": "Set defaults for the built-in agent, manage tool permissions and conversations, and check engine health. Agents and conversations can override these defaults.",
   "nav": {
     "groups": {
       "behaviorGroup": "Behavior",
-      "runtimeGroup": "Runtime"
+      "runtimeGroup": "Engine"
     },
     "items": {
       "a2ui": {
@@ -97,7 +97,7 @@
         "label": "Permissions & tools"
       },
       "sessions": {
-        "description": "Stored chats and native SDK sessions",
+        "description": "Stored conversations and native SDK sessions",
         "label": "Sessions"
       },
       "sidecar": {
@@ -106,13 +106,13 @@
       }
     },
     "mobileTrigger": "Sections",
-    "title": "Agent runtime settings"
+    "title": "Agent engine settings"
   },
   "permissions": {
     "addBtn": "Add",
     "addToolPlaceholder": "Tool name (e.g. mcp__cognia-tools__file_hash)",
     "addedToast": "Added {tool} to always-allow.",
-    "alwaysAllowDesc": "Tools listed here skip the per-call approval prompt for every chat.",
+    "alwaysAllowDesc": "Tools listed here skip the per-call approval prompt for every conversation.",
     "alwaysAllowTitle": "Always-allow tools",
     "approveAllBuiltin": "Approve all built-in tools",
     "approveAllBuiltinDoneToast": "Approved {count} built-in tools.",
@@ -147,7 +147,7 @@
         "name": "Code graph"
       },
       "coreFiles": {
-        "desc": "Search, read, patch, shell, waitable background commands, and structured session tasks for non-Anthropic models. Filesystem and shell mutations require approval.",
+        "desc": "Search, read, patch, shell, waitable background commands, and structured conversation tasks for non-Anthropic models. Filesystem and shell mutations require approval.",
         "name": "Core file tools"
       },
       "dependencyResearch": {
@@ -241,7 +241,7 @@
       "filterPlaceholder": "Filter by title or id…",
       "fork": "Fork SDK session",
       "forkFailedToast": "Couldn't fork the SDK session.",
-      "forkHint": "Starts a new conversation that resumes this SDK session without copying its messages. To keep the messages, use “Branch conversation” on a message in the chat.",
+      "forkHint": "Starts a new conversation that resumes this SDK session without copying its messages. To keep the messages, use “Branch conversation” on a message in the conversation.",
       "forkNamed": "Fork the SDK session of “{title}”",
       "forkedToast": "Forked into “{title}”.",
       "loading": "Loading SDK-bound conversations",
@@ -266,7 +266,7 @@
       "activeCount": "{count, plural, one {# active conversation} other {# active conversations}}",
       "archivedCount": "{count, plural, one {# archived conversation} other {# archived conversations}}",
       "countsLabel": "Conversations across all workspaces",
-      "description": "Rename, archive, delete and browse conversations from every workspace on the Conversations page. This tab only shows how conversations bind to the agent runtime.",
+      "description": "Rename, archive, delete and browse conversations from every workspace on the Conversations page. This tab only shows how conversations bind to the agent engine.",
       "loading": "Loading conversation counts",
       "open": "Open conversations",
       "openArchive": "Open archive",
@@ -275,16 +275,16 @@
     "sdk": {
       "cancel": "Cancel",
       "close": "Close",
-      "continueInChat": "Continue in Chat",
-      "continued": "SDK session opened in Chat.",
+      "continueInChat": "Continue in Conversation",
+      "continued": "SDK session opened in a conversation.",
       "count": "{count, plural, one {# native session} other {# native sessions}}",
       "delete": "Delete SDK session",
       "deleteConfirm": "Delete permanently",
       "deleteDescription": "This removes the native SDK transcript and all of its subagent transcripts. This action cannot be undone.",
-      "deleteLinkedNote": "{count, plural, one {The linked Cognia chat keeps its messages; its next turn starts a fresh SDK conversation.} other {# linked Cognia chats keep their messages; their next turn starts a fresh SDK conversation.}}",
+      "deleteLinkedNote": "{count, plural, one {The linked Cognia conversation keeps its messages; its next turn starts a fresh SDK conversation.} other {# linked Cognia conversations keep their messages; their next turn starts a fresh SDK conversation.}}",
       "deleteTitle": "Delete native SDK session?",
       "deleted": "SDK session deleted.",
-      "description": "Sessions stored by the Claude Agent SDK, including transcripts that are not yet linked to a Cognia chat.",
+      "description": "Sessions stored by the Claude Agent SDK, including transcripts that are not yet linked to a Cognia conversation.",
       "details": "Inspect SDK session",
       "detailsDescription": "Inspect the compacted native transcript and its subagent transcripts without changing the SDK source session.",
       "detailsPartial": "The SDK returned a partial page of this transcript.",
@@ -294,22 +294,22 @@
       "empty": "No native SDK sessions were found.",
       "emptyTranscript": "No transcript messages were returned.",
       "errors": {
-        "continueFailed": "The SDK session could not be continued in Chat.",
+        "continueFailed": "The SDK session could not be continued in a conversation.",
         "deleteFailed": "The SDK session could not be deleted.",
         "forkFailed": "The SDK session could not be forked.",
         "importFailed": "The SDK session could not be imported.",
         "loadFailed": "SDK sessions could not be loaded.",
         "renameFailed": "The SDK session could not be renamed.",
         "tagFailed": "The SDK session tag could not be saved.",
-        "unlinkAfterDeleteFailed": "The SDK session was deleted, but a linked chat could not be unlinked. Unlink it from the SDK-bound conversations list."
+        "unlinkAfterDeleteFailed": "The SDK session was deleted, but a linked conversation could not be unlinked. Unlink it from the SDK-bound conversations list."
       },
       "fork": "Fork SDK session",
       "forked": "SDK session forked.",
       "importStore": "Import into SessionStore",
       "imported": "SDK session imported into SessionStore.",
       "lastModified": "Updated {time}",
-      "linked": "{count, plural, one {Linked to a chat} other {Linked to # chats}}",
-      "linkedOpen": "Open the linked chat “{title}”",
+      "linked": "{count, plural, one {Linked to a conversation} other {Linked to # conversations}}",
+      "linkedOpen": "Open the linked conversation “{title}”",
       "loading": "Loading native SDK sessions",
       "loadingDetails": "Loading SDK session details",
       "mainTranscript": "Main transcript",
@@ -338,7 +338,7 @@
       "title": "Live session capabilities"
     },
     "capabilityActionSucceeded": "Live session capabilities refreshed.",
-    "capabilityControlsDescription": "Apply SDK capability changes to the active Chat session without restarting it.",
+    "capabilityControlsDescription": "Apply SDK capability changes to the active conversation without restarting it.",
     "capabilityControlsTitle": "Live session controls",
     "checking": "Checking…",
     "countHooks": "Hooks",
@@ -350,7 +350,7 @@
     "countsTitle": "Linked surfaces",
     "description": "Read-only view of the in-process Claude SDK sidecar.",
     "desktopOnlyHint": "Restart is only available in the desktop build.",
-    "liveHandleUnavailable": "Open an SDK-backed Chat session to use these controls.",
+    "liveHandleUnavailable": "Open an SDK-backed conversation to use these controls.",
     "parity": {
       "capabilities": "Configured capability coverage",
       "checkpoint": {
@@ -391,7 +391,7 @@
     "extensionPath": "Absolute extension directory",
     "preservePromptCache": "Hold changes that invalidate the prompt cache",
     "addExtension": "Load extension",
-    "extensionsUnsupported": "The active runtime does not support live extension additions.",
+    "extensionsUnsupported": "The active engine does not support live extension additions.",
     "savedExtensions": "Saved conversation extensions",
     "removeExtension": "Remove saved extension",
     "clearExtensions": "Clear saved extensions",
@@ -411,7 +411,7 @@
     "sessions": "Sessions",
     "sidecar": "Sidecar"
   },
-  "title": "Agent runtime",
+  "title": "Agent engine",
   "toolSearch": {
     "addAria": "Add",
     "bridgeFullBuiltinsHelp": "By default, local external coding agents (Claude Code, Codex, etc.) only receive Cognia-unique tools to avoid duplicating their native file/shell tools. Enable this to bridge all Cognia built-in categories 1:1.",

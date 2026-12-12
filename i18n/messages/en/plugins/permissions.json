@@ -147,7 +147,7 @@
     "filesystem": "Filesystem",
     "media": "Media",
     "network": "Network",
-    "session": "Session",
+    "session": "Conversation",
     "settings": "Settings"
   },
   "hint": "Permissions a plugin declares in its manifest are auto-granted at install. Optional and runtime-requested permissions prompt the user. Dangerous permissions (shell:execute, process:spawn, python:execute, filesystem:write) are highlighted.",

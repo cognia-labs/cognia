@@ -13,7 +13,7 @@
   "contextWindow": "上下文",
   "countSummary": "显示 {shown}/{total}",
   "creator": "创建者",
-  "deprecated": "此模型不再推荐用于新配置。已有会话会继续使用已冻结的 offering。",
+  "deprecated": "此模型不再推荐用于新配置。已有对话会继续使用已冻结的 offering。",
   "description": "查看规范模型及其全部提供方 offering，并始终显示实际路由的上游 ID。",
   "emptyDescription": "请尝试更宽泛的关键词、开启高级目录，或调整能力筛选。",
   "emptyTitle": "没有匹配的模型",

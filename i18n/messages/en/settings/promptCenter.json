@@ -17,7 +17,7 @@
     "useShipped": "Start from the shipped text"
   },
   "activation": {
-    "new-session-required": "Applies to new sessions; a running external agent keeps the instructions it started with.",
+    "new-session-required": "Applies to new conversations; a running external agent keeps the instructions it started with.",
     "next-operation": "Applies to the next call that uses it; nothing needs restarting.",
     "reload-required": "Applies after its owner reloads.",
     "unsupported": "This host cannot apply it."
@@ -26,8 +26,8 @@
     "app-default": "Default system prompt",
     "character": "Agent prompt",
     "none": "No base prompt",
-    "session": "This chat's prompt",
-    "team-member": "Team member override"
+    "session": "This conversation's prompt",
+    "team-member": "Group chat member override"
   },
   "compare": {
     "against": "Compare with",
@@ -75,7 +75,7 @@
   },
   "group": {
     "agents": "Agents and modes",
-    "chat": "Chat",
+    "chat": "Conversation",
     "completion": "Completion",
     "developer": "Developer tools",
     "generation": "Generation",
@@ -83,7 +83,7 @@
     "knowledge": "Knowledge and memory",
     "permissions": "Permissions",
     "routing": "Routing",
-    "team": "Agent Team",
+    "team": "Squad",
     "twin": "Digital twin"
   },
   "history": {
@@ -181,16 +181,16 @@
     "openCustom": "Open my version",
     "openIn": {
       "agent-modes": "Open in Agent modes",
-      "agent-runtime": "Open in Agent runtime",
+      "agent-runtime": "Open in Agent engine",
       "characters": "Open in Agents",
-      "chatTemplates": "Open in Chat templates",
+      "chatTemplates": "Open in Conversation templates",
       "presets": "Open in Presets",
       "skills": "Open in Skills",
       "squads": "Open in Squads",
       "subagents": "Open in Subagents"
     },
     "ownerOnly": {
-      "composer-template": "A chat template is inserted as your own message, not as a system instruction. Edit it in Chat templates, which keeps its parameters and revisions consistent."
+      "composer-template": "A conversation template is inserted as your own message, not as a system instruction. Edit it in Conversation templates, which keeps its parameters and revisions consistent."
     },
     "readFailed": "Could not read this resource",
     "readOnly": {
@@ -201,27 +201,27 @@
     }
   },
   "ownerActivation": {
-    "app-setting": "Used by chats whose agent and session set no prompt of their own, from their next turn.",
-    "character": "Used from the next turn of every chat with this agent.",
+    "app-setting": "Used by conversations whose agent and conversation set no prompt of their own, from their next turn.",
+    "character": "Used from the next turn of every conversation with this agent.",
     "composer-template": "Inserted into the composer when you choose it.",
-    "custom-mode": "Used from the next turn of chats in this mode.",
+    "custom-mode": "Used from the next turn of conversations in this mode.",
     "instruction-file": "Read from disk; used from the next turn in this workspace.",
-    "preset": "Applied when the preset is next applied to a chat; chats already using it keep their configuration.",
+    "preset": "Applied when the preset is next applied to a conversation; conversations already using it keep their configuration.",
     "skill": "Delivered by the Skill runtime the next time the Skill loads.",
-    "workspace-instructions": "Used from the next turn of chats in this workspace.",
+    "workspace-instructions": "Used from the next turn of conversations in this workspace.",
     "subagent-template": "Used the next time this subagent is delegated to.",
-    "team-template": "Copied into teams created from this template from now on; existing teams keep their own copy."
+    "team-template": "Copied into Squads created from this template from now on; existing Squads keep their own copy."
   },
   "preview": {
     "agent": "Agent",
-    "description": "The system prompt a new chat starts from, in the order a turn joins it. Sections only a turn can build are listed below it.",
+    "description": "The system prompt a new conversation starts from, in the order a turn joins it. Sections only a turn can build are listed below it.",
     "failed": "Could not build the preview: {message}",
     "loading": "Building the preview…",
     "mode": "Mode",
     "noAgent": "No agent",
     "noMode": "No mode",
     "omittedTitle": "Not included",
-    "railHint": "What a new chat starts from",
+    "railHint": "What a new conversation starts from",
     "refresh": "Refresh",
     "segments": "Sections in send order",
     "sendTimeBody": "Added by each turn from live state (recall, goals, plans, tools), so they are not previewed here.",
@@ -229,7 +229,7 @@
     "size": "{chars, plural, one {# character} other {# characters}} · ~{tokens} tokens",
     "skillsCount": "{count, plural, one {# Skill} other {# Skills}}",
     "skillsNote": "The Skill runtime delivers these within its own budget; which ones load depends on the turn.",
-    "title": "Effective chat prompt",
+    "title": "Effective conversation prompt",
     "total": "{chars, plural, one {# character} other {# characters}} · about {tokens} tokens before send-time sections"
   },
   "profile": {
@@ -244,7 +244,7 @@
     "exported": "{count, plural, one {Exported # override.} other {Exported # overrides.}}",
     "importTab": "Import",
     "invalidFile": "This is not a prompt profile: {reason}",
-    "mapHint": "These overrides belong to workspaces, agents or chats of the machine they came from. Choose where each applies here, or skip it.",
+    "mapHint": "These overrides belong to workspaces, agents or conversations of the machine they came from. Choose where each applies here, or skip it.",
     "mapTarget": "Local target for {id}",
     "mapTitle": "Targets",
     "nothingToExport": "Nothing is published in the chosen scopes.",
@@ -304,7 +304,7 @@
   "scope": {
     "account": "Account",
     "agent": "Agent",
-    "session": "Chat",
+    "session": "Conversation",
     "workspace": "Workspace"
   },
   "segment": {
@@ -326,34 +326,34 @@
     "plan": "Active plan",
     "project-continuity": "Project continuity",
     "sandbox": "Sandbox hints",
-    "team-protocol": "Team protocol",
+    "team-protocol": "Squad protocol",
     "visual-output": "Visual output"
   },
   "source": {
     "app-setting": "App setting",
     "character": "Agent",
     "code": "Built in",
-    "composer-template": "Chat template",
+    "composer-template": "Conversation template",
     "custom-mode": "Mode",
     "instruction-file": "Instruction file",
     "preset": "Preset",
     "skill": "Skill",
     "workspace-instructions": "Workspace",
     "subagent-template": "Subagent",
-    "team-template": "Team template"
+    "team-template": "Squad template"
   },
   "sourceGroup": {
     "app-setting": "Default prompt",
     "character": "Agents",
     "code": "Built-in prompts",
-    "composer-template": "Chat templates",
+    "composer-template": "Conversation templates",
     "custom-mode": "Custom and plugin modes",
     "instruction-file": "Instruction files",
     "preset": "Presets",
     "skill": "Skills",
     "workspace-instructions": "Workspace instructions",
     "subagent-template": "Subagent templates",
-    "team-template": "Agent Team templates"
+    "team-template": "Squad templates"
   },
   "status": {
     "hasDraft": "There is an unpublished draft.",
@@ -370,12 +370,12 @@
   "target": {
     "choose": {
       "agent": "Choose an agent",
-      "session": "Choose a chat",
+      "session": "Choose a conversation",
       "workspace": "Choose a workspace"
     },
     "none": {
       "agent": "No agents yet.",
-      "session": "No chats yet.",
+      "session": "No conversations yet.",
       "workspace": "No workspaces yet."
     },
     "scope": "Scope",

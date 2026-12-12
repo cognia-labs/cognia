@@ -19,7 +19,7 @@
     "saveAsCase": "Save as eval case",
     "saved": "Saved",
     "savedAsCase": "Saved as case",
-    "session": "Session {id}",
+    "session": "Conversation {id}",
     "subtitle": "Read real traces, label the first failure, save the worst as eval cases.",
     "taxonomy": "Failure taxonomy"
   },
@@ -242,7 +242,7 @@
     },
     "history": {
       "empty": "No recent traces to import.",
-      "pick": "Pick trace for session {id}"
+      "pick": "Pick trace for conversation {id}"
     },
     "mapping": {
       "heading": "Column mapping",
@@ -320,11 +320,11 @@
       "label": "Execution environment",
       "profiles": {
         "isolated-text": "Isolated text",
-        "desktop-chat": "Desktop chat",
+        "desktop-chat": "Desktop conversation",
         "pure-model": "Pure model"
       },
-      "teamNoticeTitle": "Team evaluation uses isolated text",
-      "teamNoticeDescription": "Team runs evaluate text collaboration only. Native tools, MCP, files, retrieval, and desktop state are unavailable; these results do not measure those capabilities.",
+      "teamNoticeTitle": "Squad evaluation uses isolated text",
+      "teamNoticeDescription": "Squad runs evaluate text collaboration only. Native tools, MCP, files, retrieval, and desktop state are unavailable; these results do not measure those capabilities.",
       "unknown": "Not recorded"
     },
     "goal": {
@@ -337,7 +337,7 @@
     },
     "mode": {
       "agent": "Full Agent evaluation",
-      "agentHint": "Compare characters, tools, RAG, teams, workflows, and trajectories in isolated sessions.",
+      "agentHint": "Compare characters, tools, RAG, Squads, workflows, and trajectories in isolated conversations.",
       "model": "Pure model evaluation",
       "modelHint": "Compare provider, model, prompt, and inference-parameter variants."
     },
@@ -577,7 +577,7 @@
       "copyName": "{name} copy",
       "deployment": "Deployment id",
       "deploymentPlaceholder": "Optional provider deployment / endpoint alias",
-      "description": "Configure named candidates with the exact options consumed by the selected model or Agent runtime.",
+      "description": "Configure named candidates with the exact options consumed by the selected model or Agent engine.",
       "duplicate": "Duplicate candidate",
       "incomplete": "Incomplete",
       "inference": "Prompt and inference parameters",
@@ -599,12 +599,12 @@
       "systemPromptPlaceholder": "Variant-specific system instruction",
       "targetIds": {
         "chat": "Character id (optional)",
-        "team": "Agent team id",
+        "team": "Squad id",
         "workflow": "Workflow id"
       },
       "targetKinds": {
         "chat": "Chat / character",
-        "team": "Agent team",
+        "team": "Squad",
         "workflow": "Workflow"
       },
       "targetPlaceholder": "Configured target id",
@@ -677,12 +677,12 @@
     "k": "Repetitions (k)",
     "kind": {
       "chat": "Chat",
-      "team": "Agent Team",
+      "team": "Squad",
       "twin": "Digital Twin",
       "workflow": "Workflow"
     },
     "noCases": "This dataset has no cases yet. Add or import some before running it.",
-    "noTargets": "Add at least one target with a model / team / workflow id.",
+    "noTargets": "Add at least one target with a model / Squad / workflow id.",
     "progress": "{done} / {total} · {passing} passing · {ungraded} ungraded",
     "progressLabel": "Run progress",
     "removeTarget": "Remove target",
@@ -694,7 +694,7 @@
     "starting": "Starting…",
     "targetKind": "Target kind",
     "targetLabel": "Label",
-    "targetRef": "Model / team / workflow id",
+    "targetRef": "Model / Squad / workflow id",
     "targets": "Targets",
     "twinModel": "Twin model"
   },

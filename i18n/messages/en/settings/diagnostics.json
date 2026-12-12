@@ -1,7 +1,7 @@
 {
   "developer": {
-    "chatMiddleware": "Plugin chat middleware",
-    "chatMiddlewareHint": "Experimental. Let enabled plugins wrap each send via their registered chat middleware. Off by default — no effect unless a plugin provides one.",
+    "chatMiddleware": "Plugin conversation middleware",
+    "chatMiddlewareHint": "Experimental. Let enabled plugins wrap each send via their registered conversation middleware. Off by default — no effect unless a plugin provides one.",
     "debugMode": "Debug mode",
     "debugModeHint": "Verbose logs from the SDK and any spawned MCP / sub-process. Look for them in the Tauri dev console or the sidecar log file.",
     "description": "Low-level toggles for debugging and experimental plugin behavior.",

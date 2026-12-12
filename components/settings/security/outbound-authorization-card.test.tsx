@@ -419,7 +419,7 @@ describe("OutboundAuthorizationCard", () => {
   it("lists GitHub writes in their own report, by sender and repository", () => {
     render(<OutboundAuthorizationCard />)
     expect(github().getByText("Workflow: wf_1")).toBeInTheDocument()
-    expect(github().getByText("Agent Team: Release squad")).toBeInTheDocument()
+    expect(github().getByText("Squad: Release squad")).toBeInTheDocument()
     expect(github().getByText("acme/web")).toBeInTheDocument()
     expect(github().getByText("Adds to the Work account's list")).toBeInTheDocument()
     expect(github().getByTestId("outbound-shadow-unrecognized")).toHaveTextContent(

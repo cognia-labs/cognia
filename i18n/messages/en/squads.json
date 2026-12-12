@@ -44,7 +44,7 @@
       "openRun": "Open run"
     },
     "createCta": "New Squad",
-    "defaultLeadName": "Team Lead",
+    "defaultLeadName": "Squad Lead",
     "description": "What every Squad is doing right now.",
     "emptyDescription": "Make one here, then hand a conversation to it from the composer.",
     "emptyTitle": "No Squads yet",
@@ -230,12 +230,12 @@
     "decidedBy": {
       "local": "a person on the Host",
       "device": "a paired device",
-      "auto": "the room's setting",
+      "auto": "the group chat's setting",
       "im": "a person in the IM group"
     },
     "refusal": {
-      "room_not_found": "This room is not run on this Host any more.",
-      "proposal_not_found": "The room no longer holds this proposal.",
+      "room_not_found": "This group chat is not run on this Host any more.",
+      "proposal_not_found": "The group chat no longer holds this proposal.",
       "squad_required": "Pick a Squad first.",
       "squad_not_found": "That Squad no longer exists.",
       "write_failed": "The decision could not be saved. Try again.",

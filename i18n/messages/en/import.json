@@ -4,7 +4,7 @@
     "applying": "Applying…",
     "applyingProgress": "Importing {processed} of {total} conversations…",
     "cancel": "Cancel",
-    "description": "Bring chat history from Cognia or another AI assistant into Cognia. Pick one or more export files (JSON, JSONL, or ZIP) and we'll auto-detect the format.",
+    "description": "Bring conversation history from Cognia or another AI assistant into Cognia. Pick one or more export files (JSON, JSONL, or ZIP) and we'll auto-detect the format.",
     "done": "Close",
     "loading": "Reading file…",
     "pickButton": "Choose file…",

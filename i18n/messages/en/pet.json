@@ -77,7 +77,7 @@
       "title": "Spoiled Rotten"
     },
     "squadLeader": {
-      "description": "Watched the agent team run 50 times.",
+      "description": "Watched the Squad run 50 times.",
       "title": "Squad Leader"
     },
     "squeakyClean": {
@@ -247,7 +247,7 @@
       "failed": "Couldn't turn on pet chat. Try again."
     },
     "handoffHeader": "Context from pet chat ({name}):",
-    "openFullChat": "Open full chat",
+    "openFullChat": "Open full conversation",
     "petFallbackName": "Pet",
     "scrollToBottom": "Scroll to the latest pet message",
     "sending": "{name} is thinking…",
@@ -301,7 +301,7 @@
     "title": "Your Pet",
     "unavailable": {
       "title": "Desktop only",
-      "backToChat": "Back to chat",
+      "backToChat": "Back to conversations",
       "secondaryWindow": "The pet console opens in Cognia's main window. Switch to it to look after your pet.",
       "unpaired": {
         "title": "Pair with your desktop",
@@ -559,10 +559,10 @@
     "attention": {
       "open": "Open",
       "sources": {
-        "chat": "Chat",
+        "chat": "Conversation",
         "fleet": "Agent",
         "run": "Run",
-        "team": "Team"
+        "team": "Squad"
       },
       "title": "Waiting for your attention ({count})"
     },
@@ -582,7 +582,7 @@
       "slept": "Took a nap",
       "success": "Celebrated a success",
       "talked": "Had a chat",
-      "teamRun": "Watched the agent team work",
+      "teamRun": "Watched the Squad work",
       "treated": "Got a treat",
       "workflowRun": "Followed a workflow run",
       "achievementUnlocked": "Unlocked an achievement",

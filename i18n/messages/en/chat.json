@@ -86,9 +86,9 @@
     "answerPlaceholder": "Type an answer…",
     "answered": "Answered: {answer}",
     "eyebrow": "Agent question",
-    "secretUnavailable": "Sensitive answers require a direct Host response channel and cannot be sent as a chat message.",
+    "secretUnavailable": "Sensitive answers require a direct Host response channel and cannot be sent as a conversation message.",
     "sendAnswer": "Send answer",
-    "sendFailed": "Could not send the answer — the chat runtime is unavailable.",
+    "sendFailed": "Could not send the answer — the conversation engine is unavailable.",
     "unanswered": "Closed without an answer"
   },
   "backgroundRuns": {
@@ -117,7 +117,7 @@
     "createError": "Failed to create branch",
     "created": "Branch created",
     "createdAside": "Branched into an aside",
-    "description": "Fork this conversation into a new, independent session. The original is left unchanged.",
+    "description": "Fork this conversation into a new, independent conversation. The original is left unchanged.",
     "direct": {
       "hint": "Copy the conversation up to this message verbatim.",
       "label": "Direct branch"
@@ -407,10 +407,10 @@
           "model": "this model doesn't accept video input",
           "platform": "this conversation sends files to a person, not a model",
           "protocol": "this provider's API doesn't accept video files",
-          "runtime": "this model's runtime doesn't accept video files",
+          "runtime": "this model's engine doesn't accept video files",
           "shared": "shared conversations store exactly what you send",
           "standalone": "local (BYOK) mode can't send video files",
-          "team": "team rooms answer with different models",
+          "team": "group chats answer with different models",
           "too-large": "an original video must be under 10 MB"
         },
         "nativeUnavailable": "Original video isn't available: {reason}.",
@@ -599,7 +599,7 @@
     },
     "followUps": {
       "dontShowAgain": "Don't show again",
-      "unavailable": "Predictions need an assistance model or an enabled Agent fallback in Chat settings.",
+      "unavailable": "Predictions need an assistance model or an enabled Agent fallback in Conversation settings.",
       "error": "Could not generate a prediction.",
       "configure": "Configure",
       "retry": "Retry",
@@ -659,10 +659,10 @@
       "fieldModel": "Model",
       "fieldPermissionMode": "Mode",
       "fieldProject": "Workspace",
-      "fieldSquad": "Team",
+      "fieldSquad": "Squad",
       "fieldSystemPrompt": "System prompt",
       "fieldWorkingDir": "Directory",
-      "startNew": "Start a new chat",
+      "startNew": "Start a new conversation",
       "summary": "{name} expects a different setup:"
     },
     "links": {
@@ -744,7 +744,7 @@
       "cogniaSectionHint": "Runs {agent} on a Cognia provider through the local gateway. A pick applies from the next message.",
       "cogniaModelsLoading": "Asking the Host which Cognia models it can use…",
       "cogniaModelsFailed": "Could not ask the Host for its Cognia models. Reopen the list to try again.",
-      "cogniaUnsupportedRuntime": "{agent} cannot run on Cognia models: its runtime has no isolated gateway launch.",
+      "cogniaUnsupportedRuntime": "{agent} cannot run on Cognia models: its engine has no isolated gateway launch.",
       "cogniaRemoteServer": "{agent} is attached to a remote server, so it cannot run on Cognia models.",
       "cogniaNoProcess": "{agent} has no local process for Cognia to launch, so it cannot run on Cognia models.",
       "cogniaNetworkEndpoint": "{agent} connects to a network endpoint, so it cannot run on Cognia models.",
@@ -760,10 +760,10 @@
       "memberSection": "Your organization's models",
       "memberNoModels": "Your organization serves no models for this conversation on this Host. Ask an admin to add a model key.",
       "resetToInherited": "Use inherited default",
-      "resetToInheritedHint": "Follow {target} instead of pinning a model for this chat",
+      "resetToInheritedHint": "Follow {target} instead of pinning a model for this conversation",
       "resetToInheritedDone": "Restored inherited model selection",
       "hostModelPendingNotice": "Waiting for the paired Host to confirm the model change.",
-      "providerSwitchedContextNotice": "Switched to {provider}. The next turn starts a fresh runtime session and hands over prior conversation context.",
+      "providerSwitchedContextNotice": "Switched to {provider}. The next turn starts a fresh engine session and hands over prior conversation context.",
       "favoritesGroup": "Favorites",
       "recentGroup": "Recent",
       "favoriteModel": "Favorite {model}",
@@ -796,7 +796,7 @@
     "pasteReminder": "A folded paste's text isn't on this device — paste it again or delete the placeholder ({count}).",
     "pastedChip": "Pasted {count} lines",
     "placeholder": "Send a message — try /, @, !, or #",
-    "placeholderDisabled": "Select a session to start chatting…",
+    "placeholderDisabled": "Select a conversation to start chatting…",
     "popover": {
       "agentsSection": "Agents",
       "membersSection": "Members",
@@ -806,7 +806,7 @@
       "bashHintSuffix": "to run as a shell command.",
       "bashTitle": "Run shell command",
       "categories": {
-        "chat": "Chat",
+        "chat": "Conversation",
         "diagnostics": "Diagnostics",
         "goal": "Goal",
         "help": "Help",
@@ -863,7 +863,7 @@
       "presetTitle": "Apply a prompt preset",
       "recentSection": "Recent",
       "resultCount": "{count, plural, one {# command} other {# commands}}",
-      "runtimesSection": "Runtimes",
+      "runtimesSection": "Engines",
       "searchArgumentsAria": "Search parameters for /{name}",
       "searchArgumentsPlaceholder": "Search parameter options…",
       "searchAria": "Search slash commands",
@@ -896,12 +896,12 @@
       "wfEdgeTitle": "Reference an edge",
       "wfNodeTitle": "Reference a node",
       "workspaceEmpty": "Workspace is empty.",
-      "workspaceMissing": "Set a working directory in session settings to use @-references.",
+      "workspaceMissing": "Set a working directory in conversation settings to use @-references.",
       "workspaceUnreachable": "File references need a paired device. Files appear once one is connected."
     },
     "presets": {
       "applied": "Applied preset \"{name}\".",
-      "needsSession": "Start a chat first to apply a preset."
+      "needsSession": "Start a conversation first to apply a preset."
     },
     "putBack": {
       "missing": "{count, plural, =1 {Could not bring back {names}. Attach it again.} other {Could not bring back {names}. Attach them again.}}"
@@ -914,12 +914,12 @@
     "reviewDraftsLabel": "Review drafts",
     "reviewDraftsTooltip": "Drafted replies are waiting for your review. Type a message to send your own instead.",
     "roomTargets": {
-      "asleepDisabled": "The room is asleep. Nobody replies until the reply mode changes.",
+      "asleepDisabled": "The group chat is asleep. Nobody replies until the reply mode changes.",
       "chipLabel": "To",
-      "clear": "Let the room decide",
+      "clear": "Let the group chat decide",
       "clearChip": "Clear the pick",
       "hint": {
-        "asleep": "The room is asleep: messages are kept, nobody replies.",
+        "asleep": "The group chat is asleep: messages are kept, nobody replies.",
         "manual": "Pick who replies, or @mention a member.",
         "mention_only": "Members reply only when @mentioned."
       },
@@ -948,7 +948,7 @@
       "label": {
         "container": "Sandbox active — runtime environment",
         "cua-desktop": "Sandbox tier unavailable — bound desktop",
-        "external": "Agent sandbox — external runtime",
+        "external": "Agent sandbox — external engine",
         "microvm": "Sandbox active — microVM tier",
         "off": "Sandbox off",
         "os": "Sandbox active — OS tier"
@@ -959,13 +959,13 @@
         "cua-desktop": "This tier is withdrawn: a bound desktop currently proves remote GUI isolation only, so shell and file work is not sandboxed. Pick the OS or microVM tier.",
         "external": "This conversation runs on an external agent. Its process always runs inside Cognia's mandatory agent sandbox, which can write to the workspace and reach the network.",
         "microvm": "Bash / Edit / Write run inside an ephemeral Firecracker microVM via cognia-e2b-sandbox.",
-        "off": "Sandbox disabled — SDK builtin Bash / Edit / Write are unrestricted for this session.",
+        "off": "Sandbox disabled — SDK builtin Bash / Edit / Write are unrestricted for this conversation.",
         "os": "Bash / Edit / Write run inside the per-platform OS sandbox."
       },
       "unavailableDetail": {
         "container": "This tier runs only on an always-on host, in the project's runtime environment. This device cannot run it, and sandboxed tools refuse instead of running here.",
         "cua-desktop": "No verified workspace adapter exists for this desktop connection.",
-        "microvm": "Enable the E2B Sandbox plugin and use a session backed by an E2B workspace.",
+        "microvm": "Enable the E2B Sandbox plugin and use a conversation backed by an E2B workspace.",
         "os": "Run the active confinement verification in Sandbox settings.",
         "osProbeFailed": "The active OS confinement check failed. Open Sandbox settings for the diagnostic detail, then retry verification."
       },
@@ -1009,7 +1009,7 @@
       "job": {
         "detached": "Live output for this command isn’t available here. Check Job Center on the Host that runs it.",
         "header": "`$ {cmd}` *({status})*",
-        "label": "Chat command",
+        "label": "Conversation command",
         "liveTruncated": "Showing the last 64 KB",
         "lost": "Lost track of `$ {cmd}` ({error}). It may still be running — check Job Center.",
         "moveToBackground": "Move to background",
@@ -1111,7 +1111,7 @@
         "plugins": "Plugins",
         "preset": "Preset",
         "routing": "Routing",
-        "runtime": "Runtime",
+        "runtime": "Engine",
         "sandbox": "Sandbox",
         "thinking": "Thinking",
         "engineMode": "Engine mode",
@@ -1123,20 +1123,20 @@
       "noUsageYet": "No turn has completed yet — token counts appear after the first reply.",
       "pluginExtensionOverflow": "More plugin actions",
       "quickActions": "Plugin quick actions",
-      "sessionCost": "Session cost",
-      "sessionTotal": "Session total ({turns, plural, =0 {no turns} =1 {# turn} other {# turns}})",
+      "sessionCost": "Conversation cost",
+      "sessionTotal": "Conversation total ({turns, plural, =0 {no turns} =1 {# turn} other {# turns}})",
       "usageCached": "Cached",
       "usageInput": "Input",
       "usageNotReported": "This agent reports no token usage — occupancy is unknown, not empty.",
       "usageOutput": "Output",
-      "windowUnknown": "Occupancy not reported by this runtime",
+      "windowUnknown": "Occupancy not reported by this engine",
       "workflow": {
         "explain": "Explain",
         "explainAria": "Explain selected nodes",
         "explainNoSelection": "Select one or more nodes on the canvas first",
         "explainTooltip": "Ask the agent to explain the {count} selected node(s)",
         "reference": "Reference",
-        "referenceAria": "Reference the selected nodes in chat",
+        "referenceAria": "Reference the selected nodes in the conversation",
         "referenceNoSelection": "Select nodes or edges on the canvas first",
         "referenceTooltip": "Attach the {count} selected element(s) to the next message",
         "suggest": "Suggest",
@@ -1179,16 +1179,16 @@
           "missingCredential": "Add an API key for your live voice provider in Settings → Speech.",
           "noDeployments": "No live voice provider is set up yet. Add one in Settings → Speech.",
           "noneEligible": "None of your live voice providers is available in this region on this device.",
-          "saveFailed": "Part of this voice conversation could not be saved to the chat.",
+          "saveFailed": "Part of this voice conversation could not be saved to the conversation.",
           "sessionFailed": "The live voice connection was interrupted. End the session and try again.",
           "startFailed": "Could not start live voice. Check your provider key and microphone access."
         },
-        "busyConcurrentHint": "Start live voice (current text chat will keep running)",
+        "busyConcurrentHint": "Start live voice (current text conversation will keep running)",
         "busyHint": "Finish or approve the current text response before starting live voice.",
         "degraded": {
           "contextTruncated": "Earlier conversation context was trimmed to stay within the live voice budget.",
           "droppedTools": "{count, plural, one {# tool is} other {# tools are}} not available in live voice.",
-          "history": "Started without the earlier chat history — it could not be read.",
+          "history": "Started without the earlier conversation history — it could not be read.",
           "tools": "Tools are unavailable in this call — they could not be loaded."
         },
         "delegation": {
@@ -1197,9 +1197,9 @@
           "cancelFailed": "Could not cancel delegated task.",
           "cancelTask": "Cancel task",
           "deduplicatedToast": "Already delegated as Run {runId}.",
-          "delegateAria": "Delegate task to main chat assistant",
+          "delegateAria": "Delegate task to main conversation assistant",
           "delegateButton": "Delegate",
-          "delegateFailed": "Could not delegate task to the chat assistant.",
+          "delegateFailed": "Could not delegate task to the conversation assistant.",
           "delegatedToast": "Delegated to assistant (Run {runId}). Continues after hang-up.",
           "pendingApprovals": "{count} approval",
           "statusCancelled": "Cancelled",
@@ -1211,7 +1211,7 @@
         "dockedLabel": "Active live voice controls",
         "expand": "Expand live voice",
         "inputLevel": "Microphone input level",
-        "insertToDraft": "Insert into chat input",
+        "insertToDraft": "Insert into conversation input",
         "lifecycle": {
           "backgrounded": "Paused while app is in the background.",
           "interrupted": "Paused by system audio interruption.",
@@ -1225,14 +1225,14 @@
           "imageOcrReady": "OCR extracted",
           "placeholder": "Type a message or ask to delegate…",
           "quoteEmpty": "No recent messages to quote.",
-          "quoteMessage": "Quote chat message",
-          "quoteTitle": "Recent chat messages",
+          "quoteMessage": "Quote conversation message",
+          "quoteTitle": "Recent conversation messages",
           "removeImage": "Remove image",
           "removeQuote": "Remove quote",
           "send": "Send to live voice",
-          "voiceOnlyHint": "This provider does not accept mid-call text; use Delegate to run tasks in chat."
+          "voiceOnlyHint": "This provider does not accept mid-call text; use Delegate to run tasks in the conversation."
         },
-        "minimize": "Minimize to chat",
+        "minimize": "Minimize to conversation",
         "mute": "Mute microphone",
         "noMicrophone": "No microphone found.",
         "phases": {
@@ -1385,13 +1385,13 @@
       "seven_day": "7-day"
     },
     "scope": {
-      "session": "This session",
+      "session": "This conversation",
       "today": "Today",
       "week": "Last 7 days"
     },
     "scopeEmpty": "No recorded turns in this range.",
     "scopeLabel": "Attribution range",
-    "sessions": "Sessions",
+    "sessions": "Conversations",
     "sourceEndpoint": "Live usage API",
     "sourceHeaders": "From chat response headers",
     "sourceNone": "No quota reading available",
@@ -1494,7 +1494,7 @@
       "h7": "Turn my unread inbox messages into a prioritized list.",
       "h8": "Sketch a workflow that summarizes new issues every morning."
     },
-    "newChat": "New chat",
+    "newChat": "New conversation",
     "roomSamples": {
       "approach": "@{name} How would you approach this? List the steps before you start.",
       "research": "@{name} Look into this and pull the key points together.",
@@ -1540,7 +1540,7 @@
         "currentStreak": "Current streak",
         "longestStreak": "Longest streak",
         "peakHour": "Peak hour",
-        "sessions": "Sessions",
+        "sessions": "Conversations",
         "tokens": "Total tokens",
         "topModel": "Top model",
         "turns": "Turns"
@@ -1597,7 +1597,7 @@
   "header": {
     "accountSwitcher": {
       "active": "active",
-      "aria": "Switch account for this session",
+      "aria": "Switch account for this conversation",
       "effective": "Effective account",
       "error": "Couldn't switch accounts.",
       "inheritedToast": "Using inherited account {label}",
@@ -1610,7 +1610,7 @@
       "useInherited": "Use inherited account",
       "manualApiKey": "API key from settings"
     },
-    "ariaSettings": "Session settings",
+    "ariaSettings": "Conversation settings",
     "environment": {
       "aria": "{mode} execution environment",
       "base": "Base",
@@ -1671,7 +1671,7 @@
     "cwdReset": "Reset",
     "debugMode": "Debug mode",
     "debugModeHint": "Verbose logs from the SDK and any spawned MCP / sub-process.",
-    "description": "Override defaults for this chat. Empty = use global.",
+    "description": "Override defaults for this conversation. Empty = use global.",
     "execution": {
       "addEnv": "Add variable",
       "effort": "Execution effort",
@@ -1682,7 +1682,7 @@
         "medium": "Medium",
         "xhigh": "Extra high"
       },
-      "envDescription": "Session values override variables with the same name on the Agent. Secret values stay in the secure keyring.",
+      "envDescription": "Conversation values override variables with the same name on the Agent. Secret values stay in the secure keyring.",
       "envKind": "Type",
       "envName": "Environment variable name",
       "envNameDuplicate": "Environment variable {name} is duplicated.",
@@ -1709,10 +1709,10 @@
       "summaryPlan": "Plan",
       "summaryUtility": "Utility"
     },
-    "forkAria": "Fork session",
-    "forkSuccess": "Session forked. The new branch is now active.",
-    "forkTooltip": "Fork conversation — branches a new session from this one's history",
-    "forkUnsupported": "This agent doesn't support session forking.",
+    "forkAria": "Fork conversation",
+    "forkSuccess": "Conversation forked. The new branch is now active.",
+    "forkTooltip": "Fork conversation — branches a new conversation from this one's history",
+    "forkUnsupported": "This agent doesn't support conversation forking.",
     "groups": {
       "default": "Default",
       "favorites": "Favorites",
@@ -1720,10 +1720,10 @@
     },
     "hideArtifacts": "Hide artifacts panel",
     "hideConversations": "Hide conversation list",
-    "insights": "Session insights",
+    "insights": "Conversation insights",
     "memoryEffectiveScopes": "Effective scopes — Read: {read} · Write: {write}",
     "memoryInherit": "Inherit app setting",
-    "memoryLearn": "Learn from this chat",
+    "memoryLearn": "Learn from this conversation",
     "memoryOff": "Off",
     "memoryOn": "On",
     "memoryScopeName": {
@@ -1733,7 +1733,7 @@
       "workspace": "Workspace"
     },
     "memoryScopeNone": "None",
-    "memoryUse": "Use memories in this chat",
+    "memoryUse": "Use memories in this conversation",
     "externalCredentialsRequired": "Agent credentials required",
     "gatewayUnavailable": "Selected Agent gateway route unavailable",
     "noApiKey": "No API key",
@@ -1745,17 +1745,17 @@
     "permissionModeAppDefault": "Use app default",
     "permissionModeLabel": "Permission mode",
     "pickDirAria": "Pick directory",
-    "pickDirTitle": "Working directory for this session",
+    "pickDirTitle": "Working directory for this conversation",
     "presetConflict": {
       "apply": "Apply",
       "cancel": "Cancel",
-      "fillEmptyBody": "Keep your existing values; only apply preset fields where the session is currently empty. Safest default.",
+      "fillEmptyBody": "Keep your existing values; only apply preset fields where the conversation is currently empty. Safest default.",
       "fillEmptyTitle": "Only fill empty fields",
       "mergeBody": "Same as \"fill empty\" for these scalar fields. (Useful when applying through the section editor where array fields are unioned.)",
       "mergeTitle": "Merge",
-      "overwriteAllBody": "Every preset field replaces the session value, even when the session already has one set.",
+      "overwriteAllBody": "Every preset field replaces the conversation value, even when the conversation already has one set.",
       "overwriteAllTitle": "Overwrite everything",
-      "summary": "This preset would overwrite the following session {count, plural, =1 {field} other {fields}}: {fields}.",
+      "summary": "This preset would overwrite the following conversation {count, plural, =1 {field} other {fields}}: {fields}.",
       "title": "Apply preset \"{name}\"?"
     },
     "presetHelp": "Picks system prompt + model + permission mode + working dir from the preset.",
@@ -1780,15 +1780,15 @@
     "providerUndoWarningDescription": "The provider may revert conversation state and file changes. This is provider-native undo, not a compaction restore. This warning is remembered for this external-agent configuration.",
     "providerUndoWarningTitle": "Provider Undo may change files",
     "save": "Save",
-    "sessionCommunication": "Session communication",
+    "sessionCommunication": "Conversation communication",
     "sheet": {
       "addKey": "Add an API key",
       "collapseAll": "Collapse all",
       "expandAll": "Expand all",
-      "missingKey": "No API key is set up for this chat’s provider yet. Add one to start chatting.",
+      "missingKey": "No API key is set up for this conversation’s provider yet. Add one to start chatting.",
       "sections": {
         "account": "Model & account",
-        "actions": "Session actions",
+        "actions": "Conversation actions",
         "behavior": "Behavior",
         "display": "Display",
         "execution": "Execution overrides",
@@ -1827,11 +1827,11 @@
     "showArtifacts": "Show artifacts panel",
     "showConversations": "Show conversation list",
     "skills": {
-      "aria": "Skills active in this session",
-      "attachedInert": "Disabled for this session — won't be sent",
+      "aria": "Skills active in this conversation",
+      "attachedInert": "Disabled for this conversation — won't be sent",
       "attachedTitle": "Attached to the next message",
       "counter": "{active}/{total} skills",
-      "description": "Toggle skills off for this session only. Edit the character to change them permanently.",
+      "description": "Toggle skills off for this conversation only. Edit the character to change them permanently.",
       "title": "Skills",
       "toggleAria": "Toggle {name}"
     },
@@ -1839,7 +1839,7 @@
     "subscriptionBadgeAria": "Active Anthropic subscription: {tier}",
     "systemPromptLabel": "System prompt",
     "systemPromptPlaceholder": "Empty = use global default",
-    "title": "Session settings",
+    "title": "Conversation settings",
     "tokensLabel": "{input} in / {output} out",
     "unreadArtifacts": "New artifacts — open panel",
     "untitledSession": "(untitled)",
@@ -2034,11 +2034,11 @@
       "binding-missing": "The source did not provide a native session ID.",
       "cwd-missing": "The original working directory no longer exists.",
       "handshake-failed": "The original agent could not resume this session.",
-      "preset-missing": "The import did not record a compatible runtime preset.",
+      "preset-missing": "The import did not record a compatible engine preset.",
       "preset-not-configured": "Configure the matching external Agent preset first.",
       "resume-unverified": "The connected Agent has not verified session/resume support.",
       "runtime-unavailable": "The matching external Agent is not connected or executable.",
-      "runtime-isolated": "Every matching agent keeps its own runtime state, so none of them can see this session. Resume it with an agent that shares the runtime's state.",
+      "runtime-isolated": "Every matching agent keeps its own engine state, so none of them can see this session. Resume it with an agent that shares the engine's state.",
       "bound-runtime-unavailable": "The agent this session was last resumed with is not connected. Connect it again, or choose another agent to continue under that agent's account."
     },
     "resumeNative": "Verify the original Agent and resume this exact native session",
@@ -2052,7 +2052,7 @@
     "noSession": "No conversation is open. Start a new one to send this.",
     "openSettings": "Open settings",
     "providerConcurrencyCapReached": "This provider is already running its maximum number of concurrent turns. Try again once one finishes, or switch provider.",
-    "pendingPromptPiiBlocked": "The automated prompt was blocked because it may contain private or credential-like data. Start a normal chat and share only the details you intend to send.",
+    "pendingPromptPiiBlocked": "The automated prompt was blocked because it may contain private or credential-like data. Start a normal conversation and share only the details you intend to send.",
     "retry": "Retry",
     "sidecarExited": "The assistant stopped unexpectedly and the turn was interrupted. Retry to continue.",
     "teamFileInputs": {
@@ -2091,7 +2091,7 @@
     "clear": "Clear",
     "clearAction": "Delete messages",
     "clearCancel": "Cancel",
-    "clearDescription": "All messages in this session will be permanently deleted. The session itself will remain.",
+    "clearDescription": "All messages in this conversation will be permanently deleted. The conversation itself will remain.",
     "clearTitle": "Clear this conversation?",
     "cleared": "Conversation cleared.",
     "export": "Export",
@@ -2256,7 +2256,7 @@
     "bringBackDone": "Added to the main conversation's message box",
     "bringBackLabel": "Bring back to the main conversation",
     "bringBackTooltip": "Quote into the main conversation",
-    "continueInNewChat": "Continue in a new chat",
+    "continueInNewChat": "Continue in a new conversation",
     "copyDone": "Copied!",
     "copyLabel": "Copy message",
     "copyLinkDone": "Link copied!",
@@ -2745,7 +2745,7 @@
       "checkpoint": "Agent SDK file checkpoint",
       "checkpointAction": "Preview rewind",
       "checkpointDetail": "Rewinds the files the SDK tracked since this message. The conversation is not changed.",
-      "checkpointOff": "File checkpoints are off. Turn on SDK parity and file checkpoints in Settings > Agent runtime to record them for new turns.",
+      "checkpointOff": "File checkpoints are off. Turn on SDK parity and file checkpoints in Settings > Engine to record them for new turns.",
       "checkpointSdkOnly": "Only turns that ran on the Claude Agent SDK record file checkpoints.",
       "confirmBody": "{turns, plural, =1 {The 1 reply} other {The # replies}} after this message changed {files, plural, =1 {1 file} other {# files}}. Each change is reverted, newest first. A change you edited since then stops the restore and is reported instead of overwritten.",
       "confirmTitle": "Undo file changes made after this message?",
@@ -2836,7 +2836,7 @@
       "copy": "Copy",
       "failed": "Couldn't finish: {reason}",
       "part": "Part {done} of {total}",
-      "reference": "Reference in chat",
+      "reference": "Reference in conversation",
       "retry": "Try again",
       "source": "From your selection: “{title}”",
       "stop": "Stop",
@@ -2864,8 +2864,8 @@
   "sessionCommunication": {
     "acceptHeld": "Accept",
     "agentOrigin": "Agent message from {name} · untrusted",
-    "attachedCreateError": "Couldn't create the attached session.",
-    "attachedCreated": "Attached session created.",
+    "attachedCreateError": "Couldn't create the attached conversation.",
+    "attachedCreated": "Attached conversation created.",
     "attachedPromptLabel": "Initial prompt",
     "attachedStatus": {
       "closed": "Closed",
@@ -2874,15 +2874,15 @@
       "running": "Running",
       "staged": "Ready"
     },
-    "attachedTab": "Attached sessions",
+    "attachedTab": "Attached conversations",
     "attachedTitleLabel": "Task title",
     "closeAttached": "Close",
     "contextFull": "Full parent context",
     "contextLabel": "Context fork",
     "contextLastN": "Last messages",
     "contextNone": "No parent context",
-    "createAttached": "Create attached session",
-    "description": "Manage parent-owned child chats and live plain-text handoffs between independent sessions.",
+    "createAttached": "Create attached conversation",
+    "description": "Manage parent-owned child conversations and live plain-text handoffs between independent conversations.",
     "from": "From {name}",
     "inboxTitle": "Inbox",
     "intentLabel": "Delivery intent",
@@ -2898,13 +2898,13 @@
       "refused": "Refused",
       "targetUnavailable": "Target unavailable"
     },
-    "noAttached": "No attached sessions yet.",
+    "noAttached": "No attached conversations yet.",
     "noInbox": "No incoming messages.",
     "noOutbox": "No sent messages.",
-    "noReachable": "No other live sessions in this workspace.",
+    "noReachable": "No other live conversations in this workspace.",
     "openAttached": "Open",
     "outboxTitle": "Receipts",
-    "peerTab": "Message session",
+    "peerTab": "Message conversation",
     "policyAccept": "Accept",
     "policyHold": "Hold for approval",
     "policyLabel": "Incoming policy",
@@ -2915,9 +2915,9 @@
     "send": "Send message",
     "sendError": "Couldn't send the message.",
     "sent": "Message status: {status}",
-    "targetLabel": "Target session",
-    "targetPlaceholder": "Choose a live session",
-    "title": "Session communication",
+    "targetLabel": "Target conversation",
+    "targetPlaceholder": "Choose a live conversation",
+    "title": "Conversation communication",
     "turnsLabel": "Messages to carry",
     "userOrigin": "Message from {name} · untrusted",
     "workspaceIndependent": "Independent workspace",
@@ -2939,10 +2939,10 @@
     "output": "Output",
     "reasoning": "Reasoning",
     "speed": "Speed",
-    "title": "Session cost",
+    "title": "Conversation cost",
     "tokPerSec": "{value} tok/s",
     "tokensTitle": "Input: {input} · Output: {output}",
-    "trigger": "Session cost",
+    "trigger": "Conversation cost",
     "turns": "Turns"
   },
   "sessionNotice": {
@@ -3038,7 +3038,7 @@
     "viewSource": "View source",
     "projectClaimsHeader": "Project context ({count})",
     "projectHistoryHeader": "From this project's history ({count})",
-    "viewInChat": "View in chat",
+    "viewInChat": "View in conversation",
     "jumpMissing": "That message is no longer available.",
     "citationExpired": "The cited document version is no longer available.",
     "sourceUnavailable": "This source is unavailable or access has been revoked.",
@@ -3290,7 +3290,7 @@
       "other": "other work",
       "scheduled": "a scheduled task",
       "subagent": "a subagent",
-      "team": "a team run",
+      "team": "a Squad run",
       "workflow-step": "a plan or workflow step"
     },
     "interrupted": "Not sent — the app closed while this message was waiting",
@@ -3344,7 +3344,7 @@
   "workSubmission": {
     "queued": {
       "title": "Waiting to start",
-      "body": "Your message is saved and will run as soon as a runtime is free."
+      "body": "Your message is saved and will run as soon as an engine is free."
     },
     "blocked": {
       "title": "Waiting to reconnect",

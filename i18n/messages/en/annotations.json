@@ -11,7 +11,7 @@
   "remove": "Remove annotation",
   "resolve": "Resolve annotation",
   "send": "Send {count}",
-  "sent": "Sent {count, plural, one {# annotation} other {# annotations}} to chat",
+  "sent": "Sent {count, plural, one {# annotation} other {# annotations}} to the conversation",
   "severity": {
     "blocking": "Blocking",
     "important": "Important",

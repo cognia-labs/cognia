@@ -204,15 +204,15 @@
       "title": "界面异常重载达到上限"
     },
     "sidecarNotReady": {
-      "hint": "本地 Agent 运行时未在限定时间内就绪。请检查网络代理或钥匙串状态后重试。",
+      "hint": "本地 Agent 引擎未在限定时间内就绪。请检查网络代理或钥匙串状态后重试。",
       "title": "Agent Sidecar 未能就绪"
     },
     "sidecarProbeThrew": {
-      "hint": "查询本地 Agent 运行时状态时发生未捕获异常。可重试，或暂时保持关闭以查看日志。",
+      "hint": "查询本地 Agent 引擎状态时发生未捕获异常。可重试，或暂时保持关闭以查看日志。",
       "title": "Agent Sidecar 检查抛出异常"
     },
     "sidecarStartFailed": {
-      "hint": "本地 Agent 运行时启动失败。可打开日志文件夹查看详细输出，或暂时保持关闭后进入应用。",
+      "hint": "本地 Agent 引擎启动失败。可打开日志文件夹查看详细输出，或暂时保持关闭后进入应用。",
       "title": "Agent Sidecar 启动失败"
     },
     "workflowDefinitionUnreadable": {

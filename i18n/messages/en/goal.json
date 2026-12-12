@@ -118,8 +118,8 @@
     "created": "🎯 **Goal active** — {maxTurns, plural, one {# turn} other {# turns}} budget, {maxTokensK, number}k token budget.",
     "createdHint": "The agent will continue toward this goal automatically. Pause with `/goal pause` · stop with `/goal stop` · update with `/goal update '<'new text>`.",
     "createdEstimate": "Estimate: {estimate}",
-    "needSession": "Start a chat session first — `/goal` operates inside an active session.",
-    "noActiveGoal": "No active goal in this session. Start one with `/goal '<'what you want to accomplish>`.",
+    "needSession": "Start a conversation first — `/goal` operates inside an active conversation.",
+    "noActiveGoal": "No active goal in this conversation. Start one with `/goal '<'what you want to accomplish>`.",
     "noGoalToPause": "No active goal to pause.",
     "noGoalToResume": "No goal to resume.",
     "noGoalToStop": "No active goal to stop.",
@@ -157,7 +157,7 @@
     "requireAcceptance": "Require acceptance",
     "requireAcceptanceHint": "A judged completion pauses for your accept / request-changes instead of finishing on its own.",
     "riskGating": "Risk-based gating",
-    "riskGatingHint": "Automatically require acceptance (and, for high-risk goals you run yourself, a per-turn hold) when the objective or this session's tools look risky. Turning this off never removes a checkpoint you set yourself.",
+    "riskGatingHint": "Automatically require acceptance (and, for high-risk goals you run yourself, a per-turn hold) when the objective or this conversation's tools look risky. Turning this off never removes a checkpoint you set yourself.",
     "save": "Save changes",
     "saveFailed": "Couldn't save the settings",
     "saved": "Settings saved",
@@ -207,7 +207,7 @@
     }
   },
   "console": {
-    "activeEmpty": "No active goals. Start one with the /goal command in a chat.",
+    "activeEmpty": "No active goals. Start one with the /goal command in a conversation.",
     "clearFilters": "Clear filters",
     "clearSearch": "Clear search",
     "emptyTitle": "Nothing running",
@@ -215,7 +215,7 @@
     "needsYouCount": "{count, plural, one {# goal needs you} other {# goals need you}}",
     "needsYouHint": "The judge considers these done. Accept to complete them, or request changes to keep them running.",
     "onlyAwaiting": "Every open goal is waiting on your verdict above.",
-    "openChat": "Open chat",
+    "openChat": "Open conversation",
     "openGoalsHeading": "Open goals",
     "prefs": {
       "defaultTab": "Default tab",
@@ -307,7 +307,7 @@
     "dirAsc": "Ascending",
     "dirDesc": "Descending",
     "duration": "Duration",
-    "empty": "No goals yet. Use the /goal command in a chat to start one.",
+    "empty": "No goals yet. Use the /goal command in a conversation to start one.",
     "emptyTitle": "No goals yet",
     "filterStatus": "Status",
     "loadMore": "Load more",
@@ -353,7 +353,7 @@
     "useChatModel": "Use chat model"
   },
   "launcher": {
-    "description": "Persistent chat goals. Set an objective with /goal and the agent auto-continues until a judge confirms it's done, or budgets / timeouts kick in.",
+    "description": "Persistent conversation goals. Set an objective with /goal and the agent auto-continues until a judge confirms it's done, or budgets / timeouts kick in.",
     "open": "Open Goals console",
     "title": "Goals"
   },
@@ -371,7 +371,7 @@
     "budgetHeading": "Budget",
     "costCeiling": "Each turn is capped at {amount}.",
     "exitReason": "Exit reason",
-    "foregroundDormancy": "Interactive goals advance only while the app is open; closing it pauses progress until you reopen this chat. Scheduled and headless goals continue on their own.",
+    "foregroundDormancy": "Interactive goals advance only while the app is open; closing it pauses progress until you reopen this conversation. Scheduled and headless goals continue on their own.",
     "judgeHeading": "Judge",
     "lastJudgeReason": "Last judge reason",
     "loopHeading": "Loop",
@@ -416,7 +416,7 @@
   "quickCreate": {
     "cancel": "Cancel",
     "create": "Create goal",
-    "description": "Start a new goal in a fresh chat. The agent will work toward it automatically.",
+    "description": "Start a new goal in a fresh conversation. The agent will work toward it automatically.",
     "failed": "Couldn't start the goal",
     "objectiveLabel": "Objective",
     "objectivePlaceholder": "Describe what you want the agent to achieve…",

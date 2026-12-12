@@ -9267,7 +9267,7 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
       })
       await waitFor(() => expect(enqueue).toHaveBeenCalled())
       expect(toastInfo).toHaveBeenCalledWith(
-        "This conversation is asleep, so the assistant did not answer. An owner or maintainer can change its reply mode in the room settings."
+        "This conversation is asleep, so the assistant did not answer. An owner or maintainer can change its reply mode in the group chat settings."
       )
       expect(chatState.setSessionDiagnostic).not.toHaveBeenCalledWith(
         "sess-asleep",

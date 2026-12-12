@@ -5,7 +5,7 @@
   "blocked": "blocked",
   "blockedDomainPlaceholder": "example.com",
   "blockedDomains": "Blocked",
-  "description": "Score search results by credibility before injecting into chat.",
+  "description": "Score search results by credibility before injecting into the conversation.",
   "domainManagement": "Trusted / blocked domains",
   "enableCrossValidation": "Cross-validation",
   "enableCrossValidationDesc": "Compare claims across sources",

@@ -35,7 +35,7 @@
   "copyExport": "Copy export command",
   "exportNote": "Exports an explicit native session as ZIP, excluding the global log that may contain other projects. Run the command in this agent’s working directory.",
   "quota": "ACP provides context and session token usage, not subscription quota. The official native /usage UI and Server API GET /api/v1/oauth/usage provide account quota windows and resets. Cognia does not read OAuth secrets to fetch them.",
-  "extensions": "Skills can be discovered by Kimi in new sessions. Installing or changing native plugins, agents and hooks may require native reload or a new Cognia session; existing turns are not automatically reconfigured.",
+  "extensions": "Skills can be discovered by Kimi in new sessions. Installing or changing native plugins, agents and hooks may require native reload or a new Cognia conversation; existing turns are not automatically reconfigured.",
   "localTerminalRequired": "Direct launch requires a local macOS/Linux desktop terminal. On other hosts, copy the POSIX recipe or follow the official platform instructions.",
   "cliDocs": "Official CLI documentation",
   "serverDocs": "Official Server API documentation",

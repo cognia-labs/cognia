@@ -165,7 +165,7 @@ describe("ClaudeCodeRuntimeCard", () => {
     await userEvent.click(namespaces)
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not save Claude Code runtime preferences. Try again."
+      "Could not save Claude Code engine preferences. Try again."
     )
     expect(namespaces).not.toBeChecked()
     expect(namespaces).toBeEnabled()

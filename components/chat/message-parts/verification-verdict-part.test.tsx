@@ -160,7 +160,7 @@ describe("VerificationVerdictPart", () => {
     renderPart(BASE)
     await userEvent.click(screen.getByTestId("verification-verdict-open"))
     await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith("The reviewer session is not on this device.")
+      expect(toastError).toHaveBeenCalledWith("The reviewer conversation is not on this device.")
     )
     expect(setActiveSession).not.toHaveBeenCalled()
   })

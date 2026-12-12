@@ -69,8 +69,8 @@ describe("RouterFusionSection", () => {
   it("[ACC:OFF-01] starts available, recording background and Agent work, with chat routing off", () => {
     render(<RouterFusionSection />)
     expect(screen.getByRole("switch", { name: "Enable Router + Fusion" })).toBeChecked()
-    expect(screen.getByRole("switch", { name: "Chat" })).toBeEnabled()
-    expect(screen.getByRole("switch", { name: "Chat" })).not.toBeChecked()
+    expect(screen.getByRole("switch", { name: "Conversations" })).toBeEnabled()
+    expect(screen.getByRole("switch", { name: "Conversations" })).not.toBeChecked()
     expect(screen.getByRole("switch", { name: "Background generations" })).toBeChecked()
     expect(screen.getByRole("switch", { name: "Agents and workflows" })).toBeChecked()
     expect(screen.getByRole("switch", { name: "Gateway runs" })).not.toBeChecked()
@@ -81,7 +81,7 @@ describe("RouterFusionSection", () => {
     withSettings({ routerFusion: { enabled: false } })
     render(<RouterFusionSection />)
     expect(screen.getByText("Turn on the master switch first.")).toBeInTheDocument()
-    expect(screen.getByRole("switch", { name: "Chat" })).toBeDisabled()
+    expect(screen.getByRole("switch", { name: "Conversations" })).toBeDisabled()
   })
 
   it("offers every surface", () => {
@@ -108,7 +108,7 @@ describe("RouterFusionSection", () => {
     const autoRouting = { ...DEFAULT_AUTO_ROUTER_SETTINGS, enabled: true, maxCostPerRequest: 25 }
     withSettings({ autoRouting, providerSettings: {}, customProviders: [] })
     const { rerender } = render(<RouterFusionSection />)
-    await user.click(screen.getByRole("switch", { name: "Chat" }))
+    await user.click(screen.getByRole("switch", { name: "Conversations" }))
     await waitFor(() => expect(saved().surfaces.chat).toBe(true))
     expect(saved().approvedRuleRows).toEqual(["economy_simple"])
     expect(saved().runCapUsdByMode.direct).toBe("0.250000")
@@ -130,7 +130,7 @@ describe("RouterFusionSection", () => {
     expect(restored.routerFusion.approvedRuleRows).toEqual([])
     expect(restored.autoRouting).toEqual(autoRouting)
     expect(mockToast.success).toHaveBeenCalledWith(
-      "Legacy Auto restored and chat routing switched off."
+      "Legacy Auto restored and conversation routing switched off."
     )
   })
 
@@ -151,7 +151,7 @@ describe("RouterFusionSection", () => {
       routerFusion: { enabled: true, legacyAutoSnapshot: { capturedAt: 1, autoRouting: null } },
     })
     render(<RouterFusionSection />)
-    await user.click(screen.getByRole("switch", { name: "Chat" }))
+    await user.click(screen.getByRole("switch", { name: "Conversations" }))
     await waitFor(() => expect(saved().surfaces.chat).toBe(true))
   })
 
@@ -201,7 +201,7 @@ describe("RouterFusionSection", () => {
   it("rejects a malformed amount and saves a valid run cap on blur", async () => {
     const user = userEvent.setup()
     render(<RouterFusionSection />)
-    const cap = screen.getByLabelText("Run cap per chat turn (USD)")
+    const cap = screen.getByLabelText("Run cap per conversation turn (USD)")
     await user.clear(cap)
     await user.type(cap, "0.1234567")
     expect(

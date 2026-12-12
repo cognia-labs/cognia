@@ -60,10 +60,10 @@ test.describe("web — Codex-inspired workflow entry", () => {
     }
     await page.keyboard.press("Escape")
 
-    // The native File → Quick Chat item is covered by the Tauri smoke path.
+    // The native File → New Conversation item is covered by the Tauri smoke path.
     // Web Playwright exercises the same startNewSession contract through the
     // ordinary New chat entry point, including project execution defaults.
-    await page.getByRole("button", { name: "New chat" }).first().click()
+    await page.getByRole("button", { name: "New conversation" }).first().click()
     // The welcome composer creates the conversation on its first send.
     const composer = page.getByRole("textbox", { name: /message/i }).first()
     await expect(composer).toBeVisible({ timeout: 30_000 })
@@ -104,7 +104,7 @@ test.describe("web — Codex-inspired workflow entry", () => {
       .getByTestId("session-summary-card")
       .getByRole("button", { name: "Manage task", exact: true })
       .click()
-    const settings = page.getByRole("dialog", { name: "Session settings" })
+    const settings = page.getByRole("dialog", { name: "Conversation settings" })
     const execution = settings.getByRole("button", { name: /^Execution overrides/ })
     if ((await execution.getAttribute("aria-expanded")) === "false") await execution.click()
     await expect(settings.getByText("Execution workspace")).toBeVisible()

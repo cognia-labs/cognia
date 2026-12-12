@@ -78,7 +78,7 @@
         "chat_allowlist": "Not on allowlist",
         "chat_blocklist": "Blocklist",
         "other": "Other",
-        "room_asleep": "Room asleep"
+        "room_asleep": "Group chat asleep"
       },
       "atGateTitle": "Inbound filter (24 h)",
       "atGateTotal": "{count} message(s) dropped by the at-gate.",
@@ -224,12 +224,12 @@
     "characterDefault": "Default",
     "characterHelp": "Persona this bot answers as unless a conversation binds its own (/character).",
     "characterLabel": "Default persona",
-    "characterTeamHelp": "Only the persona and system prompt are injected into the team lead entry context. Team members, models, and tools stay unchanged.",
+    "characterTeamHelp": "Only the persona and system prompt are injected into the Squad lead entry context. Squad members, models, and tools stay unchanged.",
     "characterWorkflowHelp": "The character id is passed in the existing workflow trigger payload for nodes to consume when needed.",
     "modelDefault": "Default",
-    "modelHelp": "Provider + model this bot uses. Beats the persona's own model; /model in a chat still wins.",
+    "modelHelp": "Provider + model this bot uses. Beats the persona's own model; /model in a conversation still wins.",
     "modelLabel": "Default provider · model",
-    "modelManagedByTarget": "Provider and model are managed by the selected Agent Team or Workflow.",
+    "modelManagedByTarget": "Provider and model are managed by the selected Squad or Workflow.",
     "notConfigured": "{id} (not configured)",
     "precedenceNote": "Per-conversation overrides (/model, /team, inbox switchers) always beat these bot-level defaults.",
     "reasoningDefault": "Default",
@@ -243,10 +243,10 @@
     "save": "Save",
     "targetDirect": "Direct Agent",
     "targetLabel": "Execution target",
-    "targetTeam": "Agent Team",
+    "targetTeam": "Squad",
     "targetWorkflow": "Workflow",
-    "teamHelp": "Inbound messages dispatch to this Agent Team unless a conversation binds its own (/team) or turns teams off (/team off).",
-    "teamLabel": "Default Agent Team",
+    "teamHelp": "Inbound messages dispatch to this Squad unless a conversation binds its own (/team) or turns Squads off (/team off).",
+    "teamLabel": "Default Squad",
     "title": "AI binding defaults",
     "workflowHelp": "Only workflows with an active production deployment can receive IM traffic.",
     "workflowLabel": "Default Workflow",
@@ -432,7 +432,7 @@
         "session_seen": "Web SSO session seen"
       },
       "team": {
-        "dispatched": "Team dispatched"
+        "dispatched": "Squad dispatched"
       },
       "tenant": {
         "registered": "Tenant registered",
@@ -468,7 +468,7 @@
   "behaviorEditor": {
     "a2ui": "Interactive cards",
     "a2uiChannelDefault": "Whatever this channel supports",
-    "a2uiHelp": "Buttons, forms and charts rendered natively by the platform. Turn off for a chat that should only ever get plain text.",
+    "a2uiHelp": "Buttons, forms and charts rendered natively by the platform. Turn off for a conversation that should only ever get plain text.",
     "a2uiOff": "Off — plain text only",
     "a2uiOn": "On",
     "activationTtl": "Activation TTL (hours)",
@@ -512,7 +512,7 @@
     "presetHelp_assistant": "Answers in the thread, acting on its own.",
     "presetHelp_delegate": "Runs the work in the background and reports back.",
     "presetHelp_draft": "Writes a reply and holds it for you to send.",
-    "presetHelp_draft_team": "Generates a team plan and waits for confirmation before running.",
+    "presetHelp_draft_team": "Generates a Squad plan and waits for confirmation before running.",
     "presetHelp_draft_workflow": "Asks for confirmation before starting the bound workflow.",
     "presetHelp_silent": "Records the conversation; a person answers it. Bound Workflow/Bot subscriptions run separately (pause in Inbox → More → Automations or /automation).",
     "preset_assistant": "Assistant",
@@ -528,11 +528,11 @@
     "source_conversation-override": "Conversation override",
     "source_dispatch-rule": "Dispatch rule",
     "source_escalation": "SLA escalation",
-    "source_session": "Chat session",
+    "source_session": "Conversation",
     "source_system-default": "System default",
     "source_target-managed": "Managed by target",
     "title": "Conversation behavior",
-    "unavailable_assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline."
+    "unavailable_assistant_inline_only": "Bound Squad or workflow runs in background as Delegate; unbind it first to answer inline."
   },
   "cannedResponses": {
     "addButton": "Add canned response",
@@ -611,7 +611,7 @@
     "modeHelp": "Who may run state-changing commands. Read-only commands always pass.",
     "modeLabel": "Permission scope",
     "modePrivateOnly": "Private chats only (default)",
-    "title": "In-chat control commands"
+    "title": "In-conversation control commands"
   },
   "conversations": {
     "archivedBadge": "archived",
@@ -623,7 +623,7 @@
       "adapter": "This bot's capability ceiling does not include Computer Use.",
       "character": "The character that answers here has Computer Use turned off."
     },
-    "computerUseTargetManaged": "A team or workflow answers here; its own agents decide whether they use it.",
+    "computerUseTargetManaged": "A Squad or workflow answers here; its own agents decide whether they use it.",
     "computerUseTooltip": "Computer-use tools are allowed on this conversation (a per-channel opt-in). Disable by editing the override.",
     "deleteOverride": "Delete override",
     "editAria": "Edit override",
@@ -778,7 +778,7 @@
   "dispatchRules": {
     "actionCharacter": "Character",
     "actionLabel": "Route to",
-    "actionTeam": "Team",
+    "actionTeam": "Squad",
     "actionWorkflow": "Workflow",
     "addRule": "Add rule",
     "channelAny": "Any",
@@ -792,7 +792,7 @@
     "deleteAria": "Delete rule",
     "empty": "No rules yet — every message follows the bot-level defaults.",
     "enabledAria": "Enable rule",
-    "help": "Inbound messages matching a rule route to its character, team, or workflow. Rules run top-down; the first match wins. Conversation overrides (/team, /character, /workflow) still beat rules; rules beat the bot-level defaults.",
+    "help": "Inbound messages matching a rule route to its character, Squad, or workflow. Rules run top-down; the first match wins. Conversation overrides (/team, /character, /workflow) still beat rules; rules beat the bot-level defaults.",
     "keywordsHelp": "Comma-separated; any keyword matches (case-insensitive substring).",
     "keywordsLabel": "Keywords",
     "keywordsPlaceholder": "bug, crash, urgent",
@@ -1988,7 +1988,7 @@
     "tunnel": "Tunnel"
   },
   "teamPicker": {
-    "aria": "Select an Agent Team",
+    "aria": "Select a Squad",
     "missing": "{id}… (missing)",
     "none": "None"
   },
@@ -2091,15 +2091,15 @@
     "blockersHelp": "A blocker wins over every condition above. The message is still recorded.",
     "blockersTitle": "Never answer when",
     "cancel": "Cancel",
-    "conversationScopeHelp": "This chat inherits the bot's policy. Take over the parts it needs to differ on; the rest keeps following the bot.",
+    "conversationScopeHelp": "This conversation inherits the bot's policy. Take over the parts it needs to differ on; the rest keeps following the bot.",
     "gaps": {
       "group-mention": "An @-mention in a group matches nothing. Turn on “The bot is @-mentioned” if it should answer in groups.",
       "no-rules": "No condition is on, so this bot will never answer anything.",
       "plain-private": "A direct message that does not address the bot matches nothing. Turn on “Any direct message” if it should answer one-to-one chats."
     },
     "overrideParts": {
-      "blockers": "Use this chat's own blockers",
-      "rules": "Use this chat's own conditions",
+      "blockers": "Use this conversation's own blockers",
+      "rules": "Use this conversation's own conditions",
       "storeUnmatched": "Decide separately whether to keep unmatched messages"
     },
     "removeAria": "Remove",
@@ -2225,7 +2225,7 @@
     "modeBoth": "Badge + pinned card",
     "modeCard": "Pinned card",
     "modeLabel": "Display mode",
-    "switchToCard": "Switch to the in-chat card",
+    "switchToCard": "Switch to the in-conversation card",
     "targetsHelp": "Platform user ids (one per line) the status badge is applied to — e.g. Lark open_id (ou_…). Leave empty to only maintain the status text.",
     "targetsLabel": "Badge target users",
     "title": "Usage status",

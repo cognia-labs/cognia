@@ -78,9 +78,9 @@
       "workflow": "Workflow: {id}",
       "notification": "Notifications",
       "plugin": "Plugin: {id}",
-      "chat": "Chat turns",
+      "chat": "Conversation turns",
       "other": "Other: {id}",
-      "team": "Agent Team: {name}",
+      "team": "Squad: {name}",
       "bridge": "External Bridge client: {id}"
     },
     "kind": {
@@ -141,11 +141,11 @@
       "github": {
         "label": "Enforce for GitHub writes",
         "shadowHelp": "Off: every GitHub write by a run, a workflow, a plugin, a Bot or a gh command is checked and recorded, and none is changed. This is separate from messages and email.",
-        "enforceHelp": "On: an unattended write to a repository nobody allowed waits for approval, a chat's write to a repository other than the one it came from asks, and a repository a person refused stays refused for that request.",
+        "enforceHelp": "On: an unattended write to a repository nobody allowed waits for approval, a conversation's write to a repository other than the one it came from asks, and a repository a person refused stays refused for that request.",
         "reportDescription": "GitHub writes observed in the last {days} days to a repository nothing allowed. Writes you made yourself are not listed. Allow the repositories you meant before turning enforcement on.",
         "reportEmpty": "Nothing would change: every observed GitHub write went to a repository someone allowed.",
         "confirmTitle": "Enforce outbound authorization for GitHub writes?",
-        "confirmBehaviour": "Unattended writes to a repository nobody allowed will wait for approval instead of going out, writes from a chat to another repository will ask, and a person's refusal holds for the rest of that request. Messages and email keep their own setting."
+        "confirmBehaviour": "Unattended writes to a repository nobody allowed will wait for approval instead of going out, writes from a conversation to another repository will ask, and a person's refusal holds for the rest of that request. Messages and email keep their own setting."
       },
       "browser": {
         "label": "Enforce for browser submissions",
@@ -167,7 +167,7 @@
     "unrecognizedIntegrationRequests": "{count, plural, one {# integration request target} other {# integration request targets}} this device cannot name ({sends, plural, one {# write} other {# writes}}). Direct requests cannot wait for approval.",
     "sites": {
       "title": "Sites browser submissions may reach",
-      "description": "An agent's browser submission (a form, a sign-up, a post) to one of these sites, from a chat, a scheduled task or a workflow, will go ahead without asking. A Bot's own list can hold sites for that Bot alone. A typed address is listed as its whole site."
+      "description": "An agent's browser submission (a form, a sign-up, a post) to one of these sites, from a conversation, a scheduled task or a workflow, will go ahead without asking. A Bot's own list can hold sites for that Bot alone. A typed address is listed as its whole site."
     }
   },
   "sensitiveScreens": {

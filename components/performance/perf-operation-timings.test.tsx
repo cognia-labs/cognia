@@ -111,7 +111,7 @@ it("shows operation outcomes, bounded sample count and measured zero", () => {
   ]
   render(<PerfOperationTimings />)
   const table = screen.getByRole("table")
-  expect(within(table).getByText("Load chat history")).toBeInTheDocument()
+  expect(within(table).getByText("Load conversation history")).toBeInTheDocument()
   expect(within(table).getByText("180")).toBeInTheDocument()
   expect(within(table).getByText("120/120")).toBeInTheDocument()
   expect(within(table).getByText("65 ms")).toBeInTheDocument()

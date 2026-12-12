@@ -238,7 +238,7 @@
     "credentialsDescription": "What this device needs to reach the provider. Credentials stay local and are never included in diagnostics.",
     "credentialsTitle": "Credentials & endpoint",
     "defaultModelCatalogPlaceholder": "Provider default: {name}",
-    "defaultModelDescription": "Preselected whenever a new chat runs on this provider.",
+    "defaultModelDescription": "Preselected whenever a new conversation runs on this provider.",
     "defaultModelLabel": "Default Model",
     "defaultModelManualHint": "Search the known models or type a provider-supported model ID.",
     "docs": "Docs",
@@ -365,7 +365,7 @@
     "notConfigured": "Not configured",
     "notConfiguredHint": "Add credentials to start using this provider",
     "setDefault": "Set as default",
-    "setDefaultAria": "Use this provider for new chats by default",
+    "setDefaultAria": "Use this provider for new conversations by default",
     "testButton": "Test",
     "warning": "Warning",
     "warningHint": "Configured but not verified — run a connection test"
@@ -607,7 +607,7 @@
     "bannerDescription": "Your connected external agents already work with their own credentials. Configure a provider below only if you also want the built-in agent or direct model access.",
     "bannerTitle": "Add a provider for Cognia’s built-in agent",
     "description": "These agents sign in to their own model providers, so they can run turns even while the built-in providers below are unconfigured. Their credentials are managed in External Agents, not on this page.",
-    "listAria": "External agent runtimes",
+    "listAria": "External agent engines",
     "manage": "Manage in External Agents",
     "runsOnHost": "Runs on the paired host",
     "summary": "{working} of {total} ready",
@@ -666,7 +666,7 @@
     "mobileLocalTitle": "Local engines run on this device"
   },
   "localEngineTarget": {
-    "hostBody": "This client's chats run on that Host, so the engines listed here are the Host's: \"localhost\" in the base URL is the Host, and installing, starting or downloading models happens there.",
+    "hostBody": "This client's conversations run on that Host, so the engines listed here are the Host's: \"localhost\" in the base URL is the Host, and installing, starting or downloading models happens there.",
     "hostTitle": "Managing local engines on {host}",
     "unnamedHostTitle": "Managing local engines on the paired Host"
   },
@@ -1091,7 +1091,7 @@
     "addAlias": "Add alias",
     "addConstraint": "Add constraint",
     "addEntry": "Add entry",
-    "affinityPinnedBadge": "Session pinned",
+    "affinityPinnedBadge": "Conversation pinned",
     "aliasDisabled": "Disabled",
     "aliasEnabled": "Enabled",
     "aliasName": "Alias",
@@ -1109,10 +1109,10 @@
       "categoryAliasesTitle": "Category Aliases",
       "categoryFollowLadder": "Follow difficulty ladder",
       "defaultSelection": "Use Auto for unpinned conversations",
-      "defaultSelectionHint": "Concrete session models remain hard overrides.",
+      "defaultSelectionHint": "Concrete conversation models remain hard overrides.",
       "desc": "Route explicit Auto selections locally by capabilities, reliability, task fit, cost, and latency.",
       "dormant": {
-        "allowOverride": "A concrete session model is always a hard override.",
+        "allowOverride": "A concrete conversation model is always a hard override.",
         "customTierModels": "Tier models are the aliases named in candidate aliases + model mappings.",
         "routingMode": "Replaced by the judge settings — the local score always runs."
       },
@@ -1224,7 +1224,7 @@
     "previewTitle": "Apply \"{name}\" preset",
     "prunedByBadge": "pruned: {filter}",
     "reasonCode": {
-      "affinity-pin": "Session affinity",
+      "affinity-pin": "Conversation affinity",
       "alias-match": "Alias policy matched",
       "auto-category-fit": "Task-category alias",
       "auto-no-candidates-fallback": "Fallback after no Auto candidate matched",

@@ -371,7 +371,7 @@ describe("panel selection", () => {
 
   it("offers nothing until there is a selection", () => {
     renderReader()
-    expect(screen.queryByRole("button", { name: /Add to chat/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Add to conversation/i })).not.toBeInTheDocument()
   })
 
   it("stages a plugin-attributed selection into the main conversation", async () => {
@@ -380,7 +380,7 @@ describe("panel selection", () => {
     selectionText = "the reverse RPC channel"
     renderReader({ selectionLabel: "wiki page" })
 
-    await user.click(screen.getByRole("button", { name: /Add to chat/i }))
+    await user.click(screen.getByRole("button", { name: /Add to conversation/i }))
 
     // Attribution is the host's to stamp: a plugin cannot claim another
     // plugin's name, and the chip has to say where the excerpt came from —
@@ -419,10 +419,10 @@ describe("panel selection", () => {
     })
     selectionText = "install steps"
     const first = render(<Panel workbenchInstanceId="wb" resource={file("a/README.md")} active />)
-    await user.click(screen.getByRole("button", { name: /Add to chat/i }))
+    await user.click(screen.getByRole("button", { name: /Add to conversation/i }))
     first.unmount()
     render(<Panel workbenchInstanceId="wb" resource={file("b/README.md")} active />)
-    await user.click(screen.getByRole("button", { name: /Add to chat/i }))
+    await user.click(screen.getByRole("button", { name: /Add to conversation/i }))
 
     const refs = staged as Array<{ title: string; ref: string }>
     expect(refs.map((ref) => ref.title)).toEqual(["README.md", "README.md"])
@@ -436,7 +436,7 @@ describe("panel selection", () => {
     const user = userEvent.setup()
     selectionText = "some prose"
     renderReader()
-    await user.click(screen.getByRole("button", { name: /Add to chat/i }))
+    await user.click(screen.getByRole("button", { name: /Add to conversation/i }))
     expect((staged[0] as { sourceLabel: string }).sourceLabel).toBe("Wiki")
   })
 
@@ -449,7 +449,7 @@ describe("panel selection", () => {
     try {
       selectionText = "some prose"
       renderReader()
-      await user.click(screen.getByRole("button", { name: /Add to chat/i }))
+      await user.click(screen.getByRole("button", { name: /Add to conversation/i }))
       expect((staged[0] as { sourceLabel: string }).sourceLabel).toBe("Wiki reader (localized)")
     } finally {
       unregisterPluginI18n("wiki-plugin")

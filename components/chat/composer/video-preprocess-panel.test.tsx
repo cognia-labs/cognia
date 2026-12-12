@@ -196,7 +196,7 @@ describe("VideoPreprocessPanel — delivery", () => {
     renderPanel({ routeVerdict: { available: false, reason: "runtime" } })
     expect(radio(deliveryGroup(), "Original video")).toBeDisabled()
     expect(screen.getByTestId("native-blocked")).toHaveTextContent(
-      "Original video isn't available: this model's runtime doesn't accept video files."
+      "Original video isn't available: this model's engine doesn't accept video files."
     )
   })
 

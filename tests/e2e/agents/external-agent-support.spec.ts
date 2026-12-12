@@ -193,7 +193,7 @@ test("terminal agents disclose native permissions and cannot launch without a te
   await page.getByRole("button", { name: "Terminal agents Native terminal", exact: true }).click()
   const terminal = page.getByRole("region", { name: "Terminal agents", exact: true })
   await expect(terminal).toContainText(
-    "Cognia chat approvals, prompt filtering, structured events and chat resume/fork do not apply"
+    "Cognia conversation approvals, prompt filtering, structured events and conversation resume/fork do not apply"
   )
   await expect(terminal.getByRole("status")).toHaveText(
     "A desktop or paired terminal host is required to launch an agent."

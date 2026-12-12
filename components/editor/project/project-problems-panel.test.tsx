@@ -291,7 +291,7 @@ describe("ProjectProblemsPanel", () => {
       renderPanel(markers(), { onAddMarkersToChat })
       fireEvent.contextMenu(screen.getByTestId("problems-file-src/a.ts"))
       const menu = await screen.findByTestId("problems-file-menu-src/a.ts")
-      fireEvent.click(within(menu).getByText("Add to Chat"))
+      fireEvent.click(within(menu).getByText("Add to Conversation"))
       expect(onAddMarkersToChat).toHaveBeenCalledTimes(1)
       const [relPath, staged] = onAddMarkersToChat.mock.calls[0]
       expect(relPath).toBe("src/a.ts")
@@ -303,7 +303,7 @@ describe("ProjectProblemsPanel", () => {
       renderPanel(markers(), { onAddToChat })
       fireEvent.contextMenu(screen.getByTestId("problems-marker-src/a.ts-9-1"))
       const menu = await screen.findByTestId("problems-marker-menu-src/a.ts-9")
-      fireEvent.click(within(menu).getByText("Add to Chat"))
+      fireEvent.click(within(menu).getByText("Add to Conversation"))
       expect(onAddToChat).toHaveBeenCalledTimes(1)
       const [relPath, staged] = onAddToChat.mock.calls[0]
       expect(relPath).toBe("src/a.ts")
@@ -324,7 +324,7 @@ describe("ProjectProblemsPanel", () => {
       renderPanel(markers())
       fireEvent.contextMenu(screen.getByTestId("problems-file-src/a.ts"))
       const menu = await screen.findByTestId("problems-file-menu-src/a.ts")
-      expect(within(menu).queryByText("Add to Chat")).toBeNull()
+      expect(within(menu).queryByText("Add to Conversation")).toBeNull()
       // Copy stays — it needs no wiring.
       expect(within(menu).getByText("Copy Relative Path")).toBeInTheDocument()
     })

@@ -5,7 +5,7 @@
   },
   "description": "What the local analyzer sees in your own spend. Nothing here asks a model, and nothing leaves this machine.",
   "empty": "Nothing stands out in this window.",
-  "evidence": "{turns} turns across {units} sessions, {days} days",
+  "evidence": "{turns} turns across {units} conversations, {days} days",
   "evidenceUnpriced": "{count, plural, other {# unpriced}}",
   "loading": "Analyzing…",
   "period": "Analysis window",

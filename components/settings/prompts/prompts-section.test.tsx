@@ -113,12 +113,12 @@ it("opens on the effective preview and lists every resource by owner", async () 
       "Instruction files",
       "Workspace instructions",
       "Presets",
-      "Chat",
+      "Conversation",
       "Routing",
     ])
   )
   // Owners come before the built-in groups.
-  expect(railHeadings().indexOf("Presets")).toBeLessThan(railHeadings().indexOf("Chat"))
+  expect(railHeadings().indexOf("Presets")).toBeLessThan(railHeadings().indexOf("Conversation"))
   expect(rail()).toHaveTextContent("Team voice")
   expect(rail()).toHaveTextContent("Brief mode")
   // The active workspace has no instruction file yet; its first configured name is offered.

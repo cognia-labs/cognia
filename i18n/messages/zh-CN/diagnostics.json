@@ -38,7 +38,7 @@
       "label": "Agent 已禁用"
     },
     "agentNotFound": {
-      "hint": "此会话绑定的外部 Agent 已不存在——请另选一个。",
+      "hint": "此对话绑定的外部 Agent 已不存在——请另选一个。",
       "label": "未找到 Agent"
     },
     "agentProcessBusy": {
@@ -62,7 +62,7 @@
       "label": "预算已用尽"
     },
     "capabilityUnsatisfied": {
-      "hint": "所选运行时不支持本回合需要的能力——请求未发出。",
+      "hint": "所选引擎不支持本回合需要的能力——请求未发出。",
       "label": "能力不可用"
     },
     "chunkLoad": {
@@ -102,7 +102,7 @@
       "label": "超出截止时间"
     },
     "degradedFallback": {
-      "hint": "本回合走的是回退路径，而非你配置的运行时。",
+      "hint": "本回合走的是回退路径，而非你配置的引擎。",
       "label": "以降级模式运行"
     },
     "desktopOnlyFeature": {
@@ -139,7 +139,7 @@
     },
     "environmentUnavailable": {
       "label": "环境不可用",
-      "hint": "这个对话运行所在的环境已不存在——请在「Agent 运行时」设置里另选一个，或重试。"
+      "hint": "这个对话运行所在的环境已不存在——请在「引擎」设置里另选一个，或重试。"
     },
     "eventChannelLost": {
       "hint": "Cognia 已收不到桌面后端的更新，部分界面会像卡住一样——请重新加载以恢复连接。",
@@ -559,7 +559,7 @@
     },
     "turnRouteUnavailable": {
       "hint": "这条消息指定的引擎在此处无法接手——先配置好对应的 Agent，或去掉开头的 @ 再发送。",
-      "label": "无法发送到该运行时"
+      "label": "无法发送到该引擎"
     },
     "turnRouteWhileBusy": {
       "hint": "当前回复仍在进行。请等它结束后，再重新发送这条指定了运行时的消息。",

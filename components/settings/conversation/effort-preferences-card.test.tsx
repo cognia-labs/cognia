@@ -20,26 +20,26 @@ beforeEach(() => {
 describe("default tier for new chats", () => {
   it("reads 'Auto' when nothing is configured", () => {
     mount()
-    expect(screen.getByLabelText("Default for new chats")).toHaveTextContent("Auto")
+    expect(screen.getByLabelText("Default for new conversations")).toHaveTextContent("Auto")
   })
 
   it("reflects a stored default by its display name", () => {
     mount({ defaultThinkingLevel: "xhigh" })
-    expect(screen.getByLabelText("Default for new chats")).toHaveTextContent("Extra")
+    expect(screen.getByLabelText("Default for new conversations")).toHaveTextContent("Extra")
   })
 
   it("offers the whole ladder, Auto and Ultracode included", () => {
     mount()
     // Radix Select opens on Enter without needing a pointer stack, which jsdom
     // does not provide.
-    fireEvent.keyDown(screen.getByLabelText("Default for new chats"), { key: "Enter" })
+    fireEvent.keyDown(screen.getByLabelText("Default for new conversations"), { key: "Enter" })
     const options = screen.getAllByRole("option").map((el) => el.textContent ?? "")
     expect(options).toEqual(["Auto", "Low", "Medium", "High", "Extra", "Max", "Ultracode"])
   })
 
   it("stores an explicitly chosen tier", () => {
     mount()
-    fireEvent.keyDown(screen.getByLabelText("Default for new chats"), { key: "Enter" })
+    fireEvent.keyDown(screen.getByLabelText("Default for new conversations"), { key: "Enter" })
     fireEvent.click(screen.getByRole("option", { name: "Ultracode" }))
     expect(save).toHaveBeenCalledWith({ defaultThinkingLevel: "ultracode" })
   })
@@ -48,7 +48,7 @@ describe("default tier for new chats", () => {
     // "I deliberately want no default" has to survive a later change to what an
     // absent value means.
     mount({ defaultThinkingLevel: "high" })
-    fireEvent.keyDown(screen.getByLabelText("Default for new chats"), { key: "Enter" })
+    fireEvent.keyDown(screen.getByLabelText("Default for new conversations"), { key: "Enter" })
     fireEvent.click(screen.getByRole("option", { name: "Auto" }))
     expect(save).toHaveBeenCalledWith({ defaultThinkingLevel: "off" })
   })
@@ -133,7 +133,7 @@ describe("imported send-time default (AppSettings.defaultEffort)", () => {
     // The two are different mechanisms; showing one as the other would be
     // worse than showing neither.
     mount({ defaultEffort: "max", defaultThinkingLevel: "low" })
-    expect(screen.getByLabelText("Default for new chats")).toHaveTextContent("Low")
+    expect(screen.getByLabelText("Default for new conversations")).toHaveTextContent("Low")
     expect(screen.getByTestId("effort-imported-default")).toHaveTextContent("Max")
   })
 })

@@ -43,7 +43,7 @@ test.describe("skills — management lifecycle", () => {
       .fill(INITIAL_DESCRIPTION)
     await createSheet
       .getByPlaceholder(
-        "Append-only system-prompt augmentation. The user can disable this per session."
+        "Append-only system-prompt augmentation. The user can disable this per conversation."
       )
       .fill("Gather test, build, and governance evidence before declaring a release ready.")
     await createSheet.getByRole("button", { name: "Create", exact: true }).click()

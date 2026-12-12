@@ -75,7 +75,7 @@
         "external": "External source",
         "file": "File",
         "manual": "Entered by hand",
-        "message": "Chat message",
+        "message": "Conversation message",
         "tool-result": "Tool result"
       }
     },
@@ -385,7 +385,7 @@
     "external": "External (API)",
     "inbound": "Inbound",
     "system": "System",
-    "user": "Auto (chat)"
+    "user": "Auto (conversation)"
   },
   "scopes": {
     "agent": "Agent",

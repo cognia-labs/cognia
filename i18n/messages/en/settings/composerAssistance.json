@@ -1,14 +1,14 @@
 {
   "agentFallback": {
-    "hint": "Allow chargeable native next-prompt predictions in Claude chats, or a helper Agent turn when no assistance API key is available. Off by default; prediction requests and helper turns consume subscription usage.",
+    "hint": "Allow chargeable native next-prompt predictions in Claude conversations, or a helper Agent turn when no assistance API key is available. Off by default; prediction requests and helper turns consume subscription usage.",
     "label": "Allow subscription predictions and Agent fallback"
   },
   "assistanceModel": {
-    "description": "Which model these helpers call. Defaults to a cheap model on your chat provider — set one here if that provider has no API key saved.",
+    "description": "Which model these helpers call. Defaults to a cheap model on your conversation provider — set one here if that provider has no API key saved.",
     "heading": "Assistance model",
     "model": "Model",
     "provider": "Provider",
-    "useDefault": "Use chat default"
+    "useDefault": "Use conversation default"
   },
   "description": "LLM help for writing your messages — enhancement, inline completion, and suggestions.",
   "enhance": {
@@ -37,7 +37,7 @@
     "label": "Let the reply copilot use memory"
   },
   "starters": {
-    "hint": "Suggest opening prompts on the empty chat screen.",
+    "hint": "Suggest opening prompts on the empty conversation screen.",
     "label": "AI starter prompts"
   },
   "title": "Composer AI assistance"

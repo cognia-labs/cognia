@@ -417,7 +417,7 @@
     "thisDevice": "本设备"
   },
   "hostSupport": {
-    "deprecatedBanner": "该任务类型（{type}）已弃用，没有执行器。任务已被自动暂停——请改建为 Chat 任务或删除。",
+    "deprecatedBanner": "该任务类型（{type}）已弃用，没有执行器。任务已被自动暂停——请改建为 对话任务或删除。",
     "host": {
       "headless": "云端主机",
       "mobile": "移动应用",
@@ -499,8 +499,8 @@
         "label": "显式选择服务器"
       },
       "default": {
-        "help": "由解析器从角色 → 团队 → 所有启用服务中挑选。",
-        "label": "使用角色/团队默认值"
+        "help": "由解析器从角色 → 群聊 → 所有启用服务中挑选。",
+        "label": "使用角色/群聊默认值"
       }
     },
     "serverListLabel": "可用 MCP 服务器"

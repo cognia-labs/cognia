@@ -75,7 +75,7 @@ describe("handleSessions", () => {
     mockedList.mockResolvedValue([])
     const ctx = makeCtx()
     await handleSessions(ctx)
-    expect(ctx._pushed[0]).toContain("No sessions yet.")
+    expect(ctx._pushed[0]).toContain("No conversations yet.")
   })
 
   it("renders a markdown table for known sessions, with relative-time formatter coverage", async () => {
@@ -94,7 +94,7 @@ describe("handleSessions", () => {
     const ctx = makeCtx()
     await handleSessions(ctx)
     const md = ctx._pushed[0]
-    expect(md).toContain("**Sessions**")
+    expect(md).toContain("**Conversations**")
     expect(md).toContain("just now")
     expect(md).toContain("5m ago")
     expect(md).toContain("3h ago")
@@ -128,14 +128,14 @@ describe("handleSessions", () => {
     mockedList.mockRejectedValue(new Error("nope"))
     const ctx = makeCtx()
     await handleSessions(ctx)
-    expect(ctx._pushed[0]).toContain("Could not list sessions: nope")
+    expect(ctx._pushed[0]).toContain("Could not list conversations: nope")
   })
 
   it("captures non-Error from listSessions", async () => {
     mockedList.mockRejectedValue("plain")
     const ctx = makeCtx()
     await handleSessions(ctx)
-    expect(ctx._pushed[0]).toContain("Could not list sessions: plain")
+    expect(ctx._pushed[0]).toContain("Could not list conversations: plain")
   })
 })
 
@@ -183,21 +183,21 @@ describe("handleResume", () => {
     mockedList.mockRejectedValue(new Error("explode"))
     const ctx = makeCtx({ args: "x" })
     await handleResume(ctx)
-    expect(ctx._pushed[0]).toContain("Could not list sessions: explode")
+    expect(ctx._pushed[0]).toContain("Could not list conversations: explode")
   })
 
   it("captures non-Error rejection from listSessions", async () => {
     mockedList.mockRejectedValue("plain")
     const ctx = makeCtx({ args: "x" })
     await handleResume(ctx)
-    expect(ctx._pushed[0]).toContain("Could not list sessions: plain")
+    expect(ctx._pushed[0]).toContain("Could not list conversations: plain")
   })
 
   it("notes that no sessions exist", async () => {
     mockedList.mockResolvedValue([])
     const ctx = makeCtx({ args: "anything" })
     await handleResume(ctx)
-    expect(ctx._pushed[0]).toContain("No sessions yet.")
+    expect(ctx._pushed[0]).toContain("No conversations yet.")
   })
 
   it("matches by exact id and switches active session", async () => {
@@ -229,7 +229,7 @@ describe("handleResume", () => {
     ])
     const ctx = makeCtx({ args: "resource" })
     await handleResume(ctx)
-    expect(ctx._pushed[0]).toContain("No sessions yet")
+    expect(ctx._pushed[0]).toContain("No conversations yet")
   })
 
   it("matches by case-insensitive exact title", async () => {
@@ -272,7 +272,7 @@ describe("handleResume", () => {
     mockedList.mockResolvedValue([{ id: "a", title: "Alpha" }])
     const ctx = makeCtx({ args: "zzz" })
     await handleResume(ctx)
-    expect(ctx._pushed[0]).toContain("No session matched `zzz`")
+    expect(ctx._pushed[0]).toContain("No conversation matched `zzz`")
   })
 
   it("disambiguates when multiple titles match the substring", async () => {
@@ -287,7 +287,7 @@ describe("handleResume", () => {
     await handleResume(ctx)
     expect(setActive).not.toHaveBeenCalled()
     const md = ctx._pushed[0]
-    expect(md).toContain("matches multiple sessions")
+    expect(md).toContain("matches multiple conversations")
     expect(md).toContain("Alpha One")
     expect(md).toContain("Alpha Two")
   })
@@ -302,6 +302,6 @@ describe("handleResume", () => {
     const ctx = makeCtx({ args: "Same" })
     await handleResume(ctx)
     expect(setActive).not.toHaveBeenCalled()
-    expect(ctx._pushed[0]).toContain("matches multiple sessions")
+    expect(ctx._pushed[0]).toContain("matches multiple conversations")
   })
 })

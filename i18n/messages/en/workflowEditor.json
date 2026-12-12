@@ -1,13 +1,13 @@
 {
   "chat": {
-    "ariaLabel": "Workflow AI chat for {name}",
+    "ariaLabel": "Workflow AI conversation for {name}",
     "changelog": {
       "empty": "No proposals applied or discarded yet.",
       "loading": "Loading change history…",
       "noWorkflow": "Open a workflow to see its change history.",
       "openSnapshot": "Focus affected nodes",
       "opsCount": "{count} ops",
-      "reveal": "Reveal in chat",
+      "reveal": "Reveal in conversation",
       "status": {
         "applied": "Applied",
         "discarded": "Discarded"
@@ -16,9 +16,9 @@
     "clear": "Clear conversation",
     "clearCancel": "Cancel",
     "clearConfirm": "Clear",
-    "clearConfirmDescription": "Every message in this workflow's co-pilot session will be deleted. The next message you send starts a fresh agent session.",
-    "clearConfirmTitle": "Clear this workflow's chat?",
-    "loading": "Preparing chat…",
+    "clearConfirmDescription": "Every message in this workflow's co-pilot conversation will be deleted. The next message you send starts a fresh agent conversation.",
+    "clearConfirmTitle": "Clear this workflow's conversation?",
+    "loading": "Preparing conversation…",
     "mention": {
       "edgesHeading": "Edges",
       "noEdges": "No edges in this workflow yet.",
@@ -26,7 +26,7 @@
       "noResults": "No matches.",
       "nodesHeading": "Nodes"
     },
-    "noWorkflow": "Open a workflow to start a co-pilot session.",
+    "noWorkflow": "Open a workflow to start a co-pilot conversation.",
     "placeholder": "Ask the workflow AI to build, refactor, or diagnose this graph.",
     "proposal": {
       "apply": "Apply",
@@ -58,25 +58,25 @@
       "cancel": "Cancel",
       "description": "Pick a name that helps you find this thread later.",
       "empty": "Name cannot be empty",
-      "placeholder": "Session name",
+      "placeholder": "Conversation name",
       "save": "Save",
-      "success": "Session renamed",
-      "title": "Rename session"
+      "success": "Conversation renamed",
+      "title": "Rename conversation"
     },
     "session": {
       "cleared": "Conversation cleared",
-      "created": "New session created",
+      "created": "New conversation created",
       "defaultTag": "Default",
-      "delete": "Delete session",
-      "deleteDefaultBlocked": "The default workflow session can't be deleted — clear it instead.",
-      "deleted": "Session deleted",
+      "delete": "Delete conversation",
+      "deleteDefaultBlocked": "The default workflow conversation can't be deleted — clear it instead.",
+      "deleted": "Conversation deleted",
       "handlerDefault": "Copilot",
-      "new": "New session",
-      "newDefault": "Workflow chat",
+      "new": "New conversation",
+      "newDefault": "Workflow conversation",
       "newSuffixed": "{name} — extra",
-      "placeholder": "Pick a session",
-      "rename": "Rename session",
-      "switchLabel": "Switch session"
+      "placeholder": "Pick a conversation",
+      "rename": "Rename conversation",
+      "switchLabel": "Switch conversation"
     },
     "starters": {
       "buildPrompt": "Help me build this workflow. Ask me what it should accomplish, then propose the nodes and connections.",
@@ -92,10 +92,10 @@
     }
   },
   "rightSidebar": {
-    "chatLoading": "Loading chat…",
+    "chatLoading": "Loading conversation…",
     "tabs": {
       "changelog": "Changes",
-      "chat": "Chat",
+      "chat": "Conversation",
       "inspector": "Inspector",
       "problems": "Problems",
       "runs": "Runs",

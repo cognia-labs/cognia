@@ -2626,10 +2626,10 @@
     "verification": {
       "failed": "复核未能运行",
       "noPoints": "Reviewer 没有提出具体问题。",
-      "openSession": "打开 Reviewer 会话",
+      "openSession": "打开 Reviewer 对话",
       "points": "发现",
       "running": "独立 Reviewer 正在复核这条回复",
-      "sessionMissing": "本机没有该 Reviewer 会话。",
+      "sessionMissing": "本机没有该 Reviewer 对话。",
       "title": "独立复核",
       "verdict": {
         "fail": "未通过",
@@ -3880,7 +3880,7 @@
       "filesTab": "文件",
       "newFile": "新建文件",
       "newFolder": "新建文件夹",
-      "noWorkingDir": "该团队未设置工作目录。",
+      "noWorkingDir": "该小队未设置工作目录。",
       "refresh": "刷新",
       "rename": "重命名",
       "rootLabel": "项目根目录",
@@ -6895,7 +6895,7 @@
       "kind": {
         "derivedState": "状态变化",
         "event": "事件",
-        "interaction": "对话中被点名",
+        "interaction": "会话中被点名",
         "manual": "手动运行",
         "poll": "轮询",
         "schedule": "定时"
@@ -12125,7 +12125,7 @@
       "viewer": "只读者"
     },
     "roomAsleep": "这个对话处于休眠状态：在所有者或维护者更改回复模式之前，“请求 AI”不可用。",
-    "roomAsleepRefused": "这个对话处于休眠状态，助手没有回复。所有者或维护者可以在房间设置中更改回复模式。",
+    "roomAsleepRefused": "这个对话处于休眠状态，助手没有回复。所有者或维护者可以在群聊设置中更改回复模式。",
     "runCoordination": "Agent 运行",
     "runHost": "正在 {user} 的设备上运行",
     "running": "运行中",
@@ -15754,7 +15754,7 @@
       "agentRuns": "Agent 运行",
       "agents": "Agent",
       "aliases": {
-        "conversations": "历史, 聊天记录, 对话记录, 对话, 归档, 已归档对话, conversations, history",
+        "conversations": "历史, 聊天记录, 会话记录, 会话, 对话记录, 对话, 归档, 已归档对话, 已归档会话, conversations, history",
         "devices": "配对设备, 远程主机, 手机, 机队, 配对, 沙盒, worker, devices, paired devices, remote hosts",
         "files": "资源库, 素材, 附件, 上传, 文档, 图片, 产物, 收藏, library, files",
         "logs": "可观测性, 追踪, trace, 遥测, span, 仪表盘, 成本"
@@ -16060,7 +16060,7 @@
         "label": "文件",
         "newAgent": "新建 Agent",
         "newAgentTeam": "新建小队",
-        "newChat": "快速对话",
+        "newChat": "新建对话",
         "newWorkflow": "新建工作流",
         "openLogs": "打开日志",
         "openSettings": "设置…",
@@ -16545,7 +16545,7 @@
         "capabilities": {
           "filesRead": "读取文件",
           "filesWrite": "写入文件",
-          "sessionsRead": "读取会话"
+          "sessionsRead": "读取对话"
         },
         "capabilityLabel": "能力",
         "description": "让受限配对设备只能在你选定的主机工作区内读写文件（ADR-0245）。",
@@ -16704,7 +16704,7 @@
       "movedHereTitle": "在 {host} 上为本设备运行",
       "note": {
         "conversationAddressRelearned": "{conversationKey} 下次给 Bot 发消息后，回复才会恢复。",
-        "schedulesTravel": "它在对话中设置的 {count} 条定时消息会一起迁移到 {host}。",
+        "schedulesTravel": "它在聊天中设置的 {count} 条定时消息会一起迁移到 {host}。",
         "secretTransferred": "密钥 {name} 会复制到 {host} 的钥匙串。",
         "workspaceTravels": "它的工作区「{workspace}」会一起迁移，但不带文件夹：{host} 会在 {remoteUrl} 的克隆中工作。如果是私有仓库，请先在 {host} 的密钥中保存该代码托管站点的 git 凭据。",
         "workspaceTravelsPrimaryOnly": "只会克隆这一个仓库：工作区里另外 {count} 个仓库留在这台设备上，{host} 上原本在那些仓库里进行的工作会改在克隆中进行。"
@@ -17815,7 +17815,7 @@
         "label": "Agent 已禁用"
       },
       "agentNotFound": {
-        "hint": "此会话绑定的外部 Agent 已不存在——请另选一个。",
+        "hint": "此对话绑定的外部 Agent 已不存在——请另选一个。",
         "label": "未找到 Agent"
       },
       "agentProcessBusy": {
@@ -17839,7 +17839,7 @@
         "label": "预算已用尽"
       },
       "capabilityUnsatisfied": {
-        "hint": "所选运行时不支持本回合需要的能力——请求未发出。",
+        "hint": "所选引擎不支持本回合需要的能力——请求未发出。",
         "label": "能力不可用"
       },
       "chunkLoad": {
@@ -17879,7 +17879,7 @@
         "label": "超出截止时间"
       },
       "degradedFallback": {
-        "hint": "本回合走的是回退路径，而非你配置的运行时。",
+        "hint": "本回合走的是回退路径，而非你配置的引擎。",
         "label": "以降级模式运行"
       },
       "desktopOnlyFeature": {
@@ -17915,7 +17915,7 @@
         "label": "环境准备失败"
       },
       "environmentUnavailable": {
-        "hint": "这个对话运行所在的环境已不存在——请在「Agent 运行时」设置里另选一个，或重试。",
+        "hint": "这个对话运行所在的环境已不存在——请在「引擎」设置里另选一个，或重试。",
         "label": "环境不可用"
       },
       "eventChannelLost": {
@@ -18336,7 +18336,7 @@
       },
       "turnRouteUnavailable": {
         "hint": "这条消息指定的引擎在此处无法接手——先配置好对应的 Agent，或去掉开头的 @ 再发送。",
-        "label": "无法发送到该运行时"
+        "label": "无法发送到该引擎"
       },
       "turnRouteWhileBusy": {
         "hint": "当前回复仍在进行。请等它结束后，再重新发送这条指定了运行时的消息。",
@@ -20324,7 +20324,7 @@
     "detectionInstalled": "已安装",
     "detectionInstalledWithVersion": "已安装 v{version}",
     "detectionMissing": "未找到",
-    "detectionNotLocal": "远程运行时",
+    "detectionNotLocal": "远程引擎",
     "detectionPackageRunner": "启动时下载",
     "disabled": "外部 Agent 已禁用",
     "duplicateDialog": {
@@ -20970,23 +20970,23 @@
       "start": {
         "new": "新建沙箱，用时 {seconds} 秒",
         "restored_snapshot": "从快照恢复，用时 {seconds} 秒",
-        "resumed_runtime": "重新启动已停止的引擎，用时 {seconds} 秒",
+        "resumed_runtime": "重新启动已停止的运行时，用时 {seconds} 秒",
         "unknown": "启动用时 {seconds} 秒",
-        "warm_runtime": "加入运行中的引擎，用时 {seconds} 秒"
+        "warm_runtime": "加入运行中的运行时，用时 {seconds} 秒"
       },
       "title": "沙箱运行",
       "unmeasured": {
         "no_samples": "没有采到样本",
         "not_reported": "Host 没有报告",
         "other": "{reason}",
-        "shared_runtime": "引擎由多个会话共用"
+        "shared_runtime": "运行时由多个会话共用"
       },
       "wait": {
         "ledger": "等待本 Host 的{dimension}份额 {seconds} 秒",
         "ledgerAny": "排在更早的启动之后，等待 {seconds} 秒",
         "person": "它在个人队列中等待",
         "provider_full": "等待提供方腾出容量 {seconds} 秒",
-        "sessions": "等待引擎空出会话 {seconds} 秒",
+        "sessions": "等待运行时空出会话 {seconds} 秒",
         "unknown": "等待容量 {seconds} 秒"
       }
     },
@@ -24739,7 +24739,7 @@
         "label": "任务创建"
       },
       "TeammateIdle": {
-        "desc": "小队成员进入空闲时触发。",
+        "desc": "Agent Teams 成员进入空闲时触发。",
         "label": "队友空闲"
       },
       "UserPromptExpansion": {
@@ -25328,8 +25328,8 @@
         "archived": "已归档",
         "character": "角色 (id)",
         "characterPlaceholder": "（无）",
-        "characterTeamBinding": "群聊中的角色团队",
-        "characterTeamBindingHelp": "在群聊中，由这个团队的成员逐个回答，每条回复都署上成员的名字，并且优先于上面的小队和工作流；成员仍可在群里有人确认后把工作交给该小队。留空则由一个角色回答。一对一对话始终使用其单一角色。",
+        "characterTeamBinding": "IM 群里的群聊",
+        "characterTeamBindingHelp": "在 IM 群中，由这个群聊的成员逐个回答，每条回复都署上成员的名字，并且优先于上面的小队和工作流；成员仍可在群里有人确认后把工作交给该小队。留空则由一个角色回答。一对一对话始终使用其单一角色。",
         "characterTeamBindingPlaceholder": "（无——由一个角色回答）",
         "cooldownMs": "机器人回复后冷却时间 (ms)",
         "dispatchMode": {
@@ -25368,7 +25368,7 @@
           "manual": "人工审核",
           "unset": "继承适配器默认"
         },
-        "modelManagedByTarget": "Provider 和 Model 由所选 Agent Team 或 Workflow 管理。",
+        "modelManagedByTarget": "Provider 和 Model 由所选小队或  Workflow 管理。",
         "modelOverride": "Model 覆盖",
         "modelOverridePlaceholder": "claude-opus-4-7",
         "muted": "静音",
@@ -25396,7 +25396,7 @@
           "provider": "Provider",
           "quietHours": "免打扰时段",
           "requireHitlForWrites": "写入类 Skill 二次确认",
-          "team": "Agent Team",
+          "team": "小队",
           "workflow": "Workflow"
         },
         "providerModelDefault": "使用 Adapter 默认值",
@@ -25452,7 +25452,7 @@
           "label": "执行目标",
           "none": "无",
           "specificCharacter": "指定 Character",
-          "team": "Agent Team",
+          "team": "小队",
           "workflow": "Workflow"
         },
         "teamBinding": "小队 (id)",
@@ -28463,7 +28463,7 @@
       },
       "behaviorTelemetry": {
         "categories": {
-          "agentTeam": "Agent Team 执行",
+          "agentTeam": "小队执行",
           "app": "应用使用",
           "chat": "对话生命周期",
           "connector": "连接器消息",
@@ -32137,7 +32137,7 @@
         "backupNever": "从未",
         "backupStale": "备份已过期",
         "drafts": "草稿",
-        "sessions": "会话",
+        "sessions": "对话",
         "storage": "存储",
         "usageCost": "花费",
         "usageTokens": "Token"
@@ -32305,13 +32305,13 @@
         "sound": "声音",
         "soundHelp": "新通知时播放提示音。",
         "source": {
-          "agent-team": "智能体团队",
+          "agent-team": "小队",
           "collab": "协作",
           "connector": "连接器",
           "issue": "议题",
           "plugin": "插件",
           "scheduler": "计划任务",
-          "session": "会话",
+          "session": "对话",
           "site": "站点",
           "system": "系统",
           "workflow": "工作流"
@@ -32882,7 +32882,7 @@
       "fontScaleMd": "中",
       "fontScaleSm": "小",
       "language": "语言",
-      "messageDisplayHelp": "聊天消息的预设、内容渲染（公式、图表、代码）与元数据。",
+      "messageDisplayHelp": "对话消息的预设、内容渲染（公式、图表、代码）与元数据。",
       "messageDisplayTitle": "消息展示",
       "privacyTitle": "无障碍与隐私",
       "reconnectButton": "重连 WebRTC",
@@ -33298,10 +33298,10 @@
     },
     "welcome": {
       "byokCta": "配置 API Key",
-      "byokDescription": "在手机上独立运行——聊天、搜索、文档都使用你自己的服务商密钥，无需桌面端。",
+      "byokDescription": "在手机上独立运行——对话、搜索、文档都使用你自己的服务商密钥，无需桌面端。",
       "byokTitle": "使用我自己的 API Key",
       "pairCta": "与桌面端配对",
-      "pairDescription": "连接电脑上的 Cognia 桌面应用，同步会话并远程执行任务。",
+      "pairDescription": "连接电脑上的 Cognia 桌面应用，同步对话并远程执行任务。",
       "pairTitle": "与桌面端配对",
       "subtitle": "选择这台手机的运行方式",
       "title": "欢迎使用 Cognia"
@@ -33505,7 +33505,7 @@
     "contextWindow": "上下文",
     "countSummary": "显示 {shown}/{total}",
     "creator": "创建者",
-    "deprecated": "此模型不再推荐用于新配置。已有会话会继续使用已冻结的 offering。",
+    "deprecated": "此模型不再推荐用于新配置。已有对话会继续使用已冻结的 offering。",
     "description": "查看规范模型及其全部提供方 offering，并始终显示实际路由的上游 ID。",
     "emptyDescription": "请尝试更宽泛的关键词、开启高级目录，或调整能力筛选。",
     "emptyTitle": "没有匹配的模型",
@@ -33731,7 +33731,7 @@
         "operation": "操作",
         "project": "项目",
         "provider": "供应商",
-        "session": "会话",
+        "session": "对话",
         "surface": "来源",
         "tool": "工具"
       },
@@ -35645,7 +35645,7 @@
           "label": "启动"
         },
         "storage": {
-          "description": "聊天记录读写和对话列表读取。写入耗时包含队列等待和写入调用，不包含外层事务提交。",
+          "description": "对话记录读写和对话列表读取。写入耗时包含队列等待和写入调用，不包含外层事务提交。",
           "label": "存储"
         },
         "transport": {
@@ -35682,8 +35682,8 @@
         },
         "storage": {
           "messages": {
-            "load": "读取聊天记录",
-            "write": "写入聊天记录"
+            "load": "读取对话记录",
+            "write": "写入对话记录"
           },
           "sessions": {
             "list": "读取对话列表"
@@ -35785,7 +35785,7 @@
       "description": "在本窗口中测得的用户可感知延迟：对话轮次、React 提交及其他埋点操作。每个名称保留最近 60 条。",
       "empty": "尚未记录耗时。",
       "filterLabel": "按类别筛选",
-      "hint": "发送一条聊天消息或打开较重的视图即可记录耗时。",
+      "hint": "在对话中发送一条消息或打开较重的视图即可记录耗时。",
       "title": "渲染端耗时"
     },
     "runtime": {
@@ -40578,7 +40578,7 @@
     "resetConfirmDescription": "所有预设——包括你创建的自定义预设——都会被移除并恢复内置预设。此操作不可撤销。",
     "resetConfirmTitle": "重置为内置预设？",
     "searchPlaceholder": "搜索预设…",
-    "subtitle": "可复用的对话配置——系统提示词加上模型、工具、MCP 与技能覆盖。可按会话单独应用，或将某条预设设为新对话的默认值。",
+    "subtitle": "可复用的对话配置——系统提示词加上模型、工具、MCP 与技能覆盖。可按对话单独应用，或将某条预设设为新对话的默认值。",
     "title": "预设",
     "toast": {
       "created": "已创建预设“{name}”。",
@@ -45331,10 +45331,10 @@
       "cacheTtl": "缓存有效期（秒）",
       "cacheTtlDesc": "重复的提示在此期间复用其标签。设为 0 关闭缓存。默认 600。",
       "costNote": "每个路由轮次会多一次小调用。该调用与其他调用一样记账；缓存有效期内重复的提示不再产生费用。",
-      "desc": "用一次小模型调用代替关键词规则，为自动路由请求打标签：聊天界面开启时作用于聊天中的自动路由轮次，Run API 开启时作用于 Run API 与 cognia/auto 请求。后台工具记账开启时，它还代替旧版自动路由的难度裁判给出判断。",
+      "desc": "用一次小模型调用代替关键词规则，为自动路由请求打标签：对话路由开启时作用于对话中的自动路由轮次，Run API 开启时作用于 Run API 与 cognia/auto 请求。后台工具记账开启时，它还代替旧版自动路由的难度裁判给出判断。",
       "enable": "用模型为自动路由请求分类",
       "fallbackNote": "超时、回答不可用、提示中含个人数据或模型不可用时，回退到规则分类器。已经发出的调用照常计费。",
-      "inactive": "开启聊天路由、Run API 或实用调用记账后生效。",
+      "inactive": "开启对话路由、Run API 或实用调用记账后生效。",
       "invalidNumber": "请输入 {min} 到 {max} 之间的整数。",
       "migrated": "已从难度裁判沿用：{fields}。",
       "migratedField": {
@@ -45673,7 +45673,7 @@
   "runtime": {
     "surfaceBoundary": {
       "back": "返回",
-      "backToChat": "返回聊天",
+      "backToChat": "返回对话",
       "band": {
         "cacheOnly": "仅可查看缓存数据",
         "hostOffline": "主机离线",
@@ -45824,15 +45824,15 @@
         "title": "界面异常重载达到上限"
       },
       "sidecarNotReady": {
-        "hint": "本地 Agent 运行时未在限定时间内就绪。请检查网络代理或钥匙串状态后重试。",
+        "hint": "本地 Agent 引擎未在限定时间内就绪。请检查网络代理或钥匙串状态后重试。",
         "title": "Agent Sidecar 未能就绪"
       },
       "sidecarProbeThrew": {
-        "hint": "查询本地 Agent 运行时状态时发生未捕获异常。可重试，或暂时保持关闭以查看日志。",
+        "hint": "查询本地 Agent 引擎状态时发生未捕获异常。可重试，或暂时保持关闭以查看日志。",
         "title": "Agent Sidecar 检查抛出异常"
       },
       "sidecarStartFailed": {
-        "hint": "本地 Agent 运行时启动失败。可打开日志文件夹查看详细输出，或暂时保持关闭后进入应用。",
+        "hint": "本地 Agent 引擎启动失败。可打开日志文件夹查看详细输出，或暂时保持关闭后进入应用。",
         "title": "Agent Sidecar 启动失败"
       },
       "workflowDefinitionUnreadable": {
@@ -46598,7 +46598,7 @@
       "trigger": "主机"
     },
     "hostSupport": {
-      "deprecatedBanner": "该任务类型（{type}）已弃用，没有执行器。任务已被自动暂停——请改建为 Chat 任务或删除。",
+      "deprecatedBanner": "该任务类型（{type}）已弃用，没有执行器。任务已被自动暂停——请改建为 对话任务或删除。",
       "host": {
         "headless": "云端主机",
         "mobile": "移动应用",
@@ -46702,8 +46702,8 @@
           "label": "显式选择服务器"
         },
         "default": {
-          "help": "由解析器从角色 → 团队 → 所有启用服务中挑选。",
-          "label": "使用角色/团队默认值"
+          "help": "由解析器从角色 → 群聊 → 所有启用服务中挑选。",
+          "label": "使用角色/群聊默认值"
         }
       },
       "serverListLabel": "可用 MCP 服务器"
@@ -52023,7 +52023,7 @@
         "modelDefault": "默认",
         "modelHelp": "此机器人使用的提供商 + 模型。优先于人设自带的模型；对话内 /model 仍然最高。",
         "modelLabel": "默认提供商 · 模型",
-        "modelManagedByTarget": "Provider 和 Model 由所选 Agent Team 或 Workflow 管理。",
+        "modelManagedByTarget": "Provider 和 Model 由所选小队或  Workflow 管理。",
         "notConfigured": "{id}（未配置）",
         "precedenceNote": "对话级覆盖（/model、/team、收件箱切换器）始终优先于这些机器人级默认值。",
         "reasoningDefault": "默认",
@@ -52037,7 +52037,7 @@
         "save": "保存",
         "targetDirect": "Direct Agent",
         "targetLabel": "执行目标",
-        "targetTeam": "Agent Team",
+        "targetTeam": "小队",
         "targetWorkflow": "Workflow",
         "teamHelp": "入站消息将派发给该小队；对话可用 /team 单独绑定，或用 /team off 关闭。",
         "teamLabel": "默认小队",
@@ -54830,7 +54830,7 @@
         "description": "调整对话侧边栏列出和搜索对话的方式。",
         "metadata": {
           "agent": {
-            "description": "显示负责该会话的角色或团队。",
+            "description": "显示负责该对话的角色或群聊。",
             "heading": "Agent",
             "label": "显示 Agent"
           },
@@ -55233,7 +55233,7 @@
           "title": "A2UI 画布"
         },
         "agentRuntime": {
-          "body": "上次活动的 Runtime / 模式 / 外部 Agent 指针。",
+          "body": "上次活动的 引擎 / 模式 / 外部 Agent 指针。",
           "importBody": "恢复上次活动的 Agent 与模式。",
           "importTitle": "导入活动 Agent 状态",
           "title": "活动 Agent"
@@ -57839,7 +57839,7 @@
           "args": "每行一个参数。支持 ${workspaceFolder} 占位符。",
           "command": "绝对路径或相对于 cognia 安装目录的路径。支持 ${workspaceFolder} 占位符。",
           "env": "每行一个 KEY=VALUE，合并到进程环境变量。",
-          "extensions": "逗号分隔，带不带前导点均可。agent 运行时用它匹配文件。",
+          "extensions": "逗号分隔，带不带前导点均可。Agent 引擎用它匹配文件。",
           "languages": "逗号分隔的 Monaco 语言 id 列表。",
           "rootMarkers": "逗号分隔的标记文件 — agent 会在最近包含其一的目录启动服务器（如 Cargo.toml）。",
           "settings": "服务器专属配置，用于响应 workspace/configuration 拉取。"
@@ -59808,7 +59808,7 @@
         "preset": "预设",
         "skill": "Skills",
         "subagent-template": "子 Agent 模板",
-        "team-template": "Agent Team 模板",
+        "team-template": "小队模板",
         "workspace-instructions": "工作区指令"
       },
       "status": {
@@ -61686,7 +61686,7 @@
           "other": "其他：{id}",
           "plugin": "插件：{id}",
           "task": "定时任务：{name}",
-          "team": "Agent Team：{name}",
+          "team": "小队：{name}",
           "workflow": "工作流：{id}"
         },
         "sites": {
@@ -62434,7 +62434,7 @@
         "backgrounded": "后台",
         "callout": {
           "body": "由小队或对话派生的子 Agent 在运行时会出现在这里。该列表存在内存中，应用重启即清空。到小队里启动一个队友任务就能看到。",
-          "cta": "打开 Agent Teams",
+          "cta": "打开小队",
           "title": "实时注册表，运行期间才有内容"
         },
         "cancelAria": "取消运行 {name}",
@@ -63997,7 +63997,7 @@
         "kind": {
           "character": "角色",
           "skill": "技能",
-          "team": "团队",
+          "team": "群聊",
           "workflowTemplate": "工作流模板"
         },
         "memberRole": "成员 {index}",
@@ -66635,14 +66635,14 @@
         "default": "默认"
       },
       "customSubscription": "自定义订阅",
-      "defaultHelp": "“默认”是新会话解析账号时的回退选择，不会立即激活该账号。",
+      "defaultHelp": "“默认”是新对话解析账号时的回退选择，不会立即激活该账号。",
       "description": "统一管理内置、自定义和插件服务的订阅账号。外部 CLI 凭证保持只读。",
       "empty": "当前筛选条件下没有账号。",
       "emptyDetail": "选择账号后查看状态与可用操作。",
       "fields": {
         "active": "当前激活",
         "authMode": "认证方式",
-        "default": "新会话默认",
+        "default": "新对话默认",
         "email": "邮箱",
         "expiry": "到期时间",
         "lastRotation": "上次凭据轮换",
@@ -66855,10 +66855,10 @@
         "expiryValid": "令牌有效期至 {at}",
         "finalAccountReferencesCleared": "移除最后一个账号将清除这些引用。",
         "inUseByCharacter": "角色：{name}",
-        "inUseBySession": "会话：{name}",
+        "inUseBySession": "对话：{name}",
         "inUseMore": "另有 {count} 项",
         "referenceNames": "引用方：{names}",
-        "referenceSummary": "由 {sessions} 个会话和 {characters} 个角色使用。",
+        "referenceSummary": "由 {sessions} 个对话和 {characters} 个角色使用。",
         "remove": "删除",
         "removeConfirm": "删除",
         "removeDialogBody": "只会从 Cognia 凭据仓移除该凭据，不会改变远端会话或任何外部 CLI 登录。",
@@ -67511,7 +67511,7 @@
           "headline": "{pct}% 的轮次运行在 >150k 上下文"
         },
         "spike": {
-          "advice": "该范围内活跃日的典型花费为 {median}。查看当天花费最高的会话，排查失控循环或过大的上下文。",
+          "advice": "该范围内活跃日的典型花费为 {median}。查看当天花费最高的对话，排查失控循环或过大的上下文。",
           "headline": "{date} 花费 {cost}，是平常一天的 {ratio} 倍"
         },
         "title": "哪些因素在推高你的用量？"
@@ -67592,14 +67592,14 @@
         "colCost": "成本",
         "colInput": "输入",
         "colOutput": "输出",
-        "colSession": "会话",
+        "colSession": "对话",
         "colTokens": "Token",
         "colTurns": "轮次",
         "description": "汇总自每次 SDK result 写入的 sessionUsage 行，便于快速看出哪些会话在持续消耗预算。",
         "empty": "尚无持久化用量记录，开始对话后会出现在这里。",
         "loading": "加载中…",
         "resume": "切换",
-        "title": "成本最高的会话",
+        "title": "成本最高的对话",
         "untitled": "（未命名）"
       },
       "trend": {
@@ -67746,7 +67746,7 @@
     "completedFold": "已完成 {count} 项",
     "panel": {
       "currentTitle": "当前任务",
-      "decisionsElsewhere": "此计划需在拥有该对话的聊天窗格中审批。",
+      "decisionsElsewhere": "此计划需在该对话所在的窗格中审批。",
       "empty": "暂无任务。智能体的任务清单和本对话的计划会显示在这里。",
       "historyTitle": "历史计划",
       "lastTitle": "上次任务 · 已完成 {count} 项",
@@ -69252,7 +69252,7 @@
       "muted": "静音"
     },
     "islandToggle": "切换 Agent 灵动岛",
-    "newChat": "快速对话",
+    "newChat": "新建对话",
     "openLogs": "打开日志面板",
     "pet": {
       "clean": "清洁",
@@ -71170,7 +71170,7 @@
       "runWithWarnings": "运行中（含 {count} 条警告）。",
       "savedWithWarnings": "已保存（含 {count} 条警告）。",
       "selfParent": "节点不能将自身作为容器。",
-      "synthesizerOnly": "该节点由{lifecycle, select, team {agent-team} plan {计划} other {}}合成器产出，需要那次运行的上下文。请通过 action.team.run（或 action.plan.run）驱动，而不是本工作流的运行按钮。",
+      "synthesizerOnly": "该节点由{lifecycle, select, team {小队} plan {计划} other {}}合成器产出，需要那次运行的上下文。请通过 action.team.run（或 action.plan.run）驱动，而不是本工作流的运行按钮。",
       "title": "问题",
       "unsupportedTypeVersion": "该节点基于 {kind} 的版本 {typeVersion} 创建，此版本已不再支持。请重新创建为 {kind} 节点（版本 {current}）。",
       "webhookReplyPinnedRemote": "该节点要回复 webhook 调用方，只有接收请求的 Host 才能做到，但“运行位置”把此工作流固定到了另一台 Host（{ref}）。请将“运行位置”设为“当前 Host”或“自动”，或删除该节点。"
@@ -72156,7 +72156,7 @@
           "label": "会话标识"
         },
         "sessionId": {
-          "label": "会话 ID"
+          "label": "对话 ID"
         },
         "sourceMessageId": {
           "label": "源消息 ID（可选）"
@@ -74424,13 +74424,13 @@
         },
         "members": {
           "add": "添加成员",
-          "empty": "还没有成员。小队至少需要一名。",
+          "empty": "还没有成员。群聊至少需要一名。",
           "hint": "['{ \"characterId\": \"...\", \"role\": \"researcher\" }']",
           "label": "成员（JSON 数组）",
           "rolePlaceholder": "角色（可选）"
         },
         "name": {
-          "label": "小队名称"
+          "label": "群聊名称"
         },
         "orchestration": {
           "label": "编排方式",
@@ -74633,7 +74633,7 @@
           "label": "Patch（JSON）"
         },
         "teamId": {
-          "label": "小队"
+          "label": "群聊"
         }
       },
       "template": {
@@ -76876,8 +76876,8 @@
             "label": "按目标自动组建小队"
           },
           "create": {
-            "description": "新建一个小队。",
-            "label": "创建小队"
+            "description": "新建一个群聊。",
+            "label": "创建群聊"
           },
           "delegate": {
             "description": "以小队名义把子问题委派给数字孪生、后台 Agent、外部 Agent 或另一个小队，可选择等待结果。",
@@ -76910,8 +76910,8 @@
             }
           },
           "update": {
-            "description": "更新现有小队的成员或编排模式。",
-            "label": "更新小队"
+            "description": "更新现有群聊的成员或编排模式。",
+            "label": "更新群聊"
           }
         },
         "terminal": {
@@ -77480,7 +77480,7 @@
         },
         "terminal": {
           "command": {
-            "description": "当用户自己打开的终端 dock 标签页中有命令结束时触发。可按对话、项目、退出状态或命令子串过滤。",
+            "description": "当用户自己打开的终端 dock 标签页中有命令结束时触发。可按会话、项目、退出状态或命令子串过滤。",
             "label": "终端命令结束时"
           }
         },
@@ -77982,7 +77982,7 @@
       "approveFailed": "“{profile}”未获批准：{reason}",
       "approved": "已批准“{profile}”。",
       "approvedHash": "已批准的哈希 {hash}",
-      "desc": "本项目的变更被接受前必须通过的检查：变更检查、Agent Team 的必需检查和委派都会用到。每项检查运行项目在 .cognia/workspace.json 中声明的命令，并且只在你批准了这条确切的命令后才运行。命令一改就需要重新批准。",
+      "desc": "本项目的变更被接受前必须通过的检查：变更检查、小队的必需检查和委派都会用到。每项检查运行项目在 .cognia/workspace.json 中声明的命令，并且只在你批准了这条确切的命令后才运行。命令一改就需要重新批准。",
       "hash": "命令 {hash}",
       "loading": "正在读取…",
       "reason": {
@@ -78463,7 +78463,7 @@
         "left": "剩余：{stages}",
         "residue": {
           "media": "未使用的媒体文件",
-          "runtime-objects": "已无运行引用的 Agent Team 内容",
+          "runtime-objects": "已无运行引用的小队内容",
           "vectors": "工作区的远程检索索引"
         },
         "retry": "重试移除",

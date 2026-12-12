@@ -4,13 +4,13 @@
     "clearChat": "Clear current conversation",
     "clearRecents": "Clear recent searches",
     "desktopOnly": "Desktop only",
-    "exportMd": "Export current chat as Markdown",
+    "exportMd": "Export current conversation as Markdown",
     "manageAgents": "Manage agents",
     "manageApiKey": "Manage API key",
     "manageMcp": "Manage MCP servers",
     "manageSkills": "Manage skills",
-    "manageTeams": "Manage teams",
-    "newChat": "New chat",
+    "manageTeams": "Manage group chats",
+    "newChat": "New conversation",
     "newChatHint": "starts a persisted conversation",
     "joinInvite": "Join a conversation by invitation",
     "joinInviteHint": "Paste an invitation token from a conversation member",
@@ -110,7 +110,7 @@
     "site": "Sites",
     "skill": "Skills",
     "squad": "Squad",
-    "team": "Teams",
+    "team": "Group chats",
     "team-file": "Team files",
     "template": "Templates",
     "workbench-panel": "Workbench panels",
@@ -125,7 +125,7 @@
   "loading": "Searching…",
   "people": {
     "members": "{count, plural, one {# member} other {# members}}",
-    "newChatWith": "New chat"
+    "newChatWith": "New conversation"
   },
   "piPackages": {
     "avoid": "Not recommended",
@@ -139,7 +139,7 @@
     "library": "Search workflows, skills, memories, templates, plugins…",
     "messages": "Search message history… (from:me, after:7d, is:archived)",
     "pages": "Go to a page or setting…",
-    "people": "Find a character or team…"
+    "people": "Find a character or group chat…"
   },
   "recents": {
     "clear": "Clear",
@@ -160,7 +160,7 @@
   "scopeWidenHint": "Results are limited to this workspace. Search every workspace instead.",
   "scopes": {
     "all": "All",
-    "chats": "Chats",
+    "chats": "Conversations",
     "commands": "Commands",
     "library": "Library",
     "messages": "Messages",
@@ -184,7 +184,7 @@
   },
   "title": "Search",
   "titles": {
-    "chatWith": "Chat with {name}"
+    "chatWith": "Conversation with {name}"
   },
   "toasts": {
     "conversationCleared": "Conversation cleared.",

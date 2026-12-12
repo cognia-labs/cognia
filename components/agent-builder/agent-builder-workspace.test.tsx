@@ -168,7 +168,7 @@ describe("desktop layout", () => {
     useToolSupportMock.mockReturnValue("unsupported")
     render(<AgentBuilderWorkspace {...props()} />)
     expect(screen.getByTestId("agent-builder-tools-unsupported")).toHaveTextContent(
-      "This runtime can't edit the draft — fill it in yourself"
+      "This engine can't edit the draft — fill it in yourself"
     )
   })
 
@@ -265,7 +265,7 @@ describe("compact layout", () => {
     useCompactMock.mockReturnValue(true)
     const user = userEvent.setup()
     render(<AgentBuilderWorkspace {...props()} />)
-    const chatTab = screen.getByRole("tab", { name: "Chat" })
+    const chatTab = screen.getByRole("tab", { name: "Conversation" })
     const draftTab = screen.getByRole("tab", { name: "Draft" })
     expect(chatTab).toHaveAttribute("aria-selected", "true")
     expect(screen.getByTestId("builder-chat")).toBeInTheDocument()
@@ -276,7 +276,7 @@ describe("compact layout", () => {
     expect(screen.getByTestId("draft-panel")).toBeInTheDocument()
     expect(screen.queryByTestId("builder-chat")).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole("tab", { name: "Chat" }))
+    await user.click(screen.getByRole("tab", { name: "Conversation" }))
     expect(screen.getByTestId("builder-chat")).toBeInTheDocument()
   })
 })

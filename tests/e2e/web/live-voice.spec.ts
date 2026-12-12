@@ -194,12 +194,12 @@ async function configureLiveVoice(
     const keyEditor = input.locator('xpath=ancestor::div[contains(@class,"space-y-2")][1]')
     await keyEditor.getByRole("button", { name: "Save", exact: true }).click()
   }
-  await page.getByRole("button", { name: "Back to chat" }).click()
+  await page.getByRole("button", { name: "Back to conversation" }).click()
   await expect(page).toHaveURL(/\/$/)
 }
 
 async function openNewChat(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "New chat" }).first().click()
+  await page.getByRole("button", { name: "New conversation" }).first().click()
   await expect(page.getByRole("button", { name: "Start live voice" })).toBeVisible({
     timeout: 30_000,
   })

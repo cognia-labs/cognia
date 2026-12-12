@@ -34,7 +34,7 @@
     "nameLabel": "Name",
     "rosterLabel": "Members",
     "generalTitle": "General",
-    "rosterDescription": "The lead plans and reviews; teammates take the tasks. Each teammate can run on its own runtime.",
+    "rosterDescription": "The lead plans and reviews; teammates take the tasks. Each teammate can run on its own engine.",
     "readinessTitle": "Readiness",
     "readinessDescription": "What this Squad needs bound before it can run.",
     "advancedDescription": "Governance, budgets, review and delivery policies. Changes save as you make them.",

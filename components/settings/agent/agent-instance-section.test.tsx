@@ -221,7 +221,7 @@ describe("AgentInstanceSection", () => {
     const siblings = screen.getByTestId("instance-siblings")
     expect(siblings.querySelector("ul")).toHaveClass("divide-y")
     expect(screen.getByTestId("instance-sibling-Planner")).not.toHaveClass("border")
-    expect(siblings).toHaveTextContent("Other configurations of this runtime (2)")
+    expect(siblings).toHaveTextContent("Other configurations of this engine (2)")
     expect(screen.getByTestId("instance-sibling-Planner")).toHaveTextContent("Plan")
     expect(screen.getByTestId("instance-sibling-Twin")).toHaveTextContent("Same settings")
     expect(screen.queryByTestId("instance-sibling-Qwen")).not.toBeInTheDocument()

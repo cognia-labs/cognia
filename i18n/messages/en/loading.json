@@ -4,7 +4,7 @@
   "offline": "You're offline — this will retry once the connection returns",
   "page": {
     "capabilities": {
-      "core-chat": "Chat",
+      "core-chat": "Conversations",
       "desktop-tools": "Desktop tools",
       "integrations": "Integrations",
       "knowledge-agents": "Knowledge & agents",

@@ -1,11 +1,11 @@
 {
-  "agentRuntime": "Agent runtime",
+  "agentRuntime": "Engine",
   "ariaLabel": "Related Claude Code settings",
   "ccswitch": "CCSwitch",
   "fleet": "Agent Fleet",
   "hooks": "Hooks",
   "mcp": "MCP servers",
-  "sessions": "Sessions",
+  "sessions": "Conversations",
   "slashCommands": "Slash commands",
   "subagents": "Sub-agents",
   "subscription": "Subscription",

@@ -1,10 +1,10 @@
 {
   "andMore": "{count, plural, other {# more}}",
-  "listLabel": "In this room",
+  "listLabel": "In this group chat",
   "observedOnly": "Only members who have spoken are listed.",
   "partialCount": "{count, plural, other {The platform listed only some of the # members.}}",
   "partialOnly": "The platform listed only some members.",
-  "participants": "{count, plural, other {# in this room}}",
+  "participants": "{count, plural, other {# in this group chat}}",
   "roles": {
     "owner": "Owner",
     "admin": "Admin",

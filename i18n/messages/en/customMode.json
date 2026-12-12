@@ -86,7 +86,7 @@
   "outputFormat": "Output Format",
   "outputLabel": "Output:",
   "outputSettings": "Output",
-  "permissionInherit": "Inherit session policy",
+  "permissionInherit": "Inherit conversation policy",
   "permissionMode": "Permission Mode",
   "previewLabel": "Preview:",
   "recommended": "Recommended",

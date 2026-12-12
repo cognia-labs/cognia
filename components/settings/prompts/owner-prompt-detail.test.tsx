@@ -150,7 +150,7 @@ it("shows a chat template read-only and opens its owner", async () => {
   expect(editor()).toHaveAttribute("readonly")
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
   expect(screen.getByText(/inserted as your own message/)).toBeInTheDocument()
-  await userEvent.click(screen.getByRole("button", { name: "Open in Chat templates" }))
+  await userEvent.click(screen.getByRole("button", { name: "Open in Conversation templates" }))
   expect(mockPush).toHaveBeenCalledWith(settingsHref("chatTemplates"))
 })
 

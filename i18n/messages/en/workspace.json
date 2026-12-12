@@ -46,7 +46,7 @@
     "deleteDescription": "Permanently delete the archived environment at {path}. Its snapshot cannot be recovered.",
     "deleteTitle": "Delete archived environment?",
     "description": "Git worktrees and Registry-managed execution environments on this device.",
-    "emptyDescription": "Create a worktree or start an isolated Worktree chat to add one.",
+    "emptyDescription": "Create a worktree or start an isolated Worktree conversation to add one.",
     "emptyTitle": "No workspace environments",
     "unavailableTitle": "Environments aren't available here",
     "forceRemove": "Discard uncommitted changes",
@@ -65,7 +65,7 @@
     "ownerTypes": {
       "imported": "Imported discovery",
       "scheduled": "Scheduled task",
-      "session": "Session",
+      "session": "Conversation",
       "team": "Squad",
       "user": "User"
     },
@@ -146,7 +146,7 @@
       "emptyFile": "No readable text was found in the file.",
       "fileRejected": "The file was refused: its contents do not match its type, or it carries executable content.",
       "fileTooLarge": "The file is larger than {limitMb} MB.",
-      "enableRag": "Inject knowledge into chat",
+      "enableRag": "Inject knowledge into conversations",
       "importFailed": "Could not import {name}. {message}",
       "importing": "Importing…",
       "listLabel": "Knowledge files",
@@ -297,7 +297,7 @@
       },
       "residue": {
         "media": "unused media files",
-        "runtime-objects": "Agent Team content no run uses",
+        "runtime-objects": "Squad content no run uses",
         "vectors": "the workspace's remote search index"
       }
     },
@@ -698,7 +698,7 @@
     },
     "runKind": {
       "agent-task": "Agent task",
-      "agent-team": "Agent team",
+      "agent-team": "Squad",
       "github-loop": "GitHub loop",
       "plan": "Plan"
     }
@@ -768,7 +768,7 @@
     "noInstructions": "None. Conversations here get only the repository's own instructions.",
     "knowledge": "Knowledge",
     "knowledgeCount": "{count, plural, =0 {No knowledge files} one {# knowledge file} other {# knowledge files}}",
-    "knowledgeOff": "(not injected into chat)",
+    "knowledgeOff": "(not injected into conversations)",
     "tags": "Tags"
   },
   "access": {
@@ -882,6 +882,6 @@
       "restricted": "This workspace is not trusted, so its configuration was not read."
     },
     "title": "Acceptance profiles",
-    "desc": "Checks this project's changes must pass before they are accepted: changeset checks, an Agent Team's required checks and delegations. Each runs a command the project declares in .cognia/workspace.json, and only once you approve that exact command. Changing the command asks again."
+    "desc": "Checks this project's changes must pass before they are accepted: changeset checks, a Squad's required checks and delegations. Each runs a command the project declares in .cognia/workspace.json, and only once you approve that exact command. Changing the command asks again."
   }
 }

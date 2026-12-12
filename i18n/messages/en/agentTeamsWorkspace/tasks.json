@@ -7,11 +7,11 @@
     "denied": {
       "blocked-column": "Blocked is managed automatically — cards enter and leave it with their dependencies.",
       "illegal-transition": "That move isn't allowed from this column.",
-      "runtime-owned": "The team is running this task — pause the run to move it.",
+      "runtime-owned": "The Squad is running this task — pause the run to move it.",
       "task-not-found": "Task no longer exists."
     },
     "empty": {
-      "description": "Add the first task and the board fills in as the team picks work up.",
+      "description": "Add the first task and the board fills in as the Squad picks work up.",
       "title": "No tasks on this board yet"
     },
     "emptyColumn": "No tasks",
@@ -31,7 +31,7 @@
     "viewList": "List view",
     "viewToggle": "Tasks view",
     "wip": "WIP {active}/{capacity}",
-    "wipOver": "More tasks are active than the team can run at once ({capacity})."
+    "wipOver": "More tasks are active than the Squad can run at once ({capacity})."
   },
   "cancel": "Cancel",
   "comments": {

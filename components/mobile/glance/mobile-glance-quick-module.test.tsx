@@ -106,7 +106,7 @@ describe("MobileGlanceQuickModule", () => {
       expect(within(section).getByTestId("mobile-quick-actions")).toBeInTheDocument()
       expect(tileIds()).toEqual(["workflows", "newChat", "me"])
       expect(screen.getByTestId("mobile-quick-action-workflows")).toHaveTextContent("Workflows")
-      expect(screen.getByTestId("mobile-quick-action-newChat")).toHaveTextContent("New chat")
+      expect(screen.getByTestId("mobile-quick-action-newChat")).toHaveTextContent("New conversation")
       expect(screen.getByTestId("mobile-quick-action-me")).toHaveTextContent("Me")
     })
 

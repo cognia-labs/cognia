@@ -34,7 +34,7 @@
   "confirm": {
     "cancelLabel": "Cancel",
     "clearMemory": {
-      "description": "This permanently drops every shared-memory entry for this team.",
+      "description": "This permanently drops every shared-memory entry for this Squad.",
       "title": "Clear shared memory?"
     },
     "confirmLabel": "Confirm",
@@ -47,21 +47,21 @@
       "title": "Change critical action?"
     },
     "removeTeammate": {
-      "description": "This removes the teammate from the team. Tasks they claimed will be released.",
+      "description": "This removes the teammate from the Squad. Tasks they claimed will be released.",
       "title": "Remove teammate?"
     },
     "typeToConfirm": "Type \"{value}\" to confirm"
   },
   "dangerZone": "Danger zone",
   "deleteAction": "Delete permanently",
-  "deleteWarning": "This permanently removes the team, all members, tasks, and messages.",
+  "deleteWarning": "This permanently removes the Squad, all members, tasks, and messages.",
   "description": "Description",
   "dispatchDecisionLabel": "Dispatch decision",
   "enableMessaging": "Inter-agent messaging",
   "execution": {
-    "description": "Team-level execution defaults: the binding every inheriting teammate resolves to, and the team-to-team delegation depth cap.",
-    "maxDelegationDepth": "Max team delegation depth",
-    "maxDelegationDepthHint": "Team-to-team delegations only (default 2). A team at the cap has its further delegations refused. Distinct from native subagent nesting depth.",
+    "description": "Squad-level execution defaults: the binding every inheriting teammate resolves to, and the Squad-to-Squad delegation depth cap.",
+    "maxDelegationDepth": "Max Squad delegation depth",
+    "maxDelegationDepthHint": "Squad-to-Squad delegations only (default 2). A Squad at the cap has its further delegations refused. Distinct from native subagent nesting depth.",
     "title": "Execution"
   },
   "executionMode": "Execution mode",
@@ -201,15 +201,15 @@
     "title": "Shared memory",
     "writtenBy": "Written by {name} · {when}"
   },
-  "name": "Team name",
+  "name": "Squad name",
   "plugins": {
-    "a2uiTemplatesInert": "{count, plural, one {# A2UI template came} other {# A2UI templates came}} with this team's template. Teammate runs don't use them yet.",
+    "a2uiTemplatesInert": "{count, plural, one {# A2UI template came} other {# A2UI templates came}} with this Squad's template. Teammate runs don't use them yet.",
     "characterHint": "Each teammate runs as the first agent selected here, with its own prompt, model and tools on top. A teammate that picks its own agent overrides this.",
     "intro": "These plugin capabilities are inherited by every teammate. Use per-teammate overlays to override them on a specific member."
   },
   "prFeedback": {
-    "caveat": "Runs while the team run is active and for a short window after; needs a GitHub remote and resolvable credentials (e.g. gh auth).",
-    "description": "Observe each teammate's pull request (CI, review comments, merge conflicts) and route the feedback back to the team as a guarded nudge. Off by default; desktop app + a GitHub repository with credentials only.",
+    "caveat": "Runs while the Squad run is active and for a short window after; needs a GitHub remote and resolvable credentials (e.g. gh auth).",
+    "description": "Observe each teammate's pull request (CI, review comments, merge conflicts) and route the feedback back to the Squad as a guarded nudge. Off by default; desktop app + a GitHub repository with credentials only.",
     "enabled": "Enable PR feedback",
     "observeWindow": {
       "hint": "How long to keep polling each PR after the task list finishes. One pass captures the current state; a window keeps monitoring CI/reviews (and extends the run).",
@@ -250,12 +250,12 @@
     "caveat": "Desktop app only, and only for a GitHub remote whose default branch can be resolved. A run that cannot be stacked is published as it is today.",
     "consent": {
       "covers": "Published to these with nobody watching: {repositories}. A repository bound later waits for a person to approve each publish.",
-      "none": "Each publish waits for a person to approve it, because nobody turned this on here for the repositories bound now. Turn it off and on again to let the team publish to them unattended."
+      "none": "Each publish waits for a person to approve it, because nobody turned this on here for the repositories bound now. Turn it off and on again to let the Squad publish to them unattended."
     },
     "description": "When a completed run produced several branches in one repository, open them as a chain of pull requests instead of a flat set — each based on the one below it, so every review shows only its own change.",
     "enabled": {
       "hint": "Off by default. Turning it on changes how a finished run reaches GitHub.",
-      "label": "Stack this team's pull requests"
+      "label": "Stack this Squad's pull requests"
     },
     "layerCount": "{count, plural, one {# layer} other {# layers}}",
     "maxLayers": {
@@ -272,13 +272,13 @@
     "title": "Stacked delivery"
   },
   "streamProgress": "Live teammate progress",
-  "title": "Team Settings",
+  "title": "Squad Settings",
   "tokenBudget": "Token budget (0 = unlimited)",
   "typeToConfirm": "Type \"{name}\" to confirm",
   "ultracode": {
     "autoMode": {
       "hint": {
-        "always": "Orchestrate every run for this team.",
+        "always": "Orchestrate every run for this Squad.",
         "auto": "Orchestrate only when routing judges the task complex.",
         "never": "Never auto-orchestrate; use Run with ultracode manually."
       },

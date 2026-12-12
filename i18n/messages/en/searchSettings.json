@@ -12,7 +12,7 @@
   "connectionFailed": "Connection failed",
   "connectionSuccess": "Connection successful",
   "defaultProvider": "Default provider",
-  "description": "Configure web search providers, page readers, and chat routing.",
+  "description": "Configure web search providers, page readers, and conversation routing.",
   "disableAll": "Disable all",
   "domainSources": {
     "arxiv": "arXiv",

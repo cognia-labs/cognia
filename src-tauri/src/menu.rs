@@ -54,7 +54,7 @@ const GO_MENU_SECTIONS: &[&[GoMenuItem]] = &[
     ],
     &[
         ("go-a2ui", "Mini-Apps"),
-        ("go-dms", "Chats"),
+        ("go-dms", "Conversations"),
         ("go-conversations", "Manage conversations"),
         ("go-canvas", "Canvas"),
         ("go-files", "Files"),
@@ -84,7 +84,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let handle = app.handle();
 
     // -------------------- File --------------------
-    let new_chat = MenuItemBuilder::new("Quick Chat")
+    let new_chat = MenuItemBuilder::new("New Conversation")
         .id("new-chat")
         .accelerator("CmdOrCtrl+N")
         .build(handle)?;
@@ -97,7 +97,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .id("new-workflow")
         .accelerator("CmdOrCtrl+Shift+N")
         .build(handle)?;
-    let new_agent_team = MenuItemBuilder::new("New Agent Team")
+    let new_agent_team = MenuItemBuilder::new("New Squad")
         .id("new-agent-team")
         .build(handle)?;
     let new_agent = MenuItemBuilder::new("New Agent")

@@ -317,7 +317,7 @@ describe("UsageDiagnosticsCard — attribution", () => {
     await user.click(screen.getByTestId("usage-scope-today"))
     expect(screen.getByTestId("usage-attribution-chat")).toBeInTheDocument()
     expect(screen.getByTestId("usage-attribution-agent-team")).toBeInTheDocument()
-    expect(screen.getByText("Agent Team")).toBeInTheDocument()
+    expect(screen.getByText("Squad")).toBeInTheDocument()
 
     await user.click(screen.getByTestId("usage-axis-model"))
     expect(screen.getByTestId("usage-attribution-claude-opus-5")).toBeInTheDocument()

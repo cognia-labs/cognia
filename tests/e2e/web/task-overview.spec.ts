@@ -259,7 +259,7 @@ test("@smoke task overview follows the selected conversation and opens run conte
   await expect(overview.getByRole("region", { name: "Capabilities", exact: true })).toBeVisible()
   await expect(overview.getByRole("region", { name: "Key results", exact: true })).toBeVisible()
   await expect(
-    overview.getByText("File tracking is not available for this session yet.")
+    overview.getByText("File tracking is not available for this conversation yet.")
   ).toBeVisible()
   await overview.locator("summary", { hasText: "Technical details" }).click()
   await expect(overview.getByText(sessions.first.sessionId, { exact: true })).toBeVisible()

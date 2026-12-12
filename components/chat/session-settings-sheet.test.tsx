@@ -716,9 +716,9 @@ describe("SessionSettingsSheet", () => {
 
     // Memory starts collapsed on a session without memory overrides.
     await user.click(screen.getByRole("button", { name: /^memory/i }))
-    await user.click(screen.getByRole("combobox", { name: /use memories in this chat/i }))
+    await user.click(screen.getByRole("combobox", { name: /use memories in this conversation/i }))
     await user.click(screen.getByRole("option", { name: /^off$/i }))
-    await user.click(screen.getByRole("combobox", { name: /learn from this chat/i }))
+    await user.click(screen.getByRole("combobox", { name: /learn from this conversation/i }))
     await user.click(screen.getByRole("option", { name: /^on$/i }))
 
     expect(updateSession).toHaveBeenCalledWith("ses_memory", { memoryUse: false })
@@ -1297,7 +1297,9 @@ describe("SessionSettingsSheet", () => {
       const grid = screen.getByTestId("session-actions")
       expect(grid).toContainElement(screen.getByTestId("session-open-insights"))
       expect(grid).toContainElement(screen.getByRole("button", { name: /branch conversation/i }))
-      expect(grid).toContainElement(screen.getByRole("button", { name: /session communication/i }))
+      expect(grid).toContainElement(
+        screen.getByRole("button", { name: /conversation communication/i })
+      )
     })
 
     it("does not overwrite a concurrently switched model when saving only workingDir", async () => {

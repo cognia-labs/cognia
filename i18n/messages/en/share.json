@@ -45,7 +45,7 @@
       "chat-json": "Conversation (JSON)",
       "chat-md": "Conversation (Markdown)",
       "chat-quote": "Message card",
-      "chat-template": "Chat template",
+      "chat-template": "Conversation template",
       "chat-text": "Conversation (text)",
       "discover-item": "Discover item",
       "file-bundle": "Files",
@@ -148,8 +148,8 @@
     "brand": "Cognia",
     "chatTemplate": {
       "body": "Message",
-      "invalid": "This shared chat template could not be loaded.",
-      "label": "Chat template",
+      "invalid": "This shared conversation template could not be loaded.",
+      "label": "Conversation template",
       "params": "Parameters",
       "required": "Required",
       "setupNote": "The setup this template suggests was demoted before sharing: it can narrow a conversation, never widen one."
@@ -165,7 +165,7 @@
       "kind": {
         "character": "Character",
         "skill": "Skill",
-        "team": "Team",
+        "team": "Group chat",
         "workflowTemplate": "Workflow template"
       },
       "memberRole": "Member {index}",

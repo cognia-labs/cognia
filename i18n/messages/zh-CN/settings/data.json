@@ -368,7 +368,7 @@
       "title": "A2UI 画布"
     },
     "agentRuntime": {
-      "body": "上次活动的 Runtime / 模式 / 外部 Agent 指针。",
+      "body": "上次活动的 引擎 / 模式 / 外部 Agent 指针。",
       "importBody": "恢复上次活动的 Agent 与模式。",
       "importTitle": "导入活动 Agent 状态",
       "title": "活动 Agent"

@@ -106,7 +106,7 @@
     "options": {
       "artifacts": "Artifacts",
       "indexedDB": "Other database content",
-      "sessions": "Chat Sessions",
+      "sessions": "Conversations",
       "settings": "App Settings"
     },
     "preset": {
@@ -123,7 +123,7 @@
     "types": {
       "all": "Everything (including plugins)",
       "full": "Full Backup",
-      "sessions": "Sessions Only",
+      "sessions": "Conversations Only",
       "settings": "Settings Only"
     },
     "defaultTaskName": "Scheduled backup",
@@ -343,9 +343,9 @@
     "backup:needed": "Backup needed",
     "connector:outbound": "When a message is queued to send",
     "custom": "Custom",
-    "session:completed": "Session completed",
-    "session:created": "Session created",
-    "session:deleted": "Session deleted",
+    "session:completed": "Conversation completed",
+    "session:created": "Conversation created",
+    "session:deleted": "Conversation deleted",
     "sync:completed": "Sync completed",
     "sync:failed": "Sync failed",
     "sync:started": "Sync started",
@@ -417,7 +417,7 @@
     "thisDevice": "this device"
   },
   "hostSupport": {
-    "deprecatedBanner": "This task type ({type}) is deprecated and has no executor. The task was paused automatically — recreate it as a Chat task or delete it.",
+    "deprecatedBanner": "This task type ({type}) is deprecated and has no executor. The task was paused automatically — recreate it as a Conversation task or delete it.",
     "host": {
       "headless": "the cloud host",
       "mobile": "the mobile app",
@@ -499,8 +499,8 @@
         "label": "Pick servers explicitly"
       },
       "default": {
-        "help": "Lets the resolver pick from character → team → all enabled servers.",
-        "label": "Use character / team default"
+        "help": "Lets the resolver pick from character → group chat → all enabled servers.",
+        "label": "Use character / group chat default"
       }
     },
     "serverListLabel": "Available MCP servers"
@@ -638,11 +638,11 @@
     },
     "agentMode": "Agent mode",
     "agentTeam": {
-      "persistenceHelp": "Live teams are not persisted across an app restart — schedule a team only within a running session, or persist its definition first.",
-      "teamId": "Agent team",
-      "teamIdPlaceholder": "Select or paste a team id",
+      "persistenceHelp": "Live Squads are not persisted across an app restart — schedule a Squad only within a running conversation, or persist its definition first.",
+      "teamId": "Squad",
+      "teamIdPlaceholder": "Select or paste a Squad id",
       "ultracode": "Ultracode orchestration",
-      "ultracodeHelp": "Force the ultracode orchestrator for this run instead of the team's default mode."
+      "ultracodeHelp": "Force the ultracode orchestrator for this run instead of the Squad's default mode."
     },
     "appendSystemPromptHeading": "Append system prompt",
     "appendSystemPromptHelp": "Concatenated AFTER the resolved system prompt — useful for run-specific reminders without rewriting the character.",
@@ -663,7 +663,7 @@
       "promptRequired": "Prompt is required",
       "segmentsInvalid": "Segments must be a non-empty JSON array of message segments",
       "skillIdRequired": "Skill is required for skill tasks",
-      "teamIdRequired": "Team is required for agent-team tasks",
+      "teamIdRequired": "Squad is required for agent-team tasks",
       "workflowIdRequired": "Workflow is required for workflow tasks",
       "commandRequired": "A command is required.",
       "cwdRequired": "A working directory is required."
@@ -722,17 +722,17 @@
     },
     "prompt": "Prompt",
     "promptPlaceholder": "What should the agent do?",
-    "sessionId": "Existing session id",
+    "sessionId": "Existing conversation id",
     "sessionIdPlaceholder": "leave empty to create a new one",
-    "sessionTitle": "Session title (new sessions only)",
+    "sessionTitle": "Conversation title (new conversations only)",
     "sessionTitlePlaceholder": "Defaults to \"{name} (scheduled)\"",
     "skill": "Skill",
     "skillNone": "No additional skill",
     "skillPlaceholder": "Select a skill",
-    "team": "Team",
-    "teamHelp": "When set, the scheduler creates a team-kind session and lets the team router fan out to members.",
-    "teamNone": "Direct session (no team)",
-    "teamPlaceholder": "Select a team",
+    "team": "Group chat",
+    "teamHelp": "When set, the scheduler creates a group chat and lets the group chat router fan out to members.",
+    "teamNone": "Direct conversation (no group chat)",
+    "teamPlaceholder": "Select a group chat",
     "tools": {
       "allowedHeading": "Allowed tools (unioned with character / mode / skill tools)",
       "allowedHelp": "Use built-in tool names like Read, Write, Bash. MCP tools follow the mcp__server__tool convention.",
@@ -1018,7 +1018,7 @@
     "name": "Name",
     "nextRun": "Next Run"
   },
-  "sourceConversationMissing": "The source IM conversation is no longer bound to a chat session.",
+  "sourceConversationMissing": "The source IM conversation is no longer bound to a conversation.",
   "sourceLoadFailed": "Could not load: {kinds}",
   "stackTrace": "Stack trace",
   "startedAt": "Started at",
@@ -1070,11 +1070,11 @@
   "taskType": "Task Type",
   "taskTypes": {
     "agent": "AI Agent",
-    "agent-team": "Agent Team",
+    "agent-team": "Squad",
     "ai-generation": "AI Generation",
     "background-command": "Background Command",
     "backup": "Backup",
-    "chat": "Chat",
+    "chat": "Conversation",
     "connection:housekeeping:callback-bindings": "Callback Binding Cleanup",
     "connection:housekeeping:clock": "Connector Housekeeping Clock",
     "connection:housekeeping:connector-retention": "Connector Retention",
@@ -1444,7 +1444,7 @@
     "names": {
       "fire-delay": "Fire delay",
       "executor-load": "Executor load",
-      "session": "Session",
+      "session": "Conversation",
       "send-options": "Agent options",
       "workspace-lease": "Workspace",
       "environment-setup": "Environment setup",
@@ -1509,7 +1509,7 @@
     "hint": "Enter or a comma adds a tag. Search the list with #tag."
   },
   "payloadSummary": {
-    "session": "Session",
+    "session": "Conversation",
     "allowedTools": "Allowed tools",
     "disallowedTools": "Disallowed tools",
     "disabledSkills": "Disabled skills",

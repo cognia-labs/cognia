@@ -3,7 +3,7 @@
     "description": "Native requests use a new policy on their next connection. A process that was already running keeps the policy it started with until it restarts.",
     "loading": "Checking where the proxy policy is in effect…",
     "owner": {
-      "agentRuntime": "Agent runtime"
+      "agentRuntime": "Agent engine"
     },
     "ownerState": {
       "current": "Uses the current policy",
@@ -20,8 +20,8 @@
     "restartCancel": "Cancel",
     "restartConfirm": "Restart",
     "restartDescription": "Agent turns that are running now are stopped and can be retried. The next turn starts on the current proxy policy.",
-    "restartFailed": "Couldn't restart the agent runtime.",
-    "restartTitle": "Restart the agent runtime?",
+    "restartFailed": "Couldn't restart the agent engine.",
+    "restartTitle": "Restart the agent engine?",
     "title": "Where the policy is in effect",
     "unavailable": "Couldn't read the native proxy state."
   },

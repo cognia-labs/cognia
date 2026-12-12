@@ -386,7 +386,7 @@
       "capabilities": {
         "filesRead": "Read files",
         "filesWrite": "Write files",
-        "sessionsRead": "Read sessions"
+        "sessionsRead": "Read conversations"
       }
     }
   },
@@ -751,7 +751,7 @@
       "workflow": "workflow",
       "character": "agent",
       "skill": "skill",
-      "agentTeam": "agent team",
+      "agentTeam": "Squad",
       "plan": "plan",
       "conversation": "conversation",
       "mcpServer": "MCP server",

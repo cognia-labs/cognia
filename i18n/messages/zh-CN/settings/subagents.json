@@ -128,7 +128,7 @@
     "backgrounded": "后台",
     "callout": {
       "body": "由小队或对话派生的子 Agent 在运行时会出现在这里。该列表存在内存中，应用重启即清空。到小队里启动一个队友任务就能看到。",
-      "cta": "打开 Agent Teams",
+      "cta": "打开小队",
       "title": "实时注册表，运行期间才有内容"
     },
     "cancelAria": "取消运行 {name}",

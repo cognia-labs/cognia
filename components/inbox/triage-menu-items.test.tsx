@@ -128,7 +128,7 @@ describe("AssigneeMenuItems", () => {
       />
     )
     expect(screen.getByRole("heading", { name: "Character" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Team" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Squad" })).toBeInTheDocument()
     expect(screen.getAllByTestId(/assignee-team-/).map((el) => el.textContent)).toEqual([
       "Alpha",
       "Zed",
@@ -227,7 +227,7 @@ describe("useAssigneeLabel", () => {
     const { result } = renderHook(() => useAssigneeLabel())
     expect(result.current(undefined)).toBe("Unassigned")
     expect(result.current({ kind: "human" })).toBe("Me")
-    expect(result.current({ kind: "team", id: "t" })).toBe("Team")
+    expect(result.current({ kind: "team", id: "t" })).toBe("Squad")
     expect(result.current({ kind: "team", id: "t", label: "Ops" })).toBe("Ops")
     expect(result.current({ kind: "character", id: "c" })).toBe("Character")
   })

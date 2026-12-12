@@ -7,7 +7,7 @@
     "model": {
       "model": "Model",
       "provider": "Provider",
-      "useDefault": "Use chat default"
+      "useDefault": "Use conversation default"
     }
   },
   "commitAi": {
@@ -24,11 +24,11 @@
     "model": {
       "model": "Model",
       "provider": "Provider",
-      "useDefault": "Use chat default"
+      "useDefault": "Use conversation default"
     },
     "source": {
       "agent": "Selected agent",
-      "agentDescription": "Uses the agent selected in the chat composer. Codex, Claude Code and other local agents read the repository in read-only plan mode; the built-in agent uses the model below.",
+      "agentDescription": "Uses the agent selected in the conversation composer. Codex, Claude Code and other local agents read the repository in read-only plan mode; the built-in agent uses the model below.",
       "heading": "Generate with",
       "model": "Utility model",
       "modelDescription": "Always uses the model below, whichever agent is selected."

@@ -678,7 +678,7 @@ describe("locked nodes", () => {
       const store = createEditorStore(wf)
       renderNode({ store, id: "run", kind: "action.team.run", params: {} })
       expect(screen.getByTestId("wf-node-missing-required")).toHaveTextContent(
-        "Team, Goal required"
+        "Squad, Goal required"
       )
     })
 

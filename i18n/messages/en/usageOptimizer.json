@@ -2,7 +2,7 @@
   "findings": {
     "cacheColdStarts": {
       "title": "Prompt caching is not paying off",
-      "body": "Only {ratePct}% of your prompt tokens were served from cache, against a healthy {targetPct}%. Long-lived sessions and stable system prompts are what let a provider reuse work you already paid for."
+      "body": "Only {ratePct}% of your prompt tokens were served from cache, against a healthy {targetPct}%. Long-lived conversations and stable system prompts are what let a provider reuse work you already paid for."
     },
     "retrySpend": {
       "title": "Retries are a real share of the bill",

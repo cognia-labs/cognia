@@ -38,7 +38,7 @@
       "label": "Agent disabled"
     },
     "agentNotFound": {
-      "hint": "The external agent this session points at no longer exists — pick another one.",
+      "hint": "The external agent this conversation points at no longer exists — pick another one.",
       "label": "Agent not found"
     },
     "agentProcessBusy": {
@@ -46,8 +46,8 @@
       "hint": "This conversation's agent is still running in another process, so a second copy was not started. Wait for that run to finish, then retry."
     },
     "agentRuntimeUnavailable": {
-      "label": "Agent's runtime unavailable",
-      "hint": "This agent is set to run on a runtime that isn't available on this device, so the conversation started on the default runtime. Pick another runtime in the agent's settings, or re-enable the external agent."
+      "label": "Agent's engine unavailable",
+      "hint": "This agent is set to run on an engine that isn't available on this device, so the conversation started on the default engine. Pick another engine in the agent's settings, or re-enable the external agent."
     },
     "agentUnavailable": {
       "hint": "The external agent isn't responding — reconnect, or fall back to the built-in agent.",
@@ -62,7 +62,7 @@
       "label": "Budget exhausted"
     },
     "capabilityUnsatisfied": {
-      "hint": "The selected runtime doesn't support something this turn needs — nothing was sent.",
+      "hint": "The selected engine doesn't support something this turn needs — nothing was sent.",
       "label": "Capability not available"
     },
     "chunkLoad": {
@@ -102,7 +102,7 @@
       "label": "Deadline exceeded"
     },
     "degradedFallback": {
-      "hint": "This turn ran on a fallback path instead of the runtime you configured.",
+      "hint": "This turn ran on a fallback path instead of the engine you configured.",
       "label": "Ran in degraded mode"
     },
     "desktopOnlyFeature": {
@@ -139,7 +139,7 @@
     },
     "environmentUnavailable": {
       "label": "Environment unavailable",
-      "hint": "The environment this conversation runs in no longer exists — pick another one in Agent Runtime settings, or retry."
+      "hint": "The environment this conversation runs in no longer exists — pick another one in Engine settings, or retry."
     },
     "eventChannelLost": {
       "hint": "Cognia stopped receiving updates from the desktop backend, so parts of the app will look frozen — reload to reconnect.",
@@ -166,11 +166,11 @@
       "label": "Not supported by this agent"
     },
     "externalAgentNotReady": {
-      "hint": "The agent for this session could not be started — open its settings to see why, or switch runtime.",
+      "hint": "The agent for this conversation could not be started — open its settings to see why, or switch engine.",
       "label": "Agent could not start"
     },
     "externalAgentNotSelected": {
-      "hint": "No external agent is selected for this session — pick one, or switch back to the built-in agent.",
+      "hint": "No external agent is selected for this conversation — pick one, or switch back to the built-in agent.",
       "label": "No agent selected"
     },
     "externalAgentRunFailed": {
@@ -198,12 +198,12 @@
       "label": "Forbidden"
     },
     "frozenModelBinding": {
-      "hint": "This session is pinned to a fixed set of models and the requested one isn't among them.",
+      "hint": "This conversation is pinned to a fixed set of models and the requested one isn't among them.",
       "label": "Model not allowed here"
     },
     "handoffChainCapped": {
-      "hint": "The members were still handing the conversation to each other when this team ran out of follow-up rounds. Raise the limit in the team's settings to let them finish.",
-      "label": "The room stopped short"
+      "hint": "The members were still handing the conversation to each other when this group chat ran out of follow-up rounds. Raise the limit in the group chat's settings to let them finish.",
+      "label": "The group chat stopped short"
     },
     "healthCheckFailed": {
       "hint": "The agent started but failed its health check — check its logs, then reconnect.",
@@ -215,7 +215,7 @@
     },
     "hostDataUnavailable": {
       "label": "Not available on this shared Host",
-      "hint": "This Host is shared by an organization, and it doesn't keep chats, files and other personal data separate per member yet. Use your own device or the shared workspace for this until that ships."
+      "hint": "This Host is shared by an organization, and it doesn't keep conversations, files and other personal data separate per member yet. Use your own device or the shared workspace for this until that ships."
     },
     "hostRestarted": {
       "label": "Stopped because the Host restarted",
@@ -223,7 +223,7 @@
     },
     "hostSessionRefused": {
       "label": "Conversation not created on the host",
-      "hint": "The paired host refused this new chat — usually this device doesn't have Agent Control on that host. Ask the host's owner to grant it, then start the chat again."
+      "hint": "The paired host refused this new conversation — usually this device doesn't have Agent Control on that host. Ask the host's owner to grant it, then start the conversation again."
     },
     "hostStateChannelUnavailable": {
       "label": "Couldn't reach your organization's Host",
@@ -271,7 +271,7 @@
     },
     "memberSendUnsupported": {
       "label": "Your organization's Host can't take this message",
-      "hint": "Members send messages, with their images and documents, to the Host. This one carries something it can't take yet, such as a context resource, an @-addressed runtime or a re-run of an earlier turn. Your text is back in the composer."
+      "hint": "Members send messages, with their images and documents, to the Host. This one carries something it can't take yet, such as a context resource, an @-addressed engine or a re-run of an earlier turn. Your text is back in the composer."
     },
     "memberUsageCapReached": {
       "label": "Monthly allowance used up",
@@ -434,8 +434,8 @@
       "hint": "Your membership or role in this organization changed while this was running, so the Host stopped it. What was already written is kept. Anything it had already done outside the Host was not undone."
     },
     "roomRunsOnServer": {
-      "hint": "This team conversation is shared, so its collaboration server runs the members. Send it from the shared conversation instead of a local room.",
-      "label": "Shared room runs on the server"
+      "hint": "This group chat is shared, so its collaboration server runs the members. Send it from the shared conversation instead of a local group chat.",
+      "label": "Shared group chat runs on the server"
     },
     "routerFusionBypassed": {
       "hint": "Router + Fusion could not reserve a background model call, so it ran on the original path and its cost is not in the ledger. Repeated failures pause the surface; check Settings → AI connections → Routing.",
@@ -478,8 +478,8 @@
       "hint": "The conversation belongs to another member or to the Host's operator, so your device can't read or change it."
     },
     "sessionResolutionFailed": {
-      "hint": "The agent couldn't resume this conversation — start a new session.",
-      "label": "Session couldn't be resumed"
+      "hint": "The agent couldn't resume this conversation — start a new conversation.",
+      "label": "Conversation couldn't be resumed"
     },
     "sessionTimeout": {
       "hint": "The model didn't respond in time — retry, or check the sidecar and connection.",
@@ -518,20 +518,20 @@
       "label": "Squad is not ready"
     },
     "stateIsolationUnsupported": {
-      "hint": "This agent is set to keep its own runtime state, but its runtime has no setting for where that state lives. Switch the agent to share the runtime's own state.",
-      "label": "Runtime can't keep separate state"
+      "hint": "This agent is set to keep its own engine state, but its engine has no setting for where that state lives. Switch the agent to share the engine's own state.",
+      "label": "Engine can't keep separate state"
     },
     "strictFailure": {
-      "hint": "The external agent failed and this session is set to strict mode, so nothing was retried elsewhere.",
+      "hint": "The external agent failed and this conversation is set to strict mode, so nothing was retried elsewhere.",
       "label": "Agent failed (strict mode)"
     },
     "supervisorMissing": {
-      "hint": "This team is set up to use a supervisor but none is configured — pick one in the team's settings.",
+      "hint": "This group chat is set up to use a supervisor but none is configured — pick one in the group chat's settings.",
       "label": "No supervisor configured"
     },
     "supervisorNotMember": {
-      "hint": "The configured supervisor isn't a member of this team any more — pick another one.",
-      "label": "Supervisor not on the team"
+      "hint": "The configured supervisor isn't a member of this group chat any more — pick another one.",
+      "label": "Supervisor not in the group chat"
     },
     "teamFileInputsFailed": {
       "label": "Couldn't fetch team files",
@@ -542,12 +542,12 @@
       "hint": "This message can't carry team files. Send them with a new message in a direct conversation turn."
     },
     "teamMissing": {
-      "hint": "The team this conversation belongs to has been deleted — pick another team, or start a new conversation.",
-      "label": "Team no longer exists"
+      "hint": "The group chat this conversation belongs to has been deleted — pick another group chat, or start a new conversation.",
+      "label": "Group chat no longer exists"
     },
     "teamSessionMissing": {
-      "hint": "This team conversation couldn't be found — it may have been deleted.",
-      "label": "Team conversation not found"
+      "hint": "This group chat couldn't be found — it may have been deleted.",
+      "label": "Group chat not found"
     },
     "timeout": {
       "hint": "The request took too long — retry, or raise the timeout.",
@@ -558,8 +558,8 @@
       "label": "Needs the desktop app"
     },
     "turnRouteUnavailable": {
-      "hint": "This message was addressed to a runtime that can't take it here — set that agent up, or send without the @ at the start.",
-      "label": "Can't send to that runtime"
+      "hint": "This message was addressed to an engine that can't take it here — set that agent up, or send without the @ at the start.",
+      "label": "Can't send to that engine"
     },
     "turnRouteWhileBusy": {
       "hint": "A reply is still running. Wait for it to finish, then send the addressed message again.",
@@ -591,7 +591,7 @@
     },
     "workspaceUnavailable": {
       "label": "Workspace unavailable",
-      "hint": "This conversation's workspace can't be resolved on this device — retry, or bind it to a folder from the session's workspace panel."
+      "hint": "This conversation's workspace can't be resolved on this device — retry, or bind it to a folder from the conversation's workspace panel."
     },
     "workspaceUnresolved": {
       "label": "No workspace for this request",
@@ -635,7 +635,7 @@
     "grantAgentControlOnTheHost": "If a Host is paired, grant this device Agent Control on it.",
     "useOfficialWorkflow": "Use this product's own official workflow for this surface.",
     "useSupportedOperations": "Stick to the operations this endpoint supports.",
-    "shareRuntimeState": "Switch the agent to share the runtime's own state, then reconnect."
+    "shareRuntimeState": "Switch the agent to share the engine's own state, then reconnect."
   },
   "severity": {
     "error": "Error",
@@ -644,11 +644,11 @@
     "warning": "Warning"
   },
   "source": {
-    "agentTeam": "Agent team",
+    "agentTeam": "Squad",
     "boundary": "Interface",
-    "chat": "Chat",
+    "chat": "Conversation",
     "connector": "Connector",
-    "execution": "Agent runtime",
+    "execution": "Engine",
     "externalAgent": "External agent",
     "inbox": "Inbox",
     "plugin": "Plugin",

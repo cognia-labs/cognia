@@ -57,7 +57,7 @@ test.describe("workflow editor — copilot tab + i18n guard", () => {
     // the loading/empty placeholder.
     await page
       .getByTestId("context-workbench-activity-rail")
-      .getByRole("button", { name: "Chat" })
+      .getByRole("button", { name: "Conversation" })
       .click()
     await expect(page.getByTestId("workflow-chat-tab")).toBeVisible({ timeout: 15_000 })
 

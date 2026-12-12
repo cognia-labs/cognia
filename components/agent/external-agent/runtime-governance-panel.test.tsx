@@ -117,7 +117,7 @@ describe("RuntimeGovernancePanel", () => {
 
     renderPanel({ inspectRuntime })
 
-    expect(await screen.findByText("No runtimes to check yet")).toBeInTheDocument()
+    expect(await screen.findByText("No engines to check yet")).toBeInTheDocument()
     expect(inspectRuntime).not.toHaveBeenCalled()
   })
 

@@ -2290,7 +2290,7 @@ describe("an external agent's own models", () => {
 
     it.each([
       ["host-update-required", /update the paired host/i],
-      ["unsupported-runtime", /its runtime has no isolated gateway launch/i],
+      ["unsupported-runtime", /its engine has no isolated gateway launch/i],
       ["no-eligible-models", /no configured provider can serve pi/i],
       ["account-locked", /account is locked/i],
       ["public-https-required", /public https/i],
@@ -2621,7 +2621,7 @@ it("clears stale accountId and notifies context handoff when switching across pr
     providerOverride: "openai",
     accountId: undefined,
   })
-  expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("fresh runtime session"))
+  expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("fresh engine session"))
 })
 
 it("allows resetting a pinned session back to its inherited default", async () => {

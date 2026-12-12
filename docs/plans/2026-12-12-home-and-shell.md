@@ -129,6 +129,15 @@
 - **范围。** 中文：智能体 / 代理（指 Agent）→ Agent；聊天、会话（指对话）→ 对话；团队（指 Room）→ 群聊；代理团队 / Agent 团队 → 小队；代理运行时 / 运行时（界面）→ 引擎。英文对应改为 conversation、group chat、Squad、engine。
 - **步骤。** 改 split sources → `pnpm i18n:build` → `pnpm lint:i18n`，必要时更新基线；修正断言文案的测试。
 - **另开任务。** 文档站里对界面的引用、CLI TUI 文案单独处理。
+- **实现说明。**
+  - 候选键按含义逐条判定，没有做全局替换：中文 3521 条候选改了约 2360 条，英文 2432 条候选改了约 1220 条。分五批并行判定，再人工复核跨批一致性。英文判定时参考同一个键的中文结论；两边结论不一致的地方回头读代码定，再改中文。
+  - 读代码定下的归属：数据导出和「发现」里的 teams 是 Room 表（群聊）；工作流的「创建 / 更新团队」节点写的是 Room 表（群聊），其余 team 节点是小队；Prompt Center 的成员覆盖属于群聊，`team-protocol` 和 `team-template` 属于小队；对话模板里的 `agent` 资源是 @Agent 提及。
+  - 保持不变的：引擎自己的会话（Claude Code、Codex、ACP、SDK 会话、导入的会话）、终端 / 浏览器 / 登录会话、沙箱运行时（外部 Agent 回执里的 runtime）、IM 平台的聊天和群、Claude Code 自己的 Agent Teams、「旁聊」这个功能名，以及搜索别名（旧词保留，方便搜到）。
+  - 设置里的标签：短标签（设置导航、输入框的引擎选择器、「设置 > 引擎」这类引用）用「引擎 / Engine」，分区标题保留「Agent 引擎 / Agent engine」。
+  - ⌘N 和托盘里的「快速对话 / Quick Chat」改为「新建对话 / New Conversation」，与侧栏按钮同名（§5 一个动作一个名字）。macOS 原生菜单和托盘的启动菜单在 Rust 里写死英文，一起改（`src-tauri/src/menu.rs`、`src-tauri/src/tray/defaults.rs`；`go-dms` 改为 Conversations，「New Agent Team」改为 New Squad）。
+  - 默认标题从「新建会话」变成「新建对话」后，标题生成器只覆盖它认得的默认标题，所以 `PLACEHOLDER_TITLES` 加上新旧两种写法。
+  - IM 的「group chat」（IM 群）在英文里和群聊同名，这次没有改：ADR 把它叫作 IM group，需要另做一次判断。
+  - 断言旧文案的单元测试和 E2E 一起更新；E2E 未运行，留到 H8。
 
 ### H8 验收
 
@@ -168,5 +177,5 @@
 | H4 实时区                                | 已完成                     | 见 git log |
 | H5 新建入口                              | 已完成                     | 见 git log |
 | H6 手机对齐                              | 已完成                     | 见 git log |
-| H7 存量用词                              | 未开始                     | —          |
+| H7 存量用词                              | 已完成                     | 见 git log |
 | H8 验收                                  | 未开始                     | —          |

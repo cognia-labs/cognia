@@ -871,7 +871,7 @@ describe("SubscriptionUsageTab — second-order insights", () => {
     expect(legend).toHaveTextContent("gpt-4.1")
 
     await user.click(screen.getByTestId("usage-cost-stack-axis-surface"))
-    expect(screen.getByTestId("usage-cost-stacked-legend")).toHaveTextContent("Chat")
+    expect(screen.getByTestId("usage-cost-stacked-legend")).toHaveTextContent("Conversation")
     expect(screen.getByTestId("usage-cost-stacked-legend")).toHaveTextContent("Workflow")
   })
 

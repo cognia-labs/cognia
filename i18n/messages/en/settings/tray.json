@@ -60,7 +60,7 @@
     "usageScope": "Counted spend",
     "usageScopeHint": "All coding tools reads other agents' local session files. Their spend is shown separately and never affects your Cognia budget."
   },
-  "emptyPicker": "No commands available — install plugins or start a chat.",
+  "emptyPicker": "No commands available — install plugins or start a conversation.",
   "hide": "Hide",
   "moveDown": "Move down",
   "moveUp": "Move up",

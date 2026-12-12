@@ -368,7 +368,7 @@
       "no-session": "Conversation scope needs the conversation the run starts from.",
       "no-workspace": "Workspace scope needs a workspace.",
       "agent-not-found": "The agent no longer exists.",
-      "external-runtime": "This agent runs on an external runtime whose prompt and tool loop Cognia does not assemble, so its harness cannot be probed here."
+      "external-runtime": "This agent runs on an external engine whose prompt and tool loop Cognia does not assemble, so its harness cannot be probed here."
     },
     "invalid": "The task is not ready.",
     "launchFailed": "The run could not start.",
@@ -444,8 +444,8 @@
     "blocked": {
       "disabled": "Harness Evolution is off.",
       "host-owned": "This device's conversations live on its host; start runs there.",
-      "no-runtime": "Runs need the desktop agent runtime, which is not available here.",
-      "external": "This agent runs on an external runtime, so its harness cannot be probed."
+      "no-runtime": "Runs need the desktop agent engine, which is not available here.",
+      "external": "This agent runs on an external engine, so its harness cannot be probed."
     },
     "openSettings": "Open settings",
     "tabs": {

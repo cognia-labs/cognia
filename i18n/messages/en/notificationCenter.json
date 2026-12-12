@@ -87,9 +87,9 @@
     "approvalBody": "\"{title}\" is waiting for your approval.",
     "approvalBodyUnnamed": "A conversation is waiting for your approval.",
     "approvalTitle": "Cognia · approval needed",
-    "errorBody": "The session ended with an error.",
+    "errorBody": "The conversation ended with an error.",
     "errorBodyNamed": "\"{title}\" ended with an error.",
-    "errorTitle": "Cognia · session error",
+    "errorTitle": "Cognia · conversation error",
     "readyBody": "Claude finished generating.",
     "readyBodyNamed": "\"{title}\" finished.",
     "readyTitle": "Cognia · response ready"
@@ -101,13 +101,13 @@
     "3h": "3 hours"
   },
   "sources": {
-    "agent-team": "Agent team",
+    "agent-team": "Squad",
     "collab": "Collaboration",
     "connector": "Messages",
     "issue": "Issues",
     "plugin": "Plugins",
     "scheduler": "Scheduler",
-    "session": "Sessions",
+    "session": "Conversations",
     "site": "Sites",
     "system": "System",
     "workflow": "Workflows"

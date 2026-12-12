@@ -8,7 +8,7 @@
   "preview": "Preview",
   "previewDocument": "Preview {title}",
   "modelView": "Model view",
-  "attachToChat": "Attach to chat",
+  "attachToChat": "Attach to conversation",
   "attachUnavailable": "The composer is unavailable or this authorization expired. Open the conversation and try again.",
   "title": "Cloud document",
   "openSystem": "Open in system browser",

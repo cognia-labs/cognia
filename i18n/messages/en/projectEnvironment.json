@@ -535,7 +535,7 @@
   "defaultBadge": "Default",
   "disabledBadge": "Disabled",
   "enabledHint": "When off, setup and actions are skipped and report success.",
-  "defaultHint": "Sessions in this workspace use it unless they pick another.",
+  "defaultHint": "Conversations in this workspace use it unless they pick another.",
   "osOverridesCount": "{count, plural, =0 {none set} one {# set} other {# set}}",
   "osOverridesHint": "On that operating system, a script here runs instead of the one above.",
   "repoReplacesSetup": "The repository's approved .cognia/workspace.json supplies the setup script, so this one does not run while it is applied.",

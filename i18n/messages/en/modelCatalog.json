@@ -13,7 +13,7 @@
   "contextWindow": "Context",
   "countSummary": "{shown} of {total}",
   "creator": "Creator",
-  "deprecated": "This model is no longer recommended for new configurations. Existing sessions keep their frozen offering.",
+  "deprecated": "This model is no longer recommended for new configurations. Existing conversations keep their frozen offering.",
   "description": "Explore canonical models and every provider-specific offering without hiding the routed upstream ID.",
   "emptyDescription": "Try a broader query, enable Advanced catalog, or change the capability filters.",
   "emptyTitle": "No matching models",

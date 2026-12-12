@@ -11,7 +11,7 @@ describe("useSpanLabels", () => {
   it("translates known operation, surface and span-kind ids", () => {
     const { result } = renderHook(() => useSpanLabels())
     expect(result.current.operation("execute_tool")).toBe("Tool call")
-    expect(result.current.surface("agent-team")).toBe("Agent team")
+    expect(result.current.surface("agent-team")).toBe("Squad")
     expect(result.current.spanKind("client")).toBe("Client")
     expect(result.current.label("operation", "invoke_agent")).toBe("Agent run")
   })

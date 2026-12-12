@@ -89,7 +89,7 @@ const MESSAGES = {
   workflowEditor: {
     rightSidebar: {
       tabs: {
-        chat: "Chat",
+        chat: "Conversation",
         inspector: "Inspector",
         problems: "Problems",
         runs: "Runs",
@@ -333,7 +333,7 @@ describe("RightSidebar", () => {
 
       // The user moves back to Chat while a node is still selected. A rail
       // click is an explicit choice, so `smartReveal` records it as pinned.
-      await user.click(screen.getByRole("button", { name: "Chat" }))
+      await user.click(screen.getByRole("button", { name: "Conversation" }))
       expect(await screen.findByTestId("mock-chat-tab")).toBeInTheDocument()
 
       // Selection grows 1 → 2 (shift-click). The auto-reveal only fires on

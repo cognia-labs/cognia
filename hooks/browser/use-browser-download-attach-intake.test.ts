@@ -92,13 +92,13 @@ it("explains a file too large to attach, and any other read failure", async () =
   requestBrowserDownloadAttach(DOWNLOAD, "chat-1")
   await waitFor(() =>
     expect(toast.error).toHaveBeenCalledWith(
-      "This file is larger than 64 MB and can't be attached to the chat."
+      "This file is larger than 64 MB and can't be attached to the conversation."
     )
   )
   readMock.mockRejectedValueOnce(new Error("outside_downloads"))
   requestBrowserDownloadAttach(DOWNLOAD, "chat-1")
   await waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith("Could not attach the file to the chat")
+    expect(toast.error).toHaveBeenCalledWith("Could not attach the file to the conversation")
   )
 })
 

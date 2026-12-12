@@ -1,5 +1,5 @@
 {
-  "description": "Search every available tool and MCP server, then build an allow- or deny-list that narrows what agents can use. Applies on top of per-character and per-session settings; deny always wins.",
+  "description": "Search every available tool and MCP server, then build an allow- or deny-list that narrows what agents can use. Applies on top of per-character and per-conversation settings; deny always wins.",
   "disabled": "Disabled",
   "loading": "Loading tool catalog…",
   "modeLabel": "Filter mode",

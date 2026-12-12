@@ -83,7 +83,7 @@ describe("DomainTransferTab", () => {
 
     expect(screen.getByText("Skills")).toBeInTheDocument()
     expect(screen.getByText("Reusable instruction blobs.")).toBeInTheDocument()
-    expect(screen.getByText("Teams")).toBeInTheDocument()
+    expect(screen.getByText("Group chats")).toBeInTheDocument()
     expect(screen.getAllByRole("button", { name: "Export" })).toHaveLength(3)
     expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(3)
   })

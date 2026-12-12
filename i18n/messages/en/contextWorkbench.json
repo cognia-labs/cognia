@@ -187,7 +187,7 @@
   "layoutScopes": {
     "workspace": {
       "title": "Workspace layout",
-      "description": "Resize the entire right workspace relative to the chat.",
+      "description": "Resize the entire right workspace relative to the conversation.",
       "narrow": "Narrow workspace",
       "wide": "Widen workspace",
       "focus": "Focus workspace"
@@ -296,7 +296,7 @@
         "observation": "Observation",
         "project-environment": "Project environment",
         "skill-draft": "Disabled skill draft",
-        "team-config": "Team configuration"
+        "team-config": "Squad configuration"
       },
       "title": "Run Review"
     },
@@ -342,7 +342,7 @@
         "goal": "Goal",
         "plan": "Plan",
         "scheduled": "Scheduled run",
-        "team": "Agent Team",
+        "team": "Squad",
         "workflow": "Workflow"
       },
       "runStatuses": {
@@ -361,7 +361,7 @@
     }
   },
   "selectionToAside": "Ask here",
-  "selectionToChat": "Add to chat",
+  "selectionToChat": "Add to conversation",
   "sessionSidechat": "Side chat",
   "sessionSources": {
     "description": "Files, web pages, retrieved context, and tools used in this conversation.",
@@ -420,12 +420,12 @@
     "noMembersDescription": "This Squad has no teammates configured.",
     "noMembersTitle": "No members yet",
     "title": "Squad",
-    "unboundDescription": "Pick a Squad from the executor control in the composer to hand this conversation to a team.",
+    "unboundDescription": "Pick a Squad from the executor control in the composer to hand this conversation to a Squad.",
     "unboundTitle": "Runs on a single agent",
     "working": "{count, plural, =0 {Idle} =1 {1 working} other {# working}}"
   },
   "teamMembersPanel": {
-    "title": "Team members"
+    "title": "Group chat members"
   },
   "unavailable": {
     "comments": {
@@ -467,23 +467,23 @@
       "title": "Capabilities",
       "manage": "Manage capabilities",
       "configured": "Skills configured for the next send",
-      "configuredHint": "Character skills and attachments follow session disable settings. Configuration does not confirm runtime loading.",
+      "configuredHint": "Character skills and attachments follow conversation disable settings. Configuration does not confirm engine loading.",
       "noneConfigured": "No character skills or next-message skill attachments configured.",
       "disabled": "Disabled",
       "unresolved": "Unavailable or still loading",
       "nextMessage": "Next message",
       "character": "Character",
-      "runtime": "Runtime capability snapshot",
+      "runtime": "Engine capability snapshot",
       "refresh": "Refresh snapshot",
       "runtimeHint": "The latest host snapshot distinguishes loaded and deferred capabilities. Entries may change after the next turn.",
-      "snapshotUnavailable": "No runtime snapshot is available yet. Start a turn on a supported connected host, then refresh.",
+      "snapshotUnavailable": "No engine snapshot is available yet. Start a turn on a supported connected host, then refresh.",
       "inventoryUnavailable": "The host snapshot does not report capability details."
     },
     "results": {
       "title": "Key results",
       "artifacts": "Artifacts",
       "files": "Changed files",
-      "unavailable": "File tracking is not available for this session yet.",
+      "unavailable": "File tracking is not available for this conversation yet.",
       "loading": "Loading recorded changes…",
       "failed": "Could not load recorded changes. Cached results may be out of date.",
       "partialFailed": "{count, plural, one {# workspace} other {# workspaces}} could not be read. Showing the changes that loaded.",
@@ -520,7 +520,7 @@
     },
     "resetRows": "Restore defaults",
     "openOverview": "Open task overview",
-    "pinCard": "Keep open beside the chat",
+    "pinCard": "Keep open beside the conversation",
     "unpinCard": "Hide card",
     "noWorkspace": "No workspace",
     "branch": "Branch {branch}",
@@ -603,7 +603,7 @@
     "refresh": "Refresh live context reading",
     "loading": "Reading this conversation's usage…",
     "empty": "No billed turns yet. Charts appear after the first reply.",
-    "windowEmpty": "The runtime has not reported what is in the window yet.",
+    "windowEmpty": "The engine has not reported what is in the window yet.",
     "modelDetail": "{turns} turns · {tokens} tokens",
     "sections": {
       "window": "Context window",
@@ -625,7 +625,7 @@
     },
     "composition": {
       "aria": "Context window: {used} of {max} tokens",
-      "ofWindow": "Shares of the whole window, as reported live by the runtime.",
+      "ofWindow": "Shares of the whole window, as reported live by the engine.",
       "ofAttributed": "Estimated from the transcript: shares of what could be attributed, not of the whole window."
     },
     "growth": {

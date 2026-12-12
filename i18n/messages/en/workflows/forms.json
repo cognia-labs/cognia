@@ -638,13 +638,13 @@
     },
     "role": {
       "assistant": "The character",
-      "deferredNote": "Posted as the user, the character only replies while its chat is open — the step reports the delivery as deferred.",
-      "hint": "Who the message is attributed to in the session.",
+      "deferredNote": "Posted as the user, the character only replies while its conversation is open — the step reports the delivery as deferred.",
+      "hint": "Who the message is attributed to in the conversation.",
       "label": "Post as",
       "user": "The user"
     },
     "sessionId": {
-      "label": "Target session id (optional)"
+      "label": "Target conversation id (optional)"
     }
   },
   "characterUpdate": {
@@ -661,8 +661,8 @@
       "label": "Character"
     },
     "sessionId": {
-      "hint": "Limit to a single chat session. Empty fires on any session for the character.",
-      "label": "Session id (optional)"
+      "hint": "Limit to a single conversation. Empty fires on any conversation for the character.",
+      "label": "Conversation id (optional)"
     }
   },
   "code": {
@@ -732,7 +732,7 @@
       "label": "Conversation key"
     },
     "sessionId": {
-      "label": "Session id"
+      "label": "Conversation id"
     },
     "sourceMessageId": {
       "label": "Source message id (optional)"
@@ -1262,11 +1262,11 @@
       "targetKind": {
         "chat": "Chat model",
         "label": "Target kind",
-        "team": "Agent team",
+        "team": "Squad",
         "workflow": "Workflow"
       },
       "teamId": {
-        "label": "Team id",
+        "label": "Squad id",
         "placeholder": "team_…"
       },
       "workflowId": {
@@ -1349,12 +1349,12 @@
       "label": "Scope",
       "options": {
         "all": "All goals",
-        "session": "Goals by session"
+        "session": "Goals by conversation"
       }
     },
     "sessionId": {
-      "hint": "Required for session scope.",
-      "label": "Session id"
+      "hint": "Required for conversation scope.",
+      "label": "Conversation id"
     },
     "windowDays": {
       "hint": "Timeline look-back window.",
@@ -1377,8 +1377,8 @@
       "label": "Goal id (optional)"
     },
     "sessionId": {
-      "hint": "Limit to goals started in a single chat session.",
-      "label": "Session id (optional)"
+      "hint": "Limit to goals started in a single conversation.",
+      "label": "Conversation id (optional)"
     },
     "status": {
       "hint": "Limit to one outcome, e.g. completed, stopped, budget, turn, timeout. Empty fires on any.",
@@ -1400,8 +1400,8 @@
       "placeholder": "Ship the release"
     },
     "sessionId": {
-      "hint": "Chat session to drive.",
-      "label": "Session id",
+      "hint": "Conversation to drive.",
+      "label": "Conversation id",
       "placeholder": "ses_"
     },
     "startPaused": {
@@ -1423,15 +1423,15 @@
     "mode": {
       "label": "Read mode",
       "options": {
-        "activeForSession": "Active for session",
+        "activeForSession": "Active for conversation",
         "all": "All goals",
-        "openForSession": "Open for session",
-        "session": "Goals by session"
+        "openForSession": "Open for conversation",
+        "session": "Goals by conversation"
       }
     },
     "sessionId": {
-      "hint": "Required for session modes.",
-      "label": "Session id"
+      "hint": "Required for conversation modes.",
+      "label": "Conversation id"
     }
   },
   "goalTemplateCommon": {
@@ -1446,8 +1446,8 @@
       "label": "Character (optional)"
     },
     "sessionId": {
-      "hint": "Chat session to drive.",
-      "label": "Session id",
+      "hint": "Conversation to drive.",
+      "label": "Conversation id",
       "placeholder": "ses_"
     }
   },
@@ -2015,7 +2015,7 @@
     "skillNoneItem": "— create new —",
     "subagent": "Select a subagent",
     "subworkflow": "Select a workflow",
-    "team": "Select a team",
+    "team": "Select a Squad",
     "tool": "Add a tool",
     "toolsUnrestricted": "No tools listed. The turn may use every tool its character or preset allows.",
     "twin": "Select a twin",
@@ -2046,7 +2046,7 @@
       "label": "Execution mode",
       "options": {
         "auto": "Auto",
-        "in_session": "In session",
+        "in_session": "In conversation",
         "orchestrated": "Orchestrated"
       }
     },
@@ -2055,8 +2055,8 @@
       "label": "Metadata JSON"
     },
     "sessionId": {
-      "hint": "Chat session that owns the plan.",
-      "label": "Session id",
+      "hint": "Conversation that owns the plan.",
+      "label": "Conversation id",
       "placeholder": "ses_"
     },
     "source": {
@@ -2067,7 +2067,7 @@
         "goal_projection": "Goal projection",
         "manual": "Manual",
         "planner_llm": "Planner LLM",
-        "team_projection": "Team projection"
+        "team_projection": "Squad projection"
       }
     },
     "steps": {
@@ -2110,9 +2110,9 @@
       "label": "Read mode",
       "options": {
         "all": "All plans",
-        "executingForSession": "Executing for session",
-        "openForSession": "Open for session",
-        "session": "Plans by session"
+        "executingForSession": "Executing for conversation",
+        "openForSession": "Open for conversation",
+        "session": "Plans by conversation"
       }
     },
     "projectId": {
@@ -2120,8 +2120,8 @@
       "label": "Project id (optional)"
     },
     "sessionId": {
-      "hint": "Required for session-scoped modes.",
-      "label": "Session id"
+      "hint": "Required for conversation-scoped modes.",
+      "label": "Conversation id"
     },
     "status": {
       "label": "Status filter",
@@ -2227,7 +2227,7 @@
       "label": "Execution mode",
       "options": {
         "auto": "Auto",
-        "in_session": "In session",
+        "in_session": "In conversation",
         "orchestrated": "Orchestrated",
         "unchanged": "Unchanged"
       }
@@ -2401,10 +2401,10 @@
       "label": "Task type",
       "options": {
         "agent": "Agent",
-        "agent-team": "Agent team",
+        "agent-team": "Squad",
         "ai-generation": "AI generation",
         "backup": "Backup",
-        "chat": "Chat",
+        "chat": "Conversation",
         "connection:outbound:send": "Connector outbound send",
         "connection:scheduled:digest": "Connector digest",
         "custom": "Custom",
@@ -2762,14 +2762,14 @@
   },
   "teamCompose": {
     "autoStart": {
-      "hint": "Run the team lifecycle immediately after composition and wait for the terminal state.",
+      "hint": "Run the Squad lifecycle immediately after composition and wait for the terminal state.",
       "label": "Start immediately"
     },
     "maxRoster": {
       "label": "Max roster size (incl. lead)"
     },
     "name": {
-      "label": "Team name (optional)"
+      "label": "Squad name (optional)"
     },
     "objective": {
       "hint": "One objective sentence. PII is redacted before any model call; composition fails closed if secrets remain.",
@@ -2797,13 +2797,13 @@
     },
     "members": {
       "add": "Add member",
-      "empty": "No members yet. A team needs at least one.",
+      "empty": "No members yet. A group chat needs at least one.",
       "hint": "['{ \"characterId\": \"...\", \"role\": \"researcher\" }']",
       "label": "Members (JSON array)",
       "rolePlaceholder": "Role (optional)"
     },
     "name": {
-      "label": "Team name"
+      "label": "Group chat name"
     },
     "orchestration": {
       "label": "Orchestration",
@@ -2823,7 +2823,7 @@
       "label": "Await completion"
     },
     "force": {
-      "hint": "Launch even inside the team's quiet-hours window.",
+      "hint": "Launch even inside the Squad's quiet-hours window.",
       "label": "Override quiet hours"
     },
     "prompt": {
@@ -2840,19 +2840,19 @@
       "options": {
         "background": "Background agent",
         "external": "External agent",
-        "team": "Another team",
+        "team": "Another Squad",
         "twin": "Digital twin"
       }
     },
     "targetAgentId": {
-      "hint": "External runtime id, e.g. claude-code or codex.",
+      "hint": "External engine id, e.g. claude-code or codex.",
       "label": "External agent id"
     },
     "targetTeamId": {
-      "label": "Target team"
+      "label": "Target Squad"
     },
     "teamId": {
-      "label": "Source team"
+      "label": "Source Squad"
     },
     "twinId": {
       "label": "Digital twin"
@@ -2866,19 +2866,19 @@
       "label": "Recipient teammate id (optional)"
     },
     "senderId": {
-      "hint": "Defaults to the team lead.",
+      "hint": "Defaults to the Squad lead.",
       "label": "Sender teammate id (optional)"
     },
     "taskId": {
       "label": "Attach to task id (optional)"
     },
     "teamId": {
-      "label": "Team"
+      "label": "Squad"
     }
   },
   "teamReconcile": {
-    "inherit": "Inherit from team config",
-    "intro": "Reconciles the per-dispatch agent branches produced so far in this run. Only meaningful inside a workspace-isolated team run.",
+    "inherit": "Inherit from Squad config",
+    "intro": "Reconciles the per-dispatch agent branches produced so far in this run. Only meaningful inside a workspace-isolated Squad run.",
     "mode": {
       "label": "Mode",
       "options": {
@@ -2907,11 +2907,11 @@
   },
   "teamRun": {
     "goal": {
-      "hint": "What you want the team to accomplish. Forwarded to the lead's planning phase.",
+      "hint": "What you want the Squad to accomplish. Forwarded to the lead's planning phase.",
       "label": "Goal / brief"
     },
     "teamId": {
-      "label": "Team id",
+      "label": "Squad id",
       "placeholder": "team_..."
     }
   },
@@ -2926,7 +2926,7 @@
       "label": "Include teammates"
     },
     "teamId": {
-      "label": "Team"
+      "label": "Squad"
     }
   },
   "teamTaskDispatch": {
@@ -2960,7 +2960,7 @@
       "placeholder": "src/a.ts, src/b.ts"
     },
     "repositoryId": {
-      "hint": "Optional. Binds the task to one repository when the team spans several.",
+      "hint": "Optional. Binds the task to one repository when the Squad spans several.",
       "label": "Repository"
     },
     "taskId": {
@@ -2976,7 +2976,7 @@
       "ui": "UI"
     },
     "teamId": {
-      "label": "Team"
+      "label": "Squad"
     },
     "title": {
       "label": "Title",
@@ -2984,7 +2984,7 @@
     }
   },
   "teamTrigger": {
-    "intro": "Fires when an agent-team run finishes. Leave the fields empty to fire for every team and every terminal status.",
+    "intro": "Fires when a Squad run finishes. Leave the fields empty to fire for every Squad and every terminal status.",
     "status": {
       "hint": "Only fire when the run ends with this status.",
       "label": "Status",
@@ -2996,8 +2996,8 @@
       }
     },
     "teamId": {
-      "hint": "Leave empty to fire for every team.",
-      "label": "Team"
+      "hint": "Leave empty to fire for every Squad.",
+      "label": "Squad"
     }
   },
   "teamUpdate": {
@@ -3006,7 +3006,7 @@
       "label": "Patch (JSON)"
     },
     "teamId": {
-      "label": "Team"
+      "label": "Group chat"
     }
   },
   "template": {
@@ -3513,7 +3513,7 @@
     },
     "triage": {
       "label": "Triage",
-      "hint": "An issue in triage waits for a person: chats and wakeups do not start an agent on it."
+      "hint": "An issue in triage waits for a person: conversations and wakeups do not start an agent on it."
     }
   },
   "issueCreate": {
@@ -3568,7 +3568,7 @@
     },
     "assigneeId": {
       "label": "Assignee id",
-      "hint": "Character id for an agent, team id for a squad."
+      "hint": "Character id for an agent, team id for a Squad."
     },
     "assigneeLabel": {
       "label": "Display name"

@@ -80,7 +80,7 @@ describe("the three starts", () => {
     createSquad.mockResolvedValue({ id: "blank_1" })
     mount()
     await userEvent.click(screen.getByTestId("squad-create-blank"))
-    expect(createSquad).toHaveBeenCalledWith({ name: "New Squad", leadName: "Team Lead" })
+    expect(createSquad).toHaveBeenCalledWith({ name: "New Squad", leadName: "Squad Lead" })
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("blank_1"))
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })

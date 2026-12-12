@@ -254,7 +254,7 @@ describe("SessionsTab — SDK-bound conversations", () => {
   it("shows the display title, the SDK id, the storage backend and the last activity", () => {
     pushSession({
       id: "placeholder",
-      title: "New chat",
+      title: "New conversation",
       engineSession: {
         engine: "claude-agent-sdk",
         nativeId: "sdk-placeholder",
@@ -281,7 +281,7 @@ describe("SessionsTab — SDK-bound conversations", () => {
     renderTab()
 
     const placeholder = screen.getByTestId("sdk-bound-row-placeholder")
-    expect(within(placeholder).getByText("New chat")).toBeInTheDocument()
+    expect(within(placeholder).getByText("New conversation")).toBeInTheDocument()
     expect(within(placeholder).getByText("sdk-placeholder")).toBeInTheDocument()
     expect(within(placeholder).getByText("Host store")).toBeInTheDocument()
     expect(within(placeholder).getByText("/repo")).toBeInTheDocument()

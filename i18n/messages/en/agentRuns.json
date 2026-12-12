@@ -65,7 +65,7 @@
     "provider_unsupported": "this provider cannot steer",
     "store_failed": "the receipt could not be stored"
   },
-  "description": "Every run — chat turns, workflows, goals, teams, delegations and background jobs — in one place.",
+  "description": "Every run — conversation turns, workflows, goals, Squads, delegations and background jobs — in one place.",
   "detail": {
     "activityOmitted": "{count, plural, one {# earlier step is not shown} other {# earlier steps are not shown}}",
     "changesIncomplete": "This change list is incomplete — some file events were not captured.",
@@ -83,7 +83,7 @@
     "notJournalled": "This run predates the execution journal, so it cannot be controlled from here.",
     "progress": "Progress",
     "selectPrompt": "Select a run to see its details.",
-    "emptyPrompt": "Nothing to inspect yet. Chat turns, workflows, goals, Squads and background jobs show up here the moment they start.",
+    "emptyPrompt": "Nothing to inspect yet. Conversation turns, workflows, goals, Squads and background jobs show up here the moment they start.",
     "filteredPrompt": "No run matches these filters. Switch back to All to see every run.",
     "sensitive": "Sensitive",
     "started": "Started",
@@ -111,9 +111,9 @@
     "waiting": "Waiting"
   },
   "kind": {
-    "agentTurn": "Chat",
+    "agentTurn": "Conversation",
     "bot": "Bot",
-    "chat": "Chat",
+    "chat": "Conversation",
     "connector": "Connector",
     "delegation": "Delegation",
     "fusion": "Routed run",
@@ -124,7 +124,7 @@
     "scheduled": "Scheduled",
     "securityScan": "Security scan",
     "subagent": "Sub-agent",
-    "team": "Team",
+    "team": "Squad",
     "workflow": "Workflow",
     "workflowStep": "Workflow step"
   },
