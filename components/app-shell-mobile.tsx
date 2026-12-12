@@ -1,28 +1,34 @@
 "use client"
 
 /**
- * Mobile shell (M4.2 / #46).
+ * The phone's chat shell (ADR-0270 §12): the same rules as the desktop's, laid
+ * out for one column.
  *
- * Replaces the multi-pane Discord-style desktop layout with a Sheet/
- * Drawer-based phone UX:
+ *   ┌────────────── Top bar (56px) ───────────────┐
+ *   │ ☰  Title · workspace chip     🔍  ✎  ⋮      │
+ *   ├─────────────────────────────────────────────┤
+ *   │                                             │
+ *   │    ChatPane: the welcome, or a conversation │
+ *   │                                             │
+ *   └─────────────────────────────────────────────┘
  *
- *   ┌────────────── Top bar (56px) ──────────────┐
- *   │ ☰   Session title              ⋯           │
- *   ├────────────────────────────────────────────┤
- *   │                                            │
- *   │              ChatPane (single-pane)        │
- *   │                                            │
- *   └────────────────────────────────────────────┘
+ * - **☰ drawer** (from the left, or an edge swipe): the rail column beside the
+ *   conversation list, with the desktop sidebar's grouping and live band. A
+ *   group chat's "+" opens its welcome. Tapping the 对话 tab while a
+ *   conversation is open opens it too (`lib/shell/chat-tab-reselect.ts`).
+ * - **✎** always starts a direct conversation: it opens the welcome, and the
+ *   first message creates the conversation.
+ * - **The workspace chip** is the phone's one workspace switcher; the drawer's
+ *   rail only shows the workspace.
+ * - **⋮** holds the current page's actions — in a conversation: Find,
+ *   Conversation settings, Share… and Delete — plus whatever bar controls the
+ *   width folded into it.
+ * - **The welcome** is the desktop's: minimal by default, with the Glance home
+ *   on the rich one; the character to start as is in the composer's More.
  *
- * Left sheet (slide-from-left): GuildRail + ChannelList — the navigation
- * surface that on desktop lives in the side rails.
- *
- * Right sheet (slide-from-bottom): per-session actions menu (settings,
- * character picker, member list when applicable, sign-out).
- *
- * Mounted via `app/(app)/page.tsx` only when `usePlatform() === "mobile"`. On
- * Tauri / web the desktop chrome (`DesktopAppShell` + `DesktopChatWorkspace`)
- * continues to render unchanged.
+ * Mounted by `app/(app)/page.tsx` when the layout is compact (a phone, or a
+ * narrow window); otherwise the desktop chrome (`DesktopAppShell` +
+ * `DesktopChatWorkspace`) renders.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -36,11 +42,10 @@ import {
   MoreVerticalIcon,
   PanelRightOpenIcon,
   SearchIcon,
-  TextSearchIcon,
-  SettingsIcon,
-  Settings2Icon,
   Share2Icon,
-  UserPlusIcon,
+  SquarePenIcon,
+  TextSearchIcon,
+  Settings2Icon,
   UsersIcon,
   XIcon,
 } from "lucide-react"
@@ -50,6 +55,10 @@ import { ChatPane } from "@/components/chat/chat-view"
 import { ArtifactWorkspaceDock } from "@/components/artifacts/artifact-workspace-dock"
 import { ArtifactDockToggle } from "@/components/artifacts/artifact-dock-toggle"
 import { CharacterPicker } from "@/components/chat/character-picker"
+import { WelcomeCharacterControl } from "@/components/chat/composer/welcome-character-control"
+import type { ComposerMoreItem } from "@/components/chat/composer/bottom-toolbar"
+import { MobileShareSheet } from "@/components/mobile/chat/mobile-share-sheet"
+import { onChatTabReselect } from "@/lib/shell/chat-tab-reselect"
 import { GuildRail } from "@/components/shell/guild-rail"
 import { PluginViewContainerPanel } from "@/components/shell/plugin-view-container-panel"
 import { CanvasShell } from "@/components/canvas/canvas-shell"
@@ -197,6 +206,7 @@ export function AppShellMobile() {
   const tRail = useTranslations("desktop.guildRail")
   const tSharedChat = useTranslations("chatCollaboration")
   const tInlineErr = useTranslations("chat.inlineError")
+  const tChat = useTranslations("chat")
   const router = useRouter()
   // Same reach contract as the desktop sidebar: grouping by workspace, or a
   // search told to reach every workspace, loads the cross-workspace list.
@@ -372,8 +382,11 @@ export function AppShellMobile() {
   }, [chatErrorMessage, canvasGuild])
 
   const [exportOpen, setExportOpen] = useState(false)
-  // The private conversation's share sheet, opened from the ⋮ menu.
+  // The private conversation's share sheet, opened from the ⋮ menu's Share…
+  // through the chooser below.
   const [sharePanelOpen, setSharePanelOpen] = useState(false)
+  // Share… (ADR-0270 §12): invite people live, or export a copy.
+  const [shareChooserOpen, setShareChooserOpen] = useState(false)
 
   // The drawer's second way in and out. The hamburger stays where it is, but a
   // phone reaches the leading edge far more easily than the top-left corner of
@@ -389,7 +402,12 @@ export function AppShellMobile() {
   // a gesture anywhere on screen, and a carousel or a swipeable row must not
   // spend it on a drawer that was never out.
   const modalSurfaceOpen =
-    memberSheetOpen || sessionSettingsOpen || searchOpen || characterPickerOpen || exportOpen
+    memberSheetOpen ||
+    sessionSettingsOpen ||
+    searchOpen ||
+    characterPickerOpen ||
+    exportOpen ||
+    shareChooserOpen
   useEdgeSwipe({
     edge: "left",
     enabled: !modalSurfaceOpen,
@@ -402,6 +420,22 @@ export function AppShellMobile() {
 
   const isTeamSession = activeSession?.kind === "team" && Boolean(activeSession.teamId)
   const activeRoomKind = roomKindOf(activeSession)
+
+  // A second tap on the 对话 tab (ADR-0270 §12): with a conversation on screen
+  // it shows the list; on the welcome there is nothing to go back to.
+  const conversationOnScreen = Boolean(activeSession) && !canvasGuild
+  // The welcome's density (ADR-0270 §6, §12): minimal by default, and the
+  // Glance home — with its layout editor in ⋮ — only on the rich one.
+  const richWelcome = useSettingsStore((s) => s.settings?.welcomeStyle) === "rich"
+  const homeLayoutInMenu = !activeSession && !canvasGuild && richWelcome
+  const pageActionsInMenu = homeLayoutInMenu || conversationOnScreen
+  useEffect(
+    () =>
+      onChatTabReselect(() => {
+        if (conversationOnScreen) setNavOpen(true)
+      }),
+    [conversationOnScreen]
+  )
   // Not offered → the share action stays in the menu, inert, with the reason.
   const sharedChatInertKey = sharedChatInertMessageKey(useSharedChatAvailability())
   const sharedChatEnabled = sharedChatInertKey === null
@@ -537,11 +571,9 @@ export function AppShellMobile() {
   // First turn from the welcome screen's hero composer. `handleSend` above is
   // bound to the pane's conversation, and on the welcome screen there is none.
   // Resolve the destination once — the conversation that became active
-  // meanwhile, or a new one — and pin the send to it, as the desktop's
+  // meanwhile, or a new one in the welcome's scope (a group chat's welcome
+  // starts it there, ADR-0270 §5) — and pin the send to it, as the desktop's
   // `handleFirstTurn` does (the store pointer has not reached this closure).
-  //
-  // A bare `create()` auto-applies the default preset, so typing a first
-  // message does not force a character pick the way the "+" button does.
   const handleFirstTurn = useCallback(
     async (
       content: SendContent,
@@ -559,18 +591,28 @@ export function AppShellMobile() {
           turnMetadata
         )
       }
+      // What the welcome composer was set to for this conversation (ADR-0270
+      // §7), read before creating it: focusing the new row ends the draft.
+      const draft = newChatDraftSeedOf(readNewChatDraft(), useChatStore.getState())
+      // The scope the welcome on screen was drawn for, as the desktop reads it.
+      const teamId = selectedGuild.kind === "team" ? selectedGuild.teamId : null
       const s = await create({
-        kind: "direct",
+        ...(teamId ? { kind: "team" as const, teamId } : { kind: "direct" as const }),
         executionLocation: newChatExecution.location,
         executionBase: newChatExecution.base,
-        // What the welcome composer was set to for this conversation (ADR-0270 §7).
-        draft: newChatDraftSeedOf(readNewChatDraft(), useChatStore.getState()),
+        draft,
       })
       select(s.id)
-      setSelectedGuild({ kind: "dm" })
-      return sendTo({ sessionId: s.id, team: false }, content, manifest, templateRun, turnMetadata)
+      if (!teamId) setSelectedGuild({ kind: "dm" })
+      return sendTo(
+        { sessionId: s.id, team: teamId !== null },
+        content,
+        manifest,
+        templateRun,
+        turnMetadata
+      )
     },
-    [create, select, setSelectedGuild, sendTo, isTeamSessionId, newChatExecution]
+    [create, select, selectedGuild, setSelectedGuild, sendTo, isTeamSessionId, newChatExecution]
   )
 
   const openSettings = (tab?: string, params?: Readonly<Record<string, string>>) => {
@@ -585,14 +627,39 @@ export function AppShellMobile() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSettingsRequest])
 
-  // Every "New chat" door on mobile (⋮ menu, drawer's list, quick-action tile,
-  // command palette, composer /clear) lands on the welcome surface — the same
-  // rule the desktop shell follows. The character picker is reachable from the
-  // welcome's own entry button and the session sheet instead.
+  // ✎, the command palette's New conversation and the Glance quick tile:
+  // the direct-chat welcome, whichever scope the shell was in (ADR-0270 §5).
+  // The reconcile clears the open conversation once the intent is newest.
   const handleNewDirect = useCallback(() => {
-    // The reconcile clears the open conversation once the intent is newest.
+    setNavOpen(false)
+    requestChatHome({ kind: "dm" })
+  }, [requestChatHome])
+  // The pane's own "new conversation" (composer /clear): home in the current
+  // scope, so a group chat's /clear lands on that group chat's welcome — the
+  // desktop's `handleCreate`.
+  const handleCreate = useCallback(() => {
     requestChatHome()
   }, [requestChatHome])
+  // The welcome composer's More (ADR-0270 §6, §12): the character the
+  // conversation starts as, as on the desktop. Its picker is mounted below.
+  const welcomeComposerMore = useMemo<readonly ComposerMoreItem[]>(
+    () => [
+      {
+        id: "character",
+        label: tChat("composer.toolbar.moreMenu.character"),
+        control: <WelcomeCharacterControl onChoose={() => setCharacterPickerOpen(true)} />,
+      },
+    ],
+    [tChat]
+  )
+  // A group chat's "+" in the drawer: its welcome (ADR-0270 §5).
+  const handleNewTeamConversation = useCallback(
+    (teamId: string) => {
+      setNavOpen(false)
+      requestChatHome({ kind: "team", teamId })
+    },
+    [requestChatHome]
+  )
 
   const switchToSession = (id: string, { closeNav }: { closeNav: boolean }) => {
     const target = sessions.find((s) => s.id === id)
@@ -748,10 +815,7 @@ export function AppShellMobile() {
                         activeSessionId={activeSessionId}
                         onSelect={handleSwitchToSession}
                         onSelectInPlace={handleSwitchInDrawer}
-                        onNewDirect={() => {
-                          setNavOpen(false)
-                          handleNewDirect()
-                        }}
+                        onNewTeamConversation={handleNewTeamConversation}
                         onDelete={remove}
                         onRename={rename}
                         onArchive={archive}
@@ -880,6 +944,20 @@ export function AppShellMobile() {
               <SearchIcon className="size-5" />
             </Button>
 
+            {/* New conversation, on every screen of this shell (ADR-0270 §12):
+              the direct-chat welcome, where the first message creates it. */}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="touch-target"
+              aria-label={tShell("newConversation")}
+              onClick={handleNewDirect}
+              data-testid="mobile-new-conversation"
+            >
+              <SquarePenIcon className="size-5" />
+            </Button>
+
             {isTeamSession || activeRoomKind ? (
               <Button
                 type="button"
@@ -923,16 +1001,15 @@ export function AppShellMobile() {
                   )}
                 </Button>
               </DropdownMenuTrigger>
+              {/* The current page's actions only (ADR-0270 §12), and the bar
+                controls the width folded in. New conversation is the bar's ✎,
+                Settings the drawer's gear and the Me tab. */}
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={handleNewDirect} data-testid="mobile-action-new-chat">
-                  <UserPlusIcon className="size-4" />
-                  <span>{tShell("newChat")}</span>
-                </DropdownMenuItem>
                 {/* The conversation's find bar opens on Ctrl/⌘F everywhere
                   else, and a phone has no keyboard to press it with. The bar
                   above searches every chat; this one searches this one. The
                   list registers the toggle while it is the pane on screen. */}
-                {activeSession && !canvasGuild ? (
+                {conversationOnScreen ? (
                   <DropdownMenuItem
                     onSelect={() =>
                       getAppRegistration("chat.search.toggle")?.handler(
@@ -993,93 +1070,68 @@ export function AppShellMobile() {
                     ) : null}
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuSeparator />
-                {/* The home layout editor's ONLY always-reachable entry. Its other
-                  door is the "Edit" button inside the quick-action grid, and
-                  that grid renders nothing once its own section is hidden — so
-                  turning it off used to be a one-way trip. */}
-                <DropdownMenuItem
-                  onSelect={() => {
-                    // Defer so the menu can close before the sheet grabs focus.
-                    setTimeout(() => setHomeLayoutOpen(true), 0)
-                  }}
-                  data-testid="mobile-action-home-layout"
-                >
-                  <LayoutGridIcon className="size-4" />
-                  <span>{tShell("homeLayout")}</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => openSettings()}
-                  data-testid="mobile-action-settings"
-                >
-                  <SettingsIcon className="size-4" />
-                  <span>{tShell("settings")}</span>
-                </DropdownMenuItem>
-                {activeSession ? (
+                {pageActionsInMenu ? <DropdownMenuSeparator /> : null}
+                {/* The welcome's own action, on the rich welcome that draws the
+                  Glance home: the layout editor's always-reachable entry. Its
+                  other door, the quick module's "Edit", renders nothing once
+                  that module is hidden. */}
+                {homeLayoutInMenu ? (
                   <DropdownMenuItem
                     onSelect={() => {
                       // Defer so the menu can close before the sheet grabs focus.
-                      setTimeout(() => {
-                        setSessionSettingsFocus(undefined)
-                        setSessionSettingsOpen(true)
-                      }, 0)
+                      setTimeout(() => setHomeLayoutOpen(true), 0)
                     }}
-                    data-testid="mobile-action-session-settings"
+                    data-testid="mobile-action-home-layout"
                   >
-                    <Settings2Icon className="size-4" />
-                    <span>{tShell("sessionSettings")}</span>
+                    <LayoutGridIcon className="size-4" />
+                    <span>{tShell("homeLayout")}</span>
                   </DropdownMenuItem>
                 ) : null}
-                {activeSession && !activeSession.collaboration ? (
-                  <DropdownMenuItem
-                    className="items-start"
-                    disabled={!sharedChatEnabled}
-                    onSelect={() => {
-                      // Defer so the menu can close before the sheet grabs focus.
-                      setTimeout(() => setSharePanelOpen(true), 0)
-                    }}
-                    data-testid="mobile-action-share-conversation"
-                  >
-                    <UsersIcon className="mt-0.5 size-4" />
-                    <span className="flex min-w-0 flex-col">
-                      <span>{tShell("shareConversation")}</span>
-                      {sharedChatInertKey ? (
-                        <span
-                          className="text-xs text-muted-foreground"
-                          data-testid="mobile-action-share-conversation-reason"
-                        >
-                          {tSharedChat(sharedChatInertKey)}
-                        </span>
-                      ) : null}
-                    </span>
-                  </DropdownMenuItem>
-                ) : null}
-                {activeSession ? (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      // Defer so the menu can close before the dialog grabs focus.
-                      setTimeout(() => setExportOpen(true), 0)
-                    }}
-                    data-testid="mobile-action-export"
-                  >
-                    <Share2Icon className="size-4" />
-                    <span>{tShell("exportConversation")}</span>
-                  </DropdownMenuItem>
-                ) : null}
-                {activeSessionId ? (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      if (!activeSessionId) return
-                      void remove(activeSessionId).catch((err) =>
-                        toast.error(err instanceof Error ? err.message : String(err))
-                      )
-                    }}
-                    data-testid="mobile-action-delete"
-                    className="text-destructive focus:text-destructive"
-                  >
-                    <XIcon className="size-4" />
-                    <span>{tShell("deleteSession")}</span>
-                  </DropdownMenuItem>
+                {conversationOnScreen ? (
+                  <>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        // Defer so the menu can close before the sheet grabs focus.
+                        setTimeout(() => {
+                          setSessionSettingsFocus(undefined)
+                          setSessionSettingsOpen(true)
+                        }, 0)
+                      }}
+                      data-testid="mobile-action-session-settings"
+                    >
+                      <Settings2Icon className="size-4" />
+                      <span>{tShell("sessionSettings")}</span>
+                    </DropdownMenuItem>
+                    {/* Sharing and export are one entry (ADR-0270 §12). A
+                      conversation that is already shared manages its people
+                      from its own strip, so Share… goes straight to export. */}
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        // Defer so the menu can close before the sheet grabs focus.
+                        setTimeout(() => {
+                          if (activeSession?.collaboration) setExportOpen(true)
+                          else setShareChooserOpen(true)
+                        }, 0)
+                      }}
+                      data-testid="mobile-action-share"
+                    >
+                      <Share2Icon className="size-4" />
+                      <span>{tShell("share")}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        if (!activeSessionId) return
+                        void remove(activeSessionId).catch((err) =>
+                          toast.error(err instanceof Error ? err.message : String(err))
+                        )
+                      }}
+                      data-testid="mobile-action-delete"
+                      className="text-destructive focus:text-destructive"
+                    >
+                      <XIcon className="size-4" />
+                      <span>{tShell("deleteSession")}</span>
+                    </DropdownMenuItem>
+                  </>
                 ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
@@ -1088,8 +1140,8 @@ export function AppShellMobile() {
         {/* A row of its own only for a conversation that IS shared — then it
           carries something live (the sync state, Request AI, the members
           trigger). A private one used to get the same bordered row for a
-          single lock button; its way in is the ⋮ menu's "Share conversation…"
-          now, which drives the same sheet. */}
+          single lock button; its way in is the ⋮ menu's Share… now, whose
+          "Invite people" drives the same sheet. */}
         {/* A shared conversation keeps its strip whatever detection says: its
           panel trigger turns inert and names the reason itself. */}
         {activeSession && (sharedChatEnabled || activeSession.collaboration) ? (
@@ -1111,6 +1163,20 @@ export function AppShellMobile() {
         ) : null}
 
         <PerfCaptureShellStatus className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border bg-destructive/5 px-3 text-xs" />
+
+        {/* Share… (ADR-0270 §12): invite people live, or export a copy. The
+          invite row stays, inert, with the reason when live sharing is not
+          offered. */}
+        {activeSession && !activeSession.collaboration ? (
+          <MobileShareSheet
+            open={shareChooserOpen}
+            onOpenChange={setShareChooserOpen}
+            inviteUnavailableReason={sharedChatInertKey ? tSharedChat(sharedChatInertKey) : null}
+            // Defer so the chooser can close before the next surface grabs focus.
+            onInvite={() => setTimeout(() => setSharePanelOpen(true), 0)}
+            onExport={() => setTimeout(() => setExportOpen(true), 0)}
+          />
+        ) : null}
 
         {/* Conversation export / share-link dialog (reuses the desktop flow;
           its download now writes to the device Files app on Capacitor). */}
@@ -1187,12 +1253,16 @@ export function AppShellMobile() {
                       }
                 }
                 onEditResend={isTeamSession ? teamChat.editAndResend : directChat.editAndResend}
-                onCreate={handleNewDirect}
+                onCreate={handleCreate}
                 onHeroSend={handleFirstTurn}
-                // `handleFirstTurn` sends into an active team room through its
-                // own router, which carries no runtime route; with no session it
-                // always creates a direct chat, which does.
-                heroRouting={!isTeamSession}
+                // Where `handleFirstTurn` delivers: into the open conversation,
+                // or a new one in the welcome's scope. A team room routes `@Name`
+                // itself and its send carries no runtime route, so the hero must
+                // not offer one there.
+                heroRouting={activeSession ? !isTeamSession : selectedGuild.kind !== "team"}
+                // A group chat's welcome names it and hides the engine (ADR-0270 §5).
+                welcomeRoomTeamId={selectedGuild.kind === "team" ? selectedGuild.teamId : undefined}
+                welcomeComposerMore={welcomeComposerMore}
                 welcomeNotice={welcomeModel.notice}
                 welcomeSendBlocked={welcomeModel.sendBlocked}
                 onOpenSettings={openSettings}
@@ -1231,15 +1301,13 @@ export function AppShellMobile() {
                   ) : undefined
                 }
                 welcomeExtras={{
-                  hideSamples: true,
-                  // Three other doors to a new conversation on this shell: the ⋮
-                  // menu, the quick-action grid, and the composer right above it
-                  // (the first send creates the session). The fourth also threw
-                  // away whatever had been typed.
+                  // The bar's ✎ and the composer right above it (the first send
+                  // creates the conversation) already start one; a button that
+                  // also threw away whatever had been typed was one too many.
                   hideNewChatAction: true,
                   // The home screen's glance: the modules pinned to it, in one
-                  // container (ADR-0225 §9). Replaces the active-runs card, the
-                  // shortcut grid and the usage dashboard.
+                  // container (ADR-0225 §9). The pane draws it on the rich
+                  // welcome only (ADR-0270 §12).
                   quickActions: <MobileGlanceHome />,
                 }}
               />

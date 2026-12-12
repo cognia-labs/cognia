@@ -61,5 +61,7 @@
   "viewTabArchived": "Archived",
   "viewTabArchivedCount": "Archived · {count}",
   "viewTabsLabel": "Conversation view",
-  "working": "Working"
+  "working": "Working",
+  "emptyLine": "No conversations yet. Tap ✎ at the top to start one.",
+  "newConversationIn": "New conversation in the {name} group chat"
 }

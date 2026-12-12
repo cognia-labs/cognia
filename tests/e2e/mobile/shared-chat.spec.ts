@@ -19,7 +19,8 @@ test.describe("mobile — shared AI chat", () => {
       defaultProvider: "anthropic",
       providerSettings: { anthropic: { enabled: true, apiKey: "test-e2e-key", baseURL: `${mockBaseUrl}/v1` } },
     })
-    await page.getByTestId("mobile-quick-action-newChat").click()
+    // The top bar's ✎ (ADR-0270 §12): the Glance quick tile is on the rich welcome only.
+    await page.getByTestId("mobile-new-conversation").click()
     const composer = page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })
     await composer.fill("Private mobile history before sharing")
     await composer.press("Enter")

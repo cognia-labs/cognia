@@ -66,7 +66,6 @@ import {
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual"
 
 import { Button } from "@/components/ui/button"
-import { ConversationCreateMenu } from "@/components/chat/conversation-create-menu"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -107,6 +106,7 @@ import {
   resolveConversationGroupBy,
   resolveConversationSidebarMetadata,
 } from "@/lib/chat/conversation-grouping"
+import { isChatsScopeGroup } from "@/lib/chat/conversation-group-preview"
 import {
   conversationSectionKey,
   inBrowsedWorkspace,
@@ -180,7 +180,12 @@ export interface MobileChannelListProps {
    * in the list then. Absent → `onSelect`.
    */
   onSelectInPlace?: (id: string) => void
-  onNewDirect: () => void
+  /**
+   * A group chat's "+": its welcome, where the first message starts the
+   * conversation in that group chat (ADR-0270 §5). The shell also puts the
+   * drawer away.
+   */
+  onNewTeamConversation: (teamId: string) => void
   onDelete: (id: string) => void | Promise<void>
   onRename: (id: string, title: string) => void | Promise<void>
   onArchive: (id: string) => void | Promise<void>
@@ -250,7 +255,7 @@ function MobileChannelListBody({
   activeSessionId,
   onSelect,
   onSelectInPlace,
-  onNewDirect,
+  onNewTeamConversation,
   onDelete,
   onRename,
   onArchive,
@@ -266,7 +271,6 @@ function MobileChannelListBody({
   onBranch,
 }: MobileChannelListProps) {
   const t = useTranslations("mobile.home")
-  const tShell = useTranslations("mobile.shell")
   // List vocabulary shared with the desktop sidebar, and the archive's own.
   const tList = useTranslations("desktop.channelList")
   const tArchive = useTranslations("conversations.archive.empty")
@@ -883,23 +887,32 @@ function MobileChannelListBody({
           }
           return (
             // The shared empty states (`conversation-list-empty-state.tsx`),
-            // their buttons raised to the 44px touch floor. A view that holds
-            // nothing offers its way out (start a chat, or back from an empty
-            // archive); a view that a search or the filters narrowed to
-            // nothing offers one exit per cause.
+            // their buttons raised to the 44px touch floor. An empty list is
+            // one line pointing at the top bar's ✎, the phone's way to start a
+            // conversation (ADR-0270 §5, §12); an empty archive offers the way
+            // back; a view that a search or the filters narrowed to nothing
+            // offers one exit per cause.
             <div
               className="[&_button]:min-h-11"
               data-testid="mobile-channel-empty"
               data-empty-kind={viewEmpty ? "view" : "narrowed"}
             >
               {viewEmpty ? (
-                <ConversationListEmptyState
-                  archived={archived}
-                  team={false}
-                  onCreate={archived ? undefined : onNewDirect}
-                  onShowActive={archived ? () => changeView("active") : undefined}
-                  className="min-h-0 py-8"
-                />
+                archived ? (
+                  <ConversationListEmptyState
+                    archived
+                    team={false}
+                    onShowActive={() => changeView("active")}
+                    className="min-h-0 py-8"
+                  />
+                ) : (
+                  <p
+                    className="px-6 py-8 text-center text-xs text-muted-foreground"
+                    data-testid="mobile-channel-empty-line"
+                  >
+                    {t("emptyLine")}
+                  </p>
+                )
               ) : (
                 <ConversationNarrowedEmptyState
                   query={query.trim()}
@@ -930,6 +943,8 @@ function MobileChannelListBody({
               countLabel={t("sectionCount", { count: item.count })}
               onToggleFolder={toggleFolder}
               onToggleGroup={setGroupCollapsed}
+              // Not in the archive: it starts nothing there, as on desktop.
+              onNewInGroup={archived ? undefined : onNewTeamConversation}
             />
           )
         case "row": {
@@ -969,7 +984,6 @@ function MobileChannelListBody({
       viewEmpty,
       activeFilters,
       archived,
-      onNewDirect,
       changeView,
       clearSearch,
       searchEverywhere,
@@ -981,6 +995,7 @@ function MobileChannelListBody({
       resetConversationFilters,
       toggleFolder,
       setGroupCollapsed,
+      onNewTeamConversation,
       activeSessionId,
       showUnreadBadges,
       unreadCountById,
@@ -1019,22 +1034,10 @@ function MobileChannelListBody({
     >
       <div className="flex shrink-0 flex-col gap-1 border-b border-border px-3 pt-2 pb-1">
         <div className="flex min-w-0 items-center gap-2">
+          {/* No "+" here: the top bar's ✎ starts a conversation, a group
+            chat's own "+" starts one there, and joining by invitation is in
+            the command palette (ADR-0270 §5, §12). */}
           <MobileChannelSearchField />
-          <ConversationCreateMenu
-            onNewConversation={onNewDirect}
-            newConversationLabel={tShell("newChat")}
-          >
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            aria-label={tShell("newChat")}
-            data-testid="mobile-channel-new"
-            className="size-11 shrink-0"
-          >
-            <PlusIcon className="size-5" />
-          </Button>
-          </ConversationCreateMenu>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -1273,13 +1276,17 @@ function SectionHeader({
   countLabel,
   onToggleFolder,
   onToggleGroup,
+  onNewInGroup,
 }: {
   item: Extract<MobileChannelListItem, { kind: "header" }>
   label: string
   countLabel: string
   onToggleFolder: (folderId: string) => void
   onToggleGroup: (key: string, collapsed: boolean) => void
+  /** A group chat's "+" (ADR-0270 §5); absent → no "+" on any header. */
+  onNewInGroup?: (teamId: string) => void
 }) {
+  const t = useTranslations("mobile.home")
   const section = item.section
   const count = (
     <>
@@ -1298,7 +1305,13 @@ function SectionHeader({
   if (section.kind === "folder" || section.kind === "group") {
     const Icon = section.kind === "folder" ? FolderIcon : CONVERSATION_GROUP_AXIS_ICON[section.axis]
     const expanded = !section.collapsed
-    return (
+    // A group chat's header: every team group but the "Chats" bucket of
+    // conversations that belong to none.
+    const groupChatId =
+      section.kind === "group" && section.axis === "team" && !isChatsScopeGroup(section)
+        ? section.group.id
+        : null
+    const toggle = (
       <button
         type="button"
         onClick={() =>
@@ -1321,6 +1334,24 @@ function SectionHeader({
         {text}
         {count}
       </button>
+    )
+    if (!groupChatId || !onNewInGroup) return toggle
+    const newLabel = t("newConversationIn", { name: label })
+    return (
+      <div className="flex min-w-0 items-center pr-1">
+        {toggle}
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          aria-label={newLabel}
+          onClick={() => onNewInGroup(groupChatId)}
+          data-testid={`mobile-channel-group-new-${groupChatId}`}
+          className="size-11 shrink-0 text-muted-foreground"
+        >
+          <PlusIcon className="size-4" aria-hidden />
+        </Button>
+      </div>
     )
   }
   return (

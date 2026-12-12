@@ -181,13 +181,15 @@ The phone renders the same module kit (`components/glance/`) at touch size, from
   refresh. Footer: Edit, the preset switch, and how fresh the reading is. Edit swaps the stack for the
   layout editor in place. The button carries a dot when something is waiting (from the Fleet mirror
   the phone already holds) or failed; below 384 px it folds into the ⋮ menu with its dot.
-- **Home screen.** The visible modules pinned with `home` render under the composer, in layout order
-  (`mobile-glance-home.tsx`). Fleet appears there only while something is running, waiting or
-  failed, and an empty shortcut list shows nothing, so the home stays as quiet as before.
+- **Home screen.** On the rich welcome (ADR-0270 §12; minimal is the default), the visible modules
+  pinned with `home` render under the composer, in layout order (`mobile-glance-home.tsx`). Fleet
+  appears there only while something is running, waiting or failed, and an empty shortcut list
+  shows nothing, so the home stays as quiet as before.
 - **Quick module.** On a phone it is the layout's own shortcut grid (`shortcuts`), not the desktop's
   tray actions.
-- **One editor** (`mobile-glance-editor.tsx`) in the drawer's edit mode and in the ⋮ menu's
-  "Home & Glance" sheet: modules, sizes, home pins (the house toggle), preset, shortcuts.
+- **One editor** (`mobile-glance-editor.tsx`) in the drawer's edit mode and in the "Home & Glance"
+  sheet, which the rich welcome's ⋮ menu opens: modules, sizes, home pins (the house toggle),
+  preset, shortcuts.
 
 Only what is on screen is built: the pinned modules while the home screen shows, every visible one
 while the drawer is open, nothing in the background.

@@ -22,7 +22,8 @@ test.describe("mobile — offline banner + outbound queue", () => {
     await bootstrapCogniaMobile(page, "standalone", {
       onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },
     })
-    await expect(page.getByTestId("mobile-quick-action-newChat")).toBeVisible()
+    // The shell is up: its top bar's ✎ is on every screen (ADR-0270 §12).
+    await expect(page.getByTestId("mobile-new-conversation")).toBeVisible()
     await waitForTestGlobals(page)
   })
 

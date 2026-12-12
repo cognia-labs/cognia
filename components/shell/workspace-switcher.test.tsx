@@ -93,7 +93,7 @@ jest.mock("next/dynamic", () => ({
     jest.requireActual("@/components/workspace/workspace-dialog-mount").WorkspaceDialogMount,
 }))
 
-import { WorkspaceSwitcher } from "./workspace-switcher"
+import { WorkspaceBadge, WorkspaceSwitcher } from "./workspace-switcher"
 import { WorkspaceDialogHost } from "@/components/workspace/workspace-dialog-host"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
@@ -553,5 +553,36 @@ describe("WorkspaceSwitcher — rail keyboard order", () => {
     const trigger = screen.getByTestId("workspace-switcher")
     expect(trigger).not.toHaveAttribute("data-sidebar-row")
     expect(trigger).not.toHaveAttribute("tabindex")
+  })
+})
+
+// ADR-0270 §12: the phone drawer's rail shows the workspace, the top bar's
+// chip switches it.
+describe("WorkspaceBadge", () => {
+  it("names the active workspace by its initial and opens nothing", () => {
+    act(() => {
+      useProjectStore.setState({
+        projects: [makeProject("p1", { name: "Backend", rootDir: "/srv" })],
+        activeProjectId: "p1",
+      })
+      useSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never })
+    })
+    render(<WorkspaceBadge />)
+    const badge = screen.getByTestId("workspace-badge")
+    expect(badge).toHaveAttribute("role", "img")
+    expect(badge).toHaveAttribute("aria-label", "active")
+    expect(badge).toHaveAttribute("title", "Backend")
+    expect(badge).toHaveTextContent("B")
+    expect(badge.tagName).toBe("SPAN")
+    expect(screen.queryByRole("button")).toBeNull()
+    fireEvent.click(badge)
+    expect(screen.queryByRole("dialog")).toBeNull()
+    act(() => useSettingsStore.setState({ settings: null }))
+  })
+
+  it("says no workspace is active when none is", () => {
+    render(<WorkspaceBadge />)
+    expect(screen.getByTestId("workspace-badge")).toHaveAttribute("aria-label", "none")
+    expect(screen.getByTestId("workspace-badge")).toHaveAttribute("title", "none")
   })
 })

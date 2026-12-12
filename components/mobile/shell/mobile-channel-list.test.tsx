@@ -141,6 +141,8 @@ jest.mock("next-intl", () => ({
       selectAll: `Select all ${vars?.count ?? 0}`,
       viewTabArchivedCount: `Archived · ${vars?.count ?? 0}`,
       folderEmpty: "Empty folder",
+      emptyLine: "No conversations yet. Tap ✎ at the top to start one.",
+      newConversationIn: `New conversation in the ${vars?.name ?? ""} group chat`,
       sectionCount: `${vars?.count ?? 0} conversations`,
       // Shared `conversationFilters` namespace (the filter menu + chips).
       clearAll: "Clear filters",
@@ -357,7 +359,7 @@ function listProps(overrides: Partial<MobileChannelListProps> = {}): MobileChann
     sessions,
     activeSessionId: null,
     onSelect: jest.fn(),
-    onNewDirect: jest.fn(),
+    onNewTeamConversation: jest.fn(),
     onDelete: jest.fn(),
     onRename: jest.fn(),
     onArchive: jest.fn(),
@@ -443,7 +445,9 @@ describe("<MobileChannelList />", () => {
       const search = screen.getByTestId("mobile-channel-search")
       expect(search).toHaveAttribute("type", "search")
       expect(search.parentElement).toHaveClass("min-w-0", "flex-1")
-      expect(screen.getByTestId("mobile-channel-new")).toHaveClass("size-11")
+      // ADR-0270 §12: the top bar's ✎ starts a conversation, so the list has
+      // no "+" of its own.
+      expect(screen.queryByTestId("mobile-channel-new")).toBeNull()
       expect(screen.getByTestId("mobile-channel-search-scope")).toHaveClass("size-11")
       expect(screen.getByTestId("mobile-channel-filter")).toHaveClass("size-11")
       expect(screen.getByTestId("mobile-channel-view-active")).toHaveClass("touch-hit")
@@ -543,6 +547,43 @@ describe("<MobileChannelList />", () => {
       })
       expect(screen.getByTestId("mobile-channel-group-team:t1")).toHaveTextContent("Squad")
       expect(screen.getByTestId("mobile-channel-group-team:__ungrouped__")).toBeInTheDocument()
+    })
+
+    // ADR-0270 §5: a group chat's "+" opens its welcome; the first message
+    // starts the conversation there.
+    it("gives each group chat a + that opens its welcome, and the Chats bucket none", async () => {
+      conversationSidebar = { groupBy: "team" }
+      teamsRef.value = [{ id: "t1", name: "Squad" }]
+      const user = userEvent.setup()
+      const { props } = renderList({
+        sessions: [
+          baseSession("s1", { title: "Standup", kind: "team", teamId: "t1", updatedAt: 100 }),
+          baseSession("s2", { title: "Solo", updatedAt: 50 }),
+        ],
+      })
+      const plus = screen.getByTestId("mobile-channel-group-new-t1")
+      expect(plus).toHaveAccessibleName("New conversation in the Squad group chat")
+      expect(plus).toHaveClass("size-11")
+      expect(screen.queryByTestId(`mobile-channel-group-new-__ungrouped__`)).toBeNull()
+      await user.click(plus)
+      expect(props.onNewTeamConversation).toHaveBeenCalledWith("t1")
+      // The "+" is its own control: the group stays open.
+      expect(setGroupCollapsed).not.toHaveBeenCalled()
+    })
+
+    it("offers no group chat + in the archive or under another grouping", () => {
+      teamsRef.value = [{ id: "t1", name: "Squad" }]
+      const teamRow = baseSession("s1", { title: "Standup", kind: "team", teamId: "t1" })
+      conversationSidebar = { groupBy: "team" }
+      channelListView = "archived"
+      const { unmount } = renderList({ sessions: [{ ...teamRow, archivedAt: 5 }] })
+      expect(screen.getByTestId("mobile-channel-row-s1")).toBeInTheDocument()
+      expect(screen.queryByTestId("mobile-channel-group-new-t1")).toBeNull()
+      unmount()
+      channelListView = "active"
+      conversationSidebar = { groupBy: "workspace" }
+      renderList({ sessions: [teamRow] })
+      expect(screen.queryByTestId("mobile-channel-group-new-t1")).toBeNull()
     })
 
     it("does not expose embedded resource sessions in the mobile conversation list", () => {
@@ -1098,27 +1139,19 @@ describe("<MobileChannelList />", () => {
       await user.click(within(row).getByTestId("swipe-action-more"))
       expect(await screen.findByTestId("mobile-channel-actions")).toHaveTextContent("Octopus Tutor")
     })
-
-    it("offers New chat in the + menu before creating a conversation", async () => {
-      const user = userEvent.setup()
-      const { props } = renderList()
-      await user.click(screen.getByTestId("mobile-channel-new"))
-      expect(props.onNewDirect).not.toHaveBeenCalled()
-      await user.click(screen.getByRole("menuitem", { name: "New chat" }))
-      expect(props.onNewDirect).toHaveBeenCalled()
-    })
   })
 
   describe("empty and loading states", () => {
-    it("offers to start a chat when there are no conversations at all", async () => {
-      const user = userEvent.setup()
-      const { props } = renderList({ sessions: [] })
+    // ADR-0270 §5, §12: one line pointing at the top bar's ✎, not a fourth
+    // way to start a conversation.
+    it("says how to start a conversation when there are none, without a button", () => {
+      renderList({ sessions: [] })
       expect(screen.getByTestId("mobile-channel-empty")).toHaveAttribute("data-empty-kind", "view")
-      expect(screen.getByTestId("channel-list-empty-state")).toBeInTheDocument()
-      // The shared state's buttons are raised to the touch floor here.
-      expect(screen.getByTestId("mobile-channel-empty")).toHaveClass("[&_button]:min-h-11")
-      await user.click(within(screen.getByTestId("channel-list-empty-state")).getByRole("button", { name: /New chat/ }))
-      expect(props.onNewDirect).toHaveBeenCalled()
+      expect(screen.getByTestId("mobile-channel-empty-line")).toHaveTextContent(
+        "No conversations yet. Tap ✎ at the top to start one."
+      )
+      expect(screen.queryByTestId("channel-list-empty-state")).toBeNull()
+      expect(within(screen.getByTestId("mobile-channel-empty")).queryByRole("button")).toBeNull()
     })
 
     it("gives an empty archive its way back to the chats, and counts the switch", async () => {

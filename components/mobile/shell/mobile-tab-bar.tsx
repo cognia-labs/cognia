@@ -3,10 +3,14 @@
 /**
  * Mobile bottom Tab Bar (Wave 2.2 / WeChat-style).
  *
- * Four tabs: 聊天 / 工作流 / 发现 / 我. Each entry pushes its own route via
+ * Four tabs: 对话 / 工作流 / 发现 / 我. Each entry pushes its own route via
  * Next's router, with a haptic selectionFeedback on switch. The bar lives
  * fixed at the bottom of the viewport and respects the iOS / Android
  * safe-area inset (handled in `mobile-shell-wrapper.tsx`).
+ *
+ * Tapping 对话 while `/` is already on screen does not navigate: it reports
+ * the tap (`lib/shell/chat-tab-reselect.ts`) and the chat shell opens the
+ * conversation list when a conversation is open (ADR-0270 §12).
  */
 
 import Link from "next/link"
@@ -18,6 +22,7 @@ import { useTransition } from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { selectionFeedback } from "@/lib/capacitor/haptics"
+import { requestChatTabReselect } from "@/lib/shell/chat-tab-reselect"
 import { MOBILE_EASE, MOBILE_DURATION, MOBILE_SPRING, STAGGER_INTERVAL } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
 import { formatBadgeCount } from "@/lib/ui/badge-count"
@@ -191,8 +196,16 @@ export function MobileTabBar({ className, badges, keyboardHidden = false }: Mobi
             aria-selected={active}
             aria-current={active ? "page" : undefined}
             data-testid={`mobile-tab-${tab.id}`}
-            onClick={() => {
+            onClick={(event) => {
               onTap()
+              // The chat tab on its own page: the shell decides what a second
+              // tap means (the list, with a conversation open). Navigating to
+              // `/` again would also drop a `?session=` deep link.
+              if (tab.id === "chat" && pathname === "/") {
+                event.preventDefault()
+                requestChatTabReselect()
+                return
+              }
               startTransition(() => {})
             }}
             initial={reduce ? false : { opacity: 0, y: 6 }}

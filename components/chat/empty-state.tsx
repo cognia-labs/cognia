@@ -110,8 +110,9 @@ interface Props {
    */
   override?: EmptyStateOverride
   /**
-   * Suppress the built-in starters. The mobile home welcome sets this to keep
-   * the screen minimal (the desktop welcome leaves it unset).
+   * Suppress the built-in starters. The chat pane sets it on a welcome with no
+   * composer for them to fill; every shell's welcome offers them otherwise
+   * (ADR-0270 §6, §12).
    */
   hideSamples?: boolean
   /**
@@ -185,14 +186,14 @@ interface Props {
    * `"minimal"` (default) is the launcher: greeting, composer, starters.
    *
    * `"rich"` adds the ambient bloom, a display-size greeting with today's date
-   * under it, and the usage overview (`statsSlot` — the desktop chat pane
-   * passes it only in this style). The chat pane forces minimal on
-   * mobile/narrow viewports.
+   * under it, and what the shell adds for it: the usage overview on the
+   * desktop (`statsSlot`), the Glance home on the phone (`quickActionsSlot`).
+   * The chat pane passes each only in this style.
    */
   welcomeStyle?: WelcomeStyle
   /**
    * When provided, a two-state Minimal | Rich switch showing the current
-   * style is drawn top right (desktop only). The chat pane wires this to
+   * style is drawn top right, on every shell. The chat pane wires this to
    * persist `AppSettings.welcomeStyle`.
    */
   onToggleStyle?: (next: WelcomeStyle) => void
@@ -381,7 +382,8 @@ export function EmptyChatState({
       )}
       data-testid={docked ? "welcome-body" : undefined}
     >
-      {/* Minimal | Rich, showing the current style (desktop only). */}
+      {/* Minimal | Rich, showing the current style. Each half reaches the
+        44px touch floor under a coarse pointer. */}
       {onToggleStyle ? (
         <div className="absolute right-3 top-3 z-20 sm:right-5 sm:top-5">
           <ToggleGroup
@@ -399,14 +401,14 @@ export function EmptyChatState({
           >
             <ToggleGroupItem
               value="minimal"
-              className="h-7 px-2 text-xs"
+              className="h-7 px-2 text-xs pointer-coarse:h-11 pointer-coarse:px-3"
               data-testid="welcome-style-minimal"
             >
               {t("style.minimal")}
             </ToggleGroupItem>
             <ToggleGroupItem
               value="rich"
-              className="h-7 px-2 text-xs"
+              className="h-7 px-2 text-xs pointer-coarse:h-11 pointer-coarse:px-3"
               data-testid="welcome-style-rich"
             >
               {t("style.rich")}

@@ -413,12 +413,13 @@ interface ChatPaneProps {
    * Mobile-home extras injected ONLY into the no-session welcome (the app
    * launch home) — not the empty-active-session state. The mobile shell passes
    * its glance home (the modules pinned to the home screen, ADR-0225 §9) as
-   * `quickActions` and suppresses the generic dev-tool starter cards.
+   * `quickActions`, which the pane draws on the rich welcome only: on the
+   * phone it is what "rich" adds, as the usage overview is on the desktop
+   * (ADR-0270 §12).
    */
   welcomeExtras?: {
     quickActions?: ReactNode
     header?: ReactNode
-    hideSamples?: boolean
     /** Drop the demoted "New chat" ghost under the hero composer. */
     hideNewChatAction?: boolean
   }
@@ -937,20 +938,19 @@ function ChatPaneContent({
     void save({ welcomeHidden: { ...settings?.welcomeHidden, [section]: true } })
   }, [])
 
-  // Welcome personalization. Mobile forces `minimal` and omits the inline
-  // toggle: the rich hero's two-column illustration has nowhere to go at phone
-  // width, so offering the switch there would be a control that does nothing.
-  // Layout question, not a runtime one: a 375px browser window renders the same
-  // `AppShellMobile` this branch is written for (`app/(app)/page.tsx` picks the shell
-  // off `useCompactLayout`), and asking `usePlatform()` handed it the rich hero
-  // whose two-column artwork this very comment says has nowhere to go at phone
-  // width. See `hooks/ui/use-compact-layout.ts` for the two questions.
+  // Welcome personalization: one stored density on every shell (ADR-0270 §6,
+  // §12), minimal unless the reader chose rich, with the two-state switch on
+  // the welcome. Rich adds the usage overview on the desktop and the Glance
+  // home on the phone (`welcomeExtras.quickActions`). Whether this is the
+  // phone shell is a layout question, not a runtime one: a 375px browser
+  // window renders the same `AppShellMobile` (`app/(app)/page.tsx` picks the
+  // shell off `useCompactLayout`; see `hooks/ui/use-compact-layout.ts`).
   const compactLayout = useCompactLayout()
   const isMobileShell = usePlatform() === "mobile" || compactLayout
   const storedWelcomeStyle = useSettingsStore((s) => s.settings?.welcomeStyle)
   const userName = useSettingsStore((s) => s.settings?.userName)
   const customHints = useSettingsStore((s) => s.settings?.welcomeHints)
-  const welcomeStyle: WelcomeStyle = isMobileShell ? "minimal" : (storedWelcomeStyle ?? "minimal")
+  const welcomeStyle: WelcomeStyle = storedWelcomeStyle ?? "minimal"
   const handleToggleWelcomeStyle = useCallback((next: WelcomeStyle) => {
     void useSettingsStore.getState().save({ welcomeStyle: next })
   }, [])
@@ -1045,7 +1045,7 @@ function ChatPaneContent({
           override={emptyState}
           // Starters fill the hero composer, so with none there is nothing
           // for them to do.
-          hideSamples={welcomeExtras?.hideSamples || !heroComposer}
+          hideSamples={!heroComposer}
           roomMembers={heroComposer ? roomMemberNames : undefined}
           // The examples of the character the welcome draft starts as
           // (ADR-0270 §7), ahead of the built-in starters.
@@ -1053,7 +1053,7 @@ function ChatPaneContent({
           workspaceAvailable={workspaceAvailable}
           hideCreateAction={welcomeExtras?.hideNewChatAction}
           headerExtraSlot={welcomeExtras?.header}
-          quickActionsSlot={welcomeExtras?.quickActions}
+          quickActionsSlot={welcomeStyle === "rich" ? welcomeExtras?.quickActions : undefined}
           executionControlsSlot={newChatExecutionControls}
           noticeSlot={welcomeNotice}
           statsSlot={statsSlot}
@@ -1066,7 +1066,7 @@ function ChatPaneContent({
           // hero has to know which density it is laying out.
           welcomeStyle={welcomeStyle}
           userName={userName}
-          onToggleStyle={isMobileShell ? undefined : handleToggleWelcomeStyle}
+          onToggleStyle={handleToggleWelcomeStyle}
           // A phone keeps the composer where every conversation has it: at the
           // bottom, in thumb reach, so the first send moves nothing.
           composerDock={isMobileShell}

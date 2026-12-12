@@ -1275,24 +1275,48 @@ describe("ChatPane", () => {
   })
 
   /**
-   * Welcome density follows the LAYOUT, not the runtime. `app/(app)/page.tsx` picks
-   * the mobile shell off `useCompactLayout()`, so a 375px browser window used
-   * to render `AppShellMobile` and then get the rich hero anyway, complete with
-   * a rich/minimal toggle the mobile shell deliberately withholds.
+   * ADR-0270 §12: the phone keeps the stored density and its switch. Rich is
+   * what adds the Glance home there (`welcomeExtras.quickActions`), as the
+   * usage overview is what it adds on the desktop — never both.
    */
-  it("forces the minimal hero and withholds the style toggle on a compact layout", () => {
+  it("keeps the stored style and the toggle on a compact layout, rich drawing the Glance home", () => {
     const { EmptyChatState } = jest.requireMock("./empty-state") as { EmptyChatState: jest.Mock }
     EmptyChatState.mockClear()
     settingsState.settings = { welcomeStyle: "rich" }
     isCompactLayout = true
+    const glance = ReactForMocks.createElement("div", { "data-testid": "glance-home" })
     try {
-      render(<ChatPane {...makeProps()} activeSession={null} />)
+      render(
+        <ChatPane {...makeProps()} activeSession={null} welcomeExtras={{ quickActions: glance }} />
+      )
       const props = EmptyChatState.mock.calls[0][0]
-      expect(props.welcomeStyle).toBe("minimal")
-      expect(props.onToggleStyle).toBeUndefined()
+      expect(props.welcomeStyle).toBe("rich")
+      expect(props.onToggleStyle).toEqual(expect.any(Function))
+      expect(props.quickActionsSlot).toBe(glance)
+      expect(props.statsSlot).toBeUndefined()
     } finally {
       isCompactLayout = false
       settingsState.settings = null
+    }
+  })
+
+  it("leaves the Glance home off the minimal welcome", () => {
+    const { EmptyChatState } = jest.requireMock("./empty-state") as { EmptyChatState: jest.Mock }
+    EmptyChatState.mockClear()
+    isCompactLayout = true
+    try {
+      render(
+        <ChatPane
+          {...makeProps()}
+          activeSession={null}
+          welcomeExtras={{ quickActions: ReactForMocks.createElement("div") }}
+        />
+      )
+      const props = EmptyChatState.mock.calls[0][0]
+      expect(props.welcomeStyle).toBe("minimal")
+      expect(props.quickActionsSlot).toBeUndefined()
+    } finally {
+      isCompactLayout = false
     }
   })
 
@@ -1336,15 +1360,10 @@ describe("ChatPane", () => {
     const { EmptyChatState } = jest.requireMock("./empty-state") as { EmptyChatState: jest.Mock }
     EmptyChatState.mockClear()
     render(
-      <ChatPane
-        {...makeProps()}
-        activeSession={null}
-        welcomeExtras={{ hideSamples: true, hideNewChatAction: true }}
-      />
+      <ChatPane {...makeProps()} activeSession={null} welcomeExtras={{ hideNewChatAction: true }} />
     )
     const props = EmptyChatState.mock.calls[0][0]
     expect(props.hideCreateAction).toBe(true)
-    expect(props.hideSamples).toBe(true)
   })
 
   it("leaves the create action alone when no caller asks for it", () => {
@@ -1577,7 +1596,7 @@ describe("ChatPane", () => {
         const props = EmptyChatState.mock.calls.at(-1)?.[0]
         expect(props).not.toHaveProperty("variant")
         expect(props?.hideCreateAction).toBe(true)
-        expect(props?.welcomeStyle).toBe("minimal")
+        expect(props?.welcomeStyle).toBe("rich")
         expect(props?.userName).toBe("Max")
         // The phone has no welcome dashboard: its usage and activity are the
         // glance modules on the home screen and in the drawer (ADR-0225 §9).

@@ -61,5 +61,7 @@
   "viewTabArchived": "已归档",
   "viewTabArchivedCount": "已归档 · {count}",
   "viewTabsLabel": "会话视图",
-  "working": "进行中"
+  "working": "进行中",
+  "emptyLine": "还没有对话，点顶栏的 ✎ 开始。",
+  "newConversationIn": "在「{name}」群聊里新建对话"
 }

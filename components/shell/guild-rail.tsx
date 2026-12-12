@@ -52,7 +52,7 @@ import { RailAccountMenu } from "./rail-account-menu"
 import { ShellLayoutDialog } from "./shell-layout-dialog"
 import { SidebarRovingGroup, SidebarRowsScope, useSidebarRowRoving } from "./sidebar-row-roving"
 import { useShellNavShortcuts } from "./use-shell-nav-shortcuts"
-import { WorkspaceSwitcher } from "./workspace-switcher"
+import { WorkspaceBadge, WorkspaceSwitcher } from "./workspace-switcher"
 import { GUILD_RAIL_WIDTH_PX, type SidebarSide } from "@/types/shell/sidebar"
 
 const log = loggers.ui
@@ -299,7 +299,13 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
                   className="flex flex-col items-center gap-2 empty:hidden"
                 />
               </SidebarRovingGroup>
-              <WorkspaceSwitcher className="size-9 rounded-panel bg-foreground/[0.06] text-foreground hover:bg-foreground/[0.09]" />
+              {/* The phone drawer shows the workspace; the top bar's chip is
+                  the phone's one switcher (ADR-0270 §12). */}
+              {variant === "sheet" ? (
+                <WorkspaceBadge className="size-9 rounded-panel bg-foreground/[0.06] text-foreground" />
+              ) : (
+                <WorkspaceSwitcher className="size-9 rounded-panel bg-foreground/[0.06] text-foreground hover:bg-foreground/[0.09]" />
+              )}
               <Separator className="my-1.5 w-4" />
               <div
                 role="group"

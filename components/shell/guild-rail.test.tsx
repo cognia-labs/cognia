@@ -102,6 +102,7 @@ jest.mock("@/components/plugins/plugin-extension-slot", () => ({
 
 jest.mock("./workspace-switcher", () => ({
   WorkspaceSwitcher: () => <div data-testid="workspace-switcher" />,
+  WorkspaceBadge: () => <div data-testid="workspace-badge" />,
 }))
 // The avatar has its own suite (`rail-account-menu.test.tsx`). The stub keeps
 // the one thing this suite checks about it: a rail button in the roving order.
@@ -809,13 +810,22 @@ test("the sheet variant renders unconditionally on a phone viewport", () => {
   expect(aside.className).toContain("flex")
 })
 
+test("the desktop rail keeps the workspace switcher", () => {
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument()
+  expect(screen.queryByTestId("workspace-badge")).toBeNull()
+})
+
 test("the sheet variant still reaches every navigation destination", async () => {
   // The regression this guards: mounted-but-invisible. Assert the actual
   // destinations, not just the container.
   const user = userEvent.setup()
   const onOpenSettings = jest.fn()
   render(withTooltipProvider(<GuildRail variant="sheet" onOpenSettings={onOpenSettings} />))
-  expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument()
+  // The drawer shows the workspace; the phone's top-bar chip switches it
+  // (ADR-0270 §12).
+  expect(screen.getByTestId("workspace-badge")).toBeInTheDocument()
+  expect(screen.queryByTestId("workspace-switcher")).toBeNull()
   expect(screen.getByLabelText("chatHome")).toBeInTheDocument()
   expect(screen.getByLabelText("canvas")).toBeInTheDocument()
   // The phone's account page is the Me tab; the drawer's rail adds no avatar.

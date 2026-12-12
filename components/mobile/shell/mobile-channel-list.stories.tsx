@@ -34,7 +34,7 @@ const meta = {
     sessions,
     activeSessionId: "s-today",
     onSelect: fn(),
-    onNewDirect: fn(),
+    onNewTeamConversation: fn(),
     onDelete: fn(),
     onRename: fn(),
     onArchive: fn(),

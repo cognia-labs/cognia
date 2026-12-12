@@ -161,4 +161,43 @@ export function WorkspaceSwitcher({ variant = "rail", className }: WorkspaceSwit
   )
 }
 
+/**
+ * The active workspace's initial, display only — the phone drawer's rail
+ * (ADR-0270 §12). The phone has one workspace switcher, the chip in its top
+ * bar; a second one in the drawer offered the same list behind a different
+ * door. The badge keeps the column's look and still says which workspace the
+ * list beside it belongs to.
+ */
+export function WorkspaceBadge({ className }: { className?: string }) {
+  const t = useTranslations("workspace.switcher")
+  const projects = useProjectStore((s) => s.projects)
+  const activeProjectId = useProjectStore((s) => s.activeProjectId)
+  const active = projects.find((p) => p.id === activeProjectId) ?? null
+  const label = active ? t("active", { name: active.name }) : t("none")
+  const initial = active?.name.trim().charAt(0).toUpperCase()
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={active?.name ?? t("none")}
+      data-testid="workspace-badge"
+      className={cn(
+        "flex size-10 items-center justify-center rounded-2xl text-muted-foreground",
+        className
+      )}
+    >
+      <NavigationIcon
+        id="workspace"
+        fallback={
+          initial ? (
+            <span className="text-sm font-semibold">{initial}</span>
+          ) : (
+            <FolderIcon className="size-5" />
+          )
+        }
+      />
+    </span>
+  )
+}
+
 export default WorkspaceSwitcher

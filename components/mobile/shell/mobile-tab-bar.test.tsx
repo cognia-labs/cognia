@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event"
 
 import { MobileTabBar, pickActiveTabId } from "./mobile-tab-bar"
 import { ME_ENTRIES } from "@/components/mobile/me/me-entries"
+import { onChatTabReselect } from "@/lib/shell/chat-tab-reselect"
 
 const pathnameMock = jest.fn(() => "/")
 jest.mock("next/navigation", () => ({
@@ -120,6 +121,49 @@ describe("<MobileTabBar />", () => {
     render(<MobileTabBar />)
     await user.click(screen.getByTestId("mobile-tab-discover"))
     expect(selectionFeedbackMock).toHaveBeenCalled()
+  })
+
+  // ADR-0270 §12: a second tap on 对话 is the chat shell's to answer (the
+  // conversation list), not a navigation to the page already on screen.
+  it("reports a tap on the chat tab while / is on screen instead of navigating", async () => {
+    const user = userEvent.setup()
+    const reselect = jest.fn()
+    const unsubscribe = onChatTabReselect(reselect)
+    render(<MobileTabBar />)
+    const clickEvents: MouseEvent[] = []
+    const tab = screen.getByTestId("mobile-tab-chat")
+    tab.addEventListener("click", (event) => clickEvents.push(event))
+    await user.click(tab)
+    unsubscribe()
+    expect(reselect).toHaveBeenCalledTimes(1)
+    expect(clickEvents[0]?.defaultPrevented).toBe(true)
+    expect(selectionFeedbackMock).toHaveBeenCalled()
+  })
+
+  it("navigates to / from another route without reporting a reselect", async () => {
+    pathnameMock.mockReturnValue("/workflows")
+    const user = userEvent.setup()
+    const reselect = jest.fn()
+    const unsubscribe = onChatTabReselect(reselect)
+    render(<MobileTabBar />)
+    const clickEvents: MouseEvent[] = []
+    const tab = screen.getByTestId("mobile-tab-chat")
+    tab.addEventListener("click", (event) => clickEvents.push(event))
+    await user.click(tab)
+    unsubscribe()
+    expect(reselect).not.toHaveBeenCalled()
+    expect(clickEvents[0]?.defaultPrevented).toBe(false)
+  })
+
+  it("never reports a reselect for another tab on its own page", async () => {
+    pathnameMock.mockReturnValue("/discover")
+    const user = userEvent.setup()
+    const reselect = jest.fn()
+    const unsubscribe = onChatTabReselect(reselect)
+    render(<MobileTabBar />)
+    await user.click(screen.getByTestId("mobile-tab-discover"))
+    unsubscribe()
+    expect(reselect).not.toHaveBeenCalled()
   })
 
   it("slides off-screen and blocks pointer events when keyboardHidden", () => {

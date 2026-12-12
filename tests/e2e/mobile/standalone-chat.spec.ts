@@ -53,12 +53,13 @@ test.describe("mobile — standalone chat", () => {
 
   test("@smoke @critical sending a message streams and restores the reply", async ({ page }) => {
     await page.goto("/")
-    // The chat tab lands on the quick-actions home. Its "New chat" door lands
-    // on the welcome surface (not a character picker); the live composer
-    // there creates the session on its first send.
-    const newChat = page.getByTestId("mobile-quick-action-newChat")
-    await expect(newChat).toBeVisible({ timeout: 20_000 })
-    await newChat.click()
+    // The chat tab lands on the welcome (ADR-0270 §1). The top bar's ✎ — the
+    // phone's New conversation on every screen (§12) — lands there too, not on
+    // a character picker; the live composer creates the session on its first
+    // send.
+    const newConversation = page.getByTestId("mobile-new-conversation")
+    await expect(newConversation).toBeVisible({ timeout: 20_000 })
+    await newConversation.click()
     await expect(
       page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })
     ).toBeVisible({ timeout: 20_000 })

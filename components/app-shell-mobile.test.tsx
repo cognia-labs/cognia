@@ -213,9 +213,13 @@ jest.mock("@/lib/db/sessions", () => ({
 }))
 
 const loadSettings = jest.fn().mockResolvedValue(undefined)
+// The welcome's stored density (ADR-0270 §12); null = nothing stored.
+const settingsRef: { current: { welcomeStyle?: "minimal" | "rich" } | null } = { current: null }
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: Object.assign(
-    <T,>(selector: (s: { load: typeof loadSettings }) => T): T => selector({ load: loadSettings }),
+    <T,>(
+      selector: (s: { load: typeof loadSettings; settings: typeof settingsRef.current }) => T
+    ): T => selector({ load: loadSettings, settings: settingsRef.current }),
     { getState: () => ({ settings: { apiKey: "k" } }) }
   ),
 }))
@@ -356,10 +360,17 @@ const welcomeNoticeRef: {
 } = { current: null }
 const welcomeExtrasRef: {
   current: {
-    hideSamples?: boolean
     hideNewChatAction?: boolean
     quickActions?: React.ReactNode
     header?: React.ReactNode
+  } | null
+} = { current: null }
+/** What the shell handed the pane for its welcome scope and composer. */
+const welcomePaneRef: {
+  current: {
+    welcomeRoomTeamId?: string
+    welcomeComposerMore?: ReadonlyArray<{ id: string; label: string; control: React.ReactNode }>
+    onCreate?: () => void
   } | null
 } = { current: null }
 jest.mock("@/components/chat/chat-view", () => ({
@@ -375,7 +386,13 @@ jest.mock("@/components/chat/chat-view", () => ({
     heroRouting,
     welcomeNotice,
     welcomeSendBlocked,
+    welcomeRoomTeamId,
+    welcomeComposerMore,
+    onCreate,
   }: {
+    welcomeRoomTeamId?: string
+    welcomeComposerMore?: ReadonlyArray<{ id: string; label: string; control: React.ReactNode }>
+    onCreate?: () => void
     activeSession?: ChatSession | null
     welcomeNotice?: React.ReactNode
     welcomeSendBlocked?: boolean
@@ -393,15 +410,24 @@ jest.mock("@/components/chat/chat-view", () => ({
     heroSendRef.current = onHeroSend
     welcomeExtrasRef.current = welcomeExtras ?? null
     welcomeNoticeRef.current = { notice: welcomeNotice, sendBlocked: welcomeSendBlocked }
+    welcomePaneRef.current = { welcomeRoomTeamId, welcomeComposerMore, onCreate }
     return (
       <div
         data-testid="chat-pane"
+        data-welcome-room={welcomeRoomTeamId ?? ""}
         data-show-header={showHeader === false ? "false" : "true"}
         data-has-plan-resume={onResumeAfterPlanApproval ? "true" : "false"}
         data-composer-disabled={composerDisabled ? "true" : "false"}
         data-hero-routing={String(heroRouting)}
       >
         {runtimeNotice}
+        {/* The welcome composer's More rows, drawn where the pane would. */}
+        {welcomeComposerMore?.map((item) => (
+          <div key={item.id} data-testid={`welcome-more-${item.id}`} data-label={item.label}>
+            {item.control}
+          </div>
+        ))}
+        <button data-testid="chat-create-stub" onClick={() => onCreate?.()} />
         <button
           data-testid="chat-send-stub"
           onClick={() => {
@@ -457,6 +483,34 @@ jest.mock("@/components/chat/character-picker", () => ({
     characterPickerProps.push(props)
     return props.open ? <div data-testid="char-picker" /> : null
   },
+}))
+// The welcome's character row (ADR-0270 §6): its own suite covers the draft;
+// here it only has to open the shell's picker.
+jest.mock("@/components/chat/composer/welcome-character-control", () => ({
+  WelcomeCharacterControl: ({ onChoose }: { onChoose: () => void }) => (
+    <button data-testid="welcome-character-entry" onClick={onChoose} />
+  ),
+}))
+// Share… chooser (ADR-0270 §12): its own suite covers the rows; the shell
+// decides what each choice opens.
+jest.mock("@/components/mobile/chat/mobile-share-sheet", () => ({
+  MobileShareSheet: (props: {
+    open: boolean
+    inviteUnavailableReason?: string | null
+    onInvite: () => void
+    onExport: () => void
+  }) =>
+    props.open ? (
+      <div data-testid="mobile-share-sheet-stub">
+        <span data-testid="mobile-share-invite-reason">{props.inviteUnavailableReason ?? ""}</span>
+        <button
+          data-testid="mobile-share-invite-stub"
+          disabled={Boolean(props.inviteUnavailableReason)}
+          onClick={props.onInvite}
+        />
+        <button data-testid="mobile-share-export-stub" onClick={props.onExport} />
+      </div>
+    ) : null,
 }))
 jest.mock("@/components/chat/tool-approval-dialog", () => ({
   ToolApprovalDialog: () => null,
@@ -516,7 +570,7 @@ jest.mock("@/components/mobile/shell/mobile-channel-list", () => ({
   MobileChannelList: (props: {
     onSelect: (id: string) => void
     onSelectInPlace?: (id: string) => void
-    onNewDirect: () => void
+    onNewTeamConversation: (teamId: string) => void
   }) => {
     channelListPropsRef.current = props as unknown as Record<string, unknown>
     return (
@@ -526,7 +580,10 @@ jest.mock("@/components/mobile/shell/mobile-channel-list", () => ({
           data-testid="channel-select-in-place-stub"
           onClick={() => props.onSelectInPlace?.("s-2")}
         />
-        <button data-testid="channel-new-direct-stub" onClick={props.onNewDirect} />
+        <button
+          data-testid="channel-new-team-stub"
+          onClick={() => props.onNewTeamConversation("t-1")}
+        />
         {/* A row owns its horizontal drags (see <SwipeRow>). */}
         <div data-swipe-row="" data-testid="channel-row-stub" />
         <div data-testid="channel-body-stub" />
@@ -674,6 +731,7 @@ jest.mock("@/stores/artifact/artifact-dock-layout-store", () => ({
 import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
 import { MobileGlanceHome } from "@/components/mobile/glance/mobile-glance-home"
 import { AppShellMobile } from "./app-shell-mobile"
+import { requestChatTabReselect } from "@/lib/shell/chat-tab-reselect"
 import { WelcomeNoModelCard } from "@/components/onboarding/welcome-no-model-card"
 
 beforeEach(() => {
@@ -714,6 +772,8 @@ beforeEach(() => {
   artifactDockState = { dockCollapsed: true, unreadArtifact: false, toggleDock: toggleArtifactDock }
   inboxUnreadRef.current = 0
   welcomeExtrasRef.current = null
+  welcomePaneRef.current = null
+  settingsRef.current = null
   welcomeNoticeRef.current = null
   mockLiveModelAccess = true
   glanceActionsRef.current = null
@@ -934,7 +994,7 @@ describe("<AppShellMobile />", () => {
     const user = userEvent.setup()
     render(<AppShellMobile />)
     await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await waitFor(() => expect(screen.getByTestId("mobile-action-new-chat")).toBeInTheDocument())
+    await screen.findByRole("menu")
     expect(screen.queryByTestId("mobile-action-find-in-conversation")).toBeNull()
   })
 
@@ -953,7 +1013,7 @@ describe("<AppShellMobile />", () => {
 
     act(() => jobCenterProps.current?.onIdleChange?.(false))
     await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await waitFor(() => expect(screen.getByTestId("mobile-action-new-chat")).toBeInTheDocument())
+    await screen.findByRole("menu")
     expect(screen.queryByTestId("mobile-action-job-center")).toBeNull()
   })
 
@@ -966,7 +1026,7 @@ describe("<AppShellMobile />", () => {
     expect(screen.getByTestId("chat-artifact-dock-toggle")).toBeInTheDocument()
 
     await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await waitFor(() => expect(screen.getByTestId("mobile-action-new-chat")).toBeInTheDocument())
+    await screen.findByRole("menu")
     expect(screen.queryByTestId("mobile-action-inbox")).toBeNull()
     expect(screen.queryByTestId("mobile-action-artifacts")).toBeNull()
   })
@@ -1019,7 +1079,8 @@ describe("<AppShellMobile />", () => {
     render(<AppShellMobile />)
     const extras = lastWelcomeExtras()
     expect(extras.hideNewChatAction).toBe(true)
-    expect(extras.hideSamples).toBe(true)
+    // Starters show on the phone too (ADR-0270 §12): nothing asks to hide them.
+    expect(extras).not.toHaveProperty("hideSamples")
     const home = extras.quickActions as React.ReactElement
     expect(home.type).toBe(MobileGlanceHome)
     expect(screen.queryByTestId("mobile-glance-editor-sheet")).toBeNull()
@@ -1030,8 +1091,10 @@ describe("<AppShellMobile />", () => {
   })
 
   // The home can show nothing at all (every module unpinned or quiet), so this
-  // is the editor's only unconditional door.
-  it("opens the home-layout editor from the overflow menu", async () => {
+  // is the editor's door that never goes away — on the rich welcome, the one
+  // that draws the Glance home (ADR-0270 §12).
+  it("opens the home-layout editor from the overflow menu on the rich welcome", async () => {
+    settingsRef.current = { welcomeStyle: "rich" }
     const user = userEvent.setup()
     render(<AppShellMobile />)
     await user.click(screen.getByTestId("mobile-actions-trigger"))
@@ -1039,6 +1102,25 @@ describe("<AppShellMobile />", () => {
     await waitFor(() =>
       expect(screen.getByTestId("mobile-glance-editor-sheet")).toBeInTheDocument()
     )
+  })
+
+  it("keeps the home-layout entry off the minimal welcome and out of a conversation", async () => {
+    const user = userEvent.setup()
+    const { unmount } = render(<AppShellMobile />)
+    await user.click(screen.getByTestId("mobile-actions-trigger"))
+    await screen.findByRole("menu")
+    expect(screen.queryByTestId("mobile-action-home-layout")).toBeNull()
+    unmount()
+
+    settingsRef.current = { welcomeStyle: "rich" }
+    sessionsRef.current = [
+      { id: "s-1", title: "x", kind: "direct", createdAt: 0, updatedAt: 0 } as ChatSession,
+    ]
+    activeSessionId = "s-1"
+    render(<AppShellMobile />)
+    await user.click(screen.getByTestId("mobile-actions-trigger"))
+    await screen.findByTestId("mobile-action-share")
+    expect(screen.queryByTestId("mobile-action-home-layout")).toBeNull()
   })
 
   describe("glance (ADR-0225 §9)", () => {
@@ -1073,7 +1155,7 @@ describe("<AppShellMobile />", () => {
       const trigger = screen.getByTestId("mobile-actions-trigger")
       expect(within(trigger).queryByTestId("mobile-glance-folded-dot")).toBeNull()
       await user.click(trigger)
-      await waitFor(() => expect(screen.getByTestId("mobile-action-new-chat")).toBeInTheDocument())
+      await screen.findByRole("menu")
       expect(screen.queryByTestId("mobile-action-glance")).toBeNull()
     })
 
@@ -1085,7 +1167,7 @@ describe("<AppShellMobile />", () => {
       await waitFor(() => expect(screen.getByTestId("command-palette-stub")).toBeInTheDocument())
       act(() => actions?.newChat())
       // The reconcile clears the open conversation once the intent is newest.
-      expect(requestChatHome).toHaveBeenCalled()
+      expect(requestChatHome).toHaveBeenCalledWith({ kind: "dm" })
     })
 
     it("resumes a conversation through the shell's own session switch", async () => {
@@ -1418,7 +1500,7 @@ describe("<AppShellMobile />", () => {
     expect(screen.getByTestId("shared-mobile-controls")).toHaveTextContent("s-1")
   })
 
-  it("spends no row on a private conversation's sharing — the ⋮ menu opens its sheet", async () => {
+  it("spends no row on a private conversation's sharing — ⋮ → Share… → Invite people opens its sheet", async () => {
     sessionsRef.current = [
       { id: "s-1", title: "Greetings", kind: "direct", createdAt: 0, updatedAt: 0 } as ChatSession,
     ]
@@ -1430,13 +1512,17 @@ describe("<AppShellMobile />", () => {
     expect(panel).toHaveAttribute("data-trigger", "none")
     expect(panel).toHaveAttribute("data-open", "false")
     await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await user.click(await screen.findByTestId("mobile-action-share-conversation"))
+    await user.click(await screen.findByTestId("mobile-action-share"))
+    expect(await screen.findByTestId("mobile-share-sheet-stub")).toBeInTheDocument()
+    expect(screen.getByTestId("mobile-share-invite-reason")).toHaveTextContent("")
+    await user.click(screen.getByTestId("mobile-share-invite-stub"))
     await waitFor(() =>
       expect(screen.getByTestId("shared-mobile-controls")).toHaveAttribute("data-open", "true")
     )
+    expect(screen.queryByTestId("single-export-dialog")).toBeNull()
   })
 
-  it("gives a shared conversation its live strip, and no second way in from ⋮", async () => {
+  it("gives a shared conversation its live strip, and ⋮ → Share… goes straight to export", async () => {
     sessionsRef.current = [
       {
         id: "s-1",
@@ -1462,8 +1548,11 @@ describe("<AppShellMobile />", () => {
       "inline"
     )
     await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await waitFor(() => expect(screen.getByTestId("mobile-action-new-chat")).toBeInTheDocument())
-    expect(screen.queryByTestId("mobile-action-share-conversation")).not.toBeInTheDocument()
+    await user.click(await screen.findByTestId("mobile-action-share"))
+    // Its people are managed from the strip; a one-row chooser would be a
+    // question with one answer.
+    expect(await screen.findByTestId("single-export-dialog")).toHaveTextContent("s-1")
+    expect(screen.queryByTestId("mobile-share-sheet-stub")).toBeNull()
   })
 
   it("spends no row on the sharing control while shared chat is not offered, and says why in ⋮", async () => {
@@ -1484,11 +1573,14 @@ describe("<AppShellMobile />", () => {
       expect(screen.queryByTestId("mobile-shared-session-strip")).not.toBeInTheDocument()
       expect(screen.queryByTestId("shared-mobile-controls")).not.toBeInTheDocument()
       await user.click(screen.getByTestId("mobile-actions-trigger"))
-      const share = await screen.findByTestId("mobile-action-share-conversation")
-      expect(share).toHaveAttribute("aria-disabled", "true")
-      expect(screen.getByTestId("mobile-action-share-conversation-reason")).toHaveTextContent(
+      await user.click(await screen.findByTestId("mobile-action-share"))
+      expect(await screen.findByTestId("mobile-share-invite-reason")).toHaveTextContent(
         "unavailable.no_server"
       )
+      expect(screen.getByTestId("mobile-share-invite-stub")).toBeDisabled()
+      // Export is still there.
+      await user.click(screen.getByTestId("mobile-share-export-stub"))
+      expect(await screen.findByTestId("single-export-dialog")).toBeInTheDocument()
     } finally {
       mockSharedChatEnabled = true
     }
@@ -1585,36 +1677,164 @@ describe("<AppShellMobile />", () => {
     expect(screen.queryByTestId("mobile-members-trigger")).not.toBeInTheDocument()
   })
 
-  it("lands ⋮ → 'New chat' on the welcome surface, not the character picker", async () => {
-    // Every New chat door on this shell goes to the welcome screen (the picker
-    // is reachable from the welcome's own entry). The old assertion here
-    // expected the picker, which that change stopped opening.
-    const user = userEvent.setup()
-    render(<AppShellMobile />)
+  describe("new conversation (ADR-0270 §5, §12)", () => {
+    it("puts ✎ in the top bar on the welcome and in a conversation", () => {
+      const { unmount } = render(<AppShellMobile />)
+      expect(screen.getByTestId("mobile-new-conversation")).toHaveAccessibleName("newConversation")
+      unmount()
+      sessionsRef.current = [
+        { id: "s-1", title: "x", kind: "direct", createdAt: 0, updatedAt: 0 } as ChatSession,
+      ]
+      activeSessionId = "s-1"
+      render(<AppShellMobile />)
+      expect(screen.getByTestId("mobile-new-conversation")).toBeInTheDocument()
+    })
 
-    await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await waitFor(() => expect(screen.getByTestId("mobile-action-new-chat")).toBeInTheDocument())
-    await user.click(screen.getByTestId("mobile-action-new-chat"))
+    it("lands ✎ on the direct-chat welcome from a group chat, not the character picker", async () => {
+      selectedGuild = { kind: "team", teamId: "t-1" }
+      sessionsRef.current = [
+        {
+          id: "room-A",
+          title: "room-A",
+          kind: "team",
+          teamId: "t-1",
+          createdAt: 0,
+          updatedAt: 0,
+        } as ChatSession,
+      ]
+      activeSessionId = "room-A"
+      const user = userEvent.setup()
+      render(<AppShellMobile />)
+      await user.click(screen.getByTestId("mobile-new-conversation"))
+      expect(requestChatHome).toHaveBeenCalledWith({ kind: "dm" })
+      expect(screen.queryByTestId("char-picker")).toBeNull()
+    })
 
-    await waitFor(() => expect(requestChatHome).toHaveBeenCalled())
-    expect(screen.queryByTestId("char-picker")).toBeNull()
+    it("keeps New conversation and Settings out of ⋮", async () => {
+      sessionsRef.current = [
+        { id: "s-1", title: "x", kind: "direct", createdAt: 0, updatedAt: 0 } as ChatSession,
+      ]
+      activeSessionId = "s-1"
+      const user = userEvent.setup()
+      render(<AppShellMobile />)
+      await user.click(screen.getByTestId("mobile-actions-trigger"))
+      await screen.findByTestId("mobile-action-share")
+      expect(screen.queryByTestId("mobile-action-new-chat")).toBeNull()
+      expect(screen.queryByTestId("mobile-action-settings")).toBeNull()
+      expect(screen.getByTestId("mobile-action-find-in-conversation")).toBeInTheDocument()
+      expect(screen.getByTestId("mobile-action-session-settings")).toBeInTheDocument()
+      expect(screen.getByTestId("mobile-action-delete")).toBeInTheDocument()
+    })
+
+    it("sends the pane's own New (composer /clear) home in the current scope", async () => {
+      selectedGuild = { kind: "team", teamId: "t-1" }
+      sessionsRef.current = [
+        {
+          id: "room-A",
+          title: "room-A",
+          kind: "team",
+          teamId: "t-1",
+          createdAt: 0,
+          updatedAt: 0,
+        } as ChatSession,
+      ]
+      activeSessionId = "room-A"
+      const user = userEvent.setup()
+      render(<AppShellMobile />)
+      await user.click(screen.getByTestId("chat-create-stub"))
+      expect(requestChatHome).toHaveBeenCalledWith()
+    })
+
+    it("opens a group chat's welcome from its + in the drawer, and puts the drawer away", async () => {
+      const user = userEvent.setup()
+      render(<AppShellMobile />)
+      await user.click(screen.getByTestId("mobile-nav-trigger"))
+      await user.click(await screen.findByTestId("channel-new-team-stub"))
+      expect(requestChatHome).toHaveBeenCalledWith({ kind: "team", teamId: "t-1" })
+      await waitFor(() => expect(screen.queryByTestId("mobile-nav-sheet")).toBeNull())
+    })
+
+    it("names the group chat on its welcome and routes by member there", () => {
+      selectedGuild = { kind: "team", teamId: "t-1" }
+      render(<AppShellMobile />)
+      expect(screen.getByTestId("chat-pane")).toHaveAttribute("data-welcome-room", "t-1")
+      expect(screen.getByTestId("chat-pane")).toHaveAttribute("data-hero-routing", "false")
+    })
+
+    it("gives the direct-chat welcome no scope and its runtime routing", () => {
+      render(<AppShellMobile />)
+      expect(screen.getByTestId("chat-pane")).toHaveAttribute("data-welcome-room", "")
+      expect(screen.getByTestId("chat-pane")).toHaveAttribute("data-hero-routing", "true")
+    })
+
+    it("starts the first conversation in the group chat whose welcome it is", async () => {
+      selectedGuild = { kind: "team", teamId: "t-1" }
+      create.mockResolvedValue({ id: "room-new", kind: "team", teamId: "t-1" })
+      render(<AppShellMobile />)
+      const heroSend = heroSendRef.current
+      if (!heroSend) throw new Error("ChatPane rendered without onHeroSend")
+      await act(async () => {
+        await heroSend("hello @Ada")
+      })
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ kind: "team", teamId: "t-1" }))
+      expect(select).toHaveBeenCalledWith("room-new")
+      expect(teamSend).toHaveBeenCalledWith(
+        "hello @Ada",
+        expect.objectContaining({ sessionId: "room-new" })
+      )
+      expect(directSend).not.toHaveBeenCalled()
+      // The scope is already the group chat's.
+      expect(setSelectedGuild).not.toHaveBeenCalledWith({ kind: "dm" })
+    })
   })
 
-  it("hands a picked character to the welcome draft instead of creating a conversation", () => {
-    characterPickerProps.length = 0
-    render(<AppShellMobile />)
-    expect(characterPickerProps.at(-1)?.onPick).toBe(mockPickWelcomeCharacter)
+  describe("character (ADR-0270 §6, §12)", () => {
+    it("opens the picker from the welcome composer's More", async () => {
+      const user = userEvent.setup()
+      render(<AppShellMobile />)
+      expect(screen.getByTestId("welcome-more-character")).toHaveAttribute(
+        "data-label",
+        "composer.toolbar.moreMenu.character"
+      )
+      expect(screen.queryByTestId("char-picker")).toBeNull()
+      await user.click(screen.getByTestId("welcome-character-entry"))
+      expect(await screen.findByTestId("char-picker")).toBeInTheDocument()
+    })
+
+    it("hands a picked character to the welcome draft instead of creating a conversation", () => {
+      characterPickerProps.length = 0
+      render(<AppShellMobile />)
+      expect(characterPickerProps.at(-1)?.onPick).toBe(mockPickWelcomeCharacter)
+    })
   })
 
-  it("routes to /settings via the actions menu → 'Settings'", async () => {
-    const user = userEvent.setup()
-    render(<AppShellMobile />)
+  describe("the 对话 tab, tapped again (ADR-0270 §12)", () => {
+    it("opens the conversation list while a conversation is open", async () => {
+      sessionsRef.current = [
+        { id: "s-1", title: "x", kind: "direct", createdAt: 0, updatedAt: 0 } as ChatSession,
+      ]
+      activeSessionId = "s-1"
+      render(<AppShellMobile />)
+      expect(screen.queryByTestId("mobile-nav-sheet")).toBeNull()
+      act(() => requestChatTabReselect())
+      expect(await screen.findByTestId("mobile-nav-sheet")).toBeInTheDocument()
+    })
 
-    await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await waitFor(() => expect(screen.getByTestId("mobile-action-settings")).toBeInTheDocument())
-    await user.click(screen.getByTestId("mobile-action-settings"))
+    it("does nothing on the welcome, and nothing over the Canvas", () => {
+      const { unmount } = render(<AppShellMobile />)
+      act(() => requestChatTabReselect())
+      expect(screen.queryByTestId("mobile-nav-sheet")).toBeNull()
+      unmount()
 
-    await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/settings"))
+      sessionsRef.current = [
+        { id: "s-1", title: "x", kind: "direct", createdAt: 0, updatedAt: 0 } as ChatSession,
+      ]
+      activeSessionId = "s-1"
+      selectedGuild = { kind: "canvas" }
+      render(<AppShellMobile />)
+      act(() => requestChatTabReselect())
+      expect(screen.queryByTestId("mobile-nav-sheet")).toBeNull()
+    })
   })
 
   it("routes to /inbox/all via the top-bar inbox button", async () => {
@@ -1668,7 +1888,7 @@ describe("<AppShellMobile />", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("nope"))
   })
 
-  it("export action opens the conversation export dialog for the active session", async () => {
+  it("Share… → Export opens the conversation export dialog for the active session", async () => {
     sessionsRef.current = [
       {
         id: "s-1",
@@ -1685,7 +1905,8 @@ describe("<AppShellMobile />", () => {
     expect(screen.queryByTestId("single-export-dialog")).not.toBeInTheDocument()
 
     await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await user.click(await screen.findByTestId("mobile-action-export"))
+    await user.click(await screen.findByTestId("mobile-action-share"))
+    await user.click(await screen.findByTestId("mobile-share-export-stub"))
 
     const dialog = await screen.findByTestId("single-export-dialog")
     expect(dialog).toHaveTextContent("s-1")
@@ -1802,15 +2023,17 @@ describe("<AppShellMobile />", () => {
     expect(screen.getByTestId("mobile-chat-runtime-notice")).toBeInTheDocument()
   })
 
-  it("hides the export action when there is no active session", async () => {
+  it("offers no conversation actions on the welcome, where there is no conversation", async () => {
     sessionsRef.current = []
     activeSessionId = null
 
     const user = userEvent.setup()
     render(<AppShellMobile />)
     await user.click(screen.getByTestId("mobile-actions-trigger"))
-    await waitFor(() => expect(screen.getByTestId("mobile-action-new-chat")).toBeInTheDocument())
-    expect(screen.queryByTestId("mobile-action-export")).not.toBeInTheDocument()
+    await screen.findByRole("menu")
+    for (const id of ["share", "session-settings", "delete", "find-in-conversation"]) {
+      expect(screen.queryByTestId(`mobile-action-${id}`)).not.toBeInTheDocument()
+    }
   })
 
   it("opens guild settings via guild rail's settings button (and closes drawer)", async () => {

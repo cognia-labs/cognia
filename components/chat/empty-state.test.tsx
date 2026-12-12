@@ -143,6 +143,14 @@ describe("<EmptyChatState />", () => {
     expect(screen.getByRole("radio", { name: "style.rich" })).not.toBeChecked()
   })
 
+  // The phone draws the switch too (ADR-0270 §12): a finger gets the 44px floor.
+  it("raises each half of the switch to the touch floor under a coarse pointer", () => {
+    render(<EmptyChatState {...baseProps()} onToggleStyle={jest.fn()} />)
+    for (const id of ["welcome-style-minimal", "welcome-style-rich"]) {
+      expect(screen.getByTestId(id)).toHaveClass("h-7", "pointer-coarse:h-11")
+    }
+  })
+
   it("switches to the other style and ignores a click on the current one", async () => {
     const onToggleStyle = jest.fn()
     const user = userEvent.setup()

@@ -5,9 +5,9 @@
  *
  * The home shell keeps driving it from its search bar and quick-action grid
  * (`open` / `onOpenChange`), and keeps owning the two shell-specific effects:
- * "new chat" opens the character picker, and selecting a session also closes
- * the navigation drawer. Everything else — scopes, filters, every provider —
- * is the same dialog the desktop mounts.
+ * "New conversation" opens the direct-chat welcome, and selecting a session
+ * also closes the navigation drawer. Everything else — scopes, filters, every
+ * provider, joining by invitation — is the same dialog the desktop mounts.
  */
 
 import { useMemo } from "react"
@@ -18,7 +18,7 @@ import type { GlobalSearchHost } from "@/hooks/global-search/use-global-search-a
 export interface MobileCommandPaletteProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Start a new chat (opens the shell's character picker). */
+  /** Start a new conversation (the shell's direct-chat welcome). */
   onNewChat: () => void
   /** Resume a session by id. */
   onSelectSession: (id: string) => void
