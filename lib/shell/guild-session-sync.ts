@@ -61,7 +61,7 @@ export function isChatHomeActive(
  *
  * `guildWins` is true when the guild was chosen more recently than the active
  * session (the user clicked a team / DM in the rail) and false when the session
- * was chosen more recently (resume, fork, deletion, cold start). That recency
+ * was chosen more recently (resume, fork, deletion, deep link). That recency
  * ordering is what lets a deliberate team click win over a stale active session
  * while a resumed session still pulls the guild over to match it.
  *
@@ -70,6 +70,12 @@ export function isChatHomeActive(
  *   the CTA / "+" create a conversation explicitly — never silently here)
  * - session wins, has active session → move the guild to that session's bucket
  * - session wins, active was cleared → resume a sibling in the current guild
+ *
+ * A cold start resumes nothing (ADR-0270 §1): until a conversation is chosen in
+ * this run the direct-chat home is the welcome surface. Choosing one — a row, a
+ * deep link, a notification, the new conversation the welcome creates — stamps
+ * the session epoch and ends the cold start; picking a team is a choice too and
+ * still opens that team's latest conversation.
  */
 export function planGuildReconcile(args: {
   guild: SelectedGuild
@@ -92,9 +98,23 @@ export function planGuildReconcile(args: {
    * session is resumed — an active session is cleared and nothing replaces it.
    */
   homeRequested?: boolean
+  /**
+   * Whether a conversation has been chosen in this run (`activeSessionEpoch`
+   * stamped at least once). The active session itself is never persisted, so
+   * false means the app has just started and nothing was opened yet.
+   */
+  conversationChosen: boolean
   sessions: readonly ChatSession[]
 }): GuildReconcileAction {
-  const { guild, guildWins, activeSession, activeSessionPending, homeRequested, sessions } = args
+  const {
+    guild,
+    guildWins,
+    activeSession,
+    activeSessionPending,
+    homeRequested,
+    conversationChosen,
+    sessions,
+  } = args
 
   // Canvas / plugin-view guilds render their own panes — never touch sessions.
   if (guild.kind !== "dm" && guild.kind !== "team") return { type: "none" }
@@ -104,6 +124,10 @@ export function planGuildReconcile(args: {
 
   // Home wins over both epochs below: land on welcome instead of resuming.
   if (homeRequested) return activeSession ? { type: "clear" } : { type: "none" }
+
+  // Cold start: the direct-chat home is the welcome until a conversation is
+  // chosen, so the latest one is not resumed behind the user's back.
+  if (!activeSession && !conversationChosen && guild.kind === "dm") return { type: "none" }
 
   const belongs = activeSession ? sessionMatchesGuild(activeSession, guild) : false
   if (belongs) return { type: "none" }

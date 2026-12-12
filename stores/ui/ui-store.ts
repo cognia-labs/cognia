@@ -47,6 +47,11 @@ export type SelectedGuild =
 export type MemberStatus = "idle" | "thinking" | "errored"
 
 interface UIState {
+  /**
+   * The chat scope (direct, a team, Canvas, a plugin view). Never persisted:
+   * every run starts in the direct scope on the welcome (ADR-0270 §1), and a
+   * deep link or a resumed conversation moves it from there.
+   */
   selectedGuild: SelectedGuild
   setSelectedGuild: (g: SelectedGuild) => void
   /**
@@ -600,12 +605,13 @@ export const useUIStore = create<UIState>()(
           // localStorage) must not be able to hide every conversation with no
           // visible cause — normalize it back into the known shape on rehydrate.
           conversationFilters: resolveConversationFilters(p.conversationFilters),
+          // The scope is not restored, even from a blob an earlier build wrote.
+          selectedGuild: current.selectedGuild,
         }
       },
       // Don't persist member statuses (tied to in-flight requests that died)
       // or stop requests (one-shot, transient). `findOpen` is transient too.
       partialize: (s) => ({
-        selectedGuild: s.selectedGuild,
         scratchpadCollapsed: s.scratchpadCollapsed,
         predictionSetupHintHidden: s.predictionSetupHintHidden,
         // The user's value: a fold the row budget borrowed is not a preference.

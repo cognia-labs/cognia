@@ -65,6 +65,7 @@ describe("planGuildReconcile", () => {
     expect(
       planGuildReconcile({
         guild: { kind: "canvas" },
+        conversationChosen: true,
         guildWins: true,
         activeSession: session({ kind: "direct" }),
         sessions: [],
@@ -79,6 +80,7 @@ describe("planGuildReconcile", () => {
     expect(
       planGuildReconcile({
         guild: dm,
+        conversationChosen: true,
         guildWins: true,
         activeSession: null,
         activeSessionPending: true,
@@ -88,6 +90,7 @@ describe("planGuildReconcile", () => {
     expect(
       planGuildReconcile({
         guild: teamA,
+        conversationChosen: true,
         guildWins: false,
         activeSession: null,
         activeSessionPending: true,
@@ -101,6 +104,7 @@ describe("planGuildReconcile", () => {
     expect(
       planGuildReconcile({
         guild: teamA,
+        conversationChosen: true,
         guildWins: true,
         activeSession: active,
         sessions: [active],
@@ -117,6 +121,7 @@ describe("planGuildReconcile", () => {
       expect(
         planGuildReconcile({
           guild: teamA,
+          conversationChosen: true,
           guildWins: true,
           activeSession: session({ id: "d", kind: "direct" }),
           sessions,
@@ -128,6 +133,7 @@ describe("planGuildReconcile", () => {
       expect(
         planGuildReconcile({
           guild: teamA,
+          conversationChosen: true,
           guildWins: true,
           activeSession: session({ id: "d", kind: "direct" }),
           sessions: [session({ id: "d", kind: "direct" })],
@@ -139,6 +145,7 @@ describe("planGuildReconcile", () => {
       expect(
         planGuildReconcile({
           guild: teamA,
+          conversationChosen: true,
           guildWins: true,
           activeSession: null,
           sessions: [],
@@ -150,6 +157,7 @@ describe("planGuildReconcile", () => {
       expect(
         planGuildReconcile({
           guild: dm,
+          conversationChosen: true,
           guildWins: true,
           activeSession: session({ id: "t", kind: "team", teamId: "A" }),
           sessions: [],
@@ -159,16 +167,23 @@ describe("planGuildReconcile", () => {
 
     it("is a no-op for an empty DM bucket with nothing already active", () => {
       expect(
-        planGuildReconcile({ guild: dm, guildWins: true, activeSession: null, sessions: [] })
+        planGuildReconcile({
+          guild: dm,
+          guildWins: true,
+          activeSession: null,
+          conversationChosen: true,
+          sessions: [],
+        })
       ).toEqual({ type: "none" })
     })
   })
 
-  describe("session wins (resume / fork / cold start)", () => {
+  describe("session wins (resume / fork / deletion / deep link)", () => {
     it("pulls the guild over to the active session's bucket", () => {
       expect(
         planGuildReconcile({
           guild: dm,
+          conversationChosen: true,
           guildWins: false,
           activeSession: session({ id: "t", kind: "team", teamId: "A" }),
           sessions: [],
@@ -180,6 +195,7 @@ describe("planGuildReconcile", () => {
       expect(
         planGuildReconcile({
           guild: teamA,
+          conversationChosen: true,
           guildWins: false,
           activeSession: null,
           sessions: [session({ id: "t1", kind: "team", teamId: "A", updatedAt: 3 })],
@@ -189,7 +205,84 @@ describe("planGuildReconcile", () => {
 
     it("does nothing when there is no active session and no sibling (no recreate on delete)", () => {
       expect(
-        planGuildReconcile({ guild: teamA, guildWins: false, activeSession: null, sessions: [] })
+        planGuildReconcile({
+          guild: teamA,
+          guildWins: false,
+          activeSession: null,
+          conversationChosen: true,
+          sessions: [],
+        })
+      ).toEqual({ type: "none" })
+    })
+  })
+
+  describe("cold start (ADR-0270 §1)", () => {
+    const earlier = [
+      session({ id: "d1", kind: "direct", updatedAt: 3 }),
+      session({ id: "t1", kind: "team", teamId: "A", updatedAt: 5 }),
+    ]
+
+    it("lands on the welcome instead of resuming the latest conversation", () => {
+      expect(
+        planGuildReconcile({
+          guild: dm,
+          guildWins: false,
+          activeSession: null,
+          conversationChosen: false,
+          sessions: earlier,
+        })
+      ).toEqual({ type: "none" })
+    })
+
+    it("keeps the welcome when the direct scope is picked before anything is opened", () => {
+      // Canvas → Conversations re-selects the direct scope; that is not a
+      // conversation choice, so the home stays the welcome.
+      expect(
+        planGuildReconcile({
+          guild: dm,
+          guildWins: true,
+          activeSession: null,
+          conversationChosen: false,
+          sessions: earlier,
+        })
+      ).toEqual({ type: "none" })
+    })
+
+    it("still opens a team's latest conversation when the user picks the team", () => {
+      expect(
+        planGuildReconcile({
+          guild: teamA,
+          guildWins: true,
+          activeSession: null,
+          conversationChosen: false,
+          sessions: earlier,
+        })
+      ).toEqual({ type: "select", sessionId: "t1" })
+    })
+
+    it("follows a deep link: the linked conversation is a choice and pulls the scope over", () => {
+      // `?session=`, a permalink or a notification selects the conversation,
+      // which stamps the session epoch before the reconcile sees it.
+      expect(
+        planGuildReconcile({
+          guild: dm,
+          guildWins: false,
+          activeSession: earlier[1],
+          conversationChosen: true,
+          sessions: earlier,
+        })
+      ).toEqual({ type: "sync-guild", guild: { kind: "team", teamId: "A" } })
+    })
+
+    it("keeps the open conversation on an in-app return to the home", () => {
+      expect(
+        planGuildReconcile({
+          guild: dm,
+          guildWins: false,
+          activeSession: earlier[0],
+          conversationChosen: true,
+          sessions: earlier,
+        })
       ).toEqual({ type: "none" })
     })
   })

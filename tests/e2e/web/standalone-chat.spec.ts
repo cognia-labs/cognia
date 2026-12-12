@@ -8,6 +8,7 @@
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import { reloadIntoConversation } from "../helpers/reopen-conversation"
 
 interface PersistedChatRow {
   database: string
@@ -118,9 +119,13 @@ test.describe("web — standalone chat", () => {
           )
       })
 
-      await test.step("Reload and restore persisted conversation", async () => {
+      await test.step("Reload and reopen the persisted conversation", async () => {
+        // A cold start lands on the welcome (ADR-0270 §1): the conversation
+        // reopens through its link, from what the account database kept.
         await page.goto("about:blank")
         await page.goto("/", { waitUntil: "domcontentloaded" })
+        await expect(page.getByTestId("welcome-composer")).toBeVisible({ timeout: 20_000 })
+        await reloadIntoConversation(page, "ping from ordinary web standalone")
         await expect(page.getByText("ping from ordinary web standalone").first()).toBeVisible({
           timeout: 20_000,
         })

@@ -266,7 +266,6 @@ describe("useUIStore", () => {
       expect(raw).not.toBeNull()
       const parsed = JSON.parse(raw as string) as { state: Record<string, unknown> }
       expect(parsed.state).toEqual({
-        selectedGuild: { kind: "team", teamId: "t1" },
         scratchpadCollapsed: { ts1: true },
         predictionSetupHintHidden: false,
         sidebarCollapsed: false,
@@ -283,10 +282,32 @@ describe("useUIStore", () => {
         statusBarCollapsed: true,
         webTitleBarEnabled: true,
       })
-      // Transient fields explicitly excluded
+      // Transient fields explicitly excluded — the chat scope among them: a
+      // run always starts in the direct scope (ADR-0270 §1).
+      expect(parsed.state.selectedGuild).toBeUndefined()
       expect(parsed.state.memberStatus).toBeUndefined()
       expect(parsed.state.stopRequestedFor).toBeUndefined()
       expect(parsed.state.pendingSettingsRequest).toBeUndefined()
+    })
+  })
+
+  describe("chat scope on a new run", () => {
+    it("starts in the direct scope even when an earlier build saved another one", async () => {
+      useUIStore.setState({ selectedGuild: { kind: "dm" } })
+      window.localStorage.setItem(
+        "cognia-ui",
+        JSON.stringify({
+          state: { selectedGuild: { kind: "team", teamId: "t1" }, sidebarWidth: 320 },
+          version: 3,
+        })
+      )
+      await act(async () => {
+        await useUIStore.persist.rehydrate()
+      })
+      const { result } = renderHook(() => useUIStore())
+      expect(result.current.selectedGuild).toEqual({ kind: "dm" })
+      // The rest of the blob still restores.
+      expect(result.current.sidebarWidth).toBe(320)
     })
   })
 

@@ -6,6 +6,7 @@ import {
   setCogniaSettings,
   readDexieRows,
 } from "../helpers/db-reset"
+import { reloadIntoConversation } from "../helpers/reopen-conversation"
 
 // Keep the mock collaboration transport owned by Playwright: the production
 // service worker otherwise forwards requests outside page.route interception.
@@ -86,7 +87,9 @@ test.describe("web — shared AI chat", () => {
       .toBe(2)
     await expect(page.getByText(/conversation is now shared/i)).toBeVisible()
 
-    await page.reload({ waitUntil: "domcontentloaded" })
+    // A reload lands on the welcome (ADR-0270 §1); reopen the shared
+    // conversation through its link.
+    await reloadIntoConversation(page, "Private history before sharing")
     await openTaskSummary(page)
     await expect(
       page.getByRole("button", { name: "Open shared conversation controls" })
@@ -101,7 +104,7 @@ test.describe("web — shared AI chat", () => {
     await expect(
       page.getByRole("button", { name: "Open shared conversation controls" })
     ).toBeVisible()
-    await page.reload({ waitUntil: "domcontentloaded" })
+    await reloadIntoConversation(page, "Private history before sharing")
     await openTaskSummary(page)
 
     await page.getByRole("button", { name: "Open shared conversation controls" }).click()

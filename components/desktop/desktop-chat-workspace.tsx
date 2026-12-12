@@ -51,6 +51,7 @@ import { useUIStore } from "@/stores/ui"
 import { openSessionForReading } from "@/lib/chat/unread-marker"
 import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
 import { useSessionRunStatusMap } from "@/hooks/chat/use-session-run-status-map"
+import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
@@ -58,7 +59,6 @@ import {
   resolveConversationSearchOptions,
 } from "@/lib/chat/conversation-search-scope"
 import { useProjectStore } from "@/stores/project/project-store"
-import { isChatHomeActive, planGuildReconcile } from "@/lib/shell/guild-session-sync"
 import { SETTINGS_ROUTE, settingsHref } from "@/lib/settings/deep-link"
 import type { SettingsSectionId } from "@/components/settings/settings-nav-config"
 import { loggers } from "@cognia/logging"
@@ -150,8 +150,6 @@ export function DesktopChatWorkspace() {
   const teamChat = useTeamChat()
 
   const errorMessage = useChatStore((s) => s.errorMessage)
-  const activeSessionEpoch = useChatStore((s) => s.activeSessionEpoch)
-  const clearActiveSession = useChatStore((s) => s.clearActiveSession)
 
   const loadSettings = useSettingsStore((s) => s.load)
   // Which edge the conversation sidebar takes. The nav rail already follows
@@ -160,28 +158,13 @@ export function DesktopChatWorkspace() {
   // jumping to the other one whenever the user lands on `/`.
   const sidebarSide = useSettingsStore((s) => s.settings?.sidebarSide ?? DEFAULT_SIDEBAR_SIDE)
   const selectedGuild = useUIStore((s) => s.selectedGuild)
-  const selectedGuildEpoch = useUIStore((s) => s.selectedGuildEpoch)
   const setSelectedGuild = useUIStore((s) => s.setSelectedGuild)
-  const chatHomeEpoch = useUIStore((s) => s.chatHomeEpoch)
   const requestChatHome = useUIStore((s) => s.requestChatHome)
-  const activeProjectId = useProjectStore((s) => s.activeProjectId)
   const activeProject = useProjectStore((s) =>
     s.projects.find((project) => project.id === s.activeProjectId)
   )
   const pendingSettingsRequest = useUIStore((s) => s.pendingSettingsRequest)
   const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
-
-  // The sidebar may list every workspace, but guild reconciliation must only
-  // resume conversations from the workspace that owns the chat pane. Otherwise
-  // an absent foreign active id is selected again on every navigation-epoch
-  // update, producing a maximum-update-depth loop.
-  const guildSessions = useMemo(
-    () =>
-      activeProjectId
-        ? sessions.filter((session) => !session.projectId || session.projectId === activeProjectId)
-        : sessions,
-    [sessions, activeProjectId]
-  )
 
   const [lastErrorShown, setLastErrorShown] = useState<string | null>(null)
   const [characterPickerOpen, setCharacterPickerOpen] = useState(false)
@@ -213,60 +196,15 @@ export function DesktopChatWorkspace() {
     })
   }, [shellReadSessionId])
 
-  // Keep the active chat session in lockstep with the selected guild. The two
-  // live in separate stores (guild in useUIStore, session in useChatStore), so
-  // when they disagree we reconcile by navigation epoch: whichever the user
-  // touched most recently wins. A deliberate team click in the rail resumes
-  // that team's most recent conversation; a team with no conversations lands
-  // on the welcome empty state (the CTA / "+" create one explicitly — the
-  // reconcile never silently inserts a session row). A session resumed from
-  // elsewhere still pulls the guild over to match it. A New-chat request
-  // (`chatHomeEpoch` newest) lands on the welcome surface instead — without
-  // the explicit intent the first rule above would resume the latest
-  // conversation right back.
-  useEffect(() => {
-    if (!mounted) return
-    const action = planGuildReconcile({
-      guild: selectedGuild,
-      guildWins: selectedGuildEpoch > activeSessionEpoch,
-      activeSession,
-      // `useSessions` resolves the active id against Dexie, not against the
-      // (eventually-consistent) list, so a conversation that was just created
-      // reconciles as itself instead of looking deleted for a render.
-      activeSessionPending: activeSessionState === "pending",
-      homeRequested: isChatHomeActive(chatHomeEpoch, selectedGuildEpoch, activeSessionEpoch),
-      sessions: guildSessions,
-    })
-    switch (action.type) {
-      case "none":
-        break
-      case "select":
-        log.info("auto-select session", { sessionId: action.sessionId })
-        select(action.sessionId)
-        break
-      case "clear":
-        // A reconcile-driven clear must not stamp a nav epoch — doing so
-        // would outrank the intent that produced it and bounce straight back.
-        clearActiveSession()
-        break
-      case "sync-guild":
-        log.info("auto guild-switch from active session", { target: action.guild })
-        setSelectedGuild(action.guild)
-        break
-    }
-  }, [
-    mounted,
-    selectedGuild,
-    selectedGuildEpoch,
-    chatHomeEpoch,
-    activeSessionEpoch,
-    guildSessions,
+  // Keep the open conversation in lockstep with the selected chat scope —
+  // the rule the phone shell follows too; a cold start lands on the welcome.
+  useGuildSessionReconcile({
+    enabled: mounted,
+    sessions,
     activeSession,
     activeSessionState,
     select,
-    clearActiveSession,
-    setSelectedGuild,
-  ])
+  })
 
   // The chat pane renders the active session's failure as an inline card with
   // its actions, so a toast on top only announced it twice (surface-router

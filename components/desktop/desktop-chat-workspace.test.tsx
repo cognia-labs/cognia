@@ -397,10 +397,23 @@ beforeEach(() => {
   for (const m of Object.values(teamChatMock)) m.mockClear()
 })
 
-test("auto-selects a matching session on first render and logs", async () => {
+test("lands a cold start on the welcome instead of resuming the latest conversation (ADR-0270 §1)", async () => {
   sessionsRef.current = [
     { id: "s-1", title: "x", kind: "direct", createdAt: 0, updatedAt: 0 } as unknown as ChatSession,
   ]
+  activeSessionEpoch = 0
+  render(<DesktopChatWorkspace />)
+  // Let the mount effect and the reconcile settle before asserting a negative.
+  await act(async () => {})
+  expect(select).not.toHaveBeenCalled()
+  expect(logInfo).not.toHaveBeenCalledWith("auto-select session", expect.anything())
+})
+
+test("resumes the latest conversation after one was chosen in this run and closed", async () => {
+  sessionsRef.current = [
+    { id: "s-1", title: "x", kind: "direct", createdAt: 0, updatedAt: 0 } as unknown as ChatSession,
+  ]
+  activeSessionEpoch = 1
   render(<DesktopChatWorkspace />)
   await waitFor(() =>
     expect(logInfo).toHaveBeenCalledWith(
@@ -962,7 +975,7 @@ test("pane callbacks dispatch by session kind (team → useTeamChat, direct → 
   expect(directChatMock.stop).toHaveBeenCalledWith("d-1")
   expect(directChatMock.interruptAndSteer).toHaveBeenCalledWith("d-1")
   expect(directChatMock.flushSteer).toHaveBeenCalledWith("d-1")
-  expect(directChatMock.regenerate).toHaveBeenCalledWith("d-1")
+  expect(directChatMock.regenerate).toHaveBeenCalledWith("d-1", undefined, undefined)
   expect(directChatMock.editAndResend).toHaveBeenCalledWith("m2", "edited", "d-1")
   expect(props.respondToApproval).toBeUndefined()
 })

@@ -108,6 +108,12 @@ type PaneSendStub = (
 const paneSendRef: { current: PaneSendStub | undefined } = { current: undefined }
 const heroSendRef: { current: PaneSendStub | undefined } = { current: undefined }
 const mockSessionOptions = jest.fn()
+// The scope ⇄ conversation rule is the desktop's shared hook, tested on its
+// own against the real stores; this shell only has to hand it its inputs.
+const mockReconcile = jest.fn()
+jest.mock("@/hooks/shell/use-guild-session-reconcile", () => ({
+  useGuildSessionReconcile: (input: unknown) => mockReconcile(input),
+}))
 jest.mock("@/hooks/chat", () => ({
   useSessions: (options: unknown) => {
     mockSessionOptions(options)
@@ -119,6 +125,10 @@ jest.mock("@/hooks/chat", () => ({
         mockFullActiveSession === undefined
           ? (sessionsRef.current.find((row) => row.id === activeSessionId) ?? null)
           : mockFullActiveSession,
+      activeSessionState:
+        (mockFullActiveSession ?? sessionsRef.current.find((row) => row.id === activeSessionId))
+          ? "present"
+          : "absent",
       select,
       create,
       remove,
@@ -1049,8 +1059,8 @@ describe("<AppShellMobile />", () => {
       act(() => actions?.search())
       await waitFor(() => expect(screen.getByTestId("command-palette-stub")).toBeInTheDocument())
       act(() => actions?.newChat())
+      // The reconcile clears the open conversation once the intent is newest.
       expect(requestChatHome).toHaveBeenCalled()
-      expect(clearActiveSession).toHaveBeenCalled()
     })
 
     it("resumes a conversation through the shell's own session switch", async () => {
@@ -1554,7 +1564,6 @@ describe("<AppShellMobile />", () => {
     await user.click(screen.getByTestId("mobile-action-new-chat"))
 
     await waitFor(() => expect(requestChatHome).toHaveBeenCalled())
-    expect(clearActiveSession).toHaveBeenCalled()
     expect(screen.queryByTestId("char-picker")).toBeNull()
   })
 
@@ -1871,18 +1880,30 @@ describe("<AppShellMobile />", () => {
     expect(hapterImpact).not.toHaveBeenCalled()
   })
 
-  it("auto-selects the most-recent matching session on first render", async () => {
-    sessionsRef.current = [
-      {
-        id: "s-9",
-        title: "older",
-        kind: "direct",
-        createdAt: 0,
-        updatedAt: 0,
-      } as unknown as ChatSession,
-    ]
+  it("follows the desktop's scope rule: hands the shared reconcile its sessions and select", async () => {
+    const older = {
+      id: "s-9",
+      title: "older",
+      kind: "direct",
+      createdAt: 0,
+      updatedAt: 0,
+    } as unknown as ChatSession
+    sessionsRef.current = [older]
+    activeSessionId = "s-9"
     render(<AppShellMobile />)
-    await waitFor(() => expect(select).toHaveBeenCalledWith("s-9"))
+    await waitFor(() =>
+      expect(mockReconcile).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          enabled: true,
+          sessions: [older],
+          activeSession: older,
+          activeSessionState: "present",
+          select,
+        })
+      )
+    )
+    // Nothing on this shell picks a conversation by itself (ADR-0270 §1).
+    expect(select).not.toHaveBeenCalled()
   })
 })
 

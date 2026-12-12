@@ -7,6 +7,7 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 import { createMockAnthropicServer, type MockAnthropicServer } from "../mocks/anthropic/server"
 import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import { reloadIntoConversation } from "../helpers/reopen-conversation"
 
 let anthropic: MockAnthropicServer
 
@@ -107,7 +108,9 @@ test.describe("web — main chat lifecycle", () => {
       )
     }
 
-    await page.reload({ waitUntil: "domcontentloaded" })
+    // A reload lands on the welcome (ADR-0270 §1); the conversation reopens
+    // through its link with both durable turns.
+    await reloadIntoConversation(page, "first browser lifecycle turn")
     await expect(
       page.getByText(/mock-anthropic-echo.*first browser lifecycle turn/i).first()
     ).toBeVisible({ timeout: 20_000 })

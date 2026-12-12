@@ -16,6 +16,7 @@
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { bootstrapCogniaMobile } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
+import { reloadIntoConversation } from "../helpers/reopen-conversation"
 
 function anthropicMockBaseUrl(): string {
   const url = process.env.E2E_ANTHROPIC_BASE_URL
@@ -75,7 +76,9 @@ test.describe("mobile — standalone chat", () => {
       page.getByText(/mock-anthropic-echo.*ping from standalone chat e2e/).first()
     ).toBeVisible({ timeout: 30_000 })
 
-    await page.reload()
+    // A reload lands on the welcome (ADR-0270 §1); the conversation reopens
+    // through its link with the persisted turn.
+    await reloadIntoConversation(page, "ping from standalone chat e2e")
     await expect(page.getByText("ping from standalone chat e2e").first()).toBeVisible({
       timeout: 20_000,
     })

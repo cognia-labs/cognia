@@ -123,7 +123,7 @@ import { openSessionForReading } from "@/lib/chat/unread-marker"
 import { listCharacters } from "@/lib/db/characters"
 import { getTeam } from "@/lib/db/teams"
 import { guildFromSession } from "@/lib/chat/session-guild"
-import { isChatHomeActive } from "@/lib/shell/guild-session-sync"
+import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
   needsCrossWorkspaceSessions,
@@ -228,14 +228,10 @@ export function AppShellMobile() {
   const teamChat = useTeamChat()
 
   const chatStatus = useChatStore((s) => s.status)
-  const activeSessionEpoch = useChatStore((s) => s.activeSessionEpoch)
-  const clearActiveSession = useChatStore((s) => s.clearActiveSession)
 
   const loadSettings = useSettingsStore((s) => s.load)
   const selectedGuild = useUIStore((s) => s.selectedGuild)
-  const selectedGuildEpoch = useUIStore((s) => s.selectedGuildEpoch)
   const setSelectedGuild = useUIStore((s) => s.setSelectedGuild)
-  const chatHomeEpoch = useUIStore((s) => s.chatHomeEpoch)
   const requestChatHome = useUIStore((s) => s.requestChatHome)
   const pendingSettingsRequest = useUIStore((s) => s.pendingSettingsRequest)
   const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
@@ -333,41 +329,17 @@ export function AppShellMobile() {
     })
   }, [shellReadSessionId])
 
-  // Auto-select most recent session matching the current guild — except while
-  // a New-chat intent is newest: the welcome screen is the destination then,
-  // and resuming the latest conversation would bounce the user right back.
-  useEffect(() => {
-    if (!mounted) return
-    if (activeSessionId) {
-      const current = sessions.find((s) => s.id === activeSessionId)
-      if (current && selectedGuild.kind === "team") {
-        if (current.kind !== "team" || current.teamId !== selectedGuild.teamId) {
-          setSelectedGuild(guildFromSession(current))
-        }
-      }
-      return
-    }
-    if (isChatHomeActive(chatHomeEpoch, selectedGuildEpoch, activeSessionEpoch)) return
-    const matching = sessions.find((s) => {
-      if (selectedGuild.kind === "team") {
-        return s.kind === "team" && s.teamId === selectedGuild.teamId
-      }
-      return s.kind !== "team"
-    })
-    if (matching) {
-      select(matching.id)
-    }
-  }, [
-    mounted,
+  // Keep the open conversation in lockstep with the selected chat scope — the
+  // desktop's rule: a cold start lands on the welcome, a New-chat request
+  // clears the open conversation, a conversation opened elsewhere pulls the
+  // scope over.
+  useGuildSessionReconcile({
+    enabled: mounted,
     sessions,
-    activeSessionId,
-    selectedGuild,
-    chatHomeEpoch,
-    selectedGuildEpoch,
-    activeSessionEpoch,
+    activeSession,
+    activeSessionState,
     select,
-    setSelectedGuild,
-  ])
+  })
 
   // The chat pane renders the active session's failure as an inline card with
   // its actions, so while it is mounted a toast would announce the same failure
@@ -609,11 +581,9 @@ export function AppShellMobile() {
   // rule the desktop shell follows. The character picker is reachable from the
   // welcome's own entry button and the session sheet instead.
   const handleNewDirect = useCallback(() => {
+    // The reconcile clears the open conversation once the intent is newest.
     requestChatHome()
-    // The desktop gets its clear from the reconcile; this shell's auto-select
-    // effect above only skips resuming — the pointer itself is cleared here.
-    clearActiveSession()
-  }, [requestChatHome, clearActiveSession])
+  }, [requestChatHome])
 
   const switchToSession = (id: string, { closeNav }: { closeNav: boolean }) => {
     const target = sessions.find((s) => s.id === id)
