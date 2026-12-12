@@ -1219,6 +1219,14 @@ describe("permission policy live-instance sync (A13)", () => {
       expect.objectContaining({ requireApprovalFor: ["Bash"] }),
       {}
     )
+
+    manager.calls.length = 0
+    await service.updateConfig("agent-1", { declaredCapabilities: { multiTurn: true } })
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+    expect(manager.addAgent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ declaredCapabilities: { multiTurn: true } }),
+      {}
+    )
   })
 })
 
@@ -1340,5 +1348,51 @@ describe("transactional desktop create/update/credential-clear rollback (A12)", 
     expect(await keyring.load("agent-1:serverPassword")).toBeNull()
     // Single rebuild rather than separate save + clearCredentialSlot teardown cycles.
     expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+  })
+
+  it("allows repairing or clearing a credential_missing slot without throwing credential_missing (A12)", async () => {
+    const { service, store, keyring } = build({}, [
+      stdioConfig({
+        name: "Broken Secret",
+        transport: "http",
+        network: { endpoint: "https://a.invalid" },
+        // Keyring entry is missing (simulates cleared OS keychain).
+        credentialRefs: { apiKey: "agent-1:apiKey" },
+      }),
+    ])
+
+    // Replacing the missing API key succeeds instead of throwing credential_missing.
+    await service.updateConfig("agent-1", {
+      network: { endpoint: "https://a.invalid", apiKey: "repaired-key" },
+    })
+    expect(await keyring.load("agent-1:apiKey")).toBe("repaired-key")
+
+    // Clearing a dangling credential_missing ref via clearCredentialSlot also succeeds.
+    await keyring.delete("agent-1:apiKey")
+    await service.clearCredentialSlot("agent-1", "apiKey")
+    expect(store.getAgent("agent-1")?.credentialRefs).toEqual({})
+  })
+
+  it("uses wholesale replaceAgentConfig on rollback so newly-added optional fields do not leak (A12)", async () => {
+    const { service, store } = build({}, [
+      stdioConfig({ name: "Clean", description: undefined, maxConcurrentSessions: undefined }),
+    ])
+    const replaceSpy = jest.spyOn(store, "replaceAgentConfig")
+    const patchSpy = jest.spyOn(store, "patchLifecycle").mockImplementationOnce(() => {
+      throw new Error("patch boom")
+    })
+
+    await expect(
+      service.updateConfig("agent-1", {
+        description: "should-not-remain",
+        maxConcurrentSessions: 4,
+        runtimeBinding: { runtimeId: "claude-code", ownership: "system" },
+      })
+    ).rejects.toThrow("patch boom")
+    patchSpy.mockRestore()
+
+    expect(replaceSpy).toHaveBeenCalledTimes(1)
+    expect(store.getAgent("agent-1")?.description).toBeUndefined()
+    expect(store.getAgent("agent-1")?.maxConcurrentSessions).toBeUndefined()
   })
 })

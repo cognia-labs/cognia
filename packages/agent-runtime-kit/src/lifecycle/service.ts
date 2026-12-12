@@ -193,6 +193,7 @@ const RUNTIME_AFFECTING_KEYS = [
   "defaultPermissionMode",
   "autoApprovePatterns",
   "requireApprovalFor",
+  "declaredCapabilities",
 ] as const satisfies readonly (keyof UpdateExternalAgentInput)[]
 
 export function isRuntimeAffectingUpdate(updates: UpdateExternalAgentInput): boolean {
@@ -349,10 +350,12 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
 
     // Persist secret updates/removals BEFORE disrupting the store or the live
     // running instance so a keyring failure leaves everything untouched.
+    // Read existing slots leniently so a user can repair or clear a slot whose
+    // OS keyring entry went missing (`credential_missing`) without being locked out.
     let previousSecrets: ExternalAgentSecrets | undefined
     let nextRefs: ExternalAgentCredentialRefs | undefined
     if (hasSecretChange) {
-      previousSecrets = await this.readSecrets(before)
+      previousSecrets = await this.readSecretsLenient(before)
       const merged: ExternalAgentSecrets = { ...previousSecrets, ...secrets }
       for (const slot of clearSlots) delete merged[slot]
       try {
@@ -393,9 +396,10 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
 
       this.markVerdict(id, await this.assessReadiness(after))
     } catch (error) {
-      // Roll back store, keyring, and live instance so a failed edit never
-      // leaves a half-applied config or strands a previously running agent.
-      this.deps.store.updateAgent(id, before as unknown as UpdateExternalAgentInput)
+      // Roll back store via wholesale replacement (not merge-only `updateAgent`,
+      // which cannot drop newly-added optional fields or nested keys), plus
+      // keyring and live instance so a failed edit leaves zero partial state.
+      this.deps.store.replaceAgentConfig(id, before)
       this.deps.store.patchLifecycle(id, {
         credentialRefs: before.credentialRefs,
         runtimeBinding: before.runtimeBinding,
@@ -586,8 +590,8 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
    */
   async clearCredentialSlot(id: string, slot: ExternalAgentCredentialSlot): Promise<void> {
     const before = this.requireConfig(id)
-    const previousSecrets = await this.readSecrets(before)
-    if (previousSecrets[slot] === undefined) return
+    const previousSecrets = await this.readSecretsLenient(before)
+    if (previousSecrets[slot] === undefined && before.credentialRefs?.[slot] === undefined) return
     const next = { ...previousSecrets }
     delete next[slot]
 
@@ -617,6 +621,31 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
       }
       throw error
     }
+  }
+
+  /**
+   * Read existing slots best-effort for credential edits/clears: a slot whose
+   * OS keyring entry vanished (`credential_missing`) is skipped so the user can
+   * replace or clear it instead of being locked out; genuine keyring I/O errors
+   * still throw.
+   */
+  private async readSecretsLenient(config: LifecycleAgentConfig): Promise<ExternalAgentSecrets> {
+    const refs = config.credentialRefs
+    if (!refs) return {}
+    const secrets: ExternalAgentSecrets = {}
+    for (const slot of Object.keys(refs) as ExternalAgentCredentialSlot[]) {
+      const keyId = refs[slot]
+      if (!keyId) continue
+      try {
+        Object.assign(secrets, await resolveCredentials({ [slot]: keyId }, this.deps.keyring))
+      } catch (error) {
+        if (error instanceof ExternalAgentLifecycleError && error.code === "credential_missing") {
+          continue
+        }
+        throw error
+      }
+    }
+    return secrets
   }
 
   /** Resolve an Agent's secrets for one launch. Never persisted or logged. */
