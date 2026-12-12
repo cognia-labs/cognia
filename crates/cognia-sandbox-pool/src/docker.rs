@@ -71,6 +71,7 @@ use cognia_external_agent::process::{
     ExternalAgentEventSink, ExternalAgentProcessState, ExternalAgentSandboxPolicy,
     ExternalAgentSpawnConfig, SandboxNetworkMode,
 };
+use cognia_external_agent::sandbox_receipt::{FilesRecovery, StartKind};
 use cognia_external_agent::sandbox_routing_backend::{
     SandboxExecBackend, SandboxPlacement, SandboxSpawnError,
 };
@@ -97,6 +98,7 @@ mod egress;
 mod leases;
 mod persistent;
 mod ports;
+mod receipts;
 mod remote_prep;
 mod retained_tasks;
 mod services;
@@ -1406,6 +1408,8 @@ struct LocalPrepared {
     bundle: PinnedImage,
     auth: Option<RegistryAuth>,
     leases: OperationLeases,
+    /// The waits its capacity lease had, for the run's receipt.
+    waits: leases::WaitLog,
 }
 
 impl DockerSandboxBackend {
@@ -1491,23 +1495,27 @@ impl DockerSandboxBackend {
         // and acquisition requires a live bridge before running an allowlist.
         require_network_ceiling(network_ceiling, tier, &domains, tier != EgressTier::On)?;
         let egress = (tier == EgressTier::Allowlist).then(|| egress::FrozenPolicy::new(domains));
+        let waits = leases::WaitLog::default();
         if let Some((agent_id, sink)) =
             charge.filter(|_| admitted.spec.lifecycle != SandboxLifecycleKind::Persistent)
         {
             let ledger = self.local_ledger().await?;
-            let ask = leases::LeaseAsk::of(
-                placement,
-                crate::capacity::Resources::instance_of(&admitted.admission.size_class),
-                agent_id.to_string(),
-                Some(Arc::clone(sink)),
-            );
+            let ask = leases::LeaseAsk {
+                waits: waits.clone(),
+                ..leases::LeaseAsk::of(
+                    placement,
+                    crate::capacity::Resources::instance_of(&admitted.admission.size_class),
+                    agent_id.to_string(),
+                    Some(Arc::clone(sink)),
+                )
+            };
             let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
             let lease = self
                 .take_lease(
                     ledger,
                     leases::LOCAL_PROVIDER,
                     &ask,
-                    "ledger",
+                    cognia_external_agent::sandbox_receipt::WaitReason::Ledger,
                     deadline,
                     &mut leases._prepare,
                 )
@@ -1557,6 +1565,7 @@ impl DockerSandboxBackend {
             bundle,
             auth,
             leases,
+            waits,
         })
     }
 
@@ -1790,6 +1799,7 @@ impl DockerSandboxBackend {
         mut config: ExternalAgentSpawnConfig,
         sink: Arc<dyn ExternalAgentEventSink>,
         leases: OperationLeases,
+        requested: receipts::Requested,
     ) -> Result<String, SandboxSpawnError> {
         if self.multi_tenant() {
             let decision = cognia_external_agent::spawn_authority::execution_admission()
@@ -1947,6 +1957,7 @@ impl DockerSandboxBackend {
             admitted,
             report,
             leases,
+            waits,
             ..
         } = prepared;
         let mut placement = sandbox_placement(
@@ -1960,7 +1971,7 @@ impl DockerSandboxBackend {
             self.multi_tenant(),
         );
         if admitted.spec.lifecycle == SandboxLifecycleKind::Persistent {
-            let (running, cleanup, session) = self
+            let session = self
                 .start_persistent(
                     spec,
                     auth,
@@ -1970,16 +1981,31 @@ impl DockerSandboxBackend {
                     Arc::clone(&sink),
                 )
                 .await?;
+            let running = session.running;
             placement["egress"]["enforced"] = json!(egress_enforced(
                 admitted.spec.egress.tier,
                 self.egress_live(&running.container_id),
             ));
-            placement["disk"] = disk_report(
-                &admitted.admission.size_class,
-                self.enforced_disk_mib(&running.container_id, &admitted.admission.size_class)
-                    .await,
-            );
+            let size = &admitted.admission.size_class;
+            let disk_mib = self.enforced_disk_mib(&running.container_id, size).await;
+            placement["disk"] = disk_report(size, disk_mib);
             sink.sandbox_placement(&id, &placement);
+            // The session shares its runtime, and its files, with others.
+            let receipt = receipts::LocalRunReceipt::start(
+                &id,
+                &running.container_id,
+                receipts::local_draft(
+                    DRIVER_NAME,
+                    requested,
+                    receipts::local_limits(size, disk_mib),
+                    session.wait,
+                    session.start,
+                    FilesRecovery::Kept,
+                ),
+                receipts::Measured::SharedRuntime,
+                Arc::clone(&self.api),
+                Arc::clone(&sink),
+            );
             // The session's slot on its runtime is held until the session's
             // own cleanup is confirmed.
             let id = self.runners.adopt_scoped_holding(
@@ -1987,8 +2013,9 @@ impl DockerSandboxBackend {
                 running,
                 Some(placement),
                 sink,
-                cleanup,
-                Some(Box::new(session)),
+                session.cleanup,
+                Some(Box::new(session.slot)),
+                Some(receipt),
             );
             return self
                 .finish_gateway_spawn(id, gateway, tool_hosts, nonce)
@@ -2000,6 +2027,11 @@ impl DockerSandboxBackend {
             .get("cognia.bundle-digest")
             .cloned()
             .unwrap_or_default();
+        let start_kind = if spec.labels.contains_key("cognia.snapshot-fork") {
+            StartKind::RestoredSnapshot
+        } else {
+            StartKind::New
+        };
         let _snapshot_workspace_guard = match &snapshot_mount {
             Some(mount) => Some(Arc::new(
                 self.snapshot_workspace_lock(mount).read_owned().await,
@@ -2047,12 +2079,26 @@ impl DockerSandboxBackend {
             admitted.spec.egress.tier,
             self.egress_live(&running.container_id),
         ));
-        placement["disk"] = disk_report(
-            &admitted.admission.size_class,
-            self.enforced_disk_mib(&running.container_id, &admitted.admission.size_class)
-                .await,
-        );
+        let size = &admitted.admission.size_class;
+        let disk_mib = self.enforced_disk_mib(&running.container_id, size).await;
+        placement["disk"] = disk_report(size, disk_mib);
         sink.sandbox_placement(&id, &placement);
+        // Only the mounted workspace outlives an ephemeral container.
+        let receipt = receipts::LocalRunReceipt::start(
+            &id,
+            &running.container_id,
+            receipts::local_draft(
+                DRIVER_NAME,
+                requested,
+                receipts::local_limits(size, disk_mib),
+                waits.summary(),
+                start_kind,
+                FilesRecovery::WorkspaceOnly,
+            ),
+            receipts::Measured::Container,
+            Arc::clone(&self.api),
+            Arc::clone(&sink),
+        );
         // The capacity lease rides on the registry entry, which outlives the
         // agent until its container's removal is confirmed.
         let id = self.runners.adopt_holding(
@@ -2061,6 +2107,7 @@ impl DockerSandboxBackend {
             Some(placement),
             sink,
             capacity.map(|lease| Box::new(lease) as Box<dyn std::any::Any + Send + Sync>),
+            Some(receipt),
         );
         self.finish_gateway_spawn(id, gateway, tool_hosts, nonce)
             .await
@@ -2160,6 +2207,7 @@ impl SandboxExecBackend for DockerSandboxBackend {
                     .and_then(Value::as_str)
                     == Some("allowlist")
             });
+        let requested = receipts::Requested::now();
         let reservation = Arc::new(
             self.runners
                 .reserve(&config.id)
@@ -2179,7 +2227,7 @@ impl SandboxExecBackend for DockerSandboxBackend {
                 self.prepare_spawn(config, sink, OperationLeases {
                     _prepare: Some(Arc::new(slot)), _reservation: Some(reservation.clone()),
                     ..OperationLeases::default()
-                }).await
+                }, requested).await
             } => result,
         };
         cancellation.armed = result.is_err();
@@ -2452,7 +2500,9 @@ pub(crate) mod tests {
     use cognia_external_agent::container_backend::test_support::{FakeContainerApi, ScriptedExit};
     use cognia_external_agent::container_backend::AGENT_ID_LABEL;
     use cognia_external_agent::exec_backend::test_support::RecordingAgentEmitter;
-    use cognia_external_agent::exec_backend::{EmitterEventSink, PLACEMENT_CHANNEL};
+    use cognia_external_agent::exec_backend::{
+        EmitterEventSink, PLACEMENT_CHANNEL, SANDBOX_RECEIPT_CHANNEL,
+    };
     use cognia_external_agent::sandbox_routing_backend::SandboxErrorKind;
     use cognia_sandboxd::layout::Arch;
     use cognia_sandboxd::manifest::{BundleCommand, GlibcVersion};
@@ -3174,7 +3224,23 @@ pub(crate) mod tests {
             .iter()
             .any(|id| id == container_id));
         assert!(!harness.api.kills.lock().iter().any(|id| id == container_id));
+        // ADR-0269 C8: a session's receipt keeps the runtime's files and
+        // reports no usage of its own: the container is everyone's.
+        let receipt_a = receipt_of(&harness.emitter, "persistent-a").await;
+        assert_eq!(receipt_a["exit"]["reason"], "stopped");
+        assert_eq!(receipt_a["recovery"]["files"], "kept");
+        assert_eq!(
+            receipt_a["usage"]["cpuMs"],
+            json!({"source": "unavailable", "reason": "shared_runtime"})
+        );
         harness.backend.kill_all().await.unwrap();
+        let receipt_b = receipt_of(&harness.emitter, "persistent-b").await;
+        let mut kinds = [
+            receipt_a["start"]["kind"].as_str().unwrap(),
+            receipt_b["start"]["kind"].as_str().unwrap(),
+        ];
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["new", "warm_runtime"], "one created it, one joined it");
     }
 
     #[tokio::test]
@@ -3222,6 +3288,9 @@ pub(crate) mod tests {
             1
         );
         next.kill_all().await.unwrap();
+        // Started again, it kept its files but not its processes.
+        let receipt = receipt_of(&harness.emitter, "after-restart").await;
+        assert_eq!(receipt["start"]["kind"], "resumed_runtime");
     }
 
     /// Model a busy daemon accepting one create every 2ms. All work still
@@ -4010,6 +4079,98 @@ pub(crate) mod tests {
             view.held.cpu_millis, 1500,
             "only the first start is charged"
         );
+        harness.backend.kill_all().await.unwrap();
+    }
+
+    async fn receipt_of(emitter: &RecordingAgentEmitter, agent: &str) -> Value {
+        for _ in 0..500 {
+            let found = emitter.events().into_iter().find(|(channel, payload)| {
+                channel == SANDBOX_RECEIPT_CHANNEL && payload["agentId"] == agent
+            });
+            if let Some((_, payload)) = found {
+                return payload["receipt"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{agent} left no receipt");
+    }
+
+    fn container_of(info: Result<Value, String>) -> String {
+        info.unwrap()["containerId"].as_str().unwrap().to_string()
+    }
+
+    // ADR-0269 C8: a run's receipt says how long it waited, what it was held
+    // to, what it used and how it ended, read before its container is gone.
+    #[tokio::test]
+    async fn an_oom_killed_run_leaves_a_receipt_of_its_wait_limits_and_use() {
+        let spec = spec(EgressTier::Off, None);
+        let harness = Harness::new(
+            admitted(spec.clone(), IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        room_for_one(&harness.api);
+        harness
+            .spawn(spawn_config("first", "kiro-cli", &[], &spec))
+            .await
+            .unwrap();
+        let backend = harness.backend.clone();
+        let sink = EmitterEventSink::new(harness.emitter.clone());
+        let config = spawn_config("second", "kiro-cli", &[], &spec);
+        let second = tokio::spawn(async move { backend.spawn_sandboxed(config, sink).await });
+        until_waiting(&harness.emitter, "second").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        harness.backend.kill("first").await.unwrap();
+        let stopped = receipt_of(&harness.emitter, "first").await;
+        assert_eq!(stopped["exit"]["reason"], "stopped");
+        assert_eq!(stopped["wait"], Value::Null, "the first start never waited");
+
+        within("the second start", second).await.unwrap().unwrap();
+        let container = container_of(harness.backend.get_info("second").await);
+        harness.api.usage_samples.lock().insert(
+            container.clone(),
+            cognia_external_agent::container_backend::UsageSample {
+                cpu_total_ns: Some(2_500_000_000),
+                memory_used_bytes: Some(3_900 * 1024 * 1024),
+                memory_max_bytes: None,
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        harness.api.exit_states.lock().insert(
+            container.clone(),
+            cognia_external_agent::container_backend::ContainerExitState {
+                exit_code: Some(137),
+                oom_killed: true,
+            },
+        );
+        harness.api.handles.lock()[&container]
+            .events
+            .send(RunnerEvent::Exited { code: Some(137) })
+            .unwrap();
+
+        let receipt = receipt_of(&harness.emitter, "second").await;
+        assert_eq!(receipt["provider"], "local");
+        assert_eq!(receipt["driver"], DRIVER_NAME);
+        assert_eq!(receipt["exit"]["reason"], "oom_killed");
+        assert_eq!(receipt["exit"]["code"], 137);
+        assert_eq!(receipt["wait"]["reason"], "ledger");
+        assert_eq!(receipt["wait"]["band"], "derived");
+        assert!(receipt["wait"]["queuedMs"].as_u64().unwrap() >= 50);
+        assert_eq!(receipt["start"]["kind"], "new");
+        assert!(
+            receipt["start"]["prepareMs"].as_u64() >= receipt["wait"]["queuedMs"].as_u64(),
+            "preparation counts the wait"
+        );
+        let limits = receipt["limits"].as_array().unwrap();
+        assert_eq!(limits[0]["dimension"], "cpuMillis");
+        assert_eq!(limits[0]["effective"], 1500);
+        assert_eq!(limits[1]["dimension"], "memoryMib");
+        assert_eq!(limits[1]["enforced"], true);
+        assert_eq!(receipt["usage"]["peakMemoryMib"]["source"], "sampled");
+        assert_eq!(receipt["usage"]["peakMemoryMib"]["value"], 3_900);
+        assert_eq!(receipt["usage"]["cpuMs"]["value"], 2_500);
+        assert_eq!(receipt["recovery"]["files"], "workspace_only");
         harness.backend.kill_all().await.unwrap();
     }
 

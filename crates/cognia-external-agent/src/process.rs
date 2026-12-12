@@ -52,6 +52,17 @@ pub trait ExternalAgentEventSink: Send + Sync + 'static {
     ///
     /// Defaulted to a no-op for the same reason as [`Self::stdout_raw`].
     fn workspace_published(&self, _agent_id: &str, _publish: &serde_json::Value) {}
+    /// What a sandboxed run got and did, once its process exited (ADR-0269
+    /// C8). Only spawns that ran in a sandbox emit it, after their exit.
+    ///
+    /// Defaulted to a no-op for the same reason as [`Self::stdout_raw`]; a
+    /// sink that wraps another must forward it.
+    fn sandbox_receipt(
+        &self,
+        _agent_id: &str,
+        _receipt: &crate::sandbox_receipt::SandboxRunReceipt,
+    ) {
+    }
 }
 
 /// Whether a forwarded external-agent stderr line is a known-transient,

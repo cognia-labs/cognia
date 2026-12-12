@@ -203,6 +203,48 @@ export function spawnOriginFor(processId: string): ExecutionOrigin {
 }
 
 /**
+ * The execution runs whose turns are running on each agent right now, oldest
+ * first (ADR-0269 C8). A sandbox an agent's spawn starts meanwhile is the
+ * latest of them's: its receipt is filed under that run.
+ */
+const runHolds = new Map<string, string[]>()
+
+/**
+ * Mark `runId`'s turn as running on `agentId` until the returned release is
+ * called, so a sandbox started meanwhile is filed under it.
+ */
+export function holdSpawnRun(agentId: string, runId: string): () => void {
+  runHolds.set(agentId, [...(runHolds.get(agentId) ?? []), runId])
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const runs = runHolds.get(agentId) ?? []
+    const at = runs.lastIndexOf(runId)
+    const left = at < 0 ? runs : [...runs.slice(0, at), ...runs.slice(at + 1)]
+    if (left.length > 0) runHolds.set(agentId, left)
+    else runHolds.delete(agentId)
+  }
+}
+
+/**
+ * The run a spawn of `processId` starts for: the latest turn holding its
+ * agent, by exact id or the longest `<agentId>:` session prefix. `undefined`
+ * when no turn holds it (a reconnect or recovery nobody waits on).
+ */
+export function spawnRunFor(processId: string): string | undefined {
+  let owner = runHolds.has(processId) ? processId : undefined
+  if (!owner) {
+    for (const agentId of runHolds.keys()) {
+      if (processId.startsWith(`${agentId}:`) && (!owner || agentId.length > owner.length)) {
+        owner = agentId
+      }
+    }
+  }
+  return owner === undefined ? undefined : runHolds.get(owner)?.at(-1)
+}
+
+/**
  * The `spawn_external_agent` arguments with the origin the spawn declares,
  * for a Host that takes this app's word for it: the desktop's own process,
  * or a headless Host's own brain. Only a placed spawn carries one — an
@@ -218,11 +260,12 @@ export function withSpawnOrigin(args: Record<string, unknown>): Record<string, u
   return { ...args, origin: spawnOriginFor(config.id) }
 }
 
-/** Drop every placement, spawn record and person hold. Tests only. */
+/** Drop every placement, spawn record, person hold and run hold. Tests only. */
 export function __resetSpawnPlacementsForTests(): void {
   current.clear()
   spawned.clear()
   personHolds.clear()
+  runHolds.clear()
   toolHostGroups = new WeakMap()
 }
 

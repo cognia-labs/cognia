@@ -542,6 +542,78 @@
       "instances": "instance capacity"
     }
   },
+  "receipt": {
+    "title": "Sandbox runs",
+    "lastRun": "Last run: {exit}",
+    "ended": "Ended {when}",
+    "exit": {
+      "completed": "Finished on its own",
+      "stopped": "Stopped on request",
+      "oom_killed": "Killed for running out of memory",
+      "evicted": "Evicted by the provider",
+      "deadline": "Ran past its time limit",
+      "idle_reclaimed": "Reclaimed after sitting idle",
+      "provider_lost": "Lost by the provider",
+      "unknown": "Ended for a reason this app does not know"
+    },
+    "exitCode": "{reason} (exit {code})",
+    "exitDetail": "The driver said: {detail}",
+    "memory": {
+      "exact": "Peak memory {value} MiB",
+      "exactOfLimit": "Peak memory {value} of {limit} MiB",
+      "sampled": "Peak memory about {value} MiB, from {samples, plural, one {# sample} other {# samples}}",
+      "sampledOfLimit": "Peak memory about {value} of {limit} MiB, from {samples, plural, one {# sample} other {# samples}}",
+      "unavailable": "Peak memory not measured: {reason}"
+    },
+    "cpu": {
+      "exact": "CPU time {seconds} s",
+      "sampled": "CPU time at least {seconds} s, from {samples, plural, one {# sample} other {# samples}}",
+      "unavailable": "CPU time not measured: {reason}"
+    },
+    "unmeasured": {
+      "shared_runtime": "the runtime is shared with other sessions",
+      "no_samples": "no sample was taken",
+      "not_reported": "the Host did not report it",
+      "other": "{reason}"
+    },
+    "wait": {
+      "ledger": "Waited {seconds} s for this Host's share of {dimension}",
+      "ledgerAny": "Waited {seconds} s behind earlier starts",
+      "provider_full": "Waited {seconds} s for the provider to have room",
+      "sessions": "Waited {seconds} s for a free session on the runtime",
+      "unknown": "Waited {seconds} s for capacity",
+      "person": "It waited in the person's queue"
+    },
+    "start": {
+      "new": "Started a new sandbox in {seconds} s",
+      "warm_runtime": "Joined a running runtime in {seconds} s",
+      "resumed_runtime": "Restarted a stopped runtime in {seconds} s",
+      "restored_snapshot": "Restored from a snapshot in {seconds} s",
+      "unknown": "Started in {seconds} s"
+    },
+    "limits": {
+      "cpuMillis": "CPU {value} millicores",
+      "memoryMib": "Memory {value} MiB",
+      "diskMib": "Disk {value} MiB",
+      "lifetimeSecs": "Time limit {value} s",
+      "notEnforced": "{limit}, not enforced"
+    },
+    "files": {
+      "kept": "Its files are kept",
+      "workspace_only": "Only the mounted workspace survives it",
+      "lost": "Nothing written in it survives",
+      "unknown": "What survives it was not reported"
+    },
+    "session": "Whether the agent's conversation resumes is up to the agent",
+    "processes": "Its processes can continue where they stopped",
+    "detail": {
+      "limits": "Limits",
+      "usage": "Usage",
+      "start": "Start",
+      "exit": "End",
+      "recovery": "Recovery"
+    }
+  },
   "runCommand": "Run /{name}",
   "runtimes": {
     "title": "Installed runtimes",

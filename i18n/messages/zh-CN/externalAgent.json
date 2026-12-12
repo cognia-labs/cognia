@@ -542,6 +542,78 @@
       "instances": "实例数"
     }
   },
+  "receipt": {
+    "title": "沙箱运行",
+    "lastRun": "上次运行：{exit}",
+    "ended": "{when}结束",
+    "exit": {
+      "completed": "自行结束",
+      "stopped": "按请求停止",
+      "oom_killed": "内存不足被终止",
+      "evicted": "被提供方驱逐",
+      "deadline": "超过运行时限",
+      "idle_reclaimed": "空闲后被回收",
+      "provider_lost": "提供方丢失了沙箱",
+      "unknown": "因本应用不认识的原因结束"
+    },
+    "exitCode": "{reason}（退出码 {code}）",
+    "exitDetail": "驱动给出的信息：{detail}",
+    "memory": {
+      "exact": "峰值内存 {value} MiB",
+      "exactOfLimit": "峰值内存 {value} / {limit} MiB",
+      "sampled": "峰值内存约 {value} MiB（{samples} 个样本）",
+      "sampledOfLimit": "峰值内存约 {value} / {limit} MiB（{samples} 个样本）",
+      "unavailable": "峰值内存未测量：{reason}"
+    },
+    "cpu": {
+      "exact": "CPU 时间 {seconds} 秒",
+      "sampled": "CPU 时间至少 {seconds} 秒（{samples} 个样本）",
+      "unavailable": "CPU 时间未测量：{reason}"
+    },
+    "unmeasured": {
+      "shared_runtime": "运行时由多个会话共用",
+      "no_samples": "没有采到样本",
+      "not_reported": "Host 没有报告",
+      "other": "{reason}"
+    },
+    "wait": {
+      "ledger": "等待本 Host 的{dimension}份额 {seconds} 秒",
+      "ledgerAny": "排在更早的启动之后，等待 {seconds} 秒",
+      "provider_full": "等待提供方腾出容量 {seconds} 秒",
+      "sessions": "等待运行时空出会话 {seconds} 秒",
+      "unknown": "等待容量 {seconds} 秒",
+      "person": "它在个人队列中等待"
+    },
+    "start": {
+      "new": "新建沙箱，用时 {seconds} 秒",
+      "warm_runtime": "加入运行中的运行时，用时 {seconds} 秒",
+      "resumed_runtime": "重新启动已停止的运行时，用时 {seconds} 秒",
+      "restored_snapshot": "从快照恢复，用时 {seconds} 秒",
+      "unknown": "启动用时 {seconds} 秒"
+    },
+    "limits": {
+      "cpuMillis": "CPU {value} 毫核",
+      "memoryMib": "内存 {value} MiB",
+      "diskMib": "磁盘 {value} MiB",
+      "lifetimeSecs": "运行时限 {value} 秒",
+      "notEnforced": "{limit}，未强制"
+    },
+    "files": {
+      "kept": "文件保留",
+      "workspace_only": "只有挂载的工作区保留",
+      "lost": "写入其中的内容都不保留",
+      "unknown": "未报告保留了什么"
+    },
+    "session": "Agent 对话能否续上取决于 Agent 本身",
+    "processes": "进程可从停下的地方继续",
+    "detail": {
+      "limits": "上限",
+      "usage": "用量",
+      "start": "启动",
+      "exit": "结束",
+      "recovery": "恢复"
+    }
+  },
   "runCommand": "运行 /{name}",
   "runtimes": {
     "title": "已安装的运行时",

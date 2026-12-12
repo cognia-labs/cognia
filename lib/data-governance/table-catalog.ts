@@ -367,6 +367,7 @@ export const CORE_TABLE_NAMES = [
   "runResultSummaries",
   "runRetrospectives",
   "sandboxConnections",
+  "sandboxRunReceipts",
   "scheduledTaskRuns",
   "scheduledTasks",
   "serviceConnections",
@@ -1787,6 +1788,13 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     mode: "cap",
     enforcement: "domain",
     reason: "Deleted with their snapshot by `lib/plugin/dexie/data-snapshots.ts`.",
+  },
+  sandboxRunReceipts: {
+    mode: "cap",
+    maxRows: 2_000,
+    enforcement: "domain",
+    reason:
+      "`lib/db/sandbox-run-receipts.ts` keeps the newest 2,000 receipts by `endedAt`, trimming the oldest on each write (ADR-0269 C8).",
   },
   libraryTextSegments: {
     mode: "cap",

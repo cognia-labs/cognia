@@ -747,6 +747,17 @@ pub trait SandboxDockerApi: ContainerApi {
     async fn host_capacity(&self) -> Result<HostCapacity, String> {
         Err("host capacity is unavailable".into())
     }
+    /// How a stopped container ended: its exit code and whether the kernel's
+    /// OOM killer ended it (ADR-0269 C8). `None`: the container is gone, or
+    /// the runtime keeps no such record, and the receipt says so.
+    async fn exit_state(&self, _id: &str) -> Result<Option<ContainerExitState>, String> {
+        Ok(None)
+    }
+    /// One resource sample of a running container (ADR-0269 C8). `None`: it
+    /// is not running, or the runtime reports no usage.
+    async fn usage_sample(&self, _id: &str) -> Result<Option<UsageSample>, String> {
+        Ok(None)
+    }
     /// Create the volume if it does not exist. Idempotent.
     async fn ensure_volume(
         &self,
@@ -755,6 +766,30 @@ pub trait SandboxDockerApi: ContainerApi {
     ) -> Result<(), String>;
     async fn list_owned_volumes(&self) -> Result<Vec<OwnedVolume>, String>;
     async fn remove_volume(&self, name: &str) -> Result<VolumeRemoval, String>;
+}
+
+/// How a container ended, from `ContainerInspect`'s `State`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContainerExitState {
+    pub exit_code: Option<i64>,
+    /// `State.OOMKilled`.
+    pub oom_killed: bool,
+}
+
+/// One `GET /containers/{id}/stats` sample, reduced to what a run receipt
+/// reads (ADR-0269 C8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageSample {
+    /// `cpu_stats.cpu_usage.total_usage`: CPU time since the container
+    /// started, in nanoseconds.
+    pub cpu_total_ns: Option<u64>,
+    /// Memory in use without the reclaimable page cache: `usage` less
+    /// `inactive_file` (cgroup v2) or `cache` (cgroup v1), as `docker stats`
+    /// computes it.
+    pub memory_used_bytes: Option<u64>,
+    /// `max_usage`, the cgroup's own high-water mark. cgroup v1 only; a v2
+    /// daemon leaves it unset.
+    pub memory_max_bytes: Option<u64>,
 }
 
 /// Retained workspace runtime, reconciled by the sandbox pool after restart.
@@ -1019,7 +1054,8 @@ impl RunnerRegistry {
     }
 
     /// [`Self::adopt`], keeping `hold` until the container's removal is
-    /// confirmed — a removal that fails keeps it while kill retries.
+    /// confirmed — a removal that fails keeps it while kill retries — and
+    /// telling `observer` the process ended before the container is removed.
     pub fn adopt_holding(
         &self,
         config: ExternalAgentSpawnConfig,
@@ -1027,9 +1063,10 @@ impl RunnerRegistry {
         placement: Option<Value>,
         sink: Arc<dyn ExternalAgentEventSink>,
         hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+        observer: Option<Arc<dyn crate::sandbox_receipt::RunObserver>>,
     ) -> String {
         let api = Arc::clone(&self.api);
-        self.adopt_entry(config, running, placement, sink, api, hold)
+        self.adopt_entry(config, running, placement, sink, api, hold, observer)
     }
 
     /// Adopt an exec session whose cleanup affects only that session. The
@@ -1042,7 +1079,7 @@ impl RunnerRegistry {
         sink: Arc<dyn ExternalAgentEventSink>,
         cleanup_api: Arc<dyn ContainerApi>,
     ) -> String {
-        self.adopt_entry(config, running, placement, sink, cleanup_api, None)
+        self.adopt_entry(config, running, placement, sink, cleanup_api, None, None)
     }
 
     /// [`Self::adopt_scoped`], keeping `hold` until the session's cleanup is
@@ -1055,8 +1092,9 @@ impl RunnerRegistry {
         sink: Arc<dyn ExternalAgentEventSink>,
         cleanup_api: Arc<dyn ContainerApi>,
         hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+        observer: Option<Arc<dyn crate::sandbox_receipt::RunObserver>>,
     ) -> String {
-        self.adopt_entry(config, running, placement, sink, cleanup_api, hold)
+        self.adopt_entry(config, running, placement, sink, cleanup_api, hold, observer)
     }
 
     fn adopt_entry(
@@ -1067,6 +1105,7 @@ impl RunnerRegistry {
         sink: Arc<dyn ExternalAgentEventSink>,
         cleanup_api: Arc<dyn ContainerApi>,
         hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+        observer: Option<Arc<dyn crate::sandbox_receipt::RunObserver>>,
     ) -> String {
         let id = config.id.clone();
         let container_id = running.container_id.clone();
@@ -1136,6 +1175,9 @@ impl RunnerRegistry {
             if let Some(line) = err_buf.flush() {
                 sink.stderr_line(&agent_id, &line);
             }
+            // A kill marks the entry Stopping before the process ends; a
+            // generation already replaced was stopped by whoever replaced it.
+            let mut stop_requested = true;
             let current = {
                 let mut map = agents.lock();
                 if map
@@ -1143,6 +1185,8 @@ impl RunnerRegistry {
                     .is_some_and(|entry| Arc::ptr_eq(&entry.generation, &generation))
                 {
                     if let Some(entry) = map.get_mut(&agent_id) {
+                        stop_requested = cancelled
+                            || entry.state == ExternalAgentProcessState::Stopping;
                         entry.state = ExternalAgentProcessState::Stopped;
                         entry.exit_code = exit_code;
                     }
@@ -1159,6 +1203,19 @@ impl RunnerRegistry {
                         entry.exit_notified = true;
                     }
                 }
+            }
+            // The run's receipt reads the container's final state, so the
+            // observer is told before the container is removed (ADR-0269 C8).
+            if let Some(observer) = observer {
+                observer
+                    .exited(
+                        &container_id,
+                        crate::sandbox_receipt::RunnerExit {
+                            code: exit_code,
+                            stop_requested,
+                        },
+                    )
+                    .await;
             }
             // Always clean up this collector's container, never a new runner
             // that reused its agent id while the old stream was draining.
@@ -2042,6 +2099,33 @@ pub mod bollard_api {
         }
     }
 
+    /// What a run receipt reads from one stats sample (ADR-0269 C8). A
+    /// stopped container's sample carries no usage, so a field with nothing
+    /// in it is `None` rather than zero.
+    pub(crate) fn usage_from_stats(
+        stats: &bollard::models::ContainerStatsResponse,
+    ) -> UsageSample {
+        let memory = stats.memory_stats.as_ref();
+        let usage = memory.and_then(|memory| memory.usage).filter(|usage| *usage > 0);
+        let reclaimable = memory
+            .and_then(|memory| memory.stats.as_ref())
+            .and_then(|stats| stats.get("inactive_file").or_else(|| stats.get("cache")))
+            .copied()
+            .unwrap_or(0);
+        UsageSample {
+            cpu_total_ns: stats
+                .cpu_stats
+                .as_ref()
+                .and_then(|cpu| cpu.cpu_usage.as_ref())
+                .and_then(|usage| usage.total_usage)
+                .filter(|total| *total > 0),
+            memory_used_bytes: usage.map(|usage| usage.saturating_sub(reclaimable)),
+            memory_max_bytes: memory
+                .and_then(|memory| memory.max_usage)
+                .filter(|max| *max > 0),
+        }
+    }
+
     fn runtime_state(info: ContainerInspectResponse) -> RuntimeContainerState {
         RuntimeContainerState {
             running: info.state.and_then(|state| state.running).unwrap_or(false),
@@ -2447,6 +2531,37 @@ pub mod bollard_api {
                     memory_bytes: memory as u64,
                 }),
                 _ => Err("docker info did not report NCPU and MemTotal".into()),
+            }
+        }
+
+        async fn exit_state(&self, id: &str) -> Result<Option<ContainerExitState>, String> {
+            match self.docker.inspect_container(id, None).await {
+                Ok(info) => Ok(info.state.map(|state| ContainerExitState {
+                    exit_code: state.exit_code,
+                    oom_killed: state.oom_killed.unwrap_or(false),
+                })),
+                Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => Ok(None),
+                Err(error) => Err(format!("inspect exit state failed: {error}")),
+            }
+        }
+
+        async fn usage_sample(&self, id: &str) -> Result<Option<UsageSample>, String> {
+            // One sample, without waiting a second for a previous one: the
+            // receipt reads cumulative and current figures, not rates.
+            let options = bollard::query_parameters::StatsOptionsBuilder::default()
+                .stream(false)
+                .one_shot(true)
+                .build();
+            match self.docker.stats(id, Some(options)).next().await {
+                Some(Ok(stats)) => Ok(Some(usage_from_stats(&stats))),
+                None
+                | Some(Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404,
+                    ..
+                })) => Ok(None),
+                Some(Err(error)) => Err(format!("container stats failed: {error}")),
             }
         }
 
@@ -2911,6 +3026,50 @@ pub mod bollard_api {
             assert!(absent.network_attachments.is_empty());
         }
 
+        // ADR-0269 C8: what a receipt reads from a stats sample, in the
+        // daemon's own wire shape for each cgroup version.
+        #[test]
+        fn a_stats_sample_reads_cpu_time_and_memory_without_page_cache() {
+            let sample = |stats: serde_json::Value| {
+                usage_from_stats(&serde_json::from_value(stats).unwrap())
+            };
+            // cgroup v2: no max_usage, page cache in inactive_file.
+            assert_eq!(
+                sample(serde_json::json!({
+                    "cpu_stats": { "cpu_usage": { "total_usage": 2_500_000_000u64 } },
+                    "memory_stats": { "usage": 300 << 20, "stats": { "inactive_file": 100 << 20 } },
+                })),
+                UsageSample {
+                    cpu_total_ns: Some(2_500_000_000),
+                    memory_used_bytes: Some(200 << 20),
+                    memory_max_bytes: None,
+                }
+            );
+            // cgroup v1: page cache in cache, and the cgroup's own high-water mark.
+            assert_eq!(
+                sample(serde_json::json!({
+                    "memory_stats": {
+                        "usage": 300 << 20,
+                        "max_usage": 512 << 20,
+                        "stats": { "cache": 50 << 20 },
+                    },
+                })),
+                UsageSample {
+                    cpu_total_ns: None,
+                    memory_used_bytes: Some(250 << 20),
+                    memory_max_bytes: Some(512 << 20),
+                }
+            );
+            // A stopped container's sample: zeros, read as nothing.
+            assert_eq!(
+                sample(serde_json::json!({
+                    "cpu_stats": { "cpu_usage": { "total_usage": 0 } },
+                    "memory_stats": {},
+                })),
+                UsageSample::default()
+            );
+        }
+
         fn spec(mount: Option<RunnerMount>, extra_mounts: Vec<VolumeMount>) -> RunnerSpec {
             RunnerSpec {
                 name: "n".into(),
@@ -3159,6 +3318,13 @@ pub mod test_support {
         /// fails with. Ample by default, so a test meets the ledger only
         /// when it sets this.
         pub host_capacity: Mutex<Result<HostCapacity, String>>,
+        /// How a container ended, by id (ADR-0269 C8). A container that still
+        /// exists and has no entry ended plainly: no code, no OOM.
+        pub exit_states: Mutex<HashMap<String, ContainerExitState>>,
+        /// The usage sample a container answers with, by id; one without an
+        /// entry answers an empty sample, as a daemon does for a container
+        /// that is not running. A removed one answers none.
+        pub usage_samples: Mutex<HashMap<String, UsageSample>>,
         counter: Mutex<u64>,
     }
 
@@ -3294,6 +3460,8 @@ pub mod test_support {
                     cpus: 64,
                     memory_bytes: 256 * 1024 * 1024 * 1024,
                 })),
+                exit_states: Mutex::new(HashMap::new()),
+                usage_samples: Mutex::new(HashMap::new()),
                 counter: Mutex::new(0),
             })
         }
@@ -3709,6 +3877,31 @@ pub mod test_support {
 
         async fn host_capacity(&self) -> Result<HostCapacity, String> {
             self.host_capacity.lock().clone()
+        }
+
+        async fn exit_state(&self, id: &str) -> Result<Option<ContainerExitState>, String> {
+            if !self.labels_by_container.lock().contains_key(id) {
+                return Ok(None);
+            }
+            Ok(Some(self.exit_states.lock().get(id).copied().unwrap_or(
+                ContainerExitState {
+                    exit_code: None,
+                    oom_killed: false,
+                },
+            )))
+        }
+
+        async fn usage_sample(&self, id: &str) -> Result<Option<UsageSample>, String> {
+            if !self.labels_by_container.lock().contains_key(id) {
+                return Ok(None);
+            }
+            Ok(Some(
+                self.usage_samples
+                    .lock()
+                    .get(id)
+                    .copied()
+                    .unwrap_or_default(),
+            ))
         }
 
         async fn ensure_volume(
@@ -4955,6 +5148,7 @@ mod tests {
             None,
             EmitterEventSink::new(RecordingAgentEmitter::new()),
             Some(Box::new(Dropped(dropped.clone()))),
+            None,
         );
         api.handle_events(&container)
             .send(RunnerEvent::Exited { code: Some(0) })
@@ -4980,6 +5174,106 @@ mod tests {
         registry.kill("held").await.unwrap();
         assert!(registry.list().is_empty());
         assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    // ADR-0269 C8: the run's receipt is built from the container's final
+    // state, so its observer hears the exit while the container still exists,
+    // and knows whether someone asked for the stop.
+    #[tokio::test]
+    async fn the_observer_hears_the_exit_before_the_container_is_removed() {
+        struct Heard {
+            api: Arc<FakeContainerApi>,
+            exits: Mutex<Vec<(String, crate::sandbox_receipt::RunnerExit, bool)>>,
+            told: tokio::sync::Notify,
+        }
+        #[async_trait]
+        impl crate::sandbox_receipt::RunObserver for Heard {
+            async fn exited(&self, container: &str, exit: crate::sandbox_receipt::RunnerExit) {
+                let removed = self.api.removes.lock().iter().any(|id| id == container);
+                self.exits.lock().push((container.to_string(), exit, removed));
+                self.told.notify_one();
+            }
+        }
+        let api = FakeContainerApi::new();
+        let heard = Arc::new(Heard {
+            api: api.clone(),
+            exits: Mutex::new(Vec::new()),
+            told: tokio::sync::Notify::new(),
+        });
+        let registry = RunnerRegistry::new(api.clone());
+        let mut containers = Vec::new();
+        for name in ["finishes", "stopped"] {
+            let running = api
+                .run(RunnerSpec {
+                    name: name.into(),
+                    image: "img".into(),
+                    cmd: vec!["run".into()],
+                    env: Vec::new(),
+                    workspace_env: BTreeMap::new(),
+                    working_dir: "/workspace".into(),
+                    mount: None,
+                    seccomp_json: None,
+                    memory_bytes: 0,
+                    nano_cpus: 0,
+                    pids_limit: 0,
+                    storage_bytes: None,
+                    network_mode: "none".into(),
+                    labels: ownership_labels(name, "instance", "deployment"),
+                    entrypoint: None,
+                    user: None,
+                    extra_mounts: Vec::new(),
+                    runtime: None,
+                    cap_drop: Vec::new(),
+                    cap_add: Vec::new(),
+                    read_only_rootfs: false,
+                    tmpfs: Vec::new(),
+                    writable_dirs: Vec::new(),
+                })
+                .await
+                .unwrap();
+            containers.push(running.container_id.clone());
+            registry.adopt_holding(
+                spawn_config(name),
+                running,
+                None,
+                EmitterEventSink::new(RecordingAgentEmitter::new()),
+                None,
+                Some(heard.clone() as Arc<dyn crate::sandbox_receipt::RunObserver>),
+            );
+        }
+
+        api.handle_events(&containers[0])
+            .send(RunnerEvent::Exited { code: Some(3) })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), heard.told.notified())
+            .await
+            .expect("the observer heard the first exit");
+        registry.kill("stopped").await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while heard.exits.lock().len() < 2 {
+                heard.told.notified().await;
+            }
+        })
+        .await
+        .expect("the observer heard the stopped run");
+
+        let exits = heard.exits.lock().clone();
+        assert_eq!(exits[0].0, containers[0]);
+        assert_eq!(
+            exits[0].1,
+            crate::sandbox_receipt::RunnerExit { code: Some(3), stop_requested: false }
+        );
+        assert!(!exits[0].2, "told before the container was removed");
+        assert_eq!(exits[1].0, containers[1]);
+        assert!(exits[1].1.stop_requested, "a kill asked for this stop");
+        assert!(!exits[1].2);
+        for _ in 0..500 {
+            if registry.list().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(registry.list().is_empty(), "both containers were removed after");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

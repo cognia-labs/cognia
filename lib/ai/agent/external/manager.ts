@@ -188,7 +188,12 @@ import {
   createUnknownSessionExtensionSupport,
   normalizeExternalAgentValiditySnapshot,
 } from "./canonical-contract"
-import { checkExternalAgentCommandExists, onExternalAgentExit } from "@/lib/native/external-agent"
+import {
+  checkExternalAgentCommandExists,
+  onExternalAgentExit,
+  onExternalAgentSandboxEvent,
+} from "@/lib/native/external-agent"
+import { startSandboxReceiptRecorder } from "@/lib/sandbox/run-receipt-recorder"
 import { isTauri } from "@/lib/tauri"
 import { hostPlatformId } from "@/lib/tauri/os"
 import {
@@ -554,6 +559,7 @@ export class ExternalAgentManager {
   private eventListeners: Map<string, Set<(event: ExternalAgentEvent) => void>> = new Map()
   private lifecycleListeners: Set<(event: ExternalAgentLifecycleEvent) => void> = new Set()
   private processExitUnlisten?: Promise<() => void>
+  private sandboxReceiptsUnlisten?: Promise<() => void>
   private intentionalProcessStops = new Set<string>()
   private connectionCoordinator = new AgentConnectionCoordinator()
   private gatewayTasks = new Map<
@@ -1339,6 +1345,24 @@ export class ExternalAgentManager {
     // of waiting for the next health-check tick (which left the panel showing a
     // dead agent as "connected"). See `shouldReconcileExitToDisconnected`.
     this.subscribeToProcessExits()
+    this.recordSandboxReceipts()
+  }
+
+  /**
+   * File every sandboxed run's receipt (ADR-0269 C8) from the moment the
+   * manager exists, whether or not anything showing receipts is open. Desktop
+   * only, as the exit subscription is.
+   */
+  private recordSandboxReceipts(): void {
+    if (!isTauri()) return
+    this.sandboxReceiptsUnlisten = startSandboxReceiptRecorder({
+      placements: (handler) => onExternalAgentSandboxEvent("external-agent://placement", handler),
+      receipts: (handler) =>
+        onExternalAgentSandboxEvent("external-agent://sandbox-receipt", handler),
+    })
+    this.sandboxReceiptsUnlisten.catch((error: unknown) => {
+      externalAgentManagerLogger.warn("Sandbox receipts are not being recorded", { error })
+    })
   }
 
   /**

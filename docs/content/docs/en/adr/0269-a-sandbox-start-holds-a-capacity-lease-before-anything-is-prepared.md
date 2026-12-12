@@ -99,12 +99,12 @@ A shared lease store across Hosts is deferred. The candidates are Kueue in front
 
 ### 7. One receipt per run states what it got and what happened
 
-Every sandboxed run ends with one receipt on its lease. The receipt is reported through the event sink and stored with the run:
+Every sandboxed run ends with one receipt on its lease. The receipt is reported through the event sink. A sandbox outlives the turn that started it, so the receipt is stored in its own table, by the agent and the run whose turn started the sandbox, not as one of the run's events:
 
 - **Effective limits** per dimension: what was requested, what was applied, and whether the driver enforces it. This extends the F4 disk shape to every dimension.
 - **Wait:** the queue time, the dimension it waited on, and the origin band.
-- **Start:** cold or warm (new instance, reused persistent runtime, resumed snapshot), and the preparation time.
-- **Usage:** peak memory and cumulative CPU time, where the driver can read them. Docker's stats API gives cumulative CPU (`cpu_usage.total_usage`). On cgroup v2 it gives no peak memory, so peak memory comes from the container cgroup's `memory.peak` when the Host can read it, else from the highest sampled usage, labelled as sampled. Kubernetes (metrics API, when installed) and E2B (its sandbox metrics) give samples only, labelled the same way. Elsewhere the value is marked unavailable.
+- **Start:** cold or warm (new instance, a persistent runtime that was running, one restarted after it stopped, a resumed snapshot), and the preparation time.
+- **Usage:** peak memory and cumulative CPU time, where the driver can read them. Docker's stats API gives cumulative CPU (`cpu_usage.total_usage`). On cgroup v1 it gives the cgroup's own peak (`max_usage`), an exact reading. On cgroup v2 it gives no peak, so peak memory is the highest sampled usage less reclaimable page cache, labelled as sampled. The container cgroup's `memory.peak` is not read: the cgroup is gone once the container stops, and a Host that runs in a container or behind a VM cannot reach it at all. A session on a persistent runtime shares its container with other sessions, so its usage is marked unavailable. Kubernetes (metrics API, when installed) and E2B (its sandbox metrics) give samples only, labelled the same way. Elsewhere the value is marked unavailable.
 - **Exit reason:** one of `completed`, `stopped`, `oom_killed`, `evicted`, `deadline`, `idle_reclaimed` or `provider_lost`, with the driver's raw detail.
 - **What survives:** whether files, the agent session and running processes can be recovered, as the driver can really do it. The sources are a stopped Docker container, an E2B pause, a Kubernetes `emptyDir` (lost with the Pod) and protocol resume.
 

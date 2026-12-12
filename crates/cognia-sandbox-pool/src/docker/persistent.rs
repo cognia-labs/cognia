@@ -1,9 +1,10 @@
 //! Retained workspace runtimes. Docker labels survive Host restarts; an exec
 //! session owns only its process, never the shared workspace container.
 
-use super::leases::{size_label, spec_request, LeaseAsk, LOCAL_PROVIDER, SIZE_LABEL};
+use super::leases::{size_label, spec_request, LeaseAsk, WaitLog, LOCAL_PROVIDER, SIZE_LABEL};
 use super::*;
 use crate::capacity::Resources;
+use cognia_external_agent::sandbox_receipt::{ReceiptWait, StartKind, WaitReason};
 use cognia_external_agent::container_backend::{
     OwnedContainer, RunnerExecSpec, PERSISTENT_RUNTIME_LABEL, TASK_SHELL_RUNTIME_LABEL,
 };
@@ -53,6 +54,8 @@ pub(super) struct RuntimeWait<'a> {
     /// The agent whose placement reports the wait, when there is one.
     pub agent: Option<(String, Arc<dyn ExternalAgentEventSink>)>,
     pub prepare: &'a mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    /// Where its waits are recorded, for the run's receipt (ADR-0269 C8).
+    pub waits: WaitLog,
 }
 
 impl<'a> RuntimeWait<'a> {
@@ -66,6 +69,7 @@ impl<'a> RuntimeWait<'a> {
             origin: Origin::Derived,
             agent: None,
             prepare,
+            waits: WaitLog::default(),
         }
     }
 
@@ -79,6 +83,7 @@ impl<'a> RuntimeWait<'a> {
                 .as_ref()
                 .map_or_else(|| format!("runtime:{key}"), |(id, _)| id.clone()),
             sink: self.agent.as_ref().map(|(_, sink)| Arc::clone(sink)),
+            waits: self.waits.clone(),
         }
     }
 }
@@ -274,7 +279,8 @@ impl ContainerApi for SessionApi {
 impl DockerSandboxBackend {
     /// Start a session on the persistent runtime `spec` names. Returns the
     /// session, its cleanup and its slot on the runtime (ADR-0269), which
-    /// the caller holds until the session's cleanup is confirmed.
+    /// the caller holds until the session's cleanup is confirmed, and how it
+    /// started, for its receipt.
     pub(super) async fn start_persistent(
         &self,
         spec: RunnerSpec,
@@ -283,7 +289,7 @@ impl DockerSandboxBackend {
         config: &ExternalAgentSpawnConfig,
         leases: OperationLeases,
         sink: Arc<dyn ExternalAgentEventSink>,
-    ) -> Result<(RunningRunner, Arc<dyn ContainerApi>, Lease), SandboxSpawnError> {
+    ) -> Result<PersistentSession, SandboxSpawnError> {
         let backend = self.own.upgrade().expect("backend retained through spawn");
         let environment = environment.clone();
         let config = config.clone();
@@ -303,10 +309,11 @@ impl DockerSandboxBackend {
                 )
                 .await
             {
-                Ok((running, cleanup, session)) => {
-                    let id = running.container_id.clone();
+                Ok(session) => {
+                    let id = session.running.container_id.clone();
+                    let cleanup = session.cleanup.clone();
                     let (accepted, acknowledgement) = tokio::sync::oneshot::channel();
-                    let _ = sender.send(Ok((running, cleanup.clone(), session, accepted)));
+                    let _ = sender.send(Ok((session, accepted)));
                     if acknowledgement.await.is_err() {
                         if let Err(error) = cleanup.remove(&id).await {
                             log::warn!("cancelled persistent session cleanup failed: {error}");
@@ -318,11 +325,11 @@ impl DockerSandboxBackend {
                 }
             }
         });
-        let (running, cleanup, session, accepted) = receiver
+        let (session, accepted) = receiver
             .await
             .map_err(|_| fault("runtime worker stopped"))??;
         let _ = accepted.send(());
-        Ok((running, cleanup, session))
+        Ok(session)
     }
 
     async fn persistent_inner(
@@ -333,7 +340,7 @@ impl DockerSandboxBackend {
         config: &ExternalAgentSpawnConfig,
         sink: Arc<dyn ExternalAgentEventSink>,
         prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
-    ) -> Result<(RunningRunner, Arc<dyn ContainerApi>, Lease), SandboxSpawnError> {
+    ) -> Result<PersistentSession, SandboxSpawnError> {
         let command_start = spec
             .cmd
             .iter()
@@ -345,11 +352,13 @@ impl DockerSandboxBackend {
             .sandbox
             .as_ref()
             .ok_or_else(|| fault("a persistent runtime needs its placement"))?;
+        let waits = WaitLog::default();
         let wait = RuntimeWait {
             owner: super::leases::charge_owner(placement),
             origin: placement.origin().into(),
             agent: Some((config.id.clone(), sink)),
             prepare,
+            waits: waits.clone(),
         };
         // A runtime serves a bounded number of sessions; one beyond it waits
         // for a session to end rather than starting a second instance. The
@@ -368,7 +377,7 @@ impl DockerSandboxBackend {
                 &self.runtime_sessions(&key),
                 LOCAL_PROVIDER,
                 &session_ask,
-                "sessions",
+                WaitReason::Sessions,
                 deadline,
                 &mut *wait.prepare,
             )
@@ -421,7 +430,13 @@ impl DockerSandboxBackend {
         )
         .await
         {
-            Ok(running) => Ok((running, cleanup, session_slot)),
+            Ok(running) => Ok(PersistentSession {
+                running,
+                cleanup,
+                slot: session_slot,
+                start: acquired.start,
+                wait: waits.summary(),
+            }),
             Err(error) => {
                 let _ = cleanup.remove(&container_id).await;
                 Err(if acquired.egress.is_some() {
@@ -481,7 +496,9 @@ impl DockerSandboxBackend {
             .position(|arg| arg == "--")
             .ok_or_else(|| fault("missing agent invocation"))?;
         let mut boot = runtime_config_with_env(environment, BTreeMap::new())?;
-        if spec.labels.get("cognia.snapshot-fork").map(String::as_str) == Some("1") {
+        // Created from a snapshot's image, a new runtime is a restored one.
+        let restored = spec.labels.get("cognia.snapshot-fork").map(String::as_str) == Some("1");
+        if restored {
             boot.lifecycle_phases = vec![LifecyclePhase::PostStart];
         }
         boot.egress = egress.clone();
@@ -557,7 +574,7 @@ impl DockerSandboxBackend {
                 "multiple persistent runtimes claim the same workspace configuration".into(),
             ));
         }
-        let container_id = if let Some(existing) = matching.first() {
+        let (container_id, start) = if let Some(existing) = matching.first() {
             let state = runtime_operation(
                 egress.is_some(),
                 Duration::from_secs(10),
@@ -574,8 +591,15 @@ impl DockerSandboxBackend {
                 let ledger = self.local_ledger().await?;
                 let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
                 Some(
-                    self.take_lease(ledger, LOCAL_PROVIDER, &ask, "ledger", deadline, prepare)
-                        .await?,
+                    self.take_lease(
+                        ledger,
+                        LOCAL_PROVIDER,
+                        &ask,
+                        WaitReason::Ledger,
+                        deadline,
+                        prepare,
+                    )
+                    .await?,
                 )
             } else {
                 None
@@ -604,12 +628,26 @@ impl DockerSandboxBackend {
                 self.charge_runtime_running(&existing.id, request, lease);
             }
             self.ensure_egress(&existing.id, &spec).await?;
-            existing.id.clone()
+            // A runtime that was started (again) kept its files, not its
+            // processes.
+            let start = if state.running && !readmit {
+                StartKind::WarmRuntime
+            } else {
+                StartKind::ResumedRuntime
+            };
+            (existing.id.clone(), start)
         } else {
             let ledger = self.local_ledger().await?;
             let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
             let lease = self
-                .take_lease(ledger, LOCAL_PROVIDER, &ask, "ledger", deadline, prepare)
+                .take_lease(
+                    ledger,
+                    LOCAL_PROVIDER,
+                    &ask,
+                    WaitReason::Ledger,
+                    deadline,
+                    prepare,
+                )
                 .await?;
             let mut running = self
                 .start_inner(
@@ -641,7 +679,12 @@ impl DockerSandboxBackend {
                     }
                 }
             });
-            container_id
+            let start = if restored {
+                StartKind::RestoredSnapshot
+            } else {
+                StartKind::New
+            };
+            (container_id, start)
         };
         let deadline = tokio::time::Instant::now()
             + Duration::from_millis(boot.lifecycle_timeout_ms.saturating_mul(4) + 30_000);
@@ -706,16 +749,31 @@ impl DockerSandboxBackend {
         Ok(AcquiredRuntime {
             container_id,
             egress,
+            start,
             _guard: guard,
             _workspace_guard: workspace_guard,
         })
     }
 }
 
+/// A session started on a retained runtime: its process, the cleanup that
+/// ends the session (never the runtime), the runtime's session slot it holds,
+/// and what its receipt says of how it started.
+pub(super) struct PersistentSession {
+    pub running: RunningRunner,
+    pub cleanup: Arc<dyn ContainerApi>,
+    pub slot: Lease,
+    pub start: StartKind,
+    pub wait: Option<ReceiptWait>,
+}
+
 /// A retained runtime that is up and prepared, held under its lock.
 pub(super) struct AcquiredRuntime {
     pub container_id: String,
     pub egress: Option<EgressConfig>,
+    /// How the acquisition found it: running already, stopped and started
+    /// again, or created.
+    pub start: StartKind,
     pub _guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
     pub _workspace_guard: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
 }

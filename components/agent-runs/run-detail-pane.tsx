@@ -42,6 +42,7 @@ import { cn } from "@/lib/utils"
 import { isSquadRun, RunCoordinationTab } from "./run-coordination-tab"
 import { RunReportTab } from "./run-report-tab"
 import { ManagedDesktopResults } from "./managed-desktop-results"
+import { SandboxRunReceipts } from "@/components/agent/external-agent/sandbox-run-receipt"
 import { RunOperationsTab } from "./run-operations-tab"
 import { RunNotificationsTab } from "./run-notifications-tab"
 import { useExecutionRunDetail } from "@/hooks/agent-runs/use-execution-run-detail"
@@ -451,6 +452,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
 
         <TabsContent value="overview" className="pt-2">
           <ManagedDesktopResults runId={row.runId} taskId={row.taskId} />
+          <SandboxRunReceipts runId={row.runId} />
           <InspectRow label={t("detail.kind")} value={t(`kind.${runKindLabelKey(row)}`)} />
           <InspectRow label={t("detail.status")} value={t(`status.${row.status}`)} />
           <InspectRow

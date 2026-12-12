@@ -19,7 +19,7 @@ import {
 } from "./agent-chat-turn-helpers"
 import { applyInstantTitle, extractAssistantText, type SendFn } from "./agent-chat-turn-tasks"
 import { driveInSessionPlanAfterTurn, haltInSessionPlanOnTurnFailure } from "./plan-turn-settle"
-import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
+import { holdPersonSpawn, holdSpawnRun } from "@/lib/sandbox/spawn-placement-registry"
 import { turnAgentStamp } from "@/lib/agent/composition/turn-agent-mode"
 import {
   canonicalEventFromExternalEvent,
@@ -213,10 +213,15 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     ctx.routedExternalAgentId && localChatRunAuthorization(ctx.callOptions)
       ? holdPersonSpawn(ctx.routedExternalAgentId)
       : undefined
+  // ADR-0269 C8: a sandbox the turn starts files its receipt under this run.
+  const releaseRun = ctx.routedExternalAgentId
+    ? holdSpawnRun(ctx.routedExternalAgentId, ctx.executionRunId)
+    : undefined
   try {
     return await runHeldExternalAgentTurn(ctx)
   } finally {
     release?.()
+    releaseRun?.()
   }
 }
 

@@ -419,6 +419,14 @@ impl ExternalAgentEventSink for PlacementSeen {
     fn workspace_published(&self, agent_id: &str, publish: &Value) {
         self.inner.workspace_published(agent_id, publish);
     }
+
+    fn sandbox_receipt(
+        &self,
+        agent_id: &str,
+        receipt: &crate::sandbox_receipt::SandboxRunReceipt,
+    ) {
+        self.inner.sandbox_receipt(agent_id, receipt);
+    }
 }
 
 /// An execution backend that can start agents in sandboxes. The Docker driver
@@ -1012,6 +1020,27 @@ mod tests {
         let existing = Recording::new("local-process");
         let router = SandboxRoutingBackend::new(existing.clone(), sandbox);
         (existing, router, RecordingAgentEmitter::new())
+    }
+
+    // ADR-0269 C8: the sink a routed start reports through forwards the
+    // run's receipt, which arrives after the placement and the exit.
+    #[test]
+    fn the_placement_watcher_forwards_a_receipt() {
+        let emitter = RecordingAgentEmitter::new();
+        let watched = PlacementSeen {
+            inner: EmitterEventSink::new(emitter.clone()),
+            seen: std::sync::atomic::AtomicBool::new(false),
+        };
+        let receipt = crate::sandbox_receipt::sample();
+        watched.sandbox_receipt("a1", &receipt);
+        assert_eq!(
+            emitter.events(),
+            vec![(
+                crate::exec_backend::SANDBOX_RECEIPT_CHANNEL.to_string(),
+                crate::exec_backend::sandbox_receipt_payload("a1", &receipt),
+            )]
+        );
+        assert!(!watched.seen(), "a receipt is not a placement");
     }
 
     fn placements(emitter: &RecordingAgentEmitter) -> Vec<Value> {

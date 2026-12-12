@@ -740,8 +740,26 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
         note: "external agent sandbox placement; image digest, isolation tier and user, \
                or the fallback reason",
     },
-    // A run the HOST is driving on a remote client's behalf. Unlike the six
-    // above — which describe a process to whoever is watching — this one IS
+    // ADR-0221 D6 — a remote sandbox's session ended and its work was pushed
+    // (or kept, or lost). The badge a paired client shows reads it.
+    EventChannelSpec {
+        pattern: "external-agent://workspace-publish",
+        audience: ChannelAudience::Any,
+        default_on: false,
+        tauri_forwarded: true,
+        note: "remote sandbox workspace publish; branch, commit and where undelivered work is kept",
+    },
+    // ADR-0269 C8 — a sandboxed run ended: its limits, capacity wait, start,
+    // usage, exit and what of it survives.
+    EventChannelSpec {
+        pattern: "external-agent://sandbox-receipt",
+        audience: ChannelAudience::Any,
+        default_on: false,
+        tauri_forwarded: true,
+        note: "sandboxed run receipt; limits, wait, usage and exit reason, no agent output",
+    },
+    // A run the HOST is driving on a remote client's behalf. Unlike the
+    // process events above — which describe a process to whoever is watching — this one IS
     // the turn: without it a browser that asked the host to run an agent sees
     // nothing at all. `default_on: false` like its siblings, because a client
     // that is not running a remote agent has no use for another client's turn.

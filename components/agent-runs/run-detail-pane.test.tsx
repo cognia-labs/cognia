@@ -5,6 +5,11 @@ jest.mock("./managed-desktop-results", () => ({
     </div>
   ),
 }))
+jest.mock("@/components/agent/external-agent/sandbox-run-receipt", () => ({
+  SandboxRunReceipts: ({ runId }: { runId?: string }) => (
+    <div data-testid="sandbox-run-receipts">{runId}</div>
+  ),
+}))
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -1044,6 +1049,8 @@ test("mounts private acceptance history for the selected source run", () => {
     />
   )
   expect(screen.getByTestId("managed-desktop-results")).toHaveTextContent("origin-run:source-task")
+  // ADR-0269 C8: the sandboxes the run's turn started, with their receipts.
+  expect(screen.getByTestId("sandbox-run-receipts")).toHaveTextContent("origin-run")
 })
 
 describe("RunDetailPane steer outcome presentation (F06, T05)", () => {

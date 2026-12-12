@@ -23,6 +23,7 @@ use crate::capacity::{Budget, CapacityLedger, Lease, LeaseRequest, Origin, Resou
 use cognia_external_agent::container_backend::{
     PERSISTENT_RUNTIME_LABEL, TASK_SHELL_RUNTIME_LABEL,
 };
+use cognia_external_agent::sandbox_receipt::{ReceiptWait, WaitReason};
 
 /// What the instance was charged (`cpu-memory-storage-volume`, millicores and
 /// MiB), so a Host that adopts it after a restart charges it the same.
@@ -90,6 +91,32 @@ pub(super) struct LeaseAsk {
     pub(super) owner: String,
     pub(super) agent_id: String,
     pub(super) sink: Option<Arc<dyn ExternalAgentEventSink>>,
+    /// Where the waits this ask had are recorded, for the run's receipt.
+    pub(super) waits: WaitLog,
+}
+
+/// The waits one start had for capacity (ADR-0269 C8): a session slot and
+/// then a runtime's lease are two waits of one start.
+#[derive(Clone, Default)]
+pub(super) struct WaitLog(Arc<parking_lot::Mutex<Vec<ReceiptWait>>>);
+
+impl WaitLog {
+    pub(super) fn record(&self, wait: ReceiptWait) {
+        self.0.lock().push(wait);
+    }
+
+    /// The start's wait as its receipt shows it: the time it spent waiting
+    /// in all, named by the longest of its waits. `None`: it never waited.
+    pub(super) fn summary(&self) -> Option<ReceiptWait> {
+        let waits = self.0.lock();
+        let longest = waits.iter().max_by_key(|wait| wait.queued_ms)?;
+        Some(ReceiptWait {
+            queued_ms: waits
+                .iter()
+                .fold(0u64, |total, wait| total.saturating_add(wait.queued_ms)),
+            ..longest.clone()
+        })
+    }
 }
 
 impl LeaseAsk {
@@ -108,6 +135,7 @@ impl LeaseAsk {
             owner: charge_owner(placement),
             agent_id,
             sink,
+            waits: WaitLog::default(),
         }
     }
 }
@@ -329,11 +357,13 @@ impl DockerSandboxBackend {
         ledger: &CapacityLedger,
         provider: &str,
         ask: &LeaseAsk,
-        reason: &str,
+        reason: WaitReason,
         deadline: tokio::time::Instant,
         prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<Lease, SandboxSpawnError> {
         let mut gave_back = false;
+        let asked = std::time::Instant::now();
+        let mut last: Option<WaitReport> = None;
         let leased = ledger
             .acquire(
                 LeaseRequest {
@@ -348,9 +378,15 @@ impl DockerSandboxBackend {
                     if let Some(sink) = ask.sink.as_ref() {
                         sink.sandbox_placement(
                             &ask.agent_id,
-                            &waiting_placement(provider, report, reason, None),
+                            &waiting_placement(
+                                provider,
+                                report,
+                                super::receipts::reason_name(reason),
+                                None,
+                            ),
                         );
                     }
+                    last = Some(report.clone());
                 },
             )
             .await
@@ -360,6 +396,9 @@ impl DockerSandboxBackend {
                     format!("the {provider} sandbox capacity: {refusal}"),
                 )
             })?;
+        if let Some(wait) = super::receipts::waited(asked.elapsed(), reason, last.as_ref()) {
+            ask.waits.record(wait);
+        }
         if gave_back {
             *prepare = Some(Arc::new(
                 self.prepare_slots

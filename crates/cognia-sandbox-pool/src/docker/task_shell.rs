@@ -340,6 +340,7 @@ impl DockerSandboxBackend {
                         origin,
                         agent: None,
                         prepare: &mut prepared.leases._prepare,
+                        waits: Default::default(),
                     },
                 )
                 .await;

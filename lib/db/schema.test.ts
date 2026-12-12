@@ -36,6 +36,13 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it("v278 stores sandbox run receipts by agent and by run (ADR-0269 C8)", () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(278)
+  expect(CURRENT_SCHEMA.sandboxRunReceipts).toBe(
+    "&id, agentId, runId, endedAt, [agentId+endedAt], [runId+endedAt]"
+  )
+})
+
 it("v273–v275 drop the optical archive, Best-of-N and canonical-header stores (ADR-0268 P3)", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(275)
   expect(CURRENT_SCHEMA.opticalArchives).toBeNull()

@@ -48,6 +48,9 @@ pub const PLACEMENT_CHANNEL: &str = "external-agent://placement";
 /// What a remote sandbox pushed back when an agent session ended (ADR-0221).
 /// Additive, like `placement`: only spawns with a remote workspace produce it.
 pub const WORKSPACE_PUBLISH_CHANNEL: &str = "external-agent://workspace-publish";
+/// What a sandboxed run got and did, once it ended (ADR-0269 C8). Additive,
+/// like `placement`: only spawns that ran in a sandbox produce it.
+pub const SANDBOX_RECEIPT_CHANNEL: &str = "external-agent://sandbox-receipt";
 
 pub fn stdout_payload(agent_id: &str, line: &str) -> Value {
     json!({ "agentId": agent_id, "data": line })
@@ -81,6 +84,14 @@ pub fn spawn_payload(agent_id: &str) -> Value {
 /// `placement` is `{kind: "sandbox", …}` or `{kind: "fallback", code, message}`.
 pub fn placement_payload(agent_id: &str, placement: &Value) -> Value {
     json!({ "agentId": agent_id, "placement": placement })
+}
+
+/// `receipt` is a [`crate::sandbox_receipt::SandboxRunReceipt`].
+pub fn sandbox_receipt_payload(
+    agent_id: &str,
+    receipt: &crate::sandbox_receipt::SandboxRunReceipt,
+) -> Value {
+    json!({ "agentId": agent_id, "receipt": receipt })
 }
 
 /// `publish` is `{branch, pushed, commit?, code?, message?}` (ADR-0221).
@@ -164,6 +175,17 @@ impl ExternalAgentEventSink for EmitterEventSink {
     fn sandbox_placement(&self, agent_id: &str, placement: &Value) {
         self.emitter
             .emit(PLACEMENT_CHANNEL, placement_payload(agent_id, placement));
+    }
+
+    fn sandbox_receipt(
+        &self,
+        agent_id: &str,
+        receipt: &crate::sandbox_receipt::SandboxRunReceipt,
+    ) {
+        self.emitter.emit(
+            SANDBOX_RECEIPT_CHANNEL,
+            sandbox_receipt_payload(agent_id, receipt),
+        );
     }
 }
 
@@ -610,6 +632,22 @@ mod tests {
             vec![(
                 WORKSPACE_PUBLISH_CHANNEL.to_string(),
                 json!({ "agentId": "a1", "publish": publish })
+            )]
+        );
+    }
+
+    /// The app reads `{agentId, receipt}` on the sandbox-receipt channel
+    /// (ADR-0269 C8), and a sink that wraps the emitter forwards it.
+    #[test]
+    fn a_receipt_reaches_its_own_channel() {
+        let receipt = crate::sandbox_receipt::sample();
+        let emitter = test_support::RecordingAgentEmitter::new();
+        EmitterEventSink::new(emitter.clone()).sandbox_receipt("a1", &receipt);
+        assert_eq!(
+            emitter.events(),
+            vec![(
+                SANDBOX_RECEIPT_CHANNEL.to_string(),
+                json!({ "agentId": "a1", "receipt": serde_json::to_value(&receipt).unwrap() })
             )]
         );
     }

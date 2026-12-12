@@ -24,9 +24,16 @@ jest.mock("@/lib/tauri/events", () => ({
   onTauriEvent: async () => () => {},
 }))
 
+// The agent's last sandboxed run, as the receipts table would hold it.
+const lastReceipt: { value: unknown } = { value: undefined }
+jest.mock("@/hooks/sandbox/use-sandbox-run-receipts", () => ({
+  useLatestSandboxRunReceipt: () => lastReceipt.value,
+}))
+
 beforeEach(() => {
   __resetPlacementReportsForTests()
   __resetRunEnvironmentForTests()
+  lastReceipt.value = undefined
 })
 
 function renderBadge(agentId = "a1", detail?: "tooltip" | "inline") {
@@ -86,6 +93,38 @@ describe("SandboxPlacementBadge", () => {
     expect(text).toContain("Credentials: none")
     // A Host that said nothing about disk gets no disk line.
     expect(text).not.toContain("Root disk")
+  })
+
+  // ADR-0269 C8: how the agent's last sandboxed run ended, what it used and
+  // how long it waited, from its receipt.
+  it("adds the agent's last run from its receipt", async () => {
+    lastReceipt.value = {
+      id: "a1:1:2",
+      agentId: "a1",
+      endedAt: 2,
+      receivedAt: 2,
+      receipt: {
+        provider: "local",
+        driver: "docker",
+        requestedAtMs: 1,
+        endedAtMs: 2,
+        limits: [{ dimension: "memoryMib", requested: 4096, effective: 4096, enforced: true }],
+        wait: { queuedMs: 2500, reason: "ledger", band: "person", dimension: "memoryMib" },
+        start: { kind: "new", prepareMs: 4000 },
+        usage: {
+          peakMemoryMib: { source: "sampled", value: 3900, samples: 7 },
+          cpuMs: { source: "exact", value: 1500 },
+        },
+        exit: { reason: "oom_killed", code: 137 },
+        recovery: { files: "workspace_only", agentSession: "agent_protocol", processes: false },
+      },
+    }
+    act(() => recordPlacementReport({ agentId: "a1", kind: "sandbox", tier: "container" }))
+    renderBadge()
+    const text = await tooltipText("sandbox-placement-sandboxed")
+    expect(text).toContain("Last run: Killed for running out of memory (exit 137)")
+    expect(text).toContain("Peak memory about 3900 of 4096 MiB, from 7 samples")
+    expect(text).toContain("Waited 2.5 s for this Host's share of memory")
   })
 
   it("states whether the root disk is capped and reports the workspace capacity", async () => {

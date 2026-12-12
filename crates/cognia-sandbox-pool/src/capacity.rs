@@ -193,6 +193,16 @@ impl From<cognia_external_agent::spawn_authority::ExecutionOrigin> for Origin {
     }
 }
 
+impl From<Origin> for cognia_external_agent::spawn_authority::ExecutionOrigin {
+    /// The band a start waited in, as its run receipt names it (ADR-0269 C8).
+    fn from(origin: Origin) -> Self {
+        match origin {
+            Origin::Person => Self::Person,
+            Origin::Derived => Self::Derived,
+        }
+    }
+}
+
 impl Origin {
     /// How long a start waits for capacity before it is refused (ADR-0269
     /// defaults, confirmed 2026-12-12): a person is told within minutes,
@@ -812,6 +822,9 @@ mod tests {
         assert_eq!(Origin::from(ExecutionOrigin::Person), Origin::Person);
         assert_eq!(Origin::from(ExecutionOrigin::Derived), Origin::Derived);
         assert_eq!(Origin::from(ExecutionOrigin::default()), Origin::default());
+        for band in [Origin::Person, Origin::Derived] {
+            assert_eq!(Origin::from(ExecutionOrigin::from(band)), band);
+        }
     }
 
     fn size(cpu: u64, memory: u64) -> Resources {

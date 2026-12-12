@@ -3,11 +3,13 @@ import {
   acquireSpawnToolHostLeases,
   clearSpawnPlacement,
   holdPersonSpawn,
+  holdSpawnRun,
   pendingSpawnPlacementIds,
   registerSpawnPlacement,
   spawnOriginFor,
   spawnedPlacementDigest,
   spawnPlacementFor,
+  spawnRunFor,
   withSpawnOrigin,
   withSpawnPlacement,
 } from "./spawn-placement-registry"
@@ -260,7 +262,35 @@ describe("spawn origin", () => {
 
   it("forgets every hold on reset", () => {
     holdPersonSpawn("agent-1")
+    holdSpawnRun("agent-1", "run-1")
     __resetSpawnPlacementsForTests()
     expect(spawnOriginFor("agent-1")).toBe("derived")
+    expect(spawnRunFor("agent-1")).toBeUndefined()
+  })
+})
+
+describe("spawn run (ADR-0269 C8)", () => {
+  afterEach(() => __resetSpawnPlacementsForTests())
+
+  it("is the latest turn holding the agent, until it lets go", () => {
+    expect(spawnRunFor("agent-1")).toBeUndefined()
+    const first = holdSpawnRun("agent-1", "run-1")
+    const second = holdSpawnRun("agent-1", "run-2")
+    expect(spawnRunFor("agent-1")).toBe("run-2")
+    second()
+    second()
+    expect(spawnRunFor("agent-1")).toBe("run-1")
+    first()
+    expect(spawnRunFor("agent-1")).toBeUndefined()
+  })
+
+  it("covers the agent's session processes through the longest prefix", () => {
+    const outer = holdSpawnRun("pi", "run-outer")
+    const inner = holdSpawnRun("pi:lab", "run-inner")
+    expect(spawnRunFor("pi:session-7")).toBe("run-outer")
+    expect(spawnRunFor("pi:lab:session-8")).toBe("run-inner")
+    expect(spawnRunFor("pixel")).toBeUndefined()
+    outer()
+    inner()
   })
 })

@@ -23,6 +23,7 @@ pub mod person_workspace;
 pub mod proc_group;
 pub mod process;
 pub mod sandbox;
+pub mod sandbox_receipt;
 pub mod sandbox_routing_backend;
 pub mod spawn_authority;
 pub mod state_isolation;

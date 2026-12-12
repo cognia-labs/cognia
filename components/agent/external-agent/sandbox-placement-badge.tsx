@@ -25,6 +25,7 @@ import { BanIcon, BoxIcon, CloudIcon, HourglassIcon, TriangleAlertIcon } from "l
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useSandboxPlacement } from "@/hooks/sandbox/use-sandbox-placement"
+import { useLatestSandboxRunReceipt } from "@/hooks/sandbox/use-sandbox-run-receipts"
 import {
   FALLBACK_KEYS,
   HOST_FALLBACK_KEYS,
@@ -34,6 +35,8 @@ import {
 } from "@/lib/sandbox/environment-outcome-message"
 import type { CredentialDelivery, SandboxPlacementReport } from "@/lib/sandbox/placement-report"
 import { cn } from "@/lib/utils"
+
+import { useLastRunLines } from "./sandbox-run-receipt"
 
 /**
  * One sentence per delivery mode: an injected credential is readable by the
@@ -223,6 +226,9 @@ function Sandboxed({ report, className }: { report: SandboxPlacementReport; clas
   const t = useTranslations("externalAgent.placement")
   const tDelivery = useTranslations("externalAgent.delivery")
   const tTier = useTranslations("projectEnvironment.runtime.tier")
+  // How its last sandboxed run went (ADR-0269 C8): what it ended with, what
+  // it used, how long it waited.
+  const lastRun = useLastRunLines(useLatestSandboxRunReceipt(report.agentId)?.receipt)
   const notReported = t("tooltip.notReported")
   const tier = report.tier ? tTier(report.tier) : undefined
   const egressTier = report.egressTier ?? notReported
@@ -260,6 +266,7 @@ function Sandboxed({ report, className }: { report: SandboxPlacementReport; clas
     ...remoteLines(report, t),
     report.deliveryRecordError ? tDelivery("persistFailed") : undefined,
     report.delivery ? tDelivery(`cleanup.${report.delivery.cleanupState}`) : undefined,
+    ...lastRun,
   ].filter((line): line is string => line !== undefined)
 
   const provider = report.provider

@@ -88,6 +88,7 @@ import type {
 } from "@/types/identity"
 import type { NotificationRecord } from "@/types/notifications"
 import type { SandboxConnectionRow } from "./sandbox-connections"
+import type { SandboxRunReceiptRow } from "./sandbox-run-receipts"
 import type {
   CanvasDocumentRow,
   CanvasVersionRow,
@@ -429,7 +430,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 275
+export const CURRENT_SCHEMA_VERSION = 278
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1215,6 +1216,10 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // v275 (ADR-0268 P3) drops `agentCanonicalSessions`: a header projection
   // nothing ever read.
   agentCanonicalSessions: null,
+  // v278 (ADR-0269 C8) — one receipt per sandboxed run, by the agent that ran
+  // and the execution run whose turn started its sandbox. A sandbox spans
+  // turns, so a receipt is not one of a run's events.
+  sandboxRunReceipts: "&id, agentId, runId, endedAt, [agentId+endedAt], [runId+endedAt]",
 }
 
 let databaseConnectionSequence = 0
@@ -2011,6 +2016,8 @@ export class CogniaDB extends Dexie {
   behaviorEvents!: Table<BehaviorEventRow, string>
   // v57 — Computer-Use sandbox connections. See `lib/db/sandbox-connections.ts`.
   sandboxConnections!: Table<SandboxConnectionRow, string>
+  // v278 — sandbox run receipts (ADR-0269 C8). See `lib/db/sandbox-run-receipts.ts`.
+  sandboxRunReceipts!: Table<SandboxRunReceiptRow, string>
   // v59 — GitHub marketplace-repo sources. See `lib/db/plugin-marketplace-sources.ts`.
   pluginMarketplaceSources!: Table<PluginMarketplaceSourceRow, string>
   // v235 — cogsets, cogpacks and install origins (ADR-0209).

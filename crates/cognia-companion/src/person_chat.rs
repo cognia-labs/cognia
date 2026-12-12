@@ -365,7 +365,8 @@ mod tests {
     #[tokio::test]
     async fn p6d_external_agent_live_and_replay_audiences_include_only_owner_brain_and_devices() {
         person_test_audiences(&["external-agent://spawn", "external-agent://stdout", "external-agent://stdout-raw", "external-agent://stderr",
-            "external-agent://state-change", "external-agent://exit", "external-agent://placement", "external-agent://session-event", "external-agent://workspace-publish"]).await;
+            "external-agent://state-change", "external-agent://exit", "external-agent://placement", "external-agent://session-event", "external-agent://workspace-publish",
+            "external-agent://sandbox-receipt"]).await;
     }
     async fn person_test_audiences(channels: &[&str]) {
         use crate::security_store::{SecurityStore, VerifiedDevicePerson};

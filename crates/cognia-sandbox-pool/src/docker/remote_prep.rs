@@ -31,6 +31,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::leases::{adopted_size, size_label, waiting_placement, LeaseAsk, SIZE_LABEL};
+use cognia_external_agent::sandbox_receipt::{ReceiptWait, WaitReason};
 use super::persistent::{
     exec_spec, runtime_ready, sha256_hex, SessionApi, PROJECT_LABEL, RUNTIME_KEY_LABEL, SOCKET,
 };
@@ -1146,7 +1147,7 @@ impl DockerSandboxBackend {
             &remote.ledger,
             &remote.provider_id,
             ask,
-            "ledger",
+            WaitReason::Ledger,
             deadline,
             prepare,
         )
@@ -1163,11 +1164,24 @@ impl DockerSandboxBackend {
         let remote = self.remote.as_ref().expect("a remote driver");
         let queue = tokio::time::Instant::now() + ask.origin.queue_deadline();
         let mut retry = PROVIDER_FULL_RETRY;
+        // When the provider first said it was full, for the run's receipt.
+        let mut full_since: Option<std::time::Instant> = None;
         let (slot, instance) = loop {
             let slot = self.remote_lease(ask, queue, prepare).await?;
             match remote.provisioner.provision(request).await {
-                Ok(instance) => break (slot, instance),
+                Ok(instance) => {
+                    if let Some(since) = full_since {
+                        ask.waits.record(ReceiptWait {
+                            queued_ms: super::receipts::elapsed_ms(since),
+                            reason: WaitReason::ProviderFull,
+                            band: ask.origin.into(),
+                            dimension: None,
+                        });
+                    }
+                    break (slot, instance);
+                }
                 Err(error) if error.code == PROVIDER_FULL => {
+                    full_since.get_or_insert_with(std::time::Instant::now);
                     // Whatever the refused attempt left keeps its lease.
                     self.track_provision_leftovers(request, slot).await;
                     if tokio::time::Instant::now() + retry > queue {
@@ -1189,7 +1203,7 @@ impl DockerSandboxBackend {
                                     dimension: None,
                                     band: ask.origin,
                                 },
-                                "provider_full",
+                                super::receipts::reason_name(WaitReason::ProviderFull),
                                 Some(&error.message),
                             ),
                         );
@@ -2874,6 +2888,7 @@ mod tests {
             sink: Some(
                 EmitterEventSink::new(remote.emitter.clone()) as Arc<dyn ExternalAgentEventSink>
             ),
+            waits: Default::default(),
         }
     }
 

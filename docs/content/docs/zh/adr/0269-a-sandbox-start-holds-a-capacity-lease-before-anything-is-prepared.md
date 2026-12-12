@@ -99,12 +99,12 @@ Host 的 provider 集合（`ProviderSet`，包括本机驱动）里每个成员�
 
 ### 7. 每次运行一份回执，写明拿到了什么、发生了什么
 
-每次沙箱运行结束时，在租约上生成一份回执，经事件 sink 上报并随运行保存：
+每次沙箱运行结束时，在租约上生成一份回执，经事件 sink 上报。一个沙箱会跨过启动它的回合继续运行，所以回执存在单独的表里，按智能体和启动沙箱的那个回合的运行记录，不作为运行的事件：
 
 - **生效上限**，按维度：请求值、实际应用值、驱动是否强制。这是把 F4 的磁盘回执形状推广到所有维度。
 - **等待：** 排队时长、等待的维度、来源档。
-- **启动：** 冷启动还是温启动（新实例、复用持久运行时、从快照恢复），以及准备耗时。
-- **用量：** 驱动能读到时，记录峰值内存和累计 CPU 时间。Docker 的 stats API 给出累计 CPU（`cpu_usage.total_usage`）。在 cgroup v2 上它不给峰值内存，所以 Host 能读容器 cgroup 时用 `memory.peak`，否则用采样到的最高用量，并标注为采样值。Kubernetes（装了 metrics API 时）和 E2B（它的 sandbox metrics）只有采样值，同样标注。其余情况标为不可用。
+- **启动：** 冷启动还是温启动（新实例、加入运行中的持久运行时、重新启动已停止的持久运行时、从快照恢复），以及准备耗时。
+- **用量：** 驱动能读到时，记录峰值内存和累计 CPU 时间。Docker 的 stats API 给出累计 CPU（`cpu_usage.total_usage`）。cgroup v1 上它给出 cgroup 自己记录的峰值（`max_usage`），是精确读数。cgroup v2 上它不给峰值，峰值内存取采样到的最高用量减去可回收的页缓存，并标注为采样值。不读容器 cgroup 的 `memory.peak`：容器停止后 cgroup 就没了，而运行在容器里或虚拟机后面的 Host 根本读不到。持久运行时上的会话和其他会话共用容器，用量标为不可用。Kubernetes（装了 metrics API 时）和 E2B（它的 sandbox metrics）只有采样值，同样标注。其余情况标为不可用。
 - **退出原因：** `completed`、`stopped`、`oom_killed`、`evicted`、`deadline`、`idle_reclaimed`、`provider_lost` 之一，附带驱动的原始信息。
 - **还剩什么：** 文件、Agent 会话、运行中的进程能否恢复，按驱动的真实能力填写。依据是 Docker 停止的容器、E2B 暂停、Kubernetes `emptyDir`（随 Pod 丢失）和协议续跑。
 

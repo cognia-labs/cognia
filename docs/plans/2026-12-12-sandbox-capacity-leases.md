@@ -178,6 +178,7 @@
 
 - 存储与展示：
   - 回执挂在运行的租约上，通过 sink 上报，并随运行记录保存。
+  - 存储（2026-12-12 决定）：新建 Dexie 表 `sandboxRunReceipts`，按 `agentId` 和启动它的执行运行 id 记录。一个沙箱容器可能跨多个回合，和 `executionRuns` 不是一一对应，所以不写成运行事件。放置徽标、Agent 详情和运行详情都从这张表读。
   - 放置徽标 tooltip 和运行详情页显示回执，两种语言的 i18n 都要补。
 - 测试：
   - 每个驱动的 fake 各覆盖 OOM、驱逐（K8s）、截止、空闲回收、用户停止五种退出。
@@ -234,4 +235,15 @@
   - Rust：`SandboxDriverStatus::capacity()` 返回账本视图，本机驱动读本机账本，远程成员读自己的账本。`ProviderView.capacity` 随驱动状态下发，响应 schema 补了 `capacity` 和 `SandboxCapacityResources`。
   - TS：`startFitsNow` 按账本自己的准入规则判断：person 可以用到预算上限，derived 只能用到预算减保留份额。有可能排在前面的启动在等待时，一律算放不下（偏保守）。
   - `placeOnTarget` 用 catalog 的尺寸档给启动计价，来源取 person 持有。只有本机已知放不下、而默认远程已知放得下时，才改派到远程，原因是 `local-full`。都放不下或不知道时，仍在本机排队。显式指定的目标和只能在本机跑的任务不改派。
-- 待做：C4 剩余入口、C8、C9。
+- C8a 本机 Docker 回执：
+  - Rust：回执类型在 `cognia-external-agent` 的 `sandbox_receipt.rs`，经 sink 的 `sandbox_receipt` 发到 `external-agent://sandbox-receipt`。运行器注册表在进程退出后、删除容器前调用 `RunObserver`，所以还能读到 `State.OOMKilled`。
+  - 等待：每次启动带一个等待记录，`take_lease` 把每段等待记进去（会话槽和运行时租约是同一次启动的两段）。远程 `provider_full` 的重试也记一段。回执取总时长，原因取最长的一段。
+  - 启动方式：新建、加入运行中的运行时、重新启动已停止的运行时（新增 `resumed_runtime`：文件在，进程不在）、从快照恢复。准备耗时从请求进入 `spawn_sandboxed` 算起，含排队。
+  - 用量：独占容器每 5 秒取一次 stats。cgroup v1 有 `max_usage` 时峰值内存是精确值，否则取 `usage − inactive_file` 的采样最大值；CPU 取最后一个样本的累计值，标为采样。不读 `memory.peak`：容器停止后 cgroup 已删除，运行在容器里或虚拟机后面的 Host 也读不到（ADR 第 7 条已同步改写）。持久运行时的会话共用容器，用量标为不可用（`shared_runtime`）。
+  - 退出：`OOMKilled` 表示容器里有进程因内存被杀。独占容器在退出码非 0 时才算 `oom_killed`；共用运行时只在会话退出码为 137 或没有退出码时才算，避免把别的会话的 OOM 记到这个会话头上。
+  - 本机驱动没有运行时限，也不会在会话进行中空闲回收（运行时只在没有会话时空闲退出），所以本机回执不会出现 `deadline` 和 `idle_reclaimed`。
+  - TS：`lib/sandbox/run-receipt.ts` 解析（新 Host 带来的未知取值记为 `unknown`，不丢整份回执）。v278 新表 `sandboxRunReceipts` 最多保留 2,000 条。外部智能体管理器启动时开始记录（仅桌面，和退出订阅一致）。回合运行期间在智能体上持有自己的运行 id，放置事件到达时绑定运行，回执按这个运行入库。
+  - 展示：放置徽标加上一次运行的结束方式、峰值内存和等待时长；运行详情列出该回合启动的所有沙箱的完整回执。
+  - 顺带修复：`external-agent://workspace-publish` 一直没有登记到 companion 频道目录，配对客户端收不到。现在和回执频道一起登记。
+  - 未覆盖：headless Host 和配对客户端不记录回执（管理器的事件订阅只在桌面上开）。
+- 待做：C4 剩余入口、C8b（Kubernetes）、C8c（E2B）、C9。

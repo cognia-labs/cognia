@@ -301,6 +301,17 @@ export async function onExternalAgentExit(
   return listenExternalAgentEvent<ExternalAgentExitEvent>("external-agent://exit", callback)
 }
 
+/**
+ * Raw `external-agent://placement` and `external-agent://sandbox-receipt`
+ * payloads (ADR-0182, ADR-0269 C8); `lib/sandbox` parses them.
+ */
+export async function onExternalAgentSandboxEvent(
+  channel: "external-agent://placement" | "external-agent://sandbox-receipt",
+  callback: (payload: unknown) => void
+): Promise<UnlistenFn> {
+  return listenExternalAgentEvent<unknown>(channel, callback)
+}
+
 export async function onExternalAgentStateChange(
   callback: (event: ExternalAgentStateChangeEvent) => void
 ): Promise<UnlistenFn> {

@@ -635,3 +635,18 @@ describe("the origin a turn's start declares", () => {
     })
   })
 })
+
+// ADR-0269 C8: a sandbox the turn starts files its receipt under the turn's
+// run, automated or not, and only while the turn runs.
+it("holds the turn's run on the agent while the turn runs", async () => {
+  const { spawnRunFor } = await import("@/lib/sandbox/spawn-placement-registry")
+  let seen: string | undefined
+  ensureExternalAgentReady.mockImplementation(async () => {
+    seen = spawnRunFor("codex")
+    return { ok: false, reason: "blocked", detail: "stop here" }
+  })
+  const { ctx } = lane({ callOptions: { automatedTurn: "project-coordinator" } })
+  await expect(runExternalAgentTurn(ctx)).resolves.toBe(false)
+  expect(seen).toBe("run-1")
+  expect(spawnRunFor("codex")).toBeUndefined()
+})
