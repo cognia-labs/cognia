@@ -319,7 +319,7 @@ const plan: Stage = async (env, delivery) => {
   const current = delivery.plan
   if (current?.approvedAt && !current.sentBackAt) {
     if (
-      (current.inputDigest && current.inputDigest !== liveAtEntry.inputDigest) ||
+      current.inputDigest !== liveAtEntry.inputDigest ||
       !liveAtEntry.engine ||
       !liveAtEntry.targetReady
     ) {
@@ -337,12 +337,7 @@ const plan: Stage = async (env, delivery) => {
   // If a draft was saved before a crash (before its decision was requested on
   // the Host) and inputs already changed, re-draft immediately instead of
   // requesting approval on stale plan text with the new inputDigest (R3-L7).
-  if (
-    current &&
-    !current.sentBackAt &&
-    current.inputDigest &&
-    current.inputDigest !== liveAtEntry.inputDigest
-  ) {
+  if (current && !current.sentBackAt && current.inputDigest !== liveAtEntry.inputDigest) {
     const existingDecision = await env.ctx.deliveryDecisions.get(
       delivery.rootId,
       `${delivery.id}:plan:${(delivery.asked.plan ?? 0) + 1}`
@@ -394,12 +389,10 @@ const plan: Stage = async (env, delivery) => {
     "plan",
     async () => {
       const fresh = await readLivePlanInputs(env, working)
-      const revisionInputDigest = fresh?.inputDigest ?? drafted.inputDigest ?? ""
+      const revisionInputDigest = fresh?.inputDigest ?? drafted.inputDigest
       return {
         subject: { kind: "delivery-plan", id: working.id },
-        subjectRevision: revisionInputDigest
-          ? `${drafted.revision}:${drafted.digest}:${revisionInputDigest}`
-          : `${drafted.revision}:${drafted.digest}`,
+        subjectRevision: `${drafted.revision}:${drafted.digest}:${revisionInputDigest}`,
         title: translate(env, "decision.plan.title", {
           identifier: working.issueIdentifier,
           revision: drafted.revision,
@@ -414,11 +407,7 @@ const plan: Stage = async (env, delivery) => {
     const taken = consumedAsk(working, "plan")
     const fresh = await readLivePlanInputs(env, taken)
     if (!fresh) return endDelivery(env, taken, "stopped", "issue-missing")
-    if (
-      (drafted.inputDigest && fresh.inputDigest !== drafted.inputDigest) ||
-      !fresh.engine ||
-      !fresh.targetReady
-    ) {
+    if (fresh.inputDigest !== drafted.inputDigest || !fresh.engine || !fresh.targetReady) {
       return invalidateStalePlan(env, taken, drafted, fresh, {
         expireRequestKey: result.requestKey,
       })
@@ -442,7 +431,7 @@ const plan: Stage = async (env, delivery) => {
   const freshAfterApprove = await readLivePlanInputs(env, taken)
   if (!freshAfterApprove) return endDelivery(env, taken, "stopped", "issue-missing")
   if (
-    (drafted.inputDigest && freshAfterApprove.inputDigest !== drafted.inputDigest) ||
+    freshAfterApprove.inputDigest !== drafted.inputDigest ||
     !freshAfterApprove.engine ||
     !freshAfterApprove.targetReady
   ) {
@@ -465,7 +454,7 @@ const dispatch: Stage = async (env, delivery) => {
   const live = await readLivePlanInputs(env, delivery)
   if (!live) return endDelivery(env, delivery, "stopped", "issue-missing")
   if (
-    delivery.plan?.inputDigest &&
+    delivery.plan &&
     (live.inputDigest !== delivery.plan.inputDigest || !live.engine || !live.targetReady)
   ) {
     return invalidateStalePlan(env, delivery, delivery.plan, live)
@@ -593,7 +582,7 @@ const execute: Stage = async (env, delivery) => {
   if (!delivery.engine || !delivery.workspace) return proceed(env, delivery, { stage: "readiness" })
   // Re-verify execution-affecting inputs before starting an engine attempt so
   // a requirement or assignee change never runs with an outdated plan (P1-04).
-  if (delivery.plan?.inputDigest) {
+  if (delivery.plan) {
     const live = await readLivePlanInputs(env, delivery)
     if (!live) return endDelivery(env, delivery, "stopped", "issue-missing")
     if (

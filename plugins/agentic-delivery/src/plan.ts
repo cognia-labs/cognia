@@ -159,12 +159,12 @@ export function planRecord(
   draft: PlanDraft,
   revision: number,
   now: number,
-  inputDigest?: string
+  inputDigest: string
 ): DeliveryPlan {
   return {
     revision,
     digest: digestOf({ revision, ...draft }),
-    ...(inputDigest ? { inputDigest } : {}),
+    inputDigest,
     summary: draft.summary,
     steps: draft.steps,
     risks: draft.risks,

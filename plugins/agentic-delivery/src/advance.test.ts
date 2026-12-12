@@ -1174,6 +1174,23 @@ describe("adversarial delivery hardening (P1-01, P1-04, P1-05, P1-08)", () => {
     expect(host.runs.size).toBe(1)
   })
 
+  it("never runs a plan that does not record the inputs it was drafted for (P1-04)", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    const { delivery: drafted } = await pass(host, delivery, "p1")
+    // A plan stored without its input digest cannot prove it still matches the
+    // issue, so approving it must re-draft rather than dispatch.
+    const { inputDigest: _dropped, ...withoutInputs } = drafted.plan!
+    await host.store.put({ ...drafted, plan: withoutInputs as NonNullable<Delivery["plan"]> })
+
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: replanned } = await pass(host, delivery, "p2")
+    expect(host.runs.size).toBe(0)
+    expect(replanned).toMatchObject({ stage: "plan", status: "waiting", plan: { revision: 2 } })
+    expect(replanned.plan!.inputDigest).toMatch(/\S/)
+    expect((await host.store.events(delivery.id)).some((e) => e.kind === "plan-stale")).toBe(true)
+  })
+
   it("retries failed completion hold and worktree cleanup after a delivery stops without touching newer holds (P1-05 / B04)", async () => {
     const host = createFakeHost()
     const delivery = await started(host)

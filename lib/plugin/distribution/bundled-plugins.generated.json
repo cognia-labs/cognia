@@ -253,8 +253,8 @@
         },
         {
           "path": "dist/index.js",
-          "bytes": 127717,
-          "sha256": "b183858aa83e30011dd37133dd5a56c0e600c163f83507d01a9eea5b961e0c16"
+          "bytes": 128278,
+          "sha256": "e128d831a1730733c8aba74aab3594794ceaca5739234bfe4f75d77c58b25fbe"
         },
         {
           "path": "dist/plugin.css",
@@ -263,8 +263,8 @@
         },
         {
           "path": "plugin.json",
-          "bytes": 15208,
-          "sha256": "8c50479fd2dd86168e78186467790bbf2ea91cf4e3ddaaf91b18326d3966a995"
+          "bytes": 15228,
+          "sha256": "bda5f8572fe3d992b0c7c57faf6e920270f8e73a6b5d4d58ef15391bd4783f4c"
         },
         {
           "path": "runtime/package.json",

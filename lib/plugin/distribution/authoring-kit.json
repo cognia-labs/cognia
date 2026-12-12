@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "sha256": "1750bf550acbe2b0d7e008c922ccff24a1dd78de5beab6eca4901f2ca185318e",
+  "sha256": "5cc2675a110f33b74781e7d273ad41fc26ef51ae9345a982e2ddbee5636312f3",
   "authoring": {
     "sdkVersion": "0.3.0",
     "uiVersion": "0.2.0",
@@ -10,7 +10,7 @@
     "styleContractSha256": "ecbf64c266da277ff881b971c157c4b054e9ba84545dfb50feca99ab5d0ee211",
     "compilerContractSha256": "daaee8f417e049fc6a8cdb5b65914bf5c1662bf07017cee148efc3c1f214aaa0",
     "witSha256": "ccd3b60e5c3d6b6163698aa66f460be848e47e452d95124f77ccde92802d77b5",
-    "sdkSourceSha256": "316f90bb140f16592b4fa9d407e84f1e7014b54d1e429d9bd7be21e9b747fd66",
+    "sdkSourceSha256": "be639899d9476c1be5f44b5bf3fd076bd001f0cf72cf631554f6f6f7ddc8bcb5",
     "uiSourceSha256": "f4d206e4e5369e12766797a930e91997c044822472445c8032f3732dbf7d8616",
     "dependencies": {
       "@agentclientprotocol/sdk": "1.5.0",

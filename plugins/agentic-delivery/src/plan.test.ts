@@ -9,7 +9,15 @@ it("gives the planner the issue, the project and what people said", () => {
       { source: "clarification", text: "Uploads only", at: 1 },
       { source: "plan", text: "  ", at: 2 },
     ],
-    previous: { revision: 1, digest: "d", summary: "Old", steps: ["one"], risks: [], draftedAt: 0 },
+    previous: {
+      revision: 1,
+      digest: "d",
+      inputDigest: "i",
+      summary: "Old",
+      steps: ["one"],
+      risks: [],
+      draftedAt: 0,
+    },
   })
   expect(prompt).toContain("Issue MERC-12: Add retries to the uploader")
   expect(prompt).toContain("Project context:\nA file sync app")
@@ -68,11 +76,11 @@ it("surfaces a plan the host could not parse", async () => {
   ).rejects.toThrow(/bad json/)
 })
 
-it("binds the digest to the revision and the text", () => {
+it("binds the digest to the revision and the text, and keeps the inputs it was drafted for", () => {
   const draft = { summary: "s", steps: ["a"], risks: [] }
-  const first = planRecord(draft, 1, 5)
-  expect(first).toMatchObject({ revision: 1, draftedAt: 5 })
-  expect(planRecord(draft, 2, 5).digest).not.toBe(first.digest)
+  const first = planRecord(draft, 1, 5, "inputs-1")
+  expect(first).toMatchObject({ revision: 1, draftedAt: 5, inputDigest: "inputs-1" })
+  expect(planRecord(draft, 2, 5, "inputs-1").digest).not.toBe(first.digest)
 })
 
 it("briefs the engine with the approved plan and every note", () => {
@@ -80,6 +88,7 @@ it("briefs the engine with the approved plan and every note", () => {
     {
       revision: 1,
       digest: "d",
+      inputDigest: "i",
       summary: "Retry uploads",
       steps: ["Add a helper"],
       risks: [],

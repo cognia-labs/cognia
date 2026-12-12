@@ -77,7 +77,7 @@ export async function wakeReason(env: DeliveryEnv, delivery: Delivery): Promise<
       const decision = await ctx.deliveryDecisions.get(delivery.rootId, wait.requestKey)
       if (!decision) return `decision-missing:${wait.requestKey}`
       if (answerOf(decision)) return `decision:${wait.requestKey}:${decision.status}`
-      if (wait.decisionKind === "plan" && delivery.plan?.inputDigest) {
+      if (wait.decisionKind === "plan" && delivery.plan) {
         const issue = await ctx.issues.get(delivery.issueId)
         if (!issue) return `issue-missing:${delivery.issueId}`
         const [project, workspace] = await Promise.all([

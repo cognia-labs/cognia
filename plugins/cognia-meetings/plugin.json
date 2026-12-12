@@ -1,0 +1,1172 @@
+{
+  "id": "cognia-meetings",
+  "name": "Meetings",
+  "nameKey": "manifest.name",
+  "version": "1.0.0",
+  "description": "Governed Feishu AI bot text attendance, private transcript summaries, and multi-platform personal meeting entry.",
+  "descriptionKey": "manifest.description",
+  "type": "frontend",
+  "main": "src/index.ts",
+  "author": "Cognia Official",
+  "license": "MIT",
+  "minAppVersion": "0.1.0",
+  "engines": {
+    "cognia": ">=0.1.0"
+  },
+  "allowedExternalSchemes": ["feishu", "lark", "zoommtg", "wemeet", "msteams"],
+  "networkAccess": {
+    "rules": [
+      {
+        "domain": "open.feishu.cn",
+        "methods": ["POST"],
+        "paths": [
+          "/open-apis/vc/v1/bots/join",
+          "/open-apis/vc/v1/bots/leave",
+          "/open-apis/vc/v1/bots/messages"
+        ]
+      },
+      {
+        "domain": "open.feishu.cn",
+        "methods": ["GET"],
+        "paths": [
+          "/open-apis/vc/v1/bots/events",
+          "/open-apis/vc/v1/bots/user_active",
+          "/open-apis/bot/v3/info"
+        ]
+      },
+      {
+        "domain": "open.larksuite.com",
+        "methods": ["POST"],
+        "paths": [
+          "/open-apis/vc/v1/bots/join",
+          "/open-apis/vc/v1/bots/leave",
+          "/open-apis/vc/v1/bots/messages"
+        ]
+      },
+      {
+        "domain": "open.larksuite.com",
+        "methods": ["GET"],
+        "paths": [
+          "/open-apis/vc/v1/bots/events",
+          "/open-apis/vc/v1/bots/user_active",
+          "/open-apis/bot/v3/info"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    "integrations",
+    "scheduler",
+    "tools",
+    "commands",
+    "view-container",
+    "tree-view",
+    "configuration",
+    "quick-action"
+  ],
+  "permissions": [
+    "auth:consume",
+    "integrations:read",
+    "integrations:events",
+    "integrations:execute",
+    "integrations:manage",
+    "secrets:read",
+    "secrets:write",
+    "ai:chat",
+    "commands:write",
+    "extension:ui",
+    "artifact:write"
+  ],
+  "runtimeCompatibility": {
+    "tauri": {
+      "availability": "supported",
+      "entrypoint": "src/index.ts"
+    },
+    "headless": {
+      "availability": "supported",
+      "entrypoint": "src/index.ts"
+    },
+    "browser": {
+      "availability": "degraded",
+      "entrypoint": "src/index.ts",
+      "reason": "confidential-exchange-unavailable",
+      "recovery": ["pair-with-desktop", "use-always-on-host"]
+    },
+    "mobile": {
+      "availability": "degraded",
+      "entrypoint": "src/index.ts",
+      "reason": "confidential-exchange-unavailable",
+      "recovery": ["pair-with-desktop", "use-always-on-host"]
+    }
+  },
+  "activationEvents": ["startup"],
+  "dexie": {
+    "tables": [
+      {
+        "name": "sessions",
+        "schema": "&id, mode, attendance, updatedAt, [connectionRef+attendance], [provider+attendance], requestId"
+      },
+      {
+        "name": "operations",
+        "schema": "&operationId, sessionId, status, createdAt, [sessionId+requestId], [sessionId+status]"
+      },
+      {
+        "name": "sourceEvents",
+        "schema": "&id, sessionId, receivedAt, [sessionId+dedupKey], [sessionId+receivedAt]"
+      },
+      {
+        "name": "transcriptSegments",
+        "schema": "&id, sessionId, startTimeMs, receivedAt, [sessionId+startTimeMs], [sessionId+sourceItemKey]"
+      },
+      {
+        "name": "artifacts",
+        "schema": "&id, sessionId, kind, updatedAt, [sessionId+kind+coverageRevision]"
+      },
+      {
+        "name": "schedules",
+        "schema": "&id, status, startAt, provider"
+      }
+    ]
+  },
+  "viewsContainers": [
+    {
+      "id": "meetings",
+      "title": "Meetings",
+      "titleKey": "manifest.view",
+      "icon": "Video",
+      "location": "rail",
+      "order": 65,
+      "hideHeader": true
+    }
+  ],
+  "views": [
+    {
+      "id": "meetings-main",
+      "containerId": "meetings",
+      "type": "react",
+      "entry": "src/index.ts",
+      "export": "MeetingsView"
+    }
+  ],
+  "integrations": [
+    {
+      "id": "feishu-meetings",
+      "label": "Feishu Meetings (AI Bot)",
+      "category": "meetings",
+      "description": "Governed Feishu VC bot attendance, bounded meeting event polling, active inspection, and exact bot leave.",
+      "authStrategies": [
+        {
+          "id": "connection",
+          "type": "connection",
+          "label": "Host Feishu bot connection",
+          "service": "auth.feishu",
+          "scopes": ["vc:meeting.bot.join:write"],
+          "writeScopes": ["vc:meeting.bot.join:write"],
+          "consumerOperations": {
+            "read": [
+              "feishu-meetings.fetchPage",
+              "feishu-meetings.inspectActive",
+              "feishu-meetings.request.GET"
+            ],
+            "write": [
+              "feishu-meetings.join",
+              "feishu-meetings.leave",
+              "feishu-meetings.request.POST",
+              "feishu-meetings.sendText"
+            ]
+          },
+          "requestAuth": {
+            "type": "bearer"
+          }
+        }
+      ],
+      "allowedOrigins": ["https://open.feishu.cn", "https://open.larksuite.com"],
+      "limitations": ["audioSend", "audioReceive", "nativePushNotifications"],
+      "resourceKinds": ["meeting"],
+      "healthProvider": {
+        "handler": "checkMeetingHealth"
+      },
+      "eventTypes": [
+        {
+          "id": "meeting.session.status",
+          "label": "Meeting session status changed",
+          "resourceKinds": ["meeting"]
+        },
+        {
+          "id": "meeting.artifact.ready",
+          "label": "Meeting private artifact ready",
+          "resourceKinds": ["meeting"]
+        }
+      ],
+      "actions": [
+        {
+          "id": "join",
+          "label": "Join Feishu meeting as bot",
+          "handler": "join",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "meetingNumber": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "password": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12
+              },
+              "callId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "required": ["meetingNumber"],
+            "additionalProperties": false
+          },
+          "risk": "write",
+          "idempotency": "none",
+          "timeoutMs": 15000
+        },
+        {
+          "id": "leave",
+          "label": "Leave Feishu meeting (bot only)",
+          "handler": "leave",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "meetingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "required": ["meetingId"],
+            "additionalProperties": false
+          },
+          "risk": "write",
+          "idempotency": "none",
+          "timeoutMs": 10000
+        },
+        {
+          "id": "fetchPage",
+          "label": "Fetch meeting events page",
+          "handler": "fetchPage",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "meetingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "pageToken": {
+                "type": "string",
+                "maxLength": 16384
+              },
+              "pageSize": {
+                "type": "number",
+                "minimum": 20,
+                "maximum": 100
+              }
+            },
+            "required": ["meetingId"],
+            "additionalProperties": false
+          },
+          "risk": "read",
+          "idempotency": "supported",
+          "timeoutMs": 10000
+        },
+        {
+          "id": "inspectActive",
+          "label": "Inspect co-present active meetings for user",
+          "handler": "inspectActive",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "userOpenId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "required": ["userOpenId"],
+            "additionalProperties": false
+          },
+          "risk": "read",
+          "idempotency": "supported",
+          "timeoutMs": 10000
+        },
+        {
+          "id": "sendText",
+          "label": "Send in-meeting text message",
+          "handler": "sendText",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "meetingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "uuid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "required": ["meetingId", "text"],
+            "additionalProperties": false
+          },
+          "risk": "write",
+          "idempotency": "none",
+          "timeoutMs": 10000
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "meeting_list_sessions",
+      "description": "List local meeting sessions (AI participant-bot, personal-entry, and imported transcripts) with attendance, capture, artifact, and coverage status.",
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meeting_get_transcript",
+      "description": "Read persisted private transcript segments, speaker breakdown, bookmarks, and content gaps for a specific meeting session.",
+      "parametersSchema": {
+        "type": "object",
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "bookmarkedOnly": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meeting_get_summary",
+      "description": "Read persisted private summary, decisions, action-items, and follow-up draft artifacts with citations for a specific meeting session.",
+      "parametersSchema": {
+        "type": "object",
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meeting_parse_link",
+      "description": "Validate and classify an official meeting link (Feishu/Lark, Zoom, Tencent Meeting, Teams, Google Meet) and report per-platform capabilities without joining.",
+      "parametersSchema": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meeting_import_transcript",
+      "description": "Import an external meeting transcript (WebVTT, SRT, timestamped, or plain speaker lines) into encrypted private storage for summarization and search.",
+      "parametersSchema": {
+        "type": "object",
+        "required": ["title", "rawText"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "provider": {
+            "type": "string",
+            "enum": ["feishu", "zoom", "tencent", "teams", "google-meet"]
+          },
+          "rawText": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sourceLabel": {
+            "type": "string",
+            "maxLength": 120
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meeting_list_upcoming",
+      "description": "List scheduled upcoming meetings with start time, platform, mode, and countdown/expiry status.",
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "includeCompleted": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meeting_export_markdown",
+      "description": "Export a formatted private Markdown dossier (metadata, notes, bookmarks, summaries, and transcript) for a meeting session.",
+      "parametersSchema": {
+        "type": "object",
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "locale": {
+            "type": "string",
+            "enum": ["en", "zh-CN"]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meeting_search_transcripts",
+      "description": "Search across all persisted private meeting transcripts by keyword or speaker name and return matching segment citations.",
+      "parametersSchema": {
+        "type": "object",
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "limit": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "commands": [
+    {
+      "id": "meeting",
+      "name": "/meeting",
+      "description": "Open the Meetings panel or validate an official meeting link.",
+      "descriptionKey": "commands.meeting.description"
+    }
+  ],
+  "scheduledTasks": [
+    {
+      "name": "Meeting lifecycle maintenance",
+      "description": "Enforce meeting session deadlines and prune expired raw pages, transcripts, and summaries per retention policy.",
+      "handler": "maintainMeetings",
+      "trigger": {
+        "type": "interval",
+        "seconds": 60
+      },
+      "defaultEnabled": true,
+      "retry": {
+        "maxAttempts": 1,
+        "delaySeconds": 30
+      },
+      "timeout": 60,
+      "tags": ["meetings", "maintenance"]
+    }
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "pollIntervalSeconds": {
+        "type": "number",
+        "default": 5,
+        "minimum": 2,
+        "maximum": 60,
+        "title": "Poll interval (seconds)"
+      },
+      "defaultDeadlineMinutes": {
+        "type": "number",
+        "default": 120,
+        "minimum": 5,
+        "maximum": 480,
+        "title": "Default session deadline (minutes)"
+      },
+      "lobbyTimeoutMinutes": {
+        "type": "number",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 30,
+        "title": "Waiting-room timeout (minutes)"
+      },
+      "maxRawBytesPerSession": {
+        "type": "number",
+        "default": 52428800,
+        "title": "Raw payload byte cap per session"
+      },
+      "rawRetentionHours": {
+        "type": "number",
+        "default": 24,
+        "minimum": 1,
+        "maximum": 168,
+        "title": "Raw event retention (hours)"
+      },
+      "transcriptRetentionDays": {
+        "type": "number",
+        "default": 7,
+        "minimum": 1,
+        "maximum": 90,
+        "title": "Transcript retention (days)"
+      },
+      "summaryRetentionDays": {
+        "type": "number",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 365,
+        "title": "Private summary retention (days)"
+      },
+      "allowSendText": {
+        "type": "boolean",
+        "default": false,
+        "title": "Allow in-meeting text messages (requires vc:meeting.message:write)"
+      }
+    }
+  },
+  "defaultConfig": {
+    "pollIntervalSeconds": 5,
+    "defaultDeadlineMinutes": 120,
+    "lobbyTimeoutMinutes": 5,
+    "maxRawBytesPerSession": 52428800,
+    "rawRetentionHours": 24,
+    "transcriptRetentionDays": 7,
+    "summaryRetentionDays": 30,
+    "allowSendText": false
+  },
+  "i18n": {
+    "locales": {
+      "en": {
+        "manifest.name": "Meetings",
+        "manifest.description": "Governed Feishu AI bot text attendance, private transcript summaries, and multi-platform personal meeting entry.",
+        "manifest.view": "Meetings",
+        "commands.meeting.description": "Open the Meetings panel or validate an official meeting link.",
+        "ui.title": "Meetings",
+        "ui.inactive": "Meetings plugin is not active.",
+        "ui.loading": "Loading…",
+        "tabs.sessions": "Sessions",
+        "tabs.personal": "Join Myself",
+        "tabs.connections": "Connections",
+        "tabs.transcript": "Transcript",
+        "tabs.summary": "Summary",
+        "tabs.operations": "Audit",
+        "actions.back": "Back",
+        "actions.cancel": "Cancel",
+        "actions.copy": "Copy",
+        "actions.copied": "Copied",
+        "actions.delete": "Delete",
+        "actions.joinBot": "Join as AI Bot",
+        "actions.newBotMeeting": "New AI Meeting",
+        "actions.pollNow": "Poll Now",
+        "actions.refresh": "Refresh",
+        "actions.stopBot": "Stop & Leave",
+        "mode.participant-bot": "AI Bot",
+        "mode.personal-entry": "Personal Entry",
+        "mode.content-stream": "Content Stream",
+        "mode.artifact-import": "Artifact Import",
+        "provider.feishu": "Feishu / Lark",
+        "provider.feishu.notes": "Official bot join/leave/events (subject to tenant gray release) + personal entry.",
+        "provider.zoom": "Zoom",
+        "provider.zoom.notes": "Official personal entry now; RTMS content-stream requires backend worker.",
+        "provider.tencent": "Tencent Meeting",
+        "provider.tencent.notes": "Official personal entry now; bot SDK requires separate commercial contract.",
+        "provider.teams": "Microsoft Teams",
+        "provider.teams.notes": "Official personal entry now; Graph transcripts/RSC evaluated separately.",
+        "provider.google-meet": "Google Meet",
+        "provider.google-meet.notes": "Official personal entry now; Meet Media API retires 2027-01-15.",
+        "status.attendance.prepared": "Prepared",
+        "status.attendance.joining": "Joining…",
+        "status.attendance.waiting": "Waiting Room",
+        "status.attendance.joined": "In Meeting",
+        "status.attendance.join_unknown": "Join Unknown",
+        "status.attendance.stopping": "Stopping…",
+        "status.attendance.left": "Left",
+        "status.attendance.leave_unconfirmed": "Leave Unconfirmed",
+        "status.attendance.needs_operator": "Needs Operator",
+        "status.attendance.cancelled": "Cancelled",
+        "status.attendance.failed": "Failed",
+        "status.capture.idle": "Capture Idle",
+        "status.capture.catching-up": "Catching Up",
+        "status.capture.live": "Live Transcript",
+        "status.capture.degraded": "Capture Degraded",
+        "status.capture.stopped": "Capture Stopped",
+        "status.artifact.none": "No Summary",
+        "status.artifact.pending": "Summary Pending",
+        "status.artifact.generating": "Generating…",
+        "status.artifact.ready": "Summary Ready",
+        "status.artifact.partial": "Partial Summary",
+        "status.artifact.failed": "Summary Failed",
+        "evidence.none": "Not Opened",
+        "evidence.opened": "Link Opened",
+        "evidence.guided": "Manual Guided",
+        "evidence.user-confirmed": "Joined (Self-Confirmed)",
+        "evidence.provider-confirmed": "Joined (Verified)",
+        "capability.supported": "Supported",
+        "capability.unsupported": "Unsupported",
+        "capability.unverified": "Unverified",
+        "sessions.empty": "No meeting sessions yet. Start a supervised Feishu AI bot session or open a meeting yourself.",
+        "sessions.segmentCount": "{count} segments",
+        "connections.title": "Feishu Bot Connections",
+        "connections.description": "Only Feishu bot (client-credentials) connections are eligible. Personal user OAuth connections are never borrowed.",
+        "connections.connectBot": "Connect Bot",
+        "connections.connecting": "Connecting…",
+        "connections.empty": "No Feishu bot connections found. Connect a Feishu app with bot credentials and grant VC scopes.",
+        "connections.isolatedGrant": "Isolated consumer grant",
+        "connections.scopeNotice": "Minimum scopes: tenant:tenant:readonly (connection describe) + vc:meeting.bot.join:write (gray release required; code 20017 indicates tenant not yet in gray).",
+        "capabilities.title": "Platform Capability Matrix",
+        "capabilities.description": "Each capability is tracked separately so unsupported actions are never misrepresented.",
+        "capabilities.col.platform": "Platform",
+        "capabilities.col.bot": "AI Bot",
+        "capabilities.col.transcript": "Transcript",
+        "capabilities.col.personal": "Personal Join",
+        "capabilities.col.audio": "AI Voice",
+        "create.title": "New Feishu AI Bot Session",
+        "create.description": "Prepare a supervised Feishu bot attendance session. The bot joins visibly as an app participant and does not record local audio.",
+        "create.botLabel": "Feishu Bot Connection",
+        "create.botPlaceholder": "Select a connected Feishu bot",
+        "create.error.noBotConnection": "Connect a Feishu bot under the Connections tab first.",
+        "create.targetLabel": "Feishu Meeting Number or Official Link",
+        "create.targetPlaceholder": "123456789 or https://vc.feishu.cn/j/123456789",
+        "create.topicLabel": "Topic (optional)",
+        "create.topicPlaceholder": "Weekly sync",
+        "create.pinLabel": "Meeting PIN (optional)",
+        "create.pinPlaceholder": "Sealed in secret store",
+        "create.readbackUserLabel": "Co-present User Open ID (optional)",
+        "create.disclosureNotice": "Visible app bot joins text-only. Raw events are retained 24h, transcripts 7d, and private summaries 30d by default. Meeting passwords are sealed transiently and deleted immediately after join.",
+        "create.joinImmediately": "Dispatch join immediately",
+        "create.prepareOnly": "Prepare Session",
+        "create.prepareAndJoin": "Prepare & Join",
+        "create.submitting": "Working…",
+        "personal.title": "Join Meeting Yourself",
+        "personal.description": "Open a validated official meeting link in the native client or browser. External apps do not return attendance callbacks, so status stays Opened/Guided until you confirm.",
+        "personal.targetLabel": "Official Meeting Link or Feishu Meeting Number",
+        "personal.targetPlaceholder": "https://vc.feishu.cn/j/..., zoom.us/j/..., meeting.tencent.com/..., teams.microsoft.com/..., meet.google.com/...",
+        "personal.topicLabel": "Label (optional)",
+        "personal.topicPlaceholder": "Design review",
+        "personal.preferDeepLink": "Prefer native app deep-link when supported",
+        "personal.passwordStrippedNotice": "Password/token query parameters were stripped and will not be saved.",
+        "personal.openButton": "Open Official Entry",
+        "personal.opening": "Opening…",
+        "personal.copyTarget": "Copy Number / Link",
+        "personal.checklistNotice": "You stay in control of account selection, microphone/camera permissions, and host admission. Cognia never auto-enables your mic or camera.",
+        "personal.openedTitle": "Official Entry Dispatched",
+        "personal.openedBody": "Entry was handed to your client/browser. Confirm account, mic/camera, and admission there, then optionally mark Self-Confirmed.",
+        "personal.guidedFallbackTitle": "Manual Fallback Required",
+        "personal.guidedFallbackBody": "Automatic launch was unavailable in this shell. Copy the meeting number or link above and join in the official app.",
+        "personal.reopenLink": "Re-open Official Link",
+        "personal.markSelfConfirmed": "Mark Joined (Self-Confirmed)",
+        "transcript.empty": "No transcript segments received yet. Waiting for server-side transcription or host configuration.",
+        "transcript.noMatches": "No transcript segments match your search.",
+        "transcript.searchPlaceholder": "Filter transcript by speaker or text…",
+        "transcript.listLabel": "Meeting transcript segments",
+        "transcript.unknownSpeaker": "Unknown ID",
+        "transcript.gapsTitle": "Capture gaps recorded ({count})",
+        "transcript.sharedDocsTitle": "Shared Document Hints (Not Auto-Fetched)",
+        "transcript.sharedDocsNotice": "Meeting attendance does not grant Docx/Drive permissions. Verify access separately before reading shared documents.",
+        "artifact.privateBadge": "Private Only",
+        "artifact.coverageMeta": "{segments} segments · {gaps} gaps",
+        "artifact.partialTitle": "Partial coverage caveats",
+        "artifact.citationsTitle": "Source Citations ({count}) — click to jump",
+        "artifact.generateSummary": "Generate Private Summary",
+        "artifact.generateActionItems": "Extract Action Items",
+        "artifact.empty": "No private summaries generated yet. Generate one after transcript segments arrive.",
+        "recovery.title": "Remote Attendance Unconfirmed — New Joins Blocked",
+        "recovery.description": "This bot connection is quarantined until remote absence is verified. Never retry join blindly. Reconcile using a co-present user open_id, verified meeting_id, or confirm host removal.",
+        "recovery.userOpenIdLabel": "Co-present User Open ID",
+        "recovery.instanceIdLabel": "Verified Feishu meeting_id",
+        "recovery.reconcileAndLeave": "Reconcile & Leave",
+        "recovery.confirmHostRemoved": "Confirm Host Removed Bot",
+        "sendText.placeholder": "Send an authorized in-meeting message…",
+        "sendText.send": "Send",
+        "operations.empty": "No operation audit entries yet.",
+        "delete.title": "Delete Meeting Session",
+        "delete.confirmTerminal": "Permanently remove this session, its raw events, transcript segments, summaries, and audit operations from local encrypted storage.",
+        "delete.confirmActiveWarning": "Remote bot exit has NOT been confirmed. Force-deleting removes local records and loses remote cleanup evidence; you must verify the bot was removed in Feishu.",
+        "delete.forceDelete": "Force Wipe Local Records",
+        "errors.title": "Action Failed",
+        "errorCode.unsupported-capability": "Unsupported Capability",
+        "errorCode.tenant-not-enabled": "Tenant Gray Release Required",
+        "errorCode.needs-grant": "Authorization Required",
+        "errorCode.principal-mismatch": "Principal / Issuer Mismatch",
+        "errorCode.host-unavailable": "Service Unavailable",
+        "errorCode.owner-conflict": "Active Session Conflict",
+        "errorCode.revision-conflict": "Revision Conflict",
+        "errorCode.waiting-admission": "Waiting for Admission",
+        "errorCode.rate-limited": "Rate Limited",
+        "errorCode.cursor-expired": "Cursor Expired",
+        "errorCode.content-unavailable": "Content Unavailable",
+        "errorCode.join-unknown": "Join Outcome Unknown",
+        "errorCode.leave-unconfirmed": "Remote Leave Unconfirmed",
+        "errorCode.storage-unavailable": "Storage Unavailable",
+        "errorCode.invalid-target": "Invalid Meeting Target",
+        "errorCode.unknown": "Unexpected Error",
+        "actions.close": "Close",
+        "quickAction.openMeetings": "Open Meetings",
+        "actions.more": "More actions",
+        "actions.extend30m": "Extend deadline +30m",
+        "actions.extendedNotice": "Session deadline extended by 30 minutes.",
+        "actions.importTranscript": "Import",
+        "tabs.upcoming": "Upcoming",
+        "tabs.notes": "Notes",
+        "banner.open": "Open",
+        "banner.capacityUsed": "{percent}% buffer",
+        "kpi.active": "Active",
+        "kpi.upcoming": "Upcoming",
+        "kpi.segments": "Segments",
+        "kpi.summaries": "Summaries",
+        "quickBar.placeholder": "Paste any Feishu / Zoom / Tencent / Teams / Meet link or 9-digit number…",
+        "quickBar.joinAsBot": "AI Bot",
+        "quickBar.openMyself": "Open Myself",
+        "quickBar.invalid": "Not a recognized official meeting link or number.",
+        "filter.all": "All",
+        "filter.active": "Active",
+        "filter.alerts": "Alerts",
+        "sessions.searchPlaceholder": "Search sessions by topic, number, or platform…",
+        "sessions.noFilterMatch": "No sessions match the current filter.",
+        "create.advancedOptions": "Advanced options (PIN, deadline, readback open_id)",
+        "create.deadlineLabel": "Deadline (minutes)",
+        "transcript.speakersTitle": "Speakers ({count}) — click to filter",
+        "transcript.clearSpeakerFilter": "Clear speaker",
+        "transcript.addBookmark": "Bookmark moment",
+        "transcript.removeBookmark": "Remove bookmark",
+        "artifact.kind.summary": "Summary",
+        "artifact.kind.action-items": "Action Items",
+        "artifact.kind.decisions": "Decisions & Risks",
+        "artifact.kind.follow-up-draft": "Follow-up Draft",
+        "artifact.generateDecisions": "Decisions & Risks",
+        "artifact.generateFollowUp": "Follow-up Draft",
+        "export.saveArtifact": "Save to Workspace",
+        "export.savedToArtifacts": "Meeting dossier saved to Workspace Artifacts.",
+        "export.downloadMarkdown": "Download .md",
+        "notes.label": "Private Agenda & Notes",
+        "notes.save": "Save Notes",
+        "notes.saved": "Saved",
+        "notes.savedNotice": "Private meeting notes saved.",
+        "notes.placeholder": "Write agenda items, key questions, or personal notes. Included as context when generating summaries…",
+        "notes.encryptedHint": "Stored privately in encrypted local plugin storage and never shared automatically.",
+        "import.title": "Import External Transcript",
+        "import.description": "Import WebVTT (.vtt), SubRip (.srt), timestamped, or plain speaker lines from any platform to search, bookmark, and summarize privately.",
+        "import.titleLabel": "Meeting Title",
+        "import.titlePlaceholder": "Customer discovery call",
+        "import.providerLabel": "Source Platform",
+        "import.contentLabel": "Transcript Content",
+        "import.uploadFile": "Load .vtt / .srt / .txt",
+        "import.contentPlaceholder": "WEBVTT\\n\\n00:00:01.000 --> 00:00:05.000\\n<v Alice>Let us confirm the launch plan.",
+        "import.previewStats": "{segments} segments · {speakers} speakers detected",
+        "import.provenanceNotice": "Imported sessions are clearly marked as Artifact Import and never claim an AI bot attended live.",
+        "import.importing": "Importing…",
+        "import.submit": "Import Transcript",
+        "schedule.title": "Upcoming Meetings",
+        "schedule.description": "Track upcoming meetings with reminders and 1-click launch. Missed starts (>10m) expire automatically instead of joining late.",
+        "schedule.addButton": "Schedule",
+        "schedule.titleLabel": "Title",
+        "schedule.titlePlaceholder": "Sprint planning",
+        "schedule.modeLabel": "Join Mode",
+        "schedule.targetLabel": "Official Meeting Link or Feishu Number",
+        "schedule.startLabel": "Start Time",
+        "schedule.durationLabel": "Duration (min)",
+        "schedule.agendaLabel": "Prep Agenda (optional)",
+        "schedule.agendaPlaceholder": "Topics or questions to cover…",
+        "schedule.saveButton": "Save Schedule",
+        "schedule.empty": "No upcoming meetings scheduled.",
+        "schedule.startNow": "Start",
+        "schedule.expiryNotice": "Upcoming reminders notify within 5 minutes of start time. Schedules missed by over 10 minutes expire instead of auto-joining late.",
+        "schedule.error.invalidTime": "Please enter a valid start date and time.",
+        "schedule.status.upcoming": "Upcoming",
+        "schedule.status.notified": "Starting Soon",
+        "schedule.status.started": "Started",
+        "schedule.status.expired": "Expired",
+        "schedule.status.cancelled": "Cancelled",
+        "reaction.soundsClear": "Sounds Clear",
+        "reaction.looksGood": "Looks Good",
+        "reaction.noSound": "No Sound",
+        "reaction.canNotSee": "Cannot See",
+        "reaction.thumbsUp": "Thumbs Up",
+        "reaction.love": "Love",
+        "tabs.ask": "Ask AI",
+        "tabs.tasks": "Tasks",
+        "ask.title": "Ask This Meeting",
+        "ask.description": "Private, tool-free Q&A grounded strictly in this meeting's transcript & notes.",
+        "ask.placeholder": "Ask about decisions, quotes, or who owns what…",
+        "ask.send": "Ask",
+        "ask.thinking": "Thinking…",
+        "ask.empty": "Pick a quick prompt above or ask anything about this meeting.",
+        "ask.noContent": "Waiting for transcript segments or notes before Q&A is available.",
+        "ask.citations": "Cited segments ({count})",
+        "ask.recipe.catchUp": "Catch me up (5m)",
+        "ask.recipe.decisions": "Decisions so far",
+        "ask.recipe.openQuestions": "Open questions",
+        "ask.recipe.threeBullets": "3-bullet recap",
+        "actionItems.title": "Action Items",
+        "actionItems.extract": "AI Extract",
+        "actionItems.extracting": "Extracting…",
+        "actionItems.addPlaceholder": "Add an action item…",
+        "actionItems.ownerPlaceholder": "Owner (optional)",
+        "actionItems.duePlaceholder": "Due (optional)",
+        "actionItems.add": "Add",
+        "actionItems.empty": "No action items yet. Extract them from transcript or add one manually.",
+        "actionItems.progress": "{done} / {total} completed",
+        "actionItems.extractedNotice": "Extracted {count} action items.",
+        "actionItems.delete": "Remove action item",
+        "actionItems.source": "Jump to quote",
+        "speakers.rename": "Rename speaker",
+        "speakers.renamePlaceholder": "Display name",
+        "speakers.saveName": "Save",
+        "speakers.cancelRename": "Cancel",
+        "notes.saving": "Saving…",
+        "notes.autosaved": "Auto-saved",
+        "notes.unsaved": "Unsaved",
+        "search.transcriptHitsTitle": "Transcript Matches ({count})",
+        "search.searching": "Searching transcripts…",
+        "search.jumpHint": "Jump to quote",
+        "quickBar.invitationDetected": "Invitation parsed",
+        "quickBar.pinDetected": "PIN detected (sealed on join)",
+        "quickBar.schedule": "Schedule",
+        "op.rename-speaker": "Rename speaker"
+      },
+      "zh-CN": {
+        "manifest.name": "会议参与",
+        "manifest.description": "受权限治理的飞书 AI 机器人文字参会、私有转写摘要与多平台本人官方入会入口。",
+        "manifest.view": "会议",
+        "commands.meeting.description": "打开会议面板或校验官方会议链接。",
+        "ui.title": "会议参与",
+        "ui.inactive": "会议插件尚未激活。",
+        "ui.loading": "加载中…",
+        "tabs.sessions": "会话",
+        "tabs.personal": "本人入会",
+        "tabs.connections": "连接与能力",
+        "tabs.transcript": "转写",
+        "tabs.summary": "私有摘要",
+        "tabs.operations": "审计记录",
+        "actions.back": "返回",
+        "actions.cancel": "取消",
+        "actions.copy": "复制",
+        "actions.copied": "已复制",
+        "actions.delete": "删除",
+        "actions.joinBot": "让 AI 机器人入会",
+        "actions.newBotMeeting": "新建 AI 参会",
+        "actions.pollNow": "立即拉取",
+        "actions.refresh": "刷新",
+        "actions.stopBot": "停止并离会",
+        "mode.participant-bot": "AI 参会者",
+        "mode.personal-entry": "本人入会",
+        "mode.content-stream": "内容流",
+        "mode.artifact-import": "会后产物",
+        "provider.feishu": "飞书 / Lark",
+        "provider.feishu.notes": "支持官方机器人入会/离会/事件拉取（依赖租户灰度）与本人官方入口。",
+        "provider.zoom": "Zoom",
+        "provider.zoom.notes": "当前支持本人官方入口；RTMS 内容流需独立后端 worker。",
+        "provider.tencent": "腾讯会议",
+        "provider.tencent.notes": "当前支持本人官方入口；实时机器人需单独商务/SDK 合同。",
+        "provider.teams": "Microsoft Teams",
+        "provider.teams.notes": "当前支持本人官方入口；Graph 转写/RSC 单独评估准入。",
+        "provider.google-meet": "Google Meet",
+        "provider.google-meet.notes": "当前支持本人官方入口；Meet Media API 将于 2027-01-15 关闭。",
+        "status.attendance.prepared": "已准备",
+        "status.attendance.joining": "入会中…",
+        "status.attendance.waiting": "等候室",
+        "status.attendance.joined": "已在会",
+        "status.attendance.join_unknown": "入会结果未知",
+        "status.attendance.stopping": "停止中…",
+        "status.attendance.left": "已离会",
+        "status.attendance.leave_unconfirmed": "离会未确认",
+        "status.attendance.needs_operator": "需人工核销",
+        "status.attendance.cancelled": "已取消",
+        "status.attendance.failed": "失败",
+        "status.capture.idle": "采集空闲",
+        "status.capture.catching-up": "追赶中",
+        "status.capture.live": "转写采集中",
+        "status.capture.degraded": "采集降级",
+        "status.capture.stopped": "采集已停",
+        "status.artifact.none": "无摘要",
+        "status.artifact.pending": "等待生成",
+        "status.artifact.generating": "生成中…",
+        "status.artifact.ready": "摘要已就绪",
+        "status.artifact.partial": "部分摘要",
+        "status.artifact.failed": "摘要失败",
+        "evidence.none": "未打开",
+        "evidence.opened": "已打开入口",
+        "evidence.guided": "需手动进入",
+        "evidence.user-confirmed": "已加入（本人确认）",
+        "evidence.provider-confirmed": "已加入（平台确认）",
+        "capability.supported": "支持",
+        "capability.unsupported": "不支持",
+        "capability.unverified": "待验证",
+        "sessions.empty": "暂无会议会话。可新建有监督的飞书 AI 机器人参会，或切换到“本人入会”打开官方入口。",
+        "sessions.segmentCount": "{count} 条片段",
+        "connections.title": "飞书机器人连接",
+        "connections.description": "仅接受飞书应用机器人（client-credentials）连接，绝不借用个人 OAuth token。",
+        "connections.connectBot": "连接机器人",
+        "connections.connecting": "连接中…",
+        "connections.empty": "未找到飞书机器人连接。请使用具备 VC 权限的飞书应用机器人完成连接与授权。",
+        "connections.isolatedGrant": "独立消费授权",
+        "connections.scopeNotice": "最小权限：tenant:tenant:readonly（建连描述）+ vc:meeting.bot.join:write（需租户开通内测灰度；错误码 20017 表示未进灰度）。",
+        "capabilities.title": "平台能力矩阵",
+        "capabilities.description": "各项能力独立标识，不以单一布尔值虚报未支持功能。",
+        "capabilities.col.platform": "平台",
+        "capabilities.col.bot": "AI 机器人",
+        "capabilities.col.transcript": "实时转写",
+        "capabilities.col.personal": "本人入口",
+        "capabilities.col.audio": "AI 语音",
+        "create.title": "新建飞书 AI 机器人参会",
+        "create.description": "创建有监督的飞书机器人参会会话。机器人以可见应用身份到场，仅拉取服务端文字事件，不开启本地麦克风。",
+        "create.botLabel": "飞书机器人连接",
+        "create.botPlaceholder": "选择已连接的飞书机器人",
+        "create.error.noBotConnection": "请先在“连接与能力”标签页连接一个飞书应用机器人。",
+        "create.targetLabel": "飞书会议号或官方链接",
+        "create.targetPlaceholder": "123456789 或 https://vc.feishu.cn/j/123456789",
+        "create.topicLabel": "会议主题（可选）",
+        "create.topicPlaceholder": "项目周会",
+        "create.pinLabel": "入会密码（可选）",
+        "create.pinPlaceholder": "加密暂存于密钥库",
+        "create.readbackUserLabel": "同会用户 Open ID（可选）",
+        "create.disclosureNotice": "机器人以可见身份旁听，仅处理服务端文字内容。默认保留：原始事件 24 小时、转写 7 天、私有摘要 30 天。入会密码仅短期加密保存并在入会后立即清除。",
+        "create.joinImmediately": "创建后立即发起入会",
+        "create.prepareOnly": "仅创建准备",
+        "create.prepareAndJoin": "创建并入会",
+        "create.submitting": "处理中…",
+        "personal.title": "本人进入目标会议",
+        "personal.description": "校验后通过系统客户端或浏览器打开官方入口。外部会议客户端不返回入会回执，因此默认仅标记“已打开入口”，不冒充“已确认入会”。",
+        "personal.targetLabel": "官方会议链接或飞书 9 位会议号",
+        "personal.targetPlaceholder": "https://vc.feishu.cn/j/..., zoom.us/j/..., meeting.tencent.com/..., teams.microsoft.com/..., meet.google.com/...",
+        "personal.topicLabel": "备注名称（可选）",
+        "personal.topicPlaceholder": "方案评审",
+        "personal.preferDeepLink": "支持时优先唤起桌面客户端 deep-link",
+        "personal.passwordStrippedNotice": "已自动剥离链接中的密码/token 查询参数，不会持久化保存。",
+        "personal.openButton": "打开官方入口",
+        "personal.opening": "正在打开…",
+        "personal.copyTarget": "复制会议号 / 链接",
+        "personal.checklistNotice": "账号选择、麦克风/摄像头与主持人准入完全由本人掌控；Cognia 绝不会自动打开麦克风或摄像头。",
+        "personal.openedTitle": "已打开官方入口",
+        "personal.openedBody": "已将链接交给系统客户端或浏览器。请在客户端内确认账号、音视频与准入，如需记录可点击“标记已加入（本人确认）”。",
+        "personal.guidedFallbackTitle": "需手动打开客户端",
+        "personal.guidedFallbackBody": "当前运行环境无法自动唤起客户端，请复制上方会议号或链接后在官方客户端加入。",
+        "personal.reopenLink": "重新打开官方链接",
+        "personal.markSelfConfirmed": "标记已加入（本人确认）",
+        "transcript.empty": "暂未收到转写片段。请确认会议已开启服务端转写且主持人/租户权限已就绪。",
+        "transcript.noMatches": "没有匹配搜索条件的转写片段。",
+        "transcript.searchPlaceholder": "按发言人或内容筛选转写…",
+        "transcript.listLabel": "会议转写片段列表",
+        "transcript.unknownSpeaker": "未知身份",
+        "transcript.gapsTitle": "已记录 {count} 处采集缺口",
+        "transcript.sharedDocsTitle": "共享文档线索（未自动读取）",
+        "transcript.sharedDocsNotice": "参会授权不自动授予 Docx/云盘读取权限；需单独验证权限后再打开。",
+        "artifact.privateBadge": "仅本人可见",
+        "artifact.coverageMeta": "{segments} 条片段 · {gaps} 处缺口",
+        "artifact.partialTitle": "部分覆盖提示",
+        "artifact.citationsTitle": "原始出处引用（{count}）— 点击跳转定位",
+        "artifact.generateSummary": "生成私有摘要",
+        "artifact.generateActionItems": "提取待办事项",
+        "artifact.empty": "尚未生成私有摘要。收到转写片段后可手动触发生成。",
+        "recovery.title": "远端状态未确认 — 已阻止该机器人发起新入会",
+        "recovery.description": "在确认远端机器人已退出前，禁止盲目重试入会。请填入同会用户 open_id 或已核实的 meeting_id 进行核销退会，或在飞书端移出机器人后人工确认。",
+        "recovery.userOpenIdLabel": "同会用户 Open ID",
+        "recovery.instanceIdLabel": "已核实的飞书 meeting_id",
+        "recovery.reconcileAndLeave": "核销并尝试离会",
+        "recovery.confirmHostRemoved": "确认主持人已移出机器人",
+        "sendText.placeholder": "发送已授权的会中文本消息…",
+        "sendText.send": "发送",
+        "operations.empty": "暂无操作审计记录。",
+        "delete.title": "删除会议会话",
+        "delete.confirmTerminal": "将从本地加密存储永久删除该会话及其原始事件、转写片段、私有摘要和操作审计记录。",
+        "delete.confirmActiveWarning": "远端机器人退会尚未确认！强制删除会清除本地记录并丢失远端清理证据，请务必在飞书会议中确认机器人已被移出。",
+        "delete.forceDelete": "强制清除本地记录",
+        "errors.title": "操作失败",
+        "errorCode.unsupported-capability": "能力未开放或不支持",
+        "errorCode.tenant-not-enabled": "租户尚未开通灰度",
+        "errorCode.needs-grant": "缺少必要授权",
+        "errorCode.principal-mismatch": "身份或发行方不匹配",
+        "errorCode.host-unavailable": "服务暂不可用",
+        "errorCode.owner-conflict": "存在冲突的活动会话",
+        "errorCode.revision-conflict": "状态版本冲突",
+        "errorCode.waiting-admission": "等待主持人准入",
+        "errorCode.rate-limited": "触发接口限流",
+        "errorCode.cursor-expired": "分页游标已失效",
+        "errorCode.content-unavailable": "暂无可用内容",
+        "errorCode.join-unknown": "入会结果未知",
+        "errorCode.leave-unconfirmed": "远端离会未确认",
+        "errorCode.storage-unavailable": "本地存储不可用",
+        "errorCode.invalid-target": "会议目标无效",
+        "errorCode.unknown": "未知错误",
+        "actions.close": "关闭",
+        "quickAction.openMeetings": "打开会议参与",
+        "actions.more": "更多操作",
+        "actions.extend30m": "延长截止时间 +30 分钟",
+        "actions.extendedNotice": "已将该会话本地截止时间延长 30 分钟。",
+        "actions.importTranscript": "导入转写",
+        "tabs.upcoming": "日程",
+        "tabs.notes": "笔记",
+        "banner.open": "进入",
+        "banner.capacityUsed": "已用 {percent}%",
+        "kpi.active": "进行中",
+        "kpi.upcoming": "待开始",
+        "kpi.segments": "转写段",
+        "kpi.summaries": "已摘要",
+        "quickBar.placeholder": "粘贴任意飞书 / Zoom / 腾讯 / Teams / Meet 链接或 9 位会议号…",
+        "quickBar.joinAsBot": "AI 参会",
+        "quickBar.openMyself": "本人打开",
+        "quickBar.invalid": "未识别为受支持的官方会议链接或会议号。",
+        "filter.all": "全部",
+        "filter.active": "进行中",
+        "filter.alerts": "异常待核销",
+        "sessions.searchPlaceholder": "按会议主题、会议号或平台搜索…",
+        "sessions.noFilterMatch": "当前筛选条件下没有匹配的会议会话。",
+        "create.advancedOptions": "高级选项（入会密码、截止时长、同会用户 open_id）",
+        "create.deadlineLabel": "默认截止时长（分钟）",
+        "transcript.speakersTitle": "发言人占比（{count} 人）— 点击筛选",
+        "transcript.clearSpeakerFilter": "清除筛选",
+        "transcript.addBookmark": "收藏重点片段",
+        "transcript.removeBookmark": "取消收藏",
+        "artifact.kind.summary": "结构化摘要",
+        "artifact.kind.action-items": "待办清单",
+        "artifact.kind.decisions": "结论与风险",
+        "artifact.kind.follow-up-draft": "会后同步草稿",
+        "artifact.generateDecisions": "结论与风险",
+        "artifact.generateFollowUp": "会后同步草稿",
+        "export.saveArtifact": "保存到工作区产物",
+        "export.savedToArtifacts": "已将会议档案保存到工作区产物栏。",
+        "export.downloadMarkdown": "导出 .md",
+        "notes.label": "私有议程与会议笔记",
+        "notes.save": "保存笔记",
+        "notes.saved": "已保存",
+        "notes.savedNotice": "私有会议笔记已保存。",
+        "notes.placeholder": "记录会前议程、关注问题或会中要点；生成摘要时会自动作为参考上下文…",
+        "notes.encryptedHint": "笔记保存在本地加密存储中，仅本人可见，绝不自动对外发送。",
+        "import.title": "导入外部会议转写",
+        "import.description": "导入来自任意平台的 WebVTT (.vtt)、SRT (.srt)、带时间戳或纯文本发言记录，立即进行发言统计、收藏与私有摘要。",
+        "import.titleLabel": "会议名称",
+        "import.titlePlaceholder": "客户需求访谈",
+        "import.providerLabel": "来源平台",
+        "import.contentLabel": "转写内容",
+        "import.uploadFile": "选择 .vtt / .srt / .txt 文件",
+        "import.contentPlaceholder": "WEBVTT\\n\\n00:00:01.000 --> 00:00:05.000\\n<v 张三>我们先确认发布计划。",
+        "import.previewStats": "已识别 {segments} 条片段 · {speakers} 位发言人",
+        "import.provenanceNotice": "导入的会话会明确标注为“会后产物”，绝不冒充 AI 曾实时参会。",
+        "import.importing": "正在导入…",
+        "import.submit": "导入转写",
+        "schedule.title": "待开始会议日程",
+        "schedule.description": "记录即将开始的会议，临近时提醒并支持一键启动；错过开始超过 10 分钟自动过期，绝不迟到误入。",
+        "schedule.addButton": "新增日程",
+        "schedule.titleLabel": "会议主题",
+        "schedule.titlePlaceholder": "迭代规划会",
+        "schedule.modeLabel": "参会模式",
+        "schedule.targetLabel": "官方会议链接或飞书 9 位会议号",
+        "schedule.startLabel": "开始时间",
+        "schedule.durationLabel": "预计时长（分钟）",
+        "schedule.agendaLabel": "会前议程（可选）",
+        "schedule.agendaPlaceholder": "要讨论的关键议题或问题…",
+        "schedule.saveButton": "保存日程",
+        "schedule.empty": "暂无待开始的会议日程。",
+        "schedule.startNow": "开始",
+        "schedule.expiryNotice": "开始前 5 分钟内会发出提醒；超过开始时间 10 分钟未启动的日程会自动标记为过期，不会自动迟到入会。",
+        "schedule.error.invalidTime": "请输入有效的会议开始日期和时间。",
+        "schedule.status.upcoming": "待开始",
+        "schedule.status.notified": "即将开始",
+        "schedule.status.started": "已启动",
+        "schedule.status.expired": "已过期",
+        "schedule.status.cancelled": "已取消",
+        "reaction.soundsClear": "声音清楚",
+        "reaction.looksGood": "效果不错",
+        "reaction.noSound": "听不到",
+        "reaction.canNotSee": "看不到",
+        "reaction.thumbsUp": "点赞",
+        "reaction.love": "比心",
+        "tabs.ask": "问答",
+        "tabs.tasks": "待办",
+        "ask.title": "问这场会议",
+        "ask.description": "严格基于本场会议转写与私有笔记作答，无外部工具权限。",
+        "ask.placeholder": "询问拍板结论、某人原话或最近讨论内容…",
+        "ask.send": "提问",
+        "ask.thinking": "思考中…",
+        "ask.empty": "点击上方快捷追问，或直接输入任何关于本场会议的问题。",
+        "ask.noContent": "暂无转写片段或笔记内容，尚无法进行会议问答。",
+        "ask.citations": "引用片段（{count}）",
+        "ask.recipe.catchUp": "追回近 5 分钟",
+        "ask.recipe.decisions": "已拍板结论",
+        "ask.recipe.openQuestions": "待解决分歧",
+        "ask.recipe.threeBullets": "3 条精炼回顾",
+        "actionItems.title": "会议待办",
+        "actionItems.extract": "AI 提取待办",
+        "actionItems.extracting": "提取中…",
+        "actionItems.addPlaceholder": "手动添加一条待办…",
+        "actionItems.ownerPlaceholder": "负责人（可选）",
+        "actionItems.duePlaceholder": "截止时间（可选）",
+        "actionItems.add": "添加",
+        "actionItems.empty": "暂无待办事项，可一键从转写中提取或手动新增。",
+        "actionItems.progress": "已完成 {done} / {total}",
+        "actionItems.extractedNotice": "已提取 {count} 条待办事项。",
+        "actionItems.delete": "删除待办",
+        "actionItems.source": "定位原话",
+        "speakers.rename": "重命名发言人",
+        "speakers.renamePlaceholder": "输入发言人姓名",
+        "speakers.saveName": "保存",
+        "speakers.cancelRename": "取消",
+        "notes.saving": "保存中…",
+        "notes.autosaved": "已自动保存",
+        "notes.unsaved": "未保存",
+        "search.transcriptHitsTitle": "跨会议原话命中（{count}）",
+        "search.searching": "正在搜索跨会议转写…",
+        "search.jumpHint": "定位原话",
+        "quickBar.invitationDetected": "已解析完整会议邀请",
+        "quickBar.pinDetected": "已识别密码（入会自动加密暂存）",
+        "quickBar.schedule": "预约",
+        "op.rename-speaker": "重命名发言人"
+      }
+    }
+  },
+  "requiresServices": {
+    "auth.feishu": "^1.0.0"
+  },
+  "quickActions": [
+    {
+      "id": "open-meetings",
+      "title": "Open Meetings",
+      "labelKey": "quickAction.openMeetings",
+      "description": "Open the Meetings rail workspace.",
+      "icon": "Video",
+      "slash": "meeting",
+      "surfaces": ["palette", "tray"]
+    }
+  ]
+}

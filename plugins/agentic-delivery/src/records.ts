@@ -85,8 +85,12 @@ export interface DeliveryTargetRoot {
 export interface DeliveryPlan {
   revision: number
   digest: string
-  /** Digest of execution-affecting issue/project/target-root inputs this plan was drafted for. */
-  inputDigest?: string
+  /**
+   * Digest of the execution-affecting issue/project/target-root inputs this
+   * plan was drafted for (`planInputDigest`). A plan is approved and run only
+   * while the live inputs still have it; a plan without one is stale.
+   */
+  inputDigest: string
   summary: string
   steps: string[]
   risks: string[]
