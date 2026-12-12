@@ -58,12 +58,12 @@ automation / data / about). Some sub-pages embed the shared desktop section comp
 ### Multi-agent work _(ADR-0252)_
 
 **Room**:
-A conversation with more than two participants, whose members speak in the transcript.
-_Avoid_: group chat (for the shape), team (for the room itself)
+A conversation with more than two participants, whose members speak in the transcript. Its UI name is 群聊 / group chat (ADR-0270).
+_Avoid_: team, 团队 (for the room itself), IM group (the chat on an IM platform that a room may bind to)
 
 **Squad**:
 An executor with a lead, teammates, a task board and a review; a conversation hands work to it and sees one message.
-_Avoid_: Agent Team, team (for the executor)
+_Avoid_: Agent Team, team, 代理团队 (for the executor)
 
 **Delegation**:
 The commitment behind asynchronous work: one card, one owner, outliving any single engine attempt.
@@ -200,6 +200,44 @@ _Avoid_: reveal (showing the file in the system file manager)
 **Review comment**:
 A comment on lines of a diff or file, staged as a composer chip that carries the code. The composer is the batch: sending the message sends every staged comment.
 _Avoid_: PR review (comments published to GitHub), review queue
+
+### Home and shell _(ADR-0270)_
+
+**Conversation**:
+A thread between a person and the assistant, direct or in a group chat; the UI calls it 对话.
+_Avoid_: chat, 聊天, session, 会话 (in UI copy; a terminal, browser or sign-in session keeps its name)
+
+**Cold start**:
+An app launch or a page reload, the only time the home lands on the welcome.
+_Avoid_: launch (for returning to `/` from another page)
+
+**Welcome**:
+The new-conversation surface a cold start lands on: greeting, context bar, composer and starter suggestions. Its choices belong to the conversation it starts.
+_Avoid_: home dashboard, empty state (for the cold-start surface)
+
+**Icon rail**:
+The always-visible column of destinations, holding the only desktop workspace switcher.
+_Avoid_: guild rail, nav sidebar (in UI copy)
+
+**Conversation sidebar**:
+The column beside the icon rail that lists the current workspace's conversations and group chats as one tree.
+_Avoid_: channel list, rail (in UI copy)
+
+**Live band**:
+The sections above Pinned that lift the conversations that need you or are working, and return them to their place afterwards.
+_Avoid_: status grouping, attention list
+
+**Needs you**:
+A conversation waiting on a person: a tool approval, an Agent question or elicitation, or a run that ended in error.
+_Avoid_: attention (the wider status-bar set), unread (a finished reply not yet seen)
+
+**Snooze**:
+Taking a conversation out of the live band until a chosen time.
+_Avoid_: mute (silencing a group chat's notifications)
+
+**Engine**:
+The runtime that runs a conversation's turns: Claude Code, Codex or the built-in one.
+_Avoid_: agent runtime, 代理运行时, 运行时 (in UI copy)
 
 ## Decisions
 

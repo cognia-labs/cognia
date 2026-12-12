@@ -5,7 +5,7 @@ description: "浏览器壳此前直接挂载桌面标题栏，包含拖拽区、
 
 # ADR 0191 — 网页壳让每一列绘制自己的标题栏
 
-**状态：** 已接受 — 已实现**日期：** 2026-10-22 **相关：** [ADR-0129](./0129-unified-global-search)（比顶栏更长命的命令面板）、[ADR-0122](./0122-first-run-onboarding)（另一处壳让出窗口框架给路由的地方）、[ADR-0144](./0144-workspace-as-the-unit-of-work)（侧栏头部承载的工作区切换器）
+**状态：** 已接受 — 已实现；由 [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place) 修订：图标栏始终显示，并承载唯一的工作区切换器，侧栏头不再放切换器。**日期：** 2026-10-22 **相关：** [ADR-0129](./0129-unified-global-search)（比顶栏更长命的命令面板）、[ADR-0122](./0122-first-run-onboarding)（另一处壳让出窗口框架给路由的地方）、[ADR-0144](./0144-workspace-as-the-unit-of-work)（侧栏头部承载的工作区切换器）
 
 ## 背景
 

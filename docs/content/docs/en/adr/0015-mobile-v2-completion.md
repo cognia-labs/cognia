@@ -5,7 +5,7 @@ description: Closing out ADR-0014's deferred mobile items (QR / TLS / mDNS / OAu
 
 ## Status
 
-Accepted — 2026-05-08
+Accepted — 2026-05-08. Amended by [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place) §12: a cold start lands on the new-conversation welcome, the conversation list lives in the ☰ drawer beside the rail, ✎ stays in the top bar, and Glance shows only on the rich welcome.
 
 ## Context
 

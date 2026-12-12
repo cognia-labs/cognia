@@ -5,7 +5,7 @@ description: 收尾 ADR-0014 推迟的移动端事项（QR / TLS / mDNS / OAuth�
 
 ## 状态
 
-已接受 —— 2026-05-08
+已接受 —— 2026-05-08。由 [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place) §12 修订：冷启动落在新对话欢迎页，对话列表在 ☰ 抽屉里、图标栏旁边，✎ 常驻顶栏，Glance 只在丰富模式的欢迎页出现。
 
 ## 背景
 

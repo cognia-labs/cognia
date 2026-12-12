@@ -5,7 +5,7 @@ description: "Collapsing the Context Workbench leaves its activity rail on scree
 
 # ADR 0098 — Persistent Workbench Rail
 
-**Status:** Accepted — amended for the chat dock by [ADR-0214](./0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task): an open chat dock shows its one tab strip instead of the activity rail; a collapsed one still shrinks to this rail.
+**Status:** Accepted — amended for the chat dock by [ADR-0214](./0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task): an open chat dock shows its one tab strip instead of the activity rail; a collapsed one still shrinks to this rail. Amended by [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place): `workbenchRailPersistent` defaults to off, so a collapsed dock draws nothing and opens from the title bar toggle or its shortcut.
 **Date:** 2026-07-29
 
 ## Context

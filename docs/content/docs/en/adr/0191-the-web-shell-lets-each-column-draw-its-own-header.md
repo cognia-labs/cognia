@@ -5,7 +5,7 @@ description: "The browser shell previously mounted the desktop title bar with dr
 
 # ADR 0191 — The web shell lets each column draw its own header
 
-**Status:** Accepted — implemented
+**Status:** Accepted — implemented; amended by [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place): the icon rail is always drawn and carries the only workspace switcher, so the rail header no longer holds one.
 **Date:** 2026-10-22
 **Related:** [ADR-0129](./0129-unified-global-search) (the command palette that outlives the bar), [ADR-0122](./0122-first-run-onboarding) (the other place the shell yields its frame to a route), [ADR-0144](./0144-workspace-as-the-unit-of-work) (the workspace switcher the rail header carries)
 
