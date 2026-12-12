@@ -46058,6 +46058,15 @@ paths:
               properties:
                 configId:
                   type: string
+                expectedRevision:
+                  type: string
+                activeRuns:
+                  type: string
+                  enum:
+                    - cancel
+                    - drain
+                retryCleanup:
+                  type: boolean
                 adminLease:
                   type: string
                   minLength: 1

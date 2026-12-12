@@ -59413,6 +59413,16 @@ paths:
                           - blocked
                       tombstonedAt:
                         type: number
+                      cleanupStatus:
+                        type: string
+                        enum:
+                          - deferred
+                          - failed
+                          - completed
+                      cleanupFailures:
+                        type: array
+                        items:
+                          type: string
                       createdAt:
                         type: number
                       updatedAt:
@@ -60060,6 +60070,16 @@ paths:
                           - blocked
                       tombstonedAt:
                         type: number
+                      cleanupStatus:
+                        type: string
+                        enum:
+                          - deferred
+                          - failed
+                          - completed
+                      cleanupFailures:
+                        type: array
+                        items:
+                          type: string
                       createdAt:
                         type: number
                       updatedAt:
@@ -60276,6 +60296,16 @@ paths:
                           - blocked
                       tombstonedAt:
                         type: number
+                      cleanupStatus:
+                        type: string
+                        enum:
+                          - deferred
+                          - failed
+                          - completed
+                      cleanupFailures:
+                        type: array
+                        items:
+                          type: string
                       createdAt:
                         type: number
                       updatedAt:
@@ -60501,6 +60531,16 @@ paths:
                           - blocked
                       tombstonedAt:
                         type: number
+                      cleanupStatus:
+                        type: string
+                        enum:
+                          - deferred
+                          - failed
+                          - completed
+                      cleanupFailures:
+                        type: array
+                        items:
+                          type: string
                       createdAt:
                         type: number
                       updatedAt:
@@ -60671,6 +60711,15 @@ paths:
               properties:
                 configId:
                   type: string
+                expectedRevision:
+                  type: string
+                activeRuns:
+                  type: string
+                  enum:
+                    - cancel
+                    - drain
+                retryCleanup:
+                  type: boolean
               additionalProperties: false
       responses:
         "200":
@@ -60716,6 +60765,16 @@ paths:
                               - blocked
                           tombstonedAt:
                             type: number
+                          cleanupStatus:
+                            type: string
+                            enum:
+                              - deferred
+                              - failed
+                              - completed
+                          cleanupFailures:
+                            type: array
+                            items:
+                              type: string
                           createdAt:
                             type: number
                           updatedAt:
@@ -60927,6 +60986,71 @@ paths:
                             - blocked
                         tombstonedAt:
                           type: number
+                        cleanupStatus:
+                          type: string
+                          enum:
+                            - deferred
+                            - failed
+                            - completed
+                        cleanupFailures:
+                          type: array
+                          items:
+                            type: string
+                        createdAt:
+                          type: number
+                        updatedAt:
+                          type: number
+                        config:
+                          type: object
+                          additionalProperties: true
+                          x-cognia-opaque-reason: The stored ExternalAgentConfig is owned by the external-agent domain and versioned with it; this
+                            plane owns the head/revision envelope around it, which is typed above.
+                      additionalProperties: false
+                  pendingCleanups:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - configId
+                        - revision
+                        - lifecycleGeneration
+                        - seq
+                        - enabled
+                        - lifecycleStatus
+                        - createdAt
+                        - updatedAt
+                        - config
+                      properties:
+                        configId:
+                          type: string
+                        revision:
+                          type: string
+                        lifecycleGeneration:
+                          type: integer
+                        seq:
+                          type: integer
+                        enabled:
+                          type: boolean
+                        lifecycleStatus:
+                          type: string
+                          enum:
+                            - ready
+                            - needs-credentials
+                            - needs-consent
+                            - needs-runtime
+                            - blocked
+                        tombstonedAt:
+                          type: number
+                        cleanupStatus:
+                          type: string
+                          enum:
+                            - deferred
+                            - failed
+                            - completed
+                        cleanupFailures:
+                          type: array
+                          items:
+                            type: string
                         createdAt:
                           type: number
                         updatedAt:
@@ -61334,6 +61458,16 @@ paths:
                           - blocked
                       tombstonedAt:
                         type: number
+                      cleanupStatus:
+                        type: string
+                        enum:
+                          - deferred
+                          - failed
+                          - completed
+                      cleanupFailures:
+                        type: array
+                        items:
+                          type: string
                       createdAt:
                         type: number
                       updatedAt:

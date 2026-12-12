@@ -3874,6 +3874,16 @@
         "tombstonedAt": {
           "type": "number"
         },
+        "cleanupStatus": {
+          "type": "string",
+          "enum": ["deferred", "failed", "completed"]
+        },
+        "cleanupFailures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "createdAt": {
           "type": "number"
         },
@@ -18597,6 +18607,12 @@
       "required": ["configs"],
       "properties": {
         "configs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExternalAgentConfigRecord"
+          }
+        },
+        "pendingCleanups": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/ExternalAgentConfigRecord"
