@@ -4,7 +4,8 @@ import { act, renderHook } from "@testing-library/react"
 import { builtinRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import { useLaneRuntimeRef } from "./use-lane-runtime-ref"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
+import { useLaneRuntimeRef, useNewThreadDefaultRuntimeRef } from "./use-lane-runtime-ref"
 
 const CLAUDE_CODE = builtinRuntimeRef("claude-agent-sdk")
 const COGNIA_LOOP = builtinRuntimeRef("ai-sdk")
@@ -20,6 +21,7 @@ beforeEach(() => {
     sessionExternalLinks: {},
   })
   useProjectStore.setState({ activeProjectId: null })
+  resetNewChatDraft()
 })
 
 describe("useLaneRuntimeRef", () => {
@@ -40,5 +42,31 @@ describe("useLaneRuntimeRef", () => {
     expect(result.current).toEqual(CODEX)
     act(() => useProjectStore.setState({ activeProjectId: "p2" }))
     expect(result.current).toEqual(CLAUDE_CODE)
+  })
+})
+
+describe("the welcome's draft (ADR-0270 §7)", () => {
+  it("names the engine picked on the welcome over the workspace's next lane", () => {
+    const { result } = renderHook(() => useLaneRuntimeRef(undefined))
+    act(() => useNewChatDraftStore.getState().setNewChatDraft({ runtimeRef: COGNIA_LOOP }))
+    expect(result.current).toEqual(COGNIA_LOOP)
+    act(() => useProjectStore.setState({ activeProjectId: "p1" }))
+    expect(result.current).toEqual(COGNIA_LOOP)
+    act(() => resetNewChatDraft())
+    expect(result.current).toEqual(CODEX)
+  })
+
+  it("leaves a conversation's own lane alone", () => {
+    act(() => useNewChatDraftStore.getState().setNewChatDraft({ runtimeRef: CODEX }))
+    const { result } = renderHook(() => useLaneRuntimeRef("s1"))
+    expect(result.current).toEqual(COGNIA_LOOP)
+  })
+
+  it("keeps the default a pick is compared with free of the pick", () => {
+    act(() => useNewChatDraftStore.getState().setNewChatDraft({ runtimeRef: COGNIA_LOOP }))
+    const { result } = renderHook(() => useNewThreadDefaultRuntimeRef())
+    expect(result.current).toEqual(CLAUDE_CODE)
+    act(() => useProjectStore.setState({ activeProjectId: "p1" }))
+    expect(result.current).toEqual(CODEX)
   })
 })

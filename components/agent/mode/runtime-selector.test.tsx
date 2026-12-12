@@ -5,6 +5,7 @@
 import { render, screen, fireEvent, within } from "@testing-library/react"
 import { AgentRuntimeSelector } from "./runtime-selector"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 // Passthrough i18n — assertions use raw translation keys.
 jest.mock("next-intl", () => ({
@@ -197,7 +198,11 @@ const mockSetRuntimeRef = jest.fn()
 const mockSetSessionRuntimeRef = jest.fn()
 const runtimeState = {
   runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } as AgentRuntimeRef,
+  /** The lane a new thread starts on when the welcome draft names none. */
+  defaultRef: { kind: "builtin", engine: "claude-agent-sdk" } as AgentRuntimeRef,
 }
+/** The welcome draft's engine pick (ADR-0270 §7). */
+const draftLane = () => useNewChatDraftStore.getState().draft.runtimeRef
 jest.mock("@/lib/agent/session-runtime-choice", () => ({
   chooseNewThreadRuntimeRef: (ref: unknown, projectId: unknown) =>
     mockSetRuntimeRef(ref, projectId),
@@ -239,7 +244,10 @@ function hostConfig(
 // The lane is per session (or, with none, the next new thread's), so the chip
 // reads it through the lane hook rather than off the store's default field.
 jest.mock("@/hooks/agent/use-lane-runtime-ref", () => ({
-  useLaneRuntimeRef: () => runtimeState.runtimeRef,
+  // Like the real hook: with no session, the welcome draft's pick first.
+  useLaneRuntimeRef: (sessionId?: string) =>
+    (sessionId ? undefined : draftLane()) ?? runtimeState.runtimeRef,
+  useNewThreadDefaultRuntimeRef: () => runtimeState.defaultRef,
 }))
 
 const externalAgentState = {
@@ -283,6 +291,8 @@ function agent(id: string, name: string, enabled = true) {
 
 beforeEach(() => {
   runtimeState.runtimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
+  runtimeState.defaultRef = { kind: "builtin", engine: "claude-agent-sdk" }
+  resetNewChatDraft()
   projectState.activeProjectId = null
   hostConfigsState.configs = []
   hostConfigsState.unavailable = null
@@ -406,7 +416,7 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-external-a1"))
     expect(mockSelectExternalAgent).toHaveBeenCalledWith("a1")
-    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "external", agentId: "a1" }, null)
+    expect(draftLane()).toEqual({ kind: "external", agentId: "a1" })
   })
 
   it("says so here when the agent it just picked cannot be reached", async () => {
@@ -448,7 +458,7 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-builtin:ai-sdk"))
-    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "builtin", engine: "ai-sdk" }, null)
+    expect(draftLane()).toEqual({ kind: "builtin", engine: "ai-sdk" })
     expect(mockSelectExternalAgent).not.toHaveBeenCalled()
   })
 
@@ -463,7 +473,7 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
     externalAgentState.agents = { a1: agent("a1", "Codex", false) }
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-external-a1"))
-    expect(mockSetRuntimeRef).not.toHaveBeenCalled()
+    expect(draftLane()).toBeUndefined()
     expect(mockSelectExternalAgent).not.toHaveBeenCalled()
   })
 
@@ -652,15 +662,40 @@ describe("AgentRuntimeSelector — the lane belongs to the session", () => {
     expect(mockSetRuntimeRef).not.toHaveBeenCalled()
   })
 
-  // On the new-chat surface there is no conversation yet, so the choice seeds
-  // the one it is about to start, in the workspace it will start in.
-  it("seeds the next new thread when there is no session", () => {
+  // On the new-chat surface there is no conversation yet, so the choice is
+  // the welcome draft's (ADR-0270 §7): it seeds the one the first send starts
+  // and leaves the workspace's next lane alone.
+  it("puts a pick made with no session in the welcome draft, never the default", () => {
     projectState.activeProjectId = "p1"
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-external-a1"))
-    expect(mockSetRuntimeRef).toHaveBeenCalledWith({ kind: "external", agentId: "a1" }, "p1")
+    expect(draftLane()).toEqual({ kind: "external", agentId: "a1" })
+    expect(mockSetRuntimeRef).not.toHaveBeenCalled()
     expect(mockSetSessionRuntimeRef).not.toHaveBeenCalled()
+  })
+
+  it("drops the draft when the default lane is picked again", () => {
+    externalAgentState.agents = { a1: agent("a1", "Codex") }
+    useNewChatDraftStore
+      .getState()
+      .setNewChatDraft({ runtimeRef: { kind: "external", agentId: "a1" } })
+    runtimeState.runtimeRef = { kind: "external", agentId: "a1" }
+    render(<AgentRuntimeSelector />)
+    fireEvent.click(screen.getByTestId("runtime-builtin:claude-agent-sdk"))
+    expect(draftLane()).toBeUndefined()
+    expect(mockSetRuntimeRef).not.toHaveBeenCalled()
+  })
+
+  // A draft pick whose agent is gone is simply dropped, which shows the
+  // default again; the default itself is not "repaired" for it.
+  it("drops a broken draft pick instead of rewriting the default", () => {
+    useNewChatDraftStore
+      .getState()
+      .setNewChatDraft({ runtimeRef: { kind: "external", agentId: "gone" } })
+    render(<AgentRuntimeSelector />)
+    expect(draftLane()).toBeUndefined()
+    expect(mockSetRuntimeRef).not.toHaveBeenCalled()
   })
 })
 
@@ -724,16 +759,13 @@ describe("AgentRuntimeSelector — host-owned agents", () => {
     ]
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-host:eac_1"))
-    expect(mockSetRuntimeRef).toHaveBeenCalledWith(
-      {
-        kind: "host",
-        configId: "eac_1",
-        revision: "eacr_7",
-        lifecycleGeneration: 4,
-        name: "Pi",
-      },
-      null
-    )
+    expect(draftLane()).toEqual({
+      kind: "host",
+      configId: "eac_1",
+      revision: "eacr_7",
+      lifecycleGeneration: 4,
+      name: "Pi",
+    })
   })
 
   it("names the host agent on the chip", () => {

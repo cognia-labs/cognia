@@ -5,6 +5,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { COMPOSER_TOOLBAR_CHIP } from "@/lib/chat/composer-skin"
 import { EffortChip } from "./effort-chip"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 
@@ -60,6 +61,7 @@ beforeEach(() => {
   mockSettings = null
   mockExternal = false
   useIsMobileMock.mockReset().mockReturnValue(false)
+  resetNewChatDraft()
 })
 
 describe("self-gating", () => {
@@ -68,6 +70,19 @@ describe("self-gating", () => {
   it("shows the app default tier before a conversation exists", () => {
     mockSettings = { defaultThinkingLevel: "high" }
     renderChip(<EffortChip session={null} />)
+    expect(screen.getByTestId("effort-chip")).toHaveAttribute("data-level", "high")
+  })
+
+  it("shows the tier picked on the welcome over the app default", () => {
+    mockSettings = { defaultThinkingLevel: "high" }
+    useNewChatDraftStore.getState().setNewChatDraft({ thinkingLevel: "low" })
+    renderChip(<EffortChip session={null} />)
+    expect(screen.getByTestId("effort-chip")).toHaveAttribute("data-level", "low")
+  })
+
+  it("keeps a started conversation's tier over the welcome's pick", () => {
+    useNewChatDraftStore.getState().setNewChatDraft({ thinkingLevel: "low" })
+    renderChip(<EffortChip session={{ ...session, effort: "high", thinkingLevel: "high" }} />)
     expect(screen.getByTestId("effort-chip")).toHaveAttribute("data-level", "high")
   })
 

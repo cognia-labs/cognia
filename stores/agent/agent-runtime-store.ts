@@ -35,6 +35,7 @@ import { persistLocalStorage } from "@/stores/persist-storage"
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
 import { STANDARD_PRESET_ID } from "@/lib/agent/composition/preset-catalog"
 import { builtinRuntimeRef, type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import { readNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 export interface ExternalSessionLink {
   agentId: string
@@ -219,7 +220,10 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
  * (`sessionRuntimeRef` in `lib/agent/session-runtime-choice.ts`).
  */
 export function runtimeRefForSession(sessionId: string | undefined): AgentRuntimeRef {
-  return selectRuntimeRefForSession(useAgentRuntimeStore.getState(), sessionId)
+  return (
+    (sessionId ? undefined : readNewChatDraft().runtimeRef) ??
+    selectRuntimeRefForSession(useAgentRuntimeStore.getState(), sessionId)
+  )
 }
 
 /**
@@ -233,9 +237,15 @@ export function selectNewThreadRuntimeRef(
   return (projectId ? state.projectRuntimeRefs[projectId] : undefined) ?? state.runtimeRef
 }
 
-/** The reactive form. A selector, so a component re-renders on its OWN lane. */
+/**
+ * The reactive form. A selector, so a component re-renders on its OWN lane.
+ * With no conversation it is the welcome's lane: the draft's engine pick
+ * (ADR-0270 §7), else the device default.
+ */
 export function useRuntimeRefForSession(sessionId: string | undefined): AgentRuntimeRef {
-  return useAgentRuntimeStore((state) => selectRuntimeRefForSession(state, sessionId))
+  const draft = useNewChatDraftStore((s) => (sessionId ? undefined : s.draft.runtimeRef))
+  const stored = useAgentRuntimeStore((state) => selectRuntimeRefForSession(state, sessionId))
+  return draft ?? stored
 }
 
 function selectRuntimeRefForSession(
@@ -253,14 +263,23 @@ function selectRuntimeRefForSession(
  * row. Falls back to the device default, like {@link runtimeRefForSession}.
  */
 export function compositionForSession(sessionId: string | undefined): AgentCompositionSelectionV1 {
-  return selectCompositionForSession(useAgentRuntimeStore.getState(), sessionId)
+  return (
+    (sessionId ? undefined : readNewChatDraft().composition) ??
+    selectCompositionForSession(useAgentRuntimeStore.getState(), sessionId)
+  )
 }
 
-/** The reactive form, for a chip that must follow every writer of the same entry. */
+/**
+ * The reactive form, for a chip that must follow every writer of the same
+ * entry. With no conversation, the welcome draft's mode shows over the
+ * default, as the lane does in {@link useRuntimeRefForSession}.
+ */
 export function useCompositionForSession(
   sessionId: string | undefined
 ): AgentCompositionSelectionV1 {
-  return useAgentRuntimeStore((state) => selectCompositionForSession(state, sessionId))
+  const draft = useNewChatDraftStore((s) => (sessionId ? undefined : s.draft.composition))
+  const stored = useAgentRuntimeStore((state) => selectCompositionForSession(state, sessionId))
+  return draft ?? stored
 }
 
 function selectCompositionForSession(

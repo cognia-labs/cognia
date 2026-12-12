@@ -65,6 +65,8 @@ import { CompositionPicker } from "./composition-picker"
 import { usePresetCatalog } from "@/hooks/agent/use-preset-catalog"
 import { useCodeHostCapability } from "@/hooks/agent/use-code-host-capability"
 import { useAgentRuntimeStore, useCompositionForSession } from "@/stores/agent/agent-runtime-store"
+import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
+import { sameDraftValue } from "@/lib/chat/new-chat-draft"
 import { chooseSessionComposition } from "@/lib/agent/session-runtime-choice"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { resolveComposition } from "@/lib/agent/composition/resolve-composition"
@@ -113,9 +115,14 @@ export function CompositionChip({
   const developerMode = usePluginStore((s) => s.pluginSettings.developerModeEnabled)
 
   // Subscribed, not read via getState(): the settings sheet writes the same
-  // entry, and the chip has to follow it or the two disagree again.
-  const selection = useCompositionForSession(sessionId)
-  const setDefaultComposition = useAgentRuntimeStore((s) => s.setDefaultComposition)
+  // entry, and the chip has to follow it or the two disagree again. With no
+  // conversation the welcome draft's pick (ADR-0270 §7) shows over the
+  // default it would otherwise start on.
+  const stored = useCompositionForSession(sessionId)
+  const draftSelection = useNewChatDraftStore((s) => s.draft.composition)
+  const setNewChatDraft = useNewChatDraftStore((s) => s.setNewChatDraft)
+  const defaultComposition = useAgentRuntimeStore((s) => s.defaultComposition)
+  const selection = sessionId ? stored : (draftSelection ?? stored)
 
   const executor = useChatExecutor(sessionId)
 
@@ -155,7 +162,14 @@ export function CompositionChip({
   const overrideCount = AXES.filter((axis) => selection[axis] !== undefined).length
 
   function commit(next: typeof selection): void {
-    if (!sessionId) return setDefaultComposition(next)
+    // No conversation yet: the pick belongs to the one the first send starts,
+    // never to the default every later one starts on.
+    if (!sessionId) {
+      setNewChatDraft({
+        composition: sameDraftValue(next, defaultComposition) ? undefined : next,
+      })
+      return
+    }
     void chooseSessionComposition(sessionId, next).catch((error: unknown) =>
       console.warn("saving the conversation's mode failed", error)
     )

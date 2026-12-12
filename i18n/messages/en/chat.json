@@ -1302,6 +1302,16 @@
       "voiceSettings": "Voice settings"
     },
     "webLabel": "Web",
+    "welcomeDefaults": {
+      "agentModel": "{agent} model",
+      "aria": "{count, plural, =1 {1 choice here differs from your defaults} other {# choices here differ from your defaults}}",
+      "chip": "Set as default",
+      "description": "These choices apply only to the conversation you're starting. Make one the default for new conversations:",
+      "failed": "Couldn't save the default",
+      "setAll": "Set all as default",
+      "setOne": "Set as default",
+      "title": "Only for this conversation"
+    },
     "workflowRefs": {
       "removeAria": "Remove reference to {label}"
     },

@@ -1,0 +1,118 @@
+/**
+ * The welcome's choices for the conversation it starts (ADR-0270 §7).
+ *
+ * Before a conversation exists the welcome composer still shows an engine,
+ * a model, an effort, a mode and a permission. Picking one of them used to
+ * write the app-wide default, so a choice meant for one conversation silently
+ * changed every later one. They are now a draft (`useNewChatDraftStore`),
+ * beside the permission draft the chat store already kept
+ * (`ChatState.permissionMode` while no session is active): shown by the
+ * controls in place of the defaults, written onto the conversation when the
+ * first message creates it, and dropped when the welcome is left. The only
+ * way the welcome writes a default is a control's explicit "Set as default".
+ *
+ * The fields mirror the session columns they end up in, so a reader can hand
+ * the draft to the same resolvers it hands a session.
+ */
+
+import type { ChatSession } from "@cognia/agent-config-types"
+import { thinkingLevelPatch, type ThinkingLevel } from "@/lib/ai/thinking-level"
+
+export type NewChatDraft = Partial<
+  Pick<
+    ChatSession,
+    | "model"
+    | "providerOverride"
+    | "externalAgentModels"
+    | "runtimeRef"
+    | "composition"
+    | "characterId"
+  >
+> & {
+  /** The effort tier; `thinkingLevelPatch` writes both of the row's halves. */
+  thinkingLevel?: ThinkingLevel
+}
+
+/** What a new conversation takes from the welcome: the draft plus its permission. */
+export type NewChatDraftSeed = NewChatDraft & Pick<ChatSession, "permissionMode">
+
+export const EMPTY_NEW_CHAT_DRAFT: NewChatDraft = Object.freeze({})
+
+/**
+ * What the first send hands `startNewSession`: the draft, plus the permission
+ * the welcome composer set while no session was active (the chat store's
+ * no-session projection). A focused session's permission is that session's,
+ * not a draft, so it never rides along.
+ */
+export function newChatDraftSeedOf(
+  draft: NewChatDraft,
+  chat: { activeSessionId: string | null; permissionMode: ChatSession["permissionMode"] | null }
+): NewChatDraftSeed {
+  return chat.activeSessionId == null && chat.permissionMode
+    ? { ...draft, permissionMode: chat.permissionMode }
+    : { ...draft }
+}
+
+/**
+ * Merge `patch` into `draft`. A key given as `undefined` leaves the draft, so
+ * a control can drop its pick (after "Set as default", or a pick that matches
+ * the default again) with the same call it uses to make one.
+ */
+export function mergeNewChatDraft(draft: NewChatDraft, patch: Partial<NewChatDraft>): NewChatDraft {
+  const next: Record<string, unknown> = { ...draft }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete next[key]
+    else next[key] = value
+  }
+  return Object.keys(next).length === 0 ? EMPTY_NEW_CHAT_DRAFT : (next as NewChatDraft)
+}
+
+/**
+ * The row columns a new conversation takes from the draft after it is
+ * created. Written after creation, not into it: a model or permission in the
+ * create input would skip the default preset `createSession` applies to a
+ * quick start (its prompt among it), which the welcome's picks only refine.
+ * The lane, composition and character are seeded at creation instead
+ * (`startNewSession`), since they decide how the row is made.
+ *
+ * Per-agent model picks merge over the ones the new row inherited, so a pick
+ * for one agent does not drop the defaults of the others.
+ */
+export function newChatDraftRowPatch(
+  draft: NewChatDraftSeed,
+  created: Pick<ChatSession, "externalAgentModels">
+): Partial<ChatSession> | null {
+  const patch: Partial<ChatSession> = {}
+  if (draft.model !== undefined) {
+    patch.model = draft.model
+    patch.providerOverride = draft.model === "auto" ? undefined : draft.providerOverride
+  }
+  if (draft.thinkingLevel !== undefined)
+    Object.assign(patch, thinkingLevelPatch(draft.thinkingLevel))
+  if (draft.permissionMode) patch.permissionMode = draft.permissionMode
+  if (draft.externalAgentModels && Object.keys(draft.externalAgentModels).length > 0) {
+    patch.externalAgentModels = { ...created.externalAgentModels, ...draft.externalAgentModels }
+  }
+  return Object.keys(patch).length > 0 ? patch : null
+}
+
+/**
+ * Whether two draft values say the same thing — a pick equal to the default
+ * is no pick. Plain data (selections, refs, choices): compared by their keys
+ * and values, ignoring key order and keys set to `undefined`.
+ */
+export function sameDraftValue(a: unknown, b: unknown): boolean {
+  return canonical(a) === canonical(b)
+}
+
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, inner: unknown) =>
+    inner && typeof inner === "object" && !Array.isArray(inner)
+      ? Object.fromEntries(
+          Object.entries(inner as Record<string, unknown>)
+            .filter(([, v]) => v !== undefined)
+            .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+        )
+      : inner
+  )
+}

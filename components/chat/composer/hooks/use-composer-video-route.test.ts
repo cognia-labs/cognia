@@ -16,6 +16,7 @@ jest.mock("@/lib/runtime/standalone-mode", () => ({
 }))
 
 import { useComposerVideoRoute } from "./use-composer-video-route"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 const session = (overrides: Partial<ChatSession> = {}) =>
   ({ id: "s1", title: "t", ...overrides }) as ChatSession
@@ -24,6 +25,7 @@ beforeEach(() => {
   settingsState.settings = {}
   runtimeState.ref = { kind: "builtin" }
   standalone.value = false
+  resetNewChatDraft()
 })
 
 describe("useComposerVideoRoute", () => {
@@ -38,6 +40,14 @@ describe("useComposerVideoRoute", () => {
   it("falls back to the app defaults the model picker shows", () => {
     settingsState.settings = { defaultProvider: "google", defaultModel: "gemini-3.6-flash" }
     const { result } = renderHook(() => useComposerVideoRoute(session()))
+    expect(result.current.verdict).toEqual({ available: true })
+  })
+
+  it("follows the model picked on the welcome before a conversation exists", () => {
+    useNewChatDraftStore
+      .getState()
+      .setNewChatDraft({ model: "gemini-3.6-flash", providerOverride: "google" })
+    const { result } = renderHook(() => useComposerVideoRoute(null))
     expect(result.current.verdict).toEqual({ available: true })
   })
 

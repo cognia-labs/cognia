@@ -115,6 +115,8 @@ import { useClientLiveQuery, useDexieFirstQuery } from "@/hooks/data"
 import { useMobileUnread } from "@/hooks/shell/use-unread-sessions"
 import { markMobileChatShellReady } from "@/lib/runtime/mobile-chat-ready"
 import { useChatStore } from "@/stores/chat"
+import { readNewChatDraft } from "@/stores/chat/new-chat-draft-store"
+import { newChatDraftSeedOf } from "@/lib/chat/new-chat-draft"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import { useSettingsStore } from "@/stores/settings"
 import { useUIStore } from "@/stores/ui"
@@ -124,8 +126,7 @@ import { listCharacters } from "@/lib/db/characters"
 import { getTeam } from "@/lib/db/teams"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
-import { useLiveModelAccess } from "@/hooks/onboarding/use-setup-status"
-import { WelcomeNoModelCard } from "@/components/onboarding/welcome-no-model-card"
+import { useWelcomeModelNotice } from "@/components/mobile/chat/welcome-model-notice"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
   needsCrossWorkspaceSessions,
@@ -240,7 +241,7 @@ export function AppShellMobile() {
 
   const { keyOk } = useCredentialStatus()
   // Same rule as the desktop welcome (ADR-0270 §8): no model reachable at all.
-  const noModel = useLiveModelAccess() === false
+  const welcomeModel = useWelcomeModelNotice()
   // Same send gate as the desktop workspace: a paired phone whose host is
   // offline, unpaired or missing the chat grant must not offer a composer.
   const chatRuntime = useChatRuntimeGate()
@@ -560,6 +561,8 @@ export function AppShellMobile() {
         kind: "direct",
         executionLocation: newChatExecution.location,
         executionBase: newChatExecution.base,
+        // What the welcome composer was set to for this conversation (ADR-0270 §7).
+        draft: newChatDraftSeedOf(readNewChatDraft(), useChatStore.getState()),
       })
       select(s.id)
       setSelectedGuild({ kind: "dm" })
@@ -1188,8 +1191,8 @@ export function AppShellMobile() {
                 // own router, which carries no runtime route; with no session it
                 // always creates a direct chat, which does.
                 heroRouting={!isTeamSession}
-                welcomeNotice={noModel ? <WelcomeNoModelCard /> : undefined}
-                welcomeSendBlocked={noModel}
+                welcomeNotice={welcomeModel.notice}
+                welcomeSendBlocked={welcomeModel.sendBlocked}
                 onOpenSettings={openSettings}
                 composerRef={composerRef}
                 runtimeNotice={

@@ -20,6 +20,7 @@ import {
 } from "@/lib/ai/agent/external/session/session-models"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useSettingsStore } from "@/stores/settings"
+import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 const NONE: ActiveAgentModel = Object.freeze({ modelId: undefined, model: undefined })
@@ -32,9 +33,19 @@ export function useExternalAgentActiveModel(
   const agentDefault = useExternalAgentStore((s) =>
     agentId && s.agents[agentId] ? (s.agents[agentId].cogniaModel ?? null) : undefined
   )
-  const modelDefaults = useSettingsStore((s) => s.settings?.externalAgentModelDefaults)
+  const appModelDefaults = useSettingsStore((s) => s.settings?.externalAgentModelDefaults)
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  // With no conversation, the welcome draft's per-agent picks (ADR-0270 §7)
+  // stand over the app defaults, the way the first send writes them over the
+  // ones the new row inherits.
+  const draftModels = useNewChatDraftStore((s) =>
+    session ? undefined : s.draft.externalAgentModels
+  )
+  const modelDefaults = useMemo(
+    () => (draftModels ? { ...appModelDefaults, ...draftModels } : appModelDefaults),
+    [appModelDefaults, draftModels]
+  )
 
   return useMemo(() => {
     if (!agentId) return NONE

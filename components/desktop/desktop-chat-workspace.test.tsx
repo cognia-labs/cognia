@@ -100,6 +100,8 @@ const useSessionsCrossWorkspace: boolean[] = []
 const mockListOnlyOptions: boolean[] = []
 let mockPaneSessions: ChatSession[] | undefined
 let activeSessionId: string | null = null
+// The welcome's permission pick: the chat store's no-session projection.
+let mockWelcomePermission: string | null = null
 // Navigation epochs — mirror the real stores so the workspace can decide
 // whether the guild or the active session was chosen more recently.
 let navCounter = 0
@@ -202,6 +204,7 @@ jest.mock("@/stores/chat", () => ({
     {
       getState: () => ({
         activeSessionId,
+        permissionMode: mockWelcomePermission,
         closeSession: closeSessionStoreMock,
         setPermissionMode: jest.fn(),
       }),
@@ -359,10 +362,13 @@ import { primaryRootOf } from "@/lib/workspace/roots"
 import type { Project } from "@/types"
 import { useProjectStore } from "@/stores/project/project-store"
 import { toast } from "sonner"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 const realSetActiveProject = useProjectStore.getState().setActiveProject
 
 beforeEach(() => {
+  mockWelcomePermission = null
+  resetNewChatDraft()
   insertMention.mockReset()
   missingMessageKeys.clear()
   logInfo.mockReset()
@@ -1077,6 +1083,73 @@ test("the welcome's first send creates a session, then sends the prompt into it"
   // Explicit sessionId — the store pointer may not have propagated yet.
   expect(directChatMock.send).toHaveBeenCalledWith("draft a commit message", undefined, {
     sessionId: "new-1",
+  })
+})
+
+// ADR-0270 §7: what the welcome composer was set to belongs to the
+// conversation its first send starts, and reaches `startNewSession` as `draft`.
+describe("the welcome's draft reaches the conversation it starts", () => {
+  const pickOnWelcome = () => {
+    useNewChatDraftStore.getState().setNewChatDraft({
+      model: "claude-opus-5-5",
+      providerOverride: "anthropic",
+      thinkingLevel: "high",
+    })
+    mockWelcomePermission = "plan"
+  }
+  const DRAFT = {
+    model: "claude-opus-5-5",
+    providerOverride: "anthropic",
+    thinkingLevel: "high",
+    permissionMode: "plan",
+  }
+
+  async function heroSend(text: string) {
+    await act(async () => {
+      render(<DesktopChatWorkspace />)
+    })
+    const props = paneGroupPropsLog[paneGroupPropsLog.length - 1] as {
+      onHeroSend: (text: string) => Promise<boolean | void>
+    }
+    await act(async () => {
+      await props.onHeroSend(text)
+    })
+  }
+
+  test("a direct conversation", async () => {
+    sessionsRef.current = []
+    activeSessionId = null
+    create.mockResolvedValue({ id: "new-1" } as ChatSession)
+    pickOnWelcome()
+
+    await heroSend("hello")
+
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ draft: DRAFT }))
+  })
+
+  test("a team's conversation", async () => {
+    sessionsRef.current = []
+    activeSessionId = null
+    selectedGuild = { kind: "team", teamId: "team-x" }
+    selectedGuildEpoch = 6
+    create.mockResolvedValue({ id: "new-t" } as ChatSession)
+    pickOnWelcome()
+
+    await heroSend("plan the sprint")
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "team", teamId: "team-x", draft: DRAFT })
+    )
+  })
+
+  test("nothing extra when the welcome kept every default", async () => {
+    sessionsRef.current = []
+    activeSessionId = null
+    create.mockResolvedValue({ id: "new-1" } as ChatSession)
+
+    await heroSend("hello")
+
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ draft: {} }))
   })
 })
 

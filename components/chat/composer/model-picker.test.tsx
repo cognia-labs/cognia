@@ -84,6 +84,13 @@ import {
   setRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
 import type { PersonAgentsManifest } from "@/lib/platform/host-feature-manifest"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
+
+// The welcome draft is module state: a pick made with no session in one test
+// must not show up as the next test's starting model.
+beforeEach(() => resetNewChatDraft())
+/** The welcome draft (ADR-0270 §7), where a pick made with no session lands. */
+const welcomeDraft = () => useNewChatDraftStore.getState().draft
 
 // The agent's own models. Default: a built-in lane, so every existing test in
 // this file sees exactly the picker it saw before.
@@ -970,7 +977,7 @@ describe("explicit Auto routing selection", () => {
     expect(screen.getByRole("button")).toHaveTextContent("Auto")
   })
 
-  it("persists the newer concrete choice after an older asynchronous Auto save succeeds", async () => {
+  it("keeps the newer concrete pick in the draft after an older Auto save finishes", async () => {
     let finishSave!: () => void
     const pending = new Promise<void>((resolve) => {
       finishSave = resolve
@@ -978,7 +985,7 @@ describe("explicit Auto routing selection", () => {
     let queue = Promise.resolve()
     const save = jest.fn((patch: Partial<AppSettings>) => {
       queue = queue.then(async () => {
-        if (patch.autoRouting?.defaultSelection === "auto") await pending
+        if (patch.autoRouting?.enabled === true) await pending
         useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
       })
       return queue
@@ -999,12 +1006,16 @@ describe("explicit Auto routing selection", () => {
     await act(async () => {
       finishSave()
       await queue
+      await waitForModelSelection(null)
     })
-    expect(useSettingsStore.getState().settings?.autoRouting).toMatchObject({
-      enabled: true,
-      defaultSelection: "manual",
-    })
-    expect(useSettingsStore.getState().settings?.defaultModel).toBe(model.id)
+    // Auto turned routing on; which model the welcome starts on stayed the
+    // draft's, and the newer pick won.
+    expect(useSettingsStore.getState().settings?.autoRouting?.enabled).toBe(true)
+    expect(useSettingsStore.getState().settings?.autoRouting?.defaultSelection).not.toBe("auto")
+    expect(useSettingsStore.getState().settings?.defaultModel).toBe(
+      PROVIDERS.anthropic.defaultModel
+    )
+    expect(welcomeDraft()).toEqual({ model: model.id, providerOverride: "anthropic" })
     first.unmount()
     renderPicker(null)
     expect(screen.getByRole("button")).not.toHaveTextContent("Auto")
@@ -1036,15 +1047,19 @@ describe("explicit Auto routing selection", () => {
     await act(async () => {
       rejectSave(new Error("Older save failed"))
       await pending.catch(() => undefined)
+      await waitForModelSelection(null)
     })
     expect(screen.getByRole("button")).not.toHaveTextContent("Auto")
-    expect(useSettingsStore.getState().settings?.defaultModel).toBe(model.id)
+    expect(welcomeDraft()).toEqual({ model: model.id, providerOverride: "anthropic" })
+    expect(useSettingsStore.getState().settings?.defaultModel).toBe(
+      PROVIDERS.anthropic.defaultModel
+    )
     expect(toast.error).not.toHaveBeenCalledWith(
       "Couldn't save the model choice: Older save failed"
     )
   })
 
-  it("persists Auto before a session exists and restores it after remount", () => {
+  it("turns routing on for Auto before a session exists, keeps the pick in the draft, and shows it after remount", async () => {
     const save = jest.fn(async (patch: Partial<AppSettings>) => {
       useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
     })
@@ -1058,9 +1073,12 @@ describe("explicit Auto routing selection", () => {
     const first = renderPicker(null)
     fireEvent.click(screen.getByRole("button"))
     fireEvent.click(screen.getByRole("option", { name: /^Auto/ }))
-    expect(save).toHaveBeenCalledWith({
-      autoRouting: expect.objectContaining({ enabled: true, defaultSelection: "auto" }),
+    await act(async () => {
+      await waitForModelSelection(null)
     })
+    expect(save).toHaveBeenCalledWith({ autoRouting: expect.objectContaining({ enabled: true }) })
+    expect(useSettingsStore.getState().settings?.autoRouting?.defaultSelection).not.toBe("auto")
+    expect(welcomeDraft()).toEqual({ model: "auto" })
     expect(mockedUpdateSession).not.toHaveBeenCalled()
     expect(useSettingsStore.getState().settings?.defaultModel).toBe(
       PROVIDERS.anthropic.defaultModel
@@ -1070,7 +1088,7 @@ describe("explicit Auto routing selection", () => {
     expect(screen.getByRole("button")).toHaveTextContent("Auto")
   })
 
-  it("makes a pre-session concrete choice manual without disabling Auto", () => {
+  it("keeps a pre-session concrete pick in the draft while the default stays Auto", async () => {
     const save = jest.fn(async (patch: Partial<AppSettings>) => {
       useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
     })
@@ -1084,11 +1102,12 @@ describe("explicit Auto routing selection", () => {
     fireEvent.click(screen.getByRole("button"))
     const model = PROVIDERS.anthropic.models[0]
     fireEvent.click(screen.getByRole("option", { name: new RegExp(model.id) }))
-    expect(save).toHaveBeenCalledWith({
-      defaultModel: model.id,
-      defaultProvider: "anthropic",
-      autoRouting: expect.objectContaining({ enabled: true, defaultSelection: "manual" }),
+    await act(async () => {
+      await waitForModelSelection(null)
     })
+    expect(save).not.toHaveBeenCalled()
+    expect(useSettingsStore.getState().settings?.autoRouting?.defaultSelection).toBe("auto")
+    expect(welcomeDraft()).toEqual({ model: model.id, providerOverride: "anthropic" })
     first.unmount()
     renderPicker(null)
     expect(screen.getByRole("button")).not.toHaveTextContent("Auto")
@@ -1710,7 +1729,7 @@ describe("an external agent's own models", () => {
     expect(trigger).toHaveAccessibleName(`Switch model: ${trigger.textContent?.trim()}`)
   })
 
-  it("persists a welcome-screen plugin model for the first conversation", async () => {
+  it("keeps a welcome-screen plugin model in the draft for the first conversation", async () => {
     const previousSave = useSettingsStore.getState().save
     const save = jest.fn().mockResolvedValue(undefined)
     useSettingsStore.setState({ save })
@@ -1718,13 +1737,15 @@ describe("an external agent's own models", () => {
       renderPicker(null)
       fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
       fireEvent.click(screen.getByText("Agent GPT"))
-      // Into the per-agent default `createSession` copies onto the next row,
-      // never into the built-in lane's default model.
+      // Into the draft's per-agent picks the first send writes onto the row,
+      // never the app defaults, and never the built-in lane's model.
       await waitFor(() =>
-        expect(save).toHaveBeenCalledWith({
-          externalAgentModelDefaults: { "pi-1": { kind: "native", modelId: "openai/agent-gpt" } },
+        expect(welcomeDraft().externalAgentModels).toEqual({
+          "pi-1": { kind: "native", modelId: "openai/agent-gpt" },
         })
       )
+      expect(save).not.toHaveBeenCalled()
+      expect(welcomeDraft().model).toBeUndefined()
     } finally {
       useSettingsStore.setState({ save: previousSave })
     }
@@ -1768,11 +1789,47 @@ describe("an external agent's own models", () => {
     expect(screen.getByRole("button", { name: /switch model/i })).toHaveTextContent("Agent Sonnet")
   })
 
-  it("writes the app default when there is no conversation to override", () => {
+  it("keeps a pick made with no conversation in the welcome draft, not the app default", async () => {
     mockAgentModels.agentId = null
     mockAgentModels.surface = null
     const save = jest.fn()
     act(() => useSettingsStore.setState({ save } as never))
+    const other = PROVIDERS.anthropic.models.find(
+      (model) => model.id !== PROVIDERS.anthropic.defaultModel
+    )!
+
+    renderPicker(null)
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+    const target = Array.from(document.querySelectorAll('[data-slot="command-item"]')).find(
+      (node) => node.textContent?.includes(other.id)
+    ) as HTMLElement
+    fireEvent.click(target)
+    await act(async () => {
+      await waitForModelSelection(null)
+    })
+
+    expect(welcomeDraft()).toEqual({ model: other.id, providerOverride: "anthropic" })
+    expect(save).not.toHaveBeenCalled()
+    expect(mockedUpdateSession).not.toHaveBeenCalled()
+  })
+
+  it("drops the draft when the model the default resolves to is picked", async () => {
+    mockAgentModels.agentId = null
+    mockAgentModels.surface = null
+    act(() =>
+      useSettingsStore.setState({
+        settings: {
+          ...useSettingsStore.getState().settings,
+          defaultProvider: "anthropic",
+          defaultModel: PROVIDERS.anthropic.defaultModel,
+        },
+      } as never)
+    )
+    act(() =>
+      useNewChatDraftStore
+        .getState()
+        .setNewChatDraft({ model: "claude-other", providerOverride: "anthropic" })
+    )
 
     renderPicker(null)
     fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
@@ -1780,12 +1837,11 @@ describe("an external agent's own models", () => {
       (node) => node.textContent?.includes(PROVIDERS.anthropic.defaultModel)
     ) as HTMLElement
     fireEvent.click(target)
-
-    expect(save).toHaveBeenCalledWith({
-      defaultModel: PROVIDERS.anthropic.defaultModel,
-      defaultProvider: "anthropic",
+    await act(async () => {
+      await waitForModelSelection(null)
     })
-    expect(mockedUpdateSession).not.toHaveBeenCalled()
+
+    expect(welcomeDraft()).toEqual({})
   })
 
   it("retires a saved external choice so later saved changes are authoritative", async () => {
@@ -2076,7 +2132,7 @@ describe("an external agent's own models", () => {
       expect(screen.getByLabelText("Cognia model")).toBeInTheDocument()
     })
 
-    it("writes a Cognia pick made before the conversation exists to the app default", async () => {
+    it("keeps a Cognia pick made before the conversation exists in the welcome draft", async () => {
       const previousSave = useSettingsStore.getState().save
       const save = jest.fn().mockResolvedValue(undefined)
       useSettingsStore.setState({ save })
@@ -2084,9 +2140,8 @@ describe("an external agent's own models", () => {
         renderPicker(null)
         fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
         fireEvent.click(screen.getByText("Claude Opus 5"))
-        await waitFor(() =>
-          expect(save).toHaveBeenCalledWith({ externalAgentModelDefaults: { "pi-1": cognia } })
-        )
+        await waitFor(() => expect(welcomeDraft().externalAgentModels).toEqual({ "pi-1": cognia }))
+        expect(save).not.toHaveBeenCalled()
       } finally {
         useSettingsStore.setState({ save: previousSave })
       }

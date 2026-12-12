@@ -176,6 +176,8 @@ const setChatError = jest.fn()
 // What `useChatStore.getState().activeSessionId` reads at call time, apart
 // from the render-time pointer `useSessions` hands the shell.
 const storeActiveSessionIdRef: { current: string | null } = { current: null }
+// The welcome's permission pick: the chat store's no-session projection.
+const storePermissionModeRef: { current: string | null } = { current: null }
 jest.mock("@/stores/chat", () => ({
   useChatStore: Object.assign(
     <T,>(
@@ -199,6 +201,7 @@ jest.mock("@/stores/chat", () => ({
         setPermissionMode,
         setError: setChatError,
         activeSessionId: storeActiveSessionIdRef.current,
+        permissionMode: storePermissionModeRef.current,
       }),
     }
   ),
@@ -2155,6 +2158,32 @@ describe("send binding and outcome (F12, F13)", () => {
     )
     expect(hapterImpact).not.toHaveBeenCalled()
     expect(hapterNotify).toHaveBeenCalledWith("error")
+  })
+
+  it("starts the first conversation with what the welcome composer was set to (ADR-0270 §7)", async () => {
+    const { resetNewChatDraft, useNewChatDraftStore } = jest.requireActual(
+      "@/stores/chat/new-chat-draft-store"
+    ) as typeof import("@/stores/chat/new-chat-draft-store")
+    create.mockResolvedValue({ id: "new-1", kind: "direct" })
+    useNewChatDraftStore.getState().setNewChatDraft({ thinkingLevel: "high", model: "auto" })
+    storePermissionModeRef.current = "plan"
+    try {
+      render(<AppShellMobile />)
+      const heroSend = heroSendRef.current
+      if (!heroSend) throw new Error("ChatPane rendered without onHeroSend")
+      await act(async () => {
+        await heroSend("first message")
+      })
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "direct",
+          draft: { thinkingLevel: "high", model: "auto", permissionMode: "plan" },
+        })
+      )
+    } finally {
+      storePermissionModeRef.current = null
+      resetNewChatDraft()
+    }
   })
 
   it("sends a welcome turn into the conversation that became active meanwhile, by id and kind", async () => {

@@ -39,6 +39,7 @@ import { resolveModelMeta } from "@/lib/ai/model-options"
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { useNewChatDraftModelFields } from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export type ComposerImageInput =
@@ -105,6 +106,8 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
+  // With no conversation, the welcome draft's model (ADR-0270 §7) stands in.
+  const draftModel = useNewChatDraftModelFields()
 
   return useMemo(() => {
     if (agentId) {
@@ -133,7 +136,7 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
     // The built-in lane, resolved via the shared precedence resolver (including
     // character model/provider, Auto routing, and external-agent marker stripping).
     const builtIn = resolveEffectiveBuiltInModelSelection({
-      session,
+      session: session ?? draftModel,
       character,
       appSettings: { defaultModel, defaultProvider, autoRouting },
     })
@@ -163,6 +166,7 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
     character,
     session?.model,
     session?.providerOverride,
+    draftModel,
     defaultModel,
     defaultProvider,
     autoRouting,

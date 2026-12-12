@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { EffortSelector } from "./effort-selector"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { updateSession } from "@/lib/db/sessions"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 // The selector persists the tier through the Dexie sessions table.
 jest.mock("@/lib/db/sessions", () => ({
@@ -88,18 +89,31 @@ beforeEach(() => {
   mockSettings = null
   mockWidth = 0
   mockExternal = false
+  resetNewChatDraft()
 })
 
 describe("self-gating", () => {
-  it("edits the app default tier when there is no session yet", () => {
+  it("with no session, starts on the default tier and edits the welcome draft (ADR-0270 §7)", () => {
     mockSettings = { defaultThinkingLevel: "low" }
     renderSelector(null, { mode: "list" })
     expect(screen.getByTestId("effort-selector-value")).toHaveTextContent("Low")
     fireEvent.click(screen.getByRole("radio", { name: /^High/ }))
-    // No row to write to: the pick becomes the default `createSession` stamps.
-    expect(mockSave).toHaveBeenCalledWith({ defaultThinkingLevel: "high" })
+    // The pick belongs to the conversation the first send starts, never to
+    // the default every later one starts on.
+    expect(useNewChatDraftStore.getState().draft.thinkingLevel).toBe("high")
+    expect(mockSave).not.toHaveBeenCalled()
     expect(mockedUpdateSession).not.toHaveBeenCalled()
     expect(screen.getByTestId("effort-selector-value")).toHaveTextContent("High")
+  })
+
+  it("shows a draft tier over the default, and drops the draft when the default is picked", () => {
+    mockSettings = { defaultThinkingLevel: "low" }
+    useNewChatDraftStore.getState().setNewChatDraft({ thinkingLevel: "medium" })
+    renderSelector(null, { mode: "list" })
+    expect(screen.getByTestId("effort-selector-value")).toHaveTextContent("Medium")
+    fireEvent.click(screen.getByRole("radio", { name: /^Low/ }))
+    expect(useNewChatDraftStore.getState().draft.thinkingLevel).toBeUndefined()
+    expect(mockSave).not.toHaveBeenCalled()
   })
 
   it("renders nothing when the active model does not support effort", () => {

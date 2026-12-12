@@ -62,6 +62,7 @@ import { useChatStore, type ChatStatus } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { PermissionModeIndicator } from "../permission-mode-indicator"
+import { WelcomeDefaultsControl } from "./welcome-defaults-control"
 import { ModelPicker } from "./model-picker"
 import { EffortChip } from "./effort-chip"
 import { FusionModeChip } from "./fusion-mode-chip"
@@ -73,6 +74,7 @@ import { PersonAgentChip } from "./person-agent-chip"
 import { CompositionChip } from "@/components/agent/composition/composition-chip"
 import { useChatExecutor } from "@/components/agent/composition/use-chat-executor"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { useNewChatDraftModelFields } from "@/stores/chat/new-chat-draft-store"
 import { useAgentContextWindow } from "./hooks/use-agent-context-window"
 import { PluginExtensionSlotWithOverflow } from "@/components/plugins/plugin-extension-slot-with-overflow"
 import { PluginQuickActionsMenu } from "./plugin-quick-actions-menu"
@@ -204,10 +206,13 @@ function GenericBottomToolbar({
 
   const character = useOptionalCharacter(session?.characterId)
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  // With no conversation, the welcome draft's model (ADR-0270 §7) stands in
+  // for the row's.
+  const draftModel = useNewChatDraftModelFields()
   // Mirrors `lib/claude/build-options.ts` model resolution via the shared
   // built-in resolver (stripping external-agent markers and disabled Auto).
   const builtInSelection = resolveEffectiveBuiltInModelSelection({
-    session,
+    session: session ?? draftModel,
     character,
     appSettings: { defaultModel, defaultProvider, autoRouting },
   })
@@ -556,6 +561,10 @@ function GenericBottomToolbar({
     ) : null
   /** Whether the row needs "⋯" even where every session control fits inline. */
   const moreOffered = sessionFolded || !!engineModeControl || !!projectActionsControl
+  // The welcome's picks are the new conversation's alone (ADR-0270 §7); this
+  // is where one becomes the default. Draws nothing until a pick differs.
+  const welcomeDefaults = welcome ? <WelcomeDefaultsControl className={TOOLBAR_CHIP} /> : null
+
   // The host's welcome rows, after the toolbar's own.
   const welcomeRows = (welcomeMore ?? []).map((item) => (
     <ToolbarMenuRow
@@ -718,6 +727,7 @@ function GenericBottomToolbar({
         />
         <span className="ml-auto flex shrink-0 items-center gap-0.5 pl-2">
           <WebGlobalStatusInline compact />
+          {welcomeDefaults}
           {foldedMenu}
         </span>
       </div>
@@ -773,6 +783,7 @@ function GenericBottomToolbar({
           {credentialBadge(glyphChips)}
           {contextChip(ringOnly)}
           {!sessionFolded && sandboxIndicator}
+          {welcomeDefaults}
           {moreOffered && overflowMenu(false)}
         </div>
       </div>
@@ -848,6 +859,7 @@ function GenericBottomToolbar({
         {!ambientOnRail && credentialBadge(glyphChips)}
         {!ambientOnRail && contextChip(ringOnly)}
         {!sessionFolded && sandboxIndicator}
+        {welcomeDefaults}
         {moreOffered && overflowMenu(ambientOnRail)}
       </div>
     </div>

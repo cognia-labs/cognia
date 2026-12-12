@@ -23,6 +23,7 @@ import {
 import { videoRouteFacts } from "@/lib/chat/attachments/video/route-facts"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { useNewChatDraftModelFields } from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export interface ComposerVideoRoute {
@@ -38,9 +39,11 @@ export function useComposerVideoRoute(session: ChatSession | null | undefined): 
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   const runtimeRef = useRuntimeRefForSession(session?.id)
+  // With no conversation, the welcome draft's model (ADR-0270 §7) stands in.
+  const draftModel = useNewChatDraftModelFields()
 
   const builtIn = resolveEffectiveBuiltInModelSelection({
-    session,
+    session: session ?? draftModel,
     character,
     appSettings: { defaultModel, defaultProvider, autoRouting: autoRoutingSettings },
   })

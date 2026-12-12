@@ -43,6 +43,7 @@ import {
 } from "@/lib/execution/broker"
 import type { ExecutionLease } from "@/lib/execution/types"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
+import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 jest.mock("@/lib/perf/chat-switch-performance", () => ({
   chatSwitchPerformance: {
@@ -322,6 +323,37 @@ describe("useChatStore", () => {
       expect(afterSet).toBeGreaterThan(start)
       act(() => result.current.setActiveSession(null))
       expect(result.current.activeSessionEpoch).toBeGreaterThan(afterSet)
+    })
+  })
+
+  describe("the welcome's draft (ADR-0270 §7)", () => {
+    const pick = () =>
+      useNewChatDraftStore.getState().setNewChatDraft({ thinkingLevel: "high", model: "x" })
+    const draft = () => useNewChatDraftStore.getState().draft
+
+    it("is dropped when a conversation is focused, and when the focus clears", () => {
+      pick()
+      useChatStore.getState().setActiveSession("A")
+      expect(draft()).toEqual({})
+
+      pick()
+      useChatStore.getState().setActiveSession(null)
+      expect(draft()).toEqual({})
+
+      pick()
+      useChatStore.getState().clearActiveSession()
+      expect(draft()).toEqual({})
+    })
+
+    it("is dropped when the focused conversation closes, and kept for a background tab", () => {
+      useChatStore.getState().setActiveSession("A")
+      useChatStore.getState().openSession("B")
+      pick()
+      useChatStore.getState().closeSession("B")
+      expect(draft()).toEqual({ thinkingLevel: "high", model: "x" })
+
+      useChatStore.getState().closeSession("A")
+      expect(draft()).toEqual({})
     })
   })
 

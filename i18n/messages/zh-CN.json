@@ -9642,6 +9642,16 @@
         "voiceSettings": "语音设置"
       },
       "webLabel": "Web",
+      "welcomeDefaults": {
+        "agentModel": "{agent} 模型",
+        "aria": "有 {count} 项选择与默认值不同",
+        "chip": "设为默认",
+        "description": "这些选择只作用于将要开始的对话。也可以把它设为新对话的默认值：",
+        "failed": "无法保存默认值",
+        "setAll": "全部设为默认",
+        "setOne": "设为默认",
+        "title": "只用于这个对话"
+      },
       "workflowRefs": {
         "removeAria": "移除对 {label} 的引用"
       }

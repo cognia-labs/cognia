@@ -209,6 +209,18 @@ describe("startNewSession", () => {
       const unserved = await startNewSession()
       expect((await getSession(unserved.id))?.providerOverride).toBeUndefined()
     })
+
+    it("puts the model picked on the welcome over the org's default", async () => {
+      member()
+      settings("claude-sonnet-4-5", "anthropic")
+      const session = await startNewSession({
+        draft: { model: "ark-deepseek-pro", providerOverride: "deepseek" },
+      })
+      await expect(getSession(session.id)).resolves.toMatchObject({
+        model: "ark-deepseek-pro",
+        providerOverride: "deepseek",
+      })
+    })
   })
 
   it("announces the new session on the plugin bus", async () => {
@@ -266,6 +278,67 @@ describe("startNewSession", () => {
         nativeId: "sdk-ada",
         storage: { backend: "host-sqlite", workspace: "/original" },
       },
+    })
+  })
+
+  describe("the welcome's draft (ADR-0270 §7)", () => {
+    it("writes the welcome's picks onto the new row", async () => {
+      const session = await startNewSession({
+        draft: {
+          model: "claude-opus-5-5",
+          providerOverride: "anthropic",
+          thinkingLevel: "high",
+          permissionMode: "plan",
+          runtimeRef: { kind: "external", agentId: "codex" },
+          composition: { presetId: "minimal" },
+          externalAgentModels: { codex: { kind: "native", modelId: "gpt-6.1-sol" } },
+        },
+      })
+
+      expect(session).toMatchObject({
+        model: "claude-opus-5-5",
+        providerOverride: "anthropic",
+        thinkingLevel: "high",
+        effort: "high",
+        permissionMode: "plan",
+        runtimeRef: { kind: "external", agentId: "codex" },
+        composition: { presetId: "minimal" },
+        externalAgentModels: { codex: { kind: "native", modelId: "gpt-6.1-sol" } },
+      })
+      await expect(getSession(session.id)).resolves.toMatchObject({
+        model: "claude-opus-5-5",
+        providerOverride: "anthropic",
+        permissionMode: "plan",
+        runtimeRef: { kind: "external", agentId: "codex" },
+        composition: { presetId: "minimal" },
+      })
+    })
+
+    it("lets a caller's own lane and composition win over the draft", async () => {
+      const session = await startNewSession({
+        runtimeRef: { kind: "external", agentId: "claude" },
+        composition: { presetId: "full" },
+        draft: {
+          runtimeRef: { kind: "external", agentId: "codex" },
+          composition: { presetId: "minimal" },
+        },
+      })
+
+      expect(session).toMatchObject({
+        runtimeRef: { kind: "external", agentId: "claude" },
+        composition: { presetId: "full" },
+      })
+    })
+
+    it("starts as the draft's agent only when the caller names no executor", async () => {
+      const plain = await startNewSession({ draft: { characterId: "c_ada" } })
+      expect(plain.characterId).toBe("c_ada")
+
+      const team = await startNewSession({ teamId: "t_ship", draft: { characterId: "c_ada" } })
+      expect(team.characterId).toBeUndefined()
+
+      const squad = await startNewSession({ squadId: "sq_ship", draft: { characterId: "c_ada" } })
+      expect(squad.characterId).toBeUndefined()
     })
   })
 
@@ -965,6 +1038,28 @@ describe("startNewSession — the agent's default runtime (ADR-0220)", () => {
       undefined,
       { hostOrigin: "background-service" }
     )
+  })
+
+  it("keeps the engine picked on the welcome over the agent's default", async () => {
+    const { useAgentRuntimeStore, useExternalAgentStore } = stores()
+    useExternalAgentStore.setState({
+      agents: { codex: { id: "codex", name: "Codex", enabled: true } },
+    })
+    const agent = await createCharacter({
+      name: "Reviewer",
+      systemPrompt: "Review.",
+      runtime: { kind: "external", agentId: "codex", name: "Codex" },
+    })
+
+    const session = await startNewSession({
+      characterId: agent.id,
+      draft: { runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
+    })
+
+    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs[session.id]).toEqual({
+      kind: "builtin",
+      engine: "claude-agent-sdk",
+    })
   })
 
   it("keeps the start lane of a conversation whose agent names no runtime", async () => {

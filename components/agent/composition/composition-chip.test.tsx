@@ -9,6 +9,7 @@ import { CompositionChip } from "./composition-chip"
 import compositionMessages from "@/i18n/messages/en/agentComposition.json"
 import agentModeMessages from "@/i18n/messages/en/agentMode.json"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 
 // The Host query reaches for a Tauri command; the chip only needs the answer.
@@ -62,6 +63,7 @@ describe("CompositionChip", () => {
         sessionCompositions: {},
       })
       useCustomModeStore.setState({ customModes: {} })
+      resetNewChatDraft()
     })
     useIsMobileMock.mockReset().mockReturnValue(false)
     useHostProfileMock.mockReset().mockReturnValue("desktop")
@@ -121,16 +123,35 @@ describe("CompositionChip", () => {
     expect(state.defaultComposition.presetId).toBe("standard")
   })
 
-  it("writes to the app default when there is no session yet", async () => {
+  // ADR-0270 §7: the welcome's mode belongs to the conversation it starts.
+  it("puts a pick made with no session in the welcome draft, never the default", async () => {
     renderChip({})
 
     await userEvent.click(screen.getByTestId("composition-chip"))
     await userEvent.click(await screen.findByRole("combobox", { name: /preset/i }))
     await userEvent.click(await screen.findByRole("option", { name: /Minimal/ }))
 
+    expect(useNewChatDraftStore.getState().draft.composition?.presetId).toBe("minimal")
     const state = useAgentRuntimeStore.getState()
-    expect(state.defaultComposition.presetId).toBe("minimal")
+    expect(state.defaultComposition.presetId).toBe("standard")
     expect(state.sessionCompositions).toEqual({})
+    // The chip shows the draft over the default.
+    expect(screen.getByTestId("composition-chip")).toHaveTextContent(/Minimal/)
+  })
+
+  it("drops the draft when the default mode is picked again", async () => {
+    act(() => {
+      useNewChatDraftStore.getState().setNewChatDraft({ composition: { presetId: "minimal" } })
+    })
+    renderChip({})
+    expect(screen.getByTestId("composition-chip")).toHaveTextContent(/Minimal/)
+
+    await userEvent.click(screen.getByTestId("composition-chip"))
+    await userEvent.click(await screen.findByRole("combobox", { name: /preset/i }))
+    await userEvent.click(await screen.findByRole("option", { name: /Standard/ }))
+
+    expect(useNewChatDraftStore.getState().draft.composition).toBeUndefined()
+    expect(useAgentRuntimeStore.getState().defaultComposition.presetId).toBe("standard")
   })
 
   // The old dropdown could not name these at all: they have no

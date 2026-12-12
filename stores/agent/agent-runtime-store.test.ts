@@ -7,8 +7,10 @@ import {
   useExternalSessionLinkForSession,
   runtimeRefForSession,
   useAgentRuntimeStore,
+  useRuntimeRefForSession,
 } from "./agent-runtime-store"
 import { builtinRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 // Touch the outer agent barrel so its `export *` lines are covered.
 import * as outerAgentBarrel from "./"
 
@@ -27,7 +29,10 @@ function resetStore() {
   })
 }
 
-beforeEach(resetStore)
+beforeEach(() => {
+  resetStore()
+  resetNewChatDraft()
+})
 
 it("outer agent barrel re-exports useAgentRuntimeStore", () => {
   expect(outerAgentBarrel.useAgentRuntimeStore).toBe(useAgentRuntimeStore)
@@ -160,6 +165,52 @@ describe("the row cache", () => {
         .rememberSessionChoices([{ id: "s1", composition: { presetId: "minimal" } }])
     )
     expect(result.current.presetId).toBe("minimal")
+  })
+})
+
+describe("the welcome's draft (ADR-0270 §7)", () => {
+  const CODEX = { kind: "external", agentId: "codex" } as const
+
+  it("answers the welcome's lane and mode with no conversation, and no conversation's", () => {
+    act(() =>
+      useAgentRuntimeStore
+        .getState()
+        .rememberSessionChoices([
+          { id: "s1", runtimeRef: COGNIA_LOOP, composition: { presetId: "full" } },
+        ])
+    )
+    act(() =>
+      useNewChatDraftStore
+        .getState()
+        .setNewChatDraft({ runtimeRef: CODEX, composition: { presetId: "minimal" } })
+    )
+
+    expect(runtimeRefForSession(undefined)).toEqual(CODEX)
+    expect(compositionForSession(undefined).presetId).toBe("minimal")
+    expect(runtimeRefForSession("s1")).toEqual(COGNIA_LOOP)
+    expect(compositionForSession("s1").presetId).toBe("full")
+    // A conversation this window has not read still takes the device default.
+    expect(runtimeRefForSession("never-read")).toEqual(CLAUDE_CODE)
+  })
+
+  it("re-renders the welcome's chips on a draft pick and when it is dropped", () => {
+    const lane = renderHook(() => useRuntimeRefForSession(undefined))
+    const mode = renderHook(() => useCompositionForSession(undefined))
+    const own = renderHook(() => useRuntimeRefForSession("s1"))
+    expect(lane.result.current).toEqual(CLAUDE_CODE)
+
+    act(() =>
+      useNewChatDraftStore
+        .getState()
+        .setNewChatDraft({ runtimeRef: CODEX, composition: { presetId: "minimal" } })
+    )
+    expect(lane.result.current).toEqual(CODEX)
+    expect(mode.result.current.presetId).toBe("minimal")
+    expect(own.result.current).toEqual(CLAUDE_CODE)
+
+    act(() => resetNewChatDraft())
+    expect(lane.result.current).toEqual(CLAUDE_CODE)
+    expect(mode.result.current.presetId).toBe("standard")
   })
 })
 

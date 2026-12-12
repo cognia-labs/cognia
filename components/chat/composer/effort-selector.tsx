@@ -25,9 +25,10 @@
 // it is drawn. Each adapts again to its own measured width (see
 // `./effort-selector-view`), so neither depends on a viewport breakpoint.
 //
-// With no session yet (the welcome composer) it edits the app default tier,
-// `AppSettings.defaultThinkingLevel`, which `createSession` stamps onto the
-// conversation the first send creates. Self-gates to nothing when the active
+// With no session yet (the welcome composer) it edits the welcome draft's tier
+// (ADR-0270 §7), shown over the app default `AppSettings.defaultThinkingLevel`;
+// the first send writes it onto the conversation it creates, and the default
+// stays as it was. Self-gates to nothing when the active
 // surface can't use effort, so it never clutters a composer where it would be
 // a no-op. Which
 // tiers that surface offers — including the external-agent rail, whose model
@@ -39,6 +40,7 @@ import { CheckIcon, CircleHelpIcon } from "lucide-react"
 
 import { updateSession } from "@/lib/db/sessions"
 import { useSettingsStore } from "@/stores/settings"
+import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import {
   clampThinkingLevel,
   isUltracodeLevel,
@@ -84,7 +86,8 @@ export function EffortSelector({
   const t = useTranslations("chat.composer.effort")
   const preferredMode = useSettingsStore((s) => s.settings?.composerBehavior?.effortSelectorMode)
   const defaultLevel = useSettingsStore((s) => s.settings?.defaultThinkingLevel)
-  const saveSettings = useSettingsStore((s) => s.save)
+  const draftLevel = useNewChatDraftStore((s) => s.draft.thinkingLevel)
+  const setNewChatDraft = useNewChatDraftStore((s) => s.setNewChatDraft)
   const surface = useEffortSurface(session)
 
   const rootRef = useRef<HTMLDivElement>(null)
@@ -113,7 +116,7 @@ export function EffortSelector({
   const sessionId = session?.id
   const stored: ThinkingLevel = session?.id
     ? resolveThinkingLevel(session)
-    : (defaultLevel ?? "off")
+    : (draftLevel ?? defaultLevel ?? "off")
   // Display the tier the turn will REALLY carry: a level the active surface
   // does not offer folds to the deepest one it does. The session keeps the
   // user's actual choice, which reapplies once a capable model is active again.
@@ -138,12 +141,13 @@ export function EffortSelector({
     preview(level)
     // Revert the optimistic overlay if the write doesn't land, so the control
     // never shows a tier the session didn't actually persist.
-    const write = sessionId
-      ? updateSession(sessionId, thinkingLevelPatch(level))
-      : // No conversation yet: the pick becomes the default the first send's
-        // `createSession` stamps onto the new row.
-        saveSettings({ defaultThinkingLevel: level })
-    void write.catch(() => setOptimistic(null))
+    if (!sessionId) {
+      // No conversation yet: the pick is the welcome draft's, written onto the
+      // row the first send creates. The default tier itself is no pick.
+      setNewChatDraft({ thinkingLevel: level === (defaultLevel ?? "off") ? undefined : level })
+      return
+    }
+    void updateSession(sessionId, thinkingLevelPatch(level)).catch(() => setOptimistic(null))
   }
 
   // The reference framing: a quiet "Effort" caption with the live tier name as

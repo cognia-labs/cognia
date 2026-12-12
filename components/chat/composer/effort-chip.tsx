@@ -20,10 +20,11 @@
 // it — including the toolbar's chrome budget, which counts mounted controls.
 //
 // Before a conversation exists (the welcome composer mounts with no session)
-// it shows and edits the app default tier, `AppSettings.defaultThinkingLevel`,
-// which `createSession` stamps onto the row the first send creates: the same
-// move the model chip makes with the default model. Hiding it there made the
-// thinking level unpickable for a first message.
+// it shows the welcome draft's tier (ADR-0270 §7), else the app default tier
+// `AppSettings.defaultThinkingLevel` that `createSession` stamps onto a new
+// row; a pick goes into the draft, which the first send writes onto the row it
+// creates. Hiding it there made the thinking level unpickable for a first
+// message.
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
@@ -34,6 +35,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ResponsivePicker } from "@/components/shared/responsive-picker"
 import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
+import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { COMPOSER_TOOLBAR_GLYPH } from "@/lib/chat/composer-skin"
 import {
   clampThinkingLevel,
@@ -62,6 +64,7 @@ export function EffortChip({ session, disabled, className, glyph }: EffortChipPr
   const t = useTranslations("chat.composer.effort")
   const surface = useEffortSurface(session)
   const defaultLevel = useSettingsStore((s) => s.settings?.defaultThinkingLevel)
+  const draftLevel = useNewChatDraftStore((s) => s.draft.thinkingLevel)
   const [open, setOpen] = useState(false)
 
   if (surface.levels.length === 0) return null
@@ -71,7 +74,7 @@ export function EffortChip({ session, disabled, className, glyph }: EffortChipPr
   // turn won't carry.
   const stored: ThinkingLevel = session?.id
     ? resolveThinkingLevel(session)
-    : (defaultLevel ?? "off")
+    : (draftLevel ?? defaultLevel ?? "off")
   const current: ThinkingLevel = clampThinkingLevel(stored, surface.levels)
   const ultra = isUltracodeLevel(current)
 

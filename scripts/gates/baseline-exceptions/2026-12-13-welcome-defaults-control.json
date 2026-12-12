@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "size:settingsStoreImporters",
+  "allowGrowth": 1,
+  "owner": "components/chat",
+  "repaymentPhase": "2",
+  "reason": "ADR-0270 §7: the welcome composer's picks now belong to the conversation its first send starts, and \"Set as default\" moved out of every picker into one control (components/chat/composer/welcome-defaults-control.tsx). It is the one new reader: it compares each pick with the app default and writes defaultModel, defaultProvider, autoRouting, defaultThinkingLevel, permissionMode and externalAgentModelDefaults, which the pickers wrote before. It reads the store at write time so \"Set all\" merges each agent's model into the latest defaults. Those are core keys no module claims, so there is no owner's view to read them through yet; phase 2 re-baselines the size measures."
+}

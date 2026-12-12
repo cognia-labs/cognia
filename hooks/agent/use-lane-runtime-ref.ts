@@ -2,9 +2,10 @@
 
 /**
  * The lane a runtime chip names (ADR-0268 §9): its conversation's own, or,
- * on the new-chat surface, the one the next thread in the active workspace
- * starts on. `newThreadRuntimeChoice` seeds that thread from the same
- * selector, so the chip and the thread it starts cannot disagree.
+ * on the new-chat surface, the one the conversation it starts will take —
+ * the welcome draft's engine pick (ADR-0270 §7), else the lane the next thread
+ * in the active workspace starts on. `startNewSession` seeds that thread from
+ * the same two sources, so the chip and the thread it starts cannot disagree.
  */
 
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
@@ -13,11 +14,22 @@ import {
   useAgentRuntimeStore,
   useRuntimeRefForSession,
 } from "@/stores/agent/agent-runtime-store"
+import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { useProjectStore } from "@/stores/project/project-store"
 
 export function useLaneRuntimeRef(sessionId: string | undefined): AgentRuntimeRef {
   const sessionRef = useRuntimeRefForSession(sessionId)
+  const newThreadRef = useNewThreadDefaultRuntimeRef()
+  const draftRef = useNewChatDraftStore((state) => state.draft.runtimeRef)
+  return sessionId ? sessionRef : (draftRef ?? newThreadRef)
+}
+
+/**
+ * The lane a new thread in the active workspace starts on when nobody picks
+ * one for it: the default a welcome pick is compared with, and the one its
+ * "Set as default" replaces.
+ */
+export function useNewThreadDefaultRuntimeRef(): AgentRuntimeRef {
   const projectId = useProjectStore((state) => state.activeProjectId)
-  const newThreadRef = useAgentRuntimeStore((state) => selectNewThreadRuntimeRef(state, projectId))
-  return sessionId ? sessionRef : newThreadRef
+  return useAgentRuntimeStore((state) => selectNewThreadRuntimeRef(state, projectId))
 }

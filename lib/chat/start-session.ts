@@ -24,6 +24,7 @@ import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { getRuntimeSnapshot, isMemberOnPartition } from "@/lib/runtime/runtime-snapshot-store"
 import { personDefaultModel } from "@/lib/chat/person-agent-choice"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { newChatDraftRowPatch, type NewChatDraftSeed } from "@/lib/chat/new-chat-draft"
 import {
   defaultEnsureDefaultWorkspaceDeps,
   ensureDefaultWorkspace,
@@ -106,6 +107,13 @@ export interface NewSessionInput extends SessionSeed {
    */
   activate?: boolean
   /**
+   * The welcome's choices for this conversation (ADR-0270 §7): engine, mode
+   * and character seed the row; model, effort, permission and per-agent model
+   * picks are written onto it right after creation, so the default preset
+   * still applies underneath them. A caller's own seed wins over the draft.
+   */
+  draft?: NewChatDraftSeed
+  /**
    * Remember this conversation's execution location / environment as the
    * workspace default for the next new chat. Default `true` — the new-chat
    * selector's contract. A machine-started conversation (a project thread,
@@ -165,8 +173,10 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     rootId,
     worktreeName,
     rememberChoice = true,
-    ...sessionSeed
+    draft,
+    ...callerSeed
   } = partial ?? {}
+  const sessionSeed = withDraftSeed(callerSeed, draft)
 
   // Name the owning workspace explicitly instead of letting `createSession`
   // resolve it. `resolveScopeProjectId` reads the PERSISTED
@@ -199,11 +209,18 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   })
   rememberSessionRuntimeChoices([session])
   // After creation, not into it: a model in the create input would skip the
-  // default preset `createSession` applies to a quick start.
-  const memberModel = memberModelSeed(sessionSeed, session)
+  // default preset `createSession` applies to a quick start. A model the
+  // person picked on the welcome outranks the org's.
+  const memberModel = draft?.model === undefined ? memberModelSeed(sessionSeed, session) : null
   if (memberModel) {
     await updateSession(session.id, memberModel)
     session = { ...session, ...memberModel }
+  }
+  // The rest of the welcome's draft, on the same terms.
+  const draftPatch = draft ? newChatDraftRowPatch(draft, session) : null
+  if (draftPatch) {
+    await updateSession(session.id, draftPatch)
+    session = { ...session, ...draftPatch }
   }
 
   // Never null: with no active workspace `createSession` adopts (or creates)
@@ -403,8 +420,10 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
 
   // The agent's default runtime (ADR-0220), set before anything can send on
   // the conversation. A default whose target is gone keeps the app default and
-  // says so; it never picks a different agent for the user.
-  if (session.characterId) await applyCharacterDefaultRuntime(session.id, session.characterId)
+  // says so; it never picks a different agent for the user. An engine the
+  // person picked on the welcome is theirs, and stays.
+  if (session.characterId && !draft?.runtimeRef)
+    await applyCharacterDefaultRuntime(session.id, session.characterId)
 
   if (partial?.activate ?? true) {
     useChatStore.getState().setActiveSession(session.id)
@@ -421,6 +440,24 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   emitSystemBusEvent(SystemEvents.SESSION_CREATED, { sessionId: session.id })
 
   return session
+}
+
+/**
+ * The caller's seed with the welcome draft's identity and lane filled in where
+ * the caller left them open. A character never joins a team or squad seed:
+ * those conversations have an executor of their own.
+ */
+function withDraftSeed(seed: SessionSeed, draft: NewChatDraftSeed | undefined): SessionSeed {
+  if (!draft) return seed
+  const ownsIdentity = Boolean(seed.characterId || seed.teamId || seed.squadId)
+  return {
+    ...seed,
+    ...(draft.characterId && !ownsIdentity ? { characterId: draft.characterId } : {}),
+    ...(draft.runtimeRef && seed.runtimeRef === undefined ? { runtimeRef: draft.runtimeRef } : {}),
+    ...(draft.composition && seed.composition === undefined
+      ? { composition: draft.composition }
+      : {}),
+  }
 }
 
 /**

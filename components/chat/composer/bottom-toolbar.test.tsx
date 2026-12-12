@@ -203,6 +203,11 @@ jest.mock("@/stores/agent", () => ({
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
   useRuntimeRefForSession: () => agentRuntimeState.runtimeRef,
 }))
+// What the welcome's "Set as default" lists and writes is its own suite; here
+// only where the toolbar puts it.
+jest.mock("./welcome-defaults-control", () => ({
+  WelcomeDefaultsControl: () => <span data-testid="welcome-defaults-stub" />,
+}))
 
 let chatStoreState = {
   activeSessionId: null as string | null,
@@ -1321,6 +1326,21 @@ describe("BottomToolbar — the welcome composer (ADR-0270 §6)", () => {
     } finally {
       fusionChipVisible = false
     }
+  })
+
+  it("puts the welcome's Set as default in the status cluster, before More", () => {
+    render(<BottomToolbar session={null} welcomeMore={welcomeMore} />)
+    const cluster = screen.getByTestId("composer-status-cluster")
+    const control = within(cluster).getByTestId("welcome-defaults-stub")
+    expect(
+      control.compareDocumentPosition(screen.getByTestId("composer-toolbar-more")) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+
+  it("offers no Set as default outside the welcome", () => {
+    render(<BottomToolbar session={null} />)
+    expect(screen.queryByTestId("welcome-defaults-stub")).toBeNull()
   })
 
   it("lists the host's rows after its own, captioned", () => {

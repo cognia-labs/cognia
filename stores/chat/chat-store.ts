@@ -17,6 +17,7 @@ import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { CarriedPromptPreamble, PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import type { FollowUpIntent, SteerFallbackReason } from "@/lib/chat/steer"
 import { nextNavEpoch } from "@/lib/ui/nav-epoch"
+import { resetNewChatDraft } from "@/stores/chat/new-chat-draft-store"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 import { visibleThread } from "@/lib/chat/branch-visibility"
 import {
@@ -1098,7 +1099,11 @@ export const useChatStore = create<ChatState>((set) => ({
   messagesLoadError: null,
   messagesReloadNonce: 0,
 
-  setActiveSession: (id) =>
+  setActiveSession: (id) => {
+    // The welcome's draft (ADR-0270 §7) belongs to one visit of the welcome:
+    // any change of focus ends it, like the no-session projection below ends
+    // the permission draft.
+    resetNewChatDraft()
     set((s) => {
       // No composer-state reset here any more. These fields used to be wiped on
       // every focus change, on the theory that they belong to "the pane you're
@@ -1136,8 +1141,12 @@ export const useChatStore = create<ChatState>((set) => ({
         openSessionIds,
         ...projectSlice(slice),
       }
-    }),
-  clearActiveSession: () => set({ activeSessionId: null, ...EMPTY_PROJECTION }),
+    })
+  },
+  clearActiveSession: () => {
+    resetNewChatDraft()
+    set({ activeSessionId: null, ...EMPTY_PROJECTION })
+  },
   openSession: (id) =>
     set((s) => {
       if (s.openSessionIds.includes(id)) return s
@@ -1216,6 +1225,8 @@ export const useChatStore = create<ChatState>((set) => ({
       const splitSessionId = s.splitSessionId === id ? null : s.splitSessionId
       const base = { openSessionIds, sessions, lastSendBySession, splitSessionId }
       if (s.activeSessionId !== id) return base
+      // Focus moves, so the welcome's draft ends as it does in `setActiveSession`.
+      resetNewChatDraft()
       // Closed the focused pane — re-focus the rightmost remaining tab.
       const nextActive = openSessionIds[openSessionIds.length - 1] ?? null
       if (nextActive == null) {

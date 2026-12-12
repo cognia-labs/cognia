@@ -72,8 +72,12 @@ import {
   ADD_EXTERNAL_AGENT_ROUTE,
   EXTERNAL_AGENTS_ROUTE,
 } from "@/components/mobile/external-agents/routes"
-import { useLaneRuntimeRef } from "@/hooks/agent/use-lane-runtime-ref"
+import {
+  useLaneRuntimeRef,
+  useNewThreadDefaultRuntimeRef,
+} from "@/hooks/agent/use-lane-runtime-ref"
 import { useProjectStore } from "@/stores/project/project-store"
+import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import {
   chooseNewThreadRuntimeRef,
   chooseSessionRuntimeRef,
@@ -82,7 +86,7 @@ import {
 import { useAgentRuntimeCatalog } from "@/hooks/agent/use-agent-runtime-catalog"
 import { selectExternalAgent } from "@/lib/agent/external-agent-selection"
 import { ensureExternalAgentReady } from "@/lib/agent/ensure-external-agent-ready"
-import { findRuntimeByKey } from "@/lib/ai/agent/runtime-catalog/types"
+import { findRuntimeByKey, runtimeRefKey } from "@/lib/ai/agent/runtime-catalog/types"
 import type { AgentRuntimeDescriptor, AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 
 interface Props {
@@ -146,19 +150,29 @@ export function AgentRuntimeSelector({
   const [manageOpen, setManageOpen] = useState(false)
 
   const runtimeRef = useLaneRuntimeRef(sessionId)
+  const defaultLane = useNewThreadDefaultRuntimeRef()
+  const draftLane = useNewChatDraftStore((s) => s.draft.runtimeRef)
+  const setNewChatDraft = useNewChatDraftStore((s) => s.setNewChatDraft)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
 
   // A conversation's pick goes onto its row and becomes its workspace's next
-  // lane. With no conversation (the new-chat surface) the pick seeds the
-  // conversation it starts.
+  // lane. With no conversation (the new-chat surface) the pick is the welcome
+  // draft's (ADR-0270 §7): it seeds the conversation the first send starts,
+  // and leaves every later one on the default; a pick of the default itself
+  // is no pick.
   const setRuntimeRef = useCallback(
     (ref: AgentRuntimeRef) => {
-      if (!sessionId) return chooseNewThreadRuntimeRef(ref, activeProjectId)
+      if (!sessionId) {
+        setNewChatDraft({
+          runtimeRef: runtimeRefKey(ref) === runtimeRefKey(defaultLane) ? undefined : ref,
+        })
+        return
+      }
       void chooseSessionRuntimeRef(sessionId, ref, { rememberForProject: true }).catch(
         (error: unknown) => console.warn("saving the conversation's runtime failed", error)
       )
     },
-    [sessionId, activeProjectId]
+    [sessionId, defaultLane, setNewChatDraft]
   )
 
   const {
@@ -209,14 +223,19 @@ export function AgentRuntimeSelector({
   const needsFallback = missingLocalAgent || settledBlock
   // A repair this device makes on its own: not a pick, so it is neither the
   // workspace's next lane nor news for the paired Host.
+  // On the welcome a broken draft pick is simply dropped, which shows the
+  // default again; a broken default is repaired as before.
   useEffect(() => {
     if (!needsFallback) return
     const fallback = fallbackBuiltinRuntimeRef()
-    if (!sessionId) return chooseNewThreadRuntimeRef(fallback, activeProjectId)
+    if (!sessionId) {
+      if (draftLane) return setNewChatDraft({ runtimeRef: undefined })
+      return chooseNewThreadRuntimeRef(fallback, activeProjectId)
+    }
     void chooseSessionRuntimeRef(sessionId, fallback, { local: true }).catch((error: unknown) =>
       console.warn("repairing the conversation's runtime failed", error)
     )
-  }, [needsFallback, sessionId, activeProjectId])
+  }, [needsFallback, sessionId, activeProjectId, draftLane, setNewChatDraft])
 
   const onDefaultOption = controlled?.defaultOption?.active === true
   const onBuiltin = controlled

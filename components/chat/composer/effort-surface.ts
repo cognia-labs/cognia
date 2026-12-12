@@ -12,6 +12,7 @@
 
 import { useSettingsStore } from "@/stores/settings"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { useNewChatDraftModelFields } from "@/stores/chat/new-chat-draft-store"
 import { useExternalAgentModels } from "@/hooks/agent/use-external-agent-models"
 import { useExternalAgentActiveModel } from "@/hooks/agent/use-external-agent-active-model"
 import { resolveEffortSurface, type EffortSurface } from "@/lib/ai/effort-surface"
@@ -40,8 +41,10 @@ export function useEffortSurface(session: ChatSession | null): EffortSurface {
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   const hiddenTiers = useSettingsStore((s) => s.settings?.composerBehavior?.hiddenEffortTiers)
   // The lane belongs to THIS session, so a runtime chosen in another
-  // conversation must not decide whether this one shows a thinking dial.
+  // conversation must not decide whether this one shows a thinking dial. With
+  // no conversation it is the welcome's lane (its draft's pick included).
   const runtimeRef = useRuntimeRefForSession(session?.id)
+  const draftModel = useNewChatDraftModelFields()
   const agentModels = useExternalAgentModels(session?.id)
   const agentThinking = agentModels.thinking
   const activeAgentModel = useExternalAgentActiveModel(
@@ -50,7 +53,7 @@ export function useEffortSurface(session: ChatSession | null): EffortSurface {
     agentModels.surface
   )
   const builtIn = resolveEffectiveBuiltInModelSelection({
-    session,
+    session: session ?? draftModel,
     character,
     appSettings: { defaultModel, defaultProvider, autoRouting },
   })

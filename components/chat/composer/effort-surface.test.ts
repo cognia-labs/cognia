@@ -1,8 +1,25 @@
 /**
  * @jest-environment jsdom
  */
-import { resolveEffortSurface } from "./effort-surface"
+import { act, renderHook } from "@testing-library/react"
+
+import { resolveEffortSurface, useEffortSurface } from "./effort-surface"
 import { PROVIDERS } from "@cognia/provider-types/provider"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
+import { useSettingsStore } from "@/stores/settings"
+import type { ChatSession } from "@cognia/agent-config-types"
+
+// The hook's external-agent inputs: a built-in lane has none.
+jest.mock("@/hooks/agent/use-external-agent-models", () => ({
+  useExternalAgentModels: () => ({
+    agentId: null,
+    surface: null,
+    thinking: { levels: [] },
+  }),
+}))
+jest.mock("@/hooks/agent/use-external-agent-active-model", () => ({
+  useExternalAgentActiveModel: () => ({ modelId: undefined, model: undefined }),
+}))
 
 /** The model a stock install actually runs on. */
 const SHIPPED_DEFAULT = PROVIDERS.anthropic.defaultModel
@@ -122,5 +139,37 @@ describe("resolveEffortSurface — hidden-tier preference", () => {
     expect(resolveEffortSurface({ ...base, hiddenTiers: [] }).levels).toEqual(
       resolveEffortSurface(base).levels
     )
+  })
+})
+
+describe("useEffortSurface — the welcome's draft (ADR-0270 §7)", () => {
+  beforeEach(() => {
+    resetNewChatDraft()
+    useSettingsStore.setState({
+      settings: { defaultModel: "claude-opus-5", defaultProvider: "anthropic" },
+    } as never)
+  })
+
+  it("answers for the model picked on the welcome before a conversation exists", () => {
+    const { result } = renderHook(() => useEffortSurface(null))
+    expect(result.current.modelId).toBe("claude-opus-5")
+    expect(result.current.levels.length).toBeGreaterThan(0)
+
+    act(() =>
+      useNewChatDraftStore
+        .getState()
+        .setNewChatDraft({ model: "claude-haiku-4-5", providerOverride: "anthropic" })
+    )
+    expect(result.current.modelId).toBe("claude-haiku-4-5")
+    expect(result.current.levels).toEqual([])
+  })
+
+  it("keeps a started conversation's own model", () => {
+    useNewChatDraftStore
+      .getState()
+      .setNewChatDraft({ model: "claude-haiku-4-5", providerOverride: "anthropic" })
+    const session = { id: "s1", title: "t" } as ChatSession
+    const { result } = renderHook(() => useEffortSurface(session))
+    expect(result.current.modelId).toBe("claude-opus-5")
   })
 })

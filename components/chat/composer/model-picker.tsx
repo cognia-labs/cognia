@@ -29,6 +29,11 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 import { useSettingsStore } from "@/stores/settings"
+import {
+  useNewChatDraftModelFields,
+  useNewChatDraftStore,
+} from "@/stores/chat/new-chat-draft-store"
+import { sameDraftValue } from "@/lib/chat/new-chat-draft"
 import { getSession, updateSession, updateSessionAgentModel } from "@/lib/db/sessions"
 import { persistModelSelection } from "@/lib/chat/model-selection"
 import { sidecarNativeId } from "@/lib/chat/engine-session"
@@ -131,8 +136,21 @@ export function ModelPicker({
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
-  const externalAgentModelDefaults = useSettingsStore((s) => s.settings?.externalAgentModelDefaults)
+  const appAgentModelDefaults = useSettingsStore((s) => s.settings?.externalAgentModelDefaults)
   const saveSettings = useSettingsStore((s) => s.save)
+  // Before a conversation exists the picks are the welcome draft's
+  // (ADR-0270 §7): shown over the app defaults, written onto the row the first
+  // send creates, and never into the defaults themselves.
+  const draftModel = useNewChatDraftModelFields()
+  const draftAgentModels = useNewChatDraftStore((s) => s.draft.externalAgentModels)
+  const setNewChatDraft = useNewChatDraftStore((s) => s.setNewChatDraft)
+  const externalAgentModelDefaults = useMemo(
+    () =>
+      !session && draftAgentModels
+        ? { ...appAgentModelDefaults, ...draftAgentModels }
+        : appAgentModelDefaults,
+    [session, appAgentModelDefaults, draftAgentModels]
+  )
   const autoEnabled = autoRouting?.enabled === true
   // What the agent bound to THIS conversation offers. `agentId` is null on a
   // built-in lane, which is what keeps the picker unchanged for an ordinary
@@ -466,7 +484,7 @@ export function ModelPicker({
   // the picker and `resolveSendOptions` in lockstep:
   //   session.model > character.model > global defaultSelection:"auto" > appDefault
   const builtInSelection = resolveEffectiveBuiltInModelSelection({
-    session,
+    session: session ?? draftModel,
     character,
     appSettings: {
       defaultModel,
@@ -502,22 +520,21 @@ export function ModelPicker({
    * Record what this conversation runs the agent on.
    *
    * In the conversation's own per-agent column, or before a conversation
-   * exists, in the app default `createSession` copies onto the next one. Never
-   * in `model` / `providerOverride`: those are the built-in lane's pick, and it
-   * survives every switch to and from an agent untouched.
+   * exists, in the welcome draft the first send writes over the per-agent
+   * picks the new row inherits; a pick equal to the app default is no pick.
+   * Never in `model` / `providerOverride`: those are the built-in lane's pick,
+   * and it survives every switch to and from an agent untouched.
    */
   const writeAgentChoice = async (next: ExternalAgentModelChoice) => {
     if (!agentId) return
     if (session?.id) {
       await updateSessionAgentModel(session.id, agentId, next)
-    } else {
-      await saveSettings({
-        externalAgentModelDefaults: {
-          ...useSettingsStore.getState().settings?.externalAgentModelDefaults,
-          [agentId]: next,
-        },
-      })
+      return
     }
+    const picks = { ...useNewChatDraftStore.getState().draft.externalAgentModels }
+    if (sameDraftValue(next, appAgentModelDefaults?.[agentId])) delete picks[agentId]
+    else picks[agentId] = next
+    setNewChatDraft({ externalAgentModels: Object.keys(picks).length > 0 ? picks : undefined })
   }
 
   const saveExternalSelection = (
@@ -631,16 +648,20 @@ export function ModelPicker({
     setOptimisticProvider(providerId)
     const save: Promise<void> = saveBuiltInSelection(async () => {
       if (!session?.id) {
-        // Read the policy when this queued operation starts: an earlier Auto
-        // save may have enabled routing since this click was rendered.
+        // No conversation yet: the welcome draft's pick. Read the policy when
+        // this queued operation starts: an earlier Auto save may have enabled
+        // routing since this click was rendered. The model the default
+        // already resolves to is no pick.
         const currentAuto = useSettingsStore.getState().settings?.autoRouting
-        await saveSettings({
-          defaultModel: modelId,
-          defaultProvider: providerId,
-          ...(currentAuto?.defaultSelection === "auto"
-            ? { autoRouting: { ...currentAuto, defaultSelection: "manual" } }
-            : {}),
-        })
+        const isDefault =
+          !(currentAuto?.enabled === true && currentAuto.defaultSelection === "auto") &&
+          modelId === appDefault.model &&
+          providerId === appDefault.provider
+        setNewChatDraft(
+          isDefault
+            ? { model: undefined, providerOverride: undefined }
+            : { model: modelId, providerOverride: providerId }
+        )
         return
       }
       // A conversation the paired Host runs takes the pick there, for its
@@ -757,15 +778,20 @@ export function ModelPicker({
       const saveAutoSettings = () => {
         const currentAuto = useSettingsStore.getState().settings?.autoRouting
         return saveSettings({
-          autoRouting: {
-            ...(currentAuto ?? DEFAULT_AUTO_ROUTING),
-            enabled: true,
-            ...(!session?.id ? { defaultSelection: "auto" } : {}),
-          },
+          autoRouting: { ...(currentAuto ?? DEFAULT_AUTO_ROUTING), enabled: true },
         })
       }
       if (!session?.id) {
-        await saveAutoSettings()
+        // Routing has to be on for Auto to mean anything — the same switch a
+        // conversation's pick turns on. Whether the welcome starts on Auto is
+        // the draft's (ADR-0270 §7), never the app's default selection.
+        const currentAuto = useSettingsStore.getState().settings?.autoRouting
+        if (currentAuto?.enabled !== true) await saveAutoSettings()
+        setNewChatDraft(
+          currentAuto?.defaultSelection === "auto"
+            ? { model: undefined, providerOverride: undefined }
+            : { model: "auto", providerOverride: undefined }
+        )
         return
       }
       const routed = await enqueueHostStateIntentIfAvailable({

@@ -35,6 +35,7 @@ jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-host-configs", () => (
 }))
 
 import { externalImageInputVerdict, useComposerImageInput } from "./use-composer-image-input"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 const session = (model: string, providerOverride: string) =>
   ({ id: "s", model, providerOverride }) as unknown as ChatSession
@@ -46,6 +47,7 @@ beforeEach(() => {
   mockProfileImages = undefined
   mockHostTakesImages = true
   useSettingsStore.setState({ settings: {} } as never)
+  resetNewChatDraft()
 })
 
 describe("externalImageInputVerdict", () => {
@@ -201,5 +203,18 @@ describe("useComposerImageInput", () => {
       } as never)
     })
     expect(result.current.accepted).toBe(false)
+  })
+
+  it("follows the model picked on the welcome over the app default", () => {
+    const { result } = renderHook(() => useComposerImageInput(null))
+    expect(result.current.accepted).toBe(true)
+    act(() =>
+      useNewChatDraftStore
+        .getState()
+        .setNewChatDraft({ model: "deepseek-v4-pro", providerOverride: "deepseek" })
+    )
+    expect(result.current).toMatchObject({ accepted: false, reason: "model-no-vision" })
+    act(() => resetNewChatDraft())
+    expect(result.current.accepted).toBe(true)
   })
 })
