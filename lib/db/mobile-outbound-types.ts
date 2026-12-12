@@ -37,6 +37,9 @@ export const MOBILE_OUTBOUND_COMMANDS = [
   // The explicit "mark as unread" row action; relayed on the same per-session
   // channel as `session_mark_read` so the Host applies the two in order.
   "session_mark_unread",
+  // Snooze / "Mark handled" from the live band (ADR-0270 §4); same channel as
+  // read and unread, so the three land on the Host's row in the order made.
+  "session_set_attention",
   // Connector subsystem (share-target + draft approval panel).
   "connector_send",
   "connector_approve_draft",

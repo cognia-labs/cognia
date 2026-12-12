@@ -274,7 +274,7 @@ timestamp). The registry's `has_tombstones` flag does not gate this; it is metad
 | `settings` | The Host projects its singleton to the cross-platform keys (`projectMirroredSettings`). The client merges those keys onto its own singleton, keeping device-local fields, and skips any key with an `app_settings_update` still pending or sending in the outbound queue |
 | `characters`, `workflows` | `rowFilter: !row.isBuiltIn` on the client; the Host also drops built-in characters |
 | `sessions` | Merges the portable part of `executionContext` |
-| `sessionState` | Pending `session_mark_read` / `session_mark_unread` jobs override the incoming unread count |
+| `sessionState` | Pending `session_mark_read` / `session_mark_unread` jobs override the incoming unread count; a pending `session_set_attention` keeps the local snooze and the later "handled" mark. The delta cursor is the later of the read watermark and `attentionAt`, so a snooze or "Mark handled" syncs without touching the unread watermark |
 | `conversationOverrides`, `botInstallations` | Rows with a pending write are skipped |
 | `connectorDrafts` | A locally decided draft is not regressed to `pending` by an older Host row |
 | `outboundQueue` | The Host projects jobs (no segments, marked `syncedFromHost`); rows mirrored from another Host are excluded |

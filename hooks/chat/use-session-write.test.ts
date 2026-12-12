@@ -47,6 +47,12 @@ describe("isSessionWriteBlocked", () => {
     expect(isSessionWriteBlocked("markRead", [row("a", { handoffLock: LOCK })])).toBe(false)
     expect(isSessionWriteBlocked("markUnread", [row("a", { handoffLock: LOCK })])).toBe(false)
   })
+
+  it("never blocks the reader's own live band choices", () => {
+    for (const action of ["snooze", "unsnooze", "markHandled"] as const) {
+      expect(isSessionWriteBlocked(action, [row("a", { handoffLock: LOCK })])).toBe(false)
+    }
+  })
 })
 
 describe("useSessionWrite", () => {

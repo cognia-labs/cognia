@@ -99,6 +99,7 @@ describe("host feature manifest", () => {
         "host_state_status",
         "session_mark_read",
         "session_mark_unread",
+        "session_set_attention",
         "host_state_turn_fence",
         "host_state_message_branch",
         "host_state_enqueue_after_turn",

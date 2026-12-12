@@ -264,3 +264,84 @@ describe("Move to folder", () => {
     expect(screen.queryByTestId("session-row-dropdown-move-folder-s-1")).toBeNull()
   })
 })
+
+describe("live band items", () => {
+  const BAND = { errored: false, snoozed: false }
+
+  test("offers none of them to a row outside the band", () => {
+    renderDropdown({ onSnooze: jest.fn(), onUnsnooze: jest.fn(), onMarkHandled: jest.fn() })
+    for (const id of ["snooze", "unsnooze", "mark-handled"]) {
+      expect(screen.queryByTestId(`session-row-dropdown-${id}-s-1`)).toBeNull()
+    }
+  })
+
+  test("marks an errored band row handled", () => {
+    const onMarkHandled = jest.fn()
+    renderDropdown({
+      attention: { errored: true, snoozed: false },
+      onSnooze: jest.fn(),
+      onMarkHandled,
+    })
+    fireEvent.click(screen.getByTestId("session-row-dropdown-mark-handled-s-1"))
+    expect(onMarkHandled).toHaveBeenCalled()
+  })
+
+  test("leaves Mark handled off a row that has not failed", () => {
+    renderDropdown({ attention: BAND, onSnooze: jest.fn(), onMarkHandled: jest.fn() })
+    expect(screen.queryByTestId("session-row-dropdown-mark-handled-s-1")).toBeNull()
+    expect(screen.getByTestId("session-row-dropdown-snooze-s-1")).toBeInTheDocument()
+  })
+
+  test("snoozes until the picked preset, measured when it is picked", async () => {
+    jest.useFakeTimers({ now: new Date(2026, 11, 13, 10, 0) })
+    try {
+      const onSnooze = jest.fn()
+      renderDropdown({ attention: BAND, onSnooze })
+      fireEvent.keyDown(screen.getByTestId("session-row-dropdown-snooze-s-1"), {
+        key: "ArrowRight",
+      })
+      const hour = await screen.findByTestId("session-row-dropdown-snooze-hour-s-1")
+      expect(screen.getByTestId("session-row-dropdown-snooze-tonight-s-1")).toBeInTheDocument()
+      expect(screen.getByTestId("session-row-dropdown-snooze-tomorrow-s-1")).toBeInTheDocument()
+      // The menu sat open for ten minutes before the pick.
+      jest.setSystemTime(new Date(2026, 11, 13, 10, 10))
+      fireEvent.click(hour)
+      expect(onSnooze).toHaveBeenCalledWith(new Date(2026, 11, 13, 11, 10).getTime())
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test("drops Tonight when the menu opens late in the day", async () => {
+    jest.useFakeTimers({ now: new Date(2026, 11, 13, 19, 30) })
+    try {
+      renderDropdown({ attention: BAND, onSnooze: jest.fn() })
+      fireEvent.keyDown(screen.getByTestId("session-row-dropdown-snooze-s-1"), {
+        key: "ArrowRight",
+      })
+      await screen.findByTestId("session-row-dropdown-snooze-hour-s-1")
+      expect(screen.queryByTestId("session-row-dropdown-snooze-tonight-s-1")).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test("ends a snooze instead of offering another", () => {
+    const onUnsnooze = jest.fn()
+    renderDropdown({
+      attention: { errored: false, snoozed: true },
+      onSnooze: jest.fn(),
+      onUnsnooze,
+    })
+    expect(screen.queryByTestId("session-row-dropdown-snooze-s-1")).toBeNull()
+    fireEvent.click(screen.getByTestId("session-row-dropdown-unsnooze-s-1"))
+    expect(onUnsnooze).toHaveBeenCalled()
+  })
+
+  test("offers nothing the device cannot write", () => {
+    renderDropdown({ attention: { errored: true, snoozed: false } })
+    for (const id of ["snooze", "unsnooze", "mark-handled"]) {
+      expect(screen.queryByTestId(`session-row-dropdown-${id}-s-1`)).toBeNull()
+    }
+  })
+})

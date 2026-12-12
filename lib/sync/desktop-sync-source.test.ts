@@ -156,6 +156,30 @@ describe("readDexieDelta", () => {
     ;(tauriInvoke as jest.Mock).mockReset()
   })
 
+  // ADR-0270 §4: a snooze or a handled error crosses on its own watermark,
+  // and the wire `updatedAt` stays the unread snapshot a device read reports.
+  it("sends a sessionState row whose attention state moved, unread watermark untouched", async () => {
+    const db = getDb()
+    await db.sessionState.clear()
+    await db.sessionState.bulkPut([
+      { sessionId: "quiet", lastReadAt: 5, unreadCount: 0, updatedAt: 10 },
+      {
+        sessionId: "snoozed",
+        lastReadAt: 5,
+        unreadCount: 1,
+        updatedAt: 10,
+        snoozedUntil: 900,
+        attentionAt: 40,
+      },
+    ])
+    const delta = await readDexieDelta("sessionState", 20)
+    expect(delta.rows).toEqual([
+      expect.objectContaining({ id: "snoozed", updatedAt: 10, snoozedUntil: 900, attentionAt: 40 }),
+    ])
+    expect(delta.next_since).toBe(40)
+    expect((await readDexieDelta("sessionState", 40)).rows).toEqual([])
+  })
+
   it("rejects memory sync clients that do not support encrypted content protocol v1", async () => {
     await expect(readDexieDelta("memories", 0)).rejects.toThrow("upgrade_required")
     await expect(readDexieDelta("memories", 0, 0)).rejects.toThrow("upgrade_required")

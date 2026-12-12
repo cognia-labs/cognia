@@ -41,6 +41,9 @@ export const SESSION_WRITE_ACTIONS = [
   "moveWorkspace",
   "markRead",
   "markUnread",
+  "snooze",
+  "unsnooze",
+  "markHandled",
   "branch",
   "folderCreate",
   "folderRename",
@@ -51,7 +54,13 @@ export const SESSION_WRITE_ACTIONS = [
 export type SessionWriteAction = (typeof SESSION_WRITE_ACTIONS)[number]
 
 /** Actions that change the reader's state rather than the conversation's. */
-const LOCK_EXEMPT: ReadonlySet<SessionWriteAction> = new Set(["markRead", "markUnread"])
+const LOCK_EXEMPT: ReadonlySet<SessionWriteAction> = new Set([
+  "markRead",
+  "markUnread",
+  "snooze",
+  "unsnooze",
+  "markHandled",
+])
 
 /** Refused by the session write guard because the row is mid-handoff. */
 export function isSessionHandoffLocked(error: unknown): boolean {

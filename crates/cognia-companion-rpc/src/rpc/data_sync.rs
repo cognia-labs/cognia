@@ -127,6 +127,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "device_capabilities_report",
     "session_mark_read",
     "session_mark_unread",
+    "session_set_attention",
     "session_attach",
     "session_detach",
     "room_send",
@@ -1031,6 +1032,7 @@ pub(super) async fn dispatch(
         // `lib/companion/desktop-write-source.ts`. Gated by CONTROL_COMMANDS.
         | "session_mark_read"
         | "session_mark_unread"
+        | "session_set_attention"
         | "session_attach"
         | "session_detach"
         // ADR-0177 team rooms — a companion hands a room turn to this host's
@@ -2172,6 +2174,7 @@ mod p5_tests {
                 "session_detach",
                 "session_mark_read",
                 "session_mark_unread",
+                "session_set_attention",
             ] {
                 scope(partitioned.then_some(person.clone()), async {
                     let args = json!({"sessionId":"s-p5d", "readThrough":20, "callerDeviceId":"spoofed-device",
@@ -2184,7 +2187,12 @@ mod p5_tests {
                         let request = &frame["payload"];
                         assert_eq!(request["command"], command);
                         let payload = &request["payload"];
-                        if partitioned && !matches!(command, "session_mark_read" | "session_mark_unread") {
+                        if partitioned
+                            && !matches!(
+                                command,
+                                "session_mark_read" | "session_mark_unread" | "session_set_attention"
+                            )
+                        {
                             assert_eq!(payload["callerAccountId"], person.account_id);
                             assert_eq!(payload["callerPartition"], true);
                             assert_eq!(payload["callerDeviceId"], "p5d-dispatch-device");

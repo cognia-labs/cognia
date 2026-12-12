@@ -28,6 +28,7 @@ import type { ChatStatus } from "@/stores/chat/chat-store"
 import { useInlineRename } from "@/hooks/ui/use-inline-rename"
 import { useAppShortcutLabel } from "@/hooks/shortcuts/use-app-shortcut-label"
 import type { ConversationRowExtraActions } from "@/hooks/chat/use-conversation-row-actions"
+import type { ConversationRowAttention } from "@/lib/chat/conversation-attention"
 import { sessionDisplayTitle } from "@/lib/chat/placeholder-title"
 import type { Snippet } from "@/lib/chat/search/snippet"
 import { cn } from "@/lib/utils"
@@ -109,8 +110,14 @@ interface SessionRowProps {
    * menu item still has to know which way it points.
    */
   isUnread?: boolean
-  /** Mark read / unread, branch, copy link, export & share. */
+  /** Mark read / unread, snooze, mark handled, branch, copy link, export & share. */
   extraActions?: ConversationRowExtraActions
+  /**
+   * The row's part in the live band (ADR-0270 §4), which decides whether its
+   * menu offers Snooze, End snooze or Mark handled. A shared frozen value per
+   * state (`conversationRowAttention`), so it compares by identity.
+   */
+  attention?: ConversationRowAttention
   /**
    * Roving tab stop. `false` takes the row's controls out of the Tab order —
    * the list keeps a single tab stop and moves between rows with the arrow
@@ -293,6 +300,7 @@ function SessionRowImpl({
   unread,
   isUnread,
   extraActions,
+  attention,
   tabbable,
   onRowFocus,
   runStatus = "idle",
@@ -550,6 +558,14 @@ function SessionRowImpl({
     onMarkRead: extraActions?.onMarkRead ? () => extraActions.onMarkRead!(session.id) : undefined,
     onMarkUnread: extraActions?.onMarkUnread
       ? () => extraActions.onMarkUnread!(session.id)
+      : undefined,
+    attention,
+    onSnooze: extraActions?.onSnooze
+      ? (until: number) => extraActions.onSnooze!(session.id, until)
+      : undefined,
+    onUnsnooze: extraActions?.onUnsnooze ? () => extraActions.onUnsnooze!(session.id) : undefined,
+    onMarkHandled: extraActions?.onMarkHandled
+      ? () => extraActions.onMarkHandled!(session.id)
       : undefined,
     onBranch: extraActions?.onBranch ? () => extraActions.onBranch!(session.id) : undefined,
     onCopyLink: extraActions?.onCopyLink ? () => extraActions.onCopyLink!(session.id) : undefined,

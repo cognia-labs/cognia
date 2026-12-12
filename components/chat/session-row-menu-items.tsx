@@ -13,7 +13,8 @@
  * probe, the Codex dispatch spinner) and every handler; this component only
  * decides what is offered and in which order:
  *
- *   selection · rename · pin · read state · branch · continue as project
+ *   selection · rename · pin · read state · live band (mark handled, snooze)
+ *   branch · continue as project
  *   copy link · export & share
  *   archive · folder · workspace · device handoff · Codex / terminal
  *   delete
@@ -24,15 +25,18 @@
  * fail on click (`assertSessionWritable` refuses them all).
  */
 
-import type { MouseEvent as ReactMouseEvent } from "react"
+import { useState, type MouseEvent as ReactMouseEvent } from "react"
 import { useTranslations } from "next-intl"
 import {
+  AlarmClockIcon,
+  AlarmClockOffIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
   ArrowDownIcon,
   ArrowRightLeftIcon,
   ArrowUpIcon,
   CheckIcon,
+  CircleCheckIcon,
   ExternalLinkIcon,
   FolderIcon,
   FolderInputIcon,
@@ -54,11 +58,19 @@ import {
 } from "lucide-react"
 
 import type { MenuKit } from "@/components/shared/menu-kit"
+import type { ConversationRowAttention } from "@/lib/chat/conversation-attention"
+import { conversationSnoozeOptions, conversationSnoozeUntil } from "@/lib/chat/conversation-snooze"
 import { Spinner } from "@/components/ui/spinner"
 import { useAppShortcutLabel } from "@/hooks/shortcuts/use-app-shortcut-label"
 import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
 
 export type CogniaAgentStatus = "unknown" | "checking" | "available" | "missing"
+
+// The menu's items mount when it opens, so this is when it was opened: which
+// snooze choices make sense (no "Tonight" late in the day) is decided then.
+function readClock(): number {
+  return Date.now()
+}
 
 export interface SessionRowMenuItemsProps {
   kit: MenuKit
@@ -83,6 +95,15 @@ export interface SessionRowMenuItemsProps {
   onMoveDown?: () => void
   onMarkRead?: () => void
   onMarkUnread?: () => void
+  /**
+   * The row's part in the live band (ADR-0270 §4). A band row can be snoozed
+   * (and an errored one marked handled); a snoozed row can be unsnoozed.
+   * Absent, the row is outside the band and none of the three is offered.
+   */
+  attention?: ConversationRowAttention
+  onSnooze?: (until: number) => void
+  onUnsnooze?: () => void
+  onMarkHandled?: () => void
   onBranch?: () => void
   /** Turn this conversation into a project's first thread (ADR-0204). */
   onContinueAsProject?: () => void
@@ -130,6 +151,10 @@ export function SessionRowMenuItems({
   onMoveDown,
   onMarkRead,
   onMarkUnread,
+  attention,
+  onSnooze,
+  onUnsnooze,
+  onMarkHandled,
   onBranch,
   onContinueAsProject,
   onCopyLink,
@@ -158,6 +183,7 @@ export function SessionRowMenuItems({
   // archive, and it carries no unread state (`isBadgeableUnread`) to flip.
   const readStateAction = isArchived ? undefined : unread ? onMarkRead : onMarkUnread
   const archiveShortcut = useAppShortcutLabel("shell.conversation.toggleArchive").label
+  const [openedAt] = useState(readClock)
 
   return (
     <>
@@ -207,6 +233,37 @@ export function SessionRowMenuItems({
         <Item onSelect={readStateAction} data-testid={testId(unread ? "mark-read" : "mark-unread")}>
           {unread ? <MailOpenIcon className="mr-2 size-4" /> : <MailIcon className="mr-2 size-4" />}
           {unread ? t("markRead") : t("markUnread")}
+        </Item>
+      ) : null}
+      {attention?.errored && onMarkHandled ? (
+        <Item onSelect={onMarkHandled} data-testid={testId("mark-handled")}>
+          <CircleCheckIcon className="mr-2 size-4" />
+          {t("markHandled")}
+        </Item>
+      ) : null}
+      {attention && !attention.snoozed && onSnooze ? (
+        <Sub>
+          <SubTrigger data-testid={testId("snooze")}>
+            <AlarmClockIcon className="mr-2 size-4" />
+            {t("snooze")}
+          </SubTrigger>
+          <SubContent>
+            {conversationSnoozeOptions(openedAt).map((choice) => (
+              <Item
+                key={choice.preset}
+                onSelect={() => onSnooze(conversationSnoozeUntil(choice.preset, Date.now()))}
+                data-testid={testId(`snooze-${choice.preset}`)}
+              >
+                {t(`snoozePreset.${choice.preset}`)}
+              </Item>
+            ))}
+          </SubContent>
+        </Sub>
+      ) : null}
+      {attention?.snoozed && onUnsnooze ? (
+        <Item onSelect={onUnsnooze} data-testid={testId("unsnooze")}>
+          <AlarmClockOffIcon className="mr-2 size-4" />
+          {t("unsnooze")}
         </Item>
       ) : null}
       {onBranch ? (

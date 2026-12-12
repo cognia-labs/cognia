@@ -20395,6 +20395,29 @@
       },
       "additionalProperties": false
     },
+    "session_set_attention": {
+      "type": "object",
+      "required": [
+        "sessionId"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "snoozedUntil": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "errorsHandled": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
     "session_timeline": {
       "type": "object",
       "required": [

@@ -21667,6 +21667,9 @@
     "session_mark_unread": {
       "type": "null"
     },
+    "session_set_attention": {
+      "type": "null"
+    },
     "session_attach": {
       "$ref": "#/$defs/LegacyResult"
     },

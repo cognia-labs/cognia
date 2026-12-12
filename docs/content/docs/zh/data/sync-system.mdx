@@ -237,7 +237,7 @@ sequenceDiagram
 | `settings` | Host 把单例投影为跨平台键（`projectMirroredSettings`）。客户端把这些键合并到自己的单例上，保留设备本地字段，并跳过 outbound 队列中仍有 `app_settings_update` 处于 pending 或 sending 的键 |
 | `characters`、`workflows` | 客户端 `rowFilter: !row.isBuiltIn`；Host 也会丢弃内置角色 |
 | `sessions` | 合并 `executionContext` 的可移植部分 |
-| `sessionState` | 待发的 `session_mark_read` / `session_mark_unread` 任务会覆盖传入的未读数 |
+| `sessionState` | 待发的 `session_mark_read` / `session_mark_unread` 任务会覆盖传入的未读数；待发的 `session_set_attention` 保留本地的稍后提醒和更晚的“已处理”标记。增量游标取读水位和 `attentionAt` 中较晚的一个，所以稍后提醒或“标记已处理”无需改动未读水位就能同步 |
 | `conversationOverrides`、`botInstallations` | 跳过有待发写入的行 |
 | `connectorDrafts` | 本地已决定的草稿不会被更旧的 Host 行回退为 `pending` |
 | `outboundQueue` | Host 投影任务（不含 segments，标记 `syncedFromHost`）；从别的 Host 镜像来的行被排除 |

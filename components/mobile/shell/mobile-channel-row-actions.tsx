@@ -42,6 +42,7 @@ import { useContinueAsProjectMenu } from "@/hooks/project-coordinator/use-contin
 import { assignableFolders } from "@/lib/chat/conversation-list-model"
 import { sessionDisplayTitle } from "@/lib/chat/placeholder-title"
 import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
+import type { ConversationRowAttention } from "@/lib/chat/conversation-attention"
 
 import { SHEET_MENU_KIT, SessionRowSheetMenu } from "./session-row-sheet-kit"
 
@@ -50,6 +51,8 @@ export interface MobileChannelRowActionsProps {
   session: ChatSession | null
   /** Unread messages in it — decides Mark as read vs. Mark as unread. */
   unread: number
+  /** Its part in the live band — decides Snooze, End snooze, Mark handled. */
+  attention?: ConversationRowAttention
   /** Checked in the list's selection — decides Select vs. Deselect. */
   selected?: boolean
   /** Select / Deselect the row (starts selection mode). Absent → no item. */
@@ -120,6 +123,7 @@ export function MobileChannelRowActions(props: MobileChannelRowActionsProps) {
 function ActionsBody({
   session,
   unread,
+  attention,
   selected = false,
   onToggleSelection,
   folders,
@@ -165,6 +169,14 @@ function ActionsBody({
           }
           onMarkRead={bind(extraActions.onMarkRead)}
           onMarkUnread={bind(extraActions.onMarkUnread)}
+          attention={attention}
+          onSnooze={
+            extraActions.onSnooze
+              ? (until) => extraActions.onSnooze!(id, until)
+              : undefined
+          }
+          onUnsnooze={bind(extraActions.onUnsnooze)}
+          onMarkHandled={bind(extraActions.onMarkHandled)}
           onBranch={bind(extraActions.onBranch)}
           onContinueAsProject={onContinueAsProject}
           onCopyLink={bind(extraActions.onCopyLink)}

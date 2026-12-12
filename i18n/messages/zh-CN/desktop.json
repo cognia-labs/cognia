@@ -686,6 +686,14 @@
     "lockedMenuNote": "已交接到另一台设备，期间为只读",
     "markRead": "标为已读",
     "markUnread": "标为未读",
+    "markHandled": "标记已处理",
+    "snooze": "稍后提醒",
+    "snoozePreset": {
+      "hour": "1 小时后",
+      "tomorrow": "明天早上",
+      "tonight": "今晚"
+    },
+    "unsnooze": "取消稍后提醒",
     "moveToFolder": "移动到文件夹",
     "moveToWorkspace": "移动到工作区",
     "openInCodexApp": "在 Codex App 中打开",

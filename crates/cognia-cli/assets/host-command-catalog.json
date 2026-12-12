@@ -85211,6 +85211,48 @@
       "outputTyped": true
     },
     {
+      "name": "session_set_attention",
+      "category": "sessions",
+      "resource": "session",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "host.observe",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "session_set_attention (host.observe)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "sessionId"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "snoozedUntil": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "errorsHandled": {
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
       "name": "session_timeline",
       "category": "sessions",
       "resource": "session",
@@ -118970,5 +119012,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "2902171b94dbe9f1b9d0cef6b42fcc8a1b36723857ba43b7cf4d150447f6fb9c"
+  "catalogHash": "d365cc6f8d41a913811881880f7a2aff9bbbb228da220d681d92679bb2cc81bb"
 }

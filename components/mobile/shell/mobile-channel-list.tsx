@@ -97,6 +97,7 @@ import {
   type ConversationRevealStep,
 } from "@/hooks/chat/use-conversation-reveal"
 import { useConversationAttention } from "@/hooks/chat/use-conversation-attention"
+import { conversationRowAttention } from "@/lib/chat/conversation-attention"
 import { useConversationFilterController } from "@/hooks/chat/use-conversation-filter-controller"
 import {
   CONVERSATION_GROUP_AXIS_ICON,
@@ -375,6 +376,7 @@ function MobileChannelListBody({
   const runningIds = useMemo(() => inFlightIdSet(runStatusById), [runStatusById])
   // What needs you and what is working, lifted above Pinned (ADR-0270 §4).
   const attention = useConversationAttention()
+  const rowAttention = useMemo(() => conversationRowAttention(attention), [attention])
 
   // Group axes the pure model can't resolve on its own.
   const projects = useProjectStore((s) => s.projects)
@@ -1174,6 +1176,7 @@ function MobileChannelListBody({
       <MobileChannelRowActions
         session={actionsSession}
         unread={actionsSession ? (unreadCountById.get(actionsSession.id) ?? 0) : 0}
+        attention={actionsSession ? rowAttention.get(actionsSession.id) : undefined}
         selected={actionsSession ? selectedIds.has(actionsSession.id) : false}
         onToggleSelection={(session) =>
           selecting ? toggleSelected(session.id) : startSelecting(session.id)

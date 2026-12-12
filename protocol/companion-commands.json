@@ -23922,6 +23922,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "session_set_attention",
+      "resource": "session",
+      "verb": "set_attention",
+      "arm": "session_set_attention",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "host.observe",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "transports": ["http", "websocket", "webrtc"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "session_history_search",
       "resource": "session.history",
       "verb": "search",

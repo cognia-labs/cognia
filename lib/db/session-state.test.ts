@@ -14,7 +14,15 @@ import {
   markSessionReadOnHost,
   markSessionUnread,
   markSessionUnreadOnHost,
+  getSessionStates,
+  isSessionAttentionChange,
+  sessionAttentionOf,
+  sessionAttentionWritableIn,
   sessionStateRelayChannel,
+  sessionStateSyncWatermark,
+  setSessionAttention,
+  setSessionAttentionOnHost,
+  SESSION_ATTENTION_OPERATION,
   SESSION_STATE_RELAY_CLIENT_ID,
 } from "./session-state"
 import { getDb } from "./schema"
@@ -503,5 +511,179 @@ describe("paired read/unread relay", () => {
       "Outbound queue requires an active account and runtime target"
     )
     expect(await getSessionState("s1")).toBeUndefined()
+  })
+})
+
+// ADR-0270 §4: the live band's snooze and "Mark handled" ride the same row.
+describe("attention state", () => {
+  const ATTENTION = { snoozedUntil: 5_000, errorsHandledThrough: 4_000, attentionAt: 4_000 }
+
+  it("snoozes, lifts the snooze and marks errors handled on the Host's clock", async () => {
+    const now = jest.spyOn(Date, "now").mockReturnValue(1_000)
+    try {
+      await setSessionAttentionOnHost("s1", { snoozedUntil: 9_000 })
+      expect(await getSessionState("s1")).toEqual({
+        sessionId: "s1",
+        lastReadAt: 0,
+        unreadCount: 0,
+        snoozedUntil: 9_000,
+        attentionAt: 1_000,
+      })
+      now.mockReturnValue(2_000)
+      await setSessionAttentionOnHost("s1", { snoozedUntil: null, errorsHandled: true })
+      expect(await getSessionState("s1")).toEqual({
+        sessionId: "s1",
+        lastReadAt: 0,
+        unreadCount: 0,
+        errorsHandledThrough: 2_000,
+        attentionAt: 2_000,
+      })
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it("moves the attention watermark, never the unread one", async () => {
+    await getDb().sessionState.put({
+      sessionId: "s1",
+      lastReadAt: 10,
+      unreadCount: 2,
+      updatedAt: 30,
+    })
+    const now = jest.spyOn(Date, "now").mockReturnValue(20)
+    try {
+      await setSessionAttentionOnHost("s1", { snoozedUntil: 99 })
+      await setSessionAttentionOnHost("s1", { snoozedUntil: 98 })
+    } finally {
+      now.mockRestore()
+    }
+    // Same millisecond twice: the watermark still advances, so both cross.
+    expect(await getSessionState("s1")).toMatchObject({
+      unreadCount: 2,
+      updatedAt: 30,
+      snoozedUntil: 98,
+      attentionAt: 21,
+    })
+  })
+
+  it("does nothing for a conversation that is gone", async () => {
+    await setSessionAttentionOnHost("missing", { errorsHandled: true })
+    expect(await getSessionState("missing")).toBeUndefined()
+  })
+
+  it.each([
+    ["markSessionReadOnHost", () => markSessionReadOnHost("s1")],
+    ["markSessionUnreadOnHost", () => markSessionUnreadOnHost("s1")],
+    ["bumpUnread", () => bumpUnread("s1")],
+  ])("%s keeps the snooze and the handled mark", async (_name, write) => {
+    await getDb().sessionState.put({ sessionId: "s1", lastReadAt: 1, unreadCount: 0, ...ATTENTION })
+    await write()
+    expect(await getSessionState("s1")).toMatchObject(ATTENTION)
+  })
+
+  it("rejects malformed or empty changes", async () => {
+    expect(isSessionAttentionChange({ snoozedUntil: 5 })).toBe(true)
+    expect(isSessionAttentionChange({ snoozedUntil: null })).toBe(true)
+    expect(isSessionAttentionChange({ errorsHandled: true })).toBe(true)
+    for (const bad of [
+      {},
+      { snoozedUntil: 0 },
+      { snoozedUntil: 1.5 },
+      { errorsHandled: false },
+      null,
+    ]) {
+      expect(isSessionAttentionChange(bad)).toBe(false)
+    }
+    await expect(setSessionAttentionOnHost("s1", {})).rejects.toThrow("Invalid")
+  })
+
+  it("syncs on the later of the two watermarks", () => {
+    expect(sessionStateSyncWatermark({ sessionId: "a", lastReadAt: 5, unreadCount: 0 })).toBe(5)
+    expect(
+      sessionStateSyncWatermark({
+        sessionId: "a",
+        lastReadAt: 5,
+        unreadCount: 0,
+        updatedAt: 10,
+        attentionAt: 40,
+      })
+    ).toBe(40)
+    expect(sessionAttentionOf(undefined)).toEqual({})
+  })
+
+  it("reads only the asked rows", async () => {
+    await getDb().sessionState.put({
+      sessionId: "s1",
+      lastReadAt: 1,
+      unreadCount: 0,
+      snoozedUntil: 7,
+    })
+    expect(await getSessionStates([])).toEqual([])
+    expect(await getSessionStates(["s1", "s2"])).toEqual([
+      expect.objectContaining({ sessionId: "s1", snoozedUntil: 7 }),
+      undefined,
+    ])
+  })
+
+  it("is writable off a paired client, and on one whose Host knows the command", () => {
+    expect(sessionAttentionWritableIn({ target: null } as never)).toBe(true)
+    const paired = { target: { kind: "companion" } }
+    expect(sessionAttentionWritableIn(paired as never)).toBe(false)
+    expect(
+      sessionAttentionWritableIn({
+        ...paired,
+        host: { compatible: true, operations: [SESSION_ATTENTION_OPERATION] },
+      } as never)
+    ).toBe(true)
+  })
+
+  describe("on a paired client", () => {
+    async function remoteTarget(operations = [SESSION_ATTENTION_OPERATION]) {
+      const context = await import("@/lib/runtime/runtime-target-context")
+      context.setActiveRuntimeTargetContext("acct_read", "host_read")
+      jest.requireMock("@/lib/runtime/runtime-snapshot-store").getRuntimeSnapshot.mockReturnValue({
+        target: { kind: "companion" },
+        host: { compatible: true, operations },
+      })
+    }
+
+    it("relays the change on the read channel and applies it optimistically", async () => {
+      await remoteTarget()
+      await getDb().sessionState.put({
+        sessionId: "s1",
+        lastReadAt: 10,
+        unreadCount: 1,
+        updatedAt: 30,
+        attentionAt: 12,
+      })
+      await markSessionRead("s1")
+      await setSessionAttention("s1", { snoozedUntil: 9_999_999_999_999 })
+      // In channel order: both can be queued in the same millisecond.
+      const rows = (await getDb().mobileOutboundQueue.toArray()).sort(
+        (a, b) => (a.clientSeq ?? 0) - (b.clientSeq ?? 0)
+      )
+      expect(rows.map((row) => [row.command, row.channel, row.clientSeq])).toEqual([
+        ["session_mark_read", sessionStateRelayChannel("s1"), 1],
+        [SESSION_ATTENTION_OPERATION, sessionStateRelayChannel("s1"), 2],
+      ])
+      expect(rows[1]).toMatchObject({
+        accountId: "acct_read",
+        targetId: "host_read",
+        clientId: SESSION_STATE_RELAY_CLIENT_ID,
+        payload: { sessionId: "s1", snoozedUntil: 9_999_999_999_999 },
+      })
+      // The Host's watermark stays, so its row still lands once it applied it.
+      expect(await getSessionState("s1")).toMatchObject({
+        snoozedUntil: 9_999_999_999_999,
+        attentionAt: 12,
+        unreadCount: 0,
+      })
+    })
+
+    it("refuses when the Host does not know the command", async () => {
+      await remoteTarget([])
+      await expect(setSessionAttention("s1", { errorsHandled: true })).rejects.toThrow("Host")
+      expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+    })
   })
 })

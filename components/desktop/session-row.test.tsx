@@ -1283,6 +1283,37 @@ describe("row actions, keys and state", () => {
     expect(onMarkRead).toHaveBeenCalledWith("s-1")
   })
 
+  test("a live band row offers Snooze and Mark handled, bound to the row", async () => {
+    const user = userEvent.setup()
+    const onSnooze = jest.fn()
+    const onMarkHandled = jest.fn()
+    setup({
+      attention: { errored: true, snoozed: false },
+      extraActions: { onSnooze, onUnsnooze: jest.fn(), onMarkHandled },
+    })
+    await user.click(screen.getByRole("button", { name: "actionsMenu" }))
+    expect(screen.queryByTestId("session-row-dropdown-unsnooze-s-1")).toBeNull()
+    fireEvent.keyDown(screen.getByTestId("session-row-dropdown-snooze-s-1"), { key: "ArrowRight" })
+    await user.click(await screen.findByTestId("session-row-dropdown-snooze-tomorrow-s-1"))
+    expect(onSnooze).toHaveBeenCalledWith("s-1", expect.any(Number))
+    await user.click(screen.getByRole("button", { name: "actionsMenu" }))
+    await user.click(screen.getByTestId("session-row-dropdown-mark-handled-s-1"))
+    expect(onMarkHandled).toHaveBeenCalledWith("s-1")
+  })
+
+  test("a snoozed row offers End snooze", async () => {
+    const user = userEvent.setup()
+    const onUnsnooze = jest.fn()
+    setup({
+      attention: { errored: false, snoozed: true },
+      extraActions: { onSnooze: jest.fn(), onUnsnooze, onMarkHandled: jest.fn() },
+    })
+    await user.click(screen.getByRole("button", { name: "actionsMenu" }))
+    expect(screen.queryByTestId("session-row-dropdown-snooze-s-1")).toBeNull()
+    await user.click(screen.getByTestId("session-row-dropdown-unsnooze-s-1"))
+    expect(onUnsnooze).toHaveBeenCalledWith("s-1")
+  })
+
   test("right-click opens the same actions as the ⋯ menu", async () => {
     const onBranch = jest.fn()
     const onExportShare = jest.fn()

@@ -791,9 +791,11 @@ const KNOWN_COMMANDS: &[&str] = &[
     "session_attach",
     "session_detach",
     // The durable read/unread relay (`lib/db/session-state.ts`). Observe-level:
-    // a device's own read pointer is not remote control.
+    // a device's own read pointer is not remote control. The live band's
+    // snooze and "mark handled" (ADR-0270 §4) are the same personal state.
     "session_mark_read",
     "session_mark_unread",
+    "session_set_attention",
     // ADR-0177 team rooms: a companion hands a room turn to the host runner,
     // and decides a member's hand-off to a Squad (ADR-0252 §4) on the host.
     "room_send",

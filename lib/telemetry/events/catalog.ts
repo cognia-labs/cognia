@@ -128,6 +128,10 @@ export interface TelemetryEventCatalog {
       | "copy-link"
       // The single-conversation export / share-link dialog was opened.
       | "export"
+      // The live band's row actions (ADR-0270 §4).
+      | "snooze"
+      | "unsnooze"
+      | "mark-handled"
     /** Rows affected — 1 for a row action, the selection size for a bulk one. */
     count: number
     bulk: boolean
@@ -718,6 +722,9 @@ const ROW_ACTIONS = [
   "branch",
   "copy-link",
   "export",
+  "snooze",
+  "unsnooze",
+  "mark-handled",
 ] as const
 
 const RIGHT_PANEL_SURFACES = [

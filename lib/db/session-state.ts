@@ -4,9 +4,53 @@
 // like Discord.
 
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import { getDb } from "./schema"
-import type { SessionStateRow } from "@cognia/plugin-contract/lib/db/session-state"
-export type { SessionStateRow } from "@cognia/plugin-contract/lib/db/session-state"
+import type { SessionStateRow as ContractSessionStateRow } from "@cognia/plugin-contract/lib/db/session-state"
+
+/**
+ * The person's attention state for one conversation (ADR-0270 §4): what keeps
+ * it out of the live band. Personal like unread, so it rides the same row and
+ * syncs to paired devices with it. Non-indexed: no Dexie version bump.
+ */
+export interface SessionAttentionFields {
+  /** Out of the live band until this time ("Snooze"). */
+  snoozedUntil?: number
+  /**
+   * Errors that began at or before this time are handled ("Mark handled"); a
+   * run that fails after it lifts the conversation again.
+   */
+  errorsHandledThrough?: number
+  /**
+   * When the two fields above last changed — their own sync watermark. Kept
+   * apart from `updatedAt`, which is also the unread snapshot a device read
+   * reports (`readThrough`): moving it for a snooze would make the Host refuse
+   * a read taken just before as stale.
+   */
+  attentionAt?: number
+}
+
+/** A `sessionState` row: the contract's unread pointer plus attention state. */
+export interface SessionStateRow extends ContractSessionStateRow, SessionAttentionFields {}
+
+/**
+ * The attention fields of `row`, for a read/unread writer that replaces the
+ * row: without them a new message or a read would quietly undo a snooze.
+ */
+export function sessionAttentionOf(row: SessionStateRow | undefined): SessionAttentionFields {
+  const fields: SessionAttentionFields = {}
+  if (row?.snoozedUntil !== undefined) fields.snoozedUntil = row.snoozedUntil
+  if (row?.errorsHandledThrough !== undefined) {
+    fields.errorsHandledThrough = row.errorsHandledThrough
+  }
+  if (row?.attentionAt !== undefined) fields.attentionAt = row.attentionAt
+  return fields
+}
+
+/** A row's sync watermark: the later of the unread and the attention one. */
+export function sessionStateSyncWatermark(row: SessionStateRow): number {
+  return Math.max(row.updatedAt ?? row.lastReadAt ?? 0, row.attentionAt ?? 0)
+}
 
 export async function getSessionState(sessionId: string): Promise<SessionStateRow | undefined> {
   return getDb().sessionState.get(sessionId)
@@ -25,6 +69,18 @@ export async function listSessionStates(): Promise<SessionStateRow[]> {
  */
 export async function listUnreadSessionStates(): Promise<SessionStateRow[]> {
   return getDb().sessionState.where("unreadCount").above(0).toArray()
+}
+
+/**
+ * The rows of `sessionIds`, by primary key — the live band asks only about the
+ * conversations that currently need the person or are working, never the
+ * whole table.
+ */
+export async function getSessionStates(
+  sessionIds: readonly string[]
+): Promise<Array<SessionStateRow | undefined>> {
+  if (sessionIds.length === 0) return []
+  return getDb().sessionState.bulkGet([...sessionIds])
 }
 
 /**
@@ -120,6 +176,7 @@ export async function markSessionRead(sessionId: string): Promise<void> {
       })
       if (scopeChanged()) throw new Error("Session read scope changed")
       await db.sessionState.put({
+        ...sessionAttentionOf(current),
         sessionId,
         lastReadAt: Math.max(current?.lastReadAt ?? 0, readThrough),
         unreadCount: 0,
@@ -162,6 +219,7 @@ export async function markSessionReadOnHost(
       return
     }
     await db.sessionState.put({
+      ...sessionAttentionOf(current),
       sessionId,
       lastReadAt: Math.max(
         current?.lastReadAt ?? 0,
@@ -209,6 +267,7 @@ export async function markSessionUnread(sessionId: string): Promise<void> {
       // The watermark stays the Host's: it is what a later read on this device
       // reports as `readThrough`, and what lets that read supersede this unread.
       await db.sessionState.put({
+        ...sessionAttentionOf(current),
         sessionId,
         lastReadAt: current?.lastReadAt ?? 0,
         unreadCount: Math.max(1, current?.unreadCount ?? 0),
@@ -239,6 +298,7 @@ export async function markSessionUnreadOnHost(sessionId: string): Promise<void> 
         ? current.manualUnread.from
         : currentWatermark
     await db.sessionState.put({
+      ...sessionAttentionOf(current),
       sessionId,
       lastReadAt: current?.lastReadAt ?? 0,
       unreadCount: Math.max(1, current?.unreadCount ?? 0),
@@ -255,10 +315,140 @@ export async function bumpUnread(sessionId: string): Promise<void> {
     if ((await db.sessions.where("id").equals(sessionId).count()) === 0) return
     const cur = await db.sessionState.get(sessionId)
     await db.sessionState.put({
+      ...sessionAttentionOf(cur),
       sessionId,
       lastReadAt: cur?.lastReadAt ?? 0,
       unreadCount: (cur?.unreadCount ?? 0) + 1,
       updatedAt: Math.max(Date.now(), (cur?.updatedAt ?? cur?.lastReadAt ?? 0) + 1),
     })
+  })
+}
+
+/**
+ * One change to a conversation's attention state (ADR-0270 §4): a snooze set
+ * (`snoozedUntil`) or lifted (`null`), and/or its current errors marked
+ * handled. The Host stamps "handled" with its own clock, the one its runs'
+ * errors are stamped with.
+ */
+export interface SessionAttentionChange {
+  snoozedUntil?: number | null
+  errorsHandled?: boolean
+}
+
+/** Whether `value` is a well-formed {@link SessionAttentionChange} with something in it. */
+export function isSessionAttentionChange(value: unknown): value is SessionAttentionChange {
+  if (!value || typeof value !== "object") return false
+  const change = value as Record<string, unknown>
+  const snooze = change.snoozedUntil
+  const handled = change.errorsHandled
+  const snoozeOk =
+    snooze === undefined ||
+    snooze === null ||
+    (Number.isSafeInteger(snooze) && (snooze as number) > 0)
+  const handledOk = handled === undefined || handled === true
+  return snoozeOk && handledOk && (snooze !== undefined || handled === true)
+}
+
+/** `current` with `change` applied at `now`, the attention watermark moved past its last value. */
+function applyAttentionChange(
+  sessionId: string,
+  current: SessionStateRow | undefined,
+  change: SessionAttentionChange,
+  now: number
+): SessionStateRow {
+  const next: SessionStateRow = current
+    ? { ...current }
+    : { sessionId, lastReadAt: 0, unreadCount: 0 }
+  if (change.snoozedUntil === null) delete next.snoozedUntil
+  else if (change.snoozedUntil !== undefined) next.snoozedUntil = change.snoozedUntil
+  if (change.errorsHandled) {
+    next.errorsHandledThrough = Math.max(now, current?.errorsHandledThrough ?? 0)
+  }
+  next.attentionAt = Math.max(now, (current?.attentionAt ?? 0) + 1)
+  return next
+}
+
+/** The Host command a paired client relays attention changes through. */
+export const SESSION_ATTENTION_OPERATION = "session_set_attention"
+
+/**
+ * Whether `snapshot`'s device can store attention changes: anything but a
+ * paired client, or a paired client whose Host advertises
+ * {@link SESSION_ATTENTION_OPERATION}. The same test as
+ * `hostAdvertisesOperation`, kept here so this table module does not load the
+ * runtime's availability rules.
+ */
+export function sessionAttentionWritableIn(snapshot: RuntimeSnapshot): boolean {
+  if (snapshot.target?.kind !== "companion") return true
+  return (
+    snapshot.host?.compatible === true &&
+    snapshot.host.operations.includes(SESSION_ATTENTION_OPERATION)
+  )
+}
+
+/**
+ * Snooze a conversation, lift its snooze, or mark its errors handled.
+ *
+ * Routed like {@link markSessionUnread}: a paired client relays
+ * `session_set_attention` to the Host through the durable queue, on the same
+ * ordered channel as read and unread, and applies the change optimistically in
+ * that transaction; the Host (or a standalone device) writes it directly. A
+ * session with no row in `sessions` is a no-op on both paths.
+ */
+export async function setSessionAttention(
+  sessionId: string,
+  change: SessionAttentionChange
+): Promise<void> {
+  if (!isSessionAttentionChange(change)) throw new Error("Invalid session attention change")
+  const route = await resolveSessionStateRoute(sessionId)
+  if (!route) return
+  const { database: db, scope, scopeChanged } = route
+  if (route.remote) {
+    const { getRuntimeSnapshot } = await import("@/lib/runtime/runtime-snapshot-store")
+    if (!sessionAttentionWritableIn(getRuntimeSnapshot())) {
+      throw new Error("This Host cannot store a snooze or a handled error yet")
+    }
+    const { enqueue } = await import("./mobile-outbound-queue")
+    if (scopeChanged()) return
+    await db.transaction("rw", db.sessions, db.sessionState, db.mobileOutboundQueue, async () => {
+      if ((await db.sessions.where("id").equals(sessionId).count()) === 0) return
+      const current = await db.sessionState.get(sessionId)
+      const channel = sessionStateRelayChannel(sessionId)
+      const clientSeq = await nextSessionStateRelaySeq(db, channel)
+      if (scopeChanged()) throw new Error("Session attention scope changed")
+      await enqueue({
+        command: SESSION_ATTENTION_OPERATION,
+        payload: { sessionId, ...change },
+        accountId: scope?.accountId,
+        targetId: scope?.targetId,
+        channel,
+        clientId: SESSION_STATE_RELAY_CLIENT_ID,
+        clientSeq,
+      })
+      if (scopeChanged()) throw new Error("Session attention scope changed")
+      // The optimistic copy keeps the Host's watermark, so the next pull
+      // still carries the Host's row once it has applied the change.
+      const next = applyAttentionChange(sessionId, current, change, Date.now())
+      next.attentionAt = current?.attentionAt
+      if (next.attentionAt === undefined) delete next.attentionAt
+      await db.sessionState.put(next)
+    })
+    return
+  }
+  await setSessionAttentionOnHost(sessionId, change)
+}
+
+/** The Host side of {@link setSessionAttention}. */
+export async function setSessionAttentionOnHost(
+  sessionId: string,
+  change: SessionAttentionChange
+): Promise<void> {
+  if (!isSessionAttentionChange(change)) throw new Error("Invalid session attention change")
+  const now = Date.now()
+  const db = getDb()
+  await db.transaction("rw", db.sessions, db.sessionState, async () => {
+    if ((await db.sessions.where("id").equals(sessionId).count()) === 0) return
+    const current = await db.sessionState.get(sessionId)
+    await db.sessionState.put(applyAttentionChange(sessionId, current, change, now))
   })
 }

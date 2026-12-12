@@ -282,6 +282,13 @@ export interface SessionChatSlice {
    */
   runId: number
   /**
+   * When the current error began: stamped on the edge into `error`, kept while
+   * the session stays there, cleared on leaving it. The live band (ADR-0270 §4)
+   * compares it with the person's "Mark handled" time, so a run that fails
+   * after the mark lifts the conversation again. Slice-only (not projected).
+   */
+  errorAt: number | null
+  /**
    * Transient per-tool timing keyed by `toolCallId` — `startedAt` on first
    * sighting, `endedAt` on terminal state. Drives the Run Panel's per-tool
    * elapsed. Slice-only (not projected); cleared when a fresh turn starts.
@@ -360,6 +367,7 @@ export function makeSessionSlice(loading = false): SessionChatSlice {
     queuedTurnMessageId: null,
     runTiming: IDLE_TIMING,
     runId: 0,
+    errorAt: null,
     toolTimestamps: {},
     approvalReturnStatus: null,
     permissionMode: null,
@@ -566,6 +574,7 @@ function sliceForId(state: ChatState, id: string): SessionChatSlice {
       queuedTurnMessageId: null,
       runTiming: IDLE_TIMING,
       runId: 0,
+      errorAt: null,
       toolTimestamps: {},
       approvalReturnStatus: null,
     }
@@ -598,6 +607,9 @@ function statusPatch(
     status: next,
     runTiming: nextRunTiming(prev.runTiming, next, startedAt),
   }
+  // The error's start, for the live band's "Mark handled" (ADR-0270 §4).
+  if (next === "error") patch.errorAt = prev.status === "error" ? (prev.errorAt ?? now) : now
+  else if (prev.errorAt != null) patch.errorAt = null
   // `nextRunTiming` stamps a fresh pause with the same instant; a back-dated
   // turn that is paused on approval started its pause now, not at its start.
   if (next === "awaiting_approval" && freshClock && patch.runTiming?.pausedAt != null) {

@@ -29,7 +29,9 @@ type SessionStateSyncRow = SessionStateRow & { id: string }
  *
  * Host-authoritative and read-only here. The phone clears unread through the
  * durable read relay; a pending read covers only the Host snapshot the device
- * actually saw, so a later incoming message still lights the badge.
+ * actually saw, so a later incoming message still lights the badge. A snooze
+ * or "mark handled" still in the queue (`session_set_attention`, ADR-0270 §4)
+ * keeps the device's own copy until the Host row carries it.
  */
 export function syncSessionState(transport: Transport, cursor: SyncCursor): Promise<SyncOutcome> {
   return runSyncHandler<SessionStateSyncRow>(
@@ -45,7 +47,9 @@ export function syncSessionState(transport: Transport, cursor: SyncCursor): Prom
             .anyOf(["pending", "sending"])
             .filter(
               (job) =>
-                (job.command === "session_mark_read" || job.command === "session_mark_unread") &&
+                (job.command === "session_mark_read" ||
+                  job.command === "session_mark_unread" ||
+                  job.command === "session_set_attention") &&
                 job.accountId === scope?.accountId &&
                 job.targetId === scope?.targetId
             )
@@ -57,9 +61,14 @@ export function syncSessionState(transport: Transport, cursor: SyncCursor): Prom
           const latestChoice = new Map<string, (typeof pending)[number]>()
           // Fold once per slice instead of rescanning the queue for each row.
           const readThroughBySession = new Map<string, number>()
+          const attentionPending = new Set<string>()
           for (const job of pending) {
             const sessionId = job.payload.sessionId
             if (typeof sessionId !== "string") continue
+            if (job.command === "session_set_attention") {
+              attentionPending.add(sessionId)
+              continue
+            }
             if (
               job.command === "session_mark_read" &&
               typeof job.payload.readThrough === "number"
@@ -79,28 +88,37 @@ export function syncSessionState(transport: Transport, cursor: SyncCursor): Prom
               latestChoice.set(sessionId, job)
             }
           }
+          const local = new Map<string, SessionStateRow>()
+          if (attentionPending.size > 0) {
+            for (const row of await db.sessionState.bulkGet([...attentionPending])) {
+              if (row) local.set(row.sessionId, row)
+            }
+          }
+          const unreadApplied = (row: SessionStateRow): SessionStateRow => {
+            if (latestChoice.get(row.sessionId)?.command === "session_mark_unread") {
+              // A pending "mark unread" is not undone by a Host row that has
+              // not applied it yet.
+              return { ...row, unreadCount: Math.max(1, row.unreadCount) }
+            }
+            const readThrough = readThroughBySession.get(row.sessionId) ?? -1
+            const watermark = row.updatedAt ?? row.lastReadAt
+            // Same rule the Host applies (`markSessionReadOnHost`): a read
+            // covers everything up to its snapshot, and also a manual unread
+            // taken over that snapshot — the user changed their mind again.
+            const covered =
+              readThrough >= watermark ||
+              (readThrough >= 0 &&
+                row.manualUnread !== undefined &&
+                row.manualUnread.at === watermark &&
+                row.manualUnread.from <= readThrough)
+            return covered
+              ? { ...row, unreadCount: 0, lastReadAt: Math.max(row.lastReadAt, readThrough) }
+              : row
+          }
           await db.sessionState.bulkPut(
-            rows.map(({ id: _id, ...row }) => {
-              if (latestChoice.get(row.sessionId)?.command === "session_mark_unread") {
-                // A pending "mark unread" is not undone by a Host row that has
-                // not applied it yet.
-                return { ...row, unreadCount: Math.max(1, row.unreadCount) } as SessionStateRow
-              }
-              const readThrough = readThroughBySession.get(row.sessionId) ?? -1
-              const watermark = row.updatedAt ?? row.lastReadAt
-              // Same rule the Host applies (`markSessionReadOnHost`): a read
-              // covers everything up to its snapshot, and also a manual unread
-              // taken over that snapshot — the user changed their mind again.
-              const covered =
-                readThrough >= watermark ||
-                (readThrough >= 0 &&
-                  row.manualUnread !== undefined &&
-                  row.manualUnread.at === watermark &&
-                  row.manualUnread.from <= readThrough)
-              return covered
-                ? { ...row, unreadCount: 0, lastReadAt: Math.max(row.lastReadAt, readThrough) }
-                : (row as SessionStateRow)
-            })
+            rows.map(({ id: _id, ...row }) =>
+              keepPendingAttention(unreadApplied(row as SessionStateRow), local.get(row.sessionId))
+            )
           )
         })
       },
@@ -108,4 +126,22 @@ export function syncSessionState(transport: Transport, cursor: SyncCursor): Prom
     transport,
     cursor
   )
+}
+
+/**
+ * `row` with the device's own attention state while a `session_set_attention`
+ * it made is still queued: the snooze as the device last set it, and the
+ * later of the two "handled" marks.
+ */
+function keepPendingAttention(
+  row: SessionStateRow,
+  local: SessionStateRow | undefined
+): SessionStateRow {
+  if (!local) return row
+  const next: SessionStateRow = { ...row }
+  if (local.snoozedUntil === undefined) delete next.snoozedUntil
+  else next.snoozedUntil = local.snoozedUntil
+  const handled = Math.max(row.errorsHandledThrough ?? 0, local.errorsHandledThrough ?? 0)
+  if (handled > 0) next.errorsHandledThrough = handled
+  return next
 }

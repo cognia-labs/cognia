@@ -107,6 +107,7 @@ import { sendPersonalDeliveryNotice } from "./personal-delivery"
 import { createDraft } from "@/lib/db/connector-drafts"
 import type { ConversationOverrideRow, AdapterInstanceRow } from "@/lib/db/connector-types"
 import { resolveCharacterById } from "@/lib/db/characters"
+import { sessionAttentionOf } from "@/lib/db/session-state"
 import { getSettings } from "@/lib/db/settings"
 import type { resolveSendOptions } from "@/lib/claude/build-options"
 import { endSpan } from "@cognia/agent-trace/emitter"
@@ -1403,6 +1404,8 @@ async function insertInboundMessageWithRevision(
       ) {
         const previous = await db.sessionState.get(sessionId)
         await db.sessionState.put({
+          // A snooze or a handled error outlives a new message (ADR-0270 §4).
+          ...sessionAttentionOf(previous),
           sessionId,
           lastReadAt: previous?.lastReadAt ?? 0,
           unreadCount: (previous?.unreadCount ?? 0) + 1,

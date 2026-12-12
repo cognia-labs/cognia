@@ -95,3 +95,18 @@ it("rejects undeclared attributes and invalid enum values at runtime (#28)", () 
   ).toBeNull()
   expect(validateTelemetryEventAttributes("chat.list.view.changed", { view: "deleted" })).toBeNull()
 })
+
+it("accepts the live band's row actions (ADR-0270 §4)", () => {
+  for (const action of ["snooze", "unsnooze", "mark-handled"]) {
+    expect(
+      validateTelemetryEventAttributes("chat.list.row.action", { action, count: 1, bulk: false })
+    ).toEqual({ action, count: 1, bulk: false })
+  }
+  expect(
+    validateTelemetryEventAttributes("chat.list.row.action", {
+      action: "nap",
+      count: 1,
+      bulk: false,
+    })
+  ).toBeNull()
+})

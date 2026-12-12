@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import type { ConversationAttention } from "@/lib/chat/conversation-attention"
 import { EMPTY_CONVERSATION_FILTERS } from "@/lib/chat/conversation-filters"
 import userEvent from "@testing-library/user-event"
 import { createRoot } from "react-dom/client"
@@ -209,10 +210,11 @@ const setConversationFilters = jest.fn()
 const resetConversationFilters = jest.fn()
 let channelListView: "active" | "archived" = "active"
 let pendingConversationReveal: string | null = null
-let mockAttention: { needsYou: Map<string, string[]>; working: Set<string> } = {
-  needsYou: new Map(),
-  working: new Set(),
+/** The live band's state, snooze-free unless a test says otherwise. */
+function attentionOf(over: Partial<ConversationAttention> = {}): ConversationAttention {
+  return { needsYou: new Map(), working: new Set(), snoozed: new Set(), wakeAt: null, ...over }
 }
+let mockAttention: ConversationAttention = attentionOf()
 jest.mock("@/hooks/chat/use-conversation-attention", () => ({
   useConversationAttention: () => mockAttention,
 }))
@@ -464,7 +466,7 @@ beforeEach(() => {
   callQueue.length = 0
   mockDragEndById.clear()
   mockGuildUnread = { dm: 0, teams: new Map<string, number>(), total: 0 }
-  mockAttention = { needsYou: new Map(), working: new Set() }
+  mockAttention = attentionOf()
   selectedGuild = { kind: "dm" }
   collapsedFolderIds = []
   channelListView = "active"
@@ -788,10 +790,10 @@ test("lifts what needs you and what is working above Pinned, as rows a drag cann
   conversationSidebar = { groupBy: "date" }
   callQueue.push(characters, [], undefined)
   const now = Date.now()
-  mockAttention = {
+  mockAttention = attentionOf({
     needsYou: new Map([["waiting", ["approval"]]]),
     working: new Set(["running"]),
-  }
+  })
 
   render(
     <ChannelList
@@ -826,6 +828,49 @@ test("lifts what needs you and what is working above Pinned, as rows a drag cann
   expect(mockSortableItems).toContainEqual(["quiet"])
   expect(mockSortableItems.flat()).not.toContain("waiting")
   expect(mockSortableItems.flat()).not.toContain("running")
+})
+
+test("offers the band's rows Snooze, an errored one Mark handled, and a snoozed one End snooze", async () => {
+  const user = userEvent.setup()
+  conversationSidebar = { groupBy: "date" }
+  callQueue.push(characters, [], undefined)
+  const now = Date.now()
+  mockAttention = attentionOf({
+    needsYou: new Map([["failed", ["error"]]]),
+    snoozed: new Set(["later"]),
+  })
+
+  render(
+    <ChannelList
+      sessions={[
+        baseSession("failed", { updatedAt: now }),
+        baseSession("later", { updatedAt: now - 1 }),
+        baseSession("quiet", { updatedAt: now - 2 }),
+      ]}
+      activeSessionId={null}
+      onSelect={jest.fn()}
+      onNewDirect={jest.fn()}
+      onNewTeamConversation={jest.fn()}
+      onDelete={jest.fn()}
+      onRename={jest.fn()}
+    />
+  )
+
+  const menuOf = (id: string) =>
+    within(screen.getByText(id).closest("li")!).getByRole("button", { name: "actionsMenu" })
+  await user.click(menuOf("failed"))
+  expect(await screen.findByTestId("session-row-dropdown-snooze-failed")).toBeInTheDocument()
+  expect(screen.getByTestId("session-row-dropdown-mark-handled-failed")).toBeInTheDocument()
+  await user.keyboard("{Escape}")
+  // A snoozed row has left the band but keeps the way back.
+  await user.click(menuOf("later"))
+  expect(await screen.findByTestId("session-row-dropdown-unsnooze-later")).toBeInTheDocument()
+  expect(screen.queryByTestId("session-row-dropdown-snooze-later")).toBeNull()
+  await user.keyboard("{Escape}")
+  await user.click(menuOf("quiet"))
+  await screen.findByTestId("session-row-dropdown-rename-quiet")
+  expect(screen.queryByTestId("session-row-dropdown-snooze-quiet")).toBeNull()
+  expect(screen.queryByTestId("session-row-dropdown-unsnooze-quiet")).toBeNull()
 })
 
 test("configures the keyboard sensor with sortable coordinates", () => {

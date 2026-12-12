@@ -16,6 +16,9 @@ type WireRow = {
   unreadCount: number
   updatedAt?: number
   manualUnread?: { at: number; from: number }
+  snoozedUntil?: number
+  errorsHandledThrough?: number
+  attentionAt?: number
 }
 
 function makeTransport(rows: WireRow[], deleted_ids: string[] = [], next_since = 1): Transport {
@@ -141,7 +144,7 @@ it("ignores foreign or unrelated pending reads and accepts legacy Host rows", as
 describe("pending read/unread relay", () => {
   const job = (
     id: string,
-    command: "session_mark_read" | "session_mark_unread",
+    command: "session_mark_read" | "session_mark_unread" | "session_set_attention",
     payload: Record<string, unknown>,
     createdAt: number
   ) => ({
@@ -261,5 +264,67 @@ describe("pending read/unread relay", () => {
       { since: 0 }
     )
     expect(await getDb().sessionState.get("u4")).toMatchObject({ unreadCount: 2 })
+  })
+
+  // ADR-0270 §4: a queued snooze or "Mark handled" survives a pull that
+  // predates it, and a Host row that carries it lands as is.
+  it("keeps the device's snooze and handled mark while its change is queued", async () => {
+    await getDb().sessionState.put({
+      sessionId: "a1",
+      lastReadAt: 10,
+      unreadCount: 0,
+      snoozedUntil: 900,
+      errorsHandledThrough: 300,
+    })
+    await getDb().mobileOutboundQueue.put(
+      job("att", "session_set_attention", { sessionId: "a1", snoozedUntil: 900 }, 1)
+    )
+    await syncSessionState(
+      makeTransport([{ ...wire("a1", 2), errorsHandledThrough: 200, attentionAt: 50 }]),
+      { since: 0 }
+    )
+    expect(await getDb().sessionState.get("a1")).toEqual({
+      sessionId: "a1",
+      lastReadAt: 10,
+      unreadCount: 2,
+      updatedAt: 20,
+      snoozedUntil: 900,
+      errorsHandledThrough: 300,
+      attentionAt: 50,
+    })
+  })
+
+  it("keeps a queued unsnooze over a Host row still snoozed", async () => {
+    await getDb().sessionState.put({ sessionId: "a2", lastReadAt: 10, unreadCount: 0 })
+    await getDb().mobileOutboundQueue.put(
+      job("att2", "session_set_attention", { sessionId: "a2", snoozedUntil: null }, 1)
+    )
+    await syncSessionState(makeTransport([{ ...wire("a2", 0), snoozedUntil: 900 }]), { since: 0 })
+    expect(await getDb().sessionState.get("a2")).not.toHaveProperty("snoozedUntil")
+  })
+
+  it("takes the Host's attention state when nothing is queued", async () => {
+    await getDb().sessionState.put({
+      sessionId: "a3",
+      lastReadAt: 10,
+      unreadCount: 0,
+      snoozedUntil: 1,
+    })
+    await syncSessionState(
+      makeTransport([{ ...wire("a3", 0), snoozedUntil: 900, attentionAt: 60 }]),
+      { since: 0 }
+    )
+    expect(await getDb().sessionState.get("a3")).toMatchObject({
+      snoozedUntil: 900,
+      attentionAt: 60,
+    })
+  })
+
+  it("does not let a queued attention change count as a read or an unread", async () => {
+    await getDb().mobileOutboundQueue.put(
+      job("att3", "session_set_attention", { sessionId: "a4", errorsHandled: true }, 1)
+    )
+    await syncSessionState(makeTransport([wire("a4", 3)]), { since: 0 })
+    expect(await getDb().sessionState.get("a4")).toMatchObject({ unreadCount: 3 })
   })
 })

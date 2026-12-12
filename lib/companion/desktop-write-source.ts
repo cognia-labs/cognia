@@ -721,6 +721,21 @@ export async function dispatchCommand(
       await markSessionUnreadOnHost(sessionId)
       return null
     }
+    case "session_set_attention": {
+      // Only the change itself: the relay adds `caller*` fields to every payload.
+      const { sessionId, snoozedUntil, errorsHandled } = payload
+      const change = {
+        ...(snoozedUntil !== undefined ? { snoozedUntil } : {}),
+        ...(errorsHandled !== undefined ? { errorsHandled } : {}),
+      }
+      const { isSessionAttentionChange, setSessionAttentionOnHost } =
+        await import("@/lib/db/session-state")
+      if (typeof sessionId !== "string" || !sessionId || !isSessionAttentionChange(change)) {
+        throw new Error("Invalid session_set_attention payload")
+      }
+      await setSessionAttentionOnHost(sessionId, change)
+      return null
+    }
     case "session_attach":
       return sessionAttach(payload, partition)
     case "session_detach":

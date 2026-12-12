@@ -686,6 +686,14 @@
     "lockedMenuNote": "Read-only while handed off to another device",
     "markRead": "Mark as read",
     "markUnread": "Mark as unread",
+    "markHandled": "Mark handled",
+    "snooze": "Snooze",
+    "snoozePreset": {
+      "hour": "In 1 hour",
+      "tomorrow": "Tomorrow morning",
+      "tonight": "Tonight"
+    },
+    "unsnooze": "End snooze",
     "moveToFolder": "Move to folder",
     "moveToWorkspace": "Move to workspace",
     "openInCodexApp": "Open in Codex app",

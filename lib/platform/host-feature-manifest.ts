@@ -734,6 +734,8 @@ export function buildLocalHostFeatureManifest({
         "host_state_status",
         "session_mark_read",
         "session_mark_unread",
+        // The live band's snooze and "mark handled" (ADR-0270 §4).
+        "session_set_attention",
         // A capability marker, not a command: `host_state_submit` accepts
         // `expectedTurnId` on steer, follow-up and stop. Advertised as an
         // operation rather than a feature version because clients compare

@@ -197,6 +197,39 @@ describe("<MobileChannelRowActions />", () => {
     expect(props.extraActions.onMarkRead).toHaveBeenCalledWith("s1")
   })
 
+  it("snoozes a live band row from its own page and marks its error handled", async () => {
+    const onSnooze = jest.fn()
+    const onMarkHandled = jest.fn()
+    const { props } = renderActions({
+      attention: { errored: true, snoozed: false },
+      extraActions: { onSnooze, onUnsnooze: jest.fn(), onMarkHandled },
+    })
+    expect(await screen.findByTestId(item("mark-handled"))).toBeInTheDocument()
+    expect(screen.queryByTestId(item("unsnooze"))).toBeNull()
+    fireEvent.click(screen.getByTestId(item("snooze")))
+    expect(screen.queryByTestId(item("rename"))).toBeNull()
+    fireEvent.click(screen.getByTestId(item("snooze-hour")))
+    expect(onSnooze).toHaveBeenCalledWith("s1", expect.any(Number))
+    expect(props.onClose).toHaveBeenCalled()
+  })
+
+  it("ends a snooze, and offers none of it outside the band", async () => {
+    const onUnsnooze = jest.fn()
+    const actions = { onSnooze: jest.fn(), onUnsnooze, onMarkHandled: jest.fn() }
+    const { unmount } = renderActions({
+      attention: { errored: false, snoozed: true },
+      extraActions: actions,
+    })
+    fireEvent.click(await screen.findByTestId(item("unsnooze")))
+    expect(onUnsnooze).toHaveBeenCalledWith("s1")
+    unmount()
+    renderActions({ extraActions: actions })
+    await screen.findByTestId(item("rename"))
+    for (const action of ["snooze", "unsnooze", "mark-handled"]) {
+      expect(screen.queryByTestId(item(action))).toBeNull()
+    }
+  })
+
   it("files into a folder of the conversation's own workspace from a second page", async () => {
     const { props } = renderActions({
       folders: [folder("mine", "w1"), folder("legacy"), folder("foreign", "w2")],

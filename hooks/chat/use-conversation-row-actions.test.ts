@@ -34,9 +34,15 @@ jest.mock("next-intl", () => ({
 }))
 const markSessionRead = jest.fn(async (_id: string) => {})
 const markSessionUnread = jest.fn(async (_id: string) => {})
+const setSessionAttention = jest.fn(async (_id: string, _change: unknown) => {})
 jest.mock("@/lib/db/session-state", () => ({
   markSessionRead: (id: string) => markSessionRead(id),
   markSessionUnread: (id: string) => markSessionUnread(id),
+  setSessionAttention: (id: string, change: unknown) => setSessionAttention(id, change),
+}))
+let attentionWritable = true
+jest.mock("@/hooks/chat/use-session-attention-writable", () => ({
+  useSessionAttentionWritable: () => attentionWritable,
 }))
 const writeClipboardText = jest.fn(async (_text: string) => {})
 jest.mock("@/lib/tauri/clipboard", () => ({
@@ -97,6 +103,7 @@ describe("useConversationRowActions", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     tauri = false
+    attentionWritable = true
   })
 
   it("tracks and delegates every row and bulk action", async () => {
@@ -434,6 +441,46 @@ describe("useConversationRowActions", () => {
       await waitFor(() => expect(markSessionUnread).toHaveBeenCalledWith("one"))
       await waitFor(() => expect(markSessionRead).toHaveBeenCalledWith("one"))
       expect(trackRowAction).toHaveBeenCalledWith("mark-unread")
+    })
+
+    it("snoozes, unsnoozes and marks handled — even while the row is handed off", async () => {
+      const { result } = renderHook(() =>
+        useConversationRowActions({
+          ...callbacks(),
+          resolveSessions: lookup([row("one", { handoffLock: LOCK })]),
+        })
+      )
+      act(() => {
+        result.current.extraActions.onSnooze?.("one", 5_000)
+        result.current.extraActions.onUnsnooze?.("one")
+        result.current.extraActions.onMarkHandled?.("one")
+      })
+      await waitFor(() => expect(setSessionAttention).toHaveBeenCalledTimes(3))
+      expect(setSessionAttention.mock.calls).toEqual([
+        ["one", { snoozedUntil: 5_000 }],
+        ["one", { snoozedUntil: null }],
+        ["one", { errorsHandled: true }],
+      ])
+      expect(trackRowAction).toHaveBeenCalledWith("snooze")
+      expect(trackRowAction).toHaveBeenCalledWith("unsnooze")
+      expect(trackRowAction).toHaveBeenCalledWith("mark-handled")
+    })
+
+    it("names a refused snooze in a toast", async () => {
+      setSessionAttention.mockRejectedValueOnce(new Error("old host"))
+      const { result } = renderHook(() => useConversationRowActions({ ...callbacks() }))
+      act(() => result.current.extraActions.onSnooze?.("one", 5_000))
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith("actionFailed.snooze", { description: "old host" })
+      )
+    })
+
+    it("offers no live band action where the Host cannot store it", () => {
+      attentionWritable = false
+      const { result } = renderHook(() => useConversationRowActions({ ...callbacks() }))
+      expect(result.current.extraActions.onSnooze).toBeUndefined()
+      expect(result.current.extraActions.onUnsnooze).toBeUndefined()
+      expect(result.current.extraActions.onMarkHandled).toBeUndefined()
     })
 
     it("marks a selection read in one action", async () => {

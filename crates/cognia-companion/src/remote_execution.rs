@@ -2923,6 +2923,7 @@ mod tests {
             "session_detach",
             "session_mark_read",
             "session_mark_unread",
+            "session_set_attention",
         ] {
             let descriptor = super::super::command_manifest::descriptor(arm).unwrap();
             let mut request = execution_request(
@@ -2950,7 +2951,10 @@ mod tests {
                     request.args = json!({"callerPartition":true, "mode":"observe"});
                     assert!(authorize_capability(&request, descriptor).is_ok());
                 }
-                if matches!(arm, "session_mark_read" | "session_mark_unread") {
+                if matches!(
+                    arm,
+                    "session_mark_read" | "session_mark_unread" | "session_set_attention"
+                ) {
                     request.principal.authorization_capabilities = Some(vec!["client.read".into()]);
                     assert_eq!(
                         authorize_capability(&request, descriptor).unwrap_err().code,

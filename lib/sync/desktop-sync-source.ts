@@ -33,6 +33,7 @@ import { CROSS_PLATFORM_SETTING_KEYS } from "@cognia/agent-config-types/settings
 import type { WorkflowRunRow } from "@/types/workflow/visual"
 import type { ExecutionRun } from "@/types/execution/run"
 import type { TerminalHistoryRow } from "@/lib/db/terminal-history"
+import { sessionStateSyncWatermark, type SessionStateRow } from "@/lib/db/session-state"
 import type {
   ConnectorDraftRow,
   ConnectorHeartbeatRow,
@@ -1018,10 +1019,15 @@ async function readExecutionRunsDelta(since: number): Promise<SyncDelta<Executio
  */
 async function readSessionStateDelta(since: number): Promise<SyncDelta<unknown>> {
   const all = await getDb().sessionState.toArray()
+  // A row crosses when its unread pointer or its attention state (snooze,
+  // handled errors; ADR-0270 §4) moved. The wire `updatedAt` stays the unread
+  // watermark a device read reports back, so the cursor reads both instead.
   const rows = all
+    .filter((row) => sessionStateSyncWatermark(row) > since)
     .map((row) => ({ ...row, id: row.sessionId, updatedAt: row.updatedAt ?? row.lastReadAt ?? 0 }))
-    .filter((row) => row.updatedAt > since)
-  return finalizeDelta("sessionState", rows as UpdatedAtRow[], since)
+  return finalizeDelta("sessionState", rows as UpdatedAtRow[], since, false, (row) =>
+    sessionStateSyncWatermark(row as unknown as SessionStateRow)
+  )
 }
 
 /**

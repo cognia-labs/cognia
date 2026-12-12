@@ -11401,6 +11401,7 @@
         "folderCreate": "无法创建文件夹。",
         "folderDelete": "无法删除该文件夹。",
         "folderRename": "无法重命名该文件夹。",
+        "markHandled": "无法将出错标记为已处理。",
         "markRead": "无法将该会话标为已读。",
         "markUnread": "无法将该会话标为未读。",
         "move": "无法移动该会话。",
@@ -11408,8 +11409,10 @@
         "pin": "无法置顶该会话。",
         "rename": "无法重命名该会话。",
         "reorder": "无法保存新的排序。",
+        "snooze": "无法设置稍后提醒。",
         "unarchive": "无法恢复该会话。",
-        "unpin": "无法取消置顶该会话。"
+        "unpin": "无法取消置顶该会话。",
+        "unsnooze": "无法取消稍后提醒。"
       },
       "actionLocked": "该会话正在交接到另一台设备，期间为只读。",
       "undoFailed": "无法撤销该操作。"
@@ -16174,6 +16177,7 @@
       "handoffReadonly": "设备接力后只读",
       "handoffStatus": "设备接力状态",
       "lockedMenuNote": "已交接到另一台设备，期间为只读",
+      "markHandled": "标记已处理",
       "markRead": "标为已读",
       "markUnread": "标为未读",
       "moveDown": "下移",
@@ -16198,8 +16202,15 @@
       "returnedFromCodexApp": "已将 Codex 最新快照导入为关联对话。",
       "select": "选择",
       "selectedState": "已选中",
+      "snooze": "稍后提醒",
+      "snoozePreset": {
+        "hour": "1 小时后",
+        "tomorrow": "明天早上",
+        "tonight": "今晚"
+      },
       "unarchive": "取消归档",
       "unpin": "取消置顶",
+      "unsnooze": "取消稍后提醒",
       "untitled": "（无标题）"
     },
     "shell": {

@@ -69,6 +69,10 @@ import {
   useConversationListModel,
 } from "@/hooks/chat/use-conversation-list-model"
 import { useConversationAttention } from "@/hooks/chat/use-conversation-attention"
+import {
+  conversationRowAttention,
+  type ConversationRowAttention,
+} from "@/lib/chat/conversation-attention"
 import { useConversationOrderFreeze } from "@/hooks/chat/use-conversation-order-freeze"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import {
@@ -1423,6 +1427,7 @@ function ChannelListBodyImpl({
   const runningIds = useMemo(() => inFlightIdSet(runStatusById), [runStatusById])
   // What needs you and what is working, lifted above Pinned (ADR-0270 §4).
   const attention = useConversationAttention()
+  const rowAttention = useMemo(() => conversationRowAttention(attention), [attention])
   const resetConversationFilters = filterController.actions.reset
 
   // One clock for the whole list, in the zone the rows print their times in:
@@ -3049,6 +3054,7 @@ function ChannelListBodyImpl({
                 onJumpToParent={handleJumpToParent}
                 extraActions={extraActions}
                 runStatusById={runStatusById}
+                rowAttention={rowAttention}
                 unreadIds={unreadIds}
                 tabStopId={tabStopId}
                 onRowFocus={handleRowFocus}
@@ -4074,6 +4080,7 @@ function ConversationSectionsImpl({
   onJumpToParent,
   extraActions,
   runStatusById,
+  rowAttention,
   unreadIds,
   tabStopId,
   onRowFocus,
@@ -4162,6 +4169,8 @@ function ConversationSectionsImpl({
   extraActions?: ConversationRowExtraActions
   /** Non-idle turn state per conversation. */
   runStatusById?: ReadonlyMap<string, ChatStatus>
+  /** Each band (or snoozed) row's part in the live band, for its menu. */
+  rowAttention: ReadonlyMap<string, ConversationRowAttention>
   /** Conversations with unread messages, badges on or off. */
   unreadIds: ReadonlySet<string>
   /**
@@ -4258,6 +4267,7 @@ function ConversationSectionsImpl({
     onJumpToParent,
     extraActions,
     runStatus: runStatusById?.get(s.id),
+    attention: rowAttention.get(s.id),
     isUnread: s.archivedAt == null && unreadIds.has(s.id),
     tabbable: s.id === tabStopId,
     onRowFocus,

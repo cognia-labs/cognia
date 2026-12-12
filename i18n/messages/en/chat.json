@@ -2975,13 +2975,16 @@
       "folderRename": "Couldn't rename the folder.",
       "markRead": "Couldn't mark the conversation as read.",
       "markUnread": "Couldn't mark the conversation as unread.",
+      "markHandled": "Couldn't mark the error as handled.",
       "move": "Couldn't move the conversation.",
       "moveWorkspace": "Couldn't move the conversation to that workspace.",
       "pin": "Couldn't pin the conversation.",
       "rename": "Couldn't rename the conversation.",
       "reorder": "Couldn't save the new order.",
+      "snooze": "Couldn't snooze the conversation.",
       "unarchive": "Couldn't restore the conversation.",
-      "unpin": "Couldn't unpin the conversation."
+      "unpin": "Couldn't unpin the conversation.",
+      "unsnooze": "Couldn't end the snooze."
     },
     "actionLocked": "This conversation is read-only while it is handed off to another device.",
     "undoFailed": "Couldn't undo that change."

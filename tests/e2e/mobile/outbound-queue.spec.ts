@@ -46,6 +46,7 @@ const COMMAND_KINDS = [
   // Per-session read/unread relay (`lib/db/session-state.ts`)
   "session_mark_read",
   "session_mark_unread",
+  "session_set_attention",
   // Connector subsystem
   "connector_send",
   "connector_approve_draft",

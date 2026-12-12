@@ -1,10 +1,13 @@
 /** @jest-environment jsdom */
 
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 
 type Approval = { status?: string }
 let mockChat: {
-  sessions?: Record<string, { status?: string; pendingApprovals?: Approval[] } | undefined>
+  sessions?: Record<
+    string,
+    { status?: string; pendingApprovals?: Approval[]; errorAt?: number | null } | undefined
+  >
 } = {}
 let mockAsk: {
   active: { sessionId?: string } | null
@@ -22,6 +25,21 @@ jest.mock("@/stores/agent/external-elicitation-store", () => ({
   useExternalElicitationStore: <T>(selector: (s: typeof mockElicitation) => T): T =>
     selector(mockElicitation),
 }))
+// The `sessionState` rows the live query answers with, and the ids it was asked for.
+let mockStates: Array<Record<string, unknown>> = []
+const askedFor: string[][] = []
+jest.mock("@/lib/db/session-state", () => ({
+  getSessionStates: (ids: readonly string[]) => {
+    askedFor.push([...ids])
+    return Promise.resolve([])
+  },
+}))
+jest.mock("@/hooks/data/use-client-live-query", () => ({
+  useClientLiveQuery: (query: () => unknown) => {
+    query()
+    return mockStates
+  },
+}))
 
 import { NO_CONVERSATION_ATTENTION } from "@/lib/chat/conversation-attention"
 
@@ -31,6 +49,8 @@ beforeEach(() => {
   mockChat = {}
   mockAsk = { active: null, queue: [] }
   mockElicitation = { bySession: {} }
+  mockStates = []
+  askedFor.length = 0
 })
 
 describe("useConversationAttention", () => {
@@ -75,5 +95,53 @@ describe("useConversationAttention", () => {
     mockChat = { sessions: { run: { status: "streaming" } } }
     rerender()
     expect(result.current).toBe(first)
+  })
+
+  // ADR-0270 §4.
+  it("asks sessionState only about the conversations a signal names", () => {
+    mockChat = {
+      sessions: {
+        run: { status: "streaming" },
+        quiet: { status: "idle" },
+        broken: { status: "error", errorAt: 50 },
+      },
+    }
+    renderHook(() => useConversationAttention())
+    expect(askedFor.at(-1)).toEqual(["broken", "run"])
+  })
+
+  it("keeps a handled error and a snoozed row out of the band", () => {
+    mockChat = {
+      sessions: {
+        broken: { status: "error", errorAt: 50 },
+        run: { status: "streaming" },
+      },
+    }
+    mockStates = [
+      { sessionId: "broken", errorsHandledThrough: 60 },
+      { sessionId: "run", snoozedUntil: Date.now() + 60_000 },
+    ]
+    const { result } = renderHook(() => useConversationAttention())
+    expect(result.current.needsYou.size).toBe(0)
+    expect(result.current.working.size).toBe(0)
+    expect([...result.current.snoozed]).toEqual(["run"])
+  })
+
+  it("lets a snoozed row back when its snooze ends", () => {
+    jest.useFakeTimers()
+    try {
+      const start = Date.now()
+      mockChat = { sessions: { run: { status: "streaming" } } }
+      mockStates = [{ sessionId: "run", snoozedUntil: start + 1_000 }]
+      const { result } = renderHook(() => useConversationAttention())
+      expect(result.current.working.has("run")).toBe(false)
+      act(() => {
+        jest.advanceTimersByTime(1_000)
+      })
+      expect(result.current.working.has("run")).toBe(true)
+      expect(result.current.wakeAt).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

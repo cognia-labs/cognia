@@ -1707,7 +1707,7 @@ mod tests {
 
     #[tokio::test]
     async fn member_unread_writes_require_a_partition_and_live_membership() {
-        for arm in ["session_mark_read", "session_mark_unread"] {
+        for arm in ["session_mark_read", "session_mark_unread", "session_set_attention"] {
             let member = Fake { result: 1, calls: AtomicUsize::new(0), workspaces: Mutex::new(vec![]) };
             for execution in [false, true] {
                 decide_with_person_fleet(DeploymentMode::MultiTenant, execution, false, &member,

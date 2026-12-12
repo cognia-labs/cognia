@@ -12,6 +12,10 @@ jest.mock("@/lib/headless/person-agent/policy", () => ({
 jest.mock("@/lib/db/session-state", () => ({
   markSessionReadOnHost: jest.fn(),
   markSessionUnreadOnHost: jest.fn(),
+  setSessionAttentionOnHost: jest.fn(),
+  isSessionAttentionChange:
+    jest.requireActual<typeof import("@/lib/db/session-state")>("@/lib/db/session-state")
+      .isSessionAttentionChange,
 }))
 
 import "fake-indexeddb/auto"
@@ -3727,6 +3731,47 @@ describe("dispatchCommand: session_mark_unread", () => {
       expect(mark).toHaveBeenCalledTimes(1)
     } finally {
       mark.mockReset()
+    }
+  })
+})
+
+describe("dispatchCommand: session_set_attention", () => {
+  it("validates the change and delegates to Host authority", async () => {
+    const state = await import("@/lib/db/session-state")
+    const set = (state.setSessionAttentionOnHost as jest.Mock).mockResolvedValue(undefined)
+    try {
+      await expect(
+        dispatchCommand("session_set_attention", { sessionId: "s1", snoozedUntil: 5_000 })
+      ).resolves.toBeNull()
+      await expect(
+        dispatchCommand("session_set_attention", { sessionId: "s1", snoozedUntil: null })
+      ).resolves.toBeNull()
+      await expect(
+        dispatchCommand("session_set_attention", {
+          sessionId: "s1",
+          errorsHandled: true,
+          callerDeviceId: "phone",
+        })
+      ).resolves.toBeNull()
+      expect(set.mock.calls).toEqual([
+        ["s1", { snoozedUntil: 5_000 }],
+        ["s1", { snoozedUntil: null }],
+        ["s1", { errorsHandled: true }],
+      ])
+      for (const bad of [
+        { sessionId: "", snoozedUntil: 5_000 },
+        { snoozedUntil: 5_000 },
+        { sessionId: "s1" },
+        { sessionId: "s1", snoozedUntil: -1 },
+        { sessionId: "s1", errorsHandled: false },
+      ]) {
+        await expect(dispatchCommand("session_set_attention", bad)).rejects.toThrow(
+          "Invalid session_set_attention payload"
+        )
+      }
+      expect(set).toHaveBeenCalledTimes(3)
+    } finally {
+      set.mockReset()
     }
   })
 })

@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import "@/components/interactions/test-pointer-polyfill"
+import type { ConversationAttention } from "@/lib/chat/conversation-attention"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -75,9 +76,12 @@ const sessionStatesRef: {
   value: Array<{ sessionId: string; lastReadAt: number; unreadCount: number }>
 } = { value: [] }
 const markSessionRead = jest.fn(async (_id: string) => undefined)
+const setSessionAttention = jest.fn(async (_id: string, _change: unknown) => undefined)
 jest.mock("@/lib/db/session-state", () => ({
   listSessionStates: () => sessionStatesRef.value,
   markSessionRead: (id: string) => markSessionRead(id),
+  setSessionAttention: (id: string, change: unknown) => setSessionAttention(id, change),
+  sessionAttentionWritableIn: () => true,
 }))
 
 const teamsRef: { value: Array<{ id: string; name: string }> } = { value: [] }
@@ -267,10 +271,11 @@ let historySearchState = {
   loading: false,
   error: null as Error | null,
 }
-let mockAttention: { needsYou: Map<string, string[]>; working: Set<string> } = {
-  needsYou: new Map(),
-  working: new Set(),
+/** The live band's state, snooze-free unless a test says otherwise. */
+function attentionOf(over: Partial<ConversationAttention> = {}): ConversationAttention {
+  return { needsYou: new Map(), working: new Set(), snoozed: new Set(), wakeAt: null, ...over }
 }
+let mockAttention: ConversationAttention = attentionOf()
 jest.mock("@/hooks/chat/use-conversation-attention", () => ({
   useConversationAttention: () => mockAttention,
 }))
@@ -386,6 +391,7 @@ describe("<MobileChannelList />", () => {
   beforeEach(() => {
     listSessionBranches.mockClear()
     markSessionRead.mockClear()
+    setSessionAttention.mockClear()
     dateTimeMock.mockClear()
     toastSuccess.mockReset()
     toastError.mockReset()
@@ -418,7 +424,7 @@ describe("<MobileChannelList />", () => {
     trackViewChangedMock.mockClear()
     deleteSessionsRoutedMock.mockClear()
     filterControllerMock.mockClear()
-    mockAttention = { needsYou: new Map(), working: new Set() }
+    mockAttention = attentionOf()
   })
 
   describe("layout", () => {
@@ -462,7 +468,7 @@ describe("<MobileChannelList />", () => {
     // ADR-0270 §4: the same live band as the desktop sidebar.
     it("lifts what needs you and what is working above Pinned, each row once", () => {
       conversationSidebar = { groupBy: "date" }
-      mockAttention = { needsYou: new Map([["s1", ["question"]]]), working: new Set(["s3"]) }
+      mockAttention = attentionOf({ needsYou: new Map([["s1", ["question"]]]), working: new Set(["s3"]) })
       renderList()
       expect(screen.getByTestId("mobile-channel-needs-you")).toHaveTextContent("Needs you")
       expect(screen.getByTestId("mobile-channel-working")).toHaveTextContent("Working")
@@ -1024,6 +1030,19 @@ describe("<MobileChannelList />", () => {
       fireEvent.contextMenu(screen.getByTestId("mobile-channel-row-s2"))
       fireEvent.click(await screen.findByTestId("session-row-sheet-mark-read-s2"))
       await waitFor(() => expect(markSessionRead).toHaveBeenCalledWith("s2"))
+    })
+
+    it("snoozes a live band row from the sheet", async () => {
+      mockAttention = attentionOf({ needsYou: new Map([["s2", ["error"]]]) })
+      renderList()
+      fireEvent.contextMenu(screen.getByTestId("mobile-channel-row-s2"))
+      fireEvent.click(await screen.findByTestId("session-row-sheet-snooze-s2"))
+      fireEvent.click(screen.getByTestId("session-row-sheet-snooze-tomorrow-s2"))
+      await waitFor(() =>
+        expect(setSessionAttention).toHaveBeenCalledWith("s2", {
+          snoozedUntil: expect.any(Number),
+        })
+      )
     })
 
     it("files a conversation into a folder from the sheet", async () => {

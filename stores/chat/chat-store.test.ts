@@ -108,6 +108,30 @@ describe("useChatStore", () => {
     await Promise.resolve()
   })
 
+  // ADR-0270 §4: "Mark handled" compares with when the error began.
+  it("stamps when an error begins, keeps it while erroring, and clears it on leaving", () => {
+    const now = jest.spyOn(Date, "now").mockReturnValue(1_000)
+    try {
+      const chat = useChatStore.getState()
+      chat.replaceSessionMessages("err-a", [msg("u1")])
+      chat.setSessionStatus("err-a", "streaming")
+      expect(useChatStore.getState().sessions["err-a"].errorAt).toBeNull()
+      chat.setSessionError("err-a", "boom")
+      expect(useChatStore.getState().sessions["err-a"].status).toBe("error")
+      expect(useChatStore.getState().sessions["err-a"].errorAt).toBe(1_000)
+      now.mockReturnValue(2_000)
+      chat.setSessionError("err-a", "boom again")
+      expect(useChatStore.getState().sessions["err-a"].errorAt).toBe(1_000)
+      chat.setSessionStatus("err-a", "streaming")
+      expect(useChatStore.getState().sessions["err-a"].errorAt).toBeNull()
+      now.mockReturnValue(3_000)
+      chat.setSessionStatus("err-a", "error")
+      expect(useChatStore.getState().sessions["err-a"].errorAt).toBe(3_000)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   it("does not relabel a completed turn when a later draft fails before admission", () => {
     const chat = useChatStore.getState()
     chat.replaceSessionMessages("resume-a", [msg("u1")])

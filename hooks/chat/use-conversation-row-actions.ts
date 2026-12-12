@@ -31,10 +31,11 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
+import { useSessionAttentionWritable } from "@/hooks/chat/use-session-attention-writable"
 import { useSessionWrite, type SessionWriteAction } from "@/hooks/chat/use-session-write"
 import { buildConversationLink } from "@/lib/chat/message-permalink"
 import { nextAfterRemoval } from "@/lib/chat/next-after-removal"
-import { markSessionRead, markSessionUnread } from "@/lib/db/session-state"
+import { markSessionRead, markSessionUnread, setSessionAttention } from "@/lib/db/session-state"
 import { isTauri } from "@/lib/tauri"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
 import { trackConversationRowAction } from "@/lib/telemetry/conversation-list-events"
@@ -47,6 +48,14 @@ type Write<A extends unknown[]> = (...args: A) => void | Promise<unknown>
 export interface ConversationRowExtraActions {
   onMarkRead?: (id: string) => void
   onMarkUnread?: (id: string) => void
+  /**
+   * The live band's personal actions (ADR-0270 §4): hold a row out of the
+   * band until `until`, lift that snooze, or mark its current error handled.
+   * Absent where the Host cannot store them (an older paired Host).
+   */
+  onSnooze?: (id: string, until: number) => void
+  onUnsnooze?: (id: string) => void
+  onMarkHandled?: (id: string) => void
   /** Branch the whole conversation into a new, linked one. */
   onBranch?: (id: string) => void
   /** Copy a link that opens this conversation. */
@@ -381,6 +390,7 @@ export function useConversationRowActions(options: UseConversationRowActionsOpti
   const closeExport = useCallback(() => setExportSessionId(null), [])
 
   const hasBranch = Boolean(options.onBranch)
+  const attentionWritable = useSessionAttentionWritable()
   const extraActions = useMemo<ConversationRowExtraActions>(
     () => ({
       onMarkRead: (id: string) => {
@@ -391,6 +401,28 @@ export function useConversationRowActions(options: UseConversationRowActionsOpti
         void trackConversationRowAction("mark-unread")
         void runWrite("markUnread", rowsFor([id]), () => markSessionUnread(id))
       },
+      ...(attentionWritable
+        ? {
+            onSnooze: (id: string, until: number) => {
+              void trackConversationRowAction("snooze")
+              void runWrite("snooze", rowsFor([id]), () =>
+                setSessionAttention(id, { snoozedUntil: until })
+              )
+            },
+            onUnsnooze: (id: string) => {
+              void trackConversationRowAction("unsnooze")
+              void runWrite("unsnooze", rowsFor([id]), () =>
+                setSessionAttention(id, { snoozedUntil: null })
+              )
+            },
+            onMarkHandled: (id: string) => {
+              void trackConversationRowAction("mark-handled")
+              void runWrite("markHandled", rowsFor([id]), () =>
+                setSessionAttention(id, { errorsHandled: true })
+              )
+            },
+          }
+        : {}),
       onBranch: hasBranch
         ? (id: string) => {
             void trackConversationRowAction("branch")
@@ -424,7 +456,7 @@ export function useConversationRowActions(options: UseConversationRowActionsOpti
         setExportSessionId(id)
       },
     }),
-    [runWrite, rowsFor, hasBranch]
+    [runWrite, rowsFor, hasBranch, attentionWritable]
   )
 
   return { rowActions, extraActions, exportSessionId, closeExport }
