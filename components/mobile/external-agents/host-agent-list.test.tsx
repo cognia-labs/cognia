@@ -81,7 +81,6 @@ function setHost(over: Partial<HostExternalAgentConfigsState> = {}) {
     update: jest.fn(async () => true),
     remove: jest.fn(async () => true),
     retryCleanup: jest.fn(async () => true),
-    remove: jest.fn(async () => true),
     copyLocal: jest.fn(async () => {}),
     create: jest.fn(),
     duplicate: jest.fn(),
