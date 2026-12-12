@@ -640,6 +640,7 @@ impl DockerSandboxBackend {
         .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn prepare_remote(
         &self,
         config: ExternalAgentSpawnConfig,
@@ -649,6 +650,7 @@ impl DockerSandboxBackend {
         gateway: Option<cognia_external_agent::spawn_authority::GatewayAuthority>,
         tool_hosts: Vec<crate::runtime::ToolHostService>,
         nonce: String,
+        requested: super::receipts::Requested,
     ) -> Result<String, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
         self.ensure_remote_reaper();
@@ -820,26 +822,27 @@ impl DockerSandboxBackend {
 
         let lock = self.stage_lock(&format!("remote:{key}"));
         let _guard = lock.lock().await;
-        let (instance, fresh, claim) = match persistent {
+        let (instance, start_kind, claim) = match persistent {
             true => match self
                 .retained_remote_instance(&key, &id, &ask, &mut leases._prepare)
                 .await?
             {
-                Some((instance, claim)) => (instance, false, Some(claim)),
+                Some((instance, claim, kind)) => (instance, kind, Some(claim)),
                 None => (
                     self.provision_instance(&request, persistent, &ask, &mut leases._prepare)
                         .await?,
-                    true,
+                    StartKind::New,
                     None,
                 ),
             },
             false => (
                 self.provision_instance(&request, persistent, &ask, &mut leases._prepare)
                     .await?,
-                true,
+                StartKind::New,
                 None,
             ),
         };
+        let fresh = start_kind == StartKind::New;
         // Until the session owns it, a failure destroys what was created.
         let mut teardown = InstanceTeardown {
             backend: self.own.clone(),
@@ -972,10 +975,45 @@ impl DockerSandboxBackend {
         );
         placement["deliveryRecordId"] = json!(session);
         sink.sandbox_placement(&id, &placement);
+        // ADR-0269 C8: a persistent instance outlives the session and serves
+        // others; an ephemeral one is released once its work is published,
+        // and what was written in it goes with it.
+        let receipt = super::receipts::RunReceipt::start(
+            &id,
+            &instance,
+            super::receipts::draft(
+                &remote.provider_id,
+                remote.provisioner.kind(),
+                requested,
+                super::receipts::remote_limits(&request.size, request.lifetime),
+                ask.waits.summary(),
+                start_kind,
+                if persistent {
+                    FilesRecovery::Kept
+                } else {
+                    FilesRecovery::Lost
+                },
+            ),
+            if persistent {
+                super::receipts::Measured::SharedRuntime
+            } else {
+                super::receipts::Measured::Container
+            },
+            Arc::clone(&self.api),
+            Arc::clone(&sink),
+        );
         let cleanup: Arc<dyn ContainerApi> = cleanup;
-        let id = self
-            .runners
-            .adopt_scoped(config, running, Some(placement), sink, cleanup);
+        let id = self.runners.adopt_scoped_holding(
+            config,
+            running,
+            Some(placement),
+            sink,
+            cleanup,
+            RunnerAttachments {
+                hold: None,
+                observer: Some(receipt),
+            },
+        );
         self.finish_gateway_spawn(id, gateway, tool_hosts, nonce)
             .await
     }
@@ -991,7 +1029,7 @@ impl DockerSandboxBackend {
         agent_id: &str,
         ask: &LeaseAsk,
         prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
-    ) -> Result<Option<(String, RemoteClaim)>, SandboxSpawnError> {
+    ) -> Result<Option<(String, RemoteClaim, StartKind)>, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
         let owned = self
             .api
@@ -1087,6 +1125,12 @@ impl DockerSandboxBackend {
         let Some(state) = state else {
             return Ok(None);
         };
+        // Started again, it kept its files but not its processes.
+        let kind = if state.running {
+            StartKind::WarmRuntime
+        } else {
+            StartKind::ResumedRuntime
+        };
         if !state.running {
             if let Err(error) = self.api.start_runtime(&existing.id).await {
                 log::info!(
@@ -1102,7 +1146,7 @@ impl DockerSandboxBackend {
                 };
             }
         }
-        Ok(Some((existing.id, claim)))
+        Ok(Some((existing.id, claim, kind)))
     }
 
     /// When the sweep is reclaiming `instance`, wait (up to
@@ -2764,9 +2808,11 @@ mod tests {
     use crate::docker::tests::{admitted, command, config as driver_config, report, spawn_config, spec, FakeAdmission};
     use crate::remote::fake::{FakeRemote, GitAnswer};
     use cognia_external_agent::exec_backend::test_support::RecordingAgentEmitter;
+    use cognia_external_agent::container_backend::{ContainerExitState, ProviderEnd, UsageSample};
     use cognia_external_agent::exec_backend::{
-        EmitterEventSink, PLACEMENT_CHANNEL, WORKSPACE_PUBLISH_CHANNEL,
+        EmitterEventSink, PLACEMENT_CHANNEL, SANDBOX_RECEIPT_CHANNEL, WORKSPACE_PUBLISH_CHANNEL,
     };
+    use cognia_external_agent::sandbox_receipt::ExitReason;
     use cognia_external_agent::sandbox_routing_backend::SandboxErrorKind;
 
     const TOKEN: &str = "ghs_never_in_the_sandbox";
@@ -3799,6 +3845,110 @@ mod tests {
         remote.fake.provisions.lock()[0].labels[RUNTIME_KEY_LABEL].clone()
     }
 
+    fn receipts(remote: &Remote) -> Vec<Value> {
+        remote.events(SANDBOX_RECEIPT_CHANNEL)
+    }
+
+    fn limit(receipt: &Value, dimension: &str) -> Value {
+        receipt["limits"]
+            .as_array()
+            .expect("limits")
+            .iter()
+            .find(|limit| limit["dimension"] == dimension)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {dimension} limit"))
+    }
+
+    #[tokio::test]
+    async fn an_ephemeral_remote_run_leaves_a_receipt_held_to_its_size_class() {
+        let environment = spec(EgressTier::Off, None);
+        let fake = FakeRemote::new("fake");
+        // The provider reports a rate, as the Kubernetes metrics API does.
+        fake.usage.lock().insert(
+            "instance-1".into(),
+            UsageSample {
+                memory_used_bytes: Some(512 * 1024 * 1024),
+                cpu_millicores: Some(500),
+                ..UsageSample::default()
+            },
+        );
+        let remote = Remote::new(fake, environment.clone(), 2);
+        let id = remote
+            .spawn(remote_config("agent-1", &environment))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        remote.exit_session();
+        remote
+            .until("the receipt", |remote| !receipts(remote).is_empty())
+            .await;
+
+        let payload = receipts(&remote).remove(0);
+        assert_eq!(payload["agentId"], id.as_str());
+        let receipt = &payload["receipt"];
+        assert_eq!(receipt["provider"], "cloud");
+        assert_eq!(receipt["driver"], "fake");
+        assert_eq!(receipt["start"]["kind"], "new");
+        assert_eq!(receipt["recovery"]["files"], "lost");
+        assert_eq!(receipt["exit"], json!({"reason": "completed", "code": 0}));
+        for (dimension, value) in [
+            ("cpuMillis", 1500),
+            ("memoryMib", 4096),
+            ("diskMib", 10_240),
+            ("lifetimeSecs", 3600),
+        ] {
+            assert_eq!(
+                limit(receipt, dimension),
+                json!({"dimension": dimension, "requested": value, "effective": value, "enforced": true}),
+            );
+        }
+        assert_eq!(receipt["usage"]["peakMemoryMib"]["source"], "sampled");
+        assert_eq!(receipt["usage"]["peakMemoryMib"]["value"], 512);
+        assert_eq!(receipt["usage"]["cpuMs"]["source"], "sampled");
+    }
+
+    #[tokio::test]
+    async fn a_session_in_a_kept_instance_says_how_it_started_and_what_the_provider_ended() {
+        let (remote, environment) = persistent_idle_instance(2).await;
+        remote
+            .until("the first receipt", |remote| !receipts(remote).is_empty())
+            .await;
+        let first = receipts(&remote).remove(0);
+        assert_eq!(first["receipt"]["start"]["kind"], "new");
+        assert_eq!(first["receipt"]["recovery"]["files"], "kept");
+        // The instance serves every session; none has its usage to itself.
+        assert_eq!(
+            first["receipt"]["usage"]["cpuMs"],
+            json!({"source": "unavailable", "reason": "shared_runtime"}),
+        );
+
+        let id = remote
+            .spawn(remote_config("agent-2", &environment))
+            .await
+            .unwrap();
+        remote.fake.exit_states.lock().insert(
+            "instance-1".into(),
+            ContainerExitState {
+                ended: Some(ProviderEnd {
+                    reason: ExitReason::Evicted,
+                    detail: Some("The node was low on resource: memory.".into()),
+                }),
+                ..ContainerExitState::default()
+            },
+        );
+        remote.exit_session();
+        remote
+            .until("the second receipt", |remote| receipts(remote).len() == 2)
+            .await;
+        let second = receipts(&remote).remove(1);
+        assert_eq!(second["agentId"], id.as_str());
+        assert_eq!(second["receipt"]["start"]["kind"], "warm_runtime");
+        assert_eq!(
+            second["receipt"]["exit"],
+            json!({"reason": "evicted", "code": 0, "detail": "The node was low on resource: memory."}),
+        );
+    }
+
     async fn persistent_idle_instance(limit: u32) -> (Remote, EnvironmentSpec) {
         let mut environment = spec(EgressTier::Off, None);
         environment.lifecycle = SandboxLifecycleKind::Persistent;
@@ -3818,7 +3968,7 @@ mod tests {
         let (remote, _environment) = persistent_idle_instance(2).await;
         tokio::time::advance(Duration::from_secs(601)).await;
         // A spawn has chosen the idle instance and is still attaching.
-        let (instance, claim) = remote
+        let (instance, claim, kind) = remote
             .backend
             .retained_remote_instance(
                 &provisioned_key(&remote),
@@ -3830,6 +3980,7 @@ mod tests {
             .unwrap()
             .expect("the retained instance");
         assert_eq!(instance, "instance-1");
+        assert_eq!(kind, StartKind::WarmRuntime, "it was still running");
 
         remote.backend.sweep_remote_instances().await;
         assert!(remote.fake.removed.lock().is_empty(), "claimed, so not reclaimed");

@@ -246,4 +246,13 @@
   - 展示：放置徽标加上一次运行的结束方式、峰值内存和等待时长；运行详情列出该回合启动的所有沙箱的完整回执。
   - 顺带修复：`external-agent://workspace-publish` 一直没有登记到 companion 频道目录，配对客户端收不到。现在和回执频道一起登记。
   - 未覆盖：headless Host 和配对客户端不记录回执（管理器的事件订阅只在桌面上开）。
-- 待做：C4 剩余入口、C8b（Kubernetes）、C8c（E2B）、C9。
+- C8b 远端会话与 Kubernetes 回执：
+  - 远端会话走同一个回执：上限取档位的 CPU、内存、磁盘和实例时限，全部标为生效（provider 按档位创建实例，时限由 provider 执行）。启动方式：新建实例为 `new`，复用运行中的持久实例为 `warm_runtime`，重新启动已停止的为 `resumed_runtime`。文件：持久实例保留，临时实例发布后销毁，记为丢失。持久实例上的会话和本机共用运行时一样，用量标为 `shared_runtime`。
+  - 回执读它启动时的实例，不读运行器句柄上的容器 id：远端会话的进程句柄不一定带实例 id。
+  - 结束原因的优先级：provider 给出的结束原因 → OOM → 请求的停止 → provider 回答实例已不存在且没有退出码（`provider_lost`，`instance_gone`）→ `completed`。接口的默认实现改为报错（"不记录运行如何结束"），不再返回"实例不存在"，否则没实现的驱动会把每次运行都记成 `provider_lost`。
+  - Kubernetes 结束原因（核对过 Pod v1 API）：`status.reason` 为 `Evicted` 记 `evicted`，为 `DeadlineExceeded` 记 `deadline`，附 `status.message`。被外部打断的 Pod（drain 的驱逐 API、污点、抢占）只带 `DisruptionTarget` 条件，同样记 `evicted`；其中 `DeletionByPodGC`（节点已不在）记 `provider_lost`。沙箱容器 `state`（重启过的看 `lastState`）的 `terminated.reason` 为 `OOMKilled` 记 OOM，并带退出码。
+  - Kubernetes 用量：读 `metrics.k8s.io/v1beta1` 的 `PodMetrics`，取沙箱容器的内存（工作集）和 CPU 速率。速率按采样间隔折算成 CPU 时间，峰值内存和 CPU 都标为采样。metrics-server 还没采到这个 Pod 时（`NotFound` 带 Pod 名）继续采样；集群没有 metrics API 时（不带名字的 404）停止采样，回执写 `no_samples`。数量单位（`n`、`m`、`Ki`、`Mi`、指数写法等）由一个小解析函数处理。
+  - 顺带整理：运行器条目除进程外持有的东西（会话槽或租约、回执观察者）合成一个 `RunnerAttachments`，调用处不再传两个位置参数。
+  - 测试：fake provider 能按实例返回结束状态和用量；临时实例回执的上限、来源和采样，持久实例第二个会话的 `warm_runtime` 和驱逐原因；Kubernetes 的驱逐、截止、`DisruptionTarget`、OOM、数量解析、PodMetrics 解析，以及模拟 API server 上 metrics API 缺失、未采到、有数据三种情况。
+  - 运维注意：读用量需要 `metrics.k8s.io` 上 `pods` 的 `get` 权限。没有这个权限（403）时停止采样，并记一条 warn 日志说明缺的权限，回执写 `no_samples`；API server 暂时不可用（5xx）时下次采样再试。
+- 待做：C4 剩余入口、C8c（E2B）、C9。

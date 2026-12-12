@@ -1,14 +1,16 @@
-//! Run receipts for the Docker driver (ADR-0269 C8).
+//! Run receipts for the sandbox drivers (ADR-0269 C8).
 //!
 //! A start learns most of its receipt before the agent runs: the limits the
-//! container was created with, how long it waited for capacity, and whether
-//! it started a new container or joined a running runtime. That goes in a
-//! [`ReceiptDraft`]. [`LocalRunReceipt`] then samples the container while the
-//! agent runs and, told by the runner registry that the process exited (and
-//! before the container is removed), reads how the container ended and emits
-//! the receipt.
+//! sandbox was created with, how long it waited for capacity, and whether it
+//! started a new sandbox or joined a running runtime. That goes in a
+//! [`ReceiptDraft`]. [`RunReceipt`] then samples the sandbox while the agent
+//! runs and, told by the runner registry that the process exited (and before
+//! the sandbox is removed), reads how it ended and emits the receipt. The
+//! local Docker driver and every remote provider share it; each answers
+//! [`SandboxDockerApi::exit_state`] and [`SandboxDockerApi::usage_sample`]
+//! from its own API.
 //!
-//! What it can read, and how sure it is:
+//! What the local driver can read, and how sure it is:
 //!
 //! - **Memory peak**: `max_usage`, the cgroup's own high-water mark, where the
 //!   daemon reports it (cgroup v1; an exact reading). On cgroup v2 the daemon
@@ -28,6 +30,13 @@
 //!   exit cleanly, and, in a runtime other sessions share, only when the
 //!   session was killed (137) or left no code: another session's process may
 //!   have been the one killed.
+//!
+//! On every driver an end the provider names (an eviction, a deadline, a
+//! sandbox it lost) comes first, whatever the process did; and a sandbox that
+//! is gone when the process ended, with no exit code and no stop asked for,
+//! was lost (`provider_lost`). A provider that reports CPU as a rate (the
+//! Kubernetes metrics API, E2B) has its rate integrated over the sampling
+//! interval, marked as sampled.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -136,6 +145,29 @@ pub(super) fn local_limits(
     ]
 }
 
+/// The limits a remote instance was provisioned with: its size class's CPU,
+/// memory and disk, which the provider holds it to, and its hard lifetime.
+pub(super) fn remote_limits(
+    size: &cognia_environment::catalog::SizeClass,
+    lifetime: Duration,
+) -> Vec<ReceiptLimit> {
+    let held = |dimension, value: u64| ReceiptLimit {
+        dimension,
+        requested: Some(value),
+        effective: Some(value),
+        enforced: true,
+    };
+    vec![
+        held(LimitDimension::CpuMillis, u64::from(size.cpu_millis)),
+        held(LimitDimension::MemoryMib, u64::from(size.memory_mib)),
+        held(
+            LimitDimension::DiskMib,
+            u64::from(size.ephemeral_storage_mib),
+        ),
+        held(LimitDimension::LifetimeSecs, lifetime.as_secs()),
+    ]
+}
+
 /// What a start knows of its receipt before the agent runs.
 #[derive(Clone, Debug)]
 pub(super) struct ReceiptDraft {
@@ -163,14 +195,24 @@ struct Samples {
     peak_used_bytes: u64,
     peak_max_bytes: Option<u64>,
     cpu_total_ns: Option<u64>,
+    /// CPU time estimated from reported rates, each held for one interval.
+    cpu_from_rate_ms: Option<u64>,
 }
 
 impl Samples {
     fn add(&mut self, sample: UsageSample) {
-        if sample.memory_used_bytes.is_none() && sample.cpu_total_ns.is_none() {
+        if sample.memory_used_bytes.is_none()
+            && sample.cpu_total_ns.is_none()
+            && sample.cpu_millicores.is_none()
+        {
             return;
         }
         self.count += 1;
+        if let Some(millicores) = sample.cpu_millicores {
+            let interval_ms = u64::try_from(SAMPLE_EVERY.as_millis()).unwrap_or(u64::MAX);
+            let used = millicores.saturating_mul(interval_ms) / 1000;
+            self.cpu_from_rate_ms = Some(self.cpu_from_rate_ms.unwrap_or(0).saturating_add(used));
+        }
         if let Some(used) = sample.memory_used_bytes {
             self.peak_used_bytes = self.peak_used_bytes.max(used);
         }
@@ -191,12 +233,16 @@ impl Samples {
             },
             None => Reading::unavailable("no_samples"),
         };
-        let cpu_ms = match self.cpu_total_ns {
-            Some(total) => Reading::Sampled {
+        let cpu_ms = match (self.cpu_total_ns, self.cpu_from_rate_ms) {
+            (Some(total), _) => Reading::Sampled {
                 value: total / 1_000_000,
                 samples: self.count,
             },
-            None => Reading::unavailable("no_samples"),
+            (None, Some(estimate)) => Reading::Sampled {
+                value: estimate,
+                samples: self.count,
+            },
+            (None, None) => Reading::unavailable("no_samples"),
         };
         ReceiptUsage {
             peak_memory_mib,
@@ -205,10 +251,14 @@ impl Samples {
     }
 }
 
-/// One run's receipt in the making: samples its container while it runs and
+/// One run's receipt in the making: samples its sandbox while it runs and
 /// emits the receipt once the runner registry says the process exited.
-pub(super) struct LocalRunReceipt {
+pub(super) struct RunReceipt {
     agent_id: String,
+    /// The sandbox it measures and reads the end of. A remote runner's
+    /// process handle need not carry the instance's id, so the receipt keeps
+    /// the one it was started on.
+    container: String,
     draft: ReceiptDraft,
     measured: Measured,
     api: Arc<dyn SandboxDockerApi>,
@@ -217,7 +267,7 @@ pub(super) struct LocalRunReceipt {
     sampler: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
-impl LocalRunReceipt {
+impl RunReceipt {
     /// Start sampling `container` (when the run has it to itself).
     pub(super) fn start(
         agent_id: &str,
@@ -250,6 +300,7 @@ impl LocalRunReceipt {
         });
         Arc::new(Self {
             agent_id: agent_id.to_string(),
+            container: container.to_string(),
             draft,
             measured,
             api,
@@ -259,24 +310,35 @@ impl LocalRunReceipt {
         })
     }
 
-    fn receipt(&self, exit: RunnerExit, state: Option<ContainerExitState>) -> SandboxRunReceipt {
+    /// The receipt for a run that ended as `exit` says, its sandbox in
+    /// `state`; `gone` when the driver answered that the sandbox no longer
+    /// exists (not when it could not be asked).
+    fn receipt(
+        &self,
+        exit: RunnerExit,
+        state: Option<ContainerExitState>,
+        gone: bool,
+    ) -> SandboxRunReceipt {
         let shared = matches!(self.measured, Measured::SharedRuntime);
         // A shared runtime's own exit code is not the session's.
-        let code = exit
-            .code
-            .or(state.filter(|_| !shared).and_then(|state| state.exit_code));
-        let oom = state.is_some_and(|state| state.oom_killed)
+        let code = exit.code.or(state
+            .as_ref()
+            .filter(|_| !shared)
+            .and_then(|state| state.exit_code));
+        let oom = state.as_ref().is_some_and(|state| state.oom_killed)
             && if shared {
                 matches!(code, None | Some(SIGKILLED))
             } else {
                 code != Some(0)
             };
-        let reason = if oom {
-            ExitReason::OomKilled
-        } else if exit.stop_requested {
-            ExitReason::Stopped
-        } else {
-            ExitReason::Completed
+        let (reason, detail) = match state.and_then(|state| state.ended) {
+            Some(end) => (end.reason, end.detail),
+            None if oom => (ExitReason::OomKilled, None),
+            None if exit.stop_requested => (ExitReason::Stopped, None),
+            None if gone && code.is_none() => {
+                (ExitReason::ProviderLost, Some("instance_gone".to_string()))
+            }
+            None => (ExitReason::Completed, None),
         };
         let code = code.and_then(|code| i32::try_from(code).ok());
         let usage = match self.measured {
@@ -298,7 +360,7 @@ impl LocalRunReceipt {
             exit: ReceiptExit {
                 reason,
                 code,
-                detail: None,
+                detail,
             },
             recovery: ReceiptRecovery {
                 files: self.draft.files,
@@ -310,32 +372,36 @@ impl LocalRunReceipt {
 }
 
 #[async_trait]
-impl RunObserver for LocalRunReceipt {
-    async fn exited(&self, container: &str, exit: RunnerExit) {
+impl RunObserver for RunReceipt {
+    async fn exited(&self, _runner: &str, exit: RunnerExit) {
+        let container = self.container.as_str();
         if let Some(sampler) = self.sampler.lock().take() {
             sampler.abort();
         }
         // The container's removal, and with it the run's lease, waits on this
         // read, so a daemon that does not answer costs the receipt its exit
         // state, never the lease.
-        let state =
+        let (state, gone) =
             match tokio::time::timeout(EXIT_STATE_TIMEOUT, self.api.exit_state(container)).await {
-                Ok(Ok(state)) => state,
+                Ok(Ok(state)) => {
+                    let gone = state.is_none();
+                    (state, gone)
+                }
                 Ok(Err(error)) => {
                     log::debug!("exit state of {container} could not be read: {error}");
-                    None
+                    (None, false)
                 }
                 Err(_) => {
                     log::debug!("exit state of {container} timed out");
-                    None
+                    (None, false)
                 }
             };
-        let receipt = self.receipt(exit, state);
+        let receipt = self.receipt(exit, state, gone);
         self.sink.sandbox_receipt(&self.agent_id, &receipt);
     }
 }
 
-impl Drop for LocalRunReceipt {
+impl Drop for RunReceipt {
     fn drop(&mut self) {
         if let Some(sampler) = self.sampler.get_mut().take() {
             sampler.abort();
@@ -348,8 +414,9 @@ pub(super) fn elapsed_ms(asked: std::time::Instant) -> u64 {
     u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// A start's draft on the local driver, once its agent's process runs.
-pub(super) fn local_draft(
+/// A start's draft, once its agent's process runs.
+pub(super) fn draft(
+    provider: &str,
     driver: &str,
     requested: Requested,
     limits: Vec<ReceiptLimit>,
@@ -358,7 +425,7 @@ pub(super) fn local_draft(
     files: FilesRecovery,
 ) -> ReceiptDraft {
     ReceiptDraft {
-        provider: super::leases::LOCAL_PROVIDER.to_string(),
+        provider: provider.to_string(),
         driver: driver.to_string(),
         requested_at_ms: requested.at_ms,
         limits,
@@ -440,7 +507,7 @@ mod tests {
             v2.add(UsageSample {
                 cpu_total_ns: Some(used * 10_000_000),
                 memory_used_bytes: Some(used * MIB),
-                memory_max_bytes: None,
+                ..UsageSample::default()
             });
         }
         assert_eq!(
@@ -458,9 +525,9 @@ mod tests {
         );
         let mut v1 = Samples::default();
         v1.add(UsageSample {
-            cpu_total_ns: None,
             memory_used_bytes: Some(100 * MIB),
             memory_max_bytes: Some(700 * MIB),
+            ..UsageSample::default()
         });
         assert_eq!(v1.usage().peak_memory_mib, Reading::Exact { value: 700 });
         assert_eq!(v1.usage().cpu_ms, Reading::unavailable("no_samples"));
@@ -470,6 +537,52 @@ mod tests {
         assert_eq!(
             none.usage().peak_memory_mib,
             Reading::unavailable("no_samples")
+        );
+    }
+
+    #[test]
+    fn a_reported_cpu_rate_is_held_for_one_interval_each() {
+        let mut rated = Samples::default();
+        for millicores in [500, 1500] {
+            rated.add(UsageSample {
+                memory_used_bytes: Some(64 * MIB),
+                cpu_millicores: Some(millicores),
+                ..UsageSample::default()
+            });
+        }
+        let interval_ms = u64::try_from(SAMPLE_EVERY.as_millis()).unwrap();
+        assert_eq!(
+            rated.usage().cpu_ms,
+            Reading::Sampled {
+                value: 2000 * interval_ms / 1000,
+                samples: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_remote_instance_is_held_to_its_size_class_and_lifetime() {
+        let size = cognia_environment::catalog::SizeClass {
+            id: "small".into(),
+            label: "Small".into(),
+            cpu_millis: 2000,
+            memory_mib: 8192,
+            ephemeral_storage_mib: 20480,
+            volume_mib: 0,
+            gpu: None,
+        };
+        let limits = remote_limits(&size, Duration::from_secs(7200));
+        assert_eq!(
+            limits
+                .iter()
+                .map(|limit| (limit.dimension, limit.effective, limit.enforced))
+                .collect::<Vec<_>>(),
+            vec![
+                (LimitDimension::CpuMillis, Some(2000), true),
+                (LimitDimension::MemoryMib, Some(8192), true),
+                (LimitDimension::DiskMib, Some(20480), true),
+                (LimitDimension::LifetimeSecs, Some(7200), true),
+            ]
         );
     }
 
@@ -484,7 +597,8 @@ mod tests {
     }
 
     fn draft() -> ReceiptDraft {
-        local_draft(
+        super::draft(
+            "local",
             "docker",
             Requested::now(),
             Vec::new(),
@@ -494,7 +608,7 @@ mod tests {
         )
     }
 
-    fn observed(measured: Measured) -> Arc<LocalRunReceipt> {
+    fn observed(measured: Measured) -> Arc<RunReceipt> {
         let api: Arc<dyn SandboxDockerApi> =
             cognia_external_agent::container_backend::test_support::FakeContainerApi::new();
         let sink: Arc<dyn ExternalAgentEventSink> = Arc::new(Recorded(Mutex::new(Vec::new())));
@@ -503,32 +617,33 @@ mod tests {
             .build()
             .unwrap();
         // The sampler is never polled: the runtime is not driven again.
-        rt.block_on(async { LocalRunReceipt::start("a", "c", draft(), measured, api, sink) })
+        rt.block_on(async { RunReceipt::start("a", "c", draft(), measured, api, sink) })
     }
 
     const OOM: ContainerExitState = ContainerExitState {
         exit_code: Some(137),
         oom_killed: true,
+        ended: None,
     };
 
     #[test]
     fn the_exit_reason_is_the_oom_killer_then_a_requested_stop_then_completion() {
         let own = observed(Measured::Container);
         // The container's own code stands in when the runner saw none.
-        let killed = own.receipt(exit(None, true), Some(OOM));
+        let killed = own.receipt(exit(None, true), Some(OOM), false);
         assert_eq!(
             (killed.exit.reason, killed.exit.code),
             (ExitReason::OomKilled, Some(137))
         );
         // A child killed for memory while the agent still exited cleanly.
-        let clean = own.receipt(exit(Some(0), false), Some(OOM));
+        let clean = own.receipt(exit(Some(0), false), Some(OOM), false);
         assert_eq!(clean.exit.reason, ExitReason::Completed);
-        let stopped = own.receipt(exit(Some(143), true), None);
+        let stopped = own.receipt(exit(Some(143), true), None, false);
         assert_eq!(
             (stopped.exit.reason, stopped.exit.code),
             (ExitReason::Stopped, Some(143))
         );
-        let done = own.receipt(exit(Some(0), false), None);
+        let done = own.receipt(exit(Some(0), false), None, false);
         assert_eq!(done.exit.reason, ExitReason::Completed);
         assert_eq!(done.usage.cpu_ms, Reading::unavailable("no_samples"));
         assert_eq!(done.recovery.files, FilesRecovery::WorkspaceOnly);
@@ -541,17 +656,18 @@ mod tests {
         let running = ContainerExitState {
             exit_code: Some(0),
             oom_killed: true,
+            ended: None,
         };
         // Another session was killed; this one failed on its own.
-        let failed = shared.receipt(exit(Some(1), false), Some(running));
+        let failed = shared.receipt(exit(Some(1), false), Some(running.clone()), false);
         assert_eq!(
             (failed.exit.reason, failed.exit.code),
             (ExitReason::Completed, Some(1))
         );
-        let killed = shared.receipt(exit(Some(137), false), Some(running));
+        let killed = shared.receipt(exit(Some(137), false), Some(running.clone()), false);
         assert_eq!(killed.exit.reason, ExitReason::OomKilled);
         // The runtime's own code is never the session's.
-        let silent = shared.receipt(exit(None, false), Some(running));
+        let silent = shared.receipt(exit(None, false), Some(running), false);
         assert_eq!(
             (silent.exit.reason, silent.exit.code),
             (ExitReason::OomKilled, None)
@@ -559,6 +675,40 @@ mod tests {
         assert_eq!(
             silent.usage.peak_memory_mib,
             Reading::unavailable("shared_runtime")
+        );
+    }
+
+    #[test]
+    fn an_end_the_provider_names_comes_first_and_a_vanished_sandbox_was_lost() {
+        let own = observed(Measured::Container);
+        let evicted = ContainerExitState {
+            exit_code: Some(137),
+            oom_killed: true,
+            ended: Some(cognia_external_agent::container_backend::ProviderEnd {
+                reason: ExitReason::Evicted,
+                detail: Some("The node was low on resource: memory.".into()),
+            }),
+        };
+        let receipt = own.receipt(exit(None, true), Some(evicted), false);
+        assert_eq!(receipt.exit.reason, ExitReason::Evicted);
+        assert_eq!(
+            receipt.exit.detail.as_deref(),
+            Some("The node was low on resource: memory.")
+        );
+        // Gone, no code, nobody asked it to stop: the provider lost it.
+        let lost = own.receipt(exit(None, false), None, true);
+        assert_eq!(
+            (lost.exit.reason, lost.exit.detail.as_deref()),
+            (ExitReason::ProviderLost, Some("instance_gone"))
+        );
+        // A stop that removed it, or a state that could not be read, is not.
+        assert_eq!(
+            own.receipt(exit(None, true), None, true).exit.reason,
+            ExitReason::Stopped
+        );
+        assert_eq!(
+            own.receipt(exit(None, false), None, false).exit.reason,
+            ExitReason::Completed
         );
     }
 }

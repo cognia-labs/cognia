@@ -61,10 +61,11 @@ use cognia_environment::spec::{
 use cognia_exec_sandbox::types::NetworkPolicy;
 use cognia_external_agent::container_backend::{
     default_instance_id, deployment_id_from_env, ownership_labels, reap_owned_orphans,
-    remove_owned, sanitize_container_name, ContainerApi, RegistryAuth, RunnerEvent,
-    RunnerHostSettings, RunnerMount, RunnerRegistry, RunnerReservation, RunnerRunError, RunnerSpec,
-    RunningRunner, SandboxDockerApi, StorageQuota, VolumeMount, VolumeRemoval, DEPLOYMENT_LABEL,
-    OWNER_LABEL, OWNER_VALUE, SCHEMA_LABEL, SCHEMA_VERSION, WORKSPACE_TARGET,
+    remove_owned, sanitize_container_name, ContainerApi, RegistryAuth, RunnerAttachments,
+    RunnerEvent, RunnerHostSettings, RunnerMount, RunnerRegistry, RunnerReservation,
+    RunnerRunError, RunnerSpec, RunningRunner, SandboxDockerApi, StorageQuota, VolumeMount,
+    VolumeRemoval, DEPLOYMENT_LABEL, OWNER_LABEL, OWNER_VALUE, SCHEMA_LABEL, SCHEMA_VERSION,
+    WORKSPACE_TARGET,
 };
 use cognia_external_agent::exec_backend::ExecBackend;
 use cognia_external_agent::process::{
@@ -1894,7 +1895,7 @@ impl DockerSandboxBackend {
         let SandboxPlacement::Container { .. } = placement;
         if self.remote.is_some() {
             return self
-                .prepare_remote(config, sink, leases, gateway, tool_hosts, nonce)
+                .prepare_remote(config, sink, leases, gateway, tool_hosts, nonce, requested)
                 .await;
         }
         let cwd = config.cwd.clone().ok_or_else(|| {
@@ -1991,10 +1992,11 @@ impl DockerSandboxBackend {
             placement["disk"] = disk_report(size, disk_mib);
             sink.sandbox_placement(&id, &placement);
             // The session shares its runtime, and its files, with others.
-            let receipt = receipts::LocalRunReceipt::start(
+            let receipt = receipts::RunReceipt::start(
                 &id,
                 &running.container_id,
-                receipts::local_draft(
+                receipts::draft(
+                    leases::LOCAL_PROVIDER,
                     DRIVER_NAME,
                     requested,
                     receipts::local_limits(size, disk_mib),
@@ -2014,8 +2016,10 @@ impl DockerSandboxBackend {
                 Some(placement),
                 sink,
                 session.cleanup,
-                Some(Box::new(session.slot)),
-                Some(receipt),
+                RunnerAttachments {
+                    hold: Some(Box::new(session.slot)),
+                    observer: Some(receipt),
+                },
             );
             return self
                 .finish_gateway_spawn(id, gateway, tool_hosts, nonce)
@@ -2084,10 +2088,11 @@ impl DockerSandboxBackend {
         placement["disk"] = disk_report(size, disk_mib);
         sink.sandbox_placement(&id, &placement);
         // Only the mounted workspace outlives an ephemeral container.
-        let receipt = receipts::LocalRunReceipt::start(
+        let receipt = receipts::RunReceipt::start(
             &id,
             &running.container_id,
-            receipts::local_draft(
+            receipts::draft(
+                leases::LOCAL_PROVIDER,
                 DRIVER_NAME,
                 requested,
                 receipts::local_limits(size, disk_mib),
@@ -2106,8 +2111,10 @@ impl DockerSandboxBackend {
             running,
             Some(placement),
             sink,
-            capacity.map(|lease| Box::new(lease) as Box<dyn std::any::Any + Send + Sync>),
-            Some(receipt),
+            RunnerAttachments {
+                hold: capacity.map(|lease| Box::new(lease) as Box<dyn std::any::Any + Send + Sync>),
+                observer: Some(receipt),
+            },
         );
         self.finish_gateway_spawn(id, gateway, tool_hosts, nonce)
             .await
@@ -4133,7 +4140,7 @@ pub(crate) mod tests {
             cognia_external_agent::container_backend::UsageSample {
                 cpu_total_ns: Some(2_500_000_000),
                 memory_used_bytes: Some(3_900 * 1024 * 1024),
-                memory_max_bytes: None,
+                ..Default::default()
             },
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -4142,6 +4149,7 @@ pub(crate) mod tests {
             cognia_external_agent::container_backend::ContainerExitState {
                 exit_code: Some(137),
                 oom_killed: true,
+                ended: None,
             },
         );
         harness.api.handles.lock()[&container]

@@ -747,11 +747,13 @@ pub trait SandboxDockerApi: ContainerApi {
     async fn host_capacity(&self) -> Result<HostCapacity, String> {
         Err("host capacity is unavailable".into())
     }
-    /// How a stopped container ended: its exit code and whether the kernel's
-    /// OOM killer ended it (ADR-0269 C8). `None`: the container is gone, or
-    /// the runtime keeps no such record, and the receipt says so.
+    /// How a stopped container ended: its exit code, whether the kernel's
+    /// OOM killer ended it, or the end its provider names (ADR-0269 C8).
+    /// `None`: the runtime answered that the container no longer exists, which
+    /// the receipt reports as lost. A runtime that keeps no such record
+    /// answers an error, and the receipt names no cause.
     async fn exit_state(&self, _id: &str) -> Result<Option<ContainerExitState>, String> {
-        Ok(None)
+        Err("this runtime keeps no record of how a run ended".into())
     }
     /// One resource sample of a running container (ADR-0269 C8). `None`: it
     /// is not running, or the runtime reports no usage.
@@ -768,12 +770,25 @@ pub trait SandboxDockerApi: ContainerApi {
     async fn remove_volume(&self, name: &str) -> Result<VolumeRemoval, String>;
 }
 
-/// How a container ended, from `ContainerInspect`'s `State`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a container ended: `ContainerInspect`'s `State` on Docker, the Pod's
+/// status on Kubernetes, the lifecycle events on E2B.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ContainerExitState {
     pub exit_code: Option<i64>,
-    /// `State.OOMKilled`.
+    /// `State.OOMKilled`: a process in it was killed for memory since it
+    /// started.
     pub oom_killed: bool,
+    /// The provider ended it for a reason of its own (an eviction, a
+    /// deadline, a sandbox it lost), whatever its process was doing.
+    pub ended: Option<ProviderEnd>,
+}
+
+/// An instance the provider ended for its own reason (ADR-0269 C8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderEnd {
+    pub reason: crate::sandbox_receipt::ExitReason,
+    /// What the provider said, verbatim.
+    pub detail: Option<String>,
 }
 
 /// One `GET /containers/{id}/stats` sample, reduced to what a run receipt
@@ -790,6 +805,9 @@ pub struct UsageSample {
     /// `max_usage`, the cgroup's own high-water mark. cgroup v1 only; a v2
     /// daemon leaves it unset.
     pub memory_max_bytes: Option<u64>,
+    /// The CPU rate when the provider reports one instead of a cumulative
+    /// counter (the Kubernetes metrics API, E2B), in millicores.
+    pub cpu_millicores: Option<u64>,
 }
 
 /// Retained workspace runtime, reconciled by the sandbox pool after restart.
@@ -935,6 +953,17 @@ struct AgentEntry {
     _hold: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
+/// What a session's runner entry keeps besides its process.
+#[derive(Default)]
+pub struct RunnerAttachments {
+    /// Dropped once the session's cleanup is confirmed: a slot or lease the
+    /// session holds on a runtime it shares.
+    pub hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+    /// Told when the process exits, before the container is removed: the
+    /// run's receipt (ADR-0269 C8).
+    pub observer: Option<Arc<dyn crate::sandbox_receipt::RunObserver>>,
+}
+
 /// The agents running in containers of one backend: stdio, line buffering,
 /// state and the exit choreography. Shared by the legacy runner backend and
 /// the runtime environment sandbox driver, which differ only in how the
@@ -1053,20 +1082,20 @@ impl RunnerRegistry {
         self.adopt_scoped(config, running, placement, sink, Arc::clone(&self.api))
     }
 
-    /// [`Self::adopt`], keeping `hold` until the container's removal is
-    /// confirmed — a removal that fails keeps it while kill retries — and
-    /// telling `observer` the process ended before the container is removed.
+    /// [`Self::adopt`], keeping the attached hold until the container's
+    /// removal is confirmed — a removal that fails keeps it while kill
+    /// retries — and telling its observer the process ended before the
+    /// container is removed.
     pub fn adopt_holding(
         &self,
         config: ExternalAgentSpawnConfig,
         running: RunningRunner,
         placement: Option<Value>,
         sink: Arc<dyn ExternalAgentEventSink>,
-        hold: Option<Box<dyn std::any::Any + Send + Sync>>,
-        observer: Option<Arc<dyn crate::sandbox_receipt::RunObserver>>,
+        attachments: RunnerAttachments,
     ) -> String {
         let api = Arc::clone(&self.api);
-        self.adopt_entry(config, running, placement, sink, api, hold, observer)
+        self.adopt_entry(config, running, placement, sink, api, attachments)
     }
 
     /// Adopt an exec session whose cleanup affects only that session. The
@@ -1079,11 +1108,18 @@ impl RunnerRegistry {
         sink: Arc<dyn ExternalAgentEventSink>,
         cleanup_api: Arc<dyn ContainerApi>,
     ) -> String {
-        self.adopt_entry(config, running, placement, sink, cleanup_api, None, None)
+        self.adopt_entry(
+            config,
+            running,
+            placement,
+            sink,
+            cleanup_api,
+            RunnerAttachments::default(),
+        )
     }
 
-    /// [`Self::adopt_scoped`], keeping `hold` until the session's cleanup is
-    /// confirmed.
+    /// [`Self::adopt_scoped`], with what the session's entry keeps besides
+    /// its process.
     pub fn adopt_scoped_holding(
         &self,
         config: ExternalAgentSpawnConfig,
@@ -1091,10 +1127,9 @@ impl RunnerRegistry {
         placement: Option<Value>,
         sink: Arc<dyn ExternalAgentEventSink>,
         cleanup_api: Arc<dyn ContainerApi>,
-        hold: Option<Box<dyn std::any::Any + Send + Sync>>,
-        observer: Option<Arc<dyn crate::sandbox_receipt::RunObserver>>,
+        attachments: RunnerAttachments,
     ) -> String {
-        self.adopt_entry(config, running, placement, sink, cleanup_api, hold, observer)
+        self.adopt_entry(config, running, placement, sink, cleanup_api, attachments)
     }
 
     fn adopt_entry(
@@ -1104,8 +1139,7 @@ impl RunnerRegistry {
         placement: Option<Value>,
         sink: Arc<dyn ExternalAgentEventSink>,
         cleanup_api: Arc<dyn ContainerApi>,
-        hold: Option<Box<dyn std::any::Any + Send + Sync>>,
-        observer: Option<Arc<dyn crate::sandbox_receipt::RunObserver>>,
+        RunnerAttachments { hold, observer }: RunnerAttachments,
     ) -> String {
         let id = config.id.clone();
         let container_id = running.container_id.clone();
@@ -2123,6 +2157,7 @@ pub mod bollard_api {
             memory_max_bytes: memory
                 .and_then(|memory| memory.max_usage)
                 .filter(|max| *max > 0),
+            cpu_millicores: None,
         }
     }
 
@@ -2539,6 +2574,7 @@ pub mod bollard_api {
                 Ok(info) => Ok(info.state.map(|state| ContainerExitState {
                     exit_code: state.exit_code,
                     oom_killed: state.oom_killed.unwrap_or(false),
+                    ended: None,
                 })),
                 Err(bollard::errors::Error::DockerResponseServerError {
                     status_code: 404, ..
@@ -3042,7 +3078,7 @@ pub mod bollard_api {
                 UsageSample {
                     cpu_total_ns: Some(2_500_000_000),
                     memory_used_bytes: Some(200 << 20),
-                    memory_max_bytes: None,
+                    ..UsageSample::default()
                 }
             );
             // cgroup v1: page cache in cache, and the cgroup's own high-water mark.
@@ -3055,9 +3091,9 @@ pub mod bollard_api {
                     },
                 })),
                 UsageSample {
-                    cpu_total_ns: None,
                     memory_used_bytes: Some(250 << 20),
                     memory_max_bytes: Some(512 << 20),
+                    ..UsageSample::default()
                 }
             );
             // A stopped container's sample: zeros, read as nothing.
@@ -3883,12 +3919,9 @@ pub mod test_support {
             if !self.labels_by_container.lock().contains_key(id) {
                 return Ok(None);
             }
-            Ok(Some(self.exit_states.lock().get(id).copied().unwrap_or(
-                ContainerExitState {
-                    exit_code: None,
-                    oom_killed: false,
-                },
-            )))
+            Ok(Some(
+                self.exit_states.lock().get(id).cloned().unwrap_or_default(),
+            ))
         }
 
         async fn usage_sample(&self, id: &str) -> Result<Option<UsageSample>, String> {
@@ -5147,8 +5180,10 @@ mod tests {
             running,
             None,
             EmitterEventSink::new(RecordingAgentEmitter::new()),
-            Some(Box::new(Dropped(dropped.clone()))),
-            None,
+            RunnerAttachments {
+                hold: Some(Box::new(Dropped(dropped.clone()))),
+                observer: None,
+            },
         );
         api.handle_events(&container)
             .send(RunnerEvent::Exited { code: Some(0) })
@@ -5190,7 +5225,9 @@ mod tests {
         impl crate::sandbox_receipt::RunObserver for Heard {
             async fn exited(&self, container: &str, exit: crate::sandbox_receipt::RunnerExit) {
                 let removed = self.api.removes.lock().iter().any(|id| id == container);
-                self.exits.lock().push((container.to_string(), exit, removed));
+                self.exits
+                    .lock()
+                    .push((container.to_string(), exit, removed));
                 self.told.notify_one();
             }
         }
@@ -5237,8 +5274,10 @@ mod tests {
                 running,
                 None,
                 EmitterEventSink::new(RecordingAgentEmitter::new()),
-                None,
-                Some(heard.clone() as Arc<dyn crate::sandbox_receipt::RunObserver>),
+                RunnerAttachments {
+                    hold: None,
+                    observer: Some(heard.clone() as Arc<dyn crate::sandbox_receipt::RunObserver>),
+                },
             );
         }
 
@@ -5261,7 +5300,10 @@ mod tests {
         assert_eq!(exits[0].0, containers[0]);
         assert_eq!(
             exits[0].1,
-            crate::sandbox_receipt::RunnerExit { code: Some(3), stop_requested: false }
+            crate::sandbox_receipt::RunnerExit {
+                code: Some(3),
+                stop_requested: false
+            }
         );
         assert!(!exits[0].2, "told before the container was removed");
         assert_eq!(exits[1].0, containers[1]);
@@ -5273,7 +5315,10 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert!(registry.list().is_empty(), "both containers were removed after");
+        assert!(
+            registry.list().is_empty(),
+            "both containers were removed after"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

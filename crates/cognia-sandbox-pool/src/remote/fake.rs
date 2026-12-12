@@ -11,9 +11,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use cognia_environment::spec::{EgressTier, IsolationTier};
 use cognia_external_agent::container_backend::{
-    ContainerApi, OwnedContainer, OwnedVolume, RegistryAuth, RunnerEvent, RunnerExecSpec,
-    RunnerRunError, RunnerSpec, RunningRunner, RuntimeContainerState, SandboxDockerApi,
-    VolumeRemoval,
+    ContainerApi, ContainerExitState, OwnedContainer, OwnedVolume, RegistryAuth, RunnerEvent,
+    RunnerExecSpec, RunnerRunError, RunnerSpec, RunningRunner, RuntimeContainerState,
+    SandboxDockerApi, UsageSample, VolumeRemoval,
 };
 use cognia_external_agent::sandbox_routing_backend::SandboxSpawnError;
 use parking_lot::Mutex;
@@ -66,6 +66,10 @@ pub(crate) struct FakeRemote {
     pub instances: Mutex<BTreeMap<String, FakeInstance>>,
     pub sessions: Mutex<HashMap<String, Arc<FakeExec>>>,
     pub bridges: Mutex<Vec<Arc<FakeExec>>>,
+    /// How an instance ended, as its provider reports it (ADR-0269 C8).
+    pub exit_states: Mutex<HashMap<String, ContainerExitState>>,
+    /// What an instance's usage reads while it runs.
+    pub usage: Mutex<HashMap<String, UsageSample>>,
     counter: Mutex<u64>,
 }
 
@@ -109,6 +113,8 @@ impl FakeRemote {
             instances: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(HashMap::new()),
             bridges: Mutex::new(Vec::new()),
+            exit_states: Mutex::new(HashMap::new()),
+            usage: Mutex::new(HashMap::new()),
             counter: Mutex::new(0),
         })
     }
@@ -307,6 +313,21 @@ impl SandboxDockerApi for FakeRemote {
             *running = false;
         }
         Ok(())
+    }
+    /// A provider answers for an instance while it exists.
+    async fn exit_state(&self, id: &str) -> Result<Option<ContainerExitState>, String> {
+        if !self.instances.lock().contains_key(id) {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.exit_states.lock().get(id).cloned().unwrap_or_default(),
+        ))
+    }
+    async fn usage_sample(&self, id: &str) -> Result<Option<UsageSample>, String> {
+        if !self.instances.lock().contains_key(id) {
+            return Ok(None);
+        }
+        Ok(Some(self.usage.lock().get(id).cloned().unwrap_or_default()))
     }
     async fn exec_runtime(&self, spec: RunnerExecSpec) -> Result<RunningRunner, String> {
         if !self.instances.lock().contains_key(&spec.container_id) {

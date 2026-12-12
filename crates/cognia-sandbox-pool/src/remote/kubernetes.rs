@@ -49,11 +49,12 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use cognia_environment::spec::{EgressTier, IsolationTier};
 use cognia_external_agent::container_backend::{
-    validate_deployment_id, ContainerApi, OwnedContainer, OwnedVolume, RegistryAuth, RunnerEvent,
-    RunnerExecSpec, RunnerRunError, RunnerSpec, RunningRunner, RuntimeContainerState,
-    SandboxDockerApi, VolumeRemoval, DEPLOYMENT_LABEL, OWNER_LABEL, OWNER_VALUE,
-    PERSISTENT_RUNTIME_LABEL,
+    validate_deployment_id, ContainerApi, ContainerExitState, OwnedContainer, OwnedVolume,
+    ProviderEnd, RegistryAuth, RunnerEvent, RunnerExecSpec, RunnerRunError, RunnerSpec,
+    RunningRunner, RuntimeContainerState, SandboxDockerApi, UsageSample, VolumeRemoval,
+    DEPLOYMENT_LABEL, OWNER_LABEL, OWNER_VALUE, PERSISTENT_RUNTIME_LABEL,
 };
+use cognia_external_agent::sandbox_receipt::ExitReason;
 use cognia_external_agent::sandbox_routing_backend::SandboxSpawnError;
 use cognia_sandboxd::exec_env::{encode_frame, ExecEnvFrame};
 use k8s_openapi::api::core::v1::{Pod, Secret};
@@ -1276,6 +1277,153 @@ fn is_conflict(error: &kube::Error) -> bool {
     matches!(error, kube::Error::Api(status) if status.code == 409)
 }
 
+/// How a sandbox Pod ended, as its status says (ADR-0269 C8).
+///
+/// - The kubelet writes `status.reason` `Evicted` when it evicts the Pod for
+///   node pressure, and `DeadlineExceeded` when `activeDeadlineSeconds`
+///   (the request's lifetime) runs out.
+/// - A Pod disrupted from outside (a drain's eviction, a taint, preemption)
+///   carries a `DisruptionTarget` condition instead, usually while it is
+///   being deleted; garbage collection of a Pod whose node is gone is the
+///   provider losing it.
+/// - The sandbox container's termination gives the exit code and an OOM kill
+///   (`OOMKilled`, in `lastState` once a container has restarted).
+pub fn pod_exit_state(pod: &Pod) -> ContainerExitState {
+    let Some(status) = pod.status.as_ref() else {
+        return ContainerExitState::default();
+    };
+    let message = status.message.clone().filter(|message| !message.is_empty());
+    let ended = match status.reason.as_deref() {
+        Some("Evicted") => Some(ProviderEnd {
+            reason: ExitReason::Evicted,
+            detail: message,
+        }),
+        Some("DeadlineExceeded") => Some(ProviderEnd {
+            reason: ExitReason::Deadline,
+            detail: message,
+        }),
+        _ => status
+            .conditions
+            .iter()
+            .flatten()
+            .find(|condition| condition.type_ == "DisruptionTarget" && condition.status == "True")
+            .map(|condition| {
+                let reason = condition.reason.clone().unwrap_or_default();
+                ProviderEnd {
+                    reason: if reason == "DeletionByPodGC" {
+                        ExitReason::ProviderLost
+                    } else {
+                        ExitReason::Evicted
+                    },
+                    detail: condition
+                        .message
+                        .clone()
+                        .filter(|message| !message.is_empty())
+                        .or((!reason.is_empty()).then_some(reason)),
+                }
+            }),
+    };
+    let terminated = status
+        .container_statuses
+        .iter()
+        .flatten()
+        .find(|container| container.name == SANDBOX_CONTAINER)
+        .and_then(|container| {
+            container
+                .state
+                .as_ref()
+                .and_then(|state| state.terminated.as_ref())
+                .or_else(|| {
+                    container
+                        .last_state
+                        .as_ref()
+                        .and_then(|state| state.terminated.as_ref())
+                })
+        });
+    ContainerExitState {
+        exit_code: terminated.map(|terminated| i64::from(terminated.exit_code)),
+        oom_killed: terminated
+            .is_some_and(|terminated| terminated.reason.as_deref() == Some("OOMKilled")),
+        ended,
+    }
+}
+
+/// The `metrics.k8s.io/v1beta1` `PodMetrics` resource, served where the
+/// cluster runs metrics-server.
+pub fn pod_metrics_resource() -> ApiResource {
+    ApiResource {
+        group: "metrics.k8s.io".to_string(),
+        version: "v1beta1".to_string(),
+        api_version: "metrics.k8s.io/v1beta1".to_string(),
+        kind: "PodMetrics".to_string(),
+        plural: "pods".to_string(),
+    }
+}
+
+/// The sandbox container's usage in a `PodMetrics` object: its memory
+/// working set and its CPU rate over the metrics window.
+pub fn pod_metrics_usage(metrics: &Value) -> UsageSample {
+    let Some(usage) = metrics["containers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|container| container["name"] == SANDBOX_CONTAINER)
+        .map(|container| &container["usage"])
+    else {
+        return UsageSample::default();
+    };
+    UsageSample {
+        memory_used_bytes: usage["memory"]
+            .as_str()
+            .and_then(|memory| quantity(memory, 1.0)),
+        cpu_millicores: usage["cpu"].as_str().and_then(|cpu| quantity(cpu, 1000.0)),
+        ..UsageSample::default()
+    }
+}
+
+/// A Kubernetes quantity (`12345678n`, `250m`, `1.5`, `129e6`, `512Mi`)
+/// times `scale`, rounded: 1000 reads cores as millicores, 1 reads memory as
+/// bytes. `None` for anything that is not a non-negative quantity.
+pub fn quantity(text: &str, scale: f64) -> Option<u64> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+        .unwrap_or(text.len());
+    let (number, suffix) = text.split_at(split);
+    let number: f64 = number.parse().ok()?;
+    let binary = |power: i32| 1024_f64.powi(power);
+    let factor = match suffix {
+        "" => 1.0,
+        "n" => 1e-9,
+        "u" => 1e-6,
+        "m" => 1e-3,
+        "k" => 1e3,
+        "M" => 1e6,
+        "G" => 1e9,
+        "T" => 1e12,
+        "P" => 1e15,
+        "E" => 1e18,
+        "Ki" => binary(1),
+        "Mi" => binary(2),
+        "Gi" => binary(3),
+        "Ti" => binary(4),
+        "Pi" => binary(5),
+        "Ei" => binary(6),
+        exponent if exponent.starts_with(['e', 'E']) => 10_f64.powi(exponent[1..].parse().ok()?),
+        _ => return None,
+    };
+    let value = number * factor * scale;
+    (value.is_finite() && value >= 0.0).then(|| value.round() as u64)
+}
+
+/// Whether a failed `PodMetrics` read means the cluster serves no metrics
+/// API at all. metrics-server answers a Pod it has not scraped (yet) with a
+/// `NotFound` naming it; an API server without the group answers a bare 404.
+fn metrics_api_absent(error: &kube::Error) -> bool {
+    matches!(error, kube::Error::Api(status) if status.code == 404
+        && status.details.as_ref().is_none_or(|details| details.name.is_empty()))
+}
+
 /// The exit code a pod exec's final status reports: `Success` is 0, a
 /// `NonZeroExitCode` failure carries it in its `ExitCode` cause, anything
 /// else (a lost stream, a runtime error) is unknown.
@@ -1617,6 +1765,14 @@ impl Apis {
 
     fn cilium_policies(&self) -> Api<DynamicObject> {
         Api::namespaced_with(self.client.clone(), &self.namespace, &cilium_resource())
+    }
+
+    fn pod_metrics(&self) -> Api<DynamicObject> {
+        Api::namespaced_with(
+            self.client.clone(),
+            &self.namespace,
+            &pod_metrics_resource(),
+        )
     }
 
     fn runtime_classes(&self) -> Api<RuntimeClass> {
@@ -2312,6 +2468,41 @@ impl SandboxDockerApi for KubernetesProvider {
 
     async fn stop_runtime(&self, id: &str) -> Result<(), String> {
         delete_pod(&self.apis().await?.pods(), id, None, None).await
+    }
+
+    async fn exit_state(&self, id: &str) -> Result<Option<ContainerExitState>, String> {
+        let pods = self.apis().await?.pods();
+        let pod = self
+            .call_plain(&format!("reading pod {id}"), pods.get_opt(id))
+            .await?;
+        Ok(pod.as_ref().map(pod_exit_state))
+    }
+
+    /// One `PodMetrics` read. A Pod metrics-server has not scraped yet reads
+    /// as an empty sample, so sampling goes on; a cluster without the
+    /// metrics API, or a provider not allowed to read it, ends it, and the
+    /// receipt says no usage was read.
+    async fn usage_sample(&self, id: &str) -> Result<Option<UsageSample>, String> {
+        let metrics = self.apis().await?.pod_metrics();
+        let context = format!("reading metrics of pod {id}");
+        match tokio::time::timeout(API_TIMEOUT, metrics.get(id)).await {
+            Ok(Ok(object)) => Ok(Some(pod_metrics_usage(&object.data))),
+            Ok(Err(error)) if metrics_api_absent(&error) => Ok(None),
+            Ok(Err(kube::Error::Api(status))) if status.code == 403 => {
+                log::warn!(
+                    "kubernetes: {context} is forbidden; grant get on pods.metrics.k8s.io \
+                     for run receipts to carry usage: {}",
+                    status.message
+                );
+                Ok(None)
+            }
+            Ok(Err(error)) if is_not_found(&error) => Ok(Some(UsageSample::default())),
+            Ok(Err(error)) => Err(format!("{context}: {error}")),
+            Err(_) => Err(format!(
+                "{context}: the API server did not answer within {}s",
+                API_TIMEOUT.as_secs()
+            )),
+        }
     }
 
     async fn exec_runtime(&self, spec: RunnerExecSpec) -> Result<RunningRunner, String> {
@@ -3957,6 +4148,10 @@ users:
             pub stuck_terminating: BTreeSet<String>,
             /// Creates that land but whose answer never comes back.
             pub unanswered_creates: bool,
+            /// Whether the API server serves `metrics.k8s.io` (metrics-server
+            /// installed), and the `PodMetrics` it has scraped, by pod.
+            pub metrics_served: bool,
+            pub pod_metrics: BTreeMap<String, Value>,
         }
 
         pub type Shared = Arc<Mutex<Cluster>>;
@@ -4167,6 +4362,34 @@ users:
                         )
                     }
                 }
+                (
+                    Method::GET,
+                    ["apis", "metrics.k8s.io", "v1beta1", "namespaces", _, "pods", name],
+                ) => {
+                    if !c.metrics_served {
+                        // An API server without the group answers a bare 404.
+                        return (StatusCode::NOT_FOUND, "404 page not found\n").into_response();
+                    }
+                    match c.pod_metrics.get(*name) {
+                        Some(metrics) => ok(StatusCode::OK, metrics),
+                        None => (
+                            StatusCode::NOT_FOUND,
+                            [("content-type", "application/json")],
+                            json!({
+                                "kind": "Status",
+                                "apiVersion": "v1",
+                                "metadata": {},
+                                "status": "Failure",
+                                "message": format!("podmetrics.metrics.k8s.io \"{name}\" not found"),
+                                "reason": "NotFound",
+                                "details": { "name": name, "group": "metrics.k8s.io", "kind": "pods" },
+                                "code": 404,
+                            })
+                            .to_string(),
+                        )
+                            .into_response(),
+                    }
+                }
                 (Method::GET, ["version"]) => {
                     let minor = c.server_minor.unwrap_or("32");
                     ok(
@@ -4196,6 +4419,227 @@ users:
 
     fn cluster() -> mock::Shared {
         Arc::new(parking_lot::Mutex::new(mock::Cluster::default()))
+    }
+
+    // -- run receipts (ADR-0269 C8) ------------------------------------------
+
+    fn pod_with_status(status: Value) -> Pod {
+        serde_json::from_value(json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": { "name": NAME },
+            "status": status,
+        }))
+        .unwrap()
+    }
+
+    fn sandbox_terminated(field: &str, reason: &str, code: i32) -> Value {
+        json!([{
+            "name": SANDBOX_CONTAINER,
+            "image": "app",
+            "imageID": "",
+            "ready": false,
+            "restartCount": 0,
+            field: { "terminated": { "exitCode": code, "reason": reason } },
+        }])
+    }
+
+    #[test]
+    fn a_pod_names_its_eviction_and_its_deadline() {
+        let evicted = pod_exit_state(&pod_with_status(json!({
+            "phase": "Failed",
+            "reason": "Evicted",
+            "message": "The node was low on resource: memory.",
+        })));
+        assert_eq!(
+            evicted.ended,
+            Some(ProviderEnd {
+                reason: ExitReason::Evicted,
+                detail: Some("The node was low on resource: memory.".into()),
+            })
+        );
+        let deadline = pod_exit_state(&pod_with_status(json!({
+            "phase": "Failed",
+            "reason": "DeadlineExceeded",
+            "message": "",
+        })));
+        assert_eq!(
+            deadline.ended,
+            Some(ProviderEnd {
+                reason: ExitReason::Deadline,
+                detail: None,
+            })
+        );
+        let running = pod_exit_state(&pod_with_status(json!({ "phase": "Running" })));
+        assert_eq!(running, ContainerExitState::default());
+    }
+
+    #[test]
+    fn a_disruption_from_outside_is_an_eviction_and_a_collected_orphan_was_lost() {
+        let condition = |reason: &str, message: &str| {
+            pod_with_status(json!({
+                "phase": "Running",
+                "conditions": [
+                    { "type": "Ready", "status": "True" },
+                    { "type": "DisruptionTarget", "status": "True", "reason": reason, "message": message },
+                ],
+            }))
+        };
+        assert_eq!(
+            pod_exit_state(&condition(
+                "EvictionByEvictionAPI",
+                "Eviction API: evicting"
+            ))
+            .ended,
+            Some(ProviderEnd {
+                reason: ExitReason::Evicted,
+                detail: Some("Eviction API: evicting".into()),
+            })
+        );
+        assert_eq!(
+            pod_exit_state(&condition("DeletionByPodGC", "")).ended,
+            Some(ProviderEnd {
+                reason: ExitReason::ProviderLost,
+                detail: Some("DeletionByPodGC".into()),
+            })
+        );
+        let settled = pod_with_status(json!({
+            "phase": "Running",
+            "conditions": [{ "type": "DisruptionTarget", "status": "False", "reason": "PreemptionByScheduler" }],
+        }));
+        assert_eq!(pod_exit_state(&settled).ended, None);
+    }
+
+    #[test]
+    fn the_sandbox_container_reports_its_oom_kill_and_exit_code() {
+        let killed = pod_exit_state(&pod_with_status(json!({
+            "phase": "Failed",
+            "containerStatuses": sandbox_terminated("state", "OOMKilled", 137),
+        })));
+        assert_eq!(
+            killed,
+            ContainerExitState {
+                exit_code: Some(137),
+                oom_killed: true,
+                ended: None,
+            }
+        );
+        let restarted = pod_exit_state(&pod_with_status(json!({
+            "phase": "Running",
+            "containerStatuses": sandbox_terminated("lastState", "OOMKilled", 137),
+        })));
+        assert!(restarted.oom_killed);
+        let errored = pod_exit_state(&pod_with_status(json!({
+            "phase": "Failed",
+            "containerStatuses": sandbox_terminated("state", "Error", 1),
+        })));
+        assert_eq!((errored.exit_code, errored.oom_killed), (Some(1), false));
+    }
+
+    #[test]
+    fn quantities_read_in_every_suffix_kubernetes_writes() {
+        assert_eq!(quantity("250m", 1000.0), Some(250));
+        assert_eq!(quantity("12345678n", 1000.0), Some(12));
+        assert_eq!(quantity("1500u", 1000.0), Some(2));
+        assert_eq!(quantity("2", 1000.0), Some(2000));
+        assert_eq!(quantity("1.5", 1000.0), Some(1500));
+        assert_eq!(quantity("524288Ki", 1.0), Some(536_870_912));
+        assert_eq!(quantity("512Mi", 1.0), Some(536_870_912));
+        assert_eq!(quantity("1Gi", 1.0), Some(1 << 30));
+        assert_eq!(quantity("129M", 1.0), Some(129_000_000));
+        assert_eq!(quantity("129e6", 1.0), Some(129_000_000));
+        assert_eq!(quantity("1E", 1.0), Some(1_000_000_000_000_000_000));
+        assert_eq!(quantity("128974848", 1.0), Some(128_974_848));
+        for bad in ["", "Mi", "12XB", "-1", "1.2.3", "e3"] {
+            assert_eq!(quantity(bad, 1.0), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn pod_metrics_give_the_sandbox_containers_memory_and_cpu_rate() {
+        let usage = pod_metrics_usage(&json!({
+            "containers": [
+                { "name": "bundle", "usage": { "cpu": "900m", "memory": "1Gi" } },
+                { "name": SANDBOX_CONTAINER, "usage": { "cpu": "250000000n", "memory": "524288Ki" } },
+            ],
+        }));
+        assert_eq!(
+            usage,
+            UsageSample {
+                memory_used_bytes: Some(536_870_912),
+                cpu_millicores: Some(250),
+                ..UsageSample::default()
+            }
+        );
+        assert_eq!(pod_metrics_usage(&json!({})), UsageSample::default());
+    }
+
+    #[tokio::test]
+    async fn usage_is_sampled_where_the_cluster_serves_metrics_and_ends_where_it_does_not() {
+        let cluster = cluster();
+        let provider = provider(&cluster);
+        assert_eq!(
+            provider.usage_sample(NAME).await.unwrap(),
+            None,
+            "no metrics API"
+        );
+
+        cluster.lock().metrics_served = true;
+        assert_eq!(
+            provider.usage_sample(NAME).await.unwrap(),
+            Some(UsageSample::default()),
+            "not scraped yet: keep sampling"
+        );
+        cluster.lock().pod_metrics.insert(
+            NAME.into(),
+            json!({
+                "apiVersion": "metrics.k8s.io/v1beta1",
+                "kind": "PodMetrics",
+                "metadata": { "name": NAME, "namespace": "sbx" },
+                "timestamp": "2026-12-13T00:00:00Z",
+                "window": "15s",
+                "containers": [{ "name": SANDBOX_CONTAINER, "usage": { "cpu": "500m", "memory": "64Mi" } }],
+            }),
+        );
+        assert_eq!(
+            provider.usage_sample(NAME).await.unwrap(),
+            Some(UsageSample {
+                memory_used_bytes: Some(64 << 20),
+                cpu_millicores: Some(500),
+                ..UsageSample::default()
+            })
+        );
+        assert!(requests(
+            &cluster,
+            "GET /apis/metrics.k8s.io/v1beta1/namespaces/sbx/pods/"
+        )
+        .iter()
+        .all(|line| line.ends_with(NAME)));
+
+        // A provider not allowed to read metrics stops asking.
+        cluster.lock().fail_everything = Some(403);
+        assert_eq!(provider.usage_sample(NAME).await.unwrap(), None);
+        // An API server that is down is worth asking again.
+        cluster.lock().fail_everything = Some(503);
+        assert!(provider.usage_sample(NAME).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_exit_state_reads_the_pod_and_a_vanished_pod_is_none() {
+        let cluster = cluster();
+        let provider = provider(&cluster);
+        assert_eq!(provider.exit_state(NAME).await.unwrap(), None);
+        cluster.lock().pods.insert(
+            NAME.into(),
+            json!({
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "metadata": { "name": NAME, "namespace": "sbx" },
+                "status": { "phase": "Failed", "reason": "Evicted", "message": "low on memory" },
+            }),
+        );
+        let state = provider.exit_state(NAME).await.unwrap().expect("the pod");
+        assert_eq!(state.ended.map(|end| end.reason), Some(ExitReason::Evicted));
     }
 
     fn provider_with(cluster: &mock::Shared, settings: KubernetesSettings) -> KubernetesProvider {
