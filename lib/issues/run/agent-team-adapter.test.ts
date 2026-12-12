@@ -184,7 +184,7 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
   const deleted: string[] = []
   const starts: Array<[string, string, unknown]> = []
   const trees: unknown[] = []
-  const aborts: Array<[string, string, string | undefined]> = []
+  const aborts: Array<[string, string, string]> = []
   const deps: AgentTeamRunAdapterDeps = {
     getTeam: (id) => (id === "team-1" ? team() : undefined),
     getTask: () => undefined,
@@ -204,7 +204,6 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
       aborts.push([id, reason, squadRunId])
     },
     getSquadRun: async () => undefined,
-    listSquadRuns: async () => [],
     listChildRuns: async () => [],
     collectArtifacts: async () => [{ label: "art", href: "/a" }],
     getBundle: async () => null,
@@ -294,16 +293,6 @@ describe("start", () => {
       status: "running",
     })
     expect(harness.starts).toEqual([["team-1", "im", undefined]])
-  })
-
-  it("omits the Squad run id when the Squad named none", async () => {
-    const harness = makeDeps({ startTeam: async () => ({}) })
-    expect(
-      await createAgentTeamRunAdapter(harness.deps).start(target(), {
-        ...CTX,
-        origin: "interactive",
-      })
-    ).toEqual({ targetId: "team-1", targetRef: { taskId: "tt-new" }, status: "running" })
   })
 
   it("appends a wakeup brief to the task", async () => {
@@ -498,30 +487,29 @@ describe("poll", () => {
     expect(await cancelled.poll(run())).toEqual({ status: "cancelled" })
   })
 
-  it("without a Squad run id: stays active while the team is busy or idle, fails when it stopped or vanished", async () => {
-    for (const status of ["planning", "executing", "paused", "idle"] as const) {
-      const adapter = createAgentTeamRunAdapter(
-        makeDeps({
-          getTask: () => teamTask({ status: "pending" }),
-          getTeam: () => team({ status }),
-        }).deps
-      )
-      expect(await adapter.poll(run())).toBeNull()
+  it("without a Squad run id: fails an unfinished task instead of reading the team's status", async () => {
+    // The team may be serving another issue's run; its status says nothing
+    // about this one, busy, idle or stopped.
+    for (const task of ["pending", "in_progress", "review"] as const) {
+      for (const status of ["executing", "idle", "completed"] as const) {
+        let reads = 0
+        const adapter = createAgentTeamRunAdapter(
+          makeDeps({
+            getTask: () => teamTask({ status: task }),
+            getTeam: () => team({ status }),
+            getSquadRun: async () => {
+              reads += 1
+              return squadRun("completed")
+            },
+          }).deps
+        )
+        expect(await adapter.poll(run())).toEqual({
+          status: "failed",
+          error: "issue run names no squad run",
+        })
+        expect(reads).toBe(0)
+      }
     }
-    const ended = createAgentTeamRunAdapter(
-      makeDeps({
-        getTask: () => teamTask({ status: "in_progress" }),
-        getTeam: () => team({ status: "failed" }),
-      }).deps
-    )
-    expect(await ended.poll(run())).toMatchObject({
-      status: "failed",
-      error: "team run ended (failed) before the task ran",
-    })
-    const noTeam = createAgentTeamRunAdapter(
-      makeDeps({ getTask: () => teamTask(), getTeam: () => undefined }).deps
-    )
-    expect(await noTeam.poll(run())).toEqual({ status: "failed", error: "team no longer exists" })
     const noTask = createAgentTeamRunAdapter(makeDeps().deps)
     expect(await noTask.poll(run())).toEqual({
       status: "failed",
@@ -531,27 +519,6 @@ describe("poll", () => {
       status: "failed",
       error: "team task no longer exists",
     })
-  })
-
-  it("settles a task left in review as succeeded once the team stopped", async () => {
-    const adapter = createAgentTeamRunAdapter(
-      makeDeps({
-        getTask: () => teamTask({ status: "review", result: "ready for a look" }),
-        getTeam: () => team({ status: "completed" }),
-      }).deps
-    )
-    expect(await adapter.poll(run())).toEqual({
-      status: "succeeded",
-      summary: "ready for a look",
-      artifacts: [{ label: "art", href: "/a" }],
-    })
-    const stillGoing = createAgentTeamRunAdapter(
-      makeDeps({
-        getTask: () => teamTask({ status: "review" }),
-        getTeam: () => team({ status: "executing" }),
-      }).deps
-    )
-    expect(await stillGoing.poll(run())).toBeNull()
   })
 
   describe("with a Squad run id", () => {
@@ -587,8 +554,10 @@ describe("poll", () => {
             getSquadRun: async () => squadRun(status),
           }).deps
         ).poll(withSquad)
-      expect(await poll({ status: "review" }, "completed")).toMatchObject({
+      expect(await poll({ status: "review", result: "ready for a look" }, "completed")).toEqual({
         status: "succeeded",
+        summary: "ready for a look",
+        artifacts: [{ label: "art", href: "/a" }],
       })
       expect(await poll({ status: "pending" }, "cancelled")).toEqual({
         status: "cancelled",
@@ -625,11 +594,14 @@ describe("cancel", () => {
     const harness = makeDeps()
     const adapter = createAgentTeamRunAdapter(harness.deps)
     await adapter.cancel!(run({ targetRef: { taskId: "tt-1", squadRunId: "run_team_1" } }))
-    await adapter.cancel!(run())
-    expect(harness.aborts).toEqual([
-      ["team-1", "issue run run-1 cancelled", "run_team_1"],
-      ["team-1", "issue run run-1 cancelled", undefined],
-    ])
+    expect(harness.aborts).toEqual([["team-1", "issue run run-1 cancelled", "run_team_1"]])
+  })
+
+  it("aborts nothing for a row that names no Squad run", async () => {
+    const harness = makeDeps()
+    await createAgentTeamRunAdapter(harness.deps).cancel!(run())
+    // The team's in-window run may be serving another issue.
+    expect(harness.aborts).toEqual([])
   })
 
   it("passes an engine-side cancel failure to the bridge", async () => {
@@ -640,12 +612,14 @@ describe("cancel", () => {
         },
       }).deps
     )
-    await expect(adapter.cancel!(run())).rejects.toThrow("stop refused")
+    await expect(
+      adapter.cancel!(run({ targetRef: { taskId: "tt-1", squadRunId: "run_team_1" } }))
+    ).rejects.toThrow("stop refused")
   })
 })
 
 describe("collectDurableArtifacts", () => {
-  it("always links the team workspace, then PRs / branches / sessions of the matching run", async () => {
+  it("always links the team workspace, then PRs / branches / sessions of the issue run's own Squad run", async () => {
     expect(await collectDurableArtifacts(run())).toEqual([
       { label: "Team workspace", href: "/squads?id=team-1" },
     ])
@@ -754,7 +728,8 @@ describe("collectDurableArtifacts", () => {
       updatedAt: 1,
     })
 
-    expect(await collectDurableArtifacts(run())).toEqual([
+    const own = run({ targetRef: { taskId: "tt-1", squadRunId: "trun-1" } })
+    expect(await collectDurableArtifacts(own)).toEqual([
       { label: "Team workspace", href: "/squads?id=team-1" },
       { label: "PR #7", href: "https://gh/pr/7" },
       { label: "Layer 2", href: "https://gh/pr/x" },
@@ -764,13 +739,17 @@ describe("collectDurableArtifacts", () => {
       { label: "Branch feat/x", href: AGENT_BRANCHES_HREF },
       { label: "Session (mate)", href: "/?session=sess-1" },
     ])
-    // The issue run's own Squad run, by id, wins over the newest-record guess.
+    // Another run of the team, even the newest one started after the issue
+    // run, is not this run's: a row naming no Squad run gets the link alone.
+    expect(await collectDurableArtifacts(run())).toEqual([
+      { label: "Team workspace", href: "/squads?id=team-1" },
+    ])
     const byId = await collectDurableArtifacts(
       run({ targetRef: { taskId: "tt-1", squadRunId: "trun-old" } })
     )
     expect(byId).toEqual([{ label: "Team workspace", href: "/squads?id=team-1" }])
-    // Without a task ref every child run counts.
-    const all = await collectDurableArtifacts(run({ targetRef: undefined }))
+    // Without a task ref every child run of the Squad run counts.
+    const all = await collectDurableArtifacts(run({ targetRef: { squadRunId: "trun-1" } }))
     expect(all.filter((a) => a.label.startsWith("Branch")).map((a) => a.label)).toEqual([
       "Branch feat/x",
       "Branch feat/other",
@@ -810,15 +789,16 @@ describe("default deps", () => {
     await expect(deps.startTeam("team-1", "im", "x")).rejects.toThrow(
       "squad run refused: not_ready"
     )
+    mockStartSquadRun.mockResolvedValueOnce({ started: true })
+    await expect(deps.startTeam("team-1", "im", "x")).rejects.toThrow(
+      "squad run started without a run id"
+    )
     deps.deleteTask("tt-1")
     expect(fakeStoreState.deleteTask).toHaveBeenCalledWith("tt-1")
 
     await deps.abortTeam("team-1", "why", "run_team_1")
     expect(mockAbort).toHaveBeenCalledWith("team-1", expect.any(Error), "run_team_1")
     expect(mockControlSquadRun).toHaveBeenCalledWith({ runId: "run_team_1" }, "stop")
-    mockControlSquadRun.mockClear()
-    await deps.abortTeam("team-1", "why")
-    expect(mockControlSquadRun).not.toHaveBeenCalled()
 
     await createAgentTeamRun(squadRun("running"))
     expect(await deps.getSquadRun("run_team_1")).toMatchObject({ status: "running" })
@@ -1068,48 +1048,36 @@ describe("Squad live sessions and steer target (P2-02)", () => {
     expect(await adapter.sessionIds!(active)).toEqual([])
   })
 
-  it("legacy Squad lookup without squadRunId only binds to a run executing this issue's taskId (R1-L3)", async () => {
+  it("binds a row without squadRunId to no Squad run, even a live one executing its task", async () => {
+    let reads = 0
     const { deps } = makeDeps({
-      listSquadRuns: async () => [
-        { ...squadRun("running"), id: "run_unrelated", createdAt: 2_000 },
-        { ...squadRun("running"), id: "run_ours", createdAt: 1_500 },
-      ],
-      listChildRuns: async (runId) =>
-        runId === "run_ours"
-          ? ([
-              {
-                id: "c-ours",
-                runId: "run_ours",
-                teamId: "team-1",
-                teammateId: "tm-1",
-                taskId: "tt-ours",
-                repositoryId: "repo-1",
-                status: "running",
-                attempt: 1,
-                sessionId: "s-ours",
-                createdAt: 1_501,
-                updatedAt: 1_502,
-              },
-            ] as never[])
-          : ([
-              {
-                id: "c-other",
-                runId: "run_unrelated",
-                teamId: "team-1",
-                teammateId: "tm-1",
-                taskId: "tt-other",
-                repositoryId: "repo-1",
-                status: "running",
-                attempt: 1,
-                sessionId: "s-other",
-                createdAt: 2_001,
-                updatedAt: 2_002,
-              },
-            ] as never[]),
+      getSquadRun: async () => {
+        reads += 1
+        return squadRun("running")
+      },
+      listChildRuns: async () => {
+        reads += 1
+        return [
+          {
+            id: "c-live",
+            runId: "run_team_1",
+            teamId: "team-1",
+            teammateId: "tm-1",
+            taskId: "tt-ours",
+            repositoryId: "repo-1",
+            status: "running",
+            attempt: 1,
+            sessionId: "s-live",
+            createdAt: 1_501,
+            updatedAt: 1_502,
+          },
+        ] as never[]
+      },
     })
     const adapter = createAgentTeamRunAdapter(deps)
-    const legacy = run({ targetRef: { taskId: "tt-ours" } })
-    expect(await adapter.sessionIds!(legacy)).toEqual(["s-ours"])
-    expect(await adapter.steerTarget!(legacy)).toEqual({ runId: "execution:team:run_ours" })
+    const unnamed = run({ targetRef: { taskId: "tt-ours" } })
+    expect(await adapter.sessionIds!(unnamed)).toEqual([])
+    expect(await adapter.steerTarget!(unnamed)).toBeNull()
+    expect(reads).toBe(0)
   })
 })

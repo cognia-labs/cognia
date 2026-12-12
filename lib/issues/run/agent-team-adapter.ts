@@ -16,9 +16,14 @@
  * the `agentTeamRuns` watch in `install.ts`) settles from the task's status
  * and that Squad run's own record. That also covers a reload mid-run.
  *
- * Artifacts come from the durable-v2 tables when the team wrote them (delivery
- * nodes → PR urls; child runs → branch / worktree) — legacy runs simply have
- * none beyond the team workspace link.
+ * Artifacts come from that Squad run's durable-v2 tables (delivery nodes → PR
+ * urls; child runs → branch / worktree), after the team workspace link.
+ *
+ * Everything that reaches the Squad goes through that id. A row without it
+ * names no run, and the team may be serving another issue by now, so nothing
+ * is matched by time or by team: such a row has no sessions, no steer target
+ * and no durable artifacts, `cancel` has no run it could stop, and `poll`
+ * fails it unless its task already finished.
  *
  * Run trees (ADR-0264 §5): given a parent run, the Squad run starts as its
  * child (`authorityParentRunId`), bounded by its authority, and `poll`
@@ -48,7 +53,6 @@ import {
   getAgentTeamRun,
   listAgentTeamChildRuns,
   listAgentTeamDeliveryNodes,
-  listAgentTeamRuns,
 } from "@/lib/db/agent-team-runtime"
 import type {
   IssueRunAdapter,
@@ -108,21 +112,18 @@ export interface AgentTeamRunAdapterDeps {
     goal?: string,
     conversation?: IssueRunConversation,
     tree?: AgentTeamRunTree
-  ) => Promise<{ squadRunId?: string }>
+  ) => Promise<{ squadRunId: string }>
   /**
    * Stop the Squad run serving this issue run: abort it in this window and
    * stop its durable record, so a run parked or recovering elsewhere stops
-   * too. Without a `squadRunId` (rows from before it was recorded) only the
-   * in-window abort is possible.
+   * too.
    */
-  abortTeam: (teamId: string, reason: string, squadRunId?: string) => Promise<void>
+  abortTeam: (teamId: string, reason: string, squadRunId: string) => Promise<void>
   /** The Squad run record an issue run was served by (`targetRef.squadRunId`). */
   getSquadRun: (runId: string) => Promise<AgentTeamRunRecord | undefined>
-  /** All Squad runs for a team (fallback when an older issue run lacked `targetRef.squadRunId`). */
-  listSquadRuns: (teamId: string) => Promise<AgentTeamRunRecord[]>
   /** Teammate child runs for a durable Squad run (for live session lookup & check-in). */
   listChildRuns: (squadRunId: string) => Promise<AgentTeamChildRun[]>
-  /** Durable-v2 artifact readers (best-effort; may return nothing for legacy runs). */
+  /** The team workspace link plus the issue run's Squad run artifacts. */
   collectArtifacts: (run: IssueRun) => Promise<IssueRunArtifact[]>
   /** The workspace bundle a run was given, on the execution Host. */
   getBundle: (bundleId: string) => Promise<WorkspaceBundle | null>
@@ -303,7 +304,8 @@ export function createDefaultAgentTeamRunAdapterDeps(): AgentTeamRunAdapterDeps 
         const why = result.deliveryRefusal ? ` (${result.deliveryRefusal})` : ""
         throw new Error(`squad run refused: ${result.reason ?? "unknown"}${why}`)
       }
-      return result.runId ? { squadRunId: result.runId } : {}
+      if (!result.runId) throw new Error("squad run started without a run id")
+      return { squadRunId: result.runId }
     },
     deleteTask: (taskId) => {
       loadedStore?.getState().deleteTask(taskId)
@@ -312,7 +314,6 @@ export function createDefaultAgentTeamRunAdapterDeps(): AgentTeamRunAdapterDeps 
       // The in-window lifecycle first, so it ends with the issue's reason.
       const { abortTeam } = await import("@/lib/squads/agent-team-runtime")
       abortTeam(teamId, new Error(reason), squadRunId)
-      if (!squadRunId) return
       // The same stop the Squad console sends: the one control machine reaches
       // a run that is parked or recovering, which the abort above cannot, and
       // denies the reviews nobody will now answer.
@@ -320,7 +321,6 @@ export function createDefaultAgentTeamRunAdapterDeps(): AgentTeamRunAdapterDeps 
       await controlSquadRun({ runId: squadRunId }, "stop")
     },
     getSquadRun: getAgentTeamRun,
-    listSquadRuns: listAgentTeamRuns,
     listChildRuns: listAgentTeamChildRuns,
     collectArtifacts: collectDurableArtifacts,
     getBundle: async (bundleId) =>
@@ -348,9 +348,9 @@ export function __setLoadedAgentTeamStoreForTesting(store: AgentTeamStoreApi | n
 }
 
 /**
- * Durable-v2 artifacts for the team run that served this issue run: the
- * newest run record started at/after the issue run, its delivery-node PRs and
- * the child run (branch / worktree) that executed the issue's task.
+ * Durable-v2 artifacts for the Squad run that served this issue run
+ * (`targetRef.squadRunId`): its delivery-node PRs and the child run (branch /
+ * worktree) that executed the issue's task.
  */
 export async function collectDurableArtifacts(run: IssueRun): Promise<IssueRunArtifact[]> {
   const artifacts: IssueRunArtifact[] = [
@@ -358,13 +358,8 @@ export async function collectDurableArtifacts(run: IssueRun): Promise<IssueRunAr
   ]
   const taskId = run.targetRef?.taskId
   const squadRunId = run.targetRef?.squadRunId
-  // The run this issue run started, by id. Rows from before the id was kept
-  // fall back to the newest record started at/after the issue run.
-  const record = squadRunId
-    ? await getAgentTeamRun(squadRunId)
-    : (await listAgentTeamRuns(run.targetId))
-        .filter((candidate) => candidate.createdAt >= run.startedAt - 1_000)
-        .sort((a, b) => b.createdAt - a.createdAt)[0]
+  if (!squadRunId) return artifacts
+  const record = await getAgentTeamRun(squadRunId)
   if (!record) return artifacts
 
   const graph = await getAgentTeamDeliveryGraph(record.id)
@@ -494,7 +489,7 @@ export function createAgentTeamRunAdapter(
         tags: ["issue", issue.identifier],
         metadata: { issueId: issue.id, issueIdentifier: issue.identifier },
       })
-      let accepted: { squadRunId?: string }
+      let accepted: { squadRunId: string }
       try {
         accepted = await deps.startTeam(
           teamId,
@@ -511,10 +506,7 @@ export function createAgentTeamRunAdapter(
       }
       return {
         targetId: teamId,
-        targetRef: {
-          taskId: task.id,
-          ...(accepted.squadRunId ? { squadRunId: accepted.squadRunId } : {}),
-        },
+        targetRef: { taskId: task.id, squadRunId: accepted.squadRunId },
         status: "running",
       }
     },
@@ -529,7 +521,10 @@ export function createAgentTeamRunAdapter(
       return executionRunId !== run.executionRunId ? { status: "running", executionRunId } : null
     },
     async cancel(run: IssueRun): Promise<void> {
-      await deps.abortTeam(run.targetId, `issue run ${run.id} cancelled`, run.targetRef?.squadRunId)
+      const squadRunId = run.targetRef?.squadRunId
+      // Aborting the team's in-window run instead could stop another issue's.
+      if (!squadRunId) return
+      await deps.abortTeam(run.targetId, `issue run ${run.id} cancelled`, squadRunId)
     },
     async sessionIds(run: IssueRun): Promise<string[]> {
       const resolved = await resolveLiveSquadRun(run)
@@ -568,29 +563,10 @@ export function createAgentTeamRunAdapter(
     run: IssueRun
   ): Promise<{ record: AgentTeamRunRecord; children: AgentTeamChildRun[] } | undefined> {
     const squadRunId = run.targetRef?.squadRunId
-    if (squadRunId) {
-      const record = await deps.getSquadRun(squadRunId)
-      if (!record || isTerminalTeamStatus(record.status)) return undefined
-      return { record, children: await deps.listChildRuns(record.id) }
-    }
-    // Legacy rows without `targetRef.squadRunId`: only match a live run whose
-    // children actually execute this issue run's taskId so we never attach to
-    // an unrelated concurrent Squad run of the same team (R1-L3).
-    const taskId = run.targetRef?.taskId
-    if (!taskId) return undefined
-    const candidates = (await deps.listSquadRuns(run.targetId))
-      .filter(
-        (candidate) =>
-          !isTerminalTeamStatus(candidate.status) && candidate.createdAt >= run.startedAt - 1_000
-      )
-      .sort((a, b) => b.createdAt - a.createdAt)
-    for (const candidate of candidates) {
-      const children = await deps.listChildRuns(candidate.id)
-      if (children.some((child) => child.taskId === taskId)) {
-        return { record: candidate, children }
-      }
-    }
-    return undefined
+    if (!squadRunId) return undefined
+    const record = await deps.getSquadRun(squadRunId)
+    if (!record || isTerminalTeamStatus(record.status)) return undefined
+    return { record, children: await deps.listChildRuns(record.id) }
   }
 
   async function pollTask(run: IssueRun): Promise<IssueRunPollResult> {
@@ -630,26 +606,18 @@ export function createAgentTeamRunAdapter(
    *   - The Squad run was cancelled / terminated → `cancelled`.
    *   - It ended any other way with the task never finished → `failed`.
    *
-   * Rows from before the Squad run id was kept (`targetRef.squadRunId`) can
-   * only read the team's status, as they always did.
+   * A row without a Squad run id has no run to read: the team's own status
+   * may belong to another issue's run, so it fails.
    */
   async function pollUnfinishedTask(
     run: IssueRun,
     task: AgentTeamTask
   ): Promise<IssueRunPollResult> {
     const squadRunId = run.targetRef?.squadRunId
-    let ended: { status: AgentTeamRunRecord["status"] } | { teamStatus: AgentTeam["status"] }
-    if (squadRunId) {
-      const record = await deps.getSquadRun(squadRunId)
-      if (!record) return { status: "failed", error: "squad run no longer exists" }
-      if (!isTerminalTeamStatus(record.status)) return null
-      ended = { status: record.status }
-    } else {
-      const team = deps.getTeam(run.targetId)
-      if (!team) return { status: "failed", error: "team no longer exists" }
-      if (BUSY_TEAM_STATUSES.has(team.status) || team.status === "idle") return null
-      ended = { teamStatus: team.status }
-    }
+    if (!squadRunId) return { status: "failed", error: "issue run names no squad run" }
+    const record = await deps.getSquadRun(squadRunId)
+    if (!record) return { status: "failed", error: "squad run no longer exists" }
+    if (!isTerminalTeamStatus(record.status)) return null
     if (task.status === "review") {
       return {
         status: "succeeded",
@@ -657,13 +625,12 @@ export function createAgentTeamRunAdapter(
         artifacts: await deps.collectArtifacts(run),
       }
     }
-    if ("status" in ended && (ended.status === "cancelled" || ended.status === "terminated")) {
-      return { status: "cancelled", reason: `squad run ${ended.status}` }
+    if (record.status === "cancelled" || record.status === "terminated") {
+      return { status: "cancelled", reason: `squad run ${record.status}` }
     }
-    const how = "status" in ended ? ended.status : ended.teamStatus
     return {
       status: "failed",
-      error: `team run ended (${how}) before the task ran`,
+      error: `team run ended (${record.status}) before the task ran`,
       artifacts: await deps.collectArtifacts(run),
     }
   }
