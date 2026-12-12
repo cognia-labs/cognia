@@ -576,6 +576,22 @@ The plain-container tier is single-tenant: a baseline that declares
 daemon has `runsc` registered (read from `/info`). Desktop local containers
 stay dormant in this release.
 
+Capacity (ADR-0269): every sandbox start takes a lease for its size class
+before anything is staged or created, and waits in a visible queue when the
+daemon's machine is full instead of overcommitting it. The budget is the
+machine's `NCPU` and `MemTotal` from `/info`, less what the server keeps for
+itself: one core or a tenth of the CPUs, and 2 GiB or a tenth of the memory,
+whichever is more (never more than half). Set these on the `cognia-server`
+service to state it instead, each a positive integer:
+`COGNIA_SANDBOX_CPU_MILLIS` and `COGNIA_SANDBOX_MEMORY_MIB` (the budget
+itself), `COGNIA_SANDBOX_RESERVE_CPU_MILLIS` and
+`COGNIA_SANDBOX_RESERVE_MEMORY_MIB` (the server's share, when the budget is
+derived), `COGNIA_SANDBOX_STORAGE_MIB` (root disk, charged only where the
+storage driver enforces a cap) and `COGNIA_SANDBOX_MAX_SESSIONS` (sessions one
+persistent runtime serves, default 4). A start still waiting after 60 minutes
+is refused with `sandbox_capacity_timeout`; it never falls back to the runner
+path.
+
 ### Experimental shared browser
 
 The `remote-browser` profile adds a persistent `workspace-runtime-default`

@@ -683,6 +683,13 @@ pub struct SnapshotImage {
     pub size_bytes: u64,
 }
 
+/// The CPUs and memory a container daemon's machine has (`GET /info`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostCapacity {
+    pub cpus: u64,
+    pub memory_bytes: u64,
+}
+
 /// The extra daemon primitives the runtime environment driver needs on top of
 /// [`ContainerApi`] (ADR-0183 "Injection"): named volumes for the staged
 /// bundle, the registered OCI runtimes (to attest the gVisor tier) and pulls
@@ -734,6 +741,12 @@ pub trait SandboxDockerApi: ContainerApi {
 
     /// Runtime names from `/info` (`runc`, `runsc`, …).
     async fn runtimes(&self) -> Result<Vec<String>, String>;
+    /// What the daemon's machine has to run containers on, from `/info`
+    /// (`NCPU`, `MemTotal`): the local driver's capacity budget starts here
+    /// (ADR-0269). A daemon that cannot say has no local budget to give.
+    async fn host_capacity(&self) -> Result<HostCapacity, String> {
+        Err("host capacity is unavailable".into())
+    }
     /// Create the volume if it does not exist. Idempotent.
     async fn ensure_volume(
         &self,
@@ -881,6 +894,10 @@ struct AgentEntry {
     /// What a runtime environment sandbox reported about where the agent
     /// runs (ADR-0183); absent for a legacy runner.
     placement: Option<Value>,
+    /// Held for as long as the entry exists, which is until its cleanup is
+    /// confirmed (the container's removal, or a persistent session's end): a
+    /// sandbox's capacity lease (ADR-0269) is released no sooner.
+    _hold: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 /// The agents running in containers of one backend: stdio, line buffering,
@@ -1001,6 +1018,20 @@ impl RunnerRegistry {
         self.adopt_scoped(config, running, placement, sink, Arc::clone(&self.api))
     }
 
+    /// [`Self::adopt`], keeping `hold` until the container's removal is
+    /// confirmed — a removal that fails keeps it while kill retries.
+    pub fn adopt_holding(
+        &self,
+        config: ExternalAgentSpawnConfig,
+        running: RunningRunner,
+        placement: Option<Value>,
+        sink: Arc<dyn ExternalAgentEventSink>,
+        hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+    ) -> String {
+        let api = Arc::clone(&self.api);
+        self.adopt_entry(config, running, placement, sink, api, hold)
+    }
+
     /// Adopt an exec session whose cleanup affects only that session. The
     /// reported container id remains the real workspace container identity.
     pub fn adopt_scoped(
@@ -1010,6 +1041,32 @@ impl RunnerRegistry {
         placement: Option<Value>,
         sink: Arc<dyn ExternalAgentEventSink>,
         cleanup_api: Arc<dyn ContainerApi>,
+    ) -> String {
+        self.adopt_entry(config, running, placement, sink, cleanup_api, None)
+    }
+
+    /// [`Self::adopt_scoped`], keeping `hold` until the session's cleanup is
+    /// confirmed.
+    pub fn adopt_scoped_holding(
+        &self,
+        config: ExternalAgentSpawnConfig,
+        running: RunningRunner,
+        placement: Option<Value>,
+        sink: Arc<dyn ExternalAgentEventSink>,
+        cleanup_api: Arc<dyn ContainerApi>,
+        hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+    ) -> String {
+        self.adopt_entry(config, running, placement, sink, cleanup_api, hold)
+    }
+
+    fn adopt_entry(
+        &self,
+        config: ExternalAgentSpawnConfig,
+        running: RunningRunner,
+        placement: Option<Value>,
+        sink: Arc<dyn ExternalAgentEventSink>,
+        cleanup_api: Arc<dyn ContainerApi>,
+        hold: Option<Box<dyn std::any::Any + Send + Sync>>,
     ) -> String {
         let id = config.id.clone();
         let container_id = running.container_id.clone();
@@ -1028,6 +1085,7 @@ impl RunnerRegistry {
                 exit_code: None,
                 exit_notified: false,
                 placement,
+                _hold: hold,
             },
         );
         let cancelled = pending
@@ -2377,6 +2435,21 @@ pub mod bollard_api {
             Ok(names)
         }
 
+        async fn host_capacity(&self) -> Result<HostCapacity, String> {
+            let info = self
+                .docker
+                .info()
+                .await
+                .map_err(|e| format!("docker info failed: {e}"))?;
+            match (info.ncpu, info.mem_total) {
+                (Some(cpus), Some(memory)) if cpus > 0 && memory > 0 => Ok(HostCapacity {
+                    cpus: cpus as u64,
+                    memory_bytes: memory as u64,
+                }),
+                _ => Err("docker info did not report NCPU and MemTotal".into()),
+            }
+        }
+
         async fn ensure_volume(
             &self,
             name: &str,
@@ -3082,6 +3155,10 @@ pub mod test_support {
         /// `storage_bytes` report `storage_limited` on inspect either way.
         pub storage_quota: Mutex<StorageQuota>,
         pub storage_limited: Mutex<std::collections::BTreeSet<String>>,
+        /// What `/info` reports for `NCPU` and `MemTotal`, or the error it
+        /// fails with. Ample by default, so a test meets the ledger only
+        /// when it sets this.
+        pub host_capacity: Mutex<Result<HostCapacity, String>>,
         counter: Mutex<u64>,
     }
 
@@ -3213,6 +3290,10 @@ pub mod test_support {
                 exec_script: Mutex::new(None),
                 storage_quota: Mutex::new(StorageQuota::Unsupported),
                 storage_limited: Mutex::new(std::collections::BTreeSet::new()),
+                host_capacity: Mutex::new(Ok(HostCapacity {
+                    cpus: 64,
+                    memory_bytes: 256 * 1024 * 1024 * 1024,
+                })),
                 counter: Mutex::new(0),
             })
         }
@@ -3624,6 +3705,10 @@ pub mod test_support {
 
         async fn runtimes(&self) -> Result<Vec<String>, String> {
             self.runtimes.lock().clone()
+        }
+
+        async fn host_capacity(&self) -> Result<HostCapacity, String> {
+            self.host_capacity.lock().clone()
         }
 
         async fn ensure_volume(
@@ -4819,6 +4904,82 @@ mod tests {
         backend.kill_all().await.unwrap();
         assert!(backend.list().await.is_empty());
         assert!(api.labels_by_container.lock().is_empty());
+    }
+
+    /// What a sandbox's capacity lease rides on (ADR-0269): the hold lives
+    /// exactly as long as the entry, which outlives a failed removal.
+    #[tokio::test]
+    async fn a_held_value_is_dropped_only_once_removal_is_confirmed() {
+        struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let api = FakeContainerApi::new();
+        *api.fail_remove.lock() = Some("daemon temporarily unavailable".into());
+        let running = api
+            .run(RunnerSpec {
+                name: "held".into(),
+                image: "img".into(),
+                cmd: vec!["run".into()],
+                env: Vec::new(),
+                workspace_env: BTreeMap::new(),
+                working_dir: "/workspace".into(),
+                mount: None,
+                seccomp_json: None,
+                memory_bytes: 0,
+                nano_cpus: 0,
+                pids_limit: 0,
+                storage_bytes: None,
+                network_mode: "none".into(),
+                labels: ownership_labels("held", "instance", "deployment"),
+                entrypoint: None,
+                user: None,
+                extra_mounts: Vec::new(),
+                runtime: None,
+                cap_drop: Vec::new(),
+                cap_add: Vec::new(),
+                read_only_rootfs: false,
+                tmpfs: Vec::new(),
+                writable_dirs: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let container = running.container_id.clone();
+        let registry = RunnerRegistry::new(api.clone());
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        registry.adopt_holding(
+            spawn_config("held"),
+            running,
+            None,
+            EmitterEventSink::new(RecordingAgentEmitter::new()),
+            Some(Box::new(Dropped(dropped.clone()))),
+        );
+        api.handle_events(&container)
+            .send(RunnerEvent::Exited { code: Some(0) })
+            .unwrap();
+        // Until the collector has delivered the exit, kill leaves cleanup to
+        // it; once it has, a kill retries the removal, which still fails.
+        let mut retried = false;
+        for _ in 0..500 {
+            if registry.kill("held").await.is_err() {
+                retried = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(retried, "a failed removal keeps the entry for a retry");
+        assert_eq!(
+            registry.status("held"),
+            Some(ExternalAgentProcessState::Stopped)
+        );
+        assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+        *api.fail_remove.lock() = None;
+        registry.kill("held").await.unwrap();
+        assert!(registry.list().is_empty());
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

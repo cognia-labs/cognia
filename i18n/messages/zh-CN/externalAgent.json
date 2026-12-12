@@ -530,8 +530,10 @@
       "ledger": "在 {provider} 的队列中排第 {position} 位：{dimension}不足。",
       "queued": "在 {provider} 的队列中排第 {position} 位，前面还有更早的启动。",
       "providerFull": "{provider} 报告已满，本次启动会一直重试，直到排队截止。",
-      "person": "由人工发起，排在自动任务之前。"
+      "person": "由人工发起，排在自动任务之前。",
+      "sessions": "在该工作区运行时的会话队列中排第 {position} 位：它已达到允许的会话数上限。"
     },
+    "localHost": "本机",
     "dimension": {
       "cpuMillis": "CPU",
       "memoryMib": "内存",

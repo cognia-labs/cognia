@@ -530,8 +530,10 @@
       "ledger": "Position {position} in {provider}'s queue: not enough {dimension} is free.",
       "queued": "Position {position} in {provider}'s queue, behind earlier starts.",
       "providerFull": "{provider} reported it is full; the start retries until its queue deadline.",
-      "person": "Started by a person, so it goes ahead of automated work."
+      "person": "Started by a person, so it goes ahead of automated work.",
+      "sessions": "Position {position} for a session on this workspace's runtime: it already serves as many sessions as it may."
     },
+    "localHost": "this Host",
     "dimension": {
       "cpuMillis": "CPU",
       "memoryMib": "memory",

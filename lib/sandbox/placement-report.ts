@@ -66,11 +66,13 @@ const CAPACITY_DIMENSIONS: readonly CapacityDimension[] = [
 
 /**
  * Why a start is waiting for capacity (ADR-0269). `ledger`: this Host's share
- * of the provider is full; `provider_full`: the provider itself said so.
+ * of the provider is full; `provider_full`: the provider itself said so;
+ * `sessions`: the workspace's persistent runtime already serves as many
+ * sessions as it may. `provider` is `local` for the Host's own driver.
  */
 export interface CapacityWait {
   provider?: string
-  reason?: "ledger" | "provider_full"
+  reason?: "ledger" | "provider_full" | "sessions"
   /** 1-based place among the starts still waiting. */
   position?: number
   /** What does not fit; absent when it only waits behind earlier starts. */
@@ -218,7 +220,7 @@ export function readPlacementEvent(payload: unknown): SandboxPlacementReport | n
     const wait = object(placement.wait)
     const read: CapacityWait = {}
     const provider = text(placement.provider)
-    const reason = oneOf(["ledger", "provider_full"] as const, placement.reason)
+    const reason = oneOf(["ledger", "provider_full", "sessions"] as const, placement.reason)
     const position = count(wait.position)
     const dimension = oneOf(CAPACITY_DIMENSIONS, wait.dimension)
     const band = oneOf(["person", "derived"] as const, wait.band)

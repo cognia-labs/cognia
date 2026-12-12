@@ -83,12 +83,18 @@ use cognia_sandboxd::probe::{Ownership, ProbeCode, ProbeReport, PROBE_REPORT_VER
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
+pub use self::leases::{
+    local_budget, LocalCapacityConfig, CPU_MILLIS_ENV, DEFAULT_MAX_SESSIONS, MAX_SESSIONS_ENV,
+    MEMORY_MIB_ENV, RESERVE_CPU_MILLIS_ENV, RESERVE_MEMORY_MIB_ENV, SIZE_LABEL, STORAGE_MIB_ENV,
+};
 use crate::admission::{AdmittedSandbox, SandboxAdmission};
+use crate::capacity::{CapacityLedger, Lease, Origin};
 use crate::command::{bundled_invocation, BundledInvocation};
 use crate::probe_cache::ProbeCacheEntry;
 use crate::status::SandboxDriverStatus;
 
 mod egress;
+mod leases;
 mod persistent;
 mod ports;
 mod remote_prep;
@@ -142,6 +148,8 @@ pub struct DockerSandboxConfig {
     /// Identifies THIS process on every container it creates.
     pub instance_id: String,
     pub host: RunnerHostSettings,
+    /// The local driver's capacity budget and session bound (ADR-0269).
+    pub capacity: LocalCapacityConfig,
 }
 
 impl DockerSandboxConfig {
@@ -162,6 +170,7 @@ impl DockerSandboxConfig {
                 pids_limit: 512,
                 network_mode: "none".to_string(),
             },
+            capacity: LocalCapacityConfig::default(),
         })
     }
 
@@ -170,6 +179,7 @@ impl DockerSandboxConfig {
             deployment_id: deployment_id_from_env(default_deployment_id)?,
             instance_id: default_instance_id(),
             host: RunnerHostSettings::from_env()?,
+            capacity: LocalCapacityConfig::from_env()?,
         })
     }
 }
@@ -278,6 +288,13 @@ pub struct DockerSandboxBackend {
     /// Present when the container surface is a remote provider (ADR-0221):
     /// preparation provisions instances instead of staging volumes.
     remote: Option<remote_prep::RemoteParts>,
+    /// The local driver's capacity ledger (ADR-0269), built from the
+    /// daemon's `/info` the first time a start needs it.
+    local_ledger: tokio::sync::OnceCell<CapacityLedger>,
+    /// Persistent runtime containers this process charges, by container id.
+    runtime_charges: Mutex<HashMap<String, leases::RuntimeCharge>>,
+    /// The session ledger of each persistent runtime, by runtime key.
+    runtime_sessions: Mutex<HashMap<String, CapacityLedger>>,
 }
 
 impl DockerSandboxBackend {
@@ -316,6 +333,9 @@ impl DockerSandboxBackend {
             pending_tool_hosts: Mutex::new(HashMap::new()),
             task_shell_cancels: Mutex::new(HashMap::new()),
             remote,
+            local_ledger: tokio::sync::OnceCell::new(),
+            runtime_charges: Mutex::new(HashMap::new()),
+            runtime_sessions: Mutex::new(HashMap::new()),
         })
     }
 
@@ -842,6 +862,9 @@ impl DockerSandboxBackend {
 #[derive(Clone, Default)]
 struct OperationLeases {
     _prepare: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    /// The start's capacity lease (ADR-0269): a create that fails keeps it
+    /// until the cleanup that owns these leases has removed the container.
+    _capacity: Option<Lease>,
     _reservation: Option<Arc<RunnerReservation>>,
     _stage: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
     _workspace: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
@@ -1382,12 +1405,18 @@ impl DockerSandboxBackend {
     /// Admit `placement` for a workspace at `cwd` on this Host's local driver
     /// and probe the image with the core bundle staged. Shared by agent spawns
     /// and task shells (ADR-0224 A8), which differ only in what they run.
+    /// `charge` names the agent an ephemeral start reports its capacity wait
+    /// to: such a start takes its lease here, once admitted and before any
+    /// bundle is staged or the image probed (ADR-0269). A persistent runtime
+    /// is charged when it is acquired, a task shell or a snapshot by its
+    /// runtime, so they pass `None`.
     async fn prepare_local(
         &self,
         placement: &SandboxPlacement,
         cwd: &str,
-        leases: OperationLeases,
+        mut leases: OperationLeases,
         network_ceiling: &NetworkPolicy,
+        charge: Option<(&str, &Arc<dyn ExternalAgentEventSink>)>,
     ) -> Result<LocalPrepared, SandboxSpawnError> {
         let decision = cognia_external_agent::spawn_authority::execution_admission();
         if self.multi_tenant() && (decision.as_ref().map(|decision| &decision.binding) != placement.binding()
@@ -1455,6 +1484,33 @@ impl DockerSandboxBackend {
         // and acquisition requires a live bridge before running an allowlist.
         require_network_ceiling(network_ceiling, tier, &domains, tier != EgressTier::On)?;
         let egress = (tier == EgressTier::Allowlist).then(|| egress::FrozenPolicy::new(domains));
+        if let Some((agent_id, sink)) =
+            charge.filter(|_| admitted.spec.lifecycle != SandboxLifecycleKind::Persistent)
+        {
+            let ledger = self.local_ledger().await?;
+            let ask = leases::LeaseAsk {
+                request: crate::capacity::Resources::instance_of(&admitted.admission.size_class),
+                origin: Origin::Derived,
+                owner: placement
+                    .binding()
+                    .map(|binding| binding.actor_user_id.clone())
+                    .unwrap_or_else(|| "host".to_string()),
+                agent_id: agent_id.to_string(),
+                sink: Some(Arc::clone(sink)),
+            };
+            let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
+            let lease = self
+                .take_lease(
+                    ledger,
+                    leases::LOCAL_PROVIDER,
+                    &ask,
+                    "ledger",
+                    deadline,
+                    &mut leases._prepare,
+                )
+                .await?;
+            leases._capacity = Some(lease);
+        }
         let bundle = admitted.admission.bundle.image();
         self.check_snapshot_fork_bundle(cwd, &bundle.digest)?;
         let leases = OperationLeases {
@@ -1840,6 +1896,7 @@ impl DockerSandboxBackend {
                 &cwd,
                 leases,
                 &agent_network_ceiling(&config.sandbox_policy),
+                Some((&id, &sink)),
             )
             .await?;
         let libc = prepared.libc;
@@ -1900,8 +1957,15 @@ impl DockerSandboxBackend {
             self.multi_tenant(),
         );
         if admitted.spec.lifecycle == SandboxLifecycleKind::Persistent {
-            let (running, cleanup) = self
-                .start_persistent(spec, auth, &admitted.spec, &config, leases)
+            let (running, cleanup, session) = self
+                .start_persistent(
+                    spec,
+                    auth,
+                    &admitted.spec,
+                    &config,
+                    leases,
+                    Arc::clone(&sink),
+                )
                 .await?;
             placement["egress"]["enforced"] = json!(egress_enforced(
                 admitted.spec.egress.tier,
@@ -1913,9 +1977,16 @@ impl DockerSandboxBackend {
                     .await,
             );
             sink.sandbox_placement(&id, &placement);
-            let id = self
-                .runners
-                .adopt_scoped(config, running, Some(placement), sink, cleanup);
+            // The session's slot on its runtime is held until the session's
+            // own cleanup is confirmed.
+            let id = self.runners.adopt_scoped_holding(
+                config,
+                running,
+                Some(placement),
+                sink,
+                cleanup,
+                Some(Box::new(session)),
+            );
             return self
                 .finish_gateway_spawn(id, gateway, tool_hosts, nonce)
                 .await;
@@ -1936,6 +2007,7 @@ impl DockerSandboxBackend {
             _workspace: _snapshot_workspace_guard.clone(),
             ..leases
         };
+        let capacity = leases._capacity.clone();
         let running = self
             .start(spec, auth, leases)
             .await
@@ -1978,7 +2050,15 @@ impl DockerSandboxBackend {
                 .await,
         );
         sink.sandbox_placement(&id, &placement);
-        let id = self.runners.adopt(config, running, Some(placement), sink);
+        // The capacity lease rides on the registry entry, which outlives the
+        // agent until its container's removal is confirmed.
+        let id = self.runners.adopt_holding(
+            config,
+            running,
+            Some(placement),
+            sink,
+            capacity.map(|lease| Box::new(lease) as Box<dyn std::any::Any + Send + Sync>),
+        );
         self.finish_gateway_spawn(id, gateway, tool_hosts, nonce)
             .await
     }
@@ -2340,6 +2420,15 @@ impl ExecBackend for DockerSandboxBackend {
         reaped.extend(self.sweep_egress_runtimes().await?);
         reaped.extend(self.sweep_bundle_volumes().await);
         reaped.extend(self.adopt_remote_instances().await);
+        // What a previous process left running is charged before anything
+        // new can start beside it (ADR-0269).
+        let adopted = self.adopt_local_runtimes().await;
+        if !adopted.is_empty() {
+            log::info!(
+                "charged {} persistent runtime(s) left by a previous process",
+                adopted.len()
+            );
+        }
         Ok(reaped)
     }
 
@@ -2627,6 +2716,7 @@ pub(crate) mod tests {
             deployment_id: "dep1".to_string(),
             instance_id: "inst1".to_string(),
             host: host(),
+            capacity: LocalCapacityConfig::default(),
         }
     }
 
@@ -2991,7 +3081,7 @@ pub(crate) mod tests {
                 let decision = p4_decision(write);
                 if multi { placement.stamp(decision.clone()).unwrap(); }
                 with_execution_admission(multi.then_some(decision.clone()), async {
-                    let prepared = harness.backend.prepare_local(&placement, "/srv/workspaces/project", OperationLeases::default(), &NetworkPolicy::On).await.unwrap();
+                    let prepared = harness.backend.prepare_local(&placement, "/srv/workspaces/project", OperationLeases::default(), &NetworkPolicy::On, None).await.unwrap();
                     let runner = harness.backend.local_runner_spec("agent", &prepared, "bundle".into(), vec![], vec![]).unwrap();
                     assert_eq!(matches!(runner.mount, Some(RunnerMount::ReadOnly { .. })), multi && !write);
                     assert_eq!(runner.tmpfs.iter().any(|path| path.starts_with("/scratch/")), multi);
@@ -3020,7 +3110,7 @@ pub(crate) mod tests {
         let error = with_execution_admission(Some(decision.clone()), harness.spawn(config.clone())).await.unwrap_err();
         assert_eq!(error.code, "credential_use_forbidden");
         let mut viewer = decision; viewer.actions.retain(|action| action != "execution.request");
-        let error = with_execution_admission(Some(viewer), harness.backend.prepare_local(config.sandbox.as_ref().unwrap(), "/srv/workspaces/project", OperationLeases::default(), &NetworkPolicy::On)).await.err().unwrap();
+        let error = with_execution_admission(Some(viewer), harness.backend.prepare_local(config.sandbox.as_ref().unwrap(), "/srv/workspaces/project", OperationLeases::default(), &NetworkPolicy::On, None)).await.err().unwrap();
         assert_eq!(error.code, "execution_request_forbidden");
         assert!(harness.specs().is_empty());
     }
@@ -3663,6 +3753,282 @@ pub(crate) mod tests {
             harness.api.volumes.lock().contains_key(&volume),
             "the in-memory hit must be invalidated after removal"
         );
+    }
+
+    /// A Docker machine with room for one start of the fixture's size class
+    /// (1.5 cores, 4 GiB): 3 cores and 8 GiB, less the Host's core and 2 GiB.
+    fn room_for_one(api: &FakeContainerApi) {
+        *api.host_capacity.lock() = Ok(cognia_external_agent::container_backend::HostCapacity {
+            cpus: 3,
+            memory_bytes: 8 * 1024 * 1024 * 1024,
+        });
+    }
+
+    fn waiting_placement_of(emitter: &RecordingAgentEmitter, agent: &str) -> Option<Value> {
+        emitter
+            .events()
+            .into_iter()
+            .rev()
+            .find(|(channel, payload)| {
+                channel == PLACEMENT_CHANNEL
+                    && payload["agentId"] == agent
+                    && payload["placement"]["kind"] == "waiting"
+            })
+            .map(|(_, payload)| payload["placement"].clone())
+    }
+
+    async fn until_waiting(emitter: &RecordingAgentEmitter, agent: &str) -> Value {
+        for _ in 0..500 {
+            if let Some(placement) = waiting_placement_of(emitter, agent) {
+                return placement;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{agent} never reported a capacity wait");
+    }
+
+    // ADR-0269 C2: a local start takes its lease before anything is staged,
+    // probed or created, and waits for the container ahead of it to be gone.
+    #[tokio::test]
+    async fn a_full_host_queues_a_start_until_the_container_ahead_is_removed() {
+        let spec = spec(EgressTier::Off, None);
+        let harness = Harness::new(
+            admitted(spec.clone(), IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        room_for_one(&harness.api);
+        harness
+            .spawn(spawn_config("first", "kiro-cli", &[], &spec))
+            .await
+            .unwrap();
+        let prepared_before = harness.specs().len();
+        let backend = harness.backend.clone();
+        let sink = EmitterEventSink::new(harness.emitter.clone());
+        let config = spawn_config("second", "kiro-cli", &[], &spec);
+        let second = tokio::spawn(async move { backend.spawn_sandboxed(config, sink).await });
+
+        let wait = until_waiting(&harness.emitter, "second").await;
+        assert_eq!(wait["provider"], "local");
+        assert_eq!(wait["reason"], "ledger");
+        assert_eq!(wait["wait"]["position"], 1);
+        assert_eq!(wait["wait"]["band"], "derived");
+        assert_eq!(
+            harness.specs().len(),
+            prepared_before,
+            "nothing is staged, probed or created before the lease"
+        );
+
+        harness.backend.kill("first").await.unwrap();
+        second.await.unwrap().unwrap();
+        assert!(harness.specs().len() > prepared_before);
+        harness.backend.kill_all().await.unwrap();
+    }
+
+    // The lease outlives a removal the daemon refused: the next start waits
+    // until a retried removal is confirmed.
+    #[tokio::test]
+    async fn a_container_whose_removal_failed_keeps_its_lease_until_it_is_gone() {
+        let spec = spec(EgressTier::Off, None);
+        let harness = Harness::new(
+            admitted(spec.clone(), IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        room_for_one(&harness.api);
+        harness
+            .spawn(spawn_config("first", "kiro-cli", &[], &spec))
+            .await
+            .unwrap();
+        *harness.api.fail_remove.lock() = Some("daemon temporarily unavailable".into());
+        harness.backend.kill("first").await.unwrap();
+        for _ in 0..500 {
+            if harness.backend.status("first").await == Some(ExternalAgentProcessState::Stopped) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let backend = harness.backend.clone();
+        let sink = EmitterEventSink::new(harness.emitter.clone());
+        let config = spawn_config("second", "kiro-cli", &[], &spec);
+        let second = tokio::spawn(async move { backend.spawn_sandboxed(config, sink).await });
+        until_waiting(&harness.emitter, "second").await;
+        assert!(!second.is_finished());
+
+        *harness.api.fail_remove.lock() = None;
+        // Retried until the collector has handed the stopped entry over.
+        for _ in 0..500 {
+            if harness.backend.kill("first").await.is_ok()
+                && harness.backend.status("first").await.is_none()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        second.await.unwrap().unwrap();
+        harness.backend.kill_all().await.unwrap();
+    }
+
+    // A start cancelled while it waits leaves the queue and holds nothing.
+    #[tokio::test]
+    async fn a_start_cancelled_while_it_waits_holds_nothing() {
+        let spec = spec(EgressTier::Off, None);
+        let harness = Harness::new(
+            admitted(spec.clone(), IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        room_for_one(&harness.api);
+        harness
+            .spawn(spawn_config("first", "kiro-cli", &[], &spec))
+            .await
+            .unwrap();
+        let backend = harness.backend.clone();
+        let sink = EmitterEventSink::new(harness.emitter.clone());
+        let config = spawn_config("second", "kiro-cli", &[], &spec);
+        let second = tokio::spawn(async move { backend.spawn_sandboxed(config, sink).await });
+        until_waiting(&harness.emitter, "second").await;
+
+        harness.backend.kill("second").await.unwrap();
+        let error = second.await.unwrap().unwrap_err();
+        assert_eq!(error.code, "sandbox_spawn_cancelled");
+        let view = harness.backend.local_ledger().await.unwrap().view();
+        assert_eq!(view.waiting_derived, 0);
+        assert_eq!(
+            view.held.cpu_millis, 1500,
+            "only the first start is charged"
+        );
+        harness.backend.kill_all().await.unwrap();
+    }
+
+    // A persistent runtime serves at most `maxSessions` sessions; one more
+    // waits for a session to end instead of starting a second instance.
+    #[tokio::test]
+    async fn a_runtime_at_its_session_bound_queues_the_next_session() {
+        let mut spec = spec(EgressTier::Off, None);
+        spec.lifecycle = SandboxLifecycleKind::Persistent;
+        let harness = Harness::new(
+            admitted(spec.clone(), IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        let backend = DockerSandboxBackend::new(
+            harness.api.clone(),
+            harness.admission.clone(),
+            DockerSandboxConfig {
+                capacity: LocalCapacityConfig {
+                    max_sessions: 1,
+                    ..LocalCapacityConfig::default()
+                },
+                ..config()
+            },
+        );
+        backend
+            .spawn_sandboxed(
+                spawn_config("session-a", "kiro-cli", &[], &spec),
+                EmitterEventSink::new(harness.emitter.clone()),
+            )
+            .await
+            .unwrap();
+        let queued = backend.clone();
+        let sink = EmitterEventSink::new(harness.emitter.clone());
+        let config = spawn_config("session-b", "kiro-cli", &[], &spec);
+        let second = tokio::spawn(async move { queued.spawn_sandboxed(config, sink).await });
+        let wait = until_waiting(&harness.emitter, "session-b").await;
+        assert_eq!(wait["reason"], "sessions");
+        assert_eq!(wait["wait"]["dimension"], "instances");
+
+        backend.kill("session-a").await.unwrap();
+        second.await.unwrap().unwrap();
+        let runtimes = harness
+            .specs()
+            .into_iter()
+            .filter(|spec| spec.cmd[0] == "serve")
+            .count();
+        assert_eq!(runtimes, 1, "the queued session joined the same runtime");
+        backend.kill_all().await.unwrap();
+    }
+
+    // After a restart, a runtime left running is charged before anything new
+    // can start beside it.
+    #[tokio::test]
+    async fn a_runtime_left_running_by_a_previous_process_is_charged_at_boot() {
+        let mut spec = spec(EgressTier::Off, None);
+        spec.lifecycle = SandboxLifecycleKind::Persistent;
+        let harness = Harness::new(
+            admitted(spec.clone(), IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        harness
+            .spawn(spawn_config("before-restart", "kiro-cli", &[], &spec))
+            .await
+            .unwrap();
+        let restarted =
+            DockerSandboxBackend::new(harness.api.clone(), harness.admission.clone(), config());
+        restarted.reap_orphans().await.unwrap();
+        let view = restarted.local_ledger().await.unwrap().view();
+        assert_eq!(view.held.cpu_millis, 1500);
+        assert_eq!(view.held.memory_mib, 4096);
+        harness.backend.kill_all().await.unwrap();
+    }
+
+    // The watcher's view of a runtime: stopped keeps only its disk, gone keeps
+    // nothing, and a poll read before a restart cannot release the new lease.
+    #[tokio::test]
+    async fn a_stopped_runtime_keeps_only_its_disk_and_a_stale_poll_is_ignored() {
+        let spec = spec(EgressTier::Off, None);
+        let harness = Harness::new(
+            admitted(spec, IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        let ledger = harness.backend.local_ledger().await.unwrap().clone();
+        let size = crate::capacity::Resources {
+            cpu_millis: 1500,
+            memory_mib: 4096,
+            ephemeral_storage_mib: 10_240,
+            volume_mib: 0,
+            instances: 1,
+        };
+        let charge =
+            |held: &crate::capacity::Resources| (held.cpu_millis, held.ephemeral_storage_mib);
+        let lease = ledger.charge_existing("runtime", size, "host");
+        harness
+            .backend
+            .charge_runtime_running("rt", size, Some(lease));
+        let generation = |backend: &DockerSandboxBackend| {
+            backend
+                .runtime_charges
+                .lock()
+                .get("rt")
+                .map(|charge| charge.generation_for_tests())
+        };
+        let read = generation(&harness.backend).unwrap();
+        harness
+            .backend
+            .settle_runtime_charge("rt", read, Some(false));
+        assert_eq!(
+            charge(&ledger.view().held),
+            (0, 10_240),
+            "stopped: its disk only"
+        );
+
+        // Restarted after the watcher read its state: that read is stale.
+        let stale = generation(&harness.backend).unwrap();
+        let lease = ledger.charge_existing("restart", size, "host");
+        harness
+            .backend
+            .charge_runtime_running("rt", size, Some(lease));
+        harness
+            .backend
+            .settle_runtime_charge("rt", stale, Some(false));
+        assert_eq!(charge(&ledger.view().held), (1500, 10_240));
+
+        let current = generation(&harness.backend).unwrap();
+        harness.backend.settle_runtime_charge("rt", current, None);
+        assert_eq!(charge(&ledger.view().held), (0, 0), "gone: nothing");
+        assert!(generation(&harness.backend).is_none());
     }
 
     #[tokio::test]

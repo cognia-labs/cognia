@@ -182,6 +182,32 @@ describe("SandboxPlacementBadge", () => {
     )
   })
 
+  // The Host's own driver reports itself as `local`; a persistent runtime at
+  // its session bound queues the next session.
+  it("names this Host and the session bound for a local wait", async () => {
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "waiting",
+        wait: { provider: "local", reason: "ledger", position: 2, dimension: "cpuMillis" },
+      })
+    )
+    renderBadge()
+    expect(await tooltipText("sandbox-placement-waiting")).toContain(
+      "Position 2 in this Host's queue: not enough CPU is free."
+    )
+    act(() =>
+      recordPlacementReport({
+        agentId: "a1",
+        kind: "waiting",
+        wait: { provider: "local", reason: "sessions", position: 1, dimension: "instances" },
+      })
+    )
+    expect(await tooltipText("sandbox-placement-waiting")).toContain(
+      "Position 1 for a session on this workspace's runtime: it already serves as many sessions as it may."
+    )
+  })
+
   // ADR-0269: a queued start that is refused at its deadline or cancelled
   // must not keep reading as "waiting".
   it("replaces a waiting start that never started with why", async () => {

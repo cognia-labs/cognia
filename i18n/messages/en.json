@@ -20790,6 +20790,7 @@
         "volumeMib": "workspace volume"
       },
       "fallback": "Not sandboxed",
+      "localHost": "this Host",
       "notStarted": "Not started",
       "pending": "Sandbox requested",
       "pendingTooltip": "This run asked for a runtime environment; the host has not reported where it started yet.",
@@ -20833,7 +20834,8 @@
         "ledger": "Position {position} in {provider}'s queue: not enough {dimension} is free.",
         "person": "Started by a person, so it goes ahead of automated work.",
         "providerFull": "{provider} reported it is full; the start retries until its queue deadline.",
-        "queued": "Position {position} in {provider}'s queue, behind earlier starts."
+        "queued": "Position {position} in {provider}'s queue, behind earlier starts.",
+        "sessions": "Position {position} for a session on this workspace's runtime: it already serves as many sessions as it may."
       }
     },
     "prerequisiteStatus": {

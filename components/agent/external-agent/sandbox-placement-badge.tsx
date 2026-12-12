@@ -188,18 +188,22 @@ function PlacementBadge({ agentId, className }: { agentId: string; className?: s
 function Waiting({ report, className }: { report: SandboxPlacementReport; className?: string }) {
   const t = useTranslations("externalAgent.placement")
   const wait = report.wait ?? {}
-  const provider = wait.provider ?? t("tooltip.notReported")
+  // The Host's own driver reports itself as `local`, which is no name.
+  const provider =
+    wait.provider === "local" ? t("localHost") : (wait.provider ?? t("tooltip.notReported"))
   const position = wait.position ?? 1
   const lines = [
     wait.reason === "provider_full"
       ? t("waitingTooltip.providerFull", { provider })
-      : wait.dimension
-        ? t("waitingTooltip.ledger", {
-            provider,
-            position,
-            dimension: t(`dimension.${wait.dimension}`),
-          })
-        : t("waitingTooltip.queued", { provider, position }),
+      : wait.reason === "sessions"
+        ? t("waitingTooltip.sessions", { position })
+        : wait.dimension
+          ? t("waitingTooltip.ledger", {
+              provider,
+              position,
+              dimension: t(`dimension.${wait.dimension}`),
+            })
+          : t("waitingTooltip.queued", { provider, position }),
     wait.detail,
     wait.band === "person" ? t("waitingTooltip.person") : undefined,
   ].filter((line): line is string => Boolean(line))

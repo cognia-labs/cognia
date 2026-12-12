@@ -200,6 +200,24 @@ describe("readPlacementEvent", () => {
         },
       })?.wait
     ).toEqual({ provider: "cloud", reason: "provider_full", position: 1, detail: "429" })
+    // The local driver's session bound on a persistent runtime.
+    expect(
+      readPlacementEvent({
+        agentId: "a1",
+        placement: {
+          kind: "waiting",
+          provider: "local",
+          reason: "sessions",
+          wait: { position: 1, dimension: "instances", band: "derived" },
+        },
+      })?.wait
+    ).toEqual({
+      provider: "local",
+      reason: "sessions",
+      position: 1,
+      dimension: "instances",
+      band: "derived",
+    })
   })
 
   it("rejects an event with no agent to attribute it to", () => {

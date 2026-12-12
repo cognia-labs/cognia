@@ -1,7 +1,9 @@
 //! Retained workspace runtimes. Docker labels survive Host restarts; an exec
 //! session owns only its process, never the shared workspace container.
 
+use super::leases::{size_label, spec_request, LeaseAsk, LOCAL_PROVIDER, SIZE_LABEL};
 use super::*;
+use crate::capacity::Resources;
 use cognia_external_agent::container_backend::{
     OwnedContainer, RunnerExecSpec, PERSISTENT_RUNTIME_LABEL, TASK_SHELL_RUNTIME_LABEL,
 };
@@ -37,6 +39,44 @@ pub(super) async fn runtime_operation<T>(
 pub(super) enum RuntimePurpose {
     Agent,
     TaskShell,
+}
+
+/// Who a runtime acquisition charges and where its capacity wait is
+/// reported (ADR-0269). `prepare` is the caller's preparation slot, given
+/// back while the acquisition waits.
+pub(super) struct RuntimeWait<'a> {
+    /// The ADR-0253 partition the runtime is charged to.
+    pub owner: String,
+    /// The agent whose placement reports the wait, when there is one.
+    pub agent: Option<(String, Arc<dyn ExternalAgentEventSink>)>,
+    pub prepare: &'a mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+}
+
+impl<'a> RuntimeWait<'a> {
+    /// A runtime the Host acquires for itself (a snapshot fork), charged to
+    /// the Host with no agent to report its wait to.
+    pub(super) fn unreported(
+        prepare: &'a mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Self {
+        Self {
+            owner: "host".into(),
+            agent: None,
+            prepare,
+        }
+    }
+
+    fn ask(&self, request: Resources, key: &str) -> LeaseAsk {
+        LeaseAsk {
+            request,
+            origin: Origin::Derived,
+            owner: self.owner.clone(),
+            agent_id: self
+                .agent
+                .as_ref()
+                .map_or_else(|| format!("runtime:{key}"), |(id, _)| id.clone()),
+            sink: self.agent.as_ref().map(|(_, sink)| Arc::clone(sink)),
+        }
+    }
 }
 
 pub(super) fn runtime_key(
@@ -228,6 +268,9 @@ impl ContainerApi for SessionApi {
 }
 
 impl DockerSandboxBackend {
+    /// Start a session on the persistent runtime `spec` names. Returns the
+    /// session, its cleanup and its slot on the runtime (ADR-0269), which
+    /// the caller holds until the session's cleanup is confirmed.
     pub(super) async fn start_persistent(
         &self,
         spec: RunnerSpec,
@@ -235,7 +278,8 @@ impl DockerSandboxBackend {
         environment: &EnvironmentSpec,
         config: &ExternalAgentSpawnConfig,
         leases: OperationLeases,
-    ) -> Result<(RunningRunner, Arc<dyn ContainerApi>), SandboxSpawnError> {
+        sink: Arc<dyn ExternalAgentEventSink>,
+    ) -> Result<(RunningRunner, Arc<dyn ContainerApi>, Lease), SandboxSpawnError> {
         let backend = self.own.upgrade().expect("backend retained through spawn");
         let environment = environment.clone();
         let config = config.clone();
@@ -243,15 +287,22 @@ impl DockerSandboxBackend {
         tokio::spawn(async move {
             // The owned task retains preparation and identity leases until a
             // cancelled Docker exec has settled and its session is terminated.
-            let _leases = leases;
+            let mut leases = leases;
             match backend
-                .persistent_inner(spec, auth, &environment, &config)
+                .persistent_inner(
+                    spec,
+                    auth,
+                    &environment,
+                    &config,
+                    sink,
+                    &mut leases._prepare,
+                )
                 .await
             {
-                Ok((running, cleanup)) => {
+                Ok((running, cleanup, session)) => {
                     let id = running.container_id.clone();
                     let (accepted, acknowledgement) = tokio::sync::oneshot::channel();
-                    let _ = sender.send(Ok((running, cleanup.clone(), accepted)));
+                    let _ = sender.send(Ok((running, cleanup.clone(), session, accepted)));
                     if acknowledgement.await.is_err() {
                         if let Err(error) = cleanup.remove(&id).await {
                             log::warn!("cancelled persistent session cleanup failed: {error}");
@@ -263,11 +314,11 @@ impl DockerSandboxBackend {
                 }
             }
         });
-        let (running, cleanup, accepted) = receiver
+        let (running, cleanup, session, accepted) = receiver
             .await
             .map_err(|_| fault("runtime worker stopped"))??;
         let _ = accepted.send(());
-        Ok((running, cleanup))
+        Ok((running, cleanup, session))
     }
 
     async fn persistent_inner(
@@ -276,7 +327,9 @@ impl DockerSandboxBackend {
         auth: Option<RegistryAuth>,
         environment: &EnvironmentSpec,
         config: &ExternalAgentSpawnConfig,
-    ) -> Result<(RunningRunner, Arc<dyn ContainerApi>), SandboxSpawnError> {
+        sink: Arc<dyn ExternalAgentEventSink>,
+        prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Result<(RunningRunner, Arc<dyn ContainerApi>, Lease), SandboxSpawnError> {
         let command_start = spec
             .cmd
             .iter()
@@ -284,8 +337,40 @@ impl DockerSandboxBackend {
             .ok_or_else(|| fault("missing agent invocation"))?;
         let invocation = spec.cmd[command_start + 1..].to_vec();
         let workspace_env = spec.workspace_env.clone();
+        let wait = RuntimeWait {
+            owner: config
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPlacement::binding)
+                .map(|binding| binding.actor_user_id.clone())
+                .unwrap_or_else(|| "host".to_string()),
+            agent: Some((config.id.clone(), sink)),
+            prepare,
+        };
+        // A runtime serves a bounded number of sessions; one beyond it waits
+        // for a session to end rather than starting a second instance. The
+        // slot is keyed by runtime, so it is taken before the runtime's lock.
+        let key = runtime_key(&spec, environment, RuntimePurpose::Agent);
+        let session_ask = LeaseAsk {
+            request: Resources {
+                instances: 1,
+                ..Resources::default()
+            },
+            ..wait.ask(Resources::default(), &key)
+        };
+        let deadline = tokio::time::Instant::now() + session_ask.origin.queue_deadline();
+        let session_slot = self
+            .take_lease(
+                &self.runtime_sessions(&key),
+                LOCAL_PROVIDER,
+                &session_ask,
+                "sessions",
+                deadline,
+                &mut *wait.prepare,
+            )
+            .await?;
         let acquired = self
-            .acquire_runtime(spec, auth, environment, RuntimePurpose::Agent)
+            .acquire_runtime(spec, auth, environment, RuntimePurpose::Agent, wait)
             .await?;
         let container_id = acquired.container_id.clone();
         self.remember_retained_task(config, &container_id, environment)?;
@@ -332,7 +417,7 @@ impl DockerSandboxBackend {
         )
         .await
         {
-            Ok(running) => Ok((running, cleanup)),
+            Ok(running) => Ok((running, cleanup, session_slot)),
             Err(error) => {
                 let _ = cleanup.remove(&container_id).await;
                 Err(if acquired.egress.is_some() {
@@ -348,14 +433,23 @@ impl DockerSandboxBackend {
     /// whose command after `--` is dropped) and wait for its lifecycle
     /// preparation. The returned guard is the runtime's lock: a session
     /// connected while it is held cannot race a release of the container.
+    ///
+    /// The runtime is charged its size class while it runs (ADR-0269): one
+    /// that has to be created or started again takes its lease first, waiting
+    /// as `wait` says; one already running that this process does not charge
+    /// (left by a previous process) is charged as it is.
     pub(super) async fn acquire_runtime(
         &self,
         mut spec: RunnerSpec,
         auth: Option<RegistryAuth>,
         environment: &EnvironmentSpec,
         purpose: RuntimePurpose,
+        wait: RuntimeWait<'_>,
     ) -> Result<AcquiredRuntime, SandboxSpawnError> {
         let key = runtime_key(&spec, environment, purpose);
+        let request = spec_request(&spec);
+        let ask = wait.ask(request, &key);
+        let prepare = wait.prepare;
         let snapshot_mount = spec.mount.clone();
         let workspace_guard = match &snapshot_mount {
             Some(mount) => Some(Arc::new(
@@ -430,6 +524,7 @@ impl DockerSandboxBackend {
                 .insert(TASK_SHELL_RUNTIME_LABEL.into(), "1".into());
         }
         spec.labels.insert(RUNTIME_KEY_LABEL.into(), key.clone());
+        spec.labels.insert(SIZE_LABEL.into(), size_label(&request));
         spec.labels
             .insert(PROJECT_LABEL.into(), environment.project_id.clone());
         spec.labels
@@ -468,6 +563,19 @@ impl DockerSandboxBackend {
             .map_err(&runtime_error)?
             .ok_or_else(|| runtime_error("runtime disappeared during acquisition".into()))?;
             let readmit = egress.is_some() && (!state.running || !self.egress_live(&existing.id));
+            // A stopped runtime takes its lease before it is started again. A
+            // running one already uses what it would be charged, so a
+            // readmission (stop, start) never waits for it.
+            let lease = if !state.running {
+                let ledger = self.local_ledger().await?;
+                let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
+                Some(
+                    self.take_lease(ledger, LOCAL_PROVIDER, &ask, "ledger", deadline, prepare)
+                        .await?,
+                )
+            } else {
+                None
+            };
             if readmit {
                 self.drain_egress(&existing.id).await?;
                 if state.running {
@@ -485,9 +593,20 @@ impl DockerSandboxBackend {
                 .await
                 .map_err(&runtime_error)?;
             }
+            // Running now: charged with the lease it took, or — left running by
+            // a previous process, or seen stopped by the watcher while it was
+            // being readmitted — charged as it is.
+            if lease.is_some() || self.local_ledger().await.is_ok() {
+                self.charge_runtime_running(&existing.id, request, lease);
+            }
             self.ensure_egress(&existing.id, &spec).await?;
             existing.id.clone()
         } else {
+            let ledger = self.local_ledger().await?;
+            let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
+            let lease = self
+                .take_lease(ledger, LOCAL_PROVIDER, &ask, "ledger", deadline, prepare)
+                .await?;
             let mut running = self
                 .start_inner(
                     spec,
@@ -495,6 +614,9 @@ impl DockerSandboxBackend {
                     OperationLeases {
                         _stage: Some(guard.clone()),
                         _workspace: workspace_guard.clone(),
+                        // A create that fails keeps the lease until its
+                        // cleanup has removed what it left.
+                        _capacity: Some(lease.clone()),
                         ..OperationLeases::default()
                     },
                 )
@@ -505,6 +627,7 @@ impl DockerSandboxBackend {
                     RunFailure::Egress(error) => error,
                 })?;
             let container_id = running.container_id.clone();
+            self.charge_runtime_running(&container_id, request, Some(lease));
             // Docker retains the rootfs after serve exits on idle. Only its
             // attach stream is drained here; no agent collector owns deletion.
             tokio::spawn(async move {
@@ -744,6 +867,7 @@ mod tests {
                 None,
                 &environment,
                 RuntimePurpose::Agent,
+                RuntimeWait::unreported(&mut None),
             ),
         )
         .await
@@ -758,6 +882,7 @@ mod tests {
                 None,
                 &environment,
                 RuntimePurpose::Agent,
+                RuntimeWait::unreported(&mut None),
             ),
         )
         .await
@@ -773,6 +898,7 @@ mod tests {
                 None,
                 &environment,
                 RuntimePurpose::Agent,
+                RuntimeWait::unreported(&mut None),
             ),
         )
         .await

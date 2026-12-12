@@ -8,7 +8,7 @@
 //! because a released task removes it, and an orphan sweep removes one a
 //! previous process left behind.
 
-use super::persistent::{exec_spec, sha256_hex, RuntimePurpose, SessionApi, SOCKET};
+use super::persistent::{exec_spec, sha256_hex, RuntimePurpose, RuntimeWait, SessionApi, SOCKET};
 use super::*;
 use crate::runtime::{TaskShellRequest, TaskShellResult, TASK_SHELL_OUTPUT_LIMIT};
 use cognia_external_agent::container_backend::{
@@ -282,6 +282,7 @@ impl DockerSandboxBackend {
                     ..OperationLeases::default()
                 },
                 &network,
+                None,
             )
             .await?;
         // The runtime's memory ceiling is its admitted size class's, as this
@@ -321,15 +322,27 @@ impl DockerSandboxBackend {
             .expect("backend retained during task shell");
         let boot_environment = environment.clone();
         let (acquired_tx, acquired_rx) = tokio::sync::oneshot::channel();
+        let owner_partition = prepared
+            .binding
+            .as_ref()
+            .map(|binding| binding.actor_user_id.clone())
+            .unwrap_or_else(|| "host".to_string());
         tokio::spawn(async move {
             // Cancellation cannot abandon a submitted create or its bridge
             // setup. An acquired runtime owns its egress until release/idle.
+            let mut prepared = prepared;
+            let auth = prepared.auth.clone();
             let result = backend
                 .acquire_runtime(
                     spec,
-                    prepared.auth.clone(),
+                    auth,
                     &boot_environment,
                     RuntimePurpose::TaskShell,
+                    RuntimeWait {
+                        owner: owner_partition,
+                        agent: None,
+                        prepare: &mut prepared.leases._prepare,
+                    },
                 )
                 .await;
             drop(prepared);

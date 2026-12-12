@@ -579,7 +579,13 @@ impl DockerSandboxBackend {
             RunnerMount::ReadOnly { .. } => unreachable!("source_mount unwraps read-only mounts"),
         };
         let prepared = self
-            .prepare_local(&placement, &root, OperationLeases::default(), &NetworkPolicy::On)
+            .prepare_local(
+                &placement,
+                &root,
+                OperationLeases::default(),
+                &NetworkPolicy::On,
+                None,
+            )
             .await?;
         let libc = self.stage_libc(&prepared).await?;
         let spec =
@@ -945,7 +951,13 @@ impl DockerSandboxBackend {
             return Err(fault("Workspace already has a fork image"));
         }
         let prepared = self
-            .prepare_local(&placement, workspace_root, OperationLeases::default(), &NetworkPolicy::On)
+            .prepare_local(
+                &placement,
+                workspace_root,
+                OperationLeases::default(),
+                &NetworkPolicy::On,
+                None,
+            )
             .await?;
         if prepared.bundle.digest != bundle_digest {
             return Err(SandboxSpawnError::refused(
@@ -973,6 +985,7 @@ impl DockerSandboxBackend {
                     None,
                     &prepared.admitted.spec,
                     persistent::RuntimePurpose::Agent,
+                    persistent::RuntimeWait::unreported(&mut None),
                 )
                 .await?;
             Ok(acquired.container_id.clone())
@@ -1082,7 +1095,13 @@ mod tests {
         spec.cmd = vec!["init-agent".into(), "--".into(), "kiro-cli".into()];
         let sibling = h
             .backend
-            .acquire_runtime(spec, None, &env, persistent::RuntimePurpose::TaskShell)
+            .acquire_runtime(
+                spec,
+                None,
+                &env,
+                persistent::RuntimePurpose::TaskShell,
+                persistent::RuntimeWait::unreported(&mut None),
+            )
             .await
             .unwrap();
         let sibling_id = sibling.container_id.clone();

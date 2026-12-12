@@ -30,12 +30,13 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::leases::{adopted_size, size_label, waiting_placement, LeaseAsk, SIZE_LABEL};
 use super::persistent::{
     exec_spec, runtime_ready, sha256_hex, SessionApi, PROJECT_LABEL, RUNTIME_KEY_LABEL, SOCKET,
 };
 use super::services::{pump_bridge, BridgeGuard, BridgeTarget};
 use super::*;
-use crate::capacity::{CapacityLedger, Lease, LeaseRequest, Origin, Resources, WaitReport};
+use crate::capacity::{CapacityLedger, Lease, Origin, Resources, WaitReport};
 use crate::delivery::{CleanupState, DeliveryStore, TaskDeliveryRecord};
 use crate::git_proxy::{is_valid_branch, GitProxy, GitProxyConfig};
 use crate::remote::{
@@ -51,75 +52,6 @@ pub const PROVIDER_LABEL: &str = "cognia.provider";
 /// Unix seconds after which the instance is destroyed, on every instance, so
 /// a Host that restarts still knows the deadline of what it adopts.
 pub const EXPIRES_AT_LABEL: &str = "cognia.expires-at";
-/// What the instance was charged (`cpu-memory-storage-volume`, millicores and
-/// MiB), so a Host that adopts it after a restart charges it the same.
-pub const SIZE_LABEL: &str = "cognia.size";
-
-fn size_label(size: &Resources) -> String {
-    format!(
-        "{}-{}-{}-{}",
-        size.cpu_millis, size.memory_mib, size.ephemeral_storage_mib, size.volume_mib
-    )
-}
-
-/// What an adopted instance holds: its [`SIZE_LABEL`], or one instance and no
-/// resources for one created before the label existed.
-fn adopted_size(labels: &BTreeMap<String, String>) -> Resources {
-    let parts: Vec<u64> = labels
-        .get(SIZE_LABEL)
-        .map(|value| {
-            value
-                .split('-')
-                .filter_map(|part| part.parse().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    match parts.as_slice() {
-        [cpu, memory, storage, volume] => Resources {
-            cpu_millis: *cpu,
-            memory_mib: *memory,
-            ephemeral_storage_mib: *storage,
-            volume_mib: *volume,
-            instances: 1,
-        },
-        _ => Resources {
-            instances: 1,
-            ..Resources::default()
-        },
-    }
-}
-
-/// Who asks the ledger for a new instance, and where its wait is reported.
-pub(super) struct LeaseAsk {
-    request: Resources,
-    origin: Origin,
-    owner: String,
-    agent_id: String,
-    sink: Arc<dyn ExternalAgentEventSink>,
-}
-
-/// The placement a start reports while it waits for capacity (ADR-0269):
-/// the final placement replaces it once the start gets its lease. `reason`
-/// is `ledger` when this Host's share is full, `provider_full` when the
-/// provider itself refused for quota (its message in `detail`).
-fn waiting_placement(
-    provider: &str,
-    report: &WaitReport,
-    reason: &str,
-    detail: Option<&str>,
-) -> Value {
-    let mut placement = json!({
-        "kind": "waiting",
-        "provider": provider,
-        "reason": reason,
-        "wait": report,
-    });
-    if let Some(detail) = detail {
-        placement["detail"] = json!(detail);
-    }
-    placement
-}
-
 /// The provider's own answer that it is full (an E2B 429, a Kubernetes quota
 /// refusal, a Pod evicted or unschedulable while starting). It is a wait, not
 /// a fault (ADR-0269): the start retries until its queue deadline.
@@ -797,7 +729,7 @@ impl DockerSandboxBackend {
                 .map(|binding| binding.actor_user_id.clone())
                 .unwrap_or_else(|| "host".to_string()),
             agent_id: id.clone(),
-            sink: Arc::clone(&sink),
+            sink: Some(Arc::clone(&sink)),
         };
         let ephemeral_identity = format!("{id}:{}", uuid::Uuid::new_v4());
         let profile = runtime_profile(
@@ -1215,42 +1147,15 @@ impl DockerSandboxBackend {
         prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<Lease, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
-        let mut gave_back = false;
-        let leased = remote
-            .ledger
-            .acquire(
-                LeaseRequest {
-                    op_id: format!("{}:{}", ask.agent_id, uuid::Uuid::new_v4()),
-                    request: ask.request,
-                    origin: ask.origin,
-                    owner: ask.owner.clone(),
-                },
-                deadline.saturating_duration_since(tokio::time::Instant::now()),
-                |report| {
-                    gave_back |= prepare.take().is_some();
-                    ask.sink.sandbox_placement(
-                        &ask.agent_id,
-                        &waiting_placement(&remote.provider_id, report, "ledger", None),
-                    );
-                },
-            )
-            .await
-            .map_err(|refusal| {
-                refused(
-                    refusal.code(),
-                    format!("the {} provider: {refusal}", remote.provider_id),
-                )
-            })?;
-        if gave_back {
-            *prepare = Some(Arc::new(
-                self.prepare_slots
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .expect("preparation semaphore stays open"),
-            ));
-        }
-        Ok(leased)
+        self.take_lease(
+            &remote.ledger,
+            &remote.provider_id,
+            ask,
+            "ledger",
+            deadline,
+            prepare,
+        )
+        .await
     }
 
     async fn provision_instance(
@@ -1279,19 +1184,21 @@ impl DockerSandboxBackend {
                             ),
                         ));
                     }
-                    ask.sink.sandbox_placement(
-                        &ask.agent_id,
-                        &waiting_placement(
-                            &remote.provider_id,
-                            &WaitReport {
-                                position: 1,
-                                dimension: None,
-                                band: ask.origin,
-                            },
-                            "provider_full",
-                            Some(&error.message),
-                        ),
-                    );
+                    if let Some(sink) = ask.sink.as_ref() {
+                        sink.sandbox_placement(
+                            &ask.agent_id,
+                            &waiting_placement(
+                                &remote.provider_id,
+                                &WaitReport {
+                                    position: 1,
+                                    dimension: None,
+                                    band: ask.origin,
+                                },
+                                "provider_full",
+                                Some(&error.message),
+                            ),
+                        );
+                    }
                     let gave_back = prepare.take().is_some();
                     tokio::time::sleep(retry).await;
                     retry = (retry * 2).min(PROVIDER_FULL_RETRY_MAX);
@@ -2968,7 +2875,9 @@ mod tests {
             origin: Origin::Derived,
             owner: "host".into(),
             agent_id: agent_id.into(),
-            sink: EmitterEventSink::new(remote.emitter.clone()),
+            sink: Some(
+                EmitterEventSink::new(remote.emitter.clone()) as Arc<dyn ExternalAgentEventSink>
+            ),
         }
     }
 
@@ -4182,28 +4091,6 @@ mod tests {
         assert!(
             remote.fake.provisions.lock().len() > 2,
             "it retried before giving up"
-        );
-    }
-
-    #[test]
-    fn an_adopted_instance_is_charged_the_size_its_label_records() {
-        let size = Resources {
-            cpu_millis: 2000,
-            memory_mib: 4096,
-            ephemeral_storage_mib: 10240,
-            volume_mib: 20480,
-            instances: 1,
-        };
-        let labels = BTreeMap::from([(SIZE_LABEL.to_string(), size_label(&size))]);
-        assert_eq!(size_label(&size), "2000-4096-10240-20480");
-        assert_eq!(adopted_size(&labels), size);
-        // One created before the label existed counts as an instance.
-        assert_eq!(
-            adopted_size(&BTreeMap::new()),
-            Resources {
-                instances: 1,
-                ..Resources::default()
-            }
         );
     }
 

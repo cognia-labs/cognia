@@ -20790,6 +20790,7 @@
         "volumeMib": "工作区卷"
       },
       "fallback": "未使用沙箱",
+      "localHost": "本机",
       "notStarted": "未启动",
       "pending": "已请求沙箱",
       "pendingTooltip": "本次运行请求了运行环境，主机尚未报告实际启动位置。",
@@ -20833,7 +20834,8 @@
         "ledger": "在 {provider} 的队列中排第 {position} 位：{dimension}不足。",
         "person": "由人工发起，排在自动任务之前。",
         "providerFull": "{provider} 报告已满，本次启动会一直重试，直到排队截止。",
-        "queued": "在 {provider} 的队列中排第 {position} 位，前面还有更早的启动。"
+        "queued": "在 {provider} 的队列中排第 {position} 位，前面还有更早的启动。",
+        "sessions": "在该工作区运行时的会话队列中排第 {position} 位：它已达到允许的会话数上限。"
       }
     },
     "prerequisiteStatus": {
