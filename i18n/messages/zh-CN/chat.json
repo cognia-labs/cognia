@@ -1556,6 +1556,9 @@
       "minimal": "精简",
       "rich": "丰富",
       "toggleLabel": "切换欢迎页布局"
+    },
+    "roomScope": {
+      "label": "在「{name}」群聊里开始"
     }
   },
   "filePreview": {

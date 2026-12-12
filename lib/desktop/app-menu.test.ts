@@ -132,3 +132,10 @@ test("the reference follows the table it is given", () => {
     ]).map((r) => r.labelKey)
   ).toEqual(["help.about", "view.toggleSidechat", "view.toggleDevtools"])
 })
+
+// ADR-0270 §5: joining by invitation sits right after New chat in File.
+test("offers Join by invitation in File, right after New chat", () => {
+  const file = APP_MENUS.find((menu) => menu.id === "file")!
+  const commands = file.items.flatMap((item) => ("command" in item ? [item.command] : []))
+  expect(commands.indexOf("join-invite")).toBe(commands.indexOf("new-chat") + 1)
+})

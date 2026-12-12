@@ -1725,7 +1725,8 @@ describe("workspace grouping", () => {
   })
 })
 
-test("Empty DM bucket shows the DM empty state", () => {
+// ADR-0270 §5: an empty list says one line; the list's own "+" is the door.
+test("Empty DM bucket says one line and offers no second New button", () => {
   callQueue.push(characters, [], undefined)
   render(
     <ChannelList
@@ -1738,8 +1739,8 @@ test("Empty DM bucket shows the DM empty state", () => {
       onRename={jest.fn()}
     />
   )
-  expect(screen.getByText("emptyDm")).toBeInTheDocument()
-  expect(screen.getAllByRole("button", { name: "newChat" })).toHaveLength(2)
+  expect(screen.getByTestId("channel-list-empty-state")).toHaveTextContent("emptyLine.dm")
+  expect(screen.getAllByRole("button", { name: "newChat" })).toHaveLength(1)
 })
 
 test("shows the session-list skeleton while the first Dexie read is loading", () => {
@@ -1758,10 +1759,10 @@ test("shows the session-list skeleton while the first Dexie read is loading", ()
   )
   // Skeleton placeholders render; the empty state must not flash during load.
   expect(container.querySelectorAll(".animate-pulse").length).toBeGreaterThan(0)
-  expect(screen.queryByText("emptyDm")).toBeNull()
+  expect(screen.queryByTestId("channel-list-empty-state")).toBeNull()
 })
 
-test("Empty DM state CTA calls onNewDirect", async () => {
+test("the header + starts a direct conversation straight away, with no menu", async () => {
   callQueue.push(characters, [], undefined)
   const onNewDirect = jest.fn()
   const user = userEvent.setup()
@@ -1776,12 +1777,13 @@ test("Empty DM state CTA calls onNewDirect", async () => {
       onRename={jest.fn()}
     />
   )
-  await user.click(screen.getAllByRole("button", { name: "newChat" })[1])
+  await user.click(screen.getByTestId("channel-list-new"))
   expect(onNewDirect).toHaveBeenCalled()
   expect(logInfo).toHaveBeenCalledWith("channel-list new-direct")
+  expect(screen.queryByTestId("conversation-create-join")).toBeNull()
 })
 
-test("Empty team state CTA routes to onNewTeamConversation with teamId", async () => {
+test("in a group chat the header + opens that group chat's welcome", async () => {
   selectedGuild = { kind: "team", teamId: "t-1" }
   callQueue.push(characters, [], [team])
   const onNew = jest.fn()
@@ -1797,7 +1799,8 @@ test("Empty team state CTA routes to onNewTeamConversation with teamId", async (
       onRename={jest.fn()}
     />
   )
-  await user.click(screen.getAllByRole("button", { name: "newConversation" })[1])
+  expect(screen.getByTestId("channel-list-empty-state")).toHaveTextContent("emptyLine.team")
+  await user.click(screen.getByTestId("channel-list-new"))
   expect(onNew).toHaveBeenCalledWith("t-1")
 })
 
@@ -3564,7 +3567,6 @@ describe("channel-list branch coverage top-ups", () => {
       />
     )
     await user.click(await screen.findByRole("button", { name: "newConversation" }))
-    await user.click(screen.getByRole("menuitem", { name: "newConversation" }))
     expect(onNewTeamConversation).toHaveBeenCalledWith("t-1")
   })
 
@@ -4321,18 +4323,16 @@ describe("title-bar projection", () => {
     }
   })
 
-  it("keeps a separate + menu beside New chat in the web shell", async () => {
+  // ADR-0270 §5: New conversation is one door; joining an invitation moved to
+  // ⌘K and the File menu.
+  it("draws New chat alone in the web shell, with no + menu beside it", async () => {
     renderProjected()
     const newButton = screen.getByTestId("sidebar-new-conversation")
     expect(within(newButton).queryByTestId("sidebar-new-conversation-shortcut")).toBeNull()
     expect(newButton).not.toHaveAttribute("aria-keyshortcuts")
     expect(newButton).toHaveAttribute("title", "newChat")
-    const user = userEvent.setup()
-    const plus = screen.getByRole("button", { name: "createMenu" })
-    expect(plus.parentElement).toContainElement(newButton)
-    await user.click(plus)
-    expect(screen.getByRole("menuitem", { name: "joinViaInvite" })).toBeInTheDocument()
-    expect(screen.getByRole("menuitem", { name: "newChat" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "createMenu" })).toBeNull()
+    expect(screen.queryByTestId("conversation-create-join")).toBeNull()
   })
 
   it("heads the rail with new-conversation and keeps the list actions beside the search row", async () => {
@@ -4736,17 +4736,12 @@ describe("scope tree (merged rail)", () => {
     expect(chats).toHaveTextContent("1")
   })
 
-  it("lets an empty Chats group offer a start-one row", async () => {
-    const onNewDirect = jest.fn()
-    const user = userEvent.setup()
-    renderMerged([baseSession("s-t", { kind: "team", teamId: "t-1", title: "Team" })], {
-      onNewDirect,
-    })
+  it("says an empty Chats group is empty in a line, not a second New button", () => {
+    renderMerged([baseSession("s-t", { kind: "team", teamId: "t-1", title: "Team" })])
     const chats = screen.getByTestId("sidebar-scope-chats")
-    const cta = within(chats).getByTestId("sidebar-scope-empty-chats")
-    expect(cta).toHaveTextContent("chatsEmpty")
-    await user.click(cta)
-    expect(onNewDirect).toHaveBeenCalled()
+    const line = within(chats).getByTestId("sidebar-scope-empty-chats")
+    expect(line).toHaveTextContent("chatsEmpty")
+    expect(line.tagName).toBe("P")
   })
 
   it("caps a long squad at two rows and expands on Show more", async () => {
@@ -4889,16 +4884,15 @@ describe("scope tree (merged rail)", () => {
     )
   })
 
-  it("gives the Chats label the same scope menu the squad headers carry", async () => {
-    const onNewDirect = jest.fn()
-    renderMerged([dmSession], { onNewDirect })
+  it("gives the Chats label the same scope menu the squad headers carry, minus New", async () => {
+    renderMerged([dmSession])
     fireEvent.contextMenu(screen.getByTestId("sidebar-scope-label-chats"))
     const menu = await screen.findByTestId("sidebar-scope-menu-chats")
     expect(within(menu).getByTestId("sidebar-guild-menu-mark-read-dm")).toBeInTheDocument()
     // Chats is not one of the squads: nothing to reorder or manage.
     expect(within(menu).queryByTestId("sidebar-guild-menu-move-up-dm")).toBeNull()
-    fireEvent.click(within(menu).getByTestId("sidebar-guild-menu-new-dm"))
-    expect(onNewDirect).toHaveBeenCalledTimes(1)
+    // ADR-0270 §5: right-click starts nothing.
+    expect(within(menu).queryByTestId("sidebar-guild-menu-new-dm")).toBeNull()
   })
 
   it("greys out Move up on the first squad header and Move down on the last", async () => {
@@ -5424,7 +5418,6 @@ describe("drop animation, settle mark and list telemetry", () => {
     await user.click(screen.getByRole("button", { name: "archivedToggle" }))
     expect(listTelemetry.trackConversationViewChanged).toHaveBeenCalledWith("archived")
     await user.click(screen.getAllByRole("button", { name: "newChat" })[0])
-    await user.click(screen.getByRole("menuitem", { name: "newChat" }))
     expect(listTelemetry.trackConversationCreated).toHaveBeenCalledWith("direct")
   })
 

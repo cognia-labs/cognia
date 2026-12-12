@@ -1556,6 +1556,9 @@
       "minimal": "Minimal",
       "rich": "Rich",
       "toggleLabel": "Switch welcome layout"
+    },
+    "roomScope": {
+      "label": "Start in the {name} group chat"
     }
   },
   "filePreview": {

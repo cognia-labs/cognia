@@ -19,7 +19,7 @@
  *
  * The list's actions are not here — "new conversation" heads the whole sidebar
  * and the ⋯ menu sits on the search row, both in one fixed place
- * (`channel-list.tsx`). `GuildScopeMenuItems` is the shared per-scope context
+ * (`channel-list.tsx`); a scope's menu starts nothing (ADR-0270 §5). `GuildScopeMenuItems` is the shared per-scope context
  * menu — the band's rows and the scope tree's group headers serve the same
  * actions from it.
  */
@@ -127,7 +127,6 @@ export function GuildMutedGlyph({ className, testId }: { className?: string; tes
 export function GuildScopeMenuItems({
   teamId,
   unreadCount,
-  onNewConversation,
   onMoveTeam,
   teamPosition,
   unreadScope,
@@ -138,7 +137,6 @@ export function GuildScopeMenuItems({
 }: {
   teamId: string | null
   unreadCount: number
-  onNewConversation?: (teamId: string | null) => void
   onMoveTeam?: (teamId: string, delta: number) => void
   /**
    * Where the team sits in the order `onMoveTeam` moves it through. With it,
@@ -206,18 +204,6 @@ export function GuildScopeMenuItems({
   }, [teamId, muted, setMuted])
   return (
     <>
-      {onNewConversation ? (
-        <ContextMenuItem
-          onSelect={() => {
-            log.info("guild new conversation via context menu", { key })
-            onNewConversation(teamId)
-          }}
-          data-testid={`${testIdPrefix}-new-${key}`}
-        >
-          <PlusIcon className="size-4" />
-          {teamId ? t("newConversation") : t("newChat")}
-        </ContextMenuItem>
-      ) : null}
       {showMarkRead ? (
         <ContextMenuItem
           disabled={unreadCount === 0}
@@ -284,12 +270,6 @@ interface RowsProps {
   rows: GuildSectionRow[]
   /** Which row names the list's current scope. `null` highlights nothing. */
   activeKey: string | null
-  /**
-   * Start a conversation in a scope from its context menu — without selecting
-   * it first. `teamId` is `null` for Chats. When absent the menu offers no
-   * "new" item (the mobile Sheet has none to give).
-   */
-  onNewConversation?: (teamId: string | null) => void
   className?: string
   testId?: string
   /**
@@ -380,7 +360,6 @@ function SortableGuildRow({
 export function SidebarGuildSectionRows({
   rows,
   activeKey,
-  onNewConversation,
   className,
   testId,
   sortable = false,
@@ -513,7 +492,6 @@ export function SidebarGuildSectionRows({
               <GuildScopeMenuItems
                 teamId={isDm ? null : row.key}
                 unreadCount={count}
-                onNewConversation={onNewConversation}
                 onMoveTeam={onMoveTeam}
                 teamPosition={
                   isDm ? undefined : { index: teamKeys.indexOf(row.key), count: teamKeys.length }

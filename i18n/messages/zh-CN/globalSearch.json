@@ -12,6 +12,8 @@
     "manageTeams": "管理团队",
     "newChat": "新建会话",
     "newChatHint": "开始一段持久化的对话",
+    "joinInvite": "通过邀请加入对话",
+    "joinInviteHint": "粘贴对话成员给你的邀请令牌",
     "openBrowser": "打开浏览器",
     "openBrowserHint": "预览页面并对其批注",
     "openPetConsole": "打开宠物面板",

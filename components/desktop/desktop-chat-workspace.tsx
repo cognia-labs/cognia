@@ -241,13 +241,13 @@ export function DesktopChatWorkspace() {
     clearPendingSettings()
   }, [pendingSettingsRequest, openSettings, clearPendingSettings])
 
-  // Every "New chat" affordance in the DM scope lands on the welcome surface:
-  // the pane's first send materialises the conversation, and the welcome's
-  // character entry still opens the picker for "chat as…". Nothing creates a
-  // session up front — an empty session row would just sit in the list.
+  // The sidebar's New conversation always starts a direct one, whichever
+  // scope was selected (ADR-0270 §5): it lands on the direct welcome, and the
+  // first send creates the conversation. Nothing creates a session up front —
+  // an empty session row would just sit in the list.
   const handleNewDirect = useCallback(() => {
     log.info("new-direct → welcome")
-    requestChatHome()
+    requestChatHome({ kind: "dm" })
   }, [requestChatHome])
 
   // The branch the draft picked is applied when a conversation is about to be
@@ -286,8 +286,7 @@ export function DesktopChatWorkspace() {
   // when the person cancelled or the checkout could not switch (the send is
   // refused and the draft kept). An applied pick leaves the draft, so a later
   // conversation does not switch the checkout back. Reads the draft through a
-  // ref so the creators keep one identity: `handleNewTeamConversation` is the
-  // sidebar's `onNewTeamConversation`, and the draft changes on every pick.
+  // ref so the creators keep one identity: the draft changes on every pick.
   const draftRef = useRef({
     newChatExecution,
     setNewChatExecution,
@@ -330,7 +329,9 @@ export function DesktopChatWorkspace() {
     return outcome.execution
   }, [])
 
-  const handleNewTeamConversation = useCallback(
+  // Creates the group chat's conversation for its welcome's first send. The
+  // group chat's "+" never creates one: it opens that welcome.
+  const createTeamConversation = useCallback(
     async (teamId: string, draft?: NewChatDraftSeed) => {
       log.info("new-team-conversation", { teamId })
       const execution = await resolveNewChatExecution()
@@ -506,11 +507,14 @@ export function DesktopChatWorkspace() {
     void handleNewDirect()
   }, [handleNewDirect])
 
+  // A group chat's "+" opens its welcome (ADR-0270 §5): the scope chip says
+  // where the conversation starts, and the first send creates it.
   const handleChannelNewTeam = useCallback(
-    (id: string) => {
-      void handleNewTeamConversation(id)
+    (teamId: string) => {
+      log.info("new-team-conversation → welcome", { teamId })
+      requestChatHome({ kind: "team", teamId })
     },
-    [handleNewTeamConversation]
+    [requestChatHome]
   )
 
   // The sidebar's writers are plain writes that resolve or reject: the list's
@@ -629,7 +633,7 @@ export function DesktopChatWorkspace() {
       // §7), read before creating it: focusing the new row ends the draft.
       const draft = newChatDraftSeedOf(readNewChatDraft(), useChatStore.getState())
       if (selectedGuild.kind === "team") {
-        const s = await handleNewTeamConversation(selectedGuild.teamId, draft)
+        const s = await createTeamConversation(selectedGuild.teamId, draft)
         if (!s) return false
         return teamChat.send(content, {
           templateRun: templateRun ?? undefined,
@@ -663,7 +667,7 @@ export function DesktopChatWorkspace() {
       isTeamSessionId,
       create,
       selectedGuild,
-      handleNewTeamConversation,
+      createTeamConversation,
       resolveNewChatExecution,
     ]
   )
@@ -671,8 +675,7 @@ export function DesktopChatWorkspace() {
   // The pane's "new conversation" action (composer /clear, welcome CTA) goes
   // home in the current scope: a DM guild lands on the direct-chat welcome,
   // a team guild on its own welcome whose first send creates that team's
-  // conversation (`handleFirstTurn`). In-scope creation stays with the team
-  // section's own "+" affordances (`handleNewTeamConversation`).
+  // conversation (`handleFirstTurn`).
   const handleCreate = useCallback(() => {
     requestChatHome()
   }, [requestChatHome])

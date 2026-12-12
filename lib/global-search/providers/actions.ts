@@ -16,6 +16,7 @@ import {
   FolderSearchIcon,
   GlobeIcon,
   KeyRoundIcon,
+  LinkIcon,
   MoonIcon,
   PanelLeftCloseIcon,
   PanelLeftIcon,
@@ -47,6 +48,7 @@ export const ACTIONS_PROVIDER_ID = "builtin.actions"
 /** Every built-in command id the dialog host must implement. */
 export type BuiltinCommandId =
   | "new-chat"
+  | "join-invite"
   | "export-markdown"
   | "clear-conversation"
   | "toggle-theme"
@@ -100,6 +102,16 @@ export function actionCandidates(ctx: GlobalSearchContext): ActionCandidate[] {
       keywords: ["new", "chat", "conversation", "create", "start", "新建", "会话"],
       icon: { lucide: PlusIcon },
       primary: true,
+    },
+    // ADR-0270 §5: joining a shared conversation lives here and in the File
+    // menu, not beside New conversation. Offered everywhere; where shared
+    // chat is not, running it says why.
+    {
+      id: "join-invite",
+      title: t("globalSearch.actions.joinInvite"),
+      subtitle: t("globalSearch.actions.joinInviteHint"),
+      keywords: ["join", "invite", "invitation", "shared", "token", "加入", "邀请", "共享"],
+      icon: { lucide: LinkIcon },
     },
     {
       id: "toggle-theme",

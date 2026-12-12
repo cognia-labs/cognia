@@ -31,6 +31,7 @@ import {
   MENU_ACTION_IDS,
   newAgentTeamAction,
   newChatAction,
+  joinInviteAction,
   newAgentAction,
   newWorkflowAction,
   openLogsAction,
@@ -125,6 +126,9 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): voi
         switch (id) {
           case "new-chat":
             newChatAction()
+            break
+          case "join-invite":
+            joinInviteAction()
             break
           case "new-workflow":
             newWorkflowAction(router)

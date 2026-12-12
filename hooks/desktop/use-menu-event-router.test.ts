@@ -20,6 +20,7 @@ const track =
 jest.mock("@/lib/desktop/menu-actions", () => {
   const ids = [
     "new-chat",
+    "join-invite",
     "new-workflow",
     "new-agent-team",
     "new-agent",
@@ -70,6 +71,7 @@ jest.mock("@/lib/desktop/menu-actions", () => {
     GO_MENU_IDS: goIds,
     isGoMenuId: (id: string) => goIdSet.has(id),
     newChatAction: () => track("newChatAction")(),
+    joinInviteAction: () => track("joinInviteAction")(),
     newWorkflowAction: (r: unknown) => track("newWorkflowAction")(r),
     newAgentTeamAction: (r: unknown) => track("newAgentTeamAction")(r),
     newAgentAction: (r: unknown) => track("newAgentAction")(r),
@@ -207,6 +209,7 @@ test("each menu event routes to the right action helper", async () => {
 
   const cases: Array<[MenuActionId, string]> = [
     ["new-chat", "newChatAction"],
+    ["join-invite", "joinInviteAction"],
     ["new-workflow", "newWorkflowAction"],
     ["new-agent-team", "newAgentTeamAction"],
     ["new-agent", "newAgentAction"],

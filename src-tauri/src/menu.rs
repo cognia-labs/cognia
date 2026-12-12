@@ -55,7 +55,7 @@ const GO_MENU_SECTIONS: &[&[GoMenuItem]] = &[
     &[
         ("go-a2ui", "Mini-Apps"),
         ("go-dms", "Chats"),
-        ("go-conversations", "Conversations"),
+        ("go-conversations", "Manage conversations"),
         ("go-canvas", "Canvas"),
         ("go-files", "Files"),
     ],
@@ -88,6 +88,11 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .id("new-chat")
         .accelerator("CmdOrCtrl+N")
         .build(handle)?;
+    // Joining a shared conversation left the sidebar's New conversation
+    // (ADR-0270 §5); the File menu and the command palette carry it.
+    let join_invite = MenuItemBuilder::new("Join Conversation by Invitation…")
+        .id("join-invite")
+        .build(handle)?;
     let new_workflow = MenuItemBuilder::new("New Workflow")
         .id("new-workflow")
         .accelerator("CmdOrCtrl+Shift+N")
@@ -112,6 +117,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .build(handle)?;
     let file = SubmenuBuilder::new(handle, "File")
         .item(&new_chat)
+        .item(&join_invite)
         .item(&new_workflow)
         .item(&new_agent_team)
         .item(&new_agent)

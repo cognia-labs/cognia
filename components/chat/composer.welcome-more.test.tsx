@@ -57,7 +57,7 @@ const Wrapper = ({ children }: { children: ReactNode }) => (
 )
 Wrapper.displayName = "WelcomeMoreWrapper"
 
-function renderComposer(welcomeMore?: readonly ComposerMoreItem[]) {
+function renderComposer(welcomeMore?: readonly ComposerMoreItem[], engineHidden?: boolean) {
   render(
     <Wrapper>
       <Composer
@@ -68,6 +68,7 @@ function renderComposer(welcomeMore?: readonly ComposerMoreItem[]) {
         onSend={jest.fn(async () => undefined)}
         onStop={jest.fn(async () => undefined)}
         {...(welcomeMore ? { welcomeMore } : {})}
+        {...(engineHidden ? { engineHidden } : {})}
       />
     </Wrapper>
   )
@@ -110,5 +111,16 @@ describe("Composer — the welcome's More menu (ADR-0270 §6)", () => {
     fireEvent.click(screen.getByTestId("voice-controls"))
     fireEvent.keyDown(screen.getByTestId("voice-controls"), { key: "Escape" })
     expect(screen.getByTestId("voice-controls")).toBeInTheDocument()
+  })
+
+  // ADR-0270 §5: a group chat's welcome passes `engineHidden` down to the row.
+  it("draws the engine control on a direct welcome", () => {
+    renderComposer([])
+    expect(screen.getByTestId("agent-runtime-trigger")).toBeInTheDocument()
+  })
+
+  it("draws no engine control for a group chat's welcome", () => {
+    renderComposer([], true)
+    expect(screen.queryByTestId("agent-runtime-trigger")).toBeNull()
   })
 })

@@ -54,6 +54,7 @@ import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { ClearConversationTarget } from "@/components/chat/dialogs/clear-conversation-trigger"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
+import { requestJoinInvite } from "@/lib/chat/join-invite-request"
 import { useUIStore } from "@/stores/ui"
 import { requestComposerReference } from "@/lib/chat/composer-reference-request"
 import { DEFAULT_SIDEBAR_SIDE, type SidebarSide } from "@/types/shell/sidebar"
@@ -241,6 +242,9 @@ export function useGlobalSearchActions({
           if (!isOnChatRoute(pathname)) router.push(CHAT_ROUTE)
           return
         }
+        case "join-invite":
+          requestJoinInvite()
+          return
         case "export-markdown": {
           // The same Markdown export the conversation's Export dialog writes.
           const { messages, activeSessionId } = useChatStore.getState()

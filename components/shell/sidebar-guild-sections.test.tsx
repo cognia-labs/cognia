@@ -234,43 +234,22 @@ describe("SidebarGuildSectionRows", () => {
     expect(screen.queryByTestId("sidebar-guild-unread-t-1")).toBeNull()
   })
 
-  it("right-click: start a conversation in a scope without selecting it", () => {
-    const onNewConversation = jest.fn()
-    render(
-      <SidebarGuildSectionRows
-        rows={guildSectionRows(teams)}
-        activeKey="dm"
-        onNewConversation={onNewConversation}
-      />
-    )
+  // ADR-0270 §5: a scope's menu starts nothing — New conversation heads the
+  // sidebar and a group chat has its "+".
+  it("right-click offers no way to start a conversation, on a team or on Direct Messages", () => {
+    render(<SidebarGuildSectionRows rows={guildSectionRows(teams)} activeKey="dm" />)
     fireEvent.contextMenu(screen.getByTestId("sidebar-guild-team-t-2"))
-    fireEvent.click(screen.getByTestId("sidebar-guild-menu-new-t-2"))
-    expect(onNewConversation).toHaveBeenCalledWith("t-2")
-    // The scope did not have to be selected first.
-    expect(setSelectedGuild).not.toHaveBeenCalled()
-  })
-
-  it("right-click on Direct Messages offers a new chat (null team) and no team management", () => {
-    const onNewConversation = jest.fn()
-    render(
-      <SidebarGuildSectionRows
-        rows={[{ key: "dm" }]}
-        activeKey="dm"
-        onNewConversation={onNewConversation}
-      />
-    )
+    expect(screen.getByTestId("sidebar-guild-menu-mute-t-2")).toBeInTheDocument()
+    expect(screen.queryByTestId("sidebar-guild-menu-new-t-2")).toBeNull()
     fireEvent.contextMenu(screen.getByTestId("sidebar-guild-dm"))
     expect(screen.queryByTestId("sidebar-guild-menu-manage-dm")).toBeNull()
-    fireEvent.click(screen.getByTestId("sidebar-guild-menu-new-dm"))
-    expect(onNewConversation).toHaveBeenCalledWith(null)
+    expect(screen.queryByTestId("sidebar-guild-menu-new-dm")).toBeNull()
   })
 
   it("right-click: mark a scope read (only when it has unread) and manage teams", () => {
     guildUnread = { dm: 0, teams: new Map([["t-1", 3]]), total: 3 }
     render(<SidebarGuildSectionRows rows={guildSectionRows(teams)} activeKey="dm" />)
-    // No "new" item without a handler (the mobile Sheet has none to give).
     fireEvent.contextMenu(screen.getByTestId("sidebar-guild-team-t-2"))
-    expect(screen.queryByTestId("sidebar-guild-menu-new-t-2")).toBeNull()
     expect(screen.getByTestId("sidebar-guild-menu-mark-read-t-2")).toHaveAttribute("data-disabled")
     fireEvent.click(screen.getByTestId("sidebar-guild-menu-manage-t-2"))
     expect(routerPush).toHaveBeenCalledWith("/settings?section=teams")

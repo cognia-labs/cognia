@@ -26,6 +26,7 @@ import { transport } from "@/lib/tauri"
 import { getDb } from "@/lib/db/schema"
 import { listSessions } from "@/lib/db/sessions"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
+import { requestJoinInvite } from "@/lib/chat/join-invite-request"
 import { loggers } from "@cognia/logging"
 import { desktop as automation } from "@/lib/automation/client"
 import { isMainAppWindow } from "@/lib/platform/window-role"
@@ -52,6 +53,7 @@ const log = loggers.ui
 export const MENU_COMMAND_IDS = [
   // File
   "new-chat",
+  "join-invite",
   "new-workflow",
   "new-agent-team",
   "new-agent",
@@ -225,6 +227,17 @@ export function newChatAction(): void {
   if (!isMainAppWindow()) return
   log.info("menu action new-chat → welcome")
   useUIStore.getState().requestChatHome({ kind: "dm" })
+}
+
+/**
+ * File → Join Conversation by Invitation… (ADR-0270 §5). The shell's
+ * `JoinInviteHost` opens the dialog, or says why shared chat is not offered.
+ * Main-window only, for the reason {@link newChatAction} gives.
+ */
+export function joinInviteAction(): void {
+  if (!isMainAppWindow()) return
+  log.info("menu action join-invite")
+  requestJoinInvite()
 }
 
 export function newWorkflowAction(router: AppRouterInstance): void {

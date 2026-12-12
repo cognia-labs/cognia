@@ -57,6 +57,11 @@ jest.mock("./composer", () => {
     }),
   }
 })
+jest.mock("./welcome-room-scope", () => ({
+  WelcomeRoomScope: ({ teamId }: { teamId: string }) => (
+    <div data-testid="welcome-room-scope-stub" data-team={teamId} />
+  ),
+}))
 jest.mock("./chat-header", () => ({
   ChatHeader: jest.fn(() => null),
 }))
@@ -2091,6 +2096,31 @@ describe("ChatPane — welcome personalization reaches the welcome page", () => 
     } finally {
       mockTeamMembers.mockImplementation(() => [])
     }
+  })
+
+  // ADR-0270 §5: a group chat's welcome says where the conversation starts and
+  // offers no engine, which a group chat would ignore.
+  it("names the group chat above the composer and hides its engine control", () => {
+    render(
+      <ChatPane
+        {...makeProps()}
+        activeSession={null}
+        onHeroSend={jest.fn()}
+        welcomeRoomTeamId="team-x"
+      />
+    )
+    mockComposerProps.length = 0
+    render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
+    expect(screen.getByTestId("welcome-room-scope-stub")).toHaveAttribute("data-team", "team-x")
+    expect(mockComposerProps.at(-1)?.engineHidden).toBe(true)
+  })
+
+  it("keeps the engine and draws no group chat line on a direct welcome", () => {
+    render(<ChatPane {...makeProps()} activeSession={null} onHeroSend={jest.fn()} />)
+    mockComposerProps.length = 0
+    render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
+    expect(screen.queryByTestId("welcome-room-scope-stub")).toBeNull()
+    expect(mockComposerProps.at(-1)?.engineHidden).toBe(false)
   })
 
   it.each([

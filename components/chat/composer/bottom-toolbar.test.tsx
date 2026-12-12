@@ -1372,6 +1372,28 @@ describe("BottomToolbar — the welcome composer (ADR-0270 §6)", () => {
     )
   })
 
+  // ADR-0270 §5: a group chat routes each turn by member, so its welcome
+  // offers no engine — not on the row, not in More, not at any width.
+  it("leaves the engine off a group chat's welcome, row and More alike", () => {
+    render(<BottomToolbar session={null} welcomeMore={welcomeMore} engineHidden />)
+    expect(screen.queryByTestId("agent-runtime-selector")).toBeNull()
+    expect(screen.getByTestId("permission-mode-indicator")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    expect(screen.queryByText("moreMenu.runtime")).toBeNull()
+    expect(screen.queryByTestId("agent-runtime-selector")).toBeNull()
+  })
+
+  it("leaves the engine off a narrow group chat welcome too", () => {
+    mockToolbarWidth = 260
+    const { unmount } = render(<BottomToolbar session={null} welcomeMore={welcomeMore} />)
+    expect(screen.getByTestId("agent-runtime-selector")).toBeInTheDocument()
+    unmount()
+    render(<BottomToolbar session={null} welcomeMore={welcomeMore} engineHidden />)
+    expect(screen.queryByTestId("agent-runtime-selector")).toBeNull()
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    expect(screen.queryByTestId("agent-runtime-selector")).toBeNull()
+  })
+
   it("offers More even with no host rows", () => {
     render(<BottomToolbar session={null} welcomeMore={[]} />)
     expect(screen.getByTestId("composer-toolbar-more")).toBeInTheDocument()

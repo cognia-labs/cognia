@@ -222,6 +222,12 @@ interface Props {
    */
   routing?: boolean
   /**
+   * Leave the engine (runtime) control off the toolbar. The welcome of a group
+   * chat passes it (ADR-0270 §5): a group chat routes each turn by member, so
+   * an engine picked there would be offered and then ignored.
+   */
+  engineHidden?: boolean
+  /**
    * Where this composer sits. `"docked"` (default) is the bar pinned under a
    * message list. `"hero"` is the centred box on the welcome screen, which has
    * no list above it to fade from — see the class branch in the wrapper.
@@ -1511,6 +1517,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
     disabledPlaceholder,
     workflowMention,
     routing,
+    engineHidden = false,
     placement = "docked",
     defaultSkin,
     placeholderHints,
@@ -1906,6 +1913,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                         onOpenProviderSettings={openProviderSettings}
                         welcomeMore={toolbarWelcomeMore}
                         holdMoreOpen={welcomeVoiceListening}
+                        engineHidden={engineHidden}
                       />
                     ) : null
                   }
@@ -1918,6 +1926,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                   onOpenProviderSettings={openProviderSettings}
                   welcomeMore={toolbarWelcomeMore}
                   holdMoreOpen={welcomeVoiceListening}
+                  engineHidden={engineHidden}
                 />
               )}
               <HelperHints onOpenCheatsheet={() => setCheatsheetOpen(true)} />

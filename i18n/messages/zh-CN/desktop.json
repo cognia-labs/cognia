@@ -86,7 +86,7 @@
       "moveToWorkspace": "移动到工作区"
     },
     "cancel": "取消",
-    "chatsEmpty": "还没有对话——发起一个",
+    "chatsEmpty": "还没有直接对话",
     "clearSearch": "清空搜索",
     "collapseSidebar": "折叠会话列表",
     "collapseTeams": "折叠团队列表",
@@ -134,7 +134,6 @@
     },
     "moveFolderDown": "下移文件夹",
     "moveFolderUp": "上移文件夹",
-    "createMenu": "新建或加入会话",
     "newChat": "新建对话",
     "newConversation": "新建会话",
     "newConversationIn": "在「{name}」中新建会话",
@@ -204,7 +203,11 @@
       "content": "同时搜索消息正文",
       "workspaces": "搜索所有工作区"
     },
-    "selectConversationsHere": "选择此处的会话"
+    "selectConversationsHere": "选择此处的会话",
+    "emptyLine": {
+      "dm": "还没有对话，点上方的 + 开始。",
+      "team": "这个群聊还没有对话，点上方的 + 开始。"
+    }
   },
   "chatRuntime": {
     "connectionTitle": "等待主机连接",
@@ -565,6 +568,7 @@
       "newAgent": "新建智能体",
       "newAgentTeam": "新建智能体团队",
       "newChat": "快速对话",
+      "joinInvite": "通过邀请加入对话…",
       "newWorkflow": "新建工作流",
       "openLogs": "打开日志",
       "openSettings": "设置…",

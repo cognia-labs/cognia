@@ -9834,6 +9834,9 @@
         "research": "@{name} Look into this and pull the key points together.",
         "review": "@{name} Review the latest changes and point out anything risky."
       },
+      "roomScope": {
+        "label": "Start in the {name} group chat"
+      },
       "samples": {
         "draftPrompt": "Look at the staged changes (`git diff --cached`) and propose a conventional-commits message.",
         "draftTitle": "Draft a commit message",
@@ -15574,13 +15577,12 @@
         "unpinSuccess": "{count, plural, one {Unpinned # conversation} other {Unpinned # conversations}}"
       },
       "cancel": "Cancel",
-      "chatsEmpty": "No chats yet — start one",
+      "chatsEmpty": "No direct conversations yet",
       "clearSearch": "Clear search",
       "collapseSidebar": "Collapse conversation list",
       "collapseTeams": "Collapse teams",
       "compactDensity": "Compact rows",
       "conversationsTitle": "Conversations",
-      "createMenu": "Create or join a conversation",
       "deleteFolder": "Delete folder",
       "deleteFolderConfirmBody": "The folder is removed; its conversations stay and move back into the list, where they were before you filed them. This cannot be undone.",
       "deleteFolderConfirmTitle": "Delete the folder “{name}”?",
@@ -15591,6 +15593,10 @@
       "emptyDm": "No chats yet. Pick a character to begin.",
       "emptyFiltered": "{count, plural, one {No conversations match the active filter.} other {No conversations match the active filters.}}",
       "emptyFolder": "Empty — move conversations here.",
+      "emptyLine": {
+        "dm": "No conversations yet. Start one with + above.",
+        "team": "No conversations in this group chat yet. Start one with + above."
+      },
       "emptySearch": "No conversations match “{query}”.",
       "emptyTeam": "No conversations yet. Start one above.",
       "expandSidebar": "Expand conversation list",
@@ -16050,6 +16056,7 @@
         "undo": "Undo"
       },
       "file": {
+        "joinInvite": "Join Conversation by Invitation…",
         "label": "File",
         "newAgent": "New Agent",
         "newAgentTeam": "New Agent Team",
@@ -23323,6 +23330,8 @@
       "hideNavRail": "Hide navigation rail",
       "hidePage": "Hide {page} from navigation",
       "hidePageHint": "Bring it back from Customize navigation",
+      "joinInvite": "Join a conversation by invitation",
+      "joinInviteHint": "Paste an invitation token from a conversation member",
       "manageAgents": "Manage agents",
       "manageApiKey": "Manage API key",
       "manageMcp": "Manage MCP servers",

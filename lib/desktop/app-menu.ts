@@ -30,6 +30,7 @@ export type AppMenuId = "file" | "edit" | "view" | "go" | "tools" | "terminal" |
 export type AppMenuCommand =
   // File
   | "new-chat"
+  | "join-invite"
   | "new-workflow"
   | "new-agent-team"
   | "new-agent"
@@ -143,6 +144,7 @@ export const APP_MENUS: readonly AppMenuSpec[] = [
         labelKey: "file.newChat",
         shortcut: { label: "cmdOrCtrlN" },
       },
+      { kind: "action", command: "join-invite", labelKey: "file.joinInvite" },
       {
         kind: "action",
         command: "new-workflow",

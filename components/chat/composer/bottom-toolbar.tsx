@@ -130,6 +130,8 @@ interface BottomToolbarProps {
   welcomeMore?: readonly ComposerMoreItem[]
   /** Keep More open while something inside it is in use (a dictation). */
   holdMoreOpen?: boolean
+  /** No engine (runtime) control anywhere on the row — see `Composer.engineHidden`. */
+  engineHidden?: boolean
 }
 
 /**
@@ -144,6 +146,7 @@ export const BottomToolbar = memo(function BottomToolbar({
   onOpenProviderSettings,
   welcomeMore,
   holdMoreOpen,
+  engineHidden,
 }: BottomToolbarProps) {
   // The workflow-editor session is the same discriminator that
   // `resolveSendOptions` keys on to inject workflow subagents + the graph
@@ -170,6 +173,7 @@ export const BottomToolbar = memo(function BottomToolbar({
       onOpenProviderSettings={onOpenProviderSettings}
       welcomeMore={welcomeMore}
       holdMoreOpen={holdMoreOpen}
+      engineHidden={engineHidden}
     />
   )
 })
@@ -181,6 +185,7 @@ function GenericBottomToolbar({
   onOpenProviderSettings,
   welcomeMore,
   holdMoreOpen = false,
+  engineHidden = false,
 }: BottomToolbarProps) {
   const t = useTranslations("chat.composer.toolbar")
   // The cost badge's token label lived with the header these moved out of.
@@ -305,14 +310,15 @@ function GenericBottomToolbar({
   // On an org member's shared Host the conversation runs as one of the org's
   // allowed agents, fixed when it was created (P6g), so the member's agent chip
   // takes this slot: the local runtime lanes do not run there.
-  const runtimeChip = (dense: boolean) => (
-    <>
-      {session && runtimeRef.kind === "builtin" && (
-        <SessionHostTargetChip session={session} disabled={isStreaming} />
-      )}
-      {runtimeControl(dense)}
-    </>
-  )
+  const runtimeChip = (dense: boolean) =>
+    engineHidden ? null : (
+      <>
+        {session && runtimeRef.kind === "builtin" && (
+          <SessionHostTargetChip session={session} disabled={isStreaming} />
+        )}
+        {runtimeControl(dense)}
+      </>
+    )
   const runtimeControl = (dense: boolean) =>
     personAgents.agents ? (
       <PersonAgentChip
@@ -697,7 +703,7 @@ function GenericBottomToolbar({
         )}
         {menuRow(t("moreMenu.permission"), permissionChip(true))}
         {menuRow(t("moreMenu.mode"), modeChip(true))}
-        {menuRow(t("moreMenu.runtime"), runtimeChip(false))}
+        {engineHidden ? null : menuRow(t("moreMenu.runtime"), runtimeChip(false))}
         {engineModeControl && menuRow(t("moreMenu.engineMode"), engineModeControl)}
         {projectActionsControl && menuRow(t("moreMenu.projectActions"), projectActionsControl)}
         {menuRow(t("moreMenu.preset"), presetControl)}

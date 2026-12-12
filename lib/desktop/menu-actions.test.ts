@@ -106,6 +106,8 @@ import { join } from "path"
 
 import { navCatalog } from "@/lib/shell/nav-catalog"
 
+import { JOIN_INVITE_REQUEST_EVENT } from "@/lib/chat/join-invite-request"
+
 import { GO_MENU_SECTIONS } from "./go-menu"
 import {
   MENU_ACTION_IDS,
@@ -116,6 +118,7 @@ import {
   RUST_ONLY_IDS,
   isGoMenuId,
   newChatAction,
+  joinInviteAction,
   newWorkflowAction,
   newAgentTeamAction,
   newAgentAction,
@@ -256,6 +259,23 @@ test("newChatAction requests the DM welcome surface without creating a session",
   newChatAction()
   expect(requestChatHome).toHaveBeenCalledWith({ kind: "dm" })
   expect(startNewSessionMock).not.toHaveBeenCalled()
+})
+
+// ADR-0270 §5: joining by invitation is a File menu item, answered by the
+// shell's JoinInviteHost.
+test("joinInviteAction asks the shell for the invitation dialog, in the main window only", () => {
+  const heard = jest.fn()
+  window.addEventListener(JOIN_INVITE_REQUEST_EVENT, heard)
+  try {
+    isMainAppWindowMock.mockReturnValue(false)
+    joinInviteAction()
+    expect(heard).not.toHaveBeenCalled()
+    isMainAppWindowMock.mockReturnValue(true)
+    joinInviteAction()
+    expect(heard).toHaveBeenCalledTimes(1)
+  } finally {
+    window.removeEventListener(JOIN_INVITE_REQUEST_EVENT, heard)
+  }
 })
 
 test("newWorkflowAction requests workflow creation and routes to /workflows", () => {

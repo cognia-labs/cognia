@@ -160,6 +160,7 @@ jest.mock("@/stores/ui", () => ({ useUIStore: { getState: () => uiState } }))
 import { useGlobalSearchActions } from "./use-global-search-actions"
 import { onComposerReferenceRequest } from "@/lib/chat/composer-reference-request"
 import { onWorkspaceDialogRequest } from "@/lib/workspace/workspace-dialog-request"
+import { onJoinInviteRequest } from "@/lib/chat/join-invite-request"
 
 const sessions = [
   { id: "s1", title: "A", projectId: "p1" },
@@ -385,6 +386,13 @@ describe("useGlobalSearchActions", () => {
       The always-mounted `WorkspaceDialogHost` is what decides native chooser
       vs the picker that walks a paired host's filesystem.
     */
+    // ADR-0270 §5: the palette asks the shell's JoinInviteHost.
+    const joinRequests = jest.fn()
+    const stopJoin = onJoinInviteRequest(joinRequests)
+    await run("join-invite")
+    stopJoin()
+    expect(joinRequests).toHaveBeenCalledTimes(1)
+
     const dialogRequests: string[] = []
     const stopListening = onWorkspaceDialogRequest(({ kind }) => dialogRequests.push(kind))
     await run("open-folder")

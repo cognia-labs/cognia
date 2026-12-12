@@ -86,7 +86,7 @@
       "moveToWorkspace": "Move to workspace"
     },
     "cancel": "Cancel",
-    "chatsEmpty": "No chats yet — start one",
+    "chatsEmpty": "No direct conversations yet",
     "clearSearch": "Clear search",
     "collapseSidebar": "Collapse conversation list",
     "collapseTeams": "Collapse teams",
@@ -134,7 +134,6 @@
     },
     "moveFolderDown": "Move folder down",
     "moveFolderUp": "Move folder up",
-    "createMenu": "Create or join a conversation",
     "newChat": "New chat",
     "newConversation": "New conversation",
     "newConversationIn": "New conversation in {name}",
@@ -204,7 +203,11 @@
       "content": "Also search message content",
       "workspaces": "Search all workspaces"
     },
-    "selectConversationsHere": "Select conversations here"
+    "selectConversationsHere": "Select conversations here",
+    "emptyLine": {
+      "dm": "No conversations yet. Start one with + above.",
+      "team": "No conversations in this group chat yet. Start one with + above."
+    }
   },
   "chatRuntime": {
     "connectionTitle": "Waiting for your host",
@@ -565,6 +568,7 @@
       "newAgent": "New Agent",
       "newAgentTeam": "New Agent Team",
       "newChat": "Quick Chat",
+      "joinInvite": "Join Conversation by Invitation…",
       "newWorkflow": "New Workflow",
       "openLogs": "Open Logs",
       "openSettings": "Settings…",

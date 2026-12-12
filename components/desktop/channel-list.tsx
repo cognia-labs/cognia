@@ -115,7 +115,6 @@ import { useMutedTeamIds } from "@/hooks/shell/use-team-mute"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
 import { useAppShortcutLabel } from "@/hooks/shortcuts/use-app-shortcut-label"
 import { SidebarRow } from "@/components/shell/sidebar-row"
-import { ConversationCreateMenu } from "@/components/chat/conversation-create-menu"
 import { SidebarRowsScope } from "@/components/shell/sidebar-row-roving"
 import {
   GuildMutedGlyph,
@@ -2485,15 +2484,6 @@ function ChannelListBodyImpl({
   const secondaryChromeVisible =
     view === "archived" || chipsVisible || toolbarVisible || searchStatusVisible
 
-  // A closed section's context menu can start a conversation there without
-  // opening it first; `null` is the Direct Messages row.
-  const handleGuildNewConversation = useCallback(
-    (teamId: string | null) => {
-      if (teamId) handleNewTeamConversation(teamId)
-      else handleNewDirect()
-    },
-    [handleNewDirect, handleNewTeamConversation]
-  )
   // Per-scope unread counts for the scope tree's group headers, aggregated from
   // the unread read the rows already hold — the headers used to run a second
   // live query over the same table (`useGuildUnread`). Over *this* list, too:
@@ -2518,7 +2508,7 @@ function ChannelListBodyImpl({
             teamCount: teamById.size,
             previewExpanded: expandedGroupPreviews,
             onTogglePreview: toggleGroupPreview,
-            onNewConversation: handleGuildNewConversation,
+            onNewConversation: handleNewTeamConversation,
             onMoveTeam: moveTeam,
             unreadScope: listUnreadScope,
             onSelectSection: selectSection,
@@ -2533,7 +2523,7 @@ function ChannelListBodyImpl({
       teamIds,
       expandedGroupPreviews,
       toggleGroupPreview,
-      handleGuildNewConversation,
+      handleNewTeamConversation,
       moveTeam,
       listUnreadScope,
       selectSection,
@@ -2954,19 +2944,21 @@ function ChannelListBodyImpl({
         >
           {loading && total === 0 ? (
             <SessionListLoading />
-          ) : viewEmpty && (!merged || view === "archived") ? (
+          ) : viewEmpty && view === "archived" ? (
             <ConversationListEmptyState
-              archived={view === "archived"}
+              archived
               team={chatGuild.kind === "team"}
-              onCreate={
-                view === "archived"
-                  ? undefined
-                  : chatGuild.kind === "team"
-                    ? () => handleNewTeamConversation(chatGuild.teamId)
-                    : handleNewDirect
-              }
-              onShowActive={view === "archived" ? () => setView("active") : undefined}
+              onShowActive={() => setView("active")}
             />
+          ) : viewEmpty && !merged ? (
+            // One line, not a second New button: the list's own "+" heads it
+            // (ADR-0270 §5).
+            <p
+              className="px-4 py-6 text-center text-xs text-muted-foreground"
+              data-testid="channel-list-empty-state"
+            >
+              {chatGuild.kind === "team" ? t("emptyLine.team") : t("emptyLine.dm")}
+            </p>
           ) : filteredCount === 0 && contentPending ? (
             // Message hits land a beat after the title hits, so until the index
             // answers the result set is incomplete. Claiming "no results for X"
@@ -3092,7 +3084,6 @@ function ChannelListBodyImpl({
                 <SidebarGuildSectionRows
                   rows={guildRows}
                   activeKey={activeGuild}
-                  onNewConversation={handleGuildNewConversation}
                   testId="sidebar-guild-rows"
                   sortable
                   onMoveTeam={moveTeam}
@@ -3401,12 +3392,12 @@ const NEW_CHAT_ACCELERATOR: Chord = "ctrl+n"
  * right, because `Button`'s `has-[>svg]:px-3` fires on a bare icon child
  * that `SidebarRow`'s icon span shields it from.
  *
- * The trailing keycap names the desktop accelerator. A separate "+" beside
- * the row opens creation and invitation actions without nesting buttons.
+ * The trailing keycap names the desktop accelerator.
  *
- * Always a direct chat: the scope tree shows every squad at once, so there is
- * no selected scope for the button to inherit — squad conversations start
- * from the "+" on their group header instead.
+ * Always a direct conversation (ADR-0270 §5): the scope tree shows every
+ * group chat at once, so there is no selected scope for the button to
+ * inherit — a group chat's conversation starts from the "+" on its header.
+ * Joining through an invitation is a ⌘K action and a File menu item.
  */
 function SidebarNewConversationButton({
   onNewDirect,
@@ -3453,18 +3444,6 @@ function SidebarNewConversationButton({
         className="group/new-chat min-w-0 flex-1"
         testId="sidebar-new-conversation"
       />
-      <ConversationCreateMenu onNewConversation={onNewDirect} newConversationLabel={label}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-7 shrink-0 text-muted-foreground"
-          aria-label={t("createMenu")}
-          title={t("createMenu")}
-        >
-          <PlusIcon className="size-3.5" aria-hidden />
-        </Button>
-      </ConversationCreateMenu>
       {collapseToggle ? (
         <Button
           type="button"
@@ -3948,21 +3927,24 @@ function HeaderActions({
       </DropdownMenuContent>
     </DropdownMenu>
   )
+  // The compact list heads one scope: in a group chat its "+" is that group
+  // chat's door, which opens its welcome; anywhere else it starts a direct
+  // conversation (ADR-0270 §5).
   const newButton = (
-    <ConversationCreateMenu
-      newConversationLabel={ctaLabel}
-      onNewConversation={() => {
-        if (selectedGuild.kind === "team") {
-          onNewTeamConversation(selectedGuild.teamId)
-        } else {
-          onNewDirect()
-        }
+    <Button
+      size="icon"
+      variant="ghost"
+      className="size-7"
+      aria-label={ctaLabel}
+      title={ctaLabel}
+      onClick={() => {
+        if (selectedGuild.kind === "team") onNewTeamConversation(selectedGuild.teamId)
+        else onNewDirect()
       }}
+      data-testid="channel-list-new"
     >
-      <Button size="icon" variant="ghost" className="size-7" aria-label={ctaLabel} title={ctaLabel}>
-        <PlusIcon className="size-4" />
-      </Button>
-    </ConversationCreateMenu>
+      <PlusIcon className="size-4" />
+    </Button>
   )
   return (
     <div className={cn("flex shrink-0 items-center gap-0.5", className)}>
@@ -4018,8 +4000,8 @@ interface ScopeTreeConfig {
   /** Section keys whose "Show more" cap is lifted this session. */
   previewExpanded: ReadonlySet<string>
   onTogglePreview: (sectionKey: string) => void
-  /** Start a conversation inside a scope; `null` = the Chats group. */
-  onNewConversation: (teamId: string | null) => void
+  /** A group chat header's "+": open that group chat's welcome. */
+  onNewConversation: (teamId: string) => void
   /** Keyboard reorder for squad headers — the headers spend Enter on folding. */
   onMoveTeam: (teamId: string, delta: number) => void
   /**
@@ -4945,7 +4927,7 @@ function ScopeTreeGroupSection({
   unreadCount: number
   onToggle: () => void
   onTogglePreview: () => void
-  onNewConversation: (teamId: string | null) => void
+  onNewConversation: (teamId: string) => void
   onMoveTeam: (teamId: string, delta: number) => void
   /** Where the squad sits in the order — Move up / down grey out at the ends. */
   teamPosition?: { index: number; count: number }
@@ -4984,25 +4966,14 @@ function ScopeTreeGroupSection({
 
   const rowsList =
     sessions.length === 0 ? (
-      // An empty squad keeps a quiet hint; an empty Chats gets a door instead
-      // — the label alone cannot start anything, so the row does it.
-      scopeTeamId ? (
-        <p
-          className="py-1 pl-7 text-[11px] text-muted-foreground/70"
-          data-testid={`sidebar-scope-empty-${scopeKey}`}
-        >
-          {t("groupEmpty")}
-        </p>
-      ) : (
-        <button
-          type="button"
-          onClick={() => onNewConversation(null)}
-          data-testid={`sidebar-scope-empty-${scopeKey}`}
-          className="mx-1 block h-6 rounded-md pl-6 pr-2 text-left text-[11px] text-muted-foreground/70 transition-colors hover:bg-accent/60 hover:text-foreground"
-        >
-          {t("chatsEmpty")}
-        </button>
-      )
+      // A quiet line, not a door: New conversation heads the sidebar and a
+      // group chat has its "+" (ADR-0270 §5).
+      <p
+        className={cn("py-1 text-[11px] text-muted-foreground/70", scopeTeamId ? "pl-7" : "pl-6")}
+        data-testid={`sidebar-scope-empty-${scopeKey}`}
+      >
+        {scopeTeamId ? t("groupEmpty") : t("chatsEmpty")}
+      </p>
     ) : dateRuns ? (
       dateRuns.map((run) => (
         <DateRunRows
@@ -5047,9 +5018,9 @@ function ScopeTreeGroupSection({
 
   // The Chats bucket is the tree's fixed first section: a label, not a group
   // header — there is nothing to fold into (the rail's own chrome is the
-  // fold). It still carries the scope menu the squad headers do: "New chat"
-  // and "Mark all read" act on the direct conversations just as they act on a
-  // squad's (`GuildScopeMenuItems` with a `null` team).
+  // fold). It still carries the scope menu the squad headers do: "Mark all
+  // read" acts on the direct conversations just as it acts on a squad's
+  // (`GuildScopeMenuItems` with a `null` team).
   //
   // It still sticks, like every other section label: "Show all" opens the
   // whole direct-message history under it, and a few screens into that the
@@ -5089,7 +5060,6 @@ function ScopeTreeGroupSection({
             <GuildScopeMenuItems
               teamId={null}
               unreadCount={unreadCount}
-              onNewConversation={archived ? undefined : onNewConversation}
               showMarkRead={!archived}
               unreadScope={unreadScope}
               onSelectConversations={onSelectConversations}
@@ -5157,7 +5127,7 @@ function ScopeTreeGroupSection({
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation()
-                    onNewConversation(scopeTeamId)
+                    if (scopeTeamId) onNewConversation(scopeTeamId)
                   }}
                   aria-label={newLabel}
                   title={newLabel}
@@ -5202,7 +5172,6 @@ function ScopeTreeGroupSection({
             <GuildScopeMenuItems
               teamId={scopeTeamId}
               unreadCount={unreadCount}
-              onNewConversation={archived ? undefined : onNewConversation}
               showMarkRead={!archived}
               onMoveTeam={onMoveTeam}
               teamPosition={teamPosition}

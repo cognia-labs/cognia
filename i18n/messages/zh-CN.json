@@ -9834,6 +9834,9 @@
         "research": "@{name} 调研一下这件事，把要点整理出来。",
         "review": "@{name} 审一下最新的改动，指出有风险的地方。"
       },
+      "roomScope": {
+        "label": "在「{name}」群聊里开始"
+      },
       "samples": {
         "draftPrompt": "查看暂存区改动（`git diff --cached`），按 Conventional Commits 提一条提交信息。",
         "draftTitle": "起草提交信息",
@@ -15574,13 +15577,12 @@
         "unpinSuccess": "已取消置顶 {count} 个会话"
       },
       "cancel": "取消",
-      "chatsEmpty": "还没有对话——发起一个",
+      "chatsEmpty": "还没有直接对话",
       "clearSearch": "清空搜索",
       "collapseSidebar": "折叠会话列表",
       "collapseTeams": "折叠团队列表",
       "compactDensity": "紧凑行距",
       "conversationsTitle": "会话",
-      "createMenu": "新建或加入会话",
       "deleteFolder": "删除文件夹",
       "deleteFolderConfirmBody": "仅删除文件夹；其中的会话会保留，并回到放入文件夹之前所在的列表位置。此操作不可撤销。",
       "deleteFolderConfirmTitle": "删除文件夹「{name}」？",
@@ -15591,6 +15593,10 @@
       "emptyDm": "还没有对话，挑选一个角色开始。",
       "emptyFiltered": "没有会话符合当前的 {count} 项筛选条件。",
       "emptyFolder": "空文件夹——把会话移动到这里。",
+      "emptyLine": {
+        "dm": "还没有对话，点上方的 + 开始。",
+        "team": "这个群聊还没有对话，点上方的 + 开始。"
+      },
       "emptySearch": "没有与「{query}」匹配的会话。",
       "emptyTeam": "还没有会话，从上方开启一个吧。",
       "expandSidebar": "展开会话列表",
@@ -16050,6 +16056,7 @@
         "undo": "撤销"
       },
       "file": {
+        "joinInvite": "通过邀请加入对话…",
         "label": "文件",
         "newAgent": "新建智能体",
         "newAgentTeam": "新建智能体团队",
@@ -23323,6 +23330,8 @@
       "hideNavRail": "隐藏导航栏",
       "hidePage": "从导航栏隐藏「{page}」",
       "hidePageHint": "可在「自定义导航」中恢复",
+      "joinInvite": "通过邀请加入对话",
+      "joinInviteHint": "粘贴对话成员给你的邀请令牌",
       "manageAgents": "管理智能体",
       "manageApiKey": "管理 API 密钥",
       "manageMcp": "管理 MCP 服务器",

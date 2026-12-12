@@ -33,6 +33,7 @@ import {
   newAgentAction,
   newAgentTeamAction,
   newChatAction,
+  joinInviteAction,
   newWorkflowAction,
   pluginDevtoolsAction,
   restartSidecarAction,
@@ -222,6 +223,10 @@ export function useAppMenuController({
           // Delegates so this menu and the native one (`menu://new-chat`)
           // cannot drift apart.
           newChatAction()
+          return
+        case "join-invite":
+          log.info("title-bar menu join-invite")
+          joinInviteAction()
           return
         case "new-workflow":
           newWorkflowAction(router)

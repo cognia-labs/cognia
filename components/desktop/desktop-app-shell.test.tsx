@@ -118,6 +118,9 @@ jest.mock("@/components/desktop/zoom-shortcuts", () => ({
 jest.mock("@/components/desktop/command-palette", () => ({
   CommandPalette: () => <div data-testid="command-palette" />,
 }))
+jest.mock("@/components/chat/join-invite-host", () => ({
+  JoinInviteHost: () => <div data-testid="join-invite-host" />,
+}))
 jest.mock("@/components/shell/guild-rail", () => ({
   GuildRail: ({
     onOpenSettings,
@@ -345,6 +348,8 @@ test("renders GuildRail, CommandPalette, and resize edges without StatusBar — 
   expect(screen.queryByTestId("status-bar")).toBeNull()
   expect(screen.getByTestId("guild-rail-stub")).toBeInTheDocument()
   expect(screen.getByTestId("command-palette")).toBeInTheDocument()
+  // ADR-0270 §5: ⌘K and the File menu ask this host for the invitation dialog.
+  expect(screen.getByTestId("join-invite-host")).toBeInTheDocument()
   expect(screen.getByTestId("resize-edges")).toBeInTheDocument()
   expect(screen.getByTestId("route-content")).toBeInTheDocument()
 })

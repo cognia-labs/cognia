@@ -972,6 +972,51 @@ test("the pane group's onCreate goes to the team's welcome, and its first send c
   expect(screen.queryByTestId("tool-approval-dialog")).not.toBeInTheDocument()
 })
 
+// ADR-0270 §5: the sidebar's New conversation is always direct, and a group
+// chat's "+" opens its welcome instead of creating an empty conversation.
+test("the sidebar's New conversation lands on the direct welcome from any scope", async () => {
+  selectedGuild = { kind: "team", teamId: "team-x" }
+  selectedGuildEpoch = 6
+  await act(async () => {
+    render(<DesktopChatWorkspace />)
+  })
+  const props = channelListPropsLog[channelListPropsLog.length - 1]!
+  await act(async () => {
+    ;(props.onNewDirect as () => void)()
+  })
+  expect(requestChatHome).toHaveBeenCalledWith({ kind: "dm" })
+  expect(create).not.toHaveBeenCalled()
+})
+
+test("a group chat's + opens that group chat's welcome and creates nothing", async () => {
+  await act(async () => {
+    render(<DesktopChatWorkspace />)
+  })
+  const props = channelListPropsLog[channelListPropsLog.length - 1]!
+  await act(async () => {
+    ;(props.onNewTeamConversation as (teamId: string) => void)("team-x")
+  })
+  expect(requestChatHome).toHaveBeenCalledWith({ kind: "team", teamId: "team-x" })
+  expect(create).not.toHaveBeenCalled()
+})
+
+test("the group chat's welcome is named, hides routing, and its first send creates there", async () => {
+  create.mockResolvedValue({ id: "fresh" })
+  activeSessionId = null
+  selectedGuild = { kind: "team", teamId: "team-x" }
+  selectedGuildEpoch = 6
+  await act(async () => {
+    render(<DesktopChatWorkspace />)
+  })
+  const props = paneGroupPropsLog[paneGroupPropsLog.length - 1]!
+  expect(props.welcomeRoomTeamId).toBe("team-x")
+  expect(props.heroRouting).toBe(false)
+  await act(async () => {
+    await (props.onHeroSend as (text: string) => Promise<void>)("hello room")
+  })
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ kind: "team", teamId: "team-x" }))
+})
+
 test("pane callbacks dispatch by session kind (team → useTeamChat, direct → useAgentChat)", async () => {
   sessionsRef.current = [
     {

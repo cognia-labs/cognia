@@ -232,6 +232,16 @@ describe("actions provider", () => {
     expect(out.items[0]!.score).toBeLessThanOrEqual(1)
   })
 
+  // ADR-0270 §5: joining by invitation moved here from beside New conversation.
+  it("offers Join by invitation as a command, found by its words in either language", async () => {
+    for (const query of ["join", "invitation", "邀请"]) {
+      const out = await actionsProvider.search(makeProviderInput(query, { limit: 50 }))
+      const join = out.items.find((item) => item.id === "action:join-invite")
+      expect(join).toBeDefined()
+      expect(join!.action).toEqual({ type: "command", id: "join-invite" })
+    }
+  })
+
   it("suggests only primary commands", async () => {
     const items = await actionsProvider.suggest!({
       ctx: host(),

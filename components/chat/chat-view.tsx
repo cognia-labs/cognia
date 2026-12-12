@@ -44,6 +44,7 @@ import {
   type WelcomeSection,
 } from "./empty-state"
 import { useTeamMembers } from "@/hooks/use-team-members"
+import { WelcomeRoomScope } from "./welcome-room-scope"
 import { WelcomeStats } from "./welcome/welcome-stats"
 import { DiagnosticCard, InlineError } from "@/components/error/diagnostic-card"
 import type { SettingsSectionId } from "@/components/settings/settings-nav-config"
@@ -320,8 +321,10 @@ interface ChatPaneProps {
   welcomeSendBlocked?: boolean
   /**
    * The group chat the no-session welcome starts in (its team id), when the
-   * shell's scope is one. Its starters become @-mention examples addressed to
-   * the members (ADR-0270 §6); an existing room conversation uses its own.
+   * shell's scope is one. The welcome names it above the composer and hides
+   * the engine control (ADR-0270 §5), and its starters become @-mention
+   * examples addressed to the members (ADR-0270 §6); an existing room
+   * conversation uses its own.
    */
   welcomeRoomTeamId?: string
   /**
@@ -1078,6 +1081,7 @@ function ChatPaneContent({
                   `px-3 sm:px-5`) the Composer applies inside itself, so the
                   strip shares the card's exact side edges. `data-ctxbar-scope`
                   on the parent is the hook the strip's scoped CSS targets. */}
+                {welcomeRoomTeamId ? <WelcomeRoomScope teamId={welcomeRoomTeamId} /> : null}
                 {welcomeContextBarSlot ? (
                   <div className="mx-auto w-full max-w-[52rem] px-3 sm:px-5">
                     {welcomeContextBarSlot}
@@ -1100,6 +1104,8 @@ function ChatPaneContent({
                   sendBlocked={welcomeSendBlocked}
                   welcomeMore={welcomeComposerMore ?? NO_MORE_ITEMS}
                   routing={heroRouting}
+                  // A group chat routes each turn by member (ADR-0270 §5).
+                  engineHidden={welcomeRoomTeamId !== undefined}
                 />
               </div>
             ) : undefined

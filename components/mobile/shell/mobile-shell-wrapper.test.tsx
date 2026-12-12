@@ -69,6 +69,10 @@ jest.mock("@/components/onboarding/finish-setup-bar", () => ({
   FinishSetupBar: () => <div data-testid="finish-setup-bar-stub" />,
 }))
 
+jest.mock("@/components/chat/join-invite-host", () => ({
+  JoinInviteHost: () => <div data-testid="join-invite-host" />,
+}))
+
 // The real host drags the whole global-search stack (Dexie providers, next-intl
 // formatters) into every wrapper test; the mount itself is what matters here.
 jest.mock("./mobile-global-search-host", () => ({
@@ -236,6 +240,26 @@ describe("<MobileShellWrapper />", () => {
       </MobileShellWrapper>
     )
     expect(screen.getByTestId("mobile-global-search-host")).toBeInTheDocument()
+  })
+
+  // ADR-0270 §5: the palette's "Join conversation by invitation…" needs a host
+  // on every compact route, and only one.
+  it("mounts the invitation host on every compact route, and leaves it to the desktop shell", () => {
+    pathnameMock.mockReturnValue("/settings")
+    const { unmount } = render(
+      <MobileShellWrapper>
+        <div>settings</div>
+      </MobileShellWrapper>
+    )
+    expect(screen.getByTestId("join-invite-host")).toBeInTheDocument()
+    unmount()
+    platformMock.mockReturnValue("desktop")
+    render(
+      <MobileShellWrapper>
+        <div>child</div>
+      </MobileShellWrapper>
+    )
+    expect(screen.queryByTestId("join-invite-host")).not.toBeInTheDocument()
   })
 
   it("leaves the file viewer dialog to the desktop shell when it owns the frame", () => {

@@ -12,6 +12,8 @@
     "manageTeams": "Manage teams",
     "newChat": "New chat",
     "newChatHint": "starts a persisted conversation",
+    "joinInvite": "Join a conversation by invitation",
+    "joinInviteHint": "Paste an invitation token from a conversation member",
     "openBrowser": "Open the browser",
     "openBrowserHint": "Preview a page and comment on it",
     "openPetConsole": "Open pet panel",

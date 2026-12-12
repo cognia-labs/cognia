@@ -307,6 +307,7 @@ fn persist_shell_background<R: tauri::Runtime>(
 pub const MENU_IDS: &[&str] = &[
     // File
     "new-chat",
+    "join-invite",
     "new-workflow",
     "new-agent-team",
     "new-agent",

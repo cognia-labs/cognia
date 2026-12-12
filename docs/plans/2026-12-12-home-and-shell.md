@@ -92,6 +92,16 @@
 - **通过邀请加入。** 移到 ⌘K 动作和文件菜单。文件菜单是原生菜单，桌面端要在 `src-tauri` 的菜单装配里加一项，其余平台走应用内菜单。
 - **群聊「+」。** 改为 `requestChatHome({ kind: "team", teamId })`，落到同一个欢迎页：显示范围标签，隐藏引擎，起手建议换成 @ 成员示例，首条消息时才创建对话。`handleFirstTurn` 已支持在群聊范围创建，`handleNewTeamConversation` 的立即创建分支删除。
 - **测试。** 每个入口的范围行为，以及群聊欢迎页。
+- **实现说明。**
+  - 侧栏「新建对话」旁的「+」菜单删除。侧栏不并入标题栏时（右侧或收起的紧凑侧栏），列表头部的「+」改成普通按钮：在群聊范围里打开这个群聊的欢迎页，其余情况开始直接对话。
+  - 右键菜单不再有「新建」：范围树的分组标题和群聊列表行都去掉了，`GuildScopeMenuItems` / `SidebarGuildSectionRows` 的 `onNewConversation` 一并删除。
+  - 空列表：紧凑侧栏的空列表改成一行说明（`emptyLine.dm` / `emptyLine.team`），「聊天」分组为空时也只是一行文字。归档视图为空时保留「返回对话」按钮，它不是新建入口。
+  - 群聊「+」改为 `requestChatHome({ kind: "team", teamId })`；原来的 `handleNewTeamConversation` 改名 `createTeamConversation`，只给欢迎页的首条消息用。
+  - 群聊欢迎页：输入框上方显示「在「X」群聊里开始」（`components/chat/welcome-room-scope.tsx`），输入框的 `engineHidden` 让行内和「更多」里都不出现引擎控件。
+  - 通过邀请加入：新增请求通道 `lib/chat/join-invite-request.ts`，宿主 `components/chat/join-invite-host.tsx` 挂在两个外壳里与工作区对话框宿主相同的位置。⌘K 动作 `join-invite`，应用内文件菜单（`APP_MENUS`）和原生文件菜单（菜单 ID `join-invite`）各加一项。共享对话不可用时，请求会用提示说明原因，代替以前菜单里置灰的项。
+  - 手机列表的「+」菜单（`ConversationCreateMenu`）留到 H6，和手机的新建入口一起处理。
+  - 顺带修复：原生 Go 菜单里 `go-conversations` 的英文名改为「Manage conversations」，与 H1 改过的侧栏名称一致（`menu-actions.test.ts` 的对齐测试此前失败）。
+  - `src-tauri` 的菜单改动只做了 rustfmt 检查，没有编译（磁盘空间不足）；菜单 ID 的两端对齐由 `menu-actions.test.ts` 解析 Rust 源码检查。H8 的 Tauri 冒烟会编译它。
 
 ### H6 手机对齐
 
@@ -145,7 +155,7 @@
 | H2 冷启动                                | 已完成                                | 见 git log |
 | H3 欢迎页与输入框                        | 已完成（手机「更多」的角色入口随 H6） | 见 git log |
 | H4 实时区                                | 已完成                                | 见 git log |
-| H5 新建入口                              | 未开始                                | —          |
+| H5 新建入口                              | 已完成                                | 见 git log |
 | H6 手机对齐                              | 未开始                                | —          |
 | H7 存量用词                              | 未开始                                | —          |
 | H8 验收                                  | 未开始                                | —          |

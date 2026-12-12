@@ -24,6 +24,7 @@ jest.mock("@/lib/desktop/menu-actions", () => ({
   newAgentAction: jest.fn(),
   newAgentTeamAction: jest.fn(),
   newChatAction: jest.fn(),
+  joinInviteAction: jest.fn(),
   newWorkflowAction: jest.fn(),
   pluginDevtoolsAction: jest.fn(),
   restartSidecarAction: jest.fn().mockResolvedValue(undefined),
@@ -132,10 +133,12 @@ test("File commands delegate to the shared menu actions", () => {
   const { result } = setup()
   act(() => {
     result.current.run("new-chat")
+    result.current.run("join-invite")
     result.current.run("new-workflow")
     result.current.run("new-agent")
   })
   expect(actions.newChatAction).toHaveBeenCalled()
+  expect(actions.joinInviteAction).toHaveBeenCalled()
   expect(actions.newWorkflowAction).toHaveBeenCalled()
   expect(actions.newAgentAction).toHaveBeenCalled()
 })
