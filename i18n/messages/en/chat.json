@@ -1402,7 +1402,19 @@
     "contextBar": {
       "appliesToNew": "Applies to the next new conversation.",
       "branch": "Branch",
-      "currentBranch": "Current branch",
+      "branchOnSend": "The checkout switches when you send the first message.",
+      "checkoutBusy": {
+        "title": "Switch the checkout to {branch}?",
+        "description": "{count, plural, =1 {1 conversation is} other {# conversations are}} running in this checkout. Switching branches changes the files under {count, plural, =1 {it} other {them}}.",
+        "field": "Start this conversation",
+        "worktree": "In a new worktree from {branch}",
+        "worktreeHint": "The checkout and the running conversations stay as they are.",
+        "switch": "Switch the checkout anyway",
+        "switchHint": "Moves the checkout from {current} to {branch}.",
+        "switchHintDetached": "Moves the checkout to {branch}."
+      },
+      "checkoutFailed": "Couldn't switch the checkout to {branch}",
+      "currentTag": "current",
       "envDefault": "Workspace default",
       "envDefaultNamed": "Default · {name}",
       "envLabel": "Environment",

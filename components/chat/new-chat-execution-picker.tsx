@@ -36,6 +36,14 @@ export interface NewChatExecutionSelection {
    */
   worktreeName?: string
   base: SessionWorkspaceBaseSpec
+  /**
+   * Local branch the checkout should be on when the conversation starts
+   * (ADR-0270 §7). Picking one in the context bar only records it here; the
+   * `git checkout` runs when the first message is sent
+   * (`useDraftCheckout`), and only in `local` mode. Undefined leaves the
+   * checkout on whatever branch it is on.
+   */
+  checkoutBranch?: string
 }
 
 interface NewChatExecutionPickerProps {

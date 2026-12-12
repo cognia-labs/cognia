@@ -46,9 +46,10 @@ const listWorkspaceEnvironmentsMock = jest.fn(async () => [] as unknown[])
 jest.mock("@/lib/task-workspace/client", () => ({
   listWorkspaceEnvironments: () => listWorkspaceEnvironmentsMock(),
 }))
-jest.mock("@cognia/logging", () => ({
-  loggers: { shell: { info: jest.fn(), warn: jest.fn(), error: jest.fn() } },
-}))
+jest.mock("@cognia/logging", () => {
+  const logger = () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() })
+  return { loggers: { shell: logger() }, createLogger: logger }
+})
 // Keep the real manage dialog, while leaving coordinator execution to its
 // own suite: opening the workspace picker must not initialize that runtime.
 jest.mock("@/components/project-coordinator/workspace-coordination-section", () => ({
@@ -220,37 +221,6 @@ describe("WorkspaceSwitcher", () => {
       </TooltipProvider>
     )
     expect(screen.getByRole("button", { name: "active" })).toHaveAttribute("title", name)
-  })
-
-  it("composer variant names the workspace in the context bar and switches the same store", () => {
-    act(() => {
-      useProjectStore.setState({
-        projects: [
-          makeProject("p1", { name: "Backend", rootDir: "/srv" }),
-          makeProject("p2", { name: "Web", rootDir: "/web" }),
-        ],
-        activeProjectId: "p1",
-      })
-    })
-    render(
-      <TooltipProvider>
-        <WorkspaceSwitcher variant="composer" />
-      </TooltipProvider>
-    )
-    const trigger = screen.getByTestId("workspace-switcher")
-    expect(trigger).toHaveAttribute("data-variant", "composer")
-    expect(trigger).toHaveAttribute("title", "Backend")
-    expect(trigger).toHaveTextContent("Backend")
-    // Outside the rail's roving order: a plain tab stop in the composer strip.
-    expect(trigger).not.toHaveAttribute("tabindex", "-1")
-    fireEvent.click(trigger)
-    expect(screen.getByRole("dialog", { name: "switchTitle" })).toHaveAttribute(
-      "data-side",
-      "bottom"
-    )
-    fireEvent.click(screen.getByTestId("workspace-switch-p2"))
-    expect(useProjectStore.getState().activeProjectId).toBe("p2")
-    expect(trigger).toHaveTextContent("Web")
   })
 
   it("wide variant falls back to the 'none' label with a folder glyph", () => {

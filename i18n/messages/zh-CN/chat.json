@@ -1402,7 +1402,19 @@
     "contextBar": {
       "appliesToNew": "对下一个新会话生效。",
       "branch": "分支",
-      "currentBranch": "当前分支",
+      "branchOnSend": "发送第一条消息时才切换检出。",
+      "checkoutBusy": {
+        "title": "把检出切换到 {branch}？",
+        "description": "这个检出里有 {count} 个对话正在运行。切换分支会改动它们正在用的文件。",
+        "field": "这个对话从哪里开始",
+        "worktree": "在基于 {branch} 的新工作树中",
+        "worktreeHint": "检出和正在运行的对话保持不变。",
+        "switch": "仍然切换检出",
+        "switchHint": "把检出从 {current} 切换到 {branch}。",
+        "switchHintDetached": "把检出切换到 {branch}。"
+      },
+      "checkoutFailed": "无法把检出切换到 {branch}",
+      "currentTag": "当前",
       "envDefault": "工作区默认",
       "envDefaultNamed": "默认 · {name}",
       "envLabel": "环境",

@@ -30,6 +30,9 @@ import { ChatPaneGroup } from "@/components/chat/chat-pane-group"
 import { Button } from "@/components/ui/button"
 import { ContextBar } from "@/components/chat/composer/context-bar"
 import { useNewChatExecution } from "@/hooks/chat/use-new-chat-execution"
+import { useDraftCheckout, type DraftCheckoutAsk } from "@/hooks/chat/use-draft-checkout"
+import { useChoiceDialog } from "@/components/shared/confirm-dialog"
+import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 import { ChannelList } from "@/components/desktop/channel-list"
 import { ArtifactWorkspaceDock } from "@/components/artifacts/artifact-workspace-dock"
 import { TitleBarProjectionScope } from "@/components/shell/title-bar-outlets"
@@ -253,25 +256,107 @@ export function DesktopChatWorkspace() {
     requestChatHome()
   }, [requestChatHome])
 
+  // The branch the draft picked is applied when a conversation is about to be
+  // created, never on the click (ADR-0270 §7). A busy checkout asks first.
+  const { choose: chooseCheckout, dialog: checkoutDialog } = useChoiceDialog()
+  const prepareDraftCheckout = useDraftCheckout(newChatExecution)
+  const askBusyCheckout = useCallback<DraftCheckoutAsk>(
+    async ({ branch, current, peers }) => {
+      const choice = await chooseCheckout({
+        title: tChat("empty.contextBar.checkoutBusy.title", { branch }),
+        description: tChat("empty.contextBar.checkoutBusy.description", { count: peers }),
+        fieldLabel: tChat("empty.contextBar.checkoutBusy.field"),
+        defaultValue: "worktree",
+        testid: "checkout-busy-dialog",
+        options: [
+          {
+            value: "worktree",
+            label: tChat("empty.contextBar.checkoutBusy.worktree", { branch }),
+            description: tChat("empty.contextBar.checkoutBusy.worktreeHint"),
+          },
+          {
+            value: "switch",
+            label: tChat("empty.contextBar.checkoutBusy.switch"),
+            description:
+              current === null
+                ? tChat("empty.contextBar.checkoutBusy.switchHintDetached", { branch })
+                : tChat("empty.contextBar.checkoutBusy.switchHint", { branch, current }),
+          },
+        ],
+      })
+      return choice === "worktree" || choice === "switch" ? choice : null
+    },
+    [chooseCheckout, tChat]
+  )
+  // Where the next conversation runs, with the draft's branch applied; null
+  // when the person cancelled or the checkout could not switch (the send is
+  // refused and the draft kept). An applied pick leaves the draft, so a later
+  // conversation does not switch the checkout back. Reads the draft through a
+  // ref so the creators keep one identity: `handleNewTeamConversation` is the
+  // sidebar's `onNewTeamConversation`, and the draft changes on every pick.
+  const draftRef = useRef({
+    newChatExecution,
+    setNewChatExecution,
+    prepareDraftCheckout,
+    askBusyCheckout,
+    tChat,
+  })
+  useEffect(() => {
+    draftRef.current = {
+      newChatExecution,
+      setNewChatExecution,
+      prepareDraftCheckout,
+      askBusyCheckout,
+      tChat,
+    }
+  }, [newChatExecution, setNewChatExecution, prepareDraftCheckout, askBusyCheckout, tChat])
+  const resolveNewChatExecution = useCallback(async (): Promise<Omit<
+    NewChatExecutionSelection,
+    "checkoutBranch"
+  > | null> => {
+    const {
+      newChatExecution: draft,
+      setNewChatExecution: setDraft,
+      prepareDraftCheckout: prepare,
+      askBusyCheckout: ask,
+      tChat: t,
+    } = draftRef.current
+    const outcome = await prepare(draft, ask)
+    if (!outcome.ok) {
+      if (outcome.reason === "failed")
+        toast.error(t("empty.contextBar.checkoutFailed", { branch: outcome.branch }), {
+          description: outcome.message,
+        })
+      return null
+    }
+    if (draft.checkoutBranch !== undefined) {
+      const { checkoutBranch: _applied, ...rest } = draft
+      setDraft(rest)
+    }
+    return outcome.execution
+  }, [])
+
   const handleNewTeamConversation = useCallback(
     async (teamId: string) => {
       log.info("new-team-conversation", { teamId })
+      const execution = await resolveNewChatExecution()
+      if (!execution) return null
       // No title: the row is stamped with the machine placeholder, which the
       // lists print in the reader's language and the first message replaces.
       const s = await create({
         kind: "team",
         teamId,
-        executionLocation: newChatExecution.location,
-        executionBase: newChatExecution.base,
-        environmentId: newChatExecution.environmentId,
-        rootId: newChatExecution.rootId,
-        worktreeName: newChatExecution.worktreeName,
+        executionLocation: execution.location,
+        executionBase: execution.base,
+        environmentId: execution.environmentId,
+        rootId: execution.rootId,
+        worktreeName: execution.worktreeName,
       })
       useImNotifyStore.getState().armSession(s.id)
       select(s.id)
       return s
     },
-    [create, newChatExecution, select]
+    [create, resolveNewChatExecution, select]
   )
 
   // Read through a ref so `handleSwitchToSession` keeps one identity: it is the
@@ -547,6 +632,7 @@ export function DesktopChatWorkspace() {
       // quick-start needs no character pick.
       if (selectedGuild.kind === "team") {
         const s = await handleNewTeamConversation(selectedGuild.teamId)
+        if (!s) return false
         return teamChat.send(content, {
           templateRun: templateRun ?? undefined,
           sessionId: s.id,
@@ -554,12 +640,14 @@ export function DesktopChatWorkspace() {
           ...turnMetadataSendOptions(turnMetadata),
         })
       } else {
+        const execution = await resolveNewChatExecution()
+        if (!execution) return false
         const s = await create({
-          executionLocation: newChatExecution.location,
-          executionBase: newChatExecution.base,
-          environmentId: newChatExecution.environmentId,
-          rootId: newChatExecution.rootId,
-          worktreeName: newChatExecution.worktreeName,
+          executionLocation: execution.location,
+          executionBase: execution.base,
+          environmentId: execution.environmentId,
+          rootId: execution.rootId,
+          worktreeName: execution.worktreeName,
         })
         useImNotifyStore.getState().armSession(s.id)
         return directChat.send(content, undefined, {
@@ -577,7 +665,7 @@ export function DesktopChatWorkspace() {
       create,
       selectedGuild,
       handleNewTeamConversation,
-      newChatExecution,
+      resolveNewChatExecution,
     ]
   )
 
@@ -628,21 +716,23 @@ export function DesktopChatWorkspace() {
   const handleCharacterPick = useCallback(
     async (c: Character) => {
       log.info("character-picker pick", { characterId: c.id })
+      const execution = await resolveNewChatExecution()
+      if (!execution) return
       const s = await create({
         title: characterChatTitle(tMembers, c.name),
         kind: "direct",
         characterId: c.id,
-        executionLocation: newChatExecution.location,
-        executionBase: newChatExecution.base,
-        environmentId: newChatExecution.environmentId,
-        rootId: newChatExecution.rootId,
-        worktreeName: newChatExecution.worktreeName,
+        executionLocation: execution.location,
+        executionBase: execution.base,
+        environmentId: execution.environmentId,
+        rootId: execution.rootId,
+        worktreeName: execution.worktreeName,
       })
       useImNotifyStore.getState().armSession(s.id)
       select(s.id)
       setSelectedGuild({ kind: "dm" })
     },
-    [create, newChatExecution, select, setSelectedGuild, tMembers]
+    [create, resolveNewChatExecution, select, setSelectedGuild, tMembers]
   )
 
   // The conversation sidebar takes the same edge as the nav rail
@@ -811,6 +901,7 @@ export function DesktopChatWorkspace() {
         </TitleBarProjectionScope>
       )}
 
+      {checkoutDialog}
       {characterPickerOpen ? (
         <CharacterPicker
           open={characterPickerOpen}

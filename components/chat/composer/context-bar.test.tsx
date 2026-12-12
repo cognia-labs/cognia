@@ -16,13 +16,6 @@ jest.mock("@/components/desktop/status-bar-zone", () => ({
   StatusBarZone: ({ items }: { items: { id: string }[] }) =>
     items.map(({ id }) => <span key={id} data-testid={`segment-${id}`} />),
 }))
-// The workspace token is the shared switcher; its list, dialogs and store are
-// that component's suite. Here only its place in the sentence matters.
-jest.mock("@/components/shell/workspace-switcher", () => ({
-  WorkspaceSwitcher: ({ variant }: { variant?: string }) => (
-    <button type="button" data-testid="workspace-switcher" data-variant={variant} />
-  ),
-}))
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { useState } from "react"
 
@@ -34,6 +27,8 @@ const gitBranches = jest.fn()
 const gitRefs = jest.fn()
 const gitCheckoutBranch = jest.fn()
 
+// `gitCheckoutBranch` is mocked only to prove the bar never calls it: a branch
+// pick is a draft field, applied at send (`useDraftCheckout`).
 jest.mock("@/lib/git/commands", () => ({
   gitBranches: (...a: unknown[]) => gitBranches(...a),
   gitRefs: (...a: unknown[]) => gitRefs(...a),
@@ -62,11 +57,13 @@ const EXEC: NewChatExecutionSelection = {
 
 const PROJECT = {
   id: "p1",
+  name: "Backend",
   roots: [{ id: "r1", path: "/repo", isPrimary: true }],
 } as unknown as Project
 
 const MULTI_ROOT = {
   id: "p1",
+  name: "Backend",
   roots: [
     { id: "r1", path: "/repo/app", isPrimary: true, label: "app" },
     { id: "r2", path: "/repo/api", label: "api" },
@@ -76,12 +73,23 @@ const MULTI_ROOT = {
 function Harness({
   project = PROJECT,
   initial = EXEC,
+  onChange,
 }: {
   project?: Project
   initial?: NewChatExecutionSelection
+  onChange?: (value: NewChatExecutionSelection) => void
 }) {
   const [execution, setExecution] = useState(initial)
-  return <ContextBar execution={execution} onExecutionChange={setExecution} project={project} />
+  return (
+    <ContextBar
+      execution={execution}
+      onExecutionChange={(value) => {
+        onChange?.(value)
+        setExecution(value)
+      }}
+      project={project}
+    />
+  )
 }
 
 async function renderBar(props?: Parameters<typeof Harness>[0]) {
@@ -151,11 +159,15 @@ describe("ContextBar", () => {
     expect(repo.compareDocumentPosition(worktree) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it("leads with the shared workspace switcher, ahead of every execution token", async () => {
+  it("leads with the workspace name, read-only, ahead of every execution token", async () => {
     await renderBar()
     const bar = screen.getByTestId("context-bar")
-    const workspace = within(bar).getByTestId("workspace-switcher")
-    expect(workspace).toHaveAttribute("data-variant", "composer")
+    const workspace = within(bar).getByTestId("ctxbar-workspace")
+    expect(workspace).toHaveTextContent("Backend")
+    expect(workspace).toHaveAttribute("title", "Backend")
+    // A name, not a door: switching workspaces is the rail's job.
+    expect(workspace.tagName).toBe("SPAN")
+    expect(within(workspace).queryByRole("button")).not.toBeInTheDocument()
     expect(bar.querySelector("button, [data-testid]")).toBe(workspace)
     expect(
       workspace.compareDocumentPosition(within(bar).getByTestId("ctxbar-repo")) &
@@ -163,14 +175,21 @@ describe("ContextBar", () => {
     ).toBeTruthy()
   })
 
-  it("keeps the workspace switcher when the workspace has no folder yet", async () => {
-    await renderBar({ project: { id: "p1", roots: [] } as unknown as Project })
+  it("keeps the workspace name when the workspace has no folder yet", async () => {
+    await renderBar({ project: { id: "p1", name: "Scratch", roots: [] } as unknown as Project })
+    const workspace = screen.getByTestId("ctxbar-workspace")
+    expect(workspace).toHaveTextContent("Scratch")
     expect(
-      screen
-        .getByTestId("workspace-switcher")
-        .compareDocumentPosition(screen.getByTestId("ctxbar-open-folder")) &
+      workspace.compareDocumentPosition(screen.getByTestId("ctxbar-open-folder")) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
+  })
+
+  it("names no workspace when there is none", async () => {
+    await act(async () => {
+      render(<ContextBar execution={EXEC} onExecutionChange={jest.fn()} />)
+    })
+    expect(screen.getByTestId("ctxbar-workspace")).toHaveTextContent("No active workspace")
   })
 
   it("hides the environment token when the workspace defines none", async () => {
@@ -232,15 +251,80 @@ describe("ContextBar", () => {
     expect(repo).toHaveTextContent("repo")
   })
 
-  it("checks out a real branch from the repo panel in local mode", async () => {
+  it("records a branch pick in the draft and never checks out on the click", async () => {
+    const onChange = jest.fn()
+    await renderBar({ initial: { location: "local", base: { kind: "localHead" } }, onChange })
+    fireEvent.click(screen.getByTestId("ctxbar-repo"))
+    const list = await screen.findByTestId("ctxbar-branch-list")
+    // The checkout's own branch is marked current and starts checked.
+    expect(within(list).getByRole("radio", { name: /main/ })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    )
+    expect(within(list).getByRole("radio", { name: /main/ })).toHaveTextContent("current")
+    fireEvent.click(within(list).getByRole("radio", { name: /dev/ }))
+
+    expect(gitCheckoutBranch).not.toHaveBeenCalled()
+    expect(onChange).toHaveBeenLastCalledWith({
+      location: "local",
+      base: { kind: "localHead" },
+      checkoutBranch: "dev",
+    })
+    expect(within(list).getByRole("radio", { name: /dev/ })).toHaveAttribute("aria-checked", "true")
+    // The pending pick is named on the token and explained in the list.
+    expect(screen.getByTestId("ctxbar-pending-branch")).toHaveTextContent("dev")
+    expect(
+      within(list).getByText("The checkout switches when you send the first message.")
+    ).toBeInTheDocument()
+  })
+
+  it("picking the checkout's own branch again clears the pick", async () => {
+    const onChange = jest.fn()
+    await renderBar({
+      initial: { location: "local", base: { kind: "localHead" }, checkoutBranch: "dev" },
+      onChange,
+    })
+    expect(screen.getByTestId("ctxbar-pending-branch")).toHaveTextContent("dev")
+    fireEvent.click(screen.getByTestId("ctxbar-repo"))
+    const list = await screen.findByTestId("ctxbar-branch-list")
+    fireEvent.click(within(list).getByRole("radio", { name: /main/ }))
+    expect(onChange).toHaveBeenLastCalledWith({ location: "local", base: { kind: "localHead" } })
+    expect(screen.queryByTestId("ctxbar-pending-branch")).not.toBeInTheDocument()
+  })
+
+  it("shows no branch list without a git bridge, and no made-up branches", async () => {
+    // Off-bridge `gitBranches` answers an empty list.
+    gitBranches.mockResolvedValue([])
     await renderBar({ initial: { location: "local", base: { kind: "localHead" } } })
+    const repo = screen.getByTestId("ctxbar-repo")
+    // A single root with nothing to pick is a passive label.
+    expect(repo.tagName).toBe("SPAN")
+    expect(screen.queryByTestId("ctxbar-branch-list")).not.toBeInTheDocument()
+    expect(screen.queryByText("dev")).not.toBeInTheDocument()
+  })
+
+  it("drops a branch pick when another root is chosen", async () => {
+    const onChange = jest.fn()
+    await renderBar({
+      project: MULTI_ROOT,
+      initial: { location: "local", base: { kind: "localHead" }, checkoutBranch: "dev" },
+      onChange,
+    })
     fireEvent.click(screen.getByTestId("ctxbar-repo"))
     const panel = await screen.findByTestId("ctxbar-repo-panel")
-    // The checkout → refetch chain resolves asynchronously — keep it in act.
     await act(async () => {
-      fireEvent.click(within(panel).getByText("dev"))
+      fireEvent.click(within(panel).getByText("api"))
     })
-    expect(gitCheckoutBranch).toHaveBeenCalledWith("/repo", "dev")
+    expect(onChange).toHaveBeenLastCalledWith({
+      location: "local",
+      base: { kind: "localHead" },
+      rootId: "r2",
+    })
+  })
+
+  it("hides a pending pick outside local mode, where it does not apply", async () => {
+    await renderBar({ initial: { ...EXEC, checkoutBranch: "dev" } })
+    expect(screen.queryByTestId("ctxbar-pending-branch")).not.toBeInTheDocument()
   })
 
   it("worktree off maps to local execution", async () => {

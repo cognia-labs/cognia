@@ -15,25 +15,33 @@
  * IM notify is a flag on the new conversation, not part of where it runs: it
  * lives in the welcome composer's More menu (`ImNotifyControl`, ADR-0270 §6).
  *
- * The workspace token is the SAME `WorkspaceSwitcher` the rail opens (its
- * `composer` trigger), not a picker of its own: a chat belongs to the active
- * workspace, and switching here or in the sidebar moves one store. It leads
- * because everything after the "›" lives inside it — on the web the rail
- * shows only an initial, so this is where the name is read.
+ * The workspace token only names the active workspace (ADR-0270 §6): a chat
+ * belongs to it, and switching workspaces is the rail's job, not a side door
+ * on the composer. It leads because everything after the "›" lives inside
+ * it — on the web the rail shows only an initial, so this is where the name
+ * is read.
  *
- * Wiring, all real:
+ * Every pick here is part of the new-conversation draft and moves nothing:
  *   • env/root/location/base/name feed `useNewChatExecution` → session
  *     `create()` args (`environmentId`, `rootId`, `executionLocation`,
  *     `executionBase`, `worktreeName`).
- *   • the branch list calls `gitCheckoutBranch` for real in local mode.
+ *   • the branch list (local mode, git bridge present) records
+ *     `checkoutBranch`; the checkout switches when the first message is sent
+ *     (`useDraftCheckout`), never on the click.
  */
 
 import { Surface } from "@/components/surface/surface"
 import { WebSessionStatus } from "@/components/shell/web-status"
-import { WorkspaceSwitcher } from "@/components/shell/workspace-switcher"
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import { CheckIcon, ChevronRightIcon, FolderIcon, GitBranchIcon, LaptopIcon } from "lucide-react"
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  FolderIcon,
+  GitBranchIcon,
+  LaptopIcon,
+  LayersIcon,
+} from "lucide-react"
 
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -47,7 +55,7 @@ import {
 import { GitRefSelect } from "@/components/source-control/git-ref-select"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { listProjectEnvironments } from "@/lib/db/project-environments"
-import { gitBranches, gitCheckoutBranch, gitRefs } from "@/lib/git/commands"
+import { gitBranches, gitRefs } from "@/lib/git/commands"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { useLocalCheckoutPeers } from "@/hooks/chat/use-local-checkout-peers"
 import { cn } from "@/lib/utils"
@@ -57,9 +65,6 @@ import type { ProjectEnvironment } from "@/types/project-environment"
 import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 
-/** Shown while the git bridge is absent (plain `pnpm dev` in a browser). */
-const MOCK_BRANCHES = ["dev", "main"]
-
 const NO_BRANCHES: GitBranch[] = []
 const NO_REFS: GitRef[] = []
 const NO_ENVS: ProjectEnvironment[] = []
@@ -67,12 +72,10 @@ const NO_ENVS: ProjectEnvironment[] = []
 // ---------------------------------------------------------------------------
 
 interface ContextBarModel {
-  /** Local (non-remote) branch names; mock fallback off-bridge. */
+  /** Local (non-remote) branch names; empty without a git bridge. */
   localBranches: string[]
-  /** The checkout's current branch, or the first mock entry. */
+  /** The branch the checkout is on now; null when detached or unknown. */
   currentBranch: string | null
-  /** Switch the checkout to another local branch — a real `git checkout`. */
-  checkoutBranch: (name: string) => void
   /** All refs for the worktree gitRef base picker. */
   refs: GitRef[]
   /** Enabled ProjectEnvironment definitions of the active workspace. */
@@ -138,33 +141,17 @@ function useContextBarData(
   const refs = rootData !== null && rootData.path === selectedRootPath ? rootData.refs : NO_REFS
   const environments = envData !== null && envData.projectId === projectId ? envData.list : NO_ENVS
 
-  const localBranches = useMemo(() => {
-    const names = branches.filter((b) => !b.isRemote).map((b) => b.name)
-    return names.length > 0 ? names : MOCK_BRANCHES
-  }, [branches])
-  const currentBranch = branches.find((b) => b.isCurrent)?.name ?? localBranches[0] ?? null
-
-  const checkoutBranch = (name: string) => {
-    if (!selectedRootPath || name === currentBranch) return
-    const path = selectedRootPath
-    void gitCheckoutBranch(path, name)
-      .then(() => gitBranches(path))
-      .then((list) =>
-        setRootData((prev) => ({
-          path,
-          branches: list,
-          refs: prev?.path === path ? prev.refs : [],
-        }))
-      )
-      .catch(() => undefined)
-  }
+  const localBranches = useMemo(
+    () => branches.filter((b) => !b.isRemote).map((b) => b.name),
+    [branches]
+  )
+  const currentBranch = branches.find((b) => b.isCurrent)?.name ?? null
 
   const localPeers = useLocalCheckoutPeers(selectedRootPath)
 
   return {
     localBranches,
     currentBranch,
-    checkoutBranch,
     refs,
     environments,
     localPeers,
@@ -268,16 +255,32 @@ function EnvSelect({ model, project, execution, onExecutionChange, t }: ControlP
 }
 
 // ---------------------------------------------------------------------------
-// 仓库 — which workspace root, and (in local mode) which branch is checked out.
+// 仓库 — which workspace root, and (in local mode) which branch the checkout
+// should be on when the conversation starts.
 // ---------------------------------------------------------------------------
 
 function RepoControl({ model, project, execution, onExecutionChange, t }: ControlProps) {
   const roots = project.roots
   const selectedRoot = roots.find((root) => root.id === execution.rootId) ?? primaryRootOf(project)
   const label = selectedRoot?.label ?? selectedRoot?.path.split("/").filter(Boolean).pop() ?? "—"
-  // A single root in worktree mode has nothing to choose — the token degrades
-  // to a passive label rather than opening an empty popover.
-  if (roots.length <= 1 && execution.location !== "local") {
+  // Branches are listed only where a pick can be honoured: local mode, with
+  // a git bridge that answered (no bridge → no branches → no list).
+  const showBranches = execution.location === "local" && model.localBranches.length > 0
+  // A pick that matches where the checkout already is needs no switch.
+  const pendingBranch =
+    showBranches &&
+    execution.checkoutBranch !== undefined &&
+    execution.checkoutBranch !== model.currentBranch
+      ? execution.checkoutBranch
+      : null
+  const startBranch = execution.checkoutBranch ?? model.currentBranch
+  const pickBranch = (name: string) => {
+    const { checkoutBranch: _drop, ...rest } = execution
+    onExecutionChange(name === model.currentBranch ? rest : { ...rest, checkoutBranch: name })
+  }
+  // A single root with no branch to pick has nothing to choose — the token
+  // degrades to a passive label rather than opening an empty popover.
+  if (roots.length <= 1 && !showBranches) {
     return (
       <span
         className="flex h-7 max-w-[12rem] items-center gap-1.5 px-2 text-xs text-muted-foreground/70"
@@ -299,6 +302,15 @@ function RepoControl({ model, project, execution, onExecutionChange, t }: Contro
         >
           <FolderIcon aria-hidden className="size-3.5 shrink-0" />
           <span className="truncate">{label}</span>
+          {pendingBranch !== null ? (
+            <span
+              className="flex min-w-0 items-center gap-1 text-foreground"
+              data-testid="ctxbar-pending-branch"
+            >
+              <GitBranchIcon aria-hidden className="size-3 shrink-0" />
+              <span className="truncate">{pendingBranch}</span>
+            </span>
+          ) : null}
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-64" data-testid="ctxbar-repo-panel">
@@ -312,12 +324,14 @@ function RepoControl({ model, project, execution, onExecutionChange, t }: Contro
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  onClick={() =>
+                  onClick={() => {
+                    // A branch picked in one root means nothing in another.
+                    const { checkoutBranch: _drop, ...rest } = execution
                     onExecutionChange({
-                      ...execution,
+                      ...rest,
                       rootId: root.id === primaryRootOf(project)?.id ? undefined : root.id,
                     })
-                  }
+                  }}
                   className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted/70"
                 >
                   <CheckIcon
@@ -332,18 +346,23 @@ function RepoControl({ model, project, execution, onExecutionChange, t }: Contro
             })}
           </div>
         ) : null}
-        {execution.location === "local" ? (
-          <div className={cn("flex flex-col gap-0.5", roots.length > 1 && "mt-2 border-t pt-2")}>
-            <span className="px-2 pb-0.5 text-[11px] text-muted-foreground">
-              {t("currentBranch")}
-            </span>
+        {showBranches ? (
+          <div
+            className={cn("flex flex-col gap-0.5", roots.length > 1 && "mt-2 border-t pt-2")}
+            role="radiogroup"
+            aria-label={t("branch")}
+            data-testid="ctxbar-branch-list"
+          >
+            <span className="px-2 pb-0.5 text-[11px] text-muted-foreground">{t("branch")}</span>
             {model.localBranches.map((name) => {
-              const active = name === model.currentBranch
+              const active = name === startBranch
               return (
                 <button
                   key={name}
                   type="button"
-                  onClick={() => model.checkoutBranch(name)}
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => pickBranch(name)}
                   className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted/70"
                 >
                   <CheckIcon
@@ -351,9 +370,19 @@ function RepoControl({ model, project, execution, onExecutionChange, t }: Contro
                     className={cn("size-3.5 shrink-0", active ? "opacity-100" : "opacity-0")}
                   />
                   <span className="truncate">{name}</span>
+                  {name === model.currentBranch ? (
+                    <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
+                      {t("currentTag")}
+                    </span>
+                  ) : null}
                 </button>
               )
             })}
+            {pendingBranch !== null ? (
+              <p className="px-2 pt-1 text-[11px] leading-relaxed text-muted-foreground/80">
+                {t("branchOnSend")}
+              </p>
+            ) : null}
           </div>
         ) : null}
       </PopoverContent>
@@ -647,7 +676,18 @@ export function ContextBar({ execution, onExecutionChange, project }: ContextBar
         data-tonality="translucent"
         className="relative z-10 -mb-px flex h-9 items-center gap-0.5 rounded-t-2xl bg-card/80 px-1.5 transition-[box-shadow] duration-200 ease-[cubic-bezier(.215,.61,.355,1)]"
       >
-        <WorkspaceSwitcher variant="composer" />
+        <span
+          className="flex h-7 max-w-[11rem] min-w-0 shrink items-center gap-1.5 px-2 text-xs text-muted-foreground"
+          title={project?.name ?? tWorkspace("switcher.none")}
+          data-testid="ctxbar-workspace"
+        >
+          {/* A plain glyph like the strip's other tokens (folder, branch),
+              and a different one from the folder token right after it. */}
+          <LayersIcon aria-hidden className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate font-medium">
+            {project?.name ?? tWorkspace("switcher.none")}
+          </span>
+        </span>
         <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/40" />
         {/* A rootless workspace has no checkout for the pickers to act on —
             offer the door to open one rather than dead controls. */}

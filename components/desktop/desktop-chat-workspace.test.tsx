@@ -293,6 +293,13 @@ jest.mock("@/hooks/onboarding/use-setup-status", () => ({
   useLiveModelAccess: () => mockLiveModelAccess,
 }))
 
+// How a draft's branch is applied is the hook's suite; here only what the
+// workspace does with each outcome. The default passes the draft through.
+const mockPrepareDraftCheckout = jest.fn()
+jest.mock("@/hooks/chat/use-draft-checkout", () => ({
+  useDraftCheckout: () => mockPrepareDraftCheckout,
+}))
+
 // Stub heavy children — we only verify workspace wiring, not their internals.
 jest.mock("@/components/chat/chat-view", () => ({
   ChatPane: () => <div data-testid="chat-pane" />,
@@ -353,6 +360,8 @@ import type { Project } from "@/types"
 import { useProjectStore } from "@/stores/project/project-store"
 import { toast } from "sonner"
 
+const realSetActiveProject = useProjectStore.getState().setActiveProject
+
 beforeEach(() => {
   insertMention.mockReset()
   missingMessageKeys.clear()
@@ -396,6 +405,12 @@ beforeEach(() => {
   branchWholeConversation.mockClear()
   paneGroupPropsLog.length = 0
   mockLiveModelAccess = true
+  mockPrepareDraftCheckout
+    .mockReset()
+    .mockImplementation(async (draft: { checkoutBranch?: string }) => {
+      const { checkoutBranch: _drop, ...execution } = draft
+      return { ok: true, execution }
+    })
   closeSessionStoreMock.mockClear()
   clearActiveSession.mockClear()
   requestChatHome.mockClear()
@@ -405,8 +420,15 @@ beforeEach(() => {
   mockPaneSessions = undefined
   mockConversationSidebar = undefined
   // The workspace-switch tests below write the real project store; reset it so
-  // an `activeProjectId` never leaks into the guild-reconcile suites.
-  useProjectStore.setState({ projects: [], activeProjectId: null, loaded: false })
+  // an `activeProjectId` never leaks into the guild-reconcile suites. The
+  // action goes back too: a `jest.spyOn(getState(), …)` is copied into every
+  // later state object, and once restored it does nothing.
+  useProjectStore.setState({
+    projects: [],
+    activeProjectId: null,
+    loaded: false,
+    setActiveProject: realSetActiveProject,
+  })
   for (const m of Object.values(directChatMock)) m.mockClear()
   for (const m of Object.values(teamChatMock)) m.mockClear()
 })
@@ -1055,6 +1077,140 @@ test("the welcome's first send creates a session, then sends the prompt into it"
   // Explicit sessionId — the store pointer may not have propagated yet.
   expect(directChatMock.send).toHaveBeenCalledWith("draft a commit message", undefined, {
     sessionId: "new-1",
+  })
+})
+
+// ADR-0270 §7: a branch picked in the context bar is a draft field. The first
+// send applies it before the conversation exists; a refused switch refuses the
+// send and keeps the draft, and an applied one leaves the draft.
+describe("the welcome draft's branch", () => {
+  type Slot = {
+    props: {
+      execution: Record<string, unknown>
+      onExecutionChange: (value: Record<string, unknown>) => void
+    }
+  }
+  const slot = () => paneGroupPropsLog.at(-1)?.welcomeContextBarSlot as Slot
+  const heroSend = () =>
+    (
+      paneGroupPropsLog.at(-1) as {
+        onHeroSend: (text: string) => Promise<boolean | void>
+      }
+    ).onHeroSend
+  const DRAFT = { location: "local", base: { kind: "workingState" }, checkoutBranch: "dev" }
+
+  async function renderWithDraft() {
+    const project = useProjectStore.getState().createProject({ name: "W", rootDir: "/repo" })
+    useProjectStore.getState().setActiveProject(project.id)
+    create.mockResolvedValue({ id: "new-1" } as ChatSession)
+    await act(async () => {
+      render(<DesktopChatWorkspace />)
+    })
+    act(() => slot().props.onExecutionChange(DRAFT))
+    expect(slot().props.execution).toEqual(DRAFT)
+  }
+
+  test("is applied before the conversation is created, then leaves the draft", async () => {
+    await renderWithDraft()
+    await act(async () => {
+      await expect(heroSend()("go")).resolves.not.toBe(false)
+    })
+    expect(mockPrepareDraftCheckout).toHaveBeenCalledWith(DRAFT, expect.any(Function))
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executionLocation: "local",
+        executionBase: { kind: "workingState" },
+      })
+    )
+    expect(create.mock.calls[0]![0]).not.toHaveProperty("checkoutBranch")
+    // Applied once: a later conversation does not switch the checkout back.
+    expect(slot().props.execution).toEqual({ location: "local", base: { kind: "workingState" } })
+  })
+
+  test("starts the conversation where the busy-checkout answer put it", async () => {
+    mockPrepareDraftCheckout.mockResolvedValue({
+      ok: true,
+      execution: { location: "managedWorktree", base: { kind: "gitRef", gitRef: "dev" } },
+    })
+    await renderWithDraft()
+    await act(async () => {
+      await heroSend()("go")
+    })
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executionLocation: "managedWorktree",
+        executionBase: { kind: "gitRef", gitRef: "dev" },
+      })
+    )
+  })
+
+  test("refuses the send and keeps the draft when the checkout cannot switch", async () => {
+    mockPrepareDraftCheckout.mockResolvedValue({
+      ok: false,
+      reason: "failed",
+      branch: "dev",
+      message: "local changes would be overwritten",
+    })
+    await renderWithDraft()
+    await act(async () => {
+      await expect(heroSend()("go")).resolves.toBe(false)
+    })
+    expect(create).not.toHaveBeenCalled()
+    expect(directChatMock.send).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith("empty.contextBar.checkoutFailed", {
+      description: "local changes would be overwritten",
+    })
+    expect(slot().props.execution).toEqual(DRAFT)
+  })
+
+  test("refuses the send quietly when the busy-checkout question is cancelled", async () => {
+    mockPrepareDraftCheckout.mockResolvedValue({ ok: false, reason: "cancelled" })
+    await renderWithDraft()
+    await act(async () => {
+      await expect(heroSend()("go")).resolves.toBe(false)
+    })
+    expect(create).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(slot().props.execution).toEqual(DRAFT)
+  })
+
+  test("a team room's first send applies the draft the same way", async () => {
+    selectedGuild = { kind: "team", teamId: "t-1" }
+    mockPrepareDraftCheckout.mockResolvedValue({ ok: false, reason: "cancelled" })
+    await renderWithDraft()
+    await act(async () => {
+      await expect(heroSend()("go")).resolves.toBe(false)
+    })
+    expect(mockPrepareDraftCheckout).toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  test("asks about a busy checkout with a worktree offered first", async () => {
+    await renderWithDraft()
+    await act(async () => {
+      await heroSend()("go")
+    })
+    const ask = mockPrepareDraftCheckout.mock.calls[0]![1] as (q: {
+      branch: string
+      current: string | null
+      peers: number
+    }) => Promise<string | null>
+
+    let answer: Promise<string | null> | undefined
+    act(() => {
+      answer = ask({ branch: "dev", current: "main", peers: 2 })
+    })
+    const dialog = await screen.findByTestId("checkout-busy-dialog")
+    expect(dialog).toHaveTextContent("empty.contextBar.checkoutBusy.title")
+    expect(dialog).toHaveTextContent("empty.contextBar.checkoutBusy.worktree")
+    fireEvent.click(screen.getByTestId("checkout-busy-dialog-confirm"))
+    await expect(answer).resolves.toBe("worktree")
+
+    act(() => {
+      answer = ask({ branch: "dev", current: null, peers: 1 })
+    })
+    fireEvent.click(await screen.findByTestId("checkout-busy-dialog-cancel"))
+    await expect(answer).resolves.toBeNull()
   })
 })
 
