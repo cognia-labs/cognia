@@ -82,7 +82,6 @@ import { useSettingsStore } from "@/stores/settings"
 import { uniqueDuplicateName } from "@/lib/ai/agent/external/config/duplicate-config"
 import { getPresetConfig, getRunnablePresets } from "@/lib/ai/agent/external/config/presets"
 import { CODEX_PRESET_FAMILY } from "@/lib/ai/agent/external/config/agent-binding"
-import { getExternalAgentLifecycleService } from "@/lib/ai/agent/external/lifecycle/service"
 import {
   adaptPermissionMode,
   supportedPermissionModes,
@@ -138,6 +137,8 @@ export type AgentEditorSaveInput = Omit<
   sessionIdleTimeout?: number | null
   /** `null` clears saved sub-task models (also when the Cognia model is turned off). */
   modelRoles?: AgentModelRoleOverrides | null
+  /** Saved credential slots to clear atomically on edit (A12). */
+  clearCredentialSlots?: ExternalAgentCredentialSlot[]
 }
 
 interface AgentFormData {
@@ -1132,6 +1133,10 @@ export function AgentEditorDialog({
       removals.push("apiKey")
     }
 
+    if (editingAgentId && removals.length > 0) {
+      input.clearCredentialSlots = removals
+    }
+
     setSubmitting(true)
     let saved = false
     try {
@@ -1143,15 +1148,6 @@ export function AgentEditorDialog({
       // Keep the dialog, and everything typed into it, for another try.
       setSubmitting(false)
       return
-    }
-
-    if (editingAgentId && removals.length > 0) {
-      try {
-        const lifecycle = await getExternalAgentLifecycleService()
-        for (const slot of removals) await lifecycle.clearCredentialSlot(editingAgentId, slot)
-      } catch (error) {
-        toast.error(tManage("secretClearFailed", { error: errorText(error) }))
-      }
     }
 
     setSubmitting(false)

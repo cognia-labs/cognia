@@ -190,6 +190,9 @@ const RUNTIME_AFFECTING_KEYS = [
   "modelRoles",
   "maxConcurrentSessions",
   "sessionIdleTimeout",
+  "defaultPermissionMode",
+  "autoApprovePatterns",
+  "requireApprovalFor",
 ] as const satisfies readonly (keyof UpdateExternalAgentInput)[]
 
 export function isRuntimeAffectingUpdate(updates: UpdateExternalAgentInput): boolean {
@@ -250,32 +253,41 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
     const sanitized = scrubInlineCredentials(input as ExternalAgentConfig)
     const id = this.deps.store.addAgent(sanitized as CreateExternalAgentInput)
 
-    let credentialRefs: ExternalAgentCredentialRefs | undefined
-    if (occupiedSlots(secrets).length > 0) {
-      credentialRefs = await persistCredentials(id, secrets, this.deps.keyring)
+    try {
+      let credentialRefs: ExternalAgentCredentialRefs | undefined
+      if (occupiedSlots(secrets).length > 0) {
+        credentialRefs = await persistCredentials(id, secrets, this.deps.keyring)
+      }
+
+      const persisted = this.deps.store.getAgent(id)
+      // Derive the binding rather than requiring every caller to know it. Without
+      // one, live sessions are attributed to no runtime and an uninstall's
+      // in-use guard can never fire.
+      const runtimeBinding =
+        input.runtimeBinding ??
+        (persisted ? this.deps.catalog.deriveRuntimeBinding(persisted) : undefined)
+
+      this.deps.store.patchLifecycle(id, {
+        ...(runtimeBinding ? { runtimeBinding } : {}),
+        ...(credentialRefs ? { credentialRefs } : {}),
+      })
+
+      const config = this.deps.store.getAgent(id)
+      if (config?.enabled) {
+        await this.register(config, options)
+      } else if (config) {
+        this.markVerdict(id, await this.assessReadiness(config))
+      }
+
+      return id
+    } catch (error) {
+      // Roll back the partial create so a failed keyring write or registration
+      // never leaves an orphaned agent or secrets behind for a retry to duplicate.
+      await this.unregister(id).catch(() => undefined)
+      await clearCredentials(id, this.deps.keyring).catch(() => undefined)
+      this.deps.store.removeAgent(id)
+      throw error
     }
-
-    const persisted = this.deps.store.getAgent(id)
-    // Derive the binding rather than requiring every caller to know it. Without
-    // one, live sessions are attributed to no runtime and an uninstall's
-    // in-use guard can never fire.
-    const runtimeBinding =
-      input.runtimeBinding ??
-      (persisted ? this.deps.catalog.deriveRuntimeBinding(persisted) : undefined)
-
-    this.deps.store.patchLifecycle(id, {
-      ...(runtimeBinding ? { runtimeBinding } : {}),
-      ...(credentialRefs ? { credentialRefs } : {}),
-    })
-
-    const config = this.deps.store.getAgent(id)
-    if (config?.enabled) {
-      await this.register(config, options)
-    } else if (config) {
-      this.markVerdict(id, await this.assessReadiness(config))
-    }
-
-    return id
   }
 
   /**
@@ -314,50 +326,92 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
    */
   async updateConfig(
     id: string,
-    updates: UpdateExternalAgentInput & Partial<ExternalAgentLifecycleFields>
+    updates: UpdateExternalAgentInput &
+      Partial<ExternalAgentLifecycleFields> & {
+        /** Credential slots to clear atomically alongside this edit (A12). */
+        clearCredentialSlots?: readonly ExternalAgentCredentialSlot[]
+      }
   ): Promise<void> {
     const before = this.requireConfig(id)
-    normalizeAgentModelRoleOverrides(updates.modelRoles)
+    const { clearCredentialSlots, ...rawUpdates } = updates
+    normalizeAgentModelRoleOverrides(rawUpdates.modelRoles)
 
-    const secrets = extractInlineCredentials(updates as ExternalAgentConfig)
+    const secrets = extractInlineCredentials(rawUpdates as ExternalAgentConfig)
     const hasNewSecrets = occupiedSlots(secrets).length > 0
-    const sanitized = scrubInlineCredentials(updates as ExternalAgentConfig)
+    const clearSlots = (clearCredentialSlots ?? []).filter((slot) => secrets[slot] === undefined)
+    const hasSecretChange = hasNewSecrets || clearSlots.length > 0
+    const sanitized = scrubInlineCredentials(rawUpdates as ExternalAgentConfig)
 
     const wasRegistered = Boolean(this.deps.manager.getAgent(id))
-    const rebuild = isRuntimeAffectingUpdate(updates) || hasNewSecrets
-    const disabling = updates.enabled === false
-    const enabling = updates.enabled === true && !before.enabled
+    const rebuild = isRuntimeAffectingUpdate(rawUpdates) || hasSecretChange
+    const disabling = rawUpdates.enabled === false
+    const enabling = rawUpdates.enabled === true && !before.enabled
 
-    if ((rebuild || disabling) && wasRegistered) {
-      await this.unregister(id)
+    // Persist secret updates/removals BEFORE disrupting the store or the live
+    // running instance so a keyring failure leaves everything untouched.
+    let previousSecrets: ExternalAgentSecrets | undefined
+    let nextRefs: ExternalAgentCredentialRefs | undefined
+    if (hasSecretChange) {
+      previousSecrets = await this.readSecrets(before)
+      const merged: ExternalAgentSecrets = { ...previousSecrets, ...secrets }
+      for (const slot of clearSlots) delete merged[slot]
+      try {
+        nextRefs = await persistCredentials(id, merged, this.deps.keyring)
+      } catch (error) {
+        await persistCredentials(id, previousSecrets, this.deps.keyring).catch(() => undefined)
+        throw error
+      }
     }
 
-    this.deps.store.updateAgent(id, sanitized as UpdateExternalAgentInput)
+    try {
+      if ((rebuild || disabling) && wasRegistered) {
+        await this.unregister(id)
+      }
 
-    if (hasNewSecrets) {
-      const merged = { ...(await this.readSecrets(before)), ...secrets }
-      const refs = await persistCredentials(id, merged, this.deps.keyring)
-      this.deps.store.patchLifecycle(id, { credentialRefs: refs })
+      this.deps.store.updateAgent(id, sanitized as UpdateExternalAgentInput)
+
+      if (hasSecretChange && nextRefs !== undefined) {
+        this.deps.store.patchLifecycle(id, { credentialRefs: nextRefs })
+      }
+
+      if (rawUpdates.runtimeBinding) {
+        this.deps.store.patchLifecycle(id, { runtimeBinding: rawUpdates.runtimeBinding })
+      }
+
+      const after = this.deps.store.getAgent(id)
+      if (!after) return
+
+      if (disabling) {
+        this.markVerdict(id, READY)
+        return
+      }
+
+      if (after.enabled && (rebuild || enabling || !wasRegistered)) {
+        await this.register(after)
+        return
+      }
+
+      this.markVerdict(id, await this.assessReadiness(after))
+    } catch (error) {
+      // Roll back store, keyring, and live instance so a failed edit never
+      // leaves a half-applied config or strands a previously running agent.
+      this.deps.store.updateAgent(id, before as unknown as UpdateExternalAgentInput)
+      this.deps.store.patchLifecycle(id, {
+        credentialRefs: before.credentialRefs,
+        runtimeBinding: before.runtimeBinding,
+        lifecycleStatus: before.lifecycleStatus,
+        lifecycleReasonCode: before.lifecycleReasonCode,
+        lifecycleReason: before.lifecycleReason,
+        unsandboxedLaunchConsent: before.unsandboxedLaunchConsent,
+      })
+      if (hasSecretChange && previousSecrets !== undefined) {
+        await persistCredentials(id, previousSecrets, this.deps.keyring).catch(() => undefined)
+      }
+      if (wasRegistered && before.enabled && !this.deps.manager.getAgent(id)) {
+        await this.register(before).catch(() => undefined)
+      }
+      throw error
     }
-
-    if (updates.runtimeBinding) {
-      this.deps.store.patchLifecycle(id, { runtimeBinding: updates.runtimeBinding })
-    }
-
-    const after = this.deps.store.getAgent(id)
-    if (!after) return
-
-    if (disabling) {
-      this.markVerdict(id, READY)
-      return
-    }
-
-    if (after.enabled && (rebuild || enabling || !wasRegistered)) {
-      await this.register(after)
-      return
-    }
-
-    this.markVerdict(id, await this.assessReadiness(after))
   }
 
   /**
@@ -531,17 +585,38 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
    * live process stops holding the old value.
    */
   async clearCredentialSlot(id: string, slot: ExternalAgentCredentialSlot): Promise<void> {
-    const config = this.requireConfig(id)
-    const secrets = await this.readSecrets(config)
-    if (secrets[slot] === undefined) return
-    const next = { ...secrets }
+    const before = this.requireConfig(id)
+    const previousSecrets = await this.readSecrets(before)
+    if (previousSecrets[slot] === undefined) return
+    const next = { ...previousSecrets }
     delete next[slot]
 
+    let refs: ExternalAgentCredentialRefs
+    try {
+      refs = await persistCredentials(id, next, this.deps.keyring)
+    } catch (error) {
+      await persistCredentials(id, previousSecrets, this.deps.keyring).catch(() => undefined)
+      throw error
+    }
+
     const wasRegistered = Boolean(this.deps.manager.getAgent(id))
-    if (wasRegistered) await this.unregister(id)
-    await this.setCredentials(id, next)
-    const after = this.deps.store.getAgent(id)
-    if (after?.enabled && wasRegistered) await this.register(after)
+    try {
+      if (wasRegistered) await this.unregister(id)
+      this.deps.store.patchLifecycle(id, { credentialRefs: refs })
+      const after = this.deps.store.getAgent(id)
+      if (after?.enabled && wasRegistered) {
+        await this.register(after)
+      } else if (after) {
+        this.markVerdict(id, await this.assessReadiness(after))
+      }
+    } catch (error) {
+      await persistCredentials(id, previousSecrets, this.deps.keyring).catch(() => undefined)
+      this.deps.store.patchLifecycle(id, { credentialRefs: before.credentialRefs })
+      if (wasRegistered && before.enabled && !this.deps.manager.getAgent(id)) {
+        await this.register(before).catch(() => undefined)
+      }
+      throw error
+    }
   }
 
   /** Resolve an Agent's secrets for one launch. Never persisted or logged. */

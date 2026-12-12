@@ -1190,3 +1190,155 @@ it("re-registers Cognia binding and role edits so admission reads the saved plan
     {}
   )
 })
+
+describe("permission policy live-instance sync (A13)", () => {
+  it("re-registers a running instance when defaultPermissionMode, autoApprovePatterns, or requireApprovalFor change", async () => {
+    const { service, manager } = build({}, [stdioConfig({ defaultPermissionMode: "default" })])
+    await service.connect("agent-1")
+
+    manager.calls.length = 0
+    await service.updateConfig("agent-1", { defaultPermissionMode: "plan" })
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+    expect(manager.addAgent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ defaultPermissionMode: "plan" }),
+      {}
+    )
+
+    manager.calls.length = 0
+    await service.updateConfig("agent-1", { autoApprovePatterns: ["Read"] })
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+    expect(manager.addAgent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ autoApprovePatterns: ["Read"] }),
+      {}
+    )
+
+    manager.calls.length = 0
+    await service.updateConfig("agent-1", { requireApprovalFor: ["Bash"] })
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+    expect(manager.addAgent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requireApprovalFor: ["Bash"] }),
+      {}
+    )
+  })
+})
+
+describe("transactional desktop create/update/credential-clear rollback (A12)", () => {
+  it("rolls back store record and keyring entries when createConfig fails during keyring write or registration", async () => {
+    const { service, store, keyring } = build({})
+    const saveSpy = jest.spyOn(keyring, "save").mockRejectedValueOnce(new Error("keyring locked"))
+
+    await expect(
+      service.createConfig({
+        name: "Will Fail",
+        protocol: "acp",
+        transport: "http",
+        network: { endpoint: "https://a.invalid", apiKey: "sk-secret" },
+        enabled: true,
+      })
+    ).rejects.toThrow("keyring locked")
+    expect(store.getAllAgents()).toEqual([])
+    expect(keyring.entries.size).toBe(0)
+    saveSpy.mockRestore()
+
+    const { service: svc2, store: store2, keyring: kr2 } = build({})
+    const patchSpy = jest.spyOn(store2, "patchLifecycle").mockImplementationOnce(() => {
+      throw new Error("storage quota exceeded")
+    })
+    await expect(
+      svc2.createConfig({
+        name: "Patch Fail",
+        protocol: "acp",
+        transport: "http",
+        network: { endpoint: "https://b.invalid", apiKey: "sk-secret-2" },
+        enabled: true,
+      })
+    ).rejects.toThrow("storage quota exceeded")
+    patchSpy.mockRestore()
+    expect(store2.getAllAgents()).toEqual([])
+    expect(kr2.entries.size).toBe(0)
+  })
+
+  it("keeps live instance and store intact when updateConfig fails during keyring write", async () => {
+    const { service, store, manager, keyring } = build({}, [
+      stdioConfig({
+        name: "Original",
+        transport: "http",
+        network: { endpoint: "https://a.invalid" },
+        credentialRefs: { apiKey: "agent-1:apiKey" },
+      }),
+    ])
+    await keyring.save("agent-1:apiKey", "old-secret")
+    await service.connect("agent-1")
+    manager.calls.length = 0
+
+    const saveSpy = jest.spyOn(keyring, "save").mockRejectedValueOnce(new Error("keyring busy"))
+    await expect(
+      service.updateConfig("agent-1", {
+        name: "Renamed",
+        network: { endpoint: "https://b.invalid", apiKey: "new-secret" },
+      })
+    ).rejects.toThrow("keyring busy")
+    saveSpy.mockRestore()
+
+    // Neither store nor live running instance was touched.
+    expect(manager.calls).toEqual([])
+    expect(manager.getAgent("agent-1")).toBeDefined()
+    expect(store.getAgent("agent-1")?.name).toBe("Original")
+    expect(await keyring.load("agent-1:apiKey")).toBe("old-secret")
+  })
+
+  it("rolls back store, keyring, and live instance when post-credential update step throws", async () => {
+    const { service, store, manager, keyring } = build({}, [
+      stdioConfig({
+        name: "Stable",
+        transport: "http",
+        network: { endpoint: "https://a.invalid" },
+        credentialRefs: { apiKey: "agent-1:apiKey" },
+      }),
+    ])
+    await keyring.save("agent-1:apiKey", "old-secret")
+    await service.connect("agent-1")
+
+    const patchSpy = jest.spyOn(store, "patchLifecycle").mockImplementationOnce(() => {
+      throw new Error("store persistence failed")
+    })
+    await expect(
+      service.updateConfig("agent-1", {
+        name: "Broken",
+        network: { endpoint: "https://broken.invalid", apiKey: "new-secret" },
+      })
+    ).rejects.toThrow("store persistence failed")
+    patchSpy.mockRestore()
+
+    expect(store.getAgent("agent-1")?.name).toBe("Stable")
+    expect(store.getAgent("agent-1")?.network?.endpoint).toBe("https://a.invalid")
+    expect(await keyring.load("agent-1:apiKey")).toBe("old-secret")
+    expect(manager.getAgent("agent-1")).toBeDefined()
+  })
+
+  it("clears credential slots atomically inside updateConfig in a single rebuild", async () => {
+    const { service, store, manager, keyring } = build({}, [
+      stdioConfig({
+        name: "OpenCode",
+        protocol: "opencode-v2",
+        transport: "sse",
+        network: { endpoint: "https://oc.invalid" },
+        credentialRefs: { serverPassword: "agent-1:serverPassword" },
+      }),
+    ])
+    await keyring.save("agent-1:serverPassword", "pw-123")
+    await service.connect("agent-1")
+    manager.calls.length = 0
+
+    await service.updateConfig("agent-1", {
+      name: "OpenCode Renamed",
+      clearCredentialSlots: ["serverPassword"],
+    })
+
+    expect(store.getAgent("agent-1")?.name).toBe("OpenCode Renamed")
+    expect(store.getAgent("agent-1")?.credentialRefs).toEqual({})
+    expect(await keyring.load("agent-1:serverPassword")).toBeNull()
+    // Single rebuild rather than separate save + clearCredentialSlot teardown cycles.
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+  })
+})

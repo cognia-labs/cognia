@@ -1415,11 +1415,11 @@ describe("AgentEditorDialog", () => {
         )
         await userEvent.click(screen.getByRole("button", { name: /^save$/i }))
         const input = onSave.mock.calls[0][0]
-        // The password never travels as `null` (the credential scrubber drops it).
+        // The password never travels as `null` (the credential scrubber drops it),
+        // and slot removal travels atomically with the edit payload (A12).
         expect(input.metadata).not.toHaveProperty("serverPassword")
-        await waitFor(() =>
-          expect(clearCredentialSlotMock).toHaveBeenCalledWith("agent-1", "serverPassword")
-        )
+        expect(input.clearCredentialSlots).toEqual(["serverPassword"])
+        expect(clearCredentialSlotMock).not.toHaveBeenCalled()
       })
     })
 
@@ -1460,6 +1460,7 @@ describe("AgentEditorDialog", () => {
             metadata: expect.objectContaining({ serverPassword: "new-secret" }),
           })
         )
+        expect(onSave.mock.calls[0][0].clearCredentialSlots).toBeUndefined()
         await waitFor(() => expect(onSave).toHaveBeenCalled())
         expect(clearCredentialSlotMock).not.toHaveBeenCalled()
       })

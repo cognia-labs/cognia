@@ -893,11 +893,10 @@ describe("ExternalAgentSettings — preset onboarding", () => {
         "agent-2",
         expect.objectContaining({
           metadata: expect.objectContaining({ serverUsername: null }),
+          clearCredentialSlots: ["serverPassword"],
         })
       )
-      await waitFor(() =>
-        expect(clearCredentialSlotMock).toHaveBeenCalledWith("agent-2", "serverPassword")
-      )
+      expect(clearCredentialSlotMock).not.toHaveBeenCalled()
     } finally {
       Object.assign(mockAgentManual, previous)
       if (!previous.network) delete mockAgentManual.network
