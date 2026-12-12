@@ -80,6 +80,11 @@ const REQUIRED_UPSTREAM_PACKAGES: &[&str] = &[
     "dsh-tool-todo",
     "dsh-compaction-image-offload",
 ];
+const REQUIRED_EXTRA_PACKAGES: &[(&str, &str)] = &[
+    ("dsh-ops", "0.4.4"),
+    ("@liustack/modlens", "3.27.2"),
+    ("node-addon-require-builtin", "0.1.9"),
+];
 fn source_artifact_name(artifact: &str) -> String {
     artifact.strip_prefix("ops-worker").map_or_else(
         || artifact.to_owned(),
@@ -121,10 +126,10 @@ pub struct DshRecoveryInfo {
 #[serde(rename_all = "camelCase")]
 struct RollbackMarker {
     schema_version: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    channel_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    upstream_version: Option<String>,
+    channel_id: String,
+    upstream_version: String,
+    lockfile_digest: String,
+    composition_digest: String,
 }
 
 /// Facts gathered from disk, handed to the shared TypeScript verdict function.
@@ -988,6 +993,39 @@ pub fn verify_runtime_dependencies(dir: &Path) -> Result<(), String> {
                 .into(),
         );
     }
+    let node_modules = dir.join("node_modules");
+    for (pkg_name, expected_version) in REQUIRED_EXTRA_PACKAGES {
+        let mut pkg_json = node_modules.clone();
+        for segment in pkg_name.split('/') {
+            pkg_json.push(segment);
+        }
+        pkg_json.push("package.json");
+        let meta = std::fs::symlink_metadata(&pkg_json)
+            .map_err(|_| format!("required package {pkg_name} is missing from node_modules"))?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(format!(
+                "required package {pkg_name}/package.json must be a regular file"
+            ));
+        }
+        let canonical_pkg = pkg_json
+            .canonicalize()
+            .map_err(|error| format!("cannot canonicalize {pkg_name}: {error}"))?;
+        if !canonical_pkg.starts_with(&canonical_root) {
+            return Err(format!(
+                "required package {pkg_name} escapes the managed runtime root"
+            ));
+        }
+        let raw = std::fs::read_to_string(&pkg_json)
+            .map_err(|error| format!("cannot read {pkg_name}/package.json: {error}"))?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|error| format!("malformed {pkg_name}/package.json: {error}"))?;
+        let version = parsed.get("version").and_then(|v| v.as_str()).unwrap_or("");
+        if version != *expected_version {
+            return Err(format!(
+                "package {pkg_name} has version '{version}', expected '{expected_version}'"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1037,9 +1075,48 @@ async fn run_launcher_self_check(staging: &Path) -> Result<(), String> {
 }
 
 fn is_rollback_archive(dir: &Path) -> bool {
-    std::fs::symlink_metadata(dir.join(ROLLBACK_MARKER))
-        .map(|meta| meta.is_file() && !meta.file_type().is_symlink())
-        .unwrap_or(false)
+    let marker_path = dir.join(ROLLBACK_MARKER);
+    let Ok(meta) = std::fs::symlink_metadata(&marker_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    let Ok(raw_marker) = std::fs::read_to_string(&marker_path) else {
+        return false;
+    };
+    let Ok(marker) = serde_json::from_str::<RollbackMarker>(&raw_marker) else {
+        return false;
+    };
+    if marker.schema_version != 1
+        || marker.channel_id.is_empty()
+        || marker.upstream_version.is_empty()
+        || marker.lockfile_digest.is_empty()
+        || marker.composition_digest.is_empty()
+    {
+        return false;
+    }
+    let Ok(raw_manifest) = std::fs::read_to_string(dir.join(CHANNEL_MANIFEST_FILE)) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&raw_manifest) else {
+        return false;
+    };
+    let Ok(lockfile_digest) = compute_lockfile_digest(dir) else {
+        return false;
+    };
+    let Ok(composition_digest) = compute_composition_digest(dir) else {
+        return false;
+    };
+    manifest.get("channelId").and_then(|v| v.as_str()) == Some(marker.channel_id.as_str())
+        && manifest.get("upstreamVersion").and_then(|v| v.as_str())
+            == Some(marker.upstream_version.as_str())
+        && manifest.get("lockfileDigest").and_then(|v| v.as_str())
+            == Some(marker.lockfile_digest.as_str())
+        && manifest.get("compositionDigest").and_then(|v| v.as_str())
+            == Some(marker.composition_digest.as_str())
+        && marker.lockfile_digest == lockfile_digest
+        && marker.composition_digest == composition_digest
 }
 
 fn inspect_slot(dir: &Path, check_rollback_marker: bool) -> DshSlotInspection {
@@ -1334,7 +1411,36 @@ fn certified_channel_manifest(
     Ok(channel)
 }
 
-fn copy_durable_tree(source: &Path, target: &Path, runtime: &Path) -> Result<(), String> {
+fn relative_path(from_dir: &Path, to: &Path) -> PathBuf {
+    let from_parts: Vec<_> = from_dir.components().collect();
+    let to_parts: Vec<_> = to.components().collect();
+    let mut common = 0usize;
+    while common < from_parts.len()
+        && common < to_parts.len()
+        && from_parts[common] == to_parts[common]
+    {
+        common += 1;
+    }
+    let mut rel = PathBuf::new();
+    for _ in common..from_parts.len() {
+        rel.push("..");
+    }
+    for part in &to_parts[common..] {
+        rel.push(part.as_os_str());
+    }
+    if rel.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        rel
+    }
+}
+
+fn copy_durable_tree(
+    source: &Path,
+    target: &Path,
+    source_runtime: &Path,
+    target_runtime: &Path,
+) -> Result<(), String> {
     for entry in std::fs::read_dir(source)
         .map_err(|error| format!("cannot read durable runtime state: {error}"))?
     {
@@ -1346,20 +1452,34 @@ fn copy_durable_tree(source: &Path, target: &Path, runtime: &Path) -> Result<(),
                 .path()
                 .canonicalize()
                 .map_err(|error| format!("cannot validate durable state link: {error}"))?;
-            if !resolved.starts_with(runtime) {
+            if !resolved.starts_with(source_runtime) {
                 return Err("durable runtime state link escapes the runtime home".into());
             }
             let link = std::fs::read_link(entry.path()).map_err(|error| error.to_string())?;
+            // Rewrite internal absolute symlinks into relative paths inside the
+            // target slot so upgrade/rollback never creates a cross-slot escape.
+            let target_link = if link.is_absolute() {
+                let rel_in_runtime = resolved.strip_prefix(source_runtime).map_err(|_| {
+                    "durable runtime state link escapes the runtime home".to_string()
+                })?;
+                let dest_parent = destination
+                    .parent()
+                    .ok_or_else(|| "durable destination has no parent".to_string())?;
+                relative_path(dest_parent, &target_runtime.join(rel_in_runtime))
+            } else {
+                link
+            };
             #[cfg(unix)]
-            std::os::unix::fs::symlink(link, destination).map_err(|error| error.to_string())?;
+            std::os::unix::fs::symlink(&target_link, &destination)
+                .map_err(|error| error.to_string())?;
             #[cfg(not(unix))]
             return Err(format!(
                 "durable runtime symlinks are unsupported: {}",
-                link.display()
+                target_link.display()
             ));
         } else if kind.is_dir() {
             std::fs::create_dir(&destination).map_err(|error| error.to_string())?;
-            copy_durable_tree(&entry.path(), &destination, runtime)?;
+            copy_durable_tree(&entry.path(), &destination, source_runtime, target_runtime)?;
             std::fs::set_permissions(
                 &destination,
                 entry
@@ -1382,11 +1502,14 @@ fn copy_durable_state_into(source_root: &Path, target_root: &Path) -> Result<(),
     let canonical_source = source_root
         .canonicalize()
         .map_err(|error| error.to_string())?;
+    let canonical_target = target_root
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
     for name in ["sessions", DSH_HOME_DIR] {
         let source = source_root.join(name);
         match std::fs::symlink_metadata(&source) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
-                let destination = target_root.join(name);
+                let destination = canonical_target.join(name);
                 if destination
                     .try_exists()
                     .map_err(|error| error.to_string())?
@@ -1399,7 +1522,7 @@ fn copy_durable_state_into(source_root: &Path, target_root: &Path) -> Result<(),
                     std::fs::remove_dir_all(&destination).map_err(|error| error.to_string())?;
                 }
                 std::fs::create_dir(&destination).map_err(|error| error.to_string())?;
-                copy_durable_tree(&source, &destination, &canonical_source)?;
+                copy_durable_tree(&source, &destination, &canonical_source, &canonical_target)?;
                 std::fs::set_permissions(&destination, metadata.permissions())
                     .map_err(|error| error.to_string())?;
             }
@@ -1412,21 +1535,32 @@ fn copy_durable_state_into(source_root: &Path, target_root: &Path) -> Result<(),
 }
 
 fn write_rollback_marker(dir: &Path) {
-    let parsed = std::fs::read_to_string(dir.join(CHANNEL_MANIFEST_FILE))
+    let Some(parsed) = std::fs::read_to_string(dir.join(CHANNEL_MANIFEST_FILE))
         .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    else {
+        return;
+    };
+    let (Some(channel_id), Some(upstream_version), Ok(lockfile_digest), Ok(composition_digest)) = (
+        parsed
+            .get("channelId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        parsed
+            .get("upstreamVersion")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        compute_lockfile_digest(dir),
+        compute_composition_digest(dir),
+    ) else {
+        return;
+    };
     let marker = RollbackMarker {
         schema_version: 1,
-        channel_id: parsed
-            .as_ref()
-            .and_then(|v| v.get("channelId"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
-        upstream_version: parsed
-            .as_ref()
-            .and_then(|v| v.get("upstreamVersion"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
+        channel_id,
+        upstream_version,
+        lockfile_digest,
+        composition_digest,
     };
     let _ = publish_json(&dir.join(ROLLBACK_MARKER), &marker);
 }
@@ -1989,6 +2123,23 @@ mod tests {
             "export async function runCli() {}\n",
         )
         .unwrap();
+        let node_modules = dir.join("node_modules");
+        for (pkg, version) in REQUIRED_EXTRA_PACKAGES {
+            let mut pkg_dir = node_modules.clone();
+            for seg in pkg.split('/') {
+                pkg_dir.push(seg);
+            }
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            std::fs::write(
+                pkg_dir.join("package.json"),
+                serde_json::json!({
+                    "name": pkg,
+                    "version": version,
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
     }
 
     fn seed_ready_stage(data_root: &Path) -> (String, PathBuf, String) {
@@ -2790,13 +2941,19 @@ mod tests {
             "from-v2"
         );
 
+        // Corrupt/tampered rollback marker must NOT suppress crash conflict detection!
+        std::fs::write(previous_dir(root.path()).join(ROLLBACK_MARKER), "{}").unwrap();
+        let corrupt_conflict = inspect_recovery(root.path());
+        assert!(corrupt_conflict.conflict);
+        let (id3, _, manifest3) = seed_ready_stage(root.path());
+        assert!(finalize_install(root.path(), &manifest3, &id3).is_err());
+
         // Unmarked crash conflict (remove rollback marker from `.previous`):
         // inspect reports conflict = true, finalize still refuses, explicit recover(live) clears conflict!
         let _ = std::fs::remove_file(previous_dir(root.path()).join(ROLLBACK_MARKER));
         let conflict = inspect_recovery(root.path());
         assert!(conflict.conflict);
         assert!(conflict.can_rollback);
-        let (id3, _, manifest3) = seed_ready_stage(root.path());
         assert!(finalize_install(root.path(), &manifest3, &id3).is_err());
 
         recover_runtime(root.path(), 0, "live").unwrap();
@@ -2804,5 +2961,30 @@ mod tests {
         assert!(!inspect_recovery(root.path()).conflict);
         // Subsequent upgrade now succeeds cleanly!
         finalize_install(root.path(), &manifest3, &id3).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn internal_absolute_symlinks_are_rewritten_relative_on_upgrade_a05_a06() {
+        let root = tempfile::tempdir().unwrap();
+        let (id1, _, manifest1) = seed_ready_stage(root.path());
+        finalize_install(root.path(), &manifest1, &id1).unwrap();
+        let home = runtime_home(root.path());
+        let link = home.join("dsh-home/profiles/node_modules");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(home.join("node_modules"), &link).unwrap();
+
+        let (id2, _, manifest2) = seed_ready_stage(root.path());
+        finalize_install(root.path(), &manifest2, &id2).unwrap();
+        let target = std::fs::read_link(&link).unwrap();
+        assert!(
+            !target.is_absolute(),
+            "expected relative symlink target, got {}",
+            target.display()
+        );
+        assert_eq!(
+            link.canonicalize().unwrap(),
+            home.join("node_modules").canonicalize().unwrap()
+        );
     }
 }

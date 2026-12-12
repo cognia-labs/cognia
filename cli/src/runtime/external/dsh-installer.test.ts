@@ -29,6 +29,7 @@ import {
 } from "./dsh-installer"
 import {
   buildDshChannelManifest,
+  DSH_REQUIRED_EXTRA_PACKAGES,
   DSH_REQUIRED_UPSTREAM_PACKAGES,
   DSH_UPSTREAM_VERSION,
 } from "@cognia/agent-dsh/install"
@@ -52,6 +53,11 @@ function seedPinnedDependencies(cwd: string): void {
   const libDir = path.join(scopeDir, "dsh", "lib")
   fs.mkdirSync(libDir, { recursive: true })
   fs.writeFileSync(path.join(libDir, "bin.js"), "export async function runCli() {}\n")
+  for (const [pkgName, version] of DSH_REQUIRED_EXTRA_PACKAGES) {
+    const dir = path.join(cwd, "node_modules", ...pkgName.split("/"))
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: pkgName, version }))
+  }
 }
 
 /** A fake `npm install`: writes a lockfile and the pinned dependency tree. */
@@ -922,7 +928,12 @@ describe("A04 dependency & credential-free startup verification and A06 rollback
     expect(fs.readFileSync(path.join(home, "version-marker"), "utf8")).toBe("v1")
     expect(fs.readFileSync(path.join(home, "sessions", "v2.jsonl"), "utf8")).toBe("from-v2")
 
-    // Simulate unmarked crash conflict -> inspect flags conflict, install refuses, explicit recover resolves.
+    // Corrupt/tampered .cognia-rollback.json must NOT suppress crash conflict detection!
+    fs.writeFileSync(path.join(`${home}.previous`, ".cognia-rollback.json"), "{}")
+    expect(inspectDshRecovery(dataRoot).conflict).toBe(true)
+    await expect(install()).rejects.toThrow(/recovery requires inspection/i)
+
+    // Removing the marker completely also keeps conflict = true.
     fs.rmSync(path.join(`${home}.previous`, ".cognia-rollback.json"), { force: true })
     expect(inspectDshRecovery(dataRoot).conflict).toBe(true)
     await expect(install()).rejects.toThrow(/recovery requires inspection/i)
@@ -930,6 +941,20 @@ describe("A04 dependency & credential-free startup verification and A06 rollback
     recoverDshRuntime({ dataRoot, target: "live" })
     expect(inspectDshRecovery(dataRoot).conflict).toBe(false)
     expect(fs.existsSync(`${home}.previous`)).toBe(false)
+  })
+
+  it("rewrites internal absolute symlinks to relative paths across upgrade/rollback (A05/A06)", async () => {
+    await install()
+    const home = runtimeHomeFor(dataRoot)
+    const linkPath = path.join(home, "dsh-home", "profiles", "node_modules")
+    fs.mkdirSync(path.dirname(linkPath), { recursive: true })
+    fs.symlinkSync(path.join(home, "node_modules"), linkPath)
+
+    // Upgrade to v2 -> link in live must be relative (pointing at live's node_modules, not .previous!).
+    await install()
+    const rawTarget = fs.readlinkSync(linkPath)
+    expect(path.isAbsolute(rawTarget)).toBe(false)
+    expect(fs.realpathSync(linkPath)).toBe(fs.realpathSync(path.join(home, "node_modules")))
   })
 })
 

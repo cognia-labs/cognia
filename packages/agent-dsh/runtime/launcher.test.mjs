@@ -700,6 +700,36 @@ test("--self-check validates pinned packages and entrypoint without credentials 
     join(f.root, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
     "export async function runCli() {}\n"
   )
+  // Missing non-@deepseek-ai runtime deps must still fail --self-check.
+  await assert.rejects(
+    promisify(execFile)(process.execPath, [launcherCopy, "--self-check"], {
+      env: { PATH: process.env.PATH },
+    })
+  )
+  for (const [pkgName, version] of [
+    ["dsh-ops", "0.4.4"],
+    ["@liustack/modlens", "3.27.2"],
+    ["node-addon-require-builtin", "0.1.9"],
+  ]) {
+    const dir = join(f.root, "node_modules", ...pkgName.split("/"))
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: pkgName, version }))
+  }
+
+  // Corrupt JS syntax in bin.js must fail --self-check.
+  writeFileSync(
+    join(f.root, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+    "export async function runCli( {{{ broken\n"
+  )
+  await assert.rejects(
+    promisify(execFile)(process.execPath, [launcherCopy, "--self-check"], {
+      env: { PATH: process.env.PATH },
+    })
+  )
+  writeFileSync(
+    join(f.root, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+    "export async function runCli() {}\n"
+  )
 
   const { stdout } = await promisify(execFile)(process.execPath, [launcherCopy, "--self-check"], {
     env: { PATH: process.env.PATH },

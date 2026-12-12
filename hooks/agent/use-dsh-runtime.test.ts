@@ -297,21 +297,35 @@ describe("useDshRuntime", () => {
     })
   })
 
-  it("refuses to finalize before activation when staged verification or host preflight fails (A04)", async () => {
+  it("refuses to stage or finalize when host preflight fails, even when cached facts are absent (A04)", async () => {
     agentInvoke.mockResolvedValueOnce(facts({ manifestJson: null, nodeVersion: "v20.0.0" }))
     const { result } = renderHook(() => useDshRuntime("cognia-sdk-readonly"))
     await waitFor(() => expect(result.current.installed).toBe(false))
 
-    agentInvoke.mockResolvedValueOnce({
-      ...DIGESTS,
-      dependenciesReady: true,
-      startupCheckPassed: true,
-    })
     await act(async () => {
       await result.current.install()
     })
     expect(result.current.error).toContain("node-version-unsupported")
+    expect(agentInvoke.mock.calls.some(([name]) => name === "dsh_runtime_install")).toBe(false)
     expect(agentInvoke.mock.calls.some(([name]) => name === "dsh_runtime_finalize")).toBe(false)
+  })
+
+  it("updates state cleanly when refresh runs right after a profile switch (A04/A06)", async () => {
+    agentInvoke.mockResolvedValueOnce(HEALTHY)
+    const { result, rerender } = renderHook(
+      ({ profile }: { profile: "cognia-sdk-readonly" | "cognia-acp" }) => useDshRuntime(profile),
+      { initialProps: { profile: "cognia-sdk-readonly" } }
+    )
+    await waitFor(() => expect(result.current.installed).toBe(true))
+
+    agentInvoke.mockImplementationOnce(() => new Promise(() => {}))
+    rerender({ profile: "cognia-acp" })
+    agentInvoke.mockResolvedValueOnce(NOT_INSTALLED)
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.installed).toBe(false)
+    expect(result.current.busy).toBe(false)
   })
 
   it("invokes dsh_runtime_finalize with recoveryTarget for rollback and crash recovery (A06)", async () => {

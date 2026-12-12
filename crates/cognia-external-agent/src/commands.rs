@@ -603,11 +603,9 @@ pub fn dsh_runtime_finalize(
 ) -> Result<(), String> {
     let data_root = crate::dsh_runtime::host_data_root(&app)?;
     if let Some(target) = recovery_target {
-        return crate::dsh_runtime::recover_runtime(
-            &data_root,
-            active_session_count.unwrap_or(0),
-            &target,
-        );
+        let active_sessions = active_session_count
+            .ok_or_else(|| "activeSessionCount is required for runtime recovery".to_string())?;
+        return crate::dsh_runtime::recover_runtime(&data_root, active_sessions, &target);
     }
     let manifest = manifest_json.ok_or_else(|| "manifestJson is required".to_string())?;
     let id = install_id.ok_or_else(|| "installId is required".to_string())?;

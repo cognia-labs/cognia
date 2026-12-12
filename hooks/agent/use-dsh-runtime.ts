@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import {
   agentInvoke,
@@ -129,6 +129,10 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
     error?: string
   }>()
   const [actionBusy, setActionBusy] = useState(false)
+  const activeProfileRef = useRef<DshProfileId>(profileId)
+  activeProfileRef.current = profileId
+  const checkRequestIdRef = useRef(0)
+  const actionRequestIdRef = useRef(0)
   const current = result?.profileId === profileId ? result : undefined
   const report = current?.report
   const error = current?.error
@@ -138,36 +142,39 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
 
   const run = useCallback(
     async (action: () => Promise<void>) => {
+      const expectedProfile = profileId
+      const actionId = ++actionRequestIdRef.current
       setActionBusy(true)
       setResult((previous) =>
-        previous?.profileId === profileId ? { ...previous, error: undefined } : previous
+        previous?.profileId === expectedProfile ? { ...previous, error: undefined } : previous
       )
       try {
         await action()
       } catch (cause) {
-        setResult((previous) =>
-          previous && previous.profileId !== profileId
-            ? previous
-            : {
-                profileId,
-                report: previous?.report,
-                facts: previous?.facts,
-                error: cause instanceof Error ? cause.message : String(cause),
-              }
-        )
+        if (activeProfileRef.current !== expectedProfile || actionRequestIdRef.current !== actionId)
+          return
+        setResult((previous) => ({
+          profileId: expectedProfile,
+          report: previous?.profileId === expectedProfile ? previous.report : undefined,
+          facts: previous?.profileId === expectedProfile ? previous.facts : undefined,
+          error: cause instanceof Error ? cause.message : String(cause),
+        }))
       } finally {
-        setActionBusy(false)
+        if (actionRequestIdRef.current === actionId) {
+          setActionBusy(false)
+        }
       }
     },
     [profileId]
   )
 
   const check = useCallback(async () => {
+    const expectedProfile = profileId
+    const reqId = ++checkRequestIdRef.current
     const facts = await agentInvoke<DshHostFacts>("dsh_runtime_facts", {})
-    const report = verdictFrom(facts, profileId)
-    setResult((previous) =>
-      previous && previous.profileId !== profileId ? previous : { profileId, report, facts }
-    )
+    if (activeProfileRef.current !== expectedProfile || checkRequestIdRef.current !== reqId) return
+    const nextReport = verdictFrom(facts, expectedProfile)
+    setResult({ profileId: expectedProfile, report: nextReport, facts })
   }, [profileId])
 
   const refresh = useCallback(async () => {
@@ -178,6 +185,34 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
   const install = useCallback(async () => {
     if (!supported) return
     await run(async () => {
+      // Validate host prerequisites (Node major, platform, native toolchain)
+      // BEFORE calling `dsh_runtime_install` so incompatible hosts fail fast
+      // without downloading node_modules or stranding a staging tree (A04).
+      const preFacts = current?.facts ?? (await agentInvoke<DshHostFacts>("dsh_runtime_facts", {}))
+      const baseline = buildDshChannelManifest({
+        lockfileDigest: "0".repeat(64),
+        compositionDigest: "0".repeat(64),
+      })
+      const hostPreflight = doctorDshRuntime(
+        baseline,
+        {
+          lockfileDigest: baseline.lockfileDigest,
+          compositionDigest: baseline.compositionDigest,
+          nodeVersion: preFacts.nodeVersion,
+          platform: preFacts.platform,
+          strayPatchPaths: [],
+          hasNativeToolchain: preFacts.hasNativeToolchain,
+          dependenciesReady: true,
+          startupCheckPassed: true,
+        },
+        profileId
+      )
+      if (!hostPreflight.healthy) {
+        throw new Error(
+          `Host prerequisites not met for DeepSeek Harness (${hostPreflight.findings.map((finding) => finding.code).join(", ")}); the previous runtime was left in place.`
+        )
+      }
+
       const digests = await agentInvoke<DshInstallDigests>("dsh_runtime_install", {})
       if (typeof digests.installId !== "string" || !digests.installId.trim()) {
         throw new Error(
@@ -190,29 +225,6 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
         )
       }
       const manifest = buildDshChannelManifest(digests)
-      // Verify usability against host facts BEFORE activating so an incompatible
-      // Node version, platform, or missing toolchain never swaps in an unusable tree.
-      if (current?.facts) {
-        const preflight = doctorDshRuntime(
-          manifest,
-          {
-            lockfileDigest: digests.lockfileDigest,
-            compositionDigest: digests.compositionDigest,
-            nodeVersion: current.facts.nodeVersion,
-            platform: current.facts.platform,
-            strayPatchPaths: [],
-            hasNativeToolchain: current.facts.hasNativeToolchain,
-            dependenciesReady: digests.dependenciesReady ?? true,
-            startupCheckPassed: digests.startupCheckPassed ?? true,
-          },
-          profileId
-        )
-        if (!preflight.healthy) {
-          throw new Error(
-            `Staged DeepSeek Harness runtime failed pre-activation check (${preflight.findings.map((finding) => finding.code).join(", ")}); the previous runtime was left in place.`
-          )
-        }
-      }
       await agentInvoke("dsh_runtime_finalize", {
         installId: digests.installId,
         manifestJson: JSON.stringify(manifest, null, 2),
@@ -271,6 +283,8 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
     // `hooks/**`, and the guard also stops a slow check from writing state
     // after the settings pane has closed.
     let active = true
+    const expectedProfile = profileId
+    const reqId = ++checkRequestIdRef.current
     void (async () => {
       let next: DshDoctorReport | undefined
       let nextFacts: DshHostFacts | undefined
@@ -278,12 +292,18 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
       try {
         const facts = await agentInvoke<DshHostFacts>("dsh_runtime_facts", {})
         nextFacts = facts
-        next = verdictFrom(facts, profileId)
+        next = verdictFrom(facts, expectedProfile)
       } catch (cause) {
         failure = cause instanceof Error ? cause.message : String(cause)
       }
-      if (!active) return
-      setResult({ profileId, report: next, facts: nextFacts, error: failure })
+      if (
+        !active ||
+        activeProfileRef.current !== expectedProfile ||
+        checkRequestIdRef.current !== reqId
+      ) {
+        return
+      }
+      setResult({ profileId: expectedProfile, report: next, facts: nextFacts, error: failure })
     })()
     return () => {
       active = false

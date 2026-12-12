@@ -58,6 +58,16 @@ export const DSH_REQUIRED_UPSTREAM_PACKAGES = [
   "dsh-compaction-image-offload",
 ] as const
 
+/**
+ * Required pinned non-`@deepseek-ai` packages from `packages/agent-dsh/runtime/package.json`
+ * that must also exist under `node_modules` at their exact versions (A04).
+ */
+export const DSH_REQUIRED_EXTRA_PACKAGES = [
+  ["dsh-ops", "0.4.4"],
+  ["@liustack/modlens", "3.27.2"],
+  ["node-addon-require-builtin", "0.1.9"],
+] as const
+
 /** Read-only summary of a single runtime slot (`live` or `.previous`). */
 export interface DshSlotInspection {
   exists: boolean

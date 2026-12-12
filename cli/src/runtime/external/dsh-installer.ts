@@ -14,6 +14,7 @@ import type {
 import {
   buildDshChannelManifest,
   doctorDshRuntime,
+  DSH_REQUIRED_EXTRA_PACKAGES,
   DSH_REQUIRED_UPSTREAM_PACKAGES,
   DSH_UPSTREAM_VERSION,
   dshPlatformKey,
@@ -437,35 +438,80 @@ function directoryHasEntries(dir: string): boolean {
 }
 
 function isRollbackArchive(dir: string): boolean {
+  const markerPath = path.join(dir, ROLLBACK_MARKER_FILE)
   try {
-    const stat = fs.lstatSync(path.join(dir, ROLLBACK_MARKER_FILE))
-    return stat.isFile() && !stat.isSymbolicLink()
+    const stat = fs.lstatSync(markerPath)
+    if (!stat.isFile() || stat.isSymbolicLink()) return false
+    const marker = JSON.parse(fs.readFileSync(markerPath, "utf8")) as {
+      schemaVersion?: unknown
+      channelId?: unknown
+      upstreamVersion?: unknown
+      lockfileDigest?: unknown
+      compositionDigest?: unknown
+    }
+    if (
+      marker.schemaVersion !== 1 ||
+      typeof marker.channelId !== "string" ||
+      !marker.channelId ||
+      typeof marker.upstreamVersion !== "string" ||
+      !marker.upstreamVersion ||
+      typeof marker.lockfileDigest !== "string" ||
+      !marker.lockfileDigest ||
+      typeof marker.compositionDigest !== "string" ||
+      !marker.compositionDigest
+    ) {
+      return false
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, CHANNEL_MANIFEST_FILE), "utf8")) as {
+      channelId?: unknown
+      upstreamVersion?: unknown
+      lockfileDigest?: unknown
+      compositionDigest?: unknown
+    }
+    const lockfileDigest = computeLockfileDigest(dir)
+    const compositionDigest = computeCompositionDigest(dir)
+    return (
+      manifest.channelId === marker.channelId &&
+      manifest.upstreamVersion === marker.upstreamVersion &&
+      manifest.lockfileDigest === marker.lockfileDigest &&
+      manifest.compositionDigest === marker.compositionDigest &&
+      marker.lockfileDigest === lockfileDigest &&
+      marker.compositionDigest === compositionDigest
+    )
   } catch {
     return false
   }
 }
 
 function writeRollbackMarker(dir: string): void {
-  let channelId: string | undefined
-  let upstreamVersion: string | undefined
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(dir, CHANNEL_MANIFEST_FILE), "utf8")) as {
       channelId?: unknown
       upstreamVersion?: unknown
     }
-    if (typeof parsed.channelId === "string") channelId = parsed.channelId
-    if (typeof parsed.upstreamVersion === "string") upstreamVersion = parsed.upstreamVersion
+    if (typeof parsed.channelId !== "string" || typeof parsed.upstreamVersion !== "string") return
+    const lockfileDigest = computeLockfileDigest(dir)
+    const compositionDigest = computeCompositionDigest(dir)
+    const markerPath = path.join(dir, ROLLBACK_MARKER_FILE)
+    const tempPath = path.join(dir, `${ROLLBACK_MARKER_FILE}.${randomUUID()}.tmp`)
+    try {
+      fs.writeFileSync(
+        tempPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          channelId: parsed.channelId,
+          upstreamVersion: parsed.upstreamVersion,
+          lockfileDigest,
+          compositionDigest,
+        }),
+        { flag: "wx", mode: 0o600 }
+      )
+      fs.renameSync(tempPath, markerPath)
+    } finally {
+      if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true })
+    }
   } catch {
-    // Best-effort metadata for read-only inspection.
-  }
-  try {
-    fs.writeFileSync(
-      path.join(dir, ROLLBACK_MARKER_FILE),
-      JSON.stringify({ schemaVersion: 1, channelId, upstreamVersion }),
-      { mode: 0o600 }
-    )
-  } catch {
-    // Non-fatal; conflict checks will fail closed if marker could not be written.
+    // Non-fatal; conflict checks fail closed if a verified marker could not be written.
   }
 }
 
@@ -544,6 +590,36 @@ export function verifyDshRuntimeDependencies(
     }
   } catch {
     return { ok: false, detail: "required entrypoint @deepseek-ai/dsh/lib/bin.js is missing" }
+  }
+  for (const [pkgName, expectedVersion] of DSH_REQUIRED_EXTRA_PACKAGES) {
+    const pkgJsonPath = path.join(dir, "node_modules", ...pkgName.split("/"), "package.json")
+    try {
+      const stat = fs.lstatSync(pkgJsonPath)
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        return {
+          ok: false,
+          detail: `required package ${pkgName}/package.json must be a regular file`,
+        }
+      }
+      if (!insideRoot(fs.realpathSync(pkgJsonPath))) {
+        return {
+          ok: false,
+          detail: `required package ${pkgName} escapes the managed runtime root`,
+        }
+      }
+      const parsed = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8")) as { version?: unknown }
+      if (parsed.version !== expectedVersion) {
+        return {
+          ok: false,
+          detail: `package ${pkgName} has version '${String(parsed.version ?? "")}', expected '${expectedVersion}'`,
+        }
+      }
+    } catch {
+      return {
+        ok: false,
+        detail: `required package ${pkgName} is missing from node_modules`,
+      }
+    }
   }
   return { ok: true }
 }
@@ -679,14 +755,54 @@ export function inspectDshRecovery(dataRoot: string): DshRecoveryInfo {
   return { conflict, canRollback, live, previous }
 }
 
+function copyDurableTree(
+  source: string,
+  target: string,
+  canonicalSourceRoot: string,
+  canonicalTargetRoot: string
+): void {
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    const srcPath = path.join(source, entry.name)
+    const dstPath = path.join(target, entry.name)
+    if (entry.isSymbolicLink()) {
+      const resolved = fs.realpathSync(srcPath)
+      const relInSource = path.relative(canonicalSourceRoot, resolved)
+      if (
+        relInSource === ".." ||
+        relInSource.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relInSource)
+      ) {
+        throw new DshInstallError(`Durable runtime link escapes its runtime: ${srcPath}`)
+      }
+      const rawLink = fs.readlinkSync(srcPath)
+      // Rewrite internal absolute symlinks into relative links anchored inside
+      // the target slot so upgrade/rollback never leaves cross-slot symlinks.
+      const targetLink = path.isAbsolute(rawLink)
+        ? path.relative(path.dirname(dstPath), path.join(canonicalTargetRoot, relInSource))
+        : rawLink
+      fs.symlinkSync(targetLink, dstPath)
+    } else if (entry.isDirectory()) {
+      fs.mkdirSync(dstPath)
+      copyDurableTree(srcPath, dstPath, canonicalSourceRoot, canonicalTargetRoot)
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath)
+    } else {
+      throw new DshInstallError(`Unsupported durable runtime state entry: ${srcPath}`)
+    }
+  }
+}
+
 function copyDurableStateInto(sourceRoot: string, targetRoot: string): void {
+  const canonicalSource = fs.realpathSync(sourceRoot)
+  const canonicalTarget = fs.realpathSync(targetRoot)
   for (const name of ["sessions", "dsh-home"]) {
     const source = path.join(sourceRoot, name)
     if (!fs.existsSync(source)) continue
     validateDurableTree(source, sourceRoot)
-    const target = path.join(targetRoot, name)
+    const target = path.join(canonicalTarget, name)
     fs.rmSync(target, { recursive: true, force: true })
-    fs.cpSync(source, target, { recursive: true, verbatimSymlinks: true })
+    fs.mkdirSync(target)
+    copyDurableTree(source, target, canonicalSource, canonicalTarget)
   }
 }
 

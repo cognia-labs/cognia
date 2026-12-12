@@ -543,11 +543,13 @@ export class NodeExternalAgentBackend {
           if (target !== "previous" && target !== "live") {
             throw new Error("recoveryTarget must be 'previous' or 'live'")
           }
+          if (typeof args.activeSessionCount !== "number") {
+            throw new Error("activeSessionCount is required for runtime recovery")
+          }
           recoverDshRuntime({
             dataRoot: this.dataRoot,
             target,
-            activeSessionCount:
-              typeof args.activeSessionCount === "number" ? args.activeSessionCount : 0,
+            activeSessionCount: args.activeSessionCount,
           })
           return undefined as T
         }

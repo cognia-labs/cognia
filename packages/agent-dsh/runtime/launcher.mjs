@@ -685,24 +685,46 @@ export async function apply(ctx) {
   ctx.provide("cogniaServicesReady", { ready: true })
 }
 
+const REQUIRED_EXTRA_PACKAGES = Object.freeze([
+  ["dsh-ops", "0.4.4"],
+  ["@liustack/modlens", "3.27.2"],
+  ["node-addon-require-builtin", "0.1.9"],
+])
+
 /**
  * Credential-free installation self-check (`node launcher.mjs --self-check`).
  *
- * Verifies the managed launcher can resolve every pinned `@deepseek-ai/*`
- * package, its product entrypoint (`lib/bin.js`), and every approved host
+ * Verifies the managed launcher can resolve every pinned `@deepseek-ai/*` and
+ * supporting runtime package, validates syntax of the product entrypoint
+ * (`lib/bin.js`) without executing it, and verifies every approved host
  * composition file without acquiring a process lease, reading credentials, or
  * contacting the network.
  */
 export function runSelfCheck(require = createRequire(import.meta.url)) {
   const launcherDir = dirname(fileURLToPath(import.meta.url))
+  const realRoot = realpathSync(launcherDir)
   const bin = resolveProductLauncher(require)
   const binStat = lstatSync(bin)
   if (!binStat.isFile() || binStat.isSymbolicLink()) {
     throw new Error(`DeepSeek Harness entrypoint is not a regular file: ${bin}`)
   }
-  const realRoot = realpathSync(launcherDir)
-  if (!inside(realpathSync(bin), realRoot)) {
+  const realBin = realpathSync(bin)
+  if (!inside(realBin, realRoot)) {
     throw new Error("DeepSeek Harness entrypoint escapes the managed runtime root")
+  }
+  for (const [pkgName, expectedVersion] of REQUIRED_EXTRA_PACKAGES) {
+    const pkgPath = require.resolve(`${pkgName}/package.json`)
+    const pkgStat = lstatSync(pkgPath)
+    if (!pkgStat.isFile() || pkgStat.isSymbolicLink()) {
+      throw new Error(`Required runtime package manifest is not a regular file: ${pkgName}`)
+    }
+    if (!inside(realpathSync(pkgPath), realRoot)) {
+      throw new Error(`Required runtime package escapes the managed runtime root: ${pkgName}`)
+    }
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8"))
+    if (pkg.version !== expectedVersion) {
+      throw new Error(`Unsupported ${pkgName} version ${pkg.version}; expected ${expectedVersion}`)
+    }
   }
   for (const composition of Object.keys(PROFILE_BY_COMPOSITION)) {
     const compositionPath = join(launcherDir, composition)
@@ -711,7 +733,9 @@ export function runSelfCheck(require = createRequire(import.meta.url)) {
       throw new Error(`Managed DSH composition missing: ${composition}`)
     }
   }
-  return { ok: true, version: DSH_VERSION, entrypoint: relative(realRoot, realpathSync(bin)) }
+  // Syntax-check the entrypoint without executing upstream code or reading credentials.
+  execFileSync(process.execPath, ["--check", realBin], { stdio: "pipe" })
+  return { ok: true, version: DSH_VERSION, entrypoint: relative(realRoot, realBin) }
 }
 
 export async function main() {
