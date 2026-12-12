@@ -402,7 +402,7 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
         lifecycleStatus: before.lifecycleStatus,
         lifecycleReasonCode: before.lifecycleReasonCode,
         lifecycleReason: before.lifecycleReason,
-        unsandboxedLaunchConsent: before.unsandboxedLaunchConsent,
+        unsandboxedConsent: before.unsandboxedConsent,
       })
       if (hasSecretChange && previousSecrets !== undefined) {
         await persistCredentials(id, previousSecrets, this.deps.keyring).catch(() => undefined)

@@ -567,7 +567,7 @@ describe("connectBackend — managed runtimes and local service discovery (A38)"
   it("classifies a launch-time DSH managed-launch repair error as installable", async () => {
     const host = fakeHost({
       addAgent: jest.fn(async () => {
-        throw new Error("DeepSeek Harness runtime needs repair: not_installed")
+        throw new Error("DeepSeek Harness runtime needs repair: channel-malformed")
       }),
     })
     const result = await connectBackend({
@@ -587,6 +587,28 @@ describe("connectBackend — managed runtimes and local service discovery (A38)"
         command: "deepseek-harness",
       },
     })
+  })
+
+  it("classifies defaultCheckManagedRuntime against a real empty COGNIA_DATA_DIR as installable", async () => {
+    const fs = await import("node:fs")
+    const os = await import("node:os")
+    const nodePath = await import("node:path")
+    const { defaultCheckManagedRuntime } = await import("./backend-controller")
+    const tmp = fs.mkdtempSync(nodePath.join(os.tmpdir(), "dsh-tui-check-"))
+    const prev = process.env.COGNIA_DATA_DIR
+    process.env.COGNIA_DATA_DIR = tmp
+    try {
+      const verdict = await defaultCheckManagedRuntime("deepseek-harness", "cognia-acp")
+      expect(verdict).toMatchObject({
+        ok: false,
+        installable: true,
+        message: expect.stringContaining("isn't installed yet"),
+      })
+    } finally {
+      if (prev === undefined) delete process.env.COGNIA_DATA_DIR
+      else process.env.COGNIA_DATA_DIR = prev
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
   })
 
   it("connects opencode-v2-service via local service discovery without requiring a process or sandbox", async () => {

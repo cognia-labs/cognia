@@ -136,9 +136,9 @@ export interface BackendConnectDeps {
 }
 
 const NON_INSTALLABLE_DSH_FINDINGS = new Set([
-  "unsupported_platform",
-  "unsupported_node",
-  "missing_native_toolchain",
+  "platform-unsupported",
+  "node-version-unsupported",
+  "native-toolchain-missing",
 ])
 
 /**
@@ -151,43 +151,48 @@ export async function defaultCheckManagedRuntime(
   profileId?: string
 ): Promise<ManagedRuntimeCheckResult> {
   if (runtimeId !== "deepseek-harness") return { ok: true }
-  const { doctorInstalledDshRuntime } = await import("../../runtime/external/dsh-installer")
+  const { defaultDataRoot, doctorInstalledDshRuntime } =
+    await import("../../runtime/external/dsh-installer")
+  const resolvedProfile =
+    profileId === "cognia-sdk-workspace" || profileId === "cognia-acp"
+      ? profileId
+      : "cognia-sdk-readonly"
   const report = doctorInstalledDshRuntime({
-    profileId: profileId as
-      "cognia-sdk-readonly" | "cognia-sdk-workspace" | "cognia-acp" | undefined,
+    dataRoot: defaultDataRoot(),
+    profileId: resolvedProfile,
   })
   if (report.healthy) return { ok: true }
   const codes = report.findings.map((finding) => finding.code)
   const primary = report.findings[0]
-  if (codes.includes("unsupported_platform")) {
+  if (codes.includes("platform-unsupported")) {
     return {
       ok: false,
       unsupportedPlatform: true,
-      message: primary?.message ?? `DeepSeek Harness isn't supported on ${process.platform}.`,
+      message: primary?.detail ?? `DeepSeek Harness isn't supported on ${process.platform}.`,
     }
   }
   const hasInstallableFinding =
     codes.length === 0 || codes.some((code) => !NON_INSTALLABLE_DSH_FINDINGS.has(code))
   if (hasInstallableFinding) {
-    const missing = codes.includes("not_installed")
+    const missing =
+      codes.includes("channel-malformed") &&
+      (primary?.detail?.includes("no runtime is installed") ?? false)
     return {
       ok: false,
       installable: true,
-      message:
-        primary?.message ??
-        (missing
-          ? "The Cognia-managed DeepSeek Harness runtime isn't installed yet."
-          : "The Cognia-managed DeepSeek Harness runtime needs repair."),
+      message: missing
+        ? "The Cognia-managed DeepSeek Harness runtime isn't installed yet."
+        : (primary?.detail ?? "The Cognia-managed DeepSeek Harness runtime needs repair."),
       hint: "Install it now, or run `cognia-agent backend install deepseek-harness`.",
     }
   }
   return {
     ok: false,
     installable: false,
-    message: primary?.message ?? "DeepSeek Harness prerequisites aren't met on this machine.",
-    hint: codes.includes("unsupported_node")
-      ? "Install Node.js 22+ and retry."
-      : codes.includes("missing_native_toolchain")
+    message: primary?.detail ?? "DeepSeek Harness prerequisites aren't met on this machine.",
+    hint: codes.includes("node-version-unsupported")
+      ? "Install Node.js 26+ and retry."
+      : codes.includes("native-toolchain-missing")
         ? "Install a C/C++ build toolchain (python3, make, g++/cc) for node-pty, then retry."
         : undefined,
   }
@@ -205,7 +210,7 @@ function classifyManagedLaunchError(
     .split(",")
     .map((code) => code.trim())
     .filter(Boolean)
-  if (codes.includes("unsupported_platform")) {
+  if (codes.includes("platform-unsupported")) {
     return {
       kind: "platform",
       stage: "launch",

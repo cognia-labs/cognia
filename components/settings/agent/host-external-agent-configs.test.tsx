@@ -109,6 +109,7 @@ function record(over: Partial<ExternalAgentConfigRecord> = {}): ExternalAgentCon
 function setState(over: Partial<HostExternalAgentConfigsState> = {}) {
   state.current = {
     configs: [],
+    pendingCleanups: [],
     loading: false,
     loaded: true,
     unavailable: null,
@@ -119,6 +120,7 @@ function setState(over: Partial<HostExternalAgentConfigsState> = {}) {
     setEnabled: jest.fn(async () => {}),
     update: jest.fn(async () => true),
     remove: jest.fn(async () => true),
+    retryCleanup: jest.fn(async () => true),
     copyLocal: jest.fn(async () => {}),
     create: jest.fn(async () => ({ ok: false as const, error: "not used" })),
     duplicate: jest.fn(async () => ({ ok: false as const, error: "not used" })),
