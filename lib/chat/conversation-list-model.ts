@@ -119,6 +119,10 @@ export interface ConversationGroupSection {
 }
 
 export type ConversationSection =
+  // The live band (ADR-0270 §4): conversations lifted out of their usual
+  // place while they need the person or are working. See `liveBand`.
+  | { kind: "needs-you"; sessions: ChatSession[] }
+  | { kind: "working"; sessions: ChatSession[] }
   | { kind: "pinned"; sessions: ChatSession[] }
   | { kind: "folder"; folder: SessionFolder; sessions: ChatSession[]; collapsed: boolean }
   | ConversationDateSection
@@ -282,6 +286,28 @@ export interface BuildSectionsOptions {
    * unaffected.
    */
   flat?: boolean
+  /**
+   * Conversations to lift into the live band above Pinned (ADR-0270 §4):
+   * "Needs you" first, then "Working". A lifted row leaves its pin, folder or
+   * group for as long as it is in the band and returns when it leaves, so it
+   * is never listed twice. Applies to the active view's grouped browse only:
+   * search, `flat` and the archive have no band. A row in both sets belongs
+   * to Needs you. Omitted = no band.
+   */
+  liveBand?: ConversationLiveBand
+}
+
+/** Membership tests for the live band; a `Set` or a `Map` keyed by id fits. */
+export interface ConversationLiveBand {
+  needsYou: { has(id: string): boolean }
+  working: { has(id: string): boolean }
+}
+
+/** A section of the live band: its rows are lifted, never reordered there. */
+export function isLiveBandSection(
+  section: Pick<ConversationSection, "kind">
+): section is Extract<ConversationSection, { kind: "needs-you" | "working" }> {
+  return section.kind === "needs-you" || section.kind === "working"
 }
 
 /**
@@ -444,6 +470,10 @@ export function conversationSectionKey(
   }
 ): string {
   switch (section.kind) {
+    case "needs-you":
+      return "needs-you"
+    case "working":
+      return "working"
     case "pinned":
       return "pinned"
     case "folder":
@@ -934,6 +964,7 @@ export function buildConversationSections(
     filterContext,
     scoreTitle,
     flat = false,
+    liveBand,
   } = opts
   const needle = query.trim().toLowerCase()
   // Which timestamp everything downstream reads: the buckets, their headers,
@@ -1039,6 +1070,25 @@ export function buildConversationSections(
   const orderIn = (list: ChatSession[], key: string) =>
     orderSectionSessions(list, key, sortBy, unreadIds)
 
+  // 0. The live band (ADR-0270 §4), active view only. Its rows are taken out
+  // of everything below, so a conversation is in one place at a time; the
+  // band orders by activity alone (no hand-dragged order: a row is only
+  // passing through).
+  let placed = candidates
+  if (liveBand && view !== "archived") {
+    const needsYou: ChatSession[] = []
+    const working: ChatSession[] = []
+    const stay: ChatSession[] = []
+    for (const s of candidates) {
+      if (liveBand.needsYou.has(s.id)) needsYou.push(s)
+      else if (liveBand.working.has(s.id)) working.push(s)
+      else stay.push(s)
+    }
+    if (needsYou.length) sections.push({ kind: "needs-you", sessions: needsYou.sort(byRecent) })
+    if (working.length) sections.push({ kind: "working", sessions: working.sort(byRecent) })
+    placed = stay
+  }
+
   // 1. Pinned float to the top (regardless of folder) — in the active view
   // only. Archiving keeps `pinned` so a restored row returns to Pinned, but the
   // pin is frozen while the row is archived: the archive is not a place to
@@ -1047,12 +1097,12 @@ export function buildConversationSections(
     view === "archived"
       ? []
       : orderIn(
-          candidates.filter((s) => s.pinned),
+          placed.filter((s) => s.pinned),
           "pinned"
         )
   if (pinned.length) sections.push({ kind: "pinned", sessions: pinned })
 
-  const rest = view === "archived" ? candidates : candidates.filter((s) => !s.pinned)
+  const rest = view === "archived" ? placed : placed.filter((s) => !s.pinned)
 
   // 2. Folders (always shown, ordered) for non-pinned foldered sessions.
   const folderById = new Map(folders.map((f) => [f.id, f]))

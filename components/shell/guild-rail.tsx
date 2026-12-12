@@ -21,6 +21,7 @@ import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 import { loggers } from "@cognia/logging"
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { useReportShellColumn } from "@/hooks/shell/use-report-shell-column"
+import { useConversationAttention } from "@/hooks/chat/use-conversation-attention"
 import { useVisibleGuildUnread } from "@/hooks/shell/use-team-mute"
 import {
   useAppShortcutLabels,
@@ -186,12 +187,14 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
     pinItem,
     hideItem,
   } = useShellNavModel()
-  // The Conversations entry stands for every chat scope at once, so it carries
-  // the whole aggregate the sidebar's guild rows split up
+  // The Conversations entry counts what needs you (ADR-0270 §4), so the live
+  // band's news reaches every route. Unread replies are a quieter dot beside
+  // it: every chat scope's aggregate the sidebar's guild rows split up
   // (`hooks/shell/use-guild-unread.ts`), minus the group chats the user muted.
+  const conversationsNeedYou = useConversationAttention().needsYou.size
   const conversationsUnread = useVisibleGuildUnread().total
-  /** "3 unread" — folded into the Conversations button's accessible name. */
-  const unreadLabel = (count: number) => t("unreadCount", { count })
+  /** "2 need you" — folded into the Conversations button's accessible name. */
+  const needsYouLabel = (count: number) => t("needsYouCount", { count })
   /** "3 waiting" — the same for a feature's badge. */
   const badgeLabel = (count: number) => t("badgeCount", { count })
   // The title bar sizes its start / end outlets from the rail's rendered
@@ -311,8 +314,14 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
                   ariaLabel={t("chatHome")}
                   tooltip={t("chatHome")}
                   onClick={switchToConversations}
-                  badge={conversationsUnread}
-                  badgeLabel={unreadLabel}
+                  badge={conversationsNeedYou}
+                  badgeLabel={needsYouLabel}
+                  badgeTestId="guild-conversations-needs-you"
+                  dotLabel={
+                    conversationsUnread > 0
+                      ? t("unreadCount", { count: conversationsUnread })
+                      : undefined
+                  }
                   testId="guild-conversations"
                 >
                   <NavigationIcon
@@ -632,6 +641,14 @@ interface RailButtonProps {
    */
   badge?: number
   badgeLabel?: (count: number) => string
+  /** The badge's test id; `<testId>-unread` when omitted. */
+  badgeTestId?: string
+  /**
+   * Something quieter than the badge is waiting — unread replies behind
+   * Conversations. Set, it is folded into the accessible name, and drawn as a
+   * dot while there is no badge to draw.
+   */
+  dotLabel?: string
   /** Keyboard shortcut to print in the tooltip and announce. */
   shortcut?: AppShortcutLabel
   /** Or: an `app` shortcut id whose live chord is printed (see `RailShortcutButton`). */
@@ -662,6 +679,8 @@ function RailButtonBase({
   testId,
   badge = 0,
   badgeLabel,
+  badgeTestId,
+  dotLabel,
   shortcut,
 }: RailButtonProps) {
   const overlaySide = useOverlaySide()
@@ -669,6 +688,13 @@ function RailButtonBase({
   // tabbing in lands where the user already is.
   const roving = useSidebarRowRoving(testId, active)
   const showBadge = badge > 0
+  const accessibleName = [
+    ariaLabel,
+    showBadge && badgeLabel ? badgeLabel(badge) : null,
+    dotLabel ?? null,
+  ]
+    .filter(Boolean)
+    .join(", ")
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
@@ -679,7 +705,7 @@ function RailButtonBase({
           tabIndex={roving.tabIndex}
           onKeyDown={roving.onKeyDown}
           onFocus={roving.onFocus}
-          aria-label={showBadge && badgeLabel ? `${ariaLabel}, ${badgeLabel(badge)}` : ariaLabel}
+          aria-label={accessibleName}
           aria-controls={ariaControls}
           aria-expanded={ariaExpanded}
           aria-current={active ? "page" : undefined}
@@ -722,7 +748,18 @@ function RailButtonBase({
             // Corner pill, outside the icon's optical square so it never sits
             // over the avatar's initial. `aria-hidden`: the count is already
             // in the button's accessible name above.
-            <CountPill count={badge} placement="corner" decorative testId={`${testId}-unread`} />
+            <CountPill
+              count={badge}
+              placement="corner"
+              decorative
+              testId={badgeTestId ?? `${testId}-unread`}
+            />
+          ) : dotLabel ? (
+            <span
+              aria-hidden
+              data-testid={`${testId}-dot`}
+              className="absolute top-1 right-1 size-2 rounded-full bg-primary"
+            />
           ) : null}
         </Button>
       </TooltipTrigger>

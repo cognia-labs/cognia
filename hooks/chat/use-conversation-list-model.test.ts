@@ -97,6 +97,20 @@ describe("useConversationListModel", () => {
     })
   })
 
+  it("passes the live band through, and re-derives when a row enters it", () => {
+    const sessions = [session("a", { pinned: true }), session("b")]
+    const idle = { needsYou: new Set<string>(), working: new Set<string>() }
+    const { result, rerender } = renderHook(
+      (props: { band: typeof idle }) =>
+        useConversationListModel({ sessions, query: "", now: NOW, liveBand: props.band }),
+      { initialProps: { band: idle } }
+    )
+    expect(result.current.sections[0]).toMatchObject({ kind: "pinned" })
+    rerender({ band: { needsYou: new Set(["a"]), working: new Set<string>() } })
+    expect(result.current.sections[0]).toMatchObject({ kind: "needs-you" })
+    expect(result.current.orderedIds).toEqual(["a", "b"])
+  })
+
   it("passes emitEmptyGroups through to the team axis", () => {
     // The merged rail's scope tree leans on this: every squad is a header even
     // when it has nothing to show.

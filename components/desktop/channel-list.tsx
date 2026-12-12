@@ -68,6 +68,7 @@ import {
   useConversationDayClock,
   useConversationListModel,
 } from "@/hooks/chat/use-conversation-list-model"
+import { useConversationAttention } from "@/hooks/chat/use-conversation-attention"
 import { useConversationOrderFreeze } from "@/hooks/chat/use-conversation-order-freeze"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import {
@@ -183,6 +184,7 @@ import {
   conversationSectionKey,
   dateBucketOrderFor,
   inBrowsedWorkspace,
+  isLiveBandSection,
   owningGroupSectionKey,
   UNGROUPED_ID,
 } from "@/lib/chat/conversation-list-model"
@@ -1435,6 +1437,8 @@ function ChannelListBodyImpl({
   // Conversations with a turn in flight, for the `running` quick filter. The
   // row indicator reads the same map, so the filter and the glyphs agree.
   const runningIds = useMemo(() => inFlightIdSet(runStatusById), [runStatusById])
+  // What needs you and what is working, lifted above Pinned (ADR-0270 §4).
+  const attention = useConversationAttention()
   const resetConversationFilters = filterController.actions.reset
 
   // One clock for the whole list, in the zone the rows print their times in:
@@ -1478,6 +1482,7 @@ function ChannelListBodyImpl({
       searchIncludesArchived: searchOptions.includeArchived,
       browseWorkspaceId,
       searchIncludesAllWorkspaces: searchOptions.workspace === "all",
+      liveBand: attention,
     })
 
   // "Show more" previews on the scope tree: every group opens capped
@@ -2284,7 +2289,9 @@ function ChannelListBodyImpl({
   const sectionIdsBySession = useMemo(() => {
     const map = new Map<string, { ids: string[]; key: string }>()
     for (const section of displaySections) {
-      if (section.kind === "search") continue
+      // Neither search results nor the live band hold an order a drag could
+      // keep: one is ranked, the other is only passing through.
+      if (section.kind === "search" || isLiveBandSection(section)) continue
       for (const unit of conversationReorderUnits(section)) {
         const ids = unit.sessions.map((s) => s.id)
         for (const id of ids) map.set(id, { ids, key: unit.key })
@@ -4467,17 +4474,28 @@ function ConversationSectionsImpl({
         }
 
         const label =
-          section.kind === "pinned"
-            ? t("sectionPinned")
-            : section.kind === "recent"
-              ? t("sectionRecent")
-              : section.kind === "date"
-                ? t(BUCKET_LABEL_KEY[section.bucket])
-                : t("sectionResults")
+          section.kind === "needs-you"
+            ? t("sectionNeedsYou")
+            : section.kind === "working"
+              ? t("sectionWorking")
+              : section.kind === "pinned"
+                ? t("sectionPinned")
+                : section.kind === "recent"
+                  ? t("sectionRecent")
+                  : section.kind === "date"
+                    ? t(BUCKET_LABEL_KEY[section.bucket])
+                    : t("sectionResults")
         const key = conversationSectionKey(section)
         const searchSection = section.kind === "search"
+        // Search results are ranked by relevance and the live band's rows are
+        // only passing through: neither holds an order a drag could keep.
+        const staticRows = searchSection || isLiveBandSection(section)
         return (
-          <section key={key} aria-label={searchSection ? t("searchAria") : label}>
+          <section
+            key={key}
+            aria-label={searchSection ? t("searchAria") : label}
+            data-testid={isLiveBandSection(section) ? `channel-list-${section.kind}` : undefined}
+          >
             {section.kind === "pinned" && pinDropEnabled ? (
               <PinDropHeading label={label} count={section.sessions.length} />
             ) : (
@@ -4486,10 +4504,8 @@ function ConversationSectionsImpl({
             <SectionRows
               sectionKey={key}
               sessions={section.sessions}
-              // Search results are ranked by relevance, not an order a drag
-              // could keep.
-              sortable={!searchSection && reorderable}
-              renderRow={searchSection ? renderStaticRow : renderSortableRow}
+              sortable={!staticRows && reorderable}
+              renderRow={staticRows ? renderStaticRow : renderSortableRow}
               {...rowsProps}
             />
           </section>

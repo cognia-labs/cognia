@@ -12,6 +12,7 @@ import {
   assignableFolders,
   folderAcceptsSession,
   inBrowsedWorkspace,
+  isLiveBandSection,
   shareUnchangedSessions,
   UNGROUPED_ID,
   type BuildSectionsOptions,
@@ -1216,6 +1217,109 @@ describe("buildConversationSections", () => {
     const active = buildConversationSections(sessions, [], opts({ view: "active" }))
     expect(active.sections[0]).toMatchObject({ kind: "pinned" })
     expect(active.orderedIds).toEqual(["pinned1", "plain1"])
+  })
+
+  describe("live band (ADR-0270 §4)", () => {
+    const f = folder("f1", { order: 1 })
+    const sessions = [
+      session("pinned1", { pinned: true, updatedAt: NOW - 3 * DAY }),
+      session("foldered1", { folderId: "f1", updatedAt: NOW - 2 * DAY }),
+      session("team1", { teamId: "t1", updatedAt: NOW - DAY }),
+      session("plain1", { updatedAt: NOW }),
+      session("plain2", { updatedAt: NOW - 1000 }),
+      session("archived1", { archivedAt: NOW, updatedAt: NOW }),
+    ]
+    const band = (needsYou: string[], working: string[] = []) => ({
+      needsYou: new Set(needsYou),
+      working: new Set(working),
+    })
+    const kinds = (model: ReturnType<typeof buildConversationSections>) =>
+      model.sections.map((s) => [conversationSectionKey(s), s.sessions.map((r) => r.id)])
+
+    it("lifts rows out of pinned, folders and groups into Needs you and Working above Pinned", () => {
+      const model = buildConversationSections(
+        sessions,
+        [f],
+        opts({
+          groupBy: "team",
+          teams: [{ id: "t1", name: "T1" }],
+          liveBand: band(["pinned1", "team1"], ["foldered1"]),
+        })
+      )
+      expect(kinds(model)).toEqual([
+        ["needs-you", ["team1", "pinned1"]],
+        ["working", ["foldered1"]],
+        ["folder:f1", []],
+        [`team:${UNGROUPED_ID}`, ["plain1", "plain2"]],
+      ])
+      // Every row once, in render order.
+      expect(model.orderedIds).toEqual(["team1", "pinned1", "foldered1", "plain1", "plain2"])
+    })
+
+    it("returns a row to its place when it leaves the band", () => {
+      const model = buildConversationSections(sessions, [f], opts({ liveBand: band([]) }))
+      expect(kinds(model).slice(0, 2)).toEqual([
+        ["pinned", ["pinned1"]],
+        ["folder:f1", ["foldered1"]],
+      ])
+    })
+
+    it("puts a row in both sets under Needs you only", () => {
+      const model = buildConversationSections(
+        sessions,
+        [f],
+        opts({ liveBand: band(["plain1"], ["plain1", "plain2"]) })
+      )
+      expect(kinds(model).slice(0, 2)).toEqual([
+        ["needs-you", ["plain1"]],
+        ["working", ["plain2"]],
+      ])
+    })
+
+    it("orders the band by activity and ignores a hand-dragged order", () => {
+      const ranked = sessions.map((s) =>
+        s.id === "plain2" ? { ...s, manualOrder: 0, manualOrderSection: "needs-you" } : s
+      ) as ChatSession[]
+      const model = buildConversationSections(
+        ranked,
+        [f],
+        opts({ liveBand: band(["plain2", "plain1"]) })
+      )
+      expect(model.sections[0]!.sessions.map((r) => r.id)).toEqual(["plain1", "plain2"])
+    })
+
+    it("has no band in search, the flat table or the archive", () => {
+      const liveBand = band(["plain1", "archived1"], ["plain2"])
+      const searched = buildConversationSections(sessions, [f], opts({ query: "plain", liveBand }))
+      expect(searched.sections.map((s) => s.kind)).toEqual(["search"])
+      const flat = buildConversationSections(sessions, [f], opts({ flat: true, liveBand }))
+      expect(flat.sections.map((s) => s.kind)).toEqual(["recent"])
+      const archived = buildConversationSections(
+        sessions,
+        [f],
+        opts({ view: "archived", liveBand })
+      )
+      expect(archived.sections.some((s) => isLiveBandSection(s))).toBe(false)
+    })
+
+    it("keeps quick filters over the band, so a filtered-out row stays out", () => {
+      const model = buildConversationSections(
+        sessions,
+        [f],
+        opts({ filters: { pinned: true }, liveBand: band(["plain1", "pinned1"]) })
+      )
+      expect(kinds(model)).toEqual([
+        ["needs-you", ["pinned1"]],
+        ["folder:f1", []],
+      ])
+    })
+
+    it("names its sections", () => {
+      expect(conversationSectionKey({ kind: "needs-you" })).toBe("needs-you")
+      expect(conversationSectionKey({ kind: "working" })).toBe("working")
+      expect(isLiveBandSection({ kind: "working" })).toBe(true)
+      expect(isLiveBandSection({ kind: "pinned" })).toBe(false)
+    })
   })
 
   describe("flat browse", () => {

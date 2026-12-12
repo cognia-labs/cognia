@@ -4,6 +4,7 @@ import {
   buildConversationSections,
   type ConversationGroup,
   type ConversationListModel,
+  type ConversationLiveBand,
   type ConversationTitleScorer,
 } from "@/lib/chat/conversation-list-model"
 import type { ConversationFilterContext } from "@/lib/chat/conversation-filters"
@@ -118,6 +119,11 @@ export interface UseConversationListModelParams {
   scoreTitle?: ConversationTitleScorer | null
   /** One flat sorted list for a table (`BuildSectionsOptions.flat`). */
   flat?: boolean
+  /**
+   * Conversations lifted into the live band above Pinned
+   * (`BuildSectionsOptions.liveBand`): `useConversationAttention()`'s value.
+   */
+  liveBand?: ConversationLiveBand
 }
 
 /**
@@ -153,6 +159,7 @@ export function useConversationListModel({
   timeZone,
   scoreTitle = scoreConversationTitle,
   flat = false,
+  liveBand,
 }: UseConversationListModelParams): ConversationListModel {
   return useMemo(
     () =>
@@ -181,6 +188,7 @@ export function useConversationListModel({
         filterContext,
         scoreTitle: scoreTitle ?? undefined,
         flat,
+        liveBand,
       }),
     [
       sessions,
@@ -209,6 +217,7 @@ export function useConversationListModel({
       timeZone,
       scoreTitle,
       flat,
+      liveBand,
     ]
   )
 }

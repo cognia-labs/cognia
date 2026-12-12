@@ -15661,9 +15661,11 @@
         "workspaces": "Search all workspaces"
       },
       "searchingMessages": "Searching messages…",
+      "sectionNeedsYou": "Needs you",
       "sectionPinned": "Pinned",
       "sectionRecent": "Recent",
       "sectionResults": "Results",
+      "sectionWorking": "Working",
       "selectConversations": "Select conversations",
       "selectConversationsHere": "Select conversations here",
       "showCustomIcons": "Show custom Agent and Team icons",
@@ -15821,6 +15823,7 @@
       "moveTeamUp": "Move up",
       "muteTeam": "Mute team",
       "navigation": "Navigation",
+      "needsYouCount": "{count, plural, one {# needs you} other {# need you}}",
       "openSettings": "Open settings",
       "performance": "Performance",
       "plugins": "Plugins",
@@ -31658,6 +31661,7 @@
       "folderEmpty": "Empty — long-press a chat to move it here.",
       "listActions": "Conversation list actions",
       "loadingChats": "Loading conversations…",
+      "needsYou": "Needs you",
       "pinned": "Pinned",
       "presenceStreaming": "Streaming",
       "recent": "Recent",
@@ -31685,7 +31689,8 @@
       "viewTabActive": "Chats",
       "viewTabArchived": "Archived",
       "viewTabArchivedCount": "Archived · {count}",
-      "viewTabsLabel": "Conversation view"
+      "viewTabsLabel": "Conversation view",
+      "working": "Working"
     },
     "hooks": {
       "backAria": "Back to Me",

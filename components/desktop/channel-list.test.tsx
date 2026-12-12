@@ -209,6 +209,14 @@ const setConversationFilters = jest.fn()
 const resetConversationFilters = jest.fn()
 let channelListView: "active" | "archived" = "active"
 let pendingConversationReveal: string | null = null
+let mockAttention: { needsYou: Map<string, string[]>; working: Set<string> } = {
+  needsYou: new Map(),
+  working: new Set(),
+}
+jest.mock("@/hooks/chat/use-conversation-attention", () => ({
+  useConversationAttention: () => mockAttention,
+}))
+
 jest.mock("@/stores/ui", () => ({
   // A tiny reactive store, not a plain snapshot: folder collapse is read
   // straight from the store now (no local mirror), so a toggle has to
@@ -456,6 +464,7 @@ beforeEach(() => {
   callQueue.length = 0
   mockDragEndById.clear()
   mockGuildUnread = { dm: 0, teams: new Map<string, number>(), total: 0 }
+  mockAttention = { needsYou: new Map(), working: new Set() }
   selectedGuild = { kind: "dm" }
   collapsedFolderIds = []
   channelListView = "active"
@@ -772,6 +781,51 @@ test("registers each rendered conversation section as its own sortable list", ()
   expect(mockSortableItems).toContainEqual(["pinned"])
   expect(mockSortableItems).toContainEqual(["first", "second"])
   expect(mockSortableItems).not.toContainEqual(["pinned", "first", "second"])
+})
+
+// ADR-0270 §4: the live band lifts what needs you and what is working.
+test("lifts what needs you and what is working above Pinned, as rows a drag cannot reorder", () => {
+  conversationSidebar = { groupBy: "date" }
+  callQueue.push(characters, [], undefined)
+  const now = Date.now()
+  mockAttention = {
+    needsYou: new Map([["waiting", ["approval"]]]),
+    working: new Set(["running"]),
+  }
+
+  render(
+    <ChannelList
+      sessions={[
+        baseSession("pinned", { pinned: true, updatedAt: now }),
+        baseSession("waiting", { pinned: true, updatedAt: now - 1 }),
+        baseSession("running", { updatedAt: now - 2 }),
+        baseSession("quiet", { updatedAt: now - 3 }),
+      ]}
+      activeSessionId={null}
+      onSelect={jest.fn()}
+      onNewDirect={jest.fn()}
+      onNewTeamConversation={jest.fn()}
+      onDelete={jest.fn()}
+      onRename={jest.fn()}
+    />
+  )
+
+  const needsYou = screen.getByTestId("channel-list-needs-you")
+  expect(needsYou).toHaveAttribute("aria-label", "sectionNeedsYou")
+  expect(within(needsYou).getByText("waiting")).toBeInTheDocument()
+  const working = screen.getByTestId("channel-list-working")
+  expect(within(working).getByText("running")).toBeInTheDocument()
+  // Lifted, not copied: each row is listed once.
+  expect(screen.getAllByText("waiting")).toHaveLength(1)
+  expect(screen.getAllByText("running")).toHaveLength(1)
+  // The band comes first, and its rows are only passing through.
+  expect(
+    needsYou.compareDocumentPosition(screen.getByText("pinned")) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(mockSortableItems).toContainEqual(["pinned"])
+  expect(mockSortableItems).toContainEqual(["quiet"])
+  expect(mockSortableItems.flat()).not.toContain("waiting")
+  expect(mockSortableItems.flat()).not.toContain("running")
 })
 
 test("configures the keyboard sensor with sortable coordinates", () => {

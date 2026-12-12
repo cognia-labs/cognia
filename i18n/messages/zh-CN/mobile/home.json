@@ -32,6 +32,7 @@
   "folderEmpty": "空文件夹——长按聊天即可移到这里。",
   "listActions": "会话列表操作",
   "loadingChats": "正在加载会话…",
+  "needsYou": "需要你",
   "pinned": "置顶",
   "presenceStreaming": "回复中",
   "recent": "最近",
@@ -59,5 +60,6 @@
   "viewTabActive": "聊天",
   "viewTabArchived": "已归档",
   "viewTabArchivedCount": "已归档 · {count}",
-  "viewTabsLabel": "会话视图"
+  "viewTabsLabel": "会话视图",
+  "working": "进行中"
 }

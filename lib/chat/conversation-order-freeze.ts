@@ -130,9 +130,13 @@ export function freezeConversationLayout(
  * Each frozen section keeps its rows — with fresh row *data*, so titles,
  * previews and unread badges stay live while positions do not — in their frozen
  * order. Rows that arrived since are slotted in by {@link mergeFrozenOrder},
- * inside whichever section the live model puts them. Sections that only exist
- * in the live model are appended in their live order, so a brand-new bucket
- * still appears.
+ * inside whichever section the live model puts them. A section that only
+ * exists in the live model still appears, where the live model puts it (just
+ * before the next section the freeze knows, or last), holding only the rows
+ * the freeze has not already placed: a row the live model moved into it stays
+ * where it was shown, so it is never listed twice. The live band (ADR-0270 §4)
+ * relies on this: a conversation that starts needing you while the pointer is
+ * over the list stays put, and the band takes it once the pointer leaves.
  *
  * A frozen section that has emptied out is dropped, except folders, which the
  * model always emits so their headers and empty states can render — and,
@@ -225,8 +229,35 @@ function projectFlatSections(
     const base = liveByKey.get(key) ?? entry.section
     out.push({ ...base, sessions } as ConversationSection)
   }
-  for (const section of live) {
-    if (!frozenKeys.has(conversationSectionKey(section))) out.push(section)
+  const placed = new Set<string>()
+  for (const section of out) for (const session of section.sessions) placed.add(session.id)
+  const outKeys = new Set(out.map((section) => conversationSectionKey(section)))
+  // Live-only sections with the key of the next section the output already
+  // holds, in live order; resolved back to front so each knows its anchor.
+  const newcomers: Array<{ section: ConversationSection; anchor: string | null }> = []
+  let anchor: string | null = null
+  for (let index = live.length - 1; index >= 0; index -= 1) {
+    const section = live[index]!
+    const key = conversationSectionKey(section)
+    if (frozenKeys.has(key)) {
+      if (outKeys.has(key)) anchor = key
+      continue
+    }
+    const sessions = section.sessions.filter((session) => !placed.has(session.id))
+    // Every row it holds is already shown elsewhere: nothing new to show yet.
+    if (sessions.length === 0 && section.sessions.length > 0) continue
+    newcomers.unshift({
+      section:
+        sessions.length === section.sessions.length
+          ? section
+          : ({ ...section, sessions } as ConversationSection),
+      anchor,
+    })
+  }
+  for (const { section, anchor: before } of newcomers) {
+    const at = before === null ? -1 : out.findIndex((s) => conversationSectionKey(s) === before)
+    if (at === -1) out.push(section)
+    else out.splice(at, 0, section)
   }
   return out
 }

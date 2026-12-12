@@ -96,6 +96,7 @@ import {
   useConversationReveal,
   type ConversationRevealStep,
 } from "@/hooks/chat/use-conversation-reveal"
+import { useConversationAttention } from "@/hooks/chat/use-conversation-attention"
 import { useConversationFilterController } from "@/hooks/chat/use-conversation-filter-controller"
 import {
   CONVERSATION_GROUP_AXIS_ICON,
@@ -372,6 +373,8 @@ function MobileChannelListBody({
     [unreadCountById]
   )
   const runningIds = useMemo(() => inFlightIdSet(runStatusById), [runStatusById])
+  // What needs you and what is working, lifted above Pinned (ADR-0270 §4).
+  const attention = useConversationAttention()
 
   // Group axes the pure model can't resolve on its own.
   const projects = useProjectStore((s) => s.projects)
@@ -487,6 +490,7 @@ function MobileChannelListBody({
     searchIncludesArchived: searchOptions.includeArchived,
     browseWorkspaceId,
     searchIncludesAllWorkspaces: searchOptions.workspace === "all",
+    liveBand: attention,
   })
 
   // Same contract as the desktop sidebar: a conversation that was just created
@@ -1216,6 +1220,10 @@ function sectionLabel(
 ): string {
   const section = item.section
   switch (section.kind) {
+    case "needs-you":
+      return t("needsYou")
+    case "working":
+      return t("working")
     case "pinned":
       return t("pinned")
     case "date":
@@ -1237,6 +1245,10 @@ function sectionLabel(
 function headerTestId(item: Extract<MobileChannelListItem, { kind: "header" }>): string {
   const section = item.section
   switch (section.kind) {
+    case "needs-you":
+      return "mobile-channel-needs-you"
+    case "working":
+      return "mobile-channel-working"
     case "pinned":
       return "mobile-channel-pinned"
     case "date":

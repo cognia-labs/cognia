@@ -113,6 +113,8 @@ jest.mock("next-intl", () => ({
     const map: Record<string, string> = {
       search: "Search",
       searchAria: "Search aria",
+      needsYou: "Needs you",
+      working: "Working",
       pinned: "Pinned",
       recent: "Recent",
       results: "Results",
@@ -265,6 +267,14 @@ let historySearchState = {
   loading: false,
   error: null as Error | null,
 }
+let mockAttention: { needsYou: Map<string, string[]>; working: Set<string> } = {
+  needsYou: new Map(),
+  working: new Set(),
+}
+jest.mock("@/hooks/chat/use-conversation-attention", () => ({
+  useConversationAttention: () => mockAttention,
+}))
+
 jest.mock("@/hooks/chat/use-chat-history-search", () => ({
   useChatHistorySearch: (...args: unknown[]) => useChatHistorySearch(...args),
 }))
@@ -408,6 +418,7 @@ describe("<MobileChannelList />", () => {
     trackViewChangedMock.mockClear()
     deleteSessionsRoutedMock.mockClear()
     filterControllerMock.mockClear()
+    mockAttention = { needsYou: new Map(), working: new Set() }
   })
 
   describe("layout", () => {
@@ -445,6 +456,21 @@ describe("<MobileChannelList />", () => {
       expect(sectionOf("s2")).toBe("date:older")
       expect(sectionOf("s3")).toBe("date:older")
       // The pinned session is not duplicated into the date bucket.
+      expect(screen.getAllByTestId("mobile-channel-row-s1")).toHaveLength(1)
+    })
+
+    // ADR-0270 §4: the same live band as the desktop sidebar.
+    it("lifts what needs you and what is working above Pinned, each row once", () => {
+      conversationSidebar = { groupBy: "date" }
+      mockAttention = { needsYou: new Map([["s1", ["question"]]]), working: new Set(["s3"]) }
+      renderList()
+      expect(screen.getByTestId("mobile-channel-needs-you")).toHaveTextContent("Needs you")
+      expect(screen.getByTestId("mobile-channel-working")).toHaveTextContent("Working")
+      expect(sectionOf("s1")).toBe("needs-you")
+      expect(sectionOf("s3")).toBe("working")
+      expect(sectionOf("s2")).toBe("date:older")
+      // s1 was the only pinned row: Pinned has nothing left to show.
+      expect(screen.queryByTestId("mobile-channel-pinned")).toBeNull()
       expect(screen.getAllByTestId("mobile-channel-row-s1")).toHaveLength(1)
     })
 

@@ -180,6 +180,41 @@ describe("projectFrozenSections", () => {
     ])
   })
 
+  it("places a new section where the live model puts it, not after everything", () => {
+    const frozen = freezeConversationLayout([dateSection("today", ["a"])])
+    const live: ConversationSection[] = [
+      { kind: "working", sessions: [row("w")] },
+      dateSection("today", ["a"]),
+    ]
+    expect(projectFrozenSections(frozen, live).map((s) => s.kind)).toEqual(["working", "date"])
+  })
+
+  it("keeps a row where it was shown when the live model lifts it into a new section", () => {
+    // The live band (ADR-0270 §4): a conversation that starts needing you while
+    // the pointer is over the list stays put and is not listed twice; the band
+    // takes it once the hold ends.
+    const frozen = freezeConversationLayout([dateSection("today", ["a", "b"])])
+    const live: ConversationSection[] = [
+      { kind: "needs-you", sessions: [row("a")] },
+      dateSection("today", ["b"]),
+    ]
+    const out = projectFrozenSections(frozen, live)
+    expect(out.map((s) => [s.kind, s.sessions.map((r) => r.id)])).toEqual([["date", ["a", "b"]]])
+  })
+
+  it("shows a new section's rows the freeze has not placed", () => {
+    const frozen = freezeConversationLayout([dateSection("today", ["a"])])
+    const live: ConversationSection[] = [
+      { kind: "needs-you", sessions: [row("a"), row("new")] },
+      dateSection("today", []),
+    ]
+    const out = projectFrozenSections(frozen, live)
+    expect(out.map((s) => [s.kind, s.sessions.map((r) => r.id)])).toEqual([
+      ["needs-you", ["new"]],
+      ["date", ["a"]],
+    ])
+  })
+
   it("uses fresh row data, so a rename or a new unread badge still lands", () => {
     // Positions are frozen; the rows themselves are not.
     const frozen = freezeConversationLayout([dateSection("today", ["a"])])

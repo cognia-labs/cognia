@@ -141,6 +141,14 @@ jest.mock("@/hooks/shell/use-guild-unread", () => ({
     markGuildRead(target as never, scope as never),
 }))
 
+let needsYouIds: string[] = []
+jest.mock("@/hooks/chat/use-conversation-attention", () => ({
+  useConversationAttention: () => ({
+    needsYou: new Map(needsYouIds.map((id) => [id, ["approval"]])),
+    working: new Set<string>(),
+  }),
+}))
+
 let selectedGuild: SelectedGuild = { kind: "dm" }
 let sidebarCollapsed = false
 const setSidebarCollapsed = jest.fn((collapsed: boolean) => {
@@ -195,6 +203,7 @@ beforeEach(() => {
   setSidebarCollapsed.mockClear()
   teamsRef.current = []
   guildUnread = { dm: 0, teams: new Map(), total: 0 }
+  needsYouIds = []
   markGuildRead.mockClear()
   pathname = "/"
   platformValue = "tauri"
@@ -630,17 +639,42 @@ const TWO_TEAMS = [
   },
 ] as unknown as Team[]
 
-test("Conversations carries every scope's unread, in the badge and in the accessible name", () => {
+// ADR-0270 §4: the rail's Conversations icon counts what needs you.
+test("Conversations counts what needs you, in the badge and in the accessible name", () => {
+  needsYouIds = ["s-1", "s-2"]
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  expect(screen.getByTestId("guild-conversations-needs-you")).toHaveTextContent("2")
+  // A screen reader gets the count too; the pill itself is aria-hidden.
+  expect(screen.getByTestId("guild-conversations")).toHaveAttribute(
+    "aria-label",
+    "chatHome, needsYouCount"
+  )
+  expect(screen.getByTestId("guild-conversations-needs-you")).toHaveAttribute("aria-hidden")
+  expect(screen.queryByTestId("guild-conversations-dot")).toBeNull()
+})
+
+test("unread replies are a dot while nothing needs you, and are still announced", () => {
   teamsRef.current = TWO_TEAMS
   guildUnread = { dm: 3, teams: new Map([["t-1", 120]]), total: 123 }
   render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  expect(screen.getByTestId("guild-conversations-unread")).toHaveTextContent("99+")
-  // A screen reader gets the count too; the pill itself is aria-hidden.
+  expect(screen.queryByTestId("guild-conversations-needs-you")).toBeNull()
+  expect(screen.getByTestId("guild-conversations-dot")).toHaveAttribute("aria-hidden")
   expect(screen.getByTestId("guild-conversations")).toHaveAttribute(
     "aria-label",
     "chatHome, unreadCount"
   )
-  expect(screen.getByTestId("guild-conversations-unread")).toHaveAttribute("aria-hidden")
+})
+
+test("the needs-you count takes the corner over the unread dot, and both are announced", () => {
+  needsYouIds = ["s-1"]
+  guildUnread = { dm: 3, teams: new Map(), total: 3 }
+  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+  expect(screen.getByTestId("guild-conversations-needs-you")).toHaveTextContent("1")
+  expect(screen.queryByTestId("guild-conversations-dot")).toBeNull()
+  expect(screen.getByTestId("guild-conversations")).toHaveAttribute(
+    "aria-label",
+    "chatHome, needsYouCount, unreadCount"
+  )
 })
 
 test("a muted group chat's unread stays off the Conversations badge", () => {
@@ -654,7 +688,7 @@ test("a muted group chat's unread stays off the Conversations badge", () => {
     })
   })
   render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  expect(screen.queryByTestId("guild-conversations-unread")).toBeNull()
+  expect(screen.queryByTestId("guild-conversations-dot")).toBeNull()
   expect(screen.getByTestId("guild-conversations")).toHaveAttribute("aria-label", "chatHome")
 })
 
