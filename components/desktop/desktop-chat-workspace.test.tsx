@@ -344,6 +344,8 @@ jest.mock("@/components/chat/tool-approval-dialog", () => ({
 import { requestComposerMention } from "@/lib/chat/composer-mention-request"
 import { DesktopChatWorkspace } from "./desktop-chat-workspace"
 import { WelcomeNoModelCard } from "@/components/onboarding/welcome-no-model-card"
+import { ImNotifyControl } from "@/components/chat/composer/im-notify-control"
+import type { ComposerMoreItem } from "@/components/chat/composer/bottom-toolbar"
 import { ContextBar } from "@/components/chat/composer/context-bar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { primaryRootOf } from "@/lib/workspace/roots"
@@ -1348,17 +1350,18 @@ test("ChannelList callback props stay referentially stable across re-renders", (
 // message would name the conversation `desktop.memberList.chatTitle` for good —
 // including in the shell that later ships the message.
 //
-// Since 482da24ad the picker's door is the welcome composer's "chat as a
-// character" button (`welcomeComposerToolbar`, and the pane's `onPickCharacter`)
-// — the sidebar's New chat lands on the welcome instead (next test).
+// The picker's door is the welcome composer's More row "Character"
+// (`welcomeComposerMore`, ADR-0270 §6), and the pane's `onPickCharacter` — the
+// sidebar's New chat lands on the welcome instead (next test).
 test("names a picked character's conversation after them when the title message is missing", async () => {
   missingMessageKeys.add("chatTitle")
   create.mockResolvedValue({ id: "new-direct" } as ChatSession)
   render(<DesktopChatWorkspace />)
   expect(screen.queryByTestId("char-picker")).toBeNull()
-  // The real toolbar element the workspace hands the welcome composer.
-  const toolbar = paneGroupPropsLog.at(-1)?.welcomeComposerToolbar as React.ReactNode
-  const { getByTestId } = render(<TooltipProvider>{toolbar}</TooltipProvider>)
+  // The real row the workspace hands the welcome composer's More menu.
+  const rows = paneGroupPropsLog.at(-1)?.welcomeComposerMore as ComposerMoreItem[]
+  const character = rows.find((row) => row.id === "character")
+  const { getByTestId } = render(<TooltipProvider>{character?.control}</TooltipProvider>)
   await act(async () => {
     fireEvent.click(getByTestId("welcome-character-entry"))
   })
@@ -1371,6 +1374,18 @@ test("names a picked character's conversation after them when the title message 
   )
   expect(select).toHaveBeenCalledWith("new-direct")
   expect(setSelectedGuild).toHaveBeenLastCalledWith({ kind: "dm" })
+})
+
+// ADR-0270 §6: the welcome composer's row keeps engine, model, effort and
+// permission; the character to start as and IM notify sit in its More menu.
+test("hands the welcome composer's More menu the character and IM notify rows", () => {
+  render(<DesktopChatWorkspace />)
+  const rows = paneGroupPropsLog.at(-1)?.welcomeComposerMore as ComposerMoreItem[]
+  expect(rows.map((row) => row.id)).toEqual(["character", "notify"])
+  const notify = rows.find((row) => row.id === "notify")
+  expect(isValidElement(notify?.control) && notify.control.type).toBe(ImNotifyControl)
+  // Two buttons in one row: a tap on its caption must not pick one of them.
+  expect(notify?.activatesControl).toBe(false)
 })
 
 test("the pane's own pick-a-character action opens the same picker", async () => {

@@ -1115,7 +1115,10 @@
         "sandbox": "Sandbox",
         "thinking": "Thinking",
         "engineMode": "Engine mode",
-        "projectActions": "Actions"
+        "projectActions": "Actions",
+        "character": "Character",
+        "notify": "IM notify",
+        "voice": "Voice"
       },
       "noUsageYet": "No turn has completed yet — token counts appear after the first reply.",
       "pluginExtensionOverflow": "More plugin actions",

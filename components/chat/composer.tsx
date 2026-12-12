@@ -127,7 +127,7 @@ import { ExternalAgentExtensionUi } from "@/components/agent/external/extension-
 import { useSidechatShortcut } from "@/hooks/chat/use-sidechat-shortcut"
 import { DraftRestoredAttachments } from "./composer/draft-restored-attachments"
 import { OcrResultBubble } from "./composer/ocr-result-bubble"
-import { BottomToolbar } from "./composer/bottom-toolbar"
+import { BottomToolbar, type ComposerMoreItem } from "./composer/bottom-toolbar"
 import { Collapse } from "./composer/collapse"
 import { SkillChipRow } from "./composer/skill-chip-row"
 import { HelperHints } from "./composer/helper-hints"
@@ -139,7 +139,10 @@ import { ComposerCapabilityMenu } from "./composer/composer-capability-menu"
 import { ComposerStatusBands } from "./composer/composer-status-bands"
 import { ComposerPasteReminder, ComposerPastedChips } from "./composer/composer-pasted-chips"
 import { ComposerRunStatusStrip } from "./composer/composer-run-status-strip"
-import { VoiceTranscriptionBridge } from "./composer/voice-transcription-bridge"
+import {
+  VoiceTranscriptionBridge,
+  WelcomeVoiceTranscription,
+} from "./composer/voice-transcription-bridge"
 import { DraftReviewDialog } from "./composer/draft-review-dialog"
 import {
   OversizeAttachmentDialog,
@@ -239,10 +242,12 @@ interface Props {
    */
   placeholderHints?: readonly string[]
   /**
-   * Extra controls rendered inside the input card's control row, ahead of the
-   * status toolbar — e.g. the welcome surface's character-entry button.
+   * Set on the welcome composer, which has no conversation yet (ADR-0270 §6):
+   * the toolbar keeps the engine, model, effort and permission on its row and
+   * puts everything else into More, followed by these host rows (the
+   * character, IM notify) and this composer's voice controls.
    */
-  toolbar?: ReactNode
+  welcomeMore?: readonly ComposerMoreItem[]
   /**
    * The live run strip (`RunStatusBar`), docked onto the top edge of the input
    * card. Passed in by the host rather than mounted above the composer: only
@@ -354,6 +359,8 @@ export interface ComposerInnerProps {
   disabled?: boolean
   /** See the outer `Props.sendBlocked`. */
   sendBlocked?: boolean
+  /** The voice controls live in the toolbar's More menu (the welcome). */
+  voiceInMore?: boolean
   /**
    * Submit a turn. Resolves `true` when the turn was handled (the input should
    * be cleared) and `false` when the user cancelled (e.g. declined the oversize
@@ -1312,11 +1319,13 @@ function ComposerInner(props: ComposerInnerProps) {
           toolbar={props.toolbar}
           bridges={
             <>
-              <VoiceTranscriptionBridge
-                disabled={props.disabled}
-                textInput={textInput}
-                destinationKey={sessionId}
-              />
+              {props.voiceInMore ? null : (
+                <VoiceTranscriptionBridge
+                  disabled={props.disabled}
+                  textInput={textInput}
+                  destinationKey={sessionId}
+                />
+              )}
               <ComposerAppendBridge
                 sessionId={props.session?.id}
                 textInput={textInput}
@@ -1505,7 +1514,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
     placement = "docked",
     defaultSkin,
     placeholderHints,
-    toolbar,
+    welcomeMore,
     runStatus,
   },
   ref
@@ -1518,6 +1527,30 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
       ? retainedLink
       : undefined
   const tCommands = useTranslations("chat.composer.commands")
+  const tToolbar = useTranslations("chat.composer.toolbar")
+  // The welcome's More menu: the host's rows, then this composer's voice
+  // controls, which the menu holds open while a dictation runs.
+  const [welcomeVoiceListening, setWelcomeVoiceListening] = useState(false)
+  const toolbarWelcomeMore = useMemo<readonly ComposerMoreItem[] | undefined>(
+    () =>
+      welcomeMore === undefined
+        ? undefined
+        : [
+            ...welcomeMore,
+            {
+              id: "voice",
+              label: tToolbar("moreMenu.voice"),
+              activatesControl: false,
+              control: (
+                <WelcomeVoiceTranscription
+                  disabled={disabled}
+                  onListeningChange={setWelcomeVoiceListening}
+                />
+              ),
+            },
+          ],
+    [welcomeMore, tToolbar, disabled]
+  )
   const tShell = useTranslations("chat.composer.shell")
   const shellJobCopy = useShellJobCopy()
   // The shell the `!` line will run under, and whether it can run at all. The
@@ -1851,6 +1884,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                   }
                   disabledPlaceholder={disabledPlaceholder}
                   sendBlocked={sendBlocked}
+                  voiceInMore={welcomeMore !== undefined}
                   workflowMention={workflowMention}
                   routing={routing}
                   placeholderHints={placeholderHints}
@@ -1861,22 +1895,18 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                     // The skin decides WHERE the status row sits. `detached` keeps
                     // it below the box (today's desktop default); every other
                     // arrangement puts it inside, and the toolbar itself decides
-                    // how much of the roster is spelled out vs. folded. A host
-                    // `toolbar` always renders inside the box, ahead of it.
-                    toolbar || toolbarInBox ? (
-                      <>
-                        {toolbar}
-                        {toolbarInBox ? (
-                          <BottomToolbar
-                            session={session ?? null}
-                            status={status}
-                            variant={
-                              skin.toolbarLayout === "detached" ? "embedded" : skin.toolbarLayout
-                            }
-                            onOpenProviderSettings={openProviderSettings}
-                          />
-                        ) : null}
-                      </>
+                    // how much of the roster is spelled out vs. folded.
+                    toolbarInBox ? (
+                      <BottomToolbar
+                        session={session ?? null}
+                        status={status}
+                        variant={
+                          skin.toolbarLayout === "detached" ? "embedded" : skin.toolbarLayout
+                        }
+                        onOpenProviderSettings={openProviderSettings}
+                        welcomeMore={toolbarWelcomeMore}
+                        holdMoreOpen={welcomeVoiceListening}
+                      />
                     ) : null
                   }
                 />
@@ -1886,6 +1916,8 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                   session={session ?? null}
                   status={status}
                   onOpenProviderSettings={openProviderSettings}
+                  welcomeMore={toolbarWelcomeMore}
+                  holdMoreOpen={welcomeVoiceListening}
                 />
               )}
               <HelperHints onOpenCheatsheet={() => setCheatsheetOpen(true)} />

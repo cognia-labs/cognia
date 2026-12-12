@@ -106,6 +106,12 @@ describe("ChatPaneGroup", () => {
     }
   })
 
+  it("relays the shell's rows for the welcome composer's More menu", () => {
+    const welcomeComposerMore = [{ id: "character", label: "Character", control: <button /> }]
+    render(<ChatPaneGroup {...makeProps({ welcomeComposerMore })} />)
+    expect(paneRenders.at(-1)?.welcomeComposerMore).toBe(welcomeComposerMore)
+  })
+
   it("relays the group chat the welcome starts in (ADR-0270 §6 @-examples)", () => {
     render(<ChatPaneGroup {...makeProps({ welcomeRoomTeamId: "team-x" })} />)
     expect(paneRenders.at(-1)?.welcomeRoomTeamId).toBe("team-x")

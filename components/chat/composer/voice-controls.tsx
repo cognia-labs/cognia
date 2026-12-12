@@ -62,6 +62,12 @@ import { LiveVoiceDialog } from "./live-voice-dialog"
 interface VoiceControlsProps {
   onTranscription: (text: string) => void
   disabled?: boolean
+  /**
+   * Told when dictation starts and stops listening. The welcome composer
+   * keeps these controls in its More menu and holds that menu open while a
+   * dictation runs, so closing it cannot cut the recording off.
+   */
+  onListeningChange?: (listening: boolean) => void
 }
 
 // Environment support never changes after load, so the subscribe is a no-op;
@@ -79,7 +85,11 @@ const usableOnServer = () => true
  */
 export const VOICE_START_TIMEOUT_MS = 5000
 
-export function VoiceControls({ onTranscription, disabled }: VoiceControlsProps) {
+export function VoiceControls({
+  onTranscription,
+  disabled,
+  onListeningChange: reportListening,
+}: VoiceControlsProps) {
   const t = useTranslations("chat.composer.voice")
   const composerSessionId = useComposerSessionId()
   const settings = useSettingsStore((s) => s.settings)
@@ -132,6 +142,15 @@ export function VoiceControls({ onTranscription, disabled }: VoiceControlsProps)
   // Recording state surfaced by SpeechInput — drives the red button style,
   // the pulsing "listening" pill, and the aria labels.
   const [listening, setListening] = useState(false)
+  const listeningChangeRef = useRef(reportListening)
+  useEffect(() => {
+    listeningChangeRef.current = reportListening
+  }, [reportListening])
+  useEffect(() => {
+    listeningChangeRef.current?.(listening)
+  }, [listening])
+  // Unmounting mid-dictation ends it: say so, or a holder stays held.
+  useEffect(() => () => listeningChangeRef.current?.(false), [])
   const nativeMobile = usePlatform() === "mobile"
   const triggerRef = useRef<HTMLSpanElement>(null)
   // Set once the native microphone permission is known to be granted (or the

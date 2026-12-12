@@ -17,6 +17,7 @@ import { useChatStore } from "@/stores/chat"
 import type { ChatSession, SendContent } from "@cognia/agent-config-types"
 import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
+import type { ComposerMoreItem } from "./composer/bottom-toolbar"
 
 export interface ChatPaneGroupProps {
   /** All sessions (for resolving tab titles / character ids). */
@@ -77,8 +78,8 @@ export interface ChatPaneGroupProps {
   newChatExecutionControls?: ReactNode
   /** Context bar fused onto the welcome hero composer's top edge (`composer/context-bar.tsx`). */
   welcomeContextBarSlot?: ReactNode
-  /** Extra controls prepended into the welcome hero composer's toolbar row. */
-  welcomeComposerToolbar?: ReactNode
+  /** See `ChatView`'s `welcomeComposerMore`. */
+  welcomeComposerMore?: readonly ComposerMoreItem[]
   /** See `ChatView`'s `welcomeNotice`. */
   welcomeNotice?: ReactNode
   /** See `ChatView`'s `welcomeSendBlocked`. */
@@ -124,7 +125,7 @@ export function ChatPaneGroup({
   onOpenSettings,
   newChatExecutionControls,
   welcomeContextBarSlot,
-  welcomeComposerToolbar,
+  welcomeComposerMore,
   welcomeNotice,
   welcomeSendBlocked,
   welcomeRoomTeamId,
@@ -211,7 +212,7 @@ export function ChatPaneGroup({
         onOpenSettings={onOpenSettings}
         newChatExecutionControls={newChatExecutionControls}
         welcomeContextBarSlot={welcomeContextBarSlot}
-        welcomeComposerToolbar={welcomeComposerToolbar}
+        welcomeComposerMore={welcomeComposerMore}
         welcomeNotice={welcomeNotice}
         welcomeSendBlocked={welcomeSendBlocked}
         welcomeRoomTeamId={welcomeRoomTeamId}

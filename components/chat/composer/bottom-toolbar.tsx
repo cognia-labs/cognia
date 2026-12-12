@@ -48,7 +48,7 @@ import { WebGlobalStatusInline, WebSessionStatus } from "@/components/shell/web-
 import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
 import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { useOptionalCharacter } from "@/lib/data-hooks/context"
-import { memo, useRef, type ReactNode } from "react"
+import { memo, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { MoreHorizontalIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -91,6 +91,18 @@ import { SessionCostBadgeLive } from "@/components/chat/session-cost-badge-live"
 import { useComposerSessionId } from "./composer-session-context"
 import { SessionHostTargetChip } from "./session-host-target-chip"
 
+/**
+ * A row the host adds to the welcome composer's More menu: the character to
+ * start as, IM notify, voice (ADR-0270 §6).
+ */
+export interface ComposerMoreItem {
+  id: string
+  label: string
+  control: ReactNode
+  /** Whether a tap on the caption activates the control; off for a cluster. */
+  activatesControl?: boolean
+}
+
 interface BottomToolbarProps {
   session: ChatSession | null
   status?: ChatStatus
@@ -104,6 +116,15 @@ interface BottomToolbarProps {
   variant?: "default" | ComposerToolbarLayout
   /** Where the "No API key" badge sends the user — provider settings. */
   onOpenProviderSettings?: () => void
+  /**
+   * Set on the welcome composer, which has no conversation yet (ADR-0270 §6,
+   * after ADR-0268 §4): the row keeps the engine, model, effort and permission,
+   * and everything else — mode, routing, plugins, sandbox — goes into More,
+   * which always shows, followed by these host rows.
+   */
+  welcomeMore?: readonly ComposerMoreItem[]
+  /** Keep More open while something inside it is in use (a dictation). */
+  holdMoreOpen?: boolean
 }
 
 /**
@@ -116,6 +137,8 @@ export const BottomToolbar = memo(function BottomToolbar({
   status,
   variant = "default",
   onOpenProviderSettings,
+  welcomeMore,
+  holdMoreOpen,
 }: BottomToolbarProps) {
   // The workflow-editor session is the same discriminator that
   // `resolveSendOptions` keys on to inject workflow subagents + the graph
@@ -140,6 +163,8 @@ export const BottomToolbar = memo(function BottomToolbar({
       status={status}
       variant={variant}
       onOpenProviderSettings={onOpenProviderSettings}
+      welcomeMore={welcomeMore}
+      holdMoreOpen={holdMoreOpen}
     />
   )
 })
@@ -149,6 +174,8 @@ function GenericBottomToolbar({
   status: paneStatus,
   variant = "default",
   onOpenProviderSettings,
+  welcomeMore,
+  holdMoreOpen = false,
 }: BottomToolbarProps) {
   const t = useTranslations("chat.composer.toolbar")
   // The cost badge's token label lived with the header these moved out of.
@@ -236,19 +263,21 @@ function GenericBottomToolbar({
   const layout: ComposerToolbarLayout =
     exhausted && (fittedLayout === "embedded" || fittedLayout === "rail") ? "folded" : fittedLayout
   const tierActive = !onBuiltinRuntime
+  /** The welcome composer: only the per-turn answers and the engine stay out. */
+  const welcome = welcomeMore !== undefined
 
   /** The per-turn chips run icon-only — the words cost more than they teach. */
   const glyphChips = tier >= 2
   /** Mode + runtime keep their own zone left of the status cluster. */
   const shapeInline = tier <= 1
   /** Preset, sandbox and the plugin slots fold behind "⋯". */
-  const sessionFolded = tier >= 1
+  const sessionFolded = welcome || tier >= 1
   /** Agent mode joins the "⋯" group. */
-  const modeFolded = tier >= 2
+  const modeFolded = welcome || tier >= 2
   /** The Router + Fusion chip joins the "⋯" group — but never on a Squad-bound
       conversation, whose members each run their own models: the fold must not
       offer there a control the send path would ignore. */
-  const fusionFolded = tier >= 3 && !executor.squadId
+  const fusionFolded = (welcome || tier >= 3) && !executor.squadId
   /** The session-cost badge joins the "⋯" group (full form inside). */
   const costFolded = tier >= 3
   /** Session cost stays inline but drops to the `$x.xx` short form. */
@@ -527,6 +556,16 @@ function GenericBottomToolbar({
     ) : null
   /** Whether the row needs "⋯" even where every session control fits inline. */
   const moreOffered = sessionFolded || !!engineModeControl || !!projectActionsControl
+  // The host's welcome rows, after the toolbar's own.
+  const welcomeRows = (welcomeMore ?? []).map((item) => (
+    <ToolbarMenuRow
+      key={item.id}
+      label={item.label}
+      activatesControl={item.activatesControl ?? true}
+    >
+      {item.control}
+    </ToolbarMenuRow>
+  ))
 
   // Ambient session status that used to crowd the header: what this session
   // has cost, and the one credential state that would stop the next send. The
@@ -608,10 +647,16 @@ function GenericBottomToolbar({
       {sessionFolded && menuRow(t("moreMenu.sandbox"), sandboxIndicator)}
       {costFolded && !ambientOnRail && menuRow(t("moreMenu.cost"), costBadge(false))}
       {sessionFolded && menuRow(t("moreMenu.plugins"), pluginSlots, false)}
+      {welcomeRows}
     </div>
   )
   const overflowMenu = (ambientOnRail: boolean) => (
-    <ToolbarMoreMenu label={t("moreControls")} active={tierActive} disabled={isStreaming}>
+    <ToolbarMoreMenu
+      label={t("moreControls")}
+      active={tierActive}
+      disabled={isStreaming}
+      holdOpen={holdMoreOpen}
+    >
       {foldGroups(ambientOnRail)}
     </ToolbarMoreMenu>
   )
@@ -621,7 +666,12 @@ function GenericBottomToolbar({
   // one click away in the same disclosure the narrow layouts already use, in
   // their full labelled forms.
   const foldedMenu = (
-    <ToolbarMoreMenu label={t("moreControls")} active={tierActive} disabled={isStreaming}>
+    <ToolbarMoreMenu
+      label={t("moreControls")}
+      active={tierActive}
+      disabled={isStreaming}
+      holdOpen={holdMoreOpen}
+    >
       <div className="flex flex-col gap-0.5">
         {executor.squadId ? (
           menuRow(tComposition("label"), squadSummary)
@@ -643,6 +693,7 @@ function GenericBottomToolbar({
         {menuRow(t("moreMenu.credential"), credentialBadge(false))}
         {menuRow(t("moreMenu.context"), contextChip(false))}
         {menuRow(t("moreMenu.plugins"), pluginSlots, false)}
+        {welcomeRows}
       </div>
     </ToolbarMoreMenu>
   )
@@ -702,7 +753,7 @@ function GenericBottomToolbar({
       >
         {runConfigGroup}
         <ToolbarDivider />
-        {shapeInline && modeChip(false)}
+        {shapeInline && !modeFolded && modeChip(false)}
         {runtimeChip(glyphChips)}
         {!sessionFolded && presetControl}
         {!sessionFolded && (
@@ -761,7 +812,7 @@ function GenericBottomToolbar({
             className="flex min-w-0 shrink-[3] flex-nowrap items-center gap-0.5"
             data-testid="composer-shape-controls"
           >
-            {modeChip(false)}
+            {!modeFolded && modeChip(false)}
             {runtimeChip(false)}
             {!sessionFolded && presetControl}
           </div>
@@ -915,15 +966,28 @@ function ToolbarMoreMenu({
   label,
   active,
   disabled,
+  holdOpen = false,
   children,
 }: {
   label: string
   active: boolean
   disabled: boolean
+  /**
+   * Refuse to close while a control inside is in use: a dictation recorded
+   * from here would end the moment the popover unmounted its controls.
+   */
+  holdOpen?: boolean
   children: ReactNode
 }) {
+  const [open, setOpen] = useState(false)
   return (
-    <Popover>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && holdOpen) return
+        setOpen(next)
+      }}
+    >
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>

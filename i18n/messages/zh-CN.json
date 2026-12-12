@@ -9442,12 +9442,14 @@
         "modelTooltip": "当前模型 · 在「设置 → API Key」中切换",
         "moreControls": "更多控件",
         "moreMenu": {
+          "character": "角色",
           "context": "上下文",
           "cost": "花费",
           "credential": "API 密钥",
           "engineMode": "引擎模式",
           "mode": "Agent 模式",
           "model": "模型",
+          "notify": "IM 通知",
           "permission": "权限",
           "plugins": "插件",
           "preset": "预设",
@@ -9455,7 +9457,8 @@
           "routing": "路由",
           "runtime": "运行时",
           "sandbox": "沙盒",
-          "thinking": "思考"
+          "thinking": "思考",
+          "voice": "语音"
         },
         "noUsageYet": "尚未完成任何一轮对话 — 首次回复后开始统计 token。",
         "pluginExtensionOverflow": "更多插件操作",

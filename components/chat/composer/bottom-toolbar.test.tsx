@@ -1281,3 +1281,85 @@ describe("BottomToolbar — context ring on an agent's lane", () => {
     expect(mockContextIndicatorProps.at(-1)?.maxTokens).toBeUndefined()
   })
 })
+
+// ADR-0270 §6 (after ADR-0268 §4): the welcome composer has no conversation
+// yet. Its row keeps the engine, model, effort and permission; mode, routing,
+// plugins and sandbox go into More, which always shows, with the host's rows.
+describe("BottomToolbar — the welcome composer (ADR-0270 §6)", () => {
+  const welcomeMore = [
+    { id: "character", label: "Character", control: <button data-testid="row-character" /> },
+    {
+      id: "notify",
+      label: "IM notify",
+      activatesControl: false,
+      control: <span data-testid="row-notify" />,
+    },
+  ]
+
+  beforeEach(() => {
+    mockToolbarWidth = 900
+  })
+
+  it("keeps engine, model, effort and permission on the row and the rest in More", () => {
+    fusionChipVisible = true
+    try {
+      render(<BottomToolbar session={null} welcomeMore={welcomeMore} />)
+      expect(screen.getByTestId("composer-footer")).toHaveAttribute("data-toolbar-tier", "0")
+      expect(screen.getByTestId("agent-runtime-selector")).toBeInTheDocument()
+      expect(screen.getByTestId("permission-mode-indicator")).toBeInTheDocument()
+      expect(screen.queryByTestId("composition-chip")).toBeNull()
+      expect(screen.queryByTestId("fusion-mode-chip")).toBeNull()
+      expect(screen.queryByTestId("sandbox-shield")).toBeNull()
+
+      fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+      expect(screen.getByText("moreMenu.mode")).toBeInTheDocument()
+      expect(screen.getByTestId("composition-chip")).toHaveAttribute("data-layout", "combined")
+      expect(screen.getByText("moreMenu.routing")).toBeInTheDocument()
+      expect(screen.getByTestId("fusion-mode-chip")).toBeInTheDocument()
+      expect(screen.getByText("moreMenu.sandbox")).toBeInTheDocument()
+      expect(screen.getByText("moreMenu.plugins")).toBeInTheDocument()
+    } finally {
+      fusionChipVisible = false
+    }
+  })
+
+  it("lists the host's rows after its own, captioned", () => {
+    render(<BottomToolbar session={null} welcomeMore={welcomeMore} />)
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    const rows = screen.getAllByTestId("composer-toolbar-menu-row")
+    const character = rows.find((row) => within(row).queryByTestId("row-character"))
+    const notify = rows.find((row) => within(row).queryByTestId("row-notify"))
+    expect(character).toHaveTextContent("Character")
+    expect(character?.tagName).toBe("LABEL")
+    // A cluster's caption must not activate one of its buttons.
+    expect(notify?.tagName).toBe("DIV")
+    expect(rows.indexOf(character!)).toBeGreaterThan(
+      rows.findIndex((row) => within(row).queryByText("moreMenu.mode"))
+    )
+  })
+
+  it("offers More even with no host rows", () => {
+    render(<BottomToolbar session={null} welcomeMore={[]} />)
+    expect(screen.getByTestId("composer-toolbar-more")).toBeInTheDocument()
+  })
+
+  it("holds More open while something inside it is in use, then lets it close", () => {
+    const { rerender } = render(<BottomToolbar session={null} welcomeMore={welcomeMore} />)
+    fireEvent.click(screen.getByTestId("composer-toolbar-more"))
+    expect(screen.getByTestId("row-character")).toBeInTheDocument()
+
+    rerender(<BottomToolbar session={null} welcomeMore={welcomeMore} holdMoreOpen />)
+    fireEvent.keyDown(screen.getByTestId("row-character"), { key: "Escape" })
+    expect(screen.getByTestId("row-character")).toBeInTheDocument()
+
+    rerender(<BottomToolbar session={null} welcomeMore={welcomeMore} />)
+    fireEvent.keyDown(screen.getByTestId("row-character"), { key: "Escape" })
+    expect(screen.queryByTestId("row-character")).toBeNull()
+  })
+
+  it("leaves a conversation's toolbar as it was", () => {
+    render(<BottomToolbar session={session} />)
+    expect(screen.queryByTestId("composer-toolbar-more")).toBeNull()
+    expect(screen.getByTestId("composition-chip")).toHaveAttribute("data-layout", "split")
+  })
+})

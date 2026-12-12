@@ -11,7 +11,9 @@
  *   environment   ProjectEnvironment definition       (left)
  *   repository    workspace root + local checkout      (left)
  *   worktree      off | auto-named | manually named    (left)
- *   IM notify     bell toggle + "…" form panel         (right)
+ *
+ * IM notify is a flag on the new conversation, not part of where it runs: it
+ * lives in the welcome composer's More menu (`ImNotifyControl`, ADR-0270 §6).
  *
  * The workspace token is the SAME `WorkspaceSwitcher` the rail opens (its
  * `composer` trigger), not a picker of its own: a chat belongs to the active
@@ -24,8 +26,6 @@
  *     `create()` args (`environmentId`, `rootId`, `executionLocation`,
  *     `executionBase`, `worktreeName`).
  *   • the branch list calls `gitCheckoutBranch` for real in local mode.
- *   • the bell/“…“ panel read+write `useImNotifyStore`; armed sessions are
- *     pushed through `notifyConversationOverIM` by `ImNotifyInitializer`.
  */
 
 import { Surface } from "@/components/surface/surface"
@@ -33,18 +33,8 @@ import { WebSessionStatus } from "@/components/shell/web-status"
 import { WorkspaceSwitcher } from "@/components/shell/workspace-switcher"
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import {
-  BellIcon,
-  BellOffIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  EllipsisIcon,
-  FolderIcon,
-  GitBranchIcon,
-  LaptopIcon,
-} from "lucide-react"
+import { CheckIcon, ChevronRightIcon, FolderIcon, GitBranchIcon, LaptopIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
@@ -54,25 +44,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import { GitRefSelect } from "@/components/source-control/git-ref-select"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { listProjectEnvironments } from "@/lib/db/project-environments"
 import { gitBranches, gitCheckoutBranch, gitRefs } from "@/lib/git/commands"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { useLocalCheckoutPeers } from "@/hooks/chat/use-local-checkout-peers"
-import {
-  listNotifyConversations,
-  useImNotifyStore,
-  type NotifyConversation,
-} from "@/stores/chat/im-notify-store"
 import { cn } from "@/lib/utils"
 import type { GitBranch, GitRef } from "@/types/git"
 import type { Project } from "@/types"
 import type { ProjectEnvironment } from "@/types/project-environment"
 import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
-import type { ImNotifyEvent } from "@/stores/chat/im-notify-store"
 
 /** Shown while the git bridge is absent (plain `pnpm dev` in a browser). */
 const MOCK_BRANCHES = ["dev", "main"]
@@ -80,8 +63,6 @@ const MOCK_BRANCHES = ["dev", "main"]
 const NO_BRANCHES: GitBranch[] = []
 const NO_REFS: GitRef[] = []
 const NO_ENVS: ProjectEnvironment[] = []
-
-const NOTIFY_EVENTS: readonly ImNotifyEvent[] = ["done", "error", "attention"]
 
 // ---------------------------------------------------------------------------
 
@@ -94,8 +75,6 @@ interface ContextBarModel {
   checkoutBranch: (name: string) => void
   /** All refs for the worktree gitRef base picker. */
   refs: GitRef[]
-  /** Bound IM conversations for the notify channel picker. */
-  conversations: NotifyConversation[]
   /** Enabled ProjectEnvironment definitions of the active workspace. */
   environments: ProjectEnvironment[]
   /** Conversations with a turn running directly in the selected checkout. */
@@ -118,7 +97,6 @@ function useContextBarData(
     projectId: string
     list: ProjectEnvironment[]
   } | null>(null)
-  const [conversations, setConversations] = useState<NotifyConversation[]>([])
 
   useEffect(() => {
     if (!selectedRootPath) return
@@ -155,19 +133,6 @@ function useContextBarData(
     }
   }, [projectId])
 
-  useEffect(() => {
-    let alive = true
-    void listNotifyConversations().then(
-      (list) => {
-        if (alive) setConversations(list)
-      },
-      () => undefined
-    )
-    return () => {
-      alive = false
-    }
-  }, [])
-
   const branches =
     rootData !== null && rootData.path === selectedRootPath ? rootData.branches : NO_BRANCHES
   const refs = rootData !== null && rootData.path === selectedRootPath ? rootData.refs : NO_REFS
@@ -201,7 +166,6 @@ function useContextBarData(
     currentBranch,
     checkoutBranch,
     refs,
-    conversations,
     environments,
     localPeers,
   }
@@ -224,8 +188,6 @@ interface ControlProps {
   onExecutionChange: (value: NewChatExecutionSelection) => void
   t: Translate
   tExec: Translate
-  /** Platform display names — `inbox.platformBadge.names`, keyed by PlatformKind. */
-  tPlatform: Translate
 }
 
 /** A worktree name is a Git branch name — same ruleset the host enforces. */
@@ -635,139 +597,6 @@ function PrBaseEditor({
 }
 
 // ---------------------------------------------------------------------------
-// Notify controls — backed by `useImNotifyStore`, not local state.
-// ---------------------------------------------------------------------------
-
-function NotifyToggle() {
-  const t = useTranslations("chat.empty.contextBar")
-  const enabled = useImNotifyStore((s) => s.enabled)
-  const setEnabled = useImNotifyStore((s) => s.setEnabled)
-  return (
-    <button
-      type="button"
-      aria-label={t("notifyImDone")}
-      aria-pressed={enabled}
-      onClick={() => setEnabled(!enabled)}
-      data-testid="ctxbar-notify"
-      className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-    >
-      {/* The state swap mounts a fresh icon element, so the ring/mute
-          animation re-fires on every toggle — not just the click path, the
-          "…" panel's Switch lands here too. */}
-      {enabled ? (
-        <BellIcon aria-hidden className="im-bell-ring size-3.5 shrink-0 text-primary" />
-      ) : (
-        <BellOffIcon aria-hidden className="im-bell-mute size-3.5 shrink-0" />
-      )}
-      <span className="whitespace-nowrap">{t("notifyIm")}</span>
-    </button>
-  )
-}
-
-/** Which bound IM conversation the ping lands in — `null` = auto. */
-function NotifyChannelSelect({
-  model,
-  t,
-  tPlatform,
-}: Pick<ControlProps, "model" | "t" | "tPlatform">) {
-  const enabled = useImNotifyStore((s) => s.enabled)
-  const conversationKey = useImNotifyStore((s) => s.conversationKey)
-  const setConversationKey = useImNotifyStore((s) => s.setConversationKey)
-  return (
-    <Select
-      value={conversationKey ?? "auto"}
-      onValueChange={(v) => setConversationKey(v === "auto" ? null : v)}
-      disabled={!enabled || model.conversations.length === 0}
-    >
-      <SelectTrigger
-        size="sm"
-        className={CHIP_TRIGGER}
-        aria-label={t("notifyChannel")}
-        data-testid="ctxbar-notify-channel"
-      >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent align="start">
-        <SelectItem value="auto">{t("notifyChannelAuto")}</SelectItem>
-        {model.conversations.map((c) => (
-          <SelectItem key={c.conversationKey} value={c.conversationKey}>
-            {`${c.adapterName} · ${tPlatform(c.platform)}`}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  )
-}
-
-const NOTIFY_EVENT_KEYS: Record<ImNotifyEvent, string> = {
-  done: "notifyOn.done",
-  error: "notifyOn.error",
-  attention: "notifyOn.attention",
-}
-
-// ---------------------------------------------------------------------------
-
-/** The labelled form-rows body inside the trailing "…" panel. Notify config
-    does not need a checkout, so this takes the narrow slice it actually reads. */
-function ContextPanelBody({
-  model,
-  t,
-  tPlatform,
-}: Pick<ControlProps, "model" | "t" | "tPlatform">) {
-  const enabled = useImNotifyStore((s) => s.enabled)
-  const setEnabled = useImNotifyStore((s) => s.setEnabled)
-  const events = useImNotifyStore((s) => s.events)
-  const toggleEvent = useImNotifyStore((s) => s.toggleEvent)
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-3">
-        <span className="w-20 shrink-0 text-xs text-muted-foreground">{t("notifyIm")}</span>
-        <Switch checked={enabled} onCheckedChange={setEnabled} aria-label={t("notifyImDone")} />
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <span className="w-20 shrink-0 text-xs text-muted-foreground">{t("notifyChannel")}</span>
-        <div className="flex min-w-0 flex-1 justify-end">
-          <NotifyChannelSelect model={model} t={t} tPlatform={tPlatform} />
-        </div>
-      </div>
-      {model.conversations.length === 0 ? (
-        <p className="text-[11px] leading-relaxed text-muted-foreground/80">
-          {t("notifyNoChannels")}
-        </p>
-      ) : null}
-      {/* Three chips don't fit beside a left label — this row stacks. */}
-      <div className="flex flex-col gap-1.5">
-        <span className="text-xs text-muted-foreground">{t("notifyWhen")}</span>
-        <div
-          role="group"
-          aria-label={t("notifyWhen")}
-          className={cn("flex flex-wrap gap-1", !enabled && "pointer-events-none opacity-50")}
-        >
-          {NOTIFY_EVENTS.map((event) => {
-            const active = events[event]
-            return (
-              <Button
-                key={event}
-                type="button"
-                size="sm"
-                variant={active ? "secondary" : "ghost"}
-                className="h-6 px-2 text-xs"
-                aria-pressed={active}
-                disabled={!enabled}
-                onClick={() => toggleEvent(event)}
-              >
-                {t(NOTIFY_EVENT_KEYS[event])}
-              </Button>
-            )
-          })}
-        </div>
-      </div>
-      <p className="text-[11px] leading-relaxed text-muted-foreground/80">{t("appliesToNew")}</p>
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------
 
 export interface ContextBarProps {
   execution: NewChatExecutionSelection
@@ -779,7 +608,6 @@ export interface ContextBarProps {
 export function ContextBar({ execution, onExecutionChange, project }: ContextBarProps) {
   const t = useTranslations("chat.empty.contextBar")
   const tExec = useTranslations("chat.empty.execution")
-  const tPlatform = useTranslations("inbox.platformBadge.names")
   const tWorkspace = useTranslations("workspace")
 
   const selectedRoot = project
@@ -788,9 +616,7 @@ export function ContextBar({ execution, onExecutionChange, project }: ContextBar
   const model = useContextBarData(project, selectedRoot?.path)
 
   const shared: ControlProps | null =
-    project && selectedRoot
-      ? { model, project, execution, onExecutionChange, t, tExec, tPlatform }
-      : null
+    project && selectedRoot ? { model, project, execution, onExecutionChange, t, tExec } : null
 
   return (
     <>
@@ -873,27 +699,7 @@ export function ContextBar({ execution, onExecutionChange, project }: ContextBar
             </span>
           </>
         )}
-        {/* The sentence tokens are the execution context; notify is a flag, so
-            it parks with the overflow on the right rather than in the sentence. */}
         <WebSessionStatus host="context" />
-        <div className="ms-auto flex shrink-0 items-center ps-1">
-          <NotifyToggle />
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                aria-label={t("moreOptions")}
-                data-testid="ctxbar-more"
-                className="flex h-7 items-center rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-              >
-                <EllipsisIcon aria-hidden className="size-3.5" />
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-80" data-testid="ctxbar-panel">
-              <ContextPanelBody model={model} t={t} tPlatform={tPlatform} />
-            </PopoverContent>
-          </Popover>
-        </div>
       </Surface>
     </>
   )

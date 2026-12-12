@@ -244,6 +244,20 @@ describe("VoiceControls", () => {
     expect(screen.getByTestId("speech-input")).toHaveAttribute("aria-label", "stopListening")
   })
 
+  // The welcome's More menu holds itself open while a dictation runs.
+  it("tells its holder when dictation starts, and that it stopped when unmounted", async () => {
+    const user = userEvent.setup()
+    const onListeningChange = jest.fn()
+    const { unmount } = renderWithTooltipProvider(
+      <VoiceControls onTranscription={() => {}} onListeningChange={onListeningChange} />
+    )
+    expect(onListeningChange).toHaveBeenLastCalledWith(false)
+    await user.click(screen.getByTestId("speech-input"))
+    expect(onListeningChange).toHaveBeenLastCalledWith(true)
+    unmount()
+    expect(onListeningChange).toHaveBeenLastCalledWith(false)
+  })
+
   it("labels the mic as unsupported when Speech Recognition is unavailable", () => {
     ;(globalThis as Record<string, unknown>).__mockSpeechMode = "none"
     renderWithTooltipProvider(<VoiceControls onTranscription={() => {}} />)

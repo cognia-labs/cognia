@@ -4,12 +4,22 @@ import type { TextInputContext } from "@/components/ai-elements/prompt-input"
 
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 
-import { VoiceTranscriptionBridge } from "./voice-transcription-bridge"
+import { VoiceTranscriptionBridge, WelcomeVoiceTranscription } from "./voice-transcription-bridge"
 
 let transcribe: ((text: string) => void) | null = null
 const voiceProps = jest.fn()
+// The welcome's row reads the box's text handle from the prompt input.
+let mockContextText: TextInputContext
+jest.mock("@/components/ai-elements/prompt-input", () => ({
+  usePromptInputController: () => ({ textInput: mockContextText }),
+}))
+
 jest.mock("./voice-controls", () => ({
-  VoiceControls: (props: { disabled?: boolean; onTranscription: (text: string) => void }) => {
+  VoiceControls: (props: {
+    disabled?: boolean
+    onTranscription: (text: string) => void
+    onListeningChange?: (listening: boolean) => void
+  }) => {
     voiceProps(props)
     transcribe = props.onTranscription
     return null
@@ -69,4 +79,15 @@ it("routes a late transcript back to the conversation it was recorded in", () =>
     prompt: "said while in A",
     mode: "append",
   })
+})
+
+it("gives the welcome's More row a dictation into the box it sits under", () => {
+  mockContextText = textInputWith("draft")
+  const onListeningChange = jest.fn()
+  render(<WelcomeVoiceTranscription disabled onListeningChange={onListeningChange} />)
+  expect(voiceProps).toHaveBeenLastCalledWith(
+    expect.objectContaining({ disabled: true, onListeningChange })
+  )
+  transcribe?.("hello")
+  expect(mockContextText.value).toBe("draft hello")
 })

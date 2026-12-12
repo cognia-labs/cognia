@@ -9442,12 +9442,14 @@
         "modelTooltip": "Active model · change in Settings → API Key",
         "moreControls": "More controls",
         "moreMenu": {
+          "character": "Character",
           "context": "Context",
           "cost": "Cost",
           "credential": "API key",
           "engineMode": "Engine mode",
           "mode": "Agent mode",
           "model": "Model",
+          "notify": "IM notify",
           "permission": "Permissions",
           "plugins": "Plugins",
           "preset": "Preset",
@@ -9455,7 +9457,8 @@
           "routing": "Routing",
           "runtime": "Runtime",
           "sandbox": "Sandbox",
-          "thinking": "Thinking"
+          "thinking": "Thinking",
+          "voice": "Voice"
         },
         "noUsageYet": "No turn has completed yet — token counts appear after the first reply.",
         "pluginExtensionOverflow": "More plugin actions",

@@ -19,7 +19,7 @@
  * fills the shell's content slot.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
@@ -28,7 +28,6 @@ import { toast } from "sonner"
 
 import { ChatPaneGroup } from "@/components/chat/chat-pane-group"
 import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ContextBar } from "@/components/chat/composer/context-bar"
 import { useNewChatExecution } from "@/hooks/chat/use-new-chat-execution"
 import { ChannelList } from "@/components/desktop/channel-list"
@@ -44,6 +43,8 @@ import { onComposerMentionRequest } from "@/lib/chat/composer-mention-request"
 import { useAgentChat, useSessions, useTeamChat } from "@/hooks/chat"
 import { useChatStore } from "@/stores/chat"
 import { useImNotifyStore } from "@/stores/chat/im-notify-store"
+import { ImNotifyControl } from "@/components/chat/composer/im-notify-control"
+import type { ComposerMoreItem } from "@/components/chat/composer/bottom-toolbar"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import { useSettingsStore } from "@/stores/settings"
 import { DEFAULT_SIDEBAR_SIDE } from "@/types/shell/sidebar"
@@ -594,6 +595,36 @@ export function DesktopChatWorkspace() {
   // (`lib/chat/composer-mention-request.ts`).
   useEffect(() => onComposerMentionRequest((name) => composerRef.current?.insertMention(name)), [])
 
+  // The welcome composer's own More rows (ADR-0270 §6): the character to start
+  // as, and IM notify for the conversation it starts. Engine, model, effort
+  // and permission stay on its row.
+  const welcomeComposerMore = useMemo<readonly ComposerMoreItem[]>(
+    () => [
+      {
+        id: "character",
+        label: tChat("composer.toolbar.moreMenu.character"),
+        control: (
+          <button
+            type="button"
+            onClick={() => setCharacterPickerOpen(true)}
+            data-testid="welcome-character-entry"
+            className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+          >
+            <UserRoundIcon aria-hidden className="size-3.5" />
+            {tChat("empty.characterEntry")}
+          </button>
+        ),
+      },
+      {
+        id: "notify",
+        label: tChat("composer.toolbar.moreMenu.notify"),
+        activatesControl: false,
+        control: <ImNotifyControl />,
+      },
+    ],
+    [tChat]
+  )
+
   const handleCharacterPick = useCallback(
     async (c: Character) => {
       log.info("character-picker pick", { characterId: c.id })
@@ -723,25 +754,7 @@ export function DesktopChatWorkspace() {
                         project={activeProject}
                       />
                     }
-                    welcomeComposerToolbar={
-                      /* The "chat as a character" door New chat used to be.
-                         It lives in the welcome composer's toolbar — picking
-                         still creates that character's conversation directly. */
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label={tChat("empty.characterEntry")}
-                            onClick={() => setCharacterPickerOpen(true)}
-                            data-testid="welcome-character-entry"
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                          >
-                            <UserRoundIcon aria-hidden className="size-3.5" />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">{tChat("empty.characterEntry")}</TooltipContent>
-                      </Tooltip>
-                    }
+                    welcomeComposerMore={welcomeComposerMore}
                     composerRef={composerRef}
                     runtimeNotice={
                       composerDisabled ? (

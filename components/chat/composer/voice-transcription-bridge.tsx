@@ -1,9 +1,13 @@
 "use client"
 import { memo, useCallback, useEffect, useRef } from "react"
 
-import type { TextInputContext } from "@/components/ai-elements/prompt-input"
+import {
+  usePromptInputController,
+  type TextInputContext,
+} from "@/components/ai-elements/prompt-input"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 
+import { useLatestTextInput } from "./hooks/use-latest-text-input"
 import { VoiceControls } from "./voice-controls"
 
 /**
@@ -26,11 +30,14 @@ export const VoiceTranscriptionBridge = memo(function VoiceTranscriptionBridge({
   disabled,
   textInput,
   destinationKey,
+  onListeningChange,
 }: {
   disabled?: boolean
   textInput: TextInputContext
   /** The conversation this composer shows; `null` for the welcome composer. */
   destinationKey: string | null
+  /** See `VoiceControls.onListeningChange`. */
+  onListeningChange?: (listening: boolean) => void
 }) {
   const currentRef = useRef(destinationKey)
   useEffect(() => {
@@ -62,6 +69,32 @@ export const VoiceTranscriptionBridge = memo(function VoiceTranscriptionBridge({
       key={destinationKey ?? ""}
       disabled={disabled}
       onTranscription={onTranscription}
+      onListeningChange={onListeningChange}
     />
   )
 })
+
+/**
+ * The welcome composer's voice row in its More menu (ADR-0270 §6). The menu
+ * sits outside the box, so this reads the box's text handle from the prompt
+ * input it is rendered under; it is mounted only while the menu is open, which
+ * the composer holds open for as long as a dictation runs.
+ */
+export function WelcomeVoiceTranscription({
+  disabled,
+  onListeningChange,
+}: {
+  disabled?: boolean
+  onListeningChange: (listening: boolean) => void
+}) {
+  const controller = usePromptInputController()
+  const textInput = useLatestTextInput(controller.textInput)
+  return (
+    <VoiceTranscriptionBridge
+      disabled={disabled}
+      textInput={textInput}
+      destinationKey={null}
+      onListeningChange={onListeningChange}
+    />
+  )
+}

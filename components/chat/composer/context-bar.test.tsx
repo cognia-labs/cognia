@@ -27,7 +27,6 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { useState } from "react"
 
 import { ContextBar } from "./context-bar"
-import { useImNotifyStore } from "@/stores/chat/im-notify-store"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 import type { Project } from "@/types"
 
@@ -44,15 +43,6 @@ jest.mock("@/lib/git/commands", () => ({
 const listProjectEnvironments = jest.fn()
 jest.mock("@/lib/db/project-environments", () => ({
   listProjectEnvironments: (...a: unknown[]) => listProjectEnvironments(...a),
-}))
-
-const convToArray = jest.fn()
-jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ connectorConversationStates: { toArray: convToArray } }),
-}))
-const listAdapterInstances = jest.fn()
-jest.mock("@/lib/db/adapter-instances", () => ({
-  listAdapterInstances: () => listAdapterInstances(),
 }))
 
 // Which conversations count as running in the checkout is the hook's suite.
@@ -134,14 +124,6 @@ beforeEach(() => {
   ])
   gitCheckoutBranch.mockResolvedValue(undefined)
   listProjectEnvironments.mockResolvedValue([])
-  convToArray.mockResolvedValue([])
-  listAdapterInstances.mockResolvedValue([])
-  useImNotifyStore.setState({
-    enabled: false,
-    conversationKey: null,
-    events: { done: true, error: true, attention: false },
-    armed: {},
-  })
 })
 
 describe("ContextBar", () => {
@@ -160,8 +142,9 @@ describe("ContextBar", () => {
     const bar = screen.getByTestId("context-bar")
     expect(within(bar).getByTestId("ctxbar-repo")).toBeInTheDocument()
     expect(within(bar).getByTestId("ctxbar-worktree")).toBeInTheDocument()
-    expect(within(bar).getByTestId("ctxbar-notify")).toBeInTheDocument()
-    expect(within(bar).getByTestId("ctxbar-more")).toBeInTheDocument()
+    // IM notify is a flag on the conversation, in the composer's More
+    // (ADR-0270 §6), not a token of where it runs.
+    expect(within(bar).queryByTestId("im-notify-control")).not.toBeInTheDocument()
     // Repository sits left of the worktree token.
     const repo = within(bar).getByTestId("ctxbar-repo")
     const worktree = within(bar).getByTestId("ctxbar-worktree")
@@ -359,7 +342,7 @@ describe("ContextBar", () => {
     expect(screen.queryByRole("spinbutton")).toBeNull()
   })
 
-  it("shows the rootless hint and keeps notify + overflow available", async () => {
+  it("shows the rootless hint with the door to open a folder", async () => {
     await renderBar({ project: { id: "p1", roots: [] } as unknown as Project })
     expect(screen.queryByTestId("ctxbar-repo")).not.toBeInTheDocument()
     expect(screen.getByTestId("ctxbar-managed-hint")).toHaveTextContent("Worktree")
@@ -377,74 +360,6 @@ describe("ContextBar", () => {
     fireEvent.click(screen.getByTestId("ctxbar-open-folder"))
     window.removeEventListener("cognia:workspace-dialog:request", onReq)
     expect(seen).toEqual(["openFolder"])
-    expect(screen.getByTestId("ctxbar-notify")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("ctxbar-more"))
-    const panel = await screen.findByTestId("ctxbar-panel")
-    expect(within(panel).getByText("IM notify")).toBeInTheDocument()
-  })
-
-  it("toggles IM notify into the persisted store", async () => {
-    await renderBar()
-    fireEvent.click(screen.getByTestId("ctxbar-notify"))
-    expect(useImNotifyStore.getState().enabled).toBe(true)
-  })
-
-  // The icon element remounts on each state swap so its one-shot animation
-  // re-fires: arming rings the bell, muting tilts it still.
-  it("replays the bell's ring/mute animation classes on each toggle", async () => {
-    await renderBar()
-    const toggle = screen.getByTestId("ctxbar-notify")
-    expect(toggle.querySelector("svg")).toHaveClass("im-bell-mute")
-    fireEvent.click(toggle)
-    expect(toggle.querySelector("svg")).toHaveClass("im-bell-ring")
-    fireEvent.click(toggle)
-    expect(toggle.querySelector("svg")).toHaveClass("im-bell-mute")
-  })
-
-  it("lists real bound conversations in the send-via picker", async () => {
-    convToArray.mockResolvedValue([
-      {
-        conversationKey: "ck1",
-        adapterId: "a1",
-        deliveryReadiness: "all_messages_verified",
-        deliveryTarget: {
-          address: {
-            conversationKey: "ck1",
-            platform: "lark",
-            adapterId: "a1",
-            scopeKind: "private",
-            containerId: "c",
-          },
-          conversationRef: {},
-          refreshedAt: 0,
-        },
-      },
-    ])
-    listAdapterInstances.mockResolvedValue([
-      { id: "a1", type: "lark", displayName: "Lark Bot", enabled: true },
-    ])
-    useImNotifyStore.setState({ enabled: true })
-    await renderBar()
-    fireEvent.click(screen.getByTestId("ctxbar-more"))
-    fireEvent.click(await screen.findByTestId("ctxbar-notify-channel"))
-    fireEvent.click(await screen.findByText(/Lark Bot/))
-    expect(useImNotifyStore.getState().conversationKey).toBe("ck1")
-  })
-
-  it("shows the no-channels hint and disables send-via when nothing is bound", async () => {
-    useImNotifyStore.setState({ enabled: true })
-    await renderBar()
-    fireEvent.click(screen.getByTestId("ctxbar-more"))
-    expect(await screen.findByText(/No bound IM conversations yet/)).toBeInTheDocument()
-    expect(screen.getByTestId("ctxbar-notify-channel")).toBeDisabled()
-  })
-
-  it("writes notify-when chips into the persisted event prefs", async () => {
-    useImNotifyStore.setState({ enabled: true })
-    await renderBar()
-    fireEvent.click(screen.getByTestId("ctxbar-more"))
-    fireEvent.click(await screen.findByRole("button", { name: "Needs input" }))
-    expect(useImNotifyStore.getState().events.attention).toBe(true)
   })
 })
 

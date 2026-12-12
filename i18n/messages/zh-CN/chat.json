@@ -1115,7 +1115,10 @@
         "sandbox": "沙盒",
         "thinking": "思考",
         "engineMode": "引擎模式",
-        "projectActions": "项目动作"
+        "projectActions": "项目动作",
+        "character": "角色",
+        "notify": "IM 通知",
+        "voice": "语音"
       },
       "noUsageYet": "尚未完成任何一轮对话 — 首次回复后开始统计 token。",
       "pluginExtensionOverflow": "更多插件操作",

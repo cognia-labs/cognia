@@ -15,6 +15,7 @@ import {
 import { useTranslations } from "next-intl"
 import { AlertTriangle, MessageCircleMore } from "lucide-react"
 import { Composer, type ComposerHandle, type ComposerTurnMetadata } from "./composer"
+import type { ComposerMoreItem } from "./composer/bottom-toolbar"
 import type { ComposerWorkflowMention } from "./composer-trigger"
 import { usePlatform } from "@/hooks/use-platform"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
@@ -128,6 +129,8 @@ import {
  */
 /** Curated hero hints (`chat.empty.hints.hN`) that assume a repo to work in. */
 const WORKSPACE_HINT_NUMBERS: ReadonlySet<number> = new Set([1, 2, 3, 4, 5, 6])
+/** A stable empty list, so the hero composer's More rows keep their identity. */
+const NO_MORE_ITEMS: readonly ComposerMoreItem[] = []
 
 // Loaded only when a turn fails in a way the harness could explain; the chip
 // pulls in the run-start dialog, which the common path never needs.
@@ -292,15 +295,16 @@ interface ChatPaneProps {
   /** Execution picker rendered on the no-session welcome surface. */
   newChatExecutionControls?: ReactNode
   /**
-   * Context bar fused onto the welcome hero composer's top edge — execution
-   * environment, base/branch, IM notify (`composer/context-bar.tsx`).
+   * Context bar fused onto the welcome hero composer's top edge — workspace,
+   * environment, repository, worktree (`composer/context-bar.tsx`).
    */
   welcomeContextBarSlot?: ReactNode
   /**
-   * Extra controls prepended into the welcome hero composer's toolbar row
-   * (before `BottomToolbar`) — currently the character-entry button.
+   * The shell's rows for the welcome composer's More menu (ADR-0270 §6): the
+   * character to start as, IM notify. The hero composer always runs the
+   * welcome toolbar, with or without them.
    */
-  welcomeComposerToolbar?: ReactNode
+  welcomeComposerMore?: readonly ComposerMoreItem[]
   /**
    * A notice on the welcome, above its composer — the shell's missing-model
    * card (ADR-0270 §8). Drawn on the home and in an empty conversation.
@@ -505,7 +509,7 @@ function ChatPaneContent({
   onOpenSettings,
   newChatExecutionControls,
   welcomeContextBarSlot,
-  welcomeComposerToolbar,
+  welcomeComposerMore,
   welcomeNotice,
   welcomeSendBlocked,
   welcomeRoomTeamId,
@@ -1088,7 +1092,7 @@ function ChatPaneContent({
                   onStop={composerStop}
                   disabled={composerDisabled}
                   sendBlocked={welcomeSendBlocked}
-                  toolbar={welcomeComposerToolbar}
+                  welcomeMore={welcomeComposerMore ?? NO_MORE_ITEMS}
                   routing={heroRouting}
                 />
               </div>

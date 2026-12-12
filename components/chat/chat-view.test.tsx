@@ -2002,6 +2002,36 @@ describe("ChatPane — welcome personalization reaches the welcome page", () => 
     expect(mockComposerProps.at(-1)).toMatchObject({ placement: "hero", sendBlocked: true })
   })
 
+  // ADR-0270 §6: the hero composer runs the welcome toolbar (engine, model,
+  // effort, permission on the row; the rest in More), with the shell's rows.
+  it("runs the hero composer's welcome toolbar with the shell's More rows", () => {
+    const welcomeComposerMore = [{ id: "character", label: "Character", control: <button /> }]
+    render(
+      <ChatPane
+        {...makeProps()}
+        activeSession={null}
+        onHeroSend={jest.fn()}
+        welcomeComposerMore={welcomeComposerMore}
+      />
+    )
+    mockComposerProps.length = 0
+    render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
+    expect(mockComposerProps.at(-1)?.welcomeMore).toBe(welcomeComposerMore)
+  })
+
+  it("runs the welcome toolbar even when the shell adds no More rows", () => {
+    render(<ChatPane {...makeProps()} activeSession={null} onHeroSend={jest.fn()} />)
+    mockComposerProps.length = 0
+    render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
+    expect(mockComposerProps.at(-1)?.welcomeMore).toEqual([])
+  })
+
+  it("leaves a conversation's composer on its everyday toolbar", () => {
+    mockComposerProps.length = 0
+    render(<ChatPane {...makeProps()} />)
+    expect(mockComposerProps.at(-1)).not.toHaveProperty("welcomeMore")
+  })
+
   // ADR-0270 §6: a starter fills the box and never sends.
   it("puts a picked starter into the hero composer instead of sending it", () => {
     const onHeroSend = jest.fn()
