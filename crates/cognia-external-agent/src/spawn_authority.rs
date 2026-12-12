@@ -25,6 +25,23 @@ impl PlacementBinding {
     }
 }
 
+/// Who caused a start (ADR-0248): a person's own act, or work derived from
+/// one (a schedule, a bot, a workflow, a team, a coordinator thread, a retry).
+///
+/// The door that admits the work declares it, and the Host takes that
+/// declaration only from code it ships itself: a person's brain, and a
+/// single-user Host's own app. A device on a multi-user Host that declares
+/// one is refused (ADR-0269 §4, decided 2026-12-12). The Host then stamps it
+/// on the placement, never accepting it there from a caller. A start that
+/// names none is derived, which can only make a person wait.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionOrigin {
+    Person,
+    #[default]
+    Derived,
+}
+
 /// A standing decision carried in process memory from admission to dispatch.
 /// Deliberately not deserializable: renderer args cannot grant mount or
 /// credential permissions. Later commands obtain a fresh standing decision.
@@ -206,6 +223,14 @@ mod tests {
         assert_eq!(decision.authorize_inputs([], [], true), Err("credential_use_forbidden"));
         decision.actions.push("credential.use".into());
         assert_eq!(decision.authorize_inputs(["OPENCODE_CONFIG_CONTENT"], ["--config=auth.json"], true), Ok(()));
+    }
+
+    #[test]
+    fn an_origin_reads_as_the_steer_queue_writes_it_and_defaults_to_derived() {
+        assert_eq!(serde_json::to_value(ExecutionOrigin::Person).unwrap(), serde_json::json!("person"));
+        assert_eq!(serde_json::from_value::<ExecutionOrigin>(serde_json::json!("derived")).unwrap(), ExecutionOrigin::Derived);
+        assert!(serde_json::from_value::<ExecutionOrigin>(serde_json::json!("interactive")).is_err());
+        assert_eq!(ExecutionOrigin::default(), ExecutionOrigin::Derived);
     }
 
     #[test]

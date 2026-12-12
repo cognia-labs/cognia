@@ -71,9 +71,17 @@ fn authorize(
 #[tauri::command]
 pub async fn spawn_external_agent(
     mut config: ExternalAgentSpawnConfig,
+    origin: Option<external_agent::spawn_authority::ExecutionOrigin>,
     state: State<'_, external_agent::commands::ExternalAgentState>,
     app: AppHandle,
 ) -> Result<String, String> {
+    // ADR-0269 §4: this is a single-user Host's own app, so the origin its
+    // door declared stands; one already on the placement was not stamped here.
+    if let Some(placement) = config.sandbox.as_mut() {
+        placement
+            .stamp_origin(origin.unwrap_or_default())
+            .map_err(str::to_string)?;
+    }
     let mut authority = if config
         .env
         .contains_key(external_agent::gateway_task::PAYLOAD_ENV)

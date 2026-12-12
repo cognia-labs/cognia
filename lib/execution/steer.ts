@@ -32,7 +32,8 @@ import type { AutomatedTurnProducer } from "@cognia/agent-config-types/automated
 import { getExecutionRun, listChildExecutionRuns, listExecutionRuns } from "@/lib/db/execution-runs"
 import { steerTextOf } from "@/lib/chat/steer"
 import { isLiveRunStatus } from "./run-status"
-import { steerDisposition, type DerivedSteerSource, type SteerOrigin } from "./steer-queue"
+import type { ExecutionOrigin } from "@/types/execution/origin"
+import { steerDisposition, type DerivedSteerSource } from "./steer-queue"
 import type { SteerDegradedReason, SteerDeliverySummary } from "./run-control"
 import type { ExecutionRun, ExecutionRunKind } from "@/types/execution/run"
 
@@ -41,7 +42,7 @@ export type SteerTarget = { runId: string } | { sessionId: string }
 
 export interface SteerRequest {
   target: SteerTarget
-  origin: SteerOrigin
+  origin: ExecutionOrigin
   /** Text, or content blocks for a conversation's turn (an IM message with images). */
   content: SendContent
   /** The platform message this input came from, for the sidecar's dedupe. */

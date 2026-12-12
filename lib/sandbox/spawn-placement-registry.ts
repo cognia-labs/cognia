@@ -44,6 +44,7 @@
  */
 
 import type { SandboxPlacement } from "@/types/sandbox/environment-spec"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 
 /**
  * Current placements by agent id.
@@ -157,10 +158,71 @@ export function pendingSpawnPlacementIds(): string[] {
   return [...current.keys()]
 }
 
-/** Drop every placement and every spawn record. Tests only. */
+/**
+ * Agents a person is waiting on right now, with how many of that person's
+ * turns are (ADR-0269 §4).
+ *
+ * A start is a person's when the door that admitted the work was a person's
+ * own act (ADR-0248): a composer send, a person's brain answering a member's
+ * message. Such a door holds the agent for as long as its turn runs, and any
+ * spawn of that agent meanwhile (the first connect, a reconnect, a crash
+ * respawn the turn waits on) declares `person`. Every other spawn — a
+ * schedule, a bot, a coordinator thread, a recovery nobody waits on — is
+ * derived, the default, so a door that forgets to hold can only make a person
+ * wait, never let automation take a person's share.
+ */
+const personHolds = new Map<string, number>()
+
+/**
+ * Mark `agentId` as one a person is waiting on until the returned release is
+ * called. Counted, so two of a person's turns on one agent each hold it.
+ */
+export function holdPersonSpawn(agentId: string): () => void {
+  personHolds.set(agentId, (personHolds.get(agentId) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const left = (personHolds.get(agentId) ?? 1) - 1
+    if (left > 0) personHolds.set(agentId, left)
+    else personHolds.delete(agentId)
+  }
+}
+
+/**
+ * The origin a spawn of `processId` declares: `person` while a person holds
+ * its agent — by exact id, or by the `<agentId>:` session prefix Pi's
+ * per-session processes use ({@link sessionPlacement}) — else `derived`.
+ */
+export function spawnOriginFor(processId: string): ExecutionOrigin {
+  if (personHolds.has(processId)) return "person"
+  for (const agentId of personHolds.keys()) {
+    if (processId.startsWith(`${agentId}:`)) return "person"
+  }
+  return "derived"
+}
+
+/**
+ * The `spawn_external_agent` arguments with the origin the spawn declares,
+ * for a Host that takes this app's word for it: the desktop's own process,
+ * or a headless Host's own brain. Only a placed spawn carries one — an
+ * unplaced spawn takes no capacity lease — so the off path stays the same
+ * object, byte for byte. A person's brain declares its own
+ * (`lib/headless/person-agent/process-plane.ts`); a device driving a remote
+ * Host never does, because a multi-user Host refuses a device's word for it.
+ */
+export function withSpawnOrigin(args: Record<string, unknown>): Record<string, unknown> {
+  const config = args.config as { id?: unknown; sandbox?: unknown } | null | undefined
+  if (typeof config !== "object" || config === null || config.sandbox === undefined) return args
+  if (typeof config.id !== "string" || config.id === "") return args
+  return { ...args, origin: spawnOriginFor(config.id) }
+}
+
+/** Drop every placement, spawn record and person hold. Tests only. */
 export function __resetSpawnPlacementsForTests(): void {
   current.clear()
   spawned.clear()
+  personHolds.clear()
   toolHostGroups = new WeakMap()
 }
 

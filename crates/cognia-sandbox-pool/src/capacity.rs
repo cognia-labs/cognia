@@ -67,6 +67,31 @@ pub struct Resources {
 }
 
 impl Resources {
+    /// The share a ledger keeps for one person's start (ADR-0269 §4): by
+    /// default enough for the largest of the member's admitted `classes` in
+    /// every dimension, else the class `choice` names, or nothing for
+    /// [`NO_RESERVED_SHARE`]. A ledger too small to keep it keeps none and
+    /// relies on ordering alone (see [`CapacityLedger::new`]).
+    pub fn reserved_for(classes: &[SizeClass], choice: Option<&str>) -> Result<Self, String> {
+        match choice.map(str::trim).filter(|choice| !choice.is_empty()) {
+            Some(NO_RESERVED_SHARE) => Ok(Self::default()),
+            Some(id) => classes
+                .iter()
+                .find(|class| class.id == id)
+                .map(Self::instance_of)
+                .ok_or_else(|| format!("{id:?} is not a size class this Host admits")),
+            None => Ok(classes.iter().map(Self::instance_of).fold(Self::default(), |share, class| {
+                Self {
+                    cpu_millis: share.cpu_millis.max(class.cpu_millis),
+                    memory_mib: share.memory_mib.max(class.memory_mib),
+                    ephemeral_storage_mib: share.ephemeral_storage_mib.max(class.ephemeral_storage_mib),
+                    volume_mib: share.volume_mib.max(class.volume_mib),
+                    instances: share.instances.max(class.instances),
+                }
+            })),
+        }
+    }
+
     /// What one new instance of `size` asks for.
     pub fn instance_of(size: &SizeClass) -> Self {
         Self {
@@ -158,6 +183,16 @@ pub enum Origin {
     Derived,
 }
 
+impl From<cognia_external_agent::spawn_authority::ExecutionOrigin> for Origin {
+    /// The placement's stamped origin is the ledger band (ADR-0269 §4).
+    fn from(origin: cognia_external_agent::spawn_authority::ExecutionOrigin) -> Self {
+        match origin {
+            cognia_external_agent::spawn_authority::ExecutionOrigin::Person => Origin::Person,
+            cognia_external_agent::spawn_authority::ExecutionOrigin::Derived => Origin::Derived,
+        }
+    }
+}
+
 impl Origin {
     /// How long a start waits for capacity before it is refused (ADR-0269
     /// defaults, confirmed 2026-12-12): a person is told within minutes,
@@ -169,6 +204,9 @@ impl Origin {
         }
     }
 }
+
+/// The reserved-share setting that keeps none ([`Resources::reserved_for`]).
+pub const NO_RESERVED_SHARE: &str = "none";
 
 /// See [`Origin::queue_deadline`].
 pub const PERSON_QUEUE_DEADLINE: Duration = Duration::from_secs(10 * 60);
@@ -734,6 +772,46 @@ mod tests {
             instances: Some(instances),
             ..Budget::default()
         }
+    }
+
+    fn class(id: &str, cpu_millis: u32, memory_mib: u32, storage: u32) -> SizeClass {
+        SizeClass {
+            id: id.into(),
+            label: id.into(),
+            cpu_millis,
+            memory_mib,
+            ephemeral_storage_mib: storage,
+            volume_mib: 0,
+            gpu: None,
+        }
+    }
+
+    /// ADR-0269 §4 defaults (confirmed 2026-12-12): one start of the largest
+    /// admitted class, a named class, or none at all; a typo is refused.
+    #[test]
+    fn the_reserved_share_covers_the_largest_admitted_class_unless_configured() {
+        let classes = [class("small", 1000, 2048, 10240), class("large", 4000, 8192, 20480)];
+        assert_eq!(
+            Resources::reserved_for(&classes, None).unwrap(),
+            Resources { cpu_millis: 4000, memory_mib: 8192, ephemeral_storage_mib: 20480, volume_mib: 0, instances: 1 }
+        );
+        // Classes that are not ordered in every dimension: enough for either.
+        let skewed = [class("cpu", 8000, 1024, 0), class("memory", 1000, 16384, 0)];
+        let share = Resources::reserved_for(&skewed, None).unwrap();
+        assert_eq!((share.cpu_millis, share.memory_mib), (8000, 16384));
+        assert_eq!(Resources::reserved_for(&classes, Some("small")).unwrap(), Resources::instance_of(&classes[0]));
+        assert_eq!(Resources::reserved_for(&classes, Some(NO_RESERVED_SHARE)).unwrap(), Resources::default());
+        assert_eq!(Resources::reserved_for(&classes, Some(" ")).unwrap(), Resources::reserved_for(&classes, None).unwrap());
+        assert!(Resources::reserved_for(&classes, Some("huge")).unwrap_err().contains("\"huge\""));
+        assert_eq!(Resources::reserved_for(&[], None).unwrap(), Resources::default());
+    }
+
+    #[test]
+    fn a_stamped_origin_is_the_ledger_band() {
+        use cognia_external_agent::spawn_authority::ExecutionOrigin;
+        assert_eq!(Origin::from(ExecutionOrigin::Person), Origin::Person);
+        assert_eq!(Origin::from(ExecutionOrigin::Derived), Origin::Derived);
+        assert_eq!(Origin::from(ExecutionOrigin::default()), Origin::default());
     }
 
     fn size(cpu: u64, memory: u64) -> Resources {

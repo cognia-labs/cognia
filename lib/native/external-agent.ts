@@ -13,7 +13,7 @@ import { validateExternalAgentSandboxPolicy } from "@cognia/agent-contracts/exte
 import { invoke } from "@tauri-apps/api/core"
 import { listen, UnlistenFn } from "@tauri-apps/api/event"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
-import { withSpawnPlacement } from "@/lib/sandbox/spawn-placement-registry"
+import { withSpawnOrigin, withSpawnPlacement } from "@/lib/sandbox/spawn-placement-registry"
 import { getInstalledExternalAgentHost } from "@/lib/ai/agent/external/host/installed-host"
 import type {
   ExternalAgentSpawnConfig,
@@ -91,7 +91,8 @@ export async function spawnExternalAgent(config: ExternalAgentSpawnConfig): Prom
   // for the processes it starts.
   const installed = getInstalledExternalAgentHost()
   if (installed) return installed.process.invoke<string>("spawn_external_agent", { config })
-  return invoke<string>("spawn_external_agent", withSpawnPlacement({ config }))
+  // The desktop's own command: it stamps the origin this app declares.
+  return invoke<string>("spawn_external_agent", withSpawnOrigin(withSpawnPlacement({ config })))
 }
 
 export async function sendToExternalAgent(agentId: string, message: string): Promise<void> {

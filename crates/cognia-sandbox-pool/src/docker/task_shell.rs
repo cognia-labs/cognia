@@ -322,11 +322,8 @@ impl DockerSandboxBackend {
             .expect("backend retained during task shell");
         let boot_environment = environment.clone();
         let (acquired_tx, acquired_rx) = tokio::sync::oneshot::channel();
-        let owner_partition = prepared
-            .binding
-            .as_ref()
-            .map(|binding| binding.actor_user_id.clone())
-            .unwrap_or_else(|| "host".to_string());
+        let owner_partition = super::leases::charge_owner(&placement);
+        let origin = placement.origin().into();
         tokio::spawn(async move {
             // Cancellation cannot abandon a submitted create or its bridge
             // setup. An acquired runtime owns its egress until release/idle.
@@ -340,6 +337,7 @@ impl DockerSandboxBackend {
                     RuntimePurpose::TaskShell,
                     RuntimeWait {
                         owner: owner_partition,
+                        origin,
                         agent: None,
                         prepare: &mut prepared.leases._prepare,
                     },

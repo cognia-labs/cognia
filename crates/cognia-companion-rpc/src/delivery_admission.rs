@@ -140,7 +140,7 @@ mod tests {
             .sandbox
             .as_mut()
             .unwrap()
-            .stamp(decision.clone())
+            .stamp(decision.clone(), cognia_external_agent::spawn_authority::ExecutionOrigin::Derived)
             .unwrap();
         let source = consume(
             directory.path(),

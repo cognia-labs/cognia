@@ -333,6 +333,8 @@ impl DockerSandboxBackend {
         }
         Ok(crate::runtime::SnapshotRuntimeSource {
             placement: SandboxPlacement::Container {
+                origin: None,
+                owner: None,
                 binding: None,
                 spec,
                 isolation_mandatory: true,
@@ -530,6 +532,8 @@ impl DockerSandboxBackend {
             project_id: project_id.into(),
             workspace_root: workspace_root.into(),
             placement: SandboxPlacement::Container {
+                origin: None,
+                owner: None,
                 binding: None,
                 spec,
                 isolation_mandatory: true,
@@ -560,6 +564,8 @@ impl DockerSandboxBackend {
             .stored_spec(&authority.spec_digest)
             .ok_or_else(|| fault("Runtime spec missing"))?;
         let placement = SandboxPlacement::Container {
+            origin: None,
+            owner: None,
             binding: None,
             spec: body,
             isolation_mandatory: true,
@@ -1311,6 +1317,7 @@ mod tests {
                     max_lifetime: Duration::from_secs(60),
                     idle_timeout: Duration::from_secs(30),
                     totals: Default::default(),
+                    reserve: Default::default(),
                 },
                 h.admission.clone(),
                 crate::docker::tests::config(),
@@ -1355,6 +1362,7 @@ mod tests {
                 max_lifetime: Duration::from_secs(60),
                 idle_timeout: Duration::from_secs(30),
                 totals: Default::default(),
+                reserve: Default::default(),
             },
             h.admission.clone(),
             crate::docker::tests::config(),

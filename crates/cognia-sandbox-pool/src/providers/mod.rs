@@ -48,7 +48,10 @@ pub fn remote_member(
         .map_err(|error| format!("provider {}: {error}", provider.id))?;
     let client = provider_client(provider, credential, &driver_config.deployment_id)
         .map_err(|error| format!("provider {}: {error}", provider.id))?;
-    let limits = provider.limits.limits();
+    let limits = provider
+        .limits
+        .limits(&admission.size_classes())
+        .map_err(|error| format!("provider {}: {error}", provider.id))?;
     let backend = DockerSandboxBackend::new_remote(
         provider.id.clone(),
         client,

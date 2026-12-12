@@ -74,6 +74,16 @@ pub enum SandboxPlacement {
         /// provider requires it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<RemoteWorkspaceSource>,
+        /// The start's ADR-0248 origin, stamped by the Host from a
+        /// declaration it trusts (ADR-0269 §4); a caller's value is refused,
+        /// as `binding` is. Absent: derived.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<crate::spawn_authority::ExecutionOrigin>,
+        /// Whose share of the capacity ledger the start is charged to: the
+        /// admitted person (ADR-0253 partition), stamped with the admission.
+        /// Absent on a Host without admission, where one person owns it all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<String>,
     },
 }
 
@@ -126,15 +136,59 @@ impl SandboxPlacement {
     }
 
     /// Refuse a caller's identity even when it happens to match admission.
-    pub fn stamp(&mut self, decision: crate::spawn_authority::ExecutionAdmission) -> Result<(), &'static str> {
+    /// The owner is the admitted person; `origin` is the declaration the
+    /// Host accepted for this caller ([`Self::stamp_origin`]).
+    pub fn stamp(
+        &mut self,
+        decision: crate::spawn_authority::ExecutionAdmission,
+        origin: crate::spawn_authority::ExecutionOrigin,
+    ) -> Result<(), &'static str> {
         match self {
-            Self::Container { binding, isolation_mandatory, .. } => {
-                if binding.is_some() { return Err("placement_binding_client_supplied"); }
-                decision.workspace_read_only()?;
-                *binding = Some(decision.binding.clone());
+            Self::Container { binding, .. } if binding.is_some() => {
+                return Err("placement_binding_client_supplied");
+            }
+            _ => {}
+        }
+        self.stamp_origin(origin)?;
+        decision.workspace_read_only()?;
+        match self {
+            Self::Container { binding, isolation_mandatory, owner, .. } => {
+                *owner = Some(decision.binding.actor_user_id.clone());
+                *binding = Some(decision.binding);
                 *isolation_mandatory = true;
                 Ok(())
             }
+        }
+    }
+
+    /// Stamp the origin the Host accepted. On a Host without admission (a
+    /// single-user one) this is the whole stamp: there is no owner to name.
+    pub fn stamp_origin(
+        &mut self,
+        declared: crate::spawn_authority::ExecutionOrigin,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::Container { origin, owner, .. } => {
+                if origin.is_some() || owner.is_some() {
+                    return Err("placement_origin_client_supplied");
+                }
+                *origin = Some(declared);
+                Ok(())
+            }
+        }
+    }
+
+    /// The start's origin; derived when the Host stamped none.
+    pub fn origin(&self) -> crate::spawn_authority::ExecutionOrigin {
+        match self {
+            Self::Container { origin, .. } => origin.unwrap_or_default(),
+        }
+    }
+
+    /// Whose share the start is charged to, when admission named one.
+    pub fn owner(&self) -> Option<&str> {
+        match self {
+            Self::Container { owner, .. } => owner.as_deref(),
         }
     }
     pub fn hosted_tool_host_lease_ids(&self) -> &[String] {
@@ -209,8 +263,13 @@ impl SandboxPlacement {
         let Self::Container {
             provider,
             workspace,
+            origin,
             ..
         } = self;
+        // Stamped by the Host, so the audit line says which band it ran in.
+        if let Some(origin) = origin {
+            fields["origin"] = json!(origin);
+        }
         if let Some(provider) = provider {
             fields["provider"] = json!(Some(provider.as_str()).filter(|id| is_provider_id(id)));
         }
@@ -750,6 +809,7 @@ mod tests {
     #[test]
     fn p4_binding_is_host_stamped_client_bindings_refuse_and_legacy_wire_is_unchanged() {
         use crate::spawn_authority::{ExecutionAdmission, PlacementBinding};
+        use crate::spawn_authority::ExecutionOrigin;
         let original = placement(false);
         assert_eq!(serde_json::to_string(&original).unwrap(), format!(
             "{{\"kind\":\"container\",\"spec\":{{\"specDigest\":\"{}\"}},\"isolationMandatory\":false}}", "a".repeat(64)
@@ -762,11 +822,42 @@ mod tests {
             actions: vec!["execution.request".into(), "workspace.read".into()],
         };
         let mut stamped = original;
-        stamped.stamp(decision.clone()).unwrap();
+        stamped.stamp(decision.clone(), ExecutionOrigin::Person).unwrap();
         assert_eq!(stamped.binding(), Some(&decision.binding));
         assert!(stamped.isolation_mandatory());
+        // ADR-0269 §4: the owner is the admitted person, the origin the
+        // declaration the Host accepted.
+        assert_eq!(stamped.owner(), Some("usr_a"));
+        assert_eq!(stamped.origin(), ExecutionOrigin::Person);
         let mut client = serde_json::from_value::<SandboxPlacement>(serde_json::to_value(&stamped).unwrap()).unwrap();
-        assert_eq!(client.stamp(decision), Err("placement_binding_client_supplied"));
+        assert_eq!(client.clone().stamp(decision.clone(), ExecutionOrigin::Derived), Err("placement_binding_client_supplied"));
+        // A caller that writes an origin or an owner itself, without a binding,
+        // is refused too: neither is the caller's to claim.
+        for claim in [json!({ "origin": "person" }), json!({ "owner": "usr_b" })] {
+            let mut wire = serde_json::to_value(placement(false)).unwrap();
+            wire.as_object_mut().unwrap().extend(claim.as_object().unwrap().clone());
+            let mut claimed = serde_json::from_value::<SandboxPlacement>(wire).unwrap();
+            assert_eq!(claimed.clone().stamp(decision.clone(), ExecutionOrigin::Derived), Err("placement_origin_client_supplied"));
+            assert_eq!(claimed.stamp_origin(ExecutionOrigin::Derived), Err("placement_origin_client_supplied"));
+        }
+        client = placement(false);
+        assert_eq!(client.origin(), ExecutionOrigin::Derived, "a placement nobody stamped is derived");
+        assert_eq!(client.owner(), None);
+    }
+
+    /// A Host without admission (single-user) stamps the origin alone, and
+    /// the audit line says which band the start ran in.
+    #[test]
+    fn a_single_user_host_stamps_only_the_origin() {
+        use crate::spawn_authority::ExecutionOrigin;
+        let mut stamped = placement(false);
+        stamped.stamp_origin(ExecutionOrigin::Person).unwrap();
+        assert_eq!(stamped.origin(), ExecutionOrigin::Person);
+        assert_eq!(stamped.owner(), None);
+        assert!(stamped.binding().is_none());
+        assert_eq!(stamped.audit_fields()["origin"], "person");
+        assert!(placement(false).audit_fields().get("origin").is_none());
+        assert_eq!(stamped.stamp_origin(ExecutionOrigin::Derived), Err("placement_origin_client_supplied"));
     }
     use super::*;
     use crate::exec_backend::test_support::RecordingAgentEmitter;
@@ -900,6 +991,8 @@ mod tests {
 
     fn placement(isolation_mandatory: bool) -> SandboxPlacement {
         SandboxPlacement::Container {
+            origin: None,
+            owner: None,
             binding: None,
             hosted_tool_host_lease_ids: Vec::new(),
             provider: None,
@@ -957,6 +1050,8 @@ mod tests {
     fn audit_fields_record_the_claim_in_the_shape_a_spec_has() {
         let image_digest = format!("sha256:{}", "c".repeat(64));
         let placement = SandboxPlacement::Container {
+            origin: None,
+            owner: None,
             binding: None,
             hosted_tool_host_lease_ids: Vec::new(),
             provider: None,
@@ -987,6 +1082,8 @@ mod tests {
     #[test]
     fn audit_fields_drop_values_no_valid_spec_could_hold() {
         let placement = SandboxPlacement::Container {
+            origin: None,
+            owner: None,
             binding: None,
             hosted_tool_host_lease_ids: Vec::new(),
             provider: None,
@@ -1011,6 +1108,8 @@ mod tests {
         );
 
         let empty = SandboxPlacement::Container {
+            origin: None,
+            owner: None,
             binding: None,
             hosted_tool_host_lease_ids: Vec::new(),
             provider: None,
@@ -1024,6 +1123,8 @@ mod tests {
 
         // A catalog id is a slug, not any id: a valid project id is not one.
         let not_a_slug = SandboxPlacement::Container {
+            origin: None,
+            owner: None,
             binding: None,
             hosted_tool_host_lease_ids: Vec::new(),
             provider: None,
@@ -1040,6 +1141,8 @@ mod tests {
     fn audit_fields_keep_every_value_a_valid_spec_can_hold() {
         let upper = format!("sha256:{}", "AB".repeat(32));
         let placement = SandboxPlacement::Container {
+            origin: None,
+            owner: None,
             binding: None,
             hosted_tool_host_lease_ids: Vec::new(),
             provider: None,
@@ -1608,6 +1711,8 @@ mod tests {
             assert!(!is_provider_id(invalid), "{invalid}");
         }
         let forged = SandboxPlacement::Container {
+            origin: None,
+            owner: None,
             binding: None,
             hosted_tool_host_lease_ids: Vec::new(),
             provider: Some("Not A Slug".into()),

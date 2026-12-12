@@ -176,6 +176,9 @@ pub(super) async fn dispatch_task_shell(
             let mut placement: cognia_external_agent::sandbox_routing_backend::SandboxPlacement =
                 required(&args, "placement")?;
             let owner: String = required(&args, "owner")?;
+            // As for a spawn (ADR-0269 §4): the run's declared origin.
+            let origin: cognia_external_agent::spawn_authority::ExecutionOrigin =
+                optional(&args, "origin")?.unwrap_or_default();
             let workspace_path: String = required(&args, "workspaceRoot")?;
             let cwd: Option<String> = optional(&args, "cwd")?;
             let argv: Vec<String> = required(&args, "argv")?;
@@ -190,12 +193,16 @@ pub(super) async fn dispatch_task_shell(
                     )
                     .map_err(tenant_execution_refusal)?;
                 placement
-                    .stamp(decision)
+                    .stamp(decision, origin)
                     .map_err(tenant_execution_refusal)?;
             } else if cognia_companion::deployment::deployment_mode()
                 == cognia_companion::deployment::DeploymentMode::MultiTenant
             {
                 return Err(tenant_execution_refusal("execution_isolation_unavailable"));
+            } else {
+                placement
+                    .stamp_origin(origin)
+                    .map_err(tenant_execution_refusal)?;
             }
             let stdin: Option<String> = optional(&args, "stdin")?;
             let operation_id: Option<String> = optional(&args, "operationId")?;
@@ -331,6 +338,7 @@ fn tenant_execution_status(code: &str) -> Option<StatusCode> {
         | "execution_binding_store_unavailable"
         | "execution_binding_store_full" => Some(StatusCode::SERVICE_UNAVAILABLE),
         "placement_binding_client_supplied"
+        | "placement_origin_client_supplied"
         | "credential_delivery_refused"
         | "credential_use_forbidden"
         | "workspace_read_forbidden"
@@ -895,6 +903,11 @@ pub(super) async fn dispatch(
             let policy = host.remote_spawn_policy().map_err(RpcError::internal)?;
             let mut config: cognia_external_agent::process::ExternalAgentSpawnConfig =
                 required(&args, "config")?;
+            // ADR-0269 §4: the start's origin as its door declared it. On a
+            // multi-user Host the gate already refused a declaration from a
+            // caller other than a person's brain; absent, the start is derived.
+            let origin: cognia_external_agent::spawn_authority::ExecutionOrigin =
+                optional(&args, "origin")?.unwrap_or_default();
             let person_runtime = if person.is_some() {
                 Some(required::<String>(&args, "runtimeId")?)
             } else {
@@ -936,12 +949,16 @@ pub(super) async fn dispatch(
                     .sandbox
                     .as_mut()
                     .ok_or_else(|| tenant_execution_refusal("execution_isolation_unavailable"))?
-                    .stamp(decision)
+                    .stamp(decision, origin)
                     .map_err(tenant_execution_refusal)?;
             } else if cognia_companion::deployment::deployment_mode()
                 == cognia_companion::deployment::DeploymentMode::MultiTenant
             {
                 return Err(tenant_execution_refusal("execution_isolation_unavailable"));
+            } else if let Some(placement) = config.sandbox.as_mut() {
+                placement
+                    .stamp_origin(origin)
+                    .map_err(tenant_execution_refusal)?;
             }
             let mut gateway_authority = if person.is_some() {
                 person_gateway
@@ -3354,7 +3371,7 @@ mod tests {
         let state = bound_state(temp.path().join("data"));
         let result = dispatch(
             "spawn_external_agent",
-            serde_json::json!({"config":{"id":"p6d-operator","command":"codex-acp",
+            serde_json::json!({"origin":"person","config":{"id":"p6d-operator","command":"codex-acp",
             "cwd":workspace.to_str().unwrap(),"env":{"ANTHROPIC_API_KEY":"operator-own-key"}}}),
             &state,
             &host,
@@ -4151,7 +4168,7 @@ mod tests {
             ],
         };
         let args = |id: &str, lease: &Value| {
-            serde_json::json!({"runtimeId":"pi","workspaceId":"foreign-ignored","config":{
+            serde_json::json!({"runtimeId":"pi","workspaceId":"foreign-ignored","origin":"person","config":{
             "id":id,"command":"pi","args":["--mode","rpc"],"env":{"COGNIA_GATEWAY_TOKEN":lease["secret"],
                 "COGNIA_GATEWAY_TASK_CONFIG":serde_json::json!({"taskId":lease["ticketId"],"runtime":"pi","files":{}}).to_string()},
             }})
@@ -4371,6 +4388,13 @@ mod tests {
             Some(&decision.binding)
         );
         assert!(config.sandbox.as_ref().unwrap().isolation_mandatory());
+        // ADR-0269 §4: a person's brain declares the origin, and the Host
+        // stamps it with the admitted person as the owner.
+        assert_eq!(
+            config.sandbox.as_ref().unwrap().origin(),
+            cognia_external_agent::spawn_authority::ExecutionOrigin::Person
+        );
+        assert_eq!(config.sandbox.as_ref().unwrap().owner(), Some(a.user_id.as_str()));
         let spec: cognia_environment::spec::EnvironmentSpec =
             serde_json::from_value(config.sandbox.as_ref().unwrap().spec().clone()).unwrap();
         spec.validate_with_digest().unwrap();
@@ -5053,6 +5077,7 @@ mod tests {
         for (code, status) in [
             ("credential_use_forbidden", StatusCode::FORBIDDEN),
             ("placement_binding_client_supplied", StatusCode::FORBIDDEN),
+            ("placement_origin_client_supplied", StatusCode::FORBIDDEN),
             ("workspace_root_unconfigured", StatusCode::FORBIDDEN),
             ("workspace_root_claimed", StatusCode::FORBIDDEN),
             (

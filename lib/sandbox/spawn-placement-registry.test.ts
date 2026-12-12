@@ -2,10 +2,13 @@ import {
   __resetSpawnPlacementsForTests,
   acquireSpawnToolHostLeases,
   clearSpawnPlacement,
+  holdPersonSpawn,
   pendingSpawnPlacementIds,
   registerSpawnPlacement,
+  spawnOriginFor,
   spawnedPlacementDigest,
   spawnPlacementFor,
+  withSpawnOrigin,
   withSpawnPlacement,
 } from "./spawn-placement-registry"
 import type { EnvironmentSpec, SandboxPlacement } from "@/types/sandbox/environment-spec"
@@ -208,5 +211,56 @@ describe("spawnedPlacementDigest", () => {
     const args = { config: { id: "agent-2" } }
     expect(withSpawnPlacement(args)).toBe(args)
     expect(spawnedPlacementDigest("agent-2")).toBeNull()
+  })
+})
+
+// ADR-0269 §4: the origin a spawn declares is the door's, held for as long
+// as a person's turn waits on the agent; anything else is derived.
+describe("spawn origin", () => {
+  it("is derived unless a person's turn holds the agent", () => {
+    expect(spawnOriginFor("agent-1")).toBe("derived")
+    const release = holdPersonSpawn("agent-1")
+    expect(spawnOriginFor("agent-1")).toBe("person")
+    expect(spawnOriginFor("agent-2")).toBe("derived")
+    release()
+    expect(spawnOriginFor("agent-1")).toBe("derived")
+  })
+
+  it("stays a person's while any of their turns on the agent still runs", () => {
+    const first = holdPersonSpawn("agent-1")
+    const second = holdPersonSpawn("agent-1")
+    first()
+    first()
+    expect(spawnOriginFor("agent-1")).toBe("person")
+    second()
+    expect(spawnOriginFor("agent-1")).toBe("derived")
+  })
+
+  it("covers the agent's session processes, not a mere shared prefix", () => {
+    const release = holdPersonSpawn("agent-1")
+    expect(spawnOriginFor("agent-1:session-9")).toBe("person")
+    expect(spawnOriginFor("agent-10")).toBe("derived")
+    release()
+  })
+
+  it("is declared only on a placed spawn, leaving the off path untouched", () => {
+    const unplaced = { config: { id: "agent-1" } }
+    expect(withSpawnOrigin(unplaced)).toBe(unplaced)
+    const placed = withSpawnPlacement(
+      (registerSpawnPlacement("agent-1", placement()), { config: { id: "agent-1" } })
+    )
+    expect(withSpawnOrigin(placed)).toEqual({ ...placed, origin: "derived" })
+    const release = holdPersonSpawn("agent-1")
+    expect(withSpawnOrigin(placed)).toEqual({ ...placed, origin: "person" })
+    release()
+    expect(withSpawnOrigin({ config: { sandbox: placement() } })).toEqual({
+      config: { sandbox: placement() },
+    })
+  })
+
+  it("forgets every hold on reset", () => {
+    holdPersonSpawn("agent-1")
+    __resetSpawnPlacementsForTests()
+    expect(spawnOriginFor("agent-1")).toBe("derived")
   })
 })

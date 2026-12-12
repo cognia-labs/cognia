@@ -31,6 +31,7 @@
  */
 
 import type { AcpHostCapabilities } from "@cognia/agent-acp/feature-profile"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 import type {
   InstalledExternalAgentHost,
   InstalledExternalAgentTerminalPlane,
@@ -188,6 +189,10 @@ export function createPersonProcessPlane(transport: PersonPlaneTransport): Perso
     spawned.add(id)
     return transport.call("spawn_external_agent", {
       runtimeId: registration.runtimeId,
+      // ADR-0269 §4: a person's brain registers an agent only to answer a
+      // member's own message (`launch` in runner.ts), so every start it asks
+      // for is that person's. The Host takes this word only from a brain.
+      origin: "person" satisfies ExecutionOrigin,
       config: {
         id,
         command: registration.command,

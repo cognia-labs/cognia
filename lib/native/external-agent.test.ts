@@ -88,6 +88,24 @@ describe("external-agent commands", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("spawn_external_agent", { config: cfg })
   })
 
+  // ADR-0269 §4: the desktop's own command stamps the origin this app
+  // declares on a placed spawn; a person's turn holding the agent makes it theirs.
+  it("spawnExternalAgent declares a placed spawn's origin to the desktop", async () => {
+    const { registerSpawnPlacement, holdPersonSpawn, __resetSpawnPlacementsForTests } =
+      await import("@/lib/sandbox/spawn-placement-registry")
+    const placement = { kind: "container" as const, spec: {} as never, isolationMandatory: false }
+    registerSpawnPlacement("placed", placement)
+    const release = holdPersonSpawn("placed")
+    mockedInvoke.mockResolvedValueOnce("placed")
+    await spawnExternalAgent({ id: "placed", command: "codex" })
+    expect(mockedInvoke).toHaveBeenCalledWith("spawn_external_agent", {
+      config: { id: "placed", command: "codex", sandbox: placement },
+      origin: "person",
+    })
+    release()
+    __resetSpawnPlacementsForTests()
+  })
+
   it("sendToExternalAgent forwards agentId/message", async () => {
     mockedInvoke.mockResolvedValueOnce(undefined)
     await sendToExternalAgent("a-1", "hello")

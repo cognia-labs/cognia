@@ -83,6 +83,12 @@ pub trait SandboxAdmission: Send + Sync + 'static {
         None
     }
 
+    /// The size classes this Host admits, for the share each capacity ledger
+    /// keeps for a person (ADR-0269 §4). None: no share is kept.
+    fn size_classes(&self) -> Vec<cognia_environment::catalog::SizeClass> {
+        Vec::new()
+    }
+
     /// Resolve the exact daemon reference after admission. Built images are
     /// local Docker IDs and must never be pulled as registry manifests.
     fn runtime_image(&self, spec: &EnvironmentSpec) -> Result<String, SandboxSpawnError> {
@@ -287,6 +293,10 @@ fn store_fault(error: impl std::fmt::Display) -> SandboxSpawnError {
 }
 
 impl SandboxAdmission for EnvironmentSandboxAdmission {
+    fn size_classes(&self) -> Vec<cognia_environment::catalog::SizeClass> {
+        self.baseline.size_classes.clone()
+    }
+
     fn egress_allowlist(&self, spec: &EnvironmentSpec) -> Vec<String> {
         let mut domains: Vec<String> = self
             .baseline

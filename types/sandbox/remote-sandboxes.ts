@@ -30,6 +30,24 @@ export interface SandboxProviderLimits {
   idleTimeoutSecs: number
 }
 
+/**
+ * The capacity a deployment states for a provider member (ADR-0269):
+ * `ProviderLimitsConfig` in `crates/cognia-sandbox-pool/src/providers/config.rs`.
+ * The provider form does not edit them; a save keeps what the file says.
+ */
+export interface SandboxProviderCapacityLimits {
+  /** This Host's share of the provider's CPU. Absent: not budgeted. */
+  maxCpuMillis?: number
+  maxMemoryMib?: number
+  /** Ephemeral storage across instances. */
+  maxStorageMib?: number
+  /**
+   * The size class whose one start the member keeps for a person, or `none`.
+   * Absent: the largest class the Host admits.
+   */
+  reservedSizeClass?: string
+}
+
 export const DEFAULT_SANDBOX_PROVIDER_LIMITS: SandboxProviderLimits = Object.freeze({
   maxConcurrent: 4,
   maxLifetimeSecs: 7200,
@@ -76,7 +94,7 @@ interface SandboxProviderConfigBase {
   id: string
   label?: string
   credential?: SandboxProviderCredentialSource
-  limits?: Partial<SandboxProviderLimits>
+  limits?: Partial<SandboxProviderLimits> & SandboxProviderCapacityLimits
 }
 
 export type SandboxProviderConfig =

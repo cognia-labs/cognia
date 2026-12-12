@@ -41,8 +41,8 @@ import {
   insertSteerEntry,
   isDerivedEntry,
   type DerivedSteerSource,
-  type SteerOrigin,
 } from "@/lib/execution/steer-queue"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { AutomatedTurnProducer } from "@cognia/agent-config-types/automated-turn"
 import type { ChatStatus, PermissionMode } from "@cognia/plugin-contract/stores/chat/chat-store"
 export type { ChatStatus, PermissionMode } from "@cognia/plugin-contract/stores/chat/chat-store"
@@ -89,7 +89,7 @@ export type SteerEntry = {
    * entry (an automation, a wakeup, a review) always waits behind people and
    * drains in its own boundary as one brief (`lib/execution/steer-queue.ts`).
    */
-  origin?: SteerOrigin
+  origin?: ExecutionOrigin
   /** Derived only: which kind of update, the label of its line in the brief. */
   derivedSource?: DerivedSteerSource
   /** Derived only: a newer entry with the same key replaces the older one. */

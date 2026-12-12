@@ -19,9 +19,7 @@ import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import type { PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { LocalPersonRun } from "@/lib/execution/acting-authority"
-
-/** Who an input to a running turn came from. */
-export type SteerOrigin = "person" | "derived"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 
 /**
  * Where a derived input came from. Names only: the text of the input is the
@@ -33,7 +31,7 @@ export type DerivedSteerSource = "review" | "ci" | "job" | "wakeup" | "completio
 export interface SteerQueueEntryShape {
   id: string
   /** Absent on entries written before origins existed: those are a person's. */
-  origin?: SteerOrigin
+  origin?: ExecutionOrigin
   /** A newer derived entry with the same key replaces the older one. */
   dedupeKey?: string
 }
@@ -54,7 +52,7 @@ export type SteerDisposition =
  * when nothing runs.
  */
 export function steerDisposition(input: {
-  origin: SteerOrigin | "stop"
+  origin: ExecutionOrigin | "stop"
   sessionBusy: boolean
 }): SteerDisposition {
   if (!input.sessionBusy) return "idle"
@@ -96,7 +94,7 @@ export function insertSteerEntry<T extends SteerQueueEntryShape>(
  */
 export function takeBoundaryBatch<T extends SteerQueueEntryShape>(
   queue: readonly T[]
-): { batch: T[]; rest: T[]; origin: SteerOrigin } | null {
+): { batch: T[]; rest: T[]; origin: ExecutionOrigin } | null {
   if (queue.length === 0) return null
   const first = queue.findIndex((entry) => !isDerivedEntry(entry))
   if (first >= 0) {

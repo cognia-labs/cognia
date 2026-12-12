@@ -592,6 +592,13 @@ persistent runtime serves, default 4). A start still waiting after 60 minutes
 is refused with `sandbox_capacity_timeout`; it never falls back to the runner
 path.
 
+A person's own start (a chat send, a member's message on a multi-user server)
+goes ahead of automated work and may use a share the server keeps for it:
+enough for one start of the largest size class it admits. Name a smaller class
+with `COGNIA_SANDBOX_RESERVED_SIZE_CLASS`, or `none` to keep no share; a
+remote provider takes the same setting as `limits.reservedSizeClass` in the
+providers file. A person's start waits at most 10 minutes.
+
 ### Experimental shared browser
 
 The `remote-browser` profile adds a persistent `workspace-runtime-default`

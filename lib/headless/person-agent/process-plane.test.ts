@@ -64,6 +64,8 @@ describe("person process plane", () => {
         command: "spawn_external_agent",
         args: {
           runtimeId: "claude-agent-acp",
+          // A member's own turn: the Host's capacity queue puts it first.
+          origin: "person",
           config: {
             id: "person-agent-1",
             command: "claude-agent-acp",

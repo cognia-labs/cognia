@@ -314,9 +314,47 @@ describe("agentInvoke / agentListen routing", () => {
     invokeMock.mockResolvedValueOnce("pid-7")
     await agentInvoke("spawn_external_agent", { config: { id: "agent-7", command: "codex" } })
 
+    // ADR-0269 §4: this app's own Host stamps the origin it declares.
     expect(invokeMock).toHaveBeenCalledWith("spawn_external_agent", {
       config: { id: "agent-7", command: "codex", sandbox: placement },
+      origin: "derived",
     })
+    __resetSpawnPlacementsForTests()
+  })
+
+  // ADR-0269 §4: a person's turn holding the agent makes its start theirs;
+  // a remote Host is never told an origin, since a multi-user one would
+  // refuse a device that declared one.
+  it("declares a person's start to this app's Host and nothing to a remote one", async () => {
+    const { holdPersonSpawn, registerSpawnPlacement, __resetSpawnPlacementsForTests } =
+      await import("@/lib/sandbox/spawn-placement-registry")
+    __resetSpawnPlacementsForTests()
+    const placement = {
+      kind: "container" as const,
+      spec: { projectId: "prj1" } as never,
+      isolationMandatory: true,
+    }
+    registerSpawnPlacement("agent-p", placement)
+    const release = holdPersonSpawn("agent-p")
+
+    setTauri(true)
+    invokeMock.mockResolvedValueOnce("pid-p")
+    await agentInvoke("spawn_external_agent", { config: { id: "agent-p" } })
+    expect(invokeMock).toHaveBeenCalledWith("spawn_external_agent", {
+      config: { id: "agent-p", sandbox: placement },
+      origin: "person",
+    })
+
+    const call = jest.fn().mockResolvedValue("pid-r")
+    setActiveRemoteTransport({ call, subscribe: jest.fn() } as unknown as Transport)
+    registerSpawnPlacement("agent-r", placement)
+    const remote = holdPersonSpawn("agent-r")
+    await agentInvoke("spawn_external_agent", { config: { id: "agent-r" } })
+    expect(call).toHaveBeenCalledWith("spawn_external_agent", {
+      config: { id: "agent-r", sandbox: placement },
+    })
+    release()
+    remote()
     __resetSpawnPlacementsForTests()
   })
 

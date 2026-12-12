@@ -92,6 +92,40 @@ pub(super) struct LeaseAsk {
     pub(super) sink: Option<Arc<dyn ExternalAgentEventSink>>,
 }
 
+impl LeaseAsk {
+    /// The band and the share a placement's Host stamp puts its start in
+    /// (ADR-0269 §4): the stamped origin, derived when there is none, and
+    /// the admitted person, else this Host's one owner.
+    pub(super) fn of(
+        placement: &SandboxPlacement,
+        request: Resources,
+        agent_id: String,
+        sink: Option<Arc<dyn ExternalAgentEventSink>>,
+    ) -> Self {
+        Self {
+            request,
+            origin: placement.origin().into(),
+            owner: charge_owner(placement),
+            agent_id,
+            sink,
+        }
+    }
+}
+
+/// Whose share a placement's start is charged to: the person admission
+/// stamped, else the binding's actor (a runtime adopted from a placement
+/// that predates the stamp), else this Host's one owner.
+pub(super) fn charge_owner(placement: &SandboxPlacement) -> String {
+    placement
+        .owner()
+        .map(str::to_owned)
+        .or_else(|| placement.binding().map(|binding| binding.actor_user_id.clone()))
+        .unwrap_or_else(|| HOST_OWNER.to_string())
+}
+
+/// The owner of every start on a Host without admission.
+pub(super) const HOST_OWNER: &str = "host";
+
 /// The placement a start reports while it waits for capacity (ADR-0269):
 /// the final placement replaces it once the start gets its lease. `reason`
 /// is `ledger` when this Host's share is full, `provider_full` when the
@@ -124,6 +158,9 @@ pub const STORAGE_MIB_ENV: &str = "COGNIA_SANDBOX_STORAGE_MIB";
 pub const RESERVE_CPU_MILLIS_ENV: &str = "COGNIA_SANDBOX_RESERVE_CPU_MILLIS";
 pub const RESERVE_MEMORY_MIB_ENV: &str = "COGNIA_SANDBOX_RESERVE_MEMORY_MIB";
 pub const MAX_SESSIONS_ENV: &str = "COGNIA_SANDBOX_MAX_SESSIONS";
+/// The size class whose one start the local ledger keeps for a person
+/// (ADR-0269 §4), or `none`. Unset: the largest class this Host admits.
+pub const RESERVED_SIZE_CLASS_ENV: &str = "COGNIA_SANDBOX_RESERVED_SIZE_CLASS";
 
 /// Sessions one persistent runtime serves at once.
 pub const DEFAULT_MAX_SESSIONS: u64 = 4;
@@ -133,8 +170,9 @@ pub const DEFAULT_MAX_SESSIONS: u64 = 4;
 const HOST_RESERVE_CPU_MILLIS: u64 = 1000;
 const HOST_RESERVE_MEMORY_MIB: u64 = 2048;
 
-/// The deployment's word on the local budget (ADR-0269 C2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The deployment's word on the local budget (ADR-0269 C2) and on the share
+/// it keeps for a person (C4).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalCapacityConfig {
     pub cpu_millis: Option<u64>,
     pub memory_mib: Option<u64>,
@@ -142,6 +180,9 @@ pub struct LocalCapacityConfig {
     pub reserve_cpu_millis: Option<u64>,
     pub reserve_memory_mib: Option<u64>,
     pub max_sessions: u64,
+    /// [`RESERVED_SIZE_CLASS_ENV`]; checked against the admitted classes
+    /// when the ledger is built.
+    pub reserved_size_class: Option<String>,
 }
 
 impl Default for LocalCapacityConfig {
@@ -153,6 +194,7 @@ impl Default for LocalCapacityConfig {
             reserve_cpu_millis: None,
             reserve_memory_mib: None,
             max_sessions: DEFAULT_MAX_SESSIONS,
+            reserved_size_class: None,
         }
     }
 }
@@ -181,6 +223,9 @@ impl LocalCapacityConfig {
             reserve_cpu_millis: read(RESERVE_CPU_MILLIS_ENV)?,
             reserve_memory_mib: read(RESERVE_MEMORY_MIB_ENV)?,
             max_sessions: read(MAX_SESSIONS_ENV)?.unwrap_or(DEFAULT_MAX_SESSIONS),
+            reserved_size_class: get(RESERVED_SIZE_CLASS_ENV)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
         })
     }
 }
@@ -258,11 +303,19 @@ impl DockerSandboxBackend {
                     )
                 })?;
                 let storage = self.container.storage_quota().await == StorageQuota::Enforced;
+                let reserve = Resources::reserved_for(
+                    &self.admission.size_classes(),
+                    self.config.capacity.reserved_size_class.as_deref(),
+                )
+                .map_err(|error| {
+                    SandboxSpawnError::refused(
+                        "sandbox_capacity_config_invalid",
+                        format!("{RESERVED_SIZE_CLASS_ENV}: {error}"),
+                    )
+                })?;
                 Ok(CapacityLedger::new(
                     local_budget(capacity, &self.config.capacity, storage),
-                    // No share is reserved for a person until a placement
-                    // carries its origin (ADR-0269 C4).
-                    Resources::default(),
+                    reserve,
                 ))
             })
             .await

@@ -36,7 +36,7 @@ use super::persistent::{
 };
 use super::services::{pump_bridge, BridgeGuard, BridgeTarget};
 use super::*;
-use crate::capacity::{CapacityLedger, Lease, Origin, Resources, WaitReport};
+use crate::capacity::{CapacityLedger, Lease, Resources, WaitReport};
 use crate::delivery::{CleanupState, DeliveryStore, TaskDeliveryRecord};
 use crate::git_proxy::{is_valid_branch, GitProxy, GitProxyConfig};
 use crate::remote::{
@@ -459,9 +459,8 @@ impl RemoteParts {
             provider_id,
             provisioner,
             limits,
-            // No share is reserved for a person until a placement carries its
-            // origin (ADR-0269 C4); until then every start is derived.
-            ledger: CapacityLedger::new(limits.budget(), Resources::default()),
+            // A person's start keeps its share; derived work uses the rest.
+            ledger: CapacityLedger::new(limits.budget(), limits.reserve),
             instances: Mutex::new(HashMap::new()),
             reaper: Mutex::new(None),
             recovery_dir: std::sync::OnceLock::new(),
@@ -721,16 +720,12 @@ impl DockerSandboxBackend {
         let bundle_registry_auth = self.delegated_auth(remote, &bundle.registry)?;
         let (user, _) = target_user(&admitted.spec.user, admitted.admission.actual_tier);
         let persistent = admitted.spec.lifecycle == SandboxLifecycleKind::Persistent;
-        let ask = LeaseAsk {
-            request: Resources::instance_of(&admitted.admission.size_class),
-            origin: Origin::Derived,
-            owner: placement
-                .binding()
-                .map(|binding| binding.actor_user_id.clone())
-                .unwrap_or_else(|| "host".to_string()),
-            agent_id: id.clone(),
-            sink: Some(Arc::clone(&sink)),
-        };
+        let ask = LeaseAsk::of(
+            placement,
+            Resources::instance_of(&admitted.admission.size_class),
+            id.clone(),
+            Some(Arc::clone(&sink)),
+        );
         let ephemeral_identity = format!("{id}:{}", uuid::Uuid::new_v4());
         let profile = runtime_profile(
             &admitted.admission.size_class,
@@ -2772,7 +2767,7 @@ mod tests {
         let backend = DockerSandboxBackend::new_remote("cloud".into(), fake.clone(), limits(1), admission, driver_config());
         let decision = ExecutionAdmission { binding: PlacementBinding { org_id: "org_a".into(), workspace_id: "w".into(), actor_user_id: "usr_a".into(), run_id: "run".into() }, actions: vec!["execution.request".into(), "workspace.read".into(), "credential.use".into()] };
         let mut config = remote_config("agent", &environment);
-        config.sandbox.as_mut().unwrap().stamp(decision.clone()).unwrap();
+        config.sandbox.as_mut().unwrap().stamp(decision.clone(), cognia_external_agent::spawn_authority::ExecutionOrigin::Derived).unwrap();
         let error = with_execution_admission(Some(decision), backend.spawn_sandboxed(config, EmitterEventSink::new(RecordingAgentEmitter::new()))).await.unwrap_err();
         assert_eq!(error.code, "execution_isolation_unavailable");
         assert!(fake.provisions.lock().is_empty());
@@ -2784,6 +2779,7 @@ mod tests {
             max_lifetime: Duration::from_secs(3600),
             idle_timeout: Duration::from_secs(600),
             totals: Default::default(),
+            reserve: Default::default(),
         }
     }
 
@@ -2872,7 +2868,7 @@ mod tests {
                 instances: 1,
                 ..Resources::default()
             },
-            origin: Origin::Derived,
+            origin: crate::capacity::Origin::Derived,
             owner: "host".into(),
             agent_id: agent_id.into(),
             sink: Some(

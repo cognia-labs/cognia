@@ -281,6 +281,42 @@ describe("providerFromDraft", () => {
     })
     expect(result).toEqual({ provider, secrets: {} })
   })
+
+  // ADR-0269: the form edits neither a member's budget nor the share it
+  // keeps for a person, so saving it must keep what the file says.
+  it("keeps the capacity a deployment stated across a save", () => {
+    const provider: SandboxProviderConfig = {
+      id: "cloud",
+      kind: "e2b",
+      credential: { secretId: "remote-sandbox:cloud" },
+      limits: {
+        maxConcurrent: 4,
+        maxLifetimeSecs: 7200,
+        idleTimeoutSecs: 600,
+        maxCpuMillis: 16_000,
+        maxMemoryMib: 32_768,
+        maxStorageMib: 102_400,
+        reservedSizeClass: "none",
+      },
+      settings: {},
+    }
+    const draft = draftFromProvider(provider)
+    expect(draft.existingCapacity).toEqual({
+      maxCpuMillis: 16_000,
+      maxMemoryMib: 32_768,
+      maxStorageMib: 102_400,
+      reservedSizeClass: "none",
+    })
+    const saved = providerFromDraft(
+      { ...draft, maxConcurrent: "8" },
+      { existingIds: ["cloud"], editingId: "cloud", storedSecretIds: ["remote-sandbox:cloud"] }
+    )
+    expect(saved?.provider.limits).toEqual({ ...provider.limits, maxConcurrent: 8 })
+    // A provider that states none carries none into its form.
+    expect(
+      draftFromProvider({ ...provider, limits: { maxConcurrent: 2 } }).existingCapacity
+    ).toBeUndefined()
+  })
 })
 
 describe("registry allowlist", () => {

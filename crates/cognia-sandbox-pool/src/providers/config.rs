@@ -105,7 +105,7 @@ pub enum CredentialSource {
     SecretId(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderLimitsConfig {
     #[serde(default = "default_max_concurrent")]
@@ -122,6 +122,11 @@ pub struct ProviderLimitsConfig {
     pub max_memory_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_storage_mib: Option<u64>,
+    /// The size class whose one start this member keeps for a person
+    /// (ADR-0269 §4), or `none`. Absent: the largest class the Host admits.
+    /// Checked against the admitted classes when the member is built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_size_class: Option<String>,
 }
 
 fn default_max_concurrent() -> u32 {
@@ -143,13 +148,18 @@ impl Default for ProviderLimitsConfig {
             max_cpu_millis: None,
             max_memory_mib: None,
             max_storage_mib: None,
+            reserved_size_class: None,
         }
     }
 }
 
 impl ProviderLimitsConfig {
-    pub fn limits(&self) -> RemoteLimits {
-        RemoteLimits {
+    /// The member's limits, keeping `classes`' share for a person.
+    pub fn limits(
+        &self,
+        classes: &[cognia_environment::catalog::SizeClass],
+    ) -> Result<RemoteLimits, String> {
+        Ok(RemoteLimits {
             max_concurrent: self.max_concurrent,
             max_lifetime: Duration::from_secs(self.max_lifetime_secs),
             idle_timeout: Duration::from_secs(self.idle_timeout_secs),
@@ -158,7 +168,12 @@ impl ProviderLimitsConfig {
                 memory_mib: self.max_memory_mib,
                 storage_mib: self.max_storage_mib,
             },
-        }
+            reserve: crate::capacity::Resources::reserved_for(
+                classes,
+                self.reserved_size_class.as_deref(),
+            )
+            .map_err(|error| format!("reservedSizeClass: {error}"))?,
+        })
     }
 }
 
@@ -236,7 +251,7 @@ impl SandboxProvidersFile {
                     format!("{}: settings must be an object", provider.id),
                 ));
             }
-            let limits = provider.limits;
+            let limits = &provider.limits;
             if !(1..=256).contains(&limits.max_concurrent) {
                 return Err(error(
                     "provider_limits_invalid",
@@ -408,7 +423,7 @@ mod tests {
                             "maxStorageMib": 102400 } }]
         }))
         .unwrap();
-        let budget = parsed.providers[0].limits.limits().budget();
+        let budget = parsed.providers[0].limits.limits(&[]).unwrap().budget();
         assert_eq!(budget.cpu_millis, Some(16000));
         assert_eq!(budget.memory_mib, Some(32768));
         assert_eq!(budget.ephemeral_storage_mib, Some(102400));
@@ -422,6 +437,37 @@ mod tests {
         }))
         .unwrap_err();
         assert_eq!(zero.code, "provider_limits_invalid");
+    }
+
+    /// ADR-0269 §4: a member keeps one start of the largest admitted class
+    /// for a person unless its file names a class or `none`; a class the Host
+    /// does not admit refuses the member rather than reserving nothing.
+    #[test]
+    fn a_member_keeps_a_share_for_a_person_as_its_file_says() {
+        let class = |id: &str, cpu_millis: u32, memory_mib: u32| cognia_environment::catalog::SizeClass {
+            id: id.into(),
+            label: id.into(),
+            cpu_millis,
+            memory_mib,
+            ephemeral_storage_mib: 0,
+            volume_mib: 0,
+            gpu: None,
+        };
+        let classes = [class("small", 1000, 2048), class("large", 4000, 8192)];
+        let limits = |reserved: Option<&str>| {
+            let mut config: ProviderLimitsConfig = serde_json::from_value(json!({ "maxCpuMillis": 16000 })).unwrap();
+            config.reserved_size_class = reserved.map(str::to_owned);
+            config.limits(&classes)
+        };
+        let largest = limits(None).unwrap().reserve;
+        assert_eq!((largest.cpu_millis, largest.memory_mib), (4000, 8192));
+        assert_eq!(limits(Some("small")).unwrap().reserve.cpu_millis, 1000);
+        assert_eq!(limits(Some("none")).unwrap().reserve, crate::capacity::Resources::default());
+        assert!(limits(Some("huge")).unwrap_err().starts_with("reservedSizeClass: "));
+        let parsed: ProviderLimitsConfig =
+            serde_json::from_value(json!({ "reservedSizeClass": "small" })).unwrap();
+        assert_eq!(parsed.reserved_size_class.as_deref(), Some("small"));
+        assert_eq!(serde_json::to_value(&parsed).unwrap()["reservedSizeClass"], "small");
     }
 
     #[test]
@@ -440,7 +486,7 @@ mod tests {
         assert_eq!(parsed.providers[0].limits, ProviderLimitsConfig::default());
         assert_eq!(parsed.providers[1].limits.max_concurrent, 8);
         assert_eq!(parsed.providers[1].limits.max_lifetime_secs, 7200);
-        let limits = parsed.providers[1].limits.limits();
+        let limits = parsed.providers[1].limits.limits(&[]).unwrap();
         assert_eq!(limits.idle_timeout, Duration::from_secs(600));
         assert_eq!(parsed.providers[1].settings["namespace"], "sbx");
         assert_eq!(limits.budget().cpu_millis, None, "totals are unbudgeted unless set");

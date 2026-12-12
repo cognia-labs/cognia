@@ -24631,6 +24631,14 @@
           "timeoutMs"
         ],
         "properties": {
+          "origin": {
+            "type": "string",
+            "enum": [
+              "person",
+              "derived"
+            ],
+            "description": "ADR-0269 §4: the run's origin, under the same rule as spawn_external_agent. Absent: derived."
+          },
           "workspaceId": {
             "type": "string",
             "minLength": 1,
@@ -86813,6 +86821,14 @@
           "config"
         ],
         "properties": {
+          "origin": {
+            "type": "string",
+            "enum": [
+              "person",
+              "derived"
+            ],
+            "description": "ADR-0269 §4: who caused this start (ADR-0248), as its door declared it. A multi-user Host takes it only from a person brain and refuses it from any other caller (placement_origin_client_supplied); a single-user Host takes its own app's word. Stamped on the placement, never read from it. Absent: derived."
+          },
           "runtimeId": {
             "type": "string",
             "minLength": 1,
@@ -118821,5 +118837,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "457cdba2059a73172eb28f08ad476377b9cdc1c0db233e62bfcc93c49f603484"
+  "catalogHash": "75e96cf0e70d565ff57a1a7043b61162d53309b761cb57f3002d6e8c48bc082d"
 }

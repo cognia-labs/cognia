@@ -203,4 +203,17 @@
   - 临时容器在准入后、暂存 bundle 和探测镜像之前取租约，租约挂在注册表条目上，删除确认后才释放。
   - 持久运行时在创建或重新启动容器前取租约，不在 `prepare_local` 里取（那时还不知道运行时是否已在运行）。每个运行时按 runtime key 限制会话数，超出的会话排队，原因是 `sessions`。运行时停止后只保留磁盘份额，删除后全部释放，由每个运行时的轮询任务跟踪。
   - Host 重启后，`reap_orphans` 先为留下的持久运行时记账。
-- 待做：C4（来源进入放置契约、人工保留份额）、C7、C8、C9。
+  - 提交：`e1187dbdce`。
+- C4 来源与归属、人工保留份额：
+  - 信任规则（2026-12-12 决定）：`origin` 与 `config` 并列随启动请求传入，Host 只接受自己发布的代码的声明。多用户 Host 上是 person-brain；单用户 Host 上任何调用方都接受。多用户 Host 上其他设备带 `origin` 一律拒绝（`placement_origin_client_supplied`）。在放置里写 `origin`、`owner` 的，任何调用方都拒绝。
+  - Rust 侧 `ExecutionOrigin` 定义在 `spawn_authority`，账本的 `Origin` 由它转换而来。TS 侧 `types/execution/origin.ts` 取代 `SteerOrigin`，steer 队列和放置共用。
+  - 保留份额默认取管理员允许档位的逐维最大值。本机用 `COGNIA_SANDBOX_RESERVED_SIZE_CLASS` 配置，远程成员用 `limits.reservedSizeClass` 配置，取值为档位 id 或 `none`。写了未知档位时拒绝，不会悄悄不保留。
+  - 已接入的入口：
+    - 桌面输入框发送（本机通道）：持人工标记，直到回合结束。
+    - person-brain：它只为成员自己的消息启动智能体，所以都声明 `person`。
+    - 只有本机 Host 接收 `origin`；连到远程 Host 的设备从不发送。
+  - 未接入的入口（当前按 derived 处理，后续补）：
+    - Host 通道和 IM 走远程运行服务，需要在 `RemoteRunRequest` 上带来源。这几个文件另一会话正在改。
+    - 用户点名的 issue 运行经 squads 派发，需要沿 team run 传递来源。
+  - 顺带修复 C3 的缺陷：桌面编辑 provider 时会丢掉 `maxCpuMillis` 等容量字段，现在原样保留。
+- 待做：C4 剩余入口、C7、C8、C9。

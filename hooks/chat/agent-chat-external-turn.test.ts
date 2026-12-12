@@ -9,6 +9,7 @@ import {
   type ExternalAgentTurnContext,
 } from "./agent-chat-external-turn"
 import { CODEX_THREAD_APP_NOTE } from "@cognia/agent-codex/runtime-policy"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 
 const ensureExternalAgentReady = jest.fn()
 jest.mock("@/lib/agent/ensure-external-agent-ready", () => ({
@@ -596,5 +597,41 @@ describe("paired external turn cancellation and fallback safety (A9, A10)", () =
     } finally {
       useExternalAgentStore.setState({ chatFailurePolicy: prevPolicy })
     }
+  })
+})
+
+// ADR-0269 §4 (ADR-0248): a start this turn causes queues as the person's
+// only while a person's own composer send waits on it.
+describe("the origin a turn's start declares", () => {
+  const originDuringReadiness = async (callOptions: ExternalAgentTurnContext["callOptions"]) => {
+    const { spawnOriginFor } = await import("@/lib/sandbox/spawn-placement-registry")
+    let seen: string | undefined
+    ensureExternalAgentReady.mockImplementation(async () => {
+      seen = spawnOriginFor("codex")
+      return { ok: false, reason: "blocked", detail: "stop here" }
+    })
+    const { ctx } = lane({ callOptions })
+    await expect(runExternalAgentTurn(ctx)).resolves.toBe(false)
+    return { seen, after: spawnOriginFor("codex") }
+  }
+
+  it("is the person's for their own send, and released when the turn ends", async () => {
+    await expect(originDuringReadiness({ localAuthorization: LOCAL_PERSON_RUN })).resolves.toEqual({
+      seen: "person",
+      after: "derived",
+    })
+  })
+
+  it("is derived for an automated turn or one no person authorized", async () => {
+    await expect(
+      originDuringReadiness({
+        localAuthorization: LOCAL_PERSON_RUN,
+        automatedTurn: "project-coordinator",
+      })
+    ).resolves.toEqual({ seen: "derived", after: "derived" })
+    await expect(originDuringReadiness(undefined)).resolves.toEqual({
+      seen: "derived",
+      after: "derived",
+    })
   })
 })

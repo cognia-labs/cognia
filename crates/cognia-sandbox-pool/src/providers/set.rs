@@ -1067,6 +1067,7 @@ mod tests {
                     max_lifetime: Duration::from_secs(7200),
                     idle_timeout: Duration::from_secs(600),
                     totals: Default::default(),
+                    reserve: Default::default(),
                 }),
             },
             backend,
@@ -1083,6 +1084,8 @@ mod tests {
             framing: Default::default(),
             sandbox_policy: Default::default(),
             sandbox: Some(SandboxPlacement::Container {
+                origin: None,
+                owner: None,
                 binding: None,
                 hosted_tool_host_lease_ids: leases,
                 provider: provider.map(str::to_string),
@@ -1293,6 +1296,7 @@ mod tests {
                 max_lifetime: Duration::from_secs(3600),
                 idle_timeout: Duration::from_secs(300),
                 totals: Default::default(),
+                reserve: Default::default(),
             }),
         };
         let set = ProviderSet::new(vec![local, cluster], Some("cluster".into())).unwrap();

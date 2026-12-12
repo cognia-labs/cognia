@@ -137639,6 +137639,15 @@ paths:
               required:
                 - config
               properties:
+                origin:
+                  type: string
+                  enum:
+                    - person
+                    - derived
+                  description: "ADR-0269 §4: who caused this start (ADR-0248), as its door declared it. A multi-user Host takes it only
+                    from a person brain and refuses it from any other caller (placement_origin_client_supplied); a
+                    single-user Host takes its own app's word. Stamped on the placement, never read from it. Absent:
+                    derived."
                 runtimeId:
                   type: string
                   minLength: 1

@@ -11,6 +11,7 @@ import {
   chatHookCredentialContext,
   executePersonalExternalTurn,
   externalSessionVisibilityMatches,
+  localChatRunAuthorization,
   resolveNativeExternalSessionId,
   type ExternalTurnOmissions,
   type AgentChatSendCallOptions,
@@ -18,6 +19,7 @@ import {
 } from "./agent-chat-turn-helpers"
 import { applyInstantTitle, extractAssistantText, type SendFn } from "./agent-chat-turn-tasks"
 import { driveInSessionPlanAfterTurn, haltInSessionPlanOnTurnFailure } from "./plan-turn-settle"
+import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
 import { turnAgentStamp } from "@/lib/agent/composition/turn-agent-mode"
 import {
   canonicalEventFromExternalEvent,
@@ -204,6 +206,21 @@ export interface ExternalAgentTurnContext {
  * result. Resolves as `send` does: true once the turn was accepted.
  */
 export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<boolean> {
+  // ADR-0269 §4 (ADR-0248): a person sending from this composer is waiting on
+  // whatever start the turn causes, so it queues as theirs. An automated turn
+  // (a coordinator thread, a background delivery) holds nothing: derived.
+  const release =
+    ctx.routedExternalAgentId && localChatRunAuthorization(ctx.callOptions)
+      ? holdPersonSpawn(ctx.routedExternalAgentId)
+      : undefined
+  try {
+    return await runHeldExternalAgentTurn(ctx)
+  } finally {
+    release?.()
+  }
+}
+
+async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<boolean> {
   const {
     store,
     tDiagnostics,

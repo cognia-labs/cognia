@@ -26,7 +26,7 @@ import { isPathUnderRoot } from "@/lib/sandbox/policy-bridge"
 import { isTauri } from "@/lib/utils"
 import type { AcpHostCapabilities } from "@cognia/agent-acp/feature-profile"
 import { canStartExternalAgentProcess } from "./capability/process-plane"
-import { withSpawnPlacement } from "@/lib/sandbox/spawn-placement-registry"
+import { withSpawnOrigin, withSpawnPlacement } from "@/lib/sandbox/spawn-placement-registry"
 import {
   getActiveRemoteTransport,
   getActiveRemoteEndpoint,
@@ -200,6 +200,8 @@ export async function agentInvoke<T>(name: string, args: Record<string, unknown>
   if (installed) return installed.invoke<T>(name, args)
   if (name === "spawn_external_agent") args = withSpawnPlacement(args)
   const remote = getActiveRemoteTransport()
+  // ADR-0269 §4: only this app's own Host takes its word for the origin.
+  if (name === "spawn_external_agent" && !remote) args = withSpawnOrigin(args)
   const hostIdentity = processHostIdentity(remote)
   const agentId = typeof args.agentId === "string" ? args.agentId : undefined
   if (agentId && processHosts.has(agentId) && processHosts.get(agentId) !== hostIdentity) {

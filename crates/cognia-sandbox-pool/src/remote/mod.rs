@@ -58,6 +58,8 @@ pub struct RemoteLimits {
     /// This Host's share of the provider's resources. Unset totals are not
     /// budgeted: the instance count alone bounds them.
     pub totals: ResourceTotals,
+    /// What the member's ledger keeps for one person's start (ADR-0269 §4).
+    pub reserve: crate::capacity::Resources,
 }
 
 /// Resource totals a provider member may hold at once (ADR-0269). When

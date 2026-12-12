@@ -1493,6 +1493,7 @@ async fn spawn_arm_enforces_the_policy_and_audits_both_outcomes() {
             .unwrap_or_else(|| panic!("an allow line for {agent_id}"))
     };
     assert!(allowed("smoke-1").get("sandbox").is_none());
+    // The spawn declared no origin, so the Host stamped the default (ADR-0269 §4).
     assert_eq!(
         allowed("smoke-sandboxed")["sandbox"],
         json!({
@@ -1502,6 +1503,7 @@ async fn spawn_arm_enforces_the_policy_and_audits_both_outcomes() {
             "image_digest": null,
             "catalog_entry_id": null,
             "isolation_mandatory": true,
+            "origin": "derived",
         })
     );
     assert!(!audit.contains("not for the log"));

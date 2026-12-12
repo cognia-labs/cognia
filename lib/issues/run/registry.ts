@@ -76,7 +76,7 @@ import type {
   IssueRunWorkspace,
 } from "./types"
 import { isNamedRunOrigin } from "./types"
-import type { SteerOrigin } from "@/lib/execution/steer-queue"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { SteerTarget } from "@/lib/execution/steer"
 
 /** Raised by `startIssueRun` for a policy refusal — machine-readable, i18n at the UI. */
@@ -1107,11 +1107,11 @@ export interface SteerIssueRunDeps {
    * Who the text is from. A person's goes live; a wakeup's brief is a derived
    * input that waits for the running turn's boundary (ADR-0252 §5).
    */
-  origin?: SteerOrigin
+  origin?: ExecutionOrigin
   /** Test seam for session-targeted steers (`{ sessionId }`). */
-  steer?: (sessionId: string, text: string, origin: SteerOrigin) => Promise<boolean>
+  steer?: (sessionId: string, text: string, origin: ExecutionOrigin) => Promise<boolean>
   /** Test seam for any `SteerTarget` (session or execution run). */
-  steerTarget?: (target: SteerTarget, text: string, origin: SteerOrigin) => Promise<boolean>
+  steerTarget?: (target: SteerTarget, text: string, origin: ExecutionOrigin) => Promise<boolean>
 }
 
 /**
@@ -1144,7 +1144,7 @@ export async function steerIssueRun(
 async function steerTargetThroughEntry(
   target: SteerTarget,
   text: string,
-  origin: SteerOrigin
+  origin: ExecutionOrigin
 ): Promise<boolean> {
   const { steerRun } = await import("@/lib/execution/steer")
   const outcome = await steerRun({

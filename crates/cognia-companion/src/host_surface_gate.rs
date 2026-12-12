@@ -780,11 +780,26 @@ pub async fn authorize_execution_mount(state: &crate::SharedState, cwd: &str) ->
     result.map_err(Problem::from)
 }
 
+/// ADR-0269 §4 (decided 2026-12-12): on a multi-user Host only a person's
+/// brain, code this Host ships, declares a start's origin. A device that
+/// declares one is refused, as is anyone who writes an origin or an owner
+/// on the placement itself: the Host stamps both.
+fn refuse_client_origin(args: &Value, principal: &DeviceContext) -> Result<(), Refusal> {
+    let on_placement = ["/config/sandbox/origin", "/config/sandbox/owner", "/placement/origin", "/placement/owner"]
+        .iter()
+        .any(|pointer| args.pointer(pointer).is_some());
+    if on_placement || (args.get("origin").is_some() && principal.scope != "person-brain") {
+        return Err(forbidden("placement_origin_client_supplied"));
+    }
+    Ok(())
+}
+
 async fn resolve_execution_admission(provider: &dyn StandingProvider, lookup: &dyn ExecutionBindingLookup,
     command: &str, args: &Value, principal: &DeviceContext) -> Result<ExecutionAdmission, Refusal> {
     if args.pointer("/config/sandbox/binding").is_some() || args.pointer("/placement/binding").is_some() {
         return Err(forbidden("placement_binding_client_supplied"));
     }
+    refuse_client_origin(args, principal)?;
     if principal.scope == "person-brain" {
         let person = crate::person_chat::person_caller(principal, command).map_err(|_| forbidden("host_surface_forbidden"))?;
         return person_resolve_execution(provider, lookup, command, args, &person).await;
@@ -1643,6 +1658,28 @@ mod tests {
             json!({"workspaceId":"workspace-real", "placement":{"binding":{"orgId":"org_a"}}, "owner":"task"})] {
             assert_eq!(resolve_execution_admission(&provider, &store, "spawn_external_agent", &args, &device("device")).await.unwrap_err().code, "placement_binding_client_supplied");
         }
+        // ADR-0269 §4 (2026-12-12): a device on a multi-user Host may not
+        // declare an origin, and nobody writes one on the placement.
+        for args in [json!({"workspaceId":"workspace-real", "origin":"person", "config":{"id":"new"}}),
+            json!({"workspaceId":"workspace-real", "origin":"derived", "config":{"id":"new"}}),
+            json!({"workspaceId":"workspace-real", "config":{"id":"new", "sandbox":{"origin":"person"}}}),
+            json!({"workspaceId":"workspace-real", "placement":{"owner":"usr_b"}, "owner":"task"})] {
+            assert_eq!(resolve_execution_admission(&provider, &store, "environment_task_shell_exec", &args, &device("device")).await.unwrap_err().code, "placement_origin_client_supplied", "{args}");
+        }
+    }
+
+    /// Only a person's brain declares an origin; even it cannot write one on
+    /// the placement.
+    #[test]
+    fn only_a_persons_brain_declares_an_origin() {
+        let declared = json!({"origin":"person", "config":{"id":"a"}});
+        assert!(refuse_client_origin(&declared, &device("person-brain")).is_ok());
+        assert!(refuse_client_origin(&json!({"config":{"id":"a"}}), &device("device")).is_ok());
+        for scope in ["device", "service", "operator"] {
+            assert_eq!(refuse_client_origin(&declared, &device(scope)).unwrap_err().code, "placement_origin_client_supplied", "{scope}");
+        }
+        let on_placement = json!({"origin":"person", "config":{"id":"a", "sandbox":{"origin":"person"}}});
+        assert_eq!(refuse_client_origin(&on_placement, &device("person-brain")).unwrap_err().code, "placement_origin_client_supplied");
     }
     #[tokio::test]
     async fn p5d_host_state_gate_requires_fleet_person_and_standing_only_in_multi_tenant() {

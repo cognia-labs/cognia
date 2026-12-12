@@ -47,6 +47,9 @@ pub(super) enum RuntimePurpose {
 pub(super) struct RuntimeWait<'a> {
     /// The ADR-0253 partition the runtime is charged to.
     pub owner: String,
+    /// The band its wait queues in: the stamped origin of the placement
+    /// that asked (ADR-0269 §4).
+    pub origin: Origin,
     /// The agent whose placement reports the wait, when there is one.
     pub agent: Option<(String, Arc<dyn ExternalAgentEventSink>)>,
     pub prepare: &'a mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
@@ -59,7 +62,8 @@ impl<'a> RuntimeWait<'a> {
         prepare: &'a mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Self {
         Self {
-            owner: "host".into(),
+            owner: super::leases::HOST_OWNER.into(),
+            origin: Origin::Derived,
             agent: None,
             prepare,
         }
@@ -68,7 +72,7 @@ impl<'a> RuntimeWait<'a> {
     fn ask(&self, request: Resources, key: &str) -> LeaseAsk {
         LeaseAsk {
             request,
-            origin: Origin::Derived,
+            origin: self.origin,
             owner: self.owner.clone(),
             agent_id: self
                 .agent
@@ -337,13 +341,13 @@ impl DockerSandboxBackend {
             .ok_or_else(|| fault("missing agent invocation"))?;
         let invocation = spec.cmd[command_start + 1..].to_vec();
         let workspace_env = spec.workspace_env.clone();
+        let placement = config
+            .sandbox
+            .as_ref()
+            .ok_or_else(|| fault("a persistent runtime needs its placement"))?;
         let wait = RuntimeWait {
-            owner: config
-                .sandbox
-                .as_ref()
-                .and_then(SandboxPlacement::binding)
-                .map(|binding| binding.actor_user_id.clone())
-                .unwrap_or_else(|| "host".to_string()),
+            owner: super::leases::charge_owner(placement),
+            origin: placement.origin().into(),
             agent: Some((config.id.clone(), sink)),
             prepare,
         };

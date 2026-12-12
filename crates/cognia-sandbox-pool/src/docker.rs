@@ -1488,16 +1488,12 @@ impl DockerSandboxBackend {
             charge.filter(|_| admitted.spec.lifecycle != SandboxLifecycleKind::Persistent)
         {
             let ledger = self.local_ledger().await?;
-            let ask = leases::LeaseAsk {
-                request: crate::capacity::Resources::instance_of(&admitted.admission.size_class),
-                origin: Origin::Derived,
-                owner: placement
-                    .binding()
-                    .map(|binding| binding.actor_user_id.clone())
-                    .unwrap_or_else(|| "host".to_string()),
-                agent_id: agent_id.to_string(),
-                sink: Some(Arc::clone(sink)),
-            };
+            let ask = leases::LeaseAsk::of(
+                placement,
+                crate::capacity::Resources::instance_of(&admitted.admission.size_class),
+                agent_id.to_string(),
+                Some(Arc::clone(sink)),
+            );
             let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
             let lease = self
                 .take_lease(
@@ -2635,6 +2631,8 @@ pub(crate) mod tests {
         pub(super) multi_tenant: bool,
         /// What `registry_auth` answers for every registry.
         pub(super) auth: Mutex<Option<RegistryAuth>>,
+        /// What `size_classes` answers: none keeps no share for a person.
+        pub(super) size_classes: Mutex<Vec<SizeClass>>,
     }
 
     impl FakeAdmission {
@@ -2646,11 +2644,16 @@ pub(crate) mod tests {
                 tiers_seen: Mutex::new(Vec::new()),
                 multi_tenant: false,
                 auth: Mutex::new(None),
+                size_classes: Mutex::new(Vec::new()),
             })
         }
     }
 
     impl SandboxAdmission for FakeAdmission {
+        fn size_classes(&self) -> Vec<SizeClass> {
+            self.size_classes.lock().clone()
+        }
+
         fn stored_spec(&self, digest: &str) -> Option<Value> {
             self.outcome
                 .lock()
@@ -2889,6 +2892,8 @@ pub(crate) mod tests {
             framing: Default::default(),
             sandbox_policy: Default::default(),
             sandbox: Some(SandboxPlacement::Container {
+                origin: None,
+                owner: None,
                 binding: None,
                 hosted_tool_host_lease_ids: Vec::new(),
                 provider: None,
@@ -2989,7 +2994,7 @@ pub(crate) mod tests {
             config.env.clear(); // Isolate this channel from the helper's ambient API key.
             if channel == "spawn" { config.env.insert("OPENCODE_CONFIG_CONTENT".into(), payload.into()); }
             if channel == "argv" { config.args = vec!["--config".into(), "/workspace/provider.json".into()]; }
-            let mut decision = p4_decision(false); config.sandbox.as_mut().unwrap().stamp(decision.clone()).unwrap();
+            let mut decision = p4_decision(false); config.sandbox.as_mut().unwrap().stamp(decision.clone(), cognia_external_agent::spawn_authority::ExecutionOrigin::Derived).unwrap();
             let error = with_execution_admission(Some(decision.clone()), harness.spawn(config.clone())).await.unwrap_err();
             assert_eq!(error.code, "credential_use_forbidden", "{channel}");
             assert!(harness.specs().is_empty(), "{channel} ran before credential admission");
@@ -3034,7 +3039,7 @@ pub(crate) mod tests {
         for run in ["generation-1", "generation-2"] {
             let mut decision = p4_decision(true); decision.binding.run_id = run.into();
             let mut config = spawn_config("reused", "kiro-cli", &[], &environment); config.env.clear();
-            config.sandbox.as_mut().unwrap().stamp(decision.clone()).unwrap();
+            config.sandbox.as_mut().unwrap().stamp(decision.clone(), cognia_external_agent::spawn_authority::ExecutionOrigin::Derived).unwrap();
             with_execution_admission(Some(decision.clone()), harness.spawn(config)).await.unwrap();
             let specs = harness.specs(); let agent = specs.iter().rev().find(|spec| spec.cmd.first().is_some_and(|arg| arg == "serve")).unwrap();
             let scratch = agent.tmpfs.iter().find(|path| path.starts_with("/scratch/")).unwrap().clone();
@@ -3079,7 +3084,7 @@ pub(crate) mod tests {
                 let harness = Harness::with_mode(admitted(environment.clone(), IsolationTier::Container), probe, 0, multi);
                 let mut placement = spawn_config("agent", "kiro-cli", &[], &environment).sandbox.unwrap();
                 let decision = p4_decision(write);
-                if multi { placement.stamp(decision.clone()).unwrap(); }
+                if multi { placement.stamp(decision.clone(), cognia_external_agent::spawn_authority::ExecutionOrigin::Derived).unwrap(); }
                 with_execution_admission(multi.then_some(decision.clone()), async {
                     let prepared = harness.backend.prepare_local(&placement, "/srv/workspaces/project", OperationLeases::default(), &NetworkPolicy::On, None).await.unwrap();
                     let runner = harness.backend.local_runner_spec("agent", &prepared, "bundle".into(), vec![], vec![]).unwrap();
@@ -3105,7 +3110,7 @@ pub(crate) mod tests {
         let mut config = spawn_config("agent", "kiro-cli", &[], &environment);
         assert_eq!(harness.spawn(config.clone()).await.unwrap_err().code, "placement_binding_required");
         let decision = p4_decision(false);
-        config.sandbox.as_mut().unwrap().stamp(decision.clone()).unwrap();
+        config.sandbox.as_mut().unwrap().stamp(decision.clone(), cognia_external_agent::spawn_authority::ExecutionOrigin::Derived).unwrap();
         config.env.insert("PROJECT_SECRET".into(), "fixture".into());
         let error = with_execution_admission(Some(decision.clone()), harness.spawn(config.clone())).await.unwrap_err();
         assert_eq!(error.code, "credential_use_forbidden");
@@ -3822,6 +3827,106 @@ pub(crate) mod tests {
         harness.backend.kill("first").await.unwrap();
         second.await.unwrap().unwrap();
         assert!(harness.specs().len() > prepared_before);
+        harness.backend.kill_all().await.unwrap();
+    }
+
+    /// A start whose placement the Host stamped as a person's.
+    fn person_config(id: &str, spec: &EnvironmentSpec) -> ExternalAgentSpawnConfig {
+        let mut config = spawn_config(id, "kiro-cli", &[], spec);
+        config
+            .sandbox
+            .as_mut()
+            .unwrap()
+            .stamp_origin(cognia_external_agent::spawn_authority::ExecutionOrigin::Person)
+            .unwrap();
+        config
+    }
+
+    /// `step` within five seconds, or the test fails naming it.
+    async fn within<T>(step: &str, future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), future)
+            .await
+            .unwrap_or_else(|_| panic!("{step} did not finish"))
+    }
+
+    // ADR-0269 C4 (ADR-0248): a person's start waiting on a full Host goes
+    // ahead of derived work that queued before it.
+    #[tokio::test]
+    async fn a_persons_start_goes_ahead_of_derived_work_waiting_on_a_full_host() {
+        let spec = spec(EgressTier::Off, None);
+        let harness = Harness::new(
+            admitted(spec.clone(), IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        room_for_one(&harness.api);
+        harness
+            .spawn(spawn_config("first", "kiro-cli", &[], &spec))
+            .await
+            .unwrap();
+        let start = |config: ExternalAgentSpawnConfig| {
+            let backend = harness.backend.clone();
+            let sink = EmitterEventSink::new(harness.emitter.clone());
+            tokio::spawn(async move { backend.spawn_sandboxed(config, sink).await })
+        };
+        let derived = start(spawn_config("derived", "kiro-cli", &[], &spec));
+        assert_eq!(until_waiting(&harness.emitter, "derived").await["wait"]["band"], "derived");
+        let person = start(person_config("person", &spec));
+        let wait = until_waiting(&harness.emitter, "person").await;
+        assert_eq!(wait["wait"]["band"], "person");
+        assert_eq!(wait["wait"]["position"], 1, "ahead of the derived start that came first");
+
+        harness.backend.kill("first").await.unwrap();
+        within("the person's start", person).await.unwrap().unwrap();
+        assert!(!derived.is_finished(), "the derived start still waits");
+
+        harness.backend.kill("person").await.unwrap();
+        within("the derived start", derived).await.unwrap().unwrap();
+        harness.backend.kill_all().await.unwrap();
+    }
+
+    // ADR-0269 C4: derived work stops short of the share kept for one start
+    // of the largest admitted class; a person's start can still use it.
+    #[tokio::test]
+    async fn derived_starts_leave_the_share_kept_for_a_person() {
+        let spec = spec(EgressTier::Off, None);
+        let admitted = admitted(spec.clone(), IsolationTier::Container);
+        let class = admitted.admission.size_class.clone();
+        let harness = Harness::new(
+            admitted,
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        *harness.admission.size_classes.lock() = vec![class];
+        // 6 cores and 16 GiB, less the Host's reserve: 5000 millis, 14 GiB.
+        // Three 1500-millis starts fit the budget; derived work may use
+        // only what the person's share (1500 millis, 4 GiB) leaves.
+        *harness.api.host_capacity.lock() = Ok(cognia_external_agent::container_backend::HostCapacity {
+            cpus: 6,
+            memory_bytes: 16 * 1024 * 1024 * 1024,
+        });
+        for id in ["d1", "d2"] {
+            within(id, harness.spawn(spawn_config(id, "kiro-cli", &[], &spec))).await.unwrap();
+        }
+        let backend = harness.backend.clone();
+        let sink = EmitterEventSink::new(harness.emitter.clone());
+        let config = spawn_config("d3", "kiro-cli", &[], &spec);
+        let third = tokio::spawn(async move { backend.spawn_sandboxed(config, sink).await });
+        let wait = until_waiting(&harness.emitter, "d3").await;
+        assert_eq!(wait["wait"]["band"], "derived");
+        assert_eq!(wait["wait"]["dimension"], "cpuMillis");
+
+        within("the person's start", harness.spawn(person_config("person", &spec)))
+            .await
+            .unwrap();
+        assert!(!third.is_finished(), "the person took its share, not the derived queue's");
+        // The share stays free for the next person even while one runs:
+        // derived work counts everything held against what the share leaves.
+        harness.backend.kill("d1").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!third.is_finished(), "d2 + person + d3 would cut into the share");
+        harness.backend.kill("person").await.unwrap();
+        within("d3", third).await.unwrap().unwrap();
         harness.backend.kill_all().await.unwrap();
     }
 

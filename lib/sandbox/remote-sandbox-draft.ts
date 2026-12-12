@@ -23,6 +23,7 @@ import {
   SANDBOX_PROVIDER_LIMIT_BOUNDS,
   type KubernetesEgressMode,
   type RegistryRule,
+  type SandboxProviderCapacityLimits,
   type SandboxProviderConfig,
   type SandboxProviderCredentialSource,
   type SandboxProviderKind,
@@ -81,6 +82,12 @@ export interface ProviderDraft {
    * that unless a new value is typed.
    */
   existingCredential?: SandboxProviderCredentialSource
+  /**
+   * The capacity the provider's file states (ADR-0269), which this form does
+   * not edit: kept as it was, so saving the form never drops a deployment's
+   * budget or the share it keeps for a person.
+   */
+  existingCapacity?: SandboxProviderCapacityLimits
   maxConcurrent: string
   maxLifetimeMinutes: string
   idleTimeoutMinutes: string
@@ -172,6 +179,25 @@ export function emptyProviderDraft(kind: SandboxProviderKind = "e2b"): ProviderD
   }
 }
 
+const CAPACITY_KEYS = [
+  "maxCpuMillis",
+  "maxMemoryMib",
+  "maxStorageMib",
+  "reservedSizeClass",
+] as const satisfies readonly (keyof SandboxProviderCapacityLimits)[]
+
+/** The capacity fields a provider's limits state, or `undefined` for none. */
+function capacityOf(
+  limits: SandboxProviderConfig["limits"]
+): SandboxProviderCapacityLimits | undefined {
+  if (!limits) return undefined
+  const kept: SandboxProviderCapacityLimits = {}
+  for (const key of CAPACITY_KEYS) {
+    if (limits[key] !== undefined) Object.assign(kept, { [key]: limits[key] })
+  }
+  return Object.keys(kept).length > 0 ? kept : undefined
+}
+
 /** The form for an existing provider. The credential field starts empty. */
 export function draftFromProvider(provider: SandboxProviderConfig): ProviderDraft {
   const draft = emptyProviderDraft(provider.kind)
@@ -181,6 +207,7 @@ export function draftFromProvider(provider: SandboxProviderConfig): ProviderDraf
     id: provider.id,
     label: provider.label ?? "",
     ...(provider.credential ? { existingCredential: provider.credential } : {}),
+    ...(capacityOf(provider.limits) ? { existingCapacity: capacityOf(provider.limits) } : {}),
     maxConcurrent: String(limits.maxConcurrent),
     maxLifetimeMinutes: String(limits.maxLifetimeSecs / MINUTE),
     idleTimeoutMinutes: String(limits.idleTimeoutSecs / MINUTE),
@@ -447,6 +474,7 @@ export function providerFromDraft(
   if (oldSecret !== undefined && keptSecret !== oldSecret) secrets[oldSecret] = null
 
   const limits = {
+    ...draft.existingCapacity,
     maxConcurrent: Number(draft.maxConcurrent.trim()),
     maxLifetimeSecs: Number(draft.maxLifetimeMinutes.trim()) * MINUTE,
     idleTimeoutSecs: Number(draft.idleTimeoutMinutes.trim()) * MINUTE,
