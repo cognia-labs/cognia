@@ -9742,7 +9742,9 @@
     },
     "empty": {
       "brandAlt": "Cognia",
-      "characterEntry": "角色对话",
+      "characterChange": "将以{name}开始，选择其他角色",
+      "characterClear": "不用{name}开始",
+      "characterEntry": "以角色开始",
       "contextBar": {
         "appliesToNew": "对下一个新会话生效。",
         "branch": "分支",
@@ -32925,7 +32927,6 @@
       "clearSearch": "清空搜索",
       "closeNav": "关闭导航",
       "deleteSession": "删除此会话",
-      "directSessionTitle": "与 {name} 的聊天",
       "exportConversation": "导出 / 分享",
       "findInConversation": "在对话中查找",
       "homeLayout": "自定义首页",

@@ -17,6 +17,11 @@ jest.mock("@/hooks/agent/use-external-agent-models", () => ({
     thinking: { levels: [] },
   }),
 }))
+// The character registry answers through the data adapter; only Haiku here.
+jest.mock("@/lib/data-hooks/context", () => ({
+  useOptionalCharacter: (id: string | null | undefined) =>
+    id === "c_quick" ? { id, model: "claude-haiku-4-5", providerId: "anthropic" } : undefined,
+}))
 jest.mock("@/hooks/agent/use-external-agent-active-model", () => ({
   useExternalAgentActiveModel: () => ({ modelId: undefined, model: undefined }),
 }))
@@ -160,6 +165,14 @@ describe("useEffortSurface — the welcome's draft (ADR-0270 §7)", () => {
         .getState()
         .setNewChatDraft({ model: "claude-haiku-4-5", providerOverride: "anthropic" })
     )
+    expect(result.current.modelId).toBe("claude-haiku-4-5")
+    expect(result.current.levels).toEqual([])
+  })
+
+  it("answers for the model of the character the welcome starts as", () => {
+    const { result } = renderHook(() => useEffortSurface(null))
+    expect(result.current.levels.length).toBeGreaterThan(0)
+    act(() => useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_quick" }))
     expect(result.current.modelId).toBe("claude-haiku-4-5")
     expect(result.current.levels).toEqual([])
   })

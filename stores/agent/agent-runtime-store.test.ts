@@ -193,6 +193,21 @@ describe("the welcome's draft (ADR-0270 §7)", () => {
     expect(runtimeRefForSession("never-read")).toEqual(CLAUDE_CODE)
   })
 
+  it("answers the draft character's runtime when the person picked no engine", () => {
+    act(() =>
+      useNewChatDraftStore
+        .getState()
+        .setNewChatDraft({ characterId: "c_reviewer", characterRuntimeRef: CODEX })
+    )
+    const lane = renderHook(() => useRuntimeRefForSession(undefined))
+    expect(runtimeRefForSession(undefined)).toEqual(CODEX)
+    expect(lane.result.current).toEqual(CODEX)
+
+    act(() => useNewChatDraftStore.getState().setNewChatDraft({ runtimeRef: COGNIA_LOOP }))
+    expect(runtimeRefForSession(undefined)).toEqual(COGNIA_LOOP)
+    expect(lane.result.current).toEqual(COGNIA_LOOP)
+  })
+
   it("re-renders the welcome's chips on a draft pick and when it is dropped", () => {
     const lane = renderHook(() => useRuntimeRefForSession(undefined))
     const mode = renderHook(() => useCompositionForSession(undefined))

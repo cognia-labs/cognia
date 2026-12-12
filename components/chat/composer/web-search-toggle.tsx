@@ -32,6 +32,10 @@ import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import { buildDeclaredCapabilityProfile } from "@/lib/ai/agent/external/capability/capability-profile"
 import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { useOptionalCharacter } from "@/lib/data-hooks/context"
+import {
+  useComposerCharacterId,
+  useNewChatDraftModelFields,
+} from "@/stores/chat/new-chat-draft-store"
 import type { SettingsTab } from "@/lib/slash-commands/builtin"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -111,9 +115,12 @@ export function WebSearchToggle({
   // `preSearch` stays governed solely by `webTools.enabled`, `searchEnabled` and
   // configured renderer providers, while `search` and `fetch` reflect the real
   // turn's native-vs-Cognia routing (including Anthropic native WebFetch).
-  const character = useOptionalCharacter(session?.characterId)
+  // With no conversation, the welcome draft's character and model (ADR-0270 §7)
+  // are the ones the first send starts on.
+  const character = useOptionalCharacter(useComposerCharacterId(session))
+  const draftModel = useNewChatDraftModelFields()
   const providerId = resolveEffectiveBuiltInModelSelection({
-    session,
+    session: session ?? draftModel,
     character,
     appSettings: settings,
   }).provider

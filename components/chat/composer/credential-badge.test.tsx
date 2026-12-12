@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import type { ReactElement } from "react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ComposerCredentialBadge } from "./credential-badge"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -50,6 +51,7 @@ beforeEach(() => {
   mockRoute.agents = {}
   mockRoute.settings = {} as never
   mockRoute.gateway = { status: "idle", providers: [] }
+  resetNewChatDraft()
 })
 
 function renderBadge(ui: ReactElement) {
@@ -240,5 +242,58 @@ describe("credential route binding", () => {
       gateway: true,
     })
     expect(screen.queryByRole("status")).toBeNull()
+  })
+})
+
+// ADR-0270 §7: before a conversation exists the badge probes the route the
+// first send will take — the welcome draft's model, character and agent model.
+describe("the welcome's draft", () => {
+  it("probes the provider of the model picked on the welcome", () => {
+    useNewChatDraftStore
+      .getState()
+      .setNewChatDraft({ model: "deepseek-v4-pro", providerOverride: "deepseek" })
+    renderBadge(<ComposerCredentialBadge />)
+    expect(mockCredentialStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: "deepseek" })
+    )
+  })
+
+  it("probes the provider and account of the character the welcome starts as", () => {
+    useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" })
+    mockRoute.character = { providerId: "openai", accountIdOverride: "ada-account" } as never
+    renderBadge(<ComposerCredentialBadge />)
+    expect(mockCredentialStatus).toHaveBeenLastCalledWith({
+      providerId: "openai",
+      accountId: "ada-account",
+      gateway: false,
+    })
+  })
+
+  it("probes nothing while the welcome's character has not resolved", () => {
+    useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" })
+    renderBadge(<ComposerCredentialBadge />)
+    expect(mockCredentialStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: null })
+    )
+  })
+
+  it("probes the gateway binding picked for the agent on the welcome", () => {
+    mockRoute.runtime = { kind: "external", agentId: "dsh" }
+    mockRoute.gateway = {
+      status: "ready",
+      providers: [{ providerId: "deepseek", models: [{ id: "flash" }] }],
+    }
+    useNewChatDraftStore.getState().setNewChatDraft({
+      externalAgentModels: {
+        dsh: {
+          kind: "cognia",
+          binding: { providerId: "deepseek", modelId: "flash", accountId: null },
+        },
+      },
+    })
+    renderBadge(<ComposerCredentialBadge />)
+    expect(mockCredentialStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: "deepseek" })
+    )
   })
 })

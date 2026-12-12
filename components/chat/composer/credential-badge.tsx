@@ -18,6 +18,7 @@
  * say what — at 91px the words were what squeezed the model chip down to "(".
  */
 
+import { useMemo } from "react"
 import { KeyRoundIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
@@ -29,6 +30,11 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useSettingsStore } from "@/stores/settings"
+import {
+  useComposerCharacterId,
+  useNewChatDraftModelFields,
+  useNewChatDraftStore,
+} from "@/stores/chat/new-chat-draft-store"
 import { useCogniaGatewayModels } from "@/hooks/agent/use-cognia-gateway-models"
 import { usePersonAgents } from "@/hooks/chat/use-person-agents"
 import { resolveExternalAgentModelSelection } from "@/lib/ai/agent/external/session/session-models"
@@ -74,7 +80,27 @@ export function ComposerCredentialBadge({
     runtime.kind === "external" && agentId ? state.agents[agentId] : undefined
   )
   const settings = useSettingsStore((state) => state.settings)
-  const character = useCharacter(session?.characterId)
+  // With no conversation, the welcome draft (ADR-0270 §7) names the character,
+  // model and per-agent models the first send starts on.
+  const characterId = useComposerCharacterId(session)
+  const character = useCharacter(characterId)
+  const draftModel = useNewChatDraftModelFields()
+  const draftAgentModels = useNewChatDraftStore((s) =>
+    session ? undefined : s.draft.externalAgentModels
+  )
+  const appDefaults = useMemo(
+    () =>
+      draftAgentModels && settings
+        ? {
+            ...settings,
+            externalAgentModelDefaults: {
+              ...settings.externalAgentModelDefaults,
+              ...draftAgentModels,
+            },
+          }
+        : settings,
+    [settings, draftAgentModels]
+  )
   const gateway = useCogniaGatewayModels(session?.id)
   const personAgents = usePersonAgents().agents
   const selection = agentId
@@ -84,14 +110,14 @@ export function ComposerCredentialBadge({
         ...(runtime.kind === "external" && config
           ? { agentDefault: config.cogniaModel ?? null }
           : {}),
-        appDefaults: settings,
+        appDefaults,
       })
     : null
   const binding = selection?.cogniaModel
   const builtInSelection = agentId
     ? null
     : resolveEffectiveBuiltInModelSelection({
-        session,
+        session: session ?? draftModel,
         character,
         appSettings: settings,
       })
@@ -103,9 +129,7 @@ export function ComposerCredentialBadge({
   const hostOwned = runtime.kind === "host" || personAgents !== null
   const { keyOk } = useCredentialStatus({
     providerId:
-      hostOwned || (!agentId && session?.characterId && character === undefined)
-        ? null
-        : providerId,
+      hostOwned || (!agentId && characterId && character === undefined) ? null : providerId,
     accountId: binding
       ? binding.accountId
       : providerId

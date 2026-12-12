@@ -29,6 +29,11 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
       mockProfileImages ? { effective: { images: { level: mockProfileImages } } } : undefined,
   }),
 }))
+// The character registry answers through the data adapter; one DeepSeek character.
+jest.mock("@/lib/data-hooks/context", () => ({
+  useOptionalCharacter: (id: string | null | undefined) =>
+    id === "c_deepseek" ? { id, model: "deepseek-v4-pro", providerId: "deepseek" } : undefined,
+}))
 let mockHostTakesImages = true
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-host-configs", () => ({
   hostSupportsAttachmentTurns: () => mockHostTakesImages,
@@ -216,5 +221,12 @@ describe("useComposerImageInput", () => {
     expect(result.current).toMatchObject({ accepted: false, reason: "model-no-vision" })
     act(() => resetNewChatDraft())
     expect(result.current.accepted).toBe(true)
+  })
+
+  it("follows the model of the character the welcome starts as", () => {
+    const { result } = renderHook(() => useComposerImageInput(null))
+    expect(result.current.accepted).toBe(true)
+    act(() => useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_deepseek" }))
+    expect(result.current).toMatchObject({ accepted: false, reason: "model-no-vision" })
   })
 })

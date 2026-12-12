@@ -30,6 +30,7 @@ import { cn } from "@/lib/utils"
 
 import { useSettingsStore } from "@/stores/settings"
 import {
+  useComposerCharacterId,
   useNewChatDraftModelFields,
   useNewChatDraftStore,
 } from "@/stores/chat/new-chat-draft-store"
@@ -44,6 +45,7 @@ import {
 import { useOptionalChatScope } from "@/components/chat/chat-scope-provider"
 import { setSessionModel, closeSession } from "@/lib/ai/agent/execution/sidecar-client"
 import type {
+  AppSettings,
   ChatSession,
   ExternalAgentCogniaModelBinding,
   ExternalAgentModelChoice,
@@ -131,7 +133,9 @@ export function ModelPicker({
   onConfigureProvider,
 }: ModelPickerProps) {
   const scope = useOptionalChatScope()
-  const character = useCharacter(session?.characterId)
+  // The conversation's character, or the welcome draft's: its model is what
+  // the conversation runs on when nobody picks one.
+  const character = useCharacter(useComposerCharacterId(session))
   const t = useTranslations("chat.composer.modelPicker")
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
@@ -496,6 +500,15 @@ export function ModelPicker({
     autoEnablePending: memberLane ? false : autoEnablePending,
   })
   const appDefault = builtInSelection.appDefault
+  // What the welcome starts its conversation on with no model pick, under a
+  // given routing policy: the draft character's model, else Auto or the
+  // default, exactly as the first send will resolve it.
+  const welcomeBaseline = (routing: AppSettings["autoRouting"] | undefined) =>
+    resolveEffectiveBuiltInModelSelection({
+      session: null,
+      character,
+      appSettings: { defaultModel, defaultProvider, autoRouting: memberLane ? undefined : routing },
+    })
   // Before a member's conversation exists, name what it will start on: the
   // same pick `startNewSession` seeds it with.
   const memberDefault =
@@ -650,13 +663,11 @@ export function ModelPicker({
       if (!session?.id) {
         // No conversation yet: the welcome draft's pick. Read the policy when
         // this queued operation starts: an earlier Auto save may have enabled
-        // routing since this click was rendered. The model the default
-        // already resolves to is no pick.
-        const currentAuto = useSettingsStore.getState().settings?.autoRouting
+        // routing since this click was rendered. The model the welcome would
+        // start on anyway (the draft character's, else the default) is no pick.
+        const baseline = welcomeBaseline(useSettingsStore.getState().settings?.autoRouting)
         const isDefault =
-          !(currentAuto?.enabled === true && currentAuto.defaultSelection === "auto") &&
-          modelId === appDefault.model &&
-          providerId === appDefault.provider
+          !baseline.autoRequested && modelId === baseline.model && providerId === baseline.provider
         setNewChatDraft(
           isDefault
             ? { model: undefined, providerOverride: undefined }
@@ -784,11 +795,16 @@ export function ModelPicker({
       if (!session?.id) {
         // Routing has to be on for Auto to mean anything — the same switch a
         // conversation's pick turns on. Whether the welcome starts on Auto is
-        // the draft's (ADR-0270 §7), never the app's default selection.
+        // the draft's (ADR-0270 §7), never the app's default selection; when
+        // the welcome would start on Auto anyway, Auto is no pick.
         const currentAuto = useSettingsStore.getState().settings?.autoRouting
         if (currentAuto?.enabled !== true) await saveAutoSettings()
+        const onAutoAnyway = welcomeBaseline({
+          ...(currentAuto ?? DEFAULT_AUTO_ROUTING),
+          enabled: true,
+        }).autoRequested
         setNewChatDraft(
-          currentAuto?.defaultSelection === "auto"
+          onAutoAnyway
             ? { model: undefined, providerOverride: undefined }
             : { model: "auto", providerOverride: undefined }
         )

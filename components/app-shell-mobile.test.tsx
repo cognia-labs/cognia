@@ -445,9 +445,18 @@ jest.mock("@/components/artifacts/artifact-workspace-dock", () => ({
     <div data-testid="artifact-workspace-dock">{children}</div>
   ),
 }))
+// The picker's pick goes to the welcome draft (ADR-0270 §7), through the same
+// hook the desktop uses; that hook is tested on its own.
+const mockPickWelcomeCharacter = jest.fn()
+jest.mock("@/hooks/chat/use-pick-welcome-character", () => ({
+  usePickWelcomeCharacter: () => mockPickWelcomeCharacter,
+}))
+const characterPickerProps: Array<{ onPick: unknown }> = []
 jest.mock("@/components/chat/character-picker", () => ({
-  CharacterPicker: ({ open }: { open: boolean }) =>
-    open ? <div data-testid="char-picker" /> : null,
+  CharacterPicker: (props: { open: boolean; onPick: unknown }) => {
+    characterPickerProps.push(props)
+    return props.open ? <div data-testid="char-picker" /> : null
+  },
 }))
 jest.mock("@/components/chat/tool-approval-dialog", () => ({
   ToolApprovalDialog: () => null,
@@ -1589,6 +1598,12 @@ describe("<AppShellMobile />", () => {
 
     await waitFor(() => expect(requestChatHome).toHaveBeenCalled())
     expect(screen.queryByTestId("char-picker")).toBeNull()
+  })
+
+  it("hands a picked character to the welcome draft instead of creating a conversation", () => {
+    characterPickerProps.length = 0
+    render(<AppShellMobile />)
+    expect(characterPickerProps.at(-1)?.onPick).toBe(mockPickWelcomeCharacter)
   })
 
   it("routes to /settings via the actions menu → 'Settings'", async () => {

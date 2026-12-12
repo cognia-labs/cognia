@@ -74,7 +74,10 @@ import { PersonAgentChip } from "./person-agent-chip"
 import { CompositionChip } from "@/components/agent/composition/composition-chip"
 import { useChatExecutor } from "@/components/agent/composition/use-chat-executor"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import { useNewChatDraftModelFields } from "@/stores/chat/new-chat-draft-store"
+import {
+  useComposerCharacterId,
+  useNewChatDraftModelFields,
+} from "@/stores/chat/new-chat-draft-store"
 import { useAgentContextWindow } from "./hooks/use-agent-context-window"
 import { PluginExtensionSlotWithOverflow } from "@/components/plugins/plugin-extension-slot-with-overflow"
 import { PluginQuickActionsMenu } from "./plugin-quick-actions-menu"
@@ -204,7 +207,8 @@ function GenericBottomToolbar({
   // configuration changes (model, runtime, mode, etc.) can't race the send.
   const isStreaming = status === "streaming" || status === "awaiting_approval"
 
-  const character = useOptionalCharacter(session?.characterId)
+  // The conversation's character, or the welcome draft's (ADR-0270 §7).
+  const character = useOptionalCharacter(useComposerCharacterId(session))
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   // With no conversation, the welcome draft's model (ADR-0270 §7) stands in
   // for the row's.

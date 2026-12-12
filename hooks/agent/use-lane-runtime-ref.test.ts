@@ -5,7 +5,11 @@ import { builtinRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
-import { useLaneRuntimeRef, useNewThreadDefaultRuntimeRef } from "./use-lane-runtime-ref"
+import {
+  useLaneRuntimeRef,
+  useNewChatBaselineRuntimeRef,
+  useNewThreadDefaultRuntimeRef,
+} from "./use-lane-runtime-ref"
 
 const CLAUDE_CODE = builtinRuntimeRef("claude-agent-sdk")
 const COGNIA_LOOP = builtinRuntimeRef("ai-sdk")
@@ -67,6 +71,29 @@ describe("the welcome's draft (ADR-0270 §7)", () => {
     const { result } = renderHook(() => useNewThreadDefaultRuntimeRef())
     expect(result.current).toEqual(CLAUDE_CODE)
     act(() => useProjectStore.setState({ activeProjectId: "p1" }))
+    expect(result.current).toEqual(CODEX)
+  })
+
+  it("names the draft character's runtime when no engine was picked", () => {
+    const { result } = renderHook(() => useLaneRuntimeRef(undefined))
+    act(() =>
+      useNewChatDraftStore
+        .getState()
+        .setNewChatDraft({ characterId: "c_reviewer", characterRuntimeRef: CODEX })
+    )
+    expect(result.current).toEqual(CODEX)
+    act(() => useNewChatDraftStore.getState().setNewChatDraft({ runtimeRef: COGNIA_LOOP }))
+    expect(result.current).toEqual(COGNIA_LOOP)
+  })
+
+  it("compares a welcome pick with the character's runtime, else the workspace's next lane", () => {
+    const { result } = renderHook(() => useNewChatBaselineRuntimeRef())
+    expect(result.current).toEqual(CLAUDE_CODE)
+    act(() =>
+      useNewChatDraftStore
+        .getState()
+        .setNewChatDraft({ runtimeRef: COGNIA_LOOP, characterRuntimeRef: CODEX })
+    )
     expect(result.current).toEqual(CODEX)
   })
 })

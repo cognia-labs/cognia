@@ -29,10 +29,14 @@ import {
 } from "@/components/plugins/test-utils/register-mock-extension"
 import { CHROME_BUDGET, countControls } from "@/lib/ui/chrome-budget"
 import type { ChatSession } from "@cognia/agent-config-types"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
+// Which character the toolbar resolves its model against, by id.
+const mockOptionalCharacter = jest.fn((_id: string | null | undefined) => undefined)
 jest.mock("@/lib/data-hooks/context", () => ({
   ...jest.requireActual("@/lib/data-hooks/context"),
   useCharacter: () => undefined,
+  useOptionalCharacter: (id: string | null | undefined) => mockOptionalCharacter(id),
 }))
 
 // Mock next-intl translations.
@@ -247,6 +251,7 @@ const session: ChatSession = {
 }
 
 beforeEach(() => {
+  resetNewChatDraft()
   mockDefaultModel = "claude-sonnet-5"
   ;(useChatExecutor as jest.Mock).mockReturnValue({})
   pushSpy.mockClear()
@@ -1336,6 +1341,15 @@ describe("BottomToolbar — the welcome composer (ADR-0270 §6)", () => {
       control.compareDocumentPosition(screen.getByTestId("composer-toolbar-more")) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
+  })
+
+  // ADR-0270 §7: the model the row shows is resolved against the character
+  // the welcome starts as.
+  it("resolves the welcome's model against the draft's character", () => {
+    useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" })
+    mockOptionalCharacter.mockClear()
+    render(<BottomToolbar session={null} welcomeMore={welcomeMore} />)
+    expect(mockOptionalCharacter).toHaveBeenCalledWith("c_ada")
   })
 
   it("offers no Set as default outside the welcome", () => {

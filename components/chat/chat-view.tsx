@@ -60,6 +60,7 @@ import { useHistoryPreview } from "@/hooks/chat/use-history-preview"
 import { getHistoryPreview, whenFullHistory } from "@/lib/chat/history-preview"
 import { HistoryWaitStrip, PaneSwitchingIndicator } from "./pending-history-feedback"
 import { selectVisibleMessages } from "@/stores/chat/chat-store"
+import { useComposerCharacterId } from "@/stores/chat/new-chat-draft-store"
 import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { useStarterSuggestions } from "@/hooks/chat/use-starter-suggestions"
@@ -281,9 +282,10 @@ interface ChatPaneProps {
   onResetRuntime?: () => Promise<void>
   onCreate: () => void
   /**
-   * "Chat as a character" door — opens the character picker. Distinct from
-   * `onCreate` (the pane's new-conversation action): the character-missing
-   * banner uses it for its "pick another" button. Defaults to `onCreate`.
+   * Opens the character picker, whose pick is the character the next
+   * conversation starts as (ADR-0270 §7). Distinct from `onCreate` (the pane's
+   * new-conversation action): the character-missing banner uses it for its
+   * "pick another" button. Defaults to `onCreate`.
    */
   onPickCharacter?: () => void
   /**
@@ -615,8 +617,9 @@ function ChatPaneContent({
 
   // ADR-0030 — surface the active character's exemplar prompts as quick-start
   // chips on the empty inline state. `useCharacter` resolves Dexie + overlay
-  // characters; returns undefined for legacy/unset ids.
-  const activeCharacter = useCharacter(activeSession?.characterId)
+  // characters; returns undefined for legacy/unset ids. On the welcome it is
+  // the character the draft starts the conversation as (ADR-0270 §7).
+  const activeCharacter = useCharacter(useComposerCharacterId(activeSession))
   const projectRoot = useEffectiveCwd(activeSession)
   // The dev-tool starters ("list the working directory", `git diff`, "run the
   // tests") need a directory AND a shell to run in. A phone with no paired host
@@ -1041,6 +1044,9 @@ function ChatPaneContent({
           // for them to do.
           hideSamples={welcomeExtras?.hideSamples || !heroComposer}
           roomMembers={heroComposer ? roomMemberNames : undefined}
+          // The examples of the character the welcome draft starts as
+          // (ADR-0270 §7), ahead of the built-in starters.
+          characterSamples={characterSamples}
           workspaceAvailable={workspaceAvailable}
           hideCreateAction={welcomeExtras?.hideNewChatAction}
           headerExtraSlot={welcomeExtras?.header}

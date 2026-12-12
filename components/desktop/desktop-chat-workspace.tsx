@@ -23,7 +23,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { UserRoundIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ChatPaneGroup } from "@/components/chat/chat-pane-group"
@@ -31,6 +30,8 @@ import { Button } from "@/components/ui/button"
 import { ContextBar } from "@/components/chat/composer/context-bar"
 import { useNewChatExecution } from "@/hooks/chat/use-new-chat-execution"
 import { useDraftCheckout, type DraftCheckoutAsk } from "@/hooks/chat/use-draft-checkout"
+import { usePickWelcomeCharacter } from "@/hooks/chat/use-pick-welcome-character"
+import { WelcomeCharacterControl } from "@/components/chat/composer/welcome-character-control"
 import { useChoiceDialog } from "@/components/shared/confirm-dialog"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 import { ChannelList } from "@/components/desktop/channel-list"
@@ -41,7 +42,6 @@ import type { ComposerHandle, ComposerTurnMetadata } from "@/components/chat/com
 import { turnMetadataSendOptions } from "@/lib/chat/turn-metadata"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import type { Character, ConversationGroupBy, SendContent } from "@cognia/agent-config-types"
-import { characterChatTitle } from "@/lib/chat/character-chat-title"
 import { onComposerMentionRequest } from "@/lib/chat/composer-mention-request"
 import { useAgentChat, useSessions, useTeamChat } from "@/hooks/chat"
 import { useChatStore } from "@/stores/chat"
@@ -91,7 +91,6 @@ const CharacterPicker = dynamic(
 export function DesktopChatWorkspace() {
   const router = useRouter()
   const runtimeT = useTranslations("desktop.chatRuntime")
-  const tMembers = useTranslations("desktop.memberList")
   const tChat = useTranslations("chat")
   // Held in a ref: `useTranslations` returns a fresh function each render, and
   // `handleSwitchToSession` must not change identity on every render because
@@ -698,17 +697,7 @@ export function DesktopChatWorkspace() {
       {
         id: "character",
         label: tChat("composer.toolbar.moreMenu.character"),
-        control: (
-          <button
-            type="button"
-            onClick={() => setCharacterPickerOpen(true)}
-            data-testid="welcome-character-entry"
-            className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-          >
-            <UserRoundIcon aria-hidden className="size-3.5" />
-            {tChat("empty.characterEntry")}
-          </button>
-        ),
+        control: <WelcomeCharacterControl onChoose={() => setCharacterPickerOpen(true)} />,
       },
       {
         id: "notify",
@@ -720,28 +709,17 @@ export function DesktopChatWorkspace() {
     [tChat]
   )
 
+  // A pick is the character the next conversation starts as (ADR-0270 §7):
+  // it fills the welcome draft, and the first message creates the
+  // conversation. From a conversation (the missing-character banner) it lands
+  // on the direct-chat welcome first.
+  const pickWelcomeCharacter = usePickWelcomeCharacter()
   const handleCharacterPick = useCallback(
     async (c: Character) => {
       log.info("character-picker pick", { characterId: c.id })
-      const draft = newChatDraftSeedOf(readNewChatDraft(), useChatStore.getState())
-      const execution = await resolveNewChatExecution()
-      if (!execution) return
-      const s = await create({
-        title: characterChatTitle(tMembers, c.name),
-        kind: "direct",
-        characterId: c.id,
-        executionLocation: execution.location,
-        executionBase: execution.base,
-        environmentId: execution.environmentId,
-        rootId: execution.rootId,
-        worktreeName: execution.worktreeName,
-        draft,
-      })
-      useImNotifyStore.getState().armSession(s.id)
-      select(s.id)
-      setSelectedGuild({ kind: "dm" })
+      await pickWelcomeCharacter(c)
     },
-    [create, resolveNewChatExecution, select, setSelectedGuild, tMembers]
+    [pickWelcomeCharacter]
   )
 
   // The conversation sidebar takes the same edge as the nav rail

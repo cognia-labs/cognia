@@ -72,10 +72,7 @@ import {
   ADD_EXTERNAL_AGENT_ROUTE,
   EXTERNAL_AGENTS_ROUTE,
 } from "@/components/mobile/external-agents/routes"
-import {
-  useLaneRuntimeRef,
-  useNewThreadDefaultRuntimeRef,
-} from "@/hooks/agent/use-lane-runtime-ref"
+import { useLaneRuntimeRef, useNewChatBaselineRuntimeRef } from "@/hooks/agent/use-lane-runtime-ref"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import {
@@ -150,16 +147,19 @@ export function AgentRuntimeSelector({
   const [manageOpen, setManageOpen] = useState(false)
 
   const runtimeRef = useLaneRuntimeRef(sessionId)
-  const defaultLane = useNewThreadDefaultRuntimeRef()
+  // What the welcome starts on with no engine pick: its character's default
+  // runtime, else the workspace's next lane.
+  const defaultLane = useNewChatBaselineRuntimeRef()
   const draftLane = useNewChatDraftStore((s) => s.draft.runtimeRef)
+  const characterLane = useNewChatDraftStore((s) => s.draft.characterRuntimeRef)
   const setNewChatDraft = useNewChatDraftStore((s) => s.setNewChatDraft)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
 
   // A conversation's pick goes onto its row and becomes its workspace's next
   // lane. With no conversation (the new-chat surface) the pick is the welcome
   // draft's (ADR-0270 §7): it seeds the conversation the first send starts,
-  // and leaves every later one on the default; a pick of the default itself
-  // is no pick.
+  // and leaves every later one on the default; a pick of what the welcome
+  // would start on anyway is no pick.
   const setRuntimeRef = useCallback(
     (ref: AgentRuntimeRef) => {
       if (!sessionId) {
@@ -224,18 +224,21 @@ export function AgentRuntimeSelector({
   // A repair this device makes on its own: not a pick, so it is neither the
   // workspace's next lane nor news for the paired Host.
   // On the welcome a broken draft pick is simply dropped, which shows the
-  // default again; a broken default is repaired as before.
+  // default again, and so is a character's runtime that went away since it
+  // was picked (the first send would not start there either); a broken
+  // default is repaired as before.
   useEffect(() => {
     if (!needsFallback) return
     const fallback = fallbackBuiltinRuntimeRef()
     if (!sessionId) {
       if (draftLane) return setNewChatDraft({ runtimeRef: undefined })
+      if (characterLane) return setNewChatDraft({ characterRuntimeRef: undefined })
       return chooseNewThreadRuntimeRef(fallback, activeProjectId)
     }
     void chooseSessionRuntimeRef(sessionId, fallback, { local: true }).catch((error: unknown) =>
       console.warn("repairing the conversation's runtime failed", error)
     )
-  }, [needsFallback, sessionId, activeProjectId, draftLane, setNewChatDraft])
+  }, [needsFallback, sessionId, activeProjectId, draftLane, characterLane, setNewChatDraft])
 
   const onDefaultOption = controlled?.defaultOption?.active === true
   const onBuiltin = controlled

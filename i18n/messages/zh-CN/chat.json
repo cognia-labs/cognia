@@ -1408,7 +1408,9 @@
   },
   "empty": {
     "brandAlt": "Cognia",
-    "characterEntry": "角色对话",
+    "characterChange": "将以{name}开始，选择其他角色",
+    "characterClear": "不用{name}开始",
+    "characterEntry": "以角色开始",
     "contextBar": {
       "appliesToNew": "对下一个新会话生效。",
       "branch": "分支",

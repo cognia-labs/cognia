@@ -8,6 +8,7 @@ import {
   type ComposerMenuPanels,
 } from "./composer-menu-context"
 import { WEB_SEARCH_SETUP_MENU_PANEL_ID, WebSearchToggle } from "./web-search-toggle"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 function renderWithTooltip(ui: React.ReactElement) {
   return render(<TooltipProvider>{ui}</TooltipProvider>)
@@ -86,6 +87,7 @@ async function openSetupAndJump() {
 beforeEach(() => {
   mockIsMobile.current = false
   mockStandalone.current = true
+  resetNewChatDraft()
   setOnMock.mockReset()
   openSettingsMock.mockReset()
   closeMenuMock.mockReset()
@@ -114,6 +116,25 @@ describe("WebSearchToggle", () => {
     expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
       "aria-description",
       "operationRoutes:route.none/route.none"
+    )
+  })
+
+  // ADR-0270 §7: before a conversation exists, the route is the one the
+  // welcome's model pick will take.
+  it("routes by the model picked on the welcome before a conversation exists", () => {
+    mockStandalone.current = false
+    settingsState = {
+      defaultProvider: "openai",
+      searchEnabled: true,
+      searchProviders: configuredProvider,
+    }
+    useNewChatDraftStore
+      .getState()
+      .setNewChatDraft({ model: "claude-opus-5-5", providerOverride: "anthropic" })
+    renderToggle()
+    expect(screen.getByRole("button", { name: "ariaToggleWebSearch" })).toHaveAttribute(
+      "aria-description",
+      "operationRoutes:route.native/route.native"
     )
   })
 

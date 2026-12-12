@@ -1,6 +1,7 @@
 /**
  * The welcome's draft for the conversation it starts (ADR-0270 §7): engine,
- * mode, model, effort, per-agent models and the character.
+ * mode, model, effort, per-agent models and the character (with the lane its
+ * default runtime resolved to).
  *
  * Its own store rather than fields on the chat store, because the runtime
  * store's no-session selectors read the draft engine and mode (every composer
@@ -63,4 +64,18 @@ export function useNewChatDraftModelFields(): Pick<
     () => (model === undefined ? null : { model, providerOverride }),
     [model, providerOverride]
   )
+}
+
+/**
+ * The character a composer part reads: the conversation's own, or, with no
+ * conversation, the welcome draft's (ADR-0270 §7). A character's model and
+ * runtime are what the conversation runs on when nobody picks one, so the
+ * welcome's controls resolve against the character the first send will start
+ * as, the way a conversation's controls resolve against its own.
+ */
+export function useComposerCharacterId(
+  session: Pick<ChatSession, "characterId"> | null | undefined
+): string | undefined {
+  const draftCharacterId = useNewChatDraftStore((s) => (session ? undefined : s.draft.characterId))
+  return session ? session.characterId : draftCharacterId
 }

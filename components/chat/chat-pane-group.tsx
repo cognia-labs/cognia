@@ -59,9 +59,10 @@ export interface ChatPaneGroupProps {
   resetRuntime?: (sessionId: string) => Promise<void>
   onCreate: () => void
   /**
-   * "Chat as a character" door — opens the character picker. Distinct from
-   * `onCreate` (which navigates to the welcome surface): the character-missing
-   * banner uses it to offer a replacement pick. Defaults to `onCreate`.
+   * Opens the character picker, whose pick is the character the next
+   * conversation starts as (ADR-0270 §7). Distinct from `onCreate` (which
+   * navigates to the welcome surface): the character-missing banner uses it to
+   * offer a replacement pick. Defaults to `onCreate`.
    */
   onPickCharacter?: () => void
   /** First turn from the welcome hero composer — creates the session, then sends. */

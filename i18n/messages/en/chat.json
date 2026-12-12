@@ -1408,7 +1408,9 @@
   },
   "empty": {
     "brandAlt": "Cognia",
-    "characterEntry": "Chat as a character",
+    "characterChange": "Starting as {name}. Choose another character",
+    "characterClear": "Start without {name}",
+    "characterEntry": "Start as a character",
     "contextBar": {
       "appliesToNew": "Applies to the next new conversation.",
       "branch": "Branch",

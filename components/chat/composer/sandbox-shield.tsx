@@ -36,6 +36,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import type { SandboxShellTier } from "@/types/sandbox"
 import { useSandboxRuntimeAvailability } from "@/hooks/sandbox/use-sandbox-runtime-availability"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import { useComposerCharacterId } from "@/stores/chat/new-chat-draft-store"
 import { SessionComputerUseTargetPicker } from "./computer-use-target-picker"
 
 export type ShieldState = "os" | "container" | "microvm" | "cua-desktop" | "off" | "external"
@@ -82,7 +83,8 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
   const availability = useSandboxRuntimeAvailability()
   const runtimeRef = useRuntimeRefForSession(session?.id)
   const externalRuntime = runtimeRef.kind !== "builtin"
-  const characterId = session?.characterId
+  // The conversation's character, or the welcome draft's (ADR-0270 §7).
+  const characterId = useComposerCharacterId(session)
   const character = useLiveQuery(
     () => (characterId ? getCharacter(characterId) : Promise.resolve(undefined)),
     [characterId]

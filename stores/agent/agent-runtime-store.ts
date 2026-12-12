@@ -36,6 +36,7 @@ import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/age
 import { STANDARD_PRESET_ID } from "@/lib/agent/composition/preset-catalog"
 import { builtinRuntimeRef, type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { readNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
+import { newChatDraftLane } from "@/lib/chat/new-chat-draft"
 
 export interface ExternalSessionLink {
   agentId: string
@@ -221,7 +222,7 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
  */
 export function runtimeRefForSession(sessionId: string | undefined): AgentRuntimeRef {
   return (
-    (sessionId ? undefined : readNewChatDraft().runtimeRef) ??
+    (sessionId ? undefined : newChatDraftLane(readNewChatDraft())) ??
     selectRuntimeRefForSession(useAgentRuntimeStore.getState(), sessionId)
   )
 }
@@ -240,10 +241,10 @@ export function selectNewThreadRuntimeRef(
 /**
  * The reactive form. A selector, so a component re-renders on its OWN lane.
  * With no conversation it is the welcome's lane: the draft's engine pick
- * (ADR-0270 §7), else the device default.
+ * (ADR-0270 §7), else its character's default runtime, else the device default.
  */
 export function useRuntimeRefForSession(sessionId: string | undefined): AgentRuntimeRef {
-  const draft = useNewChatDraftStore((s) => (sessionId ? undefined : s.draft.runtimeRef))
+  const draft = useNewChatDraftStore((s) => (sessionId ? undefined : newChatDraftLane(s.draft)))
   const stored = useAgentRuntimeStore((state) => selectRuntimeRefForSession(state, sessionId))
   return draft ?? stored
 }

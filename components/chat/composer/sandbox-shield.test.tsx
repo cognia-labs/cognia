@@ -44,6 +44,7 @@ jest.mock("@/lib/db/sessions", () => ({
 import { useSettingsStore } from "@/stores/settings"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 
 const mockUseSettings = useSettingsStore as unknown as jest.Mock
 const mockUseLiveQuery = useLiveQuery as unknown as jest.Mock
@@ -111,6 +112,7 @@ beforeEach(() => {
   mockUseLiveQuery.mockReset()
   updateSessionMock.mockClear()
   useAgentRuntimeStore.getState().rememberSessionChoices([{ id: "s1" }])
+  resetNewChatDraft()
 })
 
 // Radix tooltips throw without a provider — app/layout mounts one in production.
@@ -229,6 +231,17 @@ describe("SandboxShield component", () => {
     expect(shield).toHaveAttribute("data-pinned", "false")
     expect(screen.queryByTestId("sandbox-shield-unpin")).not.toBeInTheDocument()
     expect(screen.getByText(/built-in sandbox setting does not apply here/)).toBeInTheDocument()
+  })
+
+  // ADR-0270 §7: before a conversation exists the shield reads the character
+  // the welcome starts as, whose sandbox the first send will run under.
+  it("reads the welcome draft's character before a conversation exists", () => {
+    mockUseSettings.mockReturnValue({})
+    mockUseLiveQuery.mockReturnValue({ sandboxEnabled: true, sandboxTier: "os" })
+    useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" })
+    withIntl(<SandboxShield session={null} />)
+    expect(mockUseLiveQuery).toHaveBeenLastCalledWith(expect.any(Function), ["c_ada"])
+    expect(screen.getByTestId("sandbox-shield")).toHaveAttribute("data-state", "os")
   })
 
   it("renders the 'off' state when nothing enables the sandbox", () => {

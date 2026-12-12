@@ -6,6 +6,7 @@ import { EMPTY_NEW_CHAT_DRAFT } from "@/lib/chat/new-chat-draft"
 import {
   readNewChatDraft,
   resetNewChatDraft,
+  useComposerCharacterId,
   useNewChatDraftModelFields,
   useNewChatDraftStore,
 } from "./new-chat-draft-store"
@@ -58,5 +59,22 @@ describe("useNewChatDraftModelFields", () => {
         .setNewChatDraft({ model: "auto", providerOverride: undefined })
     )
     expect(result.current).toEqual({ model: "auto", providerOverride: undefined })
+  })
+})
+
+describe("useComposerCharacterId", () => {
+  it("names the draft's character before a conversation exists", () => {
+    const { result } = renderHook(() => useComposerCharacterId(null))
+    expect(result.current).toBeUndefined()
+    act(() => useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" }))
+    expect(result.current).toBe("c_ada")
+  })
+
+  it("names a conversation's own character, never the draft's", () => {
+    useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" })
+    expect(renderHook(() => useComposerCharacterId({ characterId: "c_bob" })).result.current).toBe(
+      "c_bob"
+    )
+    expect(renderHook(() => useComposerCharacterId({})).result.current).toBeUndefined()
   })
 })

@@ -39,7 +39,10 @@ import { resolveModelMeta } from "@/lib/ai/model-options"
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import { useNewChatDraftModelFields } from "@/stores/chat/new-chat-draft-store"
+import {
+  useComposerCharacterId,
+  useNewChatDraftModelFields,
+} from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export type ComposerImageInput =
@@ -100,7 +103,8 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
   const externalAgent = useExternalAgentStore((s) => (agentId ? s.agents[agentId] : undefined))
   const protocol = externalAgent?.protocol
   const userDeclared = externalAgent?.declaredCapabilities
-  const character = useOptionalCharacter(session?.characterId)
+  // The conversation's character, or the welcome draft's (ADR-0270 §7).
+  const character = useOptionalCharacter(useComposerCharacterId(session))
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)

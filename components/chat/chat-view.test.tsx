@@ -343,6 +343,7 @@ import {
   publishComputerUseActivity,
 } from "@/lib/automation/computer-use-pip"
 import { EmptyChatState } from "./empty-state"
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 
 const { __unarchive: unarchiveMock } = jest.requireMock(
@@ -2050,6 +2051,27 @@ describe("ChatPane — welcome personalization reaches the welcome page", () => 
     const props = renderWelcome()
     expect(props.composerSlot).toBeUndefined()
     expect(props.hideSamples).toBe(true)
+  })
+
+  // ADR-0270 §7: the character picked on the welcome is the one the
+  // conversation starts as, so its examples are the welcome's starters.
+  it("offers the examples of the character the welcome starts as", () => {
+    const { useCharacter } = jest.requireMock("@/lib/data-hooks/context") as {
+      useCharacter: jest.Mock
+    }
+    useCharacter.mockImplementation((id?: string) =>
+      id === "c_ada"
+        ? { id: "c_ada", name: "Ada", persona: { exemplarPrompts: ["Prove it, Ada"] } }
+        : undefined
+    )
+    useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" })
+    try {
+      render(<ChatPane {...makeProps()} activeSession={null} onHeroSend={jest.fn()} />)
+      expect(emptyStateMock.mock.calls.at(-1)?.[0].characterSamples).toEqual(["Prove it, Ada"])
+    } finally {
+      resetNewChatDraft()
+      useCharacter.mockImplementation(() => undefined)
+    }
   })
 
   it("turns the starters of a group chat's welcome into @-examples for its members", () => {

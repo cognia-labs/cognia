@@ -127,6 +127,7 @@ import { getTeam } from "@/lib/db/teams"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
 import { useWelcomeModelNotice } from "@/components/mobile/chat/welcome-model-notice"
+import { usePickWelcomeCharacter } from "@/hooks/chat/use-pick-welcome-character"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
   needsCrossWorkspaceSessions,
@@ -236,6 +237,7 @@ export function AppShellMobile() {
   const selectedGuild = useUIStore((s) => s.selectedGuild)
   const setSelectedGuild = useUIStore((s) => s.setSelectedGuild)
   const requestChatHome = useUIStore((s) => s.requestChatHome)
+  const pickWelcomeCharacter = usePickWelcomeCharacter()
   const pendingSettingsRequest = useUIStore((s) => s.pendingSettingsRequest)
   const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
 
@@ -1281,15 +1283,8 @@ export function AppShellMobile() {
         <CharacterPicker
           open={characterPickerOpen}
           onOpenChange={setCharacterPickerOpen}
-          onPick={async (c) => {
-            const s = await create({
-              title: tShell("directSessionTitle", { name: c.name }),
-              kind: "direct",
-              characterId: c.id,
-            })
-            select(s.id)
-            setSelectedGuild({ kind: "dm" })
-          }}
+          // The character the next conversation starts as (ADR-0270 §7).
+          onPick={pickWelcomeCharacter}
         />
 
         <MobileCommandPalette

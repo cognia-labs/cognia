@@ -203,6 +203,7 @@ const runtimeState = {
 }
 /** The welcome draft's engine pick (ADR-0270 §7). */
 const draftLane = () => useNewChatDraftStore.getState().draft.runtimeRef
+const characterLane = () => useNewChatDraftStore.getState().draft.characterRuntimeRef
 jest.mock("@/lib/agent/session-runtime-choice", () => ({
   chooseNewThreadRuntimeRef: (ref: unknown, projectId: unknown) =>
     mockSetRuntimeRef(ref, projectId),
@@ -244,10 +245,12 @@ function hostConfig(
 // The lane is per session (or, with none, the next new thread's), so the chip
 // reads it through the lane hook rather than off the store's default field.
 jest.mock("@/hooks/agent/use-lane-runtime-ref", () => ({
-  // Like the real hook: with no session, the welcome draft's pick first.
+  // Like the real hook: with no session, the welcome draft's pick first, then
+  // its character's default runtime.
   useLaneRuntimeRef: (sessionId?: string) =>
-    (sessionId ? undefined : draftLane()) ?? runtimeState.runtimeRef,
+    (sessionId ? undefined : (draftLane() ?? characterLane())) ?? runtimeState.runtimeRef,
   useNewThreadDefaultRuntimeRef: () => runtimeState.defaultRef,
+  useNewChatBaselineRuntimeRef: () => characterLane() ?? runtimeState.defaultRef,
 }))
 
 const externalAgentState = {
@@ -684,6 +687,39 @@ describe("AgentRuntimeSelector — the lane belongs to the session", () => {
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-builtin:claude-agent-sdk"))
     expect(draftLane()).toBeUndefined()
+    expect(mockSetRuntimeRef).not.toHaveBeenCalled()
+  })
+
+  // With a character on the welcome, what it would start on without a pick is
+  // the character's default runtime, so that is the lane a pick drops back to.
+  it("drops the pick when the draft character's runtime is picked again", () => {
+    externalAgentState.agents = { a1: agent("a1", "Codex") }
+    useNewChatDraftStore.getState().setNewChatDraft({
+      characterId: "c_reviewer",
+      characterRuntimeRef: { kind: "external", agentId: "a1" },
+    })
+    const first = render(<AgentRuntimeSelector />)
+
+    fireEvent.click(screen.getByTestId("runtime-builtin:claude-agent-sdk"))
+    expect(draftLane()).toEqual({ kind: "builtin", engine: "claude-agent-sdk" })
+
+    // A pick closes the menu; the chip is opened again for the next one.
+    first.unmount()
+    render(<AgentRuntimeSelector />)
+    fireEvent.click(screen.getByTestId("runtime-external-a1"))
+    expect(draftLane()).toBeUndefined()
+    expect(characterLane()).toEqual({ kind: "external", agentId: "a1" })
+    expect(mockSetRuntimeRef).not.toHaveBeenCalled()
+  })
+
+  it("drops a character's runtime that went away instead of rewriting the default", () => {
+    useNewChatDraftStore.getState().setNewChatDraft({
+      characterId: "c_reviewer",
+      characterRuntimeRef: { kind: "external", agentId: "gone" },
+    })
+    render(<AgentRuntimeSelector />)
+    expect(characterLane()).toBeUndefined()
+    expect(useNewChatDraftStore.getState().draft.characterId).toBe("c_reviewer")
     expect(mockSetRuntimeRef).not.toHaveBeenCalled()
   })
 

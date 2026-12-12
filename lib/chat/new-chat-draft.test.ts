@@ -1,6 +1,7 @@
 import {
   EMPTY_NEW_CHAT_DRAFT,
   mergeNewChatDraft,
+  newChatDraftLane,
   newChatDraftRowPatch,
   newChatDraftSeedOf,
   sameDraftValue,
@@ -128,5 +129,32 @@ describe("sameDraftValue", () => {
   it("tells different values apart, and a value from none", () => {
     expect(sameDraftValue({ presetId: "minimal" }, { presetId: "standard" })).toBe(false)
     expect(sameDraftValue({ kind: "native" }, undefined)).toBe(false)
+  })
+})
+
+describe("newChatDraftLane", () => {
+  const CODEX = { kind: "external", agentId: "codex" } as const
+  const CLAUDE_CODE = { kind: "builtin", engine: "claude-agent-sdk" } as const
+
+  it("is the person's engine pick over the draft character's runtime", () => {
+    expect(newChatDraftLane({ runtimeRef: CLAUDE_CODE, characterRuntimeRef: CODEX })).toEqual(
+      CLAUDE_CODE
+    )
+    expect(newChatDraftLane({ characterId: "c1", characterRuntimeRef: CODEX })).toEqual(CODEX)
+  })
+
+  it("decides nothing when neither names a lane", () => {
+    expect(newChatDraftLane({ characterId: "c1" })).toBeUndefined()
+  })
+})
+
+describe("the draft character's runtime", () => {
+  it("never reaches the new row: the first send applies the character's default itself", () => {
+    expect(
+      newChatDraftRowPatch(
+        { characterId: "c1", characterRuntimeRef: { kind: "external", agentId: "codex" } },
+        {}
+      )
+    ).toBeNull()
   })
 })

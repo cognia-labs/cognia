@@ -10,6 +10,11 @@ const runtimeState: { ref: { kind: string } } = { ref: { kind: "builtin" } }
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
   useRuntimeRefForSession: () => runtimeState.ref,
 }))
+// The character registry answers through the data adapter; one Gemini character.
+jest.mock("@/lib/data-hooks/context", () => ({
+  useOptionalCharacter: (id: string | null | undefined) =>
+    id === "c_gemini" ? { id, model: "gemini-3.6-flash", providerId: "google" } : undefined,
+}))
 const standalone = { value: false }
 jest.mock("@/lib/runtime/standalone-mode", () => ({
   isStandaloneChatMode: () => standalone.value,
@@ -47,6 +52,12 @@ describe("useComposerVideoRoute", () => {
     useNewChatDraftStore
       .getState()
       .setNewChatDraft({ model: "gemini-3.6-flash", providerOverride: "google" })
+    const { result } = renderHook(() => useComposerVideoRoute(null))
+    expect(result.current.verdict).toEqual({ available: true })
+  })
+
+  it("follows the model of the character the welcome starts as", () => {
+    useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_gemini" })
     const { result } = renderHook(() => useComposerVideoRoute(null))
     expect(result.current.verdict).toEqual({ available: true })
   })

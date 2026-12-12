@@ -1844,6 +1844,90 @@ describe("an external agent's own models", () => {
     expect(welcomeDraft()).toEqual({})
   })
 
+  // With a character on the welcome (ADR-0270 §7), what the conversation
+  // starts on without a pick is the character's model, so that is the model a
+  // pick drops back to — not the app default.
+  describe("with a character on the welcome", () => {
+    const characterModel = () =>
+      PROVIDERS.anthropic.models.find((m) => m.id !== PROVIDERS.anthropic.defaultModel)!
+    const pickModel = async (id: string) => {
+      fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+      const target = Array.from(document.querySelectorAll('[data-slot="command-item"]')).find(
+        (node) => node.textContent?.includes(id)
+      ) as HTMLElement
+      fireEvent.click(target)
+      await act(async () => {
+        await waitForModelSelection(null)
+      })
+    }
+
+    beforeEach(() => {
+      mockAgentModels.agentId = null
+      mockAgentModels.surface = null
+      act(() =>
+        useSettingsStore.setState({
+          settings: {
+            ...useSettingsStore.getState().settings,
+            defaultProvider: "anthropic",
+            defaultModel: PROVIDERS.anthropic.defaultModel,
+            autoRouting: undefined,
+          },
+        } as never)
+      )
+      mockPickerCharacter = {
+        id: "c_ada",
+        model: characterModel().id,
+        providerId: "anthropic",
+      } as never
+      act(() => useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" }))
+    })
+    afterEach(() => {
+      mockPickerCharacter = undefined
+    })
+
+    it("drops the pick when the character's own model is picked again", async () => {
+      act(() =>
+        useNewChatDraftStore.getState().setNewChatDraft({
+          model: PROVIDERS.anthropic.defaultModel,
+          providerOverride: "anthropic",
+        })
+      )
+      renderPicker(null)
+      await pickModel(characterModel().id)
+      expect(welcomeDraft()).toEqual({ characterId: "c_ada" })
+    })
+
+    it("keeps the app default as a pick, since the character would not start on it", async () => {
+      renderPicker(null)
+      await pickModel(PROVIDERS.anthropic.defaultModel)
+      expect(welcomeDraft()).toEqual({
+        characterId: "c_ada",
+        model: PROVIDERS.anthropic.defaultModel,
+        providerOverride: "anthropic",
+      })
+    })
+
+    it("keeps Auto as a pick even when Auto is the default, since the character's model wins", async () => {
+      const save = jest.fn(async (patch: Partial<AppSettings>) => {
+        useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
+      })
+      useSettingsStore.setState((state) => ({
+        settings: {
+          ...state.settings!,
+          autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true, defaultSelection: "auto" },
+        },
+        save,
+      }))
+      renderPicker(null)
+      fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+      fireEvent.click(screen.getByRole("option", { name: /^Auto/ }))
+      await act(async () => {
+        await waitForModelSelection(null)
+      })
+      expect(welcomeDraft()).toEqual({ characterId: "c_ada", model: "auto" })
+    })
+  })
+
   it("retires a saved external choice so later saved changes are authoritative", async () => {
     mockAgentModels.surface!.write = { kind: "session-seed" }
     const a = {

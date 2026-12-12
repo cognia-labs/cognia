@@ -16,6 +16,7 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { thinkingLevelPatch, type ThinkingLevel } from "@/lib/ai/thinking-level"
 
 export type NewChatDraft = Partial<
@@ -31,12 +32,28 @@ export type NewChatDraft = Partial<
 > & {
   /** The effort tier; `thinkingLevelPatch` writes both of the row's halves. */
   thinkingLevel?: ThinkingLevel
+  /**
+   * The lane the draft character's default runtime (ADR-0220) resolved to
+   * when it was picked, or nothing when it names none or its target is gone.
+   * A preview, not a pick: it shows the welcome where the conversation will
+   * run, and `startNewSession` applies the character's default itself when
+   * the person picked no engine (`runtimeRef`). It leaves with the character.
+   */
+  characterRuntimeRef?: AgentRuntimeRef
 }
 
 /** What a new conversation takes from the welcome: the draft plus its permission. */
 export type NewChatDraftSeed = NewChatDraft & Pick<ChatSession, "permissionMode">
 
 export const EMPTY_NEW_CHAT_DRAFT: NewChatDraft = Object.freeze({})
+
+/**
+ * The lane the draft starts its conversation on, when it decides one: the
+ * person's engine pick, else the draft character's default runtime.
+ */
+export function newChatDraftLane(draft: NewChatDraft): AgentRuntimeRef | undefined {
+  return draft.runtimeRef ?? draft.characterRuntimeRef
+}
 
 /**
  * What the first send hands `startNewSession`: the draft, plus the permission

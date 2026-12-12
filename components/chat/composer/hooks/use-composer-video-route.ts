@@ -23,7 +23,10 @@ import {
 import { videoRouteFacts } from "@/lib/chat/attachments/video/route-facts"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import { useNewChatDraftModelFields } from "@/stores/chat/new-chat-draft-store"
+import {
+  useComposerCharacterId,
+  useNewChatDraftModelFields,
+} from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export interface ComposerVideoRoute {
@@ -32,7 +35,8 @@ export interface ComposerVideoRoute {
 }
 
 export function useComposerVideoRoute(session: ChatSession | null | undefined): ComposerVideoRoute {
-  const character = useOptionalCharacter(session?.characterId)
+  // The conversation's character, or the welcome draft's (ADR-0270 §7).
+  const character = useOptionalCharacter(useComposerCharacterId(session))
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const autoRoutingSettings = useSettingsStore((s) => s.settings?.autoRouting)

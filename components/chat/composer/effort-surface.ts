@@ -12,7 +12,10 @@
 
 import { useSettingsStore } from "@/stores/settings"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import { useNewChatDraftModelFields } from "@/stores/chat/new-chat-draft-store"
+import {
+  useComposerCharacterId,
+  useNewChatDraftModelFields,
+} from "@/stores/chat/new-chat-draft-store"
 import { useExternalAgentModels } from "@/hooks/agent/use-external-agent-models"
 import { useExternalAgentActiveModel } from "@/hooks/agent/use-external-agent-active-model"
 import { resolveEffortSurface, type EffortSurface } from "@/lib/ai/effort-surface"
@@ -33,7 +36,8 @@ export { effortSurfaceForSession, subscribeEffortSurface } from "@/lib/ai/effort
  * read off the settings object the component already subscribes to.
  */
 export function useEffortSurface(session: ChatSession | null): EffortSurface {
-  const character = useOptionalCharacter(session?.characterId)
+  // The conversation's character, or the welcome draft's (ADR-0270 §7).
+  const character = useOptionalCharacter(useComposerCharacterId(session))
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)

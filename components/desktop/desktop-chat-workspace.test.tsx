@@ -9,21 +9,13 @@ import type { SelectedGuild } from "@/stores/ui"
 const logInfo = jest.fn()
 const logWarn = jest.fn()
 
-jest.mock("next-intl", () => {
-  // Keys this bundle is missing — `t.has` answers false for them, the way a
-  // shell running an older message bundle than the code does.
-  const missing = new Set<string>()
-  return {
-    useTranslations: () => {
-      const t = (key: string) => key
-      t.has = (key: string) => !missing.has(key)
-      return t
-    },
-    __missingMessageKeys: missing,
-  }
-})
-const missingMessageKeys = (jest.requireMock("next-intl") as { __missingMessageKeys: Set<string> })
-  .__missingMessageKeys
+jest.mock("next-intl", () => ({
+  useTranslations: () => {
+    const t = (key: string) => key
+    t.has = () => true
+    return t
+  },
+}))
 
 const routerPush = jest.fn()
 const routerReplace = jest.fn()
@@ -205,6 +197,7 @@ jest.mock("@/stores/chat", () => ({
       getState: () => ({
         activeSessionId,
         permissionMode: mockWelcomePermission,
+        clearActiveSession,
         closeSession: closeSessionStoreMock,
         setPermissionMode: jest.fn(),
       }),
@@ -322,6 +315,14 @@ jest.mock("@/components/chat/chat-pane-group", () => ({
 jest.mock("@/components/chat/workspace-trust-gate", () => ({
   WorkspaceTrustGate: () => null,
 }))
+// The More row's own rendering (the chosen character, its clear button) is
+// tested with the control; here only that it opens the workspace's picker.
+jest.mock("@/components/chat/composer/welcome-character-control", () => ({
+  WelcomeCharacterControl: ({ onChoose }: { onChoose: () => void }) => (
+    <button type="button" data-testid="welcome-character-entry" onClick={onChoose} />
+  ),
+}))
+
 jest.mock("@/components/chat/character-picker", () => ({
   CharacterPicker: ({ open, onPick }: { open: boolean; onPick: (c: unknown) => void }) =>
     open ? (
@@ -370,7 +371,6 @@ beforeEach(() => {
   mockWelcomePermission = null
   resetNewChatDraft()
   insertMention.mockReset()
-  missingMessageKeys.clear()
   logInfo.mockReset()
   logWarn.mockReset()
   select.mockReset()
@@ -1575,19 +1575,15 @@ test("ChannelList callback props stay referentially stable across re-renders", (
   expect(secondProps.onTogglePinned).toBe(firstProps.onTogglePinned)
 })
 
-// The picked character's conversation title is persisted, so an unresolved
-// message would name the conversation `desktop.memberList.chatTitle` for good —
-// including in the shell that later ships the message.
-//
-// The picker's door is the welcome composer's More row "Character"
-// (`welcomeComposerMore`, ADR-0270 §6), and the pane's `onPickCharacter` — the
-// sidebar's New chat lands on the welcome instead (next test).
-test("names a picked character's conversation after them when the title message is missing", async () => {
-  missingMessageKeys.add("chatTitle")
+// ADR-0270 §7: a character picked from the welcome's More row ("Character",
+// `welcomeComposerMore`) is the one the next conversation starts as. The pick
+// fills the welcome draft; the first message creates the conversation.
+test("a picked character fills the welcome draft, and the first send starts as it", async () => {
+  sessionsRef.current = []
+  activeSessionId = null
   create.mockResolvedValue({ id: "new-direct" } as ChatSession)
   render(<DesktopChatWorkspace />)
   expect(screen.queryByTestId("char-picker")).toBeNull()
-  // The real row the workspace hands the welcome composer's More menu.
   const rows = paneGroupPropsLog.at(-1)?.welcomeComposerMore as ComposerMoreItem[]
   const character = rows.find((row) => row.id === "character")
   const { getByTestId } = render(<TooltipProvider>{character?.control}</TooltipProvider>)
@@ -1598,11 +1594,43 @@ test("names a picked character's conversation after them when the title message 
   await act(async () => {
     fireEvent.click(charPicker)
   })
+
+  expect(create).not.toHaveBeenCalled()
+  expect(useNewChatDraftStore.getState().draft).toEqual({ characterId: "c-pick" })
+  expect(requestChatHome).toHaveBeenCalledWith({ kind: "dm" })
+  expect(clearActiveSession).not.toHaveBeenCalled()
+
+  const props = paneGroupPropsLog[paneGroupPropsLog.length - 1] as {
+    onHeroSend: (text: string) => Promise<boolean | void>
+  }
+  await act(async () => {
+    await props.onHeroSend("hello")
+  })
   expect(create).toHaveBeenCalledWith(
-    expect.objectContaining({ title: "Brainstorm Buddy", kind: "direct", characterId: "c-pick" })
+    expect.objectContaining({ draft: expect.objectContaining({ characterId: "c-pick" }) })
   )
-  expect(select).toHaveBeenCalledWith("new-direct")
-  expect(setSelectedGuild).toHaveBeenLastCalledWith({ kind: "dm" })
+})
+
+// The banner of a conversation whose character is gone offers another one
+// (`onPickCharacter`): the pick lands on the direct-chat welcome with it,
+// rather than creating a conversation behind the person's back.
+test("a character picked from a conversation lands on the welcome with it", async () => {
+  sessionsRef.current = [
+    { id: "d-1", title: "dm", kind: "direct", createdAt: 0, updatedAt: 0 } as ChatSession,
+  ]
+  activeSessionId = "d-1"
+  render(<DesktopChatWorkspace />)
+  await act(async () => {
+    ;(paneGroupPropsLog.at(-1)?.onPickCharacter as () => void)()
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByTestId("char-picker"))
+  })
+
+  expect(clearActiveSession).toHaveBeenCalled()
+  expect(requestChatHome).toHaveBeenCalledWith({ kind: "dm" })
+  expect(useNewChatDraftStore.getState().draft).toEqual({ characterId: "c-pick" })
+  expect(create).not.toHaveBeenCalled()
 })
 
 // ADR-0270 §6: the welcome composer's row keeps engine, model, effort and
