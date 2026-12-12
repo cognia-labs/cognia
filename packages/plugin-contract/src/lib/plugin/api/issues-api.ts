@@ -179,7 +179,9 @@ export interface PluginIssuesAPI {
   listRuns(ref: string, options?: { activeOnly?: boolean }): Promise<PluginIssueRun[]>
   /**
    * Cancel a run this plugin started. The settled run, or `null` when it had
-   * already ended.
+   * already ended. A run whose engine has not accepted it yet comes back still
+   * `queued` or `running`: the Host stops what the engine accepts and settles
+   * the run then, holding the issue's run lock until it does.
    */
   cancelRun(runId: string): Promise<PluginIssueRun | null>
   /**

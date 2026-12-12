@@ -455,8 +455,9 @@ export async function startIssueRun(
     }
     return stopped
   }
-  // A person cancelled the claim while the engine accepted, or its row is
-  // gone. The engine item has no tracker left: stop it.
+  // The claim was settled while the engine accepted (a person force-released
+  // it, or reconcile gave up on a dispatch that answered too late), or its
+  // row is gone. The engine item has no tracker left: stop it.
   const settled = await getIssueRun(claim.id)
   if (adapter.cancel) {
     await adapter.cancel({
@@ -561,6 +562,9 @@ export async function startIssueRunOnce(
   }
 }
 
+/** Why a claim cancelled before its engine answered still holds the run lock. */
+export const CANCEL_AWAITING_ENGINE = "cancel requested while its engine was accepting the run"
+
 /** The cancel reason a dispatch accepted after its issue was finished records. */
 export const ISSUE_FINISHED_DURING_DISPATCH =
   "issue finished while its engine was accepting the run"
@@ -642,6 +646,7 @@ async function acceptIssueRunDispatch(
       const claim = await db.issueRuns.get(runId)
       if (!claim || !isActiveIssueRunStatus(claim.status)) return { outcome: "gone" }
       const issue = await db.issues.get(claim.issueId)
+      const requested = claim.stopUnconfirmed?.stopRequested
       const hold = async (
         stop: Omit<IssueRunStopRequest, "dispatchRefused">,
         refusal?: { reason: DispatchRefusalReason; detail?: string }
@@ -655,6 +660,9 @@ async function acceptIssueRunDispatch(
           ...(refusal ? { refusal } : {}),
         }
       }
+      // A person cancelled the claim while the engine was accepting it
+      // (`cancelIssueRun`): stop what the engine accepted, issue unmoved.
+      if (requested) return hold(requested)
       if (!issue || issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
         return hold({ reason: ISSUE_FINISHED_DURING_DISPATCH })
       }
@@ -831,11 +839,15 @@ export async function reconcileIssueRuns(
   for (const run of active) {
     if (isUnboundIssueRun(run)) {
       if (now - run.startedAt > ISSUE_RUN_DISPATCH_STALE_MS) {
-        await settleIssueRun(
-          run.id,
-          { status: "failed", error: "dispatch interrupted before the engine accepted it" },
-          now
-        )
+        // A person's cancel stays a cancel; the issue never moved either way.
+        const requested = run.stopUnconfirmed?.stopRequested
+        await (requested
+          ? settleRequestedStop(run.id, requested, now)
+          : settleIssueRun(
+              run.id,
+              { status: "failed", error: "dispatch interrupted before the engine accepted it" },
+              now
+            ))
         result.settled.push(run.id)
       }
       continue
@@ -932,16 +944,21 @@ async function retryRequestedStop(
 
 /**
  * User-initiated cancel: engine cancel, then settle as cancelled (which hands
- * the issue back to the column the run took it from). A claim whose engine
- * has not accepted yet has nothing to cancel engine-side; `startIssueRun`
- * finds it settled when the engine answers and cancels the item it got.
+ * the issue back to the column the run took it from).
+ *
+ * A claim whose engine has not accepted yet has nothing to cancel engine-side.
+ * It stays active with the stop recorded (`stopUnconfirmed.stopRequested`,
+ * reason `CANCEL_AWAITING_ENGINE`): `startIssueRun` binds what the engine
+ * accepts without moving the issue, stops it, and settles the claim once the
+ * stop is confirmed. A dispatch that never answers is settled by reconcile
+ * after `ISSUE_RUN_DISPATCH_STALE_MS`.
  *
  * When the engine does not confirm the cancel, the run stays active with the
- * stop recorded (`stopUnconfirmed.stopRequested`) and the error is rethrown:
- * reconcile retries the stop on every pass, so the request is not lost when
- * the engine answers polls again.
+ * stop recorded and the error is rethrown: reconcile retries the stop on every
+ * pass, so the request is not lost when the engine answers polls again.
  *
- * Returns the settled run, or `undefined` if it was already terminal/missing.
+ * Returns the settled run, the still-active run whose stop is awaiting the
+ * engine, or `undefined` if it was already terminal/missing.
  */
 export async function cancelIssueRun(
   runId: string,
@@ -952,8 +969,27 @@ export async function cancelIssueRun(
   if (!run || !isActiveIssueRunStatus(run.status)) return undefined
   // A stop already requested (a refused dispatch) keeps its own settlement.
   const stop: IssueRunStopRequest = run.stopUnconfirmed?.stopRequested ?? {}
+  if (isUnboundIssueRun(run)) {
+    // The engine is still accepting the dispatch: there is nothing to stop
+    // yet, and settling now would free the lock for work that may start. The
+    // request is recorded on the claim; the dispatcher binds the engine's
+    // answer without moving the issue and stops it (`acceptIssueRunDispatch`).
+    const held = await markIssueRunStopUnconfirmed(
+      run.id,
+      {
+        at: now,
+        reason: CANCEL_AWAITING_ENGINE,
+        stopRequested: { ...stop, dispatchRefused: true },
+        requireUnbound: true,
+      },
+      now
+    )
+    if (held) return held
+    // The engine answered in between: cancel the run it is bound to.
+    return cancelIssueRun(runId, registry, now)
+  }
   const adapter = registry.get(run.adapterId)
-  if (adapter?.cancel && !isUnboundIssueRun(run)) {
+  if (adapter?.cancel) {
     try {
       await adapter.cancel(run)
     } catch (error) {

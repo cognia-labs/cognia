@@ -25,6 +25,7 @@ import {
   listIssueRuns,
   mapIssueRunsByTarget,
   markIssueRunRunning,
+  markIssueRunStopUnconfirmed,
   recordIssueRunExecution,
   settleIssueRun,
 } from "./issue-runs"
@@ -279,6 +280,51 @@ describe("bindIssueRunDispatch", () => {
     expect(
       await bindIssueRunDispatch("missing", { targetId: "t", status: "running" }, "todo")
     ).toBeUndefined()
+  })
+})
+
+describe("markIssueRunStopUnconfirmed", () => {
+  const stop = { at: 5, reason: "cancel requested", stopRequested: { dispatchRefused: true } }
+
+  it("records a stop on a claim the engine has not accepted, when asked to require that", async () => {
+    const claim = await claimIssueRun({
+      issueId,
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: HUMAN,
+    })
+    expect(
+      await markIssueRunStopUnconfirmed(claim.id, { ...stop, requireUnbound: true }, 6)
+    ).toMatchObject({
+      status: "queued",
+      error: "cancel requested",
+      stopUnconfirmed: {
+        at: 5,
+        reason: "cancel requested",
+        stopRequested: { dispatchRefused: true },
+      },
+      updatedAt: 6,
+    })
+  })
+
+  it("refuses a claim the engine already accepted, leaving it as it was (the bind won the race)", async () => {
+    const claim = await claimIssueRun({
+      issueId,
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: HUMAN,
+    })
+    const bound = await bindIssueRunDispatch(claim.id, { targetId: "t", status: "running" }, "todo")
+    expect(
+      await markIssueRunStopUnconfirmed(claim.id, { ...stop, requireUnbound: true })
+    ).toBeUndefined()
+    expect(await getIssueRun(claim.id)).toEqual(bound)
+    // Without the requirement a bound run takes the stop as before.
+    expect(await markIssueRunStopUnconfirmed(claim.id, stop)).toMatchObject({
+      stopUnconfirmed: { stopRequested: { dispatchRefused: true } },
+    })
   })
 })
 

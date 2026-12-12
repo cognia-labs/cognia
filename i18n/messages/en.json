@@ -5147,6 +5147,7 @@
     },
     "chartNoticeSummary": "{count, plural, =1 {1 thing was not drawn} other {# things were not drawn}}",
     "chartSeriesFallbackName": "Data",
+    "dismissRuntimeError": "Dismiss runtime error",
     "failedToParseChart": "Failed to parse chart data",
     "iframeLoadError": "Failed to load preview iframe",
     "interactiveDroppedScripts": "{count, plural, =1 {One script loaded from another site was removed} other {# scripts loaded from other sites were removed}} — an artifact preview cannot reach the network.",
@@ -5162,6 +5163,9 @@
     "previewError": "Preview error",
     "previewFailed": "Preview failed to render",
     "previewTitle": "Preview: {title}",
+    "reloadPreview": "Reload preview",
+    "runtimeError": "Runtime error: {message}",
+    "runtimeErrorFallback": "An unexpected runtime error occurred.",
     "runtimeInitFailed": "The artifact runtime failed to initialize. Run `pnpm artifact-runtime:build` to restore it."
   },
   "artifacts": {
@@ -5385,6 +5389,7 @@
         "applied": "Applied changes to {count, plural, one {# file} other {# files}}",
         "appliedPath": "Applied {path}",
         "applyChange": "Apply change",
+        "applyRemaining": "Apply remaining",
         "changeset": "Changeset ({state}): {title}",
         "conflicted": "{count, plural, one {# file has a conflict} other {# files have conflicts}}",
         "deletedNoSource": "This file was deleted, so no source preview is available.",
@@ -5392,11 +5397,23 @@
           "description": "File changes made by agent runs in this conversation will appear here.",
           "title": "No conversation changes yet"
         },
+        "forceRevert": "Force revert",
+        "loadError": {
+          "description": "Could not load conversation changes: {error}",
+          "retry": "Retry",
+          "title": "Could not load changes"
+        },
+        "missingBaselines": "{count, plural, one {# file omitted because its baseline snapshot is unavailable} other {# files omitted because their baseline snapshots are unavailable}}",
         "netNote": "Net change across every applied run in this conversation, compared with what is on disk now. Pick a turn or run to apply or undo it.",
         "openChangeset": "Open in Source Control",
         "operationFailed": "Operation failed: {error}",
+        "reapplyAll": "Reapply all",
+        "reapplyFile": "Reapply file",
         "resolved": "Conflict resolved",
         "retryMerge": "Retry merge",
+        "revertChange": "Revert change",
+        "revertFile": "Revert file",
+        "revertedPath": "Reverted {path}",
         "source": {
           "aRun": "A run",
           "conversation": "This conversation",
@@ -5421,7 +5438,11 @@
         "undoConfirmAction": "Undo changes",
         "undoConfirmDescription": "This reverts the applied changes to the {count, plural, one {# file} other {# files}} listed below. Later edits to the same lines are kept; if they conflict, nothing is overwritten.",
         "undoConfirmTitle": "Undo this run's changes?",
+        "undoOriginAgent": "Agent",
+        "undoOriginUnknown": "Unknown contributor",
+        "undoOriginUser": "User",
         "undoRun": "Undo",
+        "undoSelectFiles": "Select files to revert",
         "undoUnattributedFiles": "This includes {count, plural, one {# file with an unknown contributor} other {# files with unknown contributors}}.",
         "undoUserFiles": "This includes {count, plural, one {# file with user edits} other {# files with user edits}}.",
         "undone": "Undid changes to {count, plural, one {# file} other {# files}}",
@@ -5454,6 +5475,10 @@
         "title": "No conversation selected"
       },
       "mobileTitle": "Workspace",
+      "proIdeOpenDismiss": "Dismiss",
+      "proIdeOpenFailed": "Could not open {path} in Pro IDE.",
+      "proIdeOpenFallback": "Open in built-in editor",
+      "proIdeOpenRetry": "Retry",
       "review": "Review",
       "reviewBack": "Back to changed files",
       "reviewChanges": "Changes",
@@ -7926,9 +7951,11 @@
       "documentLabel": "Document",
       "error": "Couldn't open it",
       "failure": {
+        "forbidden": "You do not have access to this Canvas document.",
         "malformed": "This link is not a valid Canvas share link.",
         "missing": "This link does not name a document.",
-        "not-found": "This document is not on this device yet."
+        "not-found": "This document is not on this device yet.",
+        "unavailable": "Could not load this document from the collaboration server. Try again."
       },
       "home": "Back home",
       "joining": "Opening…",
@@ -8084,6 +8111,7 @@
     "stop": "Stop",
     "suggested": "Suggested",
     "suggesting": "Suggesting…",
+    "suggestionOutdated": "This suggestion no longer matches the current document.",
     "textType": "Text",
     "thisWeek": "This Week",
     "title": "Canvas",
@@ -9838,6 +9866,7 @@
       "download": "Download {name}",
       "extractedChars": "{count, plural, =1 {1 char} other {# chars}} extracted",
       "kind": {
+        "audio": "Audio",
         "html": "Web page",
         "markdown": "Markdown document",
         "pdf": "PDF document",
@@ -11224,7 +11253,8 @@
       "summarize": "Summarize",
       "toolbarLabel": "Actions for the selected text",
       "translate": "Translate",
-      "translateInto": "Translate into {language}"
+      "translateInto": "Translate into {language}",
+      "waitingForStream": "Available once the reply finishes"
     },
     "sessionCommunication": {
       "acceptHeld": "Accept",
@@ -11637,8 +11667,11 @@
     },
     "turnAdmission": {
       "ariaCancel": "Cancel this queued message and put it back in the composer",
+      "ariaCheckStatus": "Check the original run status on the Host before retrying",
       "ariaRetry": "Run this message again",
+      "ariaRetryAnyway": "Start a new run on the Host even though the previous run could not be confirmed",
       "cancel": "Cancel",
+      "checkStatus": "Check status",
       "detail": "Details: {detail}",
       "failed": "Didn't run — {reason}",
       "failedGeneric": "the agent could not run this turn",
@@ -21814,13 +21847,13 @@
       "deleteDescription": "The host removes this configuration and its stored credentials. Sessions it is running are ended. This cannot be undone.",
       "deleteTitle": "Delete \"{name}\" from the host?",
       "duplicateFailed": "The host could not duplicate it: {error}",
-      "pendingCleanupTitle": "Deleted configurations awaiting cleanup",
+      "duplicateLabel": "Duplicate {name}",
+      "duplicated": "Duplicated as \"{name}\"",
+      "pendingCleanupCancelAndRetry": "Cancel sessions & retry cleanup",
       "pendingCleanupDeferred": "Active sessions are still draining; stored credentials and private state will be removed once they exit.",
       "pendingCleanupFailed": "Cleanup could not finish: {detail}",
       "pendingCleanupRetry": "Retry cleanup",
-      "pendingCleanupCancelAndRetry": "Cancel sessions & retry cleanup",
-      "duplicateLabel": "Duplicate {name}",
-      "duplicated": "Duplicated as \"{name}\""
+      "pendingCleanupTitle": "Deleted configurations awaiting cleanup"
     },
     "manager": {
       "manageInSettings": "Manage in Settings",
@@ -26738,11 +26771,15 @@
       "baseBranchHint": "The branch the pull request targets; the head branch is derived from the issue identifier.",
       "baseBranchStacked": "Set by the stack: a pull request has one base.",
       "cancel": "Cancel run",
+      "cancelAwaitingEngineHint": "The engine had not accepted the run yet. Whatever it accepts is stopped as soon as it answers, and the run lock stays held until then. If it never answers, the run is released automatically; or record a reason to force-release now.",
+      "cancelAwaitingEngineTitle": "Cancel waiting for the engine",
+      "cancelRequested": "Cancel requested. The run ends once its engine stops the work it is accepting.",
       "cancelled": "Run cancelled",
       "cancelledDuringDispatch": "{identifier}: the run was cancelled before its engine accepted it.",
       "description": "Choose the execution engine. This is the confirmation — the engine starts as soon as you press Run.",
       "dispatchFailed": "The engine did not accept the run: {error}",
       "engineLabel": "Execution engine",
+      "forceRelease": "Force release",
       "loading": "Checking which engines can run this issue…",
       "noAdapters": "No execution engine is registered yet.",
       "refusal": {
@@ -26790,7 +26827,12 @@
       "steerSend": "Send to the agent",
       "steerSent": "Sent to the running agent",
       "steerUnavailable": "This run's engine does not take input while it works. Leave a comment, or cancel and run again.",
+      "stopUnconfirmedHint": "The engine did not confirm stopping, so the run lock remains held to prevent overlapping runs. Retry Cancel, or record a reason to force-release and take over.",
+      "stopUnconfirmedTitle": "Stop not yet confirmed",
       "submit": "Run",
+      "takenOver": "Run lock released by manual takeover",
+      "takeoverReasonLabel": "Takeover reason",
+      "takeoverReasonPlaceholder": "Why it is safe to release this run lock",
       "timeline": "Run history",
       "timelineEntry": "{engine}: {status}, started {at}",
       "title": "Run {identifier}",
@@ -28329,6 +28371,16 @@
         "on": "On",
         "optIn": "Share behavior events",
         "optInDesc": "Off by default. Engineering traces and behavior events use separate switches.",
+        "preview": {
+          "activeDestinations": "Saved active destinations",
+          "description": "Inspect the saved policy currently enforced at runtime and the most recent non-expired local behavior events.",
+          "empty": "No non-expired local behavior events stored.",
+          "none": "None",
+          "refresh": "Refresh preview",
+          "savedPolicy": "Effective saved policy",
+          "title": "Recent local events preview",
+          "unsavedNotice": "Unsaved edits exist; runtime still enforces the saved policy above."
+        },
         "retentionDays": "Local retention (days)",
         "sampleRate": "Sampling rate",
         "title": "Behavior telemetry"
@@ -28466,14 +28518,33 @@
           "title": "Cognia managed project",
           "unavailable": "This build does not include a managed PostHog host and project token. BYO remains available."
         },
-        "privacyDescription": "Allowed: event names, runtime/version, model/provider, usage, latency, cost, tool names, status, and trace/session identifiers. Prompts, responses, tool arguments/results, files, URLs, and exception text are never sent. Product events and AI traces use the same stable, pseudonymous per-install ID; product events disable person profiles and GeoIP enrichment, while AI uses it to correlate renderer and sidecar spans. Source-IP discard is controlled by each PostHog project's privacy setting, which BYO operators own. Autocapture, replay, surveys, feature flags, and automatic exceptions stay disabled.",
+        "privacyDescription": "Allowed: event names, runtime/version, model/provider, usage, latency, cost, tool names, status, and trace/session identifiers. Prompts, responses, tool arguments/results, files, URLs, and exception text are never sent. Product events and AI traces use separate stable, pseudonymous per-install IDs: product events use a dedicated distinct ID with person profiles and GeoIP enrichment disabled, while AI traces use a separate installation ID to correlate renderer and sidecar spans. Source-IP discard is controlled by each PostHog project's privacy setting, which BYO operators own. Autocapture, replay, surveys, feature flags, and automatic exceptions stay disabled.",
         "privacyTitle": "Remote privacy allowlist",
         "productAnalytics": "Product analytics",
         "productAnalyticsDesc": "Send sampled registered events only when behavior telemetry is also enabled.",
         "sendTest": "Send test event",
+        "testDestinationStatus": {
+          "accepted": "Accepted",
+          "failed": "Rejected",
+          "labels": {
+            "local": "Local store",
+            "otlp": "OTLP",
+            "posthog-byo": "PostHog BYO",
+            "posthog-managed": "PostHog Managed"
+          }
+        },
         "testStatus": {
           "blocked": "Not sent. Enable behavior telemetry, the System category, and a valid product destination, then save.",
-          "sent": "Test event accepted by at least one enabled telemetry destination."
+          "categoryDisabled": "Not sent. The System telemetry category is disabled.",
+          "disabled": "Not sent. Behavior telemetry is turned off.",
+          "failed": "Not sent. The enabled PostHog destination rejected the test event.",
+          "noDestinations": "Not sent. No active destination is configured for the saved settings.",
+          "noProductDestination": "Not sent. Configure and enable a valid PostHog product destination, then save.",
+          "partial": "Not sent to every destination. Some destinations accepted the test event while a PostHog destination rejected it.",
+          "piiBlocked": "Not sent. Blocked by the privacy gate.",
+          "running": "Sending test event…",
+          "sent": "Sent. Every enabled PostHog product destination accepted the test event.",
+          "unsaved": "Not sent. Save your pending changes before sending a test event."
         },
         "title": "PostHog",
         "unavailableBadge": "Not in this build"
@@ -32695,8 +32766,9 @@
       "reconnectThrottled": "Slow down — wait a few seconds between reconnects.",
       "reduceMotion": "Reduce motion",
       "reduceMotionHelp": "Minimize animations and transitions across the app.",
-      "telemetry": "Share usage telemetry",
-      "telemetryHelp": "Send anonymous diagnostics to help improve the app.",
+      "telemetry": "Enable behavior telemetry",
+      "telemetryHelp": "Off by default. Saved locally unless remote destinations are configured in Logs.",
+      "telemetrySaveError": "Could not save your telemetry preference. Please try again.",
       "theme": "Theme",
       "themeDark": "Dark",
       "themeLight": "Light",
@@ -32743,6 +32815,7 @@
       "receivedTitle": "Title",
       "receivedUrl": "Link",
       "retry": "Try again",
+      "savedToast": "Added to conversation.",
       "scopeChanged": "The account or Host changed while this was being sent. Nothing was queued; choose where to send it again.",
       "sendCta": "Send to this chat",
       "targetSearchPlaceholder": "Search conversations…",
@@ -34289,6 +34362,8 @@
       "description": "Everything below was found on this machine. Uncheck anything you would rather skip — nothing runs until you press the button.",
       "freshDescription": "Nothing to bring over from this machine, so setup is short: connect a model, and Cognia is ready to do something with it.",
       "freshTitle": "Two things and you are running",
+      "issuesDescription": "You can retry the failed items below, or continue to your first task and retry later in Settings → Data.",
+      "issuesTitle": "Some setup items did not finish",
       "item": {
         "capabilities": {
           "title": "What your first task can use"
@@ -34316,12 +34391,15 @@
       },
       "needsModel": "Connect a model above first — there is nothing to run a first task with yet.",
       "needsPairing": "Pair with a desktop first — this phone has nothing of its own to run a task with.",
+      "retryFailed": "Retry failed items",
       "signIn": {
         "collapse": "Back to the quick option",
         "connected": "Connected as {account}",
         "more": "More ways to connect",
         "save": "Connect"
       },
+      "statusFailed": "Failed",
+      "statusPartial": "Partially imported",
       "title": "Here is what we will set up"
     },
     "finishBar": {
@@ -34466,6 +34544,8 @@
       "emptyDescription": "That's fine — you can sign in with a Cognia subscription on the next step instead.",
       "historyCta": "Import all",
       "historyFound": "{count, plural, one {# past conversation found on this machine} other {# past conversations found on this machine}}",
+      "historyImportFailed": "Conversation import failed. You can retry from Settings → Data.",
+      "historyImportPartial": "Imported {imported} conversations; {failed} could not be imported.",
       "historyImported": "{count, plural, one {# conversation imported} other {# conversations imported}}",
       "historyImporting": "Importing… {percent}%",
       "historyPartial": "Some sources could not be read and were skipped.",
@@ -34475,6 +34555,7 @@
       "migrateDescription": "Import commands, settings and past sessions from {vendor}.",
       "migrateDone": "Imported",
       "migrateFailed": "Import failed. You can retry from Settings → Data.",
+      "migratePartial": "Partially imported — some items failed. Retry here or in Settings → Data.",
       "migrateRunning": "Importing…",
       "migrateTitle": "Bring over your setup",
       "needsAuth": "Not signed in",
@@ -47671,7 +47752,20 @@
       "captureRegionBusy": "A screen selection is already open",
       "captureRegionPermission": "Screen Recording permission is needed — see Cognia",
       "generic": "That action could not be completed",
-      "piiBlocked": "Contains sensitive data — not saved to memory"
+      "invalidResult": "The action returned an unusable result",
+      "memoryDenied": "Memory policy blocked saving this selection",
+      "memoryDisabled": "Long-term memory is turned off in Settings",
+      "memoryTemporary": "Memory is in temporary mode — nothing was saved",
+      "noModel": "Configure a model in Settings before rewriting",
+      "noOutput": "No rewrite result was returned",
+      "permissionDenied": "Permission was denied for this selection action",
+      "piiBlocked": "Contains sensitive data — not saved to memory",
+      "rewritePiiBlocked": "Contains sensitive data — not sent for rewrite",
+      "speechDisabled": "Read aloud is disabled in Speech settings",
+      "speechFailed": "Could not read this selection aloud",
+      "speechNoKey": "Configure a speech provider key in Settings",
+      "speechPiiBlocked": "Contains sensitive data — not sent for speech",
+      "stale": "The selection changed or expired"
     },
     "explain": "Explain",
     "languages": {
@@ -47695,6 +47789,11 @@
       "translateDetected": "This selection primarily uses the {script} script. Translate it into {language} while preserving names, code, and formatting."
     },
     "remember": "Remember",
+    "rememberStatus": {
+      "conflict": "Saved with conflict for review",
+      "unchanged": "Already in memory — no change",
+      "updated": "Updated existing memory"
+    },
     "result": {
       "attribution": "Generated by {name}",
       "cancel": "Cancel",
@@ -48110,6 +48209,7 @@
     "errorTitle": "Import failed",
     "failedSessions": "{count, plural, one {# session could not be imported} other {# sessions could not be imported}}. Choose the files again to retry.",
     "failureReasons": {
+      "empty-transcript": "The session contains no importable messages",
       "parse-failed": "The session could not be parsed",
       "source-unavailable": "The source adapter is no longer available"
     },
@@ -48167,6 +48267,14 @@
     "importSelected": "Import {count} selected",
     "liveSync": "Live sync",
     "liveSyncHint": "Keep watching these agents and import new sessions automatically. A session you continue in Cognia is frozen and never overwritten.",
+    "liveSyncStatus": {
+      "error": "Live sync error: {error}",
+      "failures": "Watching ({count, plural, one {# session failed on last sync} other {# sessions failed on last sync}})",
+      "noRoots": "Live sync inactive: no agent history folders found on disk.",
+      "starting": "Starting live sync…",
+      "syncing": "Live sync active — catching up existing sessions…",
+      "watching": "Live sync active"
+    },
     "loadMore": "Show {count} more",
     "messagesLabel": "{count, plural, one {# message} other {# messages}}",
     "parsingProgress": "Parsing {done}/{total}…",
@@ -48174,8 +48282,10 @@
     "pickButton": "Choose files…",
     "pickerOnly": "{sources} keeps its history inside each repository, so a scan can't find it — choose the file yourself.",
     "retry": "Try again",
+    "retryFailed": "Retry {count} failed",
     "scanButton": "Scan installed agents",
     "scanning": "Looking for sessions…",
+    "scanningProgress": "Looking for sessions… ({count} found)",
     "selectAll": "Select all",
     "someSourcesFailed": "Some sources couldn't be read: {sources}",
     "sources": {
@@ -48643,14 +48753,23 @@
       "versionUnknown": "—",
       "webBadge": "Web preview",
       "whatsNew": {
+        "currentBadge": "Installed",
+        "dismiss": "Dismiss",
+        "fullChangelog": "View full changelog",
         "highlights": {
           "claudeCodeClient": "Full Claude Code desktop client with chat, agents, and workflows",
           "crossPlatform": "One codebase across desktop (Tauri), web, and mobile (Capacitor)",
           "foundation": "Initial public foundation release",
           "pluginSystem": "Extensible plugin system with an in-app marketplace"
         },
+        "migrationHeading": "Migration notes",
+        "openFailed": "Could not open link: {error}",
+        "postUpgradeSummary": "Updated from {from} to {to}",
+        "postUpgradeTitle": "What's new in {version}",
+        "releasePage": "Release notes",
+        "rollbackHeading": "Rollback",
         "title": "What's new",
-        "viewAll": "View all releases"
+        "viewAll": "GitHub Releases"
       }
     },
     "account": {
@@ -48713,6 +48832,7 @@
       "resetAll": "Reset all to defaults…",
       "resetConfirm": "Reset",
       "resetDescription": "This restores every preference to its default. Your API keys and credentials are kept. This cannot be undone.",
+      "resetError": "Could not reset settings. Please try again.",
       "resetTitle": "Reset all settings?",
       "resetToast": "Settings reset to defaults.",
       "reviewChanged": "Review changed settings…",
@@ -50790,6 +50910,7 @@
       "empty": "All settings are at their default values.",
       "otherSection": "Other",
       "resetAll": "Reset all shown",
+      "resetError": "Could not reset to defaults. Please try again.",
       "resetGroup": "Reset group",
       "resetRow": "Reset",
       "resetRowAria": "Reset {name} to default",
@@ -55502,6 +55623,7 @@
       },
       "telemetryHint": "Off by default. Configure behavior telemetry categories, destinations, sampling, and retention under Settings → Logs.",
       "telemetryLabel": "Enable behavior telemetry",
+      "telemetrySaveError": "Could not save your telemetry preference. Please try again.",
       "title": "Data & privacy",
       "typeToConfirm": "Type DELETE to confirm",
       "webdav": {
@@ -61301,6 +61423,7 @@
       "cancel": "Cancel",
       "confirm": "Reset",
       "description": "Restore this section's settings to their defaults. This cannot be undone.",
+      "errorToast": "Could not reset this section. Please try again.",
       "title": "Reset this section?",
       "toast": "Section reset to defaults."
     },
@@ -63443,6 +63566,8 @@
     "dialogTitle": "Share via link",
     "done": "Done",
     "errorGeneric": "Could not create the share link.",
+    "errorRecordNotWithdrawn": "Could not save this link on this device, and the published link could not be withdrawn.",
+    "errorRecordWithdrawn": "Could not save this link on this device, so the link was withdrawn. Try again.",
     "errorTooLarge": "This share is too large. Remove some images or export it locally.",
     "expiryUnavailable": "Expiry unavailable",
     "files": {
@@ -70012,6 +70137,14 @@
       "reviewPermissions": "Review permissions",
       "updateHost": "Update Cognia first"
     },
+    "releaseNotes": {
+      "collapse": "Show less",
+      "empty": "No release notes provided for this build.",
+      "expand": "Read full notes",
+      "openFailed": "Could not open release notes: {error}",
+      "publishedOn": "Released {date}",
+      "viewDetails": "Full release notes"
+    },
     "settings": {
       "backgroundDownloadDescription": "Only the signed Cognia desktop package. Everything else always asks first.",
       "backgroundDownloadLabel": "Download desktop updates in the background",
@@ -71405,6 +71538,11 @@
           "noneDeclared": "No credentials declared yet — add one under Settings → Credentials, then pick it here.",
           "placeholder": "None"
         },
+        "fallbackLabel": {
+          "hint": "Optional label from the list above used only when the model output does not match any label. Leave empty to fail the step.",
+          "label": "Fallback label (optional)",
+          "placeholder": "normal"
+        },
         "headersJson": {
           "hint": "Static provider headers as a JSON object. Values must be strings.",
           "label": "Headers JSON (optional)",
@@ -71418,7 +71556,7 @@
           "label": "Input"
         },
         "labelsRaw": {
-          "hint": "The classifier picks one of these. Order is the deterministic fallback.",
+          "hint": "The classifier must return one of these exact labels.",
           "label": "Labels (comma-separated)",
           "placeholder": "urgent, normal, spam"
         },
@@ -71426,6 +71564,13 @@
           "hint": "Provider-specific model id.",
           "label": "Model",
           "placeholder": "claude-haiku-4-5-20251001"
+        },
+        "piiGate": {
+          "block": "Block (fail the step)",
+          "hint": "Checks input for emails / phone numbers / ids / keys before anything is sent to the model.",
+          "label": "PII gate",
+          "off": "Off",
+          "redact": "Redact placeholders"
         },
         "provider": {
           "hint": "Provider id, including OpenAI-compatible ids like openrouter, deepseek, groq, codex, or azure.",
@@ -71435,7 +71580,7 @@
       },
       "aiEmbed": {
         "apiKey": {
-          "hint": "Needed for hosted embedding providers. Leave empty for the local / hash fallback.",
+          "hint": "Needed for hosted embedding providers. Leave empty for the local / deterministic hash mode.",
           "label": "API key (optional)"
         },
         "credentialRef": {
@@ -71447,7 +71592,7 @@
           "placeholder": "None"
         },
         "dimension": {
-          "hint": "Vector size. Used by the hash fallback and passed to providers that support it.",
+          "hint": "Vector size. Used by deterministic hash mode and passed to providers that support it.",
           "label": "Dimension"
         },
         "input": {
@@ -71455,13 +71600,20 @@
           "label": "Input"
         },
         "model": {
-          "hint": "Required for real semantic embeddings.",
+          "hint": "Required for semantic embeddings. Failures raise an error instead of falling back to hash.",
           "label": "Model (optional)",
           "placeholder": "text-embedding-3-small"
         },
+        "piiGate": {
+          "block": "Block (fail the step)",
+          "hint": "Checks text for emails / phone numbers / ids / keys before sending it to a cloud embedding provider.",
+          "label": "PII gate",
+          "off": "Off",
+          "redact": "Redact placeholders"
+        },
         "provider": {
           "label": "Provider (optional)",
-          "placeholder": "Hash fallback"
+          "placeholder": "Deterministic hash (local)"
         }
       },
       "aiExtract": {

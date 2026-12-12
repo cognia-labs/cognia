@@ -767,6 +767,10 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
     mockGetRun.mockResolvedValueOnce(run())
     mockCancelRun.mockResolvedValueOnce(run({ status: "cancelled", endedAt: 3 }))
     expect(await api.cancelRun("run-1")).toMatchObject({ status: "cancelled", endedAt: 3 })
+    // A run the engine had not accepted yet stays active until the Host stops it.
+    mockGetRun.mockResolvedValueOnce(run())
+    mockCancelRun.mockResolvedValueOnce(run({ status: "queued" }))
+    expect(await api.cancelRun("run-1")).toMatchObject({ status: "queued" })
     mockGetRun.mockResolvedValueOnce(run())
     mockCancelRun.mockResolvedValueOnce(undefined)
     expect(await api.cancelRun("run-1")).toBeNull()
@@ -774,7 +778,7 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
     await expect(api.cancelRun("run-1")).rejects.toThrow(/not started by this plugin/)
     mockGetRun.mockResolvedValueOnce(undefined)
     await expect(api.cancelRun("gone")).rejects.toThrow(/No issue run/)
-    expect(mockCancelRun).toHaveBeenCalledTimes(2)
+    expect(mockCancelRun).toHaveBeenCalledTimes(3)
   })
 
   it("holds and releases completion only for its own going roots", async () => {

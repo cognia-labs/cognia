@@ -75,6 +75,33 @@ describe("issue.cancel_run", () => {
     expect(await getIssue(issue.id)).toMatchObject({ status: "todo" })
   })
 
+  it("reports a cancel requested, not done, while the engine is still accepting the run", async () => {
+    const issue = await createIssue({
+      projectId: "w1",
+      issueProjectId: containerId,
+      title: "Dispatching",
+      createdBy: HUMAN,
+    })
+    const claim = await claimIssueRun({
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: "engine-a",
+      kind: "agent-task",
+      by: HUMAN,
+    })
+
+    expect(await run({ runId: claim.id })).toEqual({
+      status: "cancel-requested",
+      runId: claim.id,
+      runStatus: "queued",
+    })
+    // The claim keeps the issue's run lock until the engine's item is stopped.
+    expect(await getIssueRun(claim.id)).toMatchObject({
+      status: "queued",
+      stopUnconfirmed: { stopRequested: { dispatchRefused: true } },
+    })
+  })
+
   it("says so for an unknown run id", async () => {
     expect(await run({ runId: "irun_nope" })).toMatchObject({ status: "not-found" })
   })

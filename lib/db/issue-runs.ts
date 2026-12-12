@@ -327,8 +327,13 @@ export async function markIssueRunRunning(id: string, now = Date.now()): Promise
 
 /**
  * Record that stopping an active run could not be confirmed (the engine stopped
- * answering polls and cancel failed, or cancel threw). Leaves `status` active
- * so the issue's run lock stays held against overlapping dispatches.
+ * answering polls and cancel failed, or cancel threw, or the engine has not
+ * answered the dispatch yet). Leaves `status` active so the issue's run lock
+ * stays held against overlapping dispatches.
+ *
+ * `requireUnbound` records it only on a claim the engine has not accepted yet,
+ * checked in the same transaction: once the engine's answer is bound the issue
+ * may have moved, and the stop must go through the bound run's cancel instead.
  */
 export async function markIssueRunStopUnconfirmed(
   id: string,
@@ -337,6 +342,7 @@ export async function markIssueRunStopUnconfirmed(
     reason: string
     failedPolls?: number
     stopRequested?: IssueRunStopRequest
+    requireUnbound?: boolean
   },
   now = Date.now()
 ): Promise<IssueRun | undefined> {
@@ -344,6 +350,7 @@ export async function markIssueRunStopUnconfirmed(
   return db.transaction("rw", db.issueRuns, async () => {
     const existing = await db.issueRuns.get(id)
     if (!existing || !isActiveIssueRunStatus(existing.status)) return undefined
+    if (input.requireUnbound && !isUnboundIssueRun(existing)) return undefined
     // A stop someone asked for outlives a later failed attempt at it: the
     // retry that fails again must not turn it back into a give-up.
     const stopRequested = input.stopRequested ?? existing.stopUnconfirmed?.stopRequested

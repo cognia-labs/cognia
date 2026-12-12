@@ -46,7 +46,7 @@ import { parseGithubMirrorId } from "@/lib/db/github-issue-mirror"
 import { activityValues } from "@/lib/issues/activity-values"
 import { collapseActivity } from "@/lib/issues/activity-feed"
 import { listIssueEvents } from "@/lib/db/issue-events"
-import { listIssueRuns } from "@/lib/db/issue-runs"
+import { isUnboundIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import { getCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
 import { getCollabIssue } from "@/lib/db/collab-issue-mirror"
 import { useCollabMentionCandidates } from "@/hooks/collab/use-collab-mention-candidates"
@@ -236,8 +236,13 @@ export function IssueDetailPanel({
 
   async function handleCancelRun(runId: string) {
     try {
-      await cancelIssueRun(runId)
-      toast.success(t("run.cancelled"))
+      const result = await cancelIssueRun(runId)
+      // A run its engine had not accepted yet ends once the engine answers.
+      toast.success(
+        result && isActiveIssueRunStatus(result.status)
+          ? t("run.cancelRequested")
+          : t("run.cancelled")
+      )
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : String(cause))
     }
@@ -743,8 +748,17 @@ export function IssueDetailPanel({
                     void handleTakeOverRun(activeRun.id)
                   }}
                 >
-                  <p className="font-medium text-destructive">{t("run.stopUnconfirmedTitle")}</p>
-                  <p className="text-muted-foreground">{t("run.stopUnconfirmedHint")}</p>
+                  {/* A cancel that landed before the engine answered is waiting, not failing. */}
+                  <p className="font-medium text-destructive">
+                    {isUnboundIssueRun(activeRun)
+                      ? t("run.cancelAwaitingEngineTitle")
+                      : t("run.stopUnconfirmedTitle")}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {isUnboundIssueRun(activeRun)
+                      ? t("run.cancelAwaitingEngineHint")
+                      : t("run.stopUnconfirmedHint")}
+                  </p>
                   <div className="flex items-center gap-1.5">
                     <Input
                       value={takeoverReason}

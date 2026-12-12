@@ -9,6 +9,7 @@
 
 import { z } from "zod"
 
+import { isActiveIssueRunStatus } from "@/types/issues"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
@@ -47,8 +48,13 @@ const skill: BuiltInSkill<typeof schema> = {
     }
 
     const { cancelIssueRun } = await import("@/lib/issues/run/registry")
-    const settled = await cancelIssueRun(args.runId)
-    return { status: "cancelled", runId: args.runId, runStatus: settled?.status ?? "cancelled" }
+    const result = await cancelIssueRun(args.runId)
+    // The engine had not accepted the run yet: the stop is recorded and the
+    // run ends once the engine stops what it accepts. Its lock holds till then.
+    if (result && isActiveIssueRunStatus(result.status)) {
+      return { status: "cancel-requested", runId: args.runId, runStatus: result.status }
+    }
+    return { status: "cancelled", runId: args.runId, runStatus: result?.status ?? "cancelled" }
   },
   hitlSurface: (args) =>
     buildConfirmSurface({

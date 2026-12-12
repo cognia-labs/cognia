@@ -7951,9 +7951,11 @@
       "documentLabel": "文档",
       "error": "无法打开",
       "failure": {
+        "forbidden": "你没有权限访问这份 Canvas 文档。",
         "malformed": "这不是有效的 Canvas 分享链接。",
         "missing": "该链接没有指明文档。",
-        "not-found": "本设备上还没有这份文档。"
+        "not-found": "本设备上还没有这份文档。",
+        "unavailable": "无法从协作服务器加载这份文档，请重试。"
       },
       "home": "返回首页",
       "joining": "正在打开…",
@@ -8109,6 +8111,7 @@
     "stop": "停止",
     "suggested": "建议",
     "suggesting": "生成建议中…",
+    "suggestionOutdated": "此建议与当前文档内容不再匹配。",
     "textType": "文本",
     "thisWeek": "本周",
     "title": "画布",
@@ -21844,13 +21847,13 @@
       "deleteDescription": "主机会删除此配置及其已存储的凭据，并结束它正在运行的会话。此操作无法撤销。",
       "deleteTitle": "从主机删除“{name}”？",
       "duplicateFailed": "主机无法复制：{error}",
-      "pendingCleanupTitle": "待完成清理的已删除配置",
+      "duplicateLabel": "复制 {name}",
+      "duplicated": "已复制为“{name}”",
+      "pendingCleanupCancelAndRetry": "终止会话并重试清理",
       "pendingCleanupDeferred": "仍有运行中的会话正在收尾；会话退场后将自动清理已存储的凭据和私有状态。",
       "pendingCleanupFailed": "清理未完成：{detail}",
       "pendingCleanupRetry": "重试清理",
-      "pendingCleanupCancelAndRetry": "终止会话并重试清理",
-      "duplicateLabel": "复制 {name}",
-      "duplicated": "已复制为“{name}”"
+      "pendingCleanupTitle": "待完成清理的已删除配置"
     },
     "manager": {
       "manageInSettings": "在设置中管理",
@@ -26768,6 +26771,9 @@
       "baseBranchHint": "Pull request 的目标分支；源分支由议题编号自动推导。",
       "baseBranchStacked": "由所叠加的分支决定：一个 PR 只有一个基分支。",
       "cancel": "取消运行",
+      "cancelAwaitingEngineHint": "引擎尚未接收这次运行。它一响应，已接收的工作就会被停止，在此之前运行锁保持不变。如果引擎一直没有响应，运行会自动释放；也可以填写原因后立即强制释放。",
+      "cancelAwaitingEngineTitle": "取消正在等待引擎响应",
+      "cancelRequested": "已请求取消。引擎停止正在接收的工作后，运行即结束。",
       "cancelled": "运行已取消",
       "cancelledDuringDispatch": "{identifier}：运行在执行引擎接受之前已被取消。",
       "description": "选择执行引擎。这一步就是确认 —— 按下「运行」后引擎立即启动。",
@@ -32809,6 +32815,7 @@
       "receivedTitle": "标题",
       "receivedUrl": "链接",
       "retry": "重试",
+      "savedToast": "已添加到会话。",
       "scopeChanged": "发送过程中账号或 Host 已切换，内容未加入队列。请重新选择发送位置。",
       "sendCta": "发送到此会话",
       "targetSearchPlaceholder": "搜索会话…",
@@ -34355,6 +34362,8 @@
       "description": "下面这些都是在这台机器上找到的。不想要的取消勾选就行 —— 在你按下按钮之前，什么都不会执行。",
       "freshDescription": "这台机器上没有可以带过来的东西，所以设置很短：接上一个模型，Cognia 就可以开始干活了。",
       "freshTitle": "两件事，然后就能开跑",
+      "issuesDescription": "你可以在下方重试失败项，或者先继续首个任务，稍后在「设置 → 数据」中重试。",
+      "issuesTitle": "部分设置项未完全迁移",
       "item": {
         "capabilities": {
           "title": "你的第一个任务能用到什么"
@@ -34382,12 +34391,15 @@
       },
       "needsModel": "先在上面接一个模型 —— 现在还没有东西能跑第一个任务。",
       "needsPairing": "先与一台桌面配对 —— 这台手机本身没有东西能跑任务。",
+      "retryFailed": "重试失败项",
       "signIn": {
         "collapse": "回到快捷方式",
         "connected": "已连接：{account}",
         "more": "更多连接方式",
         "save": "连接"
       },
+      "statusFailed": "失败",
+      "statusPartial": "部分导入",
       "title": "我们准备这样帮你配好"
     },
     "finishBar": {
@@ -34532,6 +34544,8 @@
       "emptyDescription": "没关系 —— 你可以在下一步改用 Cognia 订阅登录。",
       "historyCta": "全部导入",
       "historyFound": "在这台设备上找到 {count} 个历史对话",
+      "historyImportFailed": "历史对话导入失败。可以在「设置 → 数据」里重试。",
+      "historyImportPartial": "已导入 {imported} 个对话，{failed} 个未能导入。",
       "historyImported": "已导入 {count} 个对话",
       "historyImporting": "导入中… {percent}%",
       "historyPartial": "部分来源无法读取，已跳过。",
@@ -34541,6 +34555,7 @@
       "migrateDescription": "从 {vendor} 导入命令、设置和历史会话。",
       "migrateDone": "已导入",
       "migrateFailed": "导入失败。可以在「设置 → 数据」里重试。",
+      "migratePartial": "部分导入成功，仍有部分配置失败。可在此或「设置 → 数据」中重试。",
       "migrateRunning": "正在导入…",
       "migrateTitle": "把你的配置带过来",
       "needsAuth": "未登录",
@@ -48194,6 +48209,7 @@
     "errorTitle": "导入失败",
     "failedSessions": "{count} 个会话未能导入。请重新选择文件以重试。",
     "failureReasons": {
+      "empty-transcript": "会话不包含可导入的消息",
       "parse-failed": "无法解析会话",
       "source-unavailable": "来源适配器已不可用"
     },
@@ -48251,6 +48267,14 @@
     "importSelected": "导入选中的 {count} 项",
     "liveSync": "实时同步",
     "liveSyncHint": "持续监视这些 Agent 并自动导入新会话。已在 Cognia 中续聊的会话会被冻结，永不被覆盖。",
+    "liveSyncStatus": {
+      "error": "实时同步出错：{error}",
+      "failures": "监视中（上次同步有 {count} 个会话失败）",
+      "noRoots": "实时同步未激活：磁盘上未找到 Agent 历史目录。",
+      "starting": "正在启动实时同步…",
+      "syncing": "实时同步已激活 — 正在补扫历史会话…",
+      "watching": "实时同步已激活"
+    },
     "loadMore": "再显示 {count} 个",
     "messagesLabel": "{count, plural, one {# 条消息} other {# 条消息}}",
     "parsingProgress": "正在解析 {done}/{total}…",
@@ -48258,8 +48282,10 @@
     "pickButton": "选择文件…",
     "pickerOnly": "{sources} 的记录保存在各个仓库内部，扫描无法找到，请手动选择文件。",
     "retry": "重试",
+    "retryFailed": "重试失败的 {count} 项",
     "scanButton": "扫描已安装的 Agent",
     "scanning": "正在查找会话…",
+    "scanningProgress": "正在查找会话…（已发现 {count} 个）",
     "selectAll": "全选",
     "someSourcesFailed": "部分来源无法读取：{sources}",
     "sources": {
@@ -48727,14 +48753,23 @@
       "versionUnknown": "—",
       "webBadge": "网页预览",
       "whatsNew": {
+        "currentBadge": "当前版本",
+        "dismiss": "知道了",
+        "fullChangelog": "查看完整变更日志",
         "highlights": {
           "claudeCodeClient": "完整的 Claude Code 桌面客户端，含对话、智能体与工作流",
           "crossPlatform": "一套代码同时覆盖桌面（Tauri）、网页与移动端（Capacitor）",
           "foundation": "首个公开基础版本发布",
           "pluginSystem": "可扩展插件系统，内置应用内市场"
         },
+        "migrationHeading": "迁移步骤",
+        "openFailed": "无法打开链接：{error}",
+        "postUpgradeSummary": "已从 {from} 升级至 {to}",
+        "postUpgradeTitle": "{version} 新特性",
+        "releasePage": "版本详情",
+        "rollbackHeading": "回退指引",
         "title": "更新日志",
-        "viewAll": "查看全部版本"
+        "viewAll": "GitHub Releases"
       }
     },
     "account": {
@@ -63531,6 +63566,8 @@
     "dialogTitle": "生成分享链接",
     "done": "完成",
     "errorGeneric": "创建分享链接失败。",
+    "errorRecordNotWithdrawn": "在本地保存分享链接失败，且已发布的链接未能撤回。",
+    "errorRecordWithdrawn": "在本地保存分享链接失败，链接已撤回，请重试。",
     "errorTooLarge": "分享内容过大，请移除部分图片或导出到本地。",
     "expiryUnavailable": "过期时间未知",
     "files": {
@@ -66927,8 +66964,7 @@
       "resetsAt": "{at} 重置",
       "resetsInHm": "{hours} 小时 {minutes} 分后重置",
       "resetsInM": "{minutes} 分后重置",
-      "unavailable": "该提供商不支持限额查询。",
-      "windowAmountUsed": "{used} / {total} · 已用 {pct}%"
+      "unavailable": "该提供商不支持限额查询。"
     },
     "login": {
       "actions": {
@@ -67000,9 +67036,6 @@
       "inferenceDestination": "推理端点",
       "invalidBaseUrl": "请输入有效的 HTTP(S) URL，不能包含用户名、密码或片段。",
       "invalidKey": "API 密钥不能包含空白字符。",
-      "keepUsageCredentials": "保留已保存的用量查询凭证",
-      "keepUsageCredentialsGenericHint": "留空密钥字段可保留已保存的用量凭证，取消勾选则清除。",
-      "keepUsageCredentialsHint": "取消勾选以清除已保存的 AccessKey 凭证，或在下方输入新凭证覆盖。",
       "labelField": "名称（可选）",
       "modelContext": "上下文 Token 数",
       "modelCredentialsRequired": "请输入有效 API Key 或启用账号以获取模型。",
@@ -67040,16 +67073,7 @@
       "unavailableTitle": "订阅来源不可用",
       "unsupported": "不支持",
       "updateTitle": "更新 {provider} 凭证",
-      "usageAccessKeyIdField": "AccessKey ID（可选）",
-      "usageCredentialsHint": "火山方舟套餐额度需使用 IAM AccessKey ID 与 SecretAccessKey 签名调用 OpenAPI 查询。留空则跳过自动额度查询；该凭证不会随对话请求发送。",
-      "usageCredentialsIncomplete": "请同时填写不含空白字符的 AccessKey ID 与 SecretAccessKey，或同时留空。",
-      "usageCredentialsReplaceHint": "更新凭证时如留空，将清除已保存的用量查询凭证。",
-      "usageCredentialsTitle": "用量查询凭证（可选）",
-      "usageDestination": "用量查询目标地址",
-      "usageExtraCredentialsInvalid": "请检查用量查询凭证字段并完整填写不含非法字符的必填项。",
-      "usageSeatIdField": "企业席位 ID（可选）",
-      "usageSeatIdPlaceholder": "留空时自动识别当前账号绑定的席位",
-      "usageSecretAccessKeyField": "SecretAccessKey（可选）"
+      "usageDestination": "用量查询目标地址"
     },
     "managedProvider": {
       "accountCount": "已保存 {count} 个账户",
@@ -67073,10 +67097,7 @@
       "subscriptionDescription": "此连接仅使用对应订阅账户及声明的套餐端点。按量 API 账户独立管理，Cognia 不会自动复制密钥或切换计费来源。",
       "unnamedAccount": "订阅账户",
       "usageConsole": "用量控制台",
-      "usageDestination": "用量查询目标地址",
-      "variantLabel": "端点变体",
-      "volcengineMissingCredentials": "当前激活账号尚未配置火山 IAM AccessKey ID / SecretAccessKey。请在账户管理中更新此账号凭证，以启用自动额度查询。",
-      "volcengineUsageHint": "额度查询会使用此账号可选保存的 AccessKey ID 与 SecretAccessKey 对火山 OpenAPI 签名，不会消耗推理额度。"
+      "usageDestination": "用量查询目标地址"
     },
     "nav": {
       "groups": {
@@ -70116,6 +70137,14 @@
       "reviewPermissions": "查看权限",
       "updateHost": "请先更新 Cognia"
     },
+    "releaseNotes": {
+      "collapse": "收起说明",
+      "empty": "此构建未附带版本说明。",
+      "expand": "展开完整说明",
+      "openFailed": "无法打开版本说明：{error}",
+      "publishedOn": "发布于 {date}",
+      "viewDetails": "查看完整说明"
+    },
     "settings": {
       "backgroundDownloadDescription": "仅限已签名的 Cognia 桌面安装包，其他项目始终会先询问。",
       "backgroundDownloadLabel": "后台下载桌面端更新",
@@ -71509,6 +71538,11 @@
           "noneDeclared": "尚未声明任何凭据——先到「设置 → 凭据」中添加，再在此选择。",
           "placeholder": "无"
         },
+        "fallbackLabel": {
+          "hint": "可选。仅在模型输出无法匹配上述任何标签时使用的默认标签；留空则步骤失败。",
+          "label": "回退标签（可选）",
+          "placeholder": "normal"
+        },
         "headersJson": {
           "hint": "静态 provider 请求头 JSON 对象。值必须是字符串。",
           "label": "Headers JSON（可选）",
@@ -71522,7 +71556,7 @@
           "label": "输入"
         },
         "labelsRaw": {
-          "hint": "分类器从中选一个。顺序决定确定性回退。",
+          "hint": "分类器必须严格返回列表中的某一个标签。",
           "label": "标签（逗号分隔）",
           "placeholder": "urgent, normal, spam"
         },
@@ -71530,6 +71564,13 @@
           "hint": "提供方专属的模型 ID。",
           "label": "模型",
           "placeholder": "claude-haiku-4-5-20251001"
+        },
+        "piiGate": {
+          "block": "拦截（步骤失败）",
+          "hint": "在内容发送给模型前检查邮箱 / 手机号 / 证件号 / 密钥等隐私信息。",
+          "label": "PII 防护",
+          "off": "关闭",
+          "redact": "脱敏占位符"
         },
         "provider": {
           "hint": "Provider id，可填写 openrouter、deepseek、groq、codex、azure 等 OpenAI 兼容 id。",
@@ -71539,7 +71580,7 @@
       },
       "aiEmbed": {
         "apiKey": {
-          "hint": "托管嵌入提供方需要。留空则使用本地 / 哈希回退。",
+          "hint": "托管嵌入提供方需要。留空则使用本地 / 确定性哈希模式。",
           "label": "API Key（可选）"
         },
         "credentialRef": {
@@ -71551,7 +71592,7 @@
           "placeholder": "无"
         },
         "dimension": {
-          "hint": "向量长度。用于哈希回退，并传给支持该参数的提供方。",
+          "hint": "向量长度。用于确定性哈希模式，并传给支持该参数的提供方。",
           "label": "维度"
         },
         "input": {
@@ -71559,13 +71600,20 @@
           "label": "输入"
         },
         "model": {
-          "hint": "真实语义嵌入时必填。",
+          "hint": "真实语义嵌入时必填。调用失败将直接报错，不再静默回退为哈希向量。",
           "label": "模型（可选）",
           "placeholder": "text-embedding-3-small"
         },
+        "piiGate": {
+          "block": "拦截（步骤失败）",
+          "hint": "在内容发送给云端嵌入提供方前检查邮箱 / 手机号 / 证件号 / 密钥等隐私信息。",
+          "label": "PII 防护",
+          "off": "关闭",
+          "redact": "脱敏占位符"
+        },
         "provider": {
           "label": "提供方（可选）",
-          "placeholder": "哈希回退"
+          "placeholder": "确定性哈希（本地）"
         }
       },
       "aiExtract": {

@@ -25,6 +25,7 @@ import { listIssueEvents } from "@/lib/db/issue-events"
 import { createExecutionRun } from "@/lib/db/execution-runs"
 import type { ExecutionRun } from "@/types/execution/run"
 import {
+  CANCEL_AWAITING_ENGINE,
   ISSUE_FINISHED_DURING_DISPATCH,
   ISSUE_RUN_POLL_FAILURE_LIMIT,
   ISSUE_RUN_POLL_FAILURE_WINDOW_MS,
@@ -364,9 +365,10 @@ describe("startIssueRun", () => {
 
   it("returns the cancelled row and cancels the engine item when a cancel lands mid-dispatch", async () => {
     const registry = new IssueRunRegistry()
+    let held: IssueRun | undefined
     const adapter: ReturnType<typeof fakeAdapter> = fakeAdapter({
       start: async (_target, ctx) => {
-        await cancelIssueRun(ctx.runId, registry)
+        held = await cancelIssueRun(ctx.runId, registry)
         return { targetId: "engine-9", targetRef: { taskId: "tk" }, status: "running" }
       },
     })
@@ -376,14 +378,59 @@ describe("startIssueRun", () => {
       { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
       registry
     )
+    // The cancel found nothing to stop yet: it kept the claim, and its lock,
+    // with the stop recorded for the dispatch to carry out.
+    expect(held).toMatchObject({
+      status: "queued",
+      targetId: "",
+      stopUnconfirmed: { reason: CANCEL_AWAITING_ENGINE, stopRequested: { dispatchRefused: true } },
+    })
     expect(run.status).toBe("cancelled")
-    // The cancel saw an unbound claim and asked no engine; the dispatch path
-    // cancelled the item the engine handed back.
     expect(adapter.cancels).toHaveLength(1)
     expect(adapter.cancels[0]).toMatchObject({ targetId: "engine-9", targetRef: { taskId: "tk" } })
     expect((await getIssue(issue.id))!.status).toBe("todo")
     const kinds = (await listIssueEvents({ issueId: issue.id })).map((e) => e.kind)
     expect(kinds).toEqual(["created", "run_started", "run_cancelled"])
+  })
+
+  it("holds the lock after a mid-dispatch cancel until the engine confirms it stopped what it accepted", async () => {
+    const registry = new IssueRunRegistry()
+    let engineAnswers = false
+    const adapter: ReturnType<typeof fakeAdapter> = fakeAdapter({
+      start: async (_target, ctx) => {
+        await cancelIssueRun(ctx.runId, registry)
+        return { targetId: "engine-9", targetRef: { taskId: "tk" }, status: "running" }
+      },
+      cancel: async (run) => {
+        adapter.cancels.push(run)
+        if (!engineAnswers) throw new Error("engine unreachable")
+      },
+    })
+    registry.register(adapter)
+    const issue = await makeIssue()
+    const start = () =>
+      startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+        registry
+      )
+    const run = await start()
+    // Bound to what the engine accepted, still active, the issue unmoved.
+    expect(run).toMatchObject({
+      status: "running",
+      targetId: "engine-9",
+      stopUnconfirmed: { stopRequested: { dispatchRefused: true } },
+    })
+    expect(run.stopUnconfirmed!.reason).toMatch(/stopping the engine failed: engine unreachable/)
+    expect((await getIssue(issue.id))!.status).toBe("todo")
+    // The engine may still be working, so no second run may start.
+    await expect(start()).rejects.toMatchObject({ reason: "run-active" })
+
+    engineAnswers = true
+    const result = await reconcileIssueRuns(registry)
+    expect(result.settled).toEqual([run.id])
+    expect(await getIssueRun(run.id)).toMatchObject({ status: "cancelled" })
+    expect(adapter.cancels.map((r) => r.targetId)).toEqual(["engine-9", "engine-9"])
+    expect((await getIssue(issue.id))!.status).toBe("todo")
   })
 
   it.each(["canceled", "done"] as const)(
@@ -1334,7 +1381,7 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect(kinds).not.toContain("run_failed")
   })
 
-  it("cancelIssueRun leaves an engine-side cancel to a claim the engine has not accepted", async () => {
+  it("cancelIssueRun keeps a claim the engine has not accepted, and a dispatch that never answers settles cancelled", async () => {
     const registry = new IssueRunRegistry()
     const adapter = fakeAdapter()
     registry.register(adapter)
@@ -1345,9 +1392,25 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
       adapterId: "fake",
       kind: "agent-task",
       by: HUMAN,
+      now: 1_000,
     })
-    expect((await cancelIssueRun(claim.id, registry))?.status).toBe("cancelled")
+    expect(await cancelIssueRun(claim.id, registry, 2_000)).toMatchObject({
+      status: "queued",
+      stopUnconfirmed: { reason: CANCEL_AWAITING_ENGINE, stopRequested: { dispatchRefused: true } },
+    })
     expect(adapter.cancels).toEqual([])
+    // Asking again changes nothing about the request.
+    expect(await cancelIssueRun(claim.id, registry, 3_000)).toMatchObject({ status: "queued" })
+
+    const fresh = await reconcileIssueRuns(registry, 1_000 + ISSUE_RUN_DISPATCH_STALE_MS)
+    expect(fresh.settled).toEqual([])
+    const stale = await reconcileIssueRuns(registry, 1_001 + ISSUE_RUN_DISPATCH_STALE_MS)
+    expect(stale.settled).toEqual([claim.id])
+    const settled = (await getIssueRun(claim.id))!
+    expect(settled.status).toBe("cancelled")
+    expect(settled.stopUnconfirmed).toBeUndefined()
+    expect(adapter.cancels).toEqual([])
+    expect((await getIssue(issue.id))!.status).toBe("todo")
   })
 
   it("cancelIssueRun keeps the run active when the engine refuses to cancel", async () => {

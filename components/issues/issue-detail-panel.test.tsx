@@ -80,7 +80,10 @@ jest.mock("./github-comments-section", () => ({
     </div>
   ),
 }))
-jest.mock("@/lib/db/issue-runs", () => ({ listIssueRuns: jest.fn() }))
+jest.mock("@/lib/db/issue-runs", () => ({
+  listIssueRuns: jest.fn(),
+  isUnboundIssueRun: jest.requireActual("@/lib/db/issue-runs").isUnboundIssueRun,
+}))
 jest.mock("@/lib/db/collab-workspace-mirror", () => ({ getCollabWorkspace: jest.fn() }))
 jest.mock("@/hooks/collab/use-current-collab-org", () => ({ useCurrentCollabOrgId: () => "org_1" }))
 const mockPublishRun = jest.fn().mockResolvedValue(undefined)
@@ -356,7 +359,9 @@ describe("IssueDetailPanel", () => {
       },
     ]
     render(<IssueDetailPanel item={item({ status: "in_progress", statusCategory: "started" })} />)
-    expect(screen.getByTestId("issue-run-stop-unconfirmed")).toBeInTheDocument()
+    expect(screen.getByTestId("issue-run-stop-unconfirmed")).toHaveTextContent(
+      "run.stopUnconfirmedTitle"
+    )
     const confirm = screen.getByTestId("issue-run-takeover-confirm")
     expect(confirm).toBeDisabled()
     fireEvent.change(screen.getByTestId("issue-run-takeover-reason"), {
@@ -371,6 +376,38 @@ describe("IssueDetailPanel", () => {
       })
     )
     expect(mockToastSuccess).toHaveBeenCalledWith("run.takenOver")
+  })
+
+  it("says a cancel is waiting for the engine while the run's dispatch is still in flight", async () => {
+    const claim = {
+      id: "run-new",
+      issueId: "i1",
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      targetId: "",
+      status: "queued",
+      by: { kind: "human" },
+      startedAt: 1,
+      updatedAt: 2,
+      artifacts: [],
+      stopUnconfirmed: {
+        at: 2,
+        reason: "cancel requested while its engine was accepting the run",
+        stopRequested: { dispatchRefused: true },
+      },
+    }
+    runsValue = [claim]
+    mockCancelIssueRun.mockResolvedValueOnce(claim)
+    render(<IssueDetailPanel item={item({ status: "todo", statusCategory: "unstarted" })} />)
+    const box = screen.getByTestId("issue-run-stop-unconfirmed")
+    expect(box).toHaveTextContent("run.cancelAwaitingEngineTitle")
+    expect(box).toHaveTextContent("run.cancelAwaitingEngineHint")
+    expect(box).not.toHaveTextContent("run.stopUnconfirmedTitle")
+    fireEvent.click(screen.getByTestId("issue-run-cancel"))
+    await waitFor(() => expect(mockCancelIssueRun).toHaveBeenCalledWith("run-new"))
+    expect(mockToastSuccess).toHaveBeenCalledWith("run.cancelRequested")
+    expect(mockToastSuccess).not.toHaveBeenCalledWith("run.cancelled")
   })
 
   it("renders manual takeover reason under run_cancelled in the activity trail (R1-L1)", () => {
