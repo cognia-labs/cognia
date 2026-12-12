@@ -4,7 +4,7 @@ import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react"
 import Image from "next/image"
 import { useTranslations, useFormatter, useNow } from "next-intl"
 import { motion, useReducedMotion } from "motion/react"
-import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion"
+import { Suggestion } from "@/components/ai-elements/suggestion"
 import { Button } from "@/components/ui/button"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
@@ -136,6 +136,11 @@ interface Props {
   /** New-chat execution controls shown beside the primary creation action. */
   executionControlsSlot?: ReactNode
   /**
+   * A notice drawn between the greeting and the composer — the missing-model
+   * card (ADR-0270 §8), right above the send it explains. Hidden when omitted.
+   */
+  noticeSlot?: ReactNode
+  /**
    * A live composer, rendered directly under the greeting.
    *
    * This is the welcome screen's primary affordance when present: a user can
@@ -249,6 +254,7 @@ export function EmptyChatState({
   quickActionsSlot,
   statsSlot,
   executionControlsSlot,
+  noticeSlot,
   composerSlot,
   composerDock,
   welcomeStyle = "minimal",
@@ -475,6 +481,12 @@ export function EmptyChatState({
               </p>
             ) : null}
           </motion.div>
+
+          {noticeSlot ? (
+            <motion.div className="w-full" variants={STAGGER_CHILD} data-testid="welcome-notice">
+              {noticeSlot}
+            </motion.div>
+          ) : null}
 
           {/* The primary affordance: the live composer (floored at ~4 lines —
             this surface's only job is that box), or the New chat button on

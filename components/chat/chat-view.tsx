@@ -300,6 +300,17 @@ interface ChatPaneProps {
    */
   welcomeComposerToolbar?: ReactNode
   /**
+   * A notice on the welcome, above its composer — the shell's missing-model
+   * card (ADR-0270 §8). Drawn on the home and in an empty conversation.
+   */
+  welcomeNotice?: ReactNode
+  /**
+   * Hold the welcome's send while keeping the box writable: the shell sets it
+   * with `welcomeNotice` when no model can be reached. Applies to the home's
+   * composer and to an empty conversation's.
+   */
+  welcomeSendBlocked?: boolean
+  /**
    * Dispatch a first turn from the welcome screen's hero composer: create the
    * session, then send into it. Mirrors `onUseSample` but takes full
    * `SendContent` + a manifest, so attachments staged before any session
@@ -488,6 +499,8 @@ function ChatPaneContent({
   newChatExecutionControls,
   welcomeContextBarSlot,
   welcomeComposerToolbar,
+  welcomeNotice,
+  welcomeSendBlocked,
   composerRef,
   composerDisabled,
   runtimeNotice,
@@ -995,6 +1008,7 @@ function ChatPaneContent({
           headerExtraSlot={welcomeExtras?.header}
           quickActionsSlot={welcomeExtras?.quickActions}
           executionControlsSlot={newChatExecutionControls}
+          noticeSlot={welcomeNotice}
           statsSlot={statsSlot}
           hiddenSections={welcomeHidden}
           onDismissSection={handleDismissSection}
@@ -1038,6 +1052,7 @@ function ChatPaneContent({
                   onSend={onHeroSend}
                   onStop={composerStop}
                   disabled={composerDisabled}
+                  sendBlocked={welcomeSendBlocked}
                   toolbar={welcomeComposerToolbar}
                   routing={heroRouting}
                 />
@@ -1080,6 +1095,8 @@ function ChatPaneContent({
           // "don't use that tool, do it another way", and `send` already routes a
           // message in that state into the steer queue rather than a new turn.
           disabled={(atCapacity && !activeSession.platformBinding) || composerDisabled}
+          // An empty conversation is the welcome too (ADR-0270 §8).
+          sendBlocked={welcomeSendBlocked && !hasHistory}
           disabledPlaceholder={composerDisabled ? composerDisabledPlaceholder : undefined}
           workflowMention={workflowMention}
           runStatus={composerRunStatus}
@@ -1332,6 +1349,7 @@ function ChatPaneContent({
                       onCreate={onCreate}
                       onUseSample={(text) => onUseSample(text)}
                       hideCreateAction
+                      noticeSlot={welcomeNotice}
                       characterSamples={characterSamples}
                       aiSamples={aiStarters}
                       override={emptyState}

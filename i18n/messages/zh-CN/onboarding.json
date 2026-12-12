@@ -313,6 +313,11 @@
     "pairCta": "与桌面配对",
     "customiseCta": "我要自己配"
   },
+  "welcomeModel": {
+    "title": "还没有连接模型",
+    "description": "登录或添加密钥后即可发送，现在可以先写好消息。",
+    "cta": "连接模型"
+  },
   "wordmark": "Cognia",
   "workspace": {
     "create": "新建工作区",

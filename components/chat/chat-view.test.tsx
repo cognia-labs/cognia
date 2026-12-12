@@ -1490,6 +1490,29 @@ describe("ChatPane", () => {
       EmptyChatState: jest.Mock
     }
 
+    // ADR-0270 §8: an empty conversation is the welcome too, so it carries
+    // the missing-model card and holds its own composer's send.
+    it("gives an empty conversation the missing-model notice and holds its send", () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      EmptyChatState.mockClear()
+      mockComposerProps.length = 0
+      const welcomeNotice = <div>No model connected yet</div>
+      try {
+        render(<ChatPane {...makeProps()} welcomeNotice={welcomeNotice} welcomeSendBlocked />)
+        expect(EmptyChatState.mock.calls.at(-1)?.[0]?.noticeSlot).toBe(welcomeNotice)
+        expect(mockComposerProps.at(-1)?.sendBlocked).toBe(true)
+      } finally {
+        storeState.messages = saved
+      }
+    })
+
+    it("leaves a conversation with history free to send", () => {
+      mockComposerProps.length = 0
+      render(<ChatPane {...makeProps()} welcomeSendBlocked />)
+      expect(mockComposerProps.at(-1)?.sendBlocked).toBe(false)
+    })
+
     // ADR-0270 §6: an empty conversation draws the home's welcome — same
     // density and name — without a composer or a New chat action of its own.
     it("gives an empty conversation the same welcome density and name", () => {
@@ -1914,6 +1937,24 @@ describe("ChatPane — welcome personalization reaches the welcome page", () => 
 
   it("omits the hero composer when the shell cannot create a session", () => {
     expect(renderWelcome().composerSlot).toBeUndefined()
+  })
+
+  // ADR-0270 §8: the shell's missing-model card, right above a send held off.
+  it("hands the shell's missing-model notice to the welcome and holds the hero's send", () => {
+    const welcomeNotice = <div>No model connected yet</div>
+    render(
+      <ChatPane
+        {...makeProps()}
+        activeSession={null}
+        onHeroSend={jest.fn()}
+        welcomeNotice={welcomeNotice}
+        welcomeSendBlocked
+      />
+    )
+    expect(emptyStateMock.mock.calls.at(-1)?.[0].noticeSlot).toBe(welcomeNotice)
+    mockComposerProps.length = 0
+    render(<>{emptyStateMock.mock.calls.at(-1)?.[0].composerSlot}</>)
+    expect(mockComposerProps.at(-1)).toMatchObject({ placement: "hero", sendBlocked: true })
   })
 })
 

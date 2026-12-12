@@ -186,6 +186,12 @@ interface Props {
   onStopAndSend?: () => void | Promise<void>
   disabled?: boolean
   /**
+   * Keep the box writable but refuse to send: the welcome with no model
+   * connected (ADR-0270 §8) lets the user draft while its card says why the
+   * send button is off. `disabled` locks the box itself.
+   */
+  sendBlocked?: boolean
+  /**
    * Override the default placeholder. Useful for the team workspace which
    * needs a different hint text.
    */
@@ -340,6 +346,8 @@ export interface ComposerInnerProps {
   session?: ChatSession | null
   status: PromptStatus
   disabled?: boolean
+  /** See the outer `Props.sendBlocked`. */
+  sendBlocked?: boolean
   /**
    * Submit a turn. Resolves `true` when the turn was handled (the input should
    * be cleared) and `false` when the user cancelled (e.g. declined the oversize
@@ -461,9 +469,14 @@ function ComposerInner(props: ComposerInnerProps) {
   /** Keyboard hints (`Tab`, `Esc`, the manual-completion key) need a keyboard. */
   const touchInput = nativeMobile || coarsePointer
   const inboxReadiness = useInboxWriteReadiness()
+  // Every reason the box may be written in but not sent from: a platform
+  // conversation this shell cannot deliver to, or a host that asked to hold
+  // sends (`sendBlocked`).
   const outboundBlocked =
-    !!props.session?.platformBinding &&
-    (inboxReadiness.route === "unavailable" || !canEnqueueInboxWrite(inboxReadiness.availability))
+    !!props.sendBlocked ||
+    (!!props.session?.platformBinding &&
+      (inboxReadiness.route === "unavailable" ||
+        !canEnqueueInboxWrite(inboxReadiness.availability)))
   // Non-LLM composer behavior toggles (AppSettings.composerBehavior). Each
   // defaults ON via `!== false` so an absent block preserves prior behavior.
   const composerBehavior = useSettingsStore((s) => s.settings?.composerBehavior)
@@ -1478,6 +1491,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
     onStop,
     onStopAndSend,
     disabled,
+    sendBlocked,
     placeholder,
     disabledPlaceholder,
     workflowMention,
@@ -1830,6 +1844,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                       : placeholder
                   }
                   disabledPlaceholder={disabledPlaceholder}
+                  sendBlocked={sendBlocked}
                   workflowMention={workflowMention}
                   routing={routing}
                   placeholderHints={placeholderHints}

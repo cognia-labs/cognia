@@ -80,7 +80,9 @@ function FinishSetupRow() {
   const dismiss = useSettingsStore((s) => s.dismissOnboardingFinishBar)
   const { gaps } = useSetupStatus()
 
-  const gap = gaps[0]
+  // The model gap is the welcome's to say (ADR-0270 §8): it shows a card where
+  // the user types and holds the send, for everyone. The bar names the rest.
+  const gap = gaps.find((g) => g !== "model")
   // Everything the user skipped has since been put right somewhere else.
   if (!gap) return null
   const key = SETUP_GAP_KEY[gap]

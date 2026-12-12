@@ -80,6 +80,10 @@ export interface ChatPaneGroupProps {
   welcomeContextBarSlot?: ReactNode
   /** Extra controls prepended into the welcome hero composer's toolbar row. */
   welcomeComposerToolbar?: ReactNode
+  /** See `ChatView`'s `welcomeNotice`. */
+  welcomeNotice?: ReactNode
+  /** See `ChatView`'s `welcomeSendBlocked`. */
+  welcomeSendBlocked?: boolean
   composerRef?: Ref<ComposerHandle>
   /** Disable every pane composer without hiding cached conversation data. */
   composerDisabled?: boolean
@@ -121,6 +125,8 @@ export function ChatPaneGroup({
   newChatExecutionControls,
   welcomeContextBarSlot,
   welcomeComposerToolbar,
+  welcomeNotice,
+  welcomeSendBlocked,
   composerRef,
   composerDisabled,
   runtimeNotice,
@@ -206,6 +212,8 @@ export function ChatPaneGroup({
         newChatExecutionControls={newChatExecutionControls}
         welcomeContextBarSlot={welcomeContextBarSlot}
         welcomeComposerToolbar={welcomeComposerToolbar}
+        welcomeNotice={welcomeNotice}
+        welcomeSendBlocked={welcomeSendBlocked}
         onSplitView={onSplitView}
         onExitSplit={onExitSplit}
         composerRef={withComposerRef ? composerRef : undefined}

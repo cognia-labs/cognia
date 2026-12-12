@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { isValidElement } from "react"
 import { render, screen, waitFor, act, fireEvent } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { SelectedGuild } from "@/stores/ui"
@@ -283,6 +284,15 @@ jest.mock("@/lib/db/session-state", () => ({
   markSessionRead: jest.fn().mockResolvedValue(undefined),
 }))
 
+// Whether any model is reachable (ADR-0270 §8): `null` is "cannot say yet".
+let mockLiveModelAccess: boolean | null = true
+jest.mock("@/hooks/onboarding/use-setup-status", () => ({
+  ...jest.requireActual<typeof import("@/hooks/onboarding/use-setup-status")>(
+    "@/hooks/onboarding/use-setup-status"
+  ),
+  useLiveModelAccess: () => mockLiveModelAccess,
+}))
+
 // Stub heavy children — we only verify workspace wiring, not their internals.
 jest.mock("@/components/chat/chat-view", () => ({
   ChatPane: () => <div data-testid="chat-pane" />,
@@ -333,6 +343,7 @@ jest.mock("@/components/chat/tool-approval-dialog", () => ({
 
 import { requestComposerMention } from "@/lib/chat/composer-mention-request"
 import { DesktopChatWorkspace } from "./desktop-chat-workspace"
+import { WelcomeNoModelCard } from "@/components/onboarding/welcome-no-model-card"
 import { ContextBar } from "@/components/chat/composer/context-bar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { primaryRootOf } from "@/lib/workspace/roots"
@@ -382,6 +393,7 @@ beforeEach(() => {
   sessionSlicesRef.current = {}
   branchWholeConversation.mockClear()
   paneGroupPropsLog.length = 0
+  mockLiveModelAccess = true
   closeSessionStoreMock.mockClear()
   clearActiveSession.mockClear()
   requestChatHome.mockClear()
@@ -457,6 +469,28 @@ test("gives the welcome context bar no project while none is active", () => {
   const slot = paneGroupPropsLog.at(-1)?.welcomeContextBarSlot as
     { props?: { project?: Project } } | undefined
   expect(slot?.props?.project).toBeUndefined()
+})
+
+describe("the welcome with no model reachable (ADR-0270 §8)", () => {
+  test("shows the missing-model card and holds the send", () => {
+    mockLiveModelAccess = false
+    render(<DesktopChatWorkspace />)
+    const props = paneGroupPropsLog.at(-1)
+    const notice = props?.welcomeNotice
+    expect(isValidElement(notice) && notice.type).toBe(WelcomeNoModelCard)
+    expect(props?.welcomeSendBlocked).toBe(true)
+  })
+
+  test.each([
+    ["a model is reachable", true],
+    ["the answer is not known yet", null],
+  ])("shows no card and leaves the send alone while %s", (_label, access) => {
+    mockLiveModelAccess = access
+    render(<DesktopChatWorkspace />)
+    const props = paneGroupPropsLog.at(-1)
+    expect(props?.welcomeNotice).toBeUndefined()
+    expect(props?.welcomeSendBlocked).toBe(false)
+  })
 })
 
 test("switching to a team session adjusts the guild filter via guildFromSession", async () => {

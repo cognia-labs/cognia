@@ -95,6 +95,18 @@ describe("ChatPaneGroup", () => {
     expect(paneRenders.at(-1)?.heroRouting).toBe(false)
   })
 
+  it("relays the welcome's missing-model notice and send hold to every pane (ADR-0270 §8)", () => {
+    // An empty conversation in either half of a split is the welcome too.
+    chatState.splitSessionId = "b"
+    const welcomeNotice = <div>No model connected yet</div>
+    render(<ChatPaneGroup {...makeProps({ welcomeNotice, welcomeSendBlocked: true })} />)
+    expect(paneRenders).toHaveLength(2)
+    for (const pane of paneRenders) {
+      expect(pane.welcomeNotice).toBe(welcomeNotice)
+      expect(pane.welcomeSendBlocked).toBe(true)
+    }
+  })
+
   it("disables the composer in every pane while keeping conversation panes mounted", () => {
     chatState.splitSessionId = "b"
     render(<ChatPaneGroup {...makeProps({ composerDisabled: true })} />)

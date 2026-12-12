@@ -676,4 +676,41 @@ describe("<EmptyChatState /> — hero composer", () => {
     render(<EmptyChatState {...baseProps()} />)
     expect(screen.queryByTestId("welcome-composer")).not.toBeInTheDocument()
   })
+
+  // ADR-0270 §8: the missing-model card sits right above the send it explains.
+  it("draws a notice between the greeting and the composer", () => {
+    render(
+      <EmptyChatState
+        {...baseProps()}
+        composerSlot={<div data-testid="hero-composer" />}
+        noticeSlot={<div data-testid="no-model-card" />}
+      />
+    )
+    const notice = screen.getByTestId("welcome-notice")
+    expect(notice).toContainElement(screen.getByTestId("no-model-card"))
+    expect(screen.getByTestId("welcome-hero").compareDocumentPosition(notice)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    )
+    expect(notice.compareDocumentPosition(screen.getByTestId("welcome-composer"))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    )
+  })
+
+  it("keeps the notice on a welcome with no composer of its own (an empty conversation)", () => {
+    render(
+      <EmptyChatState
+        {...baseProps()}
+        hideCreateAction
+        noticeSlot={<div data-testid="no-model-card" />}
+      />
+    )
+    expect(screen.getByTestId("welcome-notice")).toContainElement(
+      screen.getByTestId("no-model-card")
+    )
+  })
+
+  it("draws no notice row when there is nothing to say", () => {
+    render(<EmptyChatState {...baseProps()} composerSlot={<div data-testid="hero-composer" />} />)
+    expect(screen.queryByTestId("welcome-notice")).not.toBeInTheDocument()
+  })
 })

@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { isValidElement } from "react"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -110,6 +111,14 @@ const heroSendRef: { current: PaneSendStub | undefined } = { current: undefined 
 const mockSessionOptions = jest.fn()
 // The scope ⇄ conversation rule is the desktop's shared hook, tested on its
 // own against the real stores; this shell only has to hand it its inputs.
+// Whether any model is reachable (ADR-0270 §8): `null` is "cannot say yet".
+let mockLiveModelAccess: boolean | null = true
+jest.mock("@/hooks/onboarding/use-setup-status", () => ({
+  ...jest.requireActual<typeof import("@/hooks/onboarding/use-setup-status")>(
+    "@/hooks/onboarding/use-setup-status"
+  ),
+  useLiveModelAccess: () => mockLiveModelAccess,
+}))
 const mockReconcile = jest.fn()
 jest.mock("@/hooks/shell/use-guild-session-reconcile", () => ({
   useGuildSessionReconcile: (input: unknown) => mockReconcile(input),
@@ -339,9 +348,9 @@ jest.mock("@/components/mobile/shell/mobile-credential-warning", () => ({
 
 // Stub heavy children — the shell test verifies structural wiring, not
 // child internals.
-const recentSessionsRef: { current: ReadonlyArray<{ id: string }> | undefined } = {
-  current: undefined,
-}
+const welcomeNoticeRef: {
+  current: { notice: React.ReactNode; sendBlocked: boolean | undefined } | null
+} = { current: null }
 const welcomeExtrasRef: {
   current: {
     hideSamples?: boolean
@@ -361,10 +370,12 @@ jest.mock("@/components/chat/chat-view", () => ({
     composerDisabled,
     runtimeNotice,
     heroRouting,
-    recentSessions,
+    welcomeNotice,
+    welcomeSendBlocked,
   }: {
     activeSession?: ChatSession | null
-    recentSessions?: ReadonlyArray<{ id: string }>
+    welcomeNotice?: React.ReactNode
+    welcomeSendBlocked?: boolean
     heroRouting?: boolean
     composerDisabled?: boolean
     runtimeNotice?: React.ReactNode
@@ -378,7 +389,7 @@ jest.mock("@/components/chat/chat-view", () => ({
     paneSendRef.current = onSend
     heroSendRef.current = onHeroSend
     welcomeExtrasRef.current = welcomeExtras ?? null
-    recentSessionsRef.current = recentSessions
+    welcomeNoticeRef.current = { notice: welcomeNotice, sendBlocked: welcomeSendBlocked }
     return (
       <div
         data-testid="chat-pane"
@@ -651,6 +662,7 @@ jest.mock("@/stores/artifact/artifact-dock-layout-store", () => ({
 import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
 import { MobileGlanceHome } from "@/components/mobile/glance/mobile-glance-home"
 import { AppShellMobile } from "./app-shell-mobile"
+import { WelcomeNoModelCard } from "@/components/onboarding/welcome-no-model-card"
 
 beforeEach(() => {
   mockFullActiveSession = undefined
@@ -690,7 +702,8 @@ beforeEach(() => {
   artifactDockState = { dockCollapsed: true, unreadArtifact: false, toggleDock: toggleArtifactDock }
   inboxUnreadRef.current = 0
   welcomeExtrasRef.current = null
-  recentSessionsRef.current = undefined
+  welcomeNoticeRef.current = null
+  mockLiveModelAccess = true
   glanceActionsRef.current = null
   isLoadingSessionsRef.current = false
   requestChatHome.mockReset()
@@ -1358,15 +1371,23 @@ describe("<AppShellMobile />", () => {
     await waitFor(() => expect(screen.queryByTestId("channel-list-stub")).toBeNull())
   })
 
-  // Recent conversations are the glance recents module on this shell (home
-  // screen and drawer), so the welcome gets no Continue group of its own.
-  it("hands the welcome no recent conversations of its own", () => {
-    sessionsRef.current = [
-      { id: "live", title: "Live", kind: "direct", createdAt: 0, updatedAt: 5 } as ChatSession,
-    ]
+  // Same rule as the desktop welcome (ADR-0270 §8).
+  it("shows the missing-model card and holds the send when no model is reachable", () => {
+    mockLiveModelAccess = false
     render(<AppShellMobile />)
-    expect(screen.getByTestId("chat-pane")).toBeInTheDocument()
-    expect(recentSessionsRef.current).toBeUndefined()
+    const notice = welcomeNoticeRef.current?.notice
+    expect(isValidElement(notice) && notice.type).toBe(WelcomeNoModelCard)
+    expect(welcomeNoticeRef.current?.sendBlocked).toBe(true)
+  })
+
+  it.each([
+    ["a model is reachable", true],
+    ["the answer is not known yet", null],
+  ])("shows no missing-model card while %s", (_label, access) => {
+    mockLiveModelAccess = access
+    render(<AppShellMobile />)
+    expect(welcomeNoticeRef.current?.notice).toBeUndefined()
+    expect(welcomeNoticeRef.current?.sendBlocked).toBe(false)
   })
 
   it("renders the active session title in the top bar", () => {

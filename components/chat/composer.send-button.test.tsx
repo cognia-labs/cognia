@@ -71,7 +71,10 @@ const session: ChatSession = {
   updatedAt: 0,
 }
 
-function renderComposer(onSendImpl: (...args: unknown[]) => Promise<void> = async () => undefined) {
+function renderComposer(
+  onSendImpl: (...args: unknown[]) => Promise<void> = async () => undefined,
+  extra: { sendBlocked?: boolean } = {}
+) {
   const onSend = jest.fn(onSendImpl)
   const onStop = jest.fn(async () => undefined)
   render(
@@ -82,6 +85,7 @@ function renderComposer(onSendImpl: (...args: unknown[]) => Promise<void> = asyn
         onOpenSettings={() => undefined}
         onSend={onSend}
         onStop={onStop}
+        {...extra}
       />
     </Wrapper>
   )
@@ -171,6 +175,18 @@ describe("composer primary button", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled())
   })
 
+  it("keeps the box writable but Send off while sends are blocked (ADR-0270 §8)", async () => {
+    const { ta, onSend } = renderComposer(undefined, { sendBlocked: true })
+    expect(ta).toBeEnabled()
+    fireEvent.change(ta, { target: { value: "draft while no model is connected" } })
+    expect(ta).toHaveValue("draft while no model is connected")
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled()
+    // Enter goes through the same guard as the button.
+    fireEvent.keyDown(ta, { key: "Enter" })
+    expect(onSend).not.toHaveBeenCalled()
+    expect(ta).toHaveValue("draft while no model is connected")
+  })
+
   it("shows Stop while a turn streams with an empty box, and stops on click", async () => {
     const { onStop } = renderComposer()
     setStatus("streaming")
@@ -181,14 +197,14 @@ describe("composer primary button", () => {
     expect(onStop).toHaveBeenCalled()
   })
 
-  it("keeps Stop as the primary button once a follow-up is typed, and queues it from beside it", async () => {
+  it("keeps Stop as the primary button once a follow-up is typed, and steers with it from beside it", async () => {
     const { ta, onSend, onStop } = renderComposer()
     setStatus("streaming")
     await screen.findByRole("button", { name: "Stop" })
 
     fireEvent.change(ta, { target: { value: "also check the tests" } })
 
-    const followUp = await screen.findByRole("button", { name: "Send as a follow-up" })
+    const followUp = await screen.findByTestId("composer-send-follow-up")
     expect(followUp).toBeEnabled()
     // Stop never gives up its slot to the typed text.
     expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled()
@@ -196,8 +212,14 @@ describe("composer primary button", () => {
 
     fireEvent.click(followUp)
     // Third argument is the template run this turn was written from — `null`
-    // for a hand-typed turn with no parameterized template behind it.
-    await waitFor(() => expect(onSend).toHaveBeenCalledWith("also check the tests", [], null))
+    // for a hand-typed turn with no parameterized template behind it. The
+    // fourth says what the follow-up is for: steering the running turn is the
+    // default intent (F05).
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith("also check the tests", [], null, {
+        followUpIntent: "steer",
+      })
+    )
     expect(onStop).not.toHaveBeenCalled()
   })
 
@@ -206,12 +228,10 @@ describe("composer primary button", () => {
     setStatus("streaming")
 
     fireEvent.change(ta, { target: { value: "queued" } })
-    fireEvent.click(await screen.findByRole("button", { name: "Send as a follow-up" }))
+    fireEvent.click(await screen.findByTestId("composer-send-follow-up"))
 
     await waitFor(() => expect(ta.value).toBe(""))
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Send as a follow-up" })).toBeNull()
-    )
+    await waitFor(() => expect(screen.queryByTestId("composer-send-follow-up")).toBeNull())
     expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled()
   })
 
@@ -222,7 +242,7 @@ describe("composer primary button", () => {
     fireEvent.change(ta, { target: { value: "   " } })
     const stop = await screen.findByRole("button", { name: "Stop" })
     expect(stop).toBeEnabled()
-    expect(screen.queryByRole("button", { name: "Send as a follow-up" })).toBeNull()
+    expect(screen.queryByTestId("composer-send-follow-up")).toBeNull()
   })
 
   // An external agent's send stays pending for the WHOLE run. The single
@@ -285,9 +305,11 @@ describe("composer primary button", () => {
       await screen.findByRole("button", { name: "Stop" })
 
       fireEvent.change(ta, { target: { value: "skip the seed step" } })
-      fireEvent.click(await screen.findByRole("button", { name: "Send as a follow-up" }))
+      fireEvent.click(await screen.findByTestId("composer-send-follow-up"))
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2))
-      expect(onSend).toHaveBeenLastCalledWith("skip the seed step", [], null)
+      expect(onSend).toHaveBeenLastCalledWith("skip the seed step", [], null, {
+        followUpIntent: "steer",
+      })
     })
   })
 })

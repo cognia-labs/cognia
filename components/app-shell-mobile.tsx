@@ -124,6 +124,8 @@ import { listCharacters } from "@/lib/db/characters"
 import { getTeam } from "@/lib/db/teams"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
+import { useLiveModelAccess } from "@/hooks/onboarding/use-setup-status"
+import { WelcomeNoModelCard } from "@/components/onboarding/welcome-no-model-card"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
   needsCrossWorkspaceSessions,
@@ -237,6 +239,8 @@ export function AppShellMobile() {
   const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
 
   const { keyOk } = useCredentialStatus()
+  // Same rule as the desktop welcome (ADR-0270 §8): no model reachable at all.
+  const noModel = useLiveModelAccess() === false
   // Same send gate as the desktop workspace: a paired phone whose host is
   // offline, unpaired or missing the chat grant must not offer a composer.
   const chatRuntime = useChatRuntimeGate()
@@ -1185,6 +1189,8 @@ export function AppShellMobile() {
                 // own router, which carries no runtime route; with no session it
                 // always creates a direct chat, which does.
                 heroRouting={!isTeamSession}
+                welcomeNotice={noModel ? <WelcomeNoModelCard /> : undefined}
+                welcomeSendBlocked={noModel}
                 onOpenSettings={openSettings}
                 composerRef={composerRef}
                 runtimeNotice={

@@ -34699,6 +34699,11 @@
       "skipExisting": "我以前用过",
       "sub": "两条路都是一分钟左右，结束时 agent 都会替你做完一件真实的事。"
     },
+    "welcomeModel": {
+      "cta": "连接模型",
+      "description": "登录或添加密钥后即可发送，现在可以先写好消息。",
+      "title": "还没有连接模型"
+    },
     "wordmark": "Cognia",
     "workspace": {
       "create": "新建工作区",

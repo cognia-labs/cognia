@@ -313,6 +313,11 @@
     "pairCta": "Pair with a desktop",
     "customiseCta": "I'll configure it myself"
   },
+  "welcomeModel": {
+    "title": "No model connected yet",
+    "description": "Sign in or add a key to send. You can write your message now.",
+    "cta": "Connect model"
+  },
   "wordmark": "Cognia",
   "workspace": {
     "create": "New workspace",

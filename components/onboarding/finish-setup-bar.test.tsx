@@ -49,7 +49,6 @@ describe("FinishSetupBar", () => {
   })
 
   it.each([
-    ["model", "gap.model"],
     ["task-failed", "gap.taskFailed"],
     ["first-task", "gap.firstTask"],
   ] as const)("names the %s gap with its own copy and action", (gap, key) => {
@@ -62,11 +61,28 @@ describe("FinishSetupBar", () => {
   })
 
   it("names only the most blocking gap", () => {
+    settings = withPath("task_failed")
+    setupStatus.gaps = ["task-failed", "first-task"]
+    render(<FinishSetupBar />)
+    expect(screen.getByText("gap.taskFailed.title")).toBeInTheDocument()
+    expect(screen.queryByText("gap.firstTask.title")).toBeNull()
+  })
+
+  // ADR-0270 §8: the welcome says "no model connected yet" where the user
+  // types, for everyone; the bar does not say it a second time.
+  it("leaves the model gap to the welcome and names the next one", () => {
     settings = withPath("provider_skipped")
     setupStatus.gaps = ["model", "first-task"]
     render(<FinishSetupBar />)
-    expect(screen.getByText("gap.model.title")).toBeInTheDocument()
-    expect(screen.queryByText("gap.firstTask.title")).toBeNull()
+    expect(screen.queryByText("gap.model.title")).toBeNull()
+    expect(screen.getByText("gap.firstTask.title")).toBeInTheDocument()
+  })
+
+  it("renders nothing when the model gap is all that is missing", () => {
+    settings = withPath("provider_skipped")
+    setupStatus.gaps = ["model"]
+    const { container } = render(<FinishSetupBar />)
+    expect(container).toBeEmptyDOMElement()
   })
 
   it("disappears once everything it was pointing at has been put right elsewhere", () => {
@@ -94,7 +110,7 @@ describe("FinishSetupBar", () => {
 
   it("stays hidden while the flow is still in progress", () => {
     settings = withPath("runtime_skipped", { skippedAt: undefined, lastStep: "scan" })
-    setupStatus.gaps = ["model"]
+    setupStatus.gaps = ["first-task"]
     const { container } = render(<FinishSetupBar />)
     expect(container).toBeEmptyDOMElement()
   })
@@ -115,21 +131,13 @@ describe("FinishSetupBar", () => {
     (route) => {
       pathname = route
       settings = withPath("provider_skipped")
-      setupStatus.gaps = ["model"]
+      setupStatus.gaps = ["first-task"]
       const { container } = render(<FinishSetupBar />)
       expect(container).toBeEmptyDOMElement()
     }
   )
 
-  it("routes straight to the sign-in when the model is what is missing", () => {
-    settings = withPath("provider_skipped")
-    setupStatus.gaps = ["model"]
-    render(<FinishSetupBar />)
-    fireEvent.click(screen.getByTestId("onboarding-finish-bar-cta"))
-    expect(push).toHaveBeenCalledWith("/onboarding?focus=model")
-  })
-
-  it("routes straight to the first-task cards otherwise", () => {
+  it("routes straight to the first-task cards", () => {
     settings = withPath("task_failed")
     setupStatus.gaps = ["task-failed"]
     render(<FinishSetupBar />)
@@ -146,7 +154,7 @@ describe("FinishSetupBar", () => {
 
   it("persists a permanent dismissal through a named close button", () => {
     settings = withPath("provider_skipped")
-    setupStatus.gaps = ["model"]
+    setupStatus.gaps = ["first-task"]
     render(<FinishSetupBar />)
     fireEvent.click(screen.getByRole("button", { name: "dismiss" }))
     expect(dismissOnboardingFinishBar).toHaveBeenCalled()

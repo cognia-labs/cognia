@@ -34699,6 +34699,11 @@
       "skipExisting": "I've done this before",
       "sub": "About a minute either way. Both paths end with the agent finishing one real task."
     },
+    "welcomeModel": {
+      "cta": "Connect model",
+      "description": "Sign in or add a key to send. You can write your message now.",
+      "title": "No model connected yet"
+    },
     "wordmark": "Cognia",
     "workspace": {
       "create": "New workspace",

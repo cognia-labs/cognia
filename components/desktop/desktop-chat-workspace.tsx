@@ -52,6 +52,8 @@ import { openSessionForReading } from "@/lib/chat/unread-marker"
 import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
 import { useSessionRunStatusMap } from "@/hooks/chat/use-session-run-status-map"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
+import { useLiveModelAccess } from "@/hooks/onboarding/use-setup-status"
+import { WelcomeNoModelCard } from "@/components/onboarding/welcome-no-model-card"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
@@ -160,6 +162,9 @@ export function DesktopChatWorkspace() {
   const selectedGuild = useUIStore((s) => s.selectedGuild)
   const setSelectedGuild = useUIStore((s) => s.setSelectedGuild)
   const requestChatHome = useUIStore((s) => s.requestChatHome)
+  // No model can be reached at all (the setup `model` gap): the welcome says
+  // so and holds its send (ADR-0270 §8). `null` ("cannot say yet") is not a gap.
+  const noModel = useLiveModelAccess() === false
   const activeProject = useProjectStore((s) =>
     s.projects.find((project) => project.id === s.activeProjectId)
   )
@@ -713,6 +718,8 @@ export function DesktopChatWorkspace() {
                         : selectedGuild.kind !== "team"
                     }
                     onOpenSettings={openSettings}
+                    welcomeNotice={noModel ? <WelcomeNoModelCard /> : undefined}
+                    welcomeSendBlocked={noModel}
                     welcomeContextBarSlot={
                       <ContextBar
                         execution={newChatExecution}
