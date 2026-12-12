@@ -5,6 +5,8 @@
 //!   credentials a pull needs.
 //! - [`boot`] — the one seam a Host calls: wrap the execution backend in the
 //!   per-spawn router, or hand it straight back when the pool is off.
+//! - [`capacity`] — each provider member's capacity ledger: a start's lease,
+//!   its wait, the share kept for a person (ADR-0269).
 //! - [`command`] — which bundled file a spawn's command maps onto.
 //! - [`probe_cache`] — what a cached probe records, written by the driver and
 //!   read back by a console through one type.
@@ -21,6 +23,7 @@
 pub mod admission;
 pub mod boot;
 pub mod build;
+pub mod capacity;
 pub mod command;
 pub mod desktop;
 pub mod delivery;
