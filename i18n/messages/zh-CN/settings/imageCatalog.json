@@ -2,11 +2,11 @@
   "bundle": {
     "current": "当前版本：{tag}",
     "digest": "Digest：{digest}",
-    "none": "未配置智能体包，因此无法在沙箱中运行任何内容。",
+    "none": "未配置 Agent 包，因此无法在沙箱中运行任何内容。",
     "retained": "仍可供已固定版本的项目使用：{tags}",
-    "title": "智能体包"
+    "title": "Agent 包"
   },
-  "description": "本部署中的项目可以用来运行智能体的容器镜像。",
+  "description": "本部署中的项目可以用来运行 Agent 的容器镜像。",
   "editor": {
     "cancel": "取消",
     "createTitle": "添加镜像",

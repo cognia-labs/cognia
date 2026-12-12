@@ -26,7 +26,7 @@
     "refused": "宿主拒绝了该运行：{reason}",
     "historyExpired": "宿主已不再保留该运行的部分步骤，现显示其最新状态。",
     "answer": "答案",
-    "answerExpired": "宿主已不再保留该答案，可在上方的会话中查看。",
+    "answerExpired": "宿主已不再保留该答案，可在上方的对话中查看。",
     "noAnswer": "没有写出答案。",
     "details": "运行详情",
     "stop": "停止",
@@ -37,7 +37,7 @@
   },
   "reason": {
     "ROUTER_FUSION_DISABLED": "宿主已为配对设备关闭 Router + Fusion，可在宿主的「设置 → AI 连接 → 路由」中开启。",
-    "SESSION_NOT_FOUND": "此设备不能在这个会话中发起运行。",
+    "SESSION_NOT_FOUND": "此设备不能在这个对话中发起运行。",
     "COMPANION_ACTOR_REQUIRED": "宿主无法确认是哪台已配对设备发起的请求。",
     "TRANSPORT_FAILED": "无法连接到宿主。",
     "SCHEMA_INVALID": "宿主无法读取该请求。",

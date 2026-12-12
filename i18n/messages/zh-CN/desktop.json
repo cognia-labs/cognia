@@ -9,7 +9,7 @@
     "items": {
       "accountStatus": "账户",
       "accountTop": "账户",
-      "agentThreads": "智能体线程",
+      "agentThreads": "Agent 线程",
       "appIcon": "应用图标",
       "attention": "待处理事项",
       "branch": "Git 分支",
@@ -42,10 +42,10 @@
     }
   },
   "channelList": {
-    "archivedChipAria": "已归档 — 返回活跃会话",
-    "archivedToggle": "已归档会话",
-    "manageConversations": "管理会话…",
-    "viewArchivedCount": "显示已归档会话（{count}）",
+    "archivedChipAria": "已归档 — 返回活跃对话",
+    "archivedToggle": "已归档对话",
+    "manageConversations": "管理对话…",
+    "viewArchivedCount": "显示已归档对话（{count}）",
     "archivedTitleSuffix": "已归档",
     "bucketOlder": "更早",
     "bucketPrev30": "过去 30 天",
@@ -54,30 +54,30 @@
     "bucketYesterday": "昨天",
     "bulk": {
       "archive": "归档",
-      "archiveSuccess": "已归档 {count} 个会话",
+      "archiveSuccess": "已归档 {count} 个对话",
       "cancel": "取消",
       "delete": "删除",
-      "deleteConfirmBody": "将永久删除这些会话及其所有消息，不可撤销。",
-      "deleteConfirmTitle": "删除 {count} 个会话？",
-      "deleteSuccess": "已删除 {count} 个会话",
-      "folderOtherWorkspace": "灰显的文件夹与部分所选会话不在同一工作区。",
+      "deleteConfirmBody": "将永久删除这些对话及其所有消息，不可撤销。",
+      "deleteConfirmTitle": "删除 {count} 个对话？",
+      "deleteSuccess": "已删除 {count} 个对话",
+      "folderOtherWorkspace": "灰显的文件夹与部分所选对话不在同一工作区。",
       "markRead": "标为已读",
-      "moveSuccess": "已移动 {count} 个会话",
+      "moveSuccess": "已移动 {count} 个对话",
       "moveToFolder": "移动到文件夹",
       "pin": "置顶",
-      "pinSuccess": "已置顶 {count} 个会话",
+      "pinSuccess": "已置顶 {count} 个对话",
       "removeFromFolder": "移出文件夹",
-      "removeFromFolderSuccess": "已将 {count} 个会话移出文件夹",
+      "removeFromFolderSuccess": "已将 {count} 个对话移出文件夹",
       "selectedCount": "已选 {count} 项",
       "share": "分享",
       "unarchive": "取消归档",
-      "unarchiveSuccess": "已取消归档 {count} 个会话",
+      "unarchiveSuccess": "已取消归档 {count} 个对话",
       "unpin": "取消置顶",
-      "unpinSuccess": "已取消置顶 {count} 个会话",
-      "selectHint": "未选择会话",
+      "unpinSuccess": "已取消置顶 {count} 个对话",
+      "selectHint": "未选择对话",
       "selectAll": "全选（{count}）",
       "selectAllShown": "全选已显示（{count}）",
-      "selectAllShownHint": "只选中当前显示的会话，不含已折叠的分组和“显示更多”之后的会话。要选中整组，请使用分组菜单；要选中全部匹配项，请打开会话管理。",
+      "selectAllShownHint": "只选中当前显示的对话，不含已折叠的分组和“显示更多”之后的对话。要选中整组，请使用分组菜单；要选中全部匹配项，请打开对话管理。",
       "deselectAll": "取消全选",
       "done": "完成",
       "markUnread": "标为未读",
@@ -88,25 +88,25 @@
     "cancel": "取消",
     "chatsEmpty": "还没有直接对话",
     "clearSearch": "清空搜索",
-    "collapseSidebar": "折叠会话列表",
-    "collapseTeams": "折叠团队列表",
+    "collapseSidebar": "折叠对话列表",
+    "collapseTeams": "折叠群聊列表",
     "compactDensity": "紧凑行距",
-    "conversationsTitle": "会话",
+    "conversationsTitle": "对话",
     "deleteFolder": "删除文件夹",
-    "deleteFolderConfirmBody": "仅删除文件夹；其中的会话会保留，并回到放入文件夹之前所在的列表位置。此操作不可撤销。",
+    "deleteFolderConfirmBody": "仅删除文件夹；其中的对话会保留，并回到放入文件夹之前所在的列表位置。此操作不可撤销。",
     "deleteFolderConfirmTitle": "删除文件夹「{name}」？",
     "directMessages": "对话",
     "displayOptions": "显示选项",
     "emptyDm": "还没有对话，挑选一个角色开始。",
-    "emptyFiltered": "没有会话符合当前的 {count} 项筛选条件。",
-    "emptyFolder": "空文件夹——把会话移动到这里。",
-    "emptySearch": "没有与「{query}」匹配的会话。",
-    "emptyTeam": "还没有会话，从上方开启一个吧。",
-    "expandSidebar": "展开会话列表",
-    "expandTeams": "展开团队列表",
+    "emptyFiltered": "没有对话符合当前的 {count} 项筛选条件。",
+    "emptyFolder": "空文件夹——把对话移动到这里。",
+    "emptySearch": "没有与「{query}」匹配的对话。",
+    "emptyTeam": "还没有对话，从上方开启一个吧。",
+    "expandSidebar": "展开对话列表",
+    "expandTeams": "展开群聊列表",
     "folderActions": "文件夹操作",
     "globalSearch": "全局搜索",
-    "globalSearchHint": "用这些词搜索全部会话、命令和文件（⌘/Ctrl+Enter）",
+    "globalSearchHint": "用这些词搜索全部对话、命令和文件（⌘/Ctrl+Enter）",
     "groupBy": {
       "label": "分组方式",
       "options": {
@@ -119,7 +119,7 @@
       "teamDateHeadings": "群聊内按日期分段",
       "teamDateHeadingsSortNote": "按标题或未读排序时没有可分段的日期。"
     },
-    "groupEmpty": "还没有会话",
+    "groupEmpty": "还没有对话",
     "groupShowAll": "显示全部 {count} 条",
     "groupShowLess": "收起",
     "groupShowMore": "再显示 {count} 条",
@@ -135,17 +135,17 @@
     "moveFolderDown": "下移文件夹",
     "moveFolderUp": "上移文件夹",
     "newChat": "新建对话",
-    "newConversation": "新建会话",
-    "newConversationIn": "在「{name}」中新建会话",
+    "newConversation": "新建对话",
+    "newConversationIn": "在「{name}」中新建对话",
     "newFolder": "新建文件夹",
     "newFolderName": "新建文件夹",
     "newFolderDialog": {
       "title": "为新文件夹命名",
-      "description": "创建后，{count} 个会话将移入其中。",
+      "description": "创建后，{count} 个对话将移入其中。",
       "nameLabel": "文件夹名称",
       "confirm": "创建并移入"
     },
-    "openSessions": "打开会话列表",
+    "openSessions": "打开对话列表",
     "pinDropZone": "拖到这里置顶",
     "pinSidebar": "固定",
     "renameFolder": "重命名文件夹",
@@ -170,7 +170,7 @@
     "sectionRecent": "最近",
     "sectionResults": "搜索结果",
     "sectionWorking": "进行中",
-    "showCustomIcons": "显示自定义 Agent 和团队图标",
+    "showCustomIcons": "显示自定义 Agent 和群聊图标",
     "showPreview": "显示消息预览",
     "showTimestamps": "显示活动时间",
     "showUnreadBadges": "显示未读角标",
@@ -186,24 +186,24 @@
         "unread": "未读优先"
       }
     },
-    "teamFallback": "团队",
+    "teamFallback": "群聊",
     "titleMotion": "悬停时滚动长标题",
     "ungroupedAgent": "未绑定角色",
     "ungroupedTeam": "对话",
     "ungroupedWorkspace": "未归属工作区",
-    "viewActive": "显示活跃会话",
-    "viewArchived": "显示已归档会话",
-    "selectConversations": "选择会话",
+    "viewActive": "显示活跃对话",
+    "viewArchived": "显示已归档对话",
+    "selectConversations": "选择对话",
     "emptyArchivedTitle": "暂无归档",
-    "emptyArchivedHint": "归档可以整理列表而不删除会话，已归档的会话仍可在这里查找。",
-    "backToConversations": "返回会话列表",
+    "emptyArchivedHint": "归档可以整理列表而不删除对话，已归档的对话仍可在这里查找。",
+    "backToConversations": "返回对话列表",
     "searchWiden": {
-      "active": "搜索未归档会话",
-      "archived": "包含已归档会话",
+      "active": "搜索未归档对话",
+      "archived": "包含已归档对话",
       "content": "同时搜索消息正文",
       "workspaces": "搜索所有工作区"
     },
-    "selectConversationsHere": "选择此处的会话",
+    "selectConversationsHere": "选择此处的对话",
     "emptyLine": {
       "dm": "还没有对话，点上方的 + 开始。",
       "team": "这个群聊还没有对话，点上方的 + 开始。"
@@ -221,7 +221,7 @@
       "incompatible": "当前主机未提供兼容的聊天协议。",
       "offline": "无法连接所选主机，请检查连接地址并确认服务已启动。",
       "queued": "当前主机重连后将发送此操作。",
-      "readOnly": "仍可查看缓存会话，但暂时不能发送消息。",
+      "readOnly": "仍可查看缓存对话，但暂时不能发送消息。",
       "requiresGrant": "当前设备缺少主机授予的聊天权限。",
       "requiresPairing": "请将此浏览器与主机配对，或切换到独立模式。",
       "requiresUnlock": "请先解锁本地 Vault，再使用当前主机。",
@@ -259,10 +259,10 @@
   },
   "guildRail": {
     "a2ui": "小应用",
-    "agentRuns": "智能体运行",
-    "agents": "智能体",
+    "agentRuns": "Agent 运行",
+    "agents": "Agent",
     "aliases": {
-      "conversations": "历史, 聊天记录, 会话记录, 会话, 归档, 已归档会话, conversations, history",
+      "conversations": "历史, 聊天记录, 对话记录, 对话, 归档, 已归档对话, conversations, history",
       "devices": "配对设备, 远程主机, 手机, 机队, 配对, 沙盒, worker, devices, paired devices, remote hosts",
       "files": "资源库, 素材, 附件, 上传, 文档, 图片, 产物, 收藏, library, files",
       "logs": "可观测性, 追踪, trace, 遥测, span, 仪表盘, 成本"
@@ -272,15 +272,15 @@
     "browser": "浏览器",
     "canvas": "画布",
     "categories": {
-      "agents": "智能体",
+      "agents": "Agent",
       "explore": "探索",
       "insights": "洞察",
       "spaces": "空间",
       "system": "系统",
       "you": "个人"
     },
-    "conversations": "会话管理",
-    "createTeam": "创建团队",
+    "conversations": "对话管理",
+    "createTeam": "创建群聊",
     "customize": {
       "behaviour": "行为",
       "dragHint": "拖拽以排序",
@@ -318,7 +318,7 @@
     "devices": "设备",
     "directMessages": "对话",
     "discover": "发现",
-    "editTeam": "编辑团队",
+    "editTeam": "编辑群聊",
     "featuresGroup": "功能",
     "files": "文件",
     "goals": "目标",
@@ -326,7 +326,7 @@
     "integrations": "集成",
     "issues": "议题",
     "logs": "日志",
-    "manageTeams": "管理团队",
+    "manageTeams": "管理群聊",
     "markAllRead": "全部标为已读",
     "me": "我的",
     "memory": "记忆",
@@ -336,7 +336,7 @@
     "moreFilterPlaceholder": "筛选功能…",
     "moveTeamDown": "下移",
     "moveTeamUp": "上移",
-    "muteTeam": "静音团队",
+    "muteTeam": "静音群聊",
     "navigation": "导航",
     "needsYouCount": "{count} 个需要你处理",
     "openSettings": "打开设置",
@@ -350,7 +350,7 @@
     "skills": "技能",
     "sourceControl": "源代码管理",
     "teamMuted": "{name}（已静音）",
-    "teamsGroup": "团队",
+    "teamsGroup": "群聊",
     "templates": "模板",
     "twin": "数字分身",
     "unmuteTeam": "取消静音",
@@ -375,15 +375,15 @@
     },
     "delivery": {
       "pending": "待投递",
-      "pendingHint": "当发起的聊天打开且空闲时投递。"
+      "pendingHint": "当发起的对话打开且空闲时投递。"
     },
-    "description": "当前主机上的代理运行、受监管后台进程与持久 Monitor。",
+    "description": "当前主机上的 Agent 运行、受监管后台进程与持久 Monitor。",
     "duration": {
       "minutesSeconds": "{minutes} 分 {seconds} 秒",
       "seconds": "{seconds} 秒"
     },
     "empty": {
-      "activeDescription": "仍在运行的分离子代理会显示在这里。",
+      "activeDescription": "仍在运行的分离子 Agent 会显示在这里。",
       "activeTitle": "暂无活动后台任务",
       "historyDescription": "完成、失败和中断的运行会保留在这里，直到被清除。",
       "historyTitle": "暂无后台历史",
@@ -397,9 +397,9 @@
       "toolCalls": "工具：{value}"
     },
     "kind": {
-      "pluginAgent": "插件代理",
-      "subagent": "子代理",
-      "teamDelegation": "团队委托"
+      "pluginAgent": "插件 Agent",
+      "subagent": "子 Agent",
+      "teamDelegation": "小队委托"
     },
     "mode": {
       "background": "后台",
@@ -408,8 +408,8 @@
     "notify": {
       "autoResumed": "{count, plural, other {已自动恢复 # 个被中断的后台运行}}",
       "body": "运行 {runId}",
-      "doneTitle": "子代理“{subagentId}”已完成（{elapsed}）",
-      "failedTitle": "子代理“{subagentId}”失败（{elapsed}）",
+      "doneTitle": "子 Agent“{subagentId}”已完成（{elapsed}）",
+      "failedTitle": "子 Agent“{subagentId}”失败（{elapsed}）",
       "wakeDeferredBodyBudget": "已达到花费上限，因此没有为它们启动对话。",
       "wakeDeferredBodyCap": "这个对话在一小时内已被唤醒多次，结果会在它的下一轮送达。",
       "wakeDeferredTitle": "{count, plural, other {# 个后台任务结果正在等待}}"
@@ -442,7 +442,7 @@
       "owner": {
         "app": "应用",
         "scheduledTask": "任务 {id}",
-        "session": "会话 {id}"
+        "session": "对话 {id}"
       }
     },
     "tabs": {
@@ -474,17 +474,17 @@
     "activityLabel": "正在：{activity}",
     "charsCount": "{count} 字符",
     "chatTitle": "与 {name} 的对话",
-    "defaultModel": "会话默认模型",
+    "defaultModel": "对话默认模型",
     "empty": "暂无成员。",
     "heading": "成员 — {count}",
     "hide": "隐藏成员",
-    "label": "团队成员",
+    "label": "群聊成员",
     "mentionTitle": "@提及 {name}",
-    "noTeamSession": "打开一个团队会话即可查看其成员。",
+    "noTeamSession": "打开一个群聊即可查看其成员。",
     "notesPlaceholder": "笔记会在每轮对话中注入到所有成员的对话上下文中…",
     "openChat": "打开与 {name} 的对话",
     "roomSettings": {
-      "title": "房间设置",
+      "title": "群聊设置",
       "summary": "{replyMode} · {memory}",
       "replyMode": "回复模式",
       "replyModes": {
@@ -492,20 +492,20 @@
         "mention_only": "仅被 @ 时回复",
         "asleep": "休眠"
       },
-      "instructions": "房间指令",
+      "instructions": "群聊指令",
       "instructionsPlaceholder": "每位成员在每轮开始时都会读到的指引…",
       "memory": "长期记忆",
       "memoryOn": "记忆开启",
       "memoryOff": "记忆关闭",
-      "memoryHint": "成员会在此房间中回忆并保存长期记忆。",
-      "memoryOffHint": "成员在此房间中既不回忆也不保存长期记忆。",
+      "memoryHint": "成员会在此群聊中回忆并保存长期记忆。",
+      "memoryOffHint": "成员在此群聊中既不回忆也不保存长期记忆。",
       "mutedMembers": "已静音成员",
       "noMuted": "没有成员被静音。",
-      "mute": "在此房间静音 {name}",
+      "mute": "在此群聊静音 {name}",
       "unmute": "取消静音 {name}",
       "muted": "已静音",
       "replyModeHints": {
-        "auto": "成员按团队编排方式回复，并按设定的自动轮次继续交谈。",
+        "auto": "成员按群聊的编排方式回复，并按设定的自动轮次继续交谈。",
         "mention_only": "成员只回复 @ 了其中某人的消息，绝不自行继续。",
         "asleep": "消息会保留，切换模式前没有人回复。"
       },
@@ -521,24 +521,24 @@
         "auto": "立即开始"
       },
       "squadHandoffHints": {
-        "confirm": "成员提议把工作交给小队时，房间里会出现一张卡片，房间里的人确认之前不会开始。",
+        "confirm": "成员提议把工作交给小队时，群聊里会出现一张卡片，群聊里的人确认之前不会开始。",
         "auto": "成员一提议就立即启动小队运行，不需要确认卡片。小队运行自己的审批照常提问，也照常遵循风险策略。"
       },
       "imSquadHandoffHints": {
         "confirm": "成员提议把工作交给小队时，群里会出现一张卡片，被回复消息的发送者确认之前不会开始。",
-        "auto": "成员一提议就立即启动小队运行；但如果这个会话的回复需要审核，也会等运营者确认。小队运行自己的审批照常提问，也照常遵循风险策略。"
+        "auto": "成员一提议就立即启动小队运行；但如果这个对话的回复需要审核，也会等运营者确认。小队运行自己的审批照常提问，也照常遵循风险策略。"
       },
       "mutedHint": "已静音的成员不会主动回复。@ 或在输入框中选中他们仍然有效。",
       "imMutedHint": "已静音的成员不会主动回复。@ 到他们的消息仍然有效。",
-      "noRoom": "打开一个群聊或共享会话，即可查看它的房间设置。",
+      "noRoom": "打开一个群聊或共享对话，即可查看它的群聊设置。",
       "sharedReplyModeHints": {
         "auto": "有人在这里发出的每条消息助手都会回复。助手回复期间写的消息会引导这次回复，而不是另起一次。",
         "mention_only": "只有在有人对某条消息点击“请求 AI”时，助手才会回复。",
-        "asleep": "消息会保留，助手不回复任何人，“请求 AI”也不会。每条未回复的消息都会记入会话审计。"
+        "asleep": "消息会保留，助手不回复任何人，“请求 AI”也不会。每条未回复的消息都会记入对话审计。"
       },
-      "sharedNote": "共享会话的所有成员看到的是同一个回复模式和同一份说明。记忆开关只作用于本设备。",
-      "sharedChecking": "正在确认你能否更改这个共享会话的设置…",
-      "sharedManagersOnly": "只有会话的所有者和维护者可以更改回复模式和说明。",
+      "sharedNote": "共享对话的所有成员看到的是同一个回复模式和同一份说明。记忆开关只作用于本设备。",
+      "sharedChecking": "正在确认你能否更改这个共享对话的设置…",
+      "sharedManagersOnly": "只有对话的所有者和维护者可以更改回复模式和说明。",
       "sharedSaveFailed": "更改未能送达协作服务器，请联网后重试。"
     },
     "sharedNotes": "共享笔记",
@@ -565,8 +565,8 @@
     },
     "file": {
       "label": "文件",
-      "newAgent": "新建智能体",
-      "newAgentTeam": "新建智能体团队",
+      "newAgent": "新建 Agent",
+      "newAgentTeam": "新建小队",
       "newChat": "快速对话",
       "joinInvite": "通过邀请加入对话…",
       "newWorkflow": "新建工作流",
@@ -574,8 +574,8 @@
       "openSettings": "设置…",
       "openWorkspace": "打开工作区…",
       "quit": "退出 Cognia",
-      "recentSessions": "最近会话",
-      "recentSessionsEmpty": "暂无最近会话"
+      "recentSessions": "最近对话",
+      "recentSessionsEmpty": "暂无最近对话"
     },
     "go": {
       "label": "前往"
@@ -613,7 +613,7 @@
       "automationKillSwitchToastDone": "已停止所有自动化操作。",
       "automationKillSwitchToastFail": "紧急停止失败：{message}",
       "clearCache": "清除缓存…",
-      "clearCacheConfirm": "清除搜索结果、TTS 音频和请求快照的缓存？设置和会话不受影响。",
+      "clearCacheConfirm": "清除搜索结果、TTS 音频和请求快照的缓存？设置和对话不受影响。",
       "clearCacheToastDone": "缓存已清除。",
       "clearCacheToastFail": "清除缓存失败：{message}",
       "label": "工具",
@@ -666,19 +666,19 @@
   },
   "sessionRow": {
     "archived": "已归档",
-    "actionsMenu": "会话操作",
+    "actionsMenu": "对话操作",
     "archive": "归档",
-    "branchedFrom": "分支会话——打开父会话",
+    "branchedFrom": "分支对话——打开父对话",
     "cancel": "取消",
-    "cogniaAgentChecking": "正在检查 Cognia 代理…",
-    "cogniaAgentNotInstalled": "未安装 Cognia 代理 CLI",
+    "cogniaAgentChecking": "正在检查 Cognia Agent…",
+    "cogniaAgentNotInstalled": "未安装 Cognia Agent CLI",
     "contentMatch": "匹配到消息内容",
     "continueOnDevice": "在其他设备上继续",
-    "copyLink": "复制会话链接",
+    "copyLink": "复制对话链接",
     "delete": "删除",
-    "deleteConfirmAction": "删除会话",
-    "deleteConfirmBody": "将永久删除此会话及其全部消息，且无法撤销。",
-    "deleteConfirmBranches": "{count, plural, other {它的 # 个分支将作为独立会话保留。}}",
+    "deleteConfirmAction": "删除对话",
+    "deleteConfirmBody": "将永久删除此对话及其全部消息，且无法撤销。",
+    "deleteConfirmBranches": "{count, plural, other {它的 # 个分支将作为独立对话保留。}}",
     "deleteConfirmTitle": "删除「{title}」？",
     "deleteShortcut": "Del",
     "deselect": "取消选择",
@@ -712,7 +712,7 @@
     "returnFromCodexAppFailed": "无法导入关联的 Codex 任务。",
     "openInCodexAppFailed": "无法在 Codex App 中打开此任务。",
     "openInTerminal": "在终端打开",
-    "openInTerminalFailed": "无法导出此会话到终端",
+    "openInTerminalFailed": "无法导出此对话到终端",
     "openedInCodexApp": "已在 Codex App 中打开。",
     "openedInTerminal": "在终端运行：{command}",
     "pin": "置顶",
@@ -730,7 +730,7 @@
   },
   "shell": {
     "desktopOnlyBodyMiddle": " 启动应用，而不是 ",
-    "desktopOnlyBodyPrefix": "Claude Code 代理运行在桌面构建一同打包的 Node 子进程中。请使用 ",
+    "desktopOnlyBodyPrefix": "Claude Code Agent 运行在桌面构建一同打包的 Node 子进程中。请使用 ",
     "desktopOnlyBodySuffix": "。",
     "desktopOnlyTitle": "请在 Tauri 中运行",
     "emptyTitle": "Cognia"
@@ -831,7 +831,7 @@
       "remoteRuntime": "远程 Host",
       "runtimeTarget": "执行位置",
       "serverVersion": "Host 版本",
-      "standaloneScope": "当前浏览器可运行对话和本地数据。源代码管理、内置浏览器和远程会话需要连接 Host。",
+      "standaloneScope": "当前浏览器可运行对话和本地数据。源代码管理、内置浏览器和远程对话需要连接 Host。",
       "thisBrowser": "当前浏览器",
       "thisDesktop": "当前桌面",
       "tier": {
@@ -858,7 +858,7 @@
     "perf": "性能",
     "perfCpu": "CPU",
     "perfMem": "内存",
-    "runningCount": "{count, plural, other {# 个会话进行中}}",
+    "runningCount": "{count, plural, other {# 个对话进行中}}",
     "syncCenter": {
       "chip": {
         "error": "无法获取同步状态",
@@ -872,7 +872,7 @@
         "noneConnected": "目前没有已配对设备在线。设备重新连接后会自动追上。",
         "requested": "{count, plural, other {已请求 # 台已连接设备立即同步。}}设备会在后台拉取。"
       },
-      "hostDescription": "这台桌面端是主机。已配对的手机和浏览器会从这里拉取会话、设置和历史记录。",
+      "hostDescription": "这台桌面端是主机。已配对的手机和浏览器会从这里拉取对话、设置和历史记录。",
       "lastContact": "最近一次设备连接：{time}",
       "manageDevices": "管理设备",
       "moreDevices": "{count, plural, other {另有 # 台设备}}",
@@ -892,7 +892,7 @@
       "settings": "连接设置",
       "title": "设备同步",
       "trigger": "设备同步：{status}",
-      "unpairedDescription": "还没有手机或浏览器与这台桌面端配对。配对一台设备，即可在多设备间同步会话。"
+      "unpairedDescription": "还没有手机或浏览器与这台桌面端配对。配对一台设备，即可在多设备间同步对话。"
     },
     "syncNow": "立即同步",
     "terminal": "{count, plural, =0 {终端} other {# 个终端}}",

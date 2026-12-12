@@ -35,7 +35,7 @@
     "item": {
       "migrate": {
         "title": "把你的 {vendor} 配置带过来",
-        "description": "命令、设置、技能、子智能体和 MCP 服务器。已有的条目会保留。"
+        "description": "命令、设置、技能、子 Agent 和 MCP 服务器。已有的条目会保留。"
       },
       "history": {
         "title": "{count, plural, one {导入 # 条历史对话} other {导入 # 条历史对话}}",
@@ -214,7 +214,7 @@
   "scan": {
     "authenticated": "已登录",
     "description": "我们会找你已安装的 agent 命令行工具，以及值得带过来的配置。任何数据都不会离开你的电脑。",
-    "empty": "没有找到 agent 运行时",
+    "empty": "没有找到 Agent 引擎",
     "emptyDescription": "没关系 —— 你可以在下一步改用 Cognia 订阅登录。",
     "historyCta": "全部导入",
     "historyFound": "在这台设备上找到 {count} 个历史对话",
@@ -237,7 +237,7 @@
     "pairedDescription": "真正干活的是你的桌面端。现在配对，这台手机就成了它的遥控器。",
     "pairedTitle": "与桌面配对",
     "rescan": "重新扫描",
-    "runtimesFound": "{count, plural, other {# 个 agent 运行时}}",
+    "runtimesFound": "{count, plural, other {# 个 Agent 引擎}}",
     "scanning": "正在查看…",
     "title": "这台机器上已经有什么"
   },

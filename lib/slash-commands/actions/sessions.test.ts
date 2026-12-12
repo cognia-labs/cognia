@@ -151,7 +151,7 @@ describe("localized output", () => {
     const ctx = makeCtx()
     await handleSessions(ctx)
     const md = ctx._pushed[0]
-    expect(md).toContain("**会话**")
+    expect(md).toContain("**对话**")
     expect(md).toContain("| 标题 | 类型 | 更新时间 | ID |")
     expect(md).toContain("（未命名）")
     expect(md).toContain("5 分钟前")

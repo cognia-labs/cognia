@@ -1,8 +1,8 @@
 {
   "action": {
-    "addFileToChat": "将文件添加到聊天",
-    "addSelectionToChat": "将所选内容添加到聊天",
-    "addToChat": "添加到聊天",
+    "addFileToChat": "将文件添加到对话",
+    "addSelectionToChat": "将所选内容添加到对话",
+    "addToChat": "添加到对话",
     "copy": "复制",
     "copyConversationLink": "复制对话链接",
     "copyPath": "复制路径",
@@ -19,8 +19,8 @@
     "searchProject": "在项目中搜索"
   },
   "agent": {
-    "addedToChat": "已将 {name} 添加到聊天上下文",
-    "addToChatFailed": "无法将 {name} 添加到聊天"
+    "addedToChat": "已将 {name} 添加到对话上下文",
+    "addToChatFailed": "无法将 {name} 添加到对话"
   },
   "breadcrumbs": {
     "empty": "空文件夹",
@@ -76,23 +76,23 @@
   "previewTab": "{name} —— 预览标签页，双击可固定",
   "proIde": {
     "brokerDisabled": {
-      "label": "智能体驱动已关闭",
+      "label": "Agent 驱动已关闭",
       "reason": {
-        "admin-disabled": "管理员已关闭 Cognia 的托管 IDE 功能。VS Code 可正常使用，但 Cognia 无法驱动它，也无法把它的上下文发送到聊天。",
-        "install-failed": "Cognia 扩展无法安装到 VS Code，因此 Cognia 无法驱动它，也无法把它的上下文发送到聊天。请重启 Pro IDE 重试。",
+        "admin-disabled": "管理员已关闭 Cognia 的托管 IDE 功能。VS Code 可正常使用，但 Cognia 无法驱动它，也无法把它的上下文发送到对话。",
+        "install-failed": "Cognia 扩展无法安装到 VS Code，因此 Cognia 无法驱动它，也无法把它的上下文发送到对话。请重启 Pro IDE 重试。",
         "protocol-incompatible": "VS Code 中的 Cognia 扩展来自另一个版本的 Cognia，无法连接。请重启 Pro IDE 以重新安装匹配的版本。",
-        "registration-failed": "Cognia 无法为这个 VS Code 创建连接密钥，因此无法驱动它，也无法把它的上下文发送到聊天。请重启 Pro IDE 重试。"
+        "registration-failed": "Cognia 无法为这个 VS Code 创建连接密钥，因此无法驱动它，也无法把它的上下文发送到对话。请重启 Pro IDE 重试。"
       }
     },
     "brokerIssue": {
       "credential-replayed": "此工作区中有其他程序使用了 Cognia 的 Pro IDE 连接密钥，Cognia 已将其吊销并重新签发。如果这不是你预期的，请检查 VS Code 终端和任务中正在运行的内容。",
-      "install-failed": "VS Code 中的 Cognia 扩展未通过完整性校验或无法安装。VS Code 仍在运行，但 Cognia 无法驱动编辑器，也无法把编辑器上下文发送到聊天。重启 Pro IDE 以重试。",
+      "install-failed": "VS Code 中的 Cognia 扩展未通过完整性校验或无法安装。VS Code 仍在运行，但 Cognia 无法驱动编辑器，也无法把编辑器上下文发送到对话。重启 Pro IDE 以重试。",
       "protocol-incompatible": "VS Code 中的 Cognia 扩展来自不同版本的 Cognia，无法连接。VS Code 仍在运行，但 Cognia 无法驱动编辑器。重启 Pro IDE 以重新安装匹配的扩展。",
-      "registration-failed": "Cognia 无法创建 Pro IDE 连接密钥。VS Code 仍在运行，但 Cognia 无法驱动编辑器，也无法把编辑器上下文发送到聊天。重启 Pro IDE 以重试。"
+      "registration-failed": "Cognia 无法创建 Pro IDE 连接密钥。VS Code 仍在运行，但 Cognia 无法驱动编辑器，也无法把编辑器上下文发送到对话。重启 Pro IDE 以重试。"
     },
     "brokerProgress": {
-      "applyEdit": "正在应用智能体的编辑",
-      "label": "智能体正在等待 VS Code",
+      "applyEdit": "正在应用 Agent 的编辑",
+      "label": "Agent 正在等待 VS Code",
       "managedProxyHandshake": "正在 VS Code 中激活插件",
       "more": "另有 {count} 项",
       "percent": "{percent}%",
@@ -183,9 +183,9 @@
     "openLocalVsCode": "用本机 VS Code 打开",
     "profileLabel": "扩展配置",
     "profileManaged": "托管",
-    "profileManagedTooltip": "加载锁定的内置扩展和 Cognia 插件，支持智能体驱动、聊天上下文和插件 IDE 能力。",
+    "profileManagedTooltip": "加载锁定的内置扩展和 Cognia 插件，支持 Agent 驱动、对话上下文和插件 IDE 能力。",
     "profileNative": "扩展",
-    "profileNativeTooltip": "同时支持 Cognia 插件和你自己的 Open VSX 扩展，包括智能体驱动和聊天上下文。设置与扩展目录独立于托管模式。",
+    "profileNativeTooltip": "同时支持 Cognia 插件和你自己的 Open VSX 扩展，包括 Agent 驱动和对话上下文。设置与扩展目录独立于托管模式。",
     "profileSwitchRestarts": "切换配置会启动另一个 VS Code。已打开的编辑器和终端会留在原配置里。",
     "relayGrant": {
       "approve": "允许",
@@ -199,7 +199,7 @@
       "title": "允许已配对的设备进入 VS Code？"
     },
     "remoteWorkbenchLabel": "远程工作台",
-    "remoteWorkbenchTooltip": "编辑器运行在所选主机上。文件操作、设置、工作区面板，以及 Managed 配置的编辑器转聊天操作均通过已配对的主机连接同步。",
+    "remoteWorkbenchTooltip": "编辑器运行在所选主机上。文件操作、设置、工作区面板，以及 Managed 配置的编辑器转对话操作均通过已配对的主机连接同步。",
     "retry": "重试",
     "revokedToMonaco": "已切回 Monaco —— VS Code 面板被另一个编辑器占用或已停止。",
     "starting": "正在启动 VS Code…",
@@ -354,7 +354,7 @@
     "reopenClosed": "重新打开已关闭的编辑器",
     "revert": "还原文件",
     "moveToOtherGroup": "将编辑器移动到另一组",
-    "addToChat": "添加到聊天",
+    "addToChat": "添加到对话",
     "revealInExplorer": "在资源管理器视图中显示"
   },
   "templates": {
@@ -449,7 +449,7 @@
   },
   "selectionToolbar": {
     "aria": "选区操作",
-    "addToChat": "添加到聊天",
+    "addToChat": "添加到对话",
     "askAi": "问 AI",
     "comment": "评论"
   }

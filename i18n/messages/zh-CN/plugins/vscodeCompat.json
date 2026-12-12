@@ -13,7 +13,7 @@
       "title": "调试器。"
     },
     "editorGrammars": {
-      "description": "其语法着色只用于聊天和预览中的代码，不用于代码编辑器。",
+      "description": "其语法着色只用于对话和预览中的代码，不用于代码编辑器。",
       "title": "语法高亮规则。"
     },
     "esmBundle": {

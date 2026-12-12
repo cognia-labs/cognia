@@ -215,7 +215,7 @@
       "settings": {
         "captureContent": "采集 prompt / 输出预览",
         "captureContentHint": "默认关闭。开启后，每个预览的前 {bytes} 字节会经过 PII 脱敏；含 PII 字段在写入前被丢弃。",
-        "description": "每个聊天回合、工具调用、队友派发记一条 span。Span 写入本地 Dexie；可选的内容采集会经过项目 PII 网关。",
+        "description": "每个对话回合、工具调用、队友派发记一条 span。Span 写入本地 Dexie；可选的内容采集会经过项目 PII 网关。",
         "enabled": "持久化 Agent 追踪 span",
         "enabledHint": "关闭后，span 在 transport 边界被丢弃 —— instrumented 代码仍调用 emitter，但不再落库。",
         "retentionNote": "追踪的保存时长统一在「设置 → 数据 → 追踪保留」中设置。",
@@ -577,7 +577,7 @@
       "categories": {
         "agentTeam": "Agent Team 执行",
         "app": "应用使用",
-        "chat": "聊天生命周期",
+        "chat": "对话生命周期",
         "connector": "连接器消息",
         "description": "可以关闭不希望采集的产品领域。",
         "system": "遥测偏好",
@@ -815,7 +815,7 @@
     "saveError": "保存设置失败",
     "transports": {
       "agentTrace": "Agent 追踪",
-      "agentTraceDesc": "每个聊天回合、工具调用、队友派发记一条 span，写入本地 Dexie。驱动 /logs 的 Agent 追踪标签页。",
+      "agentTraceDesc": "每个对话回合、工具调用、队友派发记一条 span，写入本地 Dexie。驱动 /logs 的 Agent 追踪标签页。",
       "agentTraceOtlp": "OTLP 导出（Grafana）",
       "agentTraceOtlpDesc": "把 Agent 追踪 span 推到 OTel 兼容后端（Grafana Cloud、Tempo、Honeycomb、Datadog 或自部署 collector）。",
       "clearStoredSecret": "清除已保存密钥",
@@ -906,7 +906,7 @@
     "totalTokens": "总计",
     "unknownEvent": "未知事件",
     "operations": {
-      "invoke_agent": "智能体运行",
+      "invoke_agent": "Agent 运行",
       "execute_tool": "工具调用",
       "chat": "模型调用",
       "invoke_workflow": "工作流运行",
@@ -1178,7 +1178,7 @@
       "counts": "{matched} / {total}",
       "detailDescription": "span 瀑布图与所选 span 的完整记录。",
       "detailTitle": "追踪详情",
-      "emptyDescription": "Agent 运行时会记录 span。发起一次对话、团队运行或工作流后即可在此看到。",
+      "emptyDescription": "Agent 运行时会记录 span。发起一次对话、小队运行或工作流后即可在此看到。",
       "emptyTitle": "暂无 Agent 追踪",
       "errorsOnly": "仅错误",
       "failedTurnsOnly": "仅失败的轮次",
@@ -1335,7 +1335,7 @@
     },
     "viewDescriptions": {
       "logs": "本应用记录的全部日志",
-      "traces": "智能体与请求追踪",
+      "traces": "Agent 与请求追踪",
       "diagnostics": "本设备记录的错误与致命级日志",
       "incidents": "本设备捕获的原生崩溃报告",
       "service": "诊断服务从所有人处接收的崩溃"

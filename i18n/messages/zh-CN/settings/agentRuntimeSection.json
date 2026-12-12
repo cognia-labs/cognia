@@ -1,6 +1,6 @@
 {
   "a2ui": {
-    "description": "允许代理通过桥接 MCP 服务器驱动 A2UI 小应用。",
+    "description": "允许 Agent 通过桥接 MCP 服务器驱动 A2UI 小应用。",
     "hint": "关闭后，角色默认看不到 mcp__a2ui-bridge__* 工具；自定义模式编辑器中的逐模式覆盖仍然可用。",
     "title": "A2UI 桥接"
   },
@@ -17,11 +17,11 @@
     "browse": "浏览…",
     "cacheOptDesc": "实验性功能。重排提示词分层：把每轮变化的上下文（记忆召回、数字分身片段、目标/计划状态）移到末尾，保持前缀逐轮稳定，以最大化提供商的提示缓存命中率、降低输入成本。",
     "cacheOptTitle": "缓存优化（实验性）",
-    "modelAgentOwned": "当前的全局默认模型来自外部 agent {agent}。内置运行时无法运行它，在此处选择之前将回退到 SDK 默认模型。",
-    "modelAgentOwnedUnnamed": "当前的全局默认模型来自某个外部 agent。内置运行时无法运行它，在此处选择之前将回退到 SDK 默认模型。",
+    "modelAgentOwned": "当前的全局默认模型来自外部 agent {agent}。内置引擎无法运行它，在此处选择之前将回退到 SDK 默认模型。",
+    "modelAgentOwnedUnnamed": "当前的全局默认模型来自某个外部 agent。内置引擎无法运行它，在此处选择之前将回退到 SDK 默认模型。",
     "modelClear": "清除默认值",
     "modelClearAgentOwned": "清除外部 agent 默认值",
-    "modelDesc": "在角色和会话都未指定模型时使用。",
+    "modelDesc": "在角色和对话都未指定模型时使用。",
     "modelEmpty": "暂未配置任何提供商。请前往「设置 → 提供商」添加。",
     "modelLabel": "默认模型选择器",
     "modelSearch": "搜索模型…",
@@ -33,7 +33,7 @@
       "customPlaceholder": "描述你想要的回复风格（例如：用正式语气回答）。",
       "default": "默认",
       "detailed": "详细",
-      "hint": "调整智能体回复的表达方式。可与简短输出叠加。",
+      "hint": "调整 Agent 回复的表达方式。可与简短输出叠加。",
       "label": "输出风格",
       "teacher": "讲解式"
     },
@@ -43,11 +43,11 @@
     "permDefault": "默认 — 编辑前询问",
     "permDontAsk": "不询问 — 仅预先批准和只读的工具",
     "permPlan": "计划 — 仅读取并提出建议",
-    "permissionDesc": "新会话的默认权限模式，角色和会话仍可覆盖。",
+    "permissionDesc": "新对话的默认权限模式，角色和对话仍可覆盖。",
     "permissionMode": "模式",
     "permissionTitle": "权限模式",
-    "planAgentAuthoring": "允许智能体自己写计划",
-    "planAgentAuthoringHint": "向智能体提供 create_plan / update_plan：多步骤任务可自动生成可追踪的清单并实时更新。关闭后这两个工具不会出现在提示词中。",
+    "planAgentAuthoring": "允许 Agent 自己写计划",
+    "planAgentAuthoringHint": "向 Agent 提供 create_plan / update_plan：多步骤任务可自动生成可追踪的清单并实时更新。关闭后这两个工具不会出现在提示词中。",
     "planDesc": "计划模式回合提出计划（ExitPlanMode）时应用的默认设置。",
     "planInteractiveHtml": "交互式计划视图",
     "planInteractiveHtmlHint": "增强计划模式：在可交互的 HTML 编辑器中审阅提议的计划——批准前可拖动排序、行内编辑、添加或删除步骤。",
@@ -73,19 +73,19 @@
     "thinkingNumberLabel": "思考预算 token 数",
     "thinkingReset": "重置",
     "thinkingTitle": "思考预算",
-    "workingDirDesc": "作为 cwd 传给侧载。当大部分会话面向同一项目时很方便。",
+    "workingDirDesc": "作为 cwd 传给侧载。当大部分对话面向同一项目时很方便。",
     "workingDirPlaceholder": "/path/to/project",
     "workingDirTitle": "默认工作目录"
   },
-  "description": "配置内置 Agent 的默认行为，管理工具权限与会话，并查看运行状态。Agent 或对话中的单独设置会覆盖这些默认值。",
+  "description": "配置内置 Agent 的默认行为，管理工具权限与对话，并查看运行状态。Agent 或对话中的单独设置会覆盖这些默认值。",
   "nav": {
     "groups": {
       "behaviorGroup": "行为",
-      "runtimeGroup": "运行时"
+      "runtimeGroup": "引擎"
     },
     "items": {
       "a2ui": {
-        "description": "供智能体驱动小应用的桥接工具",
+        "description": "供 Agent 驱动小应用的桥接工具",
         "label": "A2UI 桥接"
       },
       "defaults": {
@@ -97,7 +97,7 @@
         "label": "权限与工具"
       },
       "sessions": {
-        "description": "已存储的聊天与原生 SDK 会话",
+        "description": "已存储的对话与原生 SDK 会话",
         "label": "会话"
       },
       "sidecar": {
@@ -106,13 +106,13 @@
       }
     },
     "mobileTrigger": "分区",
-    "title": "智能体运行时设置"
+    "title": "Agent 引擎设置"
   },
   "permissions": {
     "addBtn": "添加",
     "addToolPlaceholder": "工具名（例如 mcp__cognia-tools__file_hash）",
     "addedToast": "已添加 {tool} 到始终允许列表。",
-    "alwaysAllowDesc": "下列工具在所有聊天中都会跳过逐次审批弹窗。",
+    "alwaysAllowDesc": "下列工具在所有对话中都会跳过逐次审批弹窗。",
     "alwaysAllowTitle": "始终允许的工具",
     "approveAllBuiltin": "批准全部内置工具",
     "approveAllBuiltinDoneToast": "已批准 {count} 个内置工具。",
@@ -147,15 +147,15 @@
         "name": "代码图谱"
       },
       "coreFiles": {
-        "desc": "面向非 Anthropic 模型的搜索、读取、补丁、Shell、可等待后台命令和结构化会话任务工具集。文件系统和 Shell 变更需审批。",
+        "desc": "面向非 Anthropic 模型的搜索、读取、补丁、Shell、可等待后台命令和结构化对话任务工具集。文件系统和 Shell 变更需审批。",
         "name": "核心文件工具"
       },
       "dependencyResearch": {
-        "desc": "将依赖的源码克隆到本地，供代理阅读（clone_dep_source、list_cloned_deps）。",
+        "desc": "将依赖的源码克隆到本地，供 Agent 阅读（clone_dep_source、list_cloned_deps）。",
         "name": "依赖研究"
       },
       "environment": {
-        "desc": "读取环境变量与系统信息，密钥在到达代理前已脱敏。",
+        "desc": "读取环境变量与系统信息，密钥在到达 Agent 前已脱敏。",
         "name": "环境变量"
       },
       "fileExtras": {
@@ -179,7 +179,7 @@
         "name": "Shell（高级）"
       },
       "terminalRepl": {
-        "desc": "代理专属的持久交互式 PTY 会话（python / sql / REPL）。",
+        "desc": "Agent 专属的持久交互式 PTY 会话（python / sql / REPL）。",
         "name": "终端 REPL"
       },
       "webclone": {
@@ -266,7 +266,7 @@
       "activeCount": "{count} 个活跃对话",
       "archivedCount": "{count} 个已归档对话",
       "countsLabel": "所有工作区中的对话",
-      "description": "在“对话”页面中浏览、重命名、归档和删除所有工作区的对话。此标签页只展示对话与智能体运行时的绑定情况。",
+      "description": "在“对话”页面中浏览、重命名、归档和删除所有工作区的对话。此标签页只展示对话与 Agent 引擎的绑定情况。",
       "loading": "正在加载对话数量",
       "open": "打开对话管理",
       "openArchive": "打开归档",
@@ -280,13 +280,13 @@
       "count": "{count} 个原生会话",
       "delete": "删除 SDK 会话",
       "deleteConfirm": "永久删除",
-      "deleteDescription": "将删除原生 SDK 对话记录及其所有子智能体对话记录，此操作无法撤销。",
+      "deleteDescription": "将删除原生 SDK 对话记录及其所有子 Agent 对话记录，此操作无法撤销。",
       "deleteLinkedNote": "{count, plural, other {已关联的 # 个 Cognia 对话会保留消息，但下一轮回复将开始新的 SDK 会话。}}",
       "deleteTitle": "删除原生 SDK 会话？",
       "deleted": "SDK 会话已删除。",
       "description": "由 Claude Agent SDK 保存的会话，包括尚未关联到 Cognia 对话的记录。",
       "details": "查看 SDK 会话",
-      "detailsDescription": "查看压缩后的原生对话记录及其子智能体记录，不会修改 SDK 源会话。",
+      "detailsDescription": "查看压缩后的原生对话记录及其子 Agent 记录，不会修改 SDK 源会话。",
       "detailsPartial": "SDK 返回了此对话记录的部分页面。",
       "detailsPartialError": "部分会话详情加载失败，下方展示当前可用的对话记录。",
       "disabled": "请先在侧载诊断中启用 Claude Agent SDK 完整支持，再管理原生会话。",
@@ -319,8 +319,8 @@
       "renameTitle": "重命名原生 SDK 会话",
       "renamed": "SDK 会话已重命名。",
       "save": "保存",
-      "subagentTranscript": "子智能体 {agentId}",
-      "subagentTranscripts": "子智能体对话记录",
+      "subagentTranscript": "子 Agent {agentId}",
+      "subagentTranscripts": "子 Agent 对话记录",
       "tagDescription": "使用简短标签对原生 SDK 会话进行分组；留空可清除标签。",
       "tagLabel": "会话标签",
       "tagTitle": "编辑原生 SDK 会话标签",
@@ -331,14 +331,14 @@
   },
   "sidecar": {
     "capabilities": {
-      "commandsLabel": "智能体命令（{count}）",
+      "commandsLabel": "Agent 命令（{count}）",
       "description": "当前运行 SDK 会话所声明支持的能力。不影响 cognia 自有的模型选择器与斜杠菜单。",
       "effortFlag": "思考强度",
       "modelsLabel": "账户模型（{count}）",
       "title": "会话实时能力"
     },
     "capabilityActionSucceeded": "实时会话能力已刷新。",
-    "capabilityControlsDescription": "无需重启，即可将 SDK 能力变更应用到当前 Chat 会话。",
+    "capabilityControlsDescription": "无需重启，即可将 SDK 能力变更应用到当前 Chat 对话。",
     "capabilityControlsTitle": "实时会话控制",
     "checking": "检查中…",
     "countHooks": "Hook",
@@ -350,7 +350,7 @@
     "countsTitle": "关联面板",
     "description": "进程内 Claude SDK 侧载的只读视图。",
     "desktopOnlyHint": "重启功能仅在桌面端版本中提供。",
-    "liveHandleUnavailable": "请先打开一个由 SDK 驱动的 Chat 会话以使用这些控制。",
+    "liveHandleUnavailable": "请先打开一个由 SDK 驱动的 Chat 对话以使用这些控制。",
     "parity": {
       "capabilities": "已配置的能力覆盖",
       "checkpoint": {
@@ -391,7 +391,7 @@
     "extensionPath": "扩展目录的绝对路径",
     "preservePromptCache": "暂缓会使提示缓存失效的变更",
     "addExtension": "加载扩展",
-    "extensionsUnsupported": "当前运行时不支持动态加载扩展。",
+    "extensionsUnsupported": "当前引擎不支持动态加载扩展。",
     "savedExtensions": "此对话已保存的扩展",
     "removeExtension": "移除已保存的扩展",
     "clearExtensions": "清空已保存的扩展",
@@ -411,7 +411,7 @@
     "sessions": "会话",
     "sidecar": "侧载诊断"
   },
-  "title": "Agent 运行时",
+  "title": "Agent 引擎",
   "toolSearch": {
     "addAria": "添加",
     "bridgeFullBuiltinsHelp": "默认情况下，本地外部编码 Agent（Claude Code、Codex 等）仅桥接 Cognia 独有工具以避免与原生文件/Shell 工具重复。开启后将 1:1 桥接全部 Cognia 内置工具分类。",

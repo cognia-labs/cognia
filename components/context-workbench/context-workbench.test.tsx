@@ -285,7 +285,7 @@ describe("scoped layout controls", () => {
       "Resize the file sidebar relative to the editor.",
       "Automatic sidebar width",
     ],
-    ["zh-CN", "workspace", "工作区布局", "调整整个右侧工作区与聊天区的空间分配。", "收窄工作区"],
+    ["zh-CN", "workspace", "工作区布局", "调整整个右侧工作区与对话区的空间分配。", "收窄工作区"],
     ["zh-CN", "file-sidebar", "文件侧栏布局", "调整文件侧栏与编辑区的空间分配。", "自动适宽"],
   ])(
     "names the %s %s control and explains its scope",

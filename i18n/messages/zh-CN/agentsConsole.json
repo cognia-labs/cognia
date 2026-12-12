@@ -1,61 +1,61 @@
 {
   "actions": {
-    "chat": "与智能体对话",
-    "chatFailed": "无法与该智能体开始对话",
+    "chat": "与 Agent 对话",
+    "chatFailed": "无法与该 Agent 开始对话",
     "chatTitle": "与 {name} 对话",
     "menuAria": "{name} 的更多操作"
   },
   "assign": {
     "assigned": "已分配「{title}」",
-    "description": "给该智能体一个持久任务。它会立即运行或在计划时间运行，并遵循你选择的审批策略。",
-    "issueHint": "如需分配议题，请在议题追踪中将该智能体设为负责人。",
+    "description": "给该 Agent 一个持久任务。它会立即运行或在计划时间运行，并遵循你选择的审批策略。",
+    "issueHint": "如需分配议题，请在议题追踪中将该 Agent 设为负责人。",
     "openIssues": "打开议题",
     "title": "给 {name} 分配工作"
   },
   "builder": {
-    "backToAgents": "返回智能体",
+    "backToAgents": "返回 Agent",
     "cancel": "取消",
-    "create": "创建并打开智能体",
+    "create": "创建并打开 Agent",
     "created": "已创建 {name}",
-    "createdBody": "草稿已关闭。后续修改请在智能体的设置中进行。",
-    "createdTitle": "智能体已创建",
+    "createdBody": "草稿已关闭。后续修改请在 Agent 的设置中进行。",
+    "createdTitle": "Agent 已创建",
     "discard": "放弃",
     "discardBody": "草稿和这段构建对话将被删除，且无法恢复。",
     "discardFailed": "无法放弃草稿：{message}",
     "discardTitle": "放弃这个草稿？",
-    "emptySubtitle": "描述这个智能体要做什么，构建助手会在右侧边聊边填写配置。",
-    "emptyTitle": "这个智能体要做什么？",
+    "emptySubtitle": "描述这个 Agent 要做什么，构建助手会在右侧边聊边填写配置。",
+    "emptyTitle": "这个 Agent 要做什么？",
     "loading": "正在加载构建助手…",
-    "missingBody": "这段对话不是在构建智能体，或已被删除。",
+    "missingBody": "这段对话不是在构建 Agent，或已被删除。",
     "missingTitle": "未找到草稿",
-    "openAgent": "打开智能体",
+    "openAgent": "打开 Agent",
     "panelDescription": "随对话实时更新，也可以直接编辑草稿。",
-    "panelTitle": "智能体配置",
+    "panelTitle": "Agent 配置",
     "starters": {
-      "planPrompt": "构建一个帮助团队把想法整理成清晰的项目简报、可执行计划和项目文档的智能体。",
+      "planPrompt": "构建一个帮助团队把想法整理成清晰的项目简报、可执行计划和项目文档的 Agent。",
       "planTitle": "帮助团队规划和撰写项目",
-      "researchPrompt": "构建一个调研竞品的智能体，总结它们的定位、功能、定价、优势与不足，并引用最新来源。",
+      "researchPrompt": "构建一个调研竞品的 Agent，总结它们的定位、功能、定价、优势与不足，并引用最新来源。",
       "researchTitle": "调研竞品并总结发现",
-      "reviewPrompt": "构建一个审查前端 Pull Request 的智能体，找出可操作的缺陷、无障碍问题和可维护性问题。",
+      "reviewPrompt": "构建一个审查前端 Pull Request 的 Agent，找出可操作的缺陷、无障碍问题和可维护性问题。",
       "reviewTitle": "审查前端 Pull Request"
     },
     "tabChat": "对话",
     "tabDraft": "草稿",
-    "title": "智能体构建助手",
-    "toolsUnsupported": "该运行时无法编辑草稿，请手动填写",
+    "title": "Agent 构建助手",
+    "toolsUnsupported": "该引擎无法编辑草稿，请手动填写",
     "updatedByBuilder": "构建助手已更新（第 {revision} 版）"
   },
   "builderSetup": {
-    "description": "该运行时驱动构建对话，并作为新智能体的默认运行时。",
+    "description": "该引擎驱动构建对话，并作为新 Agent 的默认引擎。",
     "failed": "无法准备构建助手：{reason}",
     "model": "模型",
-    "noToolsWarning": "该运行时无法调用 Cognia 的工具，构建助手只能在对话中给出配置建议，草稿需要你手动填写。",
+    "noToolsWarning": "该引擎无法调用 Cognia 的工具，构建助手只能在对话中给出配置建议，草稿需要你手动填写。",
     "preparing": "准备中…",
-    "runtime": "运行时",
-    "runtimeHint": "任何已配置的外部智能体都可以运行构建助手，内置的 Cognia 智能体始终可用。",
-    "sessionTitle": "智能体构建助手",
+    "runtime": "引擎",
+    "runtimeHint": "任何已配置的外部 Agent 都可以运行构建助手，内置的 Cognia Agent 始终可用。",
+    "sessionTitle": "Agent 构建助手",
     "start": "开始对话",
-    "title": "为智能体构建助手选择运行时"
+    "title": "为 Agent 构建助手选择引擎"
   },
   "capabilities": {
     "allEnabledServers": "所有已启用的 MCP 服务器",
@@ -94,14 +94,14 @@
   "chooser": {
     "aiDescription": "描述它要做什么，构建助手会边聊边填好一份可编辑的配置。",
     "aiTitle": "用 AI 创建",
-    "blankDescription": "自己设置名称、指令、运行时和能力。",
+    "blankDescription": "自己设置名称、指令、引擎和能力。",
     "blankTitle": "从空白开始",
     "createDescription": "描述它要做什么，让构建助手帮你配置；或者自己填写表单。",
-    "createTitle": "新建智能体",
-    "emptyDescription": "智能体是可复用的助手，拥有各自的指令、运行时、技能和工具。",
-    "emptyTitle": "还没有智能体",
-    "homeDescription": "从左侧的 {count} 个智能体中打开一个，与它对话、给它分配工作，或调整它的行为。",
-    "homeTitle": "选择一个智能体，或新建一个",
+    "createTitle": "新建 Agent",
+    "emptyDescription": "Agent 是可复用的助手，拥有各自的指令、引擎、技能和工具。",
+    "emptyTitle": "还没有 Agent",
+    "homeDescription": "从左侧的 {count} 个 Agent 中打开一个，与它对话、给它分配工作，或调整它的行为。",
+    "homeTitle": "选择一个 Agent，或新建一个",
     "recommended": "推荐"
   },
   "create": {
@@ -138,26 +138,26 @@
   },
   "edit": {
     "duplicateToEdit": "复制后编辑",
-    "lockedTitle": "该智能体不可编辑"
+    "lockedTitle": "该 Agent 不可编辑"
   },
   "header": {
     "back": "返回",
     "buildWithAi": "用 AI 创建",
-    "count": "{count, plural, other {# 个智能体}}",
-    "createTitle": "创建智能体",
-    "description": "可复用的智能体，拥有各自的指令、运行时、技能和工具。可以与它对话，或给它分配工作。",
-    "new": "新建智能体",
+    "count": "{count, plural, other {# 个 Agent}}",
+    "createTitle": "创建 Agent",
+    "description": "可复用的 Agent，拥有各自的指令、引擎、技能和工具。可以与它对话，或给它分配工作。",
+    "new": "新建 Agent",
     "packs": "角色包",
-    "summary": "{total} 个智能体{live, plural, =0 {} other { · # 个工作中}}",
-    "title": "智能体"
+    "summary": "{total} 个 Agent{live, plural, =0 {} other { · # 个工作中}}",
+    "title": "Agent"
   },
   "listPane": {
     "builtIn": "内置",
     "bulk": {
       "cancel": "取消",
       "confirm": "删除",
-      "confirmBody": "内置智能体、插件提供的智能体，以及作为其他智能体变体基础的智能体会被跳过。",
-      "confirmTitle": "{count, plural, other {删除 # 个智能体？}}",
+      "confirmBody": "内置 Agent、插件提供的 Agent，以及作为其他 Agent 变体基础的 Agent 会被跳过。",
+      "confirmTitle": "{count, plural, other {删除 # 个 Agent？}}",
       "count": "{count, plural, =0 {未选择} other {已选 # 个}}",
       "delete": "删除",
       "done": "完成",
@@ -166,15 +166,15 @@
       "selectAll": "全选当前列表"
     },
     "clearFilters": "清除筛选",
-    "create": "新建智能体",
+    "create": "新建 Agent",
     "emptyDescription": "从空白创建，或描述它并让构建助手帮你配置。",
-    "emptyTitle": "还没有智能体",
-    "label": "智能体",
+    "emptyTitle": "还没有 Agent",
+    "label": "Agent",
     "lastActive": "{when}活跃",
     "needsAttention": "缺少依赖",
     "neverActive": "尚未使用",
-    "noMatches": "没有匹配的智能体。",
-    "searchPlaceholder": "搜索智能体…",
+    "noMatches": "没有匹配的 Agent。",
+    "searchPlaceholder": "搜索 Agent…",
     "sort": {
       "name": "名称",
       "recent": "上次活跃",
@@ -195,11 +195,11 @@
     },
     "updateAvailable": "角色包有更新"
   },
-  "loading": "正在加载智能体…",
+  "loading": "正在加载 Agent…",
   "notFound": {
-    "back": "全部智能体",
+    "back": "全部 Agent",
     "description": "它可能已被删除，或属于一个已关闭的插件。",
-    "title": "未找到该智能体"
+    "title": "未找到该 Agent"
   },
   "profile": {
     "about": {
@@ -208,7 +208,7 @@
       "modelDefault": "默认",
       "permission": "权限",
       "planModel": "规划模型",
-      "runtime": "运行时",
+      "runtime": "引擎",
       "source": "来源",
       "title": "概况",
       "updated": "更新于",
@@ -249,10 +249,10 @@
   },
   "runtimeField": {
     "appDefault": "跟随应用默认",
-    "appDefaultDescription": "与新对话使用的运行时一致",
-    "description": "与该智能体的新对话在哪里运行。仍可在输入框中切换。",
-    "label": "默认运行时",
-    "unavailableHint": "该运行时在此设备上不可用。在你选择其他运行时之前，新对话将使用应用默认运行时。",
+    "appDefaultDescription": "与新对话使用的引擎一致",
+    "description": "与该 Agent 的新对话在哪里运行。仍可在输入框中切换。",
+    "label": "默认引擎",
+    "unavailableHint": "该引擎在此设备上不可用。在你选择其他引擎之前，新对话将使用应用默认引擎。",
     "unavailableLabel": "{name}（不可用）"
   },
   "status": {

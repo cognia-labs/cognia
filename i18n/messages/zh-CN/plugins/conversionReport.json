@@ -50,7 +50,7 @@
     },
     "unverified": "尚未针对你安装的 Agent 版本验证原生运行。",
     "hosted": {
-      "requires-cognia": "托管工具：在 Cognia 中启用插件，并在使用此 Agent 的 Cognia 会话中调用。Cognia 必须保持运行；每轮都会检查工具权限和可用性。",
+      "requires-cognia": "托管工具：在 Cognia 中启用插件，并在使用此 Agent 的 Cognia 对话中调用。Cognia 必须保持运行；每轮都会检查工具权限和可用性。",
       "unverified": "尚未验证此平台或云端的托管使用能力，不能假设它能够访问本地 Cognia 端点。"
     },
     "tools": "可托管的工具贡献：{capabilities}",

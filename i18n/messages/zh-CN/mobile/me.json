@@ -8,9 +8,9 @@
     "sevenDayLabel": "7 日额度"
   },
   "actionPair": "去配对",
-  "agentModesRow": "代理模式",
+  "agentModesRow": "Agent 模式",
   "agentRow": "Agent 默认设置",
-  "agentsRow": "智能体",
+  "agentsRow": "Agent",
   "appSecurity": "应用安全",
   "appearanceBackAria": "返回个人",
   "appearanceLink": "主题与壁纸",
@@ -38,7 +38,7 @@
   },
   "computerUseRow": "Computer Use",
   "connectorsRow": "平台连接器",
-  "conversationRow": "会话",
+  "conversationRow": "对话",
   "device": {
     "aboutBody": "Cognia 仅读取壳层暴露的信息——不会有任何遥测离开本机。",
     "aboutTitle": "关于此页面",
@@ -274,7 +274,7 @@
     "unnamedFile": "（无文件名）"
   },
   "storageRow": "存储用量",
-  "subagentsRow": "子代理",
+  "subagentsRow": "子 Agent",
   "subscriptionRow": "订阅与账号",
   "sync": {
     "attentionDescription": "上次拉取失败。重试只针对该表。",
@@ -316,7 +316,7 @@
     "toastNoHost": "尚未配对宿主，没有可同步的来源。请先配对一台宿主。"
   },
   "syncRow": "同步状态",
-  "teamsRow": "团队",
+  "teamsRow": "群聊",
   "terminalRow": "终端",
   "title": "我",
   "todayStats": {

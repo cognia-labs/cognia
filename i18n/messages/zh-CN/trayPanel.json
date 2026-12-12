@@ -1,7 +1,7 @@
 {
   "actions": {
     "agentRuns": {
-      "label": "智能体运行"
+      "label": "Agent 运行"
     },
     "delegate": {
       "autoSendLabel": "立即发送",
@@ -12,7 +12,7 @@
       "targetLabel": "发送到"
     },
     "newChat": {
-      "label": "新建会话"
+      "label": "新建对话"
     },
     "openApp": {
       "label": "打开 Cognia"
@@ -90,8 +90,8 @@
     "running": "{count} 个运行中"
   },
   "targets": {
-    "activeSession": "当前会话",
-    "newSession": "新建会话"
+    "activeSession": "当前对话",
+    "newSession": "新建对话"
   },
   "title": "Cognia"
 }

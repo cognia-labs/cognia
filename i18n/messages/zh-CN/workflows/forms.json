@@ -4,7 +4,7 @@
       "hint": "限制临时角色的工具面。留空 = 主机默认。",
       "label": "允许的工具（逗号分隔）",
       "placeholder": "Bash, Read, Edit",
-      "hintAgent": "本轮收窄该智能体可用的工具。留空则沿用智能体自己的工具面。"
+      "hintAgent": "本轮收窄该 Agent 可用的工具。留空则沿用 Agent 自己的工具面。"
     },
     "characterId": {
       "hint": "以现有角色身份运行——沿用其系统提示词、模型和工具白名单。",
@@ -15,13 +15,13 @@
       "label": "工作目录"
     },
     "maxTurns": {
-      "hint": "智能体步骤的上限。",
+      "hint": "Agent 步骤的上限。",
       "label": "最大回合数"
     },
     "model": {
       "hint": "默认使用提供方配置的模型。",
       "label": "模型（可选）",
-      "hintAgent": "本轮覆盖该智能体的模型。留空则沿用智能体自己的模型。"
+      "hintAgent": "本轮覆盖该 Agent 的模型。留空则沿用 Agent 自己的模型。"
     },
     "piiGate": {
       "block": "阻断敏感数据",
@@ -55,7 +55,7 @@
     },
     "skillIds": {
       "label": "额外技能",
-      "hint": "在智能体自身技能之外，为本轮附加的技能。"
+      "hint": "在 Agent 自身技能之外，为本轮附加的技能。"
     },
     "mcpServerIds": {
       "label": "额外 MCP 服务器",
@@ -63,20 +63,20 @@
     },
     "knowledgeBaseIds": {
       "label": "额外知识库",
-      "hint": "本轮与智能体自己的知识库一起检索。需要桌面端向量库。"
+      "hint": "本轮与 Agent 自己的知识库一起检索。需要桌面端向量库。"
     },
     "disallowedTools": {
       "label": "禁用工具",
-      "hint": "无论智能体允许与否，本轮都不会提供这些工具。",
+      "hint": "无论 Agent 允许与否，本轮都不会提供这些工具。",
       "empty": "未禁用任何工具。"
     },
     "instructions": {
       "label": "额外指令",
-      "hint": "追加在智能体自身提示词之后，仅作用于本轮，不会替换原提示词。"
+      "hint": "追加在 Agent 自身提示词之后，仅作用于本轮，不会替换原提示词。"
     },
     "permissionCap": {
       "label": "权限上限",
-      "hint": "只能降低智能体本轮的权限模式，不能提高。",
+      "hint": "只能降低 Agent 本轮的权限模式，不能提高。",
       "none": "不设上限",
       "plan": "计划（只读）",
       "default": "执行前询问",
@@ -545,7 +545,7 @@
       "text": "文本"
     },
     "documentId": {
-      "hint": "留空则列出会话里的文档，而不是读取单个。",
+      "hint": "留空则列出对话里的文档，而不是读取单个。",
       "label": "画布文档"
     },
     "format": {
@@ -565,14 +565,14 @@
       "placeholder": "营收"
     },
     "readArtifactId": {
-      "hint": "留空则列出会话里的 artifact，而不是读取单个。"
+      "hint": "留空则列出对话里的 artifact，而不是读取单个。"
     },
     "renameTitle": {
       "hint": "留空则保持原标题。"
     },
     "sessionId": {
-      "hint": "归属于哪个会话的 dock。定时任务没有会话时留空即可。",
-      "label": "会话"
+      "hint": "归属于哪个对话的 dock。定时任务没有对话时留空即可。",
+      "label": "对话"
     },
     "title": {
       "hint": "显示在 artifact 卡片上，也用作导出文件名。",
@@ -638,13 +638,13 @@
     },
     "role": {
       "assistant": "该角色",
-      "deferredNote": "以用户身份发送时，只有该角色的聊天界面打开时它才会回复——步骤会把投递标记为已延后。",
-      "hint": "这条消息在会话中归属于谁。",
+      "deferredNote": "以用户身份发送时，只有该角色的对话界面打开时它才会回复——步骤会把投递标记为已延后。",
+      "hint": "这条消息在对话中归属于谁。",
       "label": "以谁的身份发送",
       "user": "用户"
     },
     "sessionId": {
-      "label": "目标会话 ID（可选）"
+      "label": "目标对话 ID（可选）"
     }
   },
   "characterUpdate": {
@@ -661,8 +661,8 @@
       "label": "角色"
     },
     "sessionId": {
-      "hint": "限定单个聊天会话。留空时该角色的任意会话都会触发。",
-      "label": "会话 ID（可选）"
+      "hint": "限定单个对话。留空时该角色的任意对话都会触发。",
+      "label": "对话 ID（可选）"
     }
   },
   "code": {
@@ -1262,11 +1262,11 @@
       "targetKind": {
         "chat": "聊天模型",
         "label": "目标类型",
-        "team": "Agent 团队",
+        "team": "小队",
         "workflow": "工作流"
       },
       "teamId": {
-        "label": "团队 ID",
+        "label": "小队 ID",
         "placeholder": "team_…"
       },
       "workflowId": {
@@ -1349,12 +1349,12 @@
       "label": "范围",
       "options": {
         "all": "全部目标",
-        "session": "按会话列出目标"
+        "session": "按对话列出目标"
       }
     },
     "sessionId": {
-      "hint": "会话范围必填。",
-      "label": "会话 ID"
+      "hint": "对话范围必填。",
+      "label": "对话 ID"
     },
     "windowDays": {
       "hint": "时间线回看窗口。",
@@ -1377,8 +1377,8 @@
       "label": "目标 ID（可选）"
     },
     "sessionId": {
-      "hint": "限定在单个聊天会话中启动的目标。",
-      "label": "会话 ID（可选）"
+      "hint": "限定在单个对话中启动的目标。",
+      "label": "对话 ID（可选）"
     },
     "status": {
       "hint": "限定单一结果，如 completed、stopped、budget、turn、timeout。留空时任意状态都会触发。",
@@ -1400,8 +1400,8 @@
       "placeholder": "发布版本"
     },
     "sessionId": {
-      "hint": "要驱动的聊天会话。",
-      "label": "会话 ID",
+      "hint": "要驱动的对话。",
+      "label": "对话 ID",
       "placeholder": "ses_"
     },
     "startPaused": {
@@ -1423,15 +1423,15 @@
     "mode": {
       "label": "读取模式",
       "options": {
-        "activeForSession": "会话活跃目标",
+        "activeForSession": "对话活跃目标",
         "all": "全部目标",
-        "openForSession": "会话未关闭目标",
-        "session": "按会话列出目标"
+        "openForSession": "对话未关闭目标",
+        "session": "按对话列出目标"
       }
     },
     "sessionId": {
-      "hint": "会话模式必填。",
-      "label": "会话 ID"
+      "hint": "对话模式必填。",
+      "label": "对话 ID"
     }
   },
   "goalTemplateCommon": {
@@ -1446,8 +1446,8 @@
       "label": "角色（可选）"
     },
     "sessionId": {
-      "hint": "要驱动的聊天会话。",
-      "label": "会话 ID",
+      "hint": "要驱动的对话。",
+      "label": "对话 ID",
       "placeholder": "ses_"
     }
   },
@@ -1762,7 +1762,7 @@
   },
   "memoryStore": {
     "agentId": {
-      "label": "智能体 ID"
+      "label": "Agent ID"
     },
     "branch": {
       "label": "分支限制"
@@ -1794,11 +1794,11 @@
       "explicit": "显式（用户撰写）",
       "hint": "系统 = 由自动化写入；显式 = 代表用户本人的指令。",
       "label": "来源",
-      "proceduralRequiresExplicit": "程序类规则必须为显式来源——工作流不得静默改写智能体行为。按当前配置该步骤会失败。",
+      "proceduralRequiresExplicit": "程序类规则必须为显式来源——工作流不得静默改写 Agent 行为。按当前配置该步骤会失败。",
       "system": "系统（自动化）"
     },
     "scope": {
-      "agent": "智能体",
+      "agent": "Agent",
       "character": "角色",
       "global": "全局",
       "label": "作用域",
@@ -1810,7 +1810,7 @@
     },
     "type": {
       "episodic": "情景（事件）",
-      "hint": "语义 = 一条事实；情景 = 发生过的事；程序 = 给智能体的长期规则。",
+      "hint": "语义 = 一条事实；情景 = 发生过的事；程序 = 给 Agent 的长期规则。",
       "label": "记忆类型",
       "procedural": "程序（规则）",
       "semantic": "语义（事实）"
@@ -2003,7 +2003,7 @@
     "adapterInstance": "选择适配器实例",
     "addLiteral": "使用「{value}」",
     "character": "选择角色",
-    "externalAgent": "选择外部智能体",
+    "externalAgent": "选择外部 Agent",
     "mcpServer": "选择 MCP 服务器",
     "model": "选择模型",
     "noResults": "无匹配项",
@@ -2013,9 +2013,9 @@
     "skill": "选择技能",
     "skillNew": "新建",
     "skillNoneItem": "— 新建 —",
-    "subagent": "选择子智能体",
+    "subagent": "选择子 Agent",
     "subworkflow": "选择工作流",
-    "team": "选择团队",
+    "team": "选择小队",
     "tool": "添加工具",
     "toolsUnrestricted": "未列出工具。本轮可使用其角色或预设允许的全部工具。",
     "twin": "选择数字分身",
@@ -2046,7 +2046,7 @@
       "label": "执行模式",
       "options": {
         "auto": "自动",
-        "in_session": "会话内",
+        "in_session": "对话内",
         "orchestrated": "编排执行"
       }
     },
@@ -2055,8 +2055,8 @@
       "label": "元数据 JSON"
     },
     "sessionId": {
-      "hint": "计划所属聊天会话。",
-      "label": "会话 ID",
+      "hint": "计划所属对话。",
+      "label": "对话 ID",
       "placeholder": "ses_"
     },
     "source": {
@@ -2067,14 +2067,14 @@
         "goal_projection": "Goal 投影",
         "manual": "手动",
         "planner_llm": "规划 LLM",
-        "team_projection": "团队投影"
+        "team_projection": "小队投影"
       }
     },
     "steps": {
       "add": "添加步骤",
       "empty": "还没有步骤。计划至少需要一步。",
       "kind": {
-        "agent_turn": "智能体回合",
+        "agent_turn": "Agent 回合",
         "approval_gate": "审批关卡",
         "editor_review": "编辑器评审",
         "mcp_tool_call": "MCP 工具调用",
@@ -2110,9 +2110,9 @@
       "label": "读取模式",
       "options": {
         "all": "所有计划",
-        "executingForSession": "会话执行中计划",
-        "openForSession": "会话打开计划",
-        "session": "按会话读取"
+        "executingForSession": "对话执行中计划",
+        "openForSession": "对话打开计划",
+        "session": "按对话读取"
       }
     },
     "projectId": {
@@ -2120,8 +2120,8 @@
       "label": "项目 ID（可选）"
     },
     "sessionId": {
-      "hint": "会话范围模式必填。",
-      "label": "会话 ID"
+      "hint": "对话范围模式必填。",
+      "label": "对话 ID"
     },
     "status": {
       "label": "状态筛选",
@@ -2227,7 +2227,7 @@
       "label": "执行模式",
       "options": {
         "auto": "自动",
-        "in_session": "会话内",
+        "in_session": "对话内",
         "orchestrated": "编排执行",
         "unchanged": "不变"
       }
@@ -2401,10 +2401,10 @@
       "label": "任务类型",
       "options": {
         "agent": "Agent",
-        "agent-team": "Agent 团队",
+        "agent-team": "小队",
         "ai-generation": "AI 生成",
         "backup": "备份",
-        "chat": "聊天",
+        "chat": "对话",
         "connection:outbound:send": "连接器外发",
         "connection:scheduled:digest": "连接器摘要",
         "custom": "自定义",
@@ -2762,14 +2762,14 @@
   },
   "teamCompose": {
     "autoStart": {
-      "hint": "组建完成后立即运行团队生命周期并等待终态。",
+      "hint": "组建完成后立即运行小队生命周期并等待终态。",
       "label": "立即启动"
     },
     "maxRoster": {
       "label": "最大成员数（含队长）"
     },
     "name": {
-      "label": "团队名称（可选）"
+      "label": "小队名称（可选）"
     },
     "objective": {
       "hint": "一句话目标。发送模型前会先做 PII 脱敏；若仍残留敏感信息则组建失败。",
@@ -2783,7 +2783,7 @@
         "external_handoff": "外部交接",
         "manager_worker": "管理者 / 执行者",
         "parallel_specialists": "并行专家",
-        "single_agent_recommended": "单智能体",
+        "single_agent_recommended": "单 Agent",
         "ultracode_orchestration": "Ultracode 编排"
       }
     },
@@ -2797,13 +2797,13 @@
     },
     "members": {
       "add": "添加成员",
-      "empty": "还没有成员。团队至少需要一名。",
+      "empty": "还没有成员。小队至少需要一名。",
       "hint": "['{ \"characterId\": \"...\", \"role\": \"researcher\" }']",
       "label": "成员（JSON 数组）",
       "rolePlaceholder": "角色（可选）"
     },
     "name": {
-      "label": "团队名称"
+      "label": "小队名称"
     },
     "orchestration": {
       "label": "编排方式",
@@ -2823,7 +2823,7 @@
       "label": "等待完成"
     },
     "force": {
-      "hint": "即使处于团队勿扰时段也立即启动。",
+      "hint": "即使处于小队勿扰时段也立即启动。",
       "label": "无视勿扰时段"
     },
     "prompt": {
@@ -2838,21 +2838,21 @@
     "target": {
       "label": "委派给",
       "options": {
-        "background": "后台智能体",
-        "external": "外部智能体",
-        "team": "另一个团队",
+        "background": "后台 Agent",
+        "external": "外部 Agent",
+        "team": "另一个小队",
         "twin": "数字孪生"
       }
     },
     "targetAgentId": {
-      "hint": "外部运行时 ID，例如 claude-code 或 codex。",
-      "label": "外部智能体 ID"
+      "hint": "外部引擎 ID，例如 claude-code 或 codex。",
+      "label": "外部 Agent ID"
     },
     "targetTeamId": {
-      "label": "目标团队"
+      "label": "目标小队"
     },
     "teamId": {
-      "label": "来源团队"
+      "label": "来源小队"
     },
     "twinId": {
       "label": "数字孪生"
@@ -2873,12 +2873,12 @@
       "label": "关联任务 ID（可选）"
     },
     "teamId": {
-      "label": "团队"
+      "label": "小队"
     }
   },
   "teamReconcile": {
-    "inherit": "继承团队配置",
-    "intro": "整合本次运行至今产生的各派发分支。仅在工作区隔离的团队运行中生效。",
+    "inherit": "继承小队配置",
+    "intro": "整合本次运行至今产生的各派发分支。仅在工作区隔离的小队运行中生效。",
     "mode": {
       "label": "模式",
       "options": {
@@ -2907,11 +2907,11 @@
   },
   "teamRun": {
     "goal": {
-      "hint": "希望团队完成什么。会转交到 Lead 的规划阶段。",
+      "hint": "希望小队完成什么。会转交到 Lead 的规划阶段。",
       "label": "目标 / 简介"
     },
     "teamId": {
-      "label": "团队 ID",
+      "label": "小队 ID",
       "placeholder": "team_..."
     }
   },
@@ -2926,7 +2926,7 @@
       "label": "包含成员"
     },
     "teamId": {
-      "label": "团队"
+      "label": "小队"
     }
   },
   "teamTaskDispatch": {
@@ -2960,7 +2960,7 @@
       "placeholder": "src/a.ts, src/b.ts"
     },
     "repositoryId": {
-      "hint": "可选。当团队跨多个仓库时，将该任务绑定到其中一个。",
+      "hint": "可选。当小队跨多个仓库时，将该任务绑定到其中一个。",
       "label": "仓库"
     },
     "taskId": {
@@ -2976,7 +2976,7 @@
       "ui": "界面"
     },
     "teamId": {
-      "label": "团队"
+      "label": "小队"
     },
     "title": {
       "label": "标题",
@@ -2984,7 +2984,7 @@
     }
   },
   "teamTrigger": {
-    "intro": "当智能体团队运行结束时触发。留空则对所有团队和所有终态生效。",
+    "intro": "当小队运行结束时触发。留空则对所有小队和所有终态生效。",
     "status": {
       "hint": "仅在运行以该状态结束时触发。",
       "label": "状态",
@@ -2996,8 +2996,8 @@
       }
     },
     "teamId": {
-      "hint": "留空则对所有团队生效。",
-      "label": "团队"
+      "hint": "留空则对所有小队生效。",
+      "label": "小队"
     }
   },
   "teamUpdate": {
@@ -3006,7 +3006,7 @@
       "label": "Patch（JSON）"
     },
     "teamId": {
-      "label": "团队"
+      "label": "小队"
     }
   },
   "template": {
@@ -3513,7 +3513,7 @@
     },
     "triage": {
       "label": "分诊",
-      "hint": "待分诊的议题需要有人接受：在此之前聊天和唤醒都不会让智能体开始处理。"
+      "hint": "待分诊的议题需要有人接受：在此之前对话和唤醒都不会让 Agent 开始处理。"
     }
   },
   "issueCreate": {

@@ -9,11 +9,11 @@
       "global": "全局",
       "workspace": "工作区",
       "character": "角色",
-      "agent": "智能体"
+      "agent": "Agent"
     },
     "projects": "项目 ID",
     "characterIds": "角色 ID",
-    "agentIds": "智能体 ID",
+    "agentIds": "Agent ID",
     "namespaceHelp": "多个 ID 用逗号分隔。* 表示允许该维度全部 ID，留空表示全部禁止。取消所有范围可禁止全部记忆访问。",
     "save": "保存限制",
     "edit": "编辑",
@@ -65,7 +65,7 @@
     "title": "危险区域",
     "clearQueued": "清除请求已发送到主机。"
   },
-  "description": "助手跨会话记住关于你的内容。",
+  "description": "助手跨对话记住关于你的内容。",
   "enabled": {
     "description": "召回关于你的耐久事实，并注入到后续对话中。",
     "heading": "启用长期记忆",
@@ -236,9 +236,9 @@
       "description": "默认关闭。会在每次回复的上下文里加入一小段明确标注的项目事实，并为每条事实附上来源。同时为对话提供一个只读工具，用于检索本工作区的历史。",
       "label": "把学到的内容告诉模型"
     },
-    "intro": "Cognia 可以阅读本工作区先前的对话，并保留其中确立的项目事实，让新会话不必从零开始。学习与告知模型是两个开关，默认值不同。",
+    "intro": "Cognia 可以阅读本工作区先前的对话，并保留其中确立的项目事实，让新对话不必从零开始。学习与告知模型是两个开关，默认值不同。",
     "isolation": {
-      "description": "“仅工作区”会将本工作区中的所有会话限制为仅读写工作区范围记忆，禁止读取或写入全局个人记忆，避免跨项目串味。",
+      "description": "“仅工作区”会将本工作区中的所有对话限制为仅读写工作区范围记忆，禁止读取或写入全局个人记忆，避免跨项目串味。",
       "label": "工作区记忆隔离",
       "labelNamed": "工作区记忆隔离（{workspace}）",
       "noWorkspace": "打开一个工作区后即可配置其记忆隔离模式。",
@@ -297,7 +297,7 @@
     },
     "sessionRecall": {
       "description": "当你询问之前的对话（「上次」「last time」）时，优先召回情节记忆而不是一般事实。",
-      "label": "过往会话路由"
+      "label": "过往对话路由"
     },
     "tokenBudget": {
       "description": "每轮最多可注入的记忆 Token 数。",
@@ -328,7 +328,7 @@
     }
   },
   "temporary": {
-    "description": "暂停记忆——本次会话既不读取也不写入。",
+    "description": "暂停记忆——本次对话既不读取也不写入。",
     "heading": "临时模式",
     "label": "临时模式"
   },

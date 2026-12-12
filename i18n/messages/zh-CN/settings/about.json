@@ -158,7 +158,7 @@
     "dismiss": "知道了",
     "fullChangelog": "查看完整变更日志",
     "highlights": {
-      "claudeCodeClient": "完整的 Claude Code 桌面客户端，含对话、智能体与工作流",
+      "claudeCodeClient": "完整的 Claude Code 桌面客户端，含对话、Agent 与工作流",
       "crossPlatform": "一套代码同时覆盖桌面（Tauri）、网页与移动端（Capacitor）",
       "foundation": "首个公开基础版本发布",
       "pluginSystem": "可扩展插件系统，内置应用内市场"

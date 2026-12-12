@@ -25,14 +25,14 @@
     "title": "创建模板草稿"
   },
   "defaults": {
-    "teamLead": "团队负责人"
+    "teamLead": "小队负责人"
   },
   "description": "搜索、检查、发布、导入并实例化可复用的 Cognia 模板。",
   "domains": {
     "a2ui": "Mini App",
     "agentTeam": "小队",
     "character": "角色",
-    "chatTemplate": "会话模板",
+    "chatTemplate": "对话模板",
     "customMode": "自定义模式",
     "document": "文档",
     "goal": "目标",
@@ -182,7 +182,7 @@
   },
   "issues": {
     "agent-team": {
-      "task-cycle": "团队任务图中存在依赖循环。"
+      "task-cycle": "小队任务图中存在依赖循环。"
     },
     "binding": {
       "required": "尚未选择必需的绑定。"

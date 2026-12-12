@@ -14,7 +14,7 @@
     "expires": "{when} 过期",
     "withheldSensitive": "已排除 {count} 个包含机密的文件。",
     "liveTitle": "已分享为网络驱动器",
-    "passwordNote": "智能体不会看到密码。请签发一个密码以连接；再次签发会让使用上一个密码的人退出登录。",
+    "passwordNote": "Agent 不会看到密码。请签发一个密码以连接；再次签发会让使用上一个密码的人退出登录。",
     "issuePassword": "签发 {protocol} 密码（{username}）",
     "issuedDescription": "仅显示这一次，请立即复制。",
     "membersNote": "成员在此设备在线时，可从对话的“文件”部分打开这些文件。不会创建密码；可在此对话的“文件 → 以网络驱动器共享”中撤销。"
@@ -62,7 +62,7 @@
   },
   "share": {
     "bundleTitle": "来自「{title}」的文件",
-    "untitled": "未命名会话"
+    "untitled": "未命名对话"
   },
   "status": {
     "deleted": "已删除",
@@ -82,7 +82,7 @@
       "outside": "该路径不属于此对话的文件。",
       "sessionChanged": "文件打开前你已切换到其他对话。"
     },
-    "shareUnavailable": "无法加载此会话以进行分享。"
+    "shareUnavailable": "无法加载此对话以进行分享。"
   },
   "teamFiles": {
     "save": "保存到团队文件",

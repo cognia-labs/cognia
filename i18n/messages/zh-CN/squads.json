@@ -46,7 +46,7 @@
     "createCta": "新建小队",
     "defaultLeadName": "队长",
     "description": "每个小队此刻在做什么。",
-    "emptyDescription": "在这里新建一个，然后在输入框把会话交给它。",
+    "emptyDescription": "在这里新建一个，然后在输入框把对话交给它。",
     "emptyTitle": "还没有小队",
     "filters": {
       "label": "收窄列表",
@@ -134,7 +134,7 @@
     },
     "latestRun": {
       "title": "最近一次运行",
-      "none": "还没有运行。在上方启动小队，或在输入框把会话交给它。",
+      "none": "还没有运行。在上方启动小队，或在输入框把对话交给它。",
       "open": "查看运行",
       "started": "开始于",
       "duration": "耗时",
@@ -203,7 +203,7 @@
     "working": {
       "title": "运行中",
       "description": "正在规划或执行的小队。",
-      "none": "当前没有小队在运行。在列表里选一个小队启动，或在输入框把会话交给它。"
+      "none": "当前没有小队在运行。在列表里选一个小队启动，或在输入框把对话交给它。"
     },
     "recentRuns": {
       "title": "最近运行",
@@ -212,7 +212,7 @@
     }
   },
   "settingsSection": {
-    "description": "小队是可以承接整个会话的 Agent 团队。在这里管理已有小队，或从模板新建。",
+    "description": "小队是可以承接整个对话的一组 Agent。在这里管理已有小队，或从模板新建。",
     "label": "小队"
   },
   "roomHandoff": {
@@ -230,12 +230,12 @@
     "decidedBy": {
       "local": "Host 上的人",
       "device": "配对设备",
-      "auto": "房间设置",
+      "auto": "群聊设置",
       "im": "IM 群里的人"
     },
     "refusal": {
-      "room_not_found": "这个房间已不在这台 Host 上运行。",
-      "proposal_not_found": "房间里已没有这条提议。",
+      "room_not_found": "这个群聊已不在这台 Host 上运行。",
+      "proposal_not_found": "群聊里已没有这条提议。",
       "squad_required": "请先选择一个小队。",
       "squad_not_found": "这个小队已不存在。",
       "write_failed": "决定没能保存，请重试。",

@@ -9,7 +9,7 @@
     "scopeWorkspace": "工作区",
     "partial": "部分应用",
     "pending": "等待切换到{name}",
-    "pendingDetail": "有智能体任务正在运行，结束后将切换到{name}。",
+    "pendingDetail": "有 Agent 任务正在运行，结束后将切换到{name}。",
     "new": "新建 Cogset…",
     "saveCurrent": "将当前插件保存为 Cogset…",
     "manage": "管理 Cogset…",
@@ -22,8 +22,8 @@
     "triggerLabel": "Cogset"
   },
   "confirmRuns": {
-    "title": "在智能体运行时切换？",
-    "description": "切换到{name}会关闭正在运行的智能体可能用到的插件，它们的工具会在当前轮次中途失效。",
+    "title": "在 Agent 运行时切换？",
+    "description": "切换到{name}会关闭正在运行的 Agent 可能用到的插件，它们的工具会在当前轮次中途失效。",
     "confirm": "立即切换",
     "cancel": "取消"
   },

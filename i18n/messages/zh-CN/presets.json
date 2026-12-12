@@ -19,13 +19,13 @@
     "unfavorite": "从收藏中移除"
   },
   "applyDialog": {
-    "description": "此预设将覆盖以下会话字段：{fields}。",
+    "description": "此预设将覆盖以下对话字段：{fields}。",
     "fillEmpty": "仅填充空字段",
-    "fillEmptyDescription": "保留你已设置的值，只在会话当前为空的字段写入预设。最安全的默认。",
+    "fillEmptyDescription": "保留你已设置的值，只在对话当前为空的字段写入预设。最安全的默认。",
     "merge": "合并",
     "mergeDescription": "对标量字段等同于“仅填充空字段”。在通过设置编辑器应用时，数组字段会取并集。",
     "overwriteAll": "全部覆盖",
-    "overwriteAllDescription": "即使会话已有值，预设的每个字段都会替换会话的值。",
+    "overwriteAllDescription": "即使对话已有值，预设的每个字段都会替换对话的值。",
     "title": "应用预设“{name}”？"
   },
   "bulk": {
@@ -59,10 +59,10 @@
     "uncategorized": "未分类",
     "writing": "写作"
   },
-  "deleteConfirmDescription": "“{name}”将从你的预设库中移除。当前正在使用它的会话仍保留各自的系统提示词副本。",
+  "deleteConfirmDescription": "“{name}”将从你的预设库中移除。当前正在使用它的对话仍保留各自的系统提示词副本。",
   "deleteConfirmTitle": "删除预设？",
   "editor": {
-    "agentMode": "代理模式",
+    "agentMode": "Agent 模式",
     "allowedTools": "允许的工具（逗号分隔）",
     "category": "分类",
     "customModelPlaceholder": "或粘贴自定义模型 ID",
@@ -85,11 +85,11 @@
     "saving": "保存中…",
     "sections": {
       "advanced": {
-        "description": "工作目录、代理模式覆盖与预设库标记。",
+        "description": "工作目录、Agent 模式覆盖与预设库标记。",
         "title": "高级"
       },
       "capability": {
-        "description": "系统提示词，以及应用此预设的会话所采用的模型 / 权限 / 推理强度覆盖。",
+        "description": "系统提示词，以及应用此预设的对话所采用的模型 / 权限 / 推理强度覆盖。",
         "title": "能力"
       },
       "character": {
@@ -102,7 +102,7 @@
         "description": "可选的转交目标 — Claude Code / Codex / Gemini-CLI 等。",
         "inherit": "继承（无）",
         "pickerLabel": "预设",
-        "title": "外部代理预设"
+        "title": "外部 Agent 预设"
       },
       "identity": {
         "description": "在选择器中展示的名称、分类与视觉样式。",
@@ -116,20 +116,20 @@
       },
       "subagent": {
         "builtinBadge": "内置",
-        "description": "内置 workflow-* 子代理及由插件注册的子代理。",
-        "empty": "暂无可用子代理。",
+        "description": "内置 workflow-* 子 Agent 及由插件注册的子 Agent。",
+        "empty": "暂无可用子 Agent。",
         "pluginBadge": "插件",
-        "title": "子代理"
+        "title": "子 Agent"
       },
       "teamCapabilityOverlay": {
         "addedLabel": "新增",
-        "description": "显示哪些能力 id 来自团队默认池、哪些是该队员新增、哪些被移除。",
+        "description": "显示哪些能力 id 来自小队默认池、哪些是该队员新增、哪些被移除。",
         "inheritedLabel": "继承",
         "mcpServers": "MCP 服务器",
         "nativeTools": "原生工具",
         "removedLabel": "移除",
         "skills": "技能",
-        "subagents": "子代理",
+        "subagents": "子 Agent",
         "title": "继承与覆盖"
       },
       "tools": {
@@ -140,7 +140,7 @@
       }
     },
     "setDefault": "设为默认",
-    "setDefaultHelp": "未指定角色的新会话将自动应用此预设。",
+    "setDefaultHelp": "未指定角色的新对话将自动应用此预设。",
     "skills": "技能",
     "skillsEmptyHint": "（未选择技能）",
     "skillsHelp": "顺序很重要——靠前的技能会先被追加到系统提示词。",
@@ -169,7 +169,7 @@
   "resetConfirmDescription": "所有预设——包括你创建的自定义预设——都会被移除并恢复内置预设。此操作不可撤销。",
   "resetConfirmTitle": "重置为内置预设？",
   "searchPlaceholder": "搜索预设…",
-  "subtitle": "可复用的会话配置——系统提示词加上模型、工具、MCP 与技能覆盖。可按会话单独应用，或将某条预设设为新会话的默认值。",
+  "subtitle": "可复用的对话配置——系统提示词加上模型、工具、MCP 与技能覆盖。可按会话单独应用，或将某条预设设为新对话的默认值。",
   "title": "预设",
   "toast": {
     "created": "已创建预设“{name}”。",

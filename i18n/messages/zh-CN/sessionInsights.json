@@ -28,7 +28,7 @@
       },
       "costPerCommit": {
         "healthy": "{commits} 次提交，每次 ${cost}。",
-        "info": "本次会话没有提交。",
+        "info": "本次对话没有提交。",
         "warning": "{commits} 次提交，每次 ${cost}——迭代成本偏高。"
       },
       "overhead": {
@@ -80,7 +80,7 @@
     "tools": "工具调用",
     "turns": "轮次"
   },
-  "loading": "正在分析会话…",
+  "loading": "正在分析对话…",
   "models": {
     "title": "各模型用量",
     "turns": "{count} 轮"
@@ -99,7 +99,7 @@
     "description": "这次成功流程可能适合复用为 Skill。",
     "error": "无法准备 Skill 审阅。",
     "preparing": "正在准备…",
-    "privacy": "仅在点击后读取会话内容，先在本地脱敏；生成的 Skill 会保持禁用，直到你确认试跑结果。",
+    "privacy": "仅在点击后读取对话内容，先在本地脱敏；生成的 Skill 会保持禁用，直到你确认试跑结果。",
     "ready": "已打开 Skill 审阅。",
     "title": "将此流程提炼为 Skill"
   },
@@ -108,7 +108,7 @@
     "snapshot": "测试快照 {index}",
     "title": "测试结果"
   },
-  "title": "会话洞察",
+  "title": "对话洞察",
   "units": {
     "tokPerSec": "{value} tok/s"
   },

@@ -6,7 +6,7 @@
   "contextError": "无法加载 Host 的运行时列表和快照预算。",
   "snapshots": {
     "title": "快照",
-    "description": "冷文件系统检查点包含被忽略和生成的文件。创建前请停止正在运行的智能体任务。运行中的进程不会保存。",
+    "description": "冷文件系统检查点包含被忽略和生成的文件。创建前请停止正在运行的 Agent 任务。运行中的进程不会保存。",
     "budget": "Host 快照存储：{used} / {budget}",
     "budgetLabel": "沙箱快照预算用量",
     "target": "沙箱工作区",
@@ -39,7 +39,7 @@
       "tombstoned": "已删除"
     },
     "errors": {
-      "busy": "工作区正忙。请停止正在运行的智能体任务后重试。",
+      "busy": "工作区正忙。请停止正在运行的 Agent 任务后重试。",
       "budget": "沙箱快照预算已用尽。请删除不需要的快照，或增大 sandboxSnapshotBudgetBytes。",
       "action": "Host 无法完成快照操作。请刷新后重试。",
       "load": "无法加载沙箱快照。"

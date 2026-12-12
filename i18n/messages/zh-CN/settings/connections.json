@@ -34,7 +34,7 @@
     },
     "capabilityMatrix": {
       "availableLabel": "可用",
-      "scopeHint": "按此机器人的当前配置解析。部分能力还会限定在特定会话中，少数取决于具体的那条消息。",
+      "scopeHint": "按此机器人的当前配置解析。部分能力还会限定在特定对话中，少数取决于具体的那条消息。",
       "title": "这个机器人能做什么",
       "unavailableLabel": "此机器人不可用"
     },
@@ -48,7 +48,7 @@
       "fieldPublicUrl": "公开 URL",
       "fieldTransport": "传输",
       "fieldType": "类型",
-      "noSelection": "在左侧选择一个适配器，查看其配置、健康状态、会话和审计日志。",
+      "noSelection": "在左侧选择一个适配器，查看其配置、健康状态、对话和审计日志。",
       "placeholder": "此连接在 {host} 上运行，本设备上的副本只是不运行的占位。要在本设备修改，请先在 {host} 的设备页面将其收回。",
       "sections": {
         "behavior": "行为",
@@ -63,7 +63,7 @@
     "detailTabs": {
       "audit": "审计",
       "config": "配置",
-      "conversations": "会话",
+      "conversations": "对话",
       "health": "健康",
       "outbound": "出站"
     },
@@ -78,7 +78,7 @@
         "chat_allowlist": "不在白名单",
         "chat_blocklist": "黑名单",
         "other": "其他",
-        "room_asleep": "房间休眠"
+        "room_asleep": "群聊休眠"
       },
       "atGateTitle": "入站过滤（24 小时）",
       "atGateTotal": "at-gate 已丢弃 {count} 条消息。",
@@ -222,16 +222,16 @@
   "aiBindingDefaults": {
     "cancel": "取消",
     "characterDefault": "默认",
-    "characterHelp": "此机器人默认使用的人设；会话可用 /character 单独绑定。",
+    "characterHelp": "此机器人默认使用的人设；对话可用 /character 单独绑定。",
     "characterLabel": "默认人设",
-    "characterTeamHelp": "仅将人设和系统提示词注入团队队长的本次入口上下文，不改变成员、模型或工具。",
+    "characterTeamHelp": "仅将人设和系统提示词注入小队队长的本次入口上下文，不改变成员、模型或工具。",
     "characterWorkflowHelp": "Character ID 会通过现有工作流触发载荷传递，节点可按需读取。",
     "modelDefault": "默认",
-    "modelHelp": "此机器人使用的提供商 + 模型。优先于人设自带的模型；会话内 /model 仍然最高。",
+    "modelHelp": "此机器人使用的提供商 + 模型。优先于人设自带的模型；对话内 /model 仍然最高。",
     "modelLabel": "默认提供商 · 模型",
     "modelManagedByTarget": "Provider 和 Model 由所选 Agent Team 或 Workflow 管理。",
     "notConfigured": "{id}（未配置）",
-    "precedenceNote": "会话级覆盖（/model、/team、收件箱切换器）始终优先于这些机器人级默认值。",
+    "precedenceNote": "对话级覆盖（/model、/team、收件箱切换器）始终优先于这些机器人级默认值。",
     "reasoningDefault": "默认",
     "reasoningHelp": "此机器人回复的思考强度。模型不支持推理时自动忽略。",
     "reasoningLabel": "默认思考强度",
@@ -245,8 +245,8 @@
     "targetLabel": "执行目标",
     "targetTeam": "Agent Team",
     "targetWorkflow": "Workflow",
-    "teamHelp": "入站消息将派发给该 Agent 团队；会话可用 /team 单独绑定，或用 /team off 关闭。",
-    "teamLabel": "默认 Agent 团队",
+    "teamHelp": "入站消息将派发给该小队；对话可用 /team 单独绑定，或用 /team off 关闭。",
+    "teamLabel": "默认小队",
     "title": "AI 绑定默认值",
     "workflowHelp": "只有存在 active production deployment 的工作流才能接收 IM 流量。",
     "workflowLabel": "默认 Workflow",
@@ -266,7 +266,7 @@
     },
     "contentProtectionBlocked": "内容防护已拦截",
     "detail": {
-      "conversationKey": "会话 key"
+      "conversationKey": "对话 key"
     },
     "empty": "当前筛选条件下没有审计条目。",
     "entryCount": "{count} 条记录",
@@ -276,8 +276,8 @@
     "exportLabel": "导出（{count}）",
     "filterByAdapter": "按适配器筛选",
     "filterByAdapterAria": "按适配器筛选 {name}",
-    "filterByConversationKey": "会话 key",
-    "filterByConversationKeyPlaceholder": "搜索会话 key，例如 telegram:tg-1:12345",
+    "filterByConversationKey": "对话 key",
+    "filterByConversationKeyPlaceholder": "搜索对话 key，例如 telegram:tg-1:12345",
     "filterByKind": "按类型筛选",
     "filterByKindAria": "按 {kind} 筛选",
     "kind": {
@@ -394,7 +394,7 @@
       },
       "override": {
         "computer_use_changed": "电脑操作开关变更",
-        "config_changed": "会话覆盖配置已变更"
+        "config_changed": "对话覆盖配置已变更"
       },
       "plugin": {
         "inbound_blocked": "插件拦截入站",
@@ -432,7 +432,7 @@
         "session_seen": "已识别 Web SSO 会话"
       },
       "team": {
-        "dispatched": "团队已派发"
+        "dispatched": "小队已派发"
       },
       "tenant": {
         "registered": "租户已注册",
@@ -468,16 +468,16 @@
   "behaviorEditor": {
     "a2ui": "交互卡片",
     "a2uiChannelDefault": "按渠道支持情况",
-    "a2uiHelp": "由平台原生渲染的按钮、表单与图表。若某个会话只该收到纯文本，就关掉它。",
+    "a2uiHelp": "由平台原生渲染的按钮、表单与图表。若某个对话只该收到纯文本，就关掉它。",
     "a2uiOff": "关闭 —— 只发纯文本",
     "a2uiOn": "开启",
     "activationTtl": "激活有效期（小时）",
     "activationTtlPlaceholder": "例如 24",
     "activation_always": "始终激活",
     "activation_direct_only": "仅私聊",
-    "activation_mention_activates": "提及后激活会话",
+    "activation_mention_activates": "提及后激活对话",
     "activation_mention_each": "每条消息都需提及",
-    "activation_off": "关闭：本会话中不回复任何人",
+    "activation_off": "关闭：本对话中不回复任何人",
     "activeRun": "已有运行时",
     "advancedAxes": "高级：逐轴设置",
     "authorityHelp": "无需询问就能做到哪一步。",
@@ -502,19 +502,19 @@
     "engagementLabel": "参与方式",
     "engagement_background": "后台执行",
     "engagement_human": "交给人处理",
-    "engagement_inline": "在会话中",
+    "engagement_inline": "在对话中",
     "followsPreset": "跟随预设（{value}）",
     "groupActivation": "群聊激活",
     "inherit": "继承",
     "modeAuto": "自动回复",
     "modeDraft": "仅生成草稿",
     "modeManual": "人工审核",
-    "presetHelp_assistant": "在会话里直接回答，自行处理。",
+    "presetHelp_assistant": "在对话里直接回答，自行处理。",
     "presetHelp_delegate": "把工作放到后台执行并回报进度。",
     "presetHelp_draft": "写好回复，等你确认后再发。",
-    "presetHelp_draft_team": "先生成团队执行方案，确认后再启动执行。",
+    "presetHelp_draft_team": "先生成小队执行方案，确认后再启动执行。",
     "presetHelp_draft_workflow": "先请求确认，获批后再启动绑定的工作流。",
-    "presetHelp_silent": "只记录会话，由人来回答；已绑定的 Workflow/Bot 订阅仍独立运行（可在收件箱「更多 → 自动化」或 /automation 暂停）。",
+    "presetHelp_silent": "只记录对话，由人来回答；已绑定的 Workflow/Bot 订阅仍独立运行（可在收件箱「更多 → 自动化」或 /automation 暂停）。",
     "preset_assistant": "助理",
     "preset_custom": "自定义",
     "preset_delegate": "委派",
@@ -523,16 +523,16 @@
     "responseMode": "响应模式",
     "save": "保存",
     "source_adapter-default": "Adapter 默认值",
-    "source_assignment": "会话分配",
+    "source_assignment": "对话分配",
     "source_character-default": "角色设定",
-    "source_conversation-override": "会话覆盖",
+    "source_conversation-override": "对话覆盖",
     "source_dispatch-rule": "调度规则",
     "source_escalation": "SLA 升级",
-    "source_session": "会话",
+    "source_session": "对话",
     "source_system-default": "系统默认值",
     "source_target-managed": "由执行目标管理",
-    "title": "会话行为",
-    "unavailable_assistant_inline_only": "绑定团队或工作流时固定走后台「委派」；如需在会话内直接回答，请先解绑。"
+    "title": "对话行为",
+    "unavailable_assistant_inline_only": "绑定小队或工作流时固定走后台「委派」；如需在对话内直接回答，请先解绑。"
   },
   "cannedResponses": {
     "addButton": "添加快捷回复",
@@ -611,7 +611,7 @@
     "modeHelp": "谁可以执行会改变状态的命令。只读命令始终放行。",
     "modeLabel": "权限范围",
     "modePrivateOnly": "仅私聊（默认）",
-    "title": "聊天内控制命令"
+    "title": "对话内控制命令"
   },
   "conversations": {
     "archivedBadge": "已归档",
@@ -623,13 +623,13 @@
       "adapter": "该机器人的能力上限不包含 Computer Use。",
       "character": "在此回复的角色已关闭 Computer Use。"
     },
-    "computerUseTargetManaged": "此处由团队或工作流回复，是否使用由其自身的 Agent 决定。",
-    "computerUseTooltip": "已为该会话开启 Computer Use 工具（按通道单独授权）。如需关闭，请编辑覆盖。",
+    "computerUseTargetManaged": "此处由小队或工作流回复，是否使用由其自身的 Agent 决定。",
+    "computerUseTooltip": "已为该对话开启 Computer Use 工具（按通道单独授权）。如需关闭，请编辑覆盖。",
     "deleteOverride": "删除覆盖",
     "editAria": "编辑覆盖",
-    "empty": "暂无会话覆盖。与平台会话交互后会出现在这里。",
-    "heading": "会话覆盖",
-    "openConversation": "打开会话",
+    "empty": "暂无对话覆盖。与平台对话交互后会出现在这里。",
+    "heading": "对话覆盖",
+    "openConversation": "打开对话",
     "pinnedBadge": "已置顶",
     "searchNoResults": "没有匹配 \"{query}\" 的覆盖。",
     "searchPlaceholder": "按 conversationKey 或角色 id 搜索",
@@ -778,11 +778,11 @@
   "dispatchRules": {
     "actionCharacter": "人设",
     "actionLabel": "路由到",
-    "actionTeam": "团队",
+    "actionTeam": "小队",
     "actionWorkflow": "工作流",
     "addRule": "添加规则",
     "channelAny": "任意",
-    "channelLabel": "会话类型",
+    "channelLabel": "对话类型",
     "channel_channel": "频道",
     "channel_group": "群聊",
     "channel_private": "私聊",
@@ -792,7 +792,7 @@
     "deleteAria": "删除规则",
     "empty": "暂无规则——所有消息按机器人级默认值路由。",
     "enabledAria": "启用规则",
-    "help": "命中规则的入站消息将路由到对应的人设、团队或工作流。规则自上而下匹配，首个命中生效。会话级覆盖（/team、/character、/workflow）仍优先于规则；规则优先于机器人级默认值。",
+    "help": "命中规则的入站消息将路由到对应的人设、小队或工作流。规则自上而下匹配，首个命中生效。对话级覆盖（/team、/character、/workflow）仍优先于规则；规则优先于机器人级默认值。",
     "keywordsHelp": "逗号分隔；任一关键词命中即匹配（不区分大小写的子串）。",
     "keywordsLabel": "关键词",
     "keywordsPlaceholder": "bug, 崩溃, 紧急",
@@ -814,7 +814,7 @@
     "workflowPlaceholder": "工作流 ID…"
   },
   "helpAndWelcome": {
-    "enableCardHelp": "机器人入群或用户首次发消息时，用一张卡片引导用户。每个会话仅发送一次。",
+    "enableCardHelp": "机器人入群或用户首次发消息时，用一张卡片引导用户。每个对话仅发送一次。",
     "enableCardLabel": "发送欢迎卡片",
     "title": "帮助与欢迎卡片",
     "triggersHelp": "每行一个。消息内容与其中任意一项完全匹配时，发送帮助卡片而不调用助手。留空则使用默认值（{defaults}）。",
@@ -843,7 +843,7 @@
       "7": "石板灰"
     },
     "deleteAria": "删除标签 {name}",
-    "description": "用于整理收件箱会话的可复用标签。内置标签不可删除。",
+    "description": "用于整理收件箱对话的可复用标签。内置标签不可删除。",
     "empty": "暂无标签 —— 在上方添加。",
     "nameLabel": "名称",
     "namePlaceholder": "例如 待跟进",
@@ -851,7 +851,7 @@
     "reorderAria": "调整 {name} 的顺序",
     "rowColorAria": "{name} 的颜色",
     "rowNameAria": "{name} 的名称",
-    "title": "会话标签"
+    "title": "对话标签"
   },
   "lark": {
     "adapterCreated": "适配器已创建。",
@@ -866,7 +866,7 @@
     "appSecretRequired": "App Secret 不能为空。",
     "atStrategy": {
       "activationTtl": {
-        "help": "最后一条入站消息后，会话保持激活的时长。",
+        "help": "最后一条入站消息后，对话保持激活的时长。",
         "label": "激活有效期（小时）"
       },
       "defaultNotice": "默认值 — 按机器人角色调整。",
@@ -1196,7 +1196,7 @@
         "webhookSecurity": "飞书必须能访问此地址。Verification Token 和 Encrypt Key 必须与后台一致。公网域名变更后，需要更新并验证两处请求地址。",
         "webhookStart": "选择 Webhook，将飞书的 Verification Token 和已启用的 Encrypt Key 复制到本表单，创建或保存后启用连接。保持主机及公网 HTTPS 入口运行。"
       },
-      "description": "完成应用、权限、消息接收和发布配置，再验证真实会话流程。",
+      "description": "完成应用、权限、消息接收和发布配置，再验证真实对话流程。",
       "evidenceBoundary": "这些检查不代表当前运行正常、权限已发布、事件已送达或回复成功。请完成下列配置并在飞书中验证。",
       "features": {
         "allMessages": {
@@ -1582,16 +1582,16 @@
   "permissionsEditor": {
     "builtInSkills": "内置 Skills 上限",
     "cancel": "取消",
-    "confirmImpact": "它可能阻止该适配器全部会话中的 Skill 和主机能力。",
+    "confirmImpact": "它可能阻止该适配器全部对话中的 Skill 和主机能力。",
     "confirmImpactTitle": "保存此权限上限？",
-    "conversationGrantRequired": "Adapter 只能限制此能力上限；每个会话仍需显式授权。",
+    "conversationGrantRequired": "Adapter 只能限制此能力上限；每个对话仍需显式授权。",
     "groups": {
       "attachments": "媒体",
       "capabilities": "技能与 Host 能力",
       "safety": "安全"
     },
     "hitl": "写入类 Skill 需要 HITL",
-    "hitlHelp": "会话设置可覆盖此默认值；破坏性 Skill 始终需要审批。",
+    "hitlHelp": "对话设置可覆盖此默认值；破坏性 Skill 始终需要审批。",
     "host": {
       "computer_use": "Computer Use",
       "goal_driving": "Goal Driving",
@@ -1604,12 +1604,12 @@
     "hostCapabilityNone": "不允许任何 Host 能力",
     "injectionProtection": "提示词注入防护",
     "injectionProtectionHelp": "默认开启。检查机器人请求和模型使用的外部上下文中的已知指令攻击。关闭后，隐私检查、工具权限和知识来源隔离仍然生效。",
-    "intro": "适用于该适配器下所有会话的 Bot 级上限。",
+    "intro": "适用于该适配器下所有对话的 Bot 级上限。",
     "mediaPolicy": "附件与模型",
     "mediaPolicyCloud": "发送原始附件",
-    "mediaPolicyHelp": "机器人级的底线。单个会话可以在此之上按供应商授权、并可随时撤销；这个设置既不能限定供应商也不会过期。",
+    "mediaPolicyHelp": "机器人级的底线。单个对话可以在此之上按供应商授权、并可随时撤销；这个设置既不能限定供应商也不会过期。",
     "mediaPolicyLocal": "仅本地识别",
-    "mediaPolicyWarning": "这个机器人在所有会话中收到的每一张图片、每一段语音、每一个文件，都会被上传给它的模型供应商。",
+    "mediaPolicyWarning": "这个机器人在所有对话中收到的每一张图片、每一段语音、每一个文件，都会被上传给它的模型供应商。",
     "safetyTest": {
       "actions": {
         "allow": "预计放行",
@@ -1637,7 +1637,7 @@
       "user": "Bot 消息"
     },
     "save": "保存",
-    "skillHelp": "使用逗号分隔 Skill ID 或通配符。留空表示 Adapter 不追加限制；会话显式空白名单仍会阻止全部 Skill。",
+    "skillHelp": "使用逗号分隔 Skill ID 或通配符。留空表示 Adapter 不追加限制；对话显式空白名单仍会阻止全部 Skill。",
     "skillPlaceholder": "lark.calendar.*, lark.task.list",
     "title": "权限",
     "unsaved": "有未保存的更改"
@@ -1810,7 +1810,7 @@
     "fromAria": "勿扰时段起始",
     "fromLabel": "起始（HH:MM）",
     "mutedAria": "静音适配器",
-    "mutedHelp": "解除静音之前，机器人在所有会话里都不再回复。消息仍会收到并保存。",
+    "mutedHelp": "解除静音之前，机器人在所有对话里都不再回复。消息仍会收到并保存。",
     "mutedLabel": "全局静音",
     "timezoneAria": "勿扰时段时区",
     "timezoneCustomOption": "自定义…",
@@ -1821,7 +1821,7 @@
     "toLabel": "结束（HH:MM）"
   },
   "replyQuotingDefault": {
-    "description": "该机器人所有会话的默认值：在群聊 / 话题中，回复引用触发它的消息。单个会话可在其设置中覆盖。",
+    "description": "该机器人所有对话的默认值：在群聊 / 话题中，回复引用触发它的消息。单个对话可在其设置中覆盖。",
     "label": "群聊中引用触发消息",
     "title": "回复引用"
   },
@@ -1848,7 +1848,7 @@
       "slack": "频道 id 可从 URL 复制，或点击频道菜单 → 查看频道详情 → 复制频道 ID。",
       "telegram": "把聊天里的任意一条消息转发给 @userinfobot 即可读取其数字 id。",
       "wechat-oa": "粉丝的 OpenID（来自一条入站消息）。",
-      "wechat-personal": "仅回复——个人微信无法主动发起会话，测试发送会被拒绝。",
+      "wechat-personal": "仅回复——个人微信无法主动发起对话，测试发送会被拒绝。",
       "wecom": "单聊：接收者的 userid；群聊：group:'<'chatid>（来自入站回调）。"
     },
     "chatIdLabel": "目标聊天 / 频道 id",
@@ -1883,13 +1883,13 @@
   },
   "slaEscalation": {
     "cancel": "取消",
-    "description": "机器人级默认值。除非会话覆盖设置了自己的 SLA 分钟数或升级链，否则会话继承这两个值。",
-    "escalationHint": "会话超过 SLA 截止后执行；每次超时每步只触发一次。无步骤 = 不升级。",
+    "description": "机器人级默认值。除非对话覆盖设置了自己的 SLA 分钟数或升级链，否则对话继承这两个值。",
+    "escalationHint": "对话超过 SLA 截止后执行；每次超时每步只触发一次。无步骤 = 不升级。",
     "escalationTitle": "默认升级链",
     "save": "保存",
     "saveFailed": "保存失败：{error}",
     "slaMinutes": "默认响应 SLA（分钟）",
-    "slaMinutesHint": "设置后，此机器人的每个会话在每条入站消息后都会得到一个回复截止时间（不含静默时段）。留空表示无默认 SLA。",
+    "slaMinutesHint": "设置后，此机器人的每个对话在每条入站消息后都会得到一个回复截止时间（不含静默时段）。留空表示无默认 SLA。",
     "slaMinutesPlaceholder": "例如 30",
     "title": "响应 SLA 与升级默认值"
   },
@@ -1979,7 +1979,7 @@
     "audit": "审计",
     "canned": "快捷回复",
     "capability": "能力矩阵",
-    "conversations": "会话",
+    "conversations": "对话",
     "labels": "标签",
     "outbound": "出站",
     "overrides": "覆盖配置",
@@ -1988,7 +1988,7 @@
     "tunnel": "隧道"
   },
   "teamPicker": {
-    "aria": "选择 Agent 团队",
+    "aria": "选择小队",
     "missing": "{id}…（已删除）",
     "none": "无"
   },
@@ -2052,7 +2052,7 @@
   },
   "title": "平台连接",
   "triggerPolicy": {
-    "adapterScopeHelp": "机器人级策略。每个会话都从这里开始，也可以单独覆盖。",
+    "adapterScopeHelp": "机器人级策略。每个对话都从这里开始，也可以单独覆盖。",
     "addAria": "添加到",
     "blockers": {
       "channelBlocklist": {
@@ -2091,15 +2091,15 @@
     "blockersHelp": "拦截条件优先于上面所有条件。消息仍然会被记录。",
     "blockersTitle": "满足以下任一条件时不回复",
     "cancel": "取消",
-    "conversationScopeHelp": "本会话默认继承机器人的策略。只接管需要不同的部分，其余继续跟随机器人。",
+    "conversationScopeHelp": "本对话默认继承机器人的策略。只接管需要不同的部分，其余继续跟随机器人。",
     "gaps": {
       "group-mention": "群里的 @ 不会命中任何条件。若希望它在群里回复，请开启「机器人被 @ 到」。",
       "no-rules": "没有开启任何条件，这个机器人不会回复任何消息。",
-      "plain-private": "未点名的私聊消息不会命中任何条件。若希望它回复一对一会话，请开启「任何私聊消息」。"
+      "plain-private": "未点名的私聊消息不会命中任何条件。若希望它回复一对一对话，请开启「任何私聊消息」。"
     },
     "overrideParts": {
-      "blockers": "本会话使用自己的拦截条件",
-      "rules": "本会话使用自己的触发条件",
+      "blockers": "本对话使用自己的拦截条件",
+      "rules": "本对话使用自己的触发条件",
       "storeUnmatched": "单独决定是否保留未命中的消息"
     },
     "removeAria": "移除",
@@ -2120,7 +2120,7 @@
         "placeholder": "部署"
       },
       "privateDefault": {
-        "help": "一对一会话里的每条消息，无需被点名。",
+        "help": "一对一对话里的每条消息，无需被点名。",
         "label": "任何私聊消息"
       },
       "regex": {
@@ -2215,8 +2215,8 @@
   },
   "usagePresence": {
     "badgeStale": "此机器人被设置为发布它无法发布的状态徽章，所以现在什么状态都没有发出去。",
-    "conversationHelp": "承载置顶用量卡片的会话 key（例如 lark:'<'adapterId>:'<'chatId>）。首次刷新时创建卡片，之后原地更新。",
-    "conversationLabel": "卡片会话",
+    "conversationHelp": "承载置顶用量卡片的对话 key（例如 lark:'<'adapterId>:'<'chatId>）。首次刷新时创建卡片，之后原地更新。",
+    "conversationLabel": "卡片对话",
     "enableHelp": "定期把本机的 token 用量（tokens、成本）发布到该平台——以用户名旁的状态徽章和/或原地更新的置顶卡片呈现。",
     "enableLabel": "在此平台展示 token 用量",
     "intervalLabel": "刷新间隔（分钟）",
@@ -2225,7 +2225,7 @@
     "modeBoth": "徽章 + 置顶卡片",
     "modeCard": "置顶卡片",
     "modeLabel": "展示方式",
-    "switchToCard": "改用会话内卡片",
+    "switchToCard": "改用对话内卡片",
     "targetsHelp": "状态徽章要挂载的平台用户 ID（每行一个），例如飞书 open_id（ou_…）。留空则只维护状态文案。",
     "targetsLabel": "徽章目标用户",
     "title": "用量状态",

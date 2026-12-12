@@ -345,8 +345,8 @@
     "interactionDurationP95": "归并交互耗时（p95）",
     "loafCount": "长动画帧数（LoAF）",
     "loafBlockingMs": "LoAF 阻塞时长",
-    "chatSwitchFirstOpenP95": "首次切换会话耗时（p95）",
-    "chatSwitchReopenP95": "重开会话切换耗时（p95）",
+    "chatSwitchFirstOpenP95": "首次切换对话耗时（p95）",
+    "chatSwitchReopenP95": "重开对话切换耗时（p95）",
     "operationSuccess": "成功操作数",
     "operationDroppedActiveCap": "掉样操作耗时（并发上限）",
     "operationTimingOmitted": "无耗时样本的操作数",
@@ -595,8 +595,8 @@
     "interactionDurationP95": "按浏览器 interactionId 归并后的单次交互最慢耗时，第 95 百分位。",
     "loafCount": "支持 LoAF 的浏览器引擎在该区间内观测到的长动画帧（>50 ms）数量。",
     "loafBlockingMs": "该区间内长动画帧超过 50 ms 的阻塞总时长。",
-    "chatSwitchFirstOpenP95": "点击未加载会话到完整历史绘制可见的耗时，第 95 百分位。",
-    "chatSwitchReopenP95": "切换到已缓存会话到内容绘制可见的耗时，第 95 百分位。",
+    "chatSwitchFirstOpenP95": "点击未加载对话到完整历史绘制可见的耗时，第 95 百分位。",
+    "chatSwitchReopenP95": "切换到已缓存对话到内容绘制可见的耗时，第 95 百分位。",
     "operationSuccess": "此区间内成功的已埋点操作数。",
     "operationDroppedActiveCap": "此区间内因达到 256 个在途计时上限而跳过详细耗时采样的操作数；完成、错误与取消次数仍会轻量计入。",
     "operationTimingOmitted": "此区间内未附带耗时样本的已完成操作数（并发上限溢出、未读流被 GC 回收或时钟不可用），用于对齐操作总数与直方图样本数。",
@@ -638,11 +638,11 @@
   },
   "rendererTimings": {
     "title": "渲染端耗时",
-    "description": "在本窗口中测得的用户可感知延迟：聊天轮次、React 提交及其他埋点操作。每个名称保留最近 60 条。",
+    "description": "在本窗口中测得的用户可感知延迟：对话轮次、React 提交及其他埋点操作。每个名称保留最近 60 条。",
     "filterLabel": "按类别筛选",
     "categories": {
       "all": "全部",
-      "chat": "聊天",
+      "chat": "对话",
       "react": "渲染",
       "other": "其他"
     },
@@ -725,7 +725,7 @@
       "title": "新建预算",
       "description": "预算保存后不可修改。如需调整阈值，请新建预算。",
       "name": "名称",
-      "namePlaceholder": "例如：聊天保持流畅",
+      "namePlaceholder": "例如：对话保持流畅",
       "source": "数据源",
       "metric": "指标",
       "aggregation": "聚合方式",
@@ -903,7 +903,7 @@
       },
       "storage": {
         "label": "存储",
-        "description": "聊天记录读写和会话列表读取。写入耗时包含队列等待和写入调用，不包含外层事务提交。"
+        "description": "聊天记录读写和对话列表读取。写入耗时包含队列等待和写入调用，不包含外层事务提交。"
       },
       "transport": {
         "label": "主机调用",
@@ -945,7 +945,7 @@
           "write": "写入聊天记录"
         },
         "sessions": {
-          "list": "读取会话列表"
+          "list": "读取对话列表"
         }
       },
       "transport": {

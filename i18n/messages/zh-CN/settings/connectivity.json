@@ -125,8 +125,8 @@
     "reachDirectHint": "这个邀请没有中继房间：设备必须直接访问上面的地址。到「云与中继」打开中继即可从任何地方配对。",
     "ownerWarning": "兑换这个邀请的设备会成为这台主机的所有者：可以打开终端、运行命令、管理密钥并管理主机。只给你自己的设备扫描，不要分享给他人。配对后可以在设备控制台收窄该设备的授权。",
     "restrictedToggle": "受限设备（零初始授权）",
-    "restrictedDescription": "配对后默认不拥有任何能力；随后在设备控制台中按工作区授予文件或会话访问权限（ADR-0245）。",
-    "restrictedWarning": "该邀请将注册一台零初始授权的受限设备。请在设备控制台中按工作区分配文件/会话权限；除非工作区运行在容器沙箱内，否则不要为其开启主机级 Shell 或 Agent 授权。"
+    "restrictedDescription": "配对后默认不拥有任何能力；随后在设备控制台中按工作区授予文件或对话访问权限（ADR-0245）。",
+    "restrictedWarning": "该邀请将注册一台零初始授权的受限设备。请在设备控制台中按工作区分配文件/对话权限；除非工作区运行在容器沙箱内，否则不要为其开启主机级 Shell 或 Agent 授权。"
   },
   "remoteHosts": {
     "registryTitle": "已登记的主机",
@@ -400,7 +400,7 @@
       "repository": "填写 owner/repo 或粘贴 https://github.com/owner/repo 仓库地址。当前账号须有权运行该仓库的 Actions。",
       "workflowRef": "包含五个匹配模板文件的分支，例如 main。请使用分支而非 tag。",
       "hostImage": "已发布的 Cognia Host 镜像。需要在 Host 上使用预装 Agent CLI 时，请选择 runtime-full。",
-      "agentBundleImage": "已发布的 Agent bundle 镜像，包含固定版本的 Agent 运行时和 sandbox helper。",
+      "agentBundleImage": "已发布的 Agent bundle 镜像，包含固定版本的 Agent 引擎和 sandbox helper。",
       "developmentImage": "已发布的开发镜像，包含项目工具链，且 libc 与 Agent bundle 兼容。",
       "signalingUrl": "可访问的 Cognia 信令服务器，使用 wss://。不能包含凭据、查询参数或 fragment。",
       "lifetimeMinutes": "可选择 60、120、240 分钟，或填写 10 至 330 的整数。租期结束前请导出工作成果。"

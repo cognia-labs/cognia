@@ -15,14 +15,14 @@
     "selectHint": "选择一个事件查看 payload。",
     "title": "实时事件流"
   },
-  "description": "配置代理如何渲染交互界面，并实时查看事件流。",
+  "description": "配置 Agent 如何渲染交互界面，并实时查看事件流。",
   "mcpBridge": {
     "notSeeded": "a2ui-bridge 尚未种子化 — 重启应用以升级到 schema v13。",
     "projection": {
       "agentHelp": "将 a2ui-bridge 投影到 {agent} 配置文件。",
-      "description": "将桥接镜像到各可写代理的用户级 MCP 配置。",
+      "description": "将桥接镜像到各可写 Agent 的用户级 MCP 配置。",
       "readOnly": "只读 — 配置路径不可写。",
-      "title": "外部代理投影"
+      "title": "外部 Agent 投影"
     },
     "status": {
       "description": "与每个 Claude Agent SDK 会话注册的进程内 MCP 服务器。",

@@ -25,7 +25,7 @@
   "filters": {
     "label": "筛选",
     "options": {
-      "branched": "分支会话",
+      "branched": "分支对话",
       "im": "IM 对话",
       "pinned": "已置顶",
       "running": "运行中",
@@ -38,11 +38,11 @@
     "unassigned": "未归入文件夹"
   },
   "kind": {
-    "label": "会话类型",
+    "label": "对话类型",
     "options": {
       "all": "全部类型",
       "dm": "对话",
-      "team": "团队"
+      "team": "群聊"
     }
   },
   "label": "筛选与排序",
@@ -61,20 +61,20 @@
   "searchScope": {
     "label": "搜索范围",
     "labelActive": "搜索范围 — 已放宽 {count} 项",
-    "hint": "决定搜索框能找到哪些会话。",
+    "hint": "决定搜索框能找到哪些对话。",
     "workspace": {
       "label": "工作区",
       "current": "当前工作区",
       "all": "全部工作区"
     },
-    "includeActive": "包含活跃会话",
-    "includeArchived": "包含已归档会话",
+    "includeActive": "包含活跃对话",
+    "includeArchived": "包含已归档对话",
     "content": "搜索消息内容",
     "contentHint": "需要 {count} 个字符，读取本机消息索引。"
   },
   "sections": {
     "location": "工作区与文件夹",
-    "agent": "Agent 与团队",
+    "agent": "Agent 与群聊",
     "model": "模型与提供商"
   },
   "selectedSummary": "已选 {count} 项",
@@ -91,9 +91,9 @@
     }
   },
   "team": {
-    "label": "团队",
-    "any": "任意团队",
-    "unassigned": "无团队"
+    "label": "群聊",
+    "any": "任意群聊",
+    "unassigned": "无群聊"
   },
   "views": {
     "label": "视图",

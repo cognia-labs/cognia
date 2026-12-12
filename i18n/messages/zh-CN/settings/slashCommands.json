@@ -4,7 +4,7 @@
     "localLacks": "当前构建无法访问命令目录。",
     "needsDesktop": "用户级命令位于 ~/.claude/commands，在所有工作区之外，因此只能在桌面端新建或编辑。",
     "noHost": "尚未配对任何主机，没有可写入的文件系统。先配对一台主机，才能编写项目级命令。",
-    "projectNeedsWorkspace": "先打开一个工作区，或让当前会话具备工作目录，才能编写项目级命令。"
+    "projectNeedsWorkspace": "先打开一个工作区，或让当前对话具备工作目录，才能编写项目级命令。"
   },
   "builtin": "内置 ({count})",
   "cancel": "取消",
@@ -38,7 +38,7 @@
     "nameLabel": "名称",
     "namePlaceholder": "例如 refactor",
     "previewLabel": "预览",
-    "projectNeedsCwd": "项目级命令需要当前会话已设置工作目录。",
+    "projectNeedsCwd": "项目级命令需要当前对话已设置工作目录。",
     "projectNotWritable": "项目级命令需要一台能写入该仓库的主机。",
     "removeTool": "移除 {tool}",
     "save": "保存",
@@ -46,9 +46,9 @@
     "saving": "保存中…",
     "scopeLabel": "作用域",
     "scopeProject": "项目级 (./.claude/commands)",
-    "scopeProjectHint": "写入当前会话的工作目录下。",
+    "scopeProjectHint": "写入当前对话的工作目录下。",
     "scopeUser": "用户级 (~/.claude/commands)",
-    "scopeUserHint": "本机所有会话都可使用。",
+    "scopeUserHint": "本机所有对话都可使用。",
     "titleCreate": "新建自定义命令",
     "titleEdit": "编辑自定义命令",
     "webModeBanner": "只读预览。保存需要桌面端，或已配对且打开工作区的主机。",
@@ -71,6 +71,6 @@
   },
   "title": "斜杠命令",
   "try": "复制到剪贴板",
-  "typeIntoComposer": "在聊天输入框中键入 `/{name}` 即可运行。",
+  "typeIntoComposer": "在对话输入框中键入 `/{name}` 即可运行。",
   "webModeBanner": "新建/编辑/删除自定义命令需要桌面端版本——浏览器中无文件系统写权限。"
 }

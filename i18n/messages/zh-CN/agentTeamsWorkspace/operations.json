@@ -73,7 +73,7 @@
     "failed": "失败",
     "cancelled": "已取消"
   },
-  "empty": "此团队尚无持久化运行。",
+  "empty": "此小队尚无持久化运行。",
   "environment": {
     "blocked": "已阻止：缺少 {capabilities}",
     "missing": "尚未选择不可变环境版本。",

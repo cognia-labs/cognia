@@ -72,7 +72,7 @@
     "notFoundTitle": "找不到这个 Bot",
     "notFoundBody": "链接指向的安装在这台设备上不存在。它可能已被卸载，或位于另一台主机上。",
     "noneInstalledTitle": "尚未安装 Bot",
-    "noneInstalledBody": "Bot 把事件源连接到智能体。从插件安装一个后，它的触发器、凭据与策略会显示在这里。"
+    "noneInstalledBody": "Bot 把事件源连接到 Agent。从插件安装一个后，它的触发器、凭据与策略会显示在这里。"
   },
   "executor": {
     "agent-turn": "单次 Agent 回合",
@@ -285,7 +285,7 @@
     "kind": {
       "derivedState": "状态变化",
       "event": "事件",
-      "interaction": "会话中被点名",
+      "interaction": "对话中被点名",
       "manual": "手动运行",
       "poll": "轮询",
       "schedule": "定时"

@@ -78,13 +78,13 @@
       "workflow": "工作流：{id}",
       "notification": "通知",
       "plugin": "插件：{id}",
-      "chat": "聊天回合",
+      "chat": "对话回合",
       "other": "其他：{id}",
       "team": "Agent Team：{name}",
       "bridge": "外部桥接客户端：{id}"
     },
     "kind": {
-      "conversation": "会话",
+      "conversation": "对话",
       "person": "成员",
       "mail": "邮件",
       "repository": "仓库",
@@ -141,11 +141,11 @@
       "github": {
         "label": "对 GitHub 写入执行",
         "shadowHelp": "关闭：运行、workflow、插件、Bot 或 gh 命令的每次 GitHub 写入都会检查并记录，但不改变任何结果。与消息和邮件的设置相互独立。",
-        "enforceHelp": "开启：无人值守地写入未被允许的仓库时会等待批准；聊天写入其来源以外的仓库时会询问；被人拒绝过的仓库，在该请求内一直被拒绝。",
+        "enforceHelp": "开启：无人值守地写入未被允许的仓库时会等待批准；对话写入其来源以外的仓库时会询问；被人拒绝过的仓库，在该请求内一直被拒绝。",
         "reportDescription": "最近 {days} 天内观察到的、写入未被任何授权允许的仓库的 GitHub 写入。你自己点按钮做的写入不列出。开启执行前，先允许你本意要写的仓库。",
         "reportEmpty": "不会有任何变化：观察到的每次 GitHub 写入，仓库都已被允许。",
         "confirmTitle": "对 GitHub 写入执行外发授权？",
-        "confirmBehaviour": "无人值守地写入未被允许的仓库时会等待批准，而不是直接写入；聊天写入其他仓库时会询问；某人的拒绝在该请求剩余部分内持续有效。消息与邮件保留各自的设置。"
+        "confirmBehaviour": "无人值守地写入未被允许的仓库时会等待批准，而不是直接写入；对话写入其他仓库时会询问；某人的拒绝在该请求剩余部分内持续有效。消息与邮件保留各自的设置。"
       },
       "browser": {
         "label": "对浏览器提交执行",
@@ -167,7 +167,7 @@
     "unrecognizedIntegrationRequests": "本机无法识别 {count} 个集成请求目标（{sends} 次写入）。直接请求无法等待批准。",
     "sites": {
       "title": "浏览器提交可到达的站点",
-      "description": "agent 在浏览器里向这些站点提交（表单、注册、发帖）时，无论来自聊天、定时任务还是 workflow，都不再询问。Bot 自己的名单也可以列站点，只对该 Bot 生效。输入的地址按整个站点列入。"
+      "description": "agent 在浏览器里向这些站点提交（表单、注册、发帖）时，无论来自对话、定时任务还是 workflow，都不再询问。Bot 自己的名单也可以列站点，只对该 Bot 生效。输入的地址按整个站点列入。"
     }
   },
   "sensitiveScreens": {

@@ -92,7 +92,7 @@
   },
   "agentFlow": {
     "hint": {
-      "detailed": "每个工具调用、推理块和子代理都完整展开，显示全部输入与输出。",
+      "detailed": "每个工具调用、推理块和子 Agent 都完整展开，显示全部输入与输出。",
       "simplified": "单行工具摘要，按需点击展开。",
       "standard": "运行时展开、完成后折叠的卡片。"
     },
@@ -495,7 +495,7 @@
       "serifLabel": "衬线字体"
     },
     "messageDisplay": {
-      "sectionLabel": "聊天消息展示"
+      "sectionLabel": "对话消息展示"
     },
     "motion": {
       "sectionLabel": "动效速度",
@@ -782,7 +782,7 @@
     "title": "外观"
   },
   "personalization": {
-    "description": "聊天欢迎页如何称呼你、展示多少内容。",
+    "description": "对话欢迎页如何称呼你、展示多少内容。",
     "hintsHelp": "会在欢迎页输入框里逐条打字展示，按 Tab 直接补全。留空则使用自动生成的建议。",
     "hintsLabel": "欢迎页输入提示",
     "hintsPlaceholder": "每行一条提示…",
@@ -900,9 +900,9 @@
   },
   "usageDisplay": {
     "hint": {
-      "detailed": "全部区块展开，附带额外列、每会话明细与原始快照。",
+      "detailed": "全部区块展开，附带额外列、每对话明细与原始快照。",
       "simplified": "仅显示关键统计卡片与当前窗口仪表，图表折叠为摘要。",
-      "standard": "完整仪表盘，含图表与模型、会话表格。"
+      "standard": "完整仪表盘，含图表与模型、对话表格。"
     },
     "label": "用量展示模式",
     "mode": {
@@ -1231,8 +1231,8 @@
         "label": "画布"
       },
       "chat": {
-        "desc": "仅聊天面板",
-        "label": "聊天区"
+        "desc": "仅对话面板",
+        "label": "对话区"
       },
       "global": {
         "desc": "不含侧栏",
@@ -1246,7 +1246,7 @@
     },
     "scopeAll": "整个应用",
     "scopeCanvas": "画布面板",
-    "scopeChat": "聊天面板",
+    "scopeChat": "对话面板",
     "scopeGlobal": "全局",
     "scopeLabel": "作用范围",
     "scopeSidebar": "侧栏",

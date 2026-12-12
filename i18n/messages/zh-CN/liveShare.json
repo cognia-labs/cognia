@@ -164,7 +164,7 @@
     "mount_read_only": "该文件夹只能读取，无法允许修改。",
     "mount_unavailable": "所选文件夹中有一个当前在此主机上不可用。",
     "not_found": "该访问已不存在。",
-    "policy_agent_disabled": "你的文件共享策略不允许智能体分享文件。",
+    "policy_agent_disabled": "你的文件共享策略不允许 Agent 分享文件。",
     "policy_credentials_disabled": "你的文件共享策略已关闭网络驱动器凭据。",
     "policy_exceeded": "此访问超出了当前的文件共享策略。",
     "policy_live_disabled": "你的文件共享策略已关闭文件的实时访问。",
@@ -175,8 +175,8 @@
     "session_inactive": "此对话已归档或删除，无法共享其文件。",
     "sftpgo_path_unmapped": "SFTPGo 看不到所选文件夹之一，请为其添加路径映射。",
     "sftpgo_unconfigured": "此主机未配置 SFTPGo。",
-    "shared_session_forbidden": "你在这个共享会话中的角色不允许分享其中的文件。",
-    "shared_session_unavailable": "无法向协作服务器确认你能否分享此会话的文件，请重试。",
+    "shared_session_forbidden": "你在这个共享对话中的角色不允许分享其中的文件。",
+    "shared_session_unavailable": "无法向协作服务器确认你能否分享此对话的文件，请重试。",
     "store_failed": "此主机无法保存更改，请重试。",
     "ttl_exceeds_policy": "该有效期超出了文件共享策略允许的上限。",
     "unknown": "出现问题：{message}",
@@ -234,7 +234,7 @@
       "suspended": "已暂停访问"
     },
     "untitled": "网络驱动器访问",
-    "byAgent": "由智能体创建",
+    "byAgent": "由 Agent 创建",
     "audience": {
       "members": "成员 · {role}及以上",
       "membersNamed": "{count, plural, other {# 位选定成员}}"

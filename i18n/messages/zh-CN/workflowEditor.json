@@ -16,7 +16,7 @@
     "clear": "清空对话",
     "clearCancel": "取消",
     "clearConfirm": "清空",
-    "clearConfirmDescription": "这个工作流的副驾驶会话中的所有消息都将被删除。下一次发送时会开启一个新的 agent 会话。",
+    "clearConfirmDescription": "这个工作流的副驾驶对话中的所有消息都将被删除。下一次发送时会开启一个新的 agent 对话。",
     "clearConfirmTitle": "清空这个工作流的对话？",
     "loading": "正在准备对话…",
     "mention": {
@@ -26,7 +26,7 @@
       "noResults": "没有匹配。",
       "nodesHeading": "节点"
     },
-    "noWorkflow": "打开一个工作流以启动 AI 协作会话。",
+    "noWorkflow": "打开一个工作流以启动 AI 协作对话。",
     "placeholder": "让工作流 AI 帮你构建、重构或诊断这张图。",
     "proposal": {
       "apply": "应用",
@@ -58,25 +58,25 @@
       "cancel": "取消",
       "description": "起一个方便日后定位这条线索的名字。",
       "empty": "名称不能为空",
-      "placeholder": "会话名称",
+      "placeholder": "对话名称",
       "save": "保存",
-      "success": "会话已重命名",
-      "title": "重命名会话"
+      "success": "对话已重命名",
+      "title": "重命名对话"
     },
     "session": {
       "cleared": "对话已清空",
-      "created": "已创建新会话",
+      "created": "已创建新对话",
       "defaultTag": "默认",
-      "delete": "删除会话",
-      "deleteDefaultBlocked": "默认工作流会话不能删除——请改用清空。",
-      "deleted": "会话已删除",
+      "delete": "删除对话",
+      "deleteDefaultBlocked": "默认工作流对话不能删除——请改用清空。",
+      "deleted": "对话已删除",
       "handlerDefault": "Copilot",
-      "new": "新建会话",
+      "new": "新建对话",
       "newDefault": "工作流对话",
       "newSuffixed": "{name} — 额外",
-      "placeholder": "选择一个会话",
-      "rename": "重命名会话",
-      "switchLabel": "切换会话"
+      "placeholder": "选择一个对话",
+      "rename": "重命名对话",
+      "switchLabel": "切换对话"
     },
     "starters": {
       "buildPrompt": "帮我搭建这个工作流。先问我它要完成什么，再给出节点和连线方案。",

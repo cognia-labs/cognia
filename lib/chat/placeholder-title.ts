@@ -21,8 +21,12 @@
 export const PLACEHOLDER_TITLES: ReadonlySet<string> = new Set([
   "New chat",
   "New conversation",
-  // zh-CN / zh-TW common defaults
+  // zh-CN / zh-TW common defaults: the current "新对话" / "新建对话" and
+  // the older 会话 / 聊天 forms that rows written before ADR-0270's
+  // terminology sweep still carry.
   "新对话",
+  "新建对话",
+  "新会话",
   "新聊天",
   "新建会话",
   "新建聊天",

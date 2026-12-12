@@ -106,7 +106,7 @@
     "options": {
       "artifacts": "产物",
       "indexedDB": "其他数据库内容",
-      "sessions": "聊天会话",
+      "sessions": "对话",
       "settings": "应用设置"
     },
     "preset": {
@@ -123,7 +123,7 @@
     "types": {
       "all": "全部（含插件）",
       "full": "完整备份",
-      "sessions": "仅会话",
+      "sessions": "仅对话",
       "settings": "仅设置"
     },
     "defaultTaskName": "定时备份",
@@ -198,7 +198,7 @@
       "webhook": "Webhook"
     },
     "reasons": {
-      "im-target-missing": "未配置 IM 会话目标",
+      "im-target-missing": "未配置 IM 对话目标",
       "notifications-disabled": "未启用通知",
       "routine-maintenance": "例行维护通知已静默",
       "unchanged": "已抑制：监测结果无变化",
@@ -230,7 +230,7 @@
   "configuration": "配置",
   "confirm": "确认",
   "connectorDigestNotFound": "未找到该连接器摘要任务。",
-  "conversation": "会话",
+  "conversation": "对话",
   "create": "创建",
   "createFirst": "创建第一个任务",
   "createSystemTask": "创建系统任务",
@@ -338,14 +338,14 @@
   "eventTypePlaceholder": "例如 message.created、workflow.completed",
   "eventTypePresetLabel": "内置事件类型",
   "eventTypePresets": {
-    "agent:completed": "代理任务完成",
+    "agent:completed": "Agent 任务完成",
     "backup:completed": "备份完成",
     "backup:needed": "需要备份",
     "connector:outbound": "有消息待发送时",
     "custom": "自定义",
-    "session:completed": "会话已结束",
-    "session:created": "会话已创建",
-    "session:deleted": "会话已删除",
+    "session:completed": "对话已结束",
+    "session:created": "对话已创建",
+    "session:deleted": "对话已删除",
     "sync:completed": "同步完成",
     "sync:failed": "同步失败",
     "sync:started": "同步开始",
@@ -551,8 +551,8 @@
   },
   "notifyDueReminder": "到点时提醒我",
   "notifyDueReminderEventHint": "到点提醒只在按时间触发的任务上生效，事件任务没有到点时间。",
-  "notifyImConversation": "IM 会话",
-  "notifyImConversationHint": "留空则使用设置里的全局运维频道。该会话需已开启主动推送才会收到消息。",
+  "notifyImConversation": "IM 对话",
+  "notifyImConversationHint": "留空则使用设置里的全局运维频道。该对话需已开启主动推送才会收到消息。",
   "notifyImConversationPlaceholder": "例如 slack:ops-bot:C012AB3CD",
   "notifyOn": "通知时机",
   "notifyOnComplete": "完成时通知",
@@ -636,13 +636,13 @@
     "additionalDirectories": {
       "heading": "附加目录"
     },
-    "agentMode": "代理模式",
+    "agentMode": "Agent 模式",
     "agentTeam": {
-      "persistenceHelp": "实时团队不会在应用重启后保留——请在运行中的会话内调度团队，或先持久化其定义。",
-      "teamId": "智能体团队",
-      "teamIdPlaceholder": "选择或粘贴团队 ID",
+      "persistenceHelp": "实时小队不会在应用重启后保留——请在运行中的对话内调度小队，或先持久化其定义。",
+      "teamId": "小队",
+      "teamIdPlaceholder": "选择或粘贴小队 ID",
       "ultracode": "Ultracode 编排",
-      "ultracodeHelp": "为本次运行强制使用 ultracode 编排器，而非团队默认模式。"
+      "ultracodeHelp": "为本次运行强制使用 ultracode 编排器，而非小队默认模式。"
     },
     "appendSystemPromptHeading": "追加系统提示",
     "appendSystemPromptHelp": "拼接在已解析的系统提示之后——适合在不修改角色的前提下加入本次专用提醒。",
@@ -653,9 +653,9 @@
     "effort": "推理强度",
     "effortUseDefault": "使用默认值",
     "errors": {
-      "agentIdRequired": "外部代理必填",
+      "agentIdRequired": "外部 Agent 必填",
       "characterIdRequired": "agent 任务必须选择角色",
-      "conversationKeyRequired": "IM 推送任务需要会话键",
+      "conversationKeyRequired": "IM 推送任务需要对话键",
       "imPushTextRequired": "需要消息文本（或 segments）",
       "inputsInvalidJson": "输入必须是合法的 JSON",
       "objectiveRequired": "goal 任务必须填写目标",
@@ -663,17 +663,17 @@
       "promptRequired": "提示词不能为空",
       "segmentsInvalid": "segments 必须是非空的消息片段 JSON 数组",
       "skillIdRequired": "skill 任务必须选择技能",
-      "teamIdRequired": "agent-team 任务必须选择团队",
+      "teamIdRequired": "agent-team 任务必须选择小队",
       "workflowIdRequired": "工作流任务需要选择工作流",
       "commandRequired": "必须填写命令。",
       "cwdRequired": "必须填写工作目录。"
     },
     "externalAgent": {
-      "agentId": "外部代理",
-      "agentIdPlaceholder": "选择或粘贴代理 ID",
+      "agentId": "外部 Agent",
+      "agentIdPlaceholder": "选择或粘贴 Agent ID",
       "cwd": "工作目录",
       "cwdPlaceholder": "/项目/路径",
-      "noAgentsHelp": "尚未配置任何外部代理，请先在设置 → 外部代理中添加。",
+      "noAgentsHelp": "尚未配置任何外部 Agent，请先在设置 → 外部 Agent 中添加。",
       "timeoutMs": "超时 (毫秒)",
       "timeoutMsPlaceholder": "默认沿用任务超时"
     },
@@ -689,17 +689,17 @@
       "timeoutMinutes": "超时 (分钟)"
     },
     "imPush": {
-      "conversationKey": "会话键",
-      "conversationKeyHelp": "机器人必须已与该会话有过消息往来（已持久化投递目标），且该会话的设置中已开启主动推送。",
+      "conversationKey": "对话键",
+      "conversationKeyHelp": "机器人必须已与该对话有过消息往来（已持久化投递目标），且该对话的设置中已开启主动推送。",
       "conversationKeyPlaceholder": "例如 lark:oc_xxx",
-      "guardrails": "护栏：消息离开应用前经过 PII 门控，会话的主动推送开关会被强制校验，每次执行都带幂等键，重试不会重复发送。",
+      "guardrails": "护栏：消息离开应用前经过 PII 门控，对话的主动推送开关会被强制校验，每次执行都带幂等键，重试不会重复发送。",
       "idempotencyKey": "幂等键",
       "idempotencyKeyPlaceholder": "默认为 任务ID:执行ID",
       "segments": "原始 segments（JSON，可选）",
       "segmentsHelp": "高级：MessageSegment[] 数组用于富内容。留空则发送纯文本。",
       "text": "消息",
       "textIgnoredHint": "提供原始 segments 时此项被忽略。",
-      "textPlaceholder": "要推送到该会话的文本"
+      "textPlaceholder": "要推送到该对话的文本"
     },
     "jsonPlaceholder": "'{'\"key\": \"value\"'}'",
     "maxTurns": "最大轮次",
@@ -715,29 +715,29 @@
     "modelPlaceholder": "claude-opus-4-7",
     "permissionMode": "权限模式",
     "plan": {
-      "planId": "智能体计划",
+      "planId": "Agent 计划",
       "planIdPlaceholder": "选择或粘贴计划 ID",
       "replanOnFailure": "失败时自动重规划",
       "replanOnFailureHelp": "步骤失败时，将计划修复为新草稿（受计划的精修预算上限约束）。"
     },
     "prompt": "提示词",
-    "promptPlaceholder": "希望代理做什么？",
-    "sessionId": "已有会话 ID",
-    "sessionIdPlaceholder": "留空则自动创建新会话",
-    "sessionTitle": "会话标题（仅新建时生效）",
+    "promptPlaceholder": "希望 Agent 做什么？",
+    "sessionId": "已有对话 ID",
+    "sessionIdPlaceholder": "留空则自动创建新对话",
+    "sessionTitle": "对话标题（仅新建时生效）",
     "sessionTitlePlaceholder": "默认为 \"{name} (scheduled)\"",
     "skill": "技能",
     "skillNone": "不附加技能",
     "skillPlaceholder": "选择一个技能",
-    "team": "团队",
-    "teamHelp": "设置后，调度器会创建团队会话并让团队路由器分发给成员。",
-    "teamNone": "直接会话（不绑定团队）",
-    "teamPlaceholder": "选择团队",
+    "team": "群聊",
+    "teamHelp": "设置后，调度器会创建群聊并让群聊路由器分发给成员。",
+    "teamNone": "直接对话（不绑定群聊）",
+    "teamPlaceholder": "选择群聊",
     "tools": {
       "allowedHeading": "允许的工具（与角色/模式/技能工具集合并）",
       "allowedHelp": "可填 Read、Write、Bash 等内置工具名；MCP 工具遵循 mcp__server__tool 命名。",
       "disallowedHeading": "禁用的工具",
-      "disallowedHelp": "会追加到智能体自身的禁用列表中，不会重新放开智能体、工具过滤器或受限模式已禁用的工具。",
+      "disallowedHelp": "会追加到 Agent 自身的禁用列表中，不会重新放开 Agent、工具过滤器或受限模式已禁用的工具。",
       "heading": "工具白/黑名单"
     },
     "webhookUrl": "Webhook URL",
@@ -775,7 +775,7 @@
       "maxRuntimePlaceholder": "不限制",
       "maxRuntimeHelp": "超过这个时长仍在运行的进程会被结束。留空表示一直运行到自然结束或应用关闭。"
     },
-    "permissionModeCapHelp": "本次运行的权限上限：只能降低智能体的权限模式，不能提高。",
+    "permissionModeCapHelp": "本次运行的权限上限：只能降低 Agent 的权限模式，不能提高。",
     "permissionProfile": {
       "heading": "无人值守时",
       "help": "此任务的运行无需询问即可执行的操作。需要你确认的请求会暂停运行并向你的手机发送审批；30 分钟内无人回应则拒绝。"
@@ -945,7 +945,7 @@
         "onError": "失败时通知",
         "onStart": "开始时通知",
         "opsChannel": "全局运维会话",
-        "opsChannelHint": "当任务本身没有指定会话时，任务的聊天通知会送到这里。没有设置时这类通知无处可去 —— 包括原会话已被删除的任务失败通知。",
+        "opsChannelHint": "当任务本身没有指定对话时，任务的聊天通知会送到这里。没有设置时这类通知无处可去 —— 包括原对话已被删除的任务失败通知。",
         "opsChannelPlaceholder": "例如 telegram:-1001234567890",
         "testCta": "测试 {channel}",
         "testFailure": "{channel} 测试失败：{error}",
@@ -1018,7 +1018,7 @@
     "name": "名称",
     "nextRun": "下次运行"
   },
-  "sourceConversationMissing": "来源 IM 会话已不再绑定聊天会话。",
+  "sourceConversationMissing": "来源 IM 对话已不再绑定对话。",
   "sourceLoadFailed": "无法加载：{kinds}",
   "stackTrace": "堆栈跟踪",
   "startedAt": "开始时间",
@@ -1069,12 +1069,12 @@
   "taskPayload": "任务负载",
   "taskType": "任务类型",
   "taskTypes": {
-    "agent": "AI 代理",
-    "agent-team": "智能体团队",
+    "agent": "AI Agent",
+    "agent-team": "小队",
     "ai-generation": "AI 生成",
     "background-command": "后台命令",
     "backup": "备份",
-    "chat": "聊天",
+    "chat": "对话",
     "connection:housekeeping:callback-bindings": "回调绑定清理",
     "connection:housekeeping:clock": "连接器维护时钟",
     "connection:housekeeping:connector-retention": "连接器数据保留",
@@ -1085,7 +1085,7 @@
     "connection:scheduled:digest": "定时摘要",
     "conversation-auto-archive": "对话自动归档",
     "custom": "自定义",
-    "external-agent": "外部代理 (ACP)",
+    "external-agent": "外部 Agent (ACP)",
     "files-trash-purge": "文件回收站清理",
     "github-issue-sync": "GitHub Issue 同步",
     "external-sync-renewal": "外部同步续租（未启用：暂无内置提供方）",
@@ -1444,12 +1444,12 @@
     "names": {
       "fire-delay": "触发延迟",
       "executor-load": "加载执行器",
-      "session": "会话",
-      "send-options": "智能体选项",
+      "session": "对话",
+      "send-options": "Agent 选项",
       "workspace-lease": "工作区",
       "environment-setup": "环境初始化",
       "first-response": "首次响应",
-      "turn": "智能体回合"
+      "turn": "Agent 回合"
     }
   },
   "unifiedNames": {
@@ -1509,7 +1509,7 @@
     "hint": "按回车或逗号添加标签。在列表搜索中使用 #标签 只匹配标签。"
   },
   "payloadSummary": {
-    "session": "会话",
+    "session": "对话",
     "allowedTools": "允许的工具",
     "disallowedTools": "禁用的工具",
     "disabledSkills": "禁用的技能",

@@ -20,7 +20,7 @@
       "chat": "模型调用",
       "embeddings": "向量嵌入",
       "execute_tool": "工具调用",
-      "invoke_agent": "智能体运行",
+      "invoke_agent": "Agent 运行",
       "invoke_workflow": "工作流运行",
       "retrieval": "检索"
     },
@@ -30,8 +30,8 @@
       "server": "服务端"
     },
     "surface": {
-      "agent-rpc": "智能体 RPC",
-      "agent-team": "智能体团队",
+      "agent-rpc": "Agent RPC",
+      "agent-team": "小队",
       "chat": "对话",
       "connector": "连接器",
       "embedding": "向量嵌入",

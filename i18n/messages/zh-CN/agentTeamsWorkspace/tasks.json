@@ -7,11 +7,11 @@
     "denied": {
       "blocked-column": "「已阻塞」列由依赖关系自动管理，卡片会随依赖完成自动进出。",
       "illegal-transition": "不允许从当前列移动到该列。",
-      "runtime-owned": "团队正在执行此任务——暂停运行后才能移动。",
+      "runtime-owned": "小队正在执行此任务——暂停运行后才能移动。",
       "task-not-found": "任务已不存在。"
     },
     "empty": {
-      "description": "先加第一个任务；团队开始认领后，看板会自己填满。",
+      "description": "先加第一个任务；小队开始认领后，看板会自己填满。",
       "title": "这块看板还没有任务"
     },
     "emptyColumn": "暂无任务",
@@ -31,7 +31,7 @@
     "viewList": "列表视图",
     "viewToggle": "任务视图",
     "wip": "进行中 {active}/{capacity}",
-    "wipOver": "活跃任务数超过团队并发能力（{capacity}）。"
+    "wipOver": "活跃任务数超过小队并发能力（{capacity}）。"
   },
   "cancel": "取消",
   "comments": {

@@ -117,9 +117,9 @@
     "plaintextConfirmBody": "此备份将包含未加密数据。导出前请验证你的身份。",
     "plaintextConfirmTitle": "要导出明文备份吗？",
     "previewBackend": "来自 {backend}（应用 {appVersion}）— 导出于 {exportedAt}",
-    "quickSessionBody": "把一个或多个会话打包为 ZIP（Markdown / JSON / HTML / 纯文本）。",
+    "quickSessionBody": "把一个或多个对话打包为 ZIP（Markdown / JSON / HTML / 纯文本）。",
     "quickSessionButton": "批量导出…",
-    "quickSessionTitle": "快速会话导出",
+    "quickSessionTitle": "快速对话导出",
     "reminder": {
       "bodyKnownLast": "上次成功备份是在 {days} 天前。",
       "bodyNeverBackedUp": "你还没有备份过。加密备份只需几秒即可完成，可避免 IndexedDB 被重置导致的数据丢失。",
@@ -171,11 +171,11 @@
       "domains": {
         "artifacts": "Artifact 与画布",
         "connectors": "MCP 服务器与连接器",
-        "library": "技能、角色、团队与模板",
+        "library": "技能、角色、群聊与模板",
         "memories": "记忆",
         "plugins": "插件",
         "retrieval": "检索配置",
-        "sessions": "会话",
+        "sessions": "对话",
         "settings": "设置与应用状态",
         "twin": "数字分身"
       },
@@ -228,12 +228,12 @@
       "pet": "桌面宠物",
       "plugin": "插件与扩展",
       "preset": "提示词预设",
-      "session": "会话",
+      "session": "对话",
       "settings": "设置",
       "site": "站点",
       "skill": "技能",
       "system": "系统",
-      "team": "团队",
+      "team": "群聊",
       "telemetry": "追踪与诊断",
       "ttsKey": "TTS 密钥",
       "vector": "向量库",
@@ -263,7 +263,7 @@
     "deepDesc": "删除临时数据以及超过 7 天的审计记录和备份历史，保留普通对话消息。",
     "deepWarning": "保留普通对话消息；已删除的记录无法恢复。",
     "deletedItems": "已删除条目",
-    "desc": "清理过期或临时数据来释放空间，不会影响你的会话内容。",
+    "desc": "清理过期或临时数据来释放空间，不会影响你的对话内容。",
     "done": "完成",
     "errors": "{count, plural, =1 {发生 1 个错误} other {发生 # 个错误}}",
     "failed": "清理未能完成。",
@@ -348,12 +348,12 @@
   "clearConfirmAction": "永久删除",
   "clearConfirmBody": "此操作不可撤销。请在下方输入 DELETE 进行确认。",
   "clearConfirmTitle": "确认永久删除？",
-  "clearHint": "彻底从此设备删除选中的数据。内置角色 / 技能 / 团队会自动重新种子。",
+  "clearHint": "彻底从此设备删除选中的数据。内置角色 / 技能 / 群聊会自动重新种子。",
   "clearSuccess": "已清空。",
   "clearTargetLabel": "目标",
   "clearTitle": "清空数据",
   "clearing": "清空中…",
-  "description": "导出、导入或清空本地数据。所有会话和设置都保存在浏览器 IndexedDB 中，除非你主动选择，否则不会离开设备。",
+  "description": "导出、导入或清空本地数据。所有对话和设置都保存在浏览器 IndexedDB 中，除非你主动选择，否则不会离开设备。",
   "domain": {
     "a2ui": {
       "body": "用户保存的小程序、模板与调试器事件日志。",
@@ -374,10 +374,10 @@
       "title": "活动 Agent"
     },
     "agentTeamsLayout": {
-      "body": "团队模板、默认配置与工作区布局（与 Dexie team 行不同）。",
-      "importBody": "恢复 Agent 团队工作区布局与模板。",
-      "importTitle": "导入 Agent 团队工作区",
-      "title": "Agent 团队工作区"
+      "body": "小队模板、默认配置与工作区布局（不含群聊数据）。",
+      "importBody": "恢复小队工作区布局与模板。",
+      "importTitle": "导入小队工作区",
+      "title": "小队工作区"
     },
     "artifacts": {
       "body": "生成产物及其完整版本历史。",
@@ -423,7 +423,7 @@
     },
     "comingSoon": "即将上线",
     "customModes": {
-      "body": "用户自定义的聊天模式与工具白名单。",
+      "body": "用户自定义的对话模式与工具白名单。",
       "importBody": "恢复你的自定义模式。",
       "importTitle": "导入自定义模式",
       "title": "自定义模式"
@@ -447,7 +447,7 @@
       "importTitle": "导入外部 Agent",
       "title": "外部 Agent"
     },
-    "externalBody": "拖入 ChatGPT、Claude 或 Gemini 的导出文件，把会话引入 Cognia。ChatGPT 的分支会被线性化，Bard / Gemini 活动日志会按时间间隔分组成单独会话。",
+    "externalBody": "拖入 ChatGPT、Claude 或 Gemini 的导出文件，把对话引入 Cognia。ChatGPT 的分支会被线性化，Bard / Gemini 活动日志会按时间间隔分组成单独对话。",
     "externalTitle": "从其他助手导入",
     "importDomainMismatch": "文件属于 {actual}，与 {expected} 不匹配。",
     "importLoaded": "已加载 {domain}（导出于 {exportedAt}）。请选择策略后点击应用。",
@@ -512,9 +512,9 @@
     },
     "teams": {
       "body": "多角色编排。",
-      "importBody": "添加或替换自定义团队。内置团队受保护。",
-      "importTitle": "导入团队",
-      "title": "团队"
+      "importBody": "添加或替换自定义群聊。内置群聊受保护。",
+      "importTitle": "导入群聊",
+      "title": "群聊"
     },
     "theme": {
       "body": "主题、字号、语言、动效偏好。",
@@ -524,7 +524,7 @@
     }
   },
   "exportButton": "导出到文件…",
-  "exportHint": "把角色、技能、团队、预设和 MCP 服务器打包成一份 JSON。会话和 API 密钥默认不包含，需要时勾选。",
+  "exportHint": "把角色、技能、群聊、预设和 MCP 服务器打包成一份 JSON。对话和 API 密钥默认不包含，需要时勾选。",
   "exportSuccess": "已导出。",
   "exportTitle": "导出",
   "exporting": "导出中…",
@@ -620,15 +620,15 @@
     "warning": "警告"
   },
   "importButton": "选择文件…",
-  "importHint": "读取此前导出的 JSON 文件并合并进本地数据。内置角色 / 技能 / 团队永远不会被覆盖。",
+  "importHint": "读取此前导出的 JSON 文件并合并进本地数据。内置角色 / 技能 / 群聊永远不会被覆盖。",
   "importSuccess": "已导入。",
   "importTitle": "导入",
   "includeApiKey": "包含 API 密钥",
   "includeApiKeyHint": "明文嵌入 Anthropic API 密钥，仅用于可信任的备份。",
-  "includeBuiltIns": "包含内置角色 / 技能 / 团队",
+  "includeBuiltIns": "包含内置角色 / 技能 / 群聊",
   "includeBuiltInsHint": "默认关闭 —— 导入时内置项会自动重新填充。开启后会保留你对内置项做过的覆写。",
-  "includeSessions": "包含会话",
-  "includeSessionsHint": "把所有会话与消息一起导出，文件可能较大。",
+  "includeSessions": "包含对话",
+  "includeSessionsHint": "把所有对话与消息一起导出，文件可能较大。",
   "keyringFollowup": "API 密钥存储将在后续版本由 IndexedDB 迁移到系统钥匙串。详见 KEYRING_MIGRATION.md。",
   "loading": "载入中…",
   "mergeStrategyLabel": "若 id 已存在",
@@ -663,10 +663,10 @@
         "messages": "消息",
         "promptPresets": "提示词预设",
         "sessionState": "会话状态",
-        "sessions": "会话",
+        "sessions": "对话",
         "skillResources": "技能资源",
         "skills": "技能",
-        "teams": "团队",
+        "teams": "群聊",
         "workspaceApprovals": "工作区批准"
       },
       "title": "存储用量",
@@ -694,8 +694,8 @@
       "title": "活动 Agent"
     },
     "agentTeams": {
-      "body": "团队模板与工作区布局。",
-      "title": "Agent 团队工作区"
+      "body": "小队模板与工作区布局。",
+      "title": "小队工作区"
     },
     "artifacts": {
       "body": "生成产物及版本历史。",
@@ -958,7 +958,7 @@
       "workflowAppData": "工作流应用数据",
       "siteArtifacts": "站点产物",
       "syncTombstones": "同步删除标记",
-      "sessionSideChats": "会话侧聊"
+      "sessionSideChats": "对话侧聊"
     }
   },
   "retention": {

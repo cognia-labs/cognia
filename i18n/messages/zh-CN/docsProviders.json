@@ -62,7 +62,7 @@
     "connectSucceeded": "已连接 Google Workspace。",
     "connectedAs": "已连接：{email}",
     "connecting": "等待授权…",
-    "description": "在聊天中用 @ 引用飞书与 Google 文档。",
+    "description": "在对话中用 @ 引用飞书与 Google 文档。",
     "desktopOnly": "仅桌面端可用。",
     "disconnect": "断开连接",
     "disconnectFailed": "未能完成断开连接：{reason}",

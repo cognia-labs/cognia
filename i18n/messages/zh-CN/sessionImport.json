@@ -5,7 +5,7 @@
   "cardBody": "从本机已安装的编程助手导入历史会话，或导入导出的会话文件。",
   "cardTitle": "编程 Agent 会话",
   "close": "关闭",
-  "description": "把命令行编程助手的会话记录导入 Cognia，成为可继续对话的会话。",
+  "description": "把命令行编程助手的会话记录导入 Cognia，成为可继续的对话。",
   "deselectAll": "清除选择",
   "doneBody": "已添加 {sessions, plural, one {# 个对话} other {# 个对话}}，共 {messages, plural, one {# 条消息} other {# 条消息}}。",
   "doneTitle": "导入完成",
@@ -22,9 +22,9 @@
     },
     "fidelityHint": {
       "contextual": "以转录重放为种子创建新会话继续。",
-      "native-exact": "运行时可将该会话作为其自身会话精确恢复。",
-      "structured": "文本与工具历史可携带；运行时私有状态不可携带。",
-      "summary-only": "仅携带会话摘要。",
+      "native-exact": "引擎可将该会话作为其自身会话精确恢复。",
+      "structured": "文本与工具历史可携带；引擎私有状态不可携带。",
+      "summary-only": "仅携带对话摘要。",
       "unsupported": "该来源不支持此方向的转换。"
     },
     "lossCount": "{count} 项未能携带",

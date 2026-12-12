@@ -45,13 +45,13 @@
     "unsnooze": "取消暂停"
   },
   "collab": {
-    "approvalRequestedFallback": "共享会话中有一个运行正在等待你处理。",
+    "approvalRequestedFallback": "共享对话中有一个运行正在等待你处理。",
     "approvalRequestedTitle": "{actor} 请求你审批",
-    "breakGlassReadFallback": "组织管理员以紧急访问打开了你所在的会话，此次读取已写入审计。",
-    "breakGlassReadTitle": "{actor} 以紧急访问读取了一个共享会话",
+    "breakGlassReadFallback": "组织管理员以紧急访问打开了你所在的对话，此次读取已写入审计。",
+    "breakGlassReadTitle": "{actor} 以紧急访问读取了一个共享对话",
     "genericTitle": "{actor} 给你发来一条通知",
     "invitedBody": "打开后可接受或拒绝邀请。",
-    "invitedTitle": "{actor} 邀请你加入共享会话",
+    "invitedTitle": "{actor} 邀请你加入共享对话",
     "issueAssignedTitle": "{actor} 给你分配了一个议题",
     "issueFallback": "打开共享议题看板查看。",
     "issueMentionedTitle": "{actor} 在议题中提到了你",
@@ -87,9 +87,9 @@
     "approvalBody": "「{title}」正在等待你的审批。",
     "approvalBodyUnnamed": "有对话正在等待你的审批。",
     "approvalTitle": "Cognia · 需要审批",
-    "errorBody": "会话以错误结束。",
+    "errorBody": "对话以错误结束。",
     "errorBodyNamed": "「{title}」以错误结束。",
-    "errorTitle": "Cognia · 会话出错",
+    "errorTitle": "Cognia · 对话出错",
     "readyBody": "Claude 已生成完成。",
     "readyBodyNamed": "「{title}」已完成。",
     "readyTitle": "Cognia · 回复就绪"
@@ -101,13 +101,13 @@
     "3h": "3 小时"
   },
   "sources": {
-    "agent-team": "智能体团队",
+    "agent-team": "小队",
     "collab": "协作",
     "connector": "消息",
     "issue": "议题",
     "plugin": "插件",
     "scheduler": "计划任务",
-    "session": "会话",
+    "session": "对话",
     "site": "站点",
     "system": "系统",
     "workflow": "工作流"

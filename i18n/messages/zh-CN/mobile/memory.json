@@ -1,6 +1,6 @@
 {
   "empty": "暂无记忆",
-  "emptyDescription": "聊天时值得保留的关于你的事实会保存在这里。也可以在对话中输入 /remember。",
+  "emptyDescription": "对话时值得保留的关于你的事实会保存在这里。也可以在对话中输入 /remember。",
   "noMatches": "没有匹配的记忆",
   "noMatchesDescription": "换个词或筛选条件试试。"
 }

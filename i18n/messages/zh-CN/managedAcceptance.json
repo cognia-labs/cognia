@@ -12,7 +12,7 @@
   "cancel": "取消验收",
   "cancelTitle": "取消此次验收？",
   "cancelDescription": "Host 将结束委派并销毁桌面。已保存的证据仍保留在结果中。",
-  "sourceMissing": "本地已找不到来源会话，此次验收已取消。",
+  "sourceMissing": "本地已找不到来源对话，此次验收已取消。",
   "runFailed": "无法开始验收或连接子会话。已知已启动的验收已取消；重试前请刷新状态。",
   "cancelFailed": "无法确认取消成功。请刷新此验收并再次取消，以确认桌面清理完成。",
   "statusFailed": "无法刷新验收状态，请检查所属 Host。",

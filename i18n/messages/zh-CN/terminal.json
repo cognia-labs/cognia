@@ -437,7 +437,7 @@
       "rename": "重命名 tab",
       "restart": "重启",
       "selectAll": "全选",
-      "trustAgent": "信任此 tab 的智能体",
+      "trustAgent": "信任此 tab 的 Agent",
       "reconnect": "重新连接",
       "browseSshFiles": "通过 SFTP 浏览文件",
       "editSshHost": "编辑 SSH 主机",

@@ -52,7 +52,7 @@
   },
   "settings": {
     "title": "框选区域",
-    "description": "冻结当前屏幕后吸附窗口或控件，或拖出一块区域，作为图片或控件引用加入聊天。",
+    "description": "冻结当前屏幕后吸附窗口或控件，或拖出一块区域，作为图片或控件引用加入对话。",
     "defaultOffNote": "在 {platform} 上通过实机验收前默认关闭。",
     "enabled": "启用框选区域",
     "elementSnap": "吸附到控件",

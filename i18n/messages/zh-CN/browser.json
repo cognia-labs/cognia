@@ -24,7 +24,7 @@
     "text": "替换文本"
   },
   "agent": {
-    "driving": "智能体操作中",
+    "driving": "Agent 操作中",
     "human": "你在操作",
     "lastAction": "最近操作：{action}"
   },
@@ -37,7 +37,7 @@
     "cancel": "取消",
     "failed": "评论发送失败",
     "hint": "Esc 关闭 · Ctrl+Enter 发送",
-    "noSession": "请先打开一个对话会话",
+    "noSession": "请先打开一个对话",
     "placeholder": "描述你想要的修改…",
     "send": "发送到对话",
     "sent": "已发送到对话",

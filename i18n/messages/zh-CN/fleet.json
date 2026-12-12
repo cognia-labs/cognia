@@ -11,7 +11,7 @@
     "actionError": {
       "callFailed": "操作未生效，请重试。",
       "emptyInput": "请先输入内容。",
-      "interrupt_identity_mismatch": "该进程已不是目标代理，未发送任何信号。",
+      "interrupt_identity_mismatch": "该进程已不是目标 Agent，未发送任何信号。",
       "interrupt_not_running": "该会话已不可达。",
       "interrupt_unsupported": "当前平台不支持中断。",
       "noRoute": "该任务没有可打开的页面。",
@@ -58,15 +58,15 @@
       "chat": "打开所属对话",
       "external": "打开所属会话",
       "run": "打开运行控制台",
-      "team": "打开团队工作区",
+      "team": "打开小队工作区",
       "gate": "打开审批"
     },
     "openTranscript": "在文件管理器中显示记录",
     "source": {
       "chat": "对话",
-      "external": "外部代理",
+      "external": "外部 Agent",
       "run": "运行",
-      "team": "团队",
+      "team": "小队",
       "gate": "审批"
     },
     "state": {
@@ -177,7 +177,7 @@
       "working": "工作中…"
     },
     "subagentBackground": "后台",
-    "subagents": "{count} 个子代理",
+    "subagents": "{count} 个子 Agent",
     "waitingFor": "已等待 {duration}",
     "you": "你："
   }

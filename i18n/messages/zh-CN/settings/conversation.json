@@ -19,7 +19,7 @@
       "hintQueue": "回复运行中，Enter 会把消息排到下一轮单独发送；{alternate} 改为插入当前轮。"
     },
     "compactLayout": {
-      "hint": "使用更紧凑的输入区布局，为会话内容留出更多空间。",
+      "hint": "使用更紧凑的输入区布局，为对话内容留出更多空间。",
       "label": "使用紧凑输入区布局",
       "supersededBySkin": "已由所选的输入框风格接管，由它决定布局。"
     },
@@ -103,8 +103,8 @@
   "description": "自动生成标题并配置时间线缩略图。",
   "effortPreferences": {
     "defaultLevel": {
-      "hint": "每个新会话的起始思考强度。选择「自动」则由模型自行决定。",
-      "label": "新会话默认档"
+      "hint": "每个新对话的起始思考强度。选择「自动」则由模型自行决定。",
+      "label": "新对话默认档"
     },
     "description": "输入框推理深度控件的默认设置。",
     "importedDefault": {
@@ -114,7 +114,7 @@
     },
     "title": "思考强度",
     "visibleTiers": {
-      "hint": "隐藏用不到的档位可以缩短滑轨。已经在使用隐藏档位的会话仍按原深度运行。",
+      "hint": "隐藏用不到的档位可以缩短滑轨。已经在使用隐藏档位的对话仍按原深度运行。",
       "label": "可选档位"
     }
   },
@@ -144,7 +144,7 @@
       "label": "显示上下文占用"
     },
     "cost": {
-      "description": "本会话的估算成本。",
+      "description": "本对话的估算成本。",
       "heading": "成本",
       "label": "显示成本"
     },
@@ -155,7 +155,7 @@
       "label": "显示耗时"
     },
     "outputTokens": {
-      "description": "本会话生成的输出 token 总数。",
+      "description": "本对话生成的输出 token 总数。",
       "heading": "输出 token",
       "label": "显示输出 token"
     },
@@ -173,26 +173,26 @@
   },
   "sidebar": {
     "customIcons": {
-      "description": "在列表中显示每个会话的角色或团队头像；关闭后使用中性图标。",
-      "heading": "角色与团队图标",
+      "description": "在列表中显示每个对话的角色或群聊头像；关闭后使用中性图标。",
+      "heading": "角色与群聊图标",
       "label": "显示自定义图标"
     },
     "density": {
-      "description": "收紧行间距以容纳更多会话。",
+      "description": "收紧行间距以容纳更多对话。",
       "heading": "紧凑行",
-      "label": "使用紧凑会话行"
+      "label": "使用紧凑对话行"
     },
-    "description": "调整聊天侧边栏列出和搜索会话的方式。",
+    "description": "调整对话侧边栏列出和搜索对话的方式。",
     "metadata": {
       "agent": {
         "description": "显示负责该会话的角色或团队。",
         "heading": "Agent",
         "label": "显示 Agent"
       },
-      "description": "选择在会话标题下方显示的上下文，选中顺序会被保留。",
+      "description": "选择在对话标题下方显示的上下文，选中顺序会被保留。",
       "heading": "行详情",
       "model": {
-        "description": "显示按会话、Agent 和应用默认值解析后的实际模型。",
+        "description": "显示按对话、Agent 和应用默认值解析后的实际模型。",
         "heading": "模型",
         "label": "显示模型"
       },
@@ -202,13 +202,13 @@
         "label": "显示提供商"
       },
       "workspace": {
-        "description": "显示该会话所属的工作区。",
+        "description": "显示该对话所属的工作区。",
         "heading": "工作区",
         "label": "显示工作区"
       }
     },
     "preview": {
-      "description": "在每个会话下方显示一行最新消息预览。",
+      "description": "在每个对话下方显示一行最新消息预览。",
       "heading": "消息预览",
       "label": "显示消息预览"
     },
@@ -218,18 +218,18 @@
       "heading": "侧边栏宽度"
     },
     "timestamps": {
-      "description": "在会话标题末尾显示最近一次活动的时间。",
+      "description": "在对话标题末尾显示最近一次活动的时间。",
       "heading": "活动时间",
       "label": "显示活动时间"
     },
-    "title": "会话侧边栏",
+    "title": "对话侧边栏",
     "titleMotion": {
       "description": "悬停时以两端停顿的往返滚动展示溢出标题；开启减少动态效果后始终保持静态。",
       "heading": "长标题动效",
       "label": "悬停时滚动长标题"
     },
     "unread": {
-      "description": "在有未读消息的会话上显示计数徽标。",
+      "description": "在有未读消息的对话上显示计数徽标。",
       "heading": "未读徽标",
       "label": "显示未读徽标"
     }
@@ -244,7 +244,7 @@
     "heading": "对话时间线",
     "label": "显示对话时间线"
   },
-  "title": "会话",
+  "title": "对话",
   "titleModel": {
     "description": "用于生成标题的后台模型，默认使用对话模型。",
     "heading": "标题模型"

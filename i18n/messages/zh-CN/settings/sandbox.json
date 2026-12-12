@@ -9,10 +9,10 @@
     "title": "Canvas 代码沙盒"
   },
   "claudeCodeRuntime": {
-    "title": "Claude Code 运行时",
-    "description": "配置 Claude Agent SDK 运行时的运行模式、沙盒能力和有时限的无人值守重试。",
+    "title": "Claude Code 引擎",
+    "description": "配置 Claude Agent SDK 引擎的运行模式、沙盒能力和有时限的无人值守重试。",
     "engineMode": {
-      "label": "聊天线程的默认模式",
+      "label": "对话线程的默认模式",
       "description": "增强：Claude Code 使用自己的系统提示词并追加 Cognia 的上下文，在受信任的项目里原生加载 CLAUDE.md、技能和子 agent，不再提供 Claude Code 已有的 Cognia 工具。纯净：不添加任何 Cognia 内容，同时加载你的 ~/.claude 设置，行为与 CLI 一致。每个线程可以在输入框的「更多」菜单里单独选择模式。"
     },
     "namespaces": {
@@ -35,11 +35,11 @@
       "description": "检查受支持订阅的用量限制是否已解除的间隔。请输入 1–180 分钟。"
     },
     "invalidMinutes": "请输入 1 到 180 之间的整数。",
-    "saveError": "无法保存 Claude Code 运行时偏好设置，请重试。"
+    "saveError": "无法保存 Claude Code 引擎偏好设置，请重试。"
   },
   "description": "为高风险工具 (Bash / Edit / Write / text_editor) 提供按平台的 OS 沙盒。沙盒不可用时严格模式拒绝这些工具调用,不会绕过隔离。",
   "enable": {
-    "description": "在每个会话中默认让高风险工具经由 OS 沙盒执行。单个会话与角色仍可覆盖此默认值。",
+    "description": "在每个对话中默认让高风险工具经由 OS 沙盒执行。单个对话与角色仍可覆盖此默认值。",
     "label": "默认启用沙盒",
     "note": "严格模式:沙盒后端不可用时,沙盒工具调用会被拒绝,而不是不受约束地执行。",
     "title": "默认沙盒"
@@ -74,7 +74,7 @@
     },
     "title": "资源与网络上限",
     "readableRoots": {
-      "description": "每行一个绝对目录。Shell 的读取请求限于这些目录、可写根目录、会话工作区根目录和命令工作目录。请求父目录时会缩小到允许的根目录，其他路径会被拒绝。原生 Computer Use 也使用这些根目录。macOS 仍允许全局读取，但会隐藏秘密文件。",
+      "description": "每行一个绝对目录。Shell 的读取请求限于这些目录、可写根目录、对话工作区根目录和命令工作目录。请求父目录时会缩小到允许的根目录，其他路径会被拒绝。原生 Computer Use 也使用这些根目录。macOS 仍允许全局读取，但会隐藏秘密文件。",
       "label": "可读根目录",
       "errorAbsolute": "{path} 必须是绝对目录路径，且不能包含控制字符。",
       "placeholder": "/opt/toolchain\n/shared/reference"
@@ -105,10 +105,10 @@
       "adapterMissing": "请先启用 E2B Sandbox 插件，再选择此层级。",
       "probeFailed": "当前 OS 隔离检查失败。请查看上方探测诊断，然后重试验证。",
       "probeRequired": "请先成功运行“验证隔离”，再选择此层级。",
-      "workspaceRequired": "执行时还需要会话已绑定到现有 E2B 工作区。",
+      "workspaceRequired": "执行时还需要对话已绑定到现有 E2B 工作区。",
       "windowsFilesystemInert": "Windows 文件系统强制隔离未启用：携带根目录的请求会被拒绝。网络 Off 和 Allowlist 也不可用。"
     },
-    "description": "当会话启用沙盒时，决定由哪一层执行 Bash / Edit / Write。角色可以覆盖。",
+    "description": "当对话启用沙盒时，决定由哪一层执行 Bash / Edit / Write。角色可以覆盖。",
     "microvm": {
       "description": "通过 cognia-e2b-sandbox 插件，将调用路由到临时 Firecracker microVM。需要安装 @e2b/sdk 并配置 E2B_API_KEY。",
       "label": "microVM（e2b Firecracker）"

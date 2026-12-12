@@ -1,13 +1,13 @@
 {
   "video": {
-    "agentTool": "允许智能体生成视频",
-    "agentToolHint": "配置了视频提供商时，向智能体提供 video_generate 和 video_status。每次生成前都会征求你的同意；在确认时选择「始终允许」即可不再询问。",
+    "agentTool": "允许 Agent 生成视频",
+    "agentToolHint": "配置了视频提供商时，向 Agent 提供 video_generate 和 video_status。每次生成前都会征求你的同意；在确认时选择「始终允许」即可不再询问。",
     "clearSavedProvider": "改用第一个已配置的提供商",
-    "description": "在对话中生成视频（由智能体或 /video 发起）时使用的默认值。单次请求可覆盖其中任意一项。",
+    "description": "在对话中生成视频（由 Agent 或 /video 发起）时使用的默认值。单次请求可覆盖其中任意一项。",
     "desktopRequired": "{provider}（需要桌面端应用）",
     "model": "模型",
     "modelDefault": "提供商默认（{model}）",
-    "modelNeedsImage": "此模型基于图片生成视频：使用 /video 时先添加图片，或由智能体使用对话中的图片。",
+    "modelNeedsImage": "此模型基于图片生成视频：使用 /video 时先添加图片，或由 Agent 使用对话中的图片。",
     "modelTextOnly": "此模型仅根据文字生成，不接受起始图片。",
     "noProviders": "尚未配置视频提供商。",
     "noProvidersHint": "请在「AI 连接」中添加 Google（Veo）、xAI、fal、Replicate、火山引擎 / 豆包（Seedance）或通义（Wan）并填写 API 密钥。",

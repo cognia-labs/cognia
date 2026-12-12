@@ -1,5 +1,5 @@
 {
-  "connectFirst": "连接到你的桌面以查看其智能体队列。",
+  "connectFirst": "连接到你的桌面以查看其 Agent 队列。",
   "empty": "暂无活动 Agent。",
   "hostCapacity": "{used}/{total} 个槽位",
   "hostEmpty": "此主机暂无活动会话。",
@@ -54,7 +54,7 @@
     "you": "你："
   },
   "summary": "{total} 个 Agent",
-  "title": "智能体队列",
+  "title": "Agent 队列",
   "waiting": "{count} 个待处理",
   "workspaceMissing": "缺少仓库绑定",
   "workspaceReady": "工作区就绪"

@@ -127,7 +127,7 @@
   },
   "health": {
     "checking": "检查中",
-    "continueToChat": "进入聊天",
+    "continueToChat": "进入对话",
     "device": "设备",
     "lastHeartbeat": "最近心跳",
     "latency": "延迟",

@@ -33,7 +33,7 @@
   "source": {
     "local": "本地",
     "github": "GitHub",
-    "agent-team": "Agent 团队",
+    "agent-team": "小队",
     "agent-task": "Agent 任务",
     "collab": "共享",
     "readOnly": "只读 —— 由 {source} 管理",
@@ -353,7 +353,7 @@
     "projectV2Number": "Projects v2 看板（可选）",
     "projectV2Hint": "项目 URL 中的编号。它的迭代会成为这里的迭代。",
     "triageNewIssues": "新议题进入待分诊",
-    "triageNewIssuesHint": "新导入的、未关闭且无人负责的议题会先进入待分诊。在有人接受之前，聊天或唤醒不会让智能体开始处理它。",
+    "triageNewIssuesHint": "新导入的、未关闭且无人负责的议题会先进入待分诊。在有人接受之前，对话或唤醒不会让 Agent 开始处理它。",
     "projectV2Invalid": "请填写项目 URL 中的整数编号。",
     "larkAccount": "飞书账号",
     "noLarkAccounts": "还没有连接飞书账号。请先在 设置 → 连接 中连接一个。",
@@ -385,7 +385,7 @@
     "larkDesktopOnly": "只有桌面应用能访问飞书。",
     "larkNotAuthorized": "{account} 未授权。请在 设置 → 连接 中重新连接。",
     "childrenDoneInstruction": "子议题完成时",
-    "childrenDoneInstructionHint": "父议题的子议题全部完成时要让智能体做什么。留空则使用内置说明；父议题可以单独覆盖。",
+    "childrenDoneInstructionHint": "父议题的子议题全部完成时要让 Agent 做什么。留空则使用内置说明；父议题可以单独覆盖。",
     "providerUnavailable": "提供方不可用",
     "resourceNeedsAttention": "资源需要处理",
     "resourceMapping": "字段与状态映射",
@@ -395,7 +395,7 @@
   },
   "workspace": {
     "title": "工作区",
-    "pageDescription": "这个工作区的全部内容：议题、智能体、环境和花费。",
+    "pageDescription": "这个工作区的全部内容：议题、Agent、环境和花费。",
     "overview": "总览",
     "environments": "环境",
     "sourceControl": "源代码管理",
@@ -409,7 +409,7 @@
     "agentsWorkingMissingIssue": "议题已不存在",
     "agentsWorkingMeta": "{engine} · {time}开始",
     "agentsWorkingOpen": {
-      "session": "打开会话",
+      "session": "打开对话",
       "squad": "打开小队",
       "agentBoard": "打开任务板",
       "issue": "打开议题"
@@ -428,7 +428,7 @@
     "environmentsAttention": "仓库的工作区配置需要你确认",
     "environmentsAttentionShort": "配置待确认",
     "environmentsNoFolderTitle": "这个工作区还没有文件夹",
-    "environmentsNoFolderBody": "工作树、智能体分支和环境初始化都基于文件夹。添加一个文件夹后即可在这里设置。",
+    "environmentsNoFolderBody": "工作树、Agent 分支和环境初始化都基于文件夹。添加一个文件夹后即可在这里设置。",
     "environmentsAddFolder": "添加文件夹"
   },
   "labels": {
@@ -532,7 +532,7 @@
     "sharedRefusal": {
       "anonymous-human": "登录后才能在共享看板上把议题指派给自己。",
       "not-a-user-id": "这个人没有共享看板能识别的成员账号。",
-      "missing-id": "这个智能体或小队没有 id，共享看板无法识别。"
+      "missing-id": "这个 Agent 或小队没有 id，共享看板无法识别。"
     }
   },
   "run": {
@@ -563,8 +563,8 @@
         "description": "为指派的 Agent 创建一个任务并通过调度器立即运行。"
       },
       "agent-team": {
-        "name": "Agent 团队",
-        "description": "向指派的小队追加一个任务并启动团队运行。"
+        "name": "小队",
+        "description": "向指派的小队追加一个任务并启动小队运行。"
       },
       "github-loop": {
         "name": "GitHub issue 循环",
@@ -607,10 +607,10 @@
     "stackOnHint": "把这个 issue 的 PR 基于另一个 issue 的分支，而不是基分支，这样每次评审只看到它自己的改动。只列出已完成的运行真正推送过的分支。",
     "stackOnNone": "不叠加——使用基分支",
     "baseBranchStacked": "由所叠加的分支决定：一个 PR 只有一个基分支。",
-    "steerLabel": "引导运行中的智能体",
-    "steerPlaceholder": "告诉智能体现在就该处理的事（⌘/Ctrl+Enter 发送）",
-    "steerSend": "发送给智能体",
-    "steerSent": "已发送给运行中的智能体",
+    "steerLabel": "引导运行中的 Agent",
+    "steerPlaceholder": "告诉 Agent 现在就该处理的事（⌘/Ctrl+Enter 发送）",
+    "steerSend": "发送给 Agent",
+    "steerSent": "已发送给运行中的 Agent",
     "steerRefused": "这次运行没有接收该消息：它的回合可能已关闭输入，或文本被拦下。请改为留言。",
     "steerUnavailable": "这次运行的引擎在工作时不接受输入。请留言，或取消后重新运行。",
     "stopUnconfirmedTitle": "尚未确认引擎停止",
@@ -779,8 +779,8 @@
   },
   "triage": {
     "badge": "待分诊",
-    "cardHint": "待分诊：在有人接受之前，智能体不会开始处理。",
-    "pendingHint": "正在待分诊。它的状态和负责人只是提议；在被接受之前，聊天和唤醒都不会让智能体开始处理。",
+    "cardHint": "待分诊：在有人接受之前，Agent 不会开始处理。",
+    "pendingHint": "正在待分诊。它的状态和负责人只是提议；在被接受之前，对话和唤醒都不会让 Agent 开始处理。",
     "accept": "接受",
     "send": "送入待分诊"
   },
@@ -790,7 +790,7 @@
     "versions": "版本",
     "previewUnavailable": "此产物不在本设备上；打开它所在的对话查看。",
     "conversationGone": "创建此产物的对话已不存在。",
-    "pinnedCopy": "已保存交付时的产物内容。引用的外部资源仍可能变化；链接打开当前来源会话。",
+    "pinnedCopy": "已保存交付时的产物内容。引用的外部资源仍可能变化；链接打开当前来源对话。",
     "externalVersion": "外部版本：{version}。已记录版本标识，但尚未验证远端内容。",
     "unversioned": "尚未保存版本。预览显示当前来源，不能确认历史交付。",
     "accept": "确认此交付版本",
@@ -872,7 +872,7 @@
     "keepRemote": "保留远端",
     "failed": "无法解决：{reason}",
     "refused": {
-      "runtime-owned": "有智能体正在处理这个 Issue，等它的运行结束后再试。",
+      "runtime-owned": "有 Agent 正在处理这个 Issue，等它的运行结束后再试。",
       "acceptance-required": "这个 Issue 正在等待交付验收，暂时不能从这里完成。",
       "illegal-transition": "这个 Issue 不允许这样改状态。",
       "federated-read-only": "这个 Issue 在这里是只读的。",

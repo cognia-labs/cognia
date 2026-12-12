@@ -1,12 +1,12 @@
 {
-  "title": "智能体更改",
+  "title": "Agent 更改",
   "refresh": "刷新",
-  "loading": "正在加载智能体更改…",
+  "loading": "正在加载 Agent 更改…",
   "retry": "重试",
-  "empty": "此仓库还没有智能体更改集。",
+  "empty": "此仓库还没有 Agent 更改集。",
   "close": "关闭",
   "cancel": "取消",
-  "unknownAgent": "未知智能体",
+  "unknownAgent": "未知 Agent",
   "noProject": "此面板未关联项目。必需检查将记录为结果不确定，集成无法通过这些检查。",
   "selectChangeset": "选择 {title}",
   "fileCount": "{count} 个文件",
@@ -81,7 +81,7 @@
     "unavailable": "审查不可用"
   },
   "reviewers": {
-    "agent": "智能体审查",
+    "agent": "Agent 审查",
     "user": "人工审查",
     "deterministic": "规则审查"
   },
@@ -118,11 +118,11 @@
     "sensitiveWithheld": "敏感文件已从更改集中排除。",
     "humanApprovalAlways": "仓库策略要求每次更改都经人工批准。",
     "noModel": "尚未配置审查模型。",
-    "unparseable": "审查智能体返回的结果无法解析。",
-    "agentFailed": "审查智能体执行失败。",
-    "incomplete": "智能体未能审查全部更改。",
-    "instructionsWithheld": "附加审查说明在脱敏后仍含敏感内容，审查智能体未审查此更改。",
-    "reviewAgentRedacted": "发送给审查智能体的敏感内容已脱敏。",
+    "unparseable": "审查 Agent 返回的结果无法解析。",
+    "agentFailed": "审查 Agent 执行失败。",
+    "incomplete": "Agent 未能审查全部更改。",
+    "instructionsWithheld": "附加审查说明在脱敏后仍含敏感内容，审查 Agent 未审查此更改。",
+    "reviewAgentRedacted": "发送给审查 Agent 的敏感内容已脱敏。",
     "reviewPolicyInvalid": "无法验证审查策略（{code}）。",
     "unknown": "未知审查原因：{code}"
   },
@@ -138,13 +138,13 @@
     "executorStoppedDescription": "有一次检查运行没有确认已停止，可能仍在写入集成工作树。只有在确定它已不再运行时才中止：工作树会被重置。"
   },
   "errors": {
-    "load": "无法加载智能体更改，请重试刷新。",
+    "load": "无法加载 Agent 更改，请重试刷新。",
     "action": "操作未完成，请刷新后重试。",
     "eligibility": "无法检查集成条件。",
     "preview": "无法加载分支或分析集成。"
   },
   "integrate": {
-    "title": "集成智能体更改",
+    "title": "集成 Agent 更改",
     "description": "发布到本地分支前，请确认集成顺序和预测冲突。",
     "target": "目标分支",
     "chooseBranch": "选择分支",

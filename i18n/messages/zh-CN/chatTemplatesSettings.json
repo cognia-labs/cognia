@@ -66,10 +66,10 @@
   "repoHint": "放在 {path} 里的模板随仓库走——在那里编辑，整个团队都能用到。只在你信任的工作区里才会出现。",
   "repoReadOnly": "只读",
   "requiredLeft": "还差 {count} 个必填",
-  "resourceAgent": "团队成员",
+  "resourceAgent": "Agent",
   "resourceFile": "工作区文件",
-  "resourceMember": "团队房间成员",
-  "resourceSubagent": "子智能体",
+  "resourceMember": "群聊成员",
+  "resourceSubagent": "子 Agent",
   "save": "保存",
   "saveFailed": "无法保存模板。你的修改还在，请重试。",
   "saveToRepo": "保存到仓库",
@@ -81,7 +81,7 @@
   "searchPlaceholder": "搜索模板…",
   "suggestsSetup": "建议配置：{summary}",
   "useHint": "在输入框里输入 / 并选择「{name}」",
-  "useInChat": "在会话中使用",
-  "useInChatFailed": "无法用该模板发起会话，请重试。",
+  "useInChat": "在对话中使用",
+  "useInChatFailed": "无法用该模板发起对话，请重试。",
   "used": "{count, plural, =0 {未使用过} =1 {用过 1 次} other {用过 # 次}}"
 }

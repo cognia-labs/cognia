@@ -1,14 +1,14 @@
 {
   "agentFallback": {
-    "hint": "允许在 Claude 聊天中使用计费用量的原生下一句预测，或在没有辅助 API key 时使用一次辅助 Agent 回合。默认关闭；预测请求和辅助回合都会消耗订阅用量。",
+    "hint": "允许在 Claude 对话中使用计费用量的原生下一句预测，或在没有辅助 API key 时使用一次辅助 Agent 回合。默认关闭；预测请求和辅助回合都会消耗订阅用量。",
     "label": "允许订阅预测和 Agent 回退"
   },
   "assistanceModel": {
-    "description": "这些辅助功能调用哪个模型。默认走聊天供应商上的便宜模型——如果那个供应商没存 API key，在这里另选一个。",
+    "description": "这些辅助功能调用哪个模型。默认走对话供应商上的便宜模型——如果那个供应商没存 API key，在这里另选一个。",
     "heading": "辅助模型",
     "model": "模型",
     "provider": "供应商",
-    "useDefault": "跟随聊天默认"
+    "useDefault": "跟随对话默认"
   },
   "description": "用 LLM 帮你撰写消息——润色、行内补全与建议。",
   "enhance": {
@@ -37,7 +37,7 @@
     "label": "允许回复副驾使用记忆"
   },
   "starters": {
-    "hint": "在空聊天页推荐起始提示。",
+    "hint": "在空对话页推荐起始提示。",
     "label": "AI 起始提示"
   },
   "title": "Composer AI 辅助"

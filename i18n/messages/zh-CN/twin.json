@@ -421,7 +421,7 @@
       "not-on-this-device": "此设备上没有来源连接"
     },
     "fetching": "抓取中…",
-    "filesDescription": "文本格式（Markdown / CSV / HTML / JSON / 源代码 / .eml / .mbox）按原样存储。二进制格式（PDF / DOCX / PPTX / EPUB / ODT / ODP）在浏览器解析，仅提取出的文本会落入 Dexie。聊天导出（ChatGPT / Claude / Gemini / Slack / 飞书 / 微信 / 钉钉）和 mbox 文件会按会话拆分为多个源。",
+    "filesDescription": "文本格式（Markdown / CSV / HTML / JSON / 源代码 / .eml / .mbox）按原样存储。二进制格式（PDF / DOCX / PPTX / EPUB / ODT / ODP）在浏览器解析，仅提取出的文本会落入 Dexie。聊天导出（ChatGPT / Claude / Gemini / Slack / 飞书 / 微信 / 钉钉）和 mbox 文件会按对话拆分为多个源。",
     "filesTitle": "从文件导入",
     "formatLabel": "格式",
     "gitRepoDescription": "使用 simple-git 遍历近期提交，为每条提交创建一个源（标题 + 正文 + diff）。仅桌面端可用 —— 使用你的 Tauri 文件系统权限。",

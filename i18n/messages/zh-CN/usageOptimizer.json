@@ -2,7 +2,7 @@
   "findings": {
     "cacheColdStarts": {
       "title": "提示缓存没有发挥作用",
-      "body": "只有 {ratePct}% 的提示 Token 命中缓存，健康水平约为 {targetPct}%。保持会话连续、系统提示稳定，供应商才能复用你已经付过费的内容。"
+      "body": "只有 {ratePct}% 的提示 Token 命中缓存，健康水平约为 {targetPct}%。保持对话连续、系统提示稳定，供应商才能复用你已经付过费的内容。"
     },
     "retrySpend": {
       "title": "重试占据了可观的花费",

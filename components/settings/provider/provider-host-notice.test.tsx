@@ -52,7 +52,7 @@ describe("ProviderHostNotice", () => {
       locale: "zh-CN",
       providers: zhProviders,
       generated: zhMessages.providers,
-      body: "此处填写的密钥与端点仅保存在当前设备，不会同步到已配对的主机。每次由配对主机执行的聊天请求都会将本设备的密钥与端点发送给主机，仅供该次请求使用，不会保存到主机的提供商设置中。",
+      body: "此处填写的密钥与端点仅保存在当前设备，不会同步到已配对的主机。每次由配对主机执行的对话请求都会将本设备的密钥与端点发送给主机，仅供该次请求使用，不会保存到主机的提供商设置中。",
     },
   ])(
     "explains local storage and per-request forwarding in $locale",

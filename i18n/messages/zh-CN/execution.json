@@ -29,8 +29,8 @@
     "plan": "计划",
     "scheduled": "计划任务",
     "securityScan": "安全扫描",
-    "subagent": "子代理",
-    "team": "团队",
+    "subagent": "子 Agent",
+    "team": "小队",
     "workflow": "工作流",
     "workflowStep": "工作流步骤"
   },

@@ -10,16 +10,16 @@
   "scope": {
     "adapter": "适配器",
     "platform": "平台",
-    "clear": "查看全部会话（清除“{name}”）"
+    "clear": "查看全部对话（清除“{name}”）"
   },
   "rowActions": {
-    "description": "此会话的操作",
+    "description": "此对话的操作",
     "preview": "预览"
   },
   "selection": {
     "select": "选择",
     "done": "完成",
-    "hint": "轻点会话以选择",
-    "sheetDescription": "对所选会话执行操作"
+    "hint": "轻点对话以选择",
+    "sheetDescription": "对所选对话执行操作"
   }
 }

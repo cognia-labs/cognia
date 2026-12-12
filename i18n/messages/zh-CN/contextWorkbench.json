@@ -36,14 +36,14 @@
         "description": "暂时无法连接已配对的 Host，重新连接后即可使用此工具。"
       },
       "no-session": {
-        "short": "未选择会话",
-        "title": "未选择会话",
-        "description": "选择一个会话以打开其项目工作区。"
+        "short": "未选择对话",
+        "title": "未选择对话",
+        "description": "选择一个对话以打开其项目工作区。"
       },
       "no-project": {
-        "short": "会话未关联项目",
+        "short": "对话未关联项目",
         "title": "未关联项目",
-        "description": "将此会话移入一个工作区后即可处理其文件。"
+        "description": "将此对话移入一个工作区后即可处理其文件。"
       },
       "no-project-root": {
         "short": "项目没有文件夹",
@@ -70,7 +70,7 @@
   },
   "activityRailLabel": "上下文工作台活动",
   "aiActions": "AI 操作",
-  "aiLoading": "正在准备资源会话…",
+  "aiLoading": "正在准备资源对话…",
   "artifactSelectionComment": {
     "label": "选区指令",
     "placeholder": "告诉 AI 如何处理该选区",
@@ -84,7 +84,7 @@
     "inheritanceHidden": "{count, plural, other {# 条已隐藏}}",
     "inheritanceOpen": "查看继承的主对话上下文",
     "inheritanceTitle": "此旁聊继承了什么",
-    "inheritanceHelp": "固定消息可在下一轮包含它们。固定消息有独立的 6,000 字符预算。附件仅以文件名标记出现，需要手动将本地文件添加到此输入框。取消固定仅影响后续上下文，无法清除智能体已接收的文本。",
+    "inheritanceHelp": "固定消息可在下一轮包含它们。固定消息有独立的 6,000 字符预算。附件仅以文件名标记出现，需要手动将本地文件添加到此输入框。取消固定仅影响后续上下文，无法清除 Agent 已接收的文本。",
     "inheritancePin": "固定为上下文",
     "inheritancePinMessage": "将主对话第 {index} 条消息固定为上下文",
     "inheritanceIncluded": "已包含",
@@ -107,10 +107,10 @@
     "enableEditingTitle": "允许此侧聊进行编辑？",
     "enableEditingBody": "此侧聊将能够按主对话的权限进行修改。你可以随时切回只读。",
     "enableEditing": "允许编辑",
-    "differentAgentReadOnly": "主对话使用 {agent}；此侧聊使用内置智能体（只读）。",
-    "differentAgent": "主对话使用 {agent}；此侧聊使用内置智能体。",
-    "externalAgent": "外部智能体",
-    "unsupportedReadOnlyLane": "此侧聊暂无可安全使用的智能体。请在设置中配置内置模型，然后重试。",
+    "differentAgentReadOnly": "主对话使用 {agent}；此侧聊使用内置 Agent（只读）。",
+    "differentAgent": "主对话使用 {agent}；此侧聊使用内置 Agent。",
+    "externalAgent": "外部 Agent",
+    "unsupportedReadOnlyLane": "此侧聊暂无可安全使用的 Agent。请在设置中配置内置模型，然后重试。",
     "actionError": "操作失败。",
     "cancel": "取消",
     "clear": "清空",
@@ -128,8 +128,8 @@
     "moreAria": "旁支操作",
     "nameLabel": "旁支名称",
     "newAria": "新建旁支",
-    "promote": "扶正为独立会话",
-    "promoted": "已扶正，现在是一个独立会话。",
+    "promote": "扶正为独立对话",
+    "promoted": "已扶正，现在是一个独立对话。",
     "rename": "重命名",
     "renameTitle": "重命名旁支",
     "save": "保存",
@@ -183,11 +183,11 @@
     "restoreDefaults": "恢复默认",
     "showItem": "显示"
   },
-  "exportResourceSession": "导出此资源会话",
+  "exportResourceSession": "导出此资源对话",
   "layoutScopes": {
     "workspace": {
       "title": "工作区布局",
-      "description": "调整整个右侧工作区与聊天区的空间分配。",
+      "description": "调整整个右侧工作区与对话区的空间分配。",
       "narrow": "收窄工作区",
       "wide": "加宽工作区",
       "focus": "聚焦工作区"
@@ -243,7 +243,7 @@
     "revision": "修订",
     "runtimeStatus": "运行时",
     "saveState": "保存状态",
-    "sessionId": "会话 ID",
+    "sessionId": "对话 ID",
     "sessionTitle": "任务概览",
     "unknown": "未知",
     "updatedAt": "更新时间",
@@ -269,7 +269,7 @@
     "placeholder": "搜索面板…",
     "title": "切换面板"
   },
-  "resourceChat": "AI 会话",
+  "resourceChat": "AI 对话",
   "runContext": {
     "review": {
       "approve": "批准并应用",
@@ -296,7 +296,7 @@
         "observation": "观察记录",
         "project-environment": "项目环境",
         "skill-draft": "禁用的 Skill 草稿",
-        "team-config": "团队配置"
+        "team-config": "小队配置"
       },
       "title": "运行复盘"
     },
@@ -342,7 +342,7 @@
         "goal": "目标",
         "plan": "计划",
         "scheduled": "定时运行",
-        "team": "Agent 团队",
+        "team": "小队",
         "workflow": "工作流"
       },
       "runStatuses": {
@@ -364,8 +364,8 @@
   "selectionToChat": "加入对话",
   "sessionSidechat": "侧聊",
   "sessionSources": {
-    "description": "集中查看本会话使用的文件、网页、检索上下文和工具。",
-    "emptyDescription": "随着会话进行，文件、引用、检索上下文和工具活动会显示在这里。",
+    "description": "集中查看本对话使用的文件、网页、检索上下文和工具。",
+    "emptyDescription": "随着对话进行，文件、引用、检索上下文和工具活动会显示在这里。",
     "emptyTitle": "暂无来源",
     "filters": {
       "all": "全部",
@@ -374,7 +374,7 @@
       "web": "网页"
     },
     "labels": {
-      "agentKnowledge": "智能体知识库",
+      "agentKnowledge": "Agent 知识库",
       "anthropic": "网页",
       "cogniaWeb": "Cognia 联网",
       "document": "文档",
@@ -390,13 +390,13 @@
     "messageLabel": "第 {n} 条消息",
     "noResultsDescription": "请尝试其他关键词或来源类型。",
     "noResultsTitle": "没有匹配的来源",
-    "searchLabel": "搜索会话来源",
+    "searchLabel": "搜索对话来源",
     "searchPlaceholder": "搜索文件、网页和工具…",
-    "title": "会话来源"
+    "title": "对话来源"
   },
   "sidechatPlaceholder": {
-    "description": "请先打开一个会话，再使用侧聊调查旁支问题，避免打扰主对话。",
-    "title": "当前未打开会话"
+    "description": "请先打开一个对话，再使用侧聊调查旁支问题，避免打扰主对话。",
+    "title": "当前未打开对话"
   },
   "sourceControlPanel": {
     "changeCount": "{count, plural, other {# 项变更}}",
@@ -415,17 +415,17 @@
   },
   "squadPanel": {
     "awaitingYou": "{count, plural, other {有 # 项待你决定}}",
-    "missingDescription": "该会话绑定的小队已被删除。请在输入框里另选一个，或改回单个 Agent。",
+    "missingDescription": "该对话绑定的小队已被删除。请在输入框里另选一个，或改回单个 Agent。",
     "missingTitle": "小队已不存在",
     "noMembersDescription": "这个小队尚未配置任何成员。",
     "noMembersTitle": "还没有成员",
     "title": "小队",
-    "unboundDescription": "在输入框的执行体控件里选一个小队，即可把这个会话交给团队。",
+    "unboundDescription": "在输入框的执行体控件里选一个小队，即可把这个对话交给小队。",
     "unboundTitle": "由单个 Agent 承担",
     "working": "{count, plural, =0 {空闲} other {# 个在跑}}"
   },
   "teamMembersPanel": {
-    "title": "团队成员"
+    "title": "群聊成员"
   },
   "unavailable": {
     "comments": {
@@ -444,7 +444,7 @@
   "webviewPanelPending": "该面板的 webview 尚未加载。",
   "taskOverview": {
     "currentState": "当前任务",
-    "description": "查看本会话的状态、能力和结果。",
+    "description": "查看本对话的状态、能力和结果。",
     "untitled": "未命名任务",
     "manage": "管理任务",
     "execution": "执行模式",
@@ -460,30 +460,30 @@
     },
     "statusHints": {
       "streaming": "正在执行当前轮次。",
-      "awaiting_approval": "请在会话中处理待响应的请求，以继续运行。",
+      "awaiting_approval": "请在对话中处理待响应的请求，以继续运行。",
       "error": "上一轮在完成前中断。"
     },
     "capabilities": {
       "title": "扩展能力",
       "manage": "管理能力",
       "configured": "下次发送配置的技能",
-      "configuredHint": "角色技能和临时附件遵循本会话的禁用设置。已配置不代表运行时已加载。",
+      "configuredHint": "角色技能和临时附件遵循本对话的禁用设置。已配置不代表引擎已加载。",
       "noneConfigured": "尚未配置角色技能或下条消息的技能附件。",
       "disabled": "已禁用",
       "unresolved": "不可用或仍在加载",
       "nextMessage": "下条消息",
       "character": "角色",
-      "runtime": "运行时能力快照",
+      "runtime": "引擎能力快照",
       "refresh": "刷新快照",
       "runtimeHint": "最近的主机快照区分已加载和延迟加载的能力。下轮运行后可能发生变化。",
-      "snapshotUnavailable": "暂时没有运行时快照。请在已连接且支持的主机上运行一轮后刷新。",
+      "snapshotUnavailable": "暂时没有引擎快照。请在已连接且支持的主机上运行一轮后刷新。",
       "inventoryUnavailable": "主机快照未提供能力明细。"
     },
     "results": {
       "title": "关键结果",
       "artifacts": "产物",
       "files": "文件变更",
-      "unavailable": "此会话暂未提供文件追踪信息。",
+      "unavailable": "此对话暂未提供文件追踪信息。",
       "loading": "正在加载变更记录…",
       "failed": "无法加载变更记录，缓存结果可能已过时。",
       "partialFailed": "有 {count} 个工作区无法读取，仅显示已加载的变更。",
@@ -520,7 +520,7 @@
     },
     "resetRows": "恢复默认",
     "openOverview": "打开任务概览",
-    "pinCard": "固定在聊天旁",
+    "pinCard": "固定在对话旁",
     "unpinCard": "隐藏卡片",
     "noWorkspace": "未关联工作区",
     "branch": "分支 {branch}",
@@ -603,7 +603,7 @@
     "refresh": "刷新实时上下文读数",
     "loading": "正在读取本对话的用量…",
     "empty": "还没有计费的轮次。收到第一条回复后会显示图表。",
-    "windowEmpty": "运行时尚未上报窗口内容。",
+    "windowEmpty": "引擎尚未上报窗口内容。",
     "modelDetail": "{turns} 轮 · {tokens} tokens",
     "sections": {
       "window": "上下文窗口",
@@ -625,7 +625,7 @@
     },
     "composition": {
       "aria": "上下文窗口：已用 {used} / {max} tokens",
-      "ofWindow": "占整个窗口的比例，由运行时实时上报。",
+      "ofWindow": "占整个窗口的比例，由引擎实时上报。",
       "ofAttributed": "根据对话记录估算：为可归因部分内的占比，而非整个窗口。"
     },
     "growth": {

@@ -78,7 +78,7 @@
     "enablementTitle": "此配置允许的用途",
     "enablementHint": "只有该配置的验证凭据当前有效时，开关才能打开。修改配置或模板会使凭据失效。",
     "enablementMissing": "缺少：{categories}",
-    "agentControlDormant": "聊天中的 agent 暂时还无法使用托管桌面；此开关目前只记录授权。"
+    "agentControlDormant": "对话中的 Agent 暂时还无法使用托管桌面；此开关目前只记录授权。"
   },
   "costs": "订阅、模板准备、税费和其他 provider 费用另计。此估算不是总账单上限。",
   "create": "创建临时桌面",

@@ -163,15 +163,15 @@
       "used": "已用 {pct}%"
     },
     "recents": {
-      "empty": "没有最近的会话",
+      "empty": "没有最近的对话",
       "label": "最近",
-      "loading": "正在读取会话…",
+      "loading": "正在读取对话…",
       "resume": "继续「{title}」"
     },
     "usage": {
       "allToolsCancel": "暂不",
       "allToolsConfirm": "统计全部工具",
-      "allToolsConsent": "统计“全部工具”需要读取本机 Claude Code、Codex、Gemini CLI 等智能体的会话文件。数据只在本机读取，不会上传；这些用量也不会计入 Cognia 的预算。",
+      "allToolsConsent": "统计“全部工具”需要读取本机 Claude Code、Codex、Gemini CLI 等 Agent 的会话文件。数据只在本机读取，不会上传；这些用量也不会计入 Cognia 的预算。",
       "budgetDay": "每日预算",
       "budgetMeter": "预算已用",
       "budgetMonth": "每月预算",

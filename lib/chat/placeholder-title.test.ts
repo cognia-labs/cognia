@@ -16,6 +16,12 @@ describe("isPlaceholderTitle", () => {
     expect(isPlaceholderTitle("新对话")).toBe(true)
   })
 
+  it("knows the zh defaults from before and after the 对话 rename", () => {
+    for (const title of ["新建对话", "新会话", "新建会话", "新聊天"]) {
+      expect(isPlaceholderTitle(title)).toBe(true)
+    }
+  })
+
   it("leaves a real title alone", () => {
     expect(isPlaceholderTitle("Quarterly plan")).toBe(false)
   })

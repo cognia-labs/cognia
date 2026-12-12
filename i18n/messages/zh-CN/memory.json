@@ -1,6 +1,6 @@
 {
   "add": {
-    "agentIdLabel": "智能体",
+    "agentIdLabel": "Agent",
     "branchLabel": "分支（可选）",
     "cancel": "取消",
     "characterIdLabel": "角色",
@@ -75,7 +75,7 @@
         "external": "外部来源",
         "file": "文件",
         "manual": "手动录入",
-        "message": "会话消息",
+        "message": "对话消息",
         "tool-result": "工具结果"
       }
     },
@@ -124,7 +124,7 @@
       "corroborationUnknown": "尚未计算",
       "workspace": "工作区",
       "character": "角色",
-      "agent": "智能体"
+      "agent": "Agent"
     },
     "importanceLabel": "重要度",
     "next": "下一条记忆",
@@ -219,7 +219,7 @@
     },
     "hostOnly": {
       "title": "位于主机",
-      "description": "外部智能体记忆保存在主机磁盘上。请在主机上打开记忆页面查看和编辑。"
+      "description": "外部 Agent 记忆保存在主机磁盘上。请在主机上打开记忆页面查看和编辑。"
     }
   },
   "freshness": {
@@ -493,7 +493,7 @@
       "global": "在所有对话中召回。",
       "workspace": "只在该工作区的对话中召回。",
       "character": "只在与该角色对话时召回。",
-      "agent": "该智能体私有，其他任何对象都无法读取。"
+      "agent": "该 Agent 私有，其他任何对象都无法读取。"
     },
     "cancel": "取消",
     "confirm": "移动"

@@ -19,7 +19,7 @@
     "saveAsCase": "存为评测用例",
     "saved": "已保存",
     "savedAsCase": "已存为用例",
-    "session": "会话 {id}",
+    "session": "对话 {id}",
     "subtitle": "阅读真实轨迹，标注首个失败，把最差的存为评测用例。",
     "taxonomy": "失败分类统计"
   },
@@ -242,7 +242,7 @@
     },
     "history": {
       "empty": "没有可导入的近期轨迹。",
-      "pick": "选择会话 {id} 的轨迹"
+      "pick": "选择对话 {id} 的轨迹"
     },
     "mapping": {
       "heading": "列映射",
@@ -323,8 +323,8 @@
         "desktop-chat": "桌面对话",
         "pure-model": "纯模型"
       },
-      "teamNoticeTitle": "团队评测采用隔离文本环境",
-      "teamNoticeDescription": "团队运行仅评估文本协作。原生工具、MCP、文件、检索和桌面状态均不可用；结果不代表这些能力的效果。",
+      "teamNoticeTitle": "小队评测采用隔离文本环境",
+      "teamNoticeDescription": "小队运行仅评估文本协作。原生工具、MCP、文件、检索和桌面状态均不可用；结果不代表这些能力的效果。",
       "unknown": "未记录"
     },
     "goal": {
@@ -337,7 +337,7 @@
     },
     "mode": {
       "agent": "完整 Agent 评估",
-      "agentHint": "在隔离会话中比较角色、工具、RAG、团队、工作流和执行轨迹。",
+      "agentHint": "在隔离对话中比较角色、工具、RAG、小队、工作流和执行轨迹。",
       "model": "纯模型评估",
       "modelHint": "比较提供方、模型、提示和推理参数变体。"
     },
@@ -577,7 +577,7 @@
       "copyName": "{name} 副本",
       "deployment": "部署 ID",
       "deploymentPlaceholder": "可选的提供方部署或端点别名",
-      "description": "为具名候选项配置当前模型或 Agent 运行时会真实使用的全部选项。",
+      "description": "为具名候选项配置当前模型或 Agent 引擎会真实使用的全部选项。",
       "duplicate": "复制候选项",
       "incomplete": "未完成",
       "inference": "提示与推理参数",
@@ -599,12 +599,12 @@
       "systemPromptPlaceholder": "该变体专属的系统指令",
       "targetIds": {
         "chat": "角色 ID（可选）",
-        "team": "Agent 团队 ID",
+        "team": "小队 ID",
         "workflow": "工作流 ID"
       },
       "targetKinds": {
         "chat": "聊天 / 角色",
-        "team": "Agent 团队",
+        "team": "小队",
         "workflow": "工作流"
       },
       "targetPlaceholder": "已配置的目标 ID",
@@ -677,12 +677,12 @@
     "k": "重复次数（k）",
     "kind": {
       "chat": "聊天",
-      "team": "Agent 团队",
+      "team": "小队",
       "twin": "数字孪生",
       "workflow": "工作流"
     },
     "noCases": "这个数据集还没有用例。先添加或导入用例再运行。",
-    "noTargets": "至少添加一个带模型 / 团队 / 工作流 ID 的目标。",
+    "noTargets": "至少添加一个带模型 / 小队 / 工作流 ID 的目标。",
     "progress": "{done} / {total} · 通过 {passing} · 无判定 {ungraded}",
     "progressLabel": "运行进度",
     "removeTarget": "移除目标",
@@ -694,7 +694,7 @@
     "starting": "启动中…",
     "targetKind": "目标类型",
     "targetLabel": "标签",
-    "targetRef": "模型 / 团队 / 工作流 ID",
+    "targetRef": "模型 / 小队 / 工作流 ID",
     "targets": "被测目标",
     "twinModel": "孪生模型"
   },

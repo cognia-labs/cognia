@@ -2,7 +2,7 @@
   "section": {
     "title": "同步设备",
     "preview": "预览",
-    "previewHint": "同步处于预览阶段。聊天、角色、技能、记忆和共享设置会在你的设备之间端到端加密同步。API 密钥和设备专属设置会留在各自的设备上。",
+    "previewHint": "同步处于预览阶段。对话、角色、技能、记忆和共享设置会在你的设备之间端到端加密同步。API 密钥和设备专属设置会留在各自的设备上。",
     "loading": "正在检查同步…",
     "locked": "请先解锁此配置文件再使用同步。",
     "signedOut": "登录你的 Cognia 账号后才能使用同步。",
@@ -175,7 +175,7 @@
     "tooLarge": "{count, plural, other {# 个项目}}过大，无法同步，将保留在此设备上。",
     "classes": {
       "title": "同步内容",
-      "content": "聊天、项目、文件夹、预设、模板、角色、技能和记忆",
+      "content": "对话、项目、文件夹、预设、模板、角色、技能和记忆",
       "contentHint": "内置项目与本机目录路径等设备专属字段会留在此设备上。",
       "settings": "共享设置",
       "settingsHint": "适用于所有设备的偏好，例如你的个人资料。设备专属设置和 API 密钥会留在这里。",
@@ -189,7 +189,7 @@
     "descriptionOtherAccount": "此设备上的数据上次是与另一个 Cognia 账号同步的。在你做出选择之前，不会向当前账号发送任何内容。选择合并会把这些数据也同步到当前账号；选择使用账号中的数据会从此设备删除它们。系统会先保存此设备的备份，必要时可以恢复。",
     "onDevice": "此设备上",
     "counts": {
-      "sessions": "{count, plural, other {# 个聊天}}",
+      "sessions": "{count, plural, other {# 个对话}}",
       "messages": "{count, plural, other {# 条消息}}",
       "projects": "{count, plural, other {# 个项目}}",
       "sessionFolders": "{count, plural, other {# 个文件夹}}",
@@ -204,7 +204,7 @@
     "merge": "合并",
     "mergeHint": "两边都保留。同一项目在两边都被修改时，以较新的修改为准。",
     "replace": "使用账号中的数据",
-    "replaceHint": "删除此设备上的聊天、项目、文件夹、预设、模板、角色、技能和记忆，然后下载账号中的数据。内置项目会保留。账号中已有的共享设置会替换此设备上的值。",
+    "replaceHint": "删除此设备上的对话、项目、文件夹、预设、模板、角色、技能和记忆，然后下载账号中的数据。内置项目会保留。账号中已有的共享设置会替换此设备上的值。",
     "continue": "备份并继续",
     "backingUp": "正在备份…",
     "later": "稍后",

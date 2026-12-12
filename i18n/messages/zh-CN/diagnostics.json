@@ -11,7 +11,7 @@
     "openSettings": "打开设置",
     "reauth": "重新登录",
     "reconnectAdapter": "重新连接",
-    "reconnectExternalAgent": "重连智能体",
+    "reconnectExternalAgent": "重连 Agent",
     "reloadApp": "重新加载",
     "reportIssue": "反馈问题",
     "resetBoundary": "重试",
@@ -20,7 +20,7 @@
     "retryFallbackProvider": "换一个服务商重试",
     "retryWhenOnline": "恢复联网后重试",
     "shortenInput": "缩短输入内容",
-    "switchToBuiltin": "改用内置智能体",
+    "switchToBuiltin": "改用内置 Agent",
     "viewLogs": "查看日志",
     "waitAndRetry": "{seconds} 秒后重试"
   },
@@ -30,28 +30,28 @@
       "label": "已停止"
     },
     "agentConfigurationMissing": {
-      "hint": "该智能体尚未配置启动命令或接口地址——请在设置中完成配置。",
-      "label": "智能体未配置"
+      "hint": "该 Agent 尚未配置启动命令或接口地址——请在设置中完成配置。",
+      "label": "Agent 未配置"
     },
     "agentDisabled": {
-      "hint": "该外部智能体已被禁用——请在设置中启用，或改用内置智能体。",
-      "label": "智能体已禁用"
+      "hint": "该外部 Agent 已被禁用——请在设置中启用，或改用内置 Agent。",
+      "label": "Agent 已禁用"
     },
     "agentNotFound": {
-      "hint": "此会话绑定的外部智能体已不存在——请另选一个。",
-      "label": "未找到智能体"
+      "hint": "此会话绑定的外部 Agent 已不存在——请另选一个。",
+      "label": "未找到 Agent"
     },
     "agentProcessBusy": {
-      "label": "智能体已在运行",
-      "hint": "该会话的智能体仍在另一个进程中运行，因此没有再启动一个副本。请等待那次运行结束后重试。"
+      "label": "Agent 已在运行",
+      "hint": "该对话的 Agent 仍在另一个进程中运行，因此没有再启动一个副本。请等待那次运行结束后重试。"
     },
     "agentRuntimeUnavailable": {
-      "label": "智能体的运行时不可用",
-      "hint": "该智能体指定的运行时在此设备上不可用，对话已改用默认运行时启动。请在智能体设置中选择其他运行时，或重新启用对应的外部智能体。"
+      "label": "Agent 的引擎不可用",
+      "hint": "该 Agent 指定的引擎在此设备上不可用，对话已改用默认引擎启动。请在 Agent 设置中选择其他引擎，或重新启用对应的外部 Agent。"
     },
     "agentUnavailable": {
-      "hint": "外部智能体没有响应——请重新连接，或回退到内置智能体。",
-      "label": "智能体不可用"
+      "hint": "外部 Agent 没有响应——请重新连接，或回退到内置 Agent。",
+      "label": "Agent 不可用"
     },
     "brokenPipe": {
       "hint": "连接意外关闭——请重试该请求。",
@@ -82,12 +82,12 @@
       "label": "被内容策略拦截"
     },
     "contextWindowExceeded": {
-      "hint": "对话长度超出该模型的上下文窗口——请压缩会话、缩短输入，或换用上下文更大的模型。",
+      "hint": "对话长度超出该模型的上下文窗口——请压缩对话、缩短输入，或换用上下文更大的模型。",
       "label": "超出上下文窗口"
     },
     "credentialDeliveryRefused": {
       "label": "运行必须使用主机托管的凭据",
-      "hint": "在共享主机上，智能体只能通过主机使用组织的模型。此次运行带有其他凭据，因此已被拒绝。"
+      "hint": "在共享主机上，Agent 只能通过主机使用组织的模型。此次运行带有其他凭据，因此已被拒绝。"
     },
     "dbUnavailable": {
       "hint": "Cognia 无法打开本地数据库——请重新加载；若仍失败，请导出崩溃日志。",
@@ -110,19 +110,19 @@
       "label": "仅桌面端可用"
     },
     "dispatchFailed": {
-      "hint": "请求无法调度——请重试；并检查智能体或服务商配置。",
+      "hint": "请求无法调度——请重试；并检查 Agent 或服务商配置。",
       "label": "调度失败"
     },
     "dispatchRejectedCycle": {
-      "hint": "子智能体试图回调已经调用过它的一方——请在子智能体配置中打断该环路。",
-      "label": "子智能体循环被拒绝"
+      "hint": "子 Agent 试图回调已经调用过它的一方——请在子 Agent 配置中打断该环路。",
+      "label": "子 Agent 循环被拒绝"
     },
     "dispatchRejectedDepth": {
-      "hint": "子智能体嵌套超过了配置上限——请压平调用链或提高上限。",
+      "hint": "子 Agent 嵌套超过了配置上限——请压平调用链或提高上限。",
       "label": "达到嵌套上限"
     },
     "dispatchRejectedPolicy": {
-      "hint": "当前智能体模式不允许此次调度——请调整该模式的权限。",
+      "hint": "当前 Agent 模式不允许此次调度——请调整该模式的权限。",
       "label": "被策略拦截"
     },
     "dnsFailure": {
@@ -130,7 +130,7 @@
       "label": "DNS 解析失败"
     },
     "documentedOnly": {
-      "hint": "Cognia 无法直接驱动该智能体——请按其官方流程使用，或改用内置智能体。",
+      "hint": "Cognia 无法直接驱动该 Agent——请按其官方流程使用，或改用内置 Agent。",
       "label": "仅提供文档"
     },
     "environmentSetupFailed": {
@@ -139,55 +139,55 @@
     },
     "environmentUnavailable": {
       "label": "环境不可用",
-      "hint": "这个会话运行所在的环境已不存在——请在「Agent 运行时」设置里另选一个，或重试。"
+      "hint": "这个对话运行所在的环境已不存在——请在「Agent 运行时」设置里另选一个，或重试。"
     },
     "eventChannelLost": {
       "hint": "Cognia 已收不到桌面后端的更新，部分界面会像卡住一样——请重新加载以恢复连接。",
       "label": "实时更新已断开"
     },
     "executionFailed": {
-      "hint": "外部智能体在执行本回合时失败——请重试，或改用内置智能体运行。",
-      "label": "智能体运行失败"
+      "hint": "外部 Agent 在执行本回合时失败——请重试，或改用内置 Agent 运行。",
+      "label": "Agent 运行失败"
     },
     "executionUnavailable": {
       "label": "此主机无法运行任务",
       "hint": "此主机无法在这里运行该任务：它处于仅控制面模式、没有沙箱隔离，或者该任务会在主机进程内运行，而共享主机绝不允许这样做。如果你认为它应该可用，请联系主机管理员。"
     },
     "extensionHandshakeFailed": {
-      "hint": "在该智能体内执行权限控制的 Cognia 扩展未报告就绪，因此会话被拒绝，而不是在无管控的情况下运行。",
-      "label": "智能体扩展未启动"
+      "hint": "在该 Agent 内执行权限控制的 Cognia 扩展未报告就绪，因此会话被拒绝，而不是在无管控的情况下运行。",
+      "label": "Agent 扩展未启动"
     },
     "extensionUnknown": {
-      "hint": "Cognia 尚未确定该智能体是否支持此操作——请重新连接以探测。",
+      "hint": "Cognia 尚未确定该 Agent 是否支持此操作——请重新连接以探测。",
       "label": "支持情况未知"
     },
     "extensionUnsupported": {
-      "hint": "该智能体未实现此操作——请新建会话，而不是恢复原会话。",
-      "label": "该智能体不支持"
+      "hint": "该 Agent 未实现此操作——请新建会话，而不是恢复原会话。",
+      "label": "该 Agent 不支持"
     },
     "externalAgentNotReady": {
-      "hint": "本会话的智能体无法启动——打开它的设置查看原因，或切换运行时。",
-      "label": "智能体无法启动"
+      "hint": "本对话的 Agent 无法启动——打开它的设置查看原因，或切换引擎。",
+      "label": "Agent 无法启动"
     },
     "externalAgentNotSelected": {
-      "hint": "本会话尚未选择外部智能体——请选择一个，或切回内置智能体。",
-      "label": "未选择智能体"
+      "hint": "本对话尚未选择外部 Agent——请选择一个，或切回内置 Agent。",
+      "label": "未选择 Agent"
     },
     "externalAgentRunFailed": {
       "hint": "Host 已确认原任务失败或已取消，现在可以安全重试。",
       "label": "Host 任务失败或已取消"
     },
     "externalAgentWorkspaceRestricted": {
-      "hint": "此工作区未受信任，智能体不能在这里修改文件或运行命令。信任该文件夹后即可允许。",
+      "hint": "此工作区未受信任，Agent 不能在这里修改文件或运行命令。信任该文件夹后即可允许。",
       "label": "未受信任的工作区已拦截"
     },
     "externalReplyIncomplete": {
-      "hint": "智能体已在配对的 Host 上完成，但部分回复没有到达本设备。这里显示的是已收到的内容；完整内容请在 Host 上打开该会话查看。",
+      "hint": "Agent 已在配对的 Host 上完成，但部分回复没有到达本设备。这里显示的是已收到的内容；完整内容请在 Host 上打开该对话查看。",
       "label": "回复不完整"
     },
     "fallbackToBuiltin": {
-      "hint": "外部智能体无法承接本回合，已改由内置智能体运行。",
-      "label": "已由内置智能体运行"
+      "hint": "外部 Agent 无法承接本回合，已改由内置 Agent 运行。",
+      "label": "已由内置 Agent 运行"
     },
     "fetchFailed": {
       "hint": "请求无法发送——请检查网络连接和接口 URL。",
@@ -198,15 +198,15 @@
       "label": "无权限"
     },
     "frozenModelBinding": {
-      "hint": "本会话已锁定可用模型集合，所请求的模型不在其中。",
+      "hint": "本对话已锁定可用模型集合，所请求的模型不在其中。",
       "label": "此处不允许该模型"
     },
     "handoffChainCapped": {
-      "hint": "成员之间还在互相交接，团队的接力轮次已经用完。可以在团队设置里调高上限，让他们把话说完。",
+      "hint": "成员之间还在互相交接，群聊的接力轮次已经用完。可以在群聊设置里调高上限，让他们把话说完。",
       "label": "群聊被上限打断"
     },
     "healthCheckFailed": {
-      "hint": "智能体已启动但健康检查未通过——请查看其日志后重新连接。",
+      "hint": "Agent 已启动但健康检查未通过——请查看其日志后重新连接。",
       "label": "健康检查失败"
     },
     "healthProbeFailed": {
@@ -242,8 +242,8 @@
       "label": "需要更新 Host"
     },
     "initializationFailed": {
-      "hint": "智能体进程已启动但始终未完成握手——请检查其启动命令和参数。",
-      "label": "智能体启动失败"
+      "hint": "Agent 进程已启动但始终未完成握手——请检查其启动命令和参数。",
+      "label": "Agent 启动失败"
     },
     "interrupted": {
       "hint": "运行在完成前被打断——再次发送即可继续。",
@@ -254,7 +254,7 @@
       "label": "请求无效"
     },
     "managedHookUnenforceable": {
-      "hint": "本机的受管设置包含一项此智能体无法执行的 Hook 守卫，因此未启动它。请改用能执行该守卫的智能体，或联系管理员。",
+      "hint": "本机的受管设置包含一项此 Agent 无法执行的 Hook 守卫，因此未启动它。请改用能执行该守卫的 Agent，或联系管理员。",
       "label": "受管 Hook 无法执行"
     },
     "managedPolicyRefused": {
@@ -271,7 +271,7 @@
     },
     "memberSendUnsupported": {
       "label": "组织的主机无法接收这条消息",
-      "hint": "成员可以向主机发送消息及其中的图片和文档。这条消息包含主机暂不支持的内容，例如上下文资源、指定运行时的 @ 消息或重新运行之前的回合。文本已放回输入框。"
+      "hint": "成员可以向主机发送消息及其中的图片和文档。这条消息包含主机暂不支持的内容，例如上下文资源、指定引擎的 @ 消息或重新运行之前的回合。文本已放回输入框。"
     },
     "memberUsageCapReached": {
       "label": "本月额度已用完",
@@ -294,8 +294,8 @@
       "label": "网络不可达"
     },
     "noSessionOpen": {
-      "hint": "当前没有可发送的会话——请新建一个。",
-      "label": "没有打开的会话"
+      "hint": "当前没有可发送的对话——请新建一个。",
+      "label": "没有打开的对话"
     },
     "notFound": {
       "hint": "该资源或接口不存在——请检查 URL 或 id。",
@@ -310,12 +310,12 @@
       "label": "离线"
     },
     "orgAgentNotAllowed": {
-      "label": "组织未允许此智能体",
-      "hint": "组织管理员决定成员可以在此主机上运行哪些智能体。请选择一个已允许的智能体，或请管理员允许这个智能体。"
+      "label": "组织未允许此 Agent",
+      "hint": "组织管理员决定成员可以在此主机上运行哪些 Agent。请选择一个已允许的 Agent，或请管理员允许这个 Agent。"
     },
     "orgScopeUnavailable": {
       "label": "需要组织主机",
-      "hint": "共享模型密钥、允许的智能体等组织设置只存在于为组织服务的主机上。此主机只为一个人服务，因此这里没有可配置的内容。"
+      "hint": "共享模型密钥、允许的 Agent 等组织设置只存在于为组织服务的主机上。此主机只为一个人服务，因此这里没有可配置的内容。"
     },
     "orgSuspended": {
       "label": "该组织已被暂停",
@@ -330,16 +330,16 @@
       "label": "请求过大"
     },
     "permissionDenied": {
-      "hint": "智能体拒绝了一项未获授权的操作——请调整其权限模式。",
+      "hint": "Agent 拒绝了一项未获授权的操作——请调整其权限模式。",
       "label": "权限被拒绝"
     },
     "personAgentAttachmentUnsupported": {
-      "label": "智能体无法读取此附件",
-      "hint": "共享主机上的智能体可以读取文本、图片和文档中的文字，但不能读取视频。请移除该视频，或用文字描述需要的内容。"
+      "label": "Agent 无法读取此附件",
+      "hint": "共享主机上的 Agent 可以读取文本、图片和文档中的文字，但不能读取视频。请移除该视频，或用文字描述需要的内容。"
     },
     "personAgentExited": {
-      "label": "你的智能体意外停止",
-      "hint": "智能体的沙箱在本轮完成前就结束了。请重新发送消息，启动一个新的智能体。如果反复出现，请让组织管理员检查主机。"
+      "label": "你的 Agent 意外停止",
+      "hint": "Agent 的沙箱在本轮完成前就结束了。请重新发送消息，启动一个新的 Agent。如果反复出现，请让组织管理员检查主机。"
     },
     "personBrainBusy": {
       "label": "仍有回复正在运行",
@@ -374,19 +374,19 @@
       "hint": "主机无法安全地打开或测量你的个人工作区，因此没有启动任何运行。如果持续出现，请联系主机管理员。"
     },
     "piPackageUnavailable": {
-      "hint": "此智能体要加载的插件 Pi 包无法加载，因此会话未启动。请准备该包或启用其插件，或在智能体设置中移除它。",
+      "hint": "此 Agent 要加载的插件 Pi 包无法加载，因此会话未启动。请准备该包或启用其插件，或在 Agent 设置中移除它。",
       "label": "Pi 包不可用"
     },
     "placementClientSupplied": {
       "label": "沙箱位置由主机决定",
-      "hint": "在共享主机上，成员智能体运行的位置由主机选择，包括镜像、规格和网络。自行指定这些设置的运行会被拒绝。请从应用中重新开始运行。"
+      "hint": "在共享主机上，成员 Agent 运行的位置由主机选择，包括镜像、规格和网络。自行指定这些设置的运行会被拒绝。请从应用中重新开始运行。"
     },
     "pluginToolMissing": {
       "hint": "请求的工具不可用——请启用提供该工具的插件。",
       "label": "工具不可用"
     },
     "prerequisiteMissing": {
-      "hint": "该智能体所需的命令未安装，或不在 PATH 中——请安装它，或让 Cognia 指向已有的可执行文件。",
+      "hint": "该 Agent 所需的命令未安装，或不在 PATH 中——请安装它，或让 Cognia 指向已有的可执行文件。",
       "label": "缺少前置依赖"
     },
     "projectPaused": {
@@ -398,11 +398,11 @@
       "label": "被插件拦截"
     },
     "protocolFrameInvalid": {
-      "hint": "智能体发送的数据不符合其协议，该数据流已不可信——请新建会话。",
-      "label": "智能体响应格式错误"
+      "hint": "Agent 发送的数据不符合其协议，该数据流已不可信——请新建会话。",
+      "label": "Agent 响应格式错误"
     },
     "protocolUnsupported": {
-      "hint": "Cognia 与该智能体没有共同的协议——请将其切换为 ACP 并重新保存配置。",
+      "hint": "Cognia 与该 Agent 没有共同的协议——请将其切换为 ACP 并重新保存配置。",
       "label": "协议不支持"
     },
     "providerMisconfigured": {
@@ -426,16 +426,16 @@
       "label": "应用程序错误"
     },
     "resourceLimit": {
-      "hint": "此主机已达到智能体进程数上限——请结束或关闭一个后重试。",
-      "label": "智能体会话过多"
+      "hint": "此主机已达到 Agent 进程数上限——请结束或关闭一个后重试。",
+      "label": "Agent 会话过多"
     },
     "revokedDuringRun": {
       "label": "访问权限变更，已停止运行",
       "hint": "运行期间你在该组织中的成员身份或角色发生了变化，主机因此停止了它。已经写下的内容会保留；它在主机之外已经完成的操作不会被撤销。"
     },
     "roomRunsOnServer": {
-      "hint": "这段团队会话是共享会话，成员由协作服务器运行。请在共享会话中发送，而不是在本地房间里发送。",
-      "label": "共享房间由服务器运行"
+      "hint": "这段群聊是共享对话，成员由协作服务器运行。请在共享对话中发送，而不是在本地群聊里发送。",
+      "label": "共享群聊由服务器运行"
     },
     "routerFusionBypassed": {
       "hint": "Router + Fusion 未能为一次后台模型调用预留额度，该调用已按原路径执行，其费用未计入账本。连续失败会暂停该入口；请检查「设置 → AI 连接 → 路由」。",
@@ -454,11 +454,11 @@
       "label": "没有可用服务商"
     },
     "runtimeVersionUnsupported": {
-      "hint": "已安装该智能体，但版本低于所支持的最低版本——请升级后重新连接。",
-      "label": "智能体版本过低"
+      "hint": "已安装该 Agent，但版本低于所支持的最低版本——请升级后重新连接。",
+      "label": "Agent 版本过低"
     },
     "sandboxUnavailable": {
-      "hint": "外部智能体只在严格沙箱内运行，而此处无法启动沙箱。Cognia 不会退回到无沙箱进程。",
+      "hint": "外部 Agent 只在严格沙箱内运行，而此处无法启动沙箱。Cognia 不会退回到无沙箱进程。",
       "label": "沙箱不可用"
     },
     "seedFailed": {
@@ -478,8 +478,8 @@
       "hint": "该对话属于其他成员或主机运营者，你的设备无法读取或修改它。"
     },
     "sessionResolutionFailed": {
-      "hint": "智能体无法恢复这段会话——请新建一个会话。",
-      "label": "会话无法恢复"
+      "hint": "Agent 无法恢复这段对话——请新建一个对话。",
+      "label": "对话无法恢复"
     },
     "sessionTimeout": {
       "hint": "模型未在规定时间内响应——请重试，或检查 sidecar 与连接。",
@@ -498,7 +498,7 @@
       "label": "后端已停止"
     },
     "sidecarUnreachable": {
-      "hint": "本地智能体后端未在运行——请重启后端后再发送消息。",
+      "hint": "本地 Agent 后端未在运行——请重启后端后再发送消息。",
       "label": "后端未运行"
     },
     "squadAlreadyRunning": {
@@ -510,7 +510,7 @@
       "label": "小队无法启动"
     },
     "squadNotFound": {
-      "hint": "该会话绑定的小队已不存在——请另选一个，或解除绑定。",
+      "hint": "该对话绑定的小队已不存在——请另选一个，或解除绑定。",
       "label": "找不到小队"
     },
     "squadNotReady": {
@@ -518,20 +518,20 @@
       "label": "小队尚未就绪"
     },
     "stateIsolationUnsupported": {
-      "hint": "该 Agent 被设置为使用独立的运行时状态，但它的运行时没有可指定状态位置的设置。请将其切换为与运行时共享状态。",
-      "label": "运行时无法隔离状态"
+      "hint": "该 Agent 被设置为使用独立的引擎状态，但它的引擎没有可指定状态位置的设置。请将其切换为与引擎共享状态。",
+      "label": "引擎无法隔离状态"
     },
     "strictFailure": {
-      "hint": "外部智能体失败，且本会话为严格模式，因此没有在别处重试。",
-      "label": "智能体失败（严格模式）"
+      "hint": "外部 Agent 失败，且本对话为严格模式，因此没有在别处重试。",
+      "label": "Agent 失败（严格模式）"
     },
     "supervisorMissing": {
-      "hint": "该团队配置为使用主管，但尚未指定——请在团队设置中选择一位。",
+      "hint": "该群聊配置为使用主管，但尚未指定——请在群聊设置中选择一位。",
       "label": "未配置主管"
     },
     "supervisorNotMember": {
-      "hint": "配置的主管已不在该团队中——请另选一位。",
-      "label": "主管不在团队中"
+      "hint": "配置的主管已不在该群聊中——请另选一位。",
+      "label": "主管不在群聊中"
     },
     "teamFileInputsFailed": {
       "label": "无法获取团队文件",
@@ -542,23 +542,23 @@
       "hint": "这条消息不能携带团队文件。请在普通对话中用一条新消息发送它们。"
     },
     "teamMissing": {
-      "hint": "这段会话所属的团队已被删除——请另选团队，或新建会话。",
-      "label": "团队已不存在"
+      "hint": "这段对话所属的群聊已被删除——请另选群聊，或新建对话。",
+      "label": "群聊已不存在"
     },
     "teamSessionMissing": {
-      "hint": "找不到这段团队会话——它可能已被删除。",
-      "label": "未找到团队会话"
+      "hint": "找不到这段群聊——它可能已被删除。",
+      "label": "未找到群聊"
     },
     "timeout": {
       "hint": "请求耗时过长——请重试，或调高超时时间。",
       "label": "请求超时"
     },
     "transportBlocked": {
-      "hint": "运行外部智能体需要桌面端应用——在浏览器中请使用内置智能体。",
+      "hint": "运行外部 Agent 需要桌面端应用——在浏览器中请使用内置 Agent。",
       "label": "需要桌面端应用"
     },
     "turnRouteUnavailable": {
-      "hint": "这条消息指定的运行时在此处无法接手——先配置好对应的智能体，或去掉开头的 @ 再发送。",
+      "hint": "这条消息指定的引擎在此处无法接手——先配置好对应的 Agent，或去掉开头的 @ 再发送。",
       "label": "无法发送到该运行时"
     },
     "turnRouteWhileBusy": {
@@ -583,7 +583,7 @@
     },
     "workspaceBusy": {
       "label": "工作副本被占用",
-      "hint": "另一个回合仍在占用该会话的工作副本。请等它结束，或在正在运行它的设备上发送。"
+      "hint": "另一个回合仍在占用该对话的工作副本。请等它结束，或在正在运行它的设备上发送。"
     },
     "workspaceStopUnconfirmed": {
       "label": "文件夹被未结束的运行占用",
@@ -591,7 +591,7 @@
     },
     "workspaceUnavailable": {
       "label": "工作区不可用",
-      "hint": "本设备上解析不到这个会话的工作区——可以重试，或在会话的工作区面板里绑定一个目录。"
+      "hint": "本设备上解析不到这个对话的工作区——可以重试，或在对话的工作区面板里绑定一个目录。"
     },
     "workspaceUnresolved": {
       "label": "该请求没有关联工作区",
@@ -615,27 +615,27 @@
     "installHintOpencode": "安装 OpenCode CLI：`npm install -g opencode-ai`，然后重新连接。"
   },
   "recoveryHint": {
-    "adjustPermissionMode": "调整智能体的权限模式，或批准它请求的操作。",
-    "useAgentThatEnforcesManagedHooks": "改用每次调用工具前都会询问的智能体，例如 Claude Code 或内置智能体。",
-    "askAdministratorAboutManagedHooks": "请联系管理本机设置的人员，确认能否为此智能体收窄该守卫。",
-    "checkCommandAndArgs": "检查智能体的启动命令和参数。",
+    "adjustPermissionMode": "调整 Agent 的权限模式，或批准它请求的操作。",
+    "useAgentThatEnforcesManagedHooks": "改用每次调用工具前都会询问的 Agent，例如 Claude Code 或内置 Agent。",
+    "askAdministratorAboutManagedHooks": "请联系管理本机设置的人员，确认能否为此 Agent 收窄该守卫。",
+    "checkCommandAndArgs": "检查 Agent 的启动命令和参数。",
     "checkDiagnosticsAndRetry": "查看运行诊断，然后缩小请求范围后重试。",
-    "completeSetupThenRetry": "完成该智能体的配置，然后重试连接。",
+    "completeSetupThenRetry": "完成该 Agent 的配置，然后重试连接。",
     "contactAdministrator": "该限制由部署此 Codex 的人设定，请联系他们放宽。",
     "createNewSession": "当恢复和分叉不可用时，请新建一个会话。",
-    "inspectHealthEndpoint": "检查智能体的健康检查接口和日志。",
+    "inspectHealthEndpoint": "检查 Agent 的健康检查接口和日志。",
     "reconnectAndRetry": "重新连接后再试。",
-    "resaveConfiguration": "重新保存该智能体的配置。",
+    "resaveConfiguration": "重新保存该 Agent 的配置。",
     "resumeWithSessionIdOrAllowNew": "用已有的 session id 恢复，或允许创建新会话。",
     "retryAfterReconnect": "重新连接后重试。",
     "selectLocalSurface": "选择一个可本地执行的入口以直接连接。",
-    "switchToAcp": "将该智能体的协议切换为 ACP。",
+    "switchToAcp": "将该 Agent 的协议切换为 ACP。",
     "useAllowedSandboxOrApproval": "改用此 Codex 受管配置允许的沙盒模式或审批策略。",
     "startOnAProcessCapableRuntime": "在能启动进程的地方运行这个 agent：桌面端应用，或一台已配对的 Host。",
     "grantAgentControlOnTheHost": "如果已配对 Host，请在该 Host 上为这台设备授予 Agent Control。",
     "useOfficialWorkflow": "请使用该产品自身的官方流程。",
     "useSupportedOperations": "请仅使用该端点支持的操作。",
-    "shareRuntimeState": "将该 Agent 切换为与运行时共享状态后重新连接。"
+    "shareRuntimeState": "将该 Agent 切换为与引擎共享状态后重新连接。"
   },
   "severity": {
     "error": "错误",
@@ -644,12 +644,12 @@
     "warning": "警告"
   },
   "source": {
-    "agentTeam": "智能体团队",
+    "agentTeam": "小队",
     "boundary": "界面",
-    "chat": "聊天",
+    "chat": "对话",
     "connector": "连接器",
-    "execution": "智能体运行时",
-    "externalAgent": "外部智能体",
+    "execution": "引擎",
+    "externalAgent": "外部 Agent",
     "inbox": "收件箱",
     "plugin": "插件",
     "provider": "服务商",

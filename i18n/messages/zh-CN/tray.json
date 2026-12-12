@@ -57,7 +57,7 @@
     "placeholder": "状态",
     "streaming": "回复中…",
     "awaitingApproval": "等待批准",
-    "runningCount": "{count, plural, other {# 个会话进行中}}"
+    "runningCount": "{count, plural, other {# 个对话进行中}}"
   },
   "title": {
     "awaiting": "⚑{count}",

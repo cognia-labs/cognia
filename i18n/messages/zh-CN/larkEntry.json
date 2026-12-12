@@ -25,7 +25,7 @@
   "resolving": "正在校验链接…",
   "shortcut": {
     "creating": "正在为该会话创建任务……",
-    "done": "导入完成，正在打开会话…",
+    "done": "导入完成，正在打开对话…",
     "importing": "正在导入所选消息…",
     "preparing": "正在准备导入…",
     "title": "导入消息"

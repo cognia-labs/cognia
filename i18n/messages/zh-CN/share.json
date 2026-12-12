@@ -21,13 +21,13 @@
   "linkLabel": "分享链接",
   "maxViewsLabel": "最大查看次数",
   "multiConversation": {
-    "count": "{count} 个会话",
-    "frameTitle": "会话",
-    "navigationLabel": "已分享的会话",
-    "next": "下一个会话",
-    "previous": "上一个会话",
-    "summary": "将分享 {count} 个会话",
-    "title": "分享的 {count} 个会话",
+    "count": "{count} 个对话",
+    "frameTitle": "对话",
+    "navigationLabel": "已分享的对话",
+    "next": "下一个对话",
+    "previous": "上一个对话",
+    "summary": "将分享 {count} 个对话",
+    "title": "分享的 {count} 个对话",
     "untitled": "（无标题）"
   },
   "myShares": {
@@ -68,8 +68,8 @@
     "renewedUnknown": "有效期已更新，服务器未返回过期时间。",
     "files": "{count} 个文件 · {size}",
     "fromConversation": "来自「{title}」",
-    "fromDeletedConversation": "来自已删除的会话",
-    "untitledConversation": "未命名会话"
+    "fromDeletedConversation": "来自已删除的对话",
+    "untitledConversation": "未命名对话"
   },
   "notConfiguredBody": "请先设置分享 worker 地址和上传密钥。",
   "notConfiguredCta": "打开设置",
@@ -152,7 +152,7 @@
       "label": "对话模板",
       "params": "参数",
       "required": "必填",
-      "setupNote": "模板建议的会话配置在分享前已被降级：它只能收紧一次对话，不能放宽。"
+      "setupNote": "模板建议的对话配置在分享前已被降级：它只能收紧一次对话，不能放宽。"
     },
     "conversationTitle": "分享的对话",
     "copyImage": "复制图片",
@@ -339,7 +339,7 @@
   },
   "policy": {
     "title": "文件分享策略",
-    "description": "控制可以从会话文件中分享哪些内容。若你属于某个组织，将以你的策略与组织策略中更严格的一方为准。",
+    "description": "控制可以从对话文件中分享哪些内容。若你属于某个组织，将以你的策略与组织策略中更严格的一方为准。",
     "personal": {
       "title": "你的策略"
     },
@@ -357,7 +357,7 @@
       },
       "allowLiveGrants": {
         "label": "实时访问",
-        "description": "授予他人可撤销的访问权限，随会话文件的变化实时查看。"
+        "description": "授予他人可撤销的访问权限，随对话文件的变化实时查看。"
       },
       "allowProtocolCredentials": {
         "label": "网络驱动器访问",
@@ -368,8 +368,8 @@
         "description": "允许实时访问编辑文件，而不仅是读取。"
       },
       "allowAgentSharing": {
-        "label": "允许智能体分享",
-        "description": "允许智能体在你确认后代你分享文件。"
+        "label": "允许 Agent 分享",
+        "description": "允许 Agent 在你确认后代你分享文件。"
       },
       "maxSnapshotTtlSeconds": {
         "label": "文件链接最长有效期"
@@ -405,7 +405,7 @@
     "description": "默认只分享最小对话正文。按需勾选你希望接收方看到的技术细节。",
     "includeReasoning": "推理与思考过程",
     "includeToolDetails": "工具输入输出与附加上下文",
-    "includeMetadata": "会话元数据（模型、时间戳）",
+    "includeMetadata": "对话元数据（模型、时间戳）",
     "includeSessionConfig": "系统提示与工作目录"
   }
 }

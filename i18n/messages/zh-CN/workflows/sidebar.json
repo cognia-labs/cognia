@@ -32,8 +32,8 @@
   "removeFromFavorites": "取消收藏",
   "searchPlaceholder": "搜索节点…",
   "section": {
-    "agents": "智能体与团队",
-    "conversations": "会话",
+    "agents": "Agent 与小队",
+    "conversations": "对话",
     "plans": "计划",
     "issues": "事项",
     "goals": "目标",

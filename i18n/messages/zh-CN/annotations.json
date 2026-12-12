@@ -11,7 +11,7 @@
   "remove": "移除标注",
   "resolve": "解决标注",
   "send": "发送 {count} 条",
-  "sent": "已向聊天发送 {count} 条标注",
+  "sent": "已向对话发送 {count} 条标注",
   "severity": {
     "blocking": "阻塞",
     "important": "重要",

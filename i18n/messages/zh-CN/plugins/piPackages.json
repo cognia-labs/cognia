@@ -1,6 +1,6 @@
 {
   "sectionTitle": "Pi 包",
-  "sectionDescription": "此插件携带的 Pi coding-agent 包。可以安装到你的 Pi，也可以让 Pi 智能体在 Cognia 托管的会话中加载它们。",
+  "sectionDescription": "此插件携带的 Pi coding-agent 包。可以安装到你的 Pi，也可以让 Pi Agent 在 Cognia 托管的会话中加载它们。",
   "paneGroupTitle": "来自 Cognia 插件",
   "paneGroupDescription": "已启用的 Cognia 插件提供的 Pi 包。",
   "pluginDisabled": "启用此插件后，才能安装其 Pi 包或在托管会话中加载它们。",
@@ -52,7 +52,7 @@
     "available": "可加载到托管的 Pi 会话",
     "installOnly": "仅可安装",
     "tools": "工具：{tools}",
-    "controlsSession": "会接管会话的工具面。加载它的智能体可能无法再使用其他工具。"
+    "controlsSession": "会接管会话的工具面。加载它的 Agent 可能无法再使用其他工具。"
   },
   "errors": {
     "notFound": "没有已启用的插件提供此包。",
@@ -61,7 +61,7 @@
     "notHosted": "此包不能加载到托管会话。",
     "notPrepared": "此包的准备步骤尚未运行。",
     "workspaceRequired": "此包需要一个工作区文件夹。",
-    "doubleLoad": "此包也已安装在此智能体会加载的 Pi 范围中，会被加载两次。请把智能体切换为隔离策略，或从 Pi 中移除该包。",
+    "doubleLoad": "此包也已安装在此 Agent 会加载的 Pi 范围中，会被加载两次。请把 Agent 切换为隔离策略，或从 Pi 中移除该包。",
     "desktopOnly": "仅在桌面应用中可用。",
     "noPrepare": "此包没有准备步骤。",
     "declined": "准备步骤未获批准。",
@@ -71,15 +71,15 @@
     "markerMissing": "准备步骤已结束，但没有生成其标记文件。",
     "needsPrepare": "请先运行准备步骤。",
     "executionFailed": "操作失败。",
-    "envConflict": "此智能体加载的两个包把同一设置设为了不同的值。请从智能体中移除其中一个。",
+    "envConflict": "此 Agent 加载的两个包把同一设置设为了不同的值。请从 Agent 中移除其中一个。",
     "piVersion": "此包需要 Pi {version} 或更新版本；当前主机为 {installed}。",
     "resolutionFailed": "无法加载此包。",
-    "isolatedLaunch": "隔离运行的智能体无法加载插件 Pi 包：包所在的文件夹位于主目录中，而隔离会隐藏主目录。",
+    "isolatedLaunch": "隔离运行的 Agent 无法加载插件 Pi 包：包所在的文件夹位于主目录中，而隔离会隐藏主目录。",
     "symlinksCreated": "准备步骤创建了符号链接（{path}），而 Cognia 拒绝加载包含链接的插件。需要插件作者提供不创建链接的准备步骤。"
   },
   "picker": {
     "label": "插件 Pi 包",
-    "hint": "每个选中的包都会在此智能体的每次会话中加载，位于 Cognia 自身扩展之前。",
+    "hint": "每个选中的包都会在此 Agent 的每次会话中加载，位于 Cognia 自身扩展之前。",
     "empty": "没有已启用的插件提供支持托管会话的 Pi 包。",
     "notPrepared": "未准备：开始会话前，请先在插件页面运行其准备步骤。",
     "unavailableTitle": "不可用的包",

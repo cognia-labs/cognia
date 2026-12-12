@@ -46,7 +46,7 @@
     "deleteDescription": "永久删除位于 {path} 的已归档环境，其快照将无法恢复。",
     "deleteTitle": "删除已归档环境？",
     "description": "此设备上的 Git 工作树和 Registry 受管执行环境。",
-    "emptyDescription": "创建工作树或启动隔离的 Worktree 会话后，环境会显示在这里。",
+    "emptyDescription": "创建工作树或启动隔离的 Worktree 对话后，环境会显示在这里。",
     "emptyTitle": "暂无工作区环境",
     "unavailableTitle": "此处无法查看执行环境",
     "forceRemove": "丢弃未提交更改",
@@ -65,7 +65,7 @@
     "ownerTypes": {
       "imported": "导入发现",
       "scheduled": "定时任务",
-      "session": "会话",
+      "session": "对话",
       "team": "小队",
       "user": "用户"
     },
@@ -266,11 +266,11 @@
     "discardCloseConfirm": "放弃并关闭",
     "instructionsPii": "这里似乎包含个人或机密信息（如邮箱、密钥或令牌）。它会随每次对话发送给模型，请先删除再保存。",
     "instructionsCount": "{count}/{max}",
-    "defaultAgentLabel": "默认智能体",
-    "defaultAgentNone": "无——不使用智能体开始",
-    "defaultAgentHint": "你在此工作区新建的会话会以该智能体开始。选择一个变体，可让该工作区拥有自己的配置。",
-    "defaultAgentMissing": "已缺失的智能体（{id}）",
-    "defaultAgentMissingHint": "该智能体已不存在，新会话将不使用它开始。请另选一个或清除。",
+    "defaultAgentLabel": "默认 Agent",
+    "defaultAgentNone": "无——不使用 Agent 开始",
+    "defaultAgentHint": "你在此工作区新建的对话会以该 Agent 开始。选择一个变体，可让该工作区拥有自己的配置。",
+    "defaultAgentMissing": "已缺失的 Agent（{id}）",
+    "defaultAgentMissingHint": "该 Agent 已不存在，新对话将不使用它开始。请另选一个或清除。",
     "saveFailed": "无法保存工作区。你的修改仍在这里，请重试。",
     "createFailed": "无法创建工作区，请重试。",
     "archiveFailed": "无法归档工作区，工作区未改变。",
@@ -399,17 +399,17 @@
       "worktree": "仓库",
       "environment": "环境",
       "terminal": "终端",
-      "session": "会话"
+      "session": "对话"
     }
   },
   "panelRoot": {
     "none": "无目录",
-    "following": "跟随当前会话",
+    "following": "跟随当前对话",
     "worktree": "工作树",
     "workspace": "工作区根目录",
     "pinned": "已固定",
     "pinLabel": "将此面板固定到当前目录",
-    "unpinLabel": "恢复跟随会话"
+    "unpinLabel": "恢复跟随对话"
   },
   "members": {
     "title": "成员",
@@ -584,12 +584,12 @@
         "orgMemberOffboarded": "已移出组织",
         "workspaceMemberChanged": "已设置工作区角色",
         "workspaceMemberRemoved": "已移出工作区",
-        "sessionOwnershipSucceeded": "会话所有权已移交",
-        "sessionOwnershipVacated": "会话失去所有者",
-        "sessionOwnershipReclaimed": "会话所有权已被接管",
+        "sessionOwnershipSucceeded": "对话所有权已移交",
+        "sessionOwnershipVacated": "对话失去所有者",
+        "sessionOwnershipReclaimed": "对话所有权已被接管",
         "auditExported": "导出了审计",
         "orgOwnershipTransferred": "移交了组织所有权",
-        "sessionBreakGlassRead": "以紧急访问读取了会话",
+        "sessionBreakGlassRead": "以紧急访问读取了对话",
         "sessionBreakGlassRevoked": "结束了紧急访问",
         "workspaceMemberLeft": "退出了工作区",
         "workspaceMemberExpiry": "更改了席位到期时间",
@@ -611,7 +611,7 @@
       "exportTruncated": "已导出最近的 20,000 条事件。请缩小筛选范围导出其余部分。",
       "filterCategoryAria": "变更类型",
       "categoryMembership": "成员变更",
-      "categoryConversations": "会话访问",
+      "categoryConversations": "对话访问",
       "categoryAll": "全部",
       "filterScopeAria": "哪些工作区",
       "scopeOrg": "整个组织",
@@ -623,8 +623,8 @@
       "loadMore": "加载更早的变更"
     },
     "ownerless": {
-      "title": "{count, plural, other {# 个会话没有所有者}}",
-      "description": "这些会话的所有者已离开，剩余成员中没有人可被设为所有者，因此无法管理其成员。接管后你将成为所有者，可以阅读并管理该会话；你填写的原因会记入审计日志。",
+      "title": "{count, plural, other {# 个对话没有所有者}}",
+      "description": "这些对话的所有者已离开，剩余成员中没有人可被设为所有者，因此无法管理其成员。接管后你将成为所有者，可以阅读并管理该对话；你填写的原因会记入审计日志。",
       "startedBy": "由 {who} 发起",
       "members": "{count, plural, =0 {无成员} other {# 名成员}}",
       "changed": "更新于 {when}",
@@ -633,9 +633,9 @@
       "reasonPlaceholder": "说明接管原因（至少 8 个字符）",
       "confirm": "接管所有权",
       "cancel": "取消",
-      "reclaimed": "你已成为该会话的所有者。",
-      "alreadyOwned": "该会话已有成员担任所有者。",
-      "failed": "无法加载没有所有者的会话。{message}"
+      "reclaimed": "你已成为该对话的所有者。",
+      "alreadyOwned": "该对话已有成员担任所有者。",
+      "failed": "无法加载没有所有者的对话。{message}"
     },
     "sessionRole": {
       "owner": "所有者",
@@ -698,7 +698,7 @@
     },
     "runKind": {
       "agent-task": "Agent 任务",
-      "agent-team": "Agent 团队",
+      "agent-team": "小队",
       "github-loop": "GitHub 循环",
       "plan": "计划"
     }

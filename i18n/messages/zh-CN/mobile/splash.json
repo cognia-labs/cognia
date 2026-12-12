@@ -43,8 +43,8 @@
       "label": "加载偏好设置"
     },
     "sync": {
-      "detail": "拉取最近的会话与消息",
-      "label": "同步会话"
+      "detail": "拉取最近的对话与消息",
+      "label": "同步对话"
     },
     "workspace": {
       "detail": "获取视图及其运行时",

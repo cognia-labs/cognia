@@ -17,12 +17,12 @@
     "buckets": {
       "a2uiTemplateIds": "A2UI 模板",
       "characterPackIds": "角色包",
-      "externalAgentPresetIds": "外部代理",
+      "externalAgentPresetIds": "外部 Agent",
       "mcpServerIds": "MCP 服务器",
       "nativeAnthropicToolIds": "内置工具",
       "sharedMemoryAdapterId": "共享记忆适配器",
       "skillIds": "技能",
-      "subagentIds": "子代理"
+      "subagentIds": "子 Agent"
     },
     "description": "提供它们的插件可能已被停用或卸载。运行前会先询问是否在缺少它们的情况下继续。可以重新启用插件，或在“插件与能力”或队员的覆盖配置里移除这些 id。",
     "entryContext": "{owner} · {bucket}",
@@ -34,7 +34,7 @@
   "confirm": {
     "cancelLabel": "取消",
     "clearMemory": {
-      "description": "此操作会永久删除该团队的所有共享内存条目。",
+      "description": "此操作会永久删除该小队的所有共享内存条目。",
       "title": "清空共享内存？"
     },
     "confirmLabel": "确认",
@@ -47,21 +47,21 @@
       "title": "更改严重阈值动作？"
     },
     "removeTeammate": {
-      "description": "此操作会将该队友移出团队，其认领的任务将被释放。",
+      "description": "此操作会将该队友移出小队，其认领的任务将被释放。",
       "title": "移除队友？"
     },
     "typeToConfirm": "输入 \"{value}\" 以确认"
   },
   "dangerZone": "危险区域",
   "deleteAction": "永久删除",
-  "deleteWarning": "将永久删除该团队及其所有成员、任务和消息。",
+  "deleteWarning": "将永久删除该小队及其所有成员、任务和消息。",
   "description": "描述",
   "dispatchDecisionLabel": "调度决策",
-  "enableMessaging": "智能体间消息",
+  "enableMessaging": "Agent 间消息",
   "execution": {
-    "description": "团队级执行默认值：继承模式成员解析到的绑定，以及团队间委派深度上限。",
-    "maxDelegationDepth": "团队委派最大深度",
-    "maxDelegationDepthHint": "仅计团队间委派（默认 2）。达到上限的团队再委派会被拒绝。与原生 subagent 嵌套深度相互独立。",
+    "description": "小队级执行默认值：继承模式成员解析到的绑定，以及小队间委派深度上限。",
+    "maxDelegationDepth": "小队委派最大深度",
+    "maxDelegationDepthHint": "仅计小队间委派（默认 2）。达到上限的小队再委派会被拒绝。与原生 subagent 嵌套深度相互独立。",
     "title": "执行"
   },
   "executionMode": "执行模式",
@@ -76,7 +76,7 @@
     "externalHandoff": "外部转交",
     "managerWorker": "经理/工人",
     "parallelSpecialists": "并行专家",
-    "singleAgent": "单一智能体（推荐）"
+    "singleAgent": "单一 Agent（推荐）"
   },
   "externalClaimedBy": "已由 {claimer} 认领",
   "governance": {
@@ -88,7 +88,7 @@
     },
     "approval": {
       "heading": "审批",
-      "requireDelegationApproval": "向外部智能体委派前需要审批",
+      "requireDelegationApproval": "向外部 Agent 委派前需要审批",
       "requirePlanApproval": "运行前需要计划审批",
       "requireResultReview": "结果需人工验收",
       "requireResultReviewHint": "自动运行成功的任务将进入「评审」列等待人工验收；运行本身不受阻塞。",
@@ -201,15 +201,15 @@
     "title": "共享内存",
     "writtenBy": "由 {name} 写入 · {when}"
   },
-  "name": "团队名称",
+  "name": "小队名称",
   "plugins": {
-    "a2uiTemplatesInert": "此团队模板附带了 {count} 个 A2UI 模板，队友运行暂不使用它们。",
-    "characterHint": "每个队友都以这里选中的第一个智能体运行，队友自己的提示词、模型和工具叠加在其上。队友单独选择的智能体会覆盖此处设置。",
-    "intro": "这些插件能力将被团队所有队友继承。在队员配置中可以单独覆盖。"
+    "a2uiTemplatesInert": "此小队模板附带了 {count} 个 A2UI 模板，队友运行暂不使用它们。",
+    "characterHint": "每个队友都以这里选中的第一个 Agent 运行，队友自己的提示词、模型和工具叠加在其上。队友单独选择的 Agent 会覆盖此处设置。",
+    "intro": "这些插件能力将被小队所有队友继承。在队员配置中可以单独覆盖。"
   },
   "prFeedback": {
-    "caveat": "在团队运行期间及结束后的短暂窗口内生效；需要 GitHub 远程与可解析的凭据（例如 gh auth）。",
-    "description": "观测每个成员的拉取请求（CI、评审意见、合并冲突），并将反馈作为受控 nudge 回灌给团队。默认关闭；仅桌面应用 + 已配置凭据的 GitHub 仓库可用。",
+    "caveat": "在小队运行期间及结束后的短暂窗口内生效；需要 GitHub 远程与可解析的凭据（例如 gh auth）。",
+    "description": "观测每个成员的拉取请求（CI、评审意见、合并冲突），并将反馈作为受控 nudge 回灌给小队。默认关闭；仅桌面应用 + 已配置凭据的 GitHub 仓库可用。",
     "enabled": "启用 PR 反馈",
     "observeWindow": {
       "hint": "任务列表完成后，对每个 PR 继续轮询多久。单次仅捕获当前状态；设置窗口则持续监控 CI/评审（会延长运行）。",
@@ -227,7 +227,7 @@
     },
     "reviewer": {
       "hint": "对每个 PR 的 diff 自动跑一次评审，并在请求修改时把结论回灌给成员。",
-      "label": "内置 reviewer 智能体"
+      "label": "内置 reviewer Agent"
     },
     "title": "PR 反馈闭环"
   },
@@ -250,12 +250,12 @@
     "caveat": "仅桌面端，且仅适用于能解析出默认分支的 GitHub 远端。无法分栈的运行会按现有方式发布。",
     "consent": {
       "covers": "无人值守时直接发布到：{repositories}。之后再绑定的仓库，每次发布都等人批准。",
-      "none": "每次发布都等人批准：当前绑定的仓库还没有人在这里开启过。关掉再打开一次，团队即可无人值守地发布到这些仓库。"
+      "none": "每次发布都等人批准：当前绑定的仓库还没有人在这里开启过。关掉再打开一次，小队即可无人值守地发布到这些仓库。"
     },
     "description": "当一次运行在同一个仓库里产出多个分支时，把它们发成一条 PR 链而不是一堆平铺的 PR——每一层基于下面一层，于是每个 PR 的评审只看到它自己的改动。",
     "enabled": {
       "hint": "默认关闭。打开后会改变运行结束时提交到 GitHub 的方式。",
-      "label": "把这个团队的 PR 分栈"
+      "label": "把这个小队的 PR 分栈"
     },
     "layerCount": "{count, plural, other {# 层}}",
     "maxLayers": {
@@ -272,13 +272,13 @@
     "title": "分栈投递"
   },
   "streamProgress": "实时显示队友进度",
-  "title": "团队设置",
+  "title": "小队设置",
   "tokenBudget": "Token 预算（0 = 无限）",
   "typeToConfirm": "输入 \"{name}\" 确认",
   "ultracode": {
     "autoMode": {
       "hint": {
-        "always": "该团队每次运行都编排。",
+        "always": "该小队每次运行都编排。",
         "auto": "仅当路由评估判定任务复杂时才编排。",
         "never": "不自动编排；改用「以 Ultracode 运行」手动触发。"
       },
@@ -289,7 +289,7 @@
         "never": "从不"
       }
     },
-    "description": "用多智能体质量模式（多模态扫描、loop-until-dry、对抗式校验、评审团、完整性批判、综合）替代扁平任务清单运行。带工具的队友走桌面 sidecar；Web/移动端降级为纯文本推理。",
+    "description": "用多 Agent 质量模式（多模态扫描、loop-until-dry、对抗式校验、评审团、完整性批判、综合）替代扁平任务清单运行。带工具的队友走桌面 sidecar；Web/移动端降级为纯文本推理。",
     "dryRoundsToStop": "连续空轮停止数",
     "enabled": "启用 Ultracode 编排",
     "judgesPerAttempt": "每个方案的评委数",
@@ -309,7 +309,7 @@
     "reconcile": {
       "hint": {
         "manual": "保留所有分支，交由你审阅合并。",
-        "merge-all": "捕获每个成功智能体的改动，经审查与验证后，把通过的改动经主机集成队列合入。冲突的改动按你的选择跳过或停止运行。",
+        "merge-all": "捕获每个成功 Agent 的改动，经审查与验证后，把通过的改动经主机集成队列合入。冲突的改动按你的选择跳过或停止运行。",
         "pipeline": "顺序派发共用一条分支。",
         "select": "保留一条分支，丢弃其余。"
       },

@@ -436,7 +436,7 @@ describe("dispatchGoalSubcommand — localized replies", () => {
   it("zh-CN: every reply path renders Chinese copy", async () => {
     mockLocale = "zh-CN"
     expect((await dispatchGoalSubcommand(ctx({ activeSessionId: null })))?.system).toBe(
-      "请先开始一个聊天会话——`/goal` 在活跃会话内运行。"
+      "请先开始一个对话——`/goal` 在活跃对话内运行。"
     )
     expect((await dispatchGoalSubcommand(ctx({ chatStatus: "streaming" })))?.system).toBe(
       "当前回合仍在流式输出——`/goal` 会等回复结束后再更改活跃目标。"
@@ -445,7 +445,7 @@ describe("dispatchGoalSubcommand — localized replies", () => {
       "用法：`/goal <你想完成的事>`。示例：`/goal 写一首关于冬天的俳句`。"
     )
     expect((await dispatchGoalSubcommand(ctx({ args: "status" })))?.system).toBe(
-      "该会话没有活跃目标。用 `/goal <你想完成的事>` 开始一个。"
+      "该对话没有活跃目标。用 `/goal <你想完成的事>` 开始一个。"
     )
     expect((await dispatchGoalSubcommand(ctx({ args: "pause" })))?.system).toBe(
       "没有可暂停的活跃目标。"

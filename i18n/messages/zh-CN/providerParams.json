@@ -164,7 +164,7 @@
   "resetConfirm": "将所有参数重置为默认值？",
   "sourceGlobal": "全局默认",
   "sourceProvider": "提供商默认",
-  "sourceSession": "会话覆盖",
+  "sourceSession": "对话覆盖",
   "tabDescription": "配置推理和提供商特定参数",
   "tabTitle": "参数设置",
   "temperature": {

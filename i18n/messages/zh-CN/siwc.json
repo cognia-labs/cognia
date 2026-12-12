@@ -36,9 +36,9 @@
   "enableChat": "添加聊天连接",
   "enableAgent": "添加 app-server 配置",
   "chatConfigured": "已添加聊天连接，请在开始对话时手动选择。",
-  "agentConfigured": "已添加 app-server 配置，初始为禁用状态。请在智能体中手动启用，再于开始对话时选择。",
+  "agentConfigured": "已添加 app-server 配置，初始为禁用状态。请在 Agent 中手动启用，再于开始对话时选择。",
   "selectionHelp": "添加配置不会自动选中、修改默认选择，也不会启用其他账号的计费回退。",
-  "editorConnectionHint": "此智能体使用独立的 ChatGPT 连接和设备本地状态。请在账号中心管理登录，启动命令和凭据由原生宿主管理。",
+  "editorConnectionHint": "此 Agent 使用独立的 ChatGPT 连接和设备本地状态。请在账号中心管理登录，启动命令和凭据由原生宿主管理。",
   "removeTitle": "移除此 ChatGPT 注册？",
   "removeDescription": "从此设备移除这个已退出的连接。现有订阅、其他注册和账号默认选择保持不变。",
   "removeConfirm": "移除注册"

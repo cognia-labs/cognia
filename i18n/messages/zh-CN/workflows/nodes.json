@@ -2,8 +2,8 @@
   "action": {
     "agent": {
       "turn": {
-        "description": "执行一次完整的智能体回合——桌面端经 sidecar 启用工具（受审批门控），Web 端降级为纯文本。",
-        "label": "智能体回合"
+        "description": "执行一次完整的 Agent 回合——桌面端经 sidecar 启用工具（受审批门控），Web 端降级为纯文本。",
+        "label": "Agent 回合"
       }
     },
     "approval": {
@@ -22,7 +22,7 @@
         "label": "导出 Artifact"
       },
       "get": {
-        "description": "完整读取某个 artifact，或列出会话里的全部 artifact。",
+        "description": "完整读取某个 artifact，或列出对话里的全部 artifact。",
         "label": "读取 Artifact"
       },
       "update": {
@@ -198,7 +198,7 @@
         "label": "创建画布文档"
       },
       "get": {
-        "description": "完整读取某个画布文档，或列出会话里的全部文档。",
+        "description": "完整读取某个画布文档，或列出对话里的全部文档。",
         "label": "读取画布文档"
       }
     },
@@ -208,7 +208,7 @@
         "label": "创建角色"
       },
       "send": {
-        "description": "以选定的角色身份向会话发送消息。",
+        "description": "以选定的角色身份向对话发送消息。",
         "label": "以角色身份发送"
       },
       "update": {
@@ -226,7 +226,7 @@
         "label": "保存为草稿"
       },
       "forward": {
-        "description": "通过已连接的适配器把一条消息（或合并多条）转发到另一个会话。",
+        "description": "通过已连接的适配器把一条消息（或合并多条）转发到另一个对话。",
         "label": "转发消息"
       },
       "reaction": {
@@ -238,7 +238,7 @@
         "label": "通过连接器发送"
       },
       "waitReply": {
-        "description": "暂停运行直到会话中出现匹配的入站消息（或等待超时），并把回复文本传给下游。",
+        "description": "暂停运行直到对话中出现匹配的入站消息（或等待超时），并把回复文本传给下游。",
         "label": "等待回复"
       }
     },
@@ -575,7 +575,7 @@
         "label": "清除子目标"
       },
       "create": {
-        "description": "通过 GoalRuntime 为聊天会话创建一个自驱动的 /goal。",
+        "description": "通过 GoalRuntime 为对话创建一个自驱动的 /goal。",
         "label": "创建目标"
       },
       "decomposeSubgoals": {
@@ -595,7 +595,7 @@
         "label": "获取目标"
       },
       "list": {
-        "description": "全局、按会话，或按会话的活跃/未完成目标列出目标。",
+        "description": "全局、按对话，或按对话的活跃/未完成目标列出目标。",
         "label": "列出目标"
       },
       "pause": {
@@ -616,7 +616,7 @@
       },
       "template": {
         "createGoal": {
-          "description": "解析目标模板，并为会话创建由 GoalRuntime 支撑的目标。",
+          "description": "解析目标模板，并为对话创建由 GoalRuntime 支撑的目标。",
           "label": "从模板创建目标"
         },
         "delete": {
@@ -973,10 +973,10 @@
             "label": "仅限此来源",
             "options": {
               "scheduler": "定时任务",
-              "agent-team": "智能体团队",
+              "agent-team": "小队",
               "plugin": "插件",
               "connector": "连接器",
-              "session": "会话",
+              "session": "对话",
               "workflow": "工作流",
               "system": "系统",
               "issue": "事项",
@@ -1080,7 +1080,7 @@
         "label": "取消计划"
       },
       "create": {
-        "description": "通过 PlanRuntime 生命周期为会话创建智能体计划。",
+        "description": "通过 PlanRuntime 生命周期为对话创建 Agent 计划。",
         "label": "创建计划"
       },
       "delete": {
@@ -1092,11 +1092,11 @@
         "label": "列出计划事件"
       },
       "get": {
-        "description": "按 id 读取单个已持久化的智能体计划。",
+        "description": "按 id 读取单个已持久化的 Agent 计划。",
         "label": "获取计划"
       },
       "list": {
-        "description": "按工作区或会话列出计划，可按状态过滤。",
+        "description": "按工作区或对话列出计划，可按状态过滤。",
         "label": "列出计划"
       },
       "pause": {
@@ -1224,8 +1224,8 @@
     },
     "search": {
       "messages": {
-        "description": "跨会话搜索消息正文，并返回命中处的摘录。会说明是否有更早的历史尚未扫描。",
-        "label": "搜索聊天记录",
+        "description": "跨对话搜索消息正文，并返回命中处的摘录。会说明是否有更早的历史尚未扫描。",
+        "label": "搜索对话记录",
         "fields": {
           "query": {
             "label": "查询"
@@ -1248,7 +1248,7 @@
             "label": "包含已归档"
           },
           "collapseBySession": {
-            "label": "每个会话只取一条结果"
+            "label": "每个对话只取一条结果"
           },
           "limit": {
             "label": "数量上限"
@@ -1256,7 +1256,7 @@
         }
       },
       "query": {
-        "description": "用命令面板同一套引擎搜索会话、记忆、工作流、事项、技能等。默认限定在本次运行所属的工作区。",
+        "description": "用命令面板同一套引擎搜索对话、记忆、工作流、事项、技能等。默认限定在本次运行所属的工作区。",
         "label": "全局搜索",
         "fields": {
           "query": {
@@ -1284,11 +1284,11 @@
     },
     "session": {
       "appendMessage": {
-        "description": "向会话记录追加一条消息。user 角色的消息本身不会启动一轮对话。",
+        "description": "向对话记录追加一条消息。user 角色的消息本身不会启动一轮对话。",
         "label": "追加消息",
         "fields": {
           "sessionId": {
-            "label": "会话 ID"
+            "label": "对话 ID"
           },
           "text": {
             "label": "文本"
@@ -1303,11 +1303,11 @@
         }
       },
       "archive": {
-        "description": "归档或取消归档一个会话。这一族没有删除节点：删掉别人存下的东西该由人来决定，不是图。",
-        "label": "归档会话",
+        "description": "归档或取消归档一个对话。这一族没有删除节点：删掉别人存下的东西该由人来决定，不是图。",
+        "label": "归档对话",
         "fields": {
           "sessionId": {
-            "label": "会话 ID"
+            "label": "对话 ID"
           },
           "archived": {
             "label": "已归档"
@@ -1315,8 +1315,8 @@
         }
       },
       "create": {
-        "description": "新建一个会话，可带首条消息。不会切换用户界面，所以定时运行不会把人从正在看的内容里拽走。",
-        "label": "新建会话",
+        "description": "新建一个对话，可带首条消息。不会切换用户界面，所以定时运行不会把人从正在看的内容里拽走。",
+        "label": "新建对话",
         "fields": {
           "title": {
             "label": "标题"
@@ -1335,17 +1335,17 @@
             "label": "首条消息"
           },
           "activate": {
-            "label": "将用户切换到该会话",
+            "label": "将用户切换到该对话",
             "description": "默认关闭。仅在有人正在使用应用时才有意义。"
           }
         }
       },
       "export": {
-        "description": "把会话记录渲染成 Markdown 或 JSON。",
-        "label": "导出会话",
+        "description": "把对话记录渲染成 Markdown 或 JSON。",
+        "label": "导出对话",
         "fields": {
           "sessionId": {
-            "label": "会话 ID"
+            "label": "对话 ID"
           },
           "format": {
             "label": "格式",
@@ -1357,11 +1357,11 @@
         }
       },
       "get": {
-        "description": "读取一个会话，可选带上最近若干条消息。",
-        "label": "读取会话",
+        "description": "读取一个对话，可选带上最近若干条消息。",
+        "label": "读取对话",
         "fields": {
           "sessionId": {
-            "label": "会话 ID"
+            "label": "对话 ID"
           },
           "messageLimit": {
             "label": "最近消息数"
@@ -1369,8 +1369,8 @@
         }
       },
       "list": {
-        "description": "列出某个工作区里的会话。内嵌会话与导入的子代理内部记录不在其中，与其他枚举场景一致。",
-        "label": "列出会话",
+        "description": "列出某个工作区里的对话。内嵌对话与导入的子 Agent 内部记录不在其中，与其他枚举场景一致。",
+        "label": "列出对话",
         "fields": {
           "projectId": {
             "label": "工作区 ID",
@@ -1395,10 +1395,10 @@
       },
       "update": {
         "description": "重命名、置顶或归档到文件夹。重命名会永久关闭自动标题。",
-        "label": "更新会话",
+        "label": "更新对话",
         "fields": {
           "sessionId": {
-            "label": "会话 ID"
+            "label": "对话 ID"
           },
           "title": {
             "label": "新标题"
@@ -1471,46 +1471,46 @@
     },
     "team": {
       "compose": {
-        "description": "从单条目标自动编排智能体团队：路由评估、成员组建与任务分解（经 PII 门控），可选择立即启动团队。",
-        "label": "按目标自动组建团队"
+        "description": "从单条目标自动编排小队：路由评估、成员组建与任务分解（经 PII 门控），可选择立即启动小队。",
+        "label": "按目标自动组建小队"
       },
       "create": {
-        "description": "新建一个智能体团队。",
-        "label": "创建团队"
+        "description": "新建一个小队。",
+        "label": "创建小队"
       },
       "delegate": {
-        "description": "以团队名义把子问题委派给数字孪生、后台智能体、外部智能体或另一个团队，可选择等待结果。",
-        "label": "团队委派"
+        "description": "以小队名义把子问题委派给数字孪生、后台 Agent、外部 Agent 或另一个小队，可选择等待结果。",
+        "label": "小队委派"
       },
       "message": {
-        "description": "向智能体团队的共享聊天/黑板发布消息，可指定接收成员或关联到某个任务。",
-        "label": "发布团队消息"
+        "description": "向小队的共享聊天/黑板发布消息，可指定接收成员或关联到某个任务。",
+        "label": "发布小队消息"
       },
       "reconcile": {
         "description": "在工作区隔离下，对本次运行至今产生的各派发分支进行合并 / 择优 / 流水线整合。",
-        "label": "整合智能体工作树"
+        "label": "整合 Agent 工作树"
       },
       "run": {
-        "description": "启动智能体团队的生命周期并等待执行完成。",
-        "label": "运行团队"
+        "description": "启动小队的生命周期并等待执行完成。",
+        "label": "运行小队"
       },
       "status": {
-        "description": "在工作流中读取智能体团队的实时状态：状态、最终结果，可选包含任务、成员与委派记录。",
-        "label": "查询团队状态"
+        "description": "在工作流中读取小队的实时状态：状态、最终结果，可选包含任务、成员与委派记录。",
+        "label": "查询小队状态"
       },
       "task": {
         "dispatch": {
-          "description": "由智能体团队合成器生成的内部节点，每个团队任务一个，不可手工编排。",
-          "label": "派发团队任务"
+          "description": "由小队合成器生成的内部节点，每个小队任务一个，不可手工编排。",
+          "label": "派发小队任务"
         },
         "review": {
           "description": "由 lead 对队友产出做阻塞式评审。启用任务评审时由 agent-team 合成器产出。",
-          "label": "评审团队任务"
+          "label": "评审小队任务"
         }
       },
       "update": {
-        "description": "更新现有团队的成员或编排模式。",
-        "label": "更新团队"
+        "description": "更新现有小队的成员或编排模式。",
+        "label": "更新小队"
       }
     },
     "terminal": {
@@ -1634,7 +1634,7 @@
       "label": "评估门限"
     },
     "run": {
-      "description": "对聊天/团队/工作流目标运行评估数据集并输出通过率。",
+      "description": "对对话/小队/工作流目标运行评估数据集并输出通过率。",
       "label": "运行评估"
     }
   },
@@ -1872,8 +1872,8 @@
   "trigger": {
     "chat": {
       "message": {
-        "description": "当用户在绑定角色的会话中发送消息时触发。",
-        "label": "聊天消息触发"
+        "description": "当用户在绑定角色的对话中发送消息时触发。",
+        "label": "对话消息触发"
       }
     },
     "connector": {
@@ -1945,7 +1945,7 @@
             "label": "仅限此工作区"
           },
           "agentId": {
-            "label": "仅限此智能体"
+            "label": "仅限此 Agent"
           },
           "keyPrefix": {
             "label": "键前缀"
@@ -2072,7 +2072,7 @@
             "label": "仅限此计划"
           },
           "sessionId": {
-            "label": "仅限此会话"
+            "label": "仅限此对话"
           },
           "characterId": {
             "label": "仅限此角色"
@@ -2084,9 +2084,9 @@
             "label": "仅限以此方式创建的计划",
             "options": {
               "exit_plan_mode": "计划模式",
-              "agent_tool": "智能体工具",
+              "agent_tool": "Agent 工具",
               "planner_llm": "规划模型",
-              "team_projection": "智能体团队",
+              "team_projection": "小队",
               "goal_projection": "目标",
               "manual": "手动"
             }
@@ -2098,12 +2098,12 @@
       }
     },
     "team": {
-      "description": "由智能体团队合成器在团队运行启动时触发的内部触发器，不可手工编排。",
-      "label": "团队运行开始时"
+      "description": "由小队合成器在小队运行启动时触发的内部触发器，不可手工编排。",
+      "label": "小队运行开始时"
     },
     "terminal": {
       "command": {
-        "description": "当用户自己打开的终端 dock 标签页中有命令结束时触发。可按会话、项目、退出状态或命令子串过滤。",
+        "description": "当用户自己打开的终端 dock 标签页中有命令结束时触发。可按对话、项目、退出状态或命令子串过滤。",
         "label": "终端命令结束时"
       }
     },

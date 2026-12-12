@@ -32,7 +32,7 @@
     "quickActions": "快捷操作",
     "skills": "技能",
     "slashCommands": "斜杠命令",
-    "subagents": "子智能体",
+    "subagents": "子 Agent",
     "themes": "主题",
     "toolLabels": {
       "eval_project_v2": "运行评测项目"

@@ -1,7 +1,7 @@
 {
   "feature": {
     "shared-chat": "共享对话",
-    "shared-chat-execution": "共享智能体运行",
+    "shared-chat-execution": "共享 Agent 运行",
     "canvas-collaboration": "画布协作",
     "org-governance": "组织管理",
     "environment-binding": "工作区环境",
@@ -55,7 +55,7 @@
       }
     },
     "execution": {
-      "request": "在沙箱中运行智能体"
+      "request": "在沙箱中运行 Agent"
     },
     "environment": {
       "use": "使用工作区环境",

@@ -35,7 +35,7 @@
   "copyExport": "复制导出命令",
   "exportNote": "将指定原生会话导出为 ZIP，不包含可能涉及其他项目的全局日志。请在此 Agent 的工作目录中执行。",
   "quota": "ACP 提供上下文与会话 Token 用量，不提供订阅额度。官方原生 /usage 界面与 Server API GET /api/v1/oauth/usage 可查看额度窗口及重置时间。Cognia 不读取 OAuth 密钥来获取这些数据。",
-  "extensions": "Kimi 可在新会话中发现 Skills。安装或更改原生插件、Agent 与 Hooks 后，可能需要原生重载或在 Cognia 创建新会话；运行中的任务不会自动重新配置。",
+  "extensions": "Kimi 可在新会话中发现 Skills。安装或更改原生插件、Agent 与 Hooks 后，可能需要原生重载或在 Cognia 创建新对话；运行中的任务不会自动重新配置。",
   "localTerminalRequired": "直接启动需要本地 macOS/Linux 桌面终端。其他环境请复制 POSIX 命令，或遵循官方平台安装说明。",
   "cliDocs": "官方 CLI 文档",
   "serverDocs": "官方 Server API 文档",

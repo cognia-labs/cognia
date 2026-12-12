@@ -80,8 +80,8 @@
     "label": "自定义终端字形"
   },
   "exposeDockToAgents": {
-    "helper": "允许聊天智能体通过合成的 terminal_dock_* MCP 工具驱动你可见的终端标签。智能体与你共用同一个 PTY —— 同一个 shell、同一个 cwd、同一份历史。每个标签按会话需要单独授权。默认关闭。",
-    "label": "向智能体开放终端"
+    "helper": "允许对话中的 Agent 通过合成的 terminal_dock_* MCP 工具驱动你可见的终端标签。Agent 与你共用同一个 PTY —— 同一个 shell、同一个 cwd、同一份历史。每个标签按对话需要单独授权。默认关闭。",
+    "label": "向 Agent 开放终端"
   },
   "fontFamily": {
     "label": "字体",
@@ -112,7 +112,7 @@
     "label": "强制 UTF-8 输出"
   },
   "groups": {
-    "agents": "代理与自动化",
+    "agents": "Agent 与自动化",
     "ai": "AI 自动补全",
     "appearance": "外观",
     "behavior": "行为",
@@ -223,7 +223,7 @@
     "label": "缩放重叠字形"
   },
   "runInDockTimeout": {
-    "helper": "聊天中的「Run in dock」与智能体 terminal_dock_write 等候 command_end OSC 633 事件的时间上限。每次调用可单独覆盖，此处是默认值。范围 5–600，默认 60。",
+    "helper": "对话中的「Run in dock」与 Agent terminal_dock_write 等候 command_end OSC 633 事件的时间上限。每次调用可单独覆盖，此处是默认值。范围 5–600，默认 60。",
     "label": "Run-in-dock 超时（秒）"
   },
   "sandboxed": {
@@ -551,8 +551,8 @@
         "description": "保持会话存活的进程、远程访问及其限额。"
       },
       "agents": {
-        "label": "代理与自动化",
-        "description": "代理可在终端面板中运行什么，以及无人值守运行如何请求确认。"
+        "label": "Agent 与自动化",
+        "description": "Agent 可在终端面板中运行什么，以及无人值守运行如何请求确认。"
       },
       "profiles": {
         "label": "启动配置文件",

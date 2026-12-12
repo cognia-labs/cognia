@@ -5,7 +5,7 @@
   },
   "bypass": {
     "utilityLedger": "Router + Fusion 不可用（{code}），一次后台模型调用（{feature}）未预留额度便已执行，其费用未计入账本。",
-    "agentsWorkflows": "Router + Fusion 不可用（{code}），一次智能体或工作流模型调用（{feature}）未预留额度便已执行，其费用未计入账本。",
+    "agentsWorkflows": "Router + Fusion 不可用（{code}），一次 Agent 或工作流模型调用（{feature}）未预留额度便已执行，其费用未计入账本。",
     "other": "Router + Fusion 不可用（{code}），一次模型调用（{feature}）未预留额度便已执行，其费用未计入账本。"
   },
   "breakerToast": {
@@ -43,7 +43,7 @@
     "RESTRICTED_NOT_GRANTED": "受限数据不得发送给该服务商。",
     "REVOKED": "本轮进行中对该模型的访问被撤销。",
     "ROLE_UNRESOLVABLE": "此模式所需的某个角色没有可用模型，本次运行无法开始。",
-    "ROUTER_FUSION_DISABLED": "本轮进行中 Router + Fusion（聊天）被关闭。",
+    "ROUTER_FUSION_DISABLED": "本轮进行中 Router + Fusion（对话）被关闭。",
     "ROUTER_FUSION_UNAVAILABLE": "Router + Fusion 当前不可用，这次级联或评审团轮次没有运行。",
     "ROUTE_EXPIRED": "为这条消息选定的路由在发送前已过期，请重新发送。",
     "ROUTE_NO_SOLUTION": "没有模型能满足本轮的预算、限制和数据规则。",
@@ -73,7 +73,7 @@
     "label": "Router + Fusion",
     "notLedgered": "未计入账本",
     "bypassed": "Router + Fusion 暂不可用（{code}），本轮已走原路径，未计入账本。",
-    "bypassedTripped": "Router + Fusion 暂不可用（{code}），聊天入口现已暂停。在设置中重新启用前，所有轮次都走原路径。",
+    "bypassedTripped": "Router + Fusion 暂不可用（{code}），对话入口现已暂停。在设置中重新启用前，所有轮次都走原路径。",
     "details": "运行详情",
     "action": "动作",
     "mode": "模式",
@@ -200,12 +200,12 @@
     "master": "启用 Router + Fusion",
     "masterDesc": "总开关。开启时，你点名要求的级联或评审团会运行：来自输入框、/council、工作流节点或小队。下方各入口决定它还会路由或记录哪些普通流量。",
     "surfacesTitle": "入口",
-    "surfacesDesc": "每个入口单独开启；某个入口出问题时可以单独关闭。后台生成与智能体和工作流默认记账，它们的用量会出现在运行列表中。",
+    "surfacesDesc": "每个入口单独开启；某个入口出问题时可以单独关闭。后台生成与 Agent 和工作流默认记账，它们的用量会出现在运行列表中。",
     "surfaceNeedsMaster": "请先打开总开关。",
     "surface": {
       "chat": {
-        "label": "聊天",
-        "desc": "桌面应用中的普通聊天轮次以直接运行方式执行：有上限、计入账本，只做可见的改道，宁可拒绝也不静默降级。自动模式还可以选用你批准的级联或评审团规则。Claude Code 与 Codex 线程保持各自的回合。"
+        "label": "对话",
+        "desc": "桌面应用中的普通对话轮次以直接运行方式执行：有上限、计入账本，只做可见的改道，宁可拒绝也不静默降级。自动模式还可以选用你批准的级联或评审团规则。Claude Code 与 Codex 线程保持各自的回合。"
       },
       "gatewayRuns": {
         "label": "网关运行",
@@ -216,8 +216,8 @@
         "desc": "为本地网关代理的每次模型调用记账。"
       },
       "agentsWorkflows": {
-        "label": "智能体与工作流",
-        "desc": "在账本中记录智能体、小队与工作流发起的模型调用。"
+        "label": "Agent 与工作流",
+        "desc": "在账本中记录 Agent、小队与工作流发起的模型调用。"
       },
       "utilityLedger": {
         "label": "后台生成",
@@ -241,7 +241,7 @@
       "trackedDesc": "每次调用都会预留并结算。没有审计价格的模型按保守估算预留，可能超出估算。",
       "strict": "严格",
       "strictDesc": "只允许有审计价格且可逐次计费的模型运行，其他模型一律拒绝。",
-      "directCap": "每轮聊天的运行上限（美元）",
+      "directCap": "每轮对话的运行上限（美元）",
       "directCapDesc": "宁可拒绝本轮，也不会超出此上限。",
       "unknownReserve": "无价格模型每次调用的预留（美元）",
       "unknownReserveDesc": "跟踪模式下，每次调用没有审计价格的模型都会预留这么多。",
@@ -279,11 +279,11 @@
         },
         "cascade_verifiable": {
           "label": "可验证输出使用级联",
-          "desc": "必须符合 JSON 结构的请求（通过 Run API 或 cognia/auto 模型）先用低成本模型，校验未通过再升级。聊天轮次只有在你选择“级联”时才会以级联方式运行。"
+          "desc": "必须符合 JSON 结构的请求（通过 Run API 或 cognia/auto 模型）先用低成本模型，校验未通过再升级。对话轮次只有在你选择“级联”时才会以级联方式运行。"
         },
         "panel_research": {
           "label": "研究综合使用评审团",
-          "desc": "研究综合类任务运行多个独立回答，并由裁判对照证据审查。仅文本：该轮次不使用智能体工具。"
+          "desc": "研究综合类任务运行多个独立回答，并由裁判对照证据审查。仅文本：该轮次不使用 Agent 工具。"
         },
         "delegate_multifile": {
           "label": "多文件代码修改使用委派",
@@ -292,11 +292,11 @@
       }
     },
     "migration": {
-      "notice": "你的自动路由设置已迁移：经济规则已批准，原来的单次请求费用上限已成为聊天运行上限。",
+      "notice": "你的自动路由设置已迁移：经济规则已批准，原来的单次请求费用上限已成为对话运行上限。",
       "dismiss": "知道了",
       "restore": "恢复旧版自动路由",
-      "restoreDesc": "关闭聊天路由，并把自动路由恢复到开启聊天路由前的原样。",
-      "restored": "已恢复旧版自动路由，并关闭聊天路由。"
+      "restoreDesc": "关闭对话路由，并把自动路由恢复到开启对话路由前的原样。",
+      "restored": "已恢复旧版自动路由，并关闭对话路由。"
     },
     "saveFailed": "无法保存 Router + Fusion 设置。",
     "actions": {
@@ -409,16 +409,16 @@
     "auto": "自动",
     "autoDesc": "默认直接运行；若轮次匹配你批准的级联或评审团规则，则改用对应模式。",
     "direct": "直接",
-    "directDesc": "由一个模型作答并流式输出，可使用智能体工具。",
+    "directDesc": "由一个模型作答并流式输出，可使用 Agent 工具。",
     "cascade": "级联",
-    "cascadeDesc": "低成本模型先起草并接受检查，未通过则由强模型接手。仅文本，不使用智能体工具。",
+    "cascadeDesc": "低成本模型先起草并接受检查，未通过则由强模型接手。仅文本，不使用 Agent 工具。",
     "panel": "评审团",
-    "panelDesc": "多个模型独立作答，由裁判对照证据比较，再写出一个回答。仅文本，不使用智能体工具。",
+    "panelDesc": "多个模型独立作答，由裁判对照证据比较，再写出一个回答。仅文本，不使用 Agent 工具。",
     "buffered": "级联和评审团的回答通过验证后才会显示。",
-    "paused": "Router + Fusion 因连续失败已暂停聊天。在「设置 → AI 连接 → 路由」中重新启用前，级联和评审团轮次会被拒绝。",
+    "paused": "Router + Fusion 因连续失败已暂停对话路由。在「设置 → AI 连接 → 路由」中重新启用前，级联和评审团轮次会被拒绝。",
     "engineNoteClaudeCode": "你选择的级联或评审团会把每个角色作为一次只读的 Claude Code 轮次运行：可以读取本工作区但不会修改它，评审团的裁判直接依据各个回答作出判断，而非运行证据。",
     "engineNoteCodex": "你选择的级联或评审团会把每个角色作为一次只读的 Codex 轮次运行：可以读取本工作区但不会修改它，评审团的裁判直接依据各个回答作出判断，而非运行证据。",
-    "autoDescOrdinary": "普通回合。只有在设置中开启聊天路由时，Router + Fusion 才会路由普通聊天回合。",
+    "autoDescOrdinary": "普通回合。只有在设置中开启对话路由时，Router + Fusion 才会路由普通对话回合。",
     "autoDescClaudeCode": "Claude Code 自己的轮次，保留它自己的重试和备用模型。",
     "autoDescCodex": "该 Codex 配置自己的轮次。"
   }

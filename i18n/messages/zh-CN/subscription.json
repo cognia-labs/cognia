@@ -94,11 +94,11 @@
       "expiresLabel": "Token 过期时间",
       "planLine": "{plan} · {mode}",
       "refresh": "立即刷新 Token",
-      "signedOutBody": "登录后即可在外部代理中使用 Codex。",
+      "signedOutBody": "登录后即可在外部 Agent 中使用 Codex。",
       "signedOutTitle": "暂无账号",
       "unknownEmail": "（未提供邮箱）"
     },
-    "description": "用 ChatGPT 账号登录或粘贴 OpenAI API key。激活的账号会被 codex 外部代理使用。",
+    "description": "用 ChatGPT 账号登录或粘贴 OpenAI API key。激活的账号会被 codex 外部 Agent 使用。",
     "login": {
       "actions": {
         "cancel": "取消",
@@ -166,7 +166,7 @@
       "noUsageBody": "OpenAI 没有提供 Claude 那套统一限流响应头。账号标签仍能看到套餐 + 过期时间。",
       "noUsageTitle": "Codex 不暴露 usage",
       "signInCta": "添加账号",
-      "signedOutBody": "添加一个 Codex 账号即可启用 codex 外部代理。",
+      "signedOutBody": "添加一个 Codex 账号即可启用 codex 外部 Agent。",
       "signedOutTitle": "尚未激活 Codex 账号"
     },
     "quotaApiKeyOnly": "额度窗口需要 ChatGPT 登录——OpenAI API Key 没有用量查询端点，因此该账号无额度可展示。此模式按请求计费，用量请在 OpenAI 平台控制台查看。",
@@ -554,7 +554,7 @@
         "label": "Claude"
       },
       "codex": {
-        "description": "供 codex 智能体使用的 ChatGPT 或 OpenAI API Key",
+        "description": "供 codex Agent 使用的 ChatGPT 或 OpenAI API Key",
         "label": "Codex"
       },
       "opencode": {
@@ -754,13 +754,13 @@
     },
     "insights": {
       "automatedSurface": {
-        "advice": "智能体团队、工作流和连接器各自会发起独立请求。谨慎安排无人值守的运行，简单任务可考虑使用更便宜的模型。",
+        "advice": "小队、工作流和连接器各自会发起独立请求。谨慎安排无人值守的运行，简单任务可考虑使用更便宜的模型。",
         "headline": "{pct}% 的成本来自自动化场景"
       },
       "description": "本时间范围内用量的独立特征——来自本机本地会话，并非加总为 100% 的占比拆分。",
       "empty": "本时间范围内没有显著的用量特征。",
       "highContext": {
-        "advice": "更长的会话即便命中缓存也更昂贵。可在任务中途压缩上下文，或切换新任务时另开会话。",
+        "advice": "更长的对话即便命中缓存也更昂贵。可在任务中途压缩上下文，或切换新任务时另开对话。",
         "headline": "{pct}% 的轮次运行在 >150k 上下文"
       },
       "title": "哪些因素在推高你的用量？",
@@ -818,7 +818,7 @@
       "wallpaperLabel": "主题壁纸"
     },
     "surface": {
-      "agentTeam": "智能体团队",
+      "agentTeam": "小队",
       "all": "全部",
       "chat": "对话",
       "label": "来源",
@@ -832,7 +832,7 @@
       "memory": "记忆",
       "ocr": "OCR",
       "plugin": "插件",
-      "subagent": "子智能体",
+      "subagent": "子 Agent",
       "tts": "语音",
       "twin": "数字分身",
       "harnessEvolution": "Harness 演化",
@@ -849,7 +849,7 @@
       "colTokens": "Token",
       "colTurns": "轮次",
       "description": "汇总自每次 SDK result 写入的 sessionUsage 行，便于快速看出哪些会话在持续消耗预算。",
-      "empty": "尚无持久化用量记录，开始聊天后会出现在这里。",
+      "empty": "尚无持久化用量记录，开始对话后会出现在这里。",
       "loading": "加载中…",
       "resume": "切换",
       "title": "成本最高的会话",

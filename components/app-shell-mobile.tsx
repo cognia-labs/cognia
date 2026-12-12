@@ -159,11 +159,13 @@ const log = loggers.shell
 /**
  * Width tiers for the app bar's secondary controls.
  *
- * The bar's fixed cost at 375px is 259px — burger, workspace chip, search, ⋮,
- * their gaps and the row's own padding — which leaves 116px for the session
- * title. The job centre takes 44px of that only while it has work to count. Every control beyond that has to earn its
- * place by width, so the two with a cheap menu equivalent (a route push and a
- * store toggle) are the ones that fold.
+ * The bar's fixed cost at 375px was measured at 259px — burger, workspace
+ * chip, search, ⋮, their gaps and the row's own padding. ✎ (ADR-0270 §12)
+ * joined the action group since, at 44px with no gap below `sm`, which leaves
+ * about 72px for the session title. The job centre takes 44px of that only
+ * while it has work to count. Every control beyond that has to earn its place
+ * by width, so the ones with a cheap menu equivalent (a route push, a store
+ * toggle, the Glance drawer) are the ones that fold.
  *
  * Viewport queries rather than a container query on the header: the ⋮ menu is
  * portaled to `document.body`, so a container ancestor cannot reach the folded
@@ -724,7 +726,7 @@ export function AppShellMobile() {
           // that grows (session title, workspace name, credential warning) gives
           // up width instead of pushing the row past the viewport. Without it the
           // bar measured 403px inside a 375px shell, the ⋮ menu — the only way to
-          // reach new chat / settings / export / delete — sat off-screen, and the
+          // reach a conversation's settings, Share… and Delete — sat off-screen, and the
           // document gained a horizontal scroll that dragged every `position:
           // fixed` layer (the tab bar included) out of alignment with it.
           // `gap-1`, not `gap-2`: every control on this row is already a 44px

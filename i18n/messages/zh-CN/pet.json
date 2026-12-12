@@ -77,7 +77,7 @@
       "title": "宠上天"
     },
     "squadLeader": {
-      "description": "围观智能体团队运行 50 次。",
+      "description": "围观小队运行 50 次。",
       "title": "小队队长"
     },
     "squeakyClean": {
@@ -294,7 +294,7 @@
     "title": "你的宠物",
     "unavailable": {
       "title": "仅限桌面端",
-      "backToChat": "返回聊天",
+      "backToChat": "返回对话",
       "secondaryWindow": "宠物控制台在 Cognia 主窗口中打开。请切换到主窗口来照顾宠物。",
       "unpaired": {
         "title": "与桌面端配对",
@@ -550,9 +550,9 @@
       "open": "前往处理",
       "sources": {
         "chat": "对话",
-        "fleet": "智能体",
+        "fleet": "Agent",
         "run": "运行任务",
-        "team": "团队"
+        "team": "小队"
       },
       "title": "待你处理的事项（{count}）"
     },
@@ -572,7 +572,7 @@
       "slept": "睡了个午觉",
       "success": "庆祝一次成功",
       "talked": "聊了聊天",
-      "teamRun": "围观智能体团队干活",
+      "teamRun": "围观小队干活",
       "treated": "收到小奖励",
       "workflowRun": "围观工作流运行",
       "achievementUnlocked": "解锁了一项成就",

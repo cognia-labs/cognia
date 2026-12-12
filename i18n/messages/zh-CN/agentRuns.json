@@ -65,7 +65,7 @@
     "provider_unsupported": "该模型服务不支持中途介入",
     "store_failed": "回执写入失败"
   },
-  "description": "把对话轮次、工作流、目标、团队、委派与后台任务的全部运行集中在一处。",
+  "description": "把对话轮次、工作流、目标、小队、委派与后台任务的全部运行集中在一处。",
   "detail": {
     "activityOmitted": "{count, plural, other {另有 # 条较早的记录未显示}}",
     "changesIncomplete": "这份文件变更列表并不完整——部分文件事件未被捕获。",
@@ -123,8 +123,8 @@
     "plan": "计划",
     "scheduled": "定时任务",
     "securityScan": "安全扫描",
-    "subagent": "子智能体",
-    "team": "团队",
+    "subagent": "子 Agent",
+    "team": "小队",
     "workflow": "工作流",
     "workflowStep": "工作流步骤"
   },

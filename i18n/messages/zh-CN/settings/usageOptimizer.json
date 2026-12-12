@@ -5,7 +5,7 @@
   },
   "description": "本地分析器在你的花费中看到的问题。全程不调用模型，数据不出本机。",
   "empty": "该区间内没有明显问题。",
-  "evidence": "{units} 个会话共 {turns} 轮，{days} 天",
+  "evidence": "{units} 个对话共 {turns} 轮，{days} 天",
   "evidenceUnpriced": "{count, plural, other {# 轮无价格}}",
   "loading": "分析中…",
   "period": "分析区间",

@@ -21,7 +21,7 @@
   },
   "detail": {
     "advanced": "高级治理",
-    "dangerDescription": "绑定到它的会话会回退为单个 Agent。已产生的运行记录会保留。",
+    "dangerDescription": "绑定到它的对话会回退为单个 Agent。已产生的运行记录会保留。",
     "dangerTitle": "删除这个小队",
     "deleteAction": "删除小队",
     "deleteBody": "这会删除该小队、成员及保留的外部 Agent 会话。它已经产生的运行记录仍保留在运行历史中。",
@@ -34,7 +34,7 @@
     "nameLabel": "名称",
     "rosterLabel": "成员",
     "generalTitle": "基本信息",
-    "rosterDescription": "队长负责规划与审阅，成员领取任务。每名成员都可以使用自己的运行时。",
+    "rosterDescription": "队长负责规划与审阅，成员领取任务。每名成员都可以使用自己的引擎。",
     "readinessTitle": "就绪状态",
     "readinessDescription": "小队运行前需要绑定的内容。",
     "advancedDescription": "治理、预算、审阅与交付策略。改动会即时保存。",

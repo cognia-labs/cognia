@@ -1,16 +1,16 @@
 {
   "actions": {
     "checkUpdates": "检查更新",
-    "clearChat": "清空当前会话",
+    "clearChat": "清空当前对话",
     "clearRecents": "清除最近搜索",
     "desktopOnly": "仅桌面端",
-    "exportMd": "将当前聊天导出为 Markdown",
-    "manageAgents": "管理智能体",
+    "exportMd": "将当前对话导出为 Markdown",
+    "manageAgents": "管理 Agent",
     "manageApiKey": "管理 API 密钥",
     "manageMcp": "管理 MCP 服务器",
     "manageSkills": "管理技能",
-    "manageTeams": "管理团队",
-    "newChat": "新建会话",
+    "manageTeams": "管理群聊",
+    "newChat": "新建对话",
     "newChatHint": "开始一段持久化的对话",
     "joinInvite": "通过邀请加入对话",
     "joinInviteHint": "粘贴对话成员给你的邀请令牌",
@@ -46,7 +46,7 @@
     "current": "当前",
     "occurrences": "×{count}"
   },
-  "description": "搜索会话、消息、命令、页面、人物与你的资料库。",
+  "description": "搜索对话、消息、命令、页面、人物与你的资料库。",
   "empty": "没有与“{query}”匹配的结果。",
   "emptyFilters": "输入几个字符，即可按这些过滤条件搜索。",
   "emptyHint": "试试其他范围，或输入 > 搜命令、@ 搜人物、in:messages 搜历史消息。",
@@ -77,7 +77,7 @@
     "inWorktree": "在 {name}"
   },
   "groups": {
-    "messagesInChats": "提到“{query}”的会话"
+    "messagesInChats": "提到“{query}”的对话"
   },
   "inbox": {
     "openAdapter": "在收件箱打开",
@@ -105,12 +105,12 @@
     "plugin": "插件",
     "plugin-action": "插件操作",
     "scheduled-task": "计划任务",
-    "session": "会话",
+    "session": "对话",
     "settings": "设置",
     "site": "站点",
     "skill": "技能",
     "squad": "小队",
-    "team": "团队",
+    "team": "群聊",
     "team-file": "团队文件",
     "template": "模板",
     "workbench-panel": "工作台面板",
@@ -125,7 +125,7 @@
   "loading": "正在搜索…",
   "people": {
     "members": "{count} 位成员",
-    "newChatWith": "新建会话"
+    "newChatWith": "新建对话"
   },
   "piPackages": {
     "avoid": "不推荐",
@@ -134,12 +134,12 @@
   },
   "placeholder": "搜索或跳转…（> 命令，@ 人物）",
   "placeholders": {
-    "chats": "按标题或内容搜索会话…",
+    "chats": "按标题或内容搜索对话…",
     "commands": "输入命令…",
     "library": "搜索工作流、技能、记忆、模板、插件…",
     "messages": "搜索消息历史…（from:me、after:7d、is:archived）",
     "pages": "前往页面或设置…",
-    "people": "查找角色或团队…"
+    "people": "查找角色或群聊…"
   },
   "recents": {
     "clear": "清除",
@@ -160,7 +160,7 @@
   "scopeWidenHint": "结果仅限本工作区。点击改为搜索所有工作区。",
   "scopes": {
     "all": "全部",
-    "chats": "会话",
+    "chats": "对话",
     "commands": "命令",
     "library": "资料库",
     "messages": "消息",
@@ -177,17 +177,17 @@
     "from": "from:me · from:assistant — 消息作者",
     "in": "in:messages · in:skills — 只搜某一类",
     "inPi": "in:pi —— Pi agent 扩展包",
-    "is": "is:archived — 包含已归档会话",
+    "is": "is:archived — 包含已归档对话",
     "prefixes": "> 命令 · @ 人物",
-    "title": "title:词 — 仅匹配会话标题",
+    "title": "title:词 — 仅匹配对话标题",
     "workspace": "workspace:current — 仅当前工作区"
   },
   "title": "搜索",
   "titles": {
-    "chatWith": "与 {name} 的聊天"
+    "chatWith": "与 {name} 的对话"
   },
   "toasts": {
-    "conversationCleared": "会话已清空。",
+    "conversationCleared": "对话已清空。",
     "nothingToExport": "没有可导出的内容 — 先开始一次对话吧。",
     "petToggleFailed": "切换桌宠失败：{message}",
     "openFolderDesktopOnly": "仅桌面端支持将文件夹打开为工作区。",
@@ -202,5 +202,5 @@
     "noNavigationPage": "当前页面不在导航中。",
     "navigationUpdateFailed": "无法更新导航：{message}"
   },
-  "untitledConversation": "未命名会话"
+  "untitledConversation": "未命名对话"
 }

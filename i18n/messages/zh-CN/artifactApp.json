@@ -46,7 +46,7 @@
   },
   "agentDeletion": {
     "title": "删除已安装应用的 Artifact？",
-    "description": "代理想要删除“{name}”运行的 Artifact。删除会卸载这个应用，并删除它保存的数据。",
+    "description": "Agent 想要删除“{name}”运行的 Artifact。删除会卸载这个应用，并删除它保存的数据。",
     "keep": "保留应用",
     "uninstall": "卸载并删除"
   },

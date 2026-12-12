@@ -17,7 +17,7 @@
     "useShipped": "从内置文本开始"
   },
   "activation": {
-    "new-session-required": "对新会话生效；正在运行的外部 Agent 会保留启动时的指令。",
+    "new-session-required": "对新对话生效；正在运行的外部 Agent 会保留启动时的指令。",
     "next-operation": "下一次使用时生效，无需重启。",
     "reload-required": "在其所有者重新加载后生效。",
     "unsupported": "此宿主无法应用。"
@@ -26,8 +26,8 @@
     "app-default": "默认系统提示词",
     "character": "Agent 提示词",
     "none": "无基础提示词",
-    "session": "本会话的提示词",
-    "team-member": "团队成员覆盖"
+    "session": "本对话的提示词",
+    "team-member": "群聊成员覆盖"
   },
   "compare": {
     "against": "对比对象",
@@ -83,7 +83,7 @@
     "knowledge": "知识与记忆",
     "permissions": "权限",
     "routing": "路由",
-    "team": "Agent 团队",
+    "team": "小队",
     "twin": "数字分身"
   },
   "history": {
@@ -172,7 +172,7 @@
       "custom-mode": "保存后会创建你自己的模式副本。",
       "preset": "保存后会创建你自己的预设副本；在副本上选择“设为默认”即可将其设为默认。",
       "skill": "保存后会创建你自己的 Skill 副本，并带上其资源。",
-      "subagent-template": "保存后会基于此模板创建你自己的子代理，并保留其设置。",
+      "subagent-template": "保存后会基于此模板创建你自己的子 Agent，并保留其设置。",
       "team-template": "保存后会复制整个模板，仅修改这位队员的提示词。"
     },
     "defaultSystemPrompt": "默认系统提示词",
@@ -181,16 +181,16 @@
     "openCustom": "打开我的版本",
     "openIn": {
       "agent-modes": "在 Agent 模式中打开",
-      "agent-runtime": "在 Agent 运行时中打开",
+      "agent-runtime": "在 Agent 引擎中打开",
       "characters": "在 Agent 中打开",
-      "chatTemplates": "在会话模板中打开",
+      "chatTemplates": "在对话模板中打开",
       "presets": "在预设中打开",
       "skills": "在 Skills 中打开",
       "squads": "在小队中打开",
-      "subagents": "在子代理中打开"
+      "subagents": "在子 Agent 中打开"
     },
     "ownerOnly": {
-      "composer-template": "会话模板会作为你自己的消息插入，而不是系统指令。请在会话模板中编辑，以保持其参数和修订一致。"
+      "composer-template": "对话模板会作为你自己的消息插入，而不是系统指令。请在对话模板中编辑，以保持其参数和修订一致。"
     },
     "readFailed": "无法读取此资源",
     "readOnly": {
@@ -201,7 +201,7 @@
     }
   },
   "ownerActivation": {
-    "app-setting": "用于 Agent 和会话都未设置提示词的对话，从下一轮开始生效。",
+    "app-setting": "用于 Agent 和对话本身都未设置提示词的对话，从下一轮开始生效。",
     "character": "从与此 Agent 的每个对话的下一轮开始使用。",
     "composer-template": "在你选择它时插入输入框。",
     "custom-mode": "从此模式下对话的下一轮开始使用。",
@@ -209,8 +209,8 @@
     "preset": "在下次将预设应用到对话时生效；已使用它的对话保留现有配置。",
     "skill": "由 Skill 运行时在下次加载该 Skill 时提供。",
     "workspace-instructions": "从此工作区中对话的下一轮开始使用。",
-    "subagent-template": "下次委派给此子代理时使用。",
-    "team-template": "此后用此模板创建的团队会复制这段提示词；已有团队保留各自的副本。"
+    "subagent-template": "下次委派给此子 Agent 时使用。",
+    "team-template": "此后用此模板创建的小队会复制这段提示词；已有小队保留各自的副本。"
   },
   "preview": {
     "agent": "Agent",
@@ -244,7 +244,7 @@
     "exported": "已导出 {count} 个覆盖。",
     "importTab": "导入",
     "invalidFile": "这不是提示词配置文件：{reason}",
-    "mapHint": "这些覆盖属于来源机器上的工作区、Agent 或会话。请选择它们在本机应用的位置，或跳过。",
+    "mapHint": "这些覆盖属于来源机器上的工作区、Agent 或对话。请选择它们在本机应用的位置，或跳过。",
     "mapTarget": "{id} 在本机的目标",
     "mapTitle": "目标",
     "nothingToExport": "所选范围内没有已发布的内容。",
@@ -326,33 +326,33 @@
     "plan": "当前计划",
     "project-continuity": "项目连续性",
     "sandbox": "沙箱提示",
-    "team-protocol": "团队协议",
+    "team-protocol": "小队协议",
     "visual-output": "可视化输出"
   },
   "source": {
     "app-setting": "应用设置",
     "character": "Agent",
     "code": "内置",
-    "composer-template": "会话模板",
+    "composer-template": "对话模板",
     "custom-mode": "模式",
     "instruction-file": "指令文件",
     "preset": "预设",
     "skill": "Skill",
     "workspace-instructions": "工作区",
-    "subagent-template": "子代理",
-    "team-template": "团队模板"
+    "subagent-template": "子 Agent",
+    "team-template": "小队模板"
   },
   "sourceGroup": {
     "app-setting": "默认提示词",
     "character": "Agent",
     "code": "内置提示词",
-    "composer-template": "会话模板",
+    "composer-template": "对话模板",
     "custom-mode": "自定义与插件模式",
     "instruction-file": "指令文件",
     "preset": "预设",
     "skill": "Skills",
     "workspace-instructions": "工作区指令",
-    "subagent-template": "子代理模板",
+    "subagent-template": "子 Agent 模板",
     "team-template": "Agent Team 模板"
   },
   "status": {

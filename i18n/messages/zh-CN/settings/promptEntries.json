@@ -153,7 +153,7 @@
   },
   "chat__a2ui__protocol": {
     "title": "A2UI 协议",
-    "description": "由 A2UI 解析器读取的协议文本：教模型在聊天回复中生成可交互的界面块。"
+    "description": "由 A2UI 解析器读取的协议文本：教模型在对话回复中生成可交互的界面块。"
   },
   "chat__brief-mode": {
     "title": "简洁模式",
@@ -212,8 +212,8 @@
     "description": "仅可查看：应用续写被中断的回复时发送的说明，要求从中断处继续，并在重复操作前先检查当前状态。"
   },
   "chat__peer-delivery__frame": {
-    "title": "来自其他会话的消息",
-    "description": "由宿主读取的协议文本：把其他会话发来的消息标为不可信内容，不当作你的授权。"
+    "title": "来自其他对话的消息",
+    "description": "由宿主读取的协议文本：把其他对话发来的消息标为不可信内容，不当作你的授权。"
   },
   "chat__pet__history": {
     "title": "宠物近期对话",
@@ -432,16 +432,16 @@
     "description": "把你对 AI Shell 的请求拆成逐步执行的 shell 命令计划，并把有风险的步骤标记为需要确认。"
   },
   "developer__bootstrap__bash": {
-    "title": "环境初始化智能体（Bash）",
-    "description": "Bash 初始化智能体的系统消息，在工作区环境检查运行前准备环境。"
+    "title": "环境初始化 Agent（Bash）",
+    "description": "Bash 初始化 Agent 的系统消息，在工作区环境检查运行前准备环境。"
   },
   "developer__bootstrap__native": {
-    "title": "环境初始化智能体（原生）",
-    "description": "原生初始化智能体的系统消息，在工作区环境检查运行前准备环境。"
+    "title": "环境初始化 Agent（原生）",
+    "description": "原生初始化 Agent 的系统消息，在工作区环境检查运行前准备环境。"
   },
   "developer__bootstrap__powershell": {
-    "title": "环境初始化智能体（PowerShell）",
-    "description": "PowerShell 初始化智能体的系统消息，在工作区环境检查运行前准备环境。"
+    "title": "环境初始化 Agent（PowerShell）",
+    "description": "PowerShell 初始化 Agent 的系统消息，在工作区环境检查运行前准备环境。"
   },
   "developer__cli__bash-analysis": {
     "title": "CLI 失败命令分析",
@@ -561,7 +561,7 @@
   },
   "developer__workflow__copilot": {
     "title": "工作流 Copilot",
-    "description": "工作流编辑器聊天中 Copilot 的角色：先读懂，再提建议，从不直接修改。"
+    "description": "工作流编辑器对话中 Copilot 的角色：先读懂，再提建议，从不直接修改。"
   },
   "developer__workflow__extract__system": {
     "title": "提取节点",
@@ -717,7 +717,7 @@
   },
   "generation__title__chat": {
     "title": "对话标题",
-    "description": "根据第一轮对话为会话起标题。"
+    "description": "根据第一轮对话为对话起标题。"
   },
   "generation__title__work": {
     "title": "任务或运行标题",
@@ -757,7 +757,7 @@
   },
   "knowledge__memory__episodic-distill": {
     "title": "情景记忆提炼",
-    "description": "对话空闲后，从中挑出值得在以后会话里回想的决定和事件。"
+    "description": "对话空闲后，从中挑出值得在以后对话里回想的决定和事件。"
   },
   "knowledge__memory__episodic-distill__request": {
     "title": "情景记忆请求",
@@ -840,39 +840,39 @@
     "description": "让执行者在隔离工作区完成一项已批准的子任务，并如实汇报。"
   },
   "team__auto__assess-routing": {
-    "title": "团队：编排评估",
-    "description": "评估目标该如何编排，从单个 Agent 到完整团队给出推荐。"
+    "title": "小队：编排评估",
+    "description": "评估目标该如何编排，从单个 Agent 到完整小队给出推荐。"
   },
   "team__auto__clarify": {
-    "title": "团队：澄清问题",
-    "description": "判断 Agent 团队的目标在规划前是否需要先问几个澄清问题。"
+    "title": "小队：澄清问题",
+    "description": "判断小队的目标在规划前是否需要先问几个澄清问题。"
   },
   "team__auto__compose-roster": {
-    "title": "团队：成员组建",
-    "description": "为目标提议一支小型专家团队，第一位为负责人。"
+    "title": "小队：成员组建",
+    "description": "为目标提议一支小型专家小队，第一位为负责人。"
   },
   "team__auto__decompose-tasks": {
-    "title": "团队：任务拆解",
+    "title": "小队：任务拆解",
     "description": "把目标拆成最多 16 个有序任务，并指定负责人和依赖关系。"
   },
   "team__lead-review": {
-    "title": "团队：负责人审查",
-    "description": "让团队负责人审查队员完成的工作，决定通过还是要求修改。"
+    "title": "小队：负责人审查",
+    "description": "让小队负责人审查队员完成的工作，决定通过还是要求修改。"
   },
   "team__lead__planning": {
-    "title": "团队：负责人规划请求",
-    "description": "要求团队负责人给出 3 到 6 步、分配给各队员的计划。"
+    "title": "小队：负责人规划请求",
+    "description": "要求小队负责人给出 3 到 6 步、分配给各队员的计划。"
   },
   "team__lead__planning-system": {
-    "title": "团队：负责人规划系统提示词",
-    "description": "团队负责人做规划时默认的系统提示词，要求只输出一个 JSON 计划块。"
+    "title": "小队：负责人规划系统提示词",
+    "description": "小队负责人做规划时默认的系统提示词，要求只输出一个 JSON 计划块。"
   },
   "team__ledger__judge": {
-    "title": "团队：停滞判断",
-    "description": "分析 Agent 团队停滞不前的原因，并推荐一个下一步动作。"
+    "title": "小队：停滞判断",
+    "description": "分析小队停滞不前的原因，并推荐一个下一步动作。"
   },
   "team__ledger__schema-hint": {
-    "title": "团队：停滞结论结构",
+    "title": "小队：停滞结论结构",
     "description": "由解析器读取的协议文本：停滞判断必须返回的 JSON 结构。"
   },
   "team__pattern__adversarial-verify__lens-correctness": {
@@ -944,43 +944,43 @@
     "description": "由解析器读取的协议文本：最终报告必须返回的 JSON 结构。"
   },
   "team__pr-feedback__reviewer": {
-    "title": "团队：PR 审查者",
-    "description": "Agent 团队内部审查者的角色设定：只审查该 Pull Request 的改动。"
+    "title": "小队：PR 审查者",
+    "description": "小队内部审查者的角色设定：只审查该 Pull Request 的改动。"
   },
   "team__pr-feedback__reviewer-task": {
-    "title": "团队：PR 审查请求",
+    "title": "小队：PR 审查请求",
     "description": "指明要审查的 Pull Request，并要求内部审查者给出 JSON 结论。"
   },
   "team__rate-limit__nudge": {
-    "title": "团队：限流后恢复",
-    "description": "限流冷却结束后发到团队，提醒成员从中断处继续。"
+    "title": "小队：限流后恢复",
+    "description": "限流冷却结束后发到小队，提醒成员从中断处继续。"
   },
   "team__replan__lead": {
-    "title": "团队：重新规划检查点",
+    "title": "小队：重新规划检查点",
     "description": "每一波任务结束后，让负责人决定继续、追加、取消还是调整任务。"
   },
   "team__review__revision-request": {
-    "title": "团队：返工请求",
+    "title": "小队：返工请求",
     "description": "附上负责人反馈、要求队员返工的请求。"
   },
   "team__structured__json-instruction": {
-    "title": "团队：JSON 回复规则",
+    "title": "小队：JSON 回复规则",
     "description": "由解析器读取的协议文本：要求队员只回复一个符合结构的 JSON 代码块。"
   },
   "team__structured__retry-note": {
-    "title": "团队：JSON 重试说明",
+    "title": "小队：JSON 重试说明",
     "description": "由解析器读取的协议文本：回复无效时要求队员返回修正后的 JSON。"
   },
   "team__teammate__default-identity": {
-    "title": "团队：默认队员身份",
+    "title": "小队：默认队员身份",
     "description": "未设置其他提示词时，队员使用的默认系统提示词。"
   },
   "team__teammate__task": {
-    "title": "团队：队员任务",
-    "description": "把分配的任务、角色和团队目标交给队员。"
+    "title": "小队：队员任务",
+    "description": "把分配的任务、角色和小队目标交给队员。"
   },
   "team__teammate__upstream-results": {
-    "title": "团队：上游结果",
+    "title": "小队：上游结果",
     "description": "在队员任务之前引出其依赖任务的结果。"
   },
   "team__ultracode__plan-hint": {
@@ -1068,11 +1068,11 @@
     "description": "协调线程的协议文本：完成任务说明、自行验证，并在每轮结束时给出会汇报给协调者的结果。"
   },
   "team__room__transcript-guide": {
-    "title": "房间记录说明",
-    "description": "团队房间记录上方的协议文本：如何识别说话人标签和缩进的续行。"
+    "title": "群聊记录说明",
+    "description": "群聊记录上方的协议文本：如何识别说话人标签和缩进的续行。"
   },
   "team__room__handoff-protocol": {
-    "title": "房间交接协议",
-    "description": "自主房间的协议文本：成员如何用 @名字 交出发言权，以及用停止标签结束轮次。"
+    "title": "群聊交接协议",
+    "description": "自主群聊的协议文本：成员如何用 @名字 交出发言权，以及用停止标签结束轮次。"
   }
 }
