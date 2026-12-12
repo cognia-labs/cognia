@@ -157,9 +157,11 @@ export function HostAgentEditor(props: HostAgentEditorProps) {
 function HostEditorSelection(props: HostAgentEditorProps) {
   const t = useTranslations("mobile.externalAgents")
   const tHost = useTranslations("externalAgent.hostConfigs")
+  const tManage = useTranslations("externalAgentManage.hostConfigs")
   const host = useHostExternalAgentConfigs()
   const [selectedId, setSelectedId] = useState(props.configId)
   const record = host.configs.find((row) => row.configId === selectedId)
+  const pendingCleanup = (host.pendingCleanups ?? []).find((row) => row.configId === selectedId)
   const openConfig = (id: string) => {
     if (props.onOpenConfig) props.onOpenConfig(id)
     else setSelectedId(id)
@@ -174,6 +176,37 @@ function HostEditorSelection(props: HostAgentEditorProps) {
       </Empty>
     )
   if (!record) {
+    if (pendingCleanup) {
+      const isDeferred = pendingCleanup.cleanupStatus === "deferred"
+      return (
+        <Empty data-testid="host-agent-detail-pending-cleanup">
+          <EmptyHeader>
+            <EmptyTitle>{tManage("pendingCleanupTitle")}</EmptyTitle>
+            <EmptyDescription className="break-words">
+              {isDeferred
+                ? tManage("pendingCleanupDeferred")
+                : tManage("pendingCleanupFailed", {
+                    detail: pendingCleanup.cleanupFailures?.join("; ") ?? host.error ?? "",
+                  })}
+            </EmptyDescription>
+          </EmptyHeader>
+          <Button
+            variant="outline"
+            className="min-h-11"
+            disabled={host.busy}
+            onClick={() =>
+              void host.retryCleanup?.(pendingCleanup, {
+                activeRuns: isDeferred ? "cancel" : undefined,
+              })
+            }
+            data-testid="host-agent-detail-retry-cleanup"
+          >
+            <RotateCwIcon className="size-4" />
+            {isDeferred ? tManage("pendingCleanupCancelAndRetry") : tManage("pendingCleanupRetry")}
+          </Button>
+        </Empty>
+      )
+    }
     if (host.loading)
       return (
         <div data-testid="host-agent-detail-loading" aria-busy="true">

@@ -95,6 +95,7 @@ function record(over: RecordOverrides = {}): ExternalAgentConfigRecord {
 function setHost(over: Partial<HostExternalAgentConfigsState> = {}) {
   hostState.current = {
     configs: [record()],
+    pendingCleanups: [],
     loading: false,
     loaded: true,
     unavailable: null,
@@ -105,6 +106,7 @@ function setHost(over: Partial<HostExternalAgentConfigsState> = {}) {
     setEnabled: jest.fn(async () => {}),
     update: jest.fn(async () => true),
     remove: jest.fn(async () => true),
+    retryCleanup: jest.fn(async () => true),
     copyLocal: jest.fn(async () => {}),
     create: jest.fn(),
     duplicate: jest.fn(),
@@ -893,3 +895,26 @@ it.each([true, false])(
     else expect(patch).not.toHaveProperty("modelRoles")
   }
 )
+
+it("surfaces pending cleanup status & retry instead of 'Not found' when delete cleanup fails (A14/A40)", async () => {
+  const retryCleanup = jest.fn(async () => true)
+  const failed = record({
+    configId: "eac_1",
+    tombstonedAt: 1000,
+    cleanupStatus: "failed",
+    cleanupFailures: ["state root: busy"],
+  })
+  setHost({
+    configs: [record({ configId: "eac_other" })],
+    pendingCleanups: [failed],
+    error: "cleanup failed",
+    retryCleanup,
+  })
+  render(editor({ configId: "eac_1" }))
+  expect(screen.getByTestId("host-agent-detail-pending-cleanup")).toHaveTextContent(
+    "state root: busy"
+  )
+  expect(screen.queryByTestId("host-agent-detail-not-found")).not.toBeInTheDocument()
+  fireEvent.click(screen.getByTestId("host-agent-detail-retry-cleanup"))
+  await waitFor(() => expect(retryCleanup).toHaveBeenCalledWith(failed, { activeRuns: undefined }))
+})

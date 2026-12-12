@@ -277,6 +277,7 @@ function LoadingRows() {
 export function HostAgentList() {
   const t = useTranslations("mobile.externalAgents")
   const tHost = useTranslations("externalAgent.hostConfigs")
+  const tManage = useTranslations("externalAgentManage.hostConfigs")
   const router = useRouter()
   const host = useHostExternalAgentConfigs()
   const [pendingRemoval, setPendingRemoval] = useState<ExternalAgentConfigRecord | null>(null)
@@ -433,6 +434,57 @@ export function HostAgentList() {
           </Button>
         </div>
       )}
+
+      {(host.pendingCleanups ?? []).length > 0 ? (
+        <div
+          className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3"
+          data-testid="mobile-host-pending-cleanups"
+        >
+          <p className="text-xs font-medium text-amber-900 dark:text-amber-200">
+            {tManage("pendingCleanupTitle")}
+          </p>
+          <ul className="space-y-2">
+            {(host.pendingCleanups ?? []).map((record) => {
+              const isDeferred = record.cleanupStatus === "deferred"
+              return (
+                <li
+                  key={record.configId}
+                  className="flex flex-col gap-2 text-xs"
+                  data-testid={`mobile-host-pending-cleanup-${record.configId}`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-medium">{hostAgentName(record)}</p>
+                    <p className="break-words text-muted-foreground">
+                      {isDeferred
+                        ? tManage("pendingCleanupDeferred")
+                        : tManage("pendingCleanupFailed", {
+                            detail: record.cleanupFailures?.join("; ") ?? "",
+                          })}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-11 w-full"
+                    disabled={host.busy}
+                    onClick={() =>
+                      void host.retryCleanup?.(record, {
+                        activeRuns: isDeferred ? "cancel" : undefined,
+                      })
+                    }
+                    data-testid={`mobile-host-retry-cleanup-${record.configId}`}
+                  >
+                    <RotateCwIcon className="size-4" />
+                    {isDeferred
+                      ? tManage("pendingCleanupCancelAndRetry")
+                      : tManage("pendingCleanupRetry")}
+                  </Button>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ) : null}
 
       <RemoveHostAgentDialog
         record={pendingRemoval}

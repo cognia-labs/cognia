@@ -737,22 +737,22 @@ export async function updateHostExternalAgentConfig(
     let wroteKeyring = false
     let previousSecrets: ExternalAgentSecrets = {}
     let keyring: KeyringStore | undefined
-    if (occupiedSlots(inline).length > 0) {
-      if (current.revision !== input.expectedRevision) {
-        throw new ExternalAgentConfigConflictError(current, input.expectedRevision)
-      }
-      keyring = await keyringOf(deps)
-      previousSecrets = await readOwnSecretsLenient(current.config, input.configId, keyring)
-      raw.credentialRefs = await persistCredentials(
-        input.configId,
-        mergeSecrets(previousSecrets, inline),
-        keyring
-      )
-      wroteKeyring = true
-    }
 
     let next: ExternalAgentConfigRecord
     try {
+      if (occupiedSlots(inline).length > 0) {
+        if (current.revision !== input.expectedRevision) {
+          throw new ExternalAgentConfigConflictError(current, input.expectedRevision)
+        }
+        keyring = await keyringOf(deps)
+        previousSecrets = await readOwnSecretsLenient(current.config, input.configId, keyring)
+        wroteKeyring = true
+        raw.credentialRefs = await persistCredentials(
+          input.configId,
+          mergeSecrets(previousSecrets, inline),
+          keyring
+        )
+      }
       const merged = await prepare(raw, deps)
       next = await updateExternalAgentConfig({
         configId: input.configId,
@@ -949,23 +949,23 @@ export async function deleteHostExternalAgentConfig(
   configId: string,
   deps: DeleteHostConfigDeps = {}
 ): Promise<ExternalAgentConfigRecord> {
-  return withConfigWriteLock(configId, async () => {
-    const readLeases = deps.activeLeaseRunIds ?? listActiveExternalAgentConfigLeases
+  const readLeases = deps.activeLeaseRunIds ?? listActiveExternalAgentConfigLeases
 
+  // Phase 1 (locked): validate state/CAS and write the tombstone (`deferred`).
+  // We MUST release `withConfigWriteLock` before cancelling runs or awaiting
+  // lease release — otherwise a cancelled run calling `releaseExternalAgentRun`
+  // -> `cleanupDeferredHostConfigAfterLeaseExit` would deadlock on the lock.
+  const phase1 = await withConfigWriteLock(configId, async () => {
     if (deps.retryCleanup) {
       const existing = await getExternalAgentConfig(configId)
       if (!existing || existing.tombstonedAt === undefined) {
         throw new ExternalAgentConfigNotFoundError(configId)
       }
-      if (deps.activeRuns === "cancel") {
-        await (deps.cancelActiveRuns ?? defaultCancelActiveRuns)(configId)
-        await waitForConfigLeasesToClear(
-          configId,
-          readLeases,
-          deps.cancelWaitTimeoutMs ?? DEFAULT_CANCEL_WAIT_TIMEOUT_MS
-        )
+      return {
+        alreadyCompleted: existing.cleanupStatus === "completed",
+        before: existing,
+        after: existing,
       }
-      return performTombstoneCleanupUnlocked(configId, deps)
     }
 
     const before = await getExternalAgentConfig(configId)
@@ -974,20 +974,31 @@ export async function deleteHostExternalAgentConfig(
       now: deps.now?.() ?? Date.now(),
       cleanupStatus: "deferred",
     })
-
-    if (deps.activeRuns === "cancel") {
-      await (deps.cancelActiveRuns ?? defaultCancelActiveRuns)(configId)
-      await waitForConfigLeasesToClear(
-        configId,
-        readLeases,
-        deps.cancelWaitTimeoutMs ?? DEFAULT_CANCEL_WAIT_TIMEOUT_MS
-      )
-    } else if (before) {
-      await applyRevocation(before, after)
-    }
-
-    return performTombstoneCleanupUnlocked(configId, deps)
+    return { alreadyCompleted: false, before, after }
   })
+
+  if (phase1.alreadyCompleted) return phase1.after
+
+  // Phase 2 (unlocked): cancel active runs and wait for leases to exit, or
+  // apply drain revocation while keeping deferred cleanup deps ready in case
+  // `releaseExternalAgentRun` triggers automatic cleanup right as leases exit.
+  if (deps.keyring || deps.removeStateRoot || deps.now || deps.activeLeaseRunIds) {
+    deferredCleanupDeps.set(configId, deps)
+  }
+
+  if (deps.activeRuns === "cancel") {
+    await (deps.cancelActiveRuns ?? defaultCancelActiveRuns)(configId)
+    await waitForConfigLeasesToClear(
+      configId,
+      readLeases,
+      deps.cancelWaitTimeoutMs ?? DEFAULT_CANCEL_WAIT_TIMEOUT_MS
+    )
+  } else if (!deps.retryCleanup && phase1.before) {
+    await applyRevocation(phase1.before, phase1.after)
+  }
+
+  // Phase 3 (locked): idempotently finalize cleanup if leases are now clear.
+  return withConfigWriteLock(configId, () => performTombstoneCleanupUnlocked(configId, deps))
 }
 
 /**
@@ -1061,14 +1072,25 @@ export async function duplicateHostExternalAgentConfig(
   input: DuplicateHostConfigInput,
   deps: HostConfigServiceDeps
 ): Promise<ExternalAgentConfigRecord> {
-  const record = await getExternalAgentConfig(input.configId)
-  if (!record || record.tombstonedAt !== undefined) {
-    throw new ExternalAgentConfigNotFoundError(input.configId)
-  }
-  const source = {
-    ...(record.config as unknown as ExternalAgentConfig),
-    id: record.configId,
-  }
+  // Snapshot source config and its keyring secrets under the source's write
+  // lock so a concurrent secret rotation or delete cannot produce a torn copy.
+  const { record, source, secrets } = await withConfigWriteLock(input.configId, async () => {
+    const found = await getExternalAgentConfig(input.configId)
+    if (!found || found.tombstonedAt !== undefined) {
+      throw new ExternalAgentConfigNotFoundError(input.configId)
+    }
+    const src = {
+      ...(found.config as unknown as ExternalAgentConfig),
+      id: found.configId,
+    }
+    const refs = ownRefs(found.config.credentialRefs, found.configId)
+    const resolvedSecrets = mergeSecrets(
+      extractInlineCredentials(src),
+      Object.keys(refs).length > 0 ? await resolveCredentials(refs, await keyringOf(deps)) : {}
+    )
+    return { record: found, source: src, secrets: resolvedSecrets }
+  })
+
   const sourceName = source.name?.trim() || record.configId
   const name =
     input.name?.trim() ||
@@ -1076,12 +1098,6 @@ export async function duplicateHostExternalAgentConfig(
       (await listExternalAgentConfigs()).map((row) => row.config.name ?? ""),
       (index) => defaultCopyName(sourceName, index)
     )
-
-  const refs = ownRefs(record.config.credentialRefs, record.configId)
-  const secrets = mergeSecrets(
-    extractInlineCredentials(source),
-    Object.keys(refs).length > 0 ? await resolveCredentials(refs, await keyringOf(deps)) : {}
-  )
 
   const copyInput = externalAgentDuplicateInput(source, {
     name,
@@ -1132,28 +1148,44 @@ export async function reconcileHostExternalAgentConfigs(
   const records = await listExternalAgentConfigs()
   const outcomes: ReconcileOutcome[] = []
 
-  for (const record of records) {
-    const from = record.lifecycleStatus
-    const verdict = await deps.assessReadiness(record.config as unknown as LifecycleAgentConfig)
-    if (
-      verdict.status === from &&
-      verdict.reasonCode === record.config.lifecycleReasonCode &&
-      verdict.reason === record.config.lifecycleReason
-    ) {
-      outcomes.push({ configId: record.configId, from, to: from, changed: false })
-      continue
+  for (const snapshot of records) {
+    try {
+      const outcome = await withConfigWriteLock(snapshot.configId, async () => {
+        const record = await getExternalAgentConfig(snapshot.configId)
+        if (!record || record.tombstonedAt !== undefined) return null
+        const from = record.lifecycleStatus
+        const verdict = await deps.assessReadiness(record.config as unknown as LifecycleAgentConfig)
+        if (
+          verdict.status === from &&
+          verdict.reasonCode === record.config.lifecycleReasonCode &&
+          verdict.reason === record.config.lifecycleReason
+        ) {
+          return { configId: record.configId, from, to: from, changed: false }
+        }
+        const next = await updateExternalAgentConfig({
+          configId: record.configId,
+          expectedRevision: record.revision,
+          mutate: (config) => applyVerdict(config, verdict),
+          now: deps.now?.(),
+        })
+        // A verdict that moved off `ready` is a revocation, not a rename: this is
+        // the path a deleted keyring entry or an uninstalled runtime arrives on,
+        // and a run still executing under that authority has to stop.
+        await applyRevocation(record, next)
+        return { configId: record.configId, from, to: verdict.status, changed: true }
+      })
+      if (outcome) outcomes.push(outcome)
+    } catch (error) {
+      // Never let a single concurrent conflict/delete abort reconciliation for
+      // remaining configurations or skip stale-lease & tombstone cleanup (A11/A36).
+      if (
+        error instanceof ExternalAgentConfigConflictError ||
+        error instanceof ExternalAgentConfigNotFoundError
+      ) {
+        continue
+      }
+      throw error
     }
-    const next = await updateExternalAgentConfig({
-      configId: record.configId,
-      expectedRevision: record.revision,
-      mutate: (config) => applyVerdict(config, verdict),
-      now: deps.now?.(),
-    })
-    // A verdict that moved off `ready` is a revocation, not a rename: this is
-    // the path a deleted keyring entry or an uninstalled runtime arrives on,
-    // and a run still executing under that authority has to stop.
-    await applyRevocation(record, next)
-    outcomes.push({ configId: record.configId, from, to: verdict.status, changed: true })
   }
 
   // Reconciliation is the maintenance pass, so it is also where stale lease

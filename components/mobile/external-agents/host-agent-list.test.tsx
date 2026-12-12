@@ -69,6 +69,7 @@ function record(over: RecordOverrides = {}): ExternalAgentConfigRecord {
 function setHost(over: Partial<HostExternalAgentConfigsState> = {}) {
   hostState.current = {
     configs: [],
+    pendingCleanups: [],
     loading: false,
     loaded: true,
     unavailable: null,
@@ -78,6 +79,8 @@ function setHost(over: Partial<HostExternalAgentConfigsState> = {}) {
     reconcile: jest.fn(async () => {}),
     setEnabled: jest.fn(async () => {}),
     update: jest.fn(async () => true),
+    remove: jest.fn(async () => true),
+    retryCleanup: jest.fn(async () => true),
     remove: jest.fn(async () => true),
     copyLocal: jest.fn(async () => {}),
     create: jest.fn(),
@@ -514,5 +517,24 @@ describe("HostAgentList", () => {
       )
     )
     expect(mockPush).toHaveBeenCalledWith("/me/external-agents/detail?id=eac_copy")
+  })
+
+  it("renders pending cleanups and lets mobile users retry cleanup (A14/A40)", async () => {
+    const user = userEvent.setup()
+    const retryCleanup = jest.fn(async () => true)
+    const failed = record({
+      configId: "eac_failed",
+      tombstonedAt: 1000,
+      cleanupStatus: "failed",
+      cleanupFailures: ["keyring: locked"],
+    })
+    setHost({ configs: [], pendingCleanups: [failed], retryCleanup })
+    render(<HostAgentList />)
+    expect(screen.getByTestId("mobile-host-pending-cleanups")).toBeInTheDocument()
+    expect(screen.getByTestId("mobile-host-pending-cleanup-eac_failed")).toHaveTextContent(
+      "keyring: locked"
+    )
+    await user.click(screen.getByTestId("mobile-host-retry-cleanup-eac_failed"))
+    expect(retryCleanup).toHaveBeenCalledWith(failed, { activeRuns: undefined })
   })
 })

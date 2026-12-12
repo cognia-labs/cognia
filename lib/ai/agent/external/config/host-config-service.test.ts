@@ -650,6 +650,44 @@ describe("update", () => {
     expect(keyring.entries.get(`${created.configId}:apiKey`)).toBe("original-key")
     expect((await getHostExternalAgentConfig(created.configId))?.revision).toBe(created.revision)
   })
+
+  it("rolls back earlier keyring slots when persistCredentials fails partway through a multi-slot write (A11)", async () => {
+    const created = await createHostExternalAgentConfig(
+      {
+        config: config({
+          network: { endpoint: "https://x.invalid", apiKey: "old-api", bearerToken: "old-bearer" },
+        }),
+      },
+      ready
+    )
+    const origSave = keyring.save.bind(keyring)
+    const saveSpy = jest.spyOn(keyring, "save").mockImplementation(async (keyId, value) => {
+      if (keyId.endsWith(":bearerToken") && value === "new-bearer") {
+        throw new Error("keyring write failed mid-update")
+      }
+      return origSave(keyId, value)
+    })
+    await expect(
+      updateHostExternalAgentConfig(
+        {
+          configId: created.configId,
+          expectedRevision: created.revision,
+          patch: {
+            network: {
+              endpoint: "https://x.invalid",
+              apiKey: "new-api",
+              bearerToken: "new-bearer",
+            },
+          },
+        },
+        ready
+      )
+    ).rejects.toThrow("keyring write failed mid-update")
+    saveSpy.mockRestore()
+
+    expect(keyring.entries.get(`${created.configId}:apiKey`)).toBe("old-api")
+    expect(keyring.entries.get(`${created.configId}:bearerToken`)).toBe("old-bearer")
+  })
 })
 
 describe("delete", () => {
@@ -832,6 +870,39 @@ describe("delete", () => {
     expect(keyring.entries.get(`${created2.configId}:apiKey`)).toBe("k-stuck")
     expect(removedStateRoots).not.toContain(created2.configId)
     await releaseExternalAgentRun("run-stuck-1")
+  })
+
+  it("does not deadlock when cancelActiveRuns synchronously awaits releaseExternalAgentRun (A40)", async () => {
+    const { admitExternalAgentRun, releaseExternalAgentRun } =
+      await import("../policy/run-admission")
+    const created = await createHostExternalAgentConfig(
+      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "k-sync" } }) },
+      ready
+    )
+    await admitExternalAgentRun(
+      "run-sync-cancel",
+      {
+        configId: created.configId,
+        revision: created.revision,
+        lifecycleGeneration: created.lifecycleGeneration,
+      },
+      { assessReadiness: ready.assessReadiness }
+    )
+
+    // Synchronous cancel -> awaits releaseExternalAgentRun -> calls cleanupDeferredHostConfigAfterLeaseExit.
+    // Must complete promptly without deadlocking on `withConfigWriteLock`.
+    const result = await deleteHostExternalAgentConfig(created.configId, {
+      ...deleteDeps,
+      expectedRevision: created.revision,
+      activeRuns: "cancel",
+      cancelWaitTimeoutMs: 500,
+      cancelActiveRuns: async () => {
+        await releaseExternalAgentRun("run-sync-cancel")
+      },
+    })
+    expect(result.cleanupStatus).toBe("completed")
+    expect(keyring.entries.get(`${created.configId}:apiKey`)).toBeUndefined()
+    expect(removedStateRoots).toContain(created.configId)
   })
 })
 
