@@ -22,7 +22,7 @@ import {
 import {
   AdapterInstancePicker,
   CharacterPicker,
-  TeamPicker,
+  SquadPicker,
   SubworkflowPicker,
 } from "./shared/entity-picker"
 import { CronBuilder } from "./shared/cron-builder"
@@ -672,7 +672,7 @@ export function TeamTriggerConfig({ params, onChange }: ConfigProps) {
     <FieldGroup>
       <p className="text-xs text-muted-foreground">{t("intro")}</p>
       <Field label={t("teamId.label")} htmlFor="tt-team" hint={t("teamId.hint")} name="teamId">
-        <TeamPicker
+        <SquadPicker
           id="tt-team"
           value={teamId}
           onChange={(v) => onChange(patchParam(params, "teamId", v))}

@@ -5,7 +5,7 @@ import { fn } from "storybook/test"
 import { EntityPicker, type EntityOption } from "./entity-picker"
 
 // `EntityPicker` is the base combobox the Dexie-backed wrappers (CharacterPicker,
-// TeamPicker, …) render. It is purely props-driven via `options`, so a story can
+// SquadPicker, …) render. It is purely props-driven via `options`, so a story can
 // hand it a static list without seeding IndexedDB. The wrappers themselves read
 // live data and render empty (or expression mode) without seeded tables.
 const options: EntityOption[] = [

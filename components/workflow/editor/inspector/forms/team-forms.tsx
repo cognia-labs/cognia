@@ -29,7 +29,8 @@ import {
   McpServerMultiPicker,
   ModelPicker,
   SkillMultiPicker,
-  TeamPicker,
+  GroupChatPicker,
+  SquadPicker,
   ToolPicker,
   TwinPicker,
 } from "./shared/entity-picker"
@@ -123,7 +124,7 @@ export function TeamRunConfig({ params, onChange }: ConfigProps) {
   return (
     <FieldGroup>
       <Field label={t("teamId.label")} htmlFor="tr-team" name="teamId" required>
-        <TeamPicker
+        <SquadPicker
           id="tr-team"
           value={teamId}
           onChange={(v) => onChange(patchParam(params, "teamId", v))}
@@ -290,7 +291,7 @@ export function TeamStatusConfig({ params, onChange }: ConfigProps) {
   return (
     <FieldGroup>
       <Field label={t("teamId.label")} htmlFor="tst-team" name="teamId" required>
-        <TeamPicker
+        <SquadPicker
           id="tst-team"
           value={teamId}
           onChange={(v) => onChange(patchParam(params, "teamId", v))}
@@ -337,7 +338,7 @@ export function TeamDelegateConfig({ params, onChange }: ConfigProps) {
   return (
     <FieldGroup>
       <Field label={t("teamId.label")} htmlFor="td-team" name="teamId" required>
-        <TeamPicker
+        <SquadPicker
           id="td-team"
           value={teamId}
           onChange={(v) => onChange(patchParam(params, "teamId", v))}
@@ -367,7 +368,7 @@ export function TeamDelegateConfig({ params, onChange }: ConfigProps) {
       ) : null}
       {target === "team" ? (
         <Field label={t("targetTeamId.label")} htmlFor="td-tteam" name="targetTeamId" required>
-          <TeamPicker
+          <SquadPicker
             id="td-tteam"
             value={targetTeamId}
             onChange={(v) => onChange(patchParam(params, "targetTeamId", v))}
@@ -450,7 +451,7 @@ export function TeamMessageConfig({ params, onChange }: ConfigProps) {
   return (
     <FieldGroup>
       <Field label={t("teamId.label")} htmlFor="tm-team" name="teamId" required>
-        <TeamPicker
+        <SquadPicker
           id="tm-team"
           value={teamId}
           onChange={(v) => onChange(patchParam(params, "teamId", v))}
@@ -1004,7 +1005,7 @@ export function TeamUpdateConfig({ params, onChange }: ConfigProps) {
   return (
     <FieldGroup>
       <Field label={t("teamId.label")} htmlFor="tu-team" name="teamId" required>
-        <TeamPicker
+        <GroupChatPicker
           id="tu-team"
           value={teamId}
           onChange={(v) => onChange(patchParam(params, "teamId", v))}
@@ -1075,7 +1076,7 @@ export function TeamTaskDispatchConfig({ params, onChange }: ConfigProps) {
   return (
     <FieldGroup>
       <Field label={t("teamId.label")} htmlFor="ttd-team" name="teamId" required>
-        <TeamPicker
+        <SquadPicker
           id="ttd-team"
           value={teamId}
           onChange={(v) => onChange(patchParam(params, "teamId", v))}

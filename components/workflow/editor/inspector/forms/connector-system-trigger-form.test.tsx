@@ -11,7 +11,7 @@ import { fireEvent, render, within } from "@testing-library/react"
 // Entity pickers hit Dexie live queries — swap for plain inputs.
 jest.mock("./shared/entity-picker", () => ({
   ...Object.fromEntries(
-    ["AdapterInstancePicker", "CharacterPicker", "TeamPicker", "EntityPicker"].map((name) => [
+    ["AdapterInstancePicker", "CharacterPicker", "SquadPicker", "EntityPicker"].map((name) => [
       name,
       ({
         value,

@@ -119,6 +119,9 @@ export default defineHostModule({
     "interactive-page?",
     "bot-dispatch?",
     "fresh-workflows?",
+    // The Squad nodes' pickers list Squads through it; without one the
+    // field still takes an expression.
+    "squad-directory?",
   ],
   // The companion pull of the definitions a paired client mirrors, which
   // holds back a row the client's queued Host write has not landed for yet.

@@ -10,12 +10,12 @@
  * `{{ … }}` value — and so the field stays usable in web mode where the
  * backing Dexie tables can be empty (no options to pick from).
  *
- * Wrappers (`CharacterPicker`, `TeamPicker`, …) keep the original
+ * Wrappers (`CharacterPicker`, `SquadPicker`, …) keep the original
  * `{ id, value, onChange, allowEmpty? }` signature the inspector forms already
  * call, so existing call sites swap in mechanically.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { Code2, ListChecks } from "lucide-react"
@@ -38,6 +38,7 @@ import { listWorkflows } from "@/lib/db/workflows"
 import { listTwins } from "@/lib/db/twins"
 import { listKnowledgeBases } from "@/lib/db/knowledge-bases"
 import { listAdapterInstances } from "@/lib/db/adapter-instances"
+import { usePort } from "@/hooks/modules/use-port"
 import { discoverMcpServerViaSidecar } from "@/lib/mcp/discovery"
 import { isTauri } from "@/lib/tauri"
 import { useModelOptions } from "@/components/shared/model-select"
@@ -379,7 +380,8 @@ export function CharacterPicker({ allowExpression = true, ...props }: WrapperPro
   )
 }
 
-export function TeamPicker({ allowExpression = true, ...props }: WrapperProps) {
+/** Group chats (Rooms, the `teams` table): what `action.team.update` patches. */
+export function GroupChatPicker({ allowExpression = true, ...props }: WrapperProps) {
   const t = useTranslations("workflows.forms.pickers")
   const rows = useLiveQuery(() => listTeams(), [])
   const options = useMemo(() => rows?.map((r) => ({ value: r.id, label: r.name })) ?? [], [rows])
@@ -387,7 +389,34 @@ export function TeamPicker({ allowExpression = true, ...props }: WrapperProps) {
     <EntityPicker
       {...props}
       options={options}
-      placeholder={t("team")}
+      placeholder={t("groupChat")}
+      allowExpression={allowExpression}
+    />
+  )
+}
+
+const NO_SQUADS: readonly { id: string; name: string }[] = []
+const noSubscription = () => () => {}
+
+/**
+ * Squads, through the squads module's `squad-directory` port: the ids the
+ * Squad nodes' executors look up (run, status, delegate, message, task
+ * dispatch, the "Squad finished" trigger).
+ */
+export function SquadPicker({ allowExpression = true, ...props }: WrapperProps) {
+  const t = useTranslations("workflows.forms.pickers")
+  const directory = usePort("squad-directory")
+  const squads = useSyncExternalStore(
+    directory ? directory.subscribe : noSubscription,
+    directory ? directory.list : () => NO_SQUADS,
+    () => NO_SQUADS
+  )
+  const options = useMemo(() => squads.map((s) => ({ value: s.id, label: s.name })), [squads])
+  return (
+    <EntityPicker
+      {...props}
+      options={options}
+      placeholder={t("squad")}
       allowExpression={allowExpression}
     />
   )

@@ -175,6 +175,8 @@ export default defineHostModule({
     { port: "room-squad-handoff", load: () => import("./ports/room-squad-handoff") },
     { port: "twin-answer", load: () => import("./ports/twin-answer") },
     { port: "squad-templates", load: () => import("./ports/squad-templates") },
+    // The Squads by id and name, for the workflow editor's Squad pickers.
+    { port: "squad-directory", load: () => import("./ports/squad-directory") },
   ],
   // The ordered Squad bootstrap (ADR-0169) on every host, from one
   // host-neutral adapter. It replaced the desktop's `SquadBootstrapInitializer`

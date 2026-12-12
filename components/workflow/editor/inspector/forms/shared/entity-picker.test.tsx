@@ -8,8 +8,9 @@ import {
   KnowledgeBaseMultiPicker,
   McpServerMultiPicker,
   McpToolPicker,
+  GroupChatPicker,
   ModelPicker,
-  TeamPicker,
+  SquadPicker,
   ToolPicker,
   providerForModel,
 } from "./entity-picker"
@@ -53,6 +54,9 @@ jest.mock("@/lib/db/knowledge-bases", () => ({
   listKnowledgeBases: jest.fn(async () => [{ id: "kb-1", name: "Product docs" }]),
 }))
 jest.mock("@/lib/mcp/discovery", () => ({ discoverMcpServerViaSidecar: jest.fn() }))
+// The Squad picker reads the squads module's `squad-directory` port.
+const mockSquadDirectory: { current: unknown } = { current: undefined }
+jest.mock("@/hooks/modules/use-port", () => ({ usePort: () => mockSquadDirectory.current }))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
 jest.mock("@/lib/settings/builtin-tools", () => ({ listBuiltinTools: () => [] }))
 jest.mock("@/lib/agent/builtin-catalog/projection", () => ({
@@ -81,7 +85,8 @@ const messages = {
   workflows: {
     forms: {
       pickers: {
-        team: "Select a Squad",
+        squad: "Select a Squad",
+        groupChat: "Select a group chat",
         none: "None",
         noResults: "No matches",
         useExpression: "Use expression",
@@ -184,9 +189,35 @@ describe("EntityPicker", () => {
 })
 
 describe("entity wrappers", () => {
-  it("TeamPicker loads teams from Dexie and renders the picker", async () => {
-    wrap(<TeamPicker id="tp" value="" onChange={jest.fn()} />)
-    expect(await screen.findByLabelText("Select a Squad")).toBeInTheDocument()
+  it("GroupChatPicker lists the group chats from Dexie", async () => {
+    wrap(<GroupChatPicker id="gp" value="team_1" onChange={jest.fn()} />)
+    const input = await screen.findByLabelText("Select a group chat")
+    await waitFor(() => expect(input).toHaveAttribute("placeholder", "Alpha"))
+  })
+
+  it("SquadPicker lists the Squads the squad-directory port gives", () => {
+    const listeners = new Set<() => void>()
+    // The port hands back the same array until the Squads change.
+    const squads = [{ id: "sq-1", name: "Release" }]
+    mockSquadDirectory.current = {
+      list: () => squads,
+      subscribe: (onChange: () => void) => {
+        listeners.add(onChange)
+        return () => listeners.delete(onChange)
+      },
+    }
+    wrap(<SquadPicker id="sp" value="sq-1" onChange={jest.fn()} />)
+    expect(screen.getByLabelText("Select a Squad")).toHaveAttribute("placeholder", "Release")
+    expect(listeners.size).toBe(1)
+  })
+
+  it("SquadPicker offers no rows without a squad-directory provider, and never the group chats", () => {
+    mockSquadDirectory.current = null
+    wrap(<SquadPicker id="sp" value="team_1" onChange={jest.fn()} />)
+    const input = screen.getByLabelText("Select a Squad")
+    expect(input).not.toHaveAttribute("placeholder", "Alpha")
+    // The field still takes an expression.
+    expect(screen.getByTestId("sp-use-expression")).toBeInTheDocument()
   })
 
   it("McpServerMultiPicker labels selected servers by name, falling back to the id", async () => {

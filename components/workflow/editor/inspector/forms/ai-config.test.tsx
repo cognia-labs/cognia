@@ -28,7 +28,8 @@ jest.mock("./shared/entity-picker", () => ({
   ...Object.fromEntries(
     [
       "CharacterPicker",
-      "TeamPicker",
+      "GroupChatPicker",
+      "SquadPicker",
       "SkillPicker",
       "McpServerPicker",
       "PluginPicker",
