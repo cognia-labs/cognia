@@ -572,6 +572,9 @@ export class NodeExternalAgentBackend {
         const { removeDshRuntime } = await import("./dsh-installer")
         removeDshRuntime({
           dataRoot: this.dataRoot,
+          activeSessionCount:
+            typeof args.activeSessionCount === "number" ? args.activeSessionCount : 0,
+          preserveData: typeof args.preserveData === "boolean" ? args.preserveData : true,
         })
         return undefined as T
       }
