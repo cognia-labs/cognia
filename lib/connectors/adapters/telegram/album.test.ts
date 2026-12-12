@@ -1,4 +1,4 @@
-import { createTelegramAlbumBuffer, mergeTelegramAlbum, TELEGRAM_ALBUM_MAX_PARTS } from "./album"
+import { createTelegramAlbumBuffer, mergeTelegramAlbum, mergeTelegramAlbumEdit, TELEGRAM_ALBUM_MAX_PARTS } from "./album"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import type { MessageSegment } from "@/types/connectors/segment"
 
@@ -69,6 +69,16 @@ describe("mergeTelegramAlbum", () => {
   it("records the member message ids so downstream can see the album", () => {
     const merged = mergeTelegramAlbum([part("10", [photo("a.jpg")]), part("11", [photo("b.jpg")])])
     expect(merged.channelData?.telegramAlbum).toEqual({ messageIds: ["10", "11"] })
+  })
+
+  it("edits either member without removing its siblings", () => {
+    const original = mergeTelegramAlbum([part("10", [photo("a")]), part("11", [photo("b")])])
+    const first = mergeTelegramAlbumEdit(original, part("10", [photo("a"),text("new")]))
+    const second = mergeTelegramAlbumEdit(first, part("11", [photo("c")]))
+    expect(second.messageId).toBe("10")
+    expect(second.segments).toEqual([photo("a"),text("new"),photo("c")])
+    expect(second.plainText).toContain("new")
+    expect(original.segments).toEqual([photo("a"),photo("b")])
   })
 
   it("keeps existing channelData", () => {

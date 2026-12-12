@@ -813,7 +813,7 @@ describe("createLarkAdapter", () => {
       }
     })
 
-    it("releases Rust after 2200ms and ignores late decisions", async () => {
+    it("requests redelivery after 2200ms and ignores late decisions", async () => {
       let decide!: (decision: ConnectorCallbackDecision) => void
       let finish!: (outcome: string) => void
       mockDispatchCallback.mockImplementation((_event, { onDecision }) => {
@@ -833,7 +833,7 @@ describe("createLarkAdapter", () => {
             "connectors_lark_callback_respond",
             {
               callbackId: "reply-1",
-              response: {},
+              response: { _cognia_retry: true },
             },
           ],
         ])
@@ -3634,6 +3634,15 @@ describe("Lark adapter IM07, IM09 & A17 regressions", () => {
     expect(JSON.parse(sentPayloads[0].content)).toEqual({ text: "Here is the screenshot" })
     expect(JSON.parse(sentPayloads[1].content)).toEqual({ image_key: "img_uploaded_1" })
     expect(sentPayloads[0].uuid).not.toBe(sentPayloads[1].uuid)
+
+    sentPayloads.length=0
+    const resumed = await adapter.send({
+      conversationRef: {platform:"lark",adapterId:"lark-a17",channelId:"oc_a17"},
+      segments:[{type:"text",text:"Here is the screenshot"},{type:"image",url:"https://cdn.example.com/screen.png"}],
+      metadata:{idempotencyKey:"k-a17-1"}
+    },{deliveredParts:[{id:"om_already"}]})
+    expect(resumed.platformMessageId).toBe("om_already")
+    expect(sentPayloads.map(p=>p.msg_type)).toEqual(["image"])
 
     // Case 2: [markdown, file] → interactive card + native file message (not "[file]" placeholder)
     sentPayloads.length = 0

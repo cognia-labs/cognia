@@ -685,7 +685,41 @@ export async function apply(ctx) {
   ctx.provide("cogniaServicesReady", { ready: true })
 }
 
+/**
+ * Credential-free installation self-check (`node launcher.mjs --self-check`).
+ *
+ * Verifies the managed launcher can resolve every pinned `@deepseek-ai/*`
+ * package, its product entrypoint (`lib/bin.js`), and every approved host
+ * composition file without acquiring a process lease, reading credentials, or
+ * contacting the network.
+ */
+export function runSelfCheck(require = createRequire(import.meta.url)) {
+  const launcherDir = dirname(fileURLToPath(import.meta.url))
+  const bin = resolveProductLauncher(require)
+  const binStat = lstatSync(bin)
+  if (!binStat.isFile() || binStat.isSymbolicLink()) {
+    throw new Error(`DeepSeek Harness entrypoint is not a regular file: ${bin}`)
+  }
+  const realRoot = realpathSync(launcherDir)
+  if (!inside(realpathSync(bin), realRoot)) {
+    throw new Error("DeepSeek Harness entrypoint escapes the managed runtime root")
+  }
+  for (const composition of Object.keys(PROFILE_BY_COMPOSITION)) {
+    const compositionPath = join(launcherDir, composition)
+    const stat = lstatSync(compositionPath)
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error(`Managed DSH composition missing: ${composition}`)
+    }
+  }
+  return { ok: true, version: DSH_VERSION, entrypoint: relative(realRoot, realpathSync(bin)) }
+}
+
 export async function main() {
+  if (process.argv.length === 3 && process.argv[2] === "--self-check") {
+    const summary = runSelfCheck()
+    process.stdout.write(`${JSON.stringify(summary)}\n`)
+    return
+  }
   const identity = process.env.COGNIA_DSH_PROCESS_LEASE
   const nonce = process.env.COGNIA_DSH_PROCESS_LEASE_NONCE
   // Do not let upstream tools or descendant sessions inherit this launch's

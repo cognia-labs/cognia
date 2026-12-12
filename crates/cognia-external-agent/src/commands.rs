@@ -590,24 +590,39 @@ pub async fn dsh_runtime_install(
     crate::dsh_runtime::stage_install(&data_root, &source_dir).await
 }
 
-/// Write the renderer-built channel manifest and activate the staged runtime.
+/// Write the renderer-built channel manifest and activate the staged runtime,
+/// or perform an explicit verified rollback/recovery when `recovery_target` is
+/// supplied (`"previous"` or `"live"`).
 #[tauri::command]
 pub fn dsh_runtime_finalize(
     app: AppHandle,
-    manifest_json: String,
-    install_id: String,
+    manifest_json: Option<String>,
+    install_id: Option<String>,
+    recovery_target: Option<String>,
+    active_session_count: Option<u32>,
 ) -> Result<(), String> {
-    crate::dsh_runtime::finalize_install(
-        &crate::dsh_runtime::host_data_root(&app)?,
-        &manifest_json,
-        &install_id,
-    )
+    let data_root = crate::dsh_runtime::host_data_root(&app)?;
+    if let Some(target) = recovery_target {
+        return crate::dsh_runtime::recover_runtime(
+            &data_root,
+            active_session_count.unwrap_or(0),
+            &target,
+        );
+    }
+    let manifest = manifest_json.ok_or_else(|| "manifestJson is required".to_string())?;
+    let id = install_id.ok_or_else(|| "installId is required".to_string())?;
+    crate::dsh_runtime::finalize_install(&data_root, &manifest, &id)
 }
 
 #[tauri::command]
-pub fn dsh_runtime_remove(app: AppHandle, active_session_count: u32) -> Result<(), String> {
-    crate::dsh_runtime::remove_runtime(
+pub fn dsh_runtime_remove(
+    app: AppHandle,
+    active_session_count: u32,
+    preserve_data: Option<bool>,
+) -> Result<(), String> {
+    crate::dsh_runtime::remove_runtime_with_options(
         &crate::dsh_runtime::host_data_root(&app)?,
         active_session_count,
+        preserve_data.unwrap_or(true),
     )
 }

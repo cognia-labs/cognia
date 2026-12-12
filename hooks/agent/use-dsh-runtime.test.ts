@@ -254,7 +254,10 @@ describe("useDshRuntime", () => {
     await act(async () => {
       await result.current.remove()
     })
-    expect(agentInvoke).toHaveBeenCalledWith("dsh_runtime_remove", { activeSessionCount: 0 })
+    expect(agentInvoke).toHaveBeenCalledWith("dsh_runtime_remove", {
+      activeSessionCount: 0,
+      preserveData: true,
+    })
     expect(result.current.installed).toBe(false)
   })
 
@@ -273,7 +276,78 @@ describe("useDshRuntime", () => {
     })
 
     expect(activeSessionsForRuntime).toHaveBeenCalledWith("deepseek-harness")
-    expect(agentInvoke).toHaveBeenCalledWith("dsh_runtime_remove", { activeSessionCount: 2 })
+    expect(agentInvoke).toHaveBeenCalledWith("dsh_runtime_remove", {
+      activeSessionCount: 2,
+      preserveData: true,
+    })
+  })
+
+  it("passes preserveData: false only when purgeData is explicitly requested (A05)", async () => {
+    agentInvoke.mockResolvedValueOnce(facts({ hasSessionsData: true, hasDshHomeData: true }))
+    const { result } = renderHook(() => useDshRuntime("cognia-sdk-readonly"))
+    await waitFor(() => expect(result.current.hasDurableData).toBe(true))
+
+    agentInvoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce(NOT_INSTALLED)
+    await act(async () => {
+      await result.current.remove({ purgeData: true })
+    })
+    expect(agentInvoke).toHaveBeenCalledWith("dsh_runtime_remove", {
+      activeSessionCount: 0,
+      preserveData: false,
+    })
+  })
+
+  it("refuses to finalize before activation when staged verification or host preflight fails (A04)", async () => {
+    agentInvoke.mockResolvedValueOnce(facts({ manifestJson: null, nodeVersion: "v20.0.0" }))
+    const { result } = renderHook(() => useDshRuntime("cognia-sdk-readonly"))
+    await waitFor(() => expect(result.current.installed).toBe(false))
+
+    agentInvoke.mockResolvedValueOnce({
+      ...DIGESTS,
+      dependenciesReady: true,
+      startupCheckPassed: true,
+    })
+    await act(async () => {
+      await result.current.install()
+    })
+    expect(result.current.error).toContain("node-version-unsupported")
+    expect(agentInvoke.mock.calls.some(([name]) => name === "dsh_runtime_finalize")).toBe(false)
+  })
+
+  it("invokes dsh_runtime_finalize with recoveryTarget for rollback and crash recovery (A06)", async () => {
+    const recovery = {
+      conflict: false,
+      canRollback: true,
+      live: {
+        exists: true,
+        channelId: "dsh-v2",
+        upstreamVersion: "0.2.1-rc.2",
+        manifestValid: true,
+        dependenciesReady: true,
+        hasDurableData: true,
+      },
+      previous: {
+        exists: true,
+        channelId: "dsh-v1",
+        upstreamVersion: "0.2.1-rc.2",
+        manifestValid: true,
+        dependenciesReady: true,
+        hasDurableData: true,
+        isRollbackArchive: true,
+      },
+    }
+    agentInvoke.mockResolvedValueOnce(facts({ recovery }))
+    const { result } = renderHook(() => useDshRuntime("cognia-sdk-readonly"))
+    await waitFor(() => expect(result.current.recovery?.canRollback).toBe(true))
+
+    agentInvoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce(HEALTHY)
+    await act(async () => {
+      await result.current.recover("previous")
+    })
+    expect(agentInvoke).toHaveBeenCalledWith("dsh_runtime_finalize", {
+      recoveryTarget: "previous",
+      activeSessionCount: 0,
+    })
   })
 
   it("surfaces a lifecycle failure instead of leaving the UI silent", async () => {

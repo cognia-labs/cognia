@@ -446,12 +446,21 @@ export async function runInstall(deps: RunInstallDeps): Promise<RunInstallResult
       }
       try {
         deps.onLine?.("Installing Cognia-managed DeepSeek Harness runtime...")
-        const { installDshRuntime } = await import("../../runtime/external/dsh-installer")
-        const installed = await installDshRuntime()
+        const [{ defaultDataRoot, installDshRuntime }, { resolveRuntimeSourceDir }] =
+          await Promise.all([
+            import("../../runtime/external/dsh-installer"),
+            import("../../cli/backend-command"),
+          ])
+        const dataRoot = defaultDataRoot()
+        const channel = await installDshRuntime({
+          dataRoot,
+          sourceDir: resolveRuntimeSourceDir(import.meta.url),
+          onProgress: deps.onLine,
+        })
         if (deps.signal?.aborted) {
           return { ok: false, exitCode: null, signal: "SIGTERM" }
         }
-        deps.onLine?.(`Installed DeepSeek Harness to ${installed.runtimeHome}`)
+        deps.onLine?.(`Installed DeepSeek Harness (${channel.channelId})`)
         return { ok: true, exitCode: 0, signal: null }
       } catch (error) {
         deps.onLine?.(error instanceof Error ? error.message : String(error))

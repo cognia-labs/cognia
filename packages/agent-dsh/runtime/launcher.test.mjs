@@ -642,3 +642,72 @@ test("pins one complete DSH release without overriding unrelated infrastructure 
   assert.equal(manifest.overrides["@deepseek-ai/dsh-settings-file"], undefined)
   assert.equal(manifest.overrides["@deepseek-ai/dsh-subagent-in-process-driver"], undefined)
 })
+
+test("--self-check validates pinned packages and entrypoint without credentials or process leases (A04)", async (t) => {
+  const f = fixture(t)
+  const launcherCopy = join(f.root, "launcher.mjs")
+  writeFileSync(
+    launcherCopy,
+    readFileSync(fileURLToPath(new URL("./launcher.mjs", import.meta.url)), "utf8")
+  )
+  for (const comp of ["host.sdk-readonly.yml", "host.sdk-workspace.yml", "host.acp.yml"]) {
+    writeFileSync(join(f.root, comp), "[]\n")
+  }
+  // Empty node_modules must fail --self-check.
+  mkdirSync(join(f.root, "node_modules"), { recursive: true })
+  await assert.rejects(
+    promisify(execFile)(process.execPath, [launcherCopy, "--self-check"], {
+      env: { PATH: process.env.PATH },
+    })
+  )
+
+  // Seed all 24 pinned @deepseek-ai/* packages + lib/bin.js -> passes with JSON summary and NO process lease.
+  for (const pkgName of [
+    "dsh",
+    "dsh-sdk-minimal",
+    "dsh-sdk-protocol",
+    "dsh-sdk-jsonrpc-server",
+    "dsh-acp",
+    "dsh-app-boot",
+    "dsh-launch-environment",
+    "dsh-sdk-app",
+    "dsh-acp-app",
+    "dsh-session",
+    "dsh-agent",
+    "dsh-fs-sandbox",
+    "dsh-tool-fs",
+    "dsh-user-approval",
+    "dsh-attachment-local",
+    "dsh-mcp-client",
+    "dsh-llm-pi-ai",
+    "dsh-llm-deepseek-api-key",
+    "dsh-working-directory",
+    "dsh-tool-working-directory",
+    "dsh-compaction-basic",
+    "dsh-compaction-tool-result-pruner",
+    "dsh-tool-todo",
+    "dsh-compaction-image-offload",
+  ]) {
+    const dir = join(f.root, "node_modules", "@deepseek-ai", pkgName)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: `@deepseek-ai/${pkgName}`, version: DSH_VERSION })
+    )
+  }
+  mkdirSync(join(f.root, "node_modules", "@deepseek-ai", "dsh", "lib"), { recursive: true })
+  writeFileSync(
+    join(f.root, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+    "export async function runCli() {}\n"
+  )
+
+  const { stdout } = await promisify(execFile)(process.execPath, [launcherCopy, "--self-check"], {
+    env: { PATH: process.env.PATH },
+  })
+  const parsed = JSON.parse(stdout.trim())
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.version, DSH_VERSION)
+  assert.match(parsed.entrypoint, /node_modules\/@deepseek-ai\/dsh\/lib\/bin\.js$/)
+  // Must NOT create any process lease or touch control state.
+  assert.equal(readdirSync(f.dataRoot).includes(".deepseek-harness-control"), false)
+})

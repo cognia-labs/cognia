@@ -249,6 +249,7 @@ describe("createTelegramAdapter", () => {
     const { ctx, emitted } = makeCtx()
     await adapter.start(ctx)
     await new Promise((r) => setTimeout(r, 30))
+    expect(pollCount).toBe(1)
     // stop() flushes the open group, so the assertion does not wait out the
     // album window.
     await adapter.stop()

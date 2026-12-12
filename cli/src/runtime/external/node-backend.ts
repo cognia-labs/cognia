@@ -537,7 +537,20 @@ export class NodeExternalAgentBackend {
         })) as T
       }
       case "dsh_runtime_finalize": {
-        const { finalizeDshInstall } = await import("./dsh-installer")
+        const { finalizeDshInstall, recoverDshRuntime } = await import("./dsh-installer")
+        if (typeof args.recoveryTarget === "string") {
+          const target = args.recoveryTarget
+          if (target !== "previous" && target !== "live") {
+            throw new Error("recoveryTarget must be 'previous' or 'live'")
+          }
+          recoverDshRuntime({
+            dataRoot: this.dataRoot,
+            target,
+            activeSessionCount:
+              typeof args.activeSessionCount === "number" ? args.activeSessionCount : 0,
+          })
+          return undefined as T
+        }
         finalizeDshInstall(this.dataRoot, String(args.manifestJson), String(args.installId))
         return undefined as T
       }

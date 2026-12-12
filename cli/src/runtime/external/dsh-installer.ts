@@ -5,10 +5,17 @@ import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
-import type { DshDoctorReport, DshInstalledRuntimeFacts } from "@cognia/agent-dsh/install"
+import type {
+  DshDoctorReport,
+  DshInstalledRuntimeFacts,
+  DshRecoveryInfo,
+  DshSlotInspection,
+} from "@cognia/agent-dsh/install"
 import {
   buildDshChannelManifest,
   doctorDshRuntime,
+  DSH_REQUIRED_UPSTREAM_PACKAGES,
+  DSH_UPSTREAM_VERSION,
   dshPlatformKey,
 } from "@cognia/agent-dsh/install"
 import type { DshProfileId, DshRuntimeChannel } from "@cognia/agent-dsh/channel"
@@ -116,11 +123,18 @@ export interface InstallOptions extends DshInstallPaths {
   onProgress?: (line: string) => void
   /** Overridable for tests; defaults to spawning real npm. */
   runNpmInstall?: (cwd: string) => Promise<void>
+  /** Overridable for tests; defaults to running `node launcher.mjs --self-check`. */
+  verifyStagedStartup?: (stagingDir: string) => Promise<void>
+  /** Profile validated before activation; defaults to `cognia-sdk-readonly`. */
+  profileId?: DshProfileId
+  nodeVersion?: string
+  platform?: string
 }
 
 export class DshInstallError extends Error {}
 
 const INSTALL_READY_FILE = ".cognia-install.json"
+const ROLLBACK_MARKER_FILE = ".cognia-rollback.json"
 const SAFE_INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 interface OwnershipRecord {
@@ -197,7 +211,8 @@ export function assertDshWritableRoots(dataRoot: string, roots: readonly string[
     const overlapsInactiveCode =
       reserved === "deepseek-harness.previous" ||
       reserved === "deepseek-harness.staging" ||
-      reserved.startsWith("deepseek-harness.staging-")
+      reserved.startsWith("deepseek-harness.staging-") ||
+      reserved.startsWith("deepseek-harness.superseded-")
     const overlapsControl = inside(canonical, control) || inside(control, canonical)
     const overlapsRuntime = inside(canonical, runtime) || inside(runtime, canonical)
     if (
@@ -411,16 +426,290 @@ function acquireMaintenance(dataRoot: string): () => void {
   }
 }
 
-function recoverPrevious(dataRoot: string): void {
+function directoryHasEntries(dir: string): boolean {
+  try {
+    const stat = fs.lstatSync(dir)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false
+    return fs.readdirSync(dir).length > 0
+  } catch {
+    return false
+  }
+}
+
+function isRollbackArchive(dir: string): boolean {
+  try {
+    const stat = fs.lstatSync(path.join(dir, ROLLBACK_MARKER_FILE))
+    return stat.isFile() && !stat.isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+function writeRollbackMarker(dir: string): void {
+  let channelId: string | undefined
+  let upstreamVersion: string | undefined
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, CHANNEL_MANIFEST_FILE), "utf8")) as {
+      channelId?: unknown
+      upstreamVersion?: unknown
+    }
+    if (typeof parsed.channelId === "string") channelId = parsed.channelId
+    if (typeof parsed.upstreamVersion === "string") upstreamVersion = parsed.upstreamVersion
+  } catch {
+    // Best-effort metadata for read-only inspection.
+  }
+  try {
+    fs.writeFileSync(
+      path.join(dir, ROLLBACK_MARKER_FILE),
+      JSON.stringify({ schemaVersion: 1, channelId, upstreamVersion }),
+      { mode: 0o600 }
+    )
+  } catch {
+    // Non-fatal; conflict checks will fail closed if marker could not be written.
+  }
+}
+
+/**
+ * Verify that `dir` holds `launcher.mjs`, every required pinned
+ * `@deepseek-ai/*` package at `DSH_UPSTREAM_VERSION`, and the real
+ * `@deepseek-ai/dsh/lib/bin.js` entrypoint inside `dir`.
+ */
+export function verifyDshRuntimeDependencies(
+  dir: string
+): { ok: true } | { ok: false; detail: string } {
+  let canonicalRoot: string
+  try {
+    canonicalRoot = fs.realpathSync(dir)
+  } catch (error) {
+    return { ok: false, detail: `runtime directory unreadable: ${(error as Error).message}` }
+  }
+  const insideRoot = (candidate: string): boolean => {
+    const rel = path.relative(canonicalRoot, candidate)
+    return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+  }
+  const launcherPath = path.join(dir, "launcher.mjs")
+  try {
+    const stat = fs.lstatSync(launcherPath)
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return { ok: false, detail: "managed launcher.mjs must be a regular file" }
+    }
+  } catch {
+    return { ok: false, detail: "managed launcher.mjs is missing" }
+  }
+  const scopeDir = path.join(dir, "node_modules", "@deepseek-ai")
+  for (const pkgName of DSH_REQUIRED_UPSTREAM_PACKAGES) {
+    const pkgJsonPath = path.join(scopeDir, pkgName, "package.json")
+    try {
+      const stat = fs.lstatSync(pkgJsonPath)
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        return {
+          ok: false,
+          detail: `required package @deepseek-ai/${pkgName}/package.json must be a regular file`,
+        }
+      }
+      if (!insideRoot(fs.realpathSync(pkgJsonPath))) {
+        return {
+          ok: false,
+          detail: `required package @deepseek-ai/${pkgName} escapes the managed runtime root`,
+        }
+      }
+      const parsed = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8")) as { version?: unknown }
+      if (parsed.version !== DSH_UPSTREAM_VERSION) {
+        return {
+          ok: false,
+          detail: `package @deepseek-ai/${pkgName} has version '${String(parsed.version ?? "")}', expected '${DSH_UPSTREAM_VERSION}'`,
+        }
+      }
+    } catch {
+      return {
+        ok: false,
+        detail: `required package @deepseek-ai/${pkgName} is missing from node_modules`,
+      }
+    }
+  }
+  const binPath = path.join(scopeDir, "dsh", "lib", "bin.js")
+  try {
+    const stat = fs.lstatSync(binPath)
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return {
+        ok: false,
+        detail: "required entrypoint @deepseek-ai/dsh/lib/bin.js must be a regular file",
+      }
+    }
+    if (!insideRoot(fs.realpathSync(binPath))) {
+      return {
+        ok: false,
+        detail: "required entrypoint @deepseek-ai/dsh/lib/bin.js escapes the managed runtime root",
+      }
+    }
+  } catch {
+    return { ok: false, detail: "required entrypoint @deepseek-ai/dsh/lib/bin.js is missing" }
+  }
+  return { ok: true }
+}
+
+/**
+ * Run `node launcher.mjs --self-check` in a scrubbed, credential-free
+ * environment before activating a staged installation.
+ */
+async function defaultVerifyStagedStartup(stagingDir: string): Promise<void> {
+  const scrubbedEnv: Record<string, string> = {}
+  for (const key of ["PATH", "TMPDIR", "SYSTEMROOT", "WINDIR"]) {
+    const value = process.env[key]
+    if (value) scrubbedEnv[key] = value
+  }
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(stagingDir, "launcher.mjs"), "--self-check"], {
+      cwd: stagingDir,
+      env: scrubbedEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    let stdout = ""
+    let stderr = ""
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try {
+        child.kill("SIGKILL")
+      } catch {
+        // ignore
+      }
+      reject(new DshInstallError("Staged DeepSeek Harness launcher self-check timed out after 15s"))
+    }, 15_000)
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString()
+    })
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString()
+    })
+    child.on("error", (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(
+        new DshInstallError(`Cannot launch staged DeepSeek Harness self-check: ${error.message}`)
+      )
+    })
+    child.on("close", (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (code !== 0) {
+        const detail = stderr.trim() || `exit ${String(code)}`
+        reject(new DshInstallError(`Staged DeepSeek Harness launcher self-check failed: ${detail}`))
+        return
+      }
+      try {
+        const parsed = JSON.parse(stdout.trim()) as { ok?: unknown; version?: unknown }
+        if (parsed.ok !== true || parsed.version !== DSH_UPSTREAM_VERSION) {
+          reject(
+            new DshInstallError(
+              "Staged DeepSeek Harness launcher self-check returned an unexpected verdict"
+            )
+          )
+          return
+        }
+        resolve()
+      } catch (error) {
+        reject(
+          new DshInstallError(`Malformed launcher self-check output: ${(error as Error).message}`)
+        )
+      }
+    })
+  })
+}
+
+function inspectSlot(dir: string, checkRollbackMarker: boolean): DshSlotInspection {
+  let exists = false
+  try {
+    const stat = fs.lstatSync(dir)
+    exists = stat.isDirectory() && !stat.isSymbolicLink()
+  } catch {
+    exists = false
+  }
+  if (!exists) {
+    return {
+      exists: false,
+      manifestValid: false,
+      dependenciesReady: false,
+      hasDurableData: false,
+      ...(checkRollbackMarker ? { isRollbackArchive: false } : {}),
+    }
+  }
+  const hasDurableData =
+    directoryHasEntries(path.join(dir, "sessions")) ||
+    directoryHasEntries(path.join(dir, "dsh-home"))
+  let channelId: string | undefined
+  let upstreamVersion: string | undefined
+  let manifestValid = false
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, CHANNEL_MANIFEST_FILE), "utf8")) as {
+      channelId?: unknown
+      upstreamVersion?: unknown
+    }
+    if (typeof manifest.channelId === "string") channelId = manifest.channelId
+    if (typeof manifest.upstreamVersion === "string") upstreamVersion = manifest.upstreamVersion
+    const expected = buildDshChannelManifest({
+      lockfileDigest: computeLockfileDigest(dir),
+      compositionDigest: computeCompositionDigest(dir),
+    })
+    manifestValid = isDeepStrictEqual(manifest, expected)
+  } catch {
+    manifestValid = false
+  }
+  const deps = verifyDshRuntimeDependencies(dir)
+  return {
+    exists: true,
+    ...(channelId ? { channelId } : {}),
+    ...(upstreamVersion ? { upstreamVersion } : {}),
+    manifestValid,
+    dependenciesReady: deps.ok,
+    hasDurableData,
+    ...(checkRollbackMarker ? { isRollbackArchive: isRollbackArchive(dir) } : {}),
+  }
+}
+
+/** Read-only inspection of `live` and `.previous` slots for rollback & crash recovery. */
+export function inspectDshRecovery(dataRoot: string): DshRecoveryInfo {
+  const live = inspectSlot(runtimeHomeFor(dataRoot), false)
+  const previous = inspectSlot(`${runtimeHomeFor(dataRoot)}.previous`, true)
+  const conflict = live.exists && previous.exists && previous.isRollbackArchive !== true
+  const canRollback = previous.exists && previous.manifestValid && previous.dependenciesReady
+  return { conflict, canRollback, live, previous }
+}
+
+function copyDurableStateInto(sourceRoot: string, targetRoot: string): void {
+  for (const name of ["sessions", "dsh-home"]) {
+    const source = path.join(sourceRoot, name)
+    if (!fs.existsSync(source)) continue
+    validateDurableTree(source, sourceRoot)
+    const target = path.join(targetRoot, name)
+    fs.rmSync(target, { recursive: true, force: true })
+    fs.cpSync(source, target, { recursive: true, verbatimSymlinks: true })
+  }
+}
+
+function recoverPrevious(dataRoot: string): string | undefined {
   const home = runtimeHomeFor(dataRoot)
   const previous = `${home}.previous`
-  if (!fs.existsSync(previous)) return
+  if (!fs.existsSync(previous)) return undefined
+  if (fs.lstatSync(previous).isSymbolicLink() || !fs.lstatSync(previous).isDirectory()) {
+    throw new DshInstallError(`Previous runtime backup is not an owned directory: ${previous}`)
+  }
   if (fs.existsSync(home)) {
+    if (isRollbackArchive(previous)) {
+      const superseded = `${home}.superseded-${randomUUID()}`
+      fs.renameSync(previous, superseded)
+      return superseded
+    }
     throw new DshInstallError(
       `Runtime recovery requires inspection of both ${home} and ${previous}; neither was deleted`
     )
   }
+  fs.rmSync(path.join(previous, ROLLBACK_MARKER_FILE), { force: true })
   fs.renameSync(previous, home)
+  return undefined
 }
 
 /** Preserve internal links without importing files or authority from sibling trees. */
@@ -450,6 +739,29 @@ export async function installDshRuntime(options: InstallOptions): Promise<DshRun
   options.onProgress?.("Installing DeepSeek Harness packages…")
   const staged = await stageDshInstall(options)
   const channel = buildDshChannelManifest(staged)
+  const preflight = doctorDshRuntime(
+    channel,
+    {
+      lockfileDigest: staged.lockfileDigest,
+      compositionDigest: staged.compositionDigest,
+      nodeVersion: options.nodeVersion ?? process.version,
+      platform: options.platform ?? dshPlatformKey(process.platform, process.arch),
+      strayPatchPaths: [],
+      hasNativeToolchain: hasNativeToolchain(),
+      dependenciesReady: staged.dependenciesReady,
+      startupCheckPassed: staged.startupCheckPassed,
+    },
+    options.profileId ?? "cognia-sdk-readonly"
+  )
+  if (!preflight.healthy) {
+    fs.rmSync(`${runtimeHomeFor(options.dataRoot)}.staging-${staged.installId}`, {
+      recursive: true,
+      force: true,
+    })
+    throw new DshInstallError(
+      `Staged DeepSeek Harness runtime failed usability check before activation: ${preflight.findings.map((finding) => `${finding.code} (${finding.detail})`).join("; ")}`
+    )
+  }
   finalizeDshInstall(options.dataRoot, `${JSON.stringify(channel, null, 2)}\n`, staged.installId)
   options.onProgress?.(`Installed channel ${channel.channelId}`)
   return channel
@@ -589,6 +901,7 @@ export function doctorInstalledDshRuntime(options: DoctorOptions): DshDoctorRepo
     }
   }
 
+  const deps = verifyDshRuntimeDependencies(runtimeHome)
   const facts: DshInstalledRuntimeFacts = {
     lockfileDigest: safe(() => computeLockfileDigest(runtimeHome)),
     compositionDigest: safe(() => computeCompositionDigest(runtimeHome)),
@@ -596,6 +909,8 @@ export function doctorInstalledDshRuntime(options: DoctorOptions): DshDoctorRepo
     platform: options.platform ?? dshPlatformKey(process.platform, process.arch),
     strayPatchPaths: findStrayPatchLayers(path.join(runtimeHome, "dsh-home")),
     hasNativeToolchain: hasNativeToolchain(),
+    dependenciesReady: deps.ok,
+    ...(deps.ok ? {} : { dependenciesDetail: deps.detail }),
   }
   return doctorDshRuntime(manifest, facts, options.profileId)
 }
@@ -612,6 +927,8 @@ function safe(compute: () => string): string {
 export interface RemoveOptions extends Pick<DshInstallPaths, "dataRoot"> {
   /** Sessions still using the runtime; removal is refused while any is live. */
   activeSessionCount?: number
+  /** Keep `sessions/` and `dsh-home/` across uninstall (default `true`). Pass `false` to purge all local data. */
+  preserveData?: boolean
 }
 
 export function removeDshRuntime(options: RemoveOptions): void {
@@ -620,18 +937,159 @@ export function removeDshRuntime(options: RemoveOptions): void {
       `Refusing to remove the runtime while ${options.activeSessionCount} session(s) are still using it.`
     )
   }
+  const preserveData = options.preserveData !== false
   const release = acquireMaintenance(options.dataRoot)
   try {
     const runtimeHome = runtimeHomeFor(options.dataRoot)
-    recoverPrevious(options.dataRoot)
-    fs.rmSync(runtimeHome, { recursive: true, force: true })
+    const previous = `${runtimeHome}.previous`
+    if (
+      preserveData &&
+      fs.existsSync(runtimeHome) &&
+      fs.existsSync(previous) &&
+      !isRollbackArchive(previous)
+    ) {
+      throw new DshInstallError(
+        `Runtime recovery requires inspection of both ${runtimeHome} and ${previous}; run recovery before removing or pass --purge-data`
+      )
+    }
+
     fs.rmSync(`${runtimeHome}.staging`, { recursive: true, force: true })
-    for (const name of fs.readdirSync(options.dataRoot)) {
-      const id = name.slice("deepseek-harness.staging-".length)
-      if (name.startsWith("deepseek-harness.staging-") && SAFE_INSTALL_ID.test(id)) {
-        fs.rmSync(path.join(options.dataRoot, name), { recursive: true, force: true })
+    if (fs.existsSync(options.dataRoot)) {
+      for (const name of fs.readdirSync(options.dataRoot)) {
+        const stagingId = name.startsWith("deepseek-harness.staging-")
+          ? name.slice("deepseek-harness.staging-".length)
+          : name.startsWith("deepseek-harness.superseded-")
+            ? name.slice("deepseek-harness.superseded-".length)
+            : undefined
+        if (stagingId && SAFE_INSTALL_ID.test(stagingId)) {
+          fs.rmSync(path.join(options.dataRoot, name), { recursive: true, force: true })
+        }
       }
     }
+
+    if (!preserveData) {
+      fs.rmSync(runtimeHome, { recursive: true, force: true })
+      fs.rmSync(previous, { recursive: true, force: true })
+      return
+    }
+
+    if (fs.existsSync(previous)) {
+      if (!fs.existsSync(runtimeHome)) {
+        const prevHasData =
+          directoryHasEntries(path.join(previous, "sessions")) ||
+          directoryHasEntries(path.join(previous, "dsh-home"))
+        if (prevHasData) {
+          fs.mkdirSync(runtimeHome, { recursive: true })
+          copyDurableStateInto(previous, runtimeHome)
+        }
+      }
+      fs.rmSync(previous, { recursive: true, force: true })
+    }
+
+    if (fs.existsSync(runtimeHome)) {
+      if (fs.lstatSync(runtimeHome).isSymbolicLink() || !fs.lstatSync(runtimeHome).isDirectory()) {
+        throw new DshInstallError(`Runtime home is not an owned directory: ${runtimeHome}`)
+      }
+      for (const entry of fs.readdirSync(runtimeHome)) {
+        const entryPath = path.join(runtimeHome, entry)
+        if (entry === "sessions" || entry === "dsh-home") {
+          if (!directoryHasEntries(entryPath)) {
+            fs.rmSync(entryPath, { recursive: true, force: true })
+          }
+          continue
+        }
+        fs.rmSync(entryPath, { recursive: true, force: true })
+      }
+      if (!directoryHasEntries(runtimeHome)) {
+        fs.rmSync(runtimeHome, { recursive: true, force: true })
+      }
+    }
+  } finally {
+    release()
+  }
+}
+
+export interface RecoverOptions extends Pick<DshInstallPaths, "dataRoot"> {
+  /** `"previous"` rolls back / restores `.previous`; `"live"` keeps verified live and clears `.previous`. */
+  target: "previous" | "live"
+  activeSessionCount?: number
+}
+
+export function recoverDshRuntime(options: RecoverOptions): void {
+  if ((options.activeSessionCount ?? 0) > 0) {
+    throw new DshInstallError(
+      `Refusing to recover the runtime while ${options.activeSessionCount} session(s) are still using it.`
+    )
+  }
+  const release = acquireMaintenance(options.dataRoot)
+  try {
+    const home = runtimeHomeFor(options.dataRoot)
+    const previous = `${home}.previous`
+    if (options.target === "previous") {
+      if (!fs.existsSync(previous)) {
+        throw new DshInstallError("No previous DeepSeek Harness runtime is available to restore.")
+      }
+      if (fs.lstatSync(previous).isSymbolicLink() || !fs.lstatSync(previous).isDirectory()) {
+        throw new DshInstallError(`Previous runtime backup is not an owned directory: ${previous}`)
+      }
+      const prevSlot = inspectSlot(previous, true)
+      if (!prevSlot.manifestValid || !prevSlot.dependenciesReady) {
+        throw new DshInstallError(
+          "Previous DeepSeek Harness runtime failed integrity verification; refusing to restore."
+        )
+      }
+      const liveExists = fs.existsSync(home)
+      const liveSlot = inspectSlot(home, false)
+      if (liveExists) {
+        if (fs.lstatSync(home).isSymbolicLink() || !fs.lstatSync(home).isDirectory()) {
+          throw new DshInstallError(`Live runtime is not an owned directory: ${home}`)
+        }
+        if (liveSlot.hasDurableData) {
+          copyDurableStateInto(home, previous)
+        }
+      }
+      fs.rmSync(path.join(previous, ROLLBACK_MARKER_FILE), { force: true })
+      const tempLive = liveExists ? `${home}.superseded-${randomUUID()}` : undefined
+      if (tempLive) fs.renameSync(home, tempLive)
+      try {
+        fs.renameSync(previous, home)
+      } catch (error) {
+        if (tempLive && fs.existsSync(tempLive)) fs.renameSync(tempLive, home)
+        throw new DshInstallError(`Cannot restore previous runtime: ${(error as Error).message}`)
+      }
+      if (tempLive) {
+        if (liveSlot.manifestValid && liveSlot.dependenciesReady) {
+          try {
+            fs.renameSync(tempLive, previous)
+            writeRollbackMarker(previous)
+          } catch {
+            fs.rmSync(tempLive, { recursive: true, force: true })
+          }
+        } else {
+          fs.rmSync(tempLive, { recursive: true, force: true })
+        }
+      }
+      return
+    }
+    if (options.target === "live") {
+      if (!fs.existsSync(home)) {
+        throw new DshInstallError("No live DeepSeek Harness runtime exists to keep.")
+      }
+      const liveSlot = inspectSlot(home, false)
+      if (!liveSlot.manifestValid || !liveSlot.dependenciesReady) {
+        throw new DshInstallError(
+          "Live DeepSeek Harness runtime failed integrity verification; restore previous or reinstall."
+        )
+      }
+      if (fs.existsSync(previous)) {
+        if (fs.lstatSync(previous).isSymbolicLink() || !fs.lstatSync(previous).isDirectory()) {
+          throw new DshInstallError(`Previous backup is not an owned directory: ${previous}`)
+        }
+        fs.rmSync(previous, { recursive: true, force: true })
+      }
+      return
+    }
+    throw new DshInstallError("Recovery target must be 'previous' or 'live'.")
   } finally {
     release()
   }
@@ -653,6 +1111,8 @@ export interface DshInstallDigests {
   installId: string
   lockfileDigest: string
   compositionDigest: string
+  dependenciesReady: boolean
+  startupCheckPassed: boolean
 }
 
 /** Gather install facts; never throws, so a broken install stays diagnosable. */
@@ -668,6 +1128,11 @@ export function gatherDshRuntimeFacts(dataRoot: string): {
   platform: string
   strayPatchPaths: string[]
   hasNativeToolchain: boolean
+  dependenciesReady: boolean
+  dependenciesDetail?: string
+  hasSessionsData: boolean
+  hasDshHomeData: boolean
+  recovery: DshRecoveryInfo
 } {
   const home = runtimeHomeFor(dataRoot)
   let manifestJson: string | null = null
@@ -676,6 +1141,9 @@ export function gatherDshRuntimeFacts(dataRoot: string): {
   } catch {
     manifestJson = null
   }
+  const deps = manifestJson
+    ? verifyDshRuntimeDependencies(home)
+    : ({ ok: false, detail: "no runtime is installed" } as const)
   return {
     runtimeHome: home,
     nodePath: process.execPath,
@@ -694,6 +1162,11 @@ export function gatherDshRuntimeFacts(dataRoot: string): {
     platform: dshPlatformKey(process.platform, process.arch),
     strayPatchPaths: findStrayPatchLayers(dshHomeFor(dataRoot)),
     hasNativeToolchain: hasNativeToolchain(),
+    dependenciesReady: deps.ok,
+    ...(deps.ok ? {} : { dependenciesDetail: deps.detail }),
+    hasSessionsData: directoryHasEntries(path.join(home, "sessions")),
+    hasDshHomeData: directoryHasEntries(path.join(home, "dsh-home")),
+    recovery: inspectDshRecovery(dataRoot),
   }
 }
 
@@ -703,7 +1176,10 @@ export function gatherDshRuntimeFacts(dataRoot: string): {
  * The live runtime is untouched until {@link finalizeDshInstall}.
  */
 export async function stageDshInstall(
-  options: DshInstallPaths & { runNpmInstall?: (cwd: string) => Promise<void> }
+  options: DshInstallPaths & {
+    runNpmInstall?: (cwd: string) => Promise<void>
+    verifyStagedStartup?: (stagingDir: string) => Promise<void>
+  }
 ): Promise<DshInstallDigests> {
   const { dataRoot, sourceDir } = options
   const installId = randomUUID()
@@ -717,7 +1193,19 @@ export async function stageDshInstall(
 
   const release = acquireMaintenance(dataRoot)
   try {
-    recoverPrevious(dataRoot)
+    // Check for crash conflict (unmarked `.previous` + live) before spending time installing.
+    const home = runtimeHomeFor(dataRoot)
+    const previous = `${home}.previous`
+    if (fs.existsSync(previous) && fs.existsSync(home) && !isRollbackArchive(previous)) {
+      throw new DshInstallError(
+        `Runtime recovery requires inspection of both ${home} and ${previous}; neither was deleted`
+      )
+    }
+    if (fs.existsSync(previous) && !fs.existsSync(home)) {
+      fs.rmSync(path.join(previous, ROLLBACK_MARKER_FILE), { force: true })
+      fs.renameSync(previous, home)
+    }
+
     fs.mkdirSync(staging)
     for (const artifact of RUNTIME_ARTIFACTS) {
       fs.copyFileSync(
@@ -730,10 +1218,19 @@ export async function stageDshInstall(
     if (!fs.existsSync(path.join(staging, "package-lock.json"))) {
       throw new DshInstallError("npm install produced no package-lock.json; refusing to certify.")
     }
-    const digests = {
+    const deps = verifyDshRuntimeDependencies(staging)
+    if (!deps.ok) {
+      throw new DshInstallError(
+        `Staged DeepSeek Harness dependencies are incomplete; the previous runtime was left in place. ${deps.detail}`
+      )
+    }
+    await (options.verifyStagedStartup ?? defaultVerifyStagedStartup)(staging)
+    const digests: DshInstallDigests = {
       installId,
       lockfileDigest: computeLockfileDigest(staging),
       compositionDigest: computeCompositionDigest(staging),
+      dependenciesReady: true,
+      startupCheckPassed: true,
     }
     fs.writeFileSync(
       path.join(staging, INSTALL_READY_FILE),
@@ -764,8 +1261,9 @@ export function finalizeDshInstall(
   const staging = `${home}.staging-${installId}`
   const previous = `${home}.previous`
   const release = acquireMaintenance(dataRoot)
+  let superseded: string | undefined
   try {
-    recoverPrevious(dataRoot)
+    superseded = recoverPrevious(dataRoot)
     if (!fs.existsSync(staging) || fs.lstatSync(staging).isSymbolicLink()) {
       throw new DshInstallError("No owned staged runtime to finalize.")
     }
@@ -784,23 +1282,42 @@ export function finalizeDshInstall(
       )
     if (!isDeepStrictEqual(manifest, buildDshChannelManifest(ready)))
       throw new DshInstallError("Channel manifest does not match the current runtime certification")
-    for (const name of ["sessions", "dsh-home"]) {
-      const source = path.join(home, name)
-      if (!fs.existsSync(source)) continue
-      validateDurableTree(source, home)
-      fs.rmSync(path.join(staging, name), { recursive: true, force: true })
-      fs.cpSync(source, path.join(staging, name), { recursive: true, verbatimSymlinks: true })
+    const deps = verifyDshRuntimeDependencies(staging)
+    if (!deps.ok) {
+      throw new DshInstallError(`Staged runtime dependencies are invalid: ${deps.detail}`)
+    }
+    if (fs.existsSync(home)) {
+      copyDurableStateInto(home, staging)
     }
     fs.writeFileSync(path.join(staging, CHANNEL_MANIFEST_FILE), manifestJson)
+    const archivedLiveIsRunnable =
+      fs.existsSync(home) && fs.existsSync(path.join(home, CHANNEL_MANIFEST_FILE))
     if (fs.existsSync(home)) fs.renameSync(home, previous)
     try {
       fs.renameSync(staging, home)
     } catch (error) {
       if (fs.existsSync(previous)) fs.renameSync(previous, home)
+      if (superseded && fs.existsSync(superseded) && !fs.existsSync(previous)) {
+        fs.renameSync(superseded, previous)
+      }
       throw error
     }
-    fs.rmSync(previous, { recursive: true, force: true })
+    if (archivedLiveIsRunnable && fs.existsSync(previous)) {
+      writeRollbackMarker(previous)
+    } else if (fs.existsSync(previous)) {
+      fs.rmSync(previous, { recursive: true, force: true })
+    }
+    if (superseded && fs.existsSync(superseded)) {
+      fs.rmSync(superseded, { recursive: true, force: true })
+    }
   } catch (error) {
+    if (superseded && fs.existsSync(superseded) && !fs.existsSync(previous)) {
+      try {
+        fs.renameSync(superseded, previous)
+      } catch {
+        // leave for manual inspection
+      }
+    }
     if (error instanceof DshInstallError) throw error
     throw new DshInstallError(`Cannot activate staged runtime: ${(error as Error).message}`)
   } finally {

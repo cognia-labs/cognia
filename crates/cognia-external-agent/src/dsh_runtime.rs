@@ -52,6 +52,34 @@ const COMPOSITION_DIGEST_FILES: &[&str] = &[
 ];
 
 const CHANNEL_MANIFEST_FILE: &str = "cognia-channel.json";
+const ROLLBACK_MARKER: &str = ".cognia-rollback.json";
+const DSH_UPSTREAM_VERSION: &str = "0.2.1-rc.2";
+const REQUIRED_UPSTREAM_PACKAGES: &[&str] = &[
+    "dsh",
+    "dsh-sdk-minimal",
+    "dsh-sdk-protocol",
+    "dsh-sdk-jsonrpc-server",
+    "dsh-acp",
+    "dsh-app-boot",
+    "dsh-launch-environment",
+    "dsh-sdk-app",
+    "dsh-acp-app",
+    "dsh-session",
+    "dsh-agent",
+    "dsh-fs-sandbox",
+    "dsh-tool-fs",
+    "dsh-user-approval",
+    "dsh-attachment-local",
+    "dsh-mcp-client",
+    "dsh-llm-pi-ai",
+    "dsh-llm-deepseek-api-key",
+    "dsh-working-directory",
+    "dsh-tool-working-directory",
+    "dsh-compaction-basic",
+    "dsh-compaction-tool-result-pruner",
+    "dsh-tool-todo",
+    "dsh-compaction-image-offload",
+];
 fn source_artifact_name(artifact: &str) -> String {
     artifact.strip_prefix("ops-worker").map_or_else(
         || artifact.to_owned(),
@@ -62,6 +90,42 @@ const RUNTIME_DIR: &str = "deepseek-harness";
 const DSH_HOME_DIR: &str = "dsh-home";
 const INSTALL_MARKER: &str = ".cognia-install.json";
 const CONTROL_DIR: &str = ".deepseek-harness-control";
+
+/// Read-only inspection of one managed runtime slot (`live` or `.previous`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DshSlotInspection {
+    pub exists: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_version: Option<String>,
+    pub manifest_valid: bool,
+    pub dependencies_ready: bool,
+    pub has_durable_data: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_rollback_archive: Option<bool>,
+}
+
+/// Read-only recovery/rollback inspection for the managed runtime home.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DshRecoveryInfo {
+    pub conflict: bool,
+    pub can_rollback: bool,
+    pub live: DshSlotInspection,
+    pub previous: DshSlotInspection,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackMarker {
+    schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_version: Option<String>,
+}
 
 /// Facts gathered from disk, handed to the shared TypeScript verdict function.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,6 +145,12 @@ pub struct DshRuntimeFacts {
     /// layer. Each is a hole in the certification.
     pub stray_patch_paths: Vec<String>,
     pub has_native_toolchain: bool,
+    pub dependencies_ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependencies_detail: Option<String>,
+    pub has_sessions_data: bool,
+    pub has_dsh_home_data: bool,
+    pub recovery: DshRecoveryInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,6 +159,8 @@ pub struct DshInstallDigests {
     pub install_id: String,
     pub lockfile_digest: String,
     pub composition_digest: String,
+    pub dependencies_ready: bool,
+    pub startup_check_passed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -188,7 +260,9 @@ pub(crate) fn assert_writable_scope(runtime_home: &Path, writable: &Path) -> Res
         .and_then(|relative| relative.components().next())
         .and_then(|component| component.as_os_str().to_str())
         .is_some_and(|name| {
-            name == "deepseek-harness.previous" || name.starts_with("deepseek-harness.staging-")
+            name == "deepseek-harness.previous"
+                || name.starts_with("deepseek-harness.staging-")
+                || name.starts_with("deepseek-harness.superseded-")
         });
     if overlaps_control || (overlaps_runtime && !state_root) || reserved_sibling {
         return Err(
@@ -838,6 +912,213 @@ fn has_native_toolchain() -> bool {
     })
 }
 
+fn directory_has_entries(dir: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return false;
+    }
+    std::fs::read_dir(dir)
+        .ok()
+        .and_then(|mut iter| iter.next())
+        .is_some()
+}
+
+/// Verify that `dir` contains `launcher.mjs`, every pinned `@deepseek-ai/*`
+/// dependency at `DSH_UPSTREAM_VERSION`, and the real `lib/bin.js` entrypoint
+/// inside `dir`. Rejects empty `node_modules`, missing packages, wrong
+/// versions, or symlinks escaping `dir`.
+pub fn verify_runtime_dependencies(dir: &Path) -> Result<(), String> {
+    let canonical_root = dir
+        .canonicalize()
+        .map_err(|error| format!("runtime directory unreadable: {error}"))?;
+    let launcher = dir.join("launcher.mjs");
+    let launcher_meta = std::fs::symlink_metadata(&launcher)
+        .map_err(|_| "managed launcher.mjs is missing".to_string())?;
+    if !launcher_meta.is_file() || launcher_meta.file_type().is_symlink() {
+        return Err("managed launcher.mjs must be a regular file".into());
+    }
+    let scope_dir = dir.join("node_modules").join("@deepseek-ai");
+    for package_name in REQUIRED_UPSTREAM_PACKAGES {
+        let pkg_json = scope_dir.join(package_name).join("package.json");
+        let meta = std::fs::symlink_metadata(&pkg_json).map_err(|_| {
+            format!("required package @deepseek-ai/{package_name} is missing from node_modules")
+        })?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(format!(
+                "required package @deepseek-ai/{package_name}/package.json must be a regular file"
+            ));
+        }
+        let canonical_pkg = pkg_json
+            .canonicalize()
+            .map_err(|error| format!("cannot canonicalize @deepseek-ai/{package_name}: {error}"))?;
+        if !canonical_pkg.starts_with(&canonical_root) {
+            return Err(format!(
+                "required package @deepseek-ai/{package_name} escapes the managed runtime root"
+            ));
+        }
+        let raw = std::fs::read_to_string(&pkg_json).map_err(|error| {
+            format!("cannot read @deepseek-ai/{package_name}/package.json: {error}")
+        })?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+            format!("malformed @deepseek-ai/{package_name}/package.json: {error}")
+        })?;
+        let version = parsed.get("version").and_then(|v| v.as_str()).unwrap_or("");
+        if version != DSH_UPSTREAM_VERSION {
+            return Err(format!(
+                "package @deepseek-ai/{package_name} has version '{version}', expected '{DSH_UPSTREAM_VERSION}'"
+            ));
+        }
+    }
+    let bin = scope_dir.join("dsh").join("lib").join("bin.js");
+    let bin_meta = std::fs::symlink_metadata(&bin)
+        .map_err(|_| "required entrypoint @deepseek-ai/dsh/lib/bin.js is missing".to_string())?;
+    if !bin_meta.is_file() || bin_meta.file_type().is_symlink() {
+        return Err(
+            "required entrypoint @deepseek-ai/dsh/lib/bin.js must be a regular file".into(),
+        );
+    }
+    let canonical_bin = bin
+        .canonicalize()
+        .map_err(|error| format!("cannot canonicalize @deepseek-ai/dsh/lib/bin.js: {error}"))?;
+    if !canonical_bin.starts_with(&canonical_root) {
+        return Err(
+            "required entrypoint @deepseek-ai/dsh/lib/bin.js escapes the managed runtime root"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Run `node launcher.mjs --self-check` in a scrubbed, credential-free
+/// environment before activating a newly staged installation.
+async fn run_launcher_self_check(staging: &Path) -> Result<(), String> {
+    let node_bin = crate::command_resolver::resolve_command_path("node")
+        .unwrap_or_else(|| PathBuf::from("node"));
+    let mut cmd = tokio::process::Command::new(&node_bin);
+    cmd.arg(staging.join("launcher.mjs"))
+        .arg("--self-check")
+        .current_dir(staging)
+        .env_clear()
+        .kill_on_drop(true);
+    for key in ["PATH", "TMPDIR", "SYSTEMROOT", "WINDIR"] {
+        if let Ok(value) = std::env::var(key) {
+            cmd.env(key, value);
+        }
+    }
+    let output = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
+        .await
+        .map_err(|_| "staged DeepSeek Harness launcher self-check timed out after 15s".to_string())?
+        .map_err(|error| format!("cannot launch staged DeepSeek Harness self-check: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        return Err(format!(
+            "staged DeepSeek Harness launcher self-check failed: {}",
+            if detail.is_empty() {
+                format!("exit {}", output.status)
+            } else {
+                detail.to_string()
+            }
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|error| format!("malformed launcher self-check output: {error}"))?;
+    if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true)
+        || parsed.get("version").and_then(|v| v.as_str()) != Some(DSH_UPSTREAM_VERSION)
+    {
+        return Err(
+            "staged DeepSeek Harness launcher self-check returned an unexpected verdict".into(),
+        );
+    }
+    Ok(())
+}
+
+fn is_rollback_archive(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(ROLLBACK_MARKER))
+        .map(|meta| meta.is_file() && !meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn inspect_slot(dir: &Path, check_rollback_marker: bool) -> DshSlotInspection {
+    let exists = std::fs::symlink_metadata(dir)
+        .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if !exists {
+        return DshSlotInspection {
+            exists: false,
+            channel_id: None,
+            upstream_version: None,
+            manifest_valid: false,
+            dependencies_ready: false,
+            has_durable_data: false,
+            is_rollback_archive: if check_rollback_marker {
+                Some(false)
+            } else {
+                None
+            },
+        };
+    }
+    let has_durable_data = directory_has_entries(&dir.join("sessions"))
+        || directory_has_entries(&dir.join(DSH_HOME_DIR));
+    let raw_manifest = std::fs::read_to_string(dir.join(CHANNEL_MANIFEST_FILE)).ok();
+    let parsed_manifest = raw_manifest
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let channel_id = parsed_manifest
+        .as_ref()
+        .and_then(|v| v.get("channelId"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let upstream_version = parsed_manifest
+        .as_ref()
+        .and_then(|v| v.get("upstreamVersion"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let manifest_valid = match (
+        &parsed_manifest,
+        compute_lockfile_digest(dir),
+        compute_composition_digest(dir),
+    ) {
+        (Some(manifest), Ok(lockfile), Ok(composition)) => {
+            certified_channel_manifest(&lockfile, &composition)
+                .map(|expected| manifest == &expected)
+                .unwrap_or(false)
+        }
+        _ => false,
+    };
+    let dependencies_ready = verify_runtime_dependencies(dir).is_ok();
+    DshSlotInspection {
+        exists: true,
+        channel_id,
+        upstream_version,
+        manifest_valid,
+        dependencies_ready,
+        has_durable_data,
+        is_rollback_archive: if check_rollback_marker {
+            Some(is_rollback_archive(dir))
+        } else {
+            None
+        },
+    }
+}
+
+/// Read-only inspection of both `live` and `.previous` runtime slots.
+pub fn inspect_recovery(data_root: &Path) -> DshRecoveryInfo {
+    let live = inspect_slot(&runtime_home(data_root), false);
+    let previous = inspect_slot(&previous_dir(data_root), true);
+    let conflict = live.exists && previous.exists && previous.is_rollback_archive != Some(true);
+    let can_rollback = previous.exists && previous.manifest_valid && previous.dependencies_ready;
+    DshRecoveryInfo {
+        conflict,
+        can_rollback,
+        live,
+        previous,
+    }
+}
+
 /// Gather everything the shared verdict function needs.
 ///
 /// A missing or unreadable digest becomes the literal `"unreadable"` rather than
@@ -846,6 +1127,17 @@ fn has_native_toolchain() -> bool {
 pub fn gather_facts(data_root: &Path, node_version: String) -> DshRuntimeFacts {
     let home = runtime_home(data_root);
     let manifest_json = std::fs::read_to_string(home.join(CHANNEL_MANIFEST_FILE)).ok();
+    let (dependencies_ready, dependencies_detail) = if manifest_json.is_some() {
+        match verify_runtime_dependencies(&home) {
+            Ok(()) => (true, None),
+            Err(detail) => (false, Some(detail)),
+        }
+    } else {
+        (false, Some("no runtime is installed".into()))
+    };
+    let has_sessions_data = directory_has_entries(&home.join("sessions"));
+    let has_dsh_home_data = directory_has_entries(&home.join(DSH_HOME_DIR));
+    let recovery = inspect_recovery(data_root);
     DshRuntimeFacts {
         runtime_home: home.to_string_lossy().into_owned(),
         node_path: crate::command_resolver::resolve_command_path("node")
@@ -870,6 +1162,11 @@ pub fn gather_facts(data_root: &Path, node_version: String) -> DshRuntimeFacts {
         platform: platform_key(),
         stray_patch_paths: find_stray_patch_layers(&dsh_home(data_root)),
         has_native_toolchain: has_native_toolchain(),
+        dependencies_ready,
+        dependencies_detail,
+        has_sessions_data,
+        has_dsh_home_data,
+        recovery,
     }
 }
 
@@ -944,10 +1241,24 @@ pub async fn stage_install(
         return Err("npm install produced no package-lock.json; refusing to certify".into());
     }
 
+    if let Err(error) = verify_runtime_dependencies(&staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!(
+            "staged DeepSeek Harness dependencies are incomplete; the previous runtime was left in place. {error}"
+        ));
+    }
+
+    if let Err(error) = run_launcher_self_check(&staging).await {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("{error}; the previous runtime was left in place."));
+    }
+
     let digests = DshInstallDigests {
         install_id: install_id.clone(),
         lockfile_digest: compute_lockfile_digest(&staging)?,
         composition_digest: compute_composition_digest(&staging)?,
+        dependencies_ready: true,
+        startup_check_passed: true,
     };
     publish_json(
         &staging.join(INSTALL_MARKER),
@@ -994,6 +1305,7 @@ pub fn finalize_install(
     {
         return Err("staged runtime identity or digests do not match the install request".into());
     }
+    verify_runtime_dependencies(&staging)?;
     std::fs::write(staging.join(CHANNEL_MANIFEST_FILE), manifest_json)
         .map_err(|e| format!("cannot write channel manifest: {e}"))?;
     activate_staging(data_root, &staging, |from, to| std::fs::rename(from, to))
@@ -1066,6 +1378,59 @@ fn copy_durable_tree(source: &Path, target: &Path, runtime: &Path) -> Result<(),
     Ok(())
 }
 
+fn copy_durable_state_into(source_root: &Path, target_root: &Path) -> Result<(), String> {
+    let canonical_source = source_root
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    for name in ["sessions", DSH_HOME_DIR] {
+        let source = source_root.join(name);
+        match std::fs::symlink_metadata(&source) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                let destination = target_root.join(name);
+                if destination
+                    .try_exists()
+                    .map_err(|error| error.to_string())?
+                {
+                    let dest_meta = std::fs::symlink_metadata(&destination)
+                        .map_err(|error| error.to_string())?;
+                    if !dest_meta.is_dir() || dest_meta.file_type().is_symlink() {
+                        return Err("invalid staged durable-state root".into());
+                    }
+                    std::fs::remove_dir_all(&destination).map_err(|error| error.to_string())?;
+                }
+                std::fs::create_dir(&destination).map_err(|error| error.to_string())?;
+                copy_durable_tree(&source, &destination, &canonical_source)?;
+                std::fs::set_permissions(&destination, metadata.permissions())
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(_) => return Err("durable runtime state root must be a real directory".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect durable runtime state: {error}")),
+        }
+    }
+    Ok(())
+}
+
+fn write_rollback_marker(dir: &Path) {
+    let parsed = std::fs::read_to_string(dir.join(CHANNEL_MANIFEST_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let marker = RollbackMarker {
+        schema_version: 1,
+        channel_id: parsed
+            .as_ref()
+            .and_then(|v| v.get("channelId"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        upstream_version: parsed
+            .as_ref()
+            .and_then(|v| v.get("upstreamVersion"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    };
+    let _ = publish_json(&dir.join(ROLLBACK_MARKER), &marker);
+}
+
 fn activate_staging(
     data_root: &Path,
     staging: &Path,
@@ -1073,88 +1438,290 @@ fn activate_staging(
 ) -> Result<(), String> {
     let home = runtime_home(data_root);
     let previous = previous_dir(data_root);
+    let mut superseded: Option<PathBuf> = None;
+
     if previous.try_exists().map_err(|error| error.to_string())? {
         ensure_owned_directory(&previous)?;
         if home.try_exists().map_err(|error| error.to_string())? {
-            return Err(
-                "both live runtime and previous recovery backup exist; refusing to discard either"
-                    .into(),
-            );
+            if is_rollback_archive(&previous) {
+                let archive = data_root.join(format!(
+                    "deepseek-harness.superseded-{}",
+                    uuid::Uuid::new_v4()
+                ));
+                rename(&previous, &archive)
+                    .map_err(|error| format!("cannot rotate previous rollback archive: {error}"))?;
+                superseded = Some(archive);
+            } else {
+                return Err(
+                    "both live runtime and previous recovery backup exist; refusing to discard either"
+                        .into(),
+                );
+            }
+        } else {
+            let _ = std::fs::remove_file(previous.join(ROLLBACK_MARKER));
+            rename(&previous, &home)
+                .map_err(|error| format!("cannot recover previous runtime: {error}"))?;
         }
-        rename(&previous, &home)
-            .map_err(|error| format!("cannot recover previous runtime: {error}"))?;
     }
+
+    let mut archived_live_is_runnable = false;
     if home.exists() {
         ensure_owned_directory(&home)?;
-        let canonical_home = home.canonicalize().map_err(|error| error.to_string())?;
-        for name in ["sessions", DSH_HOME_DIR] {
-            let source = home.join(name);
-            match std::fs::symlink_metadata(&source) {
-                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
-                    let destination = staging.join(name);
-                    if destination
-                        .try_exists()
-                        .map_err(|error| error.to_string())?
-                    {
-                        let metadata = std::fs::symlink_metadata(&destination)
-                            .map_err(|error| error.to_string())?;
-                        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                            return Err("invalid staged durable-state root".into());
-                        }
-                        std::fs::remove_dir_all(&destination).map_err(|error| error.to_string())?;
-                    }
-                    std::fs::create_dir(&destination).map_err(|error| error.to_string())?;
-                    copy_durable_tree(&source, &destination, &canonical_home)?;
-                    std::fs::set_permissions(&destination, metadata.permissions())
-                        .map_err(|error| error.to_string())?;
-                }
-                Ok(_) => return Err("durable runtime state root must be a real directory".into()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("cannot inspect durable runtime state: {error}")),
-            }
-        }
+        copy_durable_state_into(&home, staging)?;
+        // A preserved-data-only shell left by `remove_runtime(..., preserve_data = true)`
+        // has no channel manifest and must not become a rollback target after activation.
+        archived_live_is_runnable = home.join(CHANNEL_MANIFEST_FILE).exists();
         rename(&home, &previous).map_err(|e| format!("cannot archive previous: {e}"))?;
     }
+
     if let Err(error) = rename(staging, &home) {
         // Put the old runtime back rather than leaving the user with none.
         if previous.exists() {
             if let Err(rollback) = rename(&previous, &home) {
-                return Err(format!("cannot activate staged runtime: {error}; previous runtime retained for recovery: {rollback}"));
+                return Err(format!(
+                    "cannot activate staged runtime: {error}; previous runtime retained for recovery: {rollback}"
+                ));
+            }
+        }
+        if let Some(old_archive) = superseded.as_ref() {
+            if old_archive.exists() && !previous.exists() {
+                let _ = rename(old_archive, &previous);
             }
         }
         return Err(format!("cannot activate staged runtime: {error}"));
     }
-    let _ = std::fs::remove_dir_all(&previous);
+
+    // Keep `.previous` as a verified rollback target when replacing a prior runtime.
+    if archived_live_is_runnable && previous.exists() {
+        write_rollback_marker(&previous);
+    } else if previous.exists() {
+        let _ = std::fs::remove_dir_all(&previous);
+    }
+    if let Some(old_archive) = superseded {
+        let _ = std::fs::remove_dir_all(old_archive);
+    }
     Ok(())
 }
 
+/// Remove the managed runtime.
+///
+/// By default (`preserve_data = true`), only runtime code and dependencies are
+/// removed while `sessions/` and `dsh-home/` are preserved for a future
+/// reinstall. Pass `preserve_data = false` to explicitly purge all local data.
 pub fn remove_runtime(data_root: &Path, active_session_count: u32) -> Result<(), String> {
+    remove_runtime_with_options(data_root, active_session_count, true)
+}
+
+pub fn remove_runtime_with_options(
+    data_root: &Path,
+    active_session_count: u32,
+    preserve_data: bool,
+) -> Result<(), String> {
     let _maintenance = acquire_maintenance(data_root)?;
     if active_session_count > 0 {
         return Err(format!(
             "refusing to remove the runtime while {active_session_count} session(s) are still using it"
         ));
     }
-    let mut owned_paths = vec![runtime_home(data_root), previous_dir(data_root)];
-    for entry in std::fs::read_dir(data_root).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        if entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_prefix("deepseek-harness.staging-"))
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok() && id.len() == 36)
-        {
-            owned_paths.push(entry.path());
+
+    let home = runtime_home(data_root);
+    let previous = previous_dir(data_root);
+    if preserve_data
+        && home.try_exists().map_err(|error| error.to_string())?
+        && previous.try_exists().map_err(|error| error.to_string())?
+        && !is_rollback_archive(&previous)
+    {
+        return Err(
+            "both live runtime and an unmarked previous recovery backup exist; run recovery before removing or purge explicitly"
+                .into(),
+        );
+    }
+
+    // Invalidate all staged and superseded directories.
+    if let Ok(entries) = std::fs::read_dir(data_root) {
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let is_temp = entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("deepseek-harness.staging-")
+                    .or_else(|| name.strip_prefix("deepseek-harness.superseded-"))
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok() && id.len() == 36)
+            });
+            if is_temp {
+                match std::fs::remove_dir_all(entry.path()) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "cannot remove staged DeepSeek Harness runtime: {error}"
+                        ))
+                    }
+                }
+            }
         }
     }
-    for path in owned_paths {
-        match std::fs::remove_dir_all(path) {
+
+    if !preserve_data {
+        for path in [home, previous] {
+            match std::fs::remove_dir_all(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("cannot remove DeepSeek Harness runtime: {error}"))
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    // Preserve-data removal: drop rollback code archive, keep durable state in live home.
+    if previous.try_exists().map_err(|error| error.to_string())? {
+        if !home.try_exists().map_err(|error| error.to_string())? {
+            // If only `.previous` exists with durable data, salvage sessions/dsh-home into home.
+            let prev_has_data = directory_has_entries(&previous.join("sessions"))
+                || directory_has_entries(&previous.join(DSH_HOME_DIR));
+            if prev_has_data {
+                std::fs::create_dir_all(&home).map_err(|error| error.to_string())?;
+                copy_durable_state_into(&previous, &home)?;
+            }
+        }
+        match std::fs::remove_dir_all(&previous) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("cannot remove DeepSeek Harness runtime: {error}")),
+            Err(error) => return Err(format!("cannot remove previous runtime archive: {error}")),
+        }
+    }
+
+    if home.try_exists().map_err(|error| error.to_string())? {
+        ensure_owned_directory(&home)?;
+        for entry in std::fs::read_dir(&home).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry.file_name();
+            let keep = name == "sessions" || name == DSH_HOME_DIR;
+            if keep {
+                // Drop empty durable directories so a clean uninstall leaves no empty shell.
+                if !directory_has_entries(&entry.path()) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+                continue;
+            }
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|error| error.to_string())?;
+            let result = if kind.is_dir() && !kind.is_symlink() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            if let Err(error) = result {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(format!(
+                        "cannot remove DeepSeek Harness runtime file: {error}"
+                    ));
+                }
+            }
+        }
+        if !directory_has_entries(&home) {
+            let _ = std::fs::remove_dir(&home);
         }
     }
     Ok(())
+}
+
+/// Explicitly recover from an interrupted upgrade conflict or roll back to a
+/// verified `.previous` copy.
+///
+/// - `target = "previous"`: verifies `.previous` (manifest, digests, and
+///   dependencies), preserves current live `sessions`/`dsh-home` when present,
+///   and atomically promotes `.previous` to live.
+/// - `target = "live"`: verifies the live runtime is healthy and removes the
+///   redundant `.previous` backup.
+pub fn recover_runtime(
+    data_root: &Path,
+    active_session_count: u32,
+    target: &str,
+) -> Result<(), String> {
+    let _maintenance = acquire_maintenance(data_root)?;
+    if active_session_count > 0 {
+        return Err(format!(
+            "refusing to recover the runtime while {active_session_count} session(s) are still using it"
+        ));
+    }
+    let home = runtime_home(data_root);
+    let previous = previous_dir(data_root);
+
+    match target {
+        "previous" => {
+            if !previous.try_exists().map_err(|error| error.to_string())? {
+                return Err("no previous DeepSeek Harness runtime is available to restore".into());
+            }
+            ensure_owned_directory(&previous)?;
+            let prev_slot = inspect_slot(&previous, true);
+            if !prev_slot.manifest_valid || !prev_slot.dependencies_ready {
+                return Err(
+                    "previous DeepSeek Harness runtime failed integrity verification; refusing to restore"
+                        .into(),
+                );
+            }
+            let live_exists = home.try_exists().map_err(|error| error.to_string())?;
+            let live_slot = inspect_slot(&home, false);
+            if live_exists {
+                ensure_owned_directory(&home)?;
+                if live_slot.has_durable_data {
+                    copy_durable_state_into(&home, &previous)?;
+                }
+            }
+            let _ = std::fs::remove_file(previous.join(ROLLBACK_MARKER));
+            let temp_live = if live_exists {
+                let archive = data_root.join(format!(
+                    "deepseek-harness.superseded-{}",
+                    uuid::Uuid::new_v4()
+                ));
+                std::fs::rename(&home, &archive).map_err(|error| {
+                    format!("cannot archive current runtime during rollback: {error}")
+                })?;
+                Some(archive)
+            } else {
+                None
+            };
+            if let Err(error) = std::fs::rename(&previous, &home) {
+                if let Some(archive) = temp_live.as_ref() {
+                    let _ = std::fs::rename(archive, &home);
+                }
+                return Err(format!("cannot restore previous runtime: {error}"));
+            }
+            if let Some(archive) = temp_live {
+                if live_slot.manifest_valid && live_slot.dependencies_ready {
+                    if std::fs::rename(&archive, &previous).is_ok() {
+                        write_rollback_marker(&previous);
+                    } else {
+                        let _ = std::fs::remove_dir_all(&archive);
+                    }
+                } else {
+                    let _ = std::fs::remove_dir_all(&archive);
+                }
+            }
+            Ok(())
+        }
+        "live" => {
+            if !home.try_exists().map_err(|error| error.to_string())? {
+                return Err("no live DeepSeek Harness runtime exists to keep".into());
+            }
+            ensure_owned_directory(&home)?;
+            let live_slot = inspect_slot(&home, false);
+            if !live_slot.manifest_valid || !live_slot.dependencies_ready {
+                return Err(
+                    "live DeepSeek Harness runtime failed integrity verification; restore previous or reinstall"
+                        .into(),
+                );
+            }
+            if previous.try_exists().map_err(|error| error.to_string())? {
+                ensure_owned_directory(&previous)?;
+                std::fs::remove_dir_all(&previous)
+                    .map_err(|error| format!("cannot clear previous backup: {error}"))?;
+            }
+            Ok(())
+        }
+        _ => Err("recovery target must be 'previous' or 'live'".into()),
+    }
 }
 
 #[cfg(test)]
@@ -1400,11 +1967,36 @@ mod tests {
         assert!(finalize_install(tmp.path(), "{}", &uuid::Uuid::new_v4().to_string()).is_err());
     }
 
+    fn seed_dependencies(dir: &Path) {
+        let scope = dir.join("node_modules").join("@deepseek-ai");
+        for pkg in REQUIRED_UPSTREAM_PACKAGES {
+            let pkg_dir = scope.join(pkg);
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            std::fs::write(
+                pkg_dir.join("package.json"),
+                serde_json::json!({
+                    "name": format!("@deepseek-ai/{pkg}"),
+                    "version": DSH_UPSTREAM_VERSION,
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let lib_dir = scope.join("dsh").join("lib");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::write(
+            lib_dir.join("bin.js"),
+            "export async function runCli() {}\n",
+        )
+        .unwrap();
+    }
+
     fn seed_ready_stage(data_root: &Path) -> (String, PathBuf, String) {
         let install_id = uuid::Uuid::new_v4().to_string();
         let staging = staging_dir(data_root, &install_id).unwrap();
         std::fs::create_dir_all(&staging).unwrap();
         seed_runtime(&staging);
+        seed_dependencies(&staging);
         std::fs::write(staging.join("package-lock.json"), "lock").unwrap();
         let marker = InstallMarker {
             schema_version: 1,
@@ -2087,5 +2679,130 @@ mod tests {
         assert!(DshProcessLease::acquire(root.path(), None).is_err());
         assert!(remove_runtime(root.path(), 0).is_err());
         assert_eq!(std::fs::read_dir(target.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn finalize_and_facts_reject_empty_node_modules_dependency_tree_a04() {
+        let root = tempfile::tempdir().unwrap();
+        let (id, staging, manifest) = seed_ready_stage(root.path());
+        // Strip node_modules to an empty directory -> finalize must refuse.
+        std::fs::remove_dir_all(staging.join("node_modules")).unwrap();
+        std::fs::create_dir_all(staging.join("node_modules")).unwrap();
+        let err = finalize_install(root.path(), &manifest, &id).unwrap_err();
+        assert!(err.contains("@deepseek-ai/dsh"), "{err}");
+        assert!(!runtime_home(root.path()).exists());
+
+        // An activated runtime whose node_modules is emptied must report dependencies_ready = false.
+        let (id2, _, manifest2) = seed_ready_stage(root.path());
+        finalize_install(root.path(), &manifest2, &id2).unwrap();
+        assert!(gather_facts(root.path(), "v26.0.0".into()).dependencies_ready);
+        std::fs::remove_dir_all(runtime_home(root.path()).join("node_modules")).unwrap();
+        std::fs::create_dir_all(runtime_home(root.path()).join("node_modules")).unwrap();
+        let facts = gather_facts(root.path(), "v26.0.0".into());
+        assert!(!facts.dependencies_ready);
+        assert!(facts
+            .dependencies_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("@deepseek-ai/dsh"));
+    }
+
+    #[test]
+    fn default_remove_preserves_durable_state_while_explicit_purge_deletes_it_a05() {
+        let root = tempfile::tempdir().unwrap();
+        let (id, _, manifest) = seed_ready_stage(root.path());
+        finalize_install(root.path(), &manifest, &id).unwrap();
+        let home = runtime_home(root.path());
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        std::fs::create_dir_all(home.join("dsh-home/attachments")).unwrap();
+        std::fs::write(home.join("sessions/chat.jsonl"), "keep-session").unwrap();
+        std::fs::write(
+            home.join("dsh-home/attachments/note.txt"),
+            "keep-attachment",
+        )
+        .unwrap();
+
+        let before = gather_facts(root.path(), "v26.0.0".into());
+        assert!(before.has_sessions_data);
+        assert!(before.has_dsh_home_data);
+
+        // Default remove (preserve_data = true) removes runtime code but keeps sessions and dsh-home.
+        remove_runtime(root.path(), 0).unwrap();
+        assert!(!home.join(CHANNEL_MANIFEST_FILE).exists());
+        assert!(!home.join("node_modules").exists());
+        assert!(!home.join("launcher.mjs").exists());
+        assert_eq!(
+            std::fs::read_to_string(home.join("sessions/chat.jsonl")).unwrap(),
+            "keep-session"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("dsh-home/attachments/note.txt")).unwrap(),
+            "keep-attachment"
+        );
+
+        // Reinstalling over preserved data restores the data seamlessly without creating a fake rollback archive.
+        let (id2, _, manifest2) = seed_ready_stage(root.path());
+        finalize_install(root.path(), &manifest2, &id2).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("sessions/chat.jsonl")).unwrap(),
+            "keep-session"
+        );
+        assert!(!previous_dir(root.path()).exists());
+
+        // Explicit purge (preserve_data = false) deletes sessions and dsh-home too.
+        remove_runtime_with_options(root.path(), 0, false).unwrap();
+        assert!(!home.exists());
+    }
+
+    #[test]
+    fn upgrade_retains_verified_previous_for_rollback_and_crash_recovery_a06() {
+        let root = tempfile::tempdir().unwrap();
+        let (id1, s1, manifest1) = seed_ready_stage(root.path());
+        std::fs::write(s1.join("version-marker"), "v1").unwrap();
+        finalize_install(root.path(), &manifest1, &id1).unwrap();
+
+        // Upgrade to v2 -> `.previous` is retained as a verified rollback archive.
+        let (id2, s2, manifest2) = seed_ready_stage(root.path());
+        std::fs::write(s2.join("version-marker"), "v2").unwrap();
+        finalize_install(root.path(), &manifest2, &id2).unwrap();
+
+        let home = runtime_home(root.path());
+        assert_eq!(
+            std::fs::read_to_string(home.join("version-marker")).unwrap(),
+            "v2"
+        );
+        assert!(previous_dir(root.path()).exists());
+        let recovery = inspect_recovery(root.path());
+        assert!(!recovery.conflict);
+        assert!(recovery.can_rollback);
+        assert_eq!(recovery.previous.is_rollback_archive, Some(true));
+
+        // Write a new session under v2, then roll back to v1 -> v1 binaries return AND v2 session survives!
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        std::fs::write(home.join("sessions/new.jsonl"), "from-v2").unwrap();
+        recover_runtime(root.path(), 0, "previous").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("version-marker")).unwrap(),
+            "v1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("sessions/new.jsonl")).unwrap(),
+            "from-v2"
+        );
+
+        // Unmarked crash conflict (remove rollback marker from `.previous`):
+        // inspect reports conflict = true, finalize still refuses, explicit recover(live) clears conflict!
+        let _ = std::fs::remove_file(previous_dir(root.path()).join(ROLLBACK_MARKER));
+        let conflict = inspect_recovery(root.path());
+        assert!(conflict.conflict);
+        assert!(conflict.can_rollback);
+        let (id3, _, manifest3) = seed_ready_stage(root.path());
+        assert!(finalize_install(root.path(), &manifest3, &id3).is_err());
+
+        recover_runtime(root.path(), 0, "live").unwrap();
+        assert!(!previous_dir(root.path()).exists());
+        assert!(!inspect_recovery(root.path()).conflict);
+        // Subsequent upgrade now succeeds cleanly!
+        finalize_install(root.path(), &manifest3, &id3).unwrap();
     }
 }

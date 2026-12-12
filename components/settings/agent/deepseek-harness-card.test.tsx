@@ -41,9 +41,13 @@ function state(overrides: Record<string, unknown> = {}) {
     busy: false,
     error: undefined,
     installed: true,
+    hasDurableData: false,
+    referencingAgentCount: 0,
+    recovery: undefined,
     refresh: jest.fn(),
     install: jest.fn(),
     remove: jest.fn(),
+    recover: jest.fn(),
     ...overrides,
   }
 }
@@ -188,16 +192,94 @@ describe("DeepSeekHarnessCard", () => {
     expect(screen.getByTestId("dsh-remove")).toBeInTheDocument()
   })
 
-  it("requires a second click to remove", () => {
+  it("requires a second click to remove and keeps durable data by default unless purge is checked (A05)", () => {
     // Removing breaks every agent using the runtime, so it must not be a single
-    // stray click.
+    // stray click, and must clearly separate keep-data vs purge.
     const remove = jest.fn()
-    useDshRuntime.mockReturnValue(state({ remove }))
+    useDshRuntime.mockReturnValue(state({ remove, hasDurableData: true, referencingAgentCount: 2 }))
     renderCard()
     fireEvent.click(screen.getByTestId("dsh-remove"))
     expect(remove).not.toHaveBeenCalled()
+    expect(screen.getByTestId("dsh-remove-impact-agents")).toBeInTheDocument()
+    expect(screen.getByTestId("dsh-remove-impact-data")).toBeInTheDocument()
+
+    // Default confirm keeps durable data.
     fireEvent.click(screen.getByTestId("dsh-remove-confirm"))
-    expect(remove).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledWith({ purgeData: false })
+
+    // Re-open and explicitly check purge -> passes purgeData: true.
+    fireEvent.click(screen.getByTestId("dsh-remove"))
+    fireEvent.click(screen.getByTestId("dsh-remove-purge-data"))
+    fireEvent.click(screen.getByTestId("dsh-remove-confirm"))
+    expect(remove).toHaveBeenLastCalledWith({ purgeData: true })
+  })
+
+  it("offers rollback when a verified previous copy is available and recovery actions on conflict (A06)", () => {
+    const recover = jest.fn()
+    useDshRuntime.mockReturnValue(
+      state({
+        recover,
+        recovery: {
+          conflict: false,
+          canRollback: true,
+          live: {
+            exists: true,
+            channelId: "dsh-v2",
+            manifestValid: true,
+            dependenciesReady: true,
+            hasDurableData: true,
+          },
+          previous: {
+            exists: true,
+            channelId: "dsh-v1",
+            manifestValid: true,
+            dependenciesReady: true,
+            hasDurableData: true,
+            isRollbackArchive: true,
+          },
+        },
+      })
+    )
+    const { rerender } = renderCard()
+    fireEvent.click(screen.getByTestId("dsh-rollback"))
+    expect(recover).toHaveBeenCalledWith("previous")
+
+    recover.mockClear()
+    useDshRuntime.mockReturnValue(
+      state({
+        recover,
+        recovery: {
+          conflict: true,
+          canRollback: true,
+          live: {
+            exists: true,
+            channelId: "dsh-v2",
+            manifestValid: true,
+            dependenciesReady: true,
+            hasDurableData: true,
+          },
+          previous: {
+            exists: true,
+            channelId: "dsh-v1",
+            manifestValid: true,
+            dependenciesReady: true,
+            hasDurableData: true,
+            isRollbackArchive: false,
+          },
+        },
+      })
+    )
+    rerender(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <DeepSeekHarnessCard />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByTestId("dsh-recovery-panel")).toBeInTheDocument()
+    expect(screen.queryByTestId("dsh-rollback")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("dsh-recover-live"))
+    expect(recover).toHaveBeenCalledWith("live")
+    fireEvent.click(screen.getByTestId("dsh-recover-previous"))
+    expect(recover).toHaveBeenCalledWith("previous")
   })
 
   it("renders each doctor finding as localized prose", () => {

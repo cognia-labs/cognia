@@ -26,6 +26,59 @@ import {
  * @see packages/agent-dsh/runtime/README.md
  */
 
+/**
+ * Required pinned `@deepseek-ai/*` packages that must exist under
+ * `node_modules` at `DSH_UPSTREAM_VERSION` for the managed launcher to boot.
+ * Mirrors `launcher.mjs#resolveProductLauncher()` and Rust's `dsh_runtime.rs`.
+ */
+export const DSH_REQUIRED_UPSTREAM_PACKAGES = [
+  "dsh",
+  "dsh-sdk-minimal",
+  "dsh-sdk-protocol",
+  "dsh-sdk-jsonrpc-server",
+  "dsh-acp",
+  "dsh-app-boot",
+  "dsh-launch-environment",
+  "dsh-sdk-app",
+  "dsh-acp-app",
+  "dsh-session",
+  "dsh-agent",
+  "dsh-fs-sandbox",
+  "dsh-tool-fs",
+  "dsh-user-approval",
+  "dsh-attachment-local",
+  "dsh-mcp-client",
+  "dsh-llm-pi-ai",
+  "dsh-llm-deepseek-api-key",
+  "dsh-working-directory",
+  "dsh-tool-working-directory",
+  "dsh-compaction-basic",
+  "dsh-compaction-tool-result-pruner",
+  "dsh-tool-todo",
+  "dsh-compaction-image-offload",
+] as const
+
+/** Read-only summary of a single runtime slot (`live` or `.previous`). */
+export interface DshSlotInspection {
+  exists: boolean
+  channelId?: string
+  upstreamVersion?: string
+  manifestValid: boolean
+  dependenciesReady: boolean
+  hasDurableData: boolean
+  isRollbackArchive?: boolean
+}
+
+/** Read-only recovery/rollback inspection for the managed runtime home. */
+export interface DshRecoveryInfo {
+  /** True when both live and an unmarked `.previous` backup exist after an interrupted swap. */
+  conflict: boolean
+  /** True when a verified `.previous` copy is available to restore/roll back to. */
+  canRollback: boolean
+  live: DshSlotInspection
+  previous: DshSlotInspection
+}
+
 /** Filesystem facts a caller gathers before asking for a verdict. */
 export interface DshInstalledRuntimeFacts {
   lockfileDigest: string
@@ -40,6 +93,14 @@ export interface DshInstalledRuntimeFacts {
   strayPatchPaths?: readonly string[]
   /** Whether a C/C++ toolchain is available, when one is needed. */
   hasNativeToolchain?: boolean
+  /** Whether every required pinned dependency & product entrypoint exists in `node_modules`. */
+  dependenciesReady?: boolean
+  /** Diagnostic detail when `dependenciesReady === false`. */
+  dependenciesDetail?: string
+  /** Whether a credential-free startup check of the managed launcher succeeded. */
+  startupCheckPassed?: boolean
+  /** Diagnostic detail when `startupCheckPassed === false`. */
+  startupCheckDetail?: string
 }
 
 export type DshDoctorSeverity = "error" | "warning"
@@ -53,6 +114,8 @@ export interface DshDoctorFinding {
     | "platform-unsupported"
     | "stray-patch-layer"
     | "native-toolchain-missing"
+    | "dependencies-missing"
+    | "startup-check-failed"
   severity: DshDoctorSeverity
   /** Non-localized detail for logs. UI strings come from i18n keyed on `code`. */
   detail: string
@@ -186,6 +249,26 @@ export function doctorDshRuntime(
       // node-pty has no Linux prebuild upstream, so this profile cannot install
       // there without node-gyp. Reported here rather than at spawn time.
       detail: "profile composes a subprocess provider requiring a node-gyp toolchain",
+    })
+  }
+
+  if (facts.dependenciesReady === false) {
+    findings.push({
+      code: "dependencies-missing",
+      severity: "error",
+      detail:
+        facts.dependenciesDetail ||
+        "required pinned DeepSeek Harness dependencies or entrypoint are missing from node_modules",
+    })
+  }
+
+  if (facts.startupCheckPassed === false) {
+    findings.push({
+      code: "startup-check-failed",
+      severity: "error",
+      detail:
+        facts.startupCheckDetail ||
+        "managed DeepSeek Harness launcher failed its credential-free startup check",
     })
   }
 

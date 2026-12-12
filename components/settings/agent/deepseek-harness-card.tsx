@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Download,
   RefreshCw,
+  RotateCcw,
   Trash2,
   XCircle,
 } from "lucide-react"
@@ -51,15 +52,30 @@ const FINDING_KEYS: Record<DshDoctorFinding["code"], string> = {
   "platform-unsupported": "platformUnsupported",
   "stray-patch-layer": "strayPatchLayer",
   "native-toolchain-missing": "nativeToolchainMissing",
+  "dependencies-missing": "dependenciesMissing",
+  "startup-check-failed": "startupCheckFailed",
 }
 
 export function DeepSeekHarnessCard({ profile, profileId }: DeepSeekHarnessCardProps) {
   const t = useTranslations("externalAgent.settings.deepseekHarness")
   const [selectedProfile, setSelectedProfile] = useState<DshProfileId>("cognia-sdk-readonly")
   const activeProfile = profileId ?? profile ?? selectedProfile
-  const { supported, report, busy, error, installed, refresh, install, remove } =
-    useDshRuntime(activeProfile)
+  const {
+    supported,
+    report,
+    busy,
+    error,
+    installed,
+    hasDurableData,
+    referencingAgentCount,
+    recovery,
+    refresh,
+    install,
+    remove,
+    recover,
+  } = useDshRuntime(activeProfile)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
+  const [purgeDataOnRemove, setPurgeDataOnRemove] = useState(false)
 
   const capabilities = dshCapabilitiesForTransport(profileTransport(activeProfile))
   const nativeCapabilities = dshNativeCapabilitiesForProfile(activeProfile)
@@ -145,6 +161,7 @@ export function DeepSeekHarnessCard({ profile, profileId }: DeepSeekHarnessCardP
               onChange={(event) => {
                 setSelectedProfile(event.target.value as DshProfileId)
                 setConfirmingRemove(false)
+                setPurgeDataOnRemove(false)
               }}
             >
               {DSH_PROFILE_IDS.map((id) => (
@@ -283,6 +300,121 @@ export function DeepSeekHarnessCard({ profile, profileId }: DeepSeekHarnessCardP
         </div>
       ) : null}
 
+      {recovery?.conflict ? (
+        <div
+          className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
+          role="alert"
+          data-testid="dsh-recovery-panel"
+        >
+          <p className="font-medium text-amber-900 dark:text-amber-200">
+            {t("recoveryConflictTitle")}
+          </p>
+          <p className="text-muted-foreground">{t("recoveryConflictDesc")}</p>
+          <dl className="space-y-1 text-muted-foreground">
+            <div className="flex items-center justify-between gap-2">
+              <dt>{t("recoverySlotLive")}</dt>
+              <dd data-testid="dsh-recovery-live-slot">
+                {recovery.live.channelId ?? t("notInstalled")} ·{" "}
+                {recovery.live.manifestValid && recovery.live.dependenciesReady
+                  ? t("recoveryVerified")
+                  : t("recoveryDamaged")}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt>{t("recoverySlotPrevious")}</dt>
+              <dd data-testid="dsh-recovery-previous-slot">
+                {recovery.previous.channelId ?? t("notInstalled")} ·{" "}
+                {recovery.previous.manifestValid && recovery.previous.dependenciesReady
+                  ? t("recoveryVerified")
+                  : t("recoveryDamaged")}
+              </dd>
+            </div>
+          </dl>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                busy || !(recovery.previous.manifestValid && recovery.previous.dependenciesReady)
+              }
+              onClick={() => void recover("previous")}
+              data-testid="dsh-recover-previous"
+            >
+              <RotateCcw className="mr-1 size-3.5" />
+              {t("recoverUsePrevious")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || !(recovery.live.manifestValid && recovery.live.dependenciesReady)}
+              onClick={() => void recover("live")}
+              data-testid="dsh-recover-live"
+            >
+              {t("recoverUseLive")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {confirmingRemove ? (
+        <div
+          className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2.5 text-xs"
+          data-testid="dsh-remove-confirmation"
+        >
+          <p className="text-foreground">
+            {purgeDataOnRemove ? t("removeConfirmPurgeData") : t("removeConfirmKeepData")}
+          </p>
+          {referencingAgentCount > 0 ? (
+            <p className="text-muted-foreground" data-testid="dsh-remove-impact-agents">
+              {t("removeImpactAgents", { count: referencingAgentCount })}
+            </p>
+          ) : null}
+          {hasDurableData ? (
+            <p className="text-muted-foreground" data-testid="dsh-remove-impact-data">
+              {t("removeImpactDataPresent")}
+            </p>
+          ) : null}
+          <label className="flex cursor-pointer items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={purgeDataOnRemove}
+              onChange={(event) => setPurgeDataOnRemove(event.target.checked)}
+              data-testid="dsh-remove-purge-data"
+            />
+            <span>{t("removePurgeDataLabel")}</span>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-auto whitespace-normal"
+              onClick={() => {
+                const purge = purgeDataOnRemove
+                setConfirmingRemove(false)
+                setPurgeDataOnRemove(false)
+                void remove({ purgeData: purge })
+              }}
+              disabled={busy}
+              data-testid="dsh-remove-confirm"
+            >
+              {purgeDataOnRemove ? t("removePurgeConfirm") : t("removeConfirm")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setConfirmingRemove(false)
+                setPurgeDataOnRemove(false)
+              }}
+              disabled={busy}
+              data-testid="dsh-remove-cancel"
+            >
+              {t("removeCancel")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="flex flex-col gap-2 @md/settings-stack:flex-row [[data-detail-density=stacked]_&]:flex-col [[data-detail-density=stacked]_&]:items-stretch @md/settings-stack:flex-wrap @md/settings-stack:items-center">
         <Button
           size="sm"
@@ -299,33 +431,29 @@ export function DeepSeekHarnessCard({ profile, profileId }: DeepSeekHarnessCardP
                 ? t("reinstall")
                 : t("install")}
         </Button>
-        {installed ? (
-          confirmingRemove ? (
-            <Button
-              size="sm"
-              variant="destructive"
-              className="h-auto whitespace-normal"
-              onClick={() => {
-                setConfirmingRemove(false)
-                void remove()
-              }}
-              disabled={busy}
-              data-testid="dsh-remove-confirm"
-            >
-              {t("removeConfirm")}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setConfirmingRemove(true)}
-              disabled={busy}
-              data-testid="dsh-remove"
-            >
-              <Trash2 className="mr-1 size-3.5" />
-              {t("remove")}
-            </Button>
-          )
+        {recovery?.canRollback && !recovery.conflict ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void recover("previous")}
+            disabled={busy}
+            data-testid="dsh-rollback"
+          >
+            <RotateCcw className="mr-1 size-3.5" />
+            {t("rollback")}
+          </Button>
+        ) : null}
+        {installed && !confirmingRemove ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setConfirmingRemove(true)}
+            disabled={busy}
+            data-testid="dsh-remove"
+          >
+            <Trash2 className="mr-1 size-3.5" />
+            {t("remove")}
+          </Button>
         ) : null}
       </div>
     </div>

@@ -92,7 +92,7 @@ describe("argument handling", () => {
   it("rejects an unknown action", async () => {
     const { ctx, err } = sink()
     expect(await backendCommand(args("backend frobnicate deepseek-harness"), ctx)).toBe(1)
-    expect(err.join()).toContain("expected install, doctor, or remove")
+    expect(err.join()).toContain("expected install, doctor, remove, inspect, rollback, or recover")
   })
 })
 
@@ -135,6 +135,42 @@ describe("remove", () => {
     const { ctx, out } = sink()
     expect(await backendCommand(args("backend remove deepseek-harness"), ctx)).toBe(0)
     expect(out.join()).toContain("Removed")
+    expect(out.join()).toContain("Preserved local sessions")
+  })
+
+  it("preserves durable state by default and purges only with --purge-data (A05)", async () => {
+    const home = path.join(dataRoot, "deepseek-harness")
+    fs.mkdirSync(path.join(home, "sessions"), { recursive: true })
+    fs.writeFileSync(path.join(home, "sessions", "keep.jsonl"), "session")
+    fs.writeFileSync(path.join(home, "launcher.mjs"), "stub")
+
+    const first = sink()
+    expect(await backendCommand(args("backend remove deepseek-harness"), first.ctx)).toBe(0)
+    expect(fs.existsSync(path.join(home, "launcher.mjs"))).toBe(false)
+    expect(fs.readFileSync(path.join(home, "sessions", "keep.jsonl"), "utf8")).toBe("session")
+    expect(first.out.join("")).toContain("Preserved local sessions")
+
+    const second = sink()
+    expect(
+      await backendCommand(args("backend remove deepseek-harness --purge-data"), second.ctx)
+    ).toBe(0)
+    expect(fs.existsSync(home)).toBe(false)
+    expect(second.out.join("")).toContain("Purged local sessions")
+  })
+})
+
+describe("inspect, rollback, and recover (A06)", () => {
+  it("inspects absent slots cleanly", async () => {
+    const { ctx, out } = sink()
+    expect(await backendCommand(args("backend inspect deepseek-harness"), ctx)).toBe(0)
+    expect(out.join("")).toContain("live: absent")
+    expect(out.join("")).toContain("previous: absent")
+  })
+
+  it("rejects recover without a valid target", async () => {
+    const { ctx, err } = sink()
+    expect(await backendCommand(args("backend recover deepseek-harness"), ctx)).toBe(1)
+    expect(err.join("")).toContain("--use <previous|live>")
   })
 })
 
@@ -222,5 +258,34 @@ describe("install", () => {
         install: install as never,
       })
     ).rejects.toThrow(TypeError)
+  })
+
+  it("fails install command if post-install doctor reports unhealthy (A04)", async () => {
+    const { ctx, err } = sink()
+    const install = jest.fn(
+      async () =>
+        ({
+          channelId: "dsh-0.2.1-rc.2-12345678",
+          upstreamVersion: "0.2.1-rc.2",
+        }) as never
+    )
+    const doctor = jest.fn(() => ({
+      healthy: false,
+      findings: [
+        {
+          code: "dependencies-missing" as const,
+          severity: "error" as const,
+          detail: "missing dsh",
+        },
+      ],
+    }))
+    const code = await backendCommand(args("backend install deepseek-harness"), {
+      ...ctx,
+      install: install as never,
+      doctor,
+    })
+    expect(code).toBe(1)
+    expect(err.join("\n")).toContain("failed verification")
+    expect(err.join("\n")).toContain("dependencies-missing")
   })
 })

@@ -127,6 +127,22 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("startSocketMode", () => {
+  it("subscribes before opening and does not ACK a rejected delivery", async () => {
+    const session=createFakeWsSession()
+    mockListen.mockImplementation(session.listenImpl)
+    mockWsOpen.mockImplementationOnce(async (_url, _headers, id) => {
+      session.push(eventFrame("rejected"))
+      return id
+    })
+    const stream=startSocketMode({appToken:async ()=>"xapp",signal:new AbortController().signal})
+    const item=stream.next()
+    await session.waitForListeners()
+    expect(mockListen.mock.invocationCallOrder[1]).toBeLessThan(mockWsOpen.mock.invocationCallOrder[0])
+    expect((await item).value).toMatchObject({kind:"event"})
+    await stream.return(undefined)
+    expect(mockWsSend).not.toHaveBeenCalled()
+  })
+
   it("yields events from events_api frames and ACKs with envelope_id", async () => {
     const session = createFakeWsSession()
     mockListen.mockImplementation(session.listenImpl)

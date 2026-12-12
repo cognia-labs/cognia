@@ -510,3 +510,61 @@ describe("dshRuntimeCapabilities", () => {
     }
   })
 })
+
+describe("doctorDshRuntime dependency and startup verification (A04)", () => {
+  const digests = {
+    lockfileDigest: "a".repeat(64),
+    compositionDigest: "b".repeat(64),
+  }
+  const validFacts = {
+    lockfileDigest: digests.lockfileDigest,
+    compositionDigest: digests.compositionDigest,
+    nodeVersion: "v26.0.0",
+    platform: "darwin-arm64",
+    strayPatchPaths: [],
+    hasNativeToolchain: true,
+  }
+
+  it("reports unhealthy with dependencies-missing when required node_modules packages are absent", () => {
+    const manifest = buildDshChannelManifest(digests)
+    const report = doctorDshRuntime(
+      manifest,
+      {
+        ...validFacts,
+        dependenciesReady: false,
+        dependenciesDetail: "missing @deepseek-ai/dsh",
+      },
+      "cognia-sdk-readonly"
+    )
+    expect(report.healthy).toBe(false)
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: "dependencies-missing",
+        severity: "error",
+        detail: "missing @deepseek-ai/dsh",
+      })
+    )
+  })
+
+  it("reports unhealthy with startup-check-failed when credential-free self-check fails", () => {
+    const manifest = buildDshChannelManifest(digests)
+    const report = doctorDshRuntime(
+      manifest,
+      {
+        ...validFacts,
+        dependenciesReady: true,
+        startupCheckPassed: false,
+        startupCheckDetail: "launcher exited 1",
+      },
+      "cognia-acp"
+    )
+    expect(report.healthy).toBe(false)
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        code: "startup-check-failed",
+        severity: "error",
+        detail: "launcher exited 1",
+      })
+    )
+  })
+})

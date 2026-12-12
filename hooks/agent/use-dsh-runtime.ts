@@ -10,8 +10,10 @@ import {
   buildDshChannelManifest,
   doctorDshRuntime,
   type DshDoctorReport,
+  type DshRecoveryInfo,
 } from "@cognia/agent-dsh/install"
 import type { DshProfileId } from "@cognia/agent-dsh/channel"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
 /**
  * Lifecycle for the Cognia-managed DeepSeek Harness runtime.
@@ -39,13 +41,27 @@ interface DshHostFacts {
   platform: string
   strayPatchPaths: string[]
   hasNativeToolchain: boolean
+  dependenciesReady?: boolean
+  dependenciesDetail?: string
+  hasSessionsData?: boolean
+  hasDshHomeData?: boolean
+  recovery?: DshRecoveryInfo
 }
 
 interface DshInstallDigests {
   installId: string
   lockfileDigest: string
   compositionDigest: string
+  dependenciesReady?: boolean
+  startupCheckPassed?: boolean
 }
+
+export interface DshRemoveOptions {
+  /** Explicitly delete `sessions/` and `dsh-home/`. Defaults to `false` (preserve local data). */
+  purgeData?: boolean
+}
+
+export type DshRecoveryTarget = "previous" | "live"
 
 export interface UseDshRuntimeResult {
   /** False in hosts with no subprocess (web, Capacitor). */
@@ -56,9 +72,16 @@ export interface UseDshRuntimeResult {
   error?: string
   /** Unknown until a doctor report confirms whether a manifest exists. */
   installed: boolean | undefined
+  /** True when native `sessions/` or `dsh-home/` data is present on disk. */
+  hasDurableData: boolean
+  /** Number of locally configured external agents referencing DeepSeek Harness. */
+  referencingAgentCount: number
+  /** Read-only recovery/rollback slot inspection when reported by the host. */
+  recovery?: DshRecoveryInfo
   refresh: () => Promise<void>
   install: () => Promise<void>
-  remove: () => Promise<void>
+  remove: (options?: DshRemoveOptions) => Promise<void>
+  recover: (target: DshRecoveryTarget) => Promise<void>
 }
 
 /**
@@ -93,15 +116,24 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
   // is. Gating on the wider predicate offered this card's Install button to a
   // tab that could only ever get a transport-forbidden error back.
   const supported = runsExternalAgentProcessesLocally()
+  const referencingAgentCount = useExternalAgentStore(
+    (state) =>
+      Object.values(state.agents).filter(
+        (agent) => typeof agent.metadata?.dshProfileId === "string"
+      ).length
+  )
   const [result, setResult] = useState<{
     profileId: DshProfileId
     report?: DshDoctorReport
+    facts?: DshHostFacts
     error?: string
   }>()
   const [actionBusy, setActionBusy] = useState(false)
   const current = result?.profileId === profileId ? result : undefined
   const report = current?.report
   const error = current?.error
+  const hasDurableData = Boolean(current?.facts?.hasSessionsData || current?.facts?.hasDshHomeData)
+  const recovery = current?.facts?.recovery
   const busy = supported && (actionBusy || !current)
 
   const run = useCallback(
@@ -119,6 +151,7 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
             : {
                 profileId,
                 report: previous?.report,
+                facts: previous?.facts,
                 error: cause instanceof Error ? cause.message : String(cause),
               }
         )
@@ -133,7 +166,7 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
     const facts = await agentInvoke<DshHostFacts>("dsh_runtime_facts", {})
     const report = verdictFrom(facts, profileId)
     setResult((previous) =>
-      previous && previous.profileId !== profileId ? previous : { profileId, report }
+      previous && previous.profileId !== profileId ? previous : { profileId, report, facts }
     )
   }, [profileId])
 
@@ -151,33 +184,85 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
           "DeepSeek Harness host did not return an installation identity; update the host"
         )
       }
+      if (digests.dependenciesReady === false || digests.startupCheckPassed === false) {
+        throw new Error(
+          "Staged DeepSeek Harness runtime failed usability verification; the previous runtime was left in place."
+        )
+      }
       const manifest = buildDshChannelManifest(digests)
+      // Verify usability against host facts BEFORE activating so an incompatible
+      // Node version, platform, or missing toolchain never swaps in an unusable tree.
+      if (current?.facts) {
+        const preflight = doctorDshRuntime(
+          manifest,
+          {
+            lockfileDigest: digests.lockfileDigest,
+            compositionDigest: digests.compositionDigest,
+            nodeVersion: current.facts.nodeVersion,
+            platform: current.facts.platform,
+            strayPatchPaths: [],
+            hasNativeToolchain: current.facts.hasNativeToolchain,
+            dependenciesReady: digests.dependenciesReady ?? true,
+            startupCheckPassed: digests.startupCheckPassed ?? true,
+          },
+          profileId
+        )
+        if (!preflight.healthy) {
+          throw new Error(
+            `Staged DeepSeek Harness runtime failed pre-activation check (${preflight.findings.map((finding) => finding.code).join(", ")}); the previous runtime was left in place.`
+          )
+        }
+      }
       await agentInvoke("dsh_runtime_finalize", {
         installId: digests.installId,
         manifestJson: JSON.stringify(manifest, null, 2),
       })
       // Re-read rather than assuming success implies health: the install may
-      // have succeeded while the platform or Node version still fails preflight.
+      // have succeeded while on-disk state still has findings.
       await check()
     })
-  }, [supported, run, check])
+  }, [supported, run, check, current?.facts, profileId])
 
-  const remove = useCallback(async () => {
-    if (!supported) return
-    await run(async () => {
-      // The host refuses to remove a runtime that still has live sessions, but
-      // the count has to be real for that guard to mean anything: this call
-      // passed a literal 0, so `remove_runtime`'s check could never fire and a
-      // running agent's tree could be swapped out from under it.
-      const { getExternalAgentLifecycleService } =
-        await import("@/lib/ai/agent/external/lifecycle/service")
-      const service = await getExternalAgentLifecycleService()
-      const activeSessionCount = service.activeSessionsForRuntime(DSH_RUNTIME_ID)
+  const remove = useCallback(
+    async (options?: DshRemoveOptions) => {
+      if (!supported) return
+      await run(async () => {
+        // The host refuses to remove a runtime that still has live sessions, but
+        // the count has to be real for that guard to mean anything: this call
+        // passed a literal 0, so `remove_runtime`'s check could never fire and a
+        // running agent's tree could be swapped out from under it.
+        const { getExternalAgentLifecycleService } =
+          await import("@/lib/ai/agent/external/lifecycle/service")
+        const service = await getExternalAgentLifecycleService()
+        const activeSessionCount = service.activeSessionsForRuntime(DSH_RUNTIME_ID)
 
-      await agentInvoke("dsh_runtime_remove", { activeSessionCount })
-      await check()
-    })
-  }, [supported, run, check])
+        await agentInvoke("dsh_runtime_remove", {
+          activeSessionCount,
+          preserveData: !options?.purgeData,
+        })
+        await check()
+      })
+    },
+    [supported, run, check]
+  )
+
+  const recover = useCallback(
+    async (target: DshRecoveryTarget) => {
+      if (!supported) return
+      await run(async () => {
+        const { getExternalAgentLifecycleService } =
+          await import("@/lib/ai/agent/external/lifecycle/service")
+        const service = await getExternalAgentLifecycleService()
+        const activeSessionCount = service.activeSessionsForRuntime(DSH_RUNTIME_ID)
+        await agentInvoke("dsh_runtime_finalize", {
+          recoveryTarget: target,
+          activeSessionCount,
+        })
+        await check()
+      })
+    },
+    [supported, run, check]
+  )
 
   useEffect(() => {
     if (!supported) return
@@ -188,15 +273,17 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
     let active = true
     void (async () => {
       let next: DshDoctorReport | undefined
+      let nextFacts: DshHostFacts | undefined
       let failure: string | undefined
       try {
         const facts = await agentInvoke<DshHostFacts>("dsh_runtime_facts", {})
+        nextFacts = facts
         next = verdictFrom(facts, profileId)
       } catch (cause) {
         failure = cause instanceof Error ? cause.message : String(cause)
       }
       if (!active) return
-      setResult({ profileId, report: next, error: failure })
+      setResult({ profileId, report: next, facts: nextFacts, error: failure })
     })()
     return () => {
       active = false
@@ -209,8 +296,12 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
     busy,
     error,
     installed: isInstalled(report),
+    hasDurableData,
+    referencingAgentCount,
+    recovery,
     refresh,
     install,
     remove,
+    recover,
   }
 }

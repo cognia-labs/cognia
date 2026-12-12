@@ -19,28 +19,62 @@ import {
   dshBootId,
   dshHomeFor,
   findStrayPatchLayers,
+  inspectDshRecovery,
   installDshRuntime,
+  recoverDshRuntime,
   stageDshInstall,
   finalizeDshInstall,
   removeDshRuntime,
   runtimeHomeFor,
 } from "./dsh-installer"
-import { buildDshChannelManifest } from "@cognia/agent-dsh/install"
+import {
+  buildDshChannelManifest,
+  DSH_REQUIRED_UPSTREAM_PACKAGES,
+  DSH_UPSTREAM_VERSION,
+} from "@cognia/agent-dsh/install"
 
 let dataRoot: string
 let sourceDir: string
 
-/** A fake `npm install`: writes a lockfile and a node_modules marker. */
+const REAL_LAUNCHER_PATH = path.resolve("packages/agent-dsh/runtime/launcher.mjs")
+
+/** Seed the required pinned @deepseek-ai/* dependency tree & entrypoint. */
+function seedPinnedDependencies(cwd: string): void {
+  const scopeDir = path.join(cwd, "node_modules", "@deepseek-ai")
+  for (const pkgName of DSH_REQUIRED_UPSTREAM_PACKAGES) {
+    const dir = path.join(scopeDir, pkgName)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({ name: `@deepseek-ai/${pkgName}`, version: DSH_UPSTREAM_VERSION })
+    )
+  }
+  const libDir = path.join(scopeDir, "dsh", "lib")
+  fs.mkdirSync(libDir, { recursive: true })
+  fs.writeFileSync(path.join(libDir, "bin.js"), "export async function runCli() {}\n")
+}
+
+/** A fake `npm install`: writes a lockfile and the pinned dependency tree. */
 async function fakeNpmInstall(cwd: string): Promise<void> {
   fs.writeFileSync(path.join(cwd, "package-lock.json"), JSON.stringify({ name: "x", version: "0" }))
-  fs.mkdirSync(path.join(cwd, "node_modules"), { recursive: true })
+  seedPinnedDependencies(cwd)
 }
 
 beforeEach(() => {
   dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-data-"))
   sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-src-"))
   for (const artifact of RUNTIME_ARTIFACTS) {
-    fs.writeFileSync(path.join(sourceDir, runtimeArtifactSourceName(artifact)), `# ${artifact}\n`)
+    const target = path.join(sourceDir, runtimeArtifactSourceName(artifact))
+    if (artifact === "launcher.mjs") {
+      fs.copyFileSync(REAL_LAUNCHER_PATH, target)
+    } else if (artifact === "package.json") {
+      fs.writeFileSync(
+        target,
+        JSON.stringify({ name: "@cognia/deepseek-harness-runtime", private: true, type: "module" })
+      )
+    } else {
+      fs.writeFileSync(target, `# ${artifact}\n`)
+    }
   }
 })
 
@@ -180,7 +214,9 @@ describe("installDshRuntime", () => {
 
   it("rechecks process ownership at finalize and activates only the named ready stage", async () => {
     const first = await stageDshInstall({ dataRoot, sourceDir, runNpmInstall: fakeNpmInstall })
-    fs.writeFileSync(path.join(sourceDir, "launcher.mjs"), "second-launcher")
+    const originalLauncher = fs.readFileSync(path.join(sourceDir, "launcher.mjs"), "utf8")
+    const secondLauncher = `${originalLauncher}\n// second-launcher\n`
+    fs.writeFileSync(path.join(sourceDir, "launcher.mjs"), secondLauncher)
     const second = await stageDshInstall({ dataRoot, sourceDir, runNpmInstall: fakeNpmInstall })
     const lease = acquireDshProcessLease(dataRoot, "started-after-staging")
     const manifest = JSON.stringify(buildDshChannelManifest(first))
@@ -194,12 +230,12 @@ describe("installDshRuntime", () => {
     }
     finalizeDshInstall(dataRoot, manifest, first.installId)
     expect(fs.readFileSync(path.join(runtimeHomeFor(dataRoot), "launcher.mjs"), "utf8")).toBe(
-      "# launcher.mjs\n"
+      originalLauncher
     )
     expect(fs.existsSync(`${runtimeHomeFor(dataRoot)}.staging-${second.installId}`)).toBe(true)
     finalizeDshInstall(dataRoot, JSON.stringify(buildDshChannelManifest(second)), second.installId)
     expect(fs.readFileSync(path.join(runtimeHomeFor(dataRoot), "launcher.mjs"), "utf8")).toBe(
-      "second-launcher"
+      secondLauncher
     )
   })
 
@@ -399,7 +435,7 @@ describe("installDshRuntime", () => {
     await expect(install({ runNpmInstall: async () => {} })).rejects.toThrow(/no package-lock/)
   })
 
-  it("replaces an existing install and leaves no .previous directory", async () => {
+  it("replaces an existing install and retains a verified .previous rollback archive (A06)", async () => {
     await install()
     fs.writeFileSync(path.join(sourceDir, "host.sdk-readonly.yml"), "# v2\n")
     const second = await install()
@@ -407,7 +443,10 @@ describe("installDshRuntime", () => {
       fs.readFileSync(path.join(runtimeHomeFor(dataRoot), CHANNEL_MANIFEST_FILE), "utf8")
     )
     expect(manifest.channelId).toBe(second.channelId)
-    expect(fs.existsSync(`${runtimeHomeFor(dataRoot)}.previous`)).toBe(false)
+    expect(fs.existsSync(`${runtimeHomeFor(dataRoot)}.previous`)).toBe(true)
+    const recovery = inspectDshRecovery(dataRoot)
+    expect(recovery.conflict).toBe(false)
+    expect(recovery.canRollback).toBe(true)
   })
 
   it("reports progress without echoing credentials", async () => {
@@ -784,6 +823,113 @@ describe("removeDshRuntime", () => {
 
   it("is idempotent when nothing is installed", () => {
     expect(() => removeDshRuntime({ dataRoot })).not.toThrow()
+  })
+
+  it("preserves sessions and dsh-home by default and purges them only when preserveData is false (A05)", async () => {
+    await install()
+    const home = runtimeHomeFor(dataRoot)
+    fs.mkdirSync(path.join(home, "sessions"), { recursive: true })
+    fs.mkdirSync(path.join(home, "dsh-home", "attachments"), { recursive: true })
+    fs.writeFileSync(path.join(home, "sessions", "native.jsonl"), "keep-me")
+    fs.writeFileSync(path.join(home, "dsh-home", "attachments", "img.png"), "keep-img")
+
+    const before = gatherDshRuntimeFacts(dataRoot)
+    expect(before.hasSessionsData).toBe(true)
+    expect(before.hasDshHomeData).toBe(true)
+
+    removeDshRuntime({ dataRoot })
+    expect(fs.existsSync(path.join(home, CHANNEL_MANIFEST_FILE))).toBe(false)
+    expect(fs.existsSync(path.join(home, "node_modules"))).toBe(false)
+    expect(fs.readFileSync(path.join(home, "sessions", "native.jsonl"), "utf8")).toBe("keep-me")
+    expect(fs.readFileSync(path.join(home, "dsh-home", "attachments", "img.png"), "utf8")).toBe(
+      "keep-img"
+    )
+
+    // Reinstall restores preserved data without creating a bogus rollback archive.
+    await install()
+    expect(fs.readFileSync(path.join(home, "sessions", "native.jsonl"), "utf8")).toBe("keep-me")
+    expect(fs.existsSync(`${home}.previous`)).toBe(false)
+
+    // Explicit purge deletes everything including durable state.
+    removeDshRuntime({ dataRoot, preserveData: false })
+    expect(fs.existsSync(home)).toBe(false)
+  })
+})
+
+describe("A04 dependency & credential-free startup verification and A06 rollback/recovery", () => {
+  it("refuses to certify an install with empty node_modules and doctor flags stripped dependencies (A04)", async () => {
+    await expect(
+      install({
+        runNpmInstall: async (cwd) => {
+          fs.writeFileSync(path.join(cwd, "package-lock.json"), "{}")
+          fs.mkdirSync(path.join(cwd, "node_modules"), { recursive: true })
+        },
+      })
+    ).rejects.toThrow(/@deepseek-ai\/dsh/)
+    expect(fs.existsSync(runtimeHomeFor(dataRoot))).toBe(false)
+
+    await install()
+    const home = runtimeHomeFor(dataRoot)
+    fs.rmSync(path.join(home, "node_modules"), { recursive: true, force: true })
+    fs.mkdirSync(path.join(home, "node_modules"), { recursive: true })
+    const report = doctorInstalledDshRuntime({ dataRoot, profileId: "cognia-sdk-readonly" })
+    expect(report.healthy).toBe(false)
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({ code: "dependencies-missing" })
+    )
+  })
+
+  it("refuses activation when the credential-free startup self-check fails and leaves prior runtime live (A04)", async () => {
+    await install()
+    const home = runtimeHomeFor(dataRoot)
+    fs.writeFileSync(path.join(home, "marker"), "v1")
+
+    await expect(
+      install({
+        verifyStagedStartup: async () => {
+          throw new DshInstallError("launcher self-check failed: boom")
+        },
+      })
+    ).rejects.toThrow(/self-check failed/)
+    expect(fs.readFileSync(path.join(home, "marker"), "utf8")).toBe("v1")
+  })
+
+  it("retains verified .previous on upgrade for rollback and supports explicit crash-conflict recovery (A06)", async () => {
+    await install({
+      runNpmInstall: async (cwd) => {
+        await fakeNpmInstall(cwd)
+        fs.writeFileSync(path.join(cwd, "version-marker"), "v1")
+      },
+    })
+    await install({
+      runNpmInstall: async (cwd) => {
+        await fakeNpmInstall(cwd)
+        fs.writeFileSync(path.join(cwd, "version-marker"), "v2")
+      },
+    })
+
+    const home = runtimeHomeFor(dataRoot)
+    expect(fs.readFileSync(path.join(home, "version-marker"), "utf8")).toBe("v2")
+    const inspected = inspectDshRecovery(dataRoot)
+    expect(inspected.conflict).toBe(false)
+    expect(inspected.canRollback).toBe(true)
+    expect(inspected.previous.isRollbackArchive).toBe(true)
+
+    // Roll back to v1 while keeping a new session created under v2.
+    fs.mkdirSync(path.join(home, "sessions"), { recursive: true })
+    fs.writeFileSync(path.join(home, "sessions", "v2.jsonl"), "from-v2")
+    recoverDshRuntime({ dataRoot, target: "previous" })
+    expect(fs.readFileSync(path.join(home, "version-marker"), "utf8")).toBe("v1")
+    expect(fs.readFileSync(path.join(home, "sessions", "v2.jsonl"), "utf8")).toBe("from-v2")
+
+    // Simulate unmarked crash conflict -> inspect flags conflict, install refuses, explicit recover resolves.
+    fs.rmSync(path.join(`${home}.previous`, ".cognia-rollback.json"), { force: true })
+    expect(inspectDshRecovery(dataRoot).conflict).toBe(true)
+    await expect(install()).rejects.toThrow(/recovery requires inspection/i)
+
+    recoverDshRuntime({ dataRoot, target: "live" })
+    expect(inspectDshRecovery(dataRoot).conflict).toBe(false)
+    expect(fs.existsSync(`${home}.previous`)).toBe(false)
   })
 })
 

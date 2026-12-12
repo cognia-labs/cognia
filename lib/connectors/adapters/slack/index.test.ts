@@ -629,6 +629,28 @@ describe("createSlackAdapter", () => {
     expect(result.platformMessageId).toBe("C01CHANNEL:1234.5678")
   }, 15000)
 
+  it("resumes a split message after a rate limit under the original thread", async () => {
+    const sent: Array<{thread_ts?:string}> = []
+    mockInvoke.mockImplementation(async (cmd: string,args?:unknown) => {
+      if(cmd !== "connectors_http_request") return undefined
+      sent.push(JSON.parse((args as {req:{body:string}}).req.body))
+      return sent.length===2 ? makeErrResp(429,"ratelimited") : makeSendOkResp("1234.5678")
+    })
+    const adapter=makeAdapter()
+    const req = {
+      conversationRef: { platform: "slack" as const, adapterId:"sl-1", channelId:"C01CHANNEL" },
+      segments:Array.from({length:60},(_,i)=>({type:"markdown" as const,md:`line ${i}`})),
+      metadata:{idempotencyKey:"rate-test"}
+    }
+    const parts: Array<{id?:string}>=[]
+    const onPartDelivered=async (part:{id?:string})=>{parts.push(part)}
+    expect((await adapter.send(req,{onPartDelivered})).error?.retryable).toBe(true)
+    expect(parts).toEqual([{id:"C01CHANNEL:1234.5678"}])
+    expect(await adapter.send(req,{deliveredParts:[...parts],onPartDelivered})).toMatchObject({ok:true,platformMessageId:"C01CHANNEL:1234.5678"})
+    expect(sent.map(page=>page.thread_ts)).toEqual([undefined,"1234.5678","1234.5678"])
+    expect(parts).toHaveLength(2)
+  })
+
   it("send() reports a partial delivery when a continuation page fails", async () => {
     // Pages already posted cannot be recalled, so claiming success would hide a
     // truncated answer and claiming a clean failure would let a retry post the
