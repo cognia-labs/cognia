@@ -1,6 +1,52 @@
-import type { SandboxProviderView } from "@/types/sandbox/remote-sandboxes"
+import type {
+  SandboxCapacityResources,
+  SandboxCapacityView,
+  SandboxProviderView,
+} from "@/types/sandbox/remote-sandboxes"
 
-import { chooseSandboxTarget } from "./sandbox-target"
+import { chooseSandboxTarget, startFitsNow, type SandboxStartDemand } from "./sandbox-target"
+
+const NONE: SandboxCapacityResources = {
+  cpuMillis: 0,
+  memoryMib: 0,
+  ephemeralStorageMib: 0,
+  volumeMib: 0,
+  instances: 0,
+}
+
+/** A ledger of 4 cores and 8 GiB keeping 1 core and 2 GiB for a person. */
+function ledger(
+  held: Partial<SandboxCapacityResources>,
+  overrides: Partial<SandboxCapacityView> = {}
+): SandboxCapacityView {
+  return {
+    budget: {
+      cpuMillis: 4000,
+      memoryMib: 8192,
+      ephemeralStorageMib: null,
+      volumeMib: null,
+      instances: null,
+    },
+    held: { ...NONE, ...held },
+    reserved: { ...NONE, cpuMillis: 1000, memoryMib: 2048 },
+    waitingPerson: 0,
+    waitingDerived: 0,
+    ...overrides,
+  }
+}
+
+function demand(origin: SandboxStartDemand["origin"]): SandboxStartDemand {
+  return {
+    resources: {
+      ...NONE,
+      cpuMillis: 1000,
+      memoryMib: 2048,
+      ephemeralStorageMib: 4096,
+      instances: 1,
+    },
+    origin,
+  }
+}
 
 function provider(id: string, overrides: Partial<SandboxProviderView> = {}): SandboxProviderView {
   return {
@@ -134,5 +180,137 @@ describe("chooseSandboxTarget", () => {
       code: "sandbox_provider_unknown",
       detail: { providerId: "local" },
     })
+  })
+
+  describe("auto with each member's ledger (ADR-0269 C7)", () => {
+    const both = (
+      local: SandboxCapacityView | undefined,
+      cloud: SandboxCapacityView | undefined
+    ) => [
+      provider("local", local ? { capacity: local } : {}),
+      provider("cloud", { isDefault: true, ...(cloud ? { capacity: cloud } : {}) }),
+    ]
+    const empty = ledger({})
+    const full = ledger({ cpuMillis: 3500 })
+
+    it("keeps the local driver when both have room", () => {
+      expect(
+        chooseSandboxTarget({
+          target: undefined,
+          providers: both(empty, empty),
+          minimum: "container",
+          demand: demand("derived"),
+        })
+      ).toEqual({ kind: "local", reason: "attests-tier" })
+    })
+
+    it("moves to the default remote when only it has room", () => {
+      expect(
+        chooseSandboxTarget({
+          target: { kind: "auto" },
+          providers: both(full, empty),
+          minimum: "container",
+          demand: demand("derived"),
+        })
+      ).toEqual({ kind: "remote", providerId: "cloud", reason: "local-full" })
+    })
+
+    it("waits on the local driver when neither has room, or the remote's room is unknown", () => {
+      for (const cloud of [full, undefined]) {
+        expect(
+          chooseSandboxTarget({
+            target: undefined,
+            providers: both(full, cloud),
+            minimum: "container",
+            demand: demand("derived"),
+          })
+        ).toEqual({ kind: "local", reason: "attests-tier" })
+      }
+      // Without a demand, capacity plays no part.
+      expect(
+        chooseSandboxTarget({
+          target: undefined,
+          providers: both(full, empty),
+          minimum: "container",
+        })
+      ).toEqual({ kind: "local", reason: "attests-tier" })
+    })
+
+    it("never moves an explicit target, or local-only work, for capacity", () => {
+      const providers = both(full, empty)
+      expect(
+        chooseSandboxTarget({
+          target: { kind: "local" },
+          providers,
+          minimum: "container",
+          demand: demand("derived"),
+        })
+      ).toEqual({ kind: "local", reason: "requested" })
+      expect(
+        chooseSandboxTarget({
+          target: { kind: "provider", providerId: "cloud" },
+          providers: both(empty, full),
+          minimum: "container",
+          demand: demand("derived"),
+        })
+      ).toEqual({ kind: "remote", providerId: "cloud", reason: "requested" })
+      expect(
+        chooseSandboxTarget({
+          target: undefined,
+          providers,
+          minimum: "container",
+          localOnly: true,
+          demand: demand("derived"),
+        })
+      ).toEqual({ kind: "local", reason: "attests-tier" })
+    })
+
+    it("a person's start counts the share kept for it as room", () => {
+      // 2.5 cores held: a derived start would eat into the person's core.
+      const busy = ledger({ cpuMillis: 2500 })
+      const providers = both(busy, empty)
+      expect(
+        chooseSandboxTarget({
+          target: undefined,
+          providers,
+          minimum: "container",
+          demand: demand("person"),
+        })
+      ).toEqual({ kind: "local", reason: "attests-tier" })
+      expect(
+        chooseSandboxTarget({
+          target: undefined,
+          providers,
+          minimum: "container",
+          demand: demand("derived"),
+        })
+      ).toEqual({ kind: "remote", providerId: "cloud", reason: "local-full" })
+    })
+  })
+})
+
+describe("startFitsNow", () => {
+  it("is unknown without a ledger", () => {
+    expect(startFitsNow(undefined, demand("person"))).toBeUndefined()
+  })
+
+  it("fits within the budget, a derived start within what the person's share leaves", () => {
+    expect(startFitsNow(ledger({ cpuMillis: 2000 }), demand("derived"))).toBe(true)
+    expect(startFitsNow(ledger({ cpuMillis: 2001 }), demand("derived"))).toBe(false)
+    expect(startFitsNow(ledger({ cpuMillis: 3000 }), demand("person"))).toBe(true)
+    expect(startFitsNow(ledger({ cpuMillis: 3001 }), demand("person"))).toBe(false)
+    expect(startFitsNow(ledger({ memoryMib: 6145 }), demand("person"))).toBe(false)
+  })
+
+  it("ignores a dimension the member does not budget", () => {
+    // The disk is unbudgeted: holding far more than the start asks blocks nothing.
+    expect(startFitsNow(ledger({ ephemeralStorageMib: 1_000_000 }), demand("derived"))).toBe(true)
+  })
+
+  it("does not fit behind a waiting start it would queue after", () => {
+    expect(startFitsNow(ledger({}, { waitingPerson: 1 }), demand("person"))).toBe(false)
+    expect(startFitsNow(ledger({}, { waitingDerived: 1 }), demand("derived"))).toBe(false)
+    // Derived waiters do not hold back a person.
+    expect(startFitsNow(ledger({}, { waitingDerived: 3 }), demand("person"))).toBe(true)
   })
 })

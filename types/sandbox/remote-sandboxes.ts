@@ -185,4 +185,37 @@ export interface SandboxProviderView {
   unavailableCode?: string
   limits?: SandboxProviderLimits
   usage?: { instances: number; sessions: number }
+  /**
+   * The member's capacity ledger (ADR-0269 C7). Absent from a member that
+   * keeps none, one whose budget could not be read, and older Hosts: `auto`
+   * placement then keeps the choice it makes without it.
+   */
+  capacity?: SandboxCapacityView
+}
+
+/** One amount per ledger dimension (ADR-0269 `Resources`). */
+export interface SandboxCapacityResources {
+  cpuMillis: number
+  memoryMib: number
+  ephemeralStorageMib: number
+  volumeMib: number
+  instances: number
+}
+
+/**
+ * A ledger's limit per dimension. `null` leaves the dimension unbudgeted: the
+ * member cannot enforce or measure it, so nothing waits on it.
+ */
+export type SandboxCapacityBudget = {
+  [Dimension in keyof SandboxCapacityResources]: number | null
+}
+
+/** A capacity ledger as it stands (`LedgerView` in `crates/cognia-sandbox-pool/src/capacity.rs`). */
+export interface SandboxCapacityView {
+  budget: SandboxCapacityBudget
+  held: SandboxCapacityResources
+  /** The share derived work cannot take, as applied (zero where the member is too small to keep it). */
+  reserved: SandboxCapacityResources
+  waitingPerson: number
+  waitingDerived: number
 }

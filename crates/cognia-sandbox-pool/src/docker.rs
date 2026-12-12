@@ -1382,6 +1382,13 @@ impl SandboxDriverStatus for DockerSandboxBackend {
             }
         })
     }
+
+    async fn capacity(&self) -> Option<crate::capacity::LedgerView> {
+        match self.remote.as_ref() {
+            Some(remote) => Some(remote.ledger.view()),
+            None => self.local_ledger().await.ok().map(CapacityLedger::view),
+        }
+    }
 }
 
 /// What preparing a local sandbox start yields, before the command is known:
@@ -4003,6 +4010,41 @@ pub(crate) mod tests {
             view.held.cpu_millis, 1500,
             "only the first start is charged"
         );
+        harness.backend.kill_all().await.unwrap();
+    }
+
+    // ADR-0269 C7: the status read a console and `auto` placement use shows
+    // the local ledger as it stands, the waiting start included.
+    #[tokio::test]
+    async fn the_driver_status_shows_the_local_ledger() {
+        let spec = spec(EgressTier::Off, None);
+        let harness = Harness::new(
+            admitted(spec.clone(), IsolationTier::Container),
+            report(vec![command("kiro-cli", None)], Vec::new()),
+            0,
+        );
+        room_for_one(&harness.api);
+        harness
+            .spawn(spawn_config("first", "kiro-cli", &[], &spec))
+            .await
+            .unwrap();
+        let backend = harness.backend.clone();
+        let sink = EmitterEventSink::new(harness.emitter.clone());
+        let config = spawn_config("second", "kiro-cli", &[], &spec);
+        let second = tokio::spawn(async move { backend.spawn_sandboxed(config, sink).await });
+        until_waiting(&harness.emitter, "second").await;
+
+        let status: &dyn SandboxDriverStatus = harness.backend.as_ref();
+        let view = status.capacity().await.expect("the local driver keeps a ledger");
+        assert_eq!(view, harness.backend.local_ledger().await.unwrap().view());
+        assert_eq!(
+            (view.held.cpu_millis, view.waiting_derived, view.waiting_person),
+            (1500, 1, 0)
+        );
+        assert_eq!(status.remote_usage(), None);
+
+        harness.backend.kill("second").await.unwrap();
+        assert!(second.await.unwrap().is_err());
         harness.backend.kill_all().await.unwrap();
     }
 

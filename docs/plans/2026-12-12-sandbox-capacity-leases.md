@@ -154,13 +154,27 @@
     - 退出原因看 Pod `status.reason`（`Evicted`、`DeadlineExceeded`）和容器 `lastState.terminated.reason`（`OOMKilled`）。
     - 用量只在装了 metrics API 时有采样值。
   - E2B：退出看超时和 kill 状态，用量看 sandbox metrics（采样）。
+- 数据来源核对（2026-12-12，对照官方文档和源码）：
+  - Docker（Engine API 1.57 `ContainerStats`、moby `daemon/stats_unix.go`）：
+    - `cpu_stats.cpu_usage.total_usage` 的单位是纳秒；cgroup v2 下由 `cpu.stat` 的 `usage_usec × 1000` 得到，是精确读数。
+    - cgroup v2 下没有 `memory_stats.max_usage` 和 `failcnt`。峰值内存只能读容器 cgroup 的 `memory.peak`（Linux 5.19 起），Host 读不到时取采样的 `usage − stats.inactive_file` 最大值，标为采样。
+    - OOM 看 `ContainerInspect` 的 `State.OOMKilled`，退出码看 `State.ExitCode`。
+  - Kubernetes（Pod v1 API 参考、kubelet `active_deadline.go`、`eviction/helpers.go`）：
+    - 驱逐：Pod `status.phase` 为 `Failed` 且 `status.reason` 为 `Evicted`。
+    - 截止：`activeDeadlineSeconds` 到期时 kubelet 写 `status.reason = DeadlineExceeded`。
+    - OOM：容器 `state.terminated.reason`（重启过的看 `lastState.terminated.reason`）为 `OOMKilled`，退出码 137。
+    - 用量只能来自 metrics API（`metrics.k8s.io`），是采样值；没装就标为不可用。
+  - E2B（E2B 文档 Sandbox metrics、lifecycle events API 与 webhooks）：
+    - 修正上面的写法：退出原因不靠轮询超时状态，读生命周期事件 `GET /events/sandboxes/{id}` 里 killed 事件的 `eventData.kill_reason`：`request` 对应 `stopped`，`timeout` 对应 `deadline`，`orphaned`、`admin`、`resume_failed`、`seal_failed`、`base_template_missing` 对应 `provider_lost`，`unknown` 原样记为驱动信息。事件只保留 7 天，要在运行结束时读取。
+    - 用量：`GET /sandboxes/{id}/metrics` 每 5 秒一个样本（`cpuUsedPct`、`cpuCount`、`memUsed` 字节等），第一个样本出来前返回空数组。峰值内存和累计 CPU 时间都标为采样。
+    - E2B 的 OOM 发生在微虚拟机内部，杀的是进程，不会结束 sandbox，所以 E2B 没有 `oom_killed` 这种退出。
 - 可恢复范围的矩阵（实现时按真实能力核对）：
 
-  | 驱动        | 文件                   | Agent 会话            | 运行中进程   |
-  | ----------- | ---------------------- | --------------------- | ------------ |
-  | 本机 Docker | 保留的停止容器可取回   | 取决于 Agent 协议续跑 | 不保留       |
-  | Kubernetes  | `emptyDir` 随 Pod 丢失 | 取决于 Agent 协议续跑 | 不保留       |
-  | E2B         | pause 时保留           | 取决于 Agent 协议续跑 | pause 时保留 |
+  | 驱动        | 文件                   | Agent 会话            | 运行中进程                                             |
+  | ----------- | ---------------------- | --------------------- | ------------------------------------------------------ |
+  | 本机 Docker | 保留的停止容器可取回   | 取决于 Agent 协议续跑 | 不保留                                                 |
+  | Kubernetes  | `emptyDir` 随 Pod 丢失 | 取决于 Agent 协议续跑 | 不保留                                                 |
+  | E2B         | pause 时保留           | 取决于 Agent 协议续跑 | 只有带内存的完整 pause 保留；仅文件系统的 pause 不保留 |
 
 - 存储与展示：
   - 回执挂在运行的租约上，通过 sink 上报，并随运行记录保存。
@@ -216,4 +230,8 @@
     - Host 通道和 IM 走远程运行服务，需要在 `RemoteRunRequest` 上带来源。这几个文件另一会话正在改。
     - 用户点名的 issue 运行经 squads 派发，需要沿 team run 传递来源。
   - 顺带修复 C3 的缺陷：桌面编辑 provider 时会丢掉 `maxCpuMillis` 等容量字段，现在原样保留。
-- 待做：C4 剩余入口、C7、C8、C9。
+- C7 `auto` 按账本选成员：
+  - Rust：`SandboxDriverStatus::capacity()` 返回账本视图，本机驱动读本机账本，远程成员读自己的账本。`ProviderView.capacity` 随驱动状态下发，响应 schema 补了 `capacity` 和 `SandboxCapacityResources`。
+  - TS：`startFitsNow` 按账本自己的准入规则判断：person 可以用到预算上限，derived 只能用到预算减保留份额。有可能排在前面的启动在等待时，一律算放不下（偏保守）。
+  - `placeOnTarget` 用 catalog 的尺寸档给启动计价，来源取 person 持有。只有本机已知放不下、而默认远程已知放得下时，才改派到远程，原因是 `local-full`。都放不下或不知道时，仍在本机排队。显式指定的目标和只能在本机跑的任务不改派。
+- 待做：C4 剩余入口、C8、C9。

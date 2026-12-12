@@ -33,6 +33,7 @@ import {
 } from "./run-environment"
 import {
   __resetSpawnPlacementsForTests,
+  holdPersonSpawn,
   pendingSpawnPlacementIds,
   registerSpawnPlacement,
   spawnPlacementFor,
@@ -472,6 +473,61 @@ describe("sandbox targets (ADR-0221)", () => {
     })
     if (outcome.kind !== "placed") throw new Error("unreachable")
     expect(outcome.placement.provider).toBeUndefined()
+  })
+
+  // ADR-0269 C7: the catalog's size class prices the start against each
+  // member's ledger, in the band the agent's person hold puts it in.
+  it("moves auto off a local driver with no room for the start, unless a person's share covers it", async () => {
+    const none = { cpuMillis: 0, memoryMib: 0, ephemeralStorageMib: 0, volumeMib: 0, instances: 0 }
+    const ledger = (cpuMillis: number) => ({
+      budget: {
+        cpuMillis: 4000,
+        memoryMib: null,
+        ephemeralStorageMib: null,
+        volumeMib: null,
+        instances: null,
+      },
+      held: { ...none, cpuMillis },
+      reserved: { ...none, cpuMillis: 1000 },
+      waitingPerson: 0,
+      waitingDerived: 0,
+    })
+    const providers = status([
+      view("local", { capacity: ledger(2500) }),
+      view("cloud", { isDefault: true, capacity: ledger(0) }),
+    ])
+
+    await expect(
+      prepareRunEnvironment(request(), targeted(undefined, { driverStatus: providers }))
+    ).resolves.toMatchObject({
+      kind: "placed",
+      placement: { provider: "cloud", workspace: WORKSPACE },
+      target: { kind: "remote", providerId: "cloud", reason: "local-full" },
+    })
+
+    const release = holdPersonSpawn("agent-1")
+    try {
+      await expect(
+        prepareRunEnvironment(request(), targeted(undefined, { driverStatus: providers }))
+      ).resolves.toMatchObject({
+        kind: "placed",
+        target: { kind: "local", reason: "attests-tier" },
+      })
+    } finally {
+      release()
+    }
+
+    // A size class no catalog entry prices asks nothing: the choice stays as before.
+    const unpriced = await prepareRunEnvironment(request(), targeted(undefined))
+    expect(unpriced.kind).toBe("placed")
+    await expect(
+      placeOnTarget(
+        unpriced,
+        { runtime: { source: { kind: "auto" }, updatedAt: 0 }, policy: undefined },
+        request(),
+        { driverStatus: providers }
+      )
+    ).resolves.toMatchObject({ kind: "placed", target: { kind: "local", reason: "attests-tier" } })
   })
 
   it("refuses a provider the Host does not have rather than run elsewhere", async () => {

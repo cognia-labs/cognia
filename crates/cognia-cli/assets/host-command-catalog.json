@@ -23718,6 +23718,139 @@
                     "instances",
                     "sessions"
                   ]
+                },
+                "capacity": {
+                  "type": "object",
+                  "description": "The member's capacity ledger (ADR-0269). Absent when it keeps none or its budget could not be read.",
+                  "properties": {
+                    "budget": {
+                      "type": "object",
+                      "description": "A limit per dimension; null leaves it unbudgeted.",
+                      "properties": {
+                        "cpuMillis": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0
+                        },
+                        "memoryMib": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0
+                        },
+                        "ephemeralStorageMib": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0
+                        },
+                        "volumeMib": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0
+                        },
+                        "instances": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "cpuMillis",
+                        "memoryMib",
+                        "ephemeralStorageMib",
+                        "volumeMib",
+                        "instances"
+                      ]
+                    },
+                    "held": {
+                      "type": "object",
+                      "properties": {
+                        "cpuMillis": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "memoryMib": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "ephemeralStorageMib": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "volumeMib": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "instances": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "cpuMillis",
+                        "memoryMib",
+                        "ephemeralStorageMib",
+                        "volumeMib",
+                        "instances"
+                      ]
+                    },
+                    "reserved": {
+                      "type": "object",
+                      "properties": {
+                        "cpuMillis": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "memoryMib": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "ephemeralStorageMib": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "volumeMib": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "instances": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "cpuMillis",
+                        "memoryMib",
+                        "ephemeralStorageMib",
+                        "volumeMib",
+                        "instances"
+                      ]
+                    },
+                    "waitingPerson": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "waitingDerived": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "budget",
+                    "held",
+                    "reserved",
+                    "waitingPerson",
+                    "waitingDerived"
+                  ]
                 }
               },
               "required": [
@@ -118837,5 +118970,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "75e96cf0e70d565ff57a1a7043b61162d53309b761cb57f3002d6e8c48bc082d"
+  "catalogHash": "2902171b94dbe9f1b9d0cef6b42fcc8a1b36723857ba43b7cf4d150447f6fb9c"
 }

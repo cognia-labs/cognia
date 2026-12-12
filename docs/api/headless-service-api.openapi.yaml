@@ -55237,6 +55237,105 @@ paths:
                           required:
                             - instances
                             - sessions
+                        capacity:
+                          type: object
+                          description: The member's capacity ledger (ADR-0269). Absent when it keeps none or its budget could not be read.
+                          properties:
+                            budget:
+                              type: object
+                              description: A limit per dimension; null leaves it unbudgeted.
+                              properties:
+                                cpuMillis:
+                                  type:
+                                    - integer
+                                    - "null"
+                                  minimum: 0
+                                memoryMib:
+                                  type:
+                                    - integer
+                                    - "null"
+                                  minimum: 0
+                                ephemeralStorageMib:
+                                  type:
+                                    - integer
+                                    - "null"
+                                  minimum: 0
+                                volumeMib:
+                                  type:
+                                    - integer
+                                    - "null"
+                                  minimum: 0
+                                instances:
+                                  type:
+                                    - integer
+                                    - "null"
+                                  minimum: 0
+                              required:
+                                - cpuMillis
+                                - memoryMib
+                                - ephemeralStorageMib
+                                - volumeMib
+                                - instances
+                            held:
+                              type: object
+                              properties:
+                                cpuMillis:
+                                  type: integer
+                                  minimum: 0
+                                memoryMib:
+                                  type: integer
+                                  minimum: 0
+                                ephemeralStorageMib:
+                                  type: integer
+                                  minimum: 0
+                                volumeMib:
+                                  type: integer
+                                  minimum: 0
+                                instances:
+                                  type: integer
+                                  minimum: 0
+                              required:
+                                - cpuMillis
+                                - memoryMib
+                                - ephemeralStorageMib
+                                - volumeMib
+                                - instances
+                            reserved:
+                              type: object
+                              properties:
+                                cpuMillis:
+                                  type: integer
+                                  minimum: 0
+                                memoryMib:
+                                  type: integer
+                                  minimum: 0
+                                ephemeralStorageMib:
+                                  type: integer
+                                  minimum: 0
+                                volumeMib:
+                                  type: integer
+                                  minimum: 0
+                                instances:
+                                  type: integer
+                                  minimum: 0
+                              required:
+                                - cpuMillis
+                                - memoryMib
+                                - ephemeralStorageMib
+                                - volumeMib
+                                - instances
+                            waitingPerson:
+                              type: integer
+                              minimum: 0
+                            waitingDerived:
+                              type: integer
+                              minimum: 0
+                          required:
+                            - budget
+                            - held
+                            - reserved
+                            - waitingPerson
+                            - waitingDerived
                       required:
                         - id
                         - driver

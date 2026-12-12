@@ -66,6 +66,11 @@ pub struct ProviderView {
     pub limits: Option<ProviderLimitsView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<RemoteUsage>,
+    /// The member's capacity ledger (ADR-0269 C7), which `auto` placement
+    /// reads to prefer a member that has room now. Absent when the member
+    /// keeps none or its budget could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<crate::capacity::LedgerView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -218,6 +223,7 @@ impl ProviderSet {
                     idle_timeout_secs: limits.idle_timeout.as_secs(),
                 }),
                 usage: member.status.remote_usage(),
+                capacity: member.status.capacity().await,
             });
         }
         views
@@ -876,6 +882,7 @@ mod tests {
         registered: Mutex<Vec<String>>,
         released: Mutex<Vec<(String, Vec<String>)>>,
         unreachable: bool,
+        capacity: Option<crate::capacity::LedgerView>,
     }
 
     #[async_trait]
@@ -967,6 +974,9 @@ mod tests {
                 ));
             }
             Ok(self.tiers.clone())
+        }
+        async fn capacity(&self) -> Option<crate::capacity::LedgerView> {
+            self.capacity.clone()
         }
     }
 
@@ -1280,9 +1290,17 @@ mod tests {
     #[tokio::test]
     async fn the_console_sees_every_member_and_which_one_is_unreachable() {
         let (local, _) = member("local", "docker", false);
+        let ledger = crate::capacity::CapacityLedger::new(
+            crate::capacity::Budget {
+                instances: Some(2),
+                ..Default::default()
+            },
+            crate::capacity::Resources::default(),
+        );
         let down = Arc::new(Member {
             driver: "kubernetes",
             unreachable: true,
+            capacity: Some(ledger.view()),
             ..Default::default()
         });
         let cluster = ProviderMember {
@@ -1308,8 +1326,10 @@ mod tests {
             Some("sandbox_provider_unreachable")
         );
         assert_eq!(cluster.limits.unwrap().max_concurrent, 2);
+        assert_eq!(cluster.capacity, Some(ledger.view()), "the member's ledger as it stands");
         let local = views.iter().find(|view| view.id == "local").unwrap();
         assert!(!local.remote && local.reachable && local.limits.is_none());
+        assert!(local.capacity.is_none(), "a member without a ledger shows none");
         assert_eq!(set.driver(), "docker");
     }
 }

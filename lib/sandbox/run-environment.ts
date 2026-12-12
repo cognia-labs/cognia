@@ -57,7 +57,7 @@ import {
   evaluateWorkspaceConfig,
   type WorkspaceConfigVerdict,
 } from "@/lib/project-environment/workspace-config-trust"
-import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
+import type { EnvironmentCatalogView, SizeClassView } from "@/types/sandbox/environment-catalog"
 
 import {
   isolationMandatory,
@@ -66,12 +66,17 @@ import {
   type SandboxPlacementOutcome,
 } from "./environment-placement"
 import type { RemoteWorkspaceResult } from "./remote-workspace"
-import { chooseSandboxTarget, type SandboxTargetChoice } from "./sandbox-target"
+import {
+  chooseSandboxTarget,
+  type SandboxStartDemand,
+  type SandboxTargetChoice,
+} from "./sandbox-target"
 import {
   clearSpawnPlacement,
   placementIdentity,
   registerSpawnPlacement,
   spawnedPlacementDigest,
+  spawnOriginFor,
 } from "./spawn-placement-registry"
 
 export interface RunEnvironmentRequest {
@@ -313,8 +318,33 @@ export async function prepareRunEnvironment(
     sandboxPlacementFrom(resolution, effectiveProject),
     effectiveProject,
     request,
-    sources
+    sources,
+    catalog.sizeClasses
   )
+}
+
+/**
+ * What a placed start asks a ledger for: one instance of its spec's size
+ * class, in the band its person hold puts it in (ADR-0269). `undefined` when
+ * the catalog does not list the class, so capacity plays no part.
+ */
+function startDemand(
+  sizeClassId: string,
+  sizeClasses: readonly SizeClassView[],
+  agentId: string
+): SandboxStartDemand | undefined {
+  const size = sizeClasses.find((candidate) => candidate.id === sizeClassId)
+  if (!size) return undefined
+  return {
+    resources: {
+      cpuMillis: size.cpuMillis,
+      memoryMib: size.memoryMib,
+      ephemeralStorageMib: size.ephemeralStorageMib,
+      volumeMib: size.volumeMib,
+      instances: 1,
+    },
+    origin: spawnOriginFor(agentId),
+  }
 }
 
 /**
@@ -326,12 +356,16 @@ export async function prepareRunEnvironment(
  * decides. A target that names a driver is not guessed at: `local` stays
  * local, and a named provider is sent there and refused by the Host if it
  * has no such provider.
+ *
+ * `sizeClasses` (the catalog's) price the start, so `auto` can prefer the
+ * member with room for it now (ADR-0269 C7).
  */
 export async function placeOnTarget(
   outcome: SandboxPlacementOutcome,
   project: PlacementProjectInput,
   request: Pick<RunEnvironmentRequest, "agentId" | "executionRoot" | "requiresLocalDriver">,
-  sources: Pick<RunEnvironmentSources, "driverStatus" | "remoteWorkspace">
+  sources: Pick<RunEnvironmentSources, "driverStatus" | "remoteWorkspace">,
+  sizeClasses: readonly SizeClassView[] = []
 ): Promise<SandboxPlacementOutcome> {
   if (outcome.kind !== "placed") return outcome
   const target = project.runtime?.target
@@ -348,7 +382,13 @@ export async function placeOnTarget(
   const localOnly = request.requiresLocalDriver === true
   const choice: SandboxTargetChoice =
     providers !== undefined
-      ? chooseSandboxTarget({ target, providers, minimum, localOnly })
+      ? chooseSandboxTarget({
+          target,
+          providers,
+          minimum,
+          localOnly,
+          demand: startDemand(outcome.placement.spec.sizeClassId, sizeClasses, request.agentId),
+        })
       : target?.kind === "provider"
         ? localOnly
           ? {

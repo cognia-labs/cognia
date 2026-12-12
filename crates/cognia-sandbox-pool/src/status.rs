@@ -37,6 +37,14 @@ pub trait SandboxDriverStatus: Send + Sync {
     fn remote_usage(&self) -> Option<RemoteUsage> {
         None
     }
+
+    /// The driver's capacity ledger as it stands (ADR-0269): what is held,
+    /// what the person's share keeps back, and who waits. `None` for a driver
+    /// that keeps no ledger, or one whose budget could not be read, so `auto`
+    /// placement keeps the choice it would make without it.
+    async fn capacity(&self) -> Option<crate::capacity::LedgerView> {
+        None
+    }
 }
 
 /// What a remote provider is running for this Host right now.

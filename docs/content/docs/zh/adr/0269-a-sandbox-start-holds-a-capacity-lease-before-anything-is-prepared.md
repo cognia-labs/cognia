@@ -89,6 +89,8 @@ Host 的 provider 集合（`ProviderSet`，包括本机驱动）里每个成员�
 
 `chooseSandboxTarget` 读取每个成员的账本视图。`auto` 下的候选仍是 ADR-0221 已经允许的两个：本机驱动和默认远程 provider，各自都要满足 spec 的最低隔离档位。两个都合格时，优先选现在就放得下的那个。都放不下时，在 ADR-0221 原本会选的成员上排队。项目显式指定成员（`local` 或 `provider`）时，始终在那个成员上排队。不会为了少等一会儿，把启动换到更低档位的成员，或者换到 `auto` 本来就不能用的成员。
 
+“现在就放得下”用的是账本自己的准入规则，读的是成员的 `capacity` 视图（`lib/sandbox/sandbox-target.ts` 的 `startFitsNow`）。请求量是 spec 尺寸档的一个实例，按 catalog 计价，所在的档由这次启动的 person 持有决定。判断偏保守：只要有可能排在它前面的启动正在等待，就算放不下。没有报告账本的成员（预算读不到，或是旧版 Host）不算放得下，因此不会因为有空间而被优先选中。
+
 ### 6. 多个 Host 共用一个 provider：先用显式份额
 
 账本属于持有它的那个 Host。多个 Host 共用一个 provider 时，每个 Host 配置的上限就是**它的份额**。运维要让各份额加起来不超过 provider 的总量。加错了，provider 的配额拒绝（决定 1）会把它变成等待，而不是迟到的 fault。

@@ -63,7 +63,11 @@ export type SandboxPlacementOutcome =
 /** Where a placed spawn runs, for the trace and the runtime panel. */
 export type PlacedTarget =
   | { kind: "local"; reason: "only-driver" | "requested" | "attests-tier" }
-  | { kind: "remote"; providerId: string; reason: "requested" | "default-provider" }
+  | {
+      kind: "remote"
+      providerId: string
+      reason: "requested" | "default-provider" | "local-full"
+    }
 
 export interface PlacementProjectInput {
   runtime: ProjectRuntimeSelection | undefined

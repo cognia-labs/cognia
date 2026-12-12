@@ -449,6 +449,60 @@
             }
           },
           "required": ["instances", "sessions"]
+        },
+        "capacity": {
+          "type": "object",
+          "description": "The member's capacity ledger (ADR-0269). Absent when it keeps none or its budget could not be read.",
+          "properties": {
+            "budget": {
+              "type": "object",
+              "description": "A limit per dimension; null leaves it unbudgeted.",
+              "properties": {
+                "cpuMillis": {
+                  "type": ["integer", "null"],
+                  "minimum": 0
+                },
+                "memoryMib": {
+                  "type": ["integer", "null"],
+                  "minimum": 0
+                },
+                "ephemeralStorageMib": {
+                  "type": ["integer", "null"],
+                  "minimum": 0
+                },
+                "volumeMib": {
+                  "type": ["integer", "null"],
+                  "minimum": 0
+                },
+                "instances": {
+                  "type": ["integer", "null"],
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "cpuMillis",
+                "memoryMib",
+                "ephemeralStorageMib",
+                "volumeMib",
+                "instances"
+              ]
+            },
+            "held": {
+              "$ref": "#/$defs/SandboxCapacityResources"
+            },
+            "reserved": {
+              "$ref": "#/$defs/SandboxCapacityResources"
+            },
+            "waitingPerson": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "waitingDerived": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": ["budget", "held", "reserved", "waitingPerson", "waitingDerived"]
         }
       },
       "required": [
@@ -460,6 +514,32 @@
         "availableTiers",
         "capabilities"
       ]
+    },
+    "SandboxCapacityResources": {
+      "type": "object",
+      "properties": {
+        "cpuMillis": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memoryMib": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ephemeralStorageMib": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "volumeMib": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "instances": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["cpuMillis", "memoryMib", "ephemeralStorageMib", "volumeMib", "instances"]
     },
     "TaskDeliveryRecord": {
       "additionalProperties": false,

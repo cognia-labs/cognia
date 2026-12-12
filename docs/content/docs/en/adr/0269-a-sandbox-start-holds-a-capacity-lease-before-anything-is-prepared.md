@@ -89,6 +89,8 @@ Admission never preempts a running lease. A person's start waits at most until o
 
 `chooseSandboxTarget` reads each member's ledger view. Under `auto`, the candidates stay the two ADR-0221 already allows: the local driver and the default remote provider, each only if it attests the spec's minimum tier. When both qualify, it prefers the one whose ledger fits the request now. When neither fits, it queues on the one ADR-0221 would have picked. A project that names a member (`local` or `provider`) always queues on that member. No start moves to a member of a lower tier, or to a member `auto` was never allowed to use, to avoid a wait.
 
+"Fits now" is the ledger's own admission rule, read from the member's `capacity` view (`startFitsNow` in `lib/sandbox/sandbox-target.ts`). The request is one instance of the spec's size class, priced from the catalog, in the band the start's person hold puts it in. The check is conservative: any start already waiting that it could queue behind counts as no room. A member that reports no ledger (its budget could not be read, or an older Host) is not known to fit, so it is never preferred for room.
+
 ### 6. Several Hosts sharing one provider: explicit shares first
 
 A ledger is local to the Host that owns it. When several Hosts use one provider, each Host's configured limits are **its share**. The operator sizes the shares so they sum to no more than the provider holds. If the sum is wrong, the provider's quota refusal (decision 1) turns it into a wait, not a late fault.
