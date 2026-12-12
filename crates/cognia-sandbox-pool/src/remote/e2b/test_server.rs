@@ -145,6 +145,13 @@ struct FakeState {
     scripts: HashMap<String, ProcessScript>,
     echoes: HashMap<u32, mpsc::UnboundedSender<EchoInput>>,
     live: BTreeSet<u32>,
+    /// `SandboxMetric` items served for a sandbox while it exists.
+    metrics: HashMap<String, Vec<Value>>,
+    /// Lifecycle events by sandbox, oldest first; they outlive the sandbox.
+    events: HashMap<String, Vec<Value>>,
+    /// How many event reads still answer empty, as E2B's asynchronous
+    /// recording does right after a sandbox ends.
+    events_lag: u32,
 }
 
 type Shared = Arc<Mutex<FakeState>>;
@@ -293,6 +300,9 @@ impl FakeE2b {
             scripts: HashMap::new(),
             echoes: HashMap::new(),
             live: BTreeSet::new(),
+            metrics: HashMap::new(),
+            events: HashMap::new(),
+            events_lag: 0,
         }));
         let app = axum::Router::new()
             .fallback(handle)
@@ -360,6 +370,30 @@ impl FakeE2b {
 
     pub(super) fn sandbox_ids(&self) -> Vec<String> {
         self.state.lock().sandboxes.keys().cloned().collect()
+    }
+
+    pub(super) fn set_metrics(&self, id: &str, metrics: Vec<Value>) {
+        self.state.lock().metrics.insert(id.into(), metrics);
+    }
+
+    /// End `id` as E2B does: the sandbox goes, and a killed event with
+    /// `reason` is recorded, readable after `lag` empty reads.
+    pub(super) fn kill(&self, id: &str, reason: &str, lag: u32) {
+        let mut guard = self.state.lock();
+        guard.sandboxes.remove(id);
+        guard.events_lag = lag;
+        guard.events.entry(id.into()).or_default().push(json!({
+            "id": "6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f",
+            "version": "v2",
+            "type": "sandbox.lifecycle.killed",
+            "timestamp": "2026-12-13T00:00:00Z",
+            "eventData": { "kill_reason": reason },
+            "sandboxId": id,
+            "sandboxExecutionId": "exec",
+            "sandboxTemplateId": "tpl",
+            "sandboxBuildId": "build",
+            "sandboxTeamId": "6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f",
+        }));
     }
 
     pub(super) fn set_page_size(&self, size: usize) {
@@ -527,6 +561,47 @@ fn route(state: &Shared, request: &Recorded) -> Response {
                 }
                 None => error(404, "sandbox not found"),
             }
+        }
+        ("GET", ["sandboxes", id, "metrics"]) => {
+            let guard = state.lock();
+            if !guard.sandboxes.contains_key(*id) {
+                return error(404, "sandbox not found");
+            }
+            let metrics = guard.metrics.get(*id).cloned().unwrap_or_default();
+            json_response(200, Value::Array(metrics))
+        }
+        ("GET", ["events", "sandboxes", id]) => {
+            let query: Vec<(String, String)> = url::form_urlencoded::parse(
+                request.query.as_deref().unwrap_or_default().as_bytes(),
+            )
+            .into_owned()
+            .collect();
+            let types: Vec<&str> = query
+                .iter()
+                .filter(|(key, _)| key == "types")
+                .map(|(_, value)| value.as_str())
+                .collect();
+            let limit = query
+                .iter()
+                .find(|(key, _)| key == "limit")
+                .and_then(|(_, value)| value.parse::<usize>().ok())
+                .unwrap_or(10);
+            let mut guard = state.lock();
+            if guard.events_lag > 0 {
+                guard.events_lag -= 1;
+                return json_response(200, json!([]));
+            }
+            let events: Vec<Value> = guard
+                .events
+                .get(*id)
+                .into_iter()
+                .flatten()
+                .rev()
+                .filter(|event| types.is_empty() || types.iter().any(|kind| event["type"] == *kind))
+                .take(limit)
+                .cloned()
+                .collect();
+            json_response(200, Value::Array(events))
         }
         ("DELETE", ["sandboxes", id]) => match state.lock().sandboxes.remove(*id) {
             Some(_) => empty(204),

@@ -105,7 +105,7 @@ Host 的 provider 集合（`ProviderSet`，包括本机驱动）里每个成员�
 - **等待：** 排队时长、等待的维度、来源档。
 - **启动：** 冷启动还是温启动（新实例、加入运行中的持久运行时、重新启动已停止的持久运行时、从快照恢复），以及准备耗时。
 - **用量：** 驱动能读到时，记录峰值内存和累计 CPU 时间。Docker 的 stats API 给出累计 CPU（`cpu_usage.total_usage`）。cgroup v1 上它给出 cgroup 自己记录的峰值（`max_usage`），是精确读数。cgroup v2 上它不给峰值，峰值内存取采样到的最高用量减去可回收的页缓存，并标注为采样值。不读容器 cgroup 的 `memory.peak`：容器停止后 cgroup 就没了，而运行在容器里或虚拟机后面的 Host 根本读不到。持久运行时上的会话和其他会话共用容器，用量标为不可用。Kubernetes（装了 metrics API 时）和 E2B（它的 sandbox metrics）只有采样值，同样标注。其余情况标为不可用。
-- **退出原因：** `completed`、`stopped`、`oom_killed`、`evicted`、`deadline`、`idle_reclaimed`、`provider_lost` 之一，附带驱动的原始信息。provider 自己给出的结束原因（Kubernetes 的驱逐或 `activeDeadlineSeconds` 到期）优先于进程的退出。provider 回答沙箱已不存在时记为 `provider_lost`。驱动没有记录运行如何结束时，不写原因。
+- **退出原因：** `completed`、`stopped`、`oom_killed`、`evicted`、`deadline`、`idle_reclaimed`、`provider_lost` 之一，附带驱动的原始信息。provider 自己给出的结束原因（Kubernetes 的驱逐或 `activeDeadlineSeconds` 到期，E2B 的 `kill_reason`）优先于进程的退出。provider 回答沙箱已不存在时记为 `provider_lost`。驱动没有记录运行如何结束时，不写原因。
 - **还剩什么：** 文件、Agent 会话、运行中的进程能否恢复，按驱动的真实能力填写。依据是 Docker 停止的容器、E2B 暂停、Kubernetes `emptyDir`（随 Pod 丢失）和协议续跑。
 
 ## 后果

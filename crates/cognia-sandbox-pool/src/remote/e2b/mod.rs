@@ -12,6 +12,11 @@
 //!   ownership as sandbox metadata, inspection and deletion through the REST
 //!   API ([`api`]), retained runtimes as pause and resume.
 //!
+//! A run's receipt (ADR-0269 C8) reads the sandbox's metrics while it runs
+//! and, once it is gone, the `kill_reason` of its killed lifecycle event.
+//! E2B's out-of-memory killer acts inside the microVM and ends a process,
+//! not the sandbox, so no run here ends as an OOM kill.
+//!
 //! Every process runs as root (E2B's `user: 'root'`). The account's API key is
 //! resolved by the Host and never logged; envd access tokens live only in the
 //! in-memory connection cache, filled from the create response or, for a
@@ -33,10 +38,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use cognia_environment::spec::{EgressTier, IsolationTier};
 use cognia_external_agent::container_backend::{
-    is_owned, validate_deployment_id, ContainerApi, OwnedContainer, OwnedVolume, RegistryAuth,
-    RunnerEvent, RunnerExecSpec, RunnerRunError, RunnerSpec, RunningRunner, RuntimeContainerState,
-    SandboxDockerApi, VolumeRemoval, DEPLOYMENT_LABEL, OWNER_LABEL, OWNER_VALUE,
+    is_owned, validate_deployment_id, ContainerApi, ContainerExitState, OwnedContainer,
+    OwnedVolume, ProviderEnd, RegistryAuth, RunnerEvent, RunnerExecSpec, RunnerRunError,
+    RunnerSpec, RunningRunner, RuntimeContainerState, SandboxDockerApi, UsageSample, VolumeRemoval,
+    DEPLOYMENT_LABEL, OWNER_LABEL, OWNER_VALUE,
 };
+use cognia_external_agent::sandbox_receipt::ExitReason;
 use cognia_external_agent::sandbox_routing_backend::SandboxSpawnError;
 use cognia_sandboxd::layout::{BIN_DIR, INJECTION_ROOT, WORKSPACE_ROOT};
 use schemars::JsonSchema;
@@ -45,7 +52,10 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, watch};
 use url::Url;
 
-use self::api::{ApiClient, ApiError, CreatedSandbox, PauseOutcome, SandboxInfo, SpawnErrorExt};
+use self::api::{
+    ApiClient, ApiError, CreatedSandbox, PauseOutcome, SandboxInfo, SandboxMetric, SpawnErrorExt,
+    SANDBOX_KILLED_EVENT,
+};
 use self::bundle::BundleSource;
 use self::envd::{
     EndStatus, EnvdEndpoint, EnvdError, ProcessEvent, ProcessInput, ProcessStream, StartSpec,
@@ -159,6 +169,9 @@ struct Tuning {
     verify_timeout: Duration,
     /// Plain HTTP to the bundle registry (a loopback test registry only).
     bundle_registry_insecure: bool,
+    /// Between reads of a gone sandbox's killed event, which E2B records
+    /// asynchronously.
+    event_retry: Duration,
 }
 
 impl Default for Tuning {
@@ -169,6 +182,7 @@ impl Default for Tuning {
             start_timeout: Duration::from_secs(60),
             verify_timeout: Duration::from_secs(120),
             bundle_registry_insecure: false,
+            event_retry: Duration::from_secs(2),
         }
     }
 }
@@ -202,6 +216,39 @@ impl fmt::Debug for E2bProvider {
             .field("deployment_id", &self.deployment_id)
             .field("api", &self.api)
             .finish_non_exhaustive()
+    }
+}
+
+/// How many times a gone sandbox's killed event is looked for.
+const KILLED_EVENT_READS: u32 = 3;
+/// How far back a usage read asks for metrics; envd records one every few
+/// seconds, and a window without a start is the sandbox's whole life.
+const METRICS_WINDOW_SECS: u64 = 30;
+
+/// The run's end a killed event names (`eventData.kill_reason`). A request
+/// is someone stopping it, a timeout its lifetime running out; anything else
+/// (an admin, an orphaned or vanished node, a guest that powered off, a
+/// reason E2B adds later) is the provider losing it.
+fn killed_end(reason: &str) -> ProviderEnd {
+    ProviderEnd {
+        reason: match reason {
+            "request" => ExitReason::Stopped,
+            "timeout" => ExitReason::Deadline,
+            _ => ExitReason::ProviderLost,
+        },
+        detail: Some(format!("kill_reason={reason}")),
+    }
+}
+
+/// A metrics sample as a receipt reads it: memory without the page cache,
+/// and the CPU rate across all cores in millicores.
+fn metric_usage(sample: &SandboxMetric) -> UsageSample {
+    let millicores = sample.cpu_used_pct * f64::from(sample.cpu_count) * 10.0;
+    UsageSample {
+        memory_used_bytes: Some(sample.mem_used),
+        cpu_millicores: (millicores.is_finite() && millicores >= 0.0)
+            .then(|| millicores.round() as u64),
+        ..UsageSample::default()
     }
 }
 
@@ -1113,6 +1160,66 @@ impl SandboxDockerApi for E2bProvider {
         }
     }
 
+    /// A sandbox that is still there ended no run; its process did. One
+    /// that is gone says why in its killed event, read a few times because
+    /// E2B records events asynchronously. Without one it was lost.
+    async fn exit_state(&self, id: &str) -> Result<Option<ContainerExitState>, String> {
+        if validate_sandbox_id(id).is_err() {
+            return Ok(None);
+        }
+        if self
+            .api
+            .get_sandbox(id)
+            .await
+            .map_err(|error| format!("reading E2B sandbox {id}: {error}"))?
+            .is_some()
+        {
+            return Ok(Some(ContainerExitState::default()));
+        }
+        for attempt in 0..KILLED_EVENT_READS {
+            if attempt > 0 {
+                tokio::time::sleep(self.tuning.event_retry).await;
+            }
+            let events = self
+                .api
+                .sandbox_events(id, SANDBOX_KILLED_EVENT, 1)
+                .await
+                .map_err(|error| format!("reading E2B sandbox {id}'s events: {error}"))?;
+            if let Some(event) = events.first() {
+                return Ok(Some(ContainerExitState {
+                    ended: Some(killed_end(event.kill_reason().unwrap_or("unknown"))),
+                    ..ContainerExitState::default()
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The newest metrics sample of the last [`METRICS_WINDOW_SECS`]. A
+    /// sandbox with none yet (just started, or paused) reads as an empty
+    /// sample, so sampling goes on.
+    async fn usage_sample(&self, id: &str) -> Result<Option<UsageSample>, String> {
+        if validate_sandbox_id(id).is_err() {
+            return Ok(None);
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let since = i64::try_from(now.saturating_sub(METRICS_WINDOW_SECS)).unwrap_or(0);
+        let samples = self
+            .api
+            .sandbox_metrics(id, since)
+            .await
+            .map_err(|error| format!("reading E2B sandbox {id}'s metrics: {error}"))?;
+        Ok(samples.map(|samples| {
+            samples
+                .iter()
+                .max_by_key(|sample| sample.timestamp_unix)
+                .map(metric_usage)
+                .unwrap_or_default()
+        }))
+    }
+
     async fn exec_runtime(&self, spec: RunnerExecSpec) -> Result<RunningRunner, String> {
         let id = spec.container_id.clone();
         let (cmd, args) = spec
@@ -1203,6 +1310,7 @@ mod tests {
             start_timeout: Duration::from_secs(10),
             verify_timeout: Duration::from_secs(10),
             bundle_registry_insecure: true,
+            event_retry: Duration::from_millis(5),
         }
     }
 
@@ -1224,6 +1332,142 @@ mod tests {
         )
         .unwrap();
         (provider, domains)
+    }
+
+    // -- run receipts (ADR-0269 C8) ------------------------------------------
+
+    #[test]
+    fn a_killed_event_names_a_stop_a_deadline_or_a_lost_sandbox() {
+        for (reason, exit) in [
+            ("request", ExitReason::Stopped),
+            ("timeout", ExitReason::Deadline),
+            ("orphaned", ExitReason::ProviderLost),
+            ("ended_on_node", ExitReason::ProviderLost),
+            ("guest_poweroff", ExitReason::ProviderLost),
+            ("unknown", ExitReason::ProviderLost),
+            ("a_reason_added_later", ExitReason::ProviderLost),
+        ] {
+            assert_eq!(
+                killed_end(reason),
+                ProviderEnd {
+                    reason: exit,
+                    detail: Some(format!("kill_reason={reason}")),
+                },
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_metrics_sample_is_memory_without_cache_and_a_rate_across_all_cores() {
+        let usage = metric_usage(&SandboxMetric {
+            timestamp_unix: 1,
+            cpu_count: 2,
+            cpu_used_pct: 37.5,
+            mem_used: 512 << 20,
+        });
+        assert_eq!(
+            usage,
+            UsageSample {
+                memory_used_bytes: Some(512 << 20),
+                cpu_millicores: Some(750),
+                ..UsageSample::default()
+            }
+        );
+        let unreadable = metric_usage(&SandboxMetric {
+            cpu_count: 2,
+            cpu_used_pct: f64::NAN,
+            ..SandboxMetric::default()
+        });
+        assert_eq!(unreadable.cpu_millicores, None);
+    }
+
+    fn metric(at: i64, cpu_used_pct: f64, mem_used: u64) -> Value {
+        json!({
+            "timestamp": "2026-12-13T00:00:00Z",
+            "timestampUnix": at,
+            "cpuCount": 2,
+            "cpuUsedPct": cpu_used_pct,
+            "memUsed": mem_used,
+            "memTotal": 2_147_483_648_u64,
+            "memCache": 1_000,
+            "diskUsed": 1,
+            "diskTotal": 2,
+        })
+    }
+
+    #[tokio::test]
+    async fn usage_is_the_newest_recent_sample_and_a_gone_sandbox_has_none() {
+        let fake = FakeE2b::start().await;
+        let (provider, _) = provider(&fake);
+        let id = fake.add_sandbox("running", BTreeMap::new());
+        assert_eq!(
+            provider.usage_sample(&id).await.unwrap(),
+            Some(UsageSample::default()),
+            "no sample yet: keep sampling"
+        );
+        fake.set_metrics(&id, vec![metric(20, 50.0, 300), metric(10, 10.0, 100)]);
+        assert_eq!(
+            provider.usage_sample(&id).await.unwrap(),
+            Some(UsageSample {
+                memory_used_bytes: Some(300),
+                cpu_millicores: Some(1000),
+                ..UsageSample::default()
+            })
+        );
+        let query = fake
+            .last_request(&format!("/sandboxes/{id}/metrics"))
+            .query
+            .unwrap();
+        let start: u64 = query.strip_prefix("start=").unwrap().parse().unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(
+            (now - METRICS_WINDOW_SECS - 5..=now - METRICS_WINDOW_SECS).contains(&start),
+            "asks for the recent window only, not the whole life: {start}"
+        );
+
+        fake.kill(&id, "request", 0);
+        assert_eq!(provider.usage_sample(&id).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_gone_sandbox_ends_as_its_killed_event_says_even_when_recorded_late() {
+        let fake = FakeE2b::start().await;
+        let (provider, _) = provider(&fake);
+        let id = fake.add_sandbox("running", BTreeMap::new());
+        assert_eq!(
+            provider.exit_state(&id).await.unwrap(),
+            Some(ContainerExitState::default()),
+            "still there: only its process ended"
+        );
+
+        fake.kill(&id, "timeout", 2);
+        let state = provider.exit_state(&id).await.unwrap().expect("an end");
+        assert_eq!(
+            state.ended,
+            Some(ProviderEnd {
+                reason: ExitReason::Deadline,
+                detail: Some("kill_reason=timeout".into()),
+            })
+        );
+        let reads = fake.requests_to(&format!("/events/sandboxes/{id}"));
+        assert_eq!(reads.len(), 3, "two empty reads, then the event");
+        let query = reads[0].query.clone().unwrap();
+        assert!(query.contains("types=sandbox.lifecycle.killed"), "{query}");
+        assert!(query.contains("limit=1"), "{query}");
+
+        // Gone without a recorded end: lost.
+        let other = fake.add_sandbox("running", BTreeMap::new());
+        assert!(provider.api.delete_sandbox(&other).await.unwrap());
+        assert_eq!(provider.exit_state(&other).await.unwrap(), None);
+        assert_eq!(
+            fake.requests_to(&format!("/events/sandboxes/{other}"))
+                .len(),
+            KILLED_EVENT_READS as usize
+        );
     }
 
     fn size() -> SizeClass {

@@ -158,6 +158,49 @@ impl fmt::Debug for SandboxInfo {
     }
 }
 
+/// The lifecycle event E2B records when a sandbox ends, with the reason in
+/// `eventData.kill_reason`.
+pub const SANDBOX_KILLED_EVENT: &str = "sandbox.lifecycle.killed";
+
+/// One item of `GET /sandboxes/{id}/metrics` (`SandboxMetric`), reduced to
+/// what a run receipt reads. The sandbox's envd records one every few
+/// seconds: `cpuUsedPct` is one figure across all `cpuCount` cores, and
+/// `memUsed` leaves out the page cache (reported apart as `memCache`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxMetric {
+    #[serde(default)]
+    pub timestamp_unix: i64,
+    #[serde(default)]
+    pub cpu_count: u32,
+    #[serde(default)]
+    pub cpu_used_pct: f64,
+    #[serde(default)]
+    pub mem_used: u64,
+}
+
+/// One item of `GET /events/sandboxes/{id}` (`SandboxEvent`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxEvent {
+    /// The event name (`sandbox.lifecycle.killed`, …).
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+    #[serde(default)]
+    pub event_data: Option<Value>,
+}
+
+impl SandboxEvent {
+    /// Why a killed sandbox ended: `request`, `timeout`, `admin`,
+    /// `orphaned`, `ended_on_node`, … E2B writes `unknown` rather than
+    /// leave it out.
+    pub fn kill_reason(&self) -> Option<&str> {
+        self.event_data.as_ref()?.get("kill_reason")?.as_str()
+    }
+}
+
 /// What `POST /sandboxes/{id}/pause` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseOutcome {
@@ -503,6 +546,53 @@ impl ApiClient {
         }
     }
 
+    /// `GET /sandboxes/{id}/metrics` from `since` (Unix seconds) on; `None`
+    /// when the sandbox does not exist. Empty until its first sample. Without
+    /// a start E2B answers the sandbox's whole life, downsampled.
+    pub async fn sandbox_metrics(
+        &self,
+        id: &str,
+        since: i64,
+    ) -> Result<Option<Vec<SandboxMetric>>, ApiError> {
+        let mut url = self.endpoint(&["sandboxes", id, "metrics"])?;
+        url.query_pairs_mut()
+            .append_pair("start", &since.max(0).to_string());
+        let response = self.call(reqwest::Method::GET, url, None).await?;
+        match response.status {
+            200 => decode(&response.body, "the sandbox metrics").map(Some),
+            404 => Ok(None),
+            status => Err(ApiError::Status {
+                status,
+                message: self.error_message(&response.body),
+            }),
+        }
+    }
+
+    /// The sandbox's newest `limit` events named `kind`, newest first
+    /// (`GET /events/sandboxes/{id}`). E2B keeps a sandbox's events for a
+    /// retention window only; a sandbox it has none for answers empty.
+    pub async fn sandbox_events(
+        &self,
+        id: &str,
+        kind: &str,
+        limit: u32,
+    ) -> Result<Vec<SandboxEvent>, ApiError> {
+        let mut url = self.endpoint(&["events", "sandboxes", id])?;
+        url.query_pairs_mut()
+            .append_pair("types", kind)
+            .append_pair("limit", &limit.clamp(1, 100).to_string())
+            .append_pair("orderAsc", "false");
+        let response = self.call(reqwest::Method::GET, url, None).await?;
+        match response.status {
+            200 => decode(&response.body, "the sandbox events"),
+            404 => Ok(Vec::new()),
+            status => Err(ApiError::Status {
+                status,
+                message: self.error_message(&response.body),
+            }),
+        }
+    }
+
     /// `POST /v2/sandboxes`.
     pub async fn create_sandbox(&self, body: &Value) -> Result<CreatedSandbox, ApiError> {
         let url = self.endpoint(&["v2", "sandboxes"])?;
@@ -771,6 +861,52 @@ mod tests {
         Router,
     };
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn metrics_and_events_decode_from_the_published_shapes() {
+        let metrics: Vec<SandboxMetric> = serde_json::from_value(json!([{
+            "timestamp": "2026-12-13T00:00:05Z",
+            "timestampUnix": 1_797_120_005_i64,
+            "cpuCount": 2,
+            "cpuUsedPct": 12.5,
+            "memUsed": 268_435_456_u64,
+            "memTotal": 2_147_483_648_u64,
+            "memCache": 1_048_576,
+            "diskUsed": 10,
+            "diskTotal": 20,
+        }]))
+        .unwrap();
+        assert_eq!(
+            metrics,
+            vec![SandboxMetric {
+                timestamp_unix: 1_797_120_005,
+                cpu_count: 2,
+                cpu_used_pct: 12.5,
+                mem_used: 268_435_456,
+            }]
+        );
+        let killed: SandboxEvent = serde_json::from_value(json!({
+            "id": "6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f",
+            "version": "v2",
+            "type": SANDBOX_KILLED_EVENT,
+            "timestamp": "2026-12-13T00:00:00Z",
+            "eventData": { "kill_reason": "timeout", "execution": {} },
+            "sandboxId": "sbx1",
+            "sandboxExecutionId": "exec",
+            "sandboxTemplateId": "tpl",
+            "sandboxBuildId": "build",
+            "sandboxTeamId": "6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f",
+        }))
+        .unwrap();
+        assert_eq!(killed.kind, SANDBOX_KILLED_EVENT);
+        assert_eq!(killed.kill_reason(), Some("timeout"));
+        let created: SandboxEvent = serde_json::from_value(json!({
+            "type": "sandbox.lifecycle.created",
+            "eventData": null,
+        }))
+        .unwrap();
+        assert_eq!(created.kill_reason(), None);
+    }
 
     fn init_test_network() {
         let _ = cognia_net::proxy_config::apply_current(

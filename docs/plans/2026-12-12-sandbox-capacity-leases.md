@@ -165,7 +165,8 @@
     - OOM：容器 `state.terminated.reason`（重启过的看 `lastState.terminated.reason`）为 `OOMKilled`，退出码 137。
     - 用量只能来自 metrics API（`metrics.k8s.io`），是采样值；没装就标为不可用。
   - E2B（E2B 文档 Sandbox metrics、lifecycle events API 与 webhooks）：
-    - 修正上面的写法：退出原因不靠轮询超时状态，读生命周期事件 `GET /events/sandboxes/{id}` 里 killed 事件的 `eventData.kill_reason`：`request` 对应 `stopped`，`timeout` 对应 `deadline`，`orphaned`、`admin`、`resume_failed`、`seal_failed`、`base_template_missing` 对应 `provider_lost`，`unknown` 原样记为驱动信息。事件只保留 7 天，要在运行结束时读取。
+    - 修正上面的写法：退出原因不靠轮询超时状态，读生命周期事件 `GET /events/sandboxes/{id}` 里 killed 事件的 `eventData.kill_reason`：`request` 对应 `stopped`，`timeout` 对应 `deadline`，其余取值都对应 `provider_lost`，原值记为驱动信息。事件只保留 7 天，要在运行结束时读取。
+    - 2026-12-13 实现前对照 E2B infra 源码复核（`sandboxtypes/states.go`、orchestrator `emitSandboxKilled`）：事件类型是 `sandbox.lifecycle.killed`，`kill_reason` 现有 `unknown`、`request`、`timeout`、`admin`、`orphaned`、`base_template_missing`、`team_deleted`、`guest_poweroff`、`ended_on_node`。上面列过的 `resume_failed`、`seal_failed` 已不存在。空值写成 `unknown`。
     - 用量：`GET /sandboxes/{id}/metrics` 每 5 秒一个样本（`cpuUsedPct`、`cpuCount`、`memUsed` 字节等），第一个样本出来前返回空数组。峰值内存和累计 CPU 时间都标为采样。
     - E2B 的 OOM 发生在微虚拟机内部，杀的是进程，不会结束 sandbox，所以 E2B 没有 `oom_killed` 这种退出。
 - 可恢复范围的矩阵（实现时按真实能力核对）：
@@ -255,4 +256,10 @@
   - 顺带整理：运行器条目除进程外持有的东西（会话槽或租约、回执观察者）合成一个 `RunnerAttachments`，调用处不再传两个位置参数。
   - 测试：fake provider 能按实例返回结束状态和用量；临时实例回执的上限、来源和采样，持久实例第二个会话的 `warm_runtime` 和驱逐原因；Kubernetes 的驱逐、截止、`DisruptionTarget`、OOM、数量解析、PodMetrics 解析，以及模拟 API server 上 metrics API 缺失、未采到、有数据三种情况。
   - 运维注意：读用量需要 `metrics.k8s.io` 上 `pods` 的 `get` 权限。没有这个权限（403）时停止采样，并记一条 warn 日志说明缺的权限，回执写 `no_samples`；API server 暂时不可用（5xx）时下次采样再试。
-- 待做：C4 剩余入口、C8c（E2B）、C9。
+- C8c E2B 回执：
+  - 客户端（`cognia-e2b`）新增 `sandbox_metrics`（`GET /sandboxes/{id}/metrics?start=`，沙箱不存在时返回 `None`）和 `sandbox_events`（`GET /events/sandboxes/{id}?types=&limit=&orderAsc=false`，新的在前，404 视为没有事件）。
+  - 用量：每次采样只取最近 30 秒的窗口（不带 `start` 时 E2B 返回沙箱整个生命周期的降采样数据），用最新一条。`cpuUsedPct` 是所有核合计的百分比（envd 用 gopsutil `cpu.Percent(0, false)`），换算成 `cpuUsedPct × cpuCount × 10` 毫核；内存取 `memUsed`，不含页缓存。还没有样本（刚启动或已暂停）时继续采样，沙箱不存在时停止。
+  - 结束：沙箱还在（running 或 paused）说明只是进程结束，不写 provider 原因。沙箱已不存在时读 killed 事件：事件是异步写入的，最多读 3 次，间隔 2 秒，都在回执 10 秒的读取上限内。`request` 记 `stopped`，`timeout` 记 `deadline`，其余（含以后新增的取值）记 `provider_lost`，原值写在 `kill_reason=…`。读不到事件就是 `provider_lost`（`instance_gone`）。
+  - E2B 的 OOM 发生在微虚拟机里，只杀进程，不会结束沙箱，所以 E2B 回执不会出现 `oom_killed`（模块文档已写明）。
+  - 测试：kill_reason 映射、样本换算、模拟 E2B 上的样本窗口和最新样本、延迟写入的 killed 事件（两次空读后读到）、没有事件的消失沙箱。
+- 待做：C4 剩余入口、C9。
