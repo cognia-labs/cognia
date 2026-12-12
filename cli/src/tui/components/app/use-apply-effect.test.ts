@@ -186,7 +186,16 @@ describe("useApplyEffect", () => {
 
       expect(deps.agent.switchBackend).toHaveBeenCalledWith("codex")
       expect(deps.persist).not.toHaveBeenCalledWith("agentBackend", "codex")
-      expect(markBackendSwitchPending).toHaveBeenCalledWith("codex")
+      expect(markBackendSwitchPending).toHaveBeenCalledWith({
+        previous: "builtin",
+        backend: "codex",
+      })
+      expect(deps.dispatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "NOTICE",
+          message: expect.stringContaining("Switched from"),
+        })
+      )
       expect(deps.dispatch).toHaveBeenCalledWith({
         type: "BACKEND_CONNECT_RETRY",
         backend: "codex",

@@ -606,9 +606,10 @@ export function App({
   // page's "install" handler reads the latest without recreating the callback).
   const installOptionRef = useRef<BackendInstallOption | null>(null)
   const installAbortRef = useRef<AbortController | null>(null)
-  // An external `/backend` switch is persisted only after `connectBackend`
-  // succeeds so a missing or failing backend never overwrites config.json.
-  const pendingBackendPersistRef = useRef<string | null>(null)
+  // An external `/backend` switch is persisted and announced only after
+  // `connectBackend` succeeds so a missing or failing backend never overwrites
+  // config.json or leaves a false "Switched" notice.
+  const pendingBackendPersistRef = useRef<{ previous: string; backend: string } | null>(null)
   const activeBackend = state.config.agentBackend ?? "builtin"
   useEffect(() => {
     // Invalidate an in-flight external catalog read whenever the selected/live
@@ -1784,7 +1785,8 @@ export function App({
     void lifecycle.start().then(async (connection) => {
       if (connection) {
         connectionRef.current = connection
-        if (pendingBackendPersistRef.current === connection.backend) {
+        const pending = pendingBackendPersistRef.current
+        if (pending && pending.backend === connection.backend) {
           pendingBackendPersistRef.current = null
           if (!persistRef.current("agentBackend", connection.backend)) {
             dispatch({
@@ -1792,6 +1794,12 @@ export function App({
               message: `Backend: ${connection.backend} (couldn't save to config)`,
             })
           }
+          dispatch({
+            type: "NOTICE",
+            message: `Switched from ${pending.previous} to ${connection.backend} — the conversation above is not visible to ${connection.backend}.`,
+          })
+        } else if (pending) {
+          pendingBackendPersistRef.current = null
         }
         dispatch({ type: "BACKEND_CONNECT_OK", capabilities: connection.capabilities })
         return
@@ -1896,9 +1904,12 @@ export function App({
   useEffect(() => {
     persistRef.current = persist
   }, [persist])
-  const markBackendSwitchPending = useCallback((backend: string | null) => {
-    pendingBackendPersistRef.current = backend
-  }, [])
+  const markBackendSwitchPending = useCallback(
+    (pending: { previous: string; backend: string } | null) => {
+      pendingBackendPersistRef.current = pending
+    },
+    []
+  )
 
   // Persist a model under a specific provider (per-provider memory). Keyed to the
   // provider so each one reuses its own last pick and no global pin bleeds across

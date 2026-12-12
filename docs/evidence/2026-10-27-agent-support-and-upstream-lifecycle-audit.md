@@ -3,7 +3,7 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-10-27
-- Updated: 2026-11-17
+- Updated: 2026-12-11
 - Related: ADR-0090, ADR-0216, ADR-0217; working-tree external-agent catalogs
 
 ## Original request
@@ -86,6 +86,10 @@ inventory and its lifecycle comparison.
 | O9  | 当前目录有 41 条运行时、44 个预设 ID，其中 43 个标为可执行。 | Verified | 2026-11-17，基于 f020e386afe8 的工作树，预设源、运行时门禁和适配器注册对照。 | - |
 | O10 | ACP 模式通知可改变审批结果，A2A Agent Card 可改变带凭证的发送目标。 | Verified | 2026-11-17，真实适配器和合成传输输入，见文末 F1、F2。 | - |
 | O11 | Qoder 1.1.65 可通过 Cognia CLI Host 完成隔离握手和重连。 | Verified | 2026-11-17，macOS ARM64 真实进程，session/new 要求认证。 | - |
+| G3 | 复查 Agent 安装、管理及性能，对照业内实践，完成初扫和独立对抗复审并交付问题清单。 | Agreed | 2026-12-11 用户请求，详见文末复核。 | - |
+| O12 | 当前目录有 41 项运行时及 44 项预设。41 项中 38 项归系统所有、2 项远端、1 项托管，通用目录没有可用的 distribution。 | Verified | 2026-12-11，工作树目录计数、运行时 gate、桌面 Host 装配及 DSH 专用入口。 | - |
+| O13 | 配置记录、凭证槽、运行实例是分开的写入边界，若干生产调用路径缺少一致性保证。 | Observed | 2026-12-11，桌面及配对 Host 源码，见本轮 A11–A17。 | - |
+| H1 | 实际用户等待可能由运行时全量探测、启动时串行就绪检查及 DSH 维护占锁主导。 | Hypothesized | 2026-12-11，代码路径及定向证据可证明阻塞关系，用户环境分位数待测。 | - |
 
 ## Complexity profile
 
@@ -109,6 +113,9 @@ inventory and its lifecycle comparison.
 | R4 | Agent 报告的运行时状态改变 Host 审批授权。 | high | ADR-0198、ADR-0243 及 ACP 客户端的模式映射。 | Host 计划模式在 Agent 通知后仍拒绝权限请求。 | 原输入和原审批策略不变时，先拒绝、后放行。 |
 | R5 | 自动发现的远端可改变凭证和任务输入的接收方。 | high | 本轮 A2A Agent Card 与认证路径核对。 | 配置的凭证及任务输入只交给已授权 origin。 | 自动发现用同一个凭证跨 origin 提交请求。 |
 | R6 | 服务中断后失去审批状态、复用失效会话或重复提交。 | medium | ADR-0217、适配器生命周期契约和本轮故障注入。 | 传输失败可以恢复或给出可安全处理的明确状态。 | 已提交请求被重发、关闭后进程未清理、恢复返回失效会话。 |
+| R7 | 托管运行时无法恢复，或普通卸载带走 Agent 数据。 | high | 2026-12-11 复查，DSH stage、doctor、activate、remove 与进程租约。 | 可用性验收前保留旧版，进程退出与数据保留有清晰语义。 | 安装结果不是可启动的程序，停用后仍不能维护，或没有数据提示便删除持久状态。 |
+| R8 | 配置修订、凭证和实际运行策略分叉。 | high | 2026-12-11 复查，桌面 lifecycle、Host config service 与 Manager。 | 失败或冲突不改变当前记录关联的凭证和进程策略。 | 写入失败却留下新配置或新凭证，权限选择在运行实例上仍用旧默认。 |
+| R9 | 探测、启动和安装的尾延迟被目录检查或短测试掩盖。 | medium | 本轮探测源、就绪审核、安装过程和 Google SRE 监控章节。 | 能区分首个已知结果、全量完成、冷暖启动与处置慢项成本。 | 一项慢操作拖住无关 Agent，或者没有足够生产指标定位。 |
 
 ## Verification obligations
 
@@ -124,6 +131,10 @@ inventory and its lifecycle comparison.
 | V7 | R4, R5, R6 | 用合成输入和实际适配器运行权限、发现、重试与清理的反例。 | tool | 文末 F1–F10，四个复现脚本均成功断言现存故障。 | 实际 TypeScript 适配器、合成帧、合成文件/凭证、Mac argv 边界。 | failed |
 | V8 | R2, R3 | 运行仓库 Jest 和现有 smoke。 | tool | 328/337 套件通过、13 个测试失败；常规 pnpm 受 postinstall 阻塞。Codex 隔离握手及 Qoder Cognia Host 连接/重连通过。 | macOS ARM64；Qoder 首次会话要求凭证。 | failed |
 | V9 | R3 | 平台与供应商可用性验收。 | real-env | 当前仅能取得上述无凭证进程证据及历史版本记录。 | Tauri、配对手机/浏览器、真实 PTY、Linux/Windows、已登录回合。 | blocked |
+| V10 | R2,R7,R8,R9 | 跟踪桌面、CLI/TUI、配对及 Headless 的可达入口，核查现行目录和官方资料。 | tool | 运行时/ACP gate 和源码行证据，见本轮入口表、行业对照和清单。 | 2026-12-11 工作树、官方公开文档、本地 macOS ARM64。 | passed |
+| V11 | R7,R8,R9 | 初扫结束后复查当前调用链，主动找反例和遗漏。 | fresh-reviewer | `adversarial_audit` 无主会话历史，审查范围和反例见文末。 | 同模型新上下文，读取共享工作树。 | passed |
+| V12 | R3,R7,R9 | 运行定向测试和隔离的性能/安装检查。 | tool | 主验证 7/8 套件，329/330 测试通过。另有 TUI 安装目录断言失败及三项隔离探针，详见文末。 | Node/Jest、合成 npm、真实 Manager/TUI controller、配置与 UI fixture。 | failed |
+| V13 | R7,R8,R9 | 真实环境记录安装、登录、握手、重启/取消、跨端恢复和分位数。 | real-env | 本轮无真实厂商安装、登录、跨平台运行或用户端性能数据。 | 冷暖环境、macOS/Linux/Windows、配对移动端及真实制品。 | blocked |
 
 ## Decisions
 
@@ -133,6 +144,7 @@ inventory and its lifecycle comparison.
 | D2  | 2026-10-27 | Keep all current product identities; exclude only exact discontinued predecessors from recommendations.              | ship     | O3, O4             | Authoritative evidence establishes a current product has been retired. |
 | D3  | 2026-10-27 | Carry current test/gate inconsistencies as findings rather than rewriting concurrent runtime work during this audit. | diagnose | G1, C1, O5, O6     | A follow-up authorizes the identified repairs.                         |
 | D4 | 2026-11-17 | 用可达的运行入口作为逐项核对基数，按版本记录本地进程、协议夹具和源码证据。 | diagnose | G2, O9 | 工作树目录或运行入口变化。 |
+| D5 | 2026-12-11 | 先追踪所有权和实际入口，再让新上下文复核。将错误和缺口记入原账本，沿用现有实现验证。 | diagnose | G3,O12 | 发现已存在的可达安装/恢复路径，或定向检查与源码结论冲突。 |
 
 ## Complete support matrix
 
@@ -355,6 +367,8 @@ paths and verification record below supersede its implementation counts.
 
 | M3 | 当前每个可配置产品有运行入口、缺口和证据来源。 | 2026-11-17 目录对照、文末矩阵和复现。 | 38 个产品已逐个核对，发现两个最高优先级的跨协议边界缺口。 | met |
 | M4 | 真实工作负载下的可用性。 | 在目标 Host 上按版本运行带账号的回合、取消、恢复和 MCP。 | Qoder 隔离握手和重连已验证，其余见 X15。 | pending |
+| M5 | 当前安装和管理缺口有完整条目、证据及独立复查。 | 校验 2026-12-11 清单、现有入口及二轮复核记录。 | 完成本轮清单和复查对账，验收范围见 V10–V13。 | met |
+| M6 | 实际安装、管理与启动的用户体验有量化基线。 | 以目标发行版、支持平台与配对 Host 测冷暖 p50/p95、失败及恢复。 | 本轮只有已确认的等待路径与本地隔离夹具。 | pending |
 
 ### Baseline audit review record
 
@@ -507,6 +521,8 @@ final pinned SDK actual OS smoke passed again (`codebuff-os-smoke-final.log`).
 | X13 | 本轮权限、凭证和运行时故障仍开放。 | V7 | 本轮交付审计，实际行为见 F1–F10。 | 先验证权限、凭证边界的修复，再做各适配器的故障与恢复回归。 | open |
 | X14 | 本轮验证入口及断言差异仍开放。 | V8 | 常规 pnpm 的 Sidecar postinstall 阻断，直接 Jest 仍有 13 个失败。 | 修复包导出，确认配置行为的最新契约，逐条回归。 | open |
 | X15 | 本轮真实供应商和平台验收待做。 | V9, M4 | 本机进程证据只有隔离 Codex 握手和 Qoder CLI Host 握手/重连；未覆盖登录与发布制品。 | 用目标版本分别验收供应商回合、审批、恢复、PTY、Windows/Linux 和配对宿主。 | open |
+| X16 | 本轮定向设置、TUI 安装计划断言失败，DSH 全量 Node installer 测试受本机限制。 | V12 | 一条本机/非本机 fixture 不一致，一条是目录缺项。宿主 sandbox 禁止读取开机标识。 | 修复对应 fixture 与安装指引后复跑。用完整宿主环境复跑安装套件，保留开机租约判据。 | open |
+| X17 | DSH 真实制品、运行授权与管理性能缺生产验证。 | V13,M6 | 没有真实冷暖安装、配对、登录及 Linux/Windows 数据。 | 用隔离数据根测缺依赖、慢网络、取消、修复、旧版本回退和 p50/p95；在配对端验收目标 Host 及权限。 | open |
 
 ## 2026-11-17 外部 Agent 支持复核
 
@@ -600,3 +616,92 @@ final pinned SDK actual OS smoke passed again (`codebuff-os-smoke-final.log`).
 - **真实进程** macOS 26.5.2 ARM64，Node v26.12.1。运行 `node_modules/.bin/tsx scripts/smoke/agent.ts --list` 和 `node_modules/.bin/tsx scripts/smoke/agent.ts qoder`。Qoder 1.1.65 的结果是 `1/1 passed`、`sandboxedConnection=true`、`reconnect=true`、`session=authentication-required`，保留报告 `.cache/smoke-agent/qoder.json`。Codex CLI 0.166.0 在临时 HOME 直接启动 `app-server --listen stdio://`，发 `initialize` 后发 `thread/list`，返回 0 条隔离会话。这是 Codex 本身的握手证据。
 - **故障注入** 在仓库根执行 `node_modules/.bin/tsx .cache/external-agent-audit-2026-11-17/<script>`，依次用 `acp-session-fixture.ts`、`a2a-origin.ts`、`native-fault-injection.ts` 和 `terminal-headless-probes.mjs`。四个脚本均退出 0，断言的是上述缺口的复现。测试使用合成请求、故障帧和临时目录。
 - **仍需验收** 带账号的完整回合、MCP 实际授权与续期、真正的 Tauri 及配对手机/浏览器使用、Linux/Windows 打包，以及真实 PTY 四步启动/交互/停止/清理。应用执行和安全行为以已测试入口为证据，平台与版本行仅代表目录约束。
+
+## 2026-12-11 Agent 安装、管理与性能复查
+
+> 帮我复查现在的Agent安装、管理的缺口，看看差什么功能，性能是否存在卡点，或者存在什么问题，并且对照业内的优秀实践，充分学习，然后扫描第一次之后用subagent做一次对抗性审查，然后列出为完整的问题列表
+
+基线是 `dev` 的 `efcc2e1db049784f12bfe0d830c0753cc7757acb` 加上当时的工作树。开始审计时有 365 条 Git 状态记录，涉及 Agent 配置、Pi、协议及其他模块。本轮只追加审计证据。目录和代码结论对应工作树，官方资料核对日期为 2026-12-11。审计覆盖可执行运行时、Agent 配置及两者之间的安装、识别、认证、就绪、启停和回收。容器服务部署、会话导入迁移和推理吞吐有各自的审计。内置 Agent 定义编辑及内置 sidecar 是相邻入口，纳入检查其与外部管理的边界。目录 41 项声明支持 darwin、40 项 linux、9 项 win32，5 项有非空通用认证版本，DSH 还有自己的渠道认证。平台声明需要独立运行验收。
+
+### 当前入口和能力边界
+
+| 入口 | 已有能力和当前边界 |
+| --- | --- |
+| Tauri 设置 | 本地配置增删改复制、就绪动作、运行时版本检查、DSH 专用管理。通用运行时安装 Host 仍拒绝移动文件。见 [设置入口](../../components/settings/agent/external-agent-settings.tsx#L714)、[通用 Host 装配](../../lib/ai/agent/external/lifecycle/native-runtime-host.ts#L214)。 |
+| CLI/TUI | 预设与运行方式选择，部分缺命令触发用户包管理流程。顶层 `backend` 提供 DSH 专用安装、检查与删除。见 [TUI 安装入口](../../cli/src/tui/components/App.tsx#L254)、[CLI backend](../../cli/src/cli/backend-command.ts#L17)。 |
+| 配对 Web / 手机 | 可访问 Host 的配置 CRUD、健康/版本探测和远端执行。DSH 本机维护命令仅在本机 transport 暴露。手机仍有一套旧的桌面本地 Agent 快捷控制。见 [Host 配置](../../hooks/agent/use-host-external-agent-configs.ts#L117)、[DSH 命令契约](../../protocol/companion-commands.json#L9542)、[旧手机入口](../../components/mobile/external-agents/desktop-local-agents.tsx#L66)。 |
+| 无配对 Web、内置 Agent | Web 可保存浏览器支持的配置，无法代表本机安装 CLI；内置 Agent 的编辑和 SDK/sidecar 状态使用独立入口。见 [Host 选择](../../lib/ai/agent/external/lifecycle/service.ts#L85)、[SDK sidecar 设置](../../components/settings/agent-runtime/tabs/sidecar-tab.tsx)。 |
+
+### 业内实践与 Cognia 的落差
+
+| 对照 | 可以直接用于评价当前链路的做法 |
+| --- | --- |
+| Zed / ACP Registry | 从设置发现、安装，再在新会话里选择对应 Agent。帮助内容按供应商说明运行时、登录和计费归属。Cognia 可按 Host OS/架构、所有权和实际启动能力给目录条目分配可执行操作，同时保留手工接入。 [Zed External Agents](https://zed.dev/docs/ai/external-agents) · [ACP Registry](https://agentclientprotocol.com/get-started/registry) · [Registry 源码](https://github.com/agentclientprotocol/registry) |
+| Claude Code | 将发行渠道、安装管理者、精确版本、版本验证和诊断串起来。升级何时生效、版本和清理范围均可解释。Cognia 的脚本交接、系统安装和自己的托管运行时可以共用体验契约，各自保留文件所有者。 [Claude Code Advanced Setup](https://code.claude.com/docs/en/setup) |
+| VS Code | 用来源身份、安装范围、版本选择、更新策略和签名检查表达扩展生命周期，CLI 同样可以选择版本。Cognia 缺少跨入口一致的安装记录、目标环境和选版操作。 [Extension Marketplace](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace) · [VS Code CLI](https://code.visualstudio.com/docs/configure/command-line) |
+| TUF / GitHub release integrity | 在激活前把制品来源、锁定版本、完整性和更新策略绑定。发布清单里固定摘要与下载安装后自行生成摘要提供不同保证。Cognia 应先把该契约用在自己管理的制品上。 [TUF Security](https://theupdateframework.io/docs/security/) · [GitHub 发布完整性](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity) |
+| Google SRE / VS Code 启动分析 | 分开测首个有用结果、所有项目结束、错误、数据新鲜度及冷暖路径的尾延迟；保留阶段分布供定位。Cognia 当前定向证据只足以定位阻塞关系。 [Google SRE Monitoring](https://sre.google/workbook/monitoring/) · [VS Code Startup Profiling](https://code.visualstudio.com/docs/configure/command-line) |
+
+### 完整问题清单
+
+P1 代表直接影响数据、当前运行授权或主要生命周期的失败。P2 代表可达的管理功能缺口、可靠性或性能风险。P3 代表诊断、验收与体验完整性。证据为源码的条目给出触发条件。实测范围见文末。
+
+| 编号 | 优先级 | 问题、触发条件与交付判据 |
+| --- | --- | --- |
+| A01 | P2 | **没有可用的通用 Agent Registry 安装入口。** `discoverRegistryRuntimes` 没有产品调用，41 条运行时的通用 `distributions` 都为空，native provider 的安装文件接口主动拒绝。支持按真实 Host 平台发现、区分托管/自管/仅说明并办理可用条目才算闭环。 [生命周期服务](../../packages/agent-runtime-kit/src/lifecycle/service.ts#L652) · [native provider](../../lib/ai/agent/external/lifecycle/native-runtime-host.ts#L179) |
+| A02 | P2 | **缺少统一、可核对的安装交接。** TUI 有方案时可确认后执行并重查，但实际 resolver 不读取所有权描述 helper；已有定向测试发现 19 个外部执行命令缺计划，另有 Codebuff 的 Node 依赖被测试同样计入。Kimi 设置入口只打开交互终端，用户完成安装之后还要自己确认状态。需要按每个预设明确显示安装方案、依赖或官方引导，并在返回时重查。 [TUI resolver](../../cli/src/tui/components/App.tsx#L254) · [目录断言](../../cli/src/tui/runtime/backend-install.test.ts#L350) · [Kimi 交接](../../components/settings/agent/kimi-management-card.tsx#L110) |
+| A03 | P2 | **安装库存和版本操作没有贯通。** 设置面板只列已绑定配置的 runtimeId，查不到尚未绑定或移除最后一个配置后的安装。通用 update/rollback/uninstall 接口未接可用生产 provider 和 UI。需要库存按 Host 显示路径、版本、来源、引用与可做操作，保留系统包管理者的所有权。 [面板库存](../../components/agent/external-agent/runtime-governance-panel.tsx#L103) · [升级及卸载契约](../../packages/agent-runtime-kit/src/lifecycle/service.ts#L704) |
+| A04 | P1 | **DSH 安装成功与可用性错位。** 准备只检查 npm 退出、清单和摘要，先切换再执行桌面 doctor，CLI 直接报成功。当前 doctor 的健康事实也不包括实际依赖树和启动握手。既有隔离测试中，空 `node_modules` 可以得到 healthy。应在验证真实入口和无凭证握手后才激活并报告安装可用。 [Rust stage/activate](../../crates/cognia-external-agent/src/dsh_runtime.rs#L942) · [桌面顺序](../../hooks/agent/use-dsh-runtime.ts#L145) · [CLI 输出](../../cli/src/cli/backend-command.ts#L105) · [doctor](../../packages/agent-dsh/src/install.ts#L104) |
+| A05 | P1 | **DSH 普通卸载会删除本地持久状态。** 重装明确保存 `sessions` 和 `dsh-home`，卸载却递归删除它们所在的目录，同时 Rust 也删除 `.previous`。桌面确认只提示相关 Agent 无法运行，CLI 的 remove 直接执行。需要显示数据和引用影响，区分卸载运行时、保留数据及明确清除。 [持久状态](../../crates/cognia-external-agent/src/dsh_runtime.rs#L1087) · [卸载](../../crates/cognia-external-agent/src/dsh_runtime.rs#L1131) · [确认文案](../../i18n/messages/zh-CN/externalAgent.json#L723) · [CLI 删除](../../cli/src/cli/backend-command.ts#L131) |
+| A06 | P1 | **DSH 崩溃恢复及回退缺少可操作入口。** 正常切换立刻丢弃 `.previous`，新版本后续不健康时没有回退操作。若进程异常留下 live 和 `.previous`，下一次安装有意保留二者并拒绝继续。缺少只读检查及选定已验证版本的恢复动作；原子 rename 失败已有即时恢复，应保留。 [Rust 恢复](../../crates/cognia-external-agent/src/dsh_runtime.rs#L1069) · [CLI 恢复](../../cli/src/runtime/external/dsh-installer.ts#L414) |
+| A07 | P2 | **DSH 只固定顶层包，当前产物缺少可独立核对的依赖闭包。** Rust/CLI 从 npm 临时解析依赖再对生成的锁文件和组合做摘要；已有明确顶层版本与 `--ignore-scripts`。需要使用已发布、按平台验证的锁或制品摘要，使两个 Host 在同一版本和平台可复查实际安装来源。 [Rust 安装](../../crates/cognia-external-agent/src/dsh_runtime.rs#L899) · [CLI 安装](../../cli/src/runtime/external/dsh-installer.ts#L449) |
+| A08 | P2 | **DSH 将损坏安装显示成未安装。** 现存目录的渠道清单无效或 profile schema 不受支持时，状态归为未安装，隐藏原有安装的诊断和移除操作。需要区分 absent、damaged、unsupported 与 healthy，并允许安全修复。 [状态映射](../../hooks/agent/use-dsh-runtime.ts#L64) · [卡片分支](../../components/settings/agent/deepseek-harness-card.tsx#L161) |
+| A09 | P2 | **桌面、CLI 和配对 DSH 状态差异缺少产品解释。** 桌面与 CLI 默认数据根不同，均可通过 `COGNIA_DATA_DIR` 显式指定。无本地进程的配对端正确拒绝安装，但卡片仍展示普通安装说明。Tauri doctor 使用扩展路径查 Node，实际 stage 从进程 PATH 调 `npm`，Finder 启动的桌面可能遇到预检正常而安装失败，尚需真实环境验证。 [桌面位置与 Node](../../crates/cognia-external-agent/src/dsh_runtime.rs#L634) · [npm 启动](../../crates/cognia-external-agent/src/dsh_runtime.rs#L907) · [CLI 位置](../../cli/src/runtime/external/dsh-installer.ts#L640) · [卡片 fallback](../../components/settings/agent/deepseek-harness-card.tsx#L99) |
+| A10 | P2 | **DSH 可执行运行之后，用户难以解释同一次开机里的维护失败。** 真正启动的进程即使主进程退出，租约仍可保留并阻止重装/卸载。这是已有批准的 fail-closed 策略，避免误判后代进程已退场。界面应区分租约隔离与真实运行中，并给出当前支持的恢复条件。 [已有安全约束](2026-11-01-deepseek-harness-support-audit.md#L68) · [租约状态](../../crates/cognia-external-agent/src/dsh_runtime.rs#L430) · [主进程退出测试](../../crates/cognia-external-agent/src/dsh_runtime.rs#L1796) |
+| A11 | P1 | **Host 更新的修订检查未覆盖凭证槽。** 并发保存可能都通过提前读的 revision。临时写过的值随后失去数据库 CAS 时，仍可改变当前配置引用的凭证。需在冲突和写入失败后核对配置与有效凭证仍属于同一个修订。 [CAS 顺序](../../lib/ai/agent/external/config/host-config-service.ts#L675) · [凭证槽](../../packages/agent-runtime-kit/src/lifecycle/credentials.ts#L271) |
+| A12 | P1 | **桌面保存失败仍可能修改配置并中断旧运行实例。** 新建先插入记录，编辑在写凭证前已写配置并可能注销旧实例，错误返回后对话框仍允许重试。清除凭证又是编辑完成后的独立动作。需要验证创建、更新、清除任一步失败时的可恢复状态及重复提交行为。 [生命周期写入](../../packages/agent-runtime-kit/src/lifecycle/service.ts#L248) · [更新顺序](../../packages/agent-runtime-kit/src/lifecycle/service.ts#L315) · [清除凭证](../../components/settings/agent/agent-editor-dialog.tsx#L1163) |
+| A13 | P1 | **本地权限默认值与已注册运行实例可能分叉。** Inspector 独立保存 `defaultPermissionMode`，该字段不在需要刷新实例的集合。未提供有效 turn override 的执行路径仍会读取旧的 hydrated config，包括配对旧版桌面配置写入。应核对权限变更在存量实例、新 turn 和会话 override 三种情况下的生效规则。 [实际编辑入口](../../components/settings/agent/agent-inspector.tsx#L969) · [刷新字段](../../packages/agent-runtime-kit/src/lifecycle/service.ts#L175) · [运行时读取](../../lib/ai/agent/external/manager.ts#L4088) · [配对写入](../../lib/companion/desktop-write-source.ts#L3725) |
+| A14 | P1 | **Host 删除按 ID 处理，旧确认能删除后来编辑过的记录。** 更新提供 revision，删除确认没有，清理失败时记录已经 tombstone 且列表隐藏，也没有用户可触发的清理恢复。要区分 revision 冲突、已撤销和清理待重试。复制同样缺少 source revision，影响较小。 [hook 请求](../../hooks/agent/use-host-external-agent-configs.ts#L222) · [Host 删除](../../lib/ai/agent/external/config/host-config-service.ts#L787) |
+| A15 | P2 | **配对缺少显式撤销 Agent 凭证的编辑动作。** 配对网络编辑器能显示和替换已保存 API key，桌面另有清除能力，配对端没有等价表单操作。Host 新建还会先留下 disabled 临时记录再取得 keyring，若 backend 构造拒绝，回收代码尚未进入。 [Host 编辑](../../components/agent/external-agent/host/host-agent-editor.tsx#L650) · [本机清除](../../components/settings/agent/agent-editor-dialog.tsx#L1146) · [Host 临时记录](../../lib/ai/agent/external/config/host-config-service.ts#L368) |
+| A16 | P2 | **配对页面之间状态无法即时一致。** Host 配置列表、聊天运行时选择器各自维护 hook 状态，写入只刷新发起界面。旧手机入口还会在失败时回滚整份列表，可能覆盖另一条成功变更；其加载不跟 Host 切换。Host admission 会重新检查，故主要是可见性和交互一致性。 [Host hook](../../hooks/agent/use-host-external-agent-configs.ts#L117) · [运行时选择器](../../hooks/agent/use-agent-runtime-catalog.ts#L109) · [旧手机入口](../../components/mobile/external-agents/desktop-local-agents.tsx#L66) |
+| A17 | P2 | **创建表单缺少稳定可见的目标 Host。** 打开表单后切换 Host，提交使用届时的目标。若写成功时界面已切换，表单还会拿旧 Host 返回的 ID 导航。单次 RPC 已绑定审批的目标，修复点在标记编辑目标、切换后的确认与导航。 [创建表单](../../components/agent/external-agent/host/host-agent-create-form.tsx#L190) · [mutation scope](../../hooks/agent/use-host-external-agent-configs.ts#L187) · [传输绑定](../../lib/ai/agent/external/runtimes/remote/remote-host-configs.ts#L367) |
+| A18 | P2 | **认证、安装和就绪还缺一张可执行的跨端状态图。** 存在 keyring、供应商登录、配置绑定以及启动就绪检查，但 runtime 权限/版本面板和各个供应商的终端交接无法共同呈现认证归属、目标 Host、是否可从当前端办理，以及探测得到的最后一次真实握手。应按支持能力给出明确下一步，区分实际认证状态与配置已保存。 [配置就绪入口](../../components/settings/agent/external-agent-settings.tsx#L425) · [治理面板](../../components/agent/external-agent/runtime-governance-panel.tsx#L284) · [Kimi 终端](../../components/settings/agent/kimi-management-card.tsx#L110) |
+| A19 | P2 | **版本治理可能给失败的进程输出授予通过状态。** Rust 记录退出码和细节，desktop JS 桥只转交输出及文件身份，分类器拿到可解析版本即可走认证判断。需区分有效版本、超时、非零退出和 transport 失败，并使用户知道如何复查。 [Rust 输出](../../crates/cognia-external-agent/src/version_probe.rs#L330) · [桥接字段](../../lib/ai/agent/external/lifecycle/native-runtime-host.ts#L145) · [版本分类](../../packages/agent-runtime-kit/src/lifecycle/runtime-version.ts#L283) |
+| A20 | P1 | **并发接入绕过实例数上限和同 ID 去重。** 两项检查都在异步准备之前。真实 Manager 加合成 adapter 的测试中，上限 1 时两次并发添加都成功；同 ID 时两次都创建了 adapter。需要在整个准备和发布期间保留登记位置，确保只保留应存在的实例。 [先检查再等待](../../lib/ai/agent/external/manager.ts#L3407) · [实例保存](../../lib/ai/agent/external/manager.ts#L3489) |
+| A21 | P2 | **冷发现等最慢项，配对添加一项也可能等全量。** Rust 并发遍历 41 行，最后一次完成才回传。版本配置的进程期限含 10s、15s 和 30s 档，身份读取和进程分别计时，配对 transport 默认 30s。单个运行时慢就可能让整轮看不到任何结果。需要按目标查询、渐进提供结果并共享总期限。 [原生批探测](../../crates/cognia-external-agent/src/version_probe.rs#L486) · [两个阶段](../../crates/cognia-external-agent/src/version_probe.rs#L274) · [配对添加](../../lib/ai/agent/external/manager.ts#L3377) · [传输期限](../../lib/tauri/transport-types.ts#L80) |
+| A22 | P2 | **版本探测有可避免的 CPU/I/O 和并发峰值。** PATH 解析重复；列表探测读取完整 executable identity，回包没有保留 digest；OpenCode 两个条目探测同一命令。要保留执行身份验证，把轻量发现和必要认证分别测量并去重，限制同时开出的探测数量。 [探测调用](../../crates/cognia-external-agent/src/version_probe.rs#L429) · [OpenCode 条目](../../protocol/external-agent-runtimes.json#L495) |
+| A23 | P2 | **安装之后的徽标可长期陈旧，手动重复刷新又会重跑。** 模块的 Host scope 和请求编号可防旧响应覆盖。界面保留本地结果，切换到另一个可达 Host 后，在新请求完成前仍可能展示旧 Host 的结果；同 Host 的缓存没有 TTL 或安装事件触发，强制刷新不会复用进行中的请求。需要按 Host 标记显示结果、统一状态和新鲜度。 [模块请求](../../lib/ai/agent/external/config/installed-runtimes.ts#L136) · [显示状态](../../hooks/agent/use-installed-agent-runtimes.ts#L54) |
+| A24 | P2 | **运行时面板要凑齐一批结果，还会受无关 store 变化影响。** 用 `agents` 对象 identity 派生运行时列表，等整批 Promise，再呈现新状态；即使 runtimeId 集合相同仍可能重做。需要仅对变更的运行时更新，展示完成项并保留可识别的上次结果。 [面板 effect](../../components/agent/external-agent/runtime-governance-panel.tsx#L103) |
+| A25 | P2 | **Headless 恢复先串行审核所有配置，再注册第一个实例。** 依次评估配置、凭证，准备层结束后才开始并行注册，启动准备还可再次读取凭证。桌面直接并行发起恢复。需针对 Headless 的慢凭证或多配置，验证健康 Agent 能独立就绪。 [注册等待](../../lib/ai/agent/external/session/rehydrate.ts#L197) · [逐条审核](../../packages/agent-runtime-kit/src/lifecycle/service.ts#L463) · [桌面恢复](../../components/providers/initializers/external-agent-initializer.tsx#L60) |
+| A26 | P2 | **空闲 health 轮询和慢轮重叠。** 桌面初始化会建立 manager，即便没有保存 Agent；其 30s 健康定时没有上轮完成检查，回连又在该轮等待。有配置时需要限流和前一轮未结束的测试，空配置可参照 headless 按需建立。 [桌面初始化](../../components/providers/initializers/external-agent-initializer.tsx#L54) · [定时器](../../lib/ai/agent/external/manager.ts#L6951) |
+| A27 | P2 | **DSH 安装占用维护租约时缺少阶段进度、可控期限及取消。** 桌面与 CLI 均等待 npm 子进程，没有完整应用层截止时间，桌面只显示 busy。CLI 创建了未消费的 stdout 管道，输出足够多时可产生背压；同步桌面 doctor 的 Node 版本命令也没有期限。需要维护租约下的阶段进度和期限，并明确何时可取消。 [Rust install](../../crates/cognia-external-agent/src/dsh_runtime.rs#L881) · [桌面 Node 探测](../../crates/cognia-external-agent/src/dsh_runtime.rs#L653) · [CLI 子进程](../../cli/src/runtime/external/dsh-installer.ts#L718) · [UI 状态](../../hooks/agent/use-dsh-runtime.ts#L90) |
+| A28 | P3 | **Registry 接入前还缺请求合并和明确资源期限。** 已有 15 分钟 TTL、ETag 和 stale-on-error。并发冷读取没有共享 promise，也没有应用显式设置请求及响应体预算；目前入口休眠，作为开放该入口时的交付条件。 [Registry fetch/cache](../../packages/agent-acp/src/registry.ts#L145) |
+| A29 | P3 | **缺少用于验证安装体验的阶段基线。** 现有通用 gate 和定向测试检查目录、协议及分支，无法回答首个徽标、首个就绪实例、安装/重装/doctor 各阶段的真实 p50/p95、失败/取消率、探测次数和读盘峰值。本轮未找到相应产品基线。 [版本探测](../../crates/cognia-external-agent/src/version_probe.rs#L486) · [安装 hook](../../hooks/agent/use-dsh-runtime.ts#L145) |
+| A30 | P3 | **测试和上线验收仍有盲区。** 设置模块的定向失败来自 fixture 默认非 Tauri，却断言仅本地可用的 DSH 管理卡；TUI 的缺命令目录用例则暴露实际缺引导。验收应分别覆盖本机与配对回退、真实首次安装与冷暖打开、断网/取消/恢复和带凭证首轮。 [失败断言](../../components/settings/agent/external-agent-settings.test.tsx#L1136) · [平台判定](../../hooks/agent/use-dsh-runtime.ts#L90) · [TUI 目录](../../cli/src/tui/runtime/backend-install.test.ts#L350) |
+| A31 | P2 | **通用治理和 DSH 专用卡可能在同屏给出相反安装状态。** DSH 有 versionProbe 描述却没有 PATH 命令，generic 宿主 probe 返回空，runtime policy 判 missing。DSH 专用卡按自己的 manifest 可判 healthy。已绑定 DSH 还会被通用检查写入空身份字段。需要用支持该所有权的探测投影，未探测时保留已知身份。 [目录条目](../../protocol/external-agent-runtimes.json#L570) · [原生判定](../../crates/cognia-external-agent/src/version_probe.rs#L224) · [版本分类](../../packages/agent-runtime-kit/src/lifecycle/runtime-version.ts#L295) · [回写绑定](../../packages/agent-runtime-kit/src/lifecycle/service.ts#L840) |
+| A32 | P2 | **Host 配置 ready 可以先于实际 runtime 可用。** 默认 readiness 看平台、adapter、同意和凭证，真正连接时的 DSH managed launch 才拒绝缺失/损坏的运行时。应将 Host 报告的可执行准备与配置验证关联，缺运行时直接给该 Host 的处置指引。 [默认 readiness](../../packages/agent-runtime-kit/src/lifecycle/service.ts#L895) · [Host 保存 verdict](../../lib/ai/agent/external/config/host-config-service.ts#L324) · [Manager 连接](../../lib/ai/agent/external/manager.ts#L3797) · [实际启动前检查](../../packages/agent-dsh/src/managed-launch.ts#L45) |
+| A33 | P3 | **DSH TUI 提示要求登录一个该入口不使用的外部 CLI。** 三种 profile 已可选，提示仍落到“先用它自己的 CLI 登录”。当前实际会从 Cognia 的 DeepSeek provider 凭证设置运行环境，并要求 Cognia 管理的 runtime。需让启动条件、文案和入口使用同一份能力信息。 [提示逻辑](../../cli/src/tui/commands/backend-command.ts#L27) · [实际凭证](../../cli/src/agent/external-agent-session.ts#L516) |
+| A34 | P3 | **预装 Agent 的 `runtime-full` Host 镜像与 runner 构建的锁定程度不同。** Host 安装脚本固定顶层版本后仍用全局 npm 安装展开闭包；runner 的 selected/full 已保留锁定安装路径，网络来源可变的 Cursor 是显式例外。要在状态页清楚表达预装版本归镜像发布方，并让构建证据可追。 [Host runtime-full](../../deploy/runner/install-agents.sh#L4) · [runner 构建](../../deploy/runner/Dockerfile#L92) |
+| A35 | P2 | **配对就绪检查可能把未解析的命令标成可启动。** 配对 manager 的存在性回调忽略传入命令，从预设对应的目录项取布尔值。自定义 executable 可继承原目录命令结果，package runner 也可能在路径为空时被判断为可用。需要匹配实际将启动的命令，区分可下载、实际 runner 存在及启动验收。 [配对回调](../../lib/ai/agent/external/manager.ts#L3377) · [用户可见判定](../../lib/ai/agent/external/config/config-normalizer.ts#L412) · [package runner 结果](../../crates/cognia-external-agent/src/version_probe.rs#L434) |
+| A36 | P2 | **一次 Host 配置冲突可以中止整批 reconcile。** 任一行的评估或 CAS 抛错后，后续行和过期运行租约清理均未执行。需按配置返回部分结果，并使租约扫尾独立可完成。 [逐行更新与扫尾](../../lib/ai/agent/external/config/host-config-service.ts#L911) |
+| A37 | P2 | **安装/卸载中切换 DSH profile 可留下操作前的展示状态。** profile 选择器仍可切换，新 profile 读取旧 facts，操作完成后的重查仍属于旧 profile 并被丢弃。需在同一个共享 runtime 变更后重查当前 profile。 [选择器](../../components/settings/agent/deepseek-harness-card.tsx#L139) · [重查和状态写入](../../hooks/agent/use-dsh-runtime.ts#L132) · [切换时读取](../../hooks/agent/use-dsh-runtime.ts#L182) |
+| A38 | P1 | **TUI 能选三种 DSH profile 和 OpenCode V2，实际连接四项都会提前失败。** 新的 picker 已认领托管/本地发现条目，但连接控制器在适配器准备前要求预设直接声明非空 `process.command`。失败没有 `command`，页面也不进入安装引导；普通切换还可能先把失败的选择保存到配置。以已装/缺装两种状态验证这四项通过各自真实入口，并在连接结果后更新可用状态。 [picker](../../cli/src/tui/commands/backend-command.ts#L60) · [控制器](../../cli/src/tui/runtime/backend-controller.ts#L171) · [恢复入口](../../cli/src/tui/components/App.tsx#L1790) · [写入顺序](../../cli/src/tui/components/app/use-apply-effect.ts#L1003) |
+| A39 | P2 | **配对模型角色由客户端的设置提前判定。** Host 新建和编辑可用 Host 提供的模型，保存时却先用客户端 `providerSettings` / `customProviders` 编译角色与推理强度。Host 与客户端模型元数据不一致时，客户端可能先拒绝 Host 可接受的组合；Host 仍会用自身事实进行最终检查。应让配对表单的校验与目标 Host 一致。 [编辑输入](../../components/agent/external-agent/host/host-agent-editor.tsx#L689) · [新建输入](../../lib/ai/agent/external/config/add-agent-form.ts#L268) · [Host 校验](../../lib/ai/agent/external/config/host-config-service.ts#L645) |
+| A40 | P1 | **删除 Host 配置后，正在收尾的任务可能失去私有状态。** Tombstone 保留原 readiness，运行规则明确让已准入任务继续收尾，删除服务只会在 `cancel` 时停止任务，却直接清除配置的私有目录和凭证。确认文案称会结束正在运行的会话。需统一行为，在租约退场后清理，或等待实际取消完成再清理。 [tombstone](../../lib/db/external-agent-configs.ts#L299) · [收尾规则](../../lib/ai/agent/external/policy/run-admission.ts#L215) · [清理顺序](../../lib/ai/agent/external/config/host-config-service.ts#L752) · [确认文案](../../i18n/messages/en/externalAgentManage.json#L93) |
+
+### 性能证据与复现
+
+- **已经复现** Manager 并发注册。运行 `rtk proxy node --import tsx .cache/agent-install-management-audit/manager-registration-probe.cjs`，退出 0，两个场景均命中反例。`maxConnections=1` 时两个不同 ID 都成功，同 ID 两个调用也都成功并构造两个 adapter，最终只保留一个 ID。使用真实 Manager、合成 adapter 和 Promise 闸门，没有启动 Agent 或调用网络。 [复现程序](../../.cache/agent-install-management-audit/manager-registration-probe.cjs) · [运行记录](../../.cache/agent-install-management-audit/manager-registration-probe.log)
+- **已经复现** TUI 四个可选预设提前报 `declares no executable`。运行 `rtk proxy node --import tsx .cache/agent-install-management-audit/tui-backend-placement-probe.cjs`，退出 0，四项均由真实列表和连接控制器返回相同的 `command` 阶段失败，未到达启动、平台或进程检查。 [复现程序](../../.cache/agent-install-management-audit/tui-backend-placement-probe.cjs) · [运行记录](../../.cache/agent-install-management-audit/tui-backend-placement-probe.log)
+- **已经复现** DSH 元数据检查可对空依赖树返回 `healthy`。运行 `rtk proxy pnpm test --runInBand --runTestsByPath cli/src/runtime/external/dsh-installer.test.ts --testNamePattern 'reports healthy immediately after install' --setupFilesAfterEnv "$PWD/.cache/agent-install-management-audit/dsh-boot-fixture.cjs"`。1 通过、60 跳过。既有用例模拟 npm 并使用占位 launcher；额外 fixture 仅替换 sandbox 不允许读取的 boot UUID。 [测试用例](../../cli/src/runtime/external/dsh-installer.test.ts) · [测试记录](../../.cache/agent-install-management-audit/dsh-metadata-only-doctor.log)
+- **源码可证的等待关系** 38 项可触发版本子进程，其中 25 项配置为 10s、12 项为 15s、1 项为 30s。配置值用于各自的身份读取阶段和版本进程阶段。冷批检测、Headless 启动准备和 DSH 安装锁的尾延迟可由慢项主导。数值是代码预算；用户实际墙钟时间、CPU/RSS、WAN 和 p95 仍开放。
+- **下一步量测** 用四种场景记录首个可用结果、全量结束、错误、取消及重试，分别是空 Host、典型多 Agent Host、带一个慢探针的 Host 与配对 Host。DSH 单独记录解析依赖、校验、激活、首次握手。采集冷暖 p50/p95、probe 数、哈希读量、峰值并发和安装后首轮成功率，才能判断各卡点的优先顺序。
+
+### 两轮审查与当前验证
+
+- 首轮由安装、管理、性能三个 subagent 独立扫描。第二轮由无首轮会话历史的 subagent 根据入口和行为契约找反例。最重要的新发现是四个 TUI 项可选但提前失败、Host 删除和运行租约的冲突、DSH 同屏状态矛盾、状态对账中止和 profile 切换后展示过期。主线程重查源码，并用真实 TUI 控制器重跑连接反例。
+- 对账纠正了三类范围。桌面恢复已并行，串行全量 barrier 属于 Headless。DSH 正常重装已经保存持久状态，数据丢失问题在显式卸载。主进程退出后的 DSH 租约属于已接受的保守边界，缺口是用户缺少清楚的状态及恢复说明。
+- `pnpm audit:external-agent-runtimes` 和 `pnpm check:acp-v1-contract` 均通过。运行时 gate 报告 41 项、44 个预设、无未锁定启动豁免。ACP gate 报告 schema 1.21.0、SDK 1.5.0。它们覆盖版本目录和接口的一致性。
+- 主 Jest 验证 8 个套件中 7 通过、1 失败，329 条通过、1 条失败。失败项为 `external-agent-settings.test.tsx:1143`，非 Tauri fixture 进入安装治理页面后断言本地卡片；独立复跑 1 失败、97 跳过。目录/治理及生命周期单元通过。 [失败断言](../../components/settings/agent/external-agent-settings.test.tsx#L1136)
+- 性能邻近 6 个 Jest suite 共 69 条通过，用时 7.253s，与主验证有套件重叠。安装计划和 DSH 纯契约组合为 93 条通过、1 条失败，失败为 TUI 缺命令安装计划。完整 Node DSH installer 运行受 macOS sandbox 的开机标识读取限制，未把该限制归因为产品故障。 [性能命令](../../.cache/agent-install-management-audit/manager-registration-probe.md) · [TUI 计划失败](../../cli/src/tui/runtime/backend-install.test.ts#L350)
+- 真实 Tauri、配对设备、系统包供应商下载、登录与跨平台安装均未进行。实际 SLA、功能修复与剩余风险仍由本账本跟踪。

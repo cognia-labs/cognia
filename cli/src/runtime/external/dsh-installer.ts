@@ -876,7 +876,34 @@ export interface DoctorOptions extends Pick<DshInstallPaths, "dataRoot"> {
 export function doctorInstalledDshRuntime(options: DoctorOptions): DshDoctorReport {
   const runtimeHome = runtimeHomeFor(options.dataRoot)
   const manifestPath = path.join(runtimeHome, CHANNEL_MANIFEST_FILE)
+  const nodeVersion = options.nodeVersion ?? process.version
+  const platform = options.platform ?? dshPlatformKey(process.platform, process.arch)
+  const nativeToolchain = hasNativeToolchain()
+
   if (!fs.existsSync(manifestPath)) {
+    // Still evaluate host-level prerequisites (platform, Node major, native
+    // toolchain) so callers do not offer to install on an incompatible host.
+    const baseline = buildDshChannelManifest({
+      lockfileDigest: "0".repeat(64),
+      compositionDigest: "0".repeat(64),
+    })
+    const hostPrereqs = doctorDshRuntime(
+      baseline,
+      {
+        lockfileDigest: baseline.lockfileDigest,
+        compositionDigest: baseline.compositionDigest,
+        nodeVersion,
+        platform,
+        strayPatchPaths: [],
+        hasNativeToolchain: nativeToolchain,
+      },
+      options.profileId
+    ).findings.filter(
+      (finding) =>
+        finding.code === "platform-unsupported" ||
+        finding.code === "node-version-unsupported" ||
+        finding.code === "native-toolchain-missing"
+    )
     return {
       healthy: false,
       findings: [
@@ -885,6 +912,7 @@ export function doctorInstalledDshRuntime(options: DoctorOptions): DshDoctorRepo
           severity: "error",
           detail: "no runtime is installed",
         },
+        ...hostPrereqs,
       ],
     }
   }
@@ -905,10 +933,10 @@ export function doctorInstalledDshRuntime(options: DoctorOptions): DshDoctorRepo
   const facts: DshInstalledRuntimeFacts = {
     lockfileDigest: safe(() => computeLockfileDigest(runtimeHome)),
     compositionDigest: safe(() => computeCompositionDigest(runtimeHome)),
-    nodeVersion: options.nodeVersion ?? process.version,
-    platform: options.platform ?? dshPlatformKey(process.platform, process.arch),
+    nodeVersion,
+    platform,
     strayPatchPaths: findStrayPatchLayers(path.join(runtimeHome, "dsh-home")),
-    hasNativeToolchain: hasNativeToolchain(),
+    hasNativeToolchain: nativeToolchain,
     dependenciesReady: deps.ok,
     ...(deps.ok ? {} : { dependenciesDetail: deps.detail }),
   }

@@ -44,7 +44,10 @@ it.each([
 
 it("keeps concrete transports on the asynchronous, idempotent public contract", async () => {
   const transport: Transport = new WebStubTransport()
-  const call = transport.call("contract_probe", {}, { idempotencyKey: "probe-1" })
+  const call = transport.call("contract_probe", {}, {
+    idempotencyKey: "probe-1",
+    signal: new AbortController().signal,
+  })
 
   expect(call).toBeInstanceOf(Promise)
   await expect(call).rejects.toThrow("contract_probe")

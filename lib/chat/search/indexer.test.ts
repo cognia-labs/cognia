@@ -10,6 +10,7 @@ import {
   markSessionDirty,
   markSessionRemoved,
   pendingDirtySessionIds,
+  onSearchIndexProgress,
   scheduleSearchIndexDrain,
   type SearchIndexerDeps,
 } from "./indexer"
@@ -237,6 +238,26 @@ describe("drainSearchIndex", () => {
         deps({ corpus, reproject: async () => ({ written: [row("x")], removed: ["y"] }) })
       )
     ).resolves.toBeDefined()
+  })
+
+  it("announces the first empty completion once, then only real changes", async () => {
+    const schedule = jest.fn()
+    const observer = jest.fn()
+    const unsubscribe = onSearchIndexProgress(observer)
+    const io = deps({ schedule })
+    try {
+      await drainSearchIndex(io)
+      for (let i = 0; i < 12; i++) await drainSearchIndex(io, { backfill: false })
+      await drainSearchIndex(io)
+      expect(schedule).not.toHaveBeenCalled()
+      expect(observer).toHaveBeenCalledTimes(1)
+      markSessionDirty("new")
+      await drainSearchIndex(io)
+      expect(observer).toHaveBeenCalledTimes(2)
+      expect(observer.mock.calls[1][0].sessions).toBe(1)
+    } finally {
+      unsubscribe()
+    }
   })
 
   // ---- backfill pacing ----

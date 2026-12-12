@@ -5,6 +5,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { UIMessage } from "ai"
 
+const begin = jest.fn(() => ({ settle: jest.fn() }))
+jest.mock("@/lib/perf/view-readiness", () => ({
+  viewReadiness: { begin: (...args: []) => begin(...args) },
+}))
 const searchChatHistory = jest.fn()
 const drainSearchIndex = jest.fn()
 const scheduleSearchIndexDrain = jest.fn()
@@ -73,6 +77,16 @@ test("does not search while its owning surface is disabled", () => {
   expect(searchChatHistory).not.toHaveBeenCalled()
 })
 
+test("refreshes real writes without counting them as new user searches", async () => {
+  begin.mockClear()
+  const { result } = renderHook(() => useChatHistorySearch("needle"))
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  searchChatHistory.mockResolvedValue({ ...EMPTY_OUTCOME, results: [{ messageId: "new" }] })
+  act(() => progressListeners.forEach((listener) => listener({ backfilled: 0, backfillComplete: true })))
+  await waitFor(() => expect(result.current.results[0]?.messageId).toBe("new"))
+  expect(begin).toHaveBeenCalledTimes(1)
+})
+
 test("drains pending writes before running an indexed search", async () => {
   const outcome = {
     ...EMPTY_OUTCOME,
@@ -121,11 +135,28 @@ test("ignores a slower stale response after the query changes", async () => {
   const { result, rerender } = renderHook(({ query }) => useChatHistorySearch(query), {
     initialProps: { query: "first" },
   })
+  await waitFor(() => expect(searchChatHistory).toHaveBeenCalledTimes(1))
+  const signal = searchChatHistory.mock.calls[0][1].signal
   rerender({ query: "second" })
+  expect(signal.aborted).toBe(true)
 
   await waitFor(() => expect(result.current.results[0]?.messageId).toBe("new"))
   act(() => resolveFirst?.(EMPTY_OUTCOME))
   expect(result.current.results[0]?.messageId).toBe("new")
+})
+
+test("cancels local history on unmount and skips work still waiting for a drain", async () => {
+  const { rerender, unmount } = renderHook(({ query }) => useChatHistorySearch(query), {
+    initialProps: { query: "stale" },
+  })
+  rerender({ query: "needle" })
+  await waitFor(() => expect(searchChatHistory).toHaveBeenCalled())
+  expect(searchChatHistory).toHaveBeenCalledTimes(1)
+  const [query, options] = searchChatHistory.mock.calls[0]
+  expect(query.query).toBe("needle")
+  expect(options.signal.aborted).toBe(false)
+  unmount()
+  expect(options.signal.aborted).toBe(true)
 })
 
 test("projects open in-memory messages so the latest streaming text is searchable", async () => {

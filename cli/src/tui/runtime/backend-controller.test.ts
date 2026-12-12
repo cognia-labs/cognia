@@ -564,7 +564,7 @@ describe("connectBackend — managed runtimes and local service discovery (A38)"
     expect(host.addAgent).not.toHaveBeenCalled()
   })
 
-  it("classifies a launch-time DSH managed-launch repair error as installable", async () => {
+  it("classifies a launch-time DSH managed-launch repair error as installable unless non-installable prerequisites are present", async () => {
     const host = fakeHost({
       addAgent: jest.fn(async () => {
         throw new Error("DeepSeek Harness runtime needs repair: channel-malformed")
@@ -575,6 +575,7 @@ describe("connectBackend — managed runtimes and local service discovery (A38)"
       config,
       agentId: "cli-dsh-repair",
       host,
+      checkManagedRuntime: async () => ({ ok: true }),
       platformSupported: () => true,
       locateLauncher: () => "/opt/launcher",
     })
@@ -587,6 +588,29 @@ describe("connectBackend — managed runtimes and local service discovery (A38)"
         command: "deepseek-harness",
       },
     })
+
+    const hostOldNode = fakeHost({
+      addAgent: jest.fn(async () => {
+        throw new Error(
+          "DeepSeek Harness runtime needs repair: dependencies-missing, node-version-unsupported"
+        )
+      }),
+    })
+    const nonInstallable = await connectBackend({
+      backend: "deepseek-harness-readonly",
+      config,
+      agentId: "cli-dsh-old-node",
+      host: hostOldNode,
+      checkManagedRuntime: async () => ({ ok: true }),
+      platformSupported: () => true,
+      locateLauncher: () => "/opt/launcher",
+    })
+    expect(nonInstallable.ok).toBe(false)
+    if (!nonInstallable.ok) {
+      expect(nonInstallable.failure.kind).toBe("command")
+      expect(nonInstallable.failure.command).toBeUndefined()
+      expect(nonInstallable.failure.hint).toContain("Node.js 26+")
+    }
   })
 
   it("classifies defaultCheckManagedRuntime against a real empty COGNIA_DATA_DIR as installable", async () => {

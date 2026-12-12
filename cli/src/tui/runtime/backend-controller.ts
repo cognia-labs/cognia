@@ -165,36 +165,42 @@ export async function defaultCheckManagedRuntime(
   const codes = report.findings.map((finding) => finding.code)
   const primary = report.findings[0]
   if (codes.includes("platform-unsupported")) {
+    const platFinding = report.findings.find((finding) => finding.code === "platform-unsupported")
     return {
       ok: false,
       unsupportedPlatform: true,
-      message: primary?.detail ?? `DeepSeek Harness isn't supported on ${process.platform}.`,
+      message: platFinding?.detail ?? `DeepSeek Harness isn't supported on ${process.platform}.`,
     }
   }
-  const hasInstallableFinding =
-    codes.length === 0 || codes.some((code) => !NON_INSTALLABLE_DSH_FINDINGS.has(code))
-  if (hasInstallableFinding) {
-    const missing =
-      codes.includes("channel-malformed") &&
-      (primary?.detail?.includes("no runtime is installed") ?? false)
+  // Host-level prerequisites (Node major, native toolchain) cannot be fixed by
+  // reinstalling the runtime, even when the runtime is also missing or damaged.
+  const nonInstallable = report.findings.find((finding) =>
+    NON_INSTALLABLE_DSH_FINDINGS.has(finding.code)
+  )
+  if (nonInstallable) {
     return {
       ok: false,
-      installable: true,
-      message: missing
-        ? "The Cognia-managed DeepSeek Harness runtime isn't installed yet."
-        : (primary?.detail ?? "The Cognia-managed DeepSeek Harness runtime needs repair."),
-      hint: "Install it now, or run `cognia-agent backend install deepseek-harness`.",
+      installable: false,
+      message:
+        nonInstallable.detail || "DeepSeek Harness prerequisites aren't met on this machine.",
+      hint:
+        nonInstallable.code === "node-version-unsupported"
+          ? "Install Node.js 26+ and retry."
+          : nonInstallable.code === "native-toolchain-missing"
+            ? "Install a C/C++ build toolchain (python3, make, g++/cc) for node-pty, then retry."
+            : undefined,
     }
   }
+  const missing =
+    codes.includes("channel-malformed") &&
+    (primary?.detail?.includes("no runtime is installed") ?? false)
   return {
     ok: false,
-    installable: false,
-    message: primary?.detail ?? "DeepSeek Harness prerequisites aren't met on this machine.",
-    hint: codes.includes("node-version-unsupported")
-      ? "Install Node.js 26+ and retry."
-      : codes.includes("native-toolchain-missing")
-        ? "Install a C/C++ build toolchain (python3, make, g++/cc) for node-pty, then retry."
-        : undefined,
+    installable: true,
+    message: missing
+      ? "The Cognia-managed DeepSeek Harness runtime isn't installed yet."
+      : (primary?.detail ?? "The Cognia-managed DeepSeek Harness runtime needs repair."),
+    hint: "Install it now, or run `cognia-agent backend install deepseek-harness`.",
   }
 }
 
@@ -217,21 +223,24 @@ function classifyManagedLaunchError(
       message,
     }
   }
-  const hasInstallable =
-    codes.length === 0 || codes.some((code) => !NON_INSTALLABLE_DSH_FINDINGS.has(code))
-  if (hasInstallable) {
+  if (codes.some((code) => NON_INSTALLABLE_DSH_FINDINGS.has(code))) {
     return {
       kind: "command",
       stage: "launch",
-      command: managedId,
       message,
-      hint: `Install or repair ${managedId}, then run /backend ${backend} to retry.`,
+      hint: codes.includes("node-version-unsupported")
+        ? "Install Node.js 26+ and retry."
+        : codes.includes("native-toolchain-missing")
+          ? "Install a C/C++ build toolchain (python3, make, g++/cc) for node-pty, then retry."
+          : undefined,
     }
   }
   return {
     kind: "command",
     stage: "launch",
+    command: managedId,
     message,
+    hint: `Install or repair ${managedId}, then run /backend ${backend} to retry.`,
   }
 }
 
@@ -254,6 +263,7 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
     readPreset = getPresetConfig,
     buildAgent = createAgentFromPreset,
     commandExists,
+    checkManagedRuntime = defaultCheckManagedRuntime,
   } = deps
   const platformSupported = deps.platformSupported ?? sandboxSupportsPlatform
   const locateLauncher = deps.locateLauncher ?? findSandboxLauncher
@@ -308,29 +318,30 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
       })
     }
     if (requiresManagedRuntime && managedRuntimeId) {
-      if (deps.checkManagedRuntime) {
-        const check = await deps.checkManagedRuntime(managedRuntimeId, dshProfileId)
-        if (!check.ok) {
-          if (check.unsupportedPlatform) {
-            return fail({
-              kind: "platform",
-              stage: "command",
-              message:
-                check.message ??
-                `The "${presetId}" managed runtime isn't supported on ${process.platform}.`,
-              ...(check.hint ? { hint: check.hint } : {}),
-            })
-          }
+      const check = await checkManagedRuntime(managedRuntimeId, dshProfileId)
+      if (!check.ok) {
+        if (check.unsupportedPlatform) {
           return fail({
-            kind: "command",
+            kind: "platform",
             stage: "command",
             message:
-              check.message ?? `The Cognia-managed "${managedRuntimeId}" runtime isn't ready yet.`,
-            hint:
-              check.hint ?? `Install ${managedRuntimeId}, then run /backend ${backend} to retry.`,
-            ...(check.installable ? { command: managedRuntimeId } : {}),
+              check.message ??
+              `The "${presetId}" managed runtime isn't supported on ${process.platform}.`,
+            ...(check.hint ? { hint: check.hint } : {}),
           })
         }
+        return fail({
+          kind: "command",
+          stage: "command",
+          message:
+            check.message ?? `The Cognia-managed "${managedRuntimeId}" runtime isn't ready yet.`,
+          ...(check.hint
+            ? { hint: check.hint }
+            : check.installable
+              ? { hint: `Install ${managedRuntimeId}, then run /backend ${backend} to retry.` }
+              : {}),
+          ...(check.installable ? { command: managedRuntimeId } : {}),
+        })
       }
     } else if (
       presetId === "codebuff" &&

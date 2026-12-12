@@ -507,6 +507,30 @@ it("rejects reads and writes while locked and does not mark a failed backfill re
   expect(await db.table("storageLayout").get(SESSION_LIST_READY_ID)).toBeUndefined()
 })
 
+it("verifies a small set of legacy sessions without enumerating the entire database", async () => {
+  await db.table("sessions").bulkPut([row("owned"), row("other", { projectId: "p2" }), row("legacy", {projectId: undefined})])
+  await ensureSessionListReady(db)
+  const keys = jest.spyOn(IDBObjectStore.prototype, "getAllKeys")
+  try {
+    expect((await readVerifiedSessionListRows(db, "p1"))?.map((s) => s.id).sort()).toEqual(["legacy", "owned"])
+    expect(keys.mock.contexts.some((store) => store?.name === "sessions")).toBe(false)
+  } finally {
+    keys.mockRestore()
+  }
+})
+
+it("does not enumerate all session keys when every session has a workspace", async () => {
+  await db.table("sessions").bulkPut([row("owned"), row("other", { projectId: "p2" })])
+  await ensureSessionListReady(db)
+  const keys = jest.spyOn(IDBObjectStore.prototype, "getAllKeys")
+  try {
+    expect((await readVerifiedSessionListRows(db, "p1"))?.map((s) => s.id)).toEqual(["owned"])
+    expect(keys.mock.contexts.some((store) => store?.name === "sessions")).toBe(false)
+  } finally {
+    keys.mockRestore()
+  }
+})
+
 it("initializes a freshly activated database lazily before its first verified list", async () => {
   await db.table("sessions").put(row("fresh"))
   expect(await db.table("storageLayout").get(SESSION_LIST_READY_ID)).toBeUndefined()

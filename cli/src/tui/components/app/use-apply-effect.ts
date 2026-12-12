@@ -142,9 +142,9 @@ export interface ApplyEffectDeps {
    * re-register reclaims the old process as it comes back up, and an explicit
    * removal here would race that re-register. */
   reclaimBackend: () => void
-  /** Mark an external `/backend` switch as pending persistence until connect
-   * succeeds, or pass `null` to clear any pending switch (e.g. switch to builtin). */
-  markBackendSwitchPending?: (backend: string | null) => void
+  /** Mark an external `/backend` switch as pending persistence & notice until
+   * connect succeeds, or pass `null` to clear any pending switch. */
+  markBackendSwitchPending?: (pending: { previous: string; backend: string } | null) => void
   /** Arm/clear the shared runtime-abort controller (a ref owned by App). Passed
    * as accessors rather than the raw ref so the hook never mutates a prop. */
   setRuntimeAbort: (controller: AbortController | null) => void
@@ -1013,16 +1013,10 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // one is already reachable, and routing it through the connect flow
           // would fail on a preset lookup that will never match.
           if (effect.backend !== "builtin") {
-            // Defer persisting `agentBackend` until `connectBackend` succeeds:
-            // writing before connection saves an unavailable/broken backend to
-            // disk and traps future startups on the failure screen.
-            markBackendSwitchPending?.(effect.backend)
-            // The transcript stays on screen, so say plainly that the new agent
-            // cannot see it — the same honesty the restart notice provides.
-            dispatch({
-              type: "NOTICE",
-              message: `Switched from ${previous} to ${effect.backend} — the conversation above is not visible to ${effect.backend}.`,
-            })
+            // Defer persisting `agentBackend` and announcing the completed switch
+            // until `connectBackend` succeeds so a failing backend neither
+            // overwrites config.json nor leaves a false "Switched" notice.
+            markBackendSwitchPending?.({ previous, backend: effect.backend })
             // The reconnect reuses the stable agent id, and connectBackend's own
             // idempotent removeAgent reclaims the previous process as it comes
             // back up — so no explicit reclaim here (which would race that

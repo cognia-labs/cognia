@@ -533,6 +533,7 @@ export class ExternalAgentManager {
   >()
   private adapters: Map<string, ProtocolAdapter> = new Map()
   private pendingRegistrations = new Map<string, { cancelled: boolean }>()
+  private disposed = false
   private nesSessions = new Map<string, Set<string>>()
   private sessionCatalogs = new Map<
     string,
@@ -736,6 +737,7 @@ export class ExternalAgentManager {
         (async () => {
           const { spawnPlacementFor, registerSpawnPlacement } =
             await import("@/lib/sandbox/spawn-placement-registry")
+          if (this.disposed || this.isolatedInstances.get(childId) !== entry) return
           const placement = spawnPlacementFor(config.id)
           if (placement) registerSpawnPlacement(childId, placement)
           try {
@@ -750,6 +752,9 @@ export class ExternalAgentManager {
               },
               { connect: false }
             )
+            if (this.disposed || this.isolatedInstances.get(childId) !== entry) {
+              await this.removeAgent(childId).catch(() => undefined)
+            }
           } catch (error) {
             await this.removeAgent(childId)
             throw error
@@ -3409,6 +3414,9 @@ export class ExternalAgentManager {
     config: ExternalAgentConfig,
     options: { connect?: boolean } = {}
   ): Promise<ExternalAgentInstance> {
+    if (this.disposed) {
+      throw new Error(`Agent registration cancelled: ${config.id}`)
+    }
     if (this.instances.has(config.id) || this.pendingRegistrations.has(config.id)) {
       throw new Error(`Agent already exists: ${config.id}`)
     }
@@ -3427,7 +3435,11 @@ export class ExternalAgentManager {
         await this.launchPreparer(config)
       )
 
-      if (reservation.cancelled || this.pendingRegistrations.get(config.id) !== reservation) {
+      if (
+        this.disposed ||
+        reservation.cancelled ||
+        this.pendingRegistrations.get(config.id) !== reservation
+      ) {
         throw new Error(`Agent registration cancelled: ${config.id}`)
       }
 
@@ -7199,6 +7211,7 @@ export class ExternalAgentManager {
    * Dispose of the manager
    */
   async dispose(): Promise<void> {
+    this.disposed = true
     for (const pending of this.pendingRegistrations.values()) {
       pending.cancelled = true
     }

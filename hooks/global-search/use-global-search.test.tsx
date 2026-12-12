@@ -37,6 +37,7 @@ const chatState: {
 } = { activeSessionId: null, messages: [], sessions: {} }
 jest.mock("@/stores/chat", () => ({ useChatStore: { getState: () => chatState } }))
 
+import { pendingSearchRows } from "@/lib/chat/search/pending-rows"
 import { GLOBAL_SEARCH_DEBOUNCE_MS, pendingChatRows, useGlobalSearch } from "./use-global-search"
 
 const outcome = (over: Partial<GlobalSearchOutcome> = {}): GlobalSearchOutcome => ({
@@ -79,6 +80,7 @@ const ctx = makeTestContext()
 describe("useGlobalSearch", () => {
   it("registers built-ins with pending rows, schedules the drain, and loads suggestions for the empty query", async () => {
     const { result } = renderHook(() => useGlobalSearch({ rawQuery: "", ctx, enabled: true }))
+    expect(pendingChatRows).toBe(pendingSearchRows)
     expect(registerBuiltin).toHaveBeenCalledWith({
       messages: { pendingRows: pendingChatRows },
     })

@@ -2127,6 +2127,21 @@ describe("call() — retries", () => {
 // ---------------------------------------------------------------------------
 
 describe("call() — timeout", () => {
+  it("aborts the HTTP attempt when its search is superseded", async () => {
+    await setConfig()
+    const caller = new AbortController()
+    let request: AbortSignal | undefined
+    fetchSpy.mockImplementationOnce((_url: string, init: RequestInit) => {
+      request = init.signal as AbortSignal
+      caller.abort()
+      return Promise.reject(new DOMException("aborted", "AbortError"))
+    })
+    transport = new CompanionTransport()
+    await expect(transport.call("session_history_search", { query: "test" }, { signal: caller.signal }))
+      .rejects.toMatchObject({ name: "AbortError" })
+    expect(request?.aborted).toBe(true)
+  })
+
   it.each([
     ["codeserver_ensure", 300_000],
     ["codeserver_status", 30_000],

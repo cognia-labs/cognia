@@ -162,6 +162,28 @@ describe("against Dexie", () => {
     await db.sessionState.put({ sessionId: "legacy", unreadCount: 2, lastReadAt: 0 })
   }
 
+  it("keeps legacy previews across multiple batches of indexed reads", async () => {
+    const db = getDb()
+    const legacy = Array.from({ length: 65 }, (_, i) => session("old-" + i))
+    await db.sessions.bulkPut(legacy as never)
+    await db.messages.bulkPut(
+      legacy.map(({ id }) => ({
+        id: "message-" + id,
+        sessionId: id,
+        role: "user",
+        parts: [{ type: "text", text: id }],
+        createdAt: 1,
+      }))
+    )
+    const early = jest.fn()
+    const rows = await loadConversationRows({}, early)
+    expect(early).toHaveBeenCalledTimes(1)
+    expect(early.mock.calls[0][0]).toHaveLength(65)
+    expect(early.mock.calls[0][0].filter((row: {lastMessagePreview?: string}) => row.lastMessagePreview)).toHaveLength(50)
+    expect(rows).toHaveLength(65)
+    for (const row of rows) expect(row.lastMessagePreview).toBe(row.session.id)
+  })
+
   it("loads rows, falling back to the message table only for legacy sessions", async () => {
     await seed()
     const rows = await loadConversationRows({})
@@ -181,6 +203,18 @@ describe("against Dexie", () => {
     })
   })
 
+  it("reads only overrides for matched sessions and skips full-session hydration", async () => {
+    await seed()
+    const db = getDb()
+    const allOverrides = jest.spyOn(db.conversationOverrides, "toArray")
+    const hydrate = jest.spyOn(db.sessions, "bulkGet")
+    await loadConversationRows({ adapterId: "a2" })
+    expect(allOverrides).not.toHaveBeenCalled()
+    expect(hydrate).not.toHaveBeenCalledWith(["legacy"])
+    allOverrides.mockRestore()
+    hydrate.mockRestore()
+  })
+
   it("applies the scope", async () => {
     await seed()
     const rows = await loadConversationRows({ adapterId: "a2" })
@@ -198,14 +232,14 @@ describe("against Dexie", () => {
   it("captures a failed read instead of throwing past the pane boundaries, and retries", async () => {
     await seed()
     const spy = jest
-      .spyOn(getDb().conversationOverrides, "toArray")
-      .mockRejectedValueOnce(new Error("TransactionInactiveError"))
+      .spyOn(getDb().sessionState, "bulkGet")
+      .mockRejectedValue(new Error("TransactionInactiveError"))
     const { result } = renderHook(() => useConversationRows())
     await waitFor(() => expect(result.current.error?.message).toBe("TransactionInactiveError"))
     expect(result.current.rows).toBeUndefined()
+    spy.mockRestore()
     act(() => result.current.retry())
     await waitFor(() => expect(result.current.rows).toHaveLength(3))
     expect(result.current.error).toBeNull()
-    spy.mockRestore()
   })
 })

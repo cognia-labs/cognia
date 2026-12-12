@@ -21,6 +21,16 @@ beforeEach(() => {
 })
 
 describe("pendingSearchRows", () => {
+  it("reuses unchanged projections and replaces only edited or removed messages", () => {
+    const stable = message("stable", "same")
+    setStore({ activeSessionId: "s1", messages: [stable, message("edit", "old"), message("gone", "gone")] })
+    const first = pendingSearchRows()
+    setStore({ messages: [stable, message("edit", "updated")] })
+    const second = pendingSearchRows()
+    expect(second[0]).toBe(first[0])
+    expect(second.map(row => row.text)).toEqual(["same", "updated"])
+  })
+
   it("is empty with nothing open", () => {
     expect(pendingSearchRows()).toEqual([])
   })

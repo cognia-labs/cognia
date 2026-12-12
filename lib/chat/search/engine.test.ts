@@ -62,6 +62,25 @@ beforeEach(() => {
 })
 
 describe("searchChatHistory", () => {
+  it("does not open a disk scan if cancellation arrives while loading the shared corpus", async () => {
+    const controller = new AbortController()
+    const scanOlder = jest.fn(async () => {})
+    await expect(
+      searchChatHistory(
+        { query: "absent" },
+        deps([], [], {
+          signal: controller.signal,
+          loadCorpus: async () => {
+            controller.abort()
+            return buildCorpus([row("resident")])
+          },
+          scanOlder,
+        })
+      )
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(scanOlder).not.toHaveBeenCalled()
+  })
+
   it("returns nothing for a blank query without touching the corpus", async () => {
     const loadCorpus = jest.fn()
     const outcome = await searchChatHistory(
@@ -196,6 +215,15 @@ describe("searchChatHistory", () => {
       })
     )
     expect(outcome.results.map((r) => r.messageId)).toEqual(["pending"])
+  })
+
+  it("an edit to non-matching text supersedes a stale indexed match", async () => {
+    const indexed = row("stale needle")
+    const outcome = await searchChatHistory(
+      { query: "needle" },
+      deps([indexed], [session()], { pendingRows: () => [{ ...indexed, text: "edited" }] })
+    )
+    expect(outcome.results).toEqual([])
   })
 
   it("does not double-count a message present both pending and indexed", async () => {

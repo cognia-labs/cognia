@@ -248,6 +248,32 @@ describe("launch preparation", () => {
     expect(manager.getAgent("cancel-me")).toBeUndefined()
     expect(adapterFactory).not.toHaveBeenCalled()
   })
+
+  it("refuses addAgent after dispose() and aborts in-flight registrations when disposed (A20)", async () => {
+    const manager = ExternalAgentManager.getInstance({ healthCheckInterval: 0, maxConnections: 2 })
+    const adapterFactory = jest.fn(() => new InstanceMockAdapter() as never)
+    protocolAdapterRegistry.register("acp", adapterFactory)
+
+    let releaseGate!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve
+    })
+    manager.setLaunchPreparer(async (input) => {
+      await gate
+      return input
+    })
+
+    const inflight = manager.addAgent(config({ id: "dispose-race" }), { connect: false })
+    await manager.dispose()
+    releaseGate()
+
+    await expect(inflight).rejects.toThrow("Agent registration cancelled: dispose-race")
+    await expect(
+      manager.addAgent(config({ id: "after-dispose" }), { connect: false })
+    ).rejects.toThrow("Agent registration cancelled: after-dispose")
+    expect(manager.getAllAgents()).toEqual([])
+    expect(adapterFactory).not.toHaveBeenCalled()
+  })
 })
 
 describe("maxConcurrentSessions", () => {
