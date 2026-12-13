@@ -15,16 +15,43 @@ jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockRefusedMessages 
 const surfaceProps: Array<Record<string, unknown>> = []
 // The message render context each surface render sees (D10).
 const surfaceContexts: Array<Record<string, unknown>> = []
+// Whether the rows could start the select-messages mode.
+const surfaceSelectionHosts: unknown[] = []
 
 jest.mock("./transcript-timeline-surface", () => ({
   TranscriptTimelineSurface: function TranscriptTimelineSurface(props: Record<string, unknown>) {
     const { useMessageRenderContext } = jest.requireActual(
       "./message-render-context"
     ) as typeof import("./message-render-context")
+    const { useTranscriptSelectionHost } = jest.requireActual(
+      "@/hooks/chat/use-transcript-selection"
+    ) as typeof import("@/hooks/chat/use-transcript-selection")
     surfaceProps.push(props)
     surfaceContexts.push(useMessageRenderContext() as Record<string, unknown>)
-    return <div data-testid="timeline-surface" />
+    surfaceSelectionHosts.push(useTranscriptSelectionHost())
+    return (
+      <div data-testid="timeline-surface">
+        <div data-msg-id="a1">done</div>
+      </div>
+    )
   },
+}))
+
+const toolbarProps: Array<{
+  sessionId: string
+  containerRef: { current: HTMLElement | null }
+  allowAside?: boolean
+}> = []
+jest.mock("./message-selection-toolbar", () => ({
+  MessageSelectionToolbar: (props: (typeof toolbarProps)[number]) => {
+    toolbarProps.push(props)
+    return null
+  },
+}))
+
+let mockAsideIdentity: unknown = null
+jest.mock("@/hooks/chat/use-session-aside-identity", () => ({
+  useSessionAsideIdentity: () => mockAsideIdentity,
 }))
 
 jest.mock("./refused-host-messages", () => ({
@@ -211,6 +238,60 @@ describe("<CompanionTranscriptMessages />", () => {
 
     expect(surfaceContexts[0]?.onRegenerate).toBeUndefined()
     expect(surfaceContexts[0]?.onEditResend).toBeUndefined()
+  })
+
+  // D10: the capsule that acts on selected text reads the timeline's rows.
+  it("acts on text selected in the timeline, and nothing outside it", () => {
+    toolbarProps.length = 0
+    render(
+      <CompanionTranscriptMessages
+        sessionId="s1"
+        messages={messages}
+        status="idle"
+        onCopy={jest.fn()}
+      />
+    )
+    const toolbar = toolbarProps.at(-1)!
+    expect(toolbar.sessionId).toBe("s1")
+    expect(toolbar.allowAside).toBe(true)
+    const container = toolbar.containerRef.current!
+    expect(container).toContainElement(screen.getByTestId("timeline-surface"))
+    expect(container.querySelector('[data-msg-id="a1"]')).not.toBeNull()
+    expect(container).not.toContainElement(screen.getByLabelText("refused-messages"))
+  })
+
+  it("offers no aside from a timeline that is an aside", () => {
+    toolbarProps.length = 0
+    mockAsideIdentity = { parentSessionId: "p" }
+    try {
+      render(
+        <CompanionTranscriptMessages
+          sessionId="aside"
+          messages={messages}
+          status="idle"
+          onCopy={jest.fn()}
+        />
+      )
+      expect(toolbarProps.at(-1)!.allowAside).toBe(false)
+    } finally {
+      mockAsideIdentity = null
+    }
+  })
+
+  // Ticking whole messages needs their bodies, which a folded page does not
+  // have here: the rows must not offer a mode nothing provides.
+  it("offers no select-messages mode on the timeline", () => {
+    surfaceSelectionHosts.length = 0
+    render(
+      <CompanionTranscriptMessages
+        sessionId="s1"
+        messages={messages}
+        status="idle"
+        onCopy={jest.fn()}
+      />
+    )
+    expect(surfaceSelectionHosts.length).toBeGreaterThan(0)
+    expect(surfaceSelectionHosts.every((host) => host === null)).toBe(true)
   })
 
   it("wires the bounded transcript surface with active-turn messages and local actions", () => {

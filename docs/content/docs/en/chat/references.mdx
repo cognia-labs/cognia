@@ -208,6 +208,13 @@ A paired device syncs only the recent end of each conversation, so on a
 companion `@msg:`, `@prompt:` and `^` ask the host instead of searching the
 device.
 
+In a browser paired to a host, the conversation is a timeline of folded turns
+that stay on the host. Selecting text there brings up the same capsule as
+anywhere else, and the excerpt's check reads the host. Ticking whole messages
+is not offered on the timeline. A reference to several messages is built from
+their bodies, folded history has none on the device, and the host has no read
+that returns them yet.
+
 ```mermaid
 sequenceDiagram
   participant Picker as Mention panel on the device

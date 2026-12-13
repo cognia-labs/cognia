@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo } from "react"
+import { useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 import type { UIMessage } from "ai"
 import type { Character } from "@cognia/agent-config-types"
@@ -19,6 +19,8 @@ import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import type { MessageRenderContextValue } from "@/lib/chat/message-render-context"
 import { TranscriptTimelineSurface } from "./transcript-timeline-surface"
 import { RefusedHostMessages } from "./refused-host-messages"
+import { MessageSelectionToolbar } from "./message-selection-toolbar"
+import { useSessionAsideIdentity } from "@/hooks/chat/use-session-aside-identity"
 import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import { useMessageDisplay } from "@/hooks/chat/use-message-display"
 import type { MessageDisplayPreferences } from "@/types/appearance"
@@ -64,6 +66,14 @@ export interface CompanionTranscriptMessagesProps {
  * Main-chat surface for a browser attached to a transcript-capable companion.
  * History stays on the host as folded pages; Zustand retains only the recent
  * sync tail needed to render the active turn.
+ *
+ * Selecting text works here as in the local list: the selection capsule
+ * references, asks about, summarizes, explains or translates a passage, and
+ * an excerpt's check reads the host. Ticking whole messages does not, because
+ * a reference to several of them is built from their bodies, and a folded
+ * page of history has none on this device; the host has no read that returns
+ * them yet. The rows offer no "Select messages" here, since no list provides
+ * the selection mode it would start.
  */
 export function CompanionTranscriptMessages({
   sessionId,
@@ -78,6 +88,10 @@ export function CompanionTranscriptMessages({
   onRewindFiles,
 }: CompanionTranscriptMessagesProps) {
   const t = useTranslations("chat.transcript")
+  // What the selection capsule reads a selection against: every row the
+  // timeline draws, and nothing outside it (the composer, the refusals).
+  const selectionContainerRef = useRef<HTMLDivElement>(null)
+  const selectionAllowsAside = !useSessionAsideIdentity(sessionId)
   const transcript = useTranscriptController(sessionId, companionTranscriptSource)
   const refused = useRefusedHostMessages(sessionId)
   const refusedMessages = refused.messages
@@ -138,34 +152,45 @@ export function CompanionTranscriptMessages({
   return (
     <SessionMediaProvider sessionId={sessionId} transport={transport}>
       <MessageRenderProvider value={renderContext}>
-        <TranscriptTimelineSurface
-          sessionId={sessionId}
-          items={view.items}
-          expandedTurnKeys={transcript.snapshot.expandedTurnKeys}
-          getDetail={transcript.getDetail}
-          onPageTurn={(turnKey, direction) => void transcript.pageTurn(turnKey, direction)}
-          loadingTurnKeys={transcript.snapshot.loadingTurnKeys}
-          onExpand={(turnKey, revision, detailRevision) => {
-            void transcript.expandTurn(turnKey, revision, detailRevision)
-          }}
-          onCollapse={transcript.collapseTurn}
-          onLoadOlder={() => void transcript.loadOlder()}
-          onLocateMessage={transcript.locateMessage}
-          onRetry={() => void transcript.retry()}
-          hasMore={transcript.snapshot.hasMore}
-          loading={transcript.snapshot.loading}
-          loadingOlder={transcript.snapshot.loadingOlder}
-          error={transcript.snapshot.error}
-          liveMessages={liveMessages}
-          liveStatus={status}
-          labels={{
-            expand: t("expandTurn"),
-            collapse: t("collapseTurn"),
-            loadingOlder: t("loadingOlder"),
-            loading: t("loading"),
-            retry: t("retry"),
-          }}
-        />
+        <div
+          ref={selectionContainerRef}
+          className="relative flex min-h-0 flex-1 flex-col"
+          data-slot="companion-transcript"
+        >
+          <TranscriptTimelineSurface
+            sessionId={sessionId}
+            items={view.items}
+            expandedTurnKeys={transcript.snapshot.expandedTurnKeys}
+            getDetail={transcript.getDetail}
+            onPageTurn={(turnKey, direction) => void transcript.pageTurn(turnKey, direction)}
+            loadingTurnKeys={transcript.snapshot.loadingTurnKeys}
+            onExpand={(turnKey, revision, detailRevision) => {
+              void transcript.expandTurn(turnKey, revision, detailRevision)
+            }}
+            onCollapse={transcript.collapseTurn}
+            onLoadOlder={() => void transcript.loadOlder()}
+            onLocateMessage={transcript.locateMessage}
+            onRetry={() => void transcript.retry()}
+            hasMore={transcript.snapshot.hasMore}
+            loading={transcript.snapshot.loading}
+            loadingOlder={transcript.snapshot.loadingOlder}
+            error={transcript.snapshot.error}
+            liveMessages={liveMessages}
+            liveStatus={status}
+            labels={{
+              expand: t("expandTurn"),
+              collapse: t("collapseTurn"),
+              loadingOlder: t("loadingOlder"),
+              loading: t("loading"),
+              retry: t("retry"),
+            }}
+          />
+          <MessageSelectionToolbar
+            sessionId={sessionId}
+            containerRef={selectionContainerRef}
+            allowAside={selectionAllowsAside}
+          />
+        </div>
         <RefusedHostMessages messages={refusedMessages} />
       </MessageRenderProvider>
     </SessionMediaProvider>
