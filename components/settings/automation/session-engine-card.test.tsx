@@ -77,3 +77,15 @@ it("recovers damaged settings using the exact snapshot token and still requires 
     ).not.toBeInTheDocument()
   )
 })
+
+// The status is read once on mount. The fetch must not hang off the
+// translator's identity (the test translator is a new function every render),
+// or a later re-render replaces a damaged status before it can be recovered.
+it("reads the engine status once however often the card re-renders", async () => {
+  const { rerender } = render(<SessionEngineCard />)
+  await screen.findByRole("status")
+  rerender(<SessionEngineCard />)
+  rerender(<SessionEngineCard />)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(get).toHaveBeenCalledTimes(1)
+})

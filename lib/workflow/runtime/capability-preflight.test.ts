@@ -171,8 +171,21 @@ describe("runWorkflow capability preflight integration", () => {
     // No step ever started.
     expect(events.some((e) => e.type === "step_started")).toBe(false)
 
-    expect(mockHooksManager.dispatchWorkflowError).toHaveBeenCalled()
-    expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledWith("wf_cap", false)
+    // Every run-scoped hook carries the run identity (F32, ADR-0040 2026-11-24
+    // amendment): the refusal is reported once, as this run's failed end.
+    const hookRun = { runId: result.runId, attempt: 1, source: "native" }
+    expect(mockHooksManager.dispatchWorkflowError).toHaveBeenCalledWith(
+      "wf_cap",
+      expect.any(Error),
+      expect.objectContaining(hookRun)
+    )
+    expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledTimes(1)
+    expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledWith(
+      "wf_cap",
+      false,
+      undefined,
+      { ...hookRun, outcome: "failed" }
+    )
   })
 
   it("runs capability-clean workflows unchanged on web", async () => {

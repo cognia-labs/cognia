@@ -15,20 +15,23 @@ import {
 import { desktop, type SessionEngineId, type SessionEngineStatus } from "@/lib/automation/client"
 import { isTauri } from "@/lib/tauri"
 
+/** Which request failed; translated at render so no effect depends on `t`. */
+type SessionEngineError = "loadError" | "saveError" | "probeError"
+
 export function SessionEngineCard() {
   const t = useTranslations("automation.sessionEngine")
   const [status, setStatus] = useState<SessionEngineStatus | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<SessionEngineError | null>(null)
   const [desktopShell, setDesktopShell] = useState(false)
   const refresh = useCallback(async () => {
     try {
       setStatus(await desktop.sessionEngineGet())
       setError(null)
     } catch {
-      setError(t("loadError"))
+      setError("loadError")
     }
-  }, [t])
+  }, [])
 
   useEffect(() => {
     if (!isTauri()) return
@@ -55,7 +58,7 @@ export function SessionEngineCard() {
       )
     } catch {
       await refresh()
-      setError(t("saveError"))
+      setError("saveError")
     } finally {
       setBusy(false)
     }
@@ -66,7 +69,7 @@ export function SessionEngineCard() {
     try {
       setStatus(await desktop.sessionEngineProbe())
     } catch {
-      setError(t("probeError"))
+      setError("probeError")
     } finally {
       setBusy(false)
     }
@@ -178,7 +181,7 @@ export function SessionEngineCard() {
       </Button>
       {error ? (
         <p className="text-sm text-destructive" role="alert">
-          {error}
+          {t(error)}
         </p>
       ) : null}
     </SettingsBlock>

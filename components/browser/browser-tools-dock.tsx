@@ -114,9 +114,27 @@ export function BrowserToolsDock({
     onExpandedChangeRef.current?.(expanded)
   }, [expanded])
 
-  // Let the DOM settle before the pane re-measures the native webview.
+  // Let the DOM settle before the pane re-measures the native webview. One
+  // gesture can change the strip more than once before React re-renders (a tab
+  // press reports its value on mousedown and again on the focus that follows),
+  // so the changes of one turn share a single notification.
+  const onLayoutChangeRef = useRef(onLayoutChange)
+  useEffect(() => {
+    onLayoutChangeRef.current = onLayoutChange
+  }, [onLayoutChange])
+  const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (layoutTimerRef.current !== null) clearTimeout(layoutTimerRef.current)
+    },
+    []
+  )
   const settleLayout = () => {
-    if (onLayoutChange) setTimeout(onLayoutChange, 0)
+    if (!onLayoutChangeRef.current || layoutTimerRef.current !== null) return
+    layoutTimerRef.current = setTimeout(() => {
+      layoutTimerRef.current = null
+      onLayoutChangeRef.current?.()
+    }, 0)
   }
 
   const selectTab = (next: string) => {

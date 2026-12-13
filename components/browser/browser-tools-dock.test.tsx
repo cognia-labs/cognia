@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { BrowserToolsDock } from "./browser-tools-dock"
@@ -110,6 +110,47 @@ describe("BrowserToolsDock", () => {
       fireEvent.click(screen.getByTestId("browser-tools-toggle"))
       jest.runOnlyPendingTimers()
       expect(onLayoutChange).toHaveBeenCalledTimes(3)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  // A tab press reports its value twice (mousedown, then the focus that
+  // follows before React re-renders); the pane must still re-measure once.
+  it("coalesces the changes of one gesture into one layout notification", () => {
+    jest.useFakeTimers()
+    try {
+      const onLayoutChange = jest.fn()
+      render(<BrowserToolsDock {...panels} {...counts} onLayoutChange={onLayoutChange} />)
+      fireEvent.click(screen.getByTestId("browser-tools-toggle"))
+      jest.runOnlyPendingTimers()
+      expect(onLayoutChange).toHaveBeenCalledTimes(1)
+
+      const consoleTab = screen.getByRole("tab", { name: /Console/ })
+      // One act: no re-render between the two, as with a real press.
+      act(() => {
+        fireEvent.mouseDown(consoleTab)
+        fireEvent.focus(consoleTab)
+      })
+      jest.runOnlyPendingTimers()
+      expect(onLayoutChange).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId("browser-tools-dock")).toHaveAttribute("data-tab", "console")
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("drops a pending layout notification when the dock unmounts", () => {
+    jest.useFakeTimers()
+    try {
+      const onLayoutChange = jest.fn()
+      const { unmount } = render(
+        <BrowserToolsDock {...panels} {...counts} onLayoutChange={onLayoutChange} />
+      )
+      fireEvent.click(screen.getByTestId("browser-tools-toggle"))
+      unmount()
+      jest.runOnlyPendingTimers()
+      expect(onLayoutChange).not.toHaveBeenCalled()
     } finally {
       jest.useRealTimers()
     }
