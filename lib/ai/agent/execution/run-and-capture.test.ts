@@ -4268,6 +4268,32 @@ describe("host-owned external agent capture", () => {
     }
   })
 
+  // ADR-0269 §4: the door that admitted the turn says whose it is, and the
+  // Host holds the agent in that band while the turn runs.
+  it.each([["person"], [undefined]] as const)(
+    "hands the turn's origin (%s) to the Host's run plane",
+    async (executionOrigin) => {
+      startExternalTurnMock.mockResolvedValue({
+        started: false,
+        refusal: { kind: "config", reason: "unknown-config" },
+      })
+      await runAndCaptureAssistantReply(
+        SESSION,
+        "hello",
+        { provider: "cognia:external-agent:pi-1", turnId: "capture-origin" },
+        {
+          execution: { skip: true },
+          timeoutMs: 0,
+          ...(executionOrigin ? { executionOrigin } : {}),
+        }
+      ).catch(() => undefined)
+      expect(startExternalTurnMock).toHaveBeenCalledTimes(1)
+      const [request] = startExternalTurnMock.mock.calls[0] as [Record<string, unknown>]
+      if (executionOrigin) expect(request).toHaveProperty("executionOrigin", executionOrigin)
+      else expect(request).not.toHaveProperty("executionOrigin")
+    }
+  )
+
   it("keeps its real origin pin until a late admission can be cancelled after abort", async () => {
     const { acquireManagementChannel } = await import("@/lib/remote-host/management-channel")
     const client = jest.requireActual<

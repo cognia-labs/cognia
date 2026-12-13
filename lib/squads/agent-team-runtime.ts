@@ -168,6 +168,8 @@ export interface RunTeamLifecycleDeps {
    * names (a delivery's run, ADR-0264 §5).
    */
   colocateTeammates?: true
+  /** `person` when a person named this run (ADR-0248); see `TeamRunContext.executionOrigin`. */
+  executionOrigin?: import("@/types/execution/origin").ExecutionOrigin
   knowledgeAccess?: import("@/lib/knowledge-base/runtime/progressive-reading").KnowledgeReadingAccess
   /**
    * The conversation's resolved working directory (ADR-0144), when the surface
@@ -1262,6 +1264,7 @@ export async function runTeamLifecycle(
         ? { parentPermissionCeiling: deps.parentPermissionCeiling }
         : {}),
       ...(deps.colocateTeammates ? { colocateTeammates: true as const } : {}),
+      ...(deps.executionOrigin ? { executionOrigin: deps.executionOrigin } : {}),
       storeWriter: deps.storeWriter,
       ...(rateLimitResume ? { rateLimitResume } : {}),
       ...(twinDeps ? { twinDeps } : {}),

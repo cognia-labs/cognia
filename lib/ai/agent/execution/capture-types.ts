@@ -18,6 +18,7 @@ import type { ApproveToolAttribution } from "@/lib/ai/agent/execution/sidecar-cl
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { ExecutionLeaseInfo } from "@/lib/execution/types"
 import type { ExternalAgentEvent } from "@/types/agent/external-agent"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 
 export type { CaptureStreamEvent } from "@cognia/plugin-contract/lib/claude/run-and-capture"
@@ -403,4 +404,12 @@ export interface RunAndCaptureOptions {
    * preparation, which only knows app sessions. See `sendPrompt` in `@/lib/ai/agent/execution/sidecar-client`.
    */
   transcriptRuntime?: "host-owned"
+  /**
+   * Who caused this turn (ADR-0248), set by the door that admitted it: a
+   * person's own IM message, a teammate of a run a person named. `person`
+   * reaches the Host with the turn, which holds the agent as a person's so
+   * its sandbox queues ahead of automation (ADR-0269 §4). Absent is derived,
+   * which can only make a person wait.
+   */
+  executionOrigin?: ExecutionOrigin
 }

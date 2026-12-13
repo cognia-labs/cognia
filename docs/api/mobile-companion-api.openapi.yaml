@@ -48134,6 +48134,15 @@ paths:
                   type: boolean
                   description: Retire this conversation's retained external session before running a fresh turn, ignoring resume hints.
                     Send only to a Host advertising `external_agent_run_turn_reset_session`.
+                origin:
+                  type: string
+                  enum:
+                    - person
+                    - derived
+                  description: "Who caused this turn (ADR-0248): `person` when a person is waiting on it (a composer send, a person's own
+                    IM message, a run a person named), `derived` for automation. A sandbox the turn starts queues in
+                    that band and a person's may use the share kept for one (ADR-0269 §4). Omitted is `derived`. Send
+                    only to a Host advertising `external_agent_run_turn_origin`."
                 cogniaModel:
                   description: "Cognia provider/model this turn runs on through the host's gateway, using the host's own provider settings
                     and vault. Omit to inherit the host configuration's own setting; `null` selects the agent's native

@@ -441,6 +441,37 @@ describe("runSquadLifecycle", () => {
     expect(run.mock.calls[0]![1]).not.toHaveProperty("colocateTeammates")
   })
 
+  // ADR-0248: whose run it is rides the launch that named it, not the frozen
+  // record, so the launch keeps it and a re-entry from the record is derived.
+  it("hands a launch's person origin to the lifecycle, and a re-entry none", async () => {
+    useAgentTeamStore.getState().upsertTeam(makeTeam())
+    const frozen = {
+      version: 1,
+      teamConfig: {},
+      origin: "interactive",
+      triggeredFrom: { source: "ui" },
+      requirePlanApprovalFloor: false,
+    }
+    getAgentTeamRun.mockResolvedValue({
+      id: "run-1",
+      teamId: "t1",
+      status: "running",
+      executionConstraints: frozen,
+    })
+    const run = jest.fn(async (_teamId: string, _lifecycleDeps: RunTeamLifecycleDeps) => ({
+      runId: "run-1",
+      status: "completed" as const,
+    }))
+    await runSquadLifecycle({ teamId: "t1", runId: "run-1", executionOrigin: "person" }, { run })
+    expect(run).toHaveBeenCalledWith("t1", expect.objectContaining({ executionOrigin: "person" }))
+
+    run.mockClear()
+    const restored = await restoreSquadRunInput("t1", "run-1")
+    expect(restored).not.toHaveProperty("executionOrigin")
+    await runSquadLifecycle(restored!, { run })
+    expect(run.mock.calls[0]![1]).not.toHaveProperty("executionOrigin")
+  })
+
   it("auto-configures default deps (with a warning) when nothing was configured", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
     useAgentTeamStore.getState().upsertTeam(makeTeam())

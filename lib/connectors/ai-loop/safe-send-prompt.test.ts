@@ -474,6 +474,21 @@ describe("safeSendPrompt", () => {
     expect(forwarded).not.toHaveProperty("pauseTimeoutWhileAwaitingPermission")
   })
 
+  // ADR-0269 §4: a person's own message keeps its sandbox in their band.
+  it("forwards whose turn it is, and nothing when the door said nothing", async () => {
+    await safeSendPrompt("sess_1", "clean", undefined, { ...auditCtx, executionOrigin: "person" })
+    expect(mockRun).toHaveBeenCalledWith(
+      "sess_1",
+      "clean",
+      undefined,
+      expect.objectContaining({ executionOrigin: "person" })
+    )
+
+    mockRun.mockClear()
+    await safeSendPrompt("sess_1", "clean", undefined, auditCtx)
+    expect(mockRun.mock.calls[0][3]).not.toHaveProperty("executionOrigin")
+  })
+
   it("records connector usage and provider telemetry when the captured result includes usage", async () => {
     const usage = {
       inputTokens: 100,

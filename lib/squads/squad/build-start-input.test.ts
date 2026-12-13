@@ -30,11 +30,40 @@ describe("buildSquadStartInput", () => {
     }
   })
 
+  // ADR-0248: a run a person named is theirs, so its teammates' sandboxes
+  // queue ahead of automation (ADR-0269 §4). A retry, like every surface
+  // nobody pressed, is derived.
+  it("marks a run a person named as theirs, and nothing else", () => {
+    for (const surface of [
+      { kind: "chat", person: true, session },
+      { kind: "console" },
+      { kind: "companion", deviceId: "dev-1" },
+      { kind: "issue" },
+    ] as SquadStartSurface[]) {
+      expect(build(surface)).toHaveProperty("executionOrigin", "person")
+    }
+    for (const surface of [
+      { kind: "chat", person: false, session },
+      { kind: "scheduler" },
+      { kind: "plugin" },
+      { kind: "remote" },
+      { kind: "evaluation" },
+      { kind: "workflow", workflowRunId: "wf-1" },
+      { kind: "retry", replacesRunId: "execution:team:old" },
+      { kind: "child", origin: "interactive" },
+      { kind: "im", triggeredFrom: { source: "im" } },
+      { kind: "bot", triggeredFrom: { source: "api" }, permissionCeiling: {} },
+    ] as SquadStartSurface[]) {
+      expect(build(surface)).not.toHaveProperty("executionOrigin")
+    }
+  })
+
   it("starts a conversation's run in that conversation, entering as its persona", () => {
     expect(build({ kind: "chat", person: true, session, characterId: "char-1" })).toEqual({
       squadId: "sq-1",
       goal: "",
       localAuthorization: LOCAL_PERSON_RUN,
+      executionOrigin: "person",
       origin: "chat",
       triggeredFrom: { source: "chat", sessionId: "chat-1" },
       session,
@@ -64,6 +93,7 @@ describe("buildSquadStartInput", () => {
       squadId: "sq-1",
       goal: "",
       origin: "interactive",
+      executionOrigin: "person",
       triggeredFrom: { source: "ui" },
       authorityParentRunId: "execution:delegation:d1",
       delivery: { workingDir: "/managed/b1/app" },

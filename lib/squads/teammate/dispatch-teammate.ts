@@ -46,6 +46,7 @@ import {
 import { resolveTeammateCapabilities } from "./capability-resolver"
 import { resolveTeammatePinnedConfigId } from "./resolve-external-backing"
 import { ExternalAgentBindingError } from "@/lib/ai/agent/external/config/agent-binding"
+import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
 import {
   teammateBaseAgentId,
   teammateSystemPrompt,
@@ -516,6 +517,9 @@ async function runToolEnabled(
               label: `Team ${session.id.slice(0, 8)}`,
               ...(session.projectId ? { projectId: session.projectId } : {}),
             },
+            // A Host-run agent's sandbox queues in the band of whoever named
+            // the run (ADR-0269 §4).
+            ...(teamCtx.executionOrigin ? { executionOrigin: teamCtx.executionOrigin } : {}),
           }
         )
         controller?.complete()
@@ -729,6 +733,10 @@ async function runExternalBacked(
     parentRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
     title: "External teammate turn",
   })
+  // ADR-0269 §4: a teammate of a run a person named places and (re)starts
+  // its agent's sandbox in that person's band, for as long as the turn runs.
+  const releasePersonHold =
+    teamCtx.executionOrigin === "person" ? holdPersonSpawn(agentId) : undefined
   let executionFailed = true
   try {
     // Placement and process creation are both after canonical child admission.
@@ -840,6 +848,7 @@ async function runExternalBacked(
         : undefined,
     }
   } finally {
+    releasePersonHold?.()
     try {
       await sessionWrite
       liveControl.release?.()

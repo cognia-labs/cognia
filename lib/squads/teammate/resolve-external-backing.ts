@@ -25,6 +25,7 @@
 import { normalizePinnedConfigId } from "@/lib/ai/agent/external/config/agent-binding"
 import type { AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-team"
 import type { TeamRunContext } from "../team-run-context"
+import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
 
 /**
  * The preset id (if any) that backs a teammate. Non-`claude` runtimes map
@@ -110,7 +111,15 @@ export async function resolveTeammateExternalAgent(
   } else {
     const config = createAgentFromPreset(presetId)
     if (!config) return null
-    await getExternalAgentManager().addAgent(config, { connect: !teammate.config?.cogniaModel })
+    // The first connect starts the agent's sandbox: in the band of whoever
+    // named the run (ADR-0269 §4). Each turn holds it again while it runs.
+    const releasePersonHold =
+      teamCtx.executionOrigin === "person" ? holdPersonSpawn(config.id) : undefined
+    try {
+      await getExternalAgentManager().addAgent(config, { connect: !teammate.config?.cogniaModel })
+    } finally {
+      releasePersonHold?.()
+    }
     agentId = config.id
   }
 

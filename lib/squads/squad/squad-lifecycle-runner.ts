@@ -27,6 +27,7 @@ import { AGENT_TEAM_SECURITY_CONFIG_KEYS } from "@/types/agent/agent-team-runtim
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 import {
   runTeamLifecycle,
   type RunTeamLifecycleDeps,
@@ -279,6 +280,11 @@ export interface RunSquadLifecycleInput {
   /** Every teammate stays on this Host (a delivery's run, ADR-0264 §5). */
   colocateTeammates?: true
   traceId?: string
+  /**
+   * `person` when a person named this launch (ADR-0248). Not part of the
+   * frozen authority, so a recovery restored from it is derived.
+   */
+  executionOrigin?: ExecutionOrigin
 }
 
 export interface RunSquadLifecycleDeps {
@@ -425,6 +431,7 @@ export async function runSquadLifecycle(
       ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
       ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
       ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
+      ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
       traceId: input.traceId ?? rootSpan.traceId,
       // Manual "Run with ultracode" forces orchestration, an explicit normal run
       // turns it off, omitted lets the team's autoMode decide.

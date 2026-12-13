@@ -1772,6 +1772,35 @@ mod tests {
             .is_err());
     }
 
+    /// ADR-0269 §4: a turn may say whose it is, in the two words the Host
+    /// knows, and nothing else.
+    #[test]
+    fn external_agent_run_turn_origin_accepts_only_person_or_derived() {
+        let contract = cognia_companion::command_manifest::headless_contract().unwrap();
+        let mut args = serde_json::json!({
+            "runId": "run",
+            "chatSessionId": "chat",
+            "stamp": { "configId": "agent", "revision": "rev", "lifecycleGeneration": 1 },
+            "prompt": "hi"
+        });
+        for origin in ["person", "derived"] {
+            args["origin"] = serde_json::json!(origin);
+            assert!(contract
+                .validate_input("external_agent_run_turn", &args)
+                .is_ok());
+        }
+        for origin in [
+            serde_json::json!("operator"),
+            serde_json::json!(null),
+            serde_json::json!(true),
+        ] {
+            args["origin"] = origin;
+            assert!(contract
+                .validate_input("external_agent_run_turn", &args)
+                .is_err());
+        }
+    }
+
     #[test]
     fn github_credential_setup_is_internal_and_only_accepts_a_reference() {
         let name = "integration_github_account_connect_from_secret";

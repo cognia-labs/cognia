@@ -228,9 +228,14 @@
     - 桌面输入框发送（本机通道）：持人工标记，直到回合结束。
     - person-brain：它只为成员自己的消息启动智能体，所以都声明 `person`。
     - 只有本机 Host 接收 `origin`；连到远程 Host 的设备从不发送。
-  - 未接入的入口（当前按 derived 处理，后续补）：
-    - Host 通道和 IM 走远程运行服务，需要在 `RemoteRunRequest` 上带来源。这几个文件另一会话正在改。
-    - 用户点名的 issue 运行经 squads 派发，需要沿 team run 传递来源。
+  - 后续接入的入口（2026-12-13，等另一会话的改动落地后接）：
+    - Host 运行面：`external_agent_run_turn` 新增可选的 `origin`（`person` 或 `derived`），能力标记 `external_agent_run_turn_origin`。旧 Host 的请求 schema 是封闭的，客户端只对带标记的 Host 发送，其余按 derived 处理。运行服务（`RemoteRunRequest.origin`）在挂载前按配置 id 持有人工标记，运行结束或启动失败时释放，所以挂载、重连和崩溃重启的沙箱启动都按本人排队。只有单用户 Host 提供这个运行面（多用户 Host 整体拒绝），按上面的规则采信调用方。
+    - 谁会声明 `person`：
+      - 配对设备或连到远程 Host 的桌面上，本人从输入框发送（`localChatRunAuthorization`）。
+      - IM：平台上本人发来的消息。Host 自己发起的群聊回合（Squad 结果回到群里）和崩溃恢复的重放是 derived。来源经 `RunAndCaptureOptions.executionOrigin` 和 PII 包装层传到 Host 回合。
+    - Squad 运行：`buildSquadStartInput` 按入口判断。控制台的启动（本机或配对设备）、本人在聊天里的发送、从 issue 跟踪器发起的运行（`isNamedRunOrigin`）记 `person`；定时、bot、工作流、插件、IM 路由、重试和子运行都是 derived。来源随这一次启动传给 `runSquadLifecycle`，进入 `TeamRunContext.executionOrigin`，不写进冻结的 `executionConstraints`，所以从记录恢复的运行是 derived。
+    - 团队成员：外部智能体成员在首次连接（`resolveTeammateExternalAgent`）和每个回合的放置与执行期间持有人工标记；走 Host 运行面的成员把来源交给 `runAndCapture`。
+    - 仍按 derived 处理：分配给单个智能体的 issue 运行走调度器（`agent-task-adapter` → `startAgentTaskNow`），调度器的启动要等 ADR-0248 在任务层接入来源后才能区分。
   - 顺带修复 C3 的缺陷：桌面编辑 provider 时会丢掉 `maxCpuMillis` 等容量字段，现在原样保留。
 - C7 `auto` 按账本选成员：
   - Rust：`SandboxDriverStatus::capacity()` 返回账本视图，本机驱动读本机账本，远程成员读自己的账本。`ProviderView.capacity` 随驱动状态下发，响应 schema 补了 `capacity` 和 `SandboxCapacityResources`。
@@ -270,5 +275,5 @@
   - fake provider 新增全账户配额（`quota`），不区分是哪个 Host 申请的；测试工具新增按 Host 配置部署 id、按智能体结束会话。
   - 连跑 6 次结果一致（暂停时间，确定性）。
 - 待做：
-  - C4 剩余入口：Host 通道和 IM 走远程运行服务，用户点名的 issue 运行经 squads 派发。这些文件（`remote-run-service.ts` 等，`lib/squads/`、`hooks/chat/`）另有会话的大量未提交改动，等它们落地后再接。
+  - C4 剩余入口：已接入（见上面 C4 的"后续接入的入口"）。分配给单个智能体的 issue 运行走调度器，等 ADR-0248 的任务层来源。
   - C9 真实环境：被 derived 占满的 Docker Host 上人工启动的等待；Docker、Kubernetes、E2B 回执里的 OOM 和驱逐原因；队列 P95、冷启动 P95、OOM 和驱逐率交给 ADR-0259。需要真实集群和 E2B 账号。

@@ -1658,6 +1658,11 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       hostSelection && executeOnRemoteHostAgent && remoteRunId
         ? await executeOnRemoteHostAgent(externalExecutionPrompt, {
             contentSafety: sendOptions.contentSafety,
+            // ADR-0269 §4: a person's own send queues its sandbox as theirs
+            // on the Host too; automated turns are derived.
+            ...(localChatRunAuthorization(callOptions)
+              ? { executionOrigin: "person" as const }
+              : {}),
             signal: gatewayController.signal,
             onCancelHandle: (cancel) => {
               unregisterPairedStop?.()

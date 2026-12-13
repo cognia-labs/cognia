@@ -12,6 +12,11 @@
  *   - The person's authority (`LOCAL_PERSON_RUN`): only a gesture a person
  *     made on this device carries it. Automation, a plugin, a schedule and a
  *     run another run launched never do.
+ *   - The execution origin (ADR-0248): `person` when a person named the run
+ *     (a Start in a console, here or on a paired device, a person's chat
+ *     send, an issue a person ran from the tracker), so its teammates'
+ *     sandboxes queue ahead of automation (ADR-0269 §4). Every other surface,
+ *     a retry included, is derived.
  *   - The conversation: a full session when the caller holds one, the id
  *     alone when it only knows which thread the run belongs to.
  *
@@ -26,6 +31,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
 import type { ExecutionRunInitiator } from "@/types/execution/run"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { SquadPlanApprovalDelegate, StartSquadRunInput } from "./start-squad-run"
 import type { SquadDelivery } from "./delivery-run"
@@ -144,6 +150,9 @@ export interface SquadStartRequest {
   delivery?: SquadDelivery
 }
 
+/** The origin of a run a person named (ADR-0248). */
+const PERSON: ExecutionOrigin = "person"
+
 /** A conversation the caller knows only by id. */
 function sessionStub(sessionId: string | undefined): { session?: ChatSession } {
   return sessionId ? { session: { id: sessionId } as ChatSession } : {}
@@ -158,7 +167,9 @@ function surfaceInput(
         ...(surface.session?.projectThread?.parentExecutionRunId
           ? { authorityParentRunId: surface.session.projectThread.parentExecutionRunId }
           : {}),
-        ...(surface.person ? { localAuthorization: LOCAL_PERSON_RUN } : {}),
+        ...(surface.person
+          ? { localAuthorization: LOCAL_PERSON_RUN, executionOrigin: PERSON }
+          : {}),
         origin: "chat",
         triggeredFrom: {
           source: "chat",
@@ -172,6 +183,7 @@ function surfaceInput(
     case "console":
       return {
         localAuthorization: LOCAL_PERSON_RUN,
+        executionOrigin: PERSON,
         origin: "interactive",
         triggeredFrom: { source: "ui" },
       }
@@ -180,6 +192,7 @@ function surfaceInput(
       // desktop: `companion` would mean unattended and fail a plan review.
       return {
         localAuthorization: LOCAL_PERSON_RUN,
+        executionOrigin: PERSON,
         origin: "interactive",
         triggeredFrom: {
           source: "api",
@@ -214,7 +227,8 @@ function surfaceInput(
     case "scheduler":
       return { origin: "scheduler", triggeredFrom: { source: "schedule" } }
     case "issue":
-      return { origin: "interactive", triggeredFrom: { source: "ui" } }
+      // A person ran it from the tracker: a named run (`isNamedRunOrigin`).
+      return { origin: "interactive", executionOrigin: PERSON, triggeredFrom: { source: "ui" } }
     case "workflow": {
       const conversation = surface.conversation
       return {

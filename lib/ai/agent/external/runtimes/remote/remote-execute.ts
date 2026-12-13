@@ -40,6 +40,7 @@ import type {
   ExternalAgentResult,
 } from "@/types/agent/external-agent"
 import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-config-store"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 
 import {
   cancelRemoteExternalTurn,
@@ -92,6 +93,12 @@ export interface RemoteExecuteOptions {
    * explicitly selects the agent's native models; a binding selects Cognia.
    */
   cogniaModel?: ExternalAgentCogniaModelBinding | null
+  /**
+   * Who caused the turn (ADR-0248). `person` for a person's own send: the Host
+   * holds the agent as theirs while it runs, so a sandbox it starts queues
+   * ahead of automation (ADR-0269 §4). Absent is derived.
+   */
+  executionOrigin?: ExecutionOrigin
   /** Which host configuration, at which revision and readiness generation. */
   stamp: ExternalAgentConfigStamp
   /** The chat session the frames are addressed to. */
@@ -650,6 +657,7 @@ export async function executeOnRemoteHostAgent(
           ? { cogniaModel: options.cogniaModel }
           : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(options.executionOrigin ? { executionOrigin: options.executionOrigin } : {}),
       })
       started = await Promise.race([startRpcPromise, abandoned.then(() => undefined)])
     } catch (error) {

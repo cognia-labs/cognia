@@ -253,6 +253,24 @@ describe("resolveTeammateExternalAgent", () => {
     expect(addAgent).toHaveBeenCalledTimes(1)
   })
 
+  // ADR-0269 §4: the first connect starts the agent's sandbox, in the band of
+  // whoever named the run; a teammate of derived work holds nothing.
+  it.each([
+    ["person", "person"],
+    [undefined, "derived"],
+  ] as const)("connects a run's (%s) new agent in its band", async (executionOrigin, band) => {
+    const { spawnOriginFor } = await import("@/lib/sandbox/spawn-placement-registry")
+    createAgentFromPreset.mockReturnValue({ id: "agent-1", metadata: { preset: "codex" } })
+    const seen: string[] = []
+    addAgent.mockImplementation(async (config: { id: string }) => {
+      seen.push(spawnOriginFor(config.id))
+    })
+    const c = executionOrigin ? ({ ...ctx(), executionOrigin } as TeamRunContext) : ctx()
+    await resolveTeammateExternalAgent(teammate({ config: { runtime: "codex" } }), EMPTY_CAPS, c)
+    expect(seen).toEqual([band])
+    expect(spawnOriginFor("agent-1")).toBe("derived")
+  })
+
   it("reuses a live agent already created from the preset", async () => {
     getAllAgents.mockReturnValue([{ config: { id: "live-7", metadata: { preset: "gemini-cli" } } }])
     isFromPreset.mockImplementation((cfg: { metadata?: { preset?: string } }) =>

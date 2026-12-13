@@ -99,6 +99,9 @@ export const HOST_CONFIG_CAPABILITIES = Object.freeze({
   // chunked upload plane, resolved and judged against the Host's own agent.
   runTurnAttachments: "external_agent_run_turn_attachments",
   runTurnResetSession: "external_agent_run_turn_reset_session",
+  // `external_agent_run_turn` takes `origin`: whether a person waits on the
+  // turn, which orders the sandbox starts it causes (ADR-0269 §4).
+  runTurnOrigin: "external_agent_run_turn_origin",
   // An active run heartbeats on the run topic; its silence means lost control.
   runHeartbeat: "external_agent_run_heartbeat",
   // `external_agent_resolve_decision` accepts structured `answers` and
@@ -512,6 +515,16 @@ export function hostSupportsAttachmentTurns(): boolean {
 /** Older Hosts reject this optional field in their closed run-turn schema. */
 export function hostSupportsSessionResetTurns(): boolean {
   return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runTurnResetSession).ok
+}
+
+/**
+ * Does the active Host take a turn's `origin` (ADR-0269 §4)? An older Host's
+ * run-turn schema is closed against it, so the turn goes without one there and
+ * its sandbox starts queue as derived work: a person may wait longer, nothing
+ * else changes.
+ */
+export function hostSupportsOriginTurns(): boolean {
+  return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runTurnOrigin).ok
 }
 
 /**

@@ -1,3 +1,7 @@
+import {
+  __resetSpawnPlacementsForTests,
+  spawnOriginFor,
+} from "@/lib/sandbox/spawn-placement-registry"
 import type { ExternalAgentEvent, ExternalAgentSession } from "@/types/agent/external-agent"
 import type { ExternalAgentSessionEntry } from "@cognia/agent-contracts/session-operations"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
@@ -10,6 +14,7 @@ import {
   TERMINAL_RETRANSMIT_DELAYS_MS,
   parseRemoteDecisionAnswers,
   parseRemoteRunAttachments,
+  parseRemoteRunOrigin,
   remoteRunAttachmentScope,
   REMOTE_RUN_MAX_ATTACHMENTS,
   EXTERNAL_RUN_EVENT_TOPIC,
@@ -975,6 +980,97 @@ describe("the run's images", () => {
       /attachments\[0\] must be \{ ref, name, mediaType \}/
     )
     expect(() => parseRemoteRunAttachments([{ ref: "", name: "a", mediaType: "x" }])).toThrow()
+  })
+})
+
+// ADR-0269 §4: a person's turn holds its agent as theirs for as long as the
+// run lasts, so the sandbox its mount or a respawn starts queues ahead of
+// automation. Anything else is derived.
+describe("the turn's origin", () => {
+  const settled = async () => {
+    for (let tick = 0; tick < 10 && isRemoteExternalRunActive("run-1"); tick++) await flush()
+  }
+  const observeMount = () => {
+    const seen: string[] = []
+    const addAgent = h.manager.addAgent.bind(h.manager)
+    Object.assign(h.manager, {
+      addAgent: async (config: { id: string; name: string }) => {
+        seen.push(spawnOriginFor(config.id))
+        return addAgent(config as never)
+      },
+    })
+    return seen
+  }
+
+  afterEach(() => __resetSpawnPlacementsForTests())
+
+  it("parses origin off the wire and refuses any other word", () => {
+    expect(parseRemoteRunOrigin(undefined)).toBeUndefined()
+    expect(parseRemoteRunOrigin("person")).toBe("person")
+    expect(parseRemoteRunOrigin("derived")).toBe("derived")
+    expect(() => parseRemoteRunOrigin("operator")).toThrow(/origin must be "person" or "derived"/)
+    expect(() => parseRemoteRunOrigin(null)).toThrow(/origin must be/)
+  })
+
+  it("holds a person's agent from the mount until the run settles", async () => {
+    const seen = observeMount()
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+      origin: "person",
+    })
+    expect(seen).toEqual(["person"])
+    // Still running: a respawn the turn waits on is the person's too.
+    expect(spawnOriginFor("eac_1")).toBe("person")
+    h.finish({ success: true })
+    await settled()
+    expect(isRemoteExternalRunActive("run-1")).toBe(false)
+    expect(spawnOriginFor("eac_1")).toBe("derived")
+  })
+
+  it.each([undefined, "derived"] as const)(
+    "holds nothing for a turn whose origin is %s",
+    async (origin) => {
+      const seen = observeMount()
+      await startRemoteExternalRun({
+        runId: "run-1",
+        chatSessionId: "chat-1",
+        stamp: STAMP,
+        prompt: "hi",
+        ...(origin ? { origin } : {}),
+      })
+      expect(seen).toEqual(["derived"])
+      h.finish({ success: true })
+      await settled()
+    }
+  )
+
+  it("lets go of a person's agent when the run never starts", async () => {
+    setup({ mountThrows: true })
+    const result = await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+      origin: "person",
+    })
+    expect(result.started).toBe(false)
+    expect(spawnOriginFor("eac_1")).toBe("derived")
+  })
+
+  it("lets go when the turn fails", async () => {
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+      origin: "person",
+    })
+    h.fail("agent crashed")
+    await settled()
+    expect(spawnOriginFor("eac_1")).toBe("derived")
   })
 })
 

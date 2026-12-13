@@ -399,6 +399,8 @@ export async function safeSendPrompt(
       ...(opts.pauseTimeoutWhileAwaitingPermission
         ? { pauseTimeoutWhileAwaitingPermission: true }
         : {}),
+      // A person's own message keeps its sandbox start in their band (ADR-0269 §4).
+      ...(opts.executionOrigin ? { executionOrigin: opts.executionOrigin } : {}),
       onEvent: (event) => {
         usageTracker.observe(event)
         opts.onEvent?.(event)

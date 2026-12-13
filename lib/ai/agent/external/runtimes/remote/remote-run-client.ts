@@ -42,6 +42,7 @@ import type {
 } from "@/types/agent/external-agent"
 import type { ApprovalDecision } from "@cognia/agent-config-types"
 import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-config-store"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 
 import type { RunAdmissionRefusal } from "../../policy/run-admission"
 import {
@@ -67,6 +68,7 @@ import {
   HostSessionResetUpdateRequiredError,
   hostConfigsAvailability,
   hostSupportsDecisionAnswers,
+  hostSupportsOriginTurns,
   hostSupportsRunHeartbeat,
   hostSupportsSessionResetTurns,
   callApprovedHostConfigCommand,
@@ -1504,6 +1506,14 @@ export async function startRemoteExternalTurn(input: {
    * `runTurnAttachments`; the request schema is closed against the field.
    */
   attachments?: readonly RemoteRunAttachment[]
+  /**
+   * Who caused the turn (ADR-0248): `person` when a person waits on it. The
+   * Host holds the agent as theirs while it runs, so its sandbox starts queue
+   * ahead of automation (ADR-0269 §4). Sent only to a Host that advertises
+   * `runTurnOrigin`; elsewhere the turn is derived, which can only make a
+   * person wait.
+   */
+  executionOrigin?: ExecutionOrigin
 }): Promise<RemoteTurnStart> {
   const origin = input.origin ?? runOrigins.get(input.runId)?.origin ?? captureTaskWorkspaceOrigin()
   const pin = runOrigins.get(input.runId)
@@ -1552,6 +1562,9 @@ export async function startRemoteExternalTurn(input: {
               mediaType,
             })),
           }
+        : {}),
+      ...(input.executionOrigin && hostSupportsOriginTurns()
+        ? { origin: input.executionOrigin }
         : {}),
     },
     origin,

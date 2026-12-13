@@ -4243,11 +4243,12 @@ async function externalAgentRunTurn(payload: Record<string, unknown>): Promise<{
   if (resetExternalSession !== undefined && typeof resetExternalSession !== "boolean") {
     throw new Error("external_agent_run_turn.resetExternalSession must be a boolean")
   }
-  const { parseRemoteRunAttachments, startRemoteExternalRun } =
+  const { parseRemoteRunAttachments, parseRemoteRunOrigin, startRemoteExternalRun } =
     await import("@/lib/ai/agent/external/runtimes/remote/remote-run-service")
   // Refs to images staged through the upload plane; the bytes are resolved
   // inside the run, against this run's own upload scopes and the caller.
   const attachments = parseRemoteRunAttachments(payload.attachments)
+  const origin = parseRemoteRunOrigin(payload.origin)
   const result = await startRemoteExternalRun({
     runId,
     chatSessionId,
@@ -4264,6 +4265,7 @@ async function externalAgentRunTurn(payload: Record<string, unknown>): Promise<{
     ...(resetExternalSession !== undefined ? { resetExternalSession } : {}),
     ...(cogniaModel !== undefined ? { cogniaModel } : {}),
     ...(attachments?.length ? { attachments } : {}),
+    ...(origin ? { origin } : {}),
     callerDeviceId: payload.callerDeviceId as string | undefined,
     stamp: {
       configId: stamp.configId,

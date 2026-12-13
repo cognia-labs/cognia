@@ -1051,6 +1051,32 @@ describe("Cognia model selection on the Host lane", () => {
   })
 })
 
+// ADR-0269 §4: whether a person waits on the turn reaches the Host's run
+// plane, which decides whether the Host can take it (`runTurnOrigin`).
+describe("the turn's origin on the Host lane", () => {
+  async function runWith(options: Record<string, unknown>) {
+    const run = executeOnRemoteHostAgent("hi", {
+      stamp: STAMP,
+      chatSessionId: "chat-1",
+      newRunId: () => "run-1",
+      ...options,
+    })
+    await flushRunDispatch()
+    handlers?.onTerminal("completed")
+    return run
+  }
+
+  it("hands a person's origin to the turn start", async () => {
+    await runWith({ executionOrigin: "person" })
+    expect(started[0]).toHaveProperty("executionOrigin", "person")
+  })
+
+  it("declares nothing for a turn without one", async () => {
+    await runWith({})
+    expect(started[0]).not.toHaveProperty("executionOrigin")
+  })
+})
+
 describe("interruptRemoteHostAgent", () => {
   it("cancels the run", async () => {
     await interruptRemoteHostAgent("run-1")

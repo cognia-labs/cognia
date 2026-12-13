@@ -164,6 +164,13 @@ export interface TeamRunContext {
    * run works in a delivery's worktree, which exists here only (ADR-0264 §5).
    */
   readonly colocateTeammates?: true
+  /**
+   * Who caused this run (ADR-0248): `person` when a person named it (a Start
+   * in a console, a person's chat send, an issue run from the tracker). Each
+   * teammate start inherits it, so its sandbox queues ahead of automation
+   * (ADR-0269 §4). Absent is derived: automation, a retry, a recovery.
+   */
+  readonly executionOrigin?: import("@/types/execution/origin").ExecutionOrigin
   readonly storeWriter: TeamStoreWriter
   /**
    * Per-teammate cache of capability resolution. Populated lazily by the

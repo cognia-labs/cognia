@@ -1199,6 +1199,51 @@ describe("starting a turn", () => {
     else expect(payload).not.toHaveProperty("resetExternalSession")
   })
 
+  // ADR-0269 §4: a Host whose run-turn schema is closed against `origin`
+  // gets the turn without one (derived), never a refusal.
+  it.each([
+    [true, "person"],
+    [true, undefined],
+    [false, "person"],
+  ] as const)(
+    "gates the turn's origin on the Host marker (%s) and sends it when declared (%s)",
+    async (supported, executionOrigin) => {
+      restoreDeps?.()
+      restoreDeps = __setRemoteHostConfigDepsForTests({
+        hasLocalAuthority: () => false,
+        isRemoteHostActive: () => true,
+        activeHostFeatureManifest: () =>
+          ({
+            schemaVersion: 1,
+            features: {
+              "external-agent.host-configs": {
+                version: 1,
+                operations: [
+                  REMOTE_RUN_COMMANDS.run,
+                  ...(supported ? ["external_agent_run_turn_origin"] : []),
+                ],
+              },
+            },
+          }) as HostFeatureManifest,
+      })
+      reply = { started: true, runId: "run-1" }
+      await expect(
+        startRemoteExternalTurn({
+          runId: "run-1",
+          chatSessionId: "chat-1",
+          stamp,
+          prompt: "hi",
+          ...(executionOrigin ? { executionOrigin } : {}),
+        })
+      ).resolves.toEqual({ started: true, runId: "run-1", agentId: "" })
+      const payload = [...calls, ...localCalls].find(
+        (call) => call.command === REMOTE_RUN_COMMANDS.run
+      )!.payload
+      if (supported && executionOrigin) expect(payload).toHaveProperty("origin", "person")
+      else expect(payload).not.toHaveProperty("origin")
+    }
+  )
+
   it("sends the stamp and the chat session", async () => {
     reply = { started: true, runId: "run-1", agentId: "eac_1" }
     await expect(

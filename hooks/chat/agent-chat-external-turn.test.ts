@@ -650,3 +650,89 @@ it("holds the turn's run on the agent while the turn runs", async () => {
   expect(seen).toBe("run-1")
   expect(spawnRunFor("codex")).toBeUndefined()
 })
+
+// ADR-0269 §4: on the Host lane the turn tells the Host whose it is, so a
+// sandbox the Host starts for it queues in that band.
+describe("the origin a Host-lane turn declares", () => {
+  const declared = async (callOptions: ExternalAgentTurnContext["callOptions"]) => {
+    ensureExternalAgentReady.mockResolvedValue({ ok: true })
+    executeOnRemoteHostAgentMock.mockReset()
+    let seen: unknown = "not called"
+    executeOnRemoteHostAgentMock.mockImplementationOnce(
+      async (
+        _prompt: string,
+        options: {
+          executionOrigin?: string
+          onDispatching?: (origin: { kind: "local" }) => void
+          onStarted?: () => void
+        }
+      ) => {
+        seen = options.executionOrigin
+        options.onDispatching?.({ kind: "local" })
+        options.onStarted?.()
+        return {
+          failureReason: "control_lost",
+          runId: "rer_origin",
+          success: false,
+          sessionId: "",
+          finalResponse: "",
+          messages: [],
+          steps: [],
+          toolCalls: [],
+          duration: 1,
+          error: "stop here",
+        }
+      }
+    )
+    getRemoteHostConfigMock.mockResolvedValue(null)
+    const coalescer = {
+      commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+      persist: { call: jest.fn(), cancel: jest.fn() },
+    }
+    const { ctx } = lane({
+      callOptions,
+      registry: {
+        get: () => coalescer,
+        release: jest.fn(),
+      } as unknown as SessionCoalescingRegistry,
+      store: {
+        getState: () => ({
+          replaceSessionMessages: jest.fn(),
+          setSessionError: jest.fn(),
+          setSessionStatus: jest.fn(),
+          setSessionDiagnostic: jest.fn(),
+          clearApproval: jest.fn(),
+          sessions: {},
+        }),
+      } as unknown as typeof useChatStore,
+      routedExternalAgentId: "eac_1",
+      delegation: {
+        shouldDelegate: true,
+        targetAgentId: "eac_1",
+        matchedRuleId: "rule-1",
+        matchedRuleName: "auto",
+        filteredPrompt: "hello",
+      } as unknown as ExternalAgentTurnContext["delegation"],
+      turnRuntimeRef: {
+        kind: "host",
+        configId: "eac_1",
+        revision: "eacr_1",
+        lifecycleGeneration: 1,
+        name: "Remote Pi",
+      } as unknown as ExternalAgentTurnContext["turnRuntimeRef"],
+    })
+    await runExternalAgentTurn(ctx)
+    return seen
+  }
+
+  it("is the person's for their own send", async () => {
+    await expect(declared({ localAuthorization: LOCAL_PERSON_RUN })).resolves.toBe("person")
+  })
+
+  it("declares nothing for an automated turn or one no person authorized", async () => {
+    await expect(
+      declared({ localAuthorization: LOCAL_PERSON_RUN, automatedTurn: "project-coordinator" })
+    ).resolves.toBeUndefined()
+    await expect(declared(undefined)).resolves.toBeUndefined()
+  })
+})

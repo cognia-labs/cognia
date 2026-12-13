@@ -3941,3 +3941,55 @@ it.each(["codex", "claude-code"])(
     expect(externalExecuteMock).toHaveBeenCalled()
   }
 )
+
+// ADR-0269 §4: a teammate of a run a person named starts its sandbox in that
+// person's band; a teammate of derived work holds nothing.
+describe("dispatchTeammate — whose run it is", () => {
+  const externalTurnOrigins = async (executionOrigin?: "person") => {
+    const { spawnOriginFor } = await import("@/lib/sandbox/spawn-placement-registry")
+    isTauriMock.mockReturnValue(true)
+    resolveExternalMock.mockResolvedValue("agent-1")
+    const seen: string[] = []
+    placeDispatchedAgentMock.mockImplementationOnce(async () => {
+      seen.push(spawnOriginFor("agent-1"))
+    })
+    externalExecuteMock.mockImplementationOnce(async () => {
+      seen.push(spawnOriginFor("agent-1"))
+      return { success: true, finalResponse: "ok" }
+    })
+    const { ctx } = makeCtx(makeTeammate({ config: { runtime: "codex" } }))
+    if (executionOrigin) Object.assign(ctx, { executionOrigin })
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    return { seen, after: spawnOriginFor("agent-1") }
+  }
+
+  it("holds an external teammate's agent as the person's while its turn runs", async () => {
+    await expect(externalTurnOrigins("person")).resolves.toEqual({
+      seen: ["person", "person"],
+      after: "derived",
+    })
+  })
+
+  it("holds nothing for a teammate of derived work", async () => {
+    await expect(externalTurnOrigins()).resolves.toEqual({
+      seen: ["derived", "derived"],
+      after: "derived",
+    })
+  })
+
+  it("hands a Host-run capture the run's origin, and none for derived work", async () => {
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    runAndCaptureMock.mockResolvedValue({ text: "done" })
+    const { ctx } = makeCtx(makeTeammate())
+    Object.assign(ctx, { executionOrigin: "person" })
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "edit" })
+    expect(runAndCaptureMock.mock.calls.at(-1)?.[3]).toHaveProperty("executionOrigin", "person")
+
+    runAndCaptureMock.mockClear()
+    const { ctx: derived } = makeCtx(makeTeammate())
+    await dispatchTeammate(derived, { taskId: "t1", prompt: "edit" })
+    expect(runAndCaptureMock.mock.calls.at(-1)?.[3]).not.toHaveProperty("executionOrigin")
+  })
+})

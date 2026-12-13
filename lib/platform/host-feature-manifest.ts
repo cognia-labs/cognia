@@ -807,6 +807,12 @@ export function buildLocalHostFeatureManifest({
         // Both Hosts use the shared run service to retire the conversation's
         // retained session before executing a fresh turn.
         "external_agent_run_turn_reset_session",
+        // A capability marker: `external_agent_run_turn` accepts `origin`
+        // (ADR-0269 §4). The run service holds a person's turn as theirs, so
+        // a sandbox it starts queues ahead of automation. Only a single-user
+        // Host runs this service, and there any caller's word for its own
+        // work is taken; a multi-user Host refuses the run plane itself.
+        "external_agent_run_turn_origin",
         // A capability marker: an active run publishes heartbeat frames on
         // `external-agent://session-event` (frame `seq` 0, which older
         // clients discard), so a client may treat their absence as lost

@@ -3128,6 +3128,14 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             timeoutMs: CONNECTOR_TURN_TIMEOUT_MS,
             idleTimeoutMs: CONNECTOR_TURN_IDLE_TIMEOUT_MS,
             pauseTimeoutWhileAwaitingPermission: true,
+            // ADR-0248: a person's own message is a person's start, so a
+            // sandbox its answer needs queues ahead of automation (ADR-0269
+            // §4). A turn the Host raised itself (an automated room turn) or
+            // a recovery replay is derived.
+            ...(automatedRoomTurnOf(event) === null &&
+            event.channelData?.recoveryIntent !== "continue_safely"
+              ? { executionOrigin: "person" as const }
+              : {}),
             signal: captureSignal,
             // IPC evaluates this under the transcript lock after workspace,
             // middleware and subscription preparation have finished.

@@ -2297,6 +2297,7 @@ async function captureBoundHostExternalReply(
           model: prepared?.model,
           reasoningEffort: prepared?.requestedEffort ?? prepared?.effort,
           externalSessionId: prepared?.resumeSessionId,
+          ...(cap?.executionOrigin ? { executionOrigin: cap.executionOrigin } : {}),
         })
       }
       const admission =

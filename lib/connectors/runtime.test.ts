@@ -1857,6 +1857,16 @@ describe("installRuntime — ai-run (happy path)", () => {
     expect(cap.conversationKey).toBe("telegram:adapter_1:chat_ai")
   })
 
+  // ADR-0248: a person's own message is a person's start, so the sandbox its
+  // answer needs queues ahead of automation (ADR-0269 §4).
+  it("declares a person's message as their start", async () => {
+    const event = makeEvent({ conversationKey: "telegram:adapter_1:chat_ai" })
+    await callHandler(event, "ai-run")
+
+    const cap = (DEFAULT_RUN_AND_CAPTURE as jest.Mock).mock.calls[0][3]
+    expect(cap).toHaveProperty("executionOrigin", "person")
+  })
+
   it("enqueues an outbound job with the captured assistant text projected as markdown", async () => {
     const event = makeEvent({ conversationKey: "telegram:adapter_1:chat_ai" })
     await callHandler(event, "ai-run")
@@ -4340,6 +4350,18 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
       // A second delivery of the same turn answers nothing again.
       await callHandler(await owedTurn(), "ai-run")
       expect(calls).toHaveLength(1)
+    })
+
+    it("is derived work: nobody in the group is waiting on it", async () => {
+      await seedRoom()
+      const caps: unknown[] = []
+      capture((_call, _index, cap) => {
+        caps.push(cap)
+        return "Builders finished the checklist."
+      })
+      await callHandler(await owedTurn(), "ai-run")
+      expect(caps).toHaveLength(1)
+      expect(caps[0]).not.toHaveProperty("executionOrigin")
     })
 
     it("never starts a conversation of its own", async () => {

@@ -28,6 +28,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 
 import type { ExecutionRunInitiator } from "@/types/execution/run"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
@@ -80,6 +81,13 @@ export interface StartSquadRunInput {
    */
   origin: string
   triggeredFrom: WorkflowTriggeredFrom
+  /**
+   * Who caused the run (ADR-0248): `person` when a person named it. Its
+   * teammates' sandbox starts queue in that band (ADR-0269 §4). Held for this
+   * launch only, never frozen with the run's authority: a recovery or a
+   * retry is derived. Absent is derived.
+   */
+  executionOrigin?: ExecutionOrigin
   /**
    * The conversation this run belongs to. Without it the run is uncarded:
    * nothing binds it to a thread, so no progress projects and every control
@@ -238,6 +246,7 @@ export interface StartSquadRunDeps {
     knowledgeAccess?: KnowledgeReadingAccess
     triggerChainDepth?: number
     colocateTeammates?: true
+    executionOrigin?: ExecutionOrigin
   }) => Promise<unknown>
   loadCharacter?: (
     characterId: string
@@ -317,6 +326,7 @@ async function defaultRunLifecycle(
     ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
     ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
     ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
+    ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
   })
 }
 
@@ -588,6 +598,7 @@ export async function startSquadRun(
         runId,
         ...executionConstraints,
         ...(input.planApprovalDelegate ? { planApprovalDelegate: input.planApprovalDelegate } : {}),
+        ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
       })
     )
     .catch(() => (deps.parkFailedLaunch ?? defaultParkFailedLaunch)(runId, "launch_failed"))

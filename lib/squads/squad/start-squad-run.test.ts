@@ -452,6 +452,18 @@ describe("startSquadRun: launching", () => {
     ])
   })
 
+  // ADR-0248: whose run it is goes to this launch only. The frozen authority a
+  // recovery restarts from never carries it, so a recovery is derived.
+  it("hands a person's origin to this launch, never to the frozen authority", async () => {
+    const h = harness()
+    await start(h, { executionOrigin: "person" })
+    expect(h.runCalls[0]).toHaveProperty("executionOrigin", "person")
+    expect(JSON.stringify(h.seeds[0])).not.toContain("executionOrigin")
+    const h2 = harness()
+    await start(h2)
+    expect(h2.runCalls[0]).not.toHaveProperty("executionOrigin")
+  })
+
   it("reports the Squad's name so a caller need not import the store", async () => {
     const h = harness()
     expect((await start(h)).squadName).toBe("S")

@@ -1116,6 +1116,39 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     expect(observed).toContain(true)
   })
 
+  // ADR-0269 §4: a run a person named hands that to every teammate start.
+  it("registers whose run it is for teammate dispatch, and nothing for derived work", async () => {
+    const observed: unknown[] = []
+    let currentRun = "run_team_person"
+    ;(executeAgent as jest.Mock).mockImplementation(async () => {
+      observed.push(getTeamRunContext(currentRun)?.executionOrigin)
+      return {
+        channel: "text",
+        text: "result",
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      }
+    })
+    await expect(
+      runTeamLifecycle("team-1", {
+        ...buildDeps(baseTeam, [task("t1")], [lead, worker("w1")]),
+        runId: currentRun,
+        executionOrigin: "person",
+      })
+    ).resolves.toMatchObject({ status: "completed" })
+    expect(observed).toContain("person")
+
+    observed.length = 0
+    currentRun = "run_team_derived"
+    await expect(
+      runTeamLifecycle("team-1", {
+        ...buildDeps(baseTeam, [task("t1")], [lead, worker("w1")]),
+        runId: currentRun,
+      })
+    ).resolves.toMatchObject({ status: "completed" })
+    expect(observed.length).toBeGreaterThan(0)
+    expect(observed.every((origin) => origin === undefined)).toBe(true)
+  })
+
   it("abandons the isolated workspace when setup fails after opening its lease", async () => {
     executeEnvironmentMock.mockRejectedValue(new Error("setup failed"))
     const deps = buildDeps(

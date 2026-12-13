@@ -70,6 +70,9 @@ jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-service", () => ({
   parseRemoteRunAttachments: jest.requireActual(
     "@/lib/ai/agent/external/runtimes/remote/remote-run-service"
   ).parseRemoteRunAttachments,
+  parseRemoteRunOrigin: jest.requireActual(
+    "@/lib/ai/agent/external/runtimes/remote/remote-run-service"
+  ).parseRemoteRunOrigin,
 }))
 const cogniaCatalogMock = jest.fn()
 const cogniaCatalogDeps = { marker: "host-deps" }
@@ -3671,6 +3674,32 @@ describe("external_agent_run_turn: the turn's images", () => {
       })
     ).rejects.toThrow("external_agent_run_turn.attachments[0] must be { ref, name, mediaType }")
     expect(remoteRunStartMock).not.toHaveBeenCalled()
+  })
+})
+
+// ADR-0269 §4: whether a person waits on the turn reaches the run service,
+// which holds the agent as theirs while it runs.
+describe("external_agent_run_turn: the turn's origin", () => {
+  const base = {
+    runId: "run",
+    chatSessionId: "chat",
+    prompt: "hi",
+    stamp: { configId: "cfg", revision: "rev", lifecycleGeneration: 1 },
+  }
+  beforeEach(() => remoteRunStartMock.mockClear())
+
+  it.each(["person", "derived"] as const)("forwards %s", async (origin) => {
+    await dispatchCommand("external_agent_run_turn", { ...base, origin })
+    expect(remoteRunStartMock.mock.calls[0][0]).toHaveProperty("origin", origin)
+  })
+
+  it("omits an absent origin and refuses any other word", async () => {
+    await dispatchCommand("external_agent_run_turn", base)
+    expect(remoteRunStartMock.mock.calls[0][0]).not.toHaveProperty("origin")
+    await expect(
+      dispatchCommand("external_agent_run_turn", { ...base, origin: "operator" })
+    ).rejects.toThrow('external_agent_run_turn.origin must be "person" or "derived"')
+    expect(remoteRunStartMock).toHaveBeenCalledTimes(1)
   })
 })
 

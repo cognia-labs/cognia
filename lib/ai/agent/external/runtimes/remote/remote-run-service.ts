@@ -59,6 +59,8 @@ import type { SessionWorkspaceBaseSpec } from "@/types/execution-context"
 import { externalAgentWorkspaceCaptureSupport } from "@/lib/task-workspace/capture-support"
 
 import { mountHostConfigAgent, resetHostConfigMountsForTests } from "../../config/host-config-mount"
+import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
+import type { ExecutionOrigin } from "@/types/execution/origin"
 import { admitExternalAgentRun, releaseExternalAgentRun } from "../../policy/run-admission"
 import type { RunAdmissionRefusal } from "../../policy/run-admission"
 import { pickPermissionOptionId } from "../../session/chat-decision-bridge"
@@ -150,6 +152,24 @@ export interface RemoteRunRequest {
    * nothing. What the agent cannot see is reported on the run's stream.
    */
   attachments?: RemoteRunAttachment[]
+  /**
+   * Who caused the turn (ADR-0248). `person` holds the agent as a person's
+   * for as long as the run lasts, so a sandbox its mount or a respawn starts
+   * queues ahead of automation and may use the share kept for a person
+   * (ADR-0269 §4). Absent is derived. Only a single-user Host runs this
+   * service, and there the caller's word for its own work is taken.
+   */
+  origin?: ExecutionOrigin
+}
+
+/**
+ * `origin` off the wire, or a refusal naming the field. Absent stays absent:
+ * the turn is derived.
+ */
+export function parseRemoteRunOrigin(value: unknown): ExecutionOrigin | undefined {
+  if (value === undefined) return undefined
+  if (value === "person" || value === "derived") return value
+  throw new Error('external_agent_run_turn.origin must be "person" or "derived"')
 }
 
 /**
@@ -1686,6 +1706,12 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
     cancelled: false,
   }
   startingRuns.set(request.runId, startingEntry)
+  // ADR-0269 §4: a person waiting on this turn holds its agent, mounted under
+  // the configuration's id, so the sandbox the mount or a respawn starts
+  // queues as theirs. Released when the run settles, or below if it never
+  // starts.
+  const releasePersonHold =
+    request.origin === "person" ? holdPersonSpawn(request.stamp.configId) : undefined
   let admittedLease = false
   let leaseOwnedByRun = false
   let manager: ExternalRunManager
@@ -1809,6 +1835,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
     startHeartbeat(run)
   } finally {
     startingRuns.delete(request.runId)
+    if (!leaseOwnedByRun) releasePersonHold?.()
     // Release the admitted lease if getManager(), mount, or any pre-start step
     // threw or returned before `runs.set` handed ownership to `settle()` (A8).
     if (admittedLease && !leaseOwnedByRun) {
@@ -2064,6 +2091,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       if (!controller.signal.aborted) await reportSessionModels(run, manager)
       await settle(run, controller.signal.aborted ? "cancelled" : "failed", message)
     } finally {
+      releasePersonHold?.()
       // Spent whether the turn ran, failed or was refused: the bytes were
       // staged for this run alone, and a resend stages its own.
       if (staged.length > 0) {
