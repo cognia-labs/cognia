@@ -2784,6 +2784,28 @@ describe("MessageList — selection mode", () => {
     expect(row("m1")).not.toHaveAttribute("data-selected")
   })
 
+  it("keeps the reply being written unselectable while a follow-up typed under it is shown", () => {
+    const followUp = {
+      ...userMsg("s1", "also check the tests"),
+      metadata: { steer: { entryId: "s1", state: "queued" } },
+    } as UIMessage
+    render(
+      <Wrapper>
+        <MessageList
+          messages={[userMsg("m1", "q"), assistantMsg("m2", "half a rep"), followUp]}
+          status="streaming"
+        />
+      </Wrapper>
+    )
+    // The reply is no longer the last row, but it is still the one streaming.
+    expect(row("m2")).toHaveAttribute("data-msg-streaming", "true")
+    expect(row("s1")).not.toHaveAttribute("data-msg-streaming")
+    enter("m1")
+    expect(tick("m2")).toBeNull()
+    expect(tick("s1")).not.toBeNull()
+    expect(selectionBarProps.at(-1)!.selectableCount).toBe(2)
+  })
+
   it("opens the mode from a message's menu, through the host every row reads", () => {
     const { rerender } = render(
       <Wrapper>

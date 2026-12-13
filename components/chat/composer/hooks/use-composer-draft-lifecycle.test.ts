@@ -35,21 +35,32 @@ jest.mock("@/lib/chat/mentions/selection-guard", () => ({
   isContextSelectionRef: (value: unknown) =>
     typeof value === "object" && value !== null && "id" in value,
 }))
-jest.mock("@/lib/chat/mentions/selection-identity", () => ({
-  contextSelectionIdentity: (selection: { id: string }) => selection.id,
-}))
-const mockStaged: Record<string, Array<{ id: string; stale?: boolean }>> = {}
+const mockStaged: Record<string, Array<{ id: string; stale?: boolean; span?: number }>> = {}
 const mockAddSelection = jest.fn((selection: { id: string }, sessionId: string | null) => {
   const list = (mockStaged[sessionId ?? ""] ??= [])
   const at = list.findIndex((entry) => entry.id === selection.id)
   if (at >= 0) list[at] = selection
   else list.push(selection)
 })
+// The store's object-addressed swap: writes only while `expected` is staged.
+const mockReplaceSelection = jest.fn(
+  (expected: { id: string }, next: { id: string } | null, sessionId: string | null) => {
+    const list = mockStaged[sessionId ?? ""] ?? []
+    const at = list.indexOf(expected)
+    if (at < 0) return false
+    if (next) list[at] = next
+    else list.splice(at, 1)
+    return true
+  }
+)
 jest.mock("@/stores/chat", () => ({
-  useChatStore: { getState: () => ({ addContextSelection: mockAddSelection }) },
+  useChatStore: {
+    getState: () => ({
+      addContextSelection: mockAddSelection,
+      replaceContextSelection: mockReplaceSelection,
+    }),
+  },
   useComposerContextSelections: (sessionId: string | null) => mockStaged[sessionId ?? ""] ?? [],
-  selectComposerContextSelections: (_state: unknown, sessionId: string | null) =>
-    mockStaged[sessionId ?? ""] ?? [],
 }))
 let mockPendingBySession: Record<string, unknown> = {}
 const mockConsumeIntent = jest.fn((sessionId: string, candidateId: string) => {
@@ -297,6 +308,32 @@ it("stages stored chips before the draft counts as restored, however slow the fr
   // The refresh lands after hydration and still updates the staged chip.
   await act(async () => refresh({ selections: [{ id: "chip-1", stale: true }] }))
   expect(mockStaged.s1).toEqual([{ id: "chip-1", stale: true }])
+})
+
+// C02: the re-check of a restored chip lands on that chip only. A version the
+// user made while it ran — a widened span, a re-read body — is theirs to keep.
+it("leaves a chip changed or removed during the restore's freshness check as the user left it", async () => {
+  const widened = { id: "chip-1" }
+  const removed = { id: "chip-2" }
+  const untouched = { id: "chip-3" }
+  mockGetDraft.mockResolvedValue({ text: "", contextSelections: [widened, removed, untouched] })
+  let refresh: (value: unknown) => void = () => {}
+  mockRefreshFreshness.mockImplementation(() => new Promise((resolve) => (refresh = resolve)))
+  const { result } = renderLifecycle(fixed())
+  await waitFor(() => expect(result.current.draftHydratedFor).toBe("s1"))
+
+  const newer = { id: "chip-1", span: 3 }
+  mockStaged.s1 = [newer, untouched]
+  await act(async () =>
+    refresh({
+      selections: [
+        { id: "chip-1", stale: true },
+        { id: "chip-2", stale: true },
+        { id: "chip-3", stale: true },
+      ],
+    })
+  )
+  expect(mockStaged.s1).toEqual([newer, { id: "chip-3", stale: true }])
 })
 
 it("keeps the not-restored reminders and the chip order in every save (F30, F31)", async () => {

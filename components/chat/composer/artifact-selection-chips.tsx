@@ -219,9 +219,16 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
       // message source would read only the first and quietly drop the rest.
       if (isMessageSetReference(sel)) {
         try {
-          const next = await rebuildMessageSetReference(sel)
-          if (next) replace(sel, next)
-          else toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
+          const { selection: next, skipped } = await rebuildMessageSetReference(sel)
+          if (!next) {
+            toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
+            return
+          }
+          replace(sel, next)
+          // The chip now holds fewer messages than it showed: say so, or the
+          // person sends it believing every one is still in it.
+          if (skipped.length > 0)
+            toast.info(t("selectionRefreshDropped", { title: sel.title, count: skipped.length }))
         } catch {
           toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
         }

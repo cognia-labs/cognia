@@ -39,6 +39,7 @@ import {
   messageExcerptHref,
   messageMemberTitle,
   storableFingerprint,
+  type StoredMessageRow,
 } from "./message-excerpt"
 
 export interface MessageSetInput {
@@ -49,27 +50,56 @@ export interface MessageSetInput {
   capturedAt?: number
 }
 
+/** What staging several messages produced, and what it could not include. */
+export interface MessageSetReference {
+  /** The reference for the messages that can be read, or null when none can. */
+  selection: EntitySelectionRef | null
+  /**
+   * The ids asked for and left out, in the order given: gone, in another
+   * conversation, or with nothing to read (an image with no description). The
+   * caller tells the person which — a reference that quietly holds fewer
+   * messages than were ticked reads as if it held them all.
+   */
+  skipped: string[]
+}
+
 /**
- * The reference for the messages that can still be read, or null when none can.
+ * The reference for the messages that can still be read, and the ones that
+ * could not.
  *
  * A message that is gone, belongs to another conversation or projects to nothing
- * (an image with no description) is left out rather than failing the rest. One
- * readable message is an ordinary message reference, identical to picking it
- * with `@msg:`, so staging it twice by the two routes refreshes one chip.
+ * is left out rather than failing the rest, and named in `skipped`. One readable
+ * message is an ordinary message reference, identical to picking it with
+ * `@msg:`, so staging it twice by the two routes refreshes one chip.
  */
 export async function buildMessageSetReference(
   input: MessageSetInput
-): Promise<EntitySelectionRef | null> {
+): Promise<MessageSetReference> {
   const requested = [...new Set(input.messageIds)]
-  if (requested.length === 0) return null
+  if (requested.length === 0) return { selection: null, skipped: [] }
   const rows = await loadSessionMessages(input.sessionId, requested)
-  const kept = requested.flatMap((id, index) => {
+  const kept: KeptMessage[] = []
+  const skipped: string[] = []
+  for (const [index, id] of requested.entries()) {
     const row = rows[index]
     const body = row ? projectMessageBody(row.parts) : ""
-    return row && body ? [{ id, row, body }] : []
-  })
-  if (kept.length === 0) return null
+    if (row && body) kept.push({ id, row, body })
+    else skipped.push(id)
+  }
+  if (kept.length === 0) return { selection: null, skipped }
+  return { selection: await messageSetSelection(input, kept), skipped }
+}
 
+interface KeptMessage {
+  id: string
+  row: StoredMessageRow
+  body: string
+}
+
+async function messageSetSelection(
+  input: MessageSetInput,
+  kept: readonly KeptMessage[]
+): Promise<EntitySelectionRef> {
   const refIds = kept.map(({ id }) => messageRefId(input.sessionId, id))
   // The version comes from the rows just read, so the body and the version
   // describe one instant and no member is read twice. A paired device read its
@@ -146,19 +176,23 @@ export function isMessageSetReference(selection: {
  * The refresh for a combined chip: the body is rebuilt from what is stored now,
  * never patched, so a member edited in the meantime cannot survive in the old
  * wording beside the rest in the new. The user's comment on the chip is kept.
- * Null when nothing is left to reference.
+ * A member that can no longer be read is named in `skipped`, so the caller can
+ * say the chip now holds fewer messages; `selection` is null when nothing is
+ * left to reference.
  */
 export async function rebuildMessageSetReference(
   selection: Pick<EntitySelectionRef, "entityId" | "members" | "comment">
-): Promise<EntitySelectionRef | null> {
+): Promise<MessageSetReference> {
   const refs = referencedEntityIds(selection).map(parseMessageRefId)
   const sessionId = refs.find((ref) => ref !== null)?.sessionId
-  if (!sessionId) return null
+  if (!sessionId) return { selection: null, skipped: [] }
   const messageIds = refs.flatMap((ref) =>
     ref && ref.sessionId === sessionId ? [ref.messageId] : []
   )
   const next = await buildMessageSetReference({ sessionId, messageIds })
-  return next ? { ...next, comment: selection.comment } : null
+  return next.selection
+    ? { selection: { ...next.selection, comment: selection.comment }, skipped: next.skipped }
+    : next
 }
 
 /** One member's block in a combined body: its numbered header and its text. */

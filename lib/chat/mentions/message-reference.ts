@@ -179,6 +179,13 @@ export interface ProjectMessageBodyOptions {
    * in-chat Explain so collapsed tool I/O is never silently attached.
    */
   includeTools?: boolean
+  /**
+   * With tools included, also include what each one returned. Default `true`.
+   * A whole-conversation snapshot sets `false`: it keeps which tools ran and
+   * with what, but one file read can be tens of KB and would crowd the
+   * conversation itself out of the budget. `@msg:` is how to get an output.
+   */
+  includeToolOutputs?: boolean
 }
 
 /**
@@ -195,6 +202,7 @@ export function projectMessageBody(
 ): string {
   if (!Array.isArray(parts)) return ""
   const includeTools = options.includeTools ?? true
+  const includeToolOutputs = options.includeToolOutputs ?? true
   const hadPreamble = promptPreambleOfParts(parts) !== null
   const buf: string[] = []
   for (const part of stripPromptPreambleFromParts(parts)) {
@@ -203,7 +211,7 @@ export function projectMessageBody(
     if (toolPart && !includeTools) continue
     const readable = projectReferencePart(part)
     if (readable) buf.push(readable)
-    if (toolPart) {
+    if (toolPart && includeToolOutputs) {
       const output = projectToolOutputText(part as { output?: unknown; state?: unknown })
       // Labelled, because the line above already contributed the tool name and
       // its arguments — without the label the two run together and the model

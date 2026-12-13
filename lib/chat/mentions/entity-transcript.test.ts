@@ -3,6 +3,7 @@ import {
   formatTranscript,
   getSessionTranscriptText,
 } from "./entity-transcript"
+import { MAX_ENTITY_SNAPSHOT_CHARS, clampEntitySnapshot } from "./entity-sources"
 
 jest.mock("@/lib/execution/personal-visibility", () => {
   const { withholdForReaders } = jest.requireActual<
@@ -85,6 +86,80 @@ describe("formatTranscript", () => {
   })
 })
 
+describe("formatTranscript, within the snapshot budget", () => {
+  // The bug: messages were joined oldest-first and the whole was then cut at
+  // the snapshot limit, so the latest word — the reason to reference the
+  // conversation — was the first thing lost.
+  it("keeps the latest conclusion when earlier messages are long", () => {
+    const long = (tag: string) => text(`${tag} ${"x".repeat(7_900)}`)
+    const out = formatTranscript([
+      { role: "user", parts: long("first") },
+      { role: "assistant", parts: long("second") },
+      { role: "user", parts: long("third") },
+      { role: "assistant", parts: text("The fix is to pin the lockfile.") },
+    ])!
+    expect(out).toContain("The fix is to pin the lockfile.")
+    expect(out.length).toBeLessThanOrEqual(MAX_ENTITY_SNAPSHOT_CHARS)
+    // Nothing left for the snapshot's own clamp to cut.
+    expect(clampEntitySnapshot(out)).toBe(out)
+    // Whole messages from the newest back, and the cut is said.
+    expect(out).not.toContain("first x")
+    expect(out).toContain("second x")
+    expect(out.startsWith("[Earlier 1 message(s) of this conversation are not included")).toBe(true)
+    expect(out).toContain("only the most recent 3 are shown")
+  })
+
+  it("keeps a reply's code and line breaks", () => {
+    const out = formatTranscript([
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Change it to:\n\n  - one\n  - two" },
+          { type: "code", language: "ts", text: "if (a) {\n  return b\n}" },
+        ],
+      },
+    ])
+    expect(out).toBe(
+      "assistant: Change it to:\n\n  - one\n  - two\n```ts\nif (a) {\n  return b\n}\n```"
+    )
+  })
+
+  it("says which tool ran, but not what it returned", () => {
+    const out = formatTranscript([
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Reading it." },
+          {
+            type: "tool-read_file",
+            toolCallId: "t1",
+            state: "output-available",
+            input: { path: "a.ts" },
+            output: "FILE CONTENTS",
+          },
+        ],
+      },
+    ])!
+    expect(out).toContain('[tool read_file] {"path":"a.ts"}')
+    expect(out).not.toContain("FILE CONTENTS")
+  })
+
+  it("cuts only a newest message that is longer than the whole budget, and says so", () => {
+    const out = formatTranscript(
+      [
+        { role: "user", parts: text("earlier") },
+        { role: "assistant", parts: text(`start ${"y".repeat(5_000)}`) },
+      ],
+      { budget: 1_000 }
+    )!
+    expect(out.length).toBeLessThanOrEqual(1_000)
+    expect(out).toContain("assistant: start y")
+    expect(out).toContain("[Truncated by Cognia")
+    expect(out).toContain("only the most recent message is shown")
+    expect(out).not.toContain("user: earlier")
+  })
+})
+
 describe("getSessionTranscriptText", () => {
   it("applies whole-message personal filtering to a side chat transcript too", async () => {
     listRecentMessagesMock.mockResolvedValue([
@@ -154,6 +229,11 @@ describe("getSessionTranscriptText", () => {
     expect(out).toContain("[Earlier messages of this conversation are not included")
     expect(out).not.toContain("Earlier 1 message")
     expect(out).toContain(`most recent ${MAX_TRANSCRIPT_MESSAGES}`)
+    // The extra message was read only to learn of the cut; it is not shown.
+    expect(out).not.toContain("user: m0\n")
+    expect(out!.split("\n\n").filter((l) => l.startsWith("user: "))).toHaveLength(
+      MAX_TRANSCRIPT_MESSAGES
+    )
   })
 
   it("says nothing about a cut when the session fits", async () => {

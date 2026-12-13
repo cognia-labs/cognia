@@ -156,6 +156,7 @@
     "selectionMemberRemoveAria": "Remove “{title}” from the reference",
     "selectionMembersAria": "Messages in {title}",
     "selectionMembersHint": "Show or remove the messages in this reference",
+    "selectionRefreshDropped": "{count, plural, =1 {One message in “{title}” can no longer be read, so it was left out.} other {# messages in “{title}” can no longer be read, so they were left out.}}",
     "selectionRefreshUnavailable": "“{title}” could not be re-read, so the existing copy was kept.",
     "selectionSpanUnavailable": "That message is no longer available, so the reference was left as it was.",
     "selectionSpanLimit": "No more turns can join this reference — the conversation ends there, or the next turn is too long to fit.",

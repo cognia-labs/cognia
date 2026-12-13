@@ -45,6 +45,8 @@ export interface TranscriptSelection {
   selectAll: () => void
   /** Untick everything but stay in the mode. */
   clear: () => void
+  /** Tick exactly `ids` (the selectable ones among them), staying in the mode. */
+  retain: (ids: readonly string[]) => void
   /** Leave the mode and forget the ticks. */
   exit: () => void
 }
@@ -101,6 +103,15 @@ export function useTranscriptSelection({
     clearRange()
   }, [clearRange])
 
+  const selectRangeIds = range.selectIds
+  const retain = useCallback(
+    (ids: readonly string[]) => {
+      setActive(true)
+      selectRangeIds(ids)
+    },
+    [selectRangeIds]
+  )
+
   return {
     active,
     selected: range.selected,
@@ -109,6 +120,7 @@ export function useTranscriptSelection({
     start,
     selectAll: range.selectAll,
     clear: clearRange,
+    retain,
     exit,
   }
 }

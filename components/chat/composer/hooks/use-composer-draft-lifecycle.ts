@@ -17,7 +17,6 @@ import { type AttachmentCitations } from "@/lib/chat/mentions/attachment-citatio
 import { isContextRef } from "@/lib/chat/mentions/read"
 import { refreshSelectionFreshness } from "@/lib/chat/mentions/selection-freshness"
 import { isContextSelectionRef } from "@/lib/chat/mentions/selection-guard"
-import { contextSelectionIdentity } from "@/lib/chat/mentions/selection-identity"
 import { type ContextRef } from "@/lib/chat/mentions/types"
 import { mergeComposerIntentPrompt } from "@/lib/chat/merge-composer-intent"
 import { type ChatTemplateBinding } from "@/lib/chat/template/binding"
@@ -29,11 +28,7 @@ import {
   type DraftAttachmentMeta,
 } from "@/lib/db/chat-drafts"
 import { parseRemoteDocumentProvenance } from "@/lib/docs-providers/document-provenance"
-import {
-  selectComposerContextSelections,
-  useChatStore,
-  useComposerContextSelections,
-} from "@/stores/chat"
+import { useChatStore, useComposerContextSelections } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import { loggers } from "@cognia/logging"
 import { useTranslations } from "next-intl"
@@ -302,13 +297,16 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
               // the effect, and cancelling there dropped the refreshed chips.
               // Only a move to another draft makes the result stale.
               if (clearedForRef.current !== key) return
-              const staged = selectComposerContextSelections(useChatStore.getState(), sessionId)
-              for (const selection of selections) {
-                const identity = contextSelectionIdentity(selection)
-                // A chip the user removed meanwhile stays removed.
-                if (staged.some((chip) => contextSelectionIdentity(chip) === identity)) {
-                  useChatStore.getState().addContextSelection(selection, sessionId)
-                }
+              // Each result replaces the very chip it was computed from, and
+              // only while that chip is still staged. Matched by identity, it
+              // overwrote whatever the user had done to the reference while
+              // the check ran — a widened span, a re-read body, a new note —
+              // with the restored version, and re-added nothing it should not.
+              // A chip removed or changed meanwhile is left as the user left it.
+              for (const [index, selection] of selections.entries()) {
+                const restored = storedSelections[index]!
+                if (selection === restored) continue
+                useChatStore.getState().replaceContextSelection(restored, selection, sessionId)
               }
             })
             .catch(() => undefined)

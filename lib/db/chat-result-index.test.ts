@@ -64,6 +64,20 @@ describe("projectMessageResults", () => {
     })
   })
 
+  // The size is the whole output in UTF-8 bytes, not the length of what a
+  // reference keeps: "第一句 🪶" used to read as 6 B, a 13,000-character
+  // output as the 8,025 characters it kept.
+  it("sizes a result by its whole output in UTF-8 bytes", () => {
+    const [wide] = projectMessageResults(
+      message({ parts: [tool("Read", { file_path: "/a" }, "第一句 🪶")] as never })
+    )
+    expect(wide!.bytes).toBe(14)
+    const [long] = projectMessageResults(
+      message({ parts: [tool("Read", { file_path: "/b" }, "a".repeat(13_000))] as never })
+    )
+    expect(long!.bytes).toBe(13_000)
+  })
+
   // A session holds dozens of `Read` results and one `Read /etc/hosts`; the
   // tool name alone cannot tell them apart.
   it("names a result by what it was ABOUT, not by the tool", () => {

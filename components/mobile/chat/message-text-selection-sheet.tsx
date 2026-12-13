@@ -162,7 +162,10 @@ function SelectionBody({
       } else {
         // The whole message is an ordinary message reference — the same chip
         // `@msg:` stages — not an excerpt that happens to be all of it.
-        const reference = await buildMessageSetReference({ sessionId, messageIds: [message.id] })
+        const { selection: reference } = await buildMessageSetReference({
+          sessionId,
+          messageIds: [message.id],
+        })
         if (reference) {
           useChatStore.getState().addContextSelection(reference, sessionId)
           toast.success(tSelection("referenced", { title: reference.title }))

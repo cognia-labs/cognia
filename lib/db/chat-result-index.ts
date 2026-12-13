@@ -22,7 +22,7 @@
 
 import type { StoredMessage } from "@cognia/agent-config-types"
 
-import { isToolPart, projectToolOutputText } from "@/lib/chat/mentions/tool-output-text"
+import { isToolPart, readToolOutput } from "@/lib/chat/mentions/tool-output-text"
 import { normalizeToolName } from "@/lib/chat/tool-summary"
 import { getDb } from "./schema"
 
@@ -72,7 +72,10 @@ export interface ChatResultIndexRow {
   title: string
   /** Clamped excerpt. The full body is re-read from the message on pick. */
   preview: string
-  /** Size of the full output, so a row can say what it is about to inline. */
+  /**
+   * UTF-8 size of the whole output's text, before the reference cap — so a row
+   * can say how big the result is, not how much of it a reference carries.
+   */
   bytes: number
   /** Pre-lowercased haystack (`toolName` + `title` + `preview`). */
   searchText: string
@@ -164,8 +167,8 @@ export function projectMessageResults(message: StoredMessage): ChatResultIndexRo
     // `message-renderer.tsx` makes before dispatching on `type`.
     const part = raw as unknown as Record<string, unknown>
     if (!isObject(part) || !isToolPart(part)) continue
-    const output = projectToolOutputText(part)
-    if (!output) continue
+    const output = readToolOutput(part)
+    if (!output.text) continue
     const toolName = normalizeToolName(part as never)
     out.push(
       row({
@@ -174,8 +177,8 @@ export function projectMessageResults(message: StoredMessage): ChatResultIndexRo
         kind: "tool",
         toolName,
         title: clampFlat(titleFromInput(part.input), RESULT_TITLE_MAX_CHARS) || toolName,
-        preview: clampFlat(output, RESULT_PREVIEW_MAX_CHARS),
-        bytes: output.length,
+        preview: clampFlat(output.text, RESULT_PREVIEW_MAX_CHARS),
+        bytes: output.bytes,
       })
     )
   }

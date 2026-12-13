@@ -9,6 +9,7 @@ import {
   steerBlocksOf,
   steerMetaOf,
   steerTextOf,
+  streamingReplyIndex,
   stripSteerPrefix,
   type SteerMessageMeta,
 } from "./steer"
@@ -212,5 +213,41 @@ describe("buildQueuedTurnPayload", () => {
       `${STEER_PREFIX}use v2`
     )
     expect(buildQueuedTurnPayload({ text: "use v2" })).toBe(`${STEER_PREFIX}use v2`)
+  })
+})
+
+describe("streamingReplyIndex", () => {
+  type Row = { id: string; role: string; metadata?: unknown }
+  const reply: Row = { id: "a1", role: "assistant" }
+  const asked: Row = { id: "u1", role: "user" }
+  const followUp = (id: string): Row => ({
+    id,
+    role: "user",
+    metadata: { steer: { entryId: id, state: "queued" } },
+  })
+  const notice: Row = { id: "n1", role: "system", metadata: { notice: true } }
+  const isNotice = (row: Row) => row.id.startsWith("n")
+
+  it("is the last row when the reply is last", () => {
+    expect(streamingReplyIndex([asked, reply])).toBe(1)
+  })
+
+  it("stays on the reply when follow-ups typed mid-reply land below it", () => {
+    // The bug: the reply stopped counting as streaming (and became selectable
+    // half-written) the moment a follow-up bubble was shown under it.
+    expect(streamingReplyIndex([asked, reply, followUp("s1"), followUp("s2")])).toBe(1)
+  })
+
+  it("steps over the rows the list draws as notices", () => {
+    expect(streamingReplyIndex([asked, reply, notice, followUp("s1")], isNotice)).toBe(1)
+    // A notice shaped like an assistant row is still a notice, not the reply.
+    const assistantNotice: Row = { id: "n2", role: "assistant" }
+    expect(streamingReplyIndex([asked, reply, assistantNotice], isNotice)).toBe(1)
+  })
+
+  it("is -1 when the reply has not started", () => {
+    expect(streamingReplyIndex([reply, asked])).toBe(-1)
+    expect(streamingReplyIndex([asked, followUp("s1")])).toBe(-1)
+    expect(streamingReplyIndex([])).toBe(-1)
   })
 })

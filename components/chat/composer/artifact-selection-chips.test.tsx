@@ -942,6 +942,7 @@ describe("combined message chips", () => {
     snapshotMock.mockReset().mockResolvedValue("only the first message")
     rebuildSetMock.mockReset()
     toastErrorMock.mockReset()
+    toastInfoMock.mockReset()
   })
 
   it("counts the messages and names the first, with no span control", () => {
@@ -1047,7 +1048,10 @@ describe("combined message chips", () => {
 
   // Through the message source it would read only the first message.
   it("refreshes by reading every message again", async () => {
-    rebuildSetMock.mockResolvedValue(setSel({ fingerprint: "v2", snapshot: "fresh" }))
+    rebuildSetMock.mockResolvedValue({
+      selection: setSel({ fingerprint: "v2", snapshot: "fresh" }),
+      skipped: [],
+    })
     act(() => useChatStore.getState().addContextSelection(setSel({ stale: true })))
     render(<ArtifactSelectionChips />)
     fireEvent.click(screen.getByTestId("context-selection-refresh"))
@@ -1059,10 +1063,29 @@ describe("combined message chips", () => {
     )
     expect(rebuildSetMock).toHaveBeenCalledWith(expect.objectContaining({ members }))
     expect(snapshotMock).not.toHaveBeenCalled()
+    expect(toastInfoMock).not.toHaveBeenCalled()
+  })
+
+  it("says how many messages a refresh left out", async () => {
+    rebuildSetMock.mockResolvedValue({
+      selection: setSel({ fingerprint: "v2", snapshot: "fresh", members: members.slice(0, 2) }),
+      skipped: ["m3"],
+    })
+    act(() => useChatStore.getState().addContextSelection(setSel({ stale: true })))
+    render(<ArtifactSelectionChips />)
+    fireEvent.click(screen.getByTestId("context-selection-refresh"))
+    await waitFor(() =>
+      expect(toastInfoMock).toHaveBeenCalledWith(
+        'selectionRefreshDropped:{"title":"user: Why is CI red?","count":1}'
+      )
+    )
+    expect(
+      (useChatStore.getState().contextSelections[0] as { members?: unknown[] }).members
+    ).toHaveLength(2)
   })
 
   it("says so when none of its messages can be read any more", async () => {
-    rebuildSetMock.mockResolvedValue(null)
+    rebuildSetMock.mockResolvedValue({ selection: null, skipped: ["m1", "m2", "m3"] })
     act(() => useChatStore.getState().addContextSelection(setSel({ stale: true })))
     render(<ArtifactSelectionChips />)
     fireEvent.click(screen.getByTestId("context-selection-refresh"))

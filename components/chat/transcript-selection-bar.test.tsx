@@ -12,10 +12,12 @@ import { TranscriptSelectionBar } from "./transcript-selection-bar"
 
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
+const toastWarning = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
     success: (...args: unknown[]) => toastSuccess(...args),
     error: (...args: unknown[]) => toastError(...args),
+    warning: (...args: unknown[]) => toastWarning(...args),
   },
 }))
 
@@ -88,6 +90,7 @@ function setup(over: Partial<Parameters<typeof TranscriptSelectionBar>[0]> = {})
     selectableCount: 5,
     onSelectAll: jest.fn(),
     onClear: jest.fn(),
+    onRetain: jest.fn(),
     onExit: jest.fn(),
     ...over,
   }
@@ -163,7 +166,7 @@ describe("TranscriptSelectionBar", () => {
           { entityId: "s1#m2", title: "b" },
         ],
       }
-      mockBuildSet.mockResolvedValue(selection)
+      mockBuildSet.mockResolvedValue({ selection, skipped: [] })
       const { onExit } = setup()
       fireEvent.click(screen.getByTestId("transcript-selection-reference"))
       await waitFor(() => expect(onExit).toHaveBeenCalled())
@@ -172,10 +175,58 @@ describe("TranscriptSelectionBar", () => {
       expect(toastSuccess).toHaveBeenCalledWith(
         "Added 2 messages to the composer as one reference."
       )
+      expect(toastWarning).not.toHaveBeenCalled()
+    })
+
+    // The bug: one of two ticks unreadable staged a plain one-message chip
+    // under a success toast, with no word of the other.
+    it("says which ticks were left out and keeps those ticked", async () => {
+      const selection = {
+        kind: "entity",
+        entityKind: "message",
+        entityId: "s1#m1",
+        title: "user: Why is CI red?",
+        snapshot: "body",
+        comment: "",
+        capturedAt: 1,
+      }
+      mockBuildSet.mockResolvedValue({ selection, skipped: ["m2"] })
+      const { onExit, onRetain } = setup()
+      fireEvent.click(screen.getByTestId("transcript-selection-reference"))
+      await waitFor(() => expect(onRetain).toHaveBeenCalledWith(["m2"]))
+      expect(staged()).toEqual([selection])
+      expect(toastSuccess).not.toHaveBeenCalled()
+      expect(toastWarning).toHaveBeenCalledWith(
+        "Added 1 message to the composer; 1 couldn't be read and was left out.",
+        { description: copy.referencedPartialKept }
+      )
+      expect(onExit).not.toHaveBeenCalled()
+    })
+
+    // A tick that is gone from the transcript cannot stay ticked: say so and end.
+    it("ends the mode when none of the left-out messages is still shown", async () => {
+      const selection = {
+        kind: "entity",
+        entityKind: "message",
+        entityId: "s1#m1",
+        title: "user: Why is CI red?",
+        snapshot: "body",
+        comment: "",
+        capturedAt: 1,
+      }
+      mockBuildSet.mockResolvedValue({ selection, skipped: ["deleted"] })
+      const { onExit, onRetain } = setup()
+      fireEvent.click(screen.getByTestId("transcript-selection-reference"))
+      await waitFor(() => expect(onExit).toHaveBeenCalled())
+      expect(onRetain).not.toHaveBeenCalled()
+      expect(toastWarning).toHaveBeenCalledWith(
+        "Added 1 message to the composer; 1 couldn't be read and was left out.",
+        undefined
+      )
     })
 
     it("says so and stays in the mode when nothing could be read", async () => {
-      mockBuildSet.mockResolvedValue(null)
+      mockBuildSet.mockResolvedValue({ selection: null, skipped: ["m1", "m2"] })
       const { onExit } = setup()
       fireEvent.click(screen.getByTestId("transcript-selection-reference"))
       await waitFor(() => expect(toastError).toHaveBeenCalledWith(copy.referenceEmpty))
@@ -190,7 +241,7 @@ describe("TranscriptSelectionBar", () => {
       setup()
       fireEvent.click(screen.getByTestId("transcript-selection-reference"))
       fireEvent.click(screen.getByTestId("transcript-selection-reference"))
-      await act(async () => resolve(null))
+      await act(async () => resolve({ selection: null, skipped: [] }))
       expect(mockBuildSet).toHaveBeenCalledTimes(1)
     })
   })

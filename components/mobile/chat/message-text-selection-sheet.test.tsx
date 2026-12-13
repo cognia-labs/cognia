@@ -171,13 +171,16 @@ describe("MessageTextSelectionSheet", () => {
     // All of one message is the chip `@msg:` stages, not an excerpt of it.
     it("references the whole message as a message reference, and closes", async () => {
       mockBuildSet.mockResolvedValue({
-        kind: "entity",
-        entityKind: "message",
-        entityId: "s1#m1",
-        title: "assistant: Pin the lockfile",
-        snapshot: WORDS,
-        comment: "",
-        capturedAt: 1,
+        selection: {
+          kind: "entity",
+          entityKind: "message",
+          entityId: "s1#m1",
+          title: "assistant: Pin the lockfile",
+          snapshot: WORDS,
+          comment: "",
+          capturedAt: 1,
+        },
+        skipped: [],
       })
       const { onOpenChange } = setup()
       fireEvent.click(screen.getByTestId("message-text-selection-reference"))
@@ -191,7 +194,7 @@ describe("MessageTextSelectionSheet", () => {
     })
 
     it("stays open and says so when the message cannot be read", async () => {
-      mockBuildSet.mockResolvedValue(null)
+      mockBuildSet.mockResolvedValue({ selection: null, skipped: ["m1"] })
       const { onOpenChange } = setup()
       fireEvent.click(screen.getByTestId("message-text-selection-reference"))
       await waitFor(() => expect(toastError).toHaveBeenCalledWith(copy.referenceError))

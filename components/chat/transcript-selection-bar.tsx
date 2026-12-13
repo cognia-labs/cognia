@@ -65,6 +65,8 @@ export interface TranscriptSelectionBarProps {
   selectableCount: number
   onSelectAll: () => void
   onClear: () => void
+  /** Tick exactly these messages, staying in the mode. */
+  onRetain: (messageIds: readonly string[]) => void
   onExit: () => void
   className?: string
 }
@@ -75,6 +77,7 @@ export function TranscriptSelectionBar({
   selectableCount,
   onSelectAll,
   onClear,
+  onRetain,
   onExit,
   className,
 }: TranscriptSelectionBarProps) {
@@ -109,7 +112,7 @@ export function TranscriptSelectionBar({
     () =>
       exclusive(async () => {
         try {
-          const selection = await buildMessageSetReference({
+          const { selection, skipped } = await buildMessageSetReference({
             sessionId,
             messageIds: messages.map((message) => message.id),
           })
@@ -118,14 +121,29 @@ export function TranscriptSelectionBar({
             return
           }
           useChatStore.getState().addContextSelection(selection, sessionId)
-          toast.success(t("referenced", { count: selection.members?.length ?? 1 }))
-          onExit()
+          const count = selection.members?.length ?? 1
+          if (skipped.length === 0) {
+            toast.success(t("referenced", { count }))
+            onExit()
+            return
+          }
+          // Some ticks did not make it in. Said, not buried under a success —
+          // and the ones still on screen stay ticked, so the person sees which
+          // and can untick them or pick others instead.
+          const leftOut = new Set(skipped)
+          const shown = messages.flatMap((message) => (leftOut.has(message.id) ? [message.id] : []))
+          toast.warning(
+            t("referencedPartial", { count, skipped: skipped.length }),
+            shown.length > 0 ? { description: t("referencedPartialKept") } : undefined
+          )
+          if (shown.length > 0) onRetain(shown)
+          else onExit()
         } catch (err) {
           log.error("transcript-selection-reference-failed", { sessionId, error: String(err) })
           toast.error(t("referenceFailed"))
         }
       }),
-    [exclusive, messages, onExit, sessionId, t]
+    [exclusive, messages, onExit, onRetain, sessionId, t]
   )
 
   const onSummarize = useCallback(() => {

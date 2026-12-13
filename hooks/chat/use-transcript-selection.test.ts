@@ -81,6 +81,14 @@ describe("useTranscriptSelection", () => {
     expect(result.current.active).toBe(false)
   })
 
+  it("narrows the ticks to the ones it is given, staying on", () => {
+    const { result } = setup()
+    act(() => result.current.selectAll())
+    act(() => result.current.retain(["m2", "m4", "gone"]))
+    expect(ticked(result.current.selected)).toEqual(["m2", "m4"])
+    expect(result.current.active).toBe(true)
+  })
+
   it("forgets a message that leaves the transcript", () => {
     const { result, rerender } = setup()
     act(() => result.current.toggle("m2"))

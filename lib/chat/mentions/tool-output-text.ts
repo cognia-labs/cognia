@@ -63,48 +63,113 @@ function contentBlockText(block: unknown): string {
   return ""
 }
 
+/** Said where a value nests deeper than the walk reads. */
+export const NESTED_OUTPUT_OMITTED = "[nested content omitted]"
+
+/** `path: text`, or the text alone at the top; a multi-line value starts below. */
+function labelled(path: string, text: string): string {
+  if (!path) return text
+  return text.includes("\n") ? `${path}:\n${text}` : `${path}: ${text}`
+}
+
 /**
- * Text inside an arbitrary output value.
+ * Text inside an arbitrary output value, one line per value with the path that
+ * reaches it.
  *
- * Depth-limited and cycle-safe, like `harvestInputStrings` in
- * `project-text.ts`. An output arrives as JSON but is handed over as a live
- * object callers may have decorated, so the cycle is guarded rather than
- * assumed away.
+ * The path is the point: `{ success: false, amount: 21, days: 7 }` used to come
+ * out as `false`, `21` and `7`, which a model cannot read back into "the
+ * refund failed" — which number was the amount? So every value carries its
+ * field path (`refund.amount: 21`, `items[0]: …`), null and empty values are
+ * kept because they say something, and what lies deeper than the walk reads is
+ * marked rather than dropped without a word.
+ *
+ * Depth-limited and cycle-safe. An output arrives as JSON but is handed over as
+ * a live object callers may have decorated, so a cycle is guarded rather than
+ * assumed away — only against the values on the current path, so one object
+ * reached twice by two fields is read twice, not reported as a cycle.
  */
-function walk(value: unknown, depth: number, seen: Set<object>, out: string[]): void {
-  if (depth > MAX_DEPTH) return
+function walk(
+  value: unknown,
+  path: string,
+  depth: number,
+  ancestors: Set<object>,
+  out: string[]
+): void {
   if (typeof value === "string") {
-    if (value) out.push(value)
+    if (value) out.push(labelled(path, value))
+    else if (path) out.push(labelled(path, '""'))
     return
   }
-  if (typeof value === "number" || typeof value === "boolean") {
-    out.push(String(value))
+  if (
+    value === null ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  ) {
+    out.push(labelled(path, String(value)))
     return
   }
   if (!isObject(value)) return
-  if (seen.has(value)) return
-  seen.add(value)
+  if (ancestors.has(value)) {
+    out.push(labelled(path, "[circular]"))
+    return
+  }
+  if (depth > MAX_DEPTH) {
+    out.push(labelled(path, NESTED_OUTPUT_OMITTED))
+    return
+  }
+  ancestors.add(value)
   if (Array.isArray(value)) {
     // An array is a list of siblings, not a nesting level — the same rule
     // `project-text.ts` applies, and for the same reason.
-    for (const entry of value) walk(entry, depth, seen, out)
-    return
-  }
-  // `content` is the MCP result shape and by far the most common one, so it is
-  // read as blocks rather than walked as an anonymous object — that is what
-  // keeps an image block announced instead of dropped.
-  if (Array.isArray(value.content)) {
+    for (const [index, entry] of value.entries())
+      walk(entry, `${path}[${index}]`, depth, ancestors, out)
+  } else if (Array.isArray(value.content)) {
+    // `content` is the MCP result shape and by far the most common one, so it
+    // is read as blocks rather than walked as an anonymous object — that is
+    // what keeps an image block announced instead of dropped. A failed MCP
+    // call says so: its blocks are the complaint, not a result.
+    if (value.isError === true) out.push(labelled(path ? `${path}.isError` : "isError", "true"))
     for (const block of value.content) {
       const text = contentBlockText(block)
       if (text) out.push(text)
     }
-    return
+  } else {
+    for (const key of Object.keys(value))
+      walk(value[key], path ? `${path}.${key}` : key, depth + 1, ancestors, out)
   }
-  for (const key of Object.keys(value)) walk(value[key], depth + 1, seen, out)
+  ancestors.delete(value)
+}
+
+const utf8 = new TextEncoder()
+
+/** One tool part's result as text, and how much of it there was. */
+export interface ToolOutputText {
+  /** The result, cut at the caller's limit with a note saying so; `""` when there is none yet. */
+  text: string
+  /** UTF-8 bytes of the whole result's text, before any cut. */
+  bytes: number
+  /** Characters of the whole result's text, before any cut. */
+  chars: number
+  truncated: boolean
+}
+
+const NO_OUTPUT: ToolOutputText = { text: "", bytes: 0, chars: 0, truncated: false }
+
+/**
+ * The cut, said the same way for a result and for an error: how much is shown
+ * of how much there was. A surrogate pair is never split.
+ */
+function clampOutput(full: string, maxChars: number): string {
+  if (full.length <= maxChars) return full
+  let end = maxChars
+  const last = full.charCodeAt(end - 1)
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1
+  return `${full.slice(0, end)}\n…[tool output truncated: the first ${end} of ${full.length} characters are shown]`
 }
 
 /**
- * One tool part's result as text, or `""` when it has none yet.
+ * One tool part's result as text, with its full size.
  *
  * A failed call returns its error: "the command I ran and what it complained
  * about" is a thing people reference, and returning `""` for it would make a
@@ -114,25 +179,39 @@ function walk(value: unknown, depth: number, seen: Set<object>, out: string[]): 
  * whole trajectories and passes a larger one: an editor diagnosing a failure
  * needs the observation, not its first screen.
  */
-export function projectToolOutputText(
+export function readToolOutput(
   part: ToolOutputPartLike,
   maxChars: number = TOOL_OUTPUT_MAX_CHARS
-): string {
+): ToolOutputText {
+  let full: string
   if (part.state === "output-error") {
     const error = part.errorText
     // `JSON.stringify` of an absent error yields `""` — two quote characters,
     // which are truthy and would render as `Error: ""`. The emptiness test has
     // to happen before the encoding, not after it.
-    if (error === undefined || error === null || error === "") return ""
+    if (error === undefined || error === null || error === "") return NO_OUTPUT
     const text = typeof error === "string" ? error : JSON.stringify(error)
-    return text ? `Error: ${text}`.slice(0, maxChars) : ""
+    if (!text) return NO_OUTPUT
+    full = `Error: ${text}`
+  } else {
+    if (part.output === undefined || part.output === null) return NO_OUTPUT
+    const out: string[] = []
+    walk(part.output, "", 0, new Set<object>(), out)
+    full = out.join("\n").trim()
+    if (!full) return NO_OUTPUT
   }
-  if (part.output === undefined || part.output === null) return ""
-  const out: string[] = []
-  walk(part.output, 0, new Set<object>(), out)
-  const joined = out.join("\n").trim()
-  if (!joined) return ""
-  return joined.length > maxChars
-    ? `${joined.slice(0, maxChars)}\n…[tool output truncated]`
-    : joined
+  return {
+    text: clampOutput(full, maxChars),
+    bytes: utf8.encode(full).length,
+    chars: full.length,
+    truncated: full.length > maxChars,
+  }
+}
+
+/** One tool part's result as text, or `""` when it has none yet. See {@link readToolOutput}. */
+export function projectToolOutputText(
+  part: ToolOutputPartLike,
+  maxChars: number = TOOL_OUTPUT_MAX_CHARS
+): string {
+  return readToolOutput(part, maxChars).text
 }

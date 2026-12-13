@@ -207,3 +207,29 @@ export function buildQueuedTurnPayload(entry: SteerPayload): SendContent {
   if (blocks.length === 0) return text
   return text ? [...blocks, { type: "text", text }] : [...blocks]
 }
+
+/**
+ * Where the reply being written sits in a running conversation, or -1.
+ *
+ * Not simply the last row: a follow-up typed while the reply streams is shown
+ * at once, below it, and so can a notice the run posts. Reading "the last row
+ * is the assistant's" missed the reply as soon as one of those landed — it
+ * became selectable half-written and lost its streaming state. So the walk
+ * steps back over follow-up bubbles and over the rows `isAside` names (the
+ * notices a list draws between messages), and the first assistant row it
+ * reaches is the reply. Anything else — a message someone sent normally —
+ * means the reply has not started yet.
+ */
+export function streamingReplyIndex<M extends { role: string; metadata?: unknown }>(
+  messages: readonly M[],
+  isAside: (message: M) => boolean = () => false
+): number {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!
+    if (message.role === "assistant" && !isAside(message)) return index
+    if (isAside(message)) continue
+    if (message.role === "user" && steerMetaOf(message.metadata)) continue
+    return -1
+  }
+  return -1
+}

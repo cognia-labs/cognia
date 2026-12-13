@@ -3255,6 +3255,8 @@
     "memorySaved": "Saved a memory draft: “{title}”",
     "referenceEmpty": "None of those messages has anything to reference.",
     "referenceFailed": "Couldn't reference those messages.",
+    "referencedPartial": "{count, plural, =1 {Added 1 message to the composer} other {Added # messages to the composer as one reference}}; {skipped, plural, =1 {1 couldn't be read and was left out.} other {# couldn't be read and were left out.}}",
+    "referencedPartialKept": "The ones left out are still ticked — they have nothing that can be referenced.",
     "referenced": "{count, plural, =1 {Added 1 message to the composer.} other {Added # messages to the composer as one reference.}}",
     "selectAll": "Select all",
     "selectMessage": "Select message",

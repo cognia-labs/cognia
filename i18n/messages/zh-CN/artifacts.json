@@ -156,6 +156,7 @@
     "selectionMemberRemoveAria": "从引用中移除「{title}」",
     "selectionMembersAria": "「{title}」中的消息",
     "selectionMembersHint": "查看或移除这个引用中的消息",
+    "selectionRefreshDropped": "“{title}”中有 {count} 条消息已无法读取，已从引用中移除。",
     "selectionRefreshUnavailable": "无法重新读取“{title}”，已保留原有副本。",
     "selectionSpanUnavailable": "该消息已不存在，引用保持原样。",
     "selectionSpanLimit": "无法再扩展此引用：对话已到边界，或下一条消息太长放不下。",

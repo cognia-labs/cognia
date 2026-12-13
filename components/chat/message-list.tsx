@@ -76,6 +76,7 @@ import { PerfBoundary } from "@/lib/perf"
 import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import { transcriptHasMultipleAgents } from "@/lib/chat/transcript-agents"
 import { withoutRefusedHostPlaceholders } from "@/lib/chat/refused-host-message"
+import { streamingReplyIndex } from "@/lib/chat/steer"
 import { TranscriptAgentsProvider } from "@/components/chat/transcript-agents-context"
 
 // Lists at or below this length render in normal document flow (no
@@ -465,12 +466,16 @@ export function MessageList({
   // list: the row mounts carrying `measureElement`, which measures during the
   // same commit, and since it is the last row nothing below it can be pushed —
   // so the handoff needs no seeded measurement, only the re-pin below.
-  const liveTailIndex =
-    (status === "streaming" || status === "awaiting_approval") &&
-    lastIndex >= 0 &&
-    messages[lastIndex]?.role === "assistant"
-      ? lastIndex
+  //
+  // Which row is the reply being written is a separate question: a follow-up
+  // typed mid-reply, or a notice, can land below it. That row is still
+  // streaming — not selectable, drawn as streaming — but only a reply that is
+  // last can leave the virtual list, since the rows below it must stay below.
+  const streamingIndex =
+    status === "streaming" || status === "awaiting_approval"
+      ? streamingReplyIndex(messages, isListAside)
       : -1
+  const liveTailIndex = streamingIndex === lastIndex ? streamingIndex : -1
   const hasLiveTail = liveTailIndex >= 0
 
   // ── Selection mode ──────────────────────────────────────────────────────
@@ -479,13 +484,7 @@ export function MessageList({
   // is not finished enough to reference. Keyed on a joined signature so the
   // array keeps its identity across the many renders a stream causes.
   const selectableKey = messages
-    .filter(
-      (m, index) =>
-        index !== liveTailIndex &&
-        !isCompactBoundaryMessage(m) &&
-        !isSessionNoticeMessage(m) &&
-        !isHookNoticeMessage(m)
-    )
+    .filter((m, index) => index !== streamingIndex && !isListAside(m))
     .map((m) => m.id)
     .join("\n")
   const selectableIds = useMemo(
@@ -1031,7 +1030,7 @@ export function MessageList({
                         {...rowSelection.rowProps}
                         data-index={measured ? index : -1}
                         data-msg-id={m.id}
-                        data-msg-streaming={index === liveTailIndex ? "true" : undefined}
+                        data-msg-streaming={index === streamingIndex ? "true" : undefined}
                         data-search-hit={m.id === activeHitId ? "" : undefined}
                         data-slot={
                           virtualize && index === liveTailIndex
@@ -1075,7 +1074,7 @@ export function MessageList({
                         {m.id === firstUnreadId && <UnreadDivider />}
                         {m.id === flashId && <JumpFlash nonce={flashNonce} holdMs={flashHoldMs} />}
                         {rowSelection.control}
-                        {renderRow(m, index === liveTailIndex)}
+                        {renderRow(m, index === streamingIndex)}
                       </div>
                     )
                   })}
@@ -1118,6 +1117,7 @@ export function MessageList({
                   selectableCount={selectableIds.length}
                   onSelectAll={selection.selectAll}
                   onClear={selection.clear}
+                  onRetain={selection.retain}
                   onExit={selection.exit}
                 />
               ) : null}
@@ -1262,6 +1262,15 @@ const ROW_INTERACTIVE_SELECTOR =
  * It sits in the row's own padding from `sm` up so no text moves when the
  * mode starts; a phone's 12px gutter makes room with `max-sm:pl-10` on the row.
  */
+/** Rows the list draws as markers, not as messages someone sent. */
+function isListAside(message: UIMessage): boolean {
+  return (
+    isCompactBoundaryMessage(message) ||
+    isSessionNoticeMessage(message) ||
+    isHookNoticeMessage(message)
+  )
+}
+
 function RowSelectControl({
   checked,
   active,
