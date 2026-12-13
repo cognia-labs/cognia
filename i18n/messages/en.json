@@ -11700,6 +11700,8 @@
       "memoryEmpty": "There's nothing in those messages to save.",
       "memoryFailed": "Couldn't save as memory: {reason}",
       "memorySaved": "Saved a memory draft: “{title}”",
+      "overBudget": "~{tokens, number} tokens, too long",
+      "overBudgetHint": "One turn sends up to about {limit, number} tokens without asking. Untick some messages, or summarize them instead.",
       "referenceEmpty": "None of those messages has anything to reference.",
       "referenceFailed": "Couldn't reference those messages.",
       "referenced": "{count, plural, =1 {Added 1 message to the composer.} other {Added # messages to the composer as one reference.}}",

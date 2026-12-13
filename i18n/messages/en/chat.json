@@ -3255,6 +3255,8 @@
     "copyEmpty": "There's nothing in those messages to copy.",
     "copyFailed": "Couldn't copy to the clipboard.",
     "count": "{count, plural, =0 {No messages selected} =1 {1 selected} other {# selected}}",
+    "overBudget": "~{tokens, number} tokens, too long",
+    "overBudgetHint": "One turn sends up to about {limit, number} tokens without asking. Untick some messages, or summarize them instead.",
     "exit": "Done selecting",
     "exitHint": "Done selecting (Esc)",
     "memoryEmpty": "There's nothing in those messages to save.",

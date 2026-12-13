@@ -57,6 +57,8 @@ jest.mock("@/hooks/ui/use-copy", () => ({
 const mockBuildSet = jest.fn()
 jest.mock("@/lib/chat/selection/message-set-reference", () => ({
   buildMessageSetReference: (input: unknown) => mockBuildSet(input),
+  estimateMessageSetTokens: jest.requireActual("@/lib/chat/selection/message-set-reference")
+    .estimateMessageSetTokens,
 }))
 const mockBuildExcerpt = jest.fn()
 jest.mock("@/lib/chat/selection/message-excerpt", () => ({
@@ -121,6 +123,25 @@ describe("TranscriptSelectionBar", () => {
       expect(screen.getByRole("button", { name: label })).toBeEnabled()
     }
     expect(screen.getByRole("toolbar", { name: copy.toolbarLabel })).toBeInTheDocument()
+  })
+
+  // F07: a dozen long answers make a reference several times what one turn
+  // sends without asking. Said while ticking, before anything is read.
+  it("says while ticking that the selection is too long to send as is", () => {
+    const long = Array.from({ length: 12 }, (_, index) =>
+      msg(`m${index}`, "assistant", "word ".repeat(4_200))
+    )
+    setup({ messages: long })
+    const status = screen.getByTestId("transcript-selection-over-budget")
+    expect(status).toHaveAttribute("role", "status")
+    expect(status.getAttribute("title")).toContain("Untick some messages")
+    // The action stays available: the send still asks before it goes out.
+    expect(screen.getByRole("button", { name: copy.actions.reference })).toBeEnabled()
+  })
+
+  it("says nothing about length for a short selection", () => {
+    setup()
+    expect(screen.queryByTestId("transcript-selection-over-budget")).toBeNull()
   })
 
   // Leaving is the first thing on the bar, not the last thing past four actions.

@@ -11700,6 +11700,8 @@
       "memoryEmpty": "所选消息里没有可保存的内容。",
       "memoryFailed": "无法存为记忆：{reason}",
       "memorySaved": "已保存记忆草稿：「{title}」",
+      "overBudget": "约 {tokens, number} token，过长",
+      "overBudgetHint": "单轮约 {limit, number} token 以内可直接发送。请减少勾选，或改用「总结」。",
       "referenceEmpty": "所选消息里没有可引用的内容。",
       "referenceFailed": "无法引用这些消息。",
       "referenced": "{count, plural, =1 {已把 1 条消息加入输入框。} other {已把 # 条消息作为一个引用加入输入框。}}",

@@ -13,8 +13,10 @@ import {
 } from "@/lib/chat/mentions/entity-sources"
 import { REFERENCE_PREAMBLE_OMITTED_NOTE } from "@/lib/chat/mentions/message-reference"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
+import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import {
   buildMessageSetReference,
+  estimateMessageSetTokens,
   isMessageSetReference,
   rebuildMessageSetReference,
   withoutMessageSetMember,
@@ -333,5 +335,36 @@ describe("rebuildMessageSetReference, emptied", () => {
       selection: null,
       skipped: ["m1", "m2"],
     })
+  })
+})
+
+// F07: the size a combined reference would reach, known from the ticked
+// messages before anything is read or built.
+describe("estimateMessageSetTokens", () => {
+  const message = (text: string) => ({ parts: [{ type: "text" as const, text }] })
+
+  it("adds up every member's body", () => {
+    const a = "The deploy failed on the lint step."
+    const b = "Run pnpm lint:fix and push again."
+    expect(estimateMessageSetTokens([message(a), message(b)])).toBe(
+      estimateFallbackTokens(a) + estimateFallbackTokens(b)
+    )
+  })
+
+  it("counts a long member only as far as the reference keeps it", () => {
+    const long = "x".repeat(MAX_ENTITY_SNAPSHOT_CHARS * 3)
+    expect(estimateMessageSetTokens([message(long)])).toBe(
+      estimateFallbackTokens("x".repeat(MAX_ENTITY_SNAPSHOT_CHARS))
+    )
+  })
+
+  it("grows with the member count, which no single clamp bounds", () => {
+    const body = "word ".repeat(4_200)
+    const one = estimateMessageSetTokens([message(body)])
+    expect(estimateMessageSetTokens(Array.from({ length: 12 }, () => message(body)))).toBe(one * 12)
+  })
+
+  it("counts nothing for a message with nothing to reference", () => {
+    expect(estimateMessageSetTokens([{ parts: [] }])).toBe(0)
   })
 })

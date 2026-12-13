@@ -18,8 +18,11 @@
  * Each message is clamped on its own, so a long one cannot crowd the rest out.
  */
 
+import type { UIMessage } from "ai"
 import type { EntityReferenceMember, EntitySelectionRef } from "@/types/artifact/artifact"
+import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import {
+  MAX_ENTITY_SNAPSHOT_CHARS,
   clampEntitySnapshot,
   entitySnapshotBody,
   fingerprintEntityRecords,
@@ -153,6 +156,26 @@ async function messageSetSelection(
     snapshot: wrapEntitySnapshot("message", body),
     members,
   }
+}
+
+/**
+ * The tokens a combined reference of these messages would cost, estimated from
+ * the messages as they are on screen, before anything is read: each member's
+ * body as the reference stages it, cut where the reference cuts it.
+ *
+ * Each member is clamped on its own and nothing caps their sum, so ticking a
+ * dozen long answers built a body several times what one turn sends without
+ * asking, and the person learned that only from the send's over-length
+ * confirmation, after it was all read and joined. The selection says it while
+ * the person is still ticking instead.
+ */
+export function estimateMessageSetTokens(messages: readonly Pick<UIMessage, "parts">[]): number {
+  let tokens = 0
+  for (const message of messages) {
+    const body = projectMessageBody(message.parts)
+    if (body) tokens += estimateFallbackTokens(body.slice(0, MAX_ENTITY_SNAPSHOT_CHARS))
+  }
+  return tokens
 }
 
 /** A staged reference to several whole messages (not a selection inside them). */

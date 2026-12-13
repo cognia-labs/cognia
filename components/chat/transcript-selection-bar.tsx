@@ -25,7 +25,7 @@
  * actions keep their labels, because a row of bare icons is guesswork on touch.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { motion, useIsPresent } from "motion/react"
 import type { UIMessage } from "ai"
 import { useTranslations } from "next-intl"
@@ -45,7 +45,11 @@ import { MessageSelectionResultPanel } from "@/components/chat/message-selection
 import { useSelectionActionRun } from "@/hooks/chat/use-selection-action-run"
 import { useCopy } from "@/hooks/ui/use-copy"
 import { buildMessageExcerptSelection } from "@/lib/chat/selection/message-excerpt"
-import { buildMessageSetReference } from "@/lib/chat/selection/message-set-reference"
+import { INLINE_TOKEN_CEILING } from "@/lib/chat/attachments/dispatch"
+import {
+  buildMessageSetReference,
+  estimateMessageSetTokens,
+} from "@/lib/chat/selection/message-set-reference"
 import { selectionCopyText, selectionMaterial } from "@/lib/chat/selection/transcript-selection"
 import { saveMessagesAsMemory } from "@/lib/chat/save-message-as-memory"
 import { isEditableTarget } from "@/lib/shortcuts/dom"
@@ -89,6 +93,10 @@ export function TranscriptSelectionBar({
   const count = messages.length
   const none = count === 0
   const allTicked = count > 0 && count >= selectableCount
+  // Past what one turn sends without asking, said while the person is still
+  // ticking, so they can untick or summarize before anything is read or built.
+  const estimatedTokens = useMemo(() => estimateMessageSetTokens(messages), [messages])
+  const overBudget = estimatedTokens > INLINE_TOKEN_CEILING
   const panelOpen = run.status !== "idle"
   const { reduce } = useFlowMotion()
   // Still mounted while it animates out: by then it acts on nothing, or a ⌘A in
@@ -324,6 +332,16 @@ export function TranscriptSelectionBar({
                   {t("count", { count })}
                 </motion.span>
               </span>
+              {overBudget ? (
+                <span
+                  role="status"
+                  data-testid="transcript-selection-over-budget"
+                  title={t("overBudgetHint", { limit: INLINE_TOKEN_CEILING })}
+                  className="shrink-0 truncate rounded-pill bg-warning px-2 py-0.5 text-xs font-medium text-warning-foreground"
+                >
+                  {t("overBudget", { tokens: estimatedTokens })}
+                </span>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
