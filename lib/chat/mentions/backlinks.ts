@@ -47,13 +47,15 @@ export interface BacklinkGroup {
 }
 
 export interface BacklinkSummary {
-  /** Conversations that cited the record, newest citation first. */
+  /** Conversations that cited the record, newest citation first, at most the limit asked for. */
   groups: BacklinkGroup[]
+  /** Every conversation that cited the record — what a count says, however many are listed. */
+  conversations: number
   /** Total citing turns across all conversations. */
   total: number
 }
 
-export const EMPTY_BACKLINKS: BacklinkSummary = { groups: [], total: 0 }
+export const EMPTY_BACKLINKS: BacklinkSummary = { groups: [], conversations: 0, total: 0 }
 
 /**
  * Conversations citing one record.
@@ -62,6 +64,12 @@ export const EMPTY_BACKLINKS: BacklinkSummary = { groups: [], total: 0 }
  * conversation that it references itself — a `@msg:` pick pointed at an earlier
  * turn of the same chat is a real citation, but it is not a BACKLINK in the
  * sense the badge means ("who else reached for this").
+ *
+ * Every citing row is read, then excluded and grouped, and only then is the
+ * list cut to `limit` conversations. Cutting the rows first made the counts
+ * describe whatever the newest 50 turns happened to be: one busy conversation
+ * hid every other, and excluding the current one could leave "nothing" while
+ * another conversation still cited the record.
  */
 export async function loadBacklinks(
   target: BacklinkTarget,
@@ -69,7 +77,7 @@ export async function loadBacklinks(
 ): Promise<BacklinkSummary> {
   const { listMentionLinksFor } = await import("@/lib/db/mention-links")
   const { getDb } = await import("@/lib/db/schema")
-  const rows = (await listMentionLinksFor(target.refKind, target.refId, limit)).filter(
+  const rows = (await listMentionLinksFor(target.refKind, target.refId)).filter(
     (row) => row.sessionId !== excludeSessionId
   )
   if (rows.length === 0) return EMPTY_BACKLINKS
@@ -92,19 +100,18 @@ export async function loadBacklinks(
     })
   }
 
-  // One `bulkGet` for the titles rather than a read per group — the same rule
-  // `lib/chat/search/engine.ts` follows for its hit sessions.
-  const ids = [...bySession.keys()]
-  const sessions = await getDb().sessions.bulkGet(ids)
+  const groups = [...bySession.values()]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, Math.max(0, limit))
+  // One `bulkGet` for the titles of the listed groups rather than a read per
+  // group — the same rule `lib/chat/search/engine.ts` follows for its hit
+  // sessions.
+  const sessions = await getDb().sessions.bulkGet(groups.map((group) => group.sessionId))
   for (const [index, session] of sessions.entries()) {
-    const group = bySession.get(ids[index])
     // A citing session that no longer exists keeps its row: the count is still
     // true, and dropping it would silently under-report.
-    if (group && session?.title) group.sessionTitle = session.title
+    if (session?.title) groups[index]!.sessionTitle = session.title
   }
 
-  return {
-    groups: [...bySession.values()].sort((a, b) => b.createdAt - a.createdAt),
-    total: rows.length,
-  }
+  return { groups, conversations: bySession.size, total: rows.length }
 }

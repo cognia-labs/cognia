@@ -23,7 +23,7 @@ import {
   type ChatSearchTextRow,
 } from "./chat-search-text"
 import { getChatResultIndexState, searchChatResultPage } from "./chat-result-index"
-import { countMentionLinksFor, getMentionLinkState } from "./mention-links"
+import { getMentionLinkState, listMentionLinksFor } from "./mention-links"
 import {
   activateAccountDatabase,
   activeDatabaseName,
@@ -545,13 +545,13 @@ describe("the backlink index rides the same walk", () => {
   it("emits link rows when a session is re-projected", async () => {
     await seedMessages([message({ id: "L1", sessionId: "s-links", metadata: cited })])
     await reprojectSession("s-links")
-    expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(1)
+    expect((await listMentionLinksFor("entity", "memory:mem_1")).length).toBe(1)
   })
 
   it("emits link rows from a backfill batch too", async () => {
     await seedMessages([message({ id: "L2", sessionId: "s-links", metadata: cited })])
     await backfillChatSearchTextStep({ batchSize: 10 })
-    expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(1)
+    expect((await listMentionLinksFor("entity", "memory:mem_1")).length).toBe(1)
   })
 
   it("advances all three watermarks together", async () => {
@@ -573,21 +573,21 @@ describe("the backlink index rides the same walk", () => {
     await reprojectSession("s-links")
     await getDb().messages.update("L4", { metadata: {} })
     await reprojectSession("s-links")
-    expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(0)
+    expect((await listMentionLinksFor("entity", "memory:mem_1")).length).toBe(0)
   })
 
   it("drops link rows when the message projections are dropped", async () => {
     await seedMessages([message({ id: "L5", sessionId: "s-links", metadata: cited })])
     await reprojectSession("s-links")
     await deleteChatSearchTextForMessages(["L5"])
-    expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(0)
+    expect((await listMentionLinksFor("entity", "memory:mem_1")).length).toBe(0)
   })
 
   it("drops link rows when a whole session's projections are dropped", async () => {
     await seedMessages([message({ id: "L6", sessionId: "s-links", metadata: cited })])
     await reprojectSession("s-links")
     await deleteChatSearchTextForSession("s-links")
-    expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(0)
+    expect((await listMentionLinksFor("entity", "memory:mem_1")).length).toBe(0)
   })
 })
 
@@ -622,7 +622,7 @@ describe("reprojectMessages (incremental)", () => {
     expect(await getDb().chatSearchText.get("m-new")).toBeDefined()
     expect(await getDb().chatSearchText.get("m-old")).toBeUndefined()
     expect((await loadNewestChatResults(10)).map((r) => r.messageId)).toEqual(["m-new"])
-    expect(await countMentionLinksFor("entity", "memory:inc_1")).toBe(1)
+    expect((await listMentionLinksFor("entity", "memory:inc_1")).length).toBe(1)
   })
 
   it("removes stale search, result, and mention projections when a mutated message disappears or empties", async () => {
@@ -649,7 +649,7 @@ describe("reprojectMessages (incremental)", () => {
     expect(await getDb().chatSearchText.get("m-keep")).toBeDefined()
     expect(await getDb().chatSearchText.get("m-edit")).toBeUndefined()
     expect(await loadNewestChatResults(10)).toEqual([])
-    expect(await countMentionLinksFor("entity", "memory:inc_2")).toBe(0)
+    expect((await listMentionLinksFor("entity", "memory:inc_2")).length).toBe(0)
   })
 
   it("lists sessions updated after a timestamp via either updatedAt or lastMessageAt", async () => {

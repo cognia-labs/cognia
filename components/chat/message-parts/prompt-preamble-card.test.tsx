@@ -102,6 +102,64 @@ describe("PromptPreambleCard", () => {
     expect(text.textContent).not.toContain("cognia_context_")
   })
 
+  // The bug: a combined reference or an excerpt across turns could only be
+  // opened at its first message.
+  it("opens every message of a combined reference on its own", () => {
+    render(
+      <PromptPreambleCard
+        preamble={preamble}
+        summary={{
+          sections: ["references"],
+          references: [
+            {
+              kind: "entity",
+              entityKind: "message",
+              title: "user: why",
+              href: "/?session=s&message=a",
+              count: 3,
+              members: [
+                { title: "user: why", href: "/?session=s&message=a" },
+                { title: "assistant: because", href: "/?session=s&message=b" },
+                { title: "user: and then" },
+              ],
+            },
+          ],
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId("prompt-preamble-toggle"))
+    const members = screen.getAllByTestId("prompt-preamble-reference-member")
+    expect(members.map((member) => member.getAttribute("href"))).toEqual([
+      "/?session=s&message=a",
+      "/?session=s&message=b",
+      null,
+    ])
+    expect(members[2]).toHaveTextContent("user: and then")
+  })
+
+  it("says a reference is a summary the app generated, not what was said", () => {
+    render(
+      <PromptPreambleCard
+        preamble={preamble}
+        summary={{
+          sections: ["references"],
+          references: [
+            {
+              kind: "entity",
+              entityKind: "message",
+              title: "user: why",
+              derivation: "summary",
+            },
+          ],
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId("prompt-preamble-toggle"))
+    expect(screen.getByTestId("prompt-preamble-reference")).toHaveTextContent(
+      'chat.promptPreamble.derived.summary:{"title":"user: why"}'
+    )
+  })
+
   // A legacy row, or one a Host persisted from content alone, has no summary.
   it("falls back to a generic line when nothing was itemised", () => {
     render(<PromptPreambleCard preamble={preamble} summary={null} />)
@@ -170,6 +228,9 @@ describe("message catalogue coverage", () => {
   it.each(Object.entries(catalogues))("%s names every kind and section", (_locale, chat) => {
     for (const kind of selectionKinds) {
       expect(typeof chat.promptPreamble.kinds[kind]).toBe("string")
+    }
+    for (const derivation of ["summary", "explanation", "translation"] as const) {
+      expect(typeof chat.promptPreamble.derived[derivation]).toBe("string")
     }
     for (const section of extraSections) {
       expect(typeof chat.promptPreamble.sections[section]).toBe("string")

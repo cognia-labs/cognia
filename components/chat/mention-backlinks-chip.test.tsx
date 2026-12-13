@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
@@ -20,7 +20,32 @@ jest.mock("@/lib/chat/mentions/backlinks", () => {
 
 const jumpMock = jest.fn()
 jest.mock("@/lib/chat/cross-session-jump", () => ({
-  jumpToSessionMessage: (...args: unknown[]) => jumpMock(...args),
+  jumpToSessionMessageOutcome: (...args: unknown[]) => jumpMock(...args),
+}))
+
+const focusMock = jest.fn()
+jest.mock("@/lib/chat/focus-session", () => ({
+  CHAT_ROUTE: "/",
+  isOnChatRoute: (pathname: string | null) => (pathname ?? "/") === "/",
+  focusSessionInItsWorkspace: (...args: unknown[]) => focusMock(...args),
+}))
+
+const pushMock = jest.fn()
+let mockPathname = "/memory"
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: pushMock }),
+  usePathname: () => mockPathname,
+}))
+
+const toastErrorMock = jest.fn()
+jest.mock("sonner", () => ({ toast: { error: (m: string) => toastErrorMock(m) } }))
+
+const indexListeners = new Set<() => void>()
+jest.mock("@/lib/chat/search/indexer", () => ({
+  onSearchIndexProgress: (listener: () => void) => {
+    indexListeners.add(listener)
+    return () => indexListeners.delete(listener)
+  },
 }))
 
 import { MentionBacklinksChip, MentionBacklinksPanel } from "./mention-backlinks-chip"
@@ -38,8 +63,20 @@ const group = (over = {}) => ({
 })
 
 beforeEach(() => {
-  loadBacklinksMock.mockReset().mockResolvedValue({ groups: [], total: 0 })
-  jumpMock.mockReset()
+  loadBacklinksMock.mockReset().mockResolvedValue({ groups: [], conversations: 0, total: 0 })
+  jumpMock.mockReset().mockResolvedValue("landed")
+  focusMock.mockReset().mockResolvedValue(undefined)
+  pushMock.mockReset()
+  toastErrorMock.mockReset()
+  mockPathname = "/memory"
+  indexListeners.clear()
+})
+
+/** A summary as `loadBacklinks` returns it: every conversation counted. */
+const summaryOf = (groups: ReturnType<typeof group>[], total = groups.length) => ({
+  groups,
+  conversations: groups.length,
+  total,
 })
 
 describe("MentionBacklinksChip", () => {
@@ -52,10 +89,9 @@ describe("MentionBacklinksChip", () => {
   })
 
   it("counts the conversations, not the turns", async () => {
-    loadBacklinksMock.mockResolvedValue({
-      groups: [group(), group({ sessionId: "s2", count: 4 })],
-      total: 5,
-    })
+    loadBacklinksMock.mockResolvedValue(
+      summaryOf([group(), group({ sessionId: "s2", count: 4 })], 5)
+    )
     render(<MentionBacklinksChip target={target} />)
     const chip = await screen.findByTestId("mention-backlinks-chip")
     expect(chip.textContent).toContain('"count":2')
@@ -88,24 +124,23 @@ describe("MentionBacklinksPanel", () => {
   })
 
   it("lists each citing conversation", async () => {
-    loadBacklinksMock.mockResolvedValue({
-      groups: [group(), group({ sessionId: "s2", sessionTitle: "Other chat" })],
-      total: 2,
-    })
+    loadBacklinksMock.mockResolvedValue(
+      summaryOf([group(), group({ sessionId: "s2", sessionTitle: "Other chat" })])
+    )
     render(<MentionBacklinksPanel target={target} />)
     await waitFor(() => expect(screen.getAllByTestId("mention-backlink-row")).toHaveLength(2))
     expect(screen.getByText("Indexing work")).toBeInTheDocument()
   })
 
   it("says how many turns in a conversation cited it, when more than one did", async () => {
-    loadBacklinksMock.mockResolvedValue({ groups: [group({ count: 3 })], total: 3 })
+    loadBacklinksMock.mockResolvedValue(summaryOf([group({ count: 3 })], 3))
     render(<MentionBacklinksPanel target={target} />)
     const row = await screen.findByTestId("mention-backlink-row")
     expect(row.textContent).toContain('"count":3')
   })
 
   it("says nothing extra for a conversation that cited it once", async () => {
-    loadBacklinksMock.mockResolvedValue({ groups: [group({ count: 1 })], total: 1 })
+    loadBacklinksMock.mockResolvedValue(summaryOf([group({ count: 1 })]))
     render(<MentionBacklinksPanel target={target} />)
     const row = await screen.findByTestId("mention-backlink-row")
     expect(row.textContent).not.toContain("timesInConversation")
@@ -114,10 +149,76 @@ describe("MentionBacklinksPanel", () => {
   // The point of the list is to show what someone said about it — not to drop
   // you at the conversation's tail.
   it("lands on the exact citing turn", async () => {
-    loadBacklinksMock.mockResolvedValue({ groups: [group()], total: 1 })
+    loadBacklinksMock.mockResolvedValue(summaryOf([group()]))
     render(<MentionBacklinksPanel target={target} />)
     fireEvent.click(await screen.findByTestId("mention-backlink-row"))
-    expect(jumpMock).toHaveBeenCalledWith("s1", "m1")
+    await waitFor(() => expect(jumpMock).toHaveBeenCalledWith("s1", "m1", { align: "center" }))
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  // The bug: from /memory or /issues the click only switched the store's
+  // conversation and left the page where it was.
+  it("follows the conversation into its workspace and comes to the chat page", async () => {
+    loadBacklinksMock.mockResolvedValue(summaryOf([group()]))
+    render(<MentionBacklinksPanel target={target} />)
+    fireEvent.click(await screen.findByTestId("mention-backlink-row"))
+    await waitFor(() => expect(jumpMock).toHaveBeenCalled())
+    expect(focusMock).toHaveBeenCalledWith("s1")
+    expect(pushMock).toHaveBeenCalledWith("/")
+    expect(focusMock.mock.invocationCallOrder[0]).toBeLessThan(
+      jumpMock.mock.invocationCallOrder[0]!
+    )
+  })
+
+  it("stays on the chat page when it is already there", async () => {
+    mockPathname = "/"
+    loadBacklinksMock.mockResolvedValue(summaryOf([group()]))
+    render(<MentionBacklinksPanel target={target} />)
+    fireEvent.click(await screen.findByTestId("mention-backlink-row"))
+    await waitFor(() => expect(jumpMock).toHaveBeenCalled())
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["missing", "jumpMissing"],
+    ["unavailable", "jumpUnavailable"],
+  ])("says why a %s turn could not be shown", async (outcome, key) => {
+    jumpMock.mockResolvedValue(outcome)
+    loadBacklinksMock.mockResolvedValue(summaryOf([group()]))
+    render(<MentionBacklinksPanel target={target} />)
+    fireEvent.click(await screen.findByTestId("mention-backlink-row"))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(key))
+  })
+
+  it("says nothing when the person moved on before it landed", async () => {
+    jumpMock.mockResolvedValue("left")
+    loadBacklinksMock.mockResolvedValue(summaryOf([group()]))
+    render(<MentionBacklinksPanel target={target} />)
+    fireEvent.click(await screen.findByTestId("mention-backlink-row"))
+    await waitFor(() => expect(jumpMock).toHaveBeenCalled())
+    await act(async () => {})
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  // Counted after grouping, however many the list shows.
+  it("counts every citing conversation, not only the listed ones", async () => {
+    loadBacklinksMock.mockResolvedValue({ groups: [group()], conversations: 7, total: 9 })
+    render(<MentionBacklinksPanel target={target} />)
+    const panel = await screen.findByTestId("mention-backlinks-panel")
+    expect(panel.textContent).toContain('"count":7')
+  })
+
+  // A citation indexed after the panel opened used to stay invisible until
+  // the panel was opened again.
+  it("re-reads when the index finishes a pass", async () => {
+    render(<MentionBacklinksPanel target={target} />)
+    await waitFor(() => expect(loadBacklinksMock).toHaveBeenCalledTimes(1))
+    loadBacklinksMock.mockResolvedValue(summaryOf([group()]))
+    act(() => {
+      for (const listener of indexListeners) listener()
+    })
+    expect(await screen.findByTestId("mention-backlink-row")).toBeInTheDocument()
+    expect(loadBacklinksMock).toHaveBeenCalledTimes(2)
   })
 
   it("re-reads when the target changes", async () => {

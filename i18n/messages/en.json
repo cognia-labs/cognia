@@ -8433,6 +8433,8 @@
     "backlinks": {
       "chipLabel": "{count, plural, one {Referenced by # conversation} other {Referenced by # conversations}}",
       "empty": "No conversation has referenced this yet.",
+      "jumpMissing": "That turn is no longer in its conversation.",
+      "jumpUnavailable": "That turn couldn't be shown — its conversation didn't finish loading.",
       "listLabel": "Referenced in",
       "panelTitle": "Referenced in",
       "timesInConversation": "{count, plural, one {# time} other {# times}}"
@@ -10840,6 +10842,11 @@
     },
     "promptPreamble": {
       "combinedTitle": "{title} ({count} messages)",
+      "derived": {
+        "explanation": "Explanation of {title}",
+        "summary": "Summary of {title}",
+        "translation": "Translation of {title}"
+      },
       "generic": "Attached context",
       "hideText": "Hide the text the model received",
       "kinds": {

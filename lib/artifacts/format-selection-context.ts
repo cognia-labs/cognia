@@ -156,7 +156,12 @@ function excerptHeading(
   const source = count > 1 ? `${count} ${nouns.many} ${where}` : `${nouns.one} ${where}`
   const { derivation, language } = sel.excerpt
   const into = derivation === "translation" && language ? `, into ${language}` : ""
-  const link = sel.href ? ` — ${sel.href}` : ""
+  // Every record it runs across, not only the first: a model asked where the
+  // third message said it has to be able to point there.
+  const memberHrefs =
+    count > 1 ? (sel.members ?? []).flatMap((member) => (member.href ? [member.href] : [])) : []
+  const hrefs = memberHrefs.length > 0 ? memberHrefs : sel.href ? [sel.href] : []
+  const link = hrefs.length > 0 ? ` — ${hrefs.join(", ")}` : ""
   return `${EXCERPT_LEADS[derivation]} ${source}${into}${link}:`
 }
 

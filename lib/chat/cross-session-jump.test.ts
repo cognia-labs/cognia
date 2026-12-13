@@ -31,11 +31,35 @@ function notifyChat() {
 }
 
 const viewportListeners = new Set<Listener>()
-const viewportState: { jumpToMessage: jest.Mock | null; sessionJumps: Record<string, jest.Mock> } =
-  { jumpToMessage: null, sessionJumps: {} }
+const viewportState: {
+  jumpToMessage: jest.Mock | null
+  sessionJumps: Record<string, jest.Mock>
+  sessionAsyncJumps: Record<string, jest.Mock>
+} = { jumpToMessage: null, sessionJumps: {}, sessionAsyncJumps: {} }
 function notifyViewport() {
   for (const listener of [...viewportListeners]) listener()
 }
+
+const historyModes = new Map<string, "timeline" | "local">()
+const modeListeners = new Set<Listener>()
+jest.mock("@/lib/sync/session-history", () => ({
+  getSessionHistoryMode: (id: string) => historyModes.get(id) ?? null,
+  subscribeSessionHistoryMode: (_id: string, listener: Listener) => {
+    modeListeners.add(listener)
+    return () => modeListeners.delete(listener)
+  },
+}))
+
+/** What the message table holds: id → its conversation. */
+const storedMessages = new Map<string, string>()
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({
+    messages: {
+      get: async (id: string) =>
+        storedMessages.has(id) ? { id, sessionId: storedMessages.get(id) } : undefined,
+    },
+  }),
+}))
 
 jest.mock("@/stores/chat", () => ({
   useChatStore: {
@@ -57,19 +81,30 @@ jest.mock("@/stores/chat/chat-viewport-store", () => ({
   },
 }))
 
-import { CROSS_SESSION_JUMP_TIMEOUT_MS, jumpToSessionMessage } from "./cross-session-jump"
+import {
+  CROSS_SESSION_JUMP_TIMEOUT_MS,
+  JUMP_REFUSAL_SETTLE_MS,
+  jumpToSessionMessage,
+  jumpToSessionMessageOutcome,
+} from "./cross-session-jump"
 
 function message(id: string): UIMessage {
   return { id, role: "assistant", parts: [{ type: "text", text: id }] } as UIMessage
 }
 
-/** The target session's history arrives and its pane registers a jump. */
-function hydrate(messages: UIMessage[], jump: jest.Mock) {
+/** The target session's history arrives and its pane registers a jump for it. */
+function hydrate(sessionId: string, messages: UIMessage[], jump: jest.Mock) {
   chatState.messages = messages
   chatState.messagesLoading = false
-  viewportState.jumpToMessage = jump
+  viewportState.sessionJumps[sessionId] = jump
   notifyViewport()
   notifyChat()
+}
+
+/** Let the stored-message check (a dynamic import) settle under fake timers. */
+async function flush() {
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+  await jest.runOnlyPendingTimersAsync()
 }
 
 beforeEach(() => {
@@ -82,7 +117,11 @@ beforeEach(() => {
   chatState.setActiveSession.mockClear()
   viewportState.jumpToMessage = null
   viewportState.sessionJumps = {}
+  viewportState.sessionAsyncJumps = {}
   chatState.sessions = {}
+  historyModes.clear()
+  modeListeners.clear()
+  storedMessages.clear()
 })
 
 afterEach(() => {
@@ -99,7 +138,7 @@ describe("jumpToSessionMessage", () => {
     const jump = jest.fn().mockReturnValue(true)
     chatState.activeSessionId = "here"
     chatState.messages = [message("m1")]
-    viewportState.jumpToMessage = jump
+    viewportState.sessionJumps.here = jump
 
     await expect(jumpToSessionMessage("here", "m1", { align: "center" })).resolves.toBe(true)
     expect(jump).toHaveBeenCalledWith("m1", undefined, { align: "center" })
@@ -114,7 +153,7 @@ describe("jumpToSessionMessage", () => {
     const pending = jumpToSessionMessage("parent", "m2")
     expect(jump).not.toHaveBeenCalled()
 
-    hydrate([message("m1"), message("m2")], jump)
+    hydrate("parent", [message("m1"), message("m2")], jump)
     await expect(pending).resolves.toBe(true)
     expect(jump).toHaveBeenCalledWith("m2", undefined, undefined)
   })
@@ -124,7 +163,7 @@ describe("jumpToSessionMessage", () => {
     const pending = jumpToSessionMessage("parent", "m2")
 
     chatState.messages = [message("m2")]
-    viewportState.jumpToMessage = jump
+    viewportState.sessionJumps.parent = jump
     notifyChat()
     expect(jump).not.toHaveBeenCalled()
 
@@ -140,7 +179,7 @@ describe("jumpToSessionMessage", () => {
     notifyChat()
 
     const jump = jest.fn().mockReturnValue(true)
-    viewportState.jumpToMessage = jump
+    viewportState.sessionJumps.parent = jump
     notifyViewport()
     await expect(pending).resolves.toBe(true)
   })
@@ -148,31 +187,125 @@ describe("jumpToSessionMessage", () => {
   it("reports failure when the row never arrives, rather than waiting forever", async () => {
     const pending = jumpToSessionMessage("parent", "ghost")
     jest.advanceTimersByTime(CROSS_SESSION_JUMP_TIMEOUT_MS + 1)
+    await flush()
     await expect(pending).resolves.toBe(false)
   })
 
-  it("reports failure when the list refuses the row", async () => {
+  it("says a message that is no longer stored is missing", async () => {
+    const pending = jumpToSessionMessageOutcome("parent", "ghost")
+    jest.advanceTimersByTime(CROSS_SESSION_JUMP_TIMEOUT_MS + 1)
+    await flush()
+    await expect(pending).resolves.toBe("missing")
+  })
+
+  it("says a stored message whose history never arrived is unavailable", async () => {
+    storedMessages.set("old", "parent")
+    const pending = jumpToSessionMessageOutcome("parent", "old")
+    jest.advanceTimersByTime(CROSS_SESSION_JUMP_TIMEOUT_MS + 1)
+    await flush()
+    await expect(pending).resolves.toBe("unavailable")
+  })
+
+  it("reports a refusal once nothing changes for a moment", async () => {
+    storedMessages.set("m2", "parent")
     const jump = jest.fn().mockReturnValue(false)
-    const pending = jumpToSessionMessage("parent", "m2")
-    hydrate([message("m2")], jump)
-    await expect(pending).resolves.toBe(false)
+    const pending = jumpToSessionMessageOutcome("parent", "m2")
+    hydrate("parent", [message("m2")], jump)
+    jest.advanceTimersByTime(JUMP_REFUSAL_SETTLE_MS + 1)
+    await flush()
+    await expect(pending).resolves.toBe("unavailable")
+  })
+
+  // The store can hold a row the list has not committed yet.
+  it("retries a refusal when the list catches up", async () => {
+    const jump = jest.fn().mockReturnValueOnce(false).mockReturnValue(true)
+    const pending = jumpToSessionMessageOutcome("parent", "m2")
+    hydrate("parent", [message("m2")], jump)
+    notifyChat()
+    await expect(pending).resolves.toBe("landed")
   })
 
   it("gives up if the user navigates somewhere else while waiting", async () => {
-    const pending = jumpToSessionMessage("parent", "m2")
+    const pending = jumpToSessionMessageOutcome("parent", "m2")
     chatState.activeSessionId = "somewhere-else"
     notifyChat()
-    await expect(pending).resolves.toBe(false)
+    await expect(pending).resolves.toBe("left")
   })
 
   it("leaves no timer or subscription behind once it settles", async () => {
     const jump = jest.fn().mockReturnValue(true)
     const pending = jumpToSessionMessage("parent", "m2")
-    hydrate([message("m2")], jump)
+    hydrate("parent", [message("m2")], jump)
     await pending
     expect(chatListeners.size).toBe(0)
     expect(viewportListeners.size).toBe(0)
+    expect(modeListeners.size).toBe(0)
     expect(jest.getTimerCount()).toBe(0)
+  })
+
+  // The bug: right after a switch the primary list is still the previous
+  // conversation's. Its "not found" ended the wait, and the right list
+  // registering a moment later was never tried.
+  it("never asks the previous conversation's list, and lands once the right one registers", async () => {
+    chatState.activeSessionId = "previous"
+    const previousList = jest.fn().mockReturnValue(false)
+    viewportState.jumpToMessage = previousList
+    viewportState.sessionJumps.previous = previousList
+    const pending = jumpToSessionMessageOutcome("cached", "m2")
+    // A cached conversation: its rows are in the store at once.
+    chatState.messages = [message("m2")]
+    chatState.messagesLoading = false
+    notifyChat()
+    expect(previousList).not.toHaveBeenCalled()
+
+    const cachedList = jest.fn().mockReturnValue(true)
+    viewportState.sessionJumps.cached = cachedList
+    notifyViewport()
+    await expect(pending).resolves.toBe("landed")
+    expect(previousList).not.toHaveBeenCalled()
+  })
+
+  describe("through the conversation's locator", () => {
+    it("pages to a message the loaded history does not hold yet", async () => {
+      const locate = jest.fn().mockResolvedValue(true)
+      const pending = jumpToSessionMessageOutcome("remote", "older", { align: "center" })
+      chatState.messagesLoading = false
+      viewportState.sessionAsyncJumps.remote = locate
+      notifyViewport()
+      await expect(pending).resolves.toBe("landed")
+      expect(locate).toHaveBeenCalledTimes(1)
+      expect(locate).toHaveBeenCalledWith("older", { align: "center" })
+    })
+
+    it("uses the locator for a Host timeline even when the row is loaded", async () => {
+      const locate = jest.fn().mockResolvedValue(true)
+      const list = jest.fn().mockReturnValue(true)
+      const pending = jumpToSessionMessageOutcome("remote", "m1")
+      historyModes.set("remote", "timeline")
+      viewportState.sessionAsyncJumps.remote = locate
+      hydrate("remote", [message("m1")], list)
+      await expect(pending).resolves.toBe("landed")
+      expect(list).not.toHaveBeenCalled()
+    })
+
+    it("says missing when the locator cannot find it", async () => {
+      const pending = jumpToSessionMessageOutcome("remote", "gone")
+      viewportState.sessionAsyncJumps.remote = jest.fn().mockResolvedValue(false)
+      notifyViewport()
+      await expect(pending).resolves.toBe("missing")
+    })
+
+    it("says left when the person moved on while it located", async () => {
+      let answer: (landed: boolean) => void = () => {}
+      const pending = jumpToSessionMessageOutcome("remote", "older")
+      viewportState.sessionAsyncJumps.remote = jest.fn(
+        () => new Promise<boolean>((resolve) => (answer = resolve))
+      )
+      notifyViewport()
+      chatState.activeSessionId = "elsewhere"
+      answer(true)
+      await expect(pending).resolves.toBe("left")
+    })
   })
 })
 
@@ -205,6 +338,12 @@ it("cancels a pending aside jump when the consumer unmounts", async () => {
   })
   controller.abort()
   await expect(pending).resolves.toBe(false)
+  await expect(
+    jumpToSessionMessageOutcome("aside", "target", {
+      activeSessionId: "parent",
+      signal: controller.signal,
+    })
+  ).resolves.toBe("left")
   expect(chatListeners.size).toBe(0)
   expect(viewportListeners.size).toBe(0)
   expect(jest.getTimerCount()).toBe(0)

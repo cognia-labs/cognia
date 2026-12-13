@@ -15,6 +15,7 @@
  * same ceiling instead of its own guess.
  */
 
+import { getSessionHistoryMode, subscribeSessionHistoryMode } from "@/lib/sync/session-history"
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 
@@ -27,6 +28,15 @@ import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
  */
 export const CROSS_SESSION_JUMP_TIMEOUT_MS = 10_000
 
+/**
+ * How long a list's refusal stands before it is the answer.
+ *
+ * The store can hold a row a list has not committed yet — history lands in the
+ * store, then React renders it — so a refusal in that window is retried on the
+ * next store or list change. With nothing changing for this long, it is real.
+ */
+export const JUMP_REFUSAL_SETTLE_MS = 400
+
 export interface CrossSessionJumpOptions {
   /** Where the row should land. Mirrors `jumpToMessage`'s own option. */
   align?: "center" | "start"
@@ -37,10 +47,21 @@ export interface CrossSessionJumpOptions {
   signal?: AbortSignal
 }
 
-/** Whether `sessionId`'s history is loaded and actually contains `messageId`. */
-function rowIsRenderable(sessionId: string, messageId: string, activeSessionId: string): boolean {
+/**
+ * How a jump ended.
+ *
+ * - `landed`: the message is on screen.
+ * - `missing`: it no longer exists in that conversation (deleted, or the link
+ *   names a message it never held).
+ * - `left`: the person moved to another conversation, or the caller cancelled.
+ * - `unavailable`: it exists, but its history did not arrive or the list could
+ *   not show it within the ceiling.
+ */
+export type SessionJumpOutcome = "landed" | "missing" | "left" | "unavailable"
+
+/** Whether `sessionId`'s loaded history holds `messageId`. */
+function rowIsLoaded(sessionId: string, messageId: string, activeSessionId: string): boolean {
   const state = useChatStore.getState()
-  if (state.activeSessionId !== activeSessionId) return false
   if (sessionId !== activeSessionId) {
     const slice = state.sessions[sessionId]
     return !!slice && !slice.messagesLoading && slice.messages.some((m) => m.id === messageId)
@@ -51,76 +72,132 @@ function rowIsRenderable(sessionId: string, messageId: string, activeSessionId: 
   return state.messages.some((message) => message.id === messageId)
 }
 
+/** Whether the message is still stored in that conversation. */
+async function messageIsStored(sessionId: string, messageId: string): Promise<boolean> {
+  try {
+    const { getDb } = await import("@/lib/db/schema")
+    const row = await getDb().messages.get(messageId)
+    return row?.sessionId === sessionId
+  } catch {
+    // Unknown is not gone: say it could not be shown rather than that it was
+    // deleted.
+    return true
+  }
+}
+
 /**
- * Focus `sessionId`, wait for it to be able to render `messageId`, then jump.
+ * Focus `sessionId`, wait for it to be able to show `messageId`, then jump —
+ * and say how it ended.
  *
- * Resolves `true` only when the jump landed. `false` covers every way it can
- * fail — the history never arrived, the user navigated elsewhere while waiting,
- * or the list refused the row — so callers can say why instead of appearing to
- * ignore the click.
+ * The jump goes to the list registered FOR `sessionId` (`sessionJumps`), never
+ * to "whichever list is primary": right after a switch the primary is still
+ * the previous conversation's list, which answered "not found" for a message
+ * that was about to render, and the wait then ended on that answer. When the
+ * row is not in the loaded history — a Host-projected timeline, or older turns
+ * not paged in yet — the conversation's own locator (`sessionAsyncJumps`, the
+ * one a permalink uses) pages or expands to it instead.
  */
-export function jumpToSessionMessage(
+export function jumpToSessionMessageOutcome(
   sessionId: string,
   messageId: string,
   options: CrossSessionJumpOptions = {}
-): Promise<boolean> {
+): Promise<SessionJumpOutcome> {
   const {
     align,
     timeoutMs = CROSS_SESSION_JUMP_TIMEOUT_MS,
     activeSessionId = sessionId,
     signal,
   } = options
-  if (signal?.aborted) return Promise.resolve(false)
+  if (signal?.aborted) return Promise.resolve("left")
 
   if (useChatStore.getState().activeSessionId !== activeSessionId) {
     useChatStore.getState().setActiveSession(activeSessionId)
   }
+  const jumpOptions = align ? { align } : undefined
 
-  const attempt = (): boolean | null => {
-    if (!rowIsRenderable(sessionId, messageId, activeSessionId)) return null
-    const viewport = useChatViewportStore.getState()
-    const jump =
-      sessionId === activeSessionId ? viewport.jumpToMessage : viewport.sessionJumps[sessionId]
-    // History is here but the pane has not registered its list yet — keep
-    // waiting rather than reporting a failure the next tick would disprove.
-    if (!jump) return null
-    const landed = jump(messageId, undefined, align ? { align } : undefined)
-    // A side-chat slice can hydrate before React commits its new list callback.
-    return !landed && sessionId !== activeSessionId ? null : landed
-  }
-
-  const immediate = attempt()
-  if (immediate !== null) return Promise.resolve(immediate)
-
-  return new Promise<boolean>((resolve) => {
+  return new Promise<SessionJumpOutcome>((resolve) => {
     let settled = false
-    const finish = (landed: boolean) => {
+    let locating = false
+    let refusalTimer: ReturnType<typeof setTimeout> | null = null
+    const cleanups: (() => void)[] = []
+
+    const finish = (outcome: SessionJumpOutcome) => {
       if (settled) return
       settled = true
-      unsubscribeStore()
-      unsubscribeViewport()
-      clearTimeout(timer)
-      signal?.removeEventListener("abort", abort)
-      resolve(landed)
+      for (const cleanup of cleanups) cleanup()
+      if (refusalTimer) clearTimeout(refusalTimer)
+      resolve(outcome)
+    }
+    /** Not shown: gone from the conversation, or there but out of reach. */
+    const finishUnshown = () => {
+      if (settled) return
+      void messageIsStored(sessionId, messageId).then((stored) =>
+        finish(stored ? "unavailable" : "missing")
+      )
     }
 
     const check = () => {
+      if (settled || locating) return
       // The user moved on. Dragging them back would be worse than not landing.
       const active = useChatStore.getState().activeSessionId
-      if (active !== null && active !== activeSessionId) {
-        finish(false)
+      if (active !== activeSessionId) {
+        if (active !== null) finish("left")
         return
       }
-      const result = attempt()
-      if (result !== null) finish(result)
+      const viewport = useChatViewportStore.getState()
+      const loaded = rowIsLoaded(sessionId, messageId, activeSessionId)
+      const locate = viewport.sessionAsyncJumps[sessionId]
+      if (locate && (getSessionHistoryMode(sessionId) === "timeline" || !loaded)) {
+        locating = true
+        void locate(messageId, jumpOptions).then(
+          (landed) => {
+            if (useChatStore.getState().activeSessionId !== activeSessionId) finish("left")
+            else finish(landed ? "landed" : "missing")
+          },
+          () => finishUnshown()
+        )
+        return
+      }
+      if (!loaded) return
+      // History is here but the conversation's list has not registered yet —
+      // keep waiting rather than reporting a failure the next tick disproves.
+      const jump = viewport.sessionJumps[sessionId]
+      if (!jump) return
+      if (jump(messageId, undefined, jumpOptions)) {
+        finish("landed")
+        return
+      }
+      if (refusalTimer) clearTimeout(refusalTimer)
+      refusalTimer = setTimeout(finishUnshown, JUMP_REFUSAL_SETTLE_MS)
     }
 
-    const unsubscribeStore = useChatStore.subscribe(check)
+    cleanups.push(useChatStore.subscribe(check))
     // The list registers its jump through the viewport store, which is a
     // separate store — without this the wait can outlast the row's arrival.
-    const unsubscribeViewport = useChatViewportStore.subscribe(check)
-    const timer = setTimeout(() => finish(false), timeoutMs)
-    const abort = () => finish(false)
-    signal?.addEventListener("abort", abort, { once: true })
+    cleanups.push(useChatViewportStore.subscribe(check))
+    // A paired conversation turns into a Host timeline after it was focused.
+    cleanups.push(subscribeSessionHistoryMode(sessionId, check))
+    const timer = setTimeout(finishUnshown, timeoutMs)
+    cleanups.push(() => clearTimeout(timer))
+    if (signal) {
+      const abort = () => finish("left")
+      signal.addEventListener("abort", abort, { once: true })
+      cleanups.push(() => signal.removeEventListener("abort", abort))
+    }
+    check()
   })
+}
+
+/**
+ * {@link jumpToSessionMessageOutcome}, answering only whether it landed.
+ *
+ * `false` covers every way it can fail, so callers can say so instead of
+ * appearing to ignore the click.
+ */
+export async function jumpToSessionMessage(
+  sessionId: string,
+  messageId: string,
+  options: CrossSessionJumpOptions = {}
+): Promise<boolean> {
+  return (await jumpToSessionMessageOutcome(sessionId, messageId, options)) === "landed"
 }

@@ -18,8 +18,10 @@
  */
 
 import { useCallback, useEffect, useState } from "react"
+import { usePathname, useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { CornerUpLeftIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import {
   EMPTY_BACKLINKS,
@@ -27,7 +29,9 @@ import {
   type BacklinkSummary,
   type BacklinkTarget,
 } from "@/lib/chat/mentions/backlinks"
-import { jumpToSessionMessage } from "@/lib/chat/cross-session-jump"
+import { jumpToSessionMessageOutcome } from "@/lib/chat/cross-session-jump"
+import { CHAT_ROUTE, focusSessionInItsWorkspace, isOnChatRoute } from "@/lib/chat/focus-session"
+import { onSearchIndexProgress } from "@/lib/chat/search/indexer"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -48,35 +52,87 @@ export interface MentionBacklinksChipProps {
   className?: string
 }
 
+/** Whether two answers say the same thing, so an unchanged re-read renders nothing. */
+function sameSummary(a: BacklinkSummary, b: BacklinkSummary): boolean {
+  return (
+    a.total === b.total &&
+    a.conversations === b.conversations &&
+    a.groups.length === b.groups.length &&
+    a.groups.every((group, index) => {
+      const other = b.groups[index]!
+      return (
+        group.sessionId === other.sessionId &&
+        group.messageId === other.messageId &&
+        group.sessionTitle === other.sessionTitle &&
+        group.count === other.count
+      )
+    })
+  )
+}
+
 /**
- * Load a record's backlinks.
+ * Load a record's backlinks, and load them again whenever the index moves on.
  *
  * Not a `useLiveQuery`: the index is written by an idle indexer that runs after
  * every turn, so a live subscription would re-render this chip on unrelated
- * conversations' writes. A read on mount and on the target changing is what the
- * answer actually depends on.
+ * conversations' writes. But reading only on mount left an open panel wrong
+ * until it was reopened — a citation indexed a moment later, or one deleted,
+ * never showed. So a finished index pass re-reads (one index probe), and the
+ * chip re-renders only when the answer actually changed.
  */
 export function useBacklinks(target: BacklinkTarget, excludeSessionId?: string): BacklinkSummary {
   const [summary, setSummary] = useState<BacklinkSummary>(EMPTY_BACKLINKS)
+  const [indexPass, setIndexPass] = useState(0)
   const { refKind, refId } = target
+
+  useEffect(() => onSearchIndexProgress(() => setIndexPass((n) => n + 1)), [])
 
   useEffect(() => {
     let cancelled = false
+    const keep = (next: BacklinkSummary) => {
+      if (!cancelled) setSummary((current) => (sameSummary(current, next) ? current : next))
+    }
     loadBacklinks({ refKind, refId }, excludeSessionId ? { excludeSessionId } : {})
-      .then((next) => {
-        if (!cancelled) setSummary(next)
-      })
+      .then(keep)
       // A backlink panel that cannot read stays empty and silent. It is an
       // extra, and failing loudly would be worse than not showing it.
-      .catch(() => {
-        if (!cancelled) setSummary(EMPTY_BACKLINKS)
-      })
+      .catch(() => keep(EMPTY_BACKLINKS))
     return () => {
       cancelled = true
     }
-  }, [refKind, refId, excludeSessionId])
+  }, [refKind, refId, excludeSessionId, indexPass])
 
   return summary
+}
+
+/**
+ * Open a citing turn from wherever the list is shown.
+ *
+ * The same three steps the ⌘K palette takes: follow the conversation into its
+ * workspace, come to the chat page when the list sits on another one (a
+ * memory, an issue), and land on the exact turn. The list used to only switch
+ * the store's active conversation, so from `/memory` or `/issues` the click did
+ * nothing visible, and a turn that could not be reached failed silently.
+ */
+function useOpenCitingTurn(): (sessionId: string, messageId: string) => void {
+  const t = useTranslations("chat.backlinks")
+  const router = useRouter()
+  const pathname = usePathname()
+  return useCallback(
+    (sessionId: string, messageId: string) => {
+      void (async () => {
+        await focusSessionInItsWorkspace(sessionId)
+        if (!isOnChatRoute(pathname)) router.push(CHAT_ROUTE)
+        const outcome = await jumpToSessionMessageOutcome(sessionId, messageId, {
+          align: "center",
+        })
+        if (outcome === "missing") toast.error(t("jumpMissing"))
+        else if (outcome === "unavailable") toast.error(t("jumpUnavailable"))
+        // `left`: the person went somewhere else meanwhile; nothing to say.
+      })().catch(() => toast.error(t("jumpUnavailable")))
+    },
+    [pathname, router, t]
+  )
 }
 
 /**
@@ -88,12 +144,9 @@ export function useBacklinks(target: BacklinkTarget, excludeSessionId?: string):
  */
 export function MentionBacklinksList({ summary }: { summary: BacklinkSummary }) {
   const t = useTranslations("chat.backlinks")
-
-  const open = useCallback((sessionId: string, messageId: string) => {
-    // Lands on the exact citing turn, not on the conversation's tail — the
-    // point of the list is to show you what someone said about it.
-    void jumpToSessionMessage(sessionId, messageId)
-  }, [])
+  // Lands on the exact citing turn, not on the conversation's tail — the point
+  // of the list is to show you what someone said about it.
+  const open = useOpenCitingTurn()
 
   return (
     <>
@@ -124,9 +177,9 @@ export function MentionBacklinksChip({
   const t = useTranslations("chat.backlinks")
   const summary = useBacklinks(target, excludeSessionId)
 
-  if (summary.groups.length === 0) return null
+  if (summary.conversations === 0) return null
 
-  const label = t("chipLabel", { count: summary.groups.length })
+  const label = t("chipLabel", { count: summary.conversations })
 
   return (
     <DropdownMenu>
@@ -170,13 +223,14 @@ export function MentionBacklinksPanel({
 }) {
   const t = useTranslations("chat.backlinks")
   const summary = useBacklinks(target)
+  const open = useOpenCitingTurn()
 
-  if (summary.groups.length === 0) return null
+  if (summary.conversations === 0) return null
 
   return (
     <div className={cn("mt-2 text-xs", className)} data-testid="mention-backlinks-panel">
       <p className="mb-1 text-muted-foreground">
-        {t("panelTitle")} · {t("chipLabel", { count: summary.groups.length })}
+        {t("panelTitle")} · {t("chipLabel", { count: summary.conversations })}
       </p>
       <ul className="space-y-0.5">
         {summary.groups.map((group) => (
@@ -184,7 +238,7 @@ export function MentionBacklinksPanel({
             <button
               type="button"
               data-testid="mention-backlink-row"
-              onClick={() => void jumpToSessionMessage(group.sessionId, group.messageId)}
+              onClick={() => open(group.sessionId, group.messageId)}
               className="flex w-full min-w-0 items-center gap-2 rounded px-1 py-0.5 text-left underline-offset-2 hover:bg-muted/50 hover:underline"
             >
               <span className="truncate">{group.sessionTitle}</span>

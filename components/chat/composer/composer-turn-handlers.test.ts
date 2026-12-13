@@ -31,6 +31,24 @@ jest.mock("@/lib/inbox/manual-send", () => ({
   sendManualMessageToConversation: (...args: unknown[]) => sendManualMessageToConversation(...args),
 }))
 
+// Pass-throughs by default, so a test can hold one of them pending.
+const buildLinkContextBlocks = jest.fn()
+jest.mock("@/lib/chat/link-context", () => {
+  const actual = jest.requireActual("@/lib/chat/link-context")
+  return {
+    ...actual,
+    buildLinkContextBlocks: (...args: unknown[]) => buildLinkContextBlocks(...args),
+  }
+})
+const refreshSelectionFreshness = jest.fn()
+jest.mock("@/lib/chat/mentions/selection-freshness", () => {
+  const actual = jest.requireActual("@/lib/chat/mentions/selection-freshness")
+  return {
+    ...actual,
+    refreshSelectionFreshness: (...args: unknown[]) => refreshSelectionFreshness(...args),
+  }
+})
+
 const t = ((key: string) => key) as never
 type SlashCtx = Parameters<typeof runComposerSlashCommand>[0]
 
@@ -49,7 +67,13 @@ function slashContext(extra: Partial<SlashCtx> = {}): SlashCtx {
   } as unknown as SlashCtx
 }
 
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => {
+  jest.clearAllMocks()
+  const linkContext = jest.requireActual("@/lib/chat/link-context")
+  const freshness = jest.requireActual("@/lib/chat/mentions/selection-freshness")
+  buildLinkContextBlocks.mockImplementation(linkContext.buildLinkContextBlocks)
+  refreshSelectionFreshness.mockImplementation(freshness.refreshSelectionFreshness)
+})
 
 describe("runComposerSlashCommand", () => {
   it("runs a command's handler with this conversation's context", async () => {
@@ -183,6 +207,23 @@ describe("runComposerTurn", () => {
     beforeEach(() => {
       useComposerTeamInputsStore.setState({ inputs: {} })
       useComposerTeamInputsStore.getState().add("s1", [staged])
+    })
+
+    // The staged records' freshness and the linked pages are independent:
+    // a send used to wait for one, then start the other.
+    it("reads linked pages while the references' freshness is still being checked", async () => {
+      let settleFreshness: (value: { selections: never[]; changed: boolean }) => void = () => {}
+      refreshSelectionFreshness.mockImplementation(
+        () => new Promise((resolve) => (settleFreshness = resolve))
+      )
+      buildLinkContextBlocks.mockResolvedValue({ blocks: [], rejected: [], tokens: 0 })
+      const onSend = jest.fn(async () => true)
+      const sent = runComposerTurn(sendContext(onSend), "see https://example.com/a", [])
+      await Promise.resolve()
+      expect(refreshSelectionFreshness).toHaveBeenCalledTimes(1)
+      expect(buildLinkContextBlocks).toHaveBeenCalledWith("see https://example.com/a")
+      settleFreshness({ selections: [], changed: false })
+      await expect(sent).resolves.toBe(true)
     })
 
     it("sends the staged files with the turn, tells the agent where they are, then clears them", async () => {

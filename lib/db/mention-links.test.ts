@@ -3,7 +3,6 @@
 import type { StoredMessage } from "@cognia/agent-config-types"
 
 import {
-  countMentionLinksFor,
   deleteMentionLinksForMessages,
   deleteMentionLinksForSession,
   getMentionLinkState,
@@ -125,7 +124,6 @@ describe("the backlink table", () => {
     await putMentionLinks([row(), row({ linkId: "other", refId: "memory:other" })])
     const found = await listMentionLinksFor("entity", "memory:mem_1")
     expect(found.map((r) => r.messageId)).toEqual(["m1"])
-    expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(1)
   })
 
   it("indexes and reads a Send-to-main citation back to the exact aside message", async () => {
@@ -144,7 +142,6 @@ describe("the backlink table", () => {
         refLabel: "Aside answer",
       }),
     ])
-    expect(await countMentionLinksFor("entity", citation)).toBe(1)
   })
 
   it("orders citations newest first", async () => {
@@ -162,18 +159,22 @@ describe("the backlink table", () => {
 
   it("is empty for a record nothing referenced", async () => {
     expect(await listMentionLinksFor("entity", "memory:nope")).toEqual([])
-    expect(await countMentionLinksFor("entity", "memory:nope")).toBe(0)
   })
 
-  it("returns nothing for a non-positive limit", async () => {
-    await putMentionLinks([row()])
-    expect(await listMentionLinksFor("entity", "memory:mem_1", 0)).toEqual([])
+  // A caller groups and excludes before it cuts, so nothing is cut here.
+  it("returns every citing row, however many", async () => {
+    await putMentionLinks(
+      Array.from({ length: 60 }, (_, i) =>
+        row({ linkId: `l${i}`, messageId: `m${i}`, createdAt: i })
+      )
+    )
+    expect(await listMentionLinksFor("entity", "memory:mem_1")).toHaveLength(60)
   })
 
   it("upserts by link id rather than duplicating", async () => {
     await putMentionLinks([row()])
     await putMentionLinks([row({ refLabel: "renamed" })])
-    expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(1)
+    expect((await listMentionLinksFor("entity", "memory:mem_1")).length).toBe(1)
   })
 
   it("drops a message's links", async () => {
@@ -201,7 +202,7 @@ describe("the backlink table", () => {
     ])
     expect(written).toHaveLength(1)
     expect(removed).toEqual(["stale"])
-    expect(await countMentionLinksFor("entity", "memory:mem_1")).toBe(1)
+    expect((await listMentionLinksFor("entity", "memory:mem_1")).length).toBe(1)
   })
 
   it("carries its own backfill watermark", async () => {

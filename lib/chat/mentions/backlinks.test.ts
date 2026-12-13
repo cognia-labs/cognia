@@ -63,6 +63,7 @@ describe("loadBacklinks", () => {
     ])
     const summary = await loadBacklinks(target)
     expect(summary.total).toBe(2)
+    expect(summary.conversations).toBe(1)
     expect(summary.groups).toHaveLength(1)
     expect(summary.groups[0]).toMatchObject({
       sessionId: "s1",
@@ -120,5 +121,43 @@ describe("loadBacklinks", () => {
       link({ messageId: "b", refId: "memory:other", linkId: "other" }),
     ])
     expect((await loadBacklinks(target)).total).toBe(1)
+  })
+
+  // The bug: the newest 50 rows were read before excluding and grouping, so
+  // one busy conversation hid every other.
+  it("counts every conversation, not only those among the newest 50 turns", async () => {
+    await putMentionLinks([
+      link({ linkId: "quiet", messageId: "quiet", sessionId: "s2", createdAt: 1 }),
+      ...Array.from({ length: 50 }, (_, i) =>
+        link({ linkId: `busy${i}`, messageId: `busy${i}`, sessionId: "s1", createdAt: 10 + i })
+      ),
+    ])
+    const summary = await loadBacklinks(target)
+    expect(summary.conversations).toBe(2)
+    expect(summary.total).toBe(51)
+    expect(summary.groups.map((g) => g.sessionId)).toEqual(["s1", "s2"])
+  })
+
+  it("excludes the displayed conversation before counting what is left", async () => {
+    await putMentionLinks([
+      link({ linkId: "other", messageId: "other", sessionId: "s2", createdAt: 1 }),
+      ...Array.from({ length: 50 }, (_, i) =>
+        link({ linkId: `self${i}`, messageId: `self${i}`, sessionId: "s1", createdAt: 10 + i })
+      ),
+    ])
+    const summary = await loadBacklinks(target, { excludeSessionId: "s1" })
+    expect(summary).toMatchObject({ conversations: 1, total: 1 })
+    expect(summary.groups.map((g) => g.sessionId)).toEqual(["s2"])
+  })
+
+  it("lists at most the limit, but still counts them all", async () => {
+    await putMentionLinks(
+      Array.from({ length: 3 }, (_, i) =>
+        link({ linkId: `l${i}`, messageId: `m${i}`, sessionId: `s${i}`, createdAt: i })
+      )
+    )
+    const summary = await loadBacklinks(target, { limit: 2 })
+    expect(summary.groups.map((g) => g.sessionId)).toEqual(["s2", "s1"])
+    expect(summary.conversations).toBe(3)
   })
 })

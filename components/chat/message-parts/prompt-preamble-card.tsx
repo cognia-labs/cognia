@@ -14,7 +14,7 @@
  * moves every row under it (`reading-area-motion.guardrail.test.tsx`).
  */
 
-import { useMemo, useState } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { ChevronRightIcon, PaperclipIcon } from "lucide-react"
@@ -46,6 +46,45 @@ function isInAppHref(href: string): boolean {
   return href.startsWith("/") && !href.startsWith("//")
 }
 
+/** A row that opens `href` — in the app, or outside it — or plain text without one. */
+function ReferenceLink({
+  href,
+  className,
+  testId,
+  children,
+}: {
+  href?: string
+  className: string
+  testId: string
+  children: ReactNode
+}) {
+  if (href && isInAppHref(href)) {
+    return (
+      <Link href={href} className={cn(className, "hover:underline")} data-testid={testId}>
+        {children}
+      </Link>
+    )
+  }
+  if (href) {
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer noopener"
+        className={cn(className, "hover:underline")}
+        data-testid={testId}
+      >
+        {children}
+      </a>
+    )
+  }
+  return (
+    <span className={className} data-testid={testId}>
+      {children}
+    </span>
+  )
+}
+
 function ReferenceRow({ reference }: { reference: PromptPreambleReference }) {
   const t = useTranslations("chat.promptPreamble")
   const tEntity = useTranslations("chat.composer.popover.entityKinds")
@@ -53,47 +92,38 @@ function ReferenceRow({ reference }: { reference: PromptPreambleReference }) {
     reference.kind === "entity" && reference.entityKind
       ? tEntity(reference.entityKind)
       : t(`kinds.${reference.kind}`)
-  const title = reference.count
+  const combined = reference.count
     ? t("combinedTitle", { title: reference.title, count: reference.count })
     : reference.title
-  const label = (
-    <>
-      <span className="shrink-0 text-muted-foreground">{noun}</span>
-      <span className="min-w-0 truncate">{title}</span>
-    </>
-  )
+  // A summary or translation the app wrote is said to be one: it is not what
+  // the conversation said.
+  const title = reference.derivation
+    ? t(`derived.${reference.derivation}`, { title: combined })
+    : combined
   const rowClass = "flex min-w-0 items-center gap-1.5"
-  if (reference.href && isInAppHref(reference.href)) {
-    return (
-      <li>
-        <Link
-          href={reference.href}
-          className={cn(rowClass, "hover:underline")}
-          data-testid="prompt-preamble-reference"
-        >
-          {label}
-        </Link>
-      </li>
-    )
-  }
-  if (reference.href) {
-    return (
-      <li>
-        <a
-          href={reference.href}
-          target="_blank"
-          rel="noreferrer noopener"
-          className={cn(rowClass, "hover:underline")}
-          data-testid="prompt-preamble-reference"
-        >
-          {label}
-        </a>
-      </li>
-    )
-  }
   return (
-    <li className={rowClass} data-testid="prompt-preamble-reference">
-      {label}
+    <li>
+      <ReferenceLink href={reference.href} className={rowClass} testId="prompt-preamble-reference">
+        <span className="shrink-0 text-muted-foreground">{noun}</span>
+        <span className="min-w-0 truncate">{title}</span>
+      </ReferenceLink>
+      {/* Every message of a combined reference opens on its own; the row
+          itself only reaches the first. */}
+      {reference.members ? (
+        <ul className="mt-0.5 space-y-0.5 ps-4" aria-label={title}>
+          {reference.members.map((member, index) => (
+            <li key={`${member.href ?? member.title}:${index}`}>
+              <ReferenceLink
+                href={member.href}
+                className="block min-w-0 truncate"
+                testId="prompt-preamble-reference-member"
+              >
+                {member.title}
+              </ReferenceLink>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </li>
   )
 }

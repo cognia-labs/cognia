@@ -562,6 +562,32 @@ export async function runComposerTurn(
     }
   }
 
+  // ── Independent reads, started together ─────────────────────────
+  // The staged records' freshness and the linked pages depend on nothing the
+  // web search below produces, so they start now and are awaited where used.
+  // They used to run one after another behind it — on a paired device each
+  // is a round trip — so Send waited for their sum. The captured `.catch`
+  // keeps a failure from surfacing as unhandled while the search runs; the
+  // await below still throws it.
+  // This pane's staged material, matching the chips that display it and the
+  // settle below. Reading the focused
+  // projection here sent the OTHER conversation's file and artifact
+  // excerpts in this turn — and cleared selections that were never used.
+  // Captured at submit (`composer-submission.ts`), so a chip staged while this
+  // send prepared belongs to the next message, not this one.
+  const stagedSelections = submission
+    ? submission.contextSelections
+    : selectComposerContextSelections(useChatStore.getState(), session?.id ?? null)
+  // Last look before the snapshots leave. The chip bar re-checks on focus,
+  // but a record edited in the seconds between that and Enter would
+  // otherwise be sent as current. The bodies are NOT refreshed — the user
+  // approved these — only the divergence is recorded, so
+  // `formatContextSelectionsForLLM` can say the copy is behind.
+  const freshnessPending = refreshSelectionFreshness(stagedSelections)
+  const linkContextPending = buildLinkContextBlocks(text)
+  freshnessPending.catch(() => undefined)
+  linkContextPending.catch(() => undefined)
+
   // ── Web search prefetch ─────────────────────────────────────────
   // If the user toggled web search for this turn, run the query through
   // the configured provider before forwarding to the SDK and prepend the
@@ -633,21 +659,7 @@ export async function runComposerTurn(
   // chip carries an "edit target" badge and the others promote on click
   // (`artifact-selection-chips.tsx`) — where it used to be a `debug` log
   // nobody would ever see.
-  // This pane's staged material, matching the chips that display it and the
-  // settle below. Reading the focused
-  // projection here sent the OTHER conversation's file and artifact
-  // excerpts in this turn — and cleared selections that were never used.
-  // Captured at submit (`composer-submission.ts`), so a chip staged while this
-  // send prepared belongs to the next message, not this one.
-  const stagedSelections = submission
-    ? submission.contextSelections
-    : selectComposerContextSelections(useChatStore.getState(), session?.id ?? null)
-  // Last look before the snapshots leave. The chip bar re-checks on focus,
-  // but a record edited in the seconds between that and Enter would
-  // otherwise be sent as current. The bodies are NOT refreshed — the user
-  // approved these — only the divergence is recorded, so
-  // `formatContextSelectionsForLLM` can say the copy is behind.
-  const contextSelections = (await refreshSelectionFreshness(stagedSelections)).selections
+  const contextSelections = (await freshnessPending).selections
   // Formatted whether or not a conversation exists yet. The block used to be
   // gated on `session?.id`, and the new-chat composer has none — so the chips
   // of a first message were silently dropped and then cleared, which is the
@@ -714,7 +726,7 @@ export async function runComposerTurn(
     : null
   const augmented = turn.text
 
-  const linkContext = await buildLinkContextBlocks(text)
+  const linkContext = await linkContextPending
   // `precomputed` makes this a map lookup for anything already extracted at
   // staging time; files it doesn't cover still extract inline here.
   const attachmentResult = await buildSendContent(augmented, files, {

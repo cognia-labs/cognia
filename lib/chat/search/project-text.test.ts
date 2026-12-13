@@ -57,7 +57,10 @@ describe("projectSearchText", () => {
     expect(projectSearchText([{ type: "file", url: "blob:x", mediaType: "image/png" }])).toBe("")
   })
 
-  it("includes each source's title and url", () => {
+  // Only citations anyone can follow are indexed. A source from the user's own
+  // material (the twin's retrieval, memory) is private, and its title must not
+  // become findable text.
+  it("includes each public source's title and url, and leaves private ones out", () => {
     const text = projectSearchText([
       {
         type: "sources",
@@ -69,7 +72,7 @@ describe("projectSearchText", () => {
     ])
     expect(text).toContain("Dexie docs")
     expect(text).toContain("https://dexie.org/docs")
-    expect(text).toContain("内部 wiki")
+    expect(text).not.toContain("内部 wiki")
   })
 
   it("tolerates a sources part whose sources array is missing or malformed", () => {

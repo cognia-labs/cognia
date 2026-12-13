@@ -545,6 +545,26 @@ describe("an excerpt selected inside a message", () => {
     expect(out).toContain("Text the user selected from 2 messages earlier in this conversation")
     expect(out).not.toContain("in order")
   })
+
+  // The bug: only the first message's link was given, so the model could not
+  // point at the second.
+  it("links every message a selection runs across", () => {
+    const out = formatContextSelectionsForLLM(
+      [
+        excerpt({
+          excerpt: { derivation: "summary", quote: "a b" },
+          members: [
+            { entityId: "s1#m1", title: "a", href: "/?session=s1&message=m1" },
+            { entityId: "s1#m2", title: "b", href: "/?session=s1&message=m2" },
+          ],
+        }),
+      ],
+      { sessionId: "s1" }
+    )
+    expect(out).toContain(
+      "2 messages earlier in this conversation — /?session=s1&message=m1, /?session=s1&message=m2:"
+    )
+  })
 })
 
 describe("a snapshot that has gone stale", () => {

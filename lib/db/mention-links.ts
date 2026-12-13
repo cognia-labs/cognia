@@ -169,24 +169,19 @@ export async function setMentionLinkState(
   })
 }
 
-/** Rows citing one record, newest-first. An index probe, never a scan. */
+/**
+ * Every row citing one record, newest-first. An index probe, never a scan.
+ *
+ * All of them: a caller that excludes or groups rows must do it before it
+ * cuts, or its counts describe the cut rather than the record.
+ */
 export async function listMentionLinksFor(
   refKind: string,
-  refId: string,
-  limit = 50
+  refId: string
 ): Promise<MentionLinkRow[]> {
-  if (limit <= 0) return []
   const rows = await getDb()
     .mentionLinks.where("[refKind+refId]")
     .equals(mentionTargetKey(refKind, refId))
     .toArray()
-  return rows.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit)
-}
-
-/** How many turns cite one record. Drives the badge, so it must not read rows. */
-export async function countMentionLinksFor(refKind: string, refId: string): Promise<number> {
-  return getDb()
-    .mentionLinks.where("[refKind+refId]")
-    .equals(mentionTargetKey(refKind, refId))
-    .count()
+  return rows.sort((a, b) => b.createdAt - a.createdAt)
 }

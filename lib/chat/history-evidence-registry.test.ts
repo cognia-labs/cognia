@@ -1,5 +1,4 @@
 import {
-  MAX_HISTORY_EVIDENCE_PER_SESSION,
   __clearAllProjectHistoryEvidenceForTesting,
   clearProjectHistoryEvidence,
   drainProjectHistoryEvidence,
@@ -54,15 +53,17 @@ it("keeps sessions apart", () => {
   expect(drainProjectHistoryEvidence("chat-2").map((e) => e.id)).toEqual(["m-2"])
 })
 
-it("drops the OLDEST entries past the cap, keeping the most recent search", () => {
-  const many = Array.from({ length: MAX_HISTORY_EVIDENCE_PER_SESSION + 3 }, (_, i) =>
-    evidence(`m-${i}`)
-  )
-  recordProjectHistoryEvidence("chat-1", many)
+// The bug: the newest 24 were kept, so evidence the model was given — one
+// call alone returns up to two legs of 24 — could no longer be opened.
+it("keeps everything the turn read, the first hit of the first search included", () => {
+  const first = Array.from({ length: 48 }, (_, i) => evidence(`a-${i}`))
+  const second = Array.from({ length: 20 }, (_, i) => evidence(`b-${i}`))
+  recordProjectHistoryEvidence("chat-1", first)
+  recordProjectHistoryEvidence("chat-1", second)
   const drained = drainProjectHistoryEvidence("chat-1")
-  expect(drained).toHaveLength(MAX_HISTORY_EVIDENCE_PER_SESSION)
-  expect(drained[0].id).toBe("m-3")
-  expect(drained[drained.length - 1].id).toBe(`m-${MAX_HISTORY_EVIDENCE_PER_SESSION + 2}`)
+  expect(drained).toHaveLength(68)
+  expect(drained[0]!.id).toBe("a-0")
+  expect(drained.at(-1)!.id).toBe("b-19")
 })
 
 it("lets an aborted turn throw its evidence away unread", () => {

@@ -38,19 +38,17 @@ export interface ProjectHistoryEvidence {
   createdAt: number
 }
 
-/**
- * Cap per session.
- *
- * A turn may call the tool several times, and each call can surface two full
- * legs. Beyond this the chip row stops being a citation list and becomes a log,
- * so the OLDEST entries are dropped — the most recent search is the one whose
- * evidence the answer actually rests on.
- */
-export const MAX_HISTORY_EVIDENCE_PER_SESSION = 24
-
 const registry = new Map<string, ProjectHistoryEvidence[]>()
 
-/** Record what one `project_history_search` call returned. */
+/**
+ * Record what one `project_history_search` call returned.
+ *
+ * Everything the turn read is kept, once per item. It used to keep the newest
+ * 24, which dropped evidence the model had been given and answered from — one
+ * call alone can return two legs of 24 — so the answer cited sources nobody
+ * could open any more. The bound is the turn: the fold drains this when it
+ * lands, and the sources card groups and collapses what it shows.
+ */
 export function recordProjectHistoryEvidence(
   sessionId: string,
   evidence: readonly ProjectHistoryEvidence[]
@@ -59,13 +57,7 @@ export function recordProjectHistoryEvidence(
   const existing = registry.get(sessionId) ?? []
   const byId = new Map(existing.map((entry) => [entry.id, entry]))
   for (const entry of evidence) byId.set(entry.id, entry)
-  const merged = [...byId.values()]
-  registry.set(
-    sessionId,
-    merged.length > MAX_HISTORY_EVIDENCE_PER_SESSION
-      ? merged.slice(merged.length - MAX_HISTORY_EVIDENCE_PER_SESSION)
-      : merged
-  )
+  registry.set(sessionId, [...byId.values()])
 }
 
 /** Take a session's evidence AND clear it. Called once per turn by the fold. */

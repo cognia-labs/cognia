@@ -191,8 +191,8 @@ describe("summary", () => {
         capturedAt: 1,
         href: "/?session=s&message=m",
         members: [
-          { entityId: "s#m", title: "a" },
-          { entityId: "s#n", title: "b" },
+          { entityId: "s#m", title: "a", href: "/?session=s&message=m" },
+          { entityId: "s#n", title: "b", href: "/?session=s&message=n" },
           { entityId: "s#o", title: "c" },
         ],
       })
@@ -202,6 +202,12 @@ describe("summary", () => {
       title: "3 messages",
       href: "/?session=s&message=m",
       count: 3,
+      // Every member, so the bubble can open each one, not only the first.
+      members: [
+        { title: "a", href: "/?session=s&message=m" },
+        { title: "b", href: "/?session=s&message=n" },
+        { title: "c" },
+      ],
     })
     expect(
       summarizeSelectionForPreamble({
@@ -232,6 +238,51 @@ describe("summary", () => {
       sections: ["references"],
       references: [{ kind: "entity", entityKind: "issue", title: "COG-1", href: "/issues?id=1" }],
     })
+  })
+
+  it("names what the app generated from a selection, and not a plain quote", () => {
+    const excerpt = (derivation: "quote" | "summary") =>
+      summarizeSelectionForPreamble({
+        kind: "entity",
+        entityKind: "message",
+        entityId: "s#m",
+        title: "user: ship it",
+        snapshot: "x",
+        comment: "",
+        capturedAt: 1,
+        excerpt: { derivation, quote: "ship it" },
+      })
+    expect(excerpt("summary").derivation).toBe("summary")
+    expect(excerpt("quote")).not.toHaveProperty("derivation")
+  })
+
+  it("reads members and a derivation back, and drops what it cannot trust", () => {
+    expect(
+      readPromptPreambleSummary({
+        promptPreamble: {
+          sections: ["references"],
+          references: [
+            {
+              kind: "entity",
+              title: "a",
+              count: 2,
+              derivation: "summary",
+              members: [{ title: "a", href: "/?session=s&message=a" }, { title: "b" }, { href: 3 }],
+            },
+            { kind: "entity", title: "b", derivation: "bogus", members: "nope" },
+          ],
+        },
+      })?.references
+    ).toEqual([
+      {
+        kind: "entity",
+        title: "a",
+        count: 2,
+        derivation: "summary",
+        members: [{ title: "a", href: "/?session=s&message=a" }, { title: "b" }],
+      },
+      { kind: "entity", title: "b" },
+    ])
   })
 })
 

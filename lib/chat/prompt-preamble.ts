@@ -32,6 +32,7 @@ import type { DesktopElementPin } from "@/lib/chat/desktop-element-selection"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type {
   ContextSelectionRef,
+  EntityExcerptDerivation,
   EntitySelectionKind,
   EntitySelectionRef,
 } from "@/types/artifact/artifact"
@@ -236,6 +237,15 @@ export function stripPromptPreambleFromContent(content: SendContent): SendConten
 // The summary recorded beside the row
 // ---------------------------------------------------------------------------
 
+/** One record folded into a combined reference. */
+export interface PromptPreambleReferenceMember {
+  title: string
+  href?: string
+}
+
+/** What the app made of a selection, when the reference is not the selected text itself. */
+export type PromptPreambleDerivation = Exclude<EntityExcerptDerivation, "quote">
+
 /** One attached reference, as the bubble names it. */
 export interface PromptPreambleReference {
   kind: ContextSelectionRef["kind"]
@@ -245,6 +255,13 @@ export interface PromptPreambleReference {
   href?: string
   /** Messages folded into one combined reference, when more than one. */
   count?: number
+  /**
+   * Each record of a combined reference, so every one can be opened — the
+   * reference's own `href` is only its first.
+   */
+  members?: PromptPreambleReferenceMember[]
+  /** A summary, explanation or translation the app generated from the selection. */
+  derivation?: PromptPreambleDerivation
 }
 
 export interface PromptPreambleSummary {
@@ -317,14 +334,41 @@ export function summarizeSelectionForPreamble(
 ): PromptPreambleReference {
   const entity = selection.kind === "entity" ? (selection as EntitySelectionRef) : null
   const href = entity?.href ?? (selection.kind === "web" ? selection.url : undefined)
-  const count = entity?.members && entity.members.length > 1 ? entity.members.length : undefined
+  const combined = entity?.members && entity.members.length > 1 ? entity.members : undefined
+  const derivation = entity?.excerpt?.derivation
   return {
     kind: selection.kind,
     ...(entity ? { entityKind: entity.entityKind } : {}),
     title: referenceTitle(selection),
     ...(href ? { href } : {}),
-    ...(count ? { count } : {}),
+    ...(combined
+      ? {
+          count: combined.length,
+          members: combined.map((member) => ({
+            title: member.title,
+            ...(member.href ? { href: member.href } : {}),
+          })),
+        }
+      : {}),
+    ...(derivation && derivation !== "quote" ? { derivation } : {}),
   }
+}
+
+const DERIVATIONS: ReadonlySet<string> = new Set<PromptPreambleDerivation>([
+  "summary",
+  "explanation",
+  "translation",
+])
+
+function readReferenceMembers(raw: unknown): PromptPreambleReferenceMember[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const members = raw.flatMap((entry): PromptPreambleReferenceMember[] => {
+    if (!entry || typeof entry !== "object") return []
+    const { title, href } = entry as { title?: unknown; href?: unknown }
+    if (typeof title !== "string") return []
+    return [{ title, ...(typeof href === "string" ? { href } : {}) }]
+  })
+  return members.length > 1 ? members : undefined
 }
 
 const SECTION_KINDS: ReadonlySet<string> = new Set(SECTION_ORDER)
@@ -348,6 +392,7 @@ export function readPromptPreambleSummary(metadata: unknown): PromptPreambleSumm
       if (!r || typeof r !== "object") return []
       const ref = r as Record<string, unknown>
       if (typeof ref.kind !== "string" || typeof ref.title !== "string") return []
+      const members = readReferenceMembers(ref.members)
       return [
         {
           kind: ref.kind as PromptPreambleReference["kind"],
@@ -357,6 +402,10 @@ export function readPromptPreambleSummary(metadata: unknown): PromptPreambleSumm
             : {}),
           ...(typeof ref.href === "string" ? { href: ref.href } : {}),
           ...(typeof ref.count === "number" && ref.count > 1 ? { count: ref.count } : {}),
+          ...(members ? { members } : {}),
+          ...(typeof ref.derivation === "string" && DERIVATIONS.has(ref.derivation)
+            ? { derivation: ref.derivation as PromptPreambleDerivation }
+            : {}),
         },
       ]
     }),
