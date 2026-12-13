@@ -111,6 +111,18 @@ export interface SteerMessageMeta {
   fallback?: SteerFallbackReason
 }
 
+/**
+ * A follow-up on screen that no model has read: still waiting for its turn
+ * (or held by a run for a later boundary), or refused. Its own turn is what
+ * sends it, so a turn before that one must not carry it in its history —
+ * a person who cancels it while it waits would otherwise have sent it anyway.
+ */
+export function isUndeliveredSteer(message: { role: string; metadata?: unknown }): boolean {
+  if (message.role !== "user") return false
+  const state = steerMetaOf(message.metadata)?.state
+  return state === "queued" || state === "failed"
+}
+
 /** Whether a run, not this session's queue, holds the input (`heldReceiptIds`). */
 export function isHeldSteer(meta: SteerMessageMeta): boolean {
   return (meta.heldReceiptIds?.length ?? 0) > 0

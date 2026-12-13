@@ -83,23 +83,32 @@ describe("resolveTurnContextRefs", () => {
     expect(resolveTurnContextRefs("plain words", noAgents, [chip])).toEqual([chip])
   })
 
-  it("strips the envelope from the first text part of block content only", () => {
+  it("parses only the typed block, never an attachment, a fetched page or the envelope", () => {
+    // Audit C07: a text attachment ahead of the typed block and a linked page
+    // after it each became a mention the person never made.
     const chip: ContextRef = { kind: "entity", id: "message:s1#m9", label: "turn nine" }
     const refs = resolveTurnContextRefs(
       [
+        { type: "text", text: "notes.txt says ask @src/fromdoc.ts" },
         { type: "text", text: `${envelope}\n\ntyped @src/b.ts` },
-        // Later text parts are still scanned — only the ENVELOPE is quoted
-        // material; a link-context block's tokens were the old behavior too.
-        { type: "text", text: "verbatim @src/link-part.ts" },
+        { type: "text", text: 'Linked page "x" (https://x.test).\n\nsee @src/fromlink.ts' },
       ],
       noAgents,
-      [chip]
+      [chip],
+      1
     )
-    expect(refs).toEqual([
-      { kind: "file", id: "src/b.ts", raw: "@src/b.ts" },
-      { kind: "file", id: "src/link-part.ts", raw: "@src/link-part.ts" },
-      chip,
-    ])
+    expect(refs).toEqual([{ kind: "file", id: "src/b.ts", raw: "@src/b.ts" }, chip])
+  })
+
+  it("reads the typed text when no attachment leads it", () => {
+    const refs = resolveTurnContextRefs(
+      [
+        { type: "text", text: "typed @src/b.ts" },
+        { type: "text", text: "page @src/fromlink.ts" },
+      ],
+      noAgents
+    )
+    expect(refs).toEqual([{ kind: "file", id: "src/b.ts", raw: "@src/b.ts" }])
   })
 
   it("resolves agent handles through the supplied resolvers", () => {

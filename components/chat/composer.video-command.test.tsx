@@ -146,7 +146,12 @@ beforeEach(() => {
   useSettingsStore.setState({ settings: undefined })
   buildSendContentMock.mockReset()
   buildLinkContextBlocksMock.mockReset()
-  buildLinkContextBlocksMock.mockResolvedValue({ blocks: [], rejected: [], tokens: 0 })
+  buildLinkContextBlocksMock.mockResolvedValue({
+    blocks: [],
+    manifest: [],
+    rejected: [],
+    tokens: 0,
+  })
   // jsdom lacks object-URL support; the composer creates one per staged file.
   global.URL.createObjectURL = jest.fn(() => "blob:mock")
   global.URL.revokeObjectURL = jest.fn()

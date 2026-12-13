@@ -53,23 +53,28 @@ export function resolveMentions(text: string, resolvers: MentionResolvers): Cont
  * re-implement (or skip) the merge, which is how a steered `@chat:` message
  * could reach the model while its persisted row recorded no citation at all.
  *
- * Parsing runs on the preamble-stripped text: an `@path` inside a referenced
- * snapshot or a fetched page is quoted material, not a mention this turn made.
+ * Parsing runs on what the person typed alone: the first text block after
+ * the `attachmentCount` attachment blocks (an extracted document or a page
+ * fetched for a link is a text block too), without its envelope. An `@path`
+ * inside an attached file, a fetched page, a referenced snapshot or any block
+ * after the typed one is quoted material, not a mention this turn made.
  * `citations` is caller-supplied rather than read from the store so a first
  * turn staged under no conversation still resolves.
  */
 export function resolveTurnContextRefs(
   content: SendContent,
   resolvers: MentionResolvers,
-  citations: readonly ContextRef[] = []
+  citations: readonly ContextRef[] = [],
+  attachmentCount = 0
 ): ContextRef[] {
-  const sourceText =
+  const typed =
     typeof content === "string"
-      ? stripPromptPreamble(content)
-      : content
-          .filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
-          .map((b, index) => (index === 0 ? stripPromptPreamble(b.text) : b.text))
-          .join("\n")
+      ? content
+      : ((
+          content.find((block, index) => index >= attachmentCount && block.type === "text") as
+            { text?: string } | undefined
+        )?.text ?? "")
+  const sourceText = stripPromptPreamble(typed)
   const parsed = sourceText.includes("@") ? resolveMentions(sourceText, resolvers) : []
   return mergeContextRefs(parsed, citations)
 }

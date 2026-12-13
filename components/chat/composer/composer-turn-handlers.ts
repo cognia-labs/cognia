@@ -14,7 +14,7 @@ import {
   type SubmittedFile,
 } from "@/lib/chat/attachments/dispatch"
 import { type NativeVideoVerdict } from "@/lib/chat/attachments/video/delivery-gate"
-import { buildLinkContextBlocks, mergeContextBlocks } from "@/lib/chat/link-context"
+import { buildLinkContextBlocks, withLinkContext } from "@/lib/chat/link-context"
 import { memoryTargetKey, type ComposerMemoryTarget } from "@/lib/chat/memory-target"
 import { type AttachmentCitations } from "@/lib/chat/mentions/attachment-citations"
 import { mergeContextRefs } from "@/lib/chat/mentions/merge-refs"
@@ -733,7 +733,7 @@ export async function runComposerTurn(
     precomputed,
     allowNativeVideo: videoRoute.available,
   })
-  const content = mergeContextBlocks(attachmentResult.content, linkContext.blocks)
+  const { content, manifest } = withLinkContext(attachmentResult, linkContext)
   const rejected = attachmentResult.rejected
   // The envelope counts too. The ceiling used to see attachments and links
   // only, so twenty staged references went out with no confirmation at all.
@@ -808,8 +808,8 @@ export async function runComposerTurn(
   }
   const outcome =
     Object.keys(turnMetadata).length > 0
-      ? await onSend(content, attachmentResult.manifest, templateRun, turnMetadata)
-      : await onSend(content, attachmentResult.manifest, templateRun)
+      ? await onSend(content, manifest, templateRun, turnMetadata)
+      : await onSend(content, manifest, templateRun)
   if (outcome === false) return false
   if (citations.length > 0) {
     // `kinds` is a sorted set joined with `+` — an enum-shaped string like

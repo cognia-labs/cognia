@@ -132,6 +132,7 @@ import {
   isImRoomMemberSessionId,
 } from "@/lib/ai/agent/team/session-id"
 import {
+  isUndeliveredSteer,
   steerBlocksOf,
   steerMetaOf,
   steerTextOf,
@@ -1780,9 +1781,12 @@ export class RoomRunner {
       const handoffTargets = memberByCharId.get(character.id)?.handoffTargets
       // The turn's own rows are `sendContent`: kept in the record too, every
       // member read the question, and everything referenced with it, twice.
-      // Their reply line goes with the content instead.
+      // Their reply line goes with the content instead. A follow-up still
+      // waiting for its own turn is no part of this one (audit C09).
       const isTurnRow = turnRowMatcher(args.turnRows)
-      const recordMessages = history.messages.filter((message) => !isTurnRow(message))
+      const recordMessages = history.messages.filter(
+        (message) => !isTurnRow(message) && !isUndeliveredSteer(message)
+      )
       const turnReply = history.messages
         .filter(isTurnRow)
         .map((message) => readReplyTo(message))
@@ -2375,7 +2379,12 @@ function referenceMetadata(
   content: SendContent,
   opts: RoomSendOptions
 ): { mentions?: ContextRef[]; promptPreamble?: PromptPreambleSummary } {
-  const mentions = resolveTurnContextRefs(content, chatMentionResolvers(), opts.citations ?? [])
+  const mentions = resolveTurnContextRefs(
+    content,
+    chatMentionResolvers(),
+    opts.citations ?? [],
+    opts.attachmentManifest?.length ?? 0
+  )
   return {
     ...(mentions.length > 0 ? { mentions } : {}),
     ...(opts.promptPreamble ? { promptPreamble: opts.promptPreamble } : {}),

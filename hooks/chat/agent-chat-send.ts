@@ -798,7 +798,8 @@ export async function runChatSend(
     const sharedMentions = resolveTurnContextRefs(
       shared.content,
       chatMentionResolvers(routeMentionTargets),
-      callOptions?.citations ?? selectComposerCitedRefs(store.getState(), sessionId)
+      callOptions?.citations ?? selectComposerCitedRefs(store.getState(), sessionId),
+      sharedManifest?.length ?? 0
     )
     const sharedMetadata = {
       ...(callOptions?.continuationOf
@@ -1008,7 +1009,8 @@ export async function runChatSend(
       const steerMentions = resolveTurnContextRefs(
         content,
         chatMentionResolvers(routeMentionTargets),
-        callOptions?.citations ?? selectComposerCitedRefs(store.getState(), sessionId)
+        callOptions?.citations ?? selectComposerCitedRefs(store.getState(), sessionId),
+        callOptions?.attachmentManifest?.length ?? 0
       )
       ;(optimistic as { metadata?: Record<string, unknown> }).metadata = {
         ...((optimistic as { metadata?: Record<string, unknown> }).metadata ?? {}),
@@ -1989,7 +1991,8 @@ export async function runChatSend(
   const mentionRefs = resolveTurnContextRefs(
     effectiveContent,
     chatMentionResolvers(routeSnapshot?.targets ?? routeMentionTargets),
-    citedRefs
+    citedRefs,
+    turnManifest?.length ?? 0
   )
   if (mentionRefs.length > 0) {
     ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {

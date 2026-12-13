@@ -216,7 +216,12 @@ describe("runComposerTurn", () => {
       refreshSelectionFreshness.mockImplementation(
         () => new Promise((resolve) => (settleFreshness = resolve))
       )
-      buildLinkContextBlocks.mockResolvedValue({ blocks: [], rejected: [], tokens: 0 })
+      buildLinkContextBlocks.mockResolvedValue({
+        blocks: [],
+        manifest: [],
+        rejected: [],
+        tokens: 0,
+      })
       const onSend = jest.fn(async () => true)
       const sent = runComposerTurn(sendContext(onSend), "see https://example.com/a", [])
       await Promise.resolve()

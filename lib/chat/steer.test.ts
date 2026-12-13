@@ -1,4 +1,5 @@
 import {
+  isUndeliveredSteer,
   STEER_PREFIX,
   buildQueuedTurnPayload,
   buildSteerPayload,
@@ -103,6 +104,25 @@ describe("stripSteerPrefix", () => {
     expect(stripSteerPrefix(`talk about ${STEER_PREFIX}later`)).toBe(
       `talk about ${STEER_PREFIX}later`
     )
+  })
+})
+
+describe("isUndeliveredSteer", () => {
+  const row = (state: string, role = "user") => ({
+    role,
+    metadata: { steer: { entryId: "e1", state } },
+  })
+
+  it("names a follow-up no model has read: waiting, held, or refused", () => {
+    expect(isUndeliveredSteer(row("queued"))).toBe(true)
+    expect(isUndeliveredSteer(row("failed"))).toBe(true)
+  })
+
+  it("passes a delivered follow-up and every other row", () => {
+    expect(isUndeliveredSteer(row("accepted"))).toBe(false)
+    expect(isUndeliveredSteer(row("applied"))).toBe(false)
+    expect(isUndeliveredSteer({ role: "user", metadata: {} })).toBe(false)
+    expect(isUndeliveredSteer(row("queued", "assistant"))).toBe(false)
   })
 })
 

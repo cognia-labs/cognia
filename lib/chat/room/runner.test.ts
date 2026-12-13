@@ -1210,6 +1210,22 @@ describe("a member reads the turn once (audit D06)", () => {
     expect(recordOf(w.calls.sendPrompt[1].content)).toContain("Ava says hi")
   })
 
+  it("leaves a follow-up still waiting for its own turn out of the record", async () => {
+    // Audit C09: a member answering A read B, queued behind it, which the
+    // person could still take back.
+    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+    w.seed([
+      {
+        id: "q-b",
+        role: "user",
+        parts: [{ type: "text", text: "WAITINGREF" }],
+        metadata: { senderKind: "user", steer: { entryId: "e-b", state: "queued" } },
+      } as Msg,
+    ])
+    await w.runner.send("now this", { sessionId: ROOM })
+    expect(JSON.stringify(w.calls.sendPrompt[0].content)).not.toContain("WAITINGREF")
+  })
+
   it("sends a long referenced section once", async () => {
     const w = createWorld()
     const sent = composeTurnText(
@@ -1281,6 +1297,20 @@ describe("a turn with an attached file", () => {
   const filePart = { type: "file", filename: "notes.txt", mediaType: "text/plain", text: NOTES }
   const answeredBy = (w: ReturnType<typeof createWorld>) =>
     w.calls.sendPrompt.map((call) => decodeSubSession(call.sub)?.characterId)
+
+  it("records only the mentions the user typed, not a path inside the file", async () => {
+    // Audit C07: an `@path` in an attached document became the turn's citation.
+    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+    const doc = { type: "text" as const, text: "Notes: see @src/fromdoc.ts" }
+    await w.runner.send([doc, { type: "text", text: "check @src/typed.ts" }], {
+      sessionId: ROOM,
+      attachmentManifest: manifest,
+    })
+    const user = w.db.get(ROOM)?.find((m) => m.role === "user")
+    expect(user?.metadata?.mentions).toEqual([
+      { kind: "file", id: "src/typed.ts", raw: "@src/typed.ts" },
+    ])
+  })
 
   it("routes on what the user typed, not on a name inside the file", async () => {
     const w = createWorld({ team: { members: [{ characterId: "a" }, { characterId: "b" }] } })

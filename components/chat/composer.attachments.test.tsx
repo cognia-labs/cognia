@@ -165,7 +165,12 @@ beforeEach(() => {
   useSettingsStore.setState({ settings: undefined })
   buildSendContentMock.mockReset()
   buildLinkContextBlocksMock.mockReset()
-  buildLinkContextBlocksMock.mockResolvedValue({ blocks: [], rejected: [], tokens: 0 })
+  buildLinkContextBlocksMock.mockResolvedValue({
+    blocks: [],
+    manifest: [],
+    rejected: [],
+    tokens: 0,
+  })
   // jsdom lacks object-URL support; the composer creates one per staged file.
   global.URL.createObjectURL = jest.fn(() => "blob:mock")
   global.URL.revokeObjectURL = jest.fn()
@@ -202,18 +207,19 @@ describe("Composer — attachment send contract", () => {
     await act(async () => complete())
   })
 
-  it("appends readable context for recognized links while keeping the URL in the prompt", async () => {
+  it("carries readable context for recognized links as documents, keeping the URL in the prompt", async () => {
     buildSendContentMock.mockResolvedValue({
       content: "Read https://example.com/docs",
       rejected: [],
       tokens: 0,
       manifest: [],
     })
+    const page = { filename: "Docs", mediaType: "text/markdown", kind: "document" }
     buildLinkContextBlocksMock.mockResolvedValue({
       blocks: [{ type: "text", text: "Linked page context" }],
       rejected: [],
       tokens: 4,
-      manifest: [],
+      manifest: [page],
     })
     const onSend = jest.fn(async () => undefined)
     const ta = renderComposer(onSend)
@@ -223,12 +229,13 @@ describe("Composer — attachment send contract", () => {
     expect(buildLinkContextBlocksMock).toHaveBeenCalledWith("Read https://example.com/docs")
     // Third argument is the template run this turn was written from — `null`
     // here because nothing in this suite sends from a parameterized template.
+    // The page rides as a document ahead of the typed text (audit C08).
     expect(onSend).toHaveBeenCalledWith(
       [
-        { type: "text", text: "Read https://example.com/docs" },
         { type: "text", text: "Linked page context" },
+        { type: "text", text: "Read https://example.com/docs" },
       ],
-      [],
+      [page],
       null
     )
   })
