@@ -2,7 +2,7 @@ import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-documen
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
-import { deviceLocalDraftFields, rejoinDraftAttachments } from "@/lib/db/chat-draft-projection"
+import { deviceLocalDraftFields, rejoinDraftAttachments } from "./chat-draft-projection"
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { resolveCanonicalRefs, withLocalFileRefs } from "@/lib/db/message-media-versions"
 import {

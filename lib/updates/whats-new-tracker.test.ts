@@ -1,4 +1,4 @@
-import type { ReleaseNote } from "@/lib/constants/release-notes"
+import type { ReleaseNote } from "./release-notes"
 import {
   LAST_SEEN_VERSION_STORAGE_KEY,
   acknowledgeCurrentVersion,

@@ -9,7 +9,7 @@
  * version (including migration and rollback guidance).
  */
 
-import { RELEASES, releasesBetween, type ReleaseNote } from "@/lib/constants/release-notes"
+import { RELEASES, releasesBetween, type ReleaseNote } from "./release-notes"
 import { compareVersions } from "@/lib/updates/catalog-lookup"
 
 export const LAST_SEEN_VERSION_STORAGE_KEY = "cognia.updates.lastSeenVersion.v1"

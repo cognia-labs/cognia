@@ -1,4 +1,4 @@
-import type { ChatDraftRow, DraftAttachmentMeta } from "./chat-drafts"
+import type { ChatDraftRow, DraftAttachmentMeta } from "@/lib/db/chat-drafts"
 import { deviceLocalDraftFields, rejoinDraftAttachments } from "./chat-draft-projection"
 
 const pdf = { name: "report.pdf", mediaType: "application/pdf", size: 4 }

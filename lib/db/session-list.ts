@@ -7,7 +7,7 @@ import Dexie, {
 } from "dexie"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { ENCRYPTED_CONTENT_FIELD } from "./encrypted-content-middleware"
-import { sameValue } from "@/lib/account-sync/data/stable-json"
+import { sameValue } from "@/lib/utils/stable-json"
 
 /** Only data used to render, filter, order or route a conversation list. */
 export const SESSION_LIST_FIELDS = [

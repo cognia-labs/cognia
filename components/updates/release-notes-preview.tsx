@@ -19,7 +19,7 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { releaseChangelogUrl } from "@/lib/constants/external-urls"
-import { formatReleaseDate, selectLocalizedReleaseText } from "@/lib/constants/release-notes"
+import { formatReleaseDate, selectLocalizedReleaseText } from "@/lib/updates/release-notes"
 import { openExternal } from "@/lib/tauri/opener"
 
 export interface ReleaseNotesPreviewProps {

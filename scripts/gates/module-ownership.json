@@ -10,7 +10,7 @@
     },
     "account-sync": {
       "class": "module",
-      "api": ["lib/account-sync/data/stable-json.ts", "lib/account-sync/enrollment/platform.ts"]
+      "api": ["lib/account-sync/enrollment/platform.ts"]
     },
     "agent": {
       "class": "kernel",
@@ -162,6 +162,8 @@
         "lib/canvas/document-disposal.ts",
         "lib/canvas/monaco-diff-disposal.ts",
         "lib/canvas/monaco-loader.ts",
+        "lib/canvas/pending-edits.ts",
+        "lib/canvas/utils.ts",
         "stores/canvas/canvas-layout-store.ts",
         "stores/canvas/canvas-settings-store.ts"
       ]
@@ -193,6 +195,7 @@
         "components/chat/markdown-renderer.tsx",
         "components/chat/markdown/chat-markdown-response.tsx",
         "components/chat/mention-backlinks-chip.tsx",
+        "components/chat/message-parts/chat-navigation-guard.ts",
         "components/chat/message-parts/file-part-preview.tsx",
         "components/chat/message-parts/handler-badge.tsx",
         "components/chat/message-parts/kept-copy-source-badge.tsx",
@@ -294,6 +297,7 @@
         "components/context-workbench/panels/team-members-panel.tsx",
         "components/context-workbench/resource-workbench-chat-panel.tsx",
         "components/context-workbench/run-retrospective-view.tsx",
+        "components/context-workbench/session-overview-context.ts",
         "components/context-workbench/session-overview-panel.tsx",
         "components/context-workbench/session-sources-panel.tsx",
         "components/context-workbench/session-usage/session-usage-panel.tsx",
@@ -445,6 +449,7 @@
         "lib/files-library/deep-link.ts",
         "lib/files-library/ops.ts",
         "lib/files-library/safe-filename.ts",
+        "lib/files-library/sources.ts",
         "lib/files-library/team-section.ts",
         "lib/files-library/types.ts",
         "lib/files-library/use-in-chat.ts",
@@ -477,6 +482,7 @@
         "lib/git/conversation-scope.ts",
         "lib/git/diff-presentation.ts",
         "lib/git/load.ts",
+        "lib/git/target.ts",
         "stores/git/git-store.ts"
       ]
     },

@@ -15,7 +15,7 @@
  * Rust ledger can replay a cached response.
  */
 
-import { stableJson } from "@/lib/account-sync/data/stable-json"
+import { stableJson } from "@/lib/utils/stable-json"
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import { DraftExpiredError, isDraftExpired } from "@/lib/db/connector-drafts"

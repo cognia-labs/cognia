@@ -36,7 +36,7 @@ import Dexie, {
 import { SETTINGS_VALUE_FIELD, encodeHlc, sendHlc } from "@cognia/sync-protocol"
 
 import { settingPropertyChange } from "./settings-properties"
-import { sameValue } from "./stable-json"
+import { sameValue } from "@/lib/utils/stable-json"
 import {
   SETTINGS_MERGED_BY_PROPERTY,
   TABLE_POLICIES,

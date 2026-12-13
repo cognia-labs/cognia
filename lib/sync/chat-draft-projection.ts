@@ -15,7 +15,7 @@
  * (`lib/sync/host-state-store.ts`) use it.
  */
 
-import type { ChatDraftRow, DraftAttachmentMeta } from "./chat-drafts"
+import type { ChatDraftRow, DraftAttachmentMeta } from "@/lib/db/chat-drafts"
 
 /** An attachment as a shared draft describes it. */
 export interface DraftAttachmentReference {

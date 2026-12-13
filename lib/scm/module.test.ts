@@ -13,8 +13,8 @@ describe("the scm manifest", () => {
     expect(scm.acceptance).toEqual({ realSmoke: "pending" })
   })
 
-  it("builds on git, GitHub and the review model type, and never on the Squads", () => {
-    expect(scm.dependsOn).toEqual(["git", "github", "twin"])
+  it("builds on git, GitHub, the integrations outbound hold and the review model type, and never on the Squads", () => {
+    expect(scm.dependsOn).toEqual(["git", "github", "integrations", "twin"])
   })
 
   it("lists only api files that exist", () => {

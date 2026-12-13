@@ -7,7 +7,7 @@ const openExternalMock = jest.fn(async (_url: string) => {})
 jest.mock("@/lib/tauri/opener", () => ({ openExternal: (url: string) => openExternalMock(url) }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 
-import type { ReleaseNote } from "@/lib/constants/release-notes"
+import type { ReleaseNote } from "@/lib/updates/release-notes"
 import { LAST_SEEN_VERSION_STORAGE_KEY } from "@/lib/updates/whats-new-tracker"
 import { PostUpgradeWhatsNew } from "./post-upgrade-whats-new"
 

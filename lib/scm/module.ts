@@ -12,9 +12,10 @@ export default defineHostModule({
   acceptance: { realSmoke: "pending" },
   // What the pipeline builds on (G4 checks this equals what it imports): git
   // for the working tree and its review model, GitHub for the repository,
-  // its credentials and the pull request, and the utility model client type
-  // the review agent takes.
-  dependsOn: ["git", "github", "twin"],
+  // its credentials and the pull request, the integrations outbound hold a
+  // held pull request push is released through, and the utility model client
+  // type the review agent takes.
+  dependsOn: ["git", "github", "integrations", "twin"],
   // What other modules may import: the Host door and its records, the review
   // and integration runtime, the publish and merge, the source-control
   // service the harness verifies through, the review policy and check helpers

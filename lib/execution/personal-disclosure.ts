@@ -10,7 +10,7 @@ import type { PersonalSinkContext } from "./personal-sink"
 import type { OutboundRequest } from "@/types/connectors"
 import type { CogniaDB } from "@/lib/db/schema"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
-import { stableJson } from "@/lib/account-sync/data/stable-json"
+import { stableJson } from "@/lib/utils/stable-json"
 import { sha256String } from "@/lib/utils/hash"
 import { parseConversationKey } from "@/types/connectors/event"
 

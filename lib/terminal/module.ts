@@ -17,7 +17,6 @@ export default defineHostModule({
     "companion",
     "device",
     "file-viewer",
-    "memory",
     "plugin",
     "twin",
     "vscode-compat",
@@ -26,7 +25,8 @@ export default defineHostModule({
   ],
   // What other modules may import: sessions and their registries, the dock
   // runners, SSH profiles and connections, shell detection and completion,
-  // and the hooks a pane mounts a transport or an SSH connection with.
+  // the personal-egress lease a terminal opened for a run holds, and the
+  // hooks a pane mounts a transport or an SSH connection with.
   api: [
     "hooks/terminal/use-ssh-connect.tsx",
     "hooks/terminal/use-terminal-transport.ts",
@@ -42,6 +42,7 @@ export default defineHostModule({
     "lib/terminal/headless-session-registry.ts",
     "lib/terminal/host-capabilities.ts",
     "lib/terminal/host-settings.ts",
+    "lib/terminal/personal-egress.ts",
     "lib/terminal/pick-transport.ts",
     "lib/terminal/project-actions.ts",
     "lib/terminal/remote-api.ts",

@@ -17,11 +17,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { APP_VERSION } from "@/lib/app-version"
 import { releaseChangelogUrl } from "@/lib/constants/external-urls"
-import {
-  pickLocalizedList,
-  pickLocalizedText,
-  type ReleaseNote,
-} from "@/lib/constants/release-notes"
+import { pickLocalizedList, pickLocalizedText, type ReleaseNote } from "@/lib/updates/release-notes"
 import { openExternal } from "@/lib/tauri/opener"
 import {
   acknowledgeCurrentVersion,

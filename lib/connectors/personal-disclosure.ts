@@ -15,7 +15,7 @@ import {
   type PersonalDisclosureTarget,
 } from "@/lib/execution/personal-disclosure"
 import { getDb } from "@/lib/db/schema"
-import { stableJson } from "@/lib/account-sync/data/stable-json"
+import { stableJson } from "@/lib/utils/stable-json"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type { OutboundJobRow } from "@/lib/db/connector-types"

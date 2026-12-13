@@ -25,7 +25,7 @@ import { getAndroidVersion, isValidVersion } from "../sync/version-sync.mjs"
 
 const DEFAULT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 export const RELEASE_NOTES_DIR = "releases/notes"
-export const APP_RELEASE_NOTES_GENERATED_PATH = "lib/constants/release-notes.generated.json"
+export const APP_RELEASE_NOTES_GENERATED_PATH = "lib/updates/release-notes.generated.json"
 export const REPO_URL = "https://github.com/cognia-labs/cognia"
 export const WEBSITE_CHANGELOG_BASE_URL = "https://cognia.cn/changelog"
 
@@ -555,7 +555,7 @@ export function renderStoreNotes(note) {
 }
 
 /**
- * Build the offline-capable JSON payload imported by `lib/constants/release-notes.ts`.
+ * Build the offline-capable JSON payload imported by `lib/updates/release-notes.ts`.
  * Excludes drafts (except if no published note exists) and retracted releases.
  */
 export function buildAppReleaseNotes(notes) {

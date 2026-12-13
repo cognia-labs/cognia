@@ -9,7 +9,7 @@ import {
 } from "@/lib/db/outbound-jobs"
 import { createDraft, type CreateDraftInput } from "@/lib/db/connector-drafts"
 import type { ConnectorDraftRow, OutboundJobRow, OutboundJobSource } from "@/lib/db/connector-types"
-import { stableJson } from "@/lib/account-sync/data/stable-json"
+import { stableJson } from "@/lib/utils/stable-json"
 import {
   planDelivery,
   planUnplannedStream,

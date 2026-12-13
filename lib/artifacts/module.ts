@@ -48,6 +48,7 @@ export default defineHostModule({
     "components/artifacts/chart-plot.tsx",
     "components/artifacts/dock-panel-meta.ts",
     "components/artifacts/installed-apps-deletion.tsx",
+    "components/artifacts/panel-version-history.tsx",
     "components/artifacts/review-hunk-item.tsx",
     "components/artifacts/runtime-adapters.ts",
     "hooks/artifacts/use-session-panel-showing.ts",

@@ -18,7 +18,7 @@ import {
 } from "@cognia/sync-protocol"
 import { DEFAULTS } from "@/lib/db/settings"
 
-import { sameValue } from "./stable-json"
+import { sameValue } from "@/lib/utils/stable-json"
 
 /** Whether a settings value is an object whose properties merge one by one. */
 export function isSettingObject(value: unknown): value is Record<string, unknown> {

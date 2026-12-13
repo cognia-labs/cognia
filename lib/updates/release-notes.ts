@@ -6,7 +6,7 @@
  * `pnpm release:notes:sync` and verified in CI by `pnpm release:notes:check`.
  */
 
-import { compareVersions } from "@/lib/updates/catalog-lookup"
+import { compareVersions } from "./catalog-lookup"
 import generatedReleases from "./release-notes.generated.json"
 
 export interface LocalizedText {

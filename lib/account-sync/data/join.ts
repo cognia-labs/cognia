@@ -46,7 +46,7 @@ import { settingsPropertyField } from "@cognia/sync-protocol"
 
 import { SETTINGS_VALUE_FIELD, markRemoteTransaction } from "./capture-middleware"
 import { ownProperties } from "./settings-properties"
-import { sameValue } from "./stable-json"
+import { sameValue } from "@/lib/utils/stable-json"
 import {
   SETTINGS_MERGED_BY_PROPERTY,
   SETTINGS_ROW_ID,

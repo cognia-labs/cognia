@@ -3,8 +3,8 @@
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
-jest.mock("@/lib/constants/release-notes", () => ({
-  ...jest.requireActual("@/lib/constants/release-notes"),
+jest.mock("@/lib/updates/release-notes", () => ({
+  ...jest.requireActual("@/lib/updates/release-notes"),
   RELEASES: [
     { version: "0.1.0", date: "2026-05-30", highlightKeys: ["foundation", "crossPlatform"] },
   ],

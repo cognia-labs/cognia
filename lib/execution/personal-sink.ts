@@ -13,7 +13,7 @@ import {
   type PersonalSinkContext,
 } from "@cognia/plugin-contract/types/execution/personal-sink"
 import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
-import { stableJson } from "@/lib/account-sync/data/stable-json"
+import { stableJson } from "@/lib/utils/stable-json"
 import { sha256Blob, sha256Bytes, sha256String } from "@/lib/utils/hash"
 import type { HostPersonContext } from "./personal-visibility"
 import {

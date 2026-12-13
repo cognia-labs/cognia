@@ -23,14 +23,14 @@ import {
   formatReleaseDate,
   pickLocalizedText,
   type ReleaseNote,
-} from "@/lib/constants/release-notes"
+} from "@/lib/updates/release-notes"
 import { openExternal } from "@/lib/tauri/opener"
 
 import { AboutCard } from "./about-card"
 
 /**
  * "What's new" feed — an accordion over the curated, offline release notes
- * synced from `releases/notes/*.json` into `lib/constants/release-notes.ts`
+ * synced from `releases/notes/*.json` into `lib/updates/release-notes.ts`
  * (A01, A02, A03).
  */
 export function WhatsNewCard() {

@@ -58,7 +58,7 @@ import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execut
 import { isCanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { SendContent, StoredMessage } from "@cognia/agent-config-types"
 import type { SubmittedFile } from "@/lib/chat/attachments/dispatch"
-import { deviceLocalDraftFields, rejoinDraftAttachments } from "@/lib/db/chat-draft-projection"
+import { deviceLocalDraftFields, rejoinDraftAttachments } from "./chat-draft-projection"
 import { getDb } from "@/lib/db/schema"
 
 import {

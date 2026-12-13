@@ -26,7 +26,7 @@ import {
 import type { RerankerOptions } from "@/lib/retrieval/rerank"
 import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { personalDisclosureMessageHash } from "./personal-disclosure"
-import { stableJson } from "@/lib/account-sync/data/stable-json"
+import { stableJson } from "@/lib/utils/stable-json"
 
 export {
   personalReaders,
