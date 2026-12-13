@@ -1,6 +1,10 @@
 /**
  * @jest-environment node
  */
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../../config/schema"
 import type { UsageInfo } from "../state/types"
 import { stringWidth } from "../markdown/width"
@@ -11,6 +15,7 @@ import {
   contextGauge,
   fitStatusSegments,
   progressBar,
+  parseGitHead,
   readGitBranch,
   resolveSegments,
   type StatusSegmentView,
@@ -489,25 +494,55 @@ describe("fitStatusSegments", () => {
   })
 })
 
-describe("readGitBranch", () => {
+describe("parseGitHead", () => {
   it("parses a ref HEAD into a branch name", () => {
-    expect(readGitBranch("/repo", () => "ref: refs/heads/feat/x\n")).toBe("feat/x")
+    expect(parseGitHead("ref: refs/heads/feat/x\n")).toBe("feat/x")
   })
 
   it("returns a short sha for detached HEAD", () => {
-    expect(readGitBranch("/repo", () => "a1b2c3d4e5f6\n")).toBe("a1b2c3d")
-  })
-
-  it("returns null when HEAD is unreadable", () => {
-    expect(
-      readGitBranch("/repo", () => {
-        throw new Error("ENOENT")
-      })
-    ).toBeNull()
+    expect(parseGitHead("a1b2c3d4e5f6\n")).toBe("a1b2c3d")
   })
 
   it("returns null for an unrecognized HEAD", () => {
-    expect(readGitBranch("/repo", () => "garbage")).toBeNull()
+    expect(parseGitHead("garbage")).toBeNull()
+  })
+})
+
+describe("readGitBranch", () => {
+  const roots: string[] = []
+  const tmp = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "status-git-"))
+    roots.push(dir)
+    return dir
+  }
+  afterAll(() => {
+    for (const dir of roots) fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("reads the branch from the repository root and from a subdirectory", () => {
+    const repo = tmp()
+    fs.mkdirSync(path.join(repo, ".git"))
+    fs.writeFileSync(path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+    fs.mkdirSync(path.join(repo, "src", "deep"), { recursive: true })
+    expect(readGitBranch(repo)).toBe("main")
+    expect(readGitBranch(path.join(repo, "src", "deep"))).toBe("main")
+  })
+
+  it("follows a linked worktree's .git file to its own HEAD, detached or not", () => {
+    const main = tmp()
+    const wtGit = path.join(main, ".git", "worktrees", "wt")
+    fs.mkdirSync(wtGit, { recursive: true })
+    fs.writeFileSync(path.join(main, ".git", "HEAD"), "ref: refs/heads/main\n")
+    fs.writeFileSync(path.join(wtGit, "HEAD"), "ref: refs/heads/feature\n")
+    const wt = tmp()
+    fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${wtGit}\n`)
+    expect(readGitBranch(wt)).toBe("feature")
+    fs.writeFileSync(path.join(wtGit, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")
+    expect(readGitBranch(wt)).toBe("0123456")
+  })
+
+  it("returns null outside a repository", () => {
+    expect(readGitBranch(tmp())).toBeNull()
   })
 })
 

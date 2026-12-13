@@ -36,6 +36,8 @@ import nodeFs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { gitCommonDir, locateGitDir } from "../util/git-dir"
+
 export const TRUST_FILE_NAME = "trusted-folders.json"
 
 /** The file as stored. */
@@ -208,27 +210,6 @@ export function canonicalPath(target: string): string {
   }
 }
 
-function readGitdir(dotGit: string, dir: string): string | null {
-  try {
-    const line = nodeFs
-      .readFileSync(dotGit, "utf8")
-      .split(/\r?\n/)
-      .find((l) => l.startsWith("gitdir:"))
-    return line ? path.resolve(dir, line.slice("gitdir:".length).trim()) : null
-  } catch {
-    return null
-  }
-}
-
-function commonDir(gitdir: string): string | null {
-  try {
-    const text = nodeFs.readFileSync(path.join(gitdir, "commondir"), "utf8")
-    return canonicalPath(path.resolve(gitdir, text.trim()))
-  } catch {
-    return null
-  }
-}
-
 /**
  * The repository a folder sits in, as the root a grant records: the main
  * worktree's root for a linked worktree, the repository itself otherwise (a
@@ -236,27 +217,14 @@ function commonDir(gitdir: string): string | null {
  * `.git` at `home` or above.
  */
 export function repositoryRoot(canonical: string, home: string | null): string | null {
-  let dir = canonical
-  for (;;) {
-    if (home !== null && within(dir, home)) return null
-    const dotGit = path.join(dir, ".git")
-    let stat: nodeFs.Stats | null = null
-    try {
-      stat = nodeFs.statSync(dotGit)
-    } catch {
-      stat = null
-    }
-    if (stat) {
-      if (stat.isDirectory()) return dir
-      // A `.git` file: `gitdir: <path>`, a linked worktree or a submodule.
-      const gitdir = readGitdir(dotGit, dir)
-      const common = gitdir ? commonDir(gitdir) : null
-      return common && path.basename(common) === ".git" ? path.dirname(common) : dir
-    }
-    const parent = path.dirname(dir)
-    if (parent === dir) return null
-    dir = parent
-  }
+  const found = locateGitDir(canonical, (dir) => home !== null && within(dir, home))
+  if (!found) return null
+  if (!found.linked || !found.gitDir) return found.worktree
+  // A `.git` file: a linked worktree records its main repository's `.git` as
+  // its common directory; a submodule has none and is its own repository.
+  const shared = gitCommonDir(found.gitDir)
+  const common = shared ? canonicalPath(shared) : null
+  return common && path.basename(common) === ".git" ? path.dirname(common) : found.worktree
 }
 
 function osHomeOf(location: TrustLocation): string | null {

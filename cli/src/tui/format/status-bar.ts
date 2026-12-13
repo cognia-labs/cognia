@@ -11,6 +11,8 @@ import fs from "node:fs"
 import { createCliTranslator } from "../i18n"
 import path from "node:path"
 
+import { locateGitDir } from "../../util/git-dir"
+
 import { resolveActiveModel } from "../../config/active-model"
 import {
   DEFAULT_STATUS_SEGMENTS,
@@ -87,25 +89,37 @@ function styleFor(
   }
 }
 
+/** Git directories found per working directory; a repository found once stays put. */
+const gitDirs = new Map<string, string>()
+
 /**
- * Read the current git branch from `<cwd>/.git/HEAD` without spawning a process.
- * Returns null when the folder isn't a git repo (or HEAD is detached/unreadable).
- * Injectable for tests.
+ * The current git branch for `cwd` without spawning a process: the HEAD of
+ * the worktree `cwd` sits in, from a subdirectory as well, and through the
+ * `.git` file of a linked worktree. A short sha for a detached HEAD; null
+ * outside a repository or when HEAD is unreadable.
  */
-export function readGitBranch(
-  cwd: string,
-  readText: (p: string) => string = (p) => fs.readFileSync(p, "utf8")
-): string | null {
+export function readGitBranch(cwd: string): string | null {
+  let gitDir = gitDirs.get(cwd)
+  if (gitDir === undefined) {
+    const found = locateGitDir(cwd)?.gitDir
+    if (!found) return null
+    gitDirs.set(cwd, found)
+    gitDir = found
+  }
   try {
-    const head = readText(path.join(cwd, ".git", "HEAD")).trim()
-    const m = /^ref:\s*refs\/heads\/(.+)$/.exec(head)
-    if (m) return m[1]
-    // Detached HEAD → short commit sha.
-    if (/^[0-9a-f]{7,40}$/i.test(head)) return head.slice(0, 7)
-    return null
+    return parseGitHead(fs.readFileSync(path.join(gitDir, "HEAD"), "utf8"))
   } catch {
     return null
   }
+}
+
+/** A HEAD file's branch name, or a short sha when detached; null otherwise. */
+export function parseGitHead(text: string): string | null {
+  const head = text.trim()
+  const m = /^ref:\s*refs\/heads\/(.+)$/.exec(head)
+  if (m) return m[1]
+  if (/^[0-9a-f]{7,64}$/i.test(head)) return head.slice(0, 7)
+  return null
 }
 
 /**

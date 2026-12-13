@@ -1,4 +1,6 @@
 import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import React from "react"
 import { render } from "@testing-library/react"
 
@@ -96,13 +98,25 @@ describe("Footer", () => {
   })
 
   it("does not reread git branch when rerendered with stable props", () => {
-    const readFile = jest.spyOn(fs, "readFileSync").mockReturnValue("ref: refs/heads/main")
-    const cfg: ResolvedConfig = { ...config, statusBar: { segments: ["git"] } }
-    const { rerender } = render(<Footer config={cfg} turnStatus="idle" columns={200} />)
-    expect(readFile).toHaveBeenCalledTimes(1)
-    rerender(<Footer config={cfg} turnStatus="idle" columns={200} />)
-    expect(readFile).toHaveBeenCalledTimes(1)
-    readFile.mockRestore()
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "footer-git-"))
+    fs.mkdirSync(path.join(repo, ".git"))
+    fs.writeFileSync(path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+    const readFile = jest.spyOn(fs, "readFileSync")
+    const headReads = () =>
+      readFile.mock.calls.filter(([file]) => String(file).endsWith(`${path.sep}HEAD`)).length
+    try {
+      const cfg: ResolvedConfig = { ...config, cwd: repo, statusBar: { segments: ["git"] } }
+      const { container, rerender } = render(
+        <Footer config={cfg} turnStatus="idle" columns={200} />
+      )
+      expect(container.textContent ?? "").toContain("main")
+      expect(headReads()).toBe(1)
+      rerender(<Footer config={cfg} turnStatus="idle" columns={200} />)
+      expect(headReads()).toBe(1)
+    } finally {
+      readFile.mockRestore()
+      fs.rmSync(repo, { recursive: true, force: true })
+    }
   })
 
   it("shows a 📋 chip with the plan title when a plan is on file", () => {
