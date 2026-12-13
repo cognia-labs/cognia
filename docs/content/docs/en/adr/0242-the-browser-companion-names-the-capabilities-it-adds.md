@@ -5,7 +5,7 @@ description: "The extension and the Host ship separately, and agent-safe-v1 is a
 
 # ADR 0242 — The browser companion names the capabilities it adds
 
-**Status:** Proposed
+**Status:** Accepted, implemented (2026-12-13): the Host and the extension both carry `network-rules-v1` and `recording-v1`.
 **Date:** 2026-10-27
 **Related:** [ADR-0228](./0228-the-browser-companion-captures-richly-and-can-be-driven) (the device socket, the `agent-safe-v1` profile and its cancellation rules), [ADR-0201](./0201-the-desktop-browser-runs-chromium-locally) (the browser tools and their privileged engine methods)
 

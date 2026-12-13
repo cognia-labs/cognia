@@ -5,7 +5,7 @@ description: "Agentic Delivery (Issue → clarification → plan approval → ag
 
 # ADR 0264 — A delivery plugin drives the stages; the host keeps acceptance, completion and decisions
 
-**Status:** Proposed
+**Status:** Accepted, implemented (2026-12-13): slice one, §1–§8 on desktop, web and mobile; the real-desktop end-to-end run (plan W11) is pending.
 **Date:** 2026-11-30
 
 **Related:**

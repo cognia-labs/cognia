@@ -5,7 +5,7 @@ description: 在已有终端 dock 之上的 Wave 1-4 增强。(1) Agent 的 MCP 
 
 # ADR-0031 — 集成终端 Phase 2
 
-**状态**：Proposed (2026-05-22) **作者**：Max Qian + Claude Opus 4.7 **影响范围**：`lib/terminal/`、`lib/plugin/bridge/sidecar-tools-bridge.ts`、`lib/plugin/security/permission-guard.ts`、`lib/claude/plugin-tool-ipc.ts`、`lib/claude/build-options.ts`、`lib/workflow/nodes/`、`types/workflow/visual.ts`、`components/terminal/`、`components/mobile/mobile-terminal-screen.tsx`、`components/settings/terminal/`、`components/workflow/editor/inspector/`、`sidecar/builtin-tools/`、`src-tauri/src/terminal/`、`src-tauri/src/companion_api/ws_terminal.rs`、`src-tauri/resources/terminal/`、`plugins/github-delivery/plugin.json`
+**状态**：已接受，已实现（2026-12-13；提议于 2026-05-22） **作者**：Max Qian + Claude Opus 4.7 **影响范围**：`lib/terminal/`、`lib/plugin/bridge/sidecar-tools-bridge.ts`、`lib/plugin/security/permission-guard.ts`、`lib/claude/plugin-tool-ipc.ts`、`lib/claude/build-options.ts`、`lib/workflow/nodes/`、`types/workflow/visual.ts`、`components/terminal/`、`components/mobile/mobile-terminal-screen.tsx`、`components/settings/terminal/`、`components/workflow/editor/inspector/`、`sidecar/builtin-tools/`、`src-tauri/src/terminal/`、`src-tauri/src/companion_api/ws_terminal.rs`、`src-tauri/resources/terminal/`、`plugins/github-delivery/plugin.json`
 
 ## 当前状态修订（2026-08-13）
 

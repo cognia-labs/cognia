@@ -5,7 +5,7 @@ description: "扩展和 Host 分开发布，而 agent-safe-v1 是冻结的、封
 
 # ADR 0242 — 浏览器伴侣声明它新增的能力
 
-**状态：** 提议中
+**状态：** 已接受，已实现（2026-12-13）：Host 与扩展都已支持 `network-rules-v1` 和 `recording-v1`。
 **日期：** 2026-10-27
 **相关：** [ADR-0228](./0228-the-browser-companion-captures-richly-and-can-be-driven)（设备 socket、`agent-safe-v1` profile 及其取消规则）、[ADR-0201](./0201-the-desktop-browser-runs-chromium-locally)（浏览器工具及其特权引擎方法）
 

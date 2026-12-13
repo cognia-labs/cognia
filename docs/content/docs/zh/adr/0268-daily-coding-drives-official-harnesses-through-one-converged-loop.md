@@ -5,7 +5,7 @@ description: "Cognia 的编码 Agent 已经具备成熟编码 GUI 的大部分�
 
 # ADR 0268 — 日常编码驱动官方 harness，经由一条收敛后的主循环
 
-**状态：** 提议中 — 由 [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place) 修订：默认置顶保持 `scheduler`、`plugins`、`squads`、`inbox`（在 `48bcf8f23a` 中改动）；§4 的按状态分组做成置顶上方的实时区（需要你、进行中），支持标记已处理和稍后提醒，而不是一种分组方式。
+**状态：** 已接受——部分实现（2026-12-13）：计划阶段 P0–P3 已落地（见「实施记录」），P4–P6 尚未实现；由 [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place) 修订：默认置顶保持 `scheduler`、`plugins`、`squads`、`inbox`（在 `48bcf8f23a` 中改动）；§4 的按状态分组做成置顶上方的实时区（需要你、进行中），支持标记已处理和稍后提醒，而不是一种分组方式。
 **日期：** 2026-12-06
 
 **相关：**

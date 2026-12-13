@@ -5,7 +5,7 @@ description: "Opening Cognia resumed the last conversation, so the welcome was r
 
 # ADR 0270 — The home starts a new task and every entry has one place
 
-**Status:** Proposed
+**Status:** Accepted, implemented (2026-12-13): plan stages H1–H7; acceptance (H8) has not started.
 **Date:** 2026-12-12
 
 **Related:**

@@ -5,7 +5,7 @@ description: "Each organization workspace gets team files: paths with immutable 
 
 # ADR 0262 — Team files are a Files location the collaboration server stores
 
-**Status:** Proposed
+**Status:** Accepted, implemented (2026-12-13) behind the default-off `team-files` rollout feature; acceptance on real networks and a real bucket (plan S7) is still open.
 **Date:** 2026-11-26
 
 **Related:**

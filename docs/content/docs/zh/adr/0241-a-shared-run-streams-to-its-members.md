@@ -5,7 +5,7 @@ description: "服务端权威的共享会话本来就能让多人观看同一个
 
 # ADR 0241 — 共享 Run 实时流向成员
 
-**状态：** 提议中
+**状态：** 提议中，除 WP0.5 外均已实现（2026-10-26）。双成员实测（计划 WP7）完成后改为已接受。
 **日期：** 2026-10-26
 **相关：** [ADR-0149](./0149-a-person-is-not-a-device)（协作平面及其共享 AI 会话更新）、[ADR-0177](./0177-a-room-is-one-conversation-shape)（共享会话即 `shared` 房间类型）、[ADR-0206](./0206-a-workspace-streams-its-changes-instead-of-being-polled)（本通道同样使用的进程内广播）、[ADR-0103](./0103-cross-host-session-handoff)（为什么共享会话不能靠复制迁移）
 **计划：** `docs/plans/2026-10-26-shared-run-live-projection.md`

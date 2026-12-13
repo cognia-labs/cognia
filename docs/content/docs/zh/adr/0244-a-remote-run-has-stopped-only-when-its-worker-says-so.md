@@ -5,7 +5,7 @@ description: "停止、暂停和恢复另一台设备上的运行时，只呈现
 
 # ADR 0244 — 远端运行只有在 Worker 确认后才算停止
 
-**状态：** 提议中
+**状态：** 已接受，已实现（2026-12-13）。宽限期和传播时延在双 Worker 测试环境实测之前仍未测量（见「未完成」）。
 **日期：** 2026-10-31
 **相关：** [ADR-0113](./0113-agent-team-multi-host-remote-dispatch)（多 Host 派发，由 brain 结算）、[ADR-0136](./0136-cross-device-placement)（放置；其"未完成"列出租约 fencing）、[ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings)（B 阶段：租约级 fencing）、[ADR-0245](./0245-a-paired-device-is-granted-workspaces-not-a-host)（工作区授权；撤销后重新校验）、[ADR-0090](./0090-unified-agent-execution-and-gateway-compatibility)（执行运行与中断）
 

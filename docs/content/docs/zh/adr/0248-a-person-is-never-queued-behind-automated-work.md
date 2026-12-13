@@ -5,7 +5,7 @@ description: "每个争抢执行上限的启动都标明来源：是人做的，
 
 # ADR 0248 — 人永远不排在自动化工作后面
 
-**状态：** 提议中
+**状态：** 已接受——部分实现（2026-12-13）：每次启动都带来源，steer 队列和沙箱容量账本（ADR-0269）已按来源处理；执行代理、调度器和团队公平调度器中的预留许可与人优先尚未实现。
 **日期：** 2026-11-01
 **相关：** [ADR-0247](./0247-long-lived-work-carries-a-mandate-and-follows-its-threads)（派生启动）、[ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings)（常驻 Host）、[ADR-0204](./0204-a-project-coordinator-runs-threads-in-the-background)（协调器准入）、[ADR-0244](./0244-a-remote-run-has-stopped-only-when-its-worker-says-so)（停止证明）、[ADR-0243](./0243-a-run-acts-for-someone-and-says-who)（请求者）。调研：`docs/research/deepseek-superagent-harness-comparison-2026-11-01.md`。
 

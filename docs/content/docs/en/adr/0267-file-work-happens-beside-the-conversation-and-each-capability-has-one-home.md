@@ -5,7 +5,7 @@ description: "Cognia's file capabilities are complete but are organized by where
 
 # ADR 0267 — File work happens beside the conversation, and each file capability has one home
 
-**Status:** Proposed
+**Status:** Accepted — partially implemented (2026-12-13): the Conversation changes tab with its source picker and the ledger's per-file and per-hunk revert and re-apply have landed; Open in an external editor (§4) and removing the SDK checkpoint are among the plan stages not yet built.
 **Date:** 2026-12-06
 
 **Related:**

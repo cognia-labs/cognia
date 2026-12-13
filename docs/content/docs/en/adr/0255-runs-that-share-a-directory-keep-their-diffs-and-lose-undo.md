@@ -5,7 +5,7 @@ description: "Several runs may write the same directory at once. The Host cannot
 
 # ADR 0255 — Runs that share a directory keep their diffs and lose Undo
 
-**Status:** Proposed
+**Status:** Accepted — partially implemented (2026-12-13): steps 1–4 (shared directories, read-only patches for overlap and unproven stops, the exclusive staged restore) have landed; step 5, write receipts that give Undo back per file, is not built.
 **Date:** 2026-11-11
 
 **Related:**

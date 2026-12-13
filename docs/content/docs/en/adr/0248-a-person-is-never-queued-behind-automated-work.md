@@ -5,7 +5,7 @@ description: "Every start that competes for an execution limit says whether a pe
 
 # ADR 0248 — A person is never queued behind automated work
 
-**Status:** Proposed
+**Status:** Accepted — partially implemented (2026-12-13): every start carries an origin, which the steer queue and the sandbox capacity ledger (ADR-0269) honour; the reserved permit and person-first order in the execution broker, the scheduler and the team fair scheduler are not built.
 **Date:** 2026-11-01
 **Related:** [ADR-0247](./0247-long-lived-work-carries-a-mandate-and-follows-its-threads) (derived starts), [ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings) (always-on host), [ADR-0204](./0204-a-project-coordinator-runs-threads-in-the-background) (coordinator admission), [ADR-0244](./0244-a-remote-run-has-stopped-only-when-its-worker-says-so) (stop proof), [ADR-0243](./0243-a-run-acts-for-someone-and-says-who) (requester). Research: `docs/research/deepseek-superagent-harness-comparison-2026-11-01.md`.
 

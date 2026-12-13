@@ -5,7 +5,7 @@ description: "A server-authoritative shared conversation already let several peo
 
 # ADR 0241 — A shared run streams to its members
 
-**Status:** Proposed
+**Status:** Proposed, implemented except WP0.5 (2026-10-26). It becomes Accepted after the two-member smoke (plan WP7).
 **Date:** 2026-10-26
 **Related:** [ADR-0149](./0149-a-person-is-not-a-device) (the collaboration plane and its shared AI sessions update), [ADR-0177](./0177-a-room-is-one-conversation-shape) (a shared session is the `shared` room kind), [ADR-0206](./0206-a-workspace-streams-its-changes-instead-of-being-polled) (the process-local broadcast this channel also uses), [ADR-0103](./0103-cross-host-session-handoff) (why a shared session is never moved by copy)
 **Plan:** `docs/plans/2026-10-26-shared-run-live-projection.md`

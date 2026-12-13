@@ -5,7 +5,7 @@ description: "Every long-running behaviour lives in one kernel, designed for an 
 
 # ADR 0250 — The runtime is a headless kernel the desktop embeds
 
-**Status:** Proposed
+**Status:** Accepted — partially implemented (2026-12-13): spike S1 decided §2, and the module track of §14 (manifests, generated registries, ports, settings, prompt, tool and context contributions) is in force through `pnpm audit:modules`; the kernel phases of §13 and the M4 plugin extraction are still in progress.
 **Date:** 2026-11-01
 **Revised:** 2026-11-01, after an adversarial review and an independent audit (see the audit's §10). §2 was decided on 2026-11-01 from spike S1. §14 was added and §9 and §13 amended on 2026-11-04, from the feature-module analysis.
 

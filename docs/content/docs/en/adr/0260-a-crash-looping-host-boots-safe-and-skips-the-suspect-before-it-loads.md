@@ -5,7 +5,7 @@ description: "Every installation keeps one native startup policy that the plugin
 
 # ADR 0260 — A crash-looping Host boots safe and skips the suspect before it loads
 
-**Status:** Proposed
+**Status:** Accepted, implemented (2026-12-13): milestone M1 slices S0–S7; the real-environment acceptance (S8) has not run.
 **Date:** 2026-11-23
 
 **Related:**

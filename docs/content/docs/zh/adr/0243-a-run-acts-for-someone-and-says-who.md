@@ -5,7 +5,7 @@ description: "每次 agent 运行写明其数据访问使用谁的权限：发�
 
 # ADR 0243 — 一次运行代表某个人执行，并写明是谁
 
-**状态：** 提议中
+**状态：** 已接受——部分实现（2026-12-13）：阶段 1–2、3B–3C 与 4（代表使用者通道，先做 Lark）已落地，运行树权限（3A）部分完成；阶段 5（绑定个人通道）与阶段 6（其他平台）尚未实现。见「实现状态」。
 **日期：** 2026-10-30
 **相关：** [ADR-0009](./0009-platform-connectors)（连接器）、[ADR-0026](./0026-builtin-skills-and-lark-cli-bridge)（内置技能；其 2026-10-30 修订是本 ADR 的第一步）、[ADR-0149](./0149-a-person-is-not-a-device)（人、用户、成员关系）、[ADR-0174](./0174-the-bot-control-plane)（Bot 安装及其策略合并）、[ADR-0198](./0198-a-runs-capabilities-are-granted-not-patched)（能力授予）、[ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings)（常驻 Host）、[ADR-0239](./0239-an-outbound-action-is-authorized-by-the-request)（外发授权）
 

@@ -5,7 +5,7 @@ description: Wave 1-4 enhancements over the existing terminal dock. (1) The agen
 
 # ADR-0031 — Integrated terminal Phase 2
 
-**Status**: Proposed (2026-05-22)
+**Status**: Accepted, implemented (2026-12-13; proposed 2026-05-22)
 **Authors**: Max Qian + Claude Opus 4.7
 **Affects**: `lib/terminal/`, `lib/plugin/bridge/sidecar-tools-bridge.ts`, `lib/plugin/security/permission-guard.ts`, `lib/claude/plugin-tool-ipc.ts`, `lib/claude/build-options.ts`, `lib/workflow/nodes/`, `types/workflow/visual.ts`, `components/terminal/`, `components/mobile/mobile-terminal-screen.tsx`, `components/settings/terminal/`, `components/workflow/editor/inspector/`, `sidecar/builtin-tools/`, `src-tauri/src/terminal/`, `src-tauri/src/companion_api/ws_terminal.rs`, `src-tauri/resources/terminal/`, `plugins/github-delivery/plugin.json`
 

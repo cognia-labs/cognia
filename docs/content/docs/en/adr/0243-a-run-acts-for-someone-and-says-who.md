@@ -5,7 +5,7 @@ description: "Every agent run names whose authority its data access uses: the re
 
 # ADR 0243 — A run acts for someone, and says who
 
-**Status:** Proposed
+**Status:** Accepted — partially implemented (2026-12-13): phases 1–2, 3B–3C and 4 (the delegated lane, Lark first) have landed and run-tree authority (3A) is partial; phase 5 (the bound-person lane) and phase 6 (other platforms) are not built. See Implementation status.
 **Date:** 2026-10-30
 **Related:** [ADR-0009](./0009-platform-connectors) (connectors), [ADR-0026](./0026-builtin-skills-and-lark-cli-bridge) (built-in skills; its 2026-10-30 amendment is the first step of this ADR), [ADR-0149](./0149-a-person-is-not-a-device) (person, user, membership), [ADR-0174](./0174-the-bot-control-plane) (Bot installations and their policy fold), [ADR-0198](./0198-a-runs-capabilities-are-granted-not-patched) (capability grants), [ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings) (the always-on Host), [ADR-0239](./0239-an-outbound-action-is-authorized-by-the-request) (outbound authorization)
 

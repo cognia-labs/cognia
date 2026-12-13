@@ -5,7 +5,7 @@ description: "Cognia's coding agent has most of the features mature coding-agent
 
 # ADR 0268 — Daily coding drives the official harnesses through one converged loop
 
-**Status:** Proposed — amended by [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place): the default pins stay `scheduler`, `plugins`, `squads`, `inbox` (changed in `48bcf8f23a`), and the status grouping of §4 is built as a live band above Pinned (needs you, working) with mark-handled and snooze, not as a grouping axis.
+**Status:** Accepted — partially implemented (2026-12-13): plan phases P0–P3 have landed (see the Implementation record); P4–P6 are not built. Amended by [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place): the default pins stay `scheduler`, `plugins`, `squads`, `inbox` (changed in `48bcf8f23a`), and the status grouping of §4 is built as a live band above Pinned (needs you, working) with mark-handled and snooze, not as a grouping axis.
 **Date:** 2026-12-06
 
 **Related:**

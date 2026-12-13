@@ -5,7 +5,7 @@ description: "Promote the built-in agent's Plan mode from an SDK passthrough int
 
 # ADR-0045 — Unified Plan Execution Hub
 
-**Status**: Proposed (2026-06-03)
+**Status**: Accepted, implemented (2026-12-13; proposed 2026-06-03)
 **Authors**: Max Qian + Claude Opus 4.8
 **Builds on**: the SDK plan-permission passthrough (`lib/claude/build-options.ts:resolveSendOptions` → `sidecar/dispatch/anthropic.mjs`), the plan-mode → tasks bridge (`lib/agent/plan-mode-bridge.ts`), the Goal command (ADR-0019; `lib/goal/*`), the Agent Team runtime (ADR-0022/0032; `lib/ai/agent/*`), and the Visual Workflow orchestrator (ADR-0011/0022; `lib/workflow/runtime/orchestrator.ts`)
 **Affects**: `types/agent/plan.ts` (rewrite of the orphaned `types/agent/agent.ts`), `lib/agent/plan/*` (new: `runtime`, `synthesize-workflow`, `context-injector`, `prompts`, `planner`, `projections`, `pii-gate`), `lib/db/schema.ts` (Dexie **v71**) + `lib/db/plans.ts` (new), `lib/claude/build-options.ts` (`appendPlanContext` + `session.activePlan`), `lib/claude/types.ts` (`SendOptions`/session plan fields), `lib/workflow/nodes/built-ins.ts` + `catalog.ts` + `params-schemas.ts` (new `action.plan.step.dispatch` node), `sidecar/plan-tools/*` (new explicit `CreatePlan`/`UpdatePlan` tool defs, mirroring `sidecar/a2ui-tools/tool-defs.mjs`), `hooks/chat/use-claude-chat.ts` (ExitPlanMode capture + tool dispatch), `components/agent/plan/*` (new UI), `stores/agent/*`, `i18n/messages/{en,zh-CN}.json`

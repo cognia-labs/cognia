@@ -5,7 +5,7 @@ description: "Stopping, pausing and recovering a run on another device name what
 
 # ADR 0244 — A remote run has stopped only when its worker says so
 
-**Status:** Proposed
+**Status:** Accepted, implemented (2026-12-13). The grace and propagation numbers stay unmeasured until the two-Worker rig run (see Not done).
 **Date:** 2026-10-31
 **Related:** [ADR-0113](./0113-agent-team-multi-host-remote-dispatch) (multi-host dispatch, the brain settles), [ADR-0136](./0136-cross-device-placement) (placement; its "Not done" list names the lease fence), [ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings) (phase B: lease-level fencing), [ADR-0245](./0245-a-paired-device-is-granted-workspaces-not-a-host) (workspace grants; revocation re-checks), [ADR-0090](./0090-unified-agent-execution-and-gateway-compatibility) (execution runs and interrupts)
 

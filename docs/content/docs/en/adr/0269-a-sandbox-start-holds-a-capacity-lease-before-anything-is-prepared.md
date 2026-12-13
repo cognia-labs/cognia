@@ -5,7 +5,7 @@ description: "Today a sandbox start is admitted by counters that know nothing ab
 
 # ADR 0269 — A sandbox start holds a capacity lease before anything is prepared
 
-**Status:** Proposed
+**Status:** Accepted, implemented (2026-12-13): plan slices C1–C8 and the fake-provider part of C9; real-environment acceptance (C9) is pending.
 **Date:** 2026-12-12
 
 **Related:**

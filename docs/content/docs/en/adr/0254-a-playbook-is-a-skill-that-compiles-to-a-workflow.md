@@ -5,7 +5,7 @@ description: "Cognia ships its default engineering processes as playbooks: skill
 
 # ADR 0254 — A playbook is a skill that compiles to a workflow
 
-**Status:** Proposed
+**Status:** Accepted — partially implemented (2026-12-13): the `flow.yaml` schema and parser, the compiler with read-only derived workflows, and the workflow USD cap have landed; the pattern core, the `cognia-playbooks` plugin and its playbooks, and the risk-tiered changeset review are not built.
 **Date:** 2026-11-07
 
 **Related:**

@@ -5,7 +5,7 @@ description: "Sites publishes a project the user already has to the user's own C
 
 # ADR 0251 — Sites is an optional app published through the user's Cloudflare account
 
-**Status:** Proposed
+**Status:** Accepted — partially implemented (2026-12-13): the `sites` manifest declares its tools, workflow nodes and sync tables; moving `SiteTone` to the foundation (decision 2) and declaring the route, tables, search provider and initializer as contributions (decision 3) are not done.
 **Date:** 2026-11-05
 
 **Related:**
