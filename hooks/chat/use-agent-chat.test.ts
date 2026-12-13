@@ -9090,6 +9090,34 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     )
   })
 
+  it("sends the message a shared turn replies to with it", async () => {
+    // Audit C12: the event carried the references but not the reply target.
+    chatState.activeSessionId = "sess-shared-reply"
+    chatState.openSessionIds = ["sess-shared-reply"]
+    getSessionMock.mockResolvedValue({
+      id: "sess-shared-reply",
+      title: "Shared",
+      model: "sonnet",
+      collaboration: {
+        orgId: "org_1",
+        workspaceId: "ws_1",
+        sessionId: "shared_3",
+        policyRevision: 1,
+        syncCursor: 0,
+      },
+    })
+    const replyTo = { messageId: "m-earlier", preview: "the plan" }
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("yes, that one", undefined, { replyTo })
+    })
+    expect(sendSharedSessionMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "sess-shared-reply" }),
+      expect.objectContaining({ metadata: expect.objectContaining({ replyTo }) })
+    )
+  })
+
   it("sends no reference metadata on a plain shared-session message", async () => {
     chatState.activeSessionId = "sess-shared-plain"
     chatState.openSessionIds = ["sess-shared-plain"]

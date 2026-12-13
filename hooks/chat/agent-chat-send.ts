@@ -814,6 +814,9 @@ export async function runChatSend(
         : {}),
       ...(sharedMentions.length > 0 ? { mentions: sharedMentions } : {}),
       ...(callOptions?.promptPreamble ? { promptPreamble: callOptions.promptPreamble } : {}),
+      // What it answers, so every member's row shows the reply line and jumps
+      // to the message (audit C12).
+      ...(callOptions?.replyTo ? { replyTo: callOptions.replyTo } : {}),
       // Never `desktopElements`: a pinned control names a window on the
       // sender's desktop, so members get its label alone, read-only.
     }

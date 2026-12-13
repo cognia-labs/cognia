@@ -24,6 +24,7 @@ import { normalizeStoredMessageMedia } from "@/lib/chat/media/normalize-message-
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
+import { readReplyTo } from "@/lib/chat/reply-to"
 import {
   endSharedLive,
   noteSharedLiveEvent,
@@ -138,17 +139,20 @@ function payloadCreatedAt(payload: Record<string, unknown>, fallback: number): n
 
 /**
  * The message metadata a `message.created`/`message.corrected` payload is
- * allowed to project: the reference subset only (`mentions`,
- * `promptPreamble`). `pickReferenceMetadata` re-validates every entry — the
- * payload is remote input any member could shape, so a malformed value must
- * read as "absent", never as a broken row.
+ * allowed to project: the reference subset (`mentions`, `promptPreamble`),
+ * the message it replies to (`replyTo`) and its continuation. Each is
+ * re-validated — the payload is remote input any member could shape, so a
+ * malformed value must read as "absent", never as a broken row.
  */
 function payloadMessageMetadata(
   payload: Record<string, unknown>
 ): StoredMessage["metadata"] | undefined {
   const references = pickReferenceMetadata(payload.metadata)
+  const replyTo = readReplyTo({ metadata: payload.metadata })
   const continuation = pickChatContinuationMetadata(payload.metadata)
-  return references || continuation ? { ...references, ...continuation } : undefined
+  return references || replyTo || continuation
+    ? { ...references, ...(replyTo ? { replyTo } : {}), ...continuation }
+    : undefined
 }
 
 /** Author kinds that name a PERSON, and can therefore be impersonated. */

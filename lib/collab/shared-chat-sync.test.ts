@@ -1637,6 +1637,22 @@ describe("shared chat synchronization", () => {
     ).toMatchObject(metadata)
   })
 
+  it("projects the message a member's turn replies to", async () => {
+    // Audit C12: a shared reply kept its references but lost what it answered.
+    const replyTo = { messageId: "message_0", preview: "the plan" }
+    await syncSharedSession(
+      readerFor({
+        ...messageEvent,
+        payload: { ...(messageEvent.payload as Record<string, unknown>), metadata: { replyTo } },
+      }),
+      session.orgId,
+      session.id
+    )
+    expect(
+      (await getDb().messages.where("sessionId").equals("shared:shared_1").first())?.metadata
+    ).toEqual({ replyTo })
+  })
+
   it("drops malformed and non-reference keys from the payload metadata", async () => {
     // Remote input any member could shape: only `mentions`/`promptPreamble`
     // survive, each entry re-validated, and a malformed entry reads as absent.
@@ -1652,6 +1668,7 @@ describe("shared chat synchronization", () => {
               "garbage",
             ],
             promptPreamble: { not: "a summary" },
+            replyTo: { preview: "no target" },
             steer: { entryId: "forged" },
           },
         },
