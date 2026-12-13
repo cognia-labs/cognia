@@ -5,7 +5,7 @@ description: "A saved HTML or React Artifact can be installed on the desktop as 
 
 # ADR 0261 — An Artifact App runs a published revision in a window the Cognia host owns
 
-**Status:** Proposed
+**Status:** Accepted — partially implemented (2026-12-13): the TypeScript side (publications, installs, app data and snapshots, the deletion guard, the settings section and the App menu) landed in `c3e4463e52`. The native side (§6: `crates/cognia-desktop-entries`, `crates/cognia-artifact-apps`, the app window) is being built, and installing stays off in every build until it exists (`lib/artifact-app/flag.ts`).
 **Date:** 2026-11-26
 
 **Related:**
@@ -26,7 +26,7 @@ What exists today:
 - Artifacts are rows in the account database (`lib/artifacts/dexie-bridge.ts`). The database is encrypted with the account content cipher. The key is held only in the main WebView's JS memory, and only one database and one cipher are active at a time (`lib/accounts/content-cipher.ts:282-299`, `lib/db/schema.ts:2518`). Each runtime target has its own database. Artifacts produced on a remote Host are not mirrored locally.
 - Artifact IDs are global. `projectId` is optional, and a project only affects visibility (`stores/artifact/artifact-store.ts:527-563`).
 - Interactive HTML runs in a `sandbox="allow-scripts"` frame with an opaque origin (`components/artifacts/artifact-preview.tsx:1139`) and `connect-src 'none'` (`lib/artifacts/preview-utils.ts:290`). In such a frame, `localStorage` and `indexedDB` throw. No Artifact prompt mentions persistence. The permission to run scripts is an in-memory grant that lasts as long as one preview mount (`lib/artifacts/interactive-grant.ts`).
-- The main window's close button follows the `Ask` / `Tray` / `Quit` setting, and `Quit` ends the process (`src-tauri/src/window_behavior.rs:33-40`, `src-tauri/src/startup/shell.rs:190`).
+- The main window's close button follows the `Ask` / `Tray` / `Quit` setting, and `Quit` ends the process (`src-tauri/src/window_behavior.rs:36-46`, the `CloseRequested` handler in `src-tauri/src/startup/shell.rs:207-239`).
 - Deep links register `cognia` and `cn.cognia.app` (`src-tauri/tauri.conf.json:117-120`). The repository has no file association, shell link or AppUserModelID code anywhere.
 - `artifacts` and `artifactVersions` are portable backup tables (`lib/data-governance/table-catalog.ts:499-500`). Account sync does not include them.
 - `artifact_delete` is already a `consent: "ask"` tool (`lib/artifacts/module.ts:83`).
@@ -41,7 +41,7 @@ What exists today:
 - **App data** (`artifactAppData`, owned by `artifact-app`): keyed by `[artifactId, key]`, not by install, so a restored backup reconnects to a fresh install. Uninstalling clears it, and the user can export it first.
 - **Data snapshot** (`artifactAppDataSnapshots`, owned by `artifact-app`): keyed by `[artifactId, publicationId]`. It holds the whole data set as it was before that publication first wrote (§3). It is deleted when its publication leaves retention.
 
-The `artifact` module never imports `artifact-app`. Publishing goes through an `artifact` `api` entry that writes the publication and lets the caller add its own writes in the same Dexie transaction. That is how `artifact-app` moves the install pointer atomically. Deletion protection (§7) is a port, `artifact-install-guard`, that `artifact-app` provides. The `artifact` module, session cleanup and project cascades ask it through `requires: "artifact-install-guard?"`, and with no provider nothing is protected. The toolbar menu items and the combined review action arrive as `artifact-app` UI slot contributions. If the toolbar or the review has no canonical extension point yet, one is added.
+The `artifact` module never imports `artifact-app`. Publishing goes through an `artifact` `api` entry that writes the publication and lets the caller add its own writes in the same Dexie transaction. That is how `artifact-app` moves the install pointer atomically. Deletion protection (§7) is a port, `artifact-installs`, that `artifact-app` provides. The `artifact` module, session cleanup and project cascades ask it through `requires: "artifact-installs?"`, and with no provider nothing is protected. The toolbar menu items and the combined review action arrive as `artifact-app` UI slot contributions. If the toolbar or the review has no canonical extension point yet, one is added.
 
 None of these records, the storage protocol, the export file or the native receipt carries a format, ABI or schema version field. Only the current shape exists. If a host upgrade breaks an old publication, the launch handshake fails within its deadline, the app shows an error state, and the user can republish.
 

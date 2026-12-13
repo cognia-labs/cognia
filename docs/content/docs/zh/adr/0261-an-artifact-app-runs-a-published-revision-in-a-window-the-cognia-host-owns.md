@@ -5,7 +5,7 @@ description: "已保存的 HTML 或 React Artifact 可以安装为桌面上的 A
 
 # ADR 0261 — Artifact 应用在 Cognia 宿主拥有的窗口里运行已发布版本
 
-**状态：** 提议中
+**状态：** 已接受——部分实现（2026-12-13）：TypeScript 侧（发布记录、安装实例、应用数据和快照、删除保护、设置分区和应用菜单）已在 `c3e4463e52` 合入；原生侧（§6：`crates/cognia-desktop-entries`、`crates/cognia-artifact-apps`、应用窗口）正在构建，在它完成之前，所有构建都关闭安装（`lib/artifact-app/flag.ts`）。
 **日期：** 2026-11-26
 
 **相关：**
@@ -26,7 +26,7 @@ description: "已保存的 HTML 或 React Artifact 可以安装为桌面上的 A
 - Artifact 是账户数据库里的行（`lib/artifacts/dexie-bridge.ts`）。这个库用账户内容密钥加密，而密钥只存在主 WebView 的 JS 内存里，并且同一时刻只能激活一个数据库和一份密钥（`lib/accounts/content-cipher.ts:282-299`、`lib/db/schema.ts:2518`）。每个运行目标都有自己的数据库，远端 Host 上产生的 Artifact 不会镜像到本机。
 - Artifact ID 全局唯一。`projectId` 是可选字段，项目只影响可见性（`stores/artifact/artifact-store.ts:527-563`）。
 - 交互式 HTML 在 `sandbox="allow-scripts"` 的不透明源框架中运行（`components/artifacts/artifact-preview.tsx:1139`），CSP 设为 `connect-src 'none'`（`lib/artifacts/preview-utils.ts:290`）。在这样的框架里访问 `localStorage` 或 `indexedDB` 会抛异常。目前没有任何 Artifact 提示词提到持久化。运行授权保存在内存里，只在一次预览挂载期间有效（`lib/artifacts/interactive-grant.ts`）。
-- 主窗口的关闭按钮遵循 `Ask`／`Tray`／`Quit` 设置，选 `Quit` 会结束进程（`src-tauri/src/window_behavior.rs:33-40`、`src-tauri/src/startup/shell.rs:190`）。
+- 主窗口的关闭按钮遵循 `Ask`／`Tray`／`Quit` 设置，选 `Quit` 会结束进程（`src-tauri/src/window_behavior.rs:36-46`，以及 `src-tauri/src/startup/shell.rs:207-239` 的 `CloseRequested` 处理）。
 - Deep link 注册了 `cognia` 和 `cn.cognia.app` 两个 scheme（`src-tauri/tauri.conf.json:117-120`）。仓库里没有任何文件关联、Shell Link 或 AppUserModelID 的代码。
 - `artifacts` 和 `artifactVersions` 属于可移植备份表（`lib/data-governance/table-catalog.ts:499-500`），不在账户同步范围内。
 - `artifact_delete` 已经是 `consent: "ask"` 的工具（`lib/artifacts/module.ts:83`）。
@@ -41,7 +41,7 @@ description: "已保存的 HTML 或 React Artifact 可以安装为桌面上的 A
 - **应用数据**（`artifactAppData`，归 `artifact-app`）：以 `[artifactId, key]` 为键，而不是以安装为键，这样从备份恢复后重新安装就能接上原来的数据。卸载时清空，卸载前可以先导出。
 - **数据快照**（`artifactAppDataSnapshots`，归 `artifact-app`）：以 `[artifactId, publicationId]` 为键，保存该发布记录第一次写入之前的整份数据（见 §3）。发布记录移出保留范围时，对应的快照一并删除。
 
-`artifact` 模块不导入 `artifact-app`。发布通过 `artifact` 的 `api` 入口完成：它写入发布记录，并允许调用方在同一个 Dexie 事务里追加自己的写入，`artifact-app` 就是借此原子地切换安装指针。删除保护（§7）是 `artifact-app` 提供的端口 `artifact-install-guard`，`artifact` 模块、会话清理和项目级联都以 `requires: "artifact-install-guard?"` 来询问它；没有提供方时，不做任何保护。工具栏菜单项和审阅界面里的合并按钮，作为 `artifact-app` 的 UI slot 贡献接入。如果工具栏或审阅界面目前还没有 canonical extension point，就新增一个。
+`artifact` 模块不导入 `artifact-app`。发布通过 `artifact` 的 `api` 入口完成：它写入发布记录，并允许调用方在同一个 Dexie 事务里追加自己的写入，`artifact-app` 就是借此原子地切换安装指针。删除保护（§7）是 `artifact-app` 提供的端口 `artifact-installs`，`artifact` 模块、会话清理和项目级联都以 `requires: "artifact-installs?"` 来询问它；没有提供方时，不做任何保护。工具栏菜单项和审阅界面里的合并按钮，作为 `artifact-app` 的 UI slot 贡献接入。如果工具栏或审阅界面目前还没有 canonical extension point，就新增一个。
 
 以上记录，连同存储协议、导出文件和原生收据，都不带格式、ABI 或 schema 版本字段，只存在当前这一种形状。如果宿主升级后某个旧发布记录跑不起来，启动握手会在截止时间内失败，应用进入错误态，用户可以重新发布。
 
