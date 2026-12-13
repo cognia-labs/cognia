@@ -37,8 +37,12 @@ import type {
 } from "./entity-sources"
 import {
   ENTITY_MENTION_RESULT_LIMIT,
+  historyIndexReader,
+  historyPeriodBounds,
   listableSessionTitles,
   listedSessionIds,
+  refinedLimit,
+  refinedPageCount,
 } from "./entity-sources"
 import { contentFingerprint } from "./content-fingerprint"
 import {
@@ -210,7 +214,7 @@ function promptIdentity(text: string): string {
 }
 
 /**
- * The prompts a list offers, gathered hit by hit until the page is full.
+ * The prompts a list offers, gathered hit by hit until it holds `wanted`.
  *
  * A hit counts once its canonical row is the user's own words, visible to
  * them, not a repeat of words already listed, and — for a query — contains
@@ -223,10 +227,13 @@ class PromptCollector {
   readonly records: PromptRecord[] = []
   private readonly seen = new Set<string>()
 
-  constructor(private readonly needle: string) {}
+  constructor(
+    private readonly needle: string,
+    private readonly wanted: number
+  ) {}
 
   get full(): boolean {
-    return this.records.length >= ENTITY_MENTION_RESULT_LIMIT
+    return this.records.length >= this.wanted
   }
 
   async add(hits: readonly PromptHit[]): Promise<void> {
@@ -253,9 +260,17 @@ class PromptCollector {
   }
 }
 
+/** What a read of prompts says about the rest: its coverage, and whether it stopped early. */
+interface PromptRead {
+  coverage?: EntityMentionCoverage
+  /** The read stopped before it ran out, so another page may list more. */
+  stoppedEarly?: boolean
+}
+
 /**
  * Candidates for `@prompt:` — the newest prompts for an empty query, the
- * engine's ranked `user` hits otherwise.
+ * engine's ranked `user` hits otherwise, and a conversation's own prompts in
+ * order when the list is narrowed to one.
  *
  * The caller owns the short-query floor and the index flush, as it does for
  * `@msg:`; this reads rows and applies the rules that are the prompt's own.
@@ -265,32 +280,42 @@ export async function searchOwnPrompts(
   query: string,
   ctx: EntityMentionContext
 ): Promise<EntityMentionSearchPage> {
-  const collector = new PromptCollector(query.trim().toLowerCase())
-  const coverage = query
-    ? await collectRankedPrompts(query, ctx, collector)
-    : await collectRecentPrompts(ctx, collector)
+  const limit = refinedLimit(ctx)
+  const needle = query.trim().toLowerCase()
+  // One prompt past the page says whether another page has anything.
+  const collector = new PromptCollector(needle, limit + 1)
+  const read =
+    query && !ctx.refine?.sourceSessionId
+      ? await collectRankedPrompts(query, ctx, collector)
+      : await collectWalkedPrompts(needle, ctx, collector)
   const scope = { projectId: ctx.projectId ?? null }
+  const listed = collector.records.slice(0, limit)
   const titles = await listableSessionTitles(
-    collector.records.map((record) => record.sessionId),
+    listed.map((record) => record.sessionId),
     scope
   )
-  const candidates = collector.records.flatMap((record) => {
+  const candidates = listed.flatMap((record) => {
     const title = titles.get(record.sessionId)
     return title === undefined ? [] : [promptCandidate(record, title)]
   })
-  return { candidates, ...(coverage ? { coverage } : {}) }
+  const more = collector.records.length > limit || read.stoppedEarly === true
+  return {
+    candidates,
+    ...(read.coverage ? { coverage: read.coverage } : {}),
+    ...(more ? { more } : {}),
+  }
 }
 
 async function collectRankedPrompts(
   query: string,
   ctx: EntityMentionContext,
   collector: PromptCollector
-): Promise<EntityMentionCoverage | undefined> {
+): Promise<PromptRead> {
   const [{ searchChatHistory }, { pendingSearchRows }] = await Promise.all([
     import("@/lib/chat/search/engine"),
     import("@/lib/chat/search/pending-rows"),
   ])
-  const asked = ENTITY_MENTION_RESULT_LIMIT * PROMPT_CANDIDATE_OVERFETCH
+  const asked = (refinedLimit(ctx) + 1) * PROMPT_CANDIDATE_OVERFETCH
   const outcome = await searchChatHistory(
     {
       query,
@@ -303,62 +328,56 @@ async function collectRankedPrompts(
       // before workspaces existed is listed when the query is empty, so it is
       // found when the query names it.
       ...(ctx.projectId ? { projectId: ctx.projectId, includeUnscoped: true } : {}),
+      ...historyPeriodBounds(ctx.refine?.period),
     },
     { pendingRows: pendingSearchRows, ...(ctx.signal ? { signal: ctx.signal } : {}) }
   )
   await collector.add(outcome.results)
-  if (outcome.indexIncomplete) return "indexing"
-  return !collector.full && (outcome.moreOlderHistory || outcome.results.length >= asked)
-    ? "partial"
-    : undefined
+  const stoppedEarly = outcome.moreOlderHistory || outcome.results.length >= asked
+  if (outcome.indexIncomplete) return { coverage: "indexing", stoppedEarly }
+  return !collector.full && stoppedEarly ? { coverage: "partial", stoppedEarly } : { stoppedEarly }
 }
 
 /**
- * The newest prompts, read page by page so rows from conversations the list
- * never offers cannot fill the read and hide an offerable one behind them.
+ * Prompts read off the index newest first, inside what the list was narrowed
+ * to, page by page so rows from conversations the list never offers cannot
+ * fill the read and hide an offerable one behind them.
  */
-async function collectRecentPrompts(
+async function collectWalkedPrompts(
+  needle: string,
   ctx: EntityMentionContext,
   collector: PromptCollector
-): Promise<EntityMentionCoverage | undefined> {
-  const { getChatSearchState, scanOlderChatSearchText } = await import("@/lib/db/chat-search-text")
+): Promise<PromptRead> {
   const page = ENTITY_MENTION_RESULT_LIMIT * PROMPT_CANDIDATE_OVERFETCH
-  let cursor: number | { createdAt: number; messageId: string } = Number.MAX_SAFE_INTEGER
+  const budget = PROMPT_RECENT_SCAN_BUDGET * refinedPageCount(ctx)
+  const reader = historyIndexReader(ctx.refine)
   let examined = 0
-  for (;;) {
-    if (collector.full) return undefined
-    if (examined >= PROMPT_RECENT_SCAN_BUDGET) return "partial"
+  while (!collector.full && !reader.exhausted && examined < budget) {
     ctx.signal?.throwIfAborted()
-    const read: { sessionId: string; messageId: string; createdAt: number }[] = []
-    const hits: PromptHit[] = []
-    await scanOlderChatSearchText(cursor, (row) => {
-      examined++
-      read.push(row)
-      // A pre-isolation row (`projectId: ""`) stays reachable from inside a
-      // workspace, as it does for `@msg:`.
-      if (
+    const read = await reader.next(Math.min(page, budget - examined))
+    examined += read.length
+    // A pre-isolation row (`projectId: ""`) stays reachable from inside a
+    // workspace, as it does for `@msg:`.
+    const hits = read.filter(
+      (row) =>
         row.role === "user" &&
-        (!ctx.projectId || !row.projectId || row.projectId === ctx.projectId)
-      ) {
-        hits.push({ sessionId: row.sessionId, messageId: row.messageId })
-      }
-      return hits.length < page && examined < PROMPT_RECENT_SCAN_BUDGET
-    })
-    const last = read[read.length - 1]
-    if (!last) {
-      return (await getChatSearchState()).complete ? undefined : "indexing"
-    }
+        (!ctx.projectId || !row.projectId || row.projectId === ctx.projectId) &&
+        (!needle || row.text.toLowerCase().includes(needle))
+    )
+    if (hits.length === 0) continue
     // The index rows know nothing about exposure or archiving; the engine path
     // applies both itself.
     const listed = await listedSessionIds(
       hits.map((hit) => hit.sessionId),
       { projectId: ctx.projectId ?? null }
     )
-    await collector.add(hits.filter((hit) => listed.has(hit.sessionId)))
-    if (hits.length < page && examined < PROMPT_RECENT_SCAN_BUDGET) {
-      if (collector.full) return undefined
-      return (await getChatSearchState()).complete ? undefined : "indexing"
-    }
-    cursor = { createdAt: last.createdAt, messageId: last.messageId }
+    await collector.add(
+      hits
+        .filter((hit) => listed.has(hit.sessionId))
+        .map((hit) => ({ sessionId: hit.sessionId, messageId: hit.messageId }))
+    )
   }
+  if (collector.full) return {}
+  if (!reader.exhausted) return { coverage: "partial", stoppedEarly: true }
+  return (await reader.complete()) ? {} : { coverage: "indexing" }
 }

@@ -9159,7 +9159,29 @@
           "teammate": "teammate"
         },
         "entityPartial": "Only the most recent part of history was read. Type more of what you’re looking for to reach further back.",
+        "entityPartialMore": "Only part of the history was read. Show more to keep looking.",
+        "entityPeriod": {
+          "any": "Any time",
+          "month": "Past month",
+          "older": "Over a year ago",
+          "week": "Past week",
+          "year": "Past year"
+        },
+        "entityPeriodLabel": "How far back",
         "entityReferenceHint": "reference",
+        "entityRefineLabel": "Narrow the list",
+        "entityScopeAction": "Only this conversation",
+        "entityScopeChip": "In {title}",
+        "entityScopeChipUntitled": "In one conversation",
+        "entityScopeClear": "Show every conversation",
+        "entityScopeHint": "Pick a row's filter button to stay in its conversation.",
+        "entityShowMore": "Show more",
+        "entitySpeaker": {
+          "any": "Anyone",
+          "assistant": "Assistant",
+          "user": "You"
+        },
+        "entitySpeakerLabel": "Whose messages",
         "entityStaged": "Attached “{title}” to your next message.",
         "entityTargetMoved": "“{title}” was not attached: you left the draft it was picked for.",
         "entityTitle": "Reference a record",

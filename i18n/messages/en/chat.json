@@ -905,7 +905,29 @@
       "wfNodeTitle": "Reference a node",
       "workspaceEmpty": "Workspace is empty.",
       "workspaceMissing": "Set a working directory in conversation settings to use @-references.",
-      "workspaceUnreachable": "File references need a paired device. Files appear once one is connected."
+      "workspaceUnreachable": "File references need a paired device. Files appear once one is connected.",
+      "entityRefineLabel": "Narrow the list",
+      "entityScopeAction": "Only this conversation",
+      "entityScopeChip": "In {title}",
+      "entityScopeChipUntitled": "In one conversation",
+      "entityScopeClear": "Show every conversation",
+      "entityScopeHint": "Pick a row's filter button to stay in its conversation.",
+      "entitySpeakerLabel": "Whose messages",
+      "entitySpeaker": {
+        "any": "Anyone",
+        "user": "You",
+        "assistant": "Assistant"
+      },
+      "entityPeriodLabel": "How far back",
+      "entityPeriod": {
+        "any": "Any time",
+        "week": "Past week",
+        "month": "Past month",
+        "year": "Past year",
+        "older": "Over a year ago"
+      },
+      "entityShowMore": "Show more",
+      "entityPartialMore": "Only part of the history was read. Show more to keep looking."
     },
     "presets": {
       "applied": "Applied preset \"{name}\".",

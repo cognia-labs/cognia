@@ -49,12 +49,14 @@ import {
   CircleDotIcon,
   CircleHelpIcon,
   ClipboardListIcon,
+  ChevronDownIcon,
   CornerDownRightIcon,
   DatabaseIcon,
   FileCode2Icon,
   GitBranchIcon,
   FileIcon,
   HistoryIcon,
+  ListFilterIcon,
   ListPlusIcon,
   MessageCircleMoreIcon,
   MessagesSquareIcon,
@@ -79,6 +81,7 @@ import {
   UserRoundPenIcon,
   WandSparklesIcon,
   PenLineIcon,
+  XIcon,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
@@ -93,10 +96,16 @@ import {
 import { isWorkspaceSearchReachable, searchWorkspace } from "@/lib/files/workspace-search"
 import { useRemoteDocSearch } from "@/hooks/chat/use-remote-doc-search"
 import { useEntityMentionSearch } from "@/hooks/chat/use-entity-mention-search"
-import type {
-  EntityMentionCandidate,
-  EntityMentionContext,
-  EntityMentionCoverage,
+import {
+  ENTITY_MENTION_MAX_PAGES,
+  HISTORY_PERIODS,
+  referenceSessionTitle,
+  type EntityMentionCandidate,
+  type EntityMentionContext,
+  type EntityMentionCoverage,
+  type EntityMentionRefinementKind,
+  type HistoryPeriod,
+  type HistorySpeaker,
 } from "@/lib/chat/mentions/entity-sources"
 import type { RemoteDocRef } from "@/lib/docs-providers"
 import type { WorkspaceEntry } from "@/lib/files/types"
@@ -497,14 +506,97 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
     namespace: trigger?.kind === "doc" ? (trigger.namespace ?? null) : null,
     query: trigger?.kind === "doc" ? trigger.query : "",
   })
+  // What the person narrowed a history list to (`@msg:` / `@prompt:` / `^`),
+  // kept for one picking session: a new `@` token or another namespace starts
+  // from the whole list, and a changed query from its first page. Derived
+  // from a keyed state rather than reset in an effect, so a stale narrowing
+  // never reaches one search before the reset lands.
+  const entityNamespace = trigger?.kind === "entity" ? (trigger.namespace ?? null) : null
+  const entityQuery = trigger?.kind === "entity" ? trigger.query.trim() : ""
+  const refineSession = `${trigger?.tokenStart ?? ""}\u0000${entityNamespace ?? ""}`
+  const [refineState, setRefineState] = useState<EntityRefineState>(() => ({
+    session: refineSession,
+    query: entityQuery,
+    refine: NO_ENTITY_REFINE,
+    pages: 1,
+  }))
+  const entityRefine = refineState.session === refineSession ? refineState.refine : NO_ENTITY_REFINE
+  const entityPages =
+    refineState.session === refineSession && refineState.query === entityQuery
+      ? refineState.pages
+      : 1
   // Local records (`@memory:` / `@issue:` / …). Same unconditional-call reason
   // as `docSearch` above: the trigger kind changes on every keystroke and hooks
   // cannot be conditional, so a null namespace is the "inactive" signal.
   const entitySearch = useEntityMentionSearch({
-    namespace: trigger?.kind === "entity" ? (trigger.namespace ?? null) : null,
+    namespace: entityNamespace,
     query: trigger?.kind === "entity" ? trigger.query : "",
     context: entityContext ?? {},
+    refine: {
+      ...(entityRefine.source ? { sourceSessionId: entityRefine.source.id } : {}),
+      ...(entityRefine.speaker ? { speaker: entityRefine.speaker } : {}),
+      ...(entityRefine.period ? { period: entityRefine.period } : {}),
+      pages: entityPages,
+    },
   })
+  // Each change starts the list from its first page, and hands the keyboard
+  // back to the draft, where ↑/↓ and Enter work the list.
+  const narrowEntities = useCallback(
+    (change: Partial<EntityPanelRefine>) => {
+      setRefineState((prev) => ({
+        session: refineSession,
+        query: entityQuery,
+        refine: { ...(prev.session === refineSession ? prev.refine : NO_ENTITY_REFINE), ...change },
+        pages: 1,
+      }))
+      inputRef?.current?.focus()
+    },
+    [entityQuery, inputRef, refineSession]
+  )
+  const showMoreEntities = useCallback(() => {
+    setRefineState((prev) => {
+      const same = prev.session === refineSession
+      const pages = same && prev.query === entityQuery ? prev.pages : 1
+      return {
+        session: refineSession,
+        query: entityQuery,
+        refine: same ? prev.refine : NO_ENTITY_REFINE,
+        pages: Math.min(pages + 1, ENTITY_MENTION_MAX_PAGES),
+      }
+    })
+  }, [entityQuery, refineSession])
+  // Narrow to the conversation a row came from. A `@msg:` row is titled by
+  // it; the others are titled by what they hold, so the chip asks for the
+  // conversation's title once.
+  const entityContextProjectId = entityContext?.projectId
+  const entityContextSessionId = entityContext?.sessionId
+  const narrowToSource = useCallback(
+    (item: PopoverItem) => {
+      if (item.kind !== "entity" || !item.candidate.sourceSessionId) return
+      const id = item.candidate.sourceSessionId
+      const known = item.candidate.entityKind === "message" ? item.candidate.title : undefined
+      narrowEntities({ source: { id, ...(known ? { title: known } : {}) } })
+      if (known) return
+      void referenceSessionTitle(id, {
+        projectId: entityContextProjectId,
+        sessionId: entityContextSessionId,
+      })
+        .then((title) => {
+          if (!title) return
+          setRefineState((prev) =>
+            prev.refine.source?.id === id
+              ? { ...prev, refine: { ...prev.refine, source: { id, title } } }
+              : prev
+          )
+        })
+        .catch(() => undefined)
+    },
+    [entityContextProjectId, entityContextSessionId, narrowEntities]
+  )
+  const offersSourceScope =
+    trigger?.kind === "entity" &&
+    entitySearch.refinements.includes("source") &&
+    !entityRefine.source
   const [highlight, setHighlight] = useState(0)
   const [slashSearch, setSlashSearch] = useState<string | null>(null)
   // The async file-search produces an `ItemList` over time; for slash, memory
@@ -1156,6 +1248,13 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
             {displayList.loading ? <span>{t("searchingShort")}</span> : null}
           </div>
         )}
+        {trigger?.kind === "entity" && entitySearch.refinements.length > 0 ? (
+          <EntityRefineBar
+            kinds={entitySearch.refinements}
+            refine={entityRefine}
+            onChange={narrowEntities}
+          />
+        ) : null}
         {displayList.error ? (
           <div className="px-3 py-3 text-sm text-destructive">{displayList.error}</div>
         ) : displayList.items.length === 0 && !bashHintIsTheWholePanel ? (
@@ -1178,18 +1277,38 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
             onPick={onPick}
             onTogglePin={onTogglePin}
             onPickAsText={pickAsText}
+            onNarrowToSource={offersSourceScope ? narrowToSource : undefined}
             sessionId={entityContext?.sessionId ?? undefined}
             listboxId={listboxId}
             listboxLabelId={listboxLabelId}
             onListboxRendered={reportListbox}
           />
         )}
+        {trigger?.kind === "entity" &&
+        entitySearch.settled &&
+        entitySearch.more &&
+        entityPages < ENTITY_MENTION_MAX_PAGES ? (
+          <button
+            type="button"
+            className="flex w-full items-center justify-center gap-1.5 border-t px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground motion-reduce:transition-none"
+            data-testid="composer-entity-more"
+            // The draft keeps focus, so ↑/↓ go on working the longer list.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={showMoreEntities}
+          >
+            <ChevronDownIcon aria-hidden className="size-3.5" />
+            {t("entityShowMore")}
+          </button>
+        ) : null}
         {trigger?.kind === "bash" ? <BashHint query={trigger.query} /> : null}
         {trigger?.kind === "entity" && entitySearch.reach === "device-copy" ? (
           <EntityDeviceCopyNotice />
         ) : null}
         {trigger?.kind === "entity" && entitySearch.settled && entitySearch.coverage ? (
-          <EntityCoverageNotice coverage={entitySearch.coverage} />
+          <EntityCoverageNotice
+            coverage={entitySearch.coverage}
+            more={entitySearch.more && entityPages < ENTITY_MENTION_MAX_PAGES}
+          />
         ) : null}
         {trigger?.kind === "entity" && offersInsertText ? <EntityInsertHint /> : null}
         {trigger?.kind === "doc" && docSearch.hostSupported && docSearch.accounts?.length ? (
@@ -1473,6 +1592,8 @@ interface PopoverRowsProps {
   onPick: (item: PopoverItem) => void
   onTogglePin?: (name: string) => void
   onPickAsText: (item: PopoverItem) => void
+  /** Narrow a history list to the conversation a row came from; absent when it cannot be. */
+  onNarrowToSource?: (item: PopoverItem) => void
   sessionId?: string
   /** The listbox's id; each option's derives from it (`optionIdOf`). */
   listboxId: string
@@ -1573,6 +1694,7 @@ function itemRowProps(row: Extract<PopoverRow, { kind: "item" }>, props: Popover
         pinned={item.kind === "slash" ? props.pinnedSet.has(item.command.name) : false}
         onTogglePin={props.onTogglePin}
         onPickAsText={props.onPickAsText}
+        onNarrowToSource={props.onNarrowToSource}
         sessionId={props.sessionId}
       />
     ),
@@ -1768,6 +1890,7 @@ const ItemRow = memo(function ItemRow({
   pinned,
   onTogglePin,
   onPickAsText,
+  onNarrowToSource,
   sessionId,
 }: {
   item: PopoverItem
@@ -1776,6 +1899,8 @@ const ItemRow = memo(function ItemRow({
   onTogglePin?: (name: string) => void
   /** Take a record that carries `insertText` as text rather than as a chip. */
   onPickAsText?: (item: PopoverItem) => void
+  /** Narrow a history list to the conversation this row came from. */
+  onNarrowToSource?: (item: PopoverItem) => void
 }) {
   const t = useTranslations("chat.composer.popover")
   const tMemory = useTranslations("chat.composer.memory")
@@ -1963,6 +2088,29 @@ const ItemRow = memo(function ItemRow({
             <TextCursorInputIcon className="size-3.5" />
           </button>
         ) : null}
+        {candidate.sourceSessionId && onNarrowToSource ? (
+          <button
+            type="button"
+            aria-label={t("entityScopeAction")}
+            title={t("entityScopeAction")}
+            data-slot="entity-narrow-source"
+            className={cn(
+              "shrink-0 rounded p-0.5 text-muted-foreground transition-opacity hover:text-foreground",
+              !candidate.subtitle && !candidate.insertText && "ml-auto",
+              // The insert button's reveal: on row hover or keyboard highlight,
+              // always on touch.
+              "opacity-0 group-hover/row:opacity-100 group-data-[active=true]/row:opacity-100 [@media(hover:none)]:opacity-100"
+            )}
+            onMouseDown={(e) => {
+              // The row's own mousedown would stage the chip underneath.
+              e.preventDefault()
+              e.stopPropagation()
+              onNarrowToSource(item)
+            }}
+          >
+            <ListFilterIcon className="size-3.5" />
+          </button>
+        ) : null}
       </>
     )
   }
@@ -2094,6 +2242,131 @@ function BashHint({ query }: { query: string }) {
   )
 }
 
+/** What the panel narrowed a history list to; the conversation carries the title its chip shows. */
+interface EntityPanelRefine {
+  source?: { id: string; title?: string }
+  speaker?: HistorySpeaker
+  period?: HistoryPeriod
+}
+
+const NO_ENTITY_REFINE: EntityPanelRefine = {}
+
+/** The narrowing and the pages asked for, keyed by the picking session and query they belong to. */
+interface EntityRefineState {
+  session: string
+  query: string
+  refine: EntityPanelRefine
+  pages: number
+}
+
+const ANY = "any"
+
+/**
+ * The controls that narrow a history list — the conversation it was narrowed
+ * to (set from a row, cleared here), whose messages, and how far back. Only
+ * the ones the source offers are shown.
+ */
+function EntityRefineBar({
+  kinds,
+  refine,
+  onChange,
+}: {
+  kinds: readonly EntityMentionRefinementKind[]
+  refine: EntityPanelRefine
+  onChange: (change: Partial<EntityPanelRefine>) => void
+}) {
+  const t = useTranslations("chat.composer.popover")
+  // A select's mousedown must not blur the draft and dismiss the panel before
+  // the click lands — as for the document account picker.
+  const keepPanel = (event: ReactMouseEvent) => event.stopPropagation()
+  return (
+    <div
+      role="group"
+      aria-label={t("entityRefineLabel")}
+      className="flex flex-wrap items-center gap-1.5 border-b bg-muted/10 px-3 py-1.5 text-[11px] text-muted-foreground"
+      data-testid="composer-entity-refine"
+    >
+      <ListFilterIcon aria-hidden className="size-3.5 shrink-0" />
+      {kinds.includes("source") && refine.source ? (
+        <span
+          className="inline-flex min-w-0 max-w-56 items-center gap-1 rounded-md border bg-background px-1.5 py-0.5 text-foreground"
+          data-testid="composer-entity-scope"
+        >
+          <MessagesSquareIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+          <span className="truncate">
+            {refine.source.title
+              ? t("entityScopeChip", { title: refine.source.title })
+              : t("entityScopeChipUntitled")}
+          </span>
+          <button
+            type="button"
+            aria-label={t("entityScopeClear")}
+            title={t("entityScopeClear")}
+            className="shrink-0 rounded text-muted-foreground hover:text-foreground"
+            data-testid="composer-entity-scope-clear"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onChange({ source: undefined })}
+          >
+            <XIcon className="size-3" />
+          </button>
+        </span>
+      ) : null}
+      {kinds.includes("speaker") ? (
+        <Select
+          value={refine.speaker ?? ANY}
+          onValueChange={(value) =>
+            onChange({ speaker: value === ANY ? undefined : (value as HistorySpeaker) })
+          }
+        >
+          <SelectTrigger
+            size="sm"
+            aria-label={t("entitySpeakerLabel")}
+            className="h-6 border-none bg-transparent px-1 text-[11px] shadow-none"
+            data-testid="composer-entity-speaker"
+            onMouseDown={keepPanel}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANY}>{t("entitySpeaker.any")}</SelectItem>
+            <SelectItem value="user">{t("entitySpeaker.user")}</SelectItem>
+            <SelectItem value="assistant">{t("entitySpeaker.assistant")}</SelectItem>
+          </SelectContent>
+        </Select>
+      ) : null}
+      {kinds.includes("period") ? (
+        <Select
+          value={refine.period ?? ANY}
+          onValueChange={(value) =>
+            onChange({ period: value === ANY ? undefined : (value as HistoryPeriod) })
+          }
+        >
+          <SelectTrigger
+            size="sm"
+            aria-label={t("entityPeriodLabel")}
+            className="h-6 border-none bg-transparent px-1 text-[11px] shadow-none"
+            data-testid="composer-entity-period"
+            onMouseDown={keepPanel}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANY}>{t("entityPeriod.any")}</SelectItem>
+            {HISTORY_PERIODS.map((period) => (
+              <SelectItem key={period} value={period}>
+                {t(`entityPeriod.${period}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      {kinds.includes("source") && !refine.source ? (
+        <span className="truncate">{t("entityScopeHint")}</span>
+      ) : null}
+    </div>
+  )
+}
+
 /**
  * History on a paired device is asked of the host; when the host could not
  * answer, the list came from the fragment synced here and must say so — a
@@ -2118,7 +2391,14 @@ function EntityDeviceCopyNotice() {
  * indexed (the list refreshes as it is), or the read stopped at its budget
  * (a more specific query reaches further).
  */
-function EntityCoverageNotice({ coverage }: { coverage: EntityMentionCoverage }) {
+function EntityCoverageNotice({
+  coverage,
+  more = false,
+}: {
+  coverage: EntityMentionCoverage
+  /** A further page reads further back, so the note points at it. */
+  more?: boolean
+}) {
   const t = useTranslations("chat.composer.popover")
   return (
     <div
@@ -2128,7 +2408,11 @@ function EntityCoverageNotice({ coverage }: { coverage: EntityMentionCoverage })
       role="status"
     >
       <HistoryIcon aria-hidden className="mt-px size-3.5 shrink-0" />
-      <span>{t(coverage === "indexing" ? "entityIndexing" : "entityPartial")}</span>
+      <span>
+        {t(
+          coverage === "indexing" ? "entityIndexing" : more ? "entityPartialMore" : "entityPartial"
+        )}
+      </span>
     </div>
   )
 }

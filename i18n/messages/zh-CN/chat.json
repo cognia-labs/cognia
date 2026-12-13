@@ -905,7 +905,29 @@
       "wfNodeTitle": "引用一个节点",
       "workspaceEmpty": "工作区为空。",
       "workspaceMissing": "请在对话设置中配置工作目录后再使用 @ 引用。",
-      "workspaceUnreachable": "文件引用需要已配对的设备，连接后即可看到文件。"
+      "workspaceUnreachable": "文件引用需要已配对的设备，连接后即可看到文件。",
+      "entityRefineLabel": "缩小范围",
+      "entityScopeAction": "只看这个会话",
+      "entityScopeChip": "在「{title}」中",
+      "entityScopeChipUntitled": "在指定会话中",
+      "entityScopeClear": "显示所有会话",
+      "entityScopeHint": "点某一行的筛选按钮，即可只看它所在的会话。",
+      "entitySpeakerLabel": "谁说的",
+      "entitySpeaker": {
+        "any": "所有人",
+        "user": "你",
+        "assistant": "助手"
+      },
+      "entityPeriodLabel": "时间范围",
+      "entityPeriod": {
+        "any": "不限时间",
+        "week": "最近一周",
+        "month": "最近一个月",
+        "year": "最近一年",
+        "older": "一年以前"
+      },
+      "entityShowMore": "显示更多",
+      "entityPartialMore": "只读取了部分历史。点“显示更多”继续查找。"
     },
     "presets": {
       "applied": "已套用预设「{name}」。",

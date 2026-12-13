@@ -17,6 +17,11 @@ import type { RouteOption } from "@/hooks/chat/use-route-targets"
 import { resolveComposerPopoverBoundary } from "./composer/composer-popover-boundary"
 
 jest.mock("@/hooks/chat/use-entity-mention-search", () => ({ useEntityMentionSearch: jest.fn() }))
+const mockReferenceSessionTitle = jest.fn()
+jest.mock("@/lib/chat/mentions/entity-sources", () => ({
+  ...jest.requireActual("@/lib/chat/mentions/entity-sources"),
+  referenceSessionTitle: (...args: unknown[]) => mockReferenceSessionTitle(...args),
+}))
 jest.mock("./composer/composer-popover-boundary", () => {
   const actual = jest.requireActual("./composer/composer-popover-boundary")
   return {
@@ -60,6 +65,8 @@ beforeEach(() => {
     reach: null,
     coverage: null,
     settled: true,
+    more: false,
+    refinements: [],
   })
 })
 
@@ -322,6 +329,8 @@ describe("ComposerPopover — reference modes", () => {
       reach: null,
       coverage: null,
       settled: true,
+      more: false,
+      refinements: [],
     }
     jest.mocked(useEntityMentionSearch).mockReturnValue(state)
     const view = mount("entity")
@@ -350,6 +359,8 @@ describe("ComposerPopover — reference modes", () => {
       reach: "device-copy" as const,
       coverage: null,
       settled: true,
+      more: false,
+      refinements: [],
     }
     jest.mocked(useEntityMentionSearch).mockReturnValue(state)
     const view = mount("entity")
@@ -383,6 +394,8 @@ describe("ComposerPopover — reference modes", () => {
       reach: null,
       coverage,
       settled: true,
+      more: false,
+      refinements: [],
     }
     jest.mocked(useEntityMentionSearch).mockReturnValue(state)
     const view = mount("entity", {}, "kestrel")
@@ -797,6 +810,8 @@ describe("ComposerPopover — a record taken as text", () => {
       reach: null,
       coverage: null,
       settled: true,
+      more: false,
+      refinements: [],
     })
     return setup({ kind: "entity", namespace: "prompt:", query: "", tokenStart: 0, tokenEnd: 8 })
   }
@@ -812,6 +827,8 @@ describe("ComposerPopover — a record taken as text", () => {
       reach: null,
       coverage: null,
       settled: false,
+      more: false,
+      refinements: [],
     })
     const { ref, onPick } = setup({
       kind: "entity",
@@ -1982,5 +1999,174 @@ describe("ComposerPopover — a large command list", () => {
     mountMany()
     expect(document.querySelector('[data-windowed="true"]')).toBeNull()
     expect(document.querySelectorAll("[data-index]")).toHaveLength(200)
+  })
+})
+
+// G01: a history list narrowed by conversation, speaker and period, and paged.
+describe("ComposerPopover — narrowing a history list", () => {
+  const message = {
+    entityKind: "message" as const,
+    id: "s2#m1",
+    title: "Plan",
+    subtitle: "assistant · 2026-11-02 · ship it",
+    sourceSessionId: "s2",
+    searchText: "plan ship it",
+  }
+  const result = {
+    entityKind: "result" as const,
+    id: "m9:0",
+    title: "/tmp/report.txt",
+    sourceSessionId: "s9",
+    searchText: "read report",
+  }
+  const state = (over: Record<string, unknown> = {}) => ({
+    source: { entityKind: "message" as const, prefix: "msg:", snapshot: jest.fn() },
+    items: [message],
+    loading: false,
+    error: null,
+    reach: null,
+    coverage: null,
+    settled: true,
+    more: false,
+    refinements: ["source", "speaker", "period"] as const,
+    ...over,
+  })
+  const trigger = (query = ""): ComposerTrigger => ({
+    kind: "entity",
+    namespace: "msg:",
+    query,
+    tokenStart: 0,
+    tokenEnd: query.length + 5,
+  })
+  /** The refinement the panel last asked the search for. */
+  const lastRefine = () => jest.mocked(useEntityMentionSearch).mock.calls.at(-1)![0].refine
+
+  beforeEach(() => {
+    jest.mocked(useEntityMentionSearch).mockClear()
+    mockReferenceSessionTitle.mockReset()
+  })
+
+  it("offers no controls for a source that cannot narrow, or history on a paired device", () => {
+    jest.mocked(useEntityMentionSearch).mockReturnValue({ ...state(), refinements: [] })
+    setup(trigger())
+    expect(screen.queryByTestId("composer-entity-refine")).toBeNull()
+    expect(document.querySelector('[data-slot="entity-narrow-source"]')).toBeNull()
+    expect(lastRefine()).toEqual({ pages: 1 })
+  })
+
+  it("shows the controls the source offers", () => {
+    jest.mocked(useEntityMentionSearch).mockReturnValue({
+      ...state(),
+      refinements: ["source", "period"],
+    })
+    setup(trigger())
+    expect(screen.getByTestId("composer-entity-refine")).toBeInTheDocument()
+    expect(screen.getByTestId("composer-entity-period")).toBeInTheDocument()
+    expect(screen.queryByTestId("composer-entity-speaker")).toBeNull()
+  })
+
+  // Two conversations can share a title; the row's own conversation is the scope.
+  it("narrows to the conversation a row came from, and widens again", () => {
+    jest.mocked(useEntityMentionSearch).mockReturnValue(state())
+    const { onPick } = setup(trigger())
+    fireEvent.mouseDown(document.querySelector('[data-slot="entity-narrow-source"]')!)
+    expect(onPick).not.toHaveBeenCalled()
+    expect(lastRefine()).toEqual({ sourceSessionId: "s2", pages: 1 })
+    expect(screen.getByTestId("composer-entity-scope")).toHaveTextContent(
+      'entityScopeChip:{"title":"Plan"}'
+    )
+    // Narrowed already: the rows offer no second narrowing.
+    expect(document.querySelector('[data-slot="entity-narrow-source"]')).toBeNull()
+    fireEvent.click(screen.getByTestId("composer-entity-scope-clear"))
+    expect(lastRefine()).toEqual({ pages: 1 })
+    expect(screen.queryByTestId("composer-entity-scope")).toBeNull()
+  })
+
+  it("names a conversation a row is not titled by once its title is read", async () => {
+    mockReferenceSessionTitle.mockResolvedValue("Reports")
+    jest.mocked(useEntityMentionSearch).mockReturnValue({
+      ...state(),
+      source: { entityKind: "result" as const, prefix: "result:", snapshot: jest.fn() },
+      items: [result],
+      refinements: ["source", "period"],
+    })
+    setup({ kind: "entity", namespace: "result:", query: "", tokenStart: 0, tokenEnd: 8 })
+    fireEvent.mouseDown(document.querySelector('[data-slot="entity-narrow-source"]')!)
+    expect(screen.getByTestId("composer-entity-scope")).toHaveTextContent("entityScopeChipUntitled")
+    await waitFor(() =>
+      expect(screen.getByTestId("composer-entity-scope")).toHaveTextContent(
+        'entityScopeChip:{"title":"Reports"}'
+      )
+    )
+    expect(mockReferenceSessionTitle).toHaveBeenCalledWith("s9", expect.any(Object))
+  })
+
+  it("asks for a further page while the list says there is one", () => {
+    jest.mocked(useEntityMentionSearch).mockReturnValue(state({ more: true }))
+    setup(trigger())
+    fireEvent.click(screen.getByTestId("composer-entity-more"))
+    expect(lastRefine()).toEqual({ pages: 2 })
+  })
+
+  it("offers no further page for an answer still on its way, or a full list", () => {
+    jest.mocked(useEntityMentionSearch).mockReturnValue(state({ more: true, settled: false }))
+    const pending = setup(trigger())
+    expect(screen.queryByTestId("composer-entity-more")).toBeNull()
+    pending.unmount()
+    jest.mocked(useEntityMentionSearch).mockReturnValue(state())
+    setup(trigger())
+    expect(screen.queryByTestId("composer-entity-more")).toBeNull()
+  })
+
+  it("starts a new query, and a new token, from the first page", () => {
+    jest.mocked(useEntityMentionSearch).mockReturnValue(state({ more: true }))
+    const anchor = document.createElement("div")
+    document.body.appendChild(anchor)
+    const props = {
+      cwd: null,
+      slashCommands: commands,
+      anchor,
+      onPick: jest.fn(),
+      onDismiss: jest.fn(),
+    }
+    const view = render(<ComposerPopover {...props} trigger={trigger("pla")} />)
+    fireEvent.mouseDown(document.querySelector('[data-slot="entity-narrow-source"]')!)
+    fireEvent.click(screen.getByTestId("composer-entity-more"))
+    expect(lastRefine()).toEqual({ sourceSessionId: "s2", pages: 2 })
+    // The narrowing outlives a changed query; the pages do not.
+    view.rerender(<ComposerPopover {...props} trigger={trigger("plan")} />)
+    expect(lastRefine()).toEqual({ sourceSessionId: "s2", pages: 1 })
+    // A new `@` token starts from the whole list.
+    view.rerender(
+      <ComposerPopover {...props} trigger={{ ...trigger("plan"), tokenStart: 12, tokenEnd: 21 }} />
+    )
+    expect(lastRefine()).toEqual({ pages: 1 })
+  })
+
+  it("narrows to a period and a speaker, and widens again", () => {
+    jest.mocked(useEntityMentionSearch).mockReturnValue(state({ items: [] }))
+    setup(trigger())
+    const choose = (control: string, option: string) => {
+      fireEvent.click(screen.getByRole("combobox", { name: control }))
+      fireEvent.click(screen.getByRole("option", { name: option }))
+    }
+    choose("entityPeriodLabel", "entityPeriod.month")
+    expect(lastRefine()).toEqual({ period: "month", pages: 1 })
+    choose("entitySpeakerLabel", "entitySpeaker.assistant")
+    expect(lastRefine()).toEqual({ period: "month", speaker: "assistant", pages: 1 })
+    choose("entityPeriodLabel", "entityPeriod.any")
+    expect(lastRefine()).toEqual({ speaker: "assistant", pages: 1 })
+  })
+
+  it("points a partial list at the further page", () => {
+    jest
+      .mocked(useEntityMentionSearch)
+      .mockReturnValue(state({ items: [], coverage: "partial", more: true }))
+    const view = setup(trigger("kestrel"))
+    expect(screen.getByTestId("composer-entity-coverage")).toHaveTextContent("entityPartialMore")
+    view.unmount()
+    jest.mocked(useEntityMentionSearch).mockReturnValue(state({ items: [], coverage: "partial" }))
+    setup(trigger("kestrel"))
+    expect(screen.getByTestId("composer-entity-coverage")).toHaveTextContent(/^entityPartial$/)
   })
 })

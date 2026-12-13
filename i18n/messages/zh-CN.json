@@ -9159,7 +9159,29 @@
           "teammate": "小队成员"
         },
         "entityPartial": "只读取了最近的一部分历史。输入更具体的内容可以找到更早的记录。",
+        "entityPartialMore": "只读取了部分历史。点“显示更多”继续查找。",
+        "entityPeriod": {
+          "any": "不限时间",
+          "month": "最近一个月",
+          "older": "一年以前",
+          "week": "最近一周",
+          "year": "最近一年"
+        },
+        "entityPeriodLabel": "时间范围",
         "entityReferenceHint": "引用",
+        "entityRefineLabel": "缩小范围",
+        "entityScopeAction": "只看这个会话",
+        "entityScopeChip": "在「{title}」中",
+        "entityScopeChipUntitled": "在指定会话中",
+        "entityScopeClear": "显示所有会话",
+        "entityScopeHint": "点某一行的筛选按钮，即可只看它所在的会话。",
+        "entityShowMore": "显示更多",
+        "entitySpeaker": {
+          "any": "所有人",
+          "assistant": "助手",
+          "user": "你"
+        },
+        "entitySpeakerLabel": "谁说的",
         "entityStaged": "已把「{title}」附加到下一条消息。",
         "entityTargetMoved": "未附加「{title}」：你已离开选取它时所在的草稿。",
         "entityTitle": "引用一条记录",

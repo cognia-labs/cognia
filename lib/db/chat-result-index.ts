@@ -271,6 +271,11 @@ export interface ChatResultPageQuery {
   before?: ChatResultCursor
   /** Only rows created at or after this instant; the walk stops at the first older row. */
   after?: number
+  /**
+   * Only this conversation's rows, read as its range of `[sessionId+createdAt]`
+   * rather than a walk of every newer result down to it.
+   */
+  sessionId?: string
   /** Rows read before the walk gives up and says so. */
   scanLimit?: number
   /**
@@ -321,6 +326,7 @@ export async function searchChatResultPage({
   accept,
   before,
   after,
+  sessionId,
   scanLimit = RESULT_SCAN_LIMIT,
   wholeInstants = false,
   signal,
@@ -331,6 +337,30 @@ export async function searchChatResultPage({
   const rows: ChatResultIndexRow[] = []
   let cursor: ChatResultCursor | undefined = before
   let scanned = 0
+  // One conversation's range, newest first. Its ties sort by `resultId` as
+  // `[createdAt+resultId]` does, but a bound on `[sessionId+createdAt]` cannot
+  // split one instant's results, so the range is paged by offset — starting
+  // past the rows at `before`'s instant that are not strictly before it.
+  const sessionRange = sessionId
+    ? () =>
+        table
+          .where("[sessionId+createdAt]")
+          .between(
+            [sessionId, after ?? -Infinity],
+            [sessionId, before ? before.createdAt : Infinity],
+            true,
+            true
+          )
+          .reverse()
+    : null
+  let offset =
+    sessionId && before
+      ? await table
+          .where("[sessionId+createdAt]")
+          .equals([sessionId, before.createdAt])
+          .filter((row) => row.resultId >= before.resultId)
+          .count()
+      : 0
   // The instant a full page is being closed on, with `wholeInstants`.
   let closing: number | undefined
   for (;;) {
@@ -341,15 +371,18 @@ export async function searchChatResultPage({
     if (want <= 0) return { rows, ...(cursor ? { next: cursor } : {}), shortfall: "scan-budget" }
     signal?.throwIfAborted()
     const page = await (
-      cursor
-        ? table.where("[createdAt+resultId]").below([cursor.createdAt, cursor.resultId])
-        : table.orderBy("[createdAt+resultId]")
+      sessionRange
+        ? sessionRange().offset(offset)
+        : (cursor
+            ? table.where("[createdAt+resultId]").below([cursor.createdAt, cursor.resultId])
+            : table.orderBy("[createdAt+resultId]")
+          ).reverse()
     )
-      .reverse()
       .limit(want)
       .toArray()
     signal?.throwIfAborted()
     scanned += page.length
+    offset += page.length
     const inRange = after === undefined ? page : page.filter((row) => row.createdAt >= after)
     const matched = lowered ? inRange.filter((row) => row.searchText.includes(lowered)) : inRange
     const kept = accept && matched.length > 0 ? await accept(matched) : matched

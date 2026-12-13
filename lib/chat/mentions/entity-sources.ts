@@ -36,6 +36,7 @@
 
 import type { EntitySelectionKind, EntitySelectionRef } from "@/types/artifact/artifact"
 import type { HistoryReferenceKind } from "./host-references"
+import type { ChatSearchTextRow } from "@/lib/db/chat-search-text"
 import { TRUNCATION_MARKER_LEAD, truncationMarker } from "@/lib/docs-providers/limits"
 import { TOOL_OUTPUT_CUT_LEAD } from "./tool-output-text"
 // The one place this repo already decided how short a CONTENT query may be —
@@ -67,6 +68,65 @@ export const MAX_ENTITY_SNAPSHOT_CHARS = 20_000
 
 /** Candidates offered per source for one query. */
 export const ENTITY_MENTION_RESULT_LIMIT = 12
+
+/** Pages a person may ask a list for — one, plus each "Show more". */
+export const ENTITY_MENTION_MAX_PAGES = 10
+
+/** The ways a list can be narrowed, each one a control in the picker. */
+export type EntityMentionRefinementKind = "source" | "speaker" | "period"
+
+/** Whose messages a `@msg:` list keeps — the roles ⌘K's `from:` names. */
+export type HistorySpeaker = "user" | "assistant"
+
+/**
+ * How far back a history list reaches: within the last week, month or year,
+ * or only what is older than a year.
+ */
+export type HistoryPeriod = "week" | "month" | "year" | "older"
+
+export const HISTORY_PERIODS: readonly HistoryPeriod[] = ["week", "month", "year", "older"]
+
+/**
+ * What the person narrowed a list to. Every field is optional, and a source
+ * reads only the ones it offers ({@link EntityMentionSource.refinements}).
+ */
+export interface EntityMentionRefinement {
+  /**
+   * Only this conversation's records. Chosen from one of its rows, never typed:
+   * a title names several conversations as often as one, an id names one.
+   */
+  sourceSessionId?: string
+  speaker?: HistorySpeaker
+  period?: HistoryPeriod
+  /** Pages asked for, from 1. Each page is {@link ENTITY_MENTION_RESULT_LIMIT} rows. */
+  pages?: number
+}
+
+/** The pages a list is asked for, within the bounds a list allows. */
+export function refinedPageCount(ctx: EntityMentionContext): number {
+  const pages = Math.floor(ctx.refine?.pages ?? 1)
+  return Math.min(Math.max(Number.isFinite(pages) ? pages : 1, 1), ENTITY_MENTION_MAX_PAGES)
+}
+
+/** Rows a list shows for the pages it is asked for. */
+export function refinedLimit(ctx: EntityMentionContext): number {
+  return ENTITY_MENTION_RESULT_LIMIT * refinedPageCount(ctx)
+}
+
+/**
+ * The instants a period spans: `after` is inclusive, `before` exclusive, both
+ * at the start of a local day — how ⌘K reads `after:` and `before:`.
+ */
+export function historyPeriodBounds(
+  period: HistoryPeriod | undefined,
+  now: number = Date.now()
+): { after?: number; before?: number } {
+  if (!period) return {}
+  const edge = new Date(now)
+  edge.setHours(0, 0, 0, 0)
+  edge.setDate(edge.getDate() - (period === "week" ? 7 : period === "month" ? 30 : 365))
+  return period === "older" ? { before: edge.getTime() } : { after: edge.getTime() }
+}
 
 /** One row in the `@<prefix>` panel. */
 export interface EntityMentionCandidate {
@@ -124,6 +184,11 @@ export interface EntityMentionSearchPage {
    * nothing else".
    */
   coverage?: EntityMentionCoverage
+  /**
+   * Another page would list more rows. Set only by a source that reads
+   * {@link EntityMentionRefinement.pages}; the panel offers "Show more" on it.
+   */
+  more?: boolean
 }
 
 export type EntityMentionCoverage = "indexing" | "partial"
@@ -140,6 +205,8 @@ export interface EntityMentionContext {
    * an answer nobody will read.
    */
   signal?: AbortSignal
+  /** What the person narrowed the list to, for a source that offers refinements. */
+  refine?: EntityMentionRefinement
 }
 
 export interface EntityMentionSource {
@@ -199,6 +266,12 @@ export interface EntityMentionSource {
     query: string,
     ctx: EntityMentionContext
   ): Promise<EntityMentionCandidate[] | EntityMentionSearchPage>
+  /**
+   * The ways this source can narrow its list right now, and so the controls
+   * the panel shows. Absent or empty: none, and the panel shows none — a
+   * control the search would ignore must not be offered.
+   */
+  refinements?(): Promise<readonly EntityMentionRefinementKind[]>
   /**
    * The record's body, as the model should read it. Returns null when the
    * record vanished between the pick and the read (deleted in another window),
@@ -680,6 +753,17 @@ export async function listableSessionTitles(
   )
 }
 
+/**
+ * A conversation's title as its owner reads it, for the chip of a list
+ * narrowed to it. `null` when no list here may offer the conversation.
+ */
+export async function referenceSessionTitle(
+  sessionId: string,
+  ctx: EntityMentionContext = {}
+): Promise<string | null> {
+  return (await listableSessionReferences([sessionId], ctx, true)).get(sessionId)?.title ?? null
+}
+
 /** A conversation's title as its owner reads it, and as a staged reference carries it. */
 export interface SessionTitleViews {
   title: string
@@ -973,54 +1057,149 @@ async function referableMessageBodies(
   return bodies
 }
 
-/** The newest messages `@msg:` may offer here, newest first, and whether it read them all. */
-async function recentListableMessages(ctx: EntityMentionContext): Promise<{
+/**
+ * The search index, newest first, inside what a list was narrowed to.
+ *
+ * One conversation, when the list names one, is read as that conversation's
+ * range of the index rather than a walk of everything newer down to it; a
+ * period bounds either read. One page per call.
+ */
+export interface HistoryIndexReader {
+  next(size: number): Promise<ChatSearchTextRow[]>
+  /** The range is read out: a further `next` returns nothing. */
+  readonly exhausted: boolean
+  /**
+   * Whether everything the range holds is in the index yet, for a list that
+   * read the range out and must say whether older history is still coming.
+   */
+  complete(): Promise<boolean>
+}
+
+export function historyIndexReader(
+  refine: EntityMentionRefinement | undefined,
+  now: number = Date.now()
+): HistoryIndexReader {
+  const { after, before } = historyPeriodBounds(refine?.period, now)
+  const sessionId = refine?.sourceSessionId
+  let cursor: number | { createdAt: number; messageId: string } = before ?? Number.MAX_SAFE_INTEGER
+  let offset = 0
+  let exhausted = false
+  // A message written between two offset reads moves the range down by one,
+  // and the row it pushes across the page edge would be read twice.
+  const seen = new Set<string>()
+  return {
+    get exhausted() {
+      return exhausted
+    },
+    async next(size) {
+      if (exhausted || size <= 0) return []
+      const index = await import("@/lib/db/chat-search-text")
+      let rows: ChatSearchTextRow[]
+      if (sessionId) {
+        rows = await index.readSessionChatSearchText(sessionId, {
+          after,
+          before,
+          offset,
+          limit: size,
+        })
+        offset += rows.length
+        if (rows.length < size) exhausted = true
+      } else {
+        const page: ChatSearchTextRow[] = []
+        let floor = false
+        await index.scanOlderChatSearchText(cursor, (row) => {
+          if (after !== undefined && row.createdAt < after) {
+            floor = true
+            return false
+          }
+          page.push(row)
+          return page.length < size
+        })
+        if (floor || page.length < size) exhausted = true
+        const last = page[page.length - 1]
+        if (last) cursor = { createdAt: last.createdAt, messageId: last.messageId }
+        rows = page
+      }
+      return rows.filter((row) => {
+        if (seen.has(row.messageId)) return false
+        seen.add(row.messageId)
+        return true
+      })
+    },
+    async complete() {
+      const { getChatSearchState } = await import("@/lib/db/chat-search-text")
+      const state = await getChatSearchState()
+      if (state.complete) return true
+      // The backfill projects newest first: once it has passed below the
+      // period's floor, every row the range holds is in.
+      return (
+        after !== undefined && state.oldestProjectedAt !== null && state.oldestProjectedAt < after
+      )
+    },
+  }
+}
+
+/** A `@msg:` list: its rows, what it covers, and whether another page has more. */
+interface ListedMessages {
   rows: ListableMessage[]
   coverage?: EntityMentionCoverage
-}> {
-  const { getChatSearchState, scanOlderChatSearchText } = await import("@/lib/db/chat-search-text")
+  more?: boolean
+}
+
+/**
+ * Messages `@msg:` may offer, newest first, read off the index inside what the
+ * list was narrowed to: the recent list, and a search inside one conversation.
+ *
+ * One conversation's rows are few enough to read in order; the ranked engine
+ * would read the account's history and leave the rest out. Each row is kept
+ * only when the reference would stage something with the words searched for
+ * (see {@link referableMessageBodies}).
+ */
+async function walkListableMessages(
+  ctx: EntityMentionContext,
+  needle: string
+): Promise<ListedMessages> {
+  const buildSnippet = needle ? (await import("@/lib/chat/search/snippet")).buildSnippet : null
+  const limit = refinedLimit(ctx)
+  const budget = RECENT_REFERENCE_SCAN_BUDGET * refinedPageCount(ctx)
+  const speaker = ctx.refine?.speaker
+  const reader = historyIndexReader(ctx.refine)
   const shown: ListableMessage[] = []
-  let cursor: number | { createdAt: number; messageId: string } = Number.MAX_SAFE_INTEGER
   let examined = 0
-  let exhausted = false
-  while (shown.length < ENTITY_MENTION_RESULT_LIMIT) {
-    if (examined >= RECENT_REFERENCE_SCAN_BUDGET) break
+  // One row past the page is what says whether another page has anything.
+  while (shown.length <= limit && !reader.exhausted && examined < budget) {
     ctx.signal?.throwIfAborted()
-    const page: import("@/lib/db/chat-search-text").ChatSearchTextRow[] = []
-    await scanOlderChatSearchText(cursor, (row) => {
-      examined++
-      page.push(row)
-      return page.length < RECENT_REFERENCE_PAGE && examined < RECENT_REFERENCE_SCAN_BUDGET
-    })
-    if (page.length === 0) {
-      exhausted = true
-      break
-    }
+    const page = await reader.next(Math.min(RECENT_REFERENCE_PAGE, budget - examined))
+    examined += page.length
+    const wanted = page.filter(
+      (row) =>
+        (!speaker || row.role === speaker) && (!needle || row.text.toLowerCase().includes(needle))
+    )
+    if (wanted.length === 0) continue
     const titles = await listableSessionReferences(
-      page.map((row) => row.sessionId),
+      wanted.map((row) => row.sessionId),
       ctx,
       true
     )
-    const bodies = await referableMessageBodies(page.filter((row) => titles.has(row.sessionId)))
-    for (const row of page) {
+    const bodies = await referableMessageBodies(wanted.filter((row) => titles.has(row.sessionId)))
+    for (const row of wanted) {
       const title = titles.get(row.sessionId)
       const body = bodies.get(row.messageId)
-      if (title && body && shown.length < ENTITY_MENTION_RESULT_LIMIT) {
-        shown.push({ ...pickMessageKey(row), title, excerpt: body })
-      }
+      if (!title || !body || shown.length > limit) continue
+      if (needle && !body.toLowerCase().includes(needle)) continue
+      shown.push({
+        ...pickMessageKey(row),
+        title,
+        excerpt: buildSnippet ? buildSnippet(body, needle).text : body,
+      })
     }
-    if (page.length < RECENT_REFERENCE_PAGE && examined < RECENT_REFERENCE_SCAN_BUDGET) {
-      exhausted = true
-      break
-    }
-    const last = page[page.length - 1]!
-    cursor = { createdAt: last.createdAt, messageId: last.messageId }
   }
-  if (shown.length >= ENTITY_MENTION_RESULT_LIMIT) return { rows: shown }
-  if (!exhausted) return { rows: shown, coverage: "partial" }
-  return (await getChatSearchState()).complete
-    ? { rows: shown }
-    : { rows: shown, coverage: "indexing" }
+  const rows = shown.slice(0, limit)
+  if (shown.length > limit) return { rows, more: true }
+  // Stopped at the read budget: older history was not read, and another page
+  // reads further.
+  if (!reader.exhausted) return { rows, coverage: "partial", more: true }
+  return (await reader.complete()) ? { rows } : { rows, coverage: "indexing" }
 }
 
 /**
@@ -1029,18 +1208,22 @@ async function recentListableMessages(ctx: EntityMentionContext): Promise<{
  *
  * The engine is asked for twice the page, because a hit that matched only a
  * turn's reasoning or a reference label is dropped here; when that leaves the
- * page short of a full engine answer, the list says it is partial.
+ * page short of a full engine answer, the list says it is partial. The
+ * speaker and the period are the engine's own `roles`, `after` and `before`,
+ * applied before its limit.
  */
 async function searchListableMessages(
   query: string,
   ctx: EntityMentionContext
-): Promise<{ rows: ListableMessage[]; coverage?: EntityMentionCoverage }> {
+): Promise<ListedMessages> {
   const [{ searchChatHistory }, { pendingSearchRows }, { buildSnippet }] = await Promise.all([
     import("@/lib/chat/search/engine"),
     import("@/lib/chat/search/pending-rows"),
     import("@/lib/chat/search/snippet"),
   ])
-  const asked = ENTITY_MENTION_RESULT_LIMIT * 2
+  const limit = refinedLimit(ctx)
+  const asked = (limit + 1) * 2
+  const speaker = ctx.refine?.speaker
   const outcome = await searchChatHistory(
     {
       query,
@@ -1055,6 +1238,8 @@ async function searchListableMessages(
       // what a message-level reference is for.
       collapseBySession: false,
       includeScopedAsides: true,
+      ...(speaker ? { roles: [speaker] } : {}),
+      ...historyPeriodBounds(ctx.refine?.period),
     },
     { pendingRows: pendingSearchRows, ...(ctx.signal ? { signal: ctx.signal } : {}) }
   )
@@ -1068,25 +1253,38 @@ async function searchListableMessages(
     ctx,
     true
   )
-  const rows: ListableMessage[] = []
+  const shown: ListableMessage[] = []
   for (const hit of referable) {
     const title = titles.get(hit.sessionId)
-    if (!title || rows.length >= ENTITY_MENTION_RESULT_LIMIT) continue
-    rows.push({
+    if (!title || shown.length > limit) continue
+    shown.push({
       ...pickMessageKey(hit),
       title,
       excerpt: buildSnippet(bodies.get(hit.messageId)!, needle).text,
     })
   }
+  const rows = shown.slice(0, limit)
+  // The engine stopped before it ran out: another page asks it for more.
+  const stoppedEarly = outcome.moreOlderHistory || outcome.results.length >= asked
   // A full page needs no note: more matches are the person's cue to narrow
-  // the query. A short one that stopped before the engine ran out does.
-  const short = rows.length < ENTITY_MENTION_RESULT_LIMIT
+  // the query or ask for more. A short one that stopped early does.
   const coverage: EntityMentionCoverage | undefined = outcome.indexIncomplete
     ? "indexing"
-    : short && (outcome.moreOlderHistory || outcome.results.length >= asked)
+    : rows.length < limit && stoppedEarly
       ? "partial"
       : undefined
-  return { rows, ...(coverage ? { coverage } : {}) }
+  const more = shown.length > limit || stoppedEarly
+  return { rows, ...(coverage ? { coverage } : {}), ...(more ? { more } : {}) }
+}
+
+/**
+ * How each history list can be narrowed on the device that holds the history.
+ * A prompt is always the person's own words, so `@prompt:` has no speaker.
+ */
+const HISTORY_REFINEMENTS: Record<HistoryReferenceKind, readonly EntityMentionRefinementKind[]> = {
+  message: ["source", "speaker", "period"],
+  prompt: ["source", "period"],
+  result: ["source", "period"],
 }
 
 const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReference> = {
@@ -1106,9 +1304,11 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
 
       await flushSearchIndex()
 
+      // The recent list, and a search inside one conversation, read the index
+      // in order; a search of the whole history asks the ranked engine.
       const listed =
-        query.length === 0
-          ? await recentListableMessages(ctx)
+        query.length === 0 || ctx.refine?.sourceSessionId
+          ? await walkListableMessages(ctx, query.trim().toLowerCase())
           : await searchListableMessages(query, ctx)
       return {
         candidates: listed.rows.map((row) =>
@@ -1124,6 +1324,7 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
           })
         ),
         ...(listed.coverage ? { coverage: listed.coverage } : {}),
+        ...(listed.more ? { more: true } : {}),
       }
     },
     async snapshot(id) {
@@ -1166,16 +1367,24 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
   },
   result: {
     async search(query, ctx) {
-      const { searchChatResultPage } = await import("@/lib/db/chat-result-index")
+      const { RESULT_SCAN_LIMIT, searchChatResultPage } = await import("@/lib/db/chat-result-index")
       await flushSearchIndex()
       // Workspace and listability are decided inside the walk, page by page:
       // filtered after a fixed-size read, newer results from other workspaces
       // or from conversations the picker never offers filled the read and hid
       // the one result that was eligible. A pre-isolation row
       // (`projectId: ""`) stays reachable from every workspace.
+      const limit = refinedLimit(ctx)
+      const { after, before } = historyPeriodBounds(ctx.refine?.period)
+      const sessionId = ctx.refine?.sourceSessionId
       const page = await searchChatResultPage({
         needle: query,
-        limit: ENTITY_MENTION_RESULT_LIMIT,
+        // One row past the page says whether another page has anything.
+        limit: limit + 1,
+        scanLimit: RESULT_SCAN_LIMIT * refinedPageCount(ctx),
+        ...(after !== undefined ? { after } : {}),
+        ...(before !== undefined ? { before: { createdAt: before, resultId: "" } } : {}),
+        ...(sessionId ? { sessionId } : {}),
         ...(ctx.signal ? { signal: ctx.signal } : {}),
         accept: async (rows) => {
           const scoped = rows.filter(
@@ -1189,8 +1398,9 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
         },
       })
       const coverage = resultCoverage(page.shortfall)
+      const more = page.rows.length > limit || page.shortfall === "scan-budget"
       return {
-        candidates: page.rows.map((r) => ({
+        candidates: page.rows.slice(0, limit).map((r) => ({
           entityKind: "result" as const,
           // The row id already encodes its message and part; carrying it whole
           // is what lets `snapshot` re-read the live body instead of trusting
@@ -1203,6 +1413,7 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
           searchText: r.searchText,
         })),
         ...(coverage ? { coverage } : {}),
+        ...(more ? { more } : {}),
       }
     },
     async snapshot(id) {
@@ -1283,6 +1494,13 @@ function historyReferenceSource(
     entityKind: kind,
     prefix,
     ...(shortcut ? { shortcut } : {}),
+    async refinements() {
+      // A paired device's search is the host's, and its request carries no
+      // refinement yet (`session_reference_search`): offering the controls
+      // there would narrow nothing while saying it did.
+      const { historyReferencesLiveOnHost } = await import("./host-references")
+      return historyReferencesLiveOnHost() ? [] : HISTORY_REFINEMENTS[kind]
+    },
     async search(query, ctx) {
       const { searchHistoryReferences } = await import("./host-references")
       const result = await searchHistoryReferences(kind, query, ctx, local)

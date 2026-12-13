@@ -38,6 +38,32 @@ All entry points use the same path, so they produce identical chips and model in
 ⌘K results that name a referenceable record offer the same staging through
 their `@` action or `⌘↵`.
 
+### Narrowing a history list
+
+`@msg:`, `@prompt:` and `^` list history newest first. A bar above the list
+narrows it:
+
+- **Conversation.** Each row has a filter button that keeps the list in the
+  conversation the row came from. The scope is that conversation's id, so two
+  conversations with the same title stay apart. The × on the chip widens the
+  list again.
+- **Whose messages** (`@msg:` only): anyone, you, or the assistant. These are
+  the roles ⌘K's `from:` filter uses.
+- **How far back**: the past week, month or year, or only what is older than a
+  year. Each bound starts at the start of a local day, as ⌘K's `after:` and
+  `before:` do.
+
+The search engine applies these before it cuts the list to size, so a busy
+conversation cannot push older matches off the page. A list narrowed to one
+conversation reads that conversation's slice of the index directly.
+
+**Show more** adds another page of 12, up to 10 pages. It appears only when a
+further page would actually list more. When a list was cut short by its read
+budget, the note under it points at **Show more**, which reads further back.
+
+The bar is not shown on a paired phone or browser: there the host answers the
+search, and its request carries no filters yet.
+
 ## Selecting text in a conversation
 
 Selecting text inside the message list opens a capsule beside the selection.

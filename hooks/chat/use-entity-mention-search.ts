@@ -25,6 +25,8 @@ import {
   type EntityMentionCandidate,
   type EntityMentionContext,
   type EntityMentionCoverage,
+  type EntityMentionRefinement,
+  type EntityMentionRefinementKind,
   type EntityMentionSearchPage,
   type EntityMentionSource,
 } from "@/lib/chat/mentions/entity-sources"
@@ -45,7 +47,15 @@ export interface EntityMentionSearchInput {
   query: string
   /** Workspace + conversation the composer sits in. */
   context: EntityMentionContext
+  /**
+   * What the person narrowed the list to in the panel, and how many pages
+   * they asked for. Only the kinds in {@link EntityMentionSearchState.refinements}
+   * mean anything to the source.
+   */
+  refine?: EntityMentionRefinement
 }
+
+const NO_REFINEMENTS: readonly EntityMentionRefinementKind[] = []
 
 export interface EntityMentionSearchState {
   source: EntityMentionSource | null
@@ -61,6 +71,14 @@ export interface EntityMentionSearchState {
    * short or empty list reads as "there is nothing more".
    */
   coverage: EntityMentionCoverage | null
+  /** Another page would list more: the panel offers "Show more". */
+  more: boolean
+  /**
+   * The ways this source can narrow its list here — the controls the panel
+   * shows. Empty for a source that offers none, and for history on a paired
+   * device, whose host search takes none yet.
+   */
+  refinements: readonly EntityMentionRefinementKind[]
   /**
    * The listed candidates answer the query as it is NOW. False while a newer
    * query is debouncing or loading: the rows still on screen belong to the
@@ -74,6 +92,7 @@ export function useEntityMentionSearch({
   namespace,
   query,
   context,
+  refine,
 }: EntityMentionSearchInput): EntityMentionSearchState {
   const source = useMemo(
     () => (namespace ? (getEntityMentionSourceByPrefix(namespace) ?? null) : null),
@@ -84,6 +103,11 @@ export function useEntityMentionSearch({
   const [error, setError] = useState<string | null>(null)
   const [reach, setReach] = useState<EntityMentionSearchState["reach"]>(null)
   const [coverage, setCoverage] = useState<EntityMentionCoverage | null>(null)
+  const [more, setMore] = useState(false)
+  const [refinements, setRefinements] = useState<{
+    source: EntityMentionSource
+    kinds: readonly EntityMentionRefinementKind[]
+  } | null>(null)
   // Bumped when the index projects more history while the answer on screen
   // said it was still indexing, so the same query is asked again.
   const [refresh, setRefresh] = useState(0)
@@ -98,9 +122,24 @@ export function useEntityMentionSearch({
   // keystroke of the SURROUNDING message, not just this token.
   const projectId = context.projectId ?? null
   const sessionId = context.sessionId ?? null
+  // The refinement too, field by field: the panel builds a fresh object as
+  // often as it renders.
+  const sourceSessionId = refine?.sourceSessionId ?? null
+  const speaker = refine?.speaker ?? null
+  const period = refine?.period ?? null
+  const pages = refine?.pages ?? 1
   const trimmed = query.trim()
   const key = source
-    ? [source.entityKind, trimmed, projectId ?? "", sessionId ?? ""].join("\u0000")
+    ? [
+        source.entityKind,
+        trimmed,
+        projectId ?? "",
+        sessionId ?? "",
+        sourceSessionId ?? "",
+        speaker ?? "",
+        period ?? "",
+        pages,
+      ].join("\u0000")
     : null
 
   /* eslint-disable react-hooks/set-state-in-effect */
@@ -112,6 +151,7 @@ export function useEntityMentionSearch({
       setError(null)
       setReach(null)
       setCoverage(null)
+      setMore(false)
       return
     }
     // The panel just opened on this source. Drop the cached candidate lists,
@@ -152,12 +192,19 @@ export function useEntityMentionSearch({
         projectId,
         sessionId,
         signal: controller.signal,
+        refine: {
+          ...(sourceSessionId ? { sourceSessionId } : {}),
+          ...(speaker ? { speaker } : {}),
+          ...(period ? { period } : {}),
+          pages,
+        },
       })
         .then((page) => {
           if (controller.signal.aborted) return
           setItems(page.candidates)
           setReach(page.reach ?? null)
           setCoverage(page.coverage ?? null)
+          setMore(page.more === true)
           setAnsweredKey(key)
           setLoading(false)
           report(
@@ -176,6 +223,7 @@ export function useEntityMentionSearch({
           setItems([])
           setReach(null)
           setCoverage(null)
+          setMore(false)
           setAnsweredKey(key)
           setError(err instanceof Error ? err.message : String(err))
           setLoading(false)
@@ -186,8 +234,27 @@ export function useEntityMentionSearch({
       controller.abort()
       window.clearTimeout(handle)
     }
-  }, [source, trimmed, key, projectId, sessionId, refresh])
+  }, [source, trimmed, key, projectId, sessionId, sourceSessionId, speaker, period, pages, refresh])
   /* eslint-enable react-hooks/set-state-in-effect */
+
+  // Which controls the source offers, asked once per source the panel opens
+  // on: a history source answers from where the history lives.
+  useEffect(() => {
+    if (!source?.refinements) return
+    let current = true
+    void source
+      .refinements()
+      .then((kinds) => {
+        if (current) setRefinements({ source, kinds })
+      })
+      .catch(() => {
+        if (current) setRefinements({ source, kinds: NO_REFINEMENTS })
+      })
+    return () => {
+      current = false
+    }
+  }, [source])
+  const offered = source && refinements?.source === source ? refinements.kinds : NO_REFINEMENTS
 
   // While the answer on screen was drawn from a half-built index, each step of
   // the backfill may add the record the person is looking for. Ask again then,
@@ -205,7 +272,17 @@ export function useEntityMentionSearch({
   // mid-typing.
   const settled = source !== null && answeredKey === key
   return useMemo(
-    () => ({ source, items, loading, error, reach, coverage, settled }),
-    [source, items, loading, error, reach, coverage, settled]
+    () => ({
+      source,
+      items,
+      loading,
+      error,
+      reach,
+      coverage,
+      more,
+      refinements: offered,
+      settled,
+    }),
+    [source, items, loading, error, reach, coverage, more, offered, settled]
   )
 }

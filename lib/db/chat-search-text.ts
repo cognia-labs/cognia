@@ -513,3 +513,30 @@ export async function scanOlderChatSearchText(
     if (page.length < SCAN_PAGE_SIZE) return
   }
 }
+
+/**
+ * One conversation's projections, newest first, within `[after, before)`:
+ * `limit` rows from `offset`.
+ *
+ * Read through `[sessionId+createdAt]`, so a list narrowed to one conversation
+ * reads that conversation rather than the account's history down to it — the
+ * difference between one index range and a walk of everything newer.
+ */
+export async function readSessionChatSearchText(
+  sessionId: string,
+  {
+    after,
+    before,
+    offset = 0,
+    limit,
+  }: { after?: number; before?: number; offset?: number; limit: number }
+): Promise<ChatSearchTextRow[]> {
+  if (limit <= 0) return []
+  return getDb()
+    .chatSearchText.where("[sessionId+createdAt]")
+    .between([sessionId, after ?? -Infinity], [sessionId, before ?? Infinity], true, false)
+    .reverse()
+    .offset(offset)
+    .limit(limit)
+    .toArray()
+}

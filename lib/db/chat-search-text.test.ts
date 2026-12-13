@@ -18,6 +18,7 @@ import {
   putChatSearchText,
   reprojectMessages,
   reprojectSession,
+  readSessionChatSearchText,
   scanOlderChatSearchText,
   setChatSearchState,
   type ChatSearchTextRow,
@@ -456,6 +457,26 @@ describe("scanOlderChatSearchText", () => {
       return true
     })
     expect(seen).toEqual([])
+  })
+})
+
+// G01: a history list narrowed to one conversation reads its range of the
+// index, not every newer row down to it.
+describe("readSessionChatSearchText", () => {
+  it("reads one conversation newest first, inside a period, a page at a time", async () => {
+    await putChatSearchText([
+      row({ messageId: "a1", sessionId: "a", createdAt: 1 }),
+      row({ messageId: "a2", sessionId: "a", createdAt: 5 }),
+      row({ messageId: "a3", sessionId: "a", createdAt: 9 }),
+      row({ messageId: "b1", sessionId: "b", createdAt: 6 }),
+    ])
+    const ids = (rows: readonly ChatSearchTextRow[]) => rows.map((r) => r.messageId)
+    expect(ids(await readSessionChatSearchText("a", { limit: 10 }))).toEqual(["a3", "a2", "a1"])
+    expect(ids(await readSessionChatSearchText("a", { after: 5, before: 9, limit: 10 }))).toEqual([
+      "a2",
+    ])
+    expect(ids(await readSessionChatSearchText("a", { offset: 1, limit: 1 }))).toEqual(["a2"])
+    expect(await readSessionChatSearchText("a", { limit: 0 })).toEqual([])
   })
 })
 

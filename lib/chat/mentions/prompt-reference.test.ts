@@ -408,3 +408,50 @@ describe("searchOwnPrompts — query", () => {
     expect(rows.map((row) => row.id)).toEqual(["in#a"])
   })
 })
+
+// G01: a list narrowed to one conversation, to a period, and a further page.
+describe("searchOwnPrompts — narrowed", () => {
+  const DAY = 86_400_000
+  const ids = (rows: readonly { id: string }[]) => rows.map((row) => row.id)
+
+  it("keeps one conversation's prompts when two share its title", async () => {
+    await seedSession({ id: "a", title: "Plan" })
+    await seedSession({ id: "b", title: "Plan" })
+    await seedMessage({ id: "a1", sessionId: "a", text: "ship the plan", createdAt: 3 })
+    await seedMessage({ id: "b1", sessionId: "b", text: "ship the plan again", createdAt: 2 })
+    expect(ids(await searchOwnPrompts("", { refine: { sourceSessionId: "b" } }))).toEqual(["b#b1"])
+    expect(ids(await searchOwnPrompts("ship", { refine: { sourceSessionId: "a" } }))).toEqual([
+      "a#a1",
+    ])
+  })
+
+  it("keeps the prompts inside the chosen period, across months", async () => {
+    const now = Date.now()
+    await seedSession({ id: "s1" })
+    await seedMessage({ id: "recent", text: "budget recent", createdAt: now - 3 * DAY })
+    await seedMessage({ id: "spring", text: "budget spring", createdAt: now - 90 * DAY })
+    await seedMessage({ id: "ancient", text: "budget ancient", createdAt: now - 500 * DAY })
+    expect(ids(await searchOwnPrompts("", { refine: { period: "month" } }))).toEqual(["s1#recent"])
+    expect(ids(await searchOwnPrompts("budget", { refine: { period: "year" } })).sort()).toEqual([
+      "s1#recent",
+      "s1#spring",
+    ])
+    expect(ids(await searchOwnPrompts("", { refine: { period: "older" } }))).toEqual(["s1#ancient"])
+  })
+
+  it("lists a further page, and says while there is one", async () => {
+    await seedSession({ id: "s1" })
+    for (let i = 0; i < ENTITY_MENTION_RESULT_LIMIT + 5; i++) {
+      await seedMessage({ id: `m${i}`, text: `prompt number ${i}`, createdAt: i + 1 })
+    }
+    const first = await searchOwnPromptsPage("", {})
+    expect(first.candidates).toHaveLength(ENTITY_MENTION_RESULT_LIMIT)
+    expect(first.more).toBe(true)
+    const second = await searchOwnPromptsPage("", { refine: { pages: 2 } })
+    expect(second.candidates).toHaveLength(ENTITY_MENTION_RESULT_LIMIT + 5)
+    expect(second.more).toBeUndefined()
+    expect(ids(second.candidates).slice(0, ENTITY_MENTION_RESULT_LIMIT)).toEqual(
+      ids(first.candidates)
+    )
+  })
+})

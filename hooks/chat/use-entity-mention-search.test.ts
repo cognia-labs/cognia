@@ -91,6 +91,7 @@ describe("useEntityMentionSearch", () => {
       projectId: null,
       sessionId: null,
       signal: expect.any(AbortSignal),
+      refine: { pages: 1 },
     })
   })
 
@@ -113,6 +114,7 @@ describe("useEntityMentionSearch", () => {
       projectId: "p1",
       sessionId: "s1",
       signal: expect.any(AbortSignal),
+      refine: { pages: 1 },
     })
   })
 
@@ -406,5 +408,105 @@ describe("stability of the returned state", () => {
       await flushDebounce()
       await waitFor(() => expect(trackEventMock).toHaveBeenCalledTimes(1))
     })
+  })
+})
+
+// G01: what the panel narrowed the list to, and the pages it asked for.
+describe("useEntityMentionSearch — a narrowed list", () => {
+  const HISTORY = "history" as EntitySelectionKind
+  let refinements: jest.Mock
+
+  beforeEach(() => {
+    refinements = jest.fn(async () => ["source", "period"] as const)
+    registerEntityMentionSource({
+      entityKind: HISTORY,
+      prefix: "history:",
+      search: async (q, ctx) => {
+        await search(q, ctx)
+        return { candidates: [candidate("h")], more: (ctx.refine?.pages ?? 1) < 2 }
+      },
+      refinements: () => refinements(),
+      snapshot: async () => "body",
+    })
+  })
+
+  afterEach(() => {
+    unregisterEntityMentionSource(HISTORY)
+  })
+
+  it("hands the narrowing to the source and says whether there is another page", async () => {
+    const { result, rerender } = renderHook(
+      ({ pages }) =>
+        useEntityMentionSearch({
+          namespace: "history:",
+          query: "",
+          context: {},
+          refine: { sourceSessionId: "s2", period: "month", pages },
+        }),
+      { initialProps: { pages: 1 } }
+    )
+    await flushDebounce()
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    expect(search).toHaveBeenLastCalledWith("", {
+      projectId: null,
+      sessionId: null,
+      signal: expect.any(AbortSignal),
+      refine: { sourceSessionId: "s2", period: "month", pages: 1 },
+    })
+    expect(result.current.more).toBe(true)
+    expect(result.current.refinements).toEqual(["source", "period"])
+
+    // A further page is a new search, and its answer is what the list says.
+    rerender({ pages: 2 })
+    expect(result.current.settled).toBe(false)
+    await flushDebounce()
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    expect(search).toHaveBeenLastCalledWith(
+      "",
+      expect.objectContaining({ refine: expect.objectContaining({ pages: 2 }) })
+    )
+    expect(result.current.more).toBe(false)
+  })
+
+  it("re-runs when the narrowing changes, not when the panel re-renders", async () => {
+    const { rerender } = renderHook(
+      ({ speaker }: { speaker?: "user" | "assistant" }) =>
+        useEntityMentionSearch({
+          namespace: "history:",
+          query: "",
+          context: {},
+          refine: { ...(speaker ? { speaker } : {}), pages: 1 },
+        }),
+      { initialProps: {} as { speaker?: "user" | "assistant" } }
+    )
+    await flushDebounce()
+    rerender({})
+    await flushDebounce()
+    expect(search).toHaveBeenCalledTimes(1)
+    rerender({ speaker: "assistant" })
+    await flushDebounce()
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(search).toHaveBeenLastCalledWith(
+      "",
+      expect.objectContaining({ refine: { speaker: "assistant", pages: 1 } })
+    )
+  })
+
+  it("offers no controls for a source without refinements, or one that cannot say", async () => {
+    const plain = renderHook(() =>
+      useEntityMentionSearch({ namespace: "custom:", query: "", context: {} })
+    )
+    await flushDebounce()
+    await waitFor(() => expect(plain.result.current.settled).toBe(true))
+    expect(plain.result.current.refinements).toEqual([])
+    expect(plain.result.current.more).toBe(false)
+
+    refinements.mockRejectedValue(new Error("no host"))
+    const failing = renderHook(() =>
+      useEntityMentionSearch({ namespace: "history:", query: "", context: {} })
+    )
+    await flushDebounce()
+    await waitFor(() => expect(failing.result.current.settled).toBe(true))
+    expect(failing.result.current.refinements).toEqual([])
   })
 })

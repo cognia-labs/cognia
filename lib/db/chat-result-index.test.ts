@@ -306,6 +306,62 @@ describe("the result index table", () => {
     expect(page.shortfall).toBeUndefined()
   })
 
+  // G01: a `^` list narrowed to one conversation reads that conversation's
+  // range, so an old conversation in a busy account is not past the budget.
+  it("reads one conversation's results, newest first, past a busier one", async () => {
+    await putChatResultRows([
+      row({ resultId: "a:0", sessionId: "a", createdAt: 1 }),
+      ...Array.from({ length: 300 }, (_, i) =>
+        row({ resultId: `b${i}`, sessionId: "b", createdAt: 10 + i })
+      ),
+      row({ resultId: "a:1", sessionId: "a", createdAt: 2 }),
+    ])
+    await setChatResultIndexState({ complete: true })
+    const page = await searchChatResultPage({ limit: 5, sessionId: "a", scanLimit: 10 })
+    expect(page.rows.map((r) => r.resultId)).toEqual(["a:1", "a:0"])
+    expect(page.shortfall).toBeUndefined()
+  })
+
+  it("pages one conversation's results without skipping or repeating a row", async () => {
+    await putChatResultRows([
+      // Several results of one message share its instant.
+      ...Array.from({ length: 23 }, (_, i) =>
+        row({
+          resultId: `m${Math.floor(i / 4)}:${i % 4}`,
+          sessionId: "a",
+          createdAt: Math.floor(i / 4),
+        })
+      ),
+      ...Array.from({ length: 9 }, (_, i) =>
+        row({ resultId: `x${i}`, sessionId: "b", createdAt: Math.floor(i / 4) })
+      ),
+    ])
+    const seen: string[] = []
+    let before: Awaited<ReturnType<typeof searchChatResultPage>>["next"]
+    for (let guard = 0; guard < 10; guard++) {
+      const page = await searchChatResultPage({ limit: 5, sessionId: "a", before })
+      seen.push(...page.rows.map((r) => r.resultId))
+      if (!page.next) break
+      before = page.next
+    }
+    expect(seen).toHaveLength(23)
+    expect(new Set(seen).size).toBe(23)
+    expect(seen.every((id) => id.startsWith("m"))).toBe(true)
+  })
+
+  it("keeps one conversation's results inside a period", async () => {
+    await putChatResultRows(
+      Array.from({ length: 6 }, (_, i) => row({ resultId: `r${i}`, sessionId: "a", createdAt: i }))
+    )
+    const page = await searchChatResultPage({
+      limit: 10,
+      sessionId: "a",
+      after: 2,
+      before: { createdAt: 5, resultId: "" },
+    })
+    expect(page.rows.map((r) => r.resultId)).toEqual(["r4", "r3", "r2"])
+  })
+
   it("says when the scan budget, not the history, ran out", async () => {
     await putChatResultRows([
       row({ resultId: "old", createdAt: 0, searchText: "needle" }),

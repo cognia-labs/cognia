@@ -8,8 +8,11 @@ import enMessages from "@/i18n/messages/en/chat.json"
 import zhMessages from "@/i18n/messages/zh-CN/chat.json"
 
 import {
+  ENTITY_MENTION_MAX_PAGES,
   ENTITY_MENTION_RESULT_LIMIT,
   captureEntitySnapshot,
+  historyPeriodBounds,
+  refinedPageCount,
   entityMentionShortcuts,
   searchEntityMentionCandidates,
   MAX_ENTITY_SNAPSHOT_CHARS,
@@ -160,7 +163,38 @@ jest.mock("@/lib/db/chat-search-text", () => ({
       if (visit(row) === false) return
     }
   },
+  // One conversation's range of the same rows, newest first.
+  readSessionChatSearchText: async (
+    sessionId: string,
+    range: { after?: number; before?: number; offset?: number; limit: number }
+  ) => {
+    const rows = [...((await loadNewestMock(Number.MAX_SAFE_INTEGER)) ?? [])] as {
+      messageId: string
+      sessionId: string
+      createdAt: number
+      text: string
+    }[]
+    sessionRangeReads.push({ sessionId, ...range })
+    const inRange = rows
+      .filter(
+        (row) =>
+          row.sessionId === sessionId &&
+          (range.after === undefined || row.createdAt >= range.after) &&
+          (range.before === undefined || row.createdAt < range.before)
+      )
+      .sort((a, b) => b.createdAt - a.createdAt || (a.messageId < b.messageId ? 1 : -1))
+      .slice(range.offset ?? 0, (range.offset ?? 0) + range.limit)
+    inRange.forEach(storeIndexedMessage)
+    return inRange
+  },
 }))
+const sessionRangeReads: {
+  sessionId: string
+  after?: number
+  before?: number
+  offset?: number
+  limit: number
+}[] = []
 const bulkGetMock = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
@@ -195,16 +229,40 @@ jest.mock("@/lib/platform/capabilities", () => ({ detectHostProfile: () => hostP
 // one's contract: needle, then the caller's `accept`, then the limit.
 const loadNewestResultsMock = jest.fn()
 const resultPageQueries: { needle?: string; limit: number }[] = []
+const resultPageOptions: Record<string, unknown>[] = []
 jest.mock("@/lib/db/chat-result-index", () => ({
+  RESULT_SCAN_LIMIT: 5_000,
   searchChatResultPage: async (query: {
     needle?: string
     limit: number
+    after?: number
+    before?: { createdAt: number; resultId: string }
+    sessionId?: string
+    scanLimit?: number
     accept?: (rows: { searchText: string }[]) => unknown
   }) => {
     resultPageQueries.push({ needle: query.needle, limit: query.limit })
-    const all = ((await loadNewestResultsMock()) ?? []) as { searchText: string }[]
+    const {
+      accept: _accept,
+      signal: _signal,
+      ...options
+    } = query as typeof query & {
+      signal?: AbortSignal
+    }
+    resultPageOptions.push(options)
+    const all = ((await loadNewestResultsMock()) ?? []) as {
+      searchText: string
+      sessionId: string
+      createdAt: number
+    }[]
     const needle = (query.needle ?? "").toLowerCase()
-    const matched = needle ? all.filter((r) => r.searchText.includes(needle)) : all
+    const matched = all.filter(
+      (r) =>
+        (!needle || r.searchText.includes(needle)) &&
+        (!query.sessionId || r.sessionId === query.sessionId) &&
+        (query.after === undefined || r.createdAt >= query.after) &&
+        (!query.before || r.createdAt < query.before.createdAt)
+    )
     const kept = (query.accept ? await query.accept(matched) : matched) as unknown[]
     return { rows: kept.slice(0, query.limit) }
   },
@@ -256,6 +314,8 @@ beforeEach(() => {
   storedMessages.clear()
   searchIndexComplete = true
   resultPageQueries.length = 0
+  resultPageOptions.length = 0
+  sessionRangeReads.length = 0
   withholdTitles("owner", [])
   withholdTitles("personal", [])
   jest.mocked(preparePersonalDerivedHistory).mockClear()
@@ -986,7 +1046,8 @@ describe("@msg: candidates", () => {
       moreOlderHistory: false,
     })
     const rows = await searchCandidates(source(), "restack", {})
-    expect(searchChatHistoryMock.mock.calls[0][0].limit).toBe(ENTITY_MENTION_RESULT_LIMIT * 2)
+    // Twice the page, plus the one row that says whether another page has more.
+    expect(searchChatHistoryMock.mock.calls[0][0].limit).toBe((ENTITY_MENTION_RESULT_LIMIT + 1) * 2)
     expect(rows).toHaveLength(ENTITY_MENTION_RESULT_LIMIT)
   })
 
@@ -1199,14 +1260,14 @@ describe("@result: candidates", () => {
   it("lists the newest results for an empty query", async () => {
     loadNewestResultsMock.mockResolvedValue([resultRow()])
     const rows = await searchCandidates(source(), "", {})
-    expect(resultPageQueries).toEqual([{ needle: "", limit: ENTITY_MENTION_RESULT_LIMIT }])
+    expect(resultPageQueries).toEqual([{ needle: "", limit: ENTITY_MENTION_RESULT_LIMIT + 1 }])
     expect(rows[0]).toMatchObject({ entityKind: "result", id: "m1:1", title: "/tmp/a.txt" })
   })
 
   it("searches the index for a non-empty query", async () => {
     loadNewestResultsMock.mockResolvedValue([resultRow()])
     await searchCandidates(source(), "grep", {})
-    expect(resultPageQueries).toEqual([{ needle: "grep", limit: ENTITY_MENTION_RESULT_LIMIT }])
+    expect(resultPageQueries).toEqual([{ needle: "grep", limit: ENTITY_MENTION_RESULT_LIMIT + 1 }])
   })
 
   // A04: what the list may offer is decided inside the index walk, so newer
@@ -1251,6 +1312,227 @@ describe("@result: candidates", () => {
       Array.from({ length: 40 }, (_, i) => resultRow({ resultId: `r${i}` }))
     )
     expect(await searchCandidates(source(), "", {})).toHaveLength(ENTITY_MENTION_RESULT_LIMIT)
+  })
+})
+
+// G01: a history list narrowed by conversation, speaker and period, and paged.
+describe("narrowing a history list", () => {
+  const msg = () => getEntityMentionSourceByPrefix("msg:")!
+  const results = () => getEntityMentionSourceByPrefix("result:")!
+  const NOW = new Date(2026, 11, 13, 15, 0).getTime()
+  const DAY = 86_400_000
+  let nowSpy: jest.SpyInstance<number, []>
+
+  const row = (
+    messageId: string,
+    sessionId: string,
+    createdAt: number,
+    over: Record<string, unknown> = {}
+  ) => ({
+    messageId,
+    sessionId,
+    projectId: "p",
+    role: "user",
+    createdAt,
+    text: `note ${messageId}`,
+    ...over,
+  })
+  const ids = (page: { candidates: readonly EntityMentionCandidate[] }) =>
+    page.candidates.map((c) => c.id)
+
+  beforeEach(() => {
+    nowSpy = jest.spyOn(Date, "now").mockReturnValue(NOW)
+    invalidateEntityMentionCaches()
+    searchChatHistoryMock.mockReset().mockResolvedValue({
+      results: [],
+      moreOlderHistory: false,
+      indexIncomplete: false,
+    })
+    loadNewestMock.mockReset().mockResolvedValue([])
+    loadNewestResultsMock.mockReset().mockResolvedValue([])
+    // Every conversation has the same title: the scope must be by id.
+    bulkGetMock
+      .mockReset()
+      .mockImplementation(async (sessionIds: string[]) =>
+        sessionIds.map((id) => ({ id, title: "Plan", projectId: "p" }))
+      )
+  })
+
+  afterEach(() => nowSpy.mockRestore())
+
+  it("reads a period from the start of a local day", () => {
+    const back = (days: number) => {
+      const day = new Date(NOW)
+      day.setHours(0, 0, 0, 0)
+      day.setDate(day.getDate() - days)
+      return day.getTime()
+    }
+    expect(historyPeriodBounds(undefined, NOW)).toEqual({})
+    expect(historyPeriodBounds("week", NOW)).toEqual({ after: back(7) })
+    expect(historyPeriodBounds("month", NOW)).toEqual({ after: back(30) })
+    expect(historyPeriodBounds("year", NOW)).toEqual({ after: back(365) })
+    expect(historyPeriodBounds("older", NOW)).toEqual({ before: back(365) })
+  })
+
+  it("asks for one page at least and the cap at most", () => {
+    expect(refinedPageCount({})).toBe(1)
+    expect(refinedPageCount({ refine: { pages: 0 } })).toBe(1)
+    expect(refinedPageCount({ refine: { pages: 3 } })).toBe(3)
+    expect(refinedPageCount({ refine: { pages: 99 } })).toBe(ENTITY_MENTION_MAX_PAGES)
+    expect(refinedPageCount({ refine: { pages: Number.NaN } })).toBe(1)
+  })
+
+  it("keeps the conversation the list was narrowed to, though another shares its title", async () => {
+    loadNewestMock.mockResolvedValue([row("a1", "sa", 5), row("b1", "sb", 4), row("a2", "sa", 3)])
+    const page = await searchEntityMentionCandidates(msg(), "", {
+      refine: { sourceSessionId: "sb" },
+    })
+    expect(ids(page)).toEqual(["sb#b1"])
+    expect(sessionRangeReads[0]).toMatchObject({ sessionId: "sb", offset: 0 })
+  })
+
+  it("searches inside one conversation by what a reference would stage, not the engine", async () => {
+    loadNewestMock.mockResolvedValue([
+      row("a1", "sa", 5, { text: "deploy the plan" }),
+      row("a2", "sa", 4, { text: "lunch" }),
+      row("b1", "sb", 3, { text: "deploy the plan" }),
+    ])
+    const page = await searchEntityMentionCandidates(msg(), "deploy", {
+      refine: { sourceSessionId: "sa" },
+    })
+    expect(searchChatHistoryMock).not.toHaveBeenCalled()
+    expect(ids(page)).toEqual(["sa#a1"])
+    expect(page.candidates[0].subtitle).toContain("deploy the plan")
+  })
+
+  it("keeps one speaker's messages", async () => {
+    loadNewestMock.mockResolvedValue([row("u", "s", 3), row("a", "s", 2, { role: "assistant" })])
+    expect(
+      ids(await searchEntityMentionCandidates(msg(), "", { refine: { speaker: "assistant" } }))
+    ).toEqual(["s#a"])
+  })
+
+  it("keeps the messages inside the chosen period, across months", async () => {
+    loadNewestMock.mockResolvedValue([
+      row("new", "s", NOW - 2 * DAY),
+      row("mid", "s", NOW - 60 * DAY),
+      row("old", "s", NOW - 400 * DAY),
+    ])
+    expect(
+      ids(await searchEntityMentionCandidates(msg(), "", { refine: { period: "month" } }))
+    ).toEqual(["s#new"])
+    expect(
+      ids(await searchEntityMentionCandidates(msg(), "", { refine: { period: "year" } }))
+    ).toEqual(["s#new", "s#mid"])
+    expect(
+      ids(await searchEntityMentionCandidates(msg(), "", { refine: { period: "older" } }))
+    ).toEqual(["s#old"])
+  })
+
+  it("hands the speaker and the period to the engine, before its limit", async () => {
+    await searchEntityMentionCandidates(msg(), "deploy", {
+      refine: { speaker: "user", period: "week" },
+    })
+    expect(searchChatHistoryMock.mock.calls[0][0]).toMatchObject({
+      roles: ["user"],
+      after: historyPeriodBounds("week", NOW).after,
+    })
+  })
+
+  it("lists a further page when asked, and says while there is one", async () => {
+    loadNewestMock.mockResolvedValue(
+      Array.from({ length: 30 }, (_, i) => row(`m${String(i).padStart(2, "0")}`, "s", 100 - i))
+    )
+    const first = await searchEntityMentionCandidates(msg(), "", {})
+    expect(first.candidates).toHaveLength(ENTITY_MENTION_RESULT_LIMIT)
+    expect(first.more).toBe(true)
+    const second = await searchEntityMentionCandidates(msg(), "", { refine: { pages: 2 } })
+    expect(second.candidates).toHaveLength(ENTITY_MENTION_RESULT_LIMIT * 2)
+    expect(ids(second).slice(0, ENTITY_MENTION_RESULT_LIMIT)).toEqual(ids(first))
+    expect(second.more).toBe(true)
+    const third = await searchEntityMentionCandidates(msg(), "", { refine: { pages: 3 } })
+    expect(third.candidates).toHaveLength(30)
+    expect(third.more).toBeUndefined()
+  })
+
+  it("offers no further page when this one holds every match", async () => {
+    loadNewestMock.mockResolvedValue(
+      Array.from({ length: ENTITY_MENTION_RESULT_LIMIT }, (_, i) => row(`m${i}`, "s", 100 - i))
+    )
+    const page = await searchEntityMentionCandidates(msg(), "", {})
+    expect(page.candidates).toHaveLength(ENTITY_MENTION_RESULT_LIMIT)
+    expect(page.more).toBeUndefined()
+  })
+
+  it("asks the engine for the pages wanted, and offers more while it stopped early", async () => {
+    searchChatHistoryMock.mockResolvedValue({
+      results: [],
+      moreOlderHistory: true,
+      indexIncomplete: false,
+    })
+    const page = await searchEntityMentionCandidates(msg(), "deploy", { refine: { pages: 2 } })
+    expect(searchChatHistoryMock.mock.calls[0][0].limit).toBe(
+      (ENTITY_MENTION_RESULT_LIMIT * 2 + 1) * 2
+    )
+    expect(page.more).toBe(true)
+  })
+
+  it("narrows `^` to one conversation and a period, and pages it", async () => {
+    loadNewestResultsMock.mockResolvedValue(
+      Array.from({ length: 15 }, (_, i) => ({
+        resultId: `m${i}:0`,
+        messageId: `m${i}`,
+        sessionId: i % 2 ? "sb" : "sa",
+        projectId: "p",
+        createdAt: NOW - i * DAY,
+        kind: "tool",
+        toolName: "Read",
+        title: `file ${i}`,
+        preview: "body",
+        bytes: 4,
+        searchText: "read body",
+      }))
+    )
+    const page = await searchEntityMentionCandidates(results(), "", {
+      refine: { sourceSessionId: "sa", period: "month" },
+    })
+    expect(resultPageOptions[0]).toMatchObject({
+      sessionId: "sa",
+      after: historyPeriodBounds("month", NOW).after,
+      limit: ENTITY_MENTION_RESULT_LIMIT + 1,
+      scanLimit: 5_000,
+    })
+    expect(page.candidates.every((c) => c.sourceSessionId === "sa")).toBe(true)
+    expect(page.more).toBeUndefined()
+    const older = await searchEntityMentionCandidates(results(), "", {
+      refine: { period: "older", pages: 2 },
+    })
+    expect(resultPageOptions[1]).toMatchObject({
+      before: { createdAt: historyPeriodBounds("older", NOW).before, resultId: "" },
+      limit: ENTITY_MENTION_RESULT_LIMIT * 2 + 1,
+      scanLimit: 10_000,
+    })
+    expect(older.candidates).toEqual([])
+    const all = await searchEntityMentionCandidates(results(), "", {})
+    expect(all.candidates).toHaveLength(ENTITY_MENTION_RESULT_LIMIT)
+    expect(all.more).toBe(true)
+  })
+
+  it("offers its refinements only where the history is this device's own", async () => {
+    expect(await msg().refinements?.()).toEqual(["source", "speaker", "period"])
+    expect(await getEntityMentionSourceByPrefix("prompt:")!.refinements?.()).toEqual([
+      "source",
+      "period",
+    ])
+    expect(await results().refinements?.()).toEqual(["source", "period"])
+    // A paired device's search is the host's, which takes no refinement yet.
+    hostProfile = "mobile-companion"
+    try {
+      expect(await msg().refinements?.()).toEqual([])
+      expect(await results().refinements?.()).toEqual([])
+    } finally {
+      hostProfile = "web-standalone"
+    }
   })
 })
 
