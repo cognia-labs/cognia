@@ -17,7 +17,7 @@ import {
   resetInstallTrackingForTests,
 } from "./installs"
 import { forgetAllRunningWindows, recordRunningWindow } from "./leases"
-import type { ArtifactAppNative } from "./native"
+import { desktopArtifactAppNative, type ArtifactAppNative } from "./native"
 import {
   ArtifactAppError,
   completeInstall,
@@ -35,6 +35,15 @@ jest.mock("@/lib/runtime/runtime-target-context", () => ({
   getActiveRuntimeTargetContext: jest.fn(() => null),
 }))
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+jest.mock("@tauri-apps/api/core", () => ({
+  ...jest.requireActual("@tauri-apps/api/core"),
+  invoke: jest.fn(),
+}))
+jest.mock("@tauri-apps/api/window", () => ({
+  ...jest.requireActual("@tauri-apps/api/window"),
+  getCurrentWindow: jest.fn(() => ({ label: "main" })),
+}))
+import { invoke } from "@tauri-apps/api/core"
 
 function fakeNative(): ArtifactAppNative & { calls: string[]; failCreate: boolean } {
   const native = {
@@ -350,6 +359,60 @@ describe("disable and uninstall", () => {
     })
     await uninstallApp(install.installId, { native })
     expect(await getInstall(install.installId)).toBeUndefined()
+  })
+})
+
+// Rule 7: no desktop build registers the native commands yet (`flag.ts`), so
+// an Install an earlier build left `installing` must still uninstall there.
+describe("on a desktop build without the native side", () => {
+  const invokeMock = invoke as jest.Mock
+  afterEach(() => invokeMock.mockReset())
+
+  async function halfMadeInstall(): Promise<string> {
+    await source("<p>v1</p>", 1)
+    // A debug build's answer to a command it does not register.
+    invokeMock.mockImplementation((command: string) =>
+      Promise.reject(`${command} not allowed. Command not found`)
+    )
+    await expect(
+      installArtifactApp(
+        { artifactId: "a1", expectedSourceVersion: 1, displayName: "T", icon },
+        { ...deps(), native: desktopArtifactAppNative }
+      )
+    ).rejects.toMatchObject({ code: "entry_failed" })
+    const [install] = await getDb().artifactAppInstalls.toArray()
+    expect(install.state).toBe("installing")
+    return install.installId
+  }
+
+  it("uninstalls a half-made Install and removes its record", async () => {
+    const installId = await halfMadeInstall()
+    // A release build's answer, from the main window.
+    invokeMock.mockImplementation((command: string) =>
+      Promise.reject(`Command ${command} not allowed by ACL`)
+    )
+    await uninstallApp(installId, { native: desktopArtifactAppNative })
+    expect(await getInstall(installId)).toBeUndefined()
+    expect(invokeMock.mock.calls.map((call) => call[0])).toEqual([
+      "artifact_app_entry_create",
+      "artifact_app_window_close",
+      "artifact_app_entry_remove",
+    ])
+    await refreshInstalls()
+    expect(installedArtifactIds()).toEqual(new Set())
+  })
+
+  it("surfaces any other failure and keeps the Install removing", async () => {
+    const installId = await halfMadeInstall()
+    invokeMock.mockImplementation((command: string) =>
+      command === "artifact_app_entry_remove"
+        ? Promise.reject("entry is locked by another process")
+        : Promise.reject(`Command ${command} not found`)
+    )
+    await expect(uninstallApp(installId, { native: desktopArtifactAppNative })).rejects.toBe(
+      "entry is locked by another process"
+    )
+    expect((await getInstall(installId))?.state).toBe("removing")
   })
 })
 

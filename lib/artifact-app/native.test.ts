@@ -1,12 +1,27 @@
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
+jest.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: jest.fn() }))
 jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn(() => false) }))
 import { invoke } from "@tauri-apps/api/core"
+import { getCurrentWindow } from "@tauri-apps/api/window"
 import { isTauri } from "@/lib/platform/detect"
 import { absentArtifactAppNative, desktopArtifactAppNative, hostArtifactAppNative } from "./native"
 
 const invokeMock = invoke as jest.Mock
+const windowMock = getCurrentWindow as jest.Mock
 
-beforeEach(() => invokeMock.mockReset().mockResolvedValue(undefined))
+beforeEach(() => {
+  invokeMock.mockReset().mockResolvedValue(undefined)
+  windowMock.mockReset().mockReturnValue({ label: "main" })
+})
+
+/** How tauri 2.12 rejects a command this build does not register (`command-error.ts`). */
+const unregistered = {
+  "a handler miss": (command: string) => `Command ${command} not found`,
+  "a debug build's ACL refusal": (command: string) => `${command} not allowed. Command not found`,
+  "a release build's ACL refusal": (command: string) => `Command ${command} not allowed by ACL`,
+}
+const rejectAsUnregistered = (shape: (command: string) => string) =>
+  invokeMock.mockImplementation((command: string) => Promise.reject(shape(command)))
 
 describe("desktopArtifactAppNative", () => {
   it("sends the icon as base64 with the generation", async () => {
@@ -55,6 +70,73 @@ describe("desktopArtifactAppNative", () => {
     expect(invokeMock.mock.calls[0][1]).toEqual({
       request: { installId: "i1", operationGeneration: 4 },
     })
+  })
+})
+
+// Rule 7: no build registers the native commands yet (`flag.ts`). Cleaning up
+// must still work there, so an Install a dev build left half-made stays
+// removable; making an entry must not pretend to.
+describe("desktopArtifactAppNative on a build without the native side", () => {
+  it.each(Object.entries(unregistered))(
+    "removes, closes and reports nothing after %s",
+    async (_name, shape) => {
+      rejectAsUnregistered(shape)
+      await expect(desktopArtifactAppNative.removeEntry("i1", 2)).resolves.toBeUndefined()
+      await expect(desktopArtifactAppNative.closeWindow("i1")).resolves.toBeUndefined()
+      await expect(desktopArtifactAppNative.entryStatus("i1")).resolves.toEqual({
+        known: false,
+        present: false,
+        launchable: false,
+      })
+      expect(invokeMock.mock.calls.map((call) => call[0])).toEqual([
+        "artifact_app_entry_remove",
+        "artifact_app_window_close",
+        "artifact_app_entry_status",
+      ])
+    }
+  )
+
+  it.each(Object.entries(unregistered))(
+    "still fails to create an entry after %s",
+    async (_n, shape) => {
+      rejectAsUnregistered(shape)
+      await expect(
+        desktopArtifactAppNative.createEntry({
+          installId: "i1",
+          displayName: "T",
+          iconPng: new Uint8Array([1]),
+          operationGeneration: 1,
+        })
+      ).rejects.toBe(shape("artifact_app_entry_create"))
+    }
+  )
+
+  it("propagates the release ACL refusal outside the main window", async () => {
+    // A least-privilege window gets this text for a registered command it is
+    // not granted, which is a missing grant to surface, not a missing command.
+    windowMock.mockReturnValue({ label: "artifact-app-i1" })
+    rejectAsUnregistered(unregistered["a release build's ACL refusal"])
+    await expect(desktopArtifactAppNative.closeWindow("i1")).rejects.toBe(
+      "Command artifact_app_window_close not allowed by ACL"
+    )
+  })
+
+  it("propagates every other rejection", async () => {
+    invokeMock.mockRejectedValue("entry is locked by another process")
+    await expect(desktopArtifactAppNative.removeEntry("i1", 2)).rejects.toBe(
+      "entry is locked by another process"
+    )
+    await expect(desktopArtifactAppNative.closeWindow("i1")).rejects.toBe(
+      "entry is locked by another process"
+    )
+    await expect(desktopArtifactAppNative.entryStatus("i1")).rejects.toBe(
+      "entry is locked by another process"
+    )
+    // Another command's miss is not this command's.
+    invokeMock.mockRejectedValue("Command artifact_app_entry_create not found")
+    await expect(desktopArtifactAppNative.removeEntry("i1", 2)).rejects.toBe(
+      "Command artifact_app_entry_create not found"
+    )
   })
 })
 

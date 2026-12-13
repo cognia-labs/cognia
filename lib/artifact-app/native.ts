@@ -7,8 +7,10 @@
  * request older than the newest it has seen for that Install, so a late
  * "create" can never resurrect an entry a newer "remove" took away.
  */
-import { invoke } from "@tauri-apps/api/core"
+import { invoke, type InvokeArgs } from "@tauri-apps/api/core"
+import { getCurrentWindow } from "@tauri-apps/api/window"
 import { isTauri } from "@/lib/platform/detect"
+import { isUnregisteredCommandError } from "@/lib/tauri/command-error"
 
 export interface CreateEntryInput {
   installId: string
@@ -27,17 +29,41 @@ export interface EntryStatus {
   launchable: boolean
 }
 
-/** What the operations need from the host; tests pass a fake. */
+/**
+ * What the operations need from the host; tests pass a fake.
+ *
+ * Only `createEntry` makes something. The other three clean up or report, and
+ * on a desktop build that does not register their commands (every build
+ * today, see `flag.ts`) they answer as if nothing exists: no build has ever
+ * created an entry or opened an app window, so there is nothing to remove or
+ * close. That keeps an Install, half-made by an earlier build, removable.
+ */
 export interface ArtifactAppNative {
-  /** Create or replace the OS entry and verify it. */
+  /**
+   * Create or replace the OS entry and verify it. Rejects when the build has
+   * no native side: an Install must never be recorded as having an entry it
+   * does not have.
+   */
   createEntry(input: CreateEntryInput): Promise<void>
-  /** Mark the entry unlaunchable at once, then remove it. Idempotent. */
+  /**
+   * Mark the entry unlaunchable at once, then remove it. Idempotent. Resolves
+   * without doing anything when the build has no native side.
+   */
   removeEntry(installId: string, operationGeneration: number): Promise<void>
-  /** What the host knows about the entry, for repair. */
+  /**
+   * What the host knows about the entry, for repair. Unknown and absent when
+   * the build has no native side.
+   */
   entryStatus(installId: string): Promise<EntryStatus>
-  /** Close the app's window and end its run lease, if it runs. */
+  /**
+   * Close the app's window and end its run lease, if it runs. Resolves
+   * without doing anything when the build has no native side.
+   */
   closeWindow(installId: string): Promise<void>
 }
+
+/** What the host knows about an entry no build could have made. */
+const NO_ENTRY: EntryStatus = { known: false, present: false, launchable: false }
 
 function toBase64(bytes: Uint8Array): string {
   let binary = ""
@@ -45,6 +71,21 @@ function toBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   }
   return btoa(binary)
+}
+
+/**
+ * Invoke a command that only removes, closes or reports, answering `absent`
+ * when this desktop build does not register it (`isUnregisteredCommandError`
+ * reads Tauri's exact rejection). Any other rejection, a refusal from a build
+ * that does have the command included, propagates.
+ */
+async function invokeCleanup<T>(command: string, args: InvokeArgs, absent: T): Promise<T> {
+  try {
+    return await invoke<T>(command, args)
+  } catch (error) {
+    if (isUnregisteredCommandError(error, command, getCurrentWindow().label)) return absent
+    throw error
+  }
 }
 
 export const desktopArtifactAppNative: ArtifactAppNative = {
@@ -59,13 +100,17 @@ export const desktopArtifactAppNative: ArtifactAppNative = {
     })
   },
   async removeEntry(installId, operationGeneration) {
-    await invoke("artifact_app_entry_remove", { request: { installId, operationGeneration } })
+    await invokeCleanup<void>(
+      "artifact_app_entry_remove",
+      { request: { installId, operationGeneration } },
+      undefined
+    )
   },
   entryStatus(installId) {
-    return invoke<EntryStatus>("artifact_app_entry_status", { installId })
+    return invokeCleanup<EntryStatus>("artifact_app_entry_status", { installId }, { ...NO_ENTRY })
   },
   async closeWindow(installId) {
-    await invoke("artifact_app_window_close", { installId })
+    await invokeCleanup<void>("artifact_app_window_close", { installId }, undefined)
   },
 }
 
@@ -80,7 +125,7 @@ export const absentArtifactAppNative: ArtifactAppNative = {
   },
   async removeEntry() {},
   async entryStatus() {
-    return { known: false, present: false, launchable: false }
+    return { ...NO_ENTRY }
   },
   async closeWindow() {},
 }
