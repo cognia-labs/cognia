@@ -271,4 +271,4 @@ Each journey runs on the desktop and in a browser paired to a Host, before and a
 
 ## Implementation record
 
-Nothing has landed yet. Stages are in the plan.
+Partly landed: the Conversation changes tab with its source picker, and the ledger's per-file and per-hunk revert and re-apply. Open in an external editor (§4), removing the SDK checkpoint and the other remaining stages are in the plan (`docs/plans/2026-12-06-file-work-convergence.md`).

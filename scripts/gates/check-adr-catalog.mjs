@@ -12,6 +12,13 @@ export const DUPLICATE_ID_ALLOWLIST = new Map([
   ["0013", ["0013-command-manifest", "0013-wasm-plugins"]],
   ["0025", ["0025-a2ui-im-bridge", "0025-unified-subscription-module"]],
   ["0026", ["0026-builtin-skills-and-lark-cli-bridge", "0026-plugin-extension-point-expansion"]],
+  [
+    "0242",
+    [
+      "0242-macos-screen-off-virtual-display",
+      "0242-the-browser-companion-names-the-capabilities-it-adds",
+    ],
+  ],
 ])
 
 const ADR_FILE = /^(\d{4})-[a-z0-9][a-z0-9-]*\.mdx?$/

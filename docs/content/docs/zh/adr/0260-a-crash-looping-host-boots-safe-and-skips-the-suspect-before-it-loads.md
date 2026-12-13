@@ -132,4 +132,4 @@ JavaScript 从不直接写这个文件。桌面端通过 `recovery_boot_get` 读
 
 ## 实施记录
 
-尚未实施。里程碑 M1 的实施方案见 `docs/plans/2026-11-23-host-plugin-agent-recovery-implementation.md`。
+里程碑 M1 的切片 S0–S7 已按 `docs/plans/2026-11-23-host-plugin-agent-recovery-implementation.md` 落地，真实环境验收（S8）尚未进行。

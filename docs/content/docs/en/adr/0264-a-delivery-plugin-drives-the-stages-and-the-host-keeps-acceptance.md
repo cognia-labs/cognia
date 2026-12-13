@@ -17,7 +17,7 @@ description: "Agentic Delivery (Issue → clarification → plan approval → ag
 - [ADR-0239](./0239-an-outbound-action-is-authorized-by-the-request): outbound authorization records the publication.
 - [ADR-0243](./0243-a-run-acts-for-someone-and-says-who): run-tree authority and budget, which the engine runs inherit from the root.
 - [ADR-0155](./0155-plugins-reach-the-host-through-one-door) and [ADR-0156](./0156-every-in-tree-plugin-is-a-third-party-plugin): the plugin reaches the host only through the public SDK.
-- [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds): §9's host/UI plugin contract is still proposed; this ADR uses the current contract.
+- [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds): §9's host/UI plugin contract was still proposed when this ADR was written; this ADR uses the current contract.
 - [ADR-0254](./0254-a-playbook-is-a-skill-that-compiles-to-a-workflow): the stage table borrows the playbook step vocabulary but is not compiled to a workflow.
 
 **Evidence:** plan `docs/plans/2026-11-28-agentic-delivery-plugin.md` (decisions D01–D18 from the 2026-11-28 review) and the audit `docs/evidence/2026-11-09-issue-project-workbench-linkage-audit.md`. The code facts below were checked on `dev` at `e59fe49e12`.
@@ -108,7 +108,7 @@ A delivery is bound to one execution Host when it is created. That Host is also 
 ## Alternatives considered
 
 - **Custom Issue statuses with a transition engine for every writer.** Rejected: it reverses ADR-0132's fixed columns, touches every board, sync and IM path, and the delivery only needs one rule about `done`.
-- **Playbook compiled to a workflow as the stage carrier.** Rejected for now: ADR-0254 is still proposed, its `squad:` step is dormant and plugins cannot publish workflows. Bot runs already have durable steps, pinned configuration and child runs.
+- **Playbook compiled to a workflow as the stage carrier.** Rejected for now: when this ADR was written ADR-0254 was still proposed, its `squad:` step is dormant and plugins cannot publish workflows. Bot runs already have durable steps, pinned configuration and child runs.
 - **The Squad's own approval and delivery pipeline.** Rejected: AgentTask and Squad would follow two contracts, and the Squad adapter cannot open a pull request outside a Squad run.
 - **Keeping Bot approvals for human decisions.** Rejected: the seven-day cap and expiry-as-refusal contradict a decision that may wait for days.
 - **Host hand-over, data migration and an adversarial caller model.** Out of scope for this phase (plan D03, D04, D17).

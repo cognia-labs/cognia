@@ -17,7 +17,7 @@ description: "Agentic Delivery（Issue → 澄清 → 计划审批 → Agent 执
 - [ADR-0239](./0239-an-outbound-action-is-authorized-by-the-request)：出站授权记录这次发布。
 - [ADR-0243](./0243-a-run-acts-for-someone-and-says-who)：运行树权限和预算，引擎运行从根继承。
 - [ADR-0155](./0155-plugins-reach-the-host-through-one-door) 和 [ADR-0156](./0156-every-in-tree-plugin-is-a-third-party-plugin)：插件只经公共 SDK 访问宿主。
-- [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds)：§9 的插件 host/UI 契约仍是提议；本 ADR 使用当前契约。
+- [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds)：撰写本 ADR 时，§9 的插件 host/UI 契约仍是提议；本 ADR 使用当前契约。
 - [ADR-0254](./0254-a-playbook-is-a-skill-that-compiles-to-a-workflow)：阶段表借用 Playbook 的步骤用词，但不编译成工作流。
 
 **证据：** 计划 `docs/plans/2026-11-28-agentic-delivery-plugin.md`（2026-11-28 评审的决定 D01–D18），以及审计 `docs/evidence/2026-11-09-issue-project-workbench-linkage-audit.md`。下文的代码事实在 `dev` 的 `e59fe49e12` 上核对。
@@ -108,7 +108,7 @@ Squad 交付适配器保留堆叠交付的职责。其余 PR 路径（`lib/stack
 ## 考虑过的其他方案
 
 - **自定义 Issue 状态，加一套对所有写入方生效的转换引擎。** 否决：它推翻 ADR-0132 的固定列，牵动所有看板、同步和 IM 路径，而交付只需要一条关于 `done` 的规则。
-- **用编译成工作流的 Playbook 承载阶段。** 暂不采用：ADR-0254 仍是提议，它的 `squad:` 步骤处于休眠，插件也不能发布工作流。Bot 运行已经有持久步骤、钉住的配置和子运行。
+- **用编译成工作流的 Playbook 承载阶段。** 暂不采用：撰写本 ADR 时 ADR-0254 仍是提议，它的 `squad:` 步骤处于休眠，插件也不能发布工作流。Bot 运行已经有持久步骤、钉住的配置和子运行。
 - **使用 Squad 自己的审批和交付流水线。** 否决：AgentTask 和 Squad 会各走一套契约，而且 Squad 适配器不能在 Squad 运行之外开 PR。
 - **人工决定继续使用 Bot 审批。** 否决：七天上限和到期即拒绝，与可能等待好几天的决定相矛盾。
 - **Host 交接、数据迁移和对抗式调用方模型。** 不在本阶段范围内（计划 D03、D04、D17）。
