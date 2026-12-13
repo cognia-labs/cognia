@@ -55,6 +55,8 @@ jest.mock("@/lib/runtime/browser-vault", () => ({
   browserVaultExists: jest.fn(async () => true),
   unlockBrowserVault: jest.fn(async () => {}),
   lockBrowserVault: jest.fn(),
+  // Unlock looks for a recovery key a desktop handover left behind; none here.
+  readPendingVaultRecoveryKey: jest.fn(async () => null),
 }))
 jest.mock("@/lib/db/schema", () => ({
   activateAccountDatabase: jest.fn(),
@@ -63,6 +65,7 @@ jest.mock("@/lib/db/schema", () => ({
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
   setActiveRuntimeTargetContext: jest.fn(),
   clearActiveRuntimeTargetContext: jest.fn(),
+  LOCAL_HOST_TARGET_ID: "local-host",
 }))
 jest.mock("@/lib/perf/security-generation", () => ({
   bumpPerformanceSecurityGeneration: jest.fn(),

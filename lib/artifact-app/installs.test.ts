@@ -6,6 +6,7 @@ jest.mock("@/lib/db/schema", () => ({
 }))
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
   getActiveRuntimeTargetContext: jest.fn(() => null),
+  LOCAL_HOST_TARGET_ID: "local-host",
 }))
 import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
@@ -110,9 +111,18 @@ describe("without IndexedDB", () => {
 })
 
 describe("inStandaloneTarget", () => {
-  it("is true only without a runtime target", () => {
+  const scope = (targetId: string) => ({ accountId: "acct_a", targetId, routingGeneration: 1 })
+
+  it("is true for the desktop's own local Host, which the account unlock routes to", () => {
+    ;(getActiveRuntimeTargetContext as jest.Mock).mockReturnValueOnce(scope("local-host"))
     expect(inStandaloneTarget()).toBe(true)
-    ;(getActiveRuntimeTargetContext as jest.Mock).mockReturnValueOnce({ targetId: "host" })
+  })
+
+  it("is false for another Host, a phone, or no unlocked account", () => {
+    ;(getActiveRuntimeTargetContext as jest.Mock).mockReturnValueOnce(scope("desktop-studio"))
+    expect(inStandaloneTarget()).toBe(false)
+    ;(getActiveRuntimeTargetContext as jest.Mock).mockReturnValueOnce(scope("mobile-companion"))
+    expect(inStandaloneTarget()).toBe(false)
     expect(inStandaloneTarget()).toBe(false)
   })
 })

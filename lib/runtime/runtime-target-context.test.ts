@@ -2,6 +2,7 @@ import {
   clearActiveRuntimeTargetContext,
   getActiveRuntimeTargetContext,
   getRuntimeTargetScopeKey,
+  LOCAL_HOST_TARGET_ID,
   setActiveRuntimeTargetContext,
   subscribeRuntimeTargetContext,
 } from "./runtime-target-context"
@@ -66,4 +67,10 @@ it("exposes a stable primitive snapshot that distinguishes routing generations",
   expect(getRuntimeTargetScopeKey()).toBe(key)
   setActiveRuntimeTargetContext("acct_alpha", "host-one", 101)
   expect(getRuntimeTargetScopeKey()).not.toBe(key)
+})
+
+it("accepts the local Host id the account unlock routes a desktop to", () => {
+  setActiveRuntimeTargetContext("acct_alpha", LOCAL_HOST_TARGET_ID)
+
+  expect(getActiveRuntimeTargetContext()?.targetId).toBe("local-host")
 })

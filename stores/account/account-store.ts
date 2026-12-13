@@ -106,6 +106,7 @@ import {
 } from "@/lib/runtime/target-database-migration"
 import {
   clearActiveRuntimeTargetContext,
+  LOCAL_HOST_TARGET_ID,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { stopRuntimeTargetSubscriptions } from "@/lib/runtime/runtime-target-lifecycle"
@@ -559,7 +560,7 @@ export function createAccountStore(
       publishUnlockStage(localAccountId, "activating")
       setActiveRuntimeTargetContext(
         localAccountId,
-        target?.id ?? (isCapacitor() ? "mobile-companion" : "local-host")
+        target?.id ?? (isCapacitor() ? "mobile-companion" : LOCAL_HOST_TARGET_ID)
       )
       await dependencies.activateAccountLocalState(localAccountId)
       assertCurrent?.()
@@ -1227,7 +1228,7 @@ export function createAccountStore(
             await prepareSelectedDatabase(account.id, target?.id)
             setActiveRuntimeTargetContext(
               account.id,
-              target?.id ?? (isCapacitor() ? "mobile-companion" : "local-host")
+              target?.id ?? (isCapacitor() ? "mobile-companion" : LOCAL_HOST_TARGET_ID)
             )
             await dependencies.activateAccountLocalState(account.id)
             // Creation leaves the account unlocked without going through
@@ -2249,7 +2250,7 @@ export async function unlockAccountForHost(
   activateAccountStorageLifecycle("plugin-store", localAccountId)
   activatePluginRuntimeAccount(localAccountId)
   activateAccountDatabase(localAccountId)
-  setActiveRuntimeTargetContext(localAccountId, "local-host")
+  setActiveRuntimeTargetContext(localAccountId, LOCAL_HOST_TARGET_ID)
   useAccountStore.setState((state) => ({
     activeAccountId: localAccountId,
     unlockedAccountId: localAccountId,
@@ -2339,11 +2340,11 @@ async function migrateLocalAccountContentDatabase(localAccountId: string): Promi
   const targetDbName = encryptedAccountDatabaseName(localAccountId)
   const result = await migrateAccountDatabaseToTarget({
     accountId: localAccountId,
-    targetId: "local-host",
+    targetId: LOCAL_HOST_TARGET_ID,
     sourceDbName,
     targetDbName,
   })
-  await markTargetDatabaseMigrationCompleted(localAccountId, "local-host")
+  await markTargetDatabaseMigrationCompleted(localAccountId, LOCAL_HOST_TARGET_ID)
   if (result.stage !== "verified") {
     throw new Error("Account content migration did not reach verified state.")
   }

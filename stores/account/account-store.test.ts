@@ -188,6 +188,7 @@ jest.mock("@/lib/runtime/runtime-target-context", () => ({
   setActiveRuntimeTargetContext: (...args: [string, string]) =>
     mockSetActiveRuntimeTargetContext(...args),
   clearActiveRuntimeTargetContext: () => mockClearActiveRuntimeTargetContext(),
+  LOCAL_HOST_TARGET_ID: "local-host",
 }))
 
 const mockActivateAccountDatabase = jest.fn<void, [string]>()

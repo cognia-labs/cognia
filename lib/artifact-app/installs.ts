@@ -9,7 +9,10 @@
  * every Artifact rather than guess.
  */
 import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
-import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import {
+  getActiveRuntimeTargetContext,
+  LOCAL_HOST_TARGET_ID,
+} from "@/lib/runtime/runtime-target-context"
 import type { ArtifactAppInstall } from "@/types/artifact-app/install"
 
 // One array per published view, so React's external-store reads stay stable.
@@ -103,10 +106,12 @@ export function listInstalls(): Promise<ArtifactAppInstall[]> {
 }
 
 /**
- * Installs exist only in the standalone (local) runtime target (ADR-0261 §8).
- * The desktop has no target context; a web or phone client pointed at a
- * Host has one, and never installs.
+ * Installs exist only in the standalone (local) runtime target (ADR-0261 §8):
+ * the desktop routing to its own local Host, which the account unlock records
+ * as `LOCAL_HOST_TARGET_ID`. A client pointed at another Host, or a phone,
+ * routes elsewhere and never installs; with no account unlocked there is no
+ * target and nothing to install into.
  */
 export function inStandaloneTarget(): boolean {
-  return getActiveRuntimeTargetContext() === null
+  return getActiveRuntimeTargetContext()?.targetId === LOCAL_HOST_TARGET_ID
 }

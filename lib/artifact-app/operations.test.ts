@@ -31,8 +31,10 @@ import {
   uninstallApp,
 } from "./operations"
 
+const localHostScope = { accountId: "acct_a", targetId: "local-host", routingGeneration: 1 }
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
-  getActiveRuntimeTargetContext: jest.fn(() => null),
+  getActiveRuntimeTargetContext: jest.fn(() => localHostScope),
+  LOCAL_HOST_TARGET_ID: "local-host",
 }))
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 jest.mock("@tauri-apps/api/core", () => ({
@@ -118,7 +120,7 @@ beforeEach(async () => {
   ])
   resetInstallTrackingForTests()
   forgetAllRunningWindows()
-  ;(getActiveRuntimeTargetContext as jest.Mock).mockReturnValue(null)
+  ;(getActiveRuntimeTargetContext as jest.Mock).mockReturnValue(localHostScope)
   useArtifactStore.setState({ artifacts: {} })
 }, 30_000)
 
@@ -156,7 +158,10 @@ describe("installArtifactApp", () => {
 
   it("refuses outside the standalone target and refuses a second install", async () => {
     await source("<p>v1</p>", 1)
-    ;(getActiveRuntimeTargetContext as jest.Mock).mockReturnValueOnce({ targetId: "host" })
+    ;(getActiveRuntimeTargetContext as jest.Mock).mockReturnValueOnce({
+      ...localHostScope,
+      targetId: "desktop-studio",
+    })
     await expect(
       installArtifactApp(
         { artifactId: "a1", expectedSourceVersion: 1, displayName: "T", icon },
