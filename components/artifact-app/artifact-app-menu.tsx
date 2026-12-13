@@ -8,7 +8,9 @@
  * It appears for HTML and React artifacts where apps are offered (the desktop
  * shell on a released platform, the local runtime target), and for any
  * artifact that is already installed, so an app made before the flag went
- * off can still be managed.
+ * off can still be managed. Where apps are not offered (`flag.ts`: every build
+ * today, since the native side is not built) it says why under the app's name
+ * and leaves "Finish installing" inert, as the settings section does.
  */
 
 import { useState } from "react"
@@ -51,10 +53,9 @@ export default function ArtifactAppMenu({ context }: ModuleSlotProps) {
   const [installing, setInstalling] = useState(false)
 
   if (!artifact || install === null) return null
+  const unavailable = currentArtifactAppsUnavailableReason()
   const offered =
-    currentArtifactAppsUnavailableReason() === null &&
-    inStandaloneTarget() &&
-    publicationKindOf(artifact.type) !== null
+    unavailable === null && inStandaloneTarget() && publicationKindOf(artifact.type) !== null
   if (!install && !offered) return null
 
   const run = (action: () => Promise<unknown>) => {
@@ -86,6 +87,14 @@ export default function ArtifactAppMenu({ context }: ModuleSlotProps) {
                   ? t("menu.disabled")
                   : t("menu.installedAs", { name: install.displayName })}
               </DropdownMenuLabel>
+              {unavailable ? (
+                <DropdownMenuLabel
+                  className="break-words pt-0 text-xs font-normal text-muted-foreground"
+                  data-testid="artifact-app-menu-unavailable"
+                >
+                  {t(`menu.unavailable.${unavailable}`)}
+                </DropdownMenuLabel>
+              ) : null}
               <DropdownMenuSeparator />
             </>
           ) : null}
@@ -95,6 +104,7 @@ export default function ArtifactAppMenu({ context }: ModuleSlotProps) {
             </DropdownMenuItem>
           ) : install.state === "installing" ? (
             <DropdownMenuItem
+              disabled={!offered}
               onSelect={() =>
                 run(() => completeInstall(install.installId, { native, renderIcon: renderIconPng }))
               }

@@ -144,6 +144,23 @@ describe("<ArtifactAppsSection />", () => {
     ;(currentArtifactAppsUnavailableReason as jest.Mock).mockReturnValue(null)
   })
 
+  // Rule 7: the native side is not built, so every build reports `build`. The
+  // section says apps are not available in this build, and an install left
+  // half-done keeps "Finish installing" inert while export and uninstall stay.
+  it("labels a build without apps and leaves an interrupted install inert", async () => {
+    const user = userEvent.setup()
+    installsRef.current = [install({ state: "installing" })]
+    ;(currentArtifactAppsUnavailableReason as jest.Mock).mockReturnValue("build")
+    render(<ArtifactAppsSection />)
+    expect(screen.getByText("unavailable.build")).toBeInTheDocument()
+    await openActions(user)
+    const finish = screen.getByRole("menuitem", { name: "section.finishInstall" })
+    expect(finish).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByRole("menuitem", { name: "section.exportData" })).toBeInTheDocument()
+    expect(screen.getByRole("menuitem", { name: "section.uninstall" })).toBeInTheDocument()
+    ;(currentArtifactAppsUnavailableReason as jest.Mock).mockReturnValue(null)
+  })
+
   it("uninstalls only after confirming", async () => {
     const user = userEvent.setup()
     render(<ArtifactAppsSection />)

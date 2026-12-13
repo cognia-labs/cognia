@@ -12,7 +12,12 @@
     "finishUninstall": "完成卸载",
     "manage": "管理 Artifact 应用…",
     "installedAs": "已安装为“{name}”",
-    "disabled": "已停用，重新发布后恢复"
+    "disabled": "已停用，重新发布后恢复",
+    "unavailable": {
+      "build": "当前版本不提供 Artifact 应用。仍可在设置中导出此应用的数据或将其卸载。",
+      "platform": "Artifact 应用只能在 Cognia 桌面端运行。",
+      "platform-pending": "当前操作系统暂不支持 Artifact 应用。"
+    }
   },
   "install": {
     "title": "安装为 Artifact 应用",

@@ -5040,7 +5040,12 @@
       "manage": "Manage Artifact Apps…",
       "publish": "Publish changes to the app…",
       "trigger": "App",
-      "triggerLabel": "Artifact App actions"
+      "triggerLabel": "Artifact App actions",
+      "unavailable": {
+        "build": "Artifact Apps aren't available in this build. You can still export or uninstall this app in Settings.",
+        "platform": "Artifact Apps run only in the Cognia desktop app.",
+        "platform-pending": "Artifact Apps aren't available on this operating system yet."
+      }
     },
     "publish": {
       "cancel": "Cancel",

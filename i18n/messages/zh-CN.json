@@ -5040,7 +5040,12 @@
       "manage": "管理 Artifact 应用…",
       "publish": "将改动发布到应用…",
       "trigger": "应用",
-      "triggerLabel": "Artifact 应用操作"
+      "triggerLabel": "Artifact 应用操作",
+      "unavailable": {
+        "build": "当前版本不提供 Artifact 应用。仍可在设置中导出此应用的数据或将其卸载。",
+        "platform": "Artifact 应用只能在 Cognia 桌面端运行。",
+        "platform-pending": "当前操作系统暂不支持 Artifact 应用。"
+      }
     },
     "publish": {
       "cancel": "取消",

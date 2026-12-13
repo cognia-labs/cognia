@@ -1,14 +1,14 @@
 # Cognia Artifact 应用技术方案
 
-| 项目     | 内容                                                                                                                  |
-| -------- | --------------------------------------------------------------------------------------------------------------------- |
-| 状态     | 评审决定已定（2026-11-26 拷问），未实施                                                                               |
-| 日期     | 2026-11-25 初稿，2026-11-26 按拷问结论改写                                                                            |
-| 决策记录 | [ADR-0261](../content/docs/zh/adr/0261-an-artifact-app-runs-a-published-revision-in-a-window-the-cognia-host-owns.md) |
-| 依据     | Claude Artifact Apps 功能分析、Cognia 现状调查、对抗审查、2026-11-26 拷问                                             |
-| 代码基线 | Cognia `dev`，HEAD `17f84d2a9c`。现有工作区含并行改动                                                                 |
-| 范围     | S0–S4（macOS 先行的预览版）。S5 原生与 Agent 能力、S6 分发与治理各自另立方案                                          |
-| 评审角色 | Artifact、Desktop Host、Account & Data、Security、Release QA                                                          |
+| 项目     | 内容                                                                                                                                                                                                                                                     |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 状态     | 评审决定已定（2026-11-26 拷问）。TypeScript 侧已于 2026-11-28 在 `c3e4463e52` 合入（模块 `beta`）；原生侧（`crates/cognia-desktop-entries`、`crates/cognia-artifact-apps`、`artifact_app_*` 命令）未实施，所有构建默认关闭（`lib/artifact-app/flag.ts`） |
+| 日期     | 2026-11-25 初稿，2026-11-26 按拷问结论改写                                                                                                                                                                                                               |
+| 决策记录 | [ADR-0261](../content/docs/zh/adr/0261-an-artifact-app-runs-a-published-revision-in-a-window-the-cognia-host-owns.md)                                                                                                                                    |
+| 依据     | Claude Artifact Apps 功能分析、Cognia 现状调查、对抗审查、2026-11-26 拷问                                                                                                                                                                                |
+| 代码基线 | Cognia `dev`，HEAD `17f84d2a9c`。现有工作区含并行改动                                                                                                                                                                                                    |
+| 范围     | S0–S4（macOS 先行的预览版）。S5 原生与 Agent 能力、S6 分发与治理各自另立方案                                                                                                                                                                             |
+| 评审角色 | Artifact、Desktop Host、Account & Data、Security、Release QA                                                                                                                                                                                             |
 
 ## 1. 交付可安装的本地 Artifact 应用
 

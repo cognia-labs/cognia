@@ -106,6 +106,33 @@ describe("<ArtifactAppMenu />", () => {
     ;(currentArtifactAppsUnavailableReason as jest.Mock).mockReturnValue(null)
   })
 
+  // Rule 7: the native side is not built, so every build reports `build`. An
+  // install left half-done (an earlier development build) is labelled inert,
+  // and "Finish installing" cannot reach the missing entry command.
+  it("labels a build without apps inert and leaves an interrupted install unfinishable", async () => {
+    const user = userEvent.setup()
+    ;(currentArtifactAppsUnavailableReason as jest.Mock).mockReturnValue("build")
+    installRef.current = { installId: "i1", state: "installing", displayName: "Todos" }
+    renderMenu()
+    await user.click(screen.getByTestId("artifact-app-menu-trigger"))
+    expect(screen.getByTestId("artifact-app-menu-unavailable")).toHaveTextContent(
+      "menu.unavailable.build"
+    )
+    const finish = screen.getByRole("menuitem", { name: "menu.finishInstall" })
+    expect(finish).toHaveAttribute("aria-disabled", "true")
+    await user.click(finish)
+    expect(completeInstall).not.toHaveBeenCalled()
+    ;(currentArtifactAppsUnavailableReason as jest.Mock).mockReturnValue(null)
+  })
+
+  it("shows no unavailable label where apps are offered", async () => {
+    const user = userEvent.setup()
+    installRef.current = { installId: "i1", state: "installed", displayName: "Todos" }
+    renderMenu()
+    await user.click(screen.getByTestId("artifact-app-menu-trigger"))
+    expect(screen.queryByTestId("artifact-app-menu-unavailable")).toBeNull()
+  })
+
   it("finishes an interrupted install or uninstall", async () => {
     const user = userEvent.setup()
     installRef.current = { installId: "i1", state: "installing", displayName: "Todos" }

@@ -12,7 +12,12 @@
     "finishUninstall": "Finish uninstalling",
     "manage": "Manage Artifact Apps…",
     "installedAs": "Installed as “{name}”",
-    "disabled": "Disabled until republished"
+    "disabled": "Disabled until republished",
+    "unavailable": {
+      "build": "Artifact Apps aren't available in this build. You can still export or uninstall this app in Settings.",
+      "platform": "Artifact Apps run only in the Cognia desktop app.",
+      "platform-pending": "Artifact Apps aren't available on this operating system yet."
+    }
   },
   "install": {
     "title": "Install as an Artifact App",
